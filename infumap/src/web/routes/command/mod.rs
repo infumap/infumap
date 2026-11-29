@@ -84,6 +84,7 @@ use std::collections::{HashMap, HashSet};
 mod backlinks;
 mod chat;
 mod collections;
+mod item_markdown;
 mod item_ops;
 mod link_targets;
 mod prompts;
@@ -263,6 +264,7 @@ pub async fn serve_command_route(
       chat::handle_ensure_query_entry(db, object_store.clone(), &request.json_data, &session_maybe).await
     }
     "get-backlinks" => backlinks::handle_get_backlinks(db, &request.json_data, &session_maybe).await,
+    "get-item-markdown" => item_markdown::handle_get_item_markdown(db, &request.json_data, &session_maybe).await,
     "link-target-candidates" => {
       link_targets::handle_link_target_candidates(db, &request.json_data, &session_maybe).await
     }

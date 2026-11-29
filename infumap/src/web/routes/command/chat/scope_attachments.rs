@@ -67,12 +67,17 @@ pub(super) async fn draft_item_attachment(
     ItemType::Note => (container_fragments::note_text(&item), "text/markdown"),
     ItemType::Page | ItemType::Table | ItemType::Composite => {
       let listing = container_attachment_text(db, &access, &item.id).await.map_err(|_| unreadable())?;
-      (
+      // A document page or composite is its Markdown, with its tables written out, so it is not a listing.
+      let is_document = item.item_type == ItemType::Composite
+        || (item.item_type == ItemType::Page && item.arrange_algorithm == Some(ArrangeAlgorithm::Document));
+      let text = if is_document {
+        listing
+      } else {
         format!(
           "This listing covers the direct contents. Nested pages and tables are listed by reference.\n\n{listing}"
-        ),
-        "text/markdown",
-      )
+        )
+      };
+      (text, "text/markdown")
     }
     ItemType::Text | ItemType::File if mime_type.starts_with("text/") => {
       if item.file_size_bytes.is_some_and(|bytes| bytes > CHAT_ATTACHMENT_MAX_BYTES as i64) {

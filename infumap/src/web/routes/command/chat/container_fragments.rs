@@ -38,7 +38,7 @@ use crate::web::routes::command::scope::{ResolvedScope, readable, resolve_conten
 use crate::web::routes::command::search::{normalized_search_terms, sentence_matches_query_terms};
 use futures_util::{StreamExt, stream};
 use infusdk::item::sort_order::{SortKey, SortOrder, SortValue, compare_sort_values, item_sort_value};
-use infusdk::item::{NoteFlags, NoteUrl};
+use infusdk::item::{NoteFlags, NoteUrl, TableFlags};
 
 /// Body text per fragment, excluding its header. The same budget infumap_get_fragment applies to documents.
 const FRAGMENT_MAX_CHARS: usize = CHAT_FRAGMENT_TOOL_DEFAULT_MAX_CHARS;
@@ -62,6 +62,8 @@ const HIT_ATTACHMENTS_MAX: usize = 4;
 /// many for each page above it.
 const HIT_BACKLINKS_MAX: usize = 3;
 const HIT_ANCESTOR_BACKLINKS_MAX: usize = 2;
+const NOTE_INLINE_MARK_BOLD: i64 = 0x001;
+const NOTE_INLINE_MARK_ITALIC: i64 = 0x002;
 
 /// What the chat tools may read: the user's readable items, limited to the chat's scope if it has one.
 pub(in crate::web::routes::command) struct Access<'a> {
@@ -365,6 +367,17 @@ enum Piece {
   /// ", N fragments" when the data item has stored fragments, or for a search result's page or table, when it was
   /// rendered; otherwise nothing.
   FragmentCount(Uid),
+  /// Where a document table's rows start, after its header, which this holds: a fragment that starts among the rows
+  /// repeats the header, so its rows keep their column names.
+  TableRowsStart(String),
+  TableRowsEnd,
+}
+
+/// The rows of a document table in a rendered unit, as character offsets, and its header.
+struct TableRows {
+  start: usize,
+  end: usize,
+  header: String,
 }
 
 #[derive(Clone, Default)]
@@ -397,18 +410,37 @@ impl Pieces {
   }
 
   fn render(&self, counts: &HashMap<Uid, usize>) -> String {
+    self.render_with_table_rows(counts).0
+  }
+
+  /// The text, and where the rows of each document table in it are.
+  fn render_with_table_rows(&self, counts: &HashMap<Uid, usize>) -> (String, Vec<TableRows>) {
     let mut result = String::new();
+    let mut chars = 0;
+    let mut tables = Vec::new();
+    let mut open: Option<(usize, &String)> = None;
     for piece in &self.0 {
       match piece {
-        Piece::Text(text) => result.push_str(text),
+        Piece::Text(text) => {
+          result.push_str(text);
+          chars += text.chars().count();
+        }
         Piece::FragmentCount(item_id) => {
           if let Some(count) = counts.get(item_id).filter(|count| **count > 0) {
-            result.push_str(&format!(", {}", count_label(*count, "fragment")));
+            let text = format!(", {}", count_label(*count, "fragment"));
+            chars += text.chars().count();
+            result.push_str(&text);
+          }
+        }
+        Piece::TableRowsStart(header) => open = Some((chars, header)),
+        Piece::TableRowsEnd => {
+          if let Some((start, header)) = open.take() {
+            tables.push(TableRows { start, end: chars, header: header.clone() });
           }
         }
       }
     }
-    result
+    (result, tables)
   }
 }
 
@@ -493,15 +525,16 @@ pub(super) fn container_outline(db: &Db, access: &Access, container_id: &Uid) ->
   Ok(renderer.outline(heading, location, container, units))
 }
 
-/// The document's Markdown body, without its title, location or fragment metadata.
+/// The document's Markdown body, without its title, location or fragment metadata. Also renders a composite's members.
 pub(in crate::web::routes::command) fn document_body_markdown(
   db: &Db,
   access: &Access,
   page: &Item,
   max_bytes: usize,
+  too_large_error: &'static str,
 ) -> InfuResult<String> {
   let mut renderer = Renderer::new(db, access);
-  renderer.document_byte_limit = Some(max_bytes);
+  renderer.document_byte_limit = Some((max_bytes, too_large_error));
   renderer.active.insert(page.id.clone());
   let mut body = String::new();
   let counts = HashMap::new();
@@ -519,6 +552,33 @@ pub(in crate::web::routes::command) fn document_body_markdown(
     body.push_str(&block);
   }
   Ok(body)
+}
+
+/// An item as Markdown to copy or download: a document page's body or a composite's members, as a document page shows
+/// them, or a table. The title is left out: it names the file, and a page opened from a Markdown file takes its title
+/// from the file name, so a title heading would be repeated on each round trip. Links are infumap:// links, which the
+/// client turns into web addresses.
+pub(in crate::web::routes::command) fn item_markdown(
+  db: &Db,
+  access: &Access,
+  item: &Item,
+  max_bytes: usize,
+  too_large_error: &'static str,
+) -> InfuResult<String> {
+  match item.item_type {
+    ItemType::Page if item.arrange_algorithm == Some(ArrangeAlgorithm::Document) => {
+      document_body_markdown(db, access, item, max_bytes, too_large_error)
+    }
+    ItemType::Composite => document_body_markdown(db, access, item, max_bytes, too_large_error),
+    ItemType::Table => {
+      let mut renderer = Renderer::new(db, access);
+      renderer.document_byte_limit = Some((max_bytes, too_large_error));
+      let mut pieces = Pieces::default();
+      renderer.document_table_markdown(item, false, &mut pieces)?;
+      Ok(pieces.render(&HashMap::new()))
+    }
+    _ => Err("Only document pages, composites and tables can be shown as Markdown.".into()),
+  }
 }
 
 /// The group's page, if the chat can read it, and the members it can read, if they are still a group.
@@ -564,8 +624,8 @@ impl ContainerOutline {
     let separator_chars = self.separator.chars().count();
     let mut chunks: Vec<Chunk> = Vec::new();
     for unit in &self.units {
-      let text = unit.pieces.render(counts);
-      for piece in split_text(&text, FRAGMENT_MAX_CHARS) {
+      let (text, tables) = unit.pieces.render_with_table_rows(counts);
+      for piece in split_unit_text(&text, &tables, FRAGMENT_MAX_CHARS) {
         let piece_chars = piece.chars().count();
         let fits = chunks.last().is_some_and(|chunk| chunk.chars + separator_chars + piece_chars <= FRAGMENT_MAX_CHARS);
         if !fits {
@@ -679,19 +739,50 @@ fn excerpt(text: &str, max_chars: usize) -> (String, bool) {
 /// Splits text into pieces of at most `max_chars`, cutting where cut_point says.
 fn split_text(text: &str, max_chars: usize) -> Vec<String> {
   let chars = text.chars().collect::<Vec<_>>();
-  let links = markdown_link_ranges(&chars);
-  let mut pieces = Vec::new();
+  split_ranges(&chars, max_chars).into_iter().map(|(start, end)| chars[start..end].iter().collect()).collect()
+}
+
+/// The character ranges split_text cuts `chars` into, end exclusive, without the whitespace around each cut.
+fn split_ranges(chars: &[char], max_chars: usize) -> Vec<(usize, usize)> {
+  let links = markdown_link_ranges(chars);
+  let mut ranges = Vec::new();
   let mut start = 0;
   while chars.len() - start > max_chars {
-    let cut = cut_point(&chars, &links, start, max_chars);
-    pieces.push(chars[start..cut].iter().collect::<String>().trim_end().to_owned());
+    let cut = cut_point(chars, &links, start, max_chars);
+    let mut end = cut;
+    while end > start && chars[end - 1].is_whitespace() {
+      end -= 1;
+    }
+    ranges.push((start, end));
     start = cut;
     while start < chars.len() && chars[start].is_whitespace() {
       start += 1;
     }
   }
-  pieces.push(chars[start..].iter().collect());
-  pieces
+  ranges.push((start, chars.len()));
+  ranges
+}
+
+/// A unit's text cut as split_text cuts it, where a piece that starts among a document table's rows begins with the
+/// table's header. The budget leaves room for the longest header, but no less than half of it.
+fn split_unit_text(text: &str, tables: &[TableRows], max_chars: usize) -> Vec<String> {
+  if tables.is_empty() || text.chars().count() <= max_chars {
+    return split_text(text, max_chars);
+  }
+  let longest_header = tables.iter().map(|table| table.header.chars().count() + 1).max().unwrap_or(0);
+  let chars = text.chars().collect::<Vec<_>>();
+  let ranges = split_ranges(&chars, max_chars.saturating_sub(longest_header).max(max_chars / 2));
+  ranges
+    .into_iter()
+    .enumerate()
+    .map(|(index, (start, end))| {
+      let piece = chars[start..end].iter().collect::<String>();
+      match tables.iter().find(|table| index > 0 && table.start <= start && start < table.end) {
+        Some(table) => format!("{}\n{piece}", table.header),
+        None => piece,
+      }
+    })
+    .collect()
 }
 
 /// Where the piece of at most `max_chars` starting at `start` ends: the last cut in the second half of the budget
@@ -1021,33 +1112,183 @@ fn note_markdown(text: &str, urls: &[NoteUrl]) -> String {
   result
 }
 
-/// A note as one block of Markdown, as a document page shows it: its heading, list or code formatting, and its links.
+/// A note as one block of Markdown, as a document page shows it: its heading, list or code formatting, bold and
+/// italic, and its links. Nested list items are indented as if each level had a bulleted parent.
 pub(in crate::web::routes::command) fn document_note_markdown(note: &Item) -> String {
-  let text = note.title.as_deref().unwrap_or("");
-  let flags = NoteFlags::from_bits_truncate(note.flags.unwrap_or(0));
-  if flags.contains(NoteFlags::Code) {
-    return format!("```\n{text}\n```");
+  DocumentListColumns::default().note_markdown(note)
+}
+
+/// Where the text of each open list level of a document starts, so that a nested note lines up under its parent's
+/// text. CommonMark nests a line under a list item only when it starts at or past the item's text: two spaces under
+/// `- `, three under `1. `. Indenting by a fixed two spaces made a bullet under a numbered item its sibling. A level
+/// with no list item open, as when the first item of a list is already indented, is taken to be a bullet.
+#[derive(Default)]
+struct DocumentListColumns(Vec<Option<usize>>);
+
+impl DocumentListColumns {
+  fn marker_column(&self, level: usize) -> usize {
+    if level == 0 {
+      return 0;
+    }
+    self.0.get(level - 1).copied().flatten().unwrap_or_else(|| self.marker_column(level - 1) + 2)
   }
-  let indent_level =
-    usize::from(flags.contains(NoteFlags::Indent1)) + 2 * usize::from(flags.contains(NoteFlags::Indent2));
-  let indent = "  ".repeat(indent_level);
-  let marker = if flags.contains(NoteFlags::Heading1) {
-    "# "
-  } else if flags.contains(NoteFlags::Heading2) {
-    "## "
-  } else if flags.contains(NoteFlags::Heading3) {
-    "### "
-  } else if flags.contains(NoteFlags::Heading4) {
-    "#### "
-  } else if flags.contains(NoteFlags::Bullet1) {
-    "- "
-  } else if flags.contains(NoteFlags::Numbered) {
-    "1. "
-  } else {
-    ""
+
+  /// The column of the list item text a note at `level` belongs to, if one is open.
+  fn parent_text_column(&self, level: usize) -> Option<usize> {
+    level.checked_sub(1).and_then(|parent| self.0.get(parent).copied().flatten())
+  }
+
+  /// A block that is not a note, such as a table or divider, ends any list.
+  fn end_lists(&mut self) {
+    self.0.clear();
+  }
+
+  fn note_markdown(&mut self, note: &Item) -> String {
+    let text = note.title.as_deref().unwrap_or("");
+    let flags = NoteFlags::from_bits_truncate(note.flags.unwrap_or(0));
+    let level = usize::from(flags.contains(NoteFlags::Indent1)) + 2 * usize::from(flags.contains(NoteFlags::Indent2));
+    let heading = [
+      (NoteFlags::Heading1, "# "),
+      (NoteFlags::Heading2, "## "),
+      (NoteFlags::Heading3, "### "),
+      (NoteFlags::Heading4, "#### "),
+    ]
+    .into_iter()
+    .find(|(flag, _)| flags.bits() & flag.bits() != 0 && !flags.contains(NoteFlags::Code));
+    if let Some((_, marker)) = heading {
+      self.end_lists();
+      return format!("{marker}{}", note_markdown_with_marks(note));
+    }
+    let list_marker = if flags.contains(NoteFlags::Code) {
+      None
+    } else if flags.contains(NoteFlags::Bullet1) {
+      Some("- ")
+    } else if flags.contains(NoteFlags::Numbered) {
+      Some("1. ")
+    } else {
+      None
+    };
+    if let Some(marker) = list_marker {
+      let column = self.marker_column(level);
+      self.0.truncate(level);
+      self.0.resize(level, None);
+      self.0.push(Some(column + marker.len()));
+      return format!("{}{marker}{}", " ".repeat(column), note_markdown_with_marks(note));
+    }
+    // A paragraph or code block nested under an open list item belongs to it. Anywhere else its indent is dropped:
+    // four spaces would make a paragraph a code block.
+    let indent = match self.parent_text_column(level) {
+      Some(column) => {
+        self.0.truncate(level);
+        " ".repeat(column)
+      }
+      None => {
+        self.end_lists();
+        String::new()
+      }
+    };
+    if flags.contains(NoteFlags::Code) {
+      let longest_run = text.split(|ch| ch != '`').map(str::len).max().unwrap_or(0);
+      let fence = "`".repeat(longest_run.max(2) + 1);
+      let body = text.lines().map(|line| if line.is_empty() { String::new() } else { format!("{indent}{line}") });
+      return format!("{indent}{fence}\n{}\n{indent}{fence}", body.collect::<Vec<_>>().join("\n"));
+    }
+    format!("{indent}{}", note_markdown_with_marks(note))
+  }
+}
+
+/// A note's text with its bold and italic marks and its links as Markdown. Offsets are JavaScript UTF-16 indices.
+/// Marks are trimmed of the whitespace at their ends, since `**bold **` is not bold in CommonMark. Bold is opened
+/// outside italic, and both are closed and reopened where a link starts or ends, so they nest properly.
+fn note_markdown_with_marks(note: &Item) -> String {
+  let text = note.title.as_deref().unwrap_or("");
+  let marks = note.inline_marks.as_deref().unwrap_or(&[]);
+  if marks.is_empty() {
+    return note_markdown(text, note_urls(note));
+  }
+  let chars = text.chars().collect::<Vec<_>>();
+  let mut offsets = Vec::with_capacity(chars.len() + 1);
+  let mut offset = 0i64;
+  for ch in &chars {
+    offsets.push(offset);
+    offset += ch.len_utf16() as i64;
+  }
+  offsets.push(offset);
+  let index_at = |utf16: i64| offsets.partition_point(|offset| *offset < utf16);
+
+  let mut char_marks = vec![0i64; chars.len()];
+  for mark in marks.chunks_exact(3) {
+    let (mut start, mut end) = (index_at(mark[0]), index_at(mark[1]).min(chars.len()));
+    while start < end && chars[start].is_whitespace() {
+      start += 1;
+    }
+    while end > start && chars[end - 1].is_whitespace() {
+      end -= 1;
+    }
+    for flags in &mut char_marks[start..end] {
+      *flags |= mark[2] & (NOTE_INLINE_MARK_BOLD | NOTE_INLINE_MARK_ITALIC);
+    }
+  }
+
+  // The link each character is in, chosen as note_markdown chooses them.
+  let mut spans =
+    note_urls(note).iter().filter(|url| url.end > url.start && !url.url.trim().is_empty()).collect::<Vec<_>>();
+  spans.sort_by_key(|url| (url.start, url.end));
+  let mut char_links: Vec<Option<usize>> = vec![None; chars.len()];
+  let (mut next, mut open) = (0, None::<usize>);
+  for (index, position) in offsets[..chars.len()].iter().enumerate() {
+    if open.is_some_and(|span| *position >= spans[span].end) {
+      open = None;
+    }
+    if open.is_none() {
+      while next < spans.len() && spans[next].end <= *position {
+        next += 1;
+      }
+      if next < spans.len() && spans[next].start <= *position {
+        open = Some(next);
+        next += 1;
+      }
+    }
+    char_links[index] = open;
+  }
+
+  let delimiter = |flag: i64| if flag == NOTE_INLINE_MARK_BOLD { "**" } else { "*" };
+  let mut result = String::with_capacity(text.len() + 16);
+  let mut open_marks: Vec<i64> = Vec::new();
+  let mut open_link: Option<usize> = None;
+  let close_marks_from = |result: &mut String, open_marks: &mut Vec<i64>, from: usize| {
+    while open_marks.len() > from {
+      result.push_str(delimiter(open_marks.pop().unwrap()));
+    }
   };
-  let indent = if marker.starts_with('#') { "" } else { indent.as_str() };
-  format!("{indent}{marker}{}", note_markdown(text, note_urls(note)))
+  for (index, ch) in chars.iter().enumerate() {
+    let link = char_links[index];
+    if link != open_link {
+      close_marks_from(&mut result, &mut open_marks, 0);
+      if let Some(span) = open_link {
+        result.push_str(&format!("]({})", spans[span].url.trim()));
+      }
+      if link.is_some() {
+        result.push('[');
+      }
+      open_link = link;
+    }
+    let wanted = char_marks[index];
+    let keep = open_marks.iter().take_while(|flag| wanted & **flag != 0).count();
+    close_marks_from(&mut result, &mut open_marks, keep);
+    for flag in [NOTE_INLINE_MARK_BOLD, NOTE_INLINE_MARK_ITALIC] {
+      if wanted & flag != 0 && !open_marks.contains(&flag) {
+        result.push_str(delimiter(flag));
+        open_marks.push(flag);
+      }
+    }
+    result.push(*ch);
+  }
+  close_marks_from(&mut result, &mut open_marks, 0);
+  if let Some(span) = open_link {
+    result.push_str(&format!("]({})", spans[span].url.trim()));
+  }
+  result
 }
 
 fn note_urls(note: &Item) -> &[NoteUrl] {
@@ -1143,6 +1384,10 @@ impl Layout {
   fn of(container: &Item) -> Layout {
     if is_tabular(container) {
       return Layout::Table;
+    }
+    // A composite is a stack of notes, shown as a document page shows its children.
+    if container.item_type == ItemType::Composite {
+      return Layout::Document;
     }
     match container.arrange_algorithm.filter(|_| container.item_type == ItemType::Page) {
       Some(ArrangeAlgorithm::Document) => Layout::Document,
@@ -1297,8 +1542,11 @@ struct Renderer<'a, 'b> {
   untold_item_ids: Vec<Uid>,
   /// Labels search results: pages and tables give their fragment counts, rather than their items or rows.
   search_labels: bool,
-  /// Full Markdown exports include table cells. Tool fragments keep a link to the table instead.
-  document_byte_limit: Option<usize>,
+  /// The most bytes a whole-document Markdown render may have, and the error given past it. Tool fragments have no
+  /// limit: they are bounded by MAX_PLACEMENTS and cut into fragments.
+  document_byte_limit: Option<(usize, &'static str)>,
+  /// Where the text of each open list level starts in a document, for the notes nested under it.
+  document_list: DocumentListColumns,
   /// Pages and tables whose fragment counts the labels need.
   container_item_ids: HashSet<Uid>,
   /// A search's stemmed words: a result's attachments are shown only when their titles hold one.
@@ -1318,6 +1566,7 @@ impl<'a, 'b> Renderer<'a, 'b> {
       untold_item_ids: Vec::new(),
       search_labels: false,
       document_byte_limit: None,
+      document_list: DocumentListColumns::default(),
       container_item_ids: HashSet::new(),
       query_terms: Vec::new(),
       placements: 0,
@@ -1336,10 +1585,10 @@ impl<'a, 'b> Renderer<'a, 'b> {
   }
 
   fn check_document_bytes(&self, bytes: usize) -> InfuResult<()> {
-    if self.document_byte_limit.is_some_and(|limit| bytes > limit) {
-      return Err("Skill instructions exceed the 1 MB per-message limit.".into());
+    match self.document_byte_limit {
+      Some((limit, error)) if bytes > limit => Err(error.into()),
+      _ => Ok(()),
     }
-    Ok(())
   }
 
   /// Readable children in the order the container displays them.
@@ -1409,6 +1658,7 @@ impl<'a, 'b> Renderer<'a, 'b> {
         Entry::Group(group_id, members) => {
           next_item += members.len();
           let bullet = if matches!(layout, Layout::Lines | Layout::Calendar | Layout::Spatial) { "- " } else { "" };
+          self.document_list.end_lists();
           pieces.text(&format!("{bullet}{} (group, {})", group_link(&group_id), count_label(members.len(), "item")));
           for member in members {
             pieces.text(if layout == Layout::Document { "\n\n" } else { "\n" });
@@ -1588,8 +1838,11 @@ impl<'a, 'b> Renderer<'a, 'b> {
       pieces.text("(unavailable link)");
       return Ok(());
     };
+    if !matches!(content.item_type, ItemType::Note | ItemType::Composite) {
+      self.document_list.end_lists();
+    }
     match content.item_type {
-      ItemType::Note => pieces.text(&document_note_markdown(content)),
+      ItemType::Note => pieces.text(&self.document_list.note_markdown(content)),
       ItemType::Divider => pieces.text("---"),
       ItemType::Composite if self.active.insert(content.id.clone()) => {
         for (index, member) in self.children(content)?.into_iter().enumerate() {
@@ -1600,9 +1853,10 @@ impl<'a, 'b> Renderer<'a, 'b> {
         }
         self.active.remove(&content.id);
       }
-      _ if self.document_byte_limit.is_some() && is_tabular(content) => {
-        self.document_table_markdown(content, pieces)?;
-      }
+      // A table is always written out whole, however long: tables in documents range from a few rows to thousands,
+      // and every rule tried for when to give a link instead had exceptions. A long one is cut into fragments with
+      // its header repeated.
+      ItemType::Table => self.document_table_markdown(content, true, pieces)?,
       _ => self.label(content, pieces)?,
     }
     if let Some(Piece::Text(text)) = pieces.0.last() {
@@ -1611,26 +1865,37 @@ impl<'a, 'b> Renderer<'a, 'b> {
     Ok(())
   }
 
-  fn document_table_markdown(&mut self, table: &'a Item, pieces: &mut Pieces) -> InfuResult<()> {
+  /// A table as a GFM table, with a header row even when the table hides it, since GFM requires one. With `title`, a
+  /// title the table shows comes first, in bold.
+  fn document_table_markdown(&mut self, table: &'a Item, title: bool, pieces: &mut Pieces) -> InfuResult<()> {
     let columns = table.table_columns.as_deref().unwrap_or(&[]);
     let visible = table.number_of_visible_columns.map_or(columns.len(), |count| count.max(0) as usize);
     let columns = &columns[..visible.min(columns.len())];
     if columns.is_empty() {
       return self.label(table, pieces);
     }
+    let table_title = table.title.as_deref().map(single_line).filter(|title| !title.is_empty());
+    let shows_title = !TableFlags::from_bits_truncate(table.flags.unwrap_or(0)).contains(TableFlags::HideTitle);
+    if let Some(table_title) = table_title.filter(|_| title && shows_title) {
+      pieces.text(&format!("**{table_title}**\n\n"));
+    }
     let markdown_row = |cells: Vec<String>| format!("| {} |", cells.join(" | "));
-    pieces.text(&markdown_row(columns.iter().map(|column| escape_cell(&single_line(&column.name))).collect()));
-    pieces.text("\n");
-    pieces.text(&markdown_row(
-      columns
-        .iter()
-        .map(|column| match column.align.map(|align| align.as_str()) {
-          Some("center") => ":---:".to_owned(),
-          Some("right") => "---:".to_owned(),
-          _ => "---".to_owned(),
-        })
-        .collect(),
-    ));
+    let header = format!(
+      "{}\n{}",
+      markdown_row(columns.iter().map(|column| escape_cell(&single_line(&column.name))).collect()),
+      markdown_row(
+        columns
+          .iter()
+          .map(|column| match column.align.map(|align| align.as_str()) {
+            Some("center") => ":---:".to_owned(),
+            Some("right") => "---:".to_owned(),
+            _ => "---".to_owned(),
+          })
+          .collect(),
+      )
+    );
+    pieces.text(&header);
+    pieces.0.push(Piece::TableRowsStart(header));
     for row in self.children(table)? {
       self.visit(row)?;
       let mut cells = vec![self.document_table_cell(row)];
@@ -1647,6 +1912,7 @@ impl<'a, 'b> Renderer<'a, 'b> {
         self.check_document_bytes(text.len())?;
       }
     }
+    pieces.0.push(Piece::TableRowsEnd);
     Ok(())
   }
 
@@ -1654,7 +1920,7 @@ impl<'a, 'b> Renderer<'a, 'b> {
     let Some(item) = self.access.content(self.db, placement) else { return String::new() };
     let text = match item.item_type {
       ItemType::Placeholder => return String::new(),
-      ItemType::Note => note_markdown(item.title.as_deref().unwrap_or(""), note_urls(item)),
+      ItemType::Note => note_markdown_with_marks(item),
       _ => item_link(item),
     };
     escape_cell(&text.replace('\n', "<br>"))
@@ -2241,6 +2507,130 @@ mod tests {
   }
 
   #[tokio::test]
+  async fn document_lists_nest_under_their_parents_text_and_code_fences_outrun_backticks() {
+    let mut t = TestDb::new().await;
+    let home = t.home_id.clone();
+    let document = t.arranged_page(&home, "Doc", ArrangeAlgorithm::Document, "").await;
+    let level = |flags: NoteFlags, level: i64| {
+      let indent = match level {
+        1 => NoteFlags::Indent1.bits(),
+        2 => NoteFlags::Indent2.bits(),
+        3 => (NoteFlags::Indent1 | NoteFlags::Indent2).bits(),
+        _ => 0,
+      };
+      Some(flags.bits() | indent)
+    };
+    t.note_with(&document, "first", |item| item.flags = level(NoteFlags::Numbered, 0)).await;
+    t.note_with(&document, "under it", |item| item.flags = level(NoteFlags::Bullet1, 1)).await;
+    t.note_with(&document, "deeper", |item| item.flags = level(NoteFlags::Numbered, 2)).await;
+    t.note_with(&document, "said under deeper", |item| item.flags = level(NoteFlags::None, 3)).await;
+    t.note_with(&document, "a ``` b", |item| item.flags = level(NoteFlags::Code, 1)).await;
+    t.note_with(&document, "Heading", |item| item.flags = level(NoteFlags::Heading2, 0)).await;
+    t.note_with(&document, "orphan paragraph", |item| item.flags = level(NoteFlags::None, 2)).await;
+
+    let texts = t.texts(&document);
+    assert_eq!(
+      body(&texts[0]),
+      "1. first\n\n   - under it\n\n     1. deeper\n\n        said under deeper\n\n   ````\n   a ``` b\n   ````\n\n\
+       ## Heading\n\norphan paragraph"
+    );
+  }
+
+  #[tokio::test]
+  async fn document_notes_keep_bold_and_italic_nested_with_their_links() {
+    let mut t = TestDb::new().await;
+    let home = t.home_id.clone();
+    let document = t.arranged_page(&home, "Doc", ArrangeAlgorithm::Document, "").await;
+    // "bold " ends in a space, which is moved outside the mark; "both" is bold and italic; the link covers "link it"
+    // and the italic "it here" crosses its end.
+    t.note_with(&document, "bold both plain link it here", |item| {
+      item.inline_marks = Some(vec![0, 5, 1, 5, 9, 3, 21, 28, 2]);
+      item.urls = Some(vec![NoteUrl { start: 16, end: 23, url: "https://example.com".to_owned() }]);
+    })
+    .await;
+
+    let texts = t.texts(&document);
+    assert_eq!(body(&texts[0]), "**bold** ***both*** plain [link *it*](https://example.com)* here*");
+  }
+
+  #[tokio::test]
+  async fn document_tables_are_written_out_whole_and_repeat_their_header_when_split() {
+    let mut t = TestDb::new().await;
+    let home = t.home_id.clone();
+    let document = t.arranged_page(&home, "Doc", ArrangeAlgorithm::Document, "").await;
+    t.note(&document, "Intro", RelationshipToParent::Child).await;
+    let small = t.table(&document, "Prices", &["Item", "Cost"]).await;
+    let row = t.note_with(&small, "Tea", |item| item.inline_marks = Some(vec![0, 3, 1])).await;
+    t.note(&row, "a|b", RelationshipToParent::Attachment).await;
+    let password = t
+      .non_note(&document, "", |item| {
+        item.item_type = ItemType::Password;
+        item.title = None;
+        item.text = Some("hunter2".to_owned());
+      })
+      .await;
+    let large = t.table(&document, "Log", &["When", "What"]).await;
+    let mut item = t.db.item.get(&large).unwrap().clone();
+    item.flags = Some(TableFlags::HideTitle.bits());
+    t.db.item.update(&item).await.unwrap();
+    for index in 0..150 {
+      let row = t.note(&large, &format!("2026-01-{:02} {index:03}", index % 28 + 1), RelationshipToParent::Child).await;
+      t.note(&row, "an entry long enough to need a few fragments", RelationshipToParent::Attachment).await;
+    }
+
+    let texts = t.texts(&document);
+    let header = "| When | What |\n| --- | --- |";
+    assert!(
+      body(&texts[0]).starts_with(&format!(
+        "Intro\n\n**Prices**\n\n| Item | Cost |\n| --- | --- |\n| **Tea** | a\\|b |\n\n{header}\n"
+      )),
+      "{}",
+      texts[0]
+    );
+    // Passwords are never read into chats or exports, not even as a link.
+    assert!(texts.len() >= 3 && !texts.iter().any(|text| text.contains("hunter2") || text.contains(password.as_str())));
+    assert!(!texts.iter().any(|text| text.contains("**Log**")), "a hidden table title is left out");
+    let mut rows = Vec::new();
+    for text in &texts[1..] {
+      // Each fragment after the first starts among the rows, so it repeats the header.
+      assert!(body(text).starts_with(&format!("{header}\n| 2026-")), "{text}");
+      assert!(body(text).chars().count() <= FRAGMENT_MAX_CHARS, "{text}");
+    }
+    for text in &texts {
+      rows.extend(body(text).lines().filter(|line| line.starts_with("| 2026-")).map(str::to_owned));
+    }
+    assert_eq!(rows.len(), 150);
+    assert!(rows.iter().enumerate().all(|(index, row)| row.contains(&format!(" {index:03} |"))));
+
+    // A chat attachment and an export hold the same table, whole.
+    let user_id = t.user_id.clone();
+    let access = Access { user_id: &user_id, scope: None };
+    let exported = item_markdown(&t.db, &access, t.db.item.get(&document).unwrap(), 1 << 20, "too large").unwrap();
+    assert_eq!(exported.matches("| 2026-").count(), 150);
+    assert_eq!(exported.matches(header).count(), 1);
+    let table_alone = item_markdown(&t.db, &access, t.db.item.get(&small).unwrap(), 1 << 20, "too large").unwrap();
+    assert_eq!(table_alone, "| Item | Cost |\n| --- | --- |\n| **Tea** | a\\|b |");
+    assert_eq!(item_markdown(&t.db, &access, t.db.item.get(&document).unwrap(), 100, "too large").unwrap_err().message(), "too large");
+    assert!(item_markdown(&t.db, &access, t.db.item.get(&home).unwrap(), 1 << 20, "too large").is_err());
+    let db = Arc::new(tokio::sync::Mutex::new(t.db));
+    let (whole, _) = whole_container(&db, &access, &document).await.unwrap();
+    assert_eq!(whole.matches("| 2026-").count(), 150);
+  }
+
+  #[tokio::test]
+  async fn a_composite_is_exported_as_its_notes() {
+    let mut t = TestDb::new().await;
+    let home = t.home_id.clone();
+    let composite = t.composite(&home).await;
+    t.note_with(&composite, "Steps", |item| item.flags = Some(NoteFlags::Heading3.bits())).await;
+    t.note_with(&composite, "one", |item| item.flags = Some(NoteFlags::Bullet1.bits())).await;
+    let user_id = t.user_id.clone();
+    let access = Access { user_id: &user_id, scope: None };
+    let exported = item_markdown(&t.db, &access, t.db.item.get(&composite).unwrap(), 1 << 20, "too large").unwrap();
+    assert_eq!(exported, "### Steps\n\n- one");
+  }
+
+  #[tokio::test]
   async fn spatial_children_start_with_their_position_and_size() {
     let mut t = TestDb::new().await;
     let home = t.home_id.clone();
@@ -2592,8 +2982,10 @@ mod tests {
     let text = t.texts(&page).join("\n");
     assert_eq!(text.matches("member").count(), 1);
     assert!(text.contains(&format!("\n  - [member](infumap://{member})\n")), "a member is left plain: {text}");
+    // Read on its own, a composite is laid out as a document: its notes are their Markdown.
     let read_alone = t.texts(&composite).join("\n");
-    assert!(read_alone.contains(&format!("\n- [member](infumap://{member}) (note)\n")), "{read_alone}");
+    assert!(read_alone.contains("\nmember\n\n"), "{read_alone}");
+    assert!(read_alone.ends_with(&format!("[composite](infumap://{composite}) (composite, 2 items, shown above)")));
     assert!(
       text.contains(&format!("\n  - [composite](infumap://{composite}) (composite, 2 items, shown above)")),
       "{text}"

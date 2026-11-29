@@ -6,6 +6,7 @@ use chat::{Access, document_body_markdown, readable_children_in_display_order};
 
 pub(super) const MAX_SKILLS_PER_MESSAGE: usize = 10;
 const MAX_SKILL_BYTES_PER_MESSAGE: usize = 1024 * 1024;
+const SKILL_TOO_LARGE: &str = "Skill instructions exceed the 1 MB per-message limit.";
 
 #[derive(Serialize)]
 pub(super) struct SkillSummary {
@@ -64,7 +65,7 @@ pub(super) fn read_skills(db: &Db, user_id: &Uid, ids: &[Uid]) -> InfuResult<Vec
       let unavailable = "A selected skill is unavailable. Remove it or choose it again from Skills.";
       let item = db.item.get(id).map_err(|_| unavailable)?;
       let name = skill_name(user_id, &page_id, item).ok_or(unavailable)?;
-      let text = document_body_markdown(db, &access, item, remaining)?;
+      let text = document_body_markdown(db, &access, item, remaining, SKILL_TOO_LARGE)?;
       if text.is_empty() {
         return Err(format!("Skill '{name}' has no instructions.").into());
       }

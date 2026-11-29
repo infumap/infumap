@@ -19,11 +19,12 @@
 import { Component, Show } from "solid-js";
 import { ClickState } from "../../../input/state";
 import { collectionTogglePageMaybe } from "../../../items/collection";
+import { itemHasMarkdownExport } from "../../../items/markdown-export";
 import { pageCompositeConversionEligibility } from "../../../items/page-composite-conversion";
 import { pageTableConversionEligibility } from "../../../items/page-table-conversion";
 import { useStore } from "../../../store/StoreProvider";
 import { ToolbarPopupType } from "../../../store/StoreProvider_Overlay";
-import { getToolbarFocusPathMaybe, toolbarFocusIsCurrentPage } from "../toolbarFocus";
+import { getToolbarFocusItem, getToolbarFocusPathMaybe, toolbarFocusIsCurrentPage } from "../toolbarFocus";
 import { toolbarPopupTopPx } from "../toolbarPopupStyle";
 
 export const Toolbar_MoreActions: Component = () => {
@@ -62,7 +63,8 @@ export const Toolbar_MoreActions: Component = () => {
   };
 
   return (
-    <Show when={canConvert() || canToggleCollection() || toolbarFocusIsCurrentPage(store)}>
+    <Show when={canConvert() || canToggleCollection() || itemHasMarkdownExport(store, getToolbarFocusItem(store)) ||
+      toolbarFocusIsCurrentPage(store)}>
       <button ref={button} type="button" title="More actions" aria-label="More actions"
         aria-expanded={store.overlay.toolbarPopupInfoMaybe.get()?.type == ToolbarPopupType.MoreActions}
         class={`inline-block ml-[3px] font-bold rounded-control w-[21px] h-[21px] text-center cursor-pointer text-[14px] relative text-neutral-800 ` +

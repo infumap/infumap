@@ -609,6 +609,7 @@ const COMMAND_LOAD_CHAT_ATTACHMENT = "load-chat-attachment";
 const COMMAND_PREPARE_CHAT_ITEM_ATTACHMENT = "prepare-chat-item-attachment";
 const COMMAND_ENSURE_QUERY_ENTRY = "ensure-query-entry";
 const COMMAND_GET_BACKLINKS = "get-backlinks";
+const COMMAND_GET_ITEM_MARKDOWN = "get-item-markdown";
 const COMMAND_LINK_TARGET_CANDIDATES = "link-target-candidates";
 const COMMAND_CHAT = "chat";
 const COMMAND_EMPTY_TRASH = "empty-trash";
@@ -675,6 +676,9 @@ function getCommandDescription(command: string, payload: any): { description: st
       break;
     case COMMAND_GET_BACKLINKS:
       description = "Loading links";
+      break;
+    case COMMAND_GET_ITEM_MARKDOWN:
+      description = "Rendering Markdown";
       break;
     case COMMAND_LINK_TARGET_CANDIDATES:
       description = "Finding link targets";
@@ -1529,6 +1533,14 @@ export const server = {
   /** The user's links and notes that refer to an item they own. Local items only: backlinks are not tracked across servers. */
   getBacklinks: async (itemId: Uid): Promise<GetBacklinksResponse> => {
     return constructCommandPromise(null, COMMAND_GET_BACKLINKS, { itemId }, null);
+  },
+
+  /**
+   * A document page, composite or table as Markdown, with its title for a file name. Links to items are infumap://
+   * links.
+   */
+  getItemMarkdown: async (itemId: Uid): Promise<{ title: string, markdown: string }> => {
+    return constructCommandPromise(null, COMMAND_GET_ITEM_MARKDOWN, { itemId }, null);
   },
 
   /**
