@@ -593,6 +593,11 @@ export async function mouseDownHandler(store: StoreContextModel, buttonNumber: n
           editingItemType == ItemType.Table ||
           editingItemType == ItemType.Composite ||
           editingPageIsEmbeddedInteractive);
+      // Ending the edit focuses the current page (or the popup), so this is applied after it. Read before the commit,
+      // while the scene still has the edited item.
+      const rightClickFocusPagePath = focusRootPageOnRightClick && store.history.currentPopupSpec() == null
+        ? titledPagePathContainingItem(store, editingItemPath)
+        : null;
 
       if (!editingDomEl) {
         // The session retains captured input even if rearrangement removed the DOM.
@@ -603,6 +608,7 @@ export async function mouseDownHandler(store: StoreContextModel, buttonNumber: n
         if (buttonNumber != MOUSE_LEFT && !focusRootPageOnRightClick) {
           store.history.setFocus(editingItemPath);
         }
+        if (rightClickFocusPagePath != null) { store.history.setFocus(rightClickFocusPagePath); }
 
         arrangeNow(store, "mouse-down-end-text-edit-missing-dom");
         if (buttonNumber != MOUSE_LEFT) { return defaultResult; }
@@ -622,6 +628,7 @@ export async function mouseDownHandler(store: StoreContextModel, buttonNumber: n
         else if (buttonNumber != MOUSE_LEFT && editingItemType != ItemType.Page && !focusRootPageOnRightClick) {
           store.history.setFocus(editingItemPath);
         }
+        if (rightClickFocusPagePath != null) { store.history.setFocus(rightClickFocusPagePath); }
         arrangeNow(store, "mouse-down-end-text-edit");
         if (buttonNumber != MOUSE_LEFT) { return defaultResult; } // finished handling in the case of right click.
         if (leftClickShouldOnlyFocusPopupPageAfterTextEdit()) {
@@ -675,18 +682,18 @@ export async function mouseDownHandler(store: StoreContextModel, buttonNumber: n
       arrangeNow(store, "mouse-right-focus-query-from-chat");
       return defaultResult;
     }
-    const currentPagePath = store.history.currentPagePath();
+    const focusPagePath = titledPagePathContainingItem(store, focusPath);
     const focusVe = VesCache.current.readNode(focusPath);
     const shouldClearEmbeddedInteractiveFocus =
       isPage(focusItem) &&
       ((!!focusVe && !!(focusVe.flags & VisualElementFlags.EmbeddedInteractiveRoot)) ||
         pageUsesEmbeddedInteractiveMode(asPageItem(focusItem))) &&
-      currentPagePath != null &&
-      focusPath !== currentPagePath;
+      focusPagePath != null &&
+      focusPath !== focusPagePath;
 
     if (isNote(focusItem) || isFile(focusItem) || isText(focusItem) || isTable(focusItem) || isPassword(focusItem) ||
         shouldClearEmbeddedInteractiveFocus) {
-      store.history.setFocus(store.history.currentPagePath()!);
+      store.history.setFocus(focusPagePath);
       arrangeNow(store, "mouse-right-clear-item-focus");
       return defaultResult;
     }
@@ -1063,6 +1070,23 @@ function calcStartTableAttachmentsItemMaybe(activeItem: Item): AttachmentsItem |
 
 
 /**
+ * The page right click moves the focus out to from an item (or its text edit) when no popup is open: the innermost
+ * page shown full height, with its title at the top, that contains the item. That's the current page, unless the item
+ * is in the page selected in a list page, which is a page of its own: focus then steps out to that, one level, rather
+ * than to the list page, two. The pages after it are left one at a time, by the step through topTitledPages below.
+ */
+function titledPagePathContainingItem(store: StoreContextModel, itemPath: VisualElementPath): VisualElementPath {
+  const titledPagePaths = store.topTitledPages.get();
+  let ve = VesCache.current.readNode(itemPath);
+  while (ve?.parentPath != null) {
+    if (titledPagePaths.includes(ve.parentPath)) { return ve.parentPath; }
+    ve = VesCache.current.readNode(ve.parentPath);
+  }
+  return store.history.currentPagePath()!;
+}
+
+
+/**
  * If focus is on an item inside the open popup, the path right click or Escape should move focus to: the innermost page
  * containing the item, which is the popup itself unless pages are nested inside it. Null if focus is not inside a popup.
  */
@@ -1236,7 +1260,7 @@ export async function mouseRightDownHandler(store: StoreContextModel) {
     return;
   }
 
-  // If an item inside a table is focused, right click should return focus to the root page.
+  // If an item inside a table is focused, right click should return focus to the page containing the table.
   // Otherwise, move focus one level up before navigating.
   const currentFocusPath = store.history.getFocusPath();
   const currentFocusVe = VesCache.current.readNode(currentFocusPath);
@@ -1244,9 +1268,9 @@ export async function mouseRightDownHandler(store: StoreContextModel) {
     const focusVe = currentFocusVe;
     if (!veFlagIsRoot(focusVe.flags)) {
       if (VeFns.isInTable(focusVe)) {
-        const currentPagePath = store.history.currentPagePath();
-        if (currentPagePath && currentPagePath !== currentFocusPath) {
-          store.history.setFocus(currentPagePath);
+        const focusPagePath = titledPagePathContainingItem(store, currentFocusPath);
+        if (focusPagePath && focusPagePath !== currentFocusPath) {
+          store.history.setFocus(focusPagePath);
           arrangeNow(store, "mouse-right-focus-root-page-from-table-item");
           return;
         }
