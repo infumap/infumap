@@ -554,10 +554,10 @@ pub(in crate::web::routes::command) fn document_body_markdown(
   Ok(body)
 }
 
-/// An item as Markdown to copy or download: a document page's body or a composite's members, as a document page shows
-/// them, or a table. The title is left out: it names the file, and a page opened from a Markdown file takes its title
-/// from the file name, so a title heading would be repeated on each round trip. Links are infumap:// links, which the
-/// client turns into web addresses.
+/// An item as Markdown to view, copy or download: a document page's body or a composite's members, as a document page
+/// shows them, or a table. The title is left out: it names the file, and a page opened from a Markdown file takes its
+/// title from the file name, so a title heading would be repeated on each round trip. Links are infumap:// links, which
+/// the route serving it turns into web addresses.
 pub(in crate::web::routes::command) fn item_markdown(
   db: &Db,
   access: &Access,

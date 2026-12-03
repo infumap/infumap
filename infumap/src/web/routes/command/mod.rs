@@ -102,6 +102,7 @@ pub use chat::{
   serve_chat_persist_route, serve_chat_resume_route, serve_chat_stream_route, serve_chat_title_route,
   serve_chat_tool_approval_route, serve_chat_tool_route, serve_research_start_route,
 };
+pub(crate) use item_markdown::serve_item_markdown_file;
 pub use item_ops::add_item_for_user;
 
 // Uploads are sent as base64 inside JSON. 256 MiB request limit supports roughly
@@ -264,7 +265,6 @@ pub async fn serve_command_route(
       chat::handle_ensure_query_entry(db, object_store.clone(), &request.json_data, &session_maybe).await
     }
     "get-backlinks" => backlinks::handle_get_backlinks(db, &request.json_data, &session_maybe).await,
-    "get-item-markdown" => item_markdown::handle_get_item_markdown(db, &request.json_data, &session_maybe).await,
     "link-target-candidates" => {
       link_targets::handle_link_target_candidates(db, &request.json_data, &session_maybe).await
     }

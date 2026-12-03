@@ -14,50 +14,139 @@
 // You should have received a copy of the GNU Affero General Public License
 // along with this program.  If not, see <https://www.gnu.org/licenses/>.
 
-//! An item as Markdown, for the user to copy or download: a document page, a composite or a table.
+//! An item as Markdown, for the user to view, copy or download: a document page, a composite or a table.
+
+use hyper::header::HOST;
 
 use super::chat::{Access, item_markdown};
 use super::*;
+use crate::web::serve::{full_body, internal_server_error_response, not_found_response};
 
 /// Far more than a document needs, but the response is held in memory whole, on the server and in the browser.
 const ITEM_MARKDOWN_MAX_BYTES: usize = 16 * 1024 * 1024;
 const ITEM_MARKDOWN_TOO_LARGE: &str = "The Markdown would be larger than 16 MB.";
 
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-struct GetItemMarkdownRequest {
-  item_id: Uid,
-}
-
-#[derive(Serialize)]
-struct GetItemMarkdownResponse {
-  title: String,
-  markdown: String,
-}
-
-pub(super) async fn handle_get_item_markdown(
+/// `/files/<id>/markdown`: the item's Markdown as text the browser shows in a tab. It is a URL rather than a command
+/// so the tab can be reloaded to see changes, and so the browser's Save names the file after the item (from
+/// Content-Disposition), where a page made from a blob URL would be saved under a random name.
+pub(crate) async fn serve_item_markdown_file(
   db: &Arc<tokio::sync::Mutex<Db>>,
-  json_data: &str,
-  session_maybe: &Option<Session>,
-) -> InfuResult<Option<String>> {
-  let session = session_maybe.as_ref().ok_or("Session is required to get an item as Markdown.")?;
-  let response = get_item_markdown_json(&*db.lock().await, &session.user_id, json_data)?;
-  debug!("Executed 'get-item-markdown' command for user '{}'.", session.user_id);
-  Ok(Some(response))
+  session_user_id_maybe: &Option<String>,
+  uid: &str,
+  req: &Request<hyper::body::Incoming>,
+) -> Response<BoxBody<Bytes, hyper::Error>> {
+  let Some(user_id) = session_user_id_maybe else {
+    return not_found_response();
+  };
+  let rendered = {
+    let db = db.lock().await;
+    let access = Access { user_id, scope: None };
+    let Some(item) = db.item.get(&uid.to_owned()).ok().filter(|item| access.can_read(&db, item)) else {
+      return not_found_response();
+    };
+    let Some(item) = access.content(&db, item) else {
+      return not_found_response();
+    };
+    let renderable = match item.item_type {
+      ItemType::Page => item.arrange_algorithm == Some(ArrangeAlgorithm::Document),
+      ItemType::Composite | ItemType::Table => true,
+      _ => false,
+    };
+    if !renderable {
+      return not_found_response();
+    }
+    let fallback = if item.item_type == ItemType::Composite { "composite" } else { "untitled" };
+    item_markdown(&db, &access, item, ITEM_MARKDOWN_MAX_BYTES, ITEM_MARKDOWN_TOO_LARGE)
+      .map(|markdown| (markdown_file_name(item.title.as_deref().unwrap_or(""), fallback), markdown))
+  };
+  let (file_name, markdown) = match rendered {
+    Ok(rendered) => rendered,
+    Err(e) => return internal_server_error_response(&format!("Could not render item '{uid}' as Markdown: {e}")),
+  };
+  debug!("Served item '{}' as Markdown for user '{}'.", uid, user_id);
+  let markdown = match request_origin(req) {
+    Some(origin) => with_web_links(&markdown, &origin),
+    None => markdown,
+  };
+  // text/plain, not text/markdown: browsers offer to download text/markdown instead of showing it.
+  Response::builder()
+    .header(hyper::header::CONTENT_TYPE, "text/plain; charset=utf-8")
+    .header("Content-Disposition", super::super::files::content_disposition_header(&file_name, true))
+    .header("X-Content-Type-Options", "nosniff")
+    .header(hyper::header::CACHE_CONTROL, "no-store")
+    .body(full_body(markdown))
+    .unwrap()
 }
 
-fn get_item_markdown_json(db: &Db, user_id: &Uid, json_data: &str) -> InfuResult<String> {
-  let request: GetItemMarkdownRequest =
-    serde_json::from_str(json_data).map_err(|e| format!("could not parse json_data {json_data}: {e}"))?;
-  let access = Access { user_id, scope: None };
-  let item = db
-    .item
-    .get(&request.item_id)
-    .ok()
-    .filter(|item| access.can_read(db, item))
-    .and_then(|item| access.content(db, item))
-    .ok_or("Item was not found.")?;
-  let markdown = item_markdown(db, &access, item, ITEM_MARKDOWN_MAX_BYTES, ITEM_MARKDOWN_TOO_LARGE)?;
-  let response = GetItemMarkdownResponse { title: item.title.clone().unwrap_or_default(), markdown };
-  Ok(serde_json::to_string(&response)?)
+/// The origin the browser used to reach the server. The server does not terminate TLS, so without a proxy saying
+/// otherwise the request came over http. Host is trusted as the public host because sessions already depend on it:
+/// a request whose Origin does not match Host is treated as cross-origin and its session cookie ignored.
+fn request_origin(req: &Request<hyper::body::Incoming>) -> Option<String> {
+  let host = req.headers().get(HOST).and_then(|v| v.to_str().ok())?;
+  let scheme = req
+    .headers()
+    .get("x-forwarded-proto")
+    .and_then(|v| v.to_str().ok())
+    .and_then(|v| v.split(',').next())
+    .map(|v| v.trim().to_ascii_lowercase())
+    .filter(|v| v == "https" || v == "http")
+    .unwrap_or_else(|| "http".to_owned());
+  Some(format!("{scheme}://{host}"))
+}
+
+/// The renderer writes links to items as infumap:// links, which mean nothing outside Infumap. Outside it, the item's
+/// web address opens it (after signing in). Links the user wrote in notes are written the same way and are rewritten too.
+fn with_web_links(markdown: &str, origin: &str) -> String {
+  const PREFIX: &str = "infumap://";
+  let mut out = String::with_capacity(markdown.len());
+  let mut rest = markdown;
+  while let Some(pos) = rest.find(PREFIX) {
+    out.push_str(&rest[..pos]);
+    let after = &rest[pos + PREFIX.len()..];
+    let id_len = after.bytes().take_while(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase()).count();
+    let next_is_word = after.as_bytes().get(32).is_some_and(|b| b.is_ascii_alphanumeric() || *b == b'_');
+    if id_len >= 32 && !next_is_word {
+      out.push_str(origin);
+      out.push('/');
+      out.push_str(&after[..32]);
+      rest = &after[32..];
+    } else {
+      out.push_str(PREFIX);
+      rest = after;
+    }
+  }
+  out.push_str(rest);
+  out
+}
+
+/// A file name for the title: characters file systems refuse become "_", and runs of whitespace one space. The title
+/// is the file name, not a heading in the file, because a .md file opened in Infumap takes its title from its name.
+fn markdown_file_name(title: &str, fallback: &str) -> String {
+  let refused = |c: char| matches!(c, '\\' | '/' | ':' | '*' | '?' | '"' | '<' | '>' | '|') || c.is_control();
+  let replaced: String = title.chars().map(|c| if refused(c) { '_' } else { c }).collect();
+  let collapsed = replaced.split_whitespace().collect::<Vec<_>>().join(" ");
+  let name: String = collapsed.chars().take(120).collect();
+  let name = name.trim();
+  format!("{}.md", if name.is_empty() { fallback } else { name })
+}
+
+#[cfg(test)]
+mod tests {
+  use super::*;
+
+  #[test]
+  fn rewrites_item_links_only() {
+    let id = "0123456789abcdef0123456789abcdef";
+    let md = format!("[a](infumap://{id}) infumap://{id}x infumap://nope");
+    assert_eq!(
+      with_web_links(&md, "https://example.org"),
+      format!("[a](https://example.org/{id}) infumap://{id}x infumap://nope")
+    );
+  }
+
+  #[test]
+  fn file_names() {
+    assert_eq!(markdown_file_name("  a/b:   c ", "untitled"), "a_b_ c.md");
+    assert_eq!(markdown_file_name("   ", "composite"), "composite.md");
+  }
 }

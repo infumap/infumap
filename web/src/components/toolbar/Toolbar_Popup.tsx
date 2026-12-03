@@ -71,7 +71,7 @@ import { convertPageTableAtPath, pageTableConversionEligibility } from "../../it
 import { convertPageCompositeAtPath, pageCompositeConversionEligibility } from "../../items/page-composite-conversion";
 import { ContainerConversionRefused } from "../../items/container-conversion";
 import { collectionToggleLabel, collectionTogglePageMaybe, toggleCollectionFlag } from "../../items/collection";
-import { copyItemMarkdown, downloadItemMarkdown, itemHasMarkdownExport } from "../../items/markdown-export";
+import { itemHasMarkdownExport, openItemMarkdown } from "../../items/markdown-export";
 import { VisualElementPath } from "../../layout/visual-element";
 import { PAGE_JUSTIFIED_LAYOUT_POPUP_HEIGHT_PX, Toolbar_PageJustifiedLayoutPopup } from "./Toolbar_PageJustifiedLayoutPopup";
 import { TOOLBAR_DIALOG_CLASS, toolbarDialogHeightPx } from "./toolbarDialog";
@@ -219,7 +219,7 @@ function moreActionsRows(store: StoreContextModel): number {
   const focusPath = getToolbarFocusPathMaybe(store);
   return (itemConversionMaybe(store, focusPath) != null ? 1 : 0) +
     (collectionTogglePageMaybe(store, focusPath) != null ? 1 : 0) +
-    (itemHasMarkdownExport(store, getToolbarFocusItem(store)) ? 2 : 0) +
+    (itemHasMarkdownExport(store, getToolbarFocusItem(store)) ? 1 : 0) +
     (toolbarFocusIsCurrentPage(store) ? 1 : 0);
 }
 
@@ -328,7 +328,7 @@ export const Toolbar_Popup: Component = () => {
   let conversionButton: HTMLButtonElement | undefined;
   let printButton: HTMLButtonElement | undefined;
   let collectionButton: HTMLButtonElement | undefined;
-  let copyMarkdownButton: HTMLButtonElement | undefined;
+  let markdownButton: HTMLButtonElement | undefined;
   let sortOrderMenu: HTMLDivElement | undefined;
 
   const pageItem = () => asPageItem(getToolbarFocusItem(store));
@@ -971,7 +971,7 @@ export const Toolbar_Popup: Component = () => {
 
   onMount(() => {
     if (overlayTypeConst == ToolbarPopupType.MoreActions) {
-      (conversionButton ?? collectionButton ?? copyMarkdownButton ?? printButton)?.focus();
+      (conversionButton ?? collectionButton ?? markdownButton ?? printButton)?.focus();
       return;
     }
     if (overlayTypeConst == ToolbarPopupType.ChildSortOrder) {
@@ -1212,18 +1212,11 @@ export const Toolbar_Popup: Component = () => {
               </button>
             }</Show>
             <Show when={markdownExportItem()}>{item =>
-              <>
-                <button ref={copyMarkdownButton} type="button"
-                  class={toolbarMenuItemClass()}
-                  onClick={event => { event.stopPropagation(); dismissMoreActions(); void copyItemMarkdown(store, item()); }}>
-                  Copy as Markdown
-                </button>
-                <button type="button"
-                  class={toolbarMenuItemClass()}
-                  onClick={event => { event.stopPropagation(); dismissMoreActions(); void downloadItemMarkdown(store, item()); }}>
-                  Download .md
-                </button>
-              </>
+              <button ref={markdownButton} type="button"
+                class={toolbarMenuItemClass()}
+                onClick={event => { event.stopPropagation(); dismissMoreActions(); void openItemMarkdown(store, item()); }}>
+                Open as Markdown
+              </button>
             }</Show>
             <Show when={toolbarFocusIsCurrentPage(store)}>
               <button ref={printButton} type="button"

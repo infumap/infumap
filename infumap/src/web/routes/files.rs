@@ -207,7 +207,7 @@ fn encode_rfc5987_value(value: &str) -> String {
   encoded
 }
 
-fn content_disposition_header(filename: &str, inline: bool) -> String {
+pub(crate) fn content_disposition_header(filename: &str, inline: bool) -> String {
   let mode = if inline { "inline" } else { "attachment" };
   let ascii_filename = sanitize_ascii_filename(filename);
   let utf8_filename = encode_rfc5987_value(filename);
@@ -301,6 +301,11 @@ pub async fn serve_files_route(
         internal_server_error_response(&format!("get_item_text failed for '{}': {}", uid, e))
       }
     }
+  } else if let Some(uid) = name.strip_suffix("/markdown") {
+    if !is_uid(uid) {
+      return not_found_response();
+    }
+    super::command::serve_item_markdown_file(db, &session_user_id_maybe, uid, req).await
   } else if name.contains("/fragments/") {
     let Some((uid, ordinal)) = parse_item_fragment_route(name) else {
       return not_found_response();
