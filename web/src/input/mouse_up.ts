@@ -224,6 +224,23 @@ function maybeEditDocumentPageRowFromBackgroundClick(
 }
 
 /**
+ * The page selected in a list page is a root of its own, so a background click on it would otherwise only focus it.
+ * When it's a document page, the click edits its rows as on a root document page. It's still focused first, so that a
+ * click that maps to no editable row (e.g. beside an image) leaves the focus on it, as a plain focusing click would.
+ */
+function editListPageSelectedDocumentFromBackgroundClickMaybe(
+  store: StoreContextModel,
+  pageVe: VisualElement,
+): boolean {
+  if (!(pageVe.flags & VisualElementFlags.ListPageRoot) || !isPage(pageVe.displayItem) ||
+    asPageItem(pageVe.displayItem).arrangeAlgorithm != ArrangeAlgorithm.Document) {
+    return false;
+  }
+  store.history.setFocus(VeFns.veToPath(pageVe));
+  return maybeEditDocumentPageRowFromBackgroundClick(store, pageVe);
+}
+
+/**
  * Whether a click on a popup is on the editable title shown in its document. DocumentPageTitle's own click handler
  * edits that, as on a root page, so the click must not also go to the popup, which makes a focused popup the root.
  */
@@ -1735,6 +1752,10 @@ export function mouseUpHandler(store: StoreContextModel): MouseEventActionFlags 
         !MouseActionState.hitboxTypeIncludes(HitboxFlags.Move)) {
           DoubleClickState.preventDoubleClick();
           ItemFns.handleClick(activeVisualElementSignal, MouseActionState.getHitMeta(), MouseActionState.getHitboxTypeOnMouseDown(), store);
+
+        } else if (editListPageSelectedDocumentFromBackgroundClickMaybe(store, activeVisualElement)) {
+          DoubleClickState.preventDoubleClick();
+          arrangeNow(store, "mouse-up-edit-list-selected-document-row-from-background");
 
         } else if (veFlagIsRoot(activeRootVe.flags) &&
         !(activeRootVe.flags & VisualElementFlags.IsDock) &&
