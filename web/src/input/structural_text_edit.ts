@@ -21,6 +21,7 @@ import { asContainerItem, isContainer } from "../items/base/container-item";
 import { itemCanAcceptManualChildren } from "../items/base/flags-item";
 import type { Item } from "../items/base/item";
 import { GroupFns } from "../items/base/group-item";
+import { isDivider } from "../items/divider-item";
 import { asNoteItem, isNote, type NoteItem } from "../items/note-item";
 import { RelationshipToParent } from "../layout/relationship-to-parent";
 import { VeFns, type VisualElement } from "../layout/visual-element";
@@ -40,6 +41,29 @@ export function structuralTextContainerIsEditable(store: StoreContextModel, cont
     itemCanAcceptManualChildren(container);
 }
 
+/**
+ * A child of the container that structural text edits may remove or change: owned, saved here, not a link, not grouped,
+ * and a direct child of this container in the model as well as the layout.
+ */
+function structuralBlockItem(
+  store: StoreContextModel,
+  blockVe: VisualElement | null | undefined,
+  containerVe: VisualElement,
+): Item | null {
+  if (blockVe == null || !structuralTextContainerIsEditable(store, containerVe)) { return null; }
+  const item = itemState.get(blockVe.displayItem.id);
+  if (!locallyEditable(store, item) || !itemCanMove(item) ||
+      !itemCanEdit(blockVe.displayItem) || !itemCanMove(blockVe.displayItem) ||
+      blockVe.actualLinkItemMaybe != null || VeFns.treeItem(blockVe).id != item.id ||
+      VeFns.parentPath(VeFns.veToPath(blockVe)) != VeFns.veToPath(containerVe) ||
+      item.parentId != containerVe.displayItem.id || item.relationshipToParent != RelationshipToParent.Child ||
+      GroupFns.effectiveGroupId(item) != null) {
+    return null;
+  }
+  const container = asContainerItem(itemState.get(containerVe.displayItem.id)!);
+  return container.computed_children.includes(item.id) ? item : null;
+}
+
 /** Structural text edits may only consume real, owned notes in this container.
  * Editing the text of other items remains independent of this restriction.
  */
@@ -48,17 +72,18 @@ export function structuralTextNote(
   noteVe: VisualElement | null | undefined,
   containerVe: VisualElement,
 ): NoteItem | null {
-  if (noteVe == null || !structuralTextContainerIsEditable(store, containerVe)) { return null; }
-  const item = itemState.get(noteVe.displayItem.id);
-  if (!locallyEditable(store, item) || !isNote(item) || !itemCanMove(item) ||
-      !itemCanEdit(noteVe.displayItem) || !itemCanMove(noteVe.displayItem) ||
-      noteVe.actualLinkItemMaybe != null || VeFns.treeItem(noteVe).id != item.id ||
-      VeFns.parentPath(VeFns.veToPath(noteVe)) != VeFns.veToPath(containerVe) ||
-      item.parentId != containerVe.displayItem.id || item.relationshipToParent != RelationshipToParent.Child ||
-      GroupFns.effectiveGroupId(item) != null) {
-    return null;
-  }
-  const container = asContainerItem(itemState.get(containerVe.displayItem.id)!);
+  const item = structuralBlockItem(store, noteVe, containerVe);
+  if (item == null || !isNote(item)) { return null; }
   const note = asNoteItem(item);
-  return container.computed_children.includes(note.id) && note.computed_attachments.length == 0 ? note : null;
+  return note.computed_attachments.length == 0 ? note : null;
+}
+
+/** A divider in this container that Backspace or Delete beside it may remove, as a text editor removes a rule. */
+export function structuralDivider(
+  store: StoreContextModel,
+  dividerVe: VisualElement | null | undefined,
+  containerVe: VisualElement,
+): Item | null {
+  const item = structuralBlockItem(store, dividerVe, containerVe);
+  return item != null && isDivider(item) ? item : null;
 }

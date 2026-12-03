@@ -50,7 +50,7 @@ import { asXSizableItem, isXSizableItem } from "../items/base/x-sizeable-item";
 import { asPasswordItem, isPassword } from "../items/password-item";
 import { isArrowKey } from "../input/key";
 import { asTableItem, isTable, TableFns } from "../items/table-item";
-import { closestCaretPositionToClientPx, EditElementType, type EditPathInfo, editPathInfoToDomId, getCurrentCaretVePath_title as getCurrentCaretVeInfo, getCaretLineRect, getCaretPosition, getEditPathInfoForNode, getTextOffsetWithinElement, setCaretPosition, setDirectionalTextSelection, textSelectionOffsets } from "../util/caret";
+import { closestCaretPositionToClientPx, EditElementType, type EditPathInfo, editPathInfoToDomId, getCurrentCaretVePath_title as getCurrentCaretVeInfo, getCaretLineRect, getCaretPosition, getTextOffsetWithinElement, setCaretPosition, setDirectionalTextSelection, textSelectionOffsets } from "../util/caret";
 import { asCompositeItem, CompositeFns, isComposite } from "../items/composite-item";
 import { itemState } from "../store/ItemState";
 import { asAttachmentsItem, isAttachmentsItem } from "../items/base/attachments-item";
@@ -62,7 +62,7 @@ import { StoreContextModel } from "../store/StoreProvider";
 import { ArrangeAlgorithm, asPageItem, isPage } from "../items/page-item";
 import { itemCanAcceptManualChildren, NOTE_INDENT_MAX_LEVEL, NoteFlags, noteHasListStyle, noteIndentLevelFromFlags, PageFlags, setNoteIndentLevel } from "../items/base/flags-item";
 import { textEditElementId, type TextEditSession } from "./text_edit_session";
-import { structuralTextContainerIsEditable, structuralTextNote } from "./structural_text_edit";
+import { structuralDivider, structuralTextContainerIsEditable, structuralTextNote } from "./structural_text_edit";
 import { asContainerItem } from "../items/base/container-item";
 import { itemCanEdit, itemCanMove } from "../items/base/capabilities-item";
 import { reconcileNoteEditableDom } from "./note_editable_dom";
@@ -487,42 +487,83 @@ export function noteFormatTargets(store: StoreContextModel, focusNote: NoteItem)
   return notes.length > 0 ? notes : [focusNote];
 }
 
-function linearSelectionBoundaryFromRangeBoundary(node: Node, offset: number): LinearSelectionBoundary | null {
-  const pathInfo = getEditPathInfoForNode(node);
-  if (pathInfo == null || pathInfo.type != EditElementType.Title) { return null; }
+type ClampedLinearRange = {
+  orderedPaths: Array<string>,
+  startIndex: number,
+  startOffset: number,
+  endIndex: number,
+  endOffset: number,
+};
 
-  const editingElement = document.getElementById(editPathInfoToDomId(pathInfo));
-  if (!(editingElement instanceof HTMLElement)) { return null; }
+function liveRangeMaybe(range: AbstractRange): Range | null {
+  if (range instanceof Range) { return range; }
+  try {
+    const result = document.createRange();
+    result.setStart(range.startContainer, range.startOffset);
+    result.setEnd(range.endContainer, range.endOffset);
+    return result;
+  } catch {
+    return null;
+  }
+}
 
+function elementTextLength(element: HTMLElement): number {
+  return getTextOffsetWithinElement(element, element, element.childNodes.length);
+}
+
+/**
+ * The blocks of the linear container being edited that a range touches, with its text offsets in the first and last.
+ * Blocks are found by which titles the range intersects, as the copy handler does, and an end that isn't in any title
+ * is clamped to the nearest title position inside the range. Browsers often put an end there: a triple-click, or a drag
+ * released below a note's last line, ends the range on the note's wrapper just after its text (by the bottom selection
+ * guard), and a drag past a note's start can begin on an overlay of the page body. Requiring both ends to be in titles
+ * refused such selections though all they show selected is text. A block with no title (an image shown as a picture, a
+ * divider) at either end has no text selected, so isn't part of the range. Null if the range touches no title.
+ */
+function clampedLinearRange(context: LinearEditContext, abstractRange: AbstractRange): ClampedLinearRange | null {
+  if (abstractRange.collapsed) { return null; }
+  const range = liveRangeMaybe(abstractRange);
+  if (range == null) { return null; }
+  const orderedPaths = structuralPathsInLinearContainer(context);
+  const titles = orderedPaths.map(path => document.getElementById(path + ":title"));
+  let startIndex = -1;
+  let endIndex = -1;
+  titles.forEach((title, i) => {
+    if (title == null || !range.intersectsNode(title)) { return; }
+    if (startIndex < 0) { startIndex = i; }
+    endIndex = i;
+  });
+  if (startIndex < 0) { return null; }
+  const startTitle = titles[startIndex]!;
+  const endTitle = titles[endIndex]!;
   return {
-    pathInfo,
-    offset: getTextOffsetWithinElement(editingElement, node, offset),
+    orderedPaths,
+    startIndex,
+    startOffset: clampedTextOffsetWithinElement(startTitle, range.startContainer, range.startOffset, elementTextLength(startTitle)),
+    endIndex,
+    endOffset: clampedTextOffsetWithinElement(endTitle, range.endContainer, range.endOffset, elementTextLength(endTitle)),
   };
 }
 
-function maybeBuildLinearSelectionDeleteSpec(store: StoreContextModel, range: AbstractRange): LinearSelectionDeleteSpec | null {
-  const context = currentLinearEditContext(store);
-  if (context == null || range.collapsed) { return null; }
-  const start = linearSelectionBoundaryFromRangeBoundary(range.startContainer, range.startOffset);
-  const end = linearSelectionBoundaryFromRangeBoundary(range.endContainer, range.endOffset);
-  if (start == null || end == null) { return null; }
-
-  const orderedPaths = structuralPathsInLinearContainer(context);
-  const startIndex = orderedPaths.indexOf(start.pathInfo.path);
-  const endIndex = orderedPaths.indexOf(end.pathInfo.path);
-  if (startIndex < 0 || endIndex < 0 || startIndex >= endIndex) { return null; }
-
+/** Null unless every block of the range is a note a deletion may join or remove. */
+function linearSelectionDeleteSpecMaybe(
+  store: StoreContextModel,
+  context: LinearEditContext,
+  clamped: ClampedLinearRange,
+): LinearSelectionDeleteSpec | null {
+  const { orderedPaths, startIndex, endIndex } = clamped;
   for (let i = startIndex; i <= endIndex; ++i) {
     if (structuralTextNote(store, VesCache.current.readNode(orderedPaths[i]), context.containerVe) == null) {
       return null;
     }
   }
-
+  const boundary = (index: number, offset: number): LinearSelectionBoundary =>
+    ({ pathInfo: { path: orderedPaths[index], type: EditElementType.Title, colNumMaybe: null }, offset });
   return {
     context,
     orderedPaths,
-    start,
-    end,
+    start: boundary(startIndex, clamped.startOffset),
+    end: boundary(endIndex, clamped.endOffset),
     startIndex,
     endIndex,
   };
@@ -622,17 +663,61 @@ function guardLinearSelection(
   allowNoteDeletion: boolean,
 ): boolean {
   if (ranges.length == 1 && rangeIsInsideEditor(ranges[0], element)) { return false; }
-  if (ranges.length == 1 && allowNoteDeletion) {
-    const spec = maybeBuildLinearSelectionDeleteSpec(store, ranges[0]);
-    if (spec != null) {
-      stopStructuralTextEvent(ev);
-      deleteLinearSelectionMaybe(store, spec);
-      return true;
+  const context = ranges.length == 1 ? currentLinearEditContext(store) : null;
+  const clamped = context == null ? null : clampedLinearRange(context, ranges[0]);
+  if (context != null && clamped != null) {
+    if (clamped.startIndex == clamped.endIndex &&
+        document.getElementById(clamped.orderedPaths[clamped.startIndex] + ":title") === element) {
+      return editClampedSelectionInEditor(store, ev, element, ranges[0], clamped, allowNoteDeletion);
+    }
+    if (allowNoteDeletion) {
+      const spec = linearSelectionDeleteSpecMaybe(store, context, clamped);
+      if (spec != null) {
+        stopStructuralTextEvent(ev);
+        deleteLinearSelectionMaybe(store, spec);
+        return true;
+      }
     }
   }
   return blockStructuralTextEvent(store, ev, allowNoteDeletion
     ? STRUCTURAL_TEXT_BOUNDARY_MESSAGE
     : "Edit one item at a time. This selection crosses an item boundary.");
+}
+
+/**
+ * A range over text of the item being edited only, with an end outside its text element (see clampedLinearRange).
+ * The selection is moved into the element before the edit, which contenteditable would otherwise apply to the page body,
+ * removing the note's guard elements along with its text. Keys, cut and paste then go ahead on the moved selection, but
+ * a beforeinput's target ranges are already fixed, so the edit is made here instead.
+ */
+function editClampedSelectionInEditor(
+  store: StoreContextModel,
+  ev: Event,
+  element: HTMLElement,
+  range: AbstractRange,
+  clamped: ClampedLinearRange,
+  deleting: boolean,
+): boolean {
+  const selection = window.getSelection();
+  const backward = selection != null && selection.focusNode == range.startContainer &&
+    selection.focusOffset == range.startOffset;
+  if (backward) {
+    setDirectionalTextSelection(element, clamped.endOffset, clamped.startOffset);
+  } else {
+    setDirectionalTextSelection(element, clamped.startOffset, clamped.endOffset);
+  }
+  if (store.overlay.textEditInfo()?.itemType == ItemType.Note) {
+    updateNoteTextSelectionInfoFromDom(store, true);
+  }
+  // A range that touched the note without covering any of its text: there's nothing to delete.
+  if (deleting && clamped.startOffset == clamped.endOffset) {
+    stopStructuralTextEvent(ev);
+    return true;
+  }
+  if (!(ev instanceof InputEvent) || ev.type != "beforeinput") { return false; }
+  const text = deleting ? "" : ev.inputType == "insertText" || ev.inputType == "insertReplacementText" ? ev.data : null;
+  if (text != null && edit_replaceNoteSelection(store, ev, text)) { return true; }
+  return blockStructuralTextEvent(store, ev, "Select the text again and retry");
 }
 
 function currentSelectionRanges(): Array<Range> {
@@ -670,7 +755,41 @@ function guardLinearBoundaryDeletion(store: StoreContextModel, ev: Event, elemen
     if (containerHasSingleChild(context.containerVe)) { return true; }
     if (deleteEmptyLinearNoteMaybe(store, context, backward)) { return true; }
   }
+  if (deleteAdjacentDividerMaybe(store, context, adjacentPath, backward)) { return true; }
   return blockStructuralTextEvent(store, ev, STRUCTURAL_TEXT_BOUNDARY_MESSAGE);
+}
+
+/**
+ * Backspace at the start of a note after a divider, or Delete at the end of one before it, removes the divider, as text
+ * editors do with a horizontal rule. The note keeps the caret.
+ */
+function deleteAdjacentDividerMaybe(
+  store: StoreContextModel,
+  context: LinearEditContext,
+  adjacentPath: string,
+  backward: boolean,
+): boolean {
+  const divider = structuralDivider(store, VesCache.current.readNode(adjacentPath), context.containerVe);
+  const editingItem = itemState.get(context.editingVe.displayItem.id);
+  const editingElement = document.getElementById(context.editingPath + ":title");
+  if (divider == null || !isNote(editingItem) || !(editingElement instanceof HTMLElement)) { return false; }
+  const caretPosition = backward ? 0 : readEditableText(editingElement).length;
+
+  store.textEdit.flushActive();
+  const token = store.editorHistory.begin([context.containerVe.displayItem.id, divider.id], "Delete divider");
+  store.overlay.setTextEditInfo(store.history, null);
+  store.history.setFocus(context.editingPath);
+  itemState.delete(divider.id);
+  store.editorHistory.track(server.deleteItem(divider.id));
+  const collapsed = collapseSingleChildCompositeMaybe(store, context, token);
+  arrangeNow(store, "linear-delete-adjacent-divider");
+  if (collapsed != null) {
+    focusItemInLinearContainer(store, collapsed.parentPath, editingItem!.id, caretPosition);
+  } else {
+    focusTextEditPathInfo(store, { path: context.editingPath, type: EditElementType.Title, colNumMaybe: null }, caretPosition);
+  }
+  store.editorHistory.commit(token);
+  return true;
 }
 
 function isDocumentPage(ve: VisualElement): boolean {
