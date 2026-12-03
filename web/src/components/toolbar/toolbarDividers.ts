@@ -31,14 +31,22 @@ export function setCollectionsButtonWidthPx(widthPx: number): void {
   setCollectionsButtonExtraWidthPx(Math.max(0, Math.round(widthPx) - (ICON_BUTTON_WIDTH_PX - 3)));
 }
 
+/** The same for the chat panel button, which names the chat panel's chat when it has one. */
+const [chatPanelButtonExtraWidthPx, setChatPanelButtonExtraWidthPx] = createSignal(0);
+
+export function setChatPanelButtonWidthPx(widthPx: number): void {
+  setChatPanelButtonExtraWidthPx(Math.max(0, Math.round(widthPx) - (ICON_BUTTON_WIDTH_PX - 3)));
+}
+
 /**
- * Before the right-most icons: collections (when logged in), user, help, network status, hide toolbar. Midway between
- * the icon either side, so it allows for each button's 3px left margin.
+ * Before the right-most icons: chat panel and collections (when logged in), user, help, network status, hide toolbar.
+ * Midway between the icon either side, so it allows for each button's 3px left margin.
  */
 export function toolbarRightDividerRightPx(store: StoreContextModel): number {
   const loggedIn = store.user.getUserMaybe() != null;
-  const iconCount = loggedIn ? 5 : 4;
-  return 8 + iconCount * ICON_BUTTON_WIDTH_PX + (loggedIn ? collectionsButtonExtraWidthPx() : 0) + 5;
+  const iconCount = loggedIn ? 6 : 4;
+  const extraPx = loggedIn ? collectionsButtonExtraWidthPx() + chatPanelButtonExtraWidthPx() : 0;
+  return 8 + iconCount * ICON_BUTTON_WIDTH_PX + extraPx + 5;
 }
 
 /** Before an item's info and id buttons, midway between the info button and the 16px of space left of it. */

@@ -32,6 +32,7 @@ import { hexToRGBA } from "../../util/color";
 import { BORDER_COLOR, BorderType, Colors, LIGHT_BORDER_COLOR, borderColorForColorIdx, linearGradient, mainPageBorderColor, mainPageBorderWidth, tablePageLineColor } from "../../style";
 import { InfuIconButton } from '../library/InfuIconButton';
 import { Toolbar_Collections } from './Toolbar_Collections';
+import { Toolbar_ChatPanel } from './Toolbar_ChatPanel';
 import { CollectionTitleGlyph } from '../library/CollectionGlyph';
 import { isCollectionPage } from '../../items/collection';
 import { Toolbar_Page } from './item/Toolbar_Page';
@@ -409,6 +410,7 @@ export const Toolbar: Component = () => {
           <InfuIconButton icon="bi-box-arrow-in-right" highlighted={false} clickHandler={handleLogin} title="Log in" />
         </Show>
         <Show when={store.user.getUserMaybe()}>
+          <Toolbar_ChatPanel />
           <Toolbar_Collections />
           <InfuIconButton icon="bi-person-fill" highlighted={false} clickHandler={showUserSettings} title="User settings" />
         </Show>

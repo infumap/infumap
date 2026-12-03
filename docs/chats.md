@@ -19,6 +19,44 @@ lose it, and you can keep a chat in your item tree, continue it later, or copy p
 A chat records every message you send and how each response ended. A response you stop, or that fails, is shown
 with a note saying so, and is left out of what the model sees from then on.
 
+## Chat panel
+
+The chat panel keeps a chat on screen while you move between pages. Click the chat button in the toolbar, left of
+the collections button, to show or hide it. It sits over the bottom right of the window on every page except Queries,
+and stays there as you navigate.
+
+- **It is an ordinary chat.** Its first message starts a chat with New Query's scope, model and tools, your default
+  profile unless you changed them there, and the chat is listed with the earlier chats in Queries. Keeping,
+  continuing and deleting work as for any other chat.
+- **It shows the latest exchange only:** your last message and its answer, or the response as it runs. Links to
+  items in the answer open them. **Open the whole chat in Queries** (the arrow in its header) shows the rest and the
+  chat's settings. **New chat** (+) leaves the current chat where it is in Queries and starts again.
+- **To put an earlier chat in the panel,** select it in Queries and click the toolbar's chat button, which then reads
+  "Show … in the chat panel". With a chat in the panel, the button shows the chat's name.
+- **Stop** ends a running response, as in the chat view. Tool approvals appear in the panel when a tool needs one;
+  **Activity** shows the rest of what the model is doing.
+
+### Where you are
+
+A message sent from the panel tells the model the page you are looking at and the items selected on it, shown above
+the input as the page's name and how many are selected. Without a selection, the focused item counts as selected.
+The model gets their titles and links, not their content. With the Infumap tools on, it can read them, within the
+chat's scope. Up to 32 selected items are sent.
+
+The location is sent again only when it changes. A message from the same page with the same selection leaves it out,
+and the model goes on using the last one. Click the location above the input to stop sending it, and again to send it.
+Messages sent in Queries never include a location.
+
+### Attaching items
+
+Drag an item from the page onto the panel to attach it to the message you are writing. It isn't moved, and is
+attached as pasting its link would attach it (see [Attaching text](#attaching-text)). Dragging a selection attaches
+all of the selected items. A Shift-drag makes a copy, which can't be attached. Pasting an item's link or ID into
+the panel's input also attaches it.
+
+The draft and its attachments stay as you move between pages, but a reload clears them. Skill mentions (`/`) are
+only available in Queries.
+
 ## Deep research
 
 Choosing **Deep research** in New Query starts a research run instead of a chat. The model researches your question

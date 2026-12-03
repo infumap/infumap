@@ -36,6 +36,7 @@ import { clearQueryChat } from "../items/chat";
 import { CHAT_TRANSCRIPT_MIME_TYPE, RESEARCH_RUN_MIME_TYPE, clientTextCopyData, isChatTextItem } from "../items/text-document";
 import { openQueryChatTurnMarkdownPopup } from "../items/chat-turn-markdown";
 import { LinkFns, asLinkItem, isLink } from "../items/link-item";
+import { attachItemsToChatPanel, chatPanelContainsClientPoint } from "../items/chat-panel";
 import { ArrangeAlgorithm, PageFns, asPageItem, documentPageChildClickIsInsideVisibleBounds, editLastDocumentRowFromBelowClickMaybe, handleDocumentRowSideClickMaybe, isPage } from "../items/page-item";
 import { NoteFns, asNoteItem, isNote } from "../items/note-item";
 import { asPasswordItem, isPassword } from "../items/password-item";
@@ -1819,7 +1820,41 @@ export function mouseUpHandler(store: StoreContextModel): MouseEventActionFlags 
 }
 
 
+/**
+ * The items a drag onto the chat panel attaches: the dragged item, or the selection dragged with it. A link created by
+ * the drag attaches what it links to. Null for a copy, whose items the server does not have.
+ */
+function chatPanelDropItemIds(activeItem: PositionalItem): Array<string> | null {
+  if (MouseActionState.getItemCopyMove() != null || MouseActionState.getTextDocumentMaterializeMove() != null) {
+    return null;
+  }
+  const target = (id: string) => {
+    const item = itemState.get(id);
+    return item != null && isLink(item) ? asLinkItem(item).linkTo : id;
+  };
+  const group = MouseActionState.getGroupMoveItems();
+  if (group != null && group.length > 0) {
+    return [...new Set(group.map(entry => target(entry.veid.linkIdMaybe ?? entry.veid.itemId)))];
+  }
+  return [MouseActionState.getLinkCreatedOnMoveStart() ? target(activeItem.id) : activeItem.id];
+}
+
 function mouseUpHandler_moving_groupAware(store: StoreContextModel, activeItem: PositionalItem) {
+  // A drop on the chat panel attaches instead of moving: the panel floats over the page, so the page under it must
+  // not get the item too. The move is undone first, as for a drop nowhere.
+  if (chatPanelContainsClientPoint(CursorEventState.getLatestClientPx())) {
+    const itemIds = chatPanelDropItemIds(activeItem);
+    rollbackInvalidMove(store);
+    MouseActionState.set(null);
+    arrangeNow(store, "mouse-up-attach-to-chat-panel");
+    if (itemIds == null) {
+      showMoveDropRejectedMessage(store, "A copy can't be attached. Drag the item without Shift to attach it.");
+    } else {
+      attachItemsToChatPanel(store, itemIds);
+    }
+    return;
+  }
+
   const dropRejectionMessage = currentDropTargetRejectionMessage(store);
   if (dropRejectionMessage != null) {
     rollbackInvalidMove(store);

@@ -43,6 +43,7 @@ import { ensureQueryItemUnderQueries, highlightGroup, navigateToLocalRoot, navig
 import { panic } from "../util/lang";
 import { VesCache } from "../layout/ves-cache";
 import { Toolbar } from "./toolbar/Toolbar";
+import { ChatPanel } from "./ChatPanel";
 import { FindOverlay } from "./overlay/FindOverlay";
 import { UploadOverlay } from "./overlay/UploadOverlay";
 import { EmptyTrashOverlay } from "./overlay/EmptyTrashOverlay";
@@ -821,6 +822,8 @@ export const Main: Component = () => {
       </Show>
 
       <Toolbar />
+
+      <ChatPanel />
 
       {/* global overlays */}
       <div class="contents print:hidden">
