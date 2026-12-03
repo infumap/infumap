@@ -1277,7 +1277,8 @@ export function splitDocumentTitleToFirstNote(
 
   store.textEdit.flushActive();
   const token = store.editorHistory.begin([page.id], "Split document title");
-  store.overlay.setTextEditInfo(store.history, null);
+  // Keep focus on the document page, not the current page, as for splitting a note.
+  store.overlay.setTextEditInfo(store.history, null, true);
   page.title = beforeText;
   store.textEdit.saveItem(page, true);
 
@@ -1316,6 +1317,8 @@ export function appendEmptyNoteToDocumentPage(
   store.textEdit.flushActive();
   const token = store.editorHistory.begin([page.id], "Append document note");
   store.overlay.setTextEditInfo(store.history, null);
+  // Not the current page, as for splitting a note.
+  store.history.setFocus(VeFns.veToPath(documentPageVe));
   const note = NoteFns.create(
     page.ownerId,
     page.id,
@@ -1717,8 +1720,9 @@ const enterKeyHandler = (store: StoreContextModel) => {
   if (split == null) { return; }
 
   const token = store.editorHistory.begin([item.id, context.containerVe.displayItem.id], "Split paragraph");
-  // Finish the old session while it still owns the unsplit DOM.
-  store.overlay.setTextEditInfo(store.history, null);
+  // Finish the old session while it still owns the unsplit DOM. Focus stays on the note rather than falling back to the
+  // current page: a list page showing this document would arrange its selected row as focused until the next arrange.
+  store.overlay.setTextEditInfo(store.history, null, true);
   item.title = split.beforeText;
   item.inlineMarks = split.beforeInlineMarks;
   item.urls = split.beforeUrls;

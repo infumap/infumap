@@ -152,8 +152,9 @@ function pastePiecesIntoNote(store: StoreContextModel, element: HTMLElement, pie
 
   const token = store.editorHistory.begin(
     [note.id, target.kind == "linear" ? target.context.containerVe.displayItem.id : note.parentId], "Paste");
-  // Finish the old edit before changing the note, or moving it into a new composite.
-  store.overlay.setTextEditInfo(store.history, null);
+  // Finish the old edit before changing the note, or moving it into a new composite. In a linear container the note keeps
+  // its path, so focus stays on it rather than falling back to the current page (see enterKeyHandler).
+  store.overlay.setTextEditInfo(store.history, null, target.kind == "linear");
   const parentId = target.kind == "linear"
     ? target.context.containerVe.displayItem.id
     : wrapNoteInNewComposite(store, note, token).id;
