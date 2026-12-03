@@ -31,7 +31,7 @@ import { VeFns, VisualElement, VisualElementFlags, isVeTranslucentPage } from ".
 import { useStore } from "../../store/StoreProvider";
 import { BoundingBox } from "../../util/geometry";
 import { VisualElement_Desktop, VisualElement_LineItem } from "../VisualElement";
-import { edit_inputListener, edit_keyDownHandler, edit_keyUpHandler } from "../../input/edit";
+import { edit_inputListener, edit_keyDownHandler, edit_keyUpHandler, edit_tableColumnHeaderTabKeyHandler } from "../../input/edit";
 import { HiddenAttachmentsMarker } from "./HiddenAttachmentsMarker";
 import { TableCellAttachments } from "./TableCellAttachments";
 import { TableHeaderMarks } from "./TableHeaderMarks";
@@ -196,7 +196,10 @@ export const Page_TableContent: Component<PageTableContentProps> = props => {
               spellcheck={canEdit() && store.overlay.textEditInfo()?.itemPath == pagePath() &&
                 store.overlay.textEditInfo()?.itemType == ItemType.Page && store.overlay.textEditInfo()?.colNum == column.index}
               onInput={ev => edit_inputListener(store, ev)}
-              onKeyDown={ev => edit_keyDownHandler(store, props.visualElement, ev)}
+              onKeyDown={ev => {
+                if (edit_tableColumnHeaderTabKeyHandler(store, ev)) { return; }
+                edit_keyDownHandler(store, props.visualElement, ev);
+              }}
               onKeyUp={ev => edit_keyUpHandler(store, ev)}>
               {column.name}
               <TableHeaderMarks menu={!canEdit() || !showColumnMenus() ? "none"

@@ -39,6 +39,7 @@ import { readEditableText } from "../util/editable_text";
 import { arrangeNow } from "../layout/arrange";
 import { VesCache } from "../layout/ves-cache";
 import { RelationshipToParent } from "../layout/relationship-to-parent";
+import { HitboxFlags } from "../layout/hitbox";
 import { panic } from "../util/lang";
 import { isFile } from "../items/file-item";
 import { isText } from "../items/text-item";
@@ -48,7 +49,7 @@ import { asPositionalItem, isPositionalItem } from "../items/base/positional-ite
 import { asXSizableItem, isXSizableItem } from "../items/base/x-sizeable-item";
 import { asPasswordItem, isPassword } from "../items/password-item";
 import { isArrowKey } from "../input/key";
-import { isTable, TableFns } from "../items/table-item";
+import { asTableItem, isTable, TableFns } from "../items/table-item";
 import { closestCaretPositionToClientPx, EditElementType, type EditPathInfo, editPathInfoToDomId, getCurrentCaretVePath_title as getCurrentCaretVeInfo, getCaretLineRect, getCaretPosition, getEditPathInfoForNode, getTextOffsetWithinElement, setCaretPosition, setDirectionalTextSelection, textSelectionOffsets } from "../util/caret";
 import { asCompositeItem, CompositeFns, isComposite } from "../items/composite-item";
 import { itemState } from "../store/ItemState";
@@ -1420,6 +1421,50 @@ export function edit_tableTabKeyHandler(store: StoreContextModel, ev: KeyboardEv
     store.history.setFocus(VeFns.veToPath(targetVe));
     arrangeNow(store, "table-tab-focus");
   }
+  return true;
+}
+
+/**
+ * Tab while editing a column heading (of a table item or a table page) moves the edit to the next heading, Shift+Tab to
+ * the previous one, with the caret at the end as for Tab between cells. Nothing happens past the first or last heading
+ * shown: there is no other heading to go to, and leaving the edit would be surprising mid-sequence.
+ */
+export function edit_tableColumnHeaderTabKeyHandler(store: StoreContextModel, ev: KeyboardEvent): boolean {
+  if (ev.key != "Tab" || ev.ctrlKey || ev.metaKey || ev.altKey) { return false; }
+  const info = store.overlay.textEditInfo();
+  if (info == null || info.colNum == null) { return false; }
+  ev.preventDefault();
+  ev.stopPropagation();
+
+  const ve = VesCache.current.readNode(info.itemPath);
+  if (ve == null) { return true; }
+  const itemType = info.itemType;
+  const targetCol = info.colNum + (ev.shiftKey ? -1 : 1);
+  // The heading hitboxes cover exactly the headings laid out (a narrow table cuts off columns past its width), and carry
+  // each one's extent for the edit info, as a click on the heading would.
+  const meta = ve.hitboxes.find(hb =>
+    (hb.type & HitboxFlags.ContentEditable) && hb.meta?.colNum == targetCol && hb.meta.startBl != null)?.meta;
+  if (meta == null) { return true; }
+
+  commitActiveTextEdit(store, false, "table-column-header-tab-exit-edit");
+  store.overlay.setTextEditInfo(store.history, {
+    itemPath: info.itemPath,
+    itemType,
+    colNum: targetCol,
+    startBl: meta.startBl!,
+    endBl: meta.endBl!,
+  });
+  arrangeNow(store, "table-column-header-tab-enter-edit");
+  const el = document.getElementById(`${info.itemPath}:col${targetCol}`);
+  const item = ve.displayItem;
+  if (!(el instanceof HTMLElement) || !(isTable(item) || isPage(item))) {
+    store.overlay.setTextEditInfo(store.history, null);
+    arrangeNow(store, "table-column-header-tab-target-missing");
+    return true;
+  }
+  el.focus();
+  const name = (isTable(item) ? asTableItem(item) : asPageItem(item)).tableColumns[targetCol]?.name ?? "";
+  setCaretPosition(el, name.length);
   return true;
 }
 

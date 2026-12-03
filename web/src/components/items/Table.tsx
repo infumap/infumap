@@ -16,7 +16,7 @@
   along with this program.  If not, see <https://www.gnu.org/licenses/>.
 */
 
-import { edit_inputListener } from "../../input/edit";
+import { edit_inputListener, edit_tableColumnHeaderTabKeyHandler } from "../../input/edit";
 import { Component, createMemo, For, Match, onMount, Show, Switch, createEffect, onCleanup } from "solid-js";
 import { ATTACH_AREA_SIZE_PX, COMPOSITE_MOVE_OUT_AREA_MARGIN_PX, COMPOSITE_MOVE_OUT_AREA_SIZE_PX, GRID_SIZE, LINE_HEIGHT_PX, PADDING_PROP, TABLE_COL_HEADER_HEIGHT_BL, TABLE_TITLE_HEADER_HEIGHT_BL, Z_INDEX_LOCAL_HIGHLIGHT, Z_INDEX_LOCAL_OVERLAY } from "../../constants";
 import { itemCanEdit } from "../../items/base/capabilities-item";
@@ -218,6 +218,7 @@ export const Table_Desktop: Component<VisualElementProps> = (props: VisualElemen
   const showMoveOutOfCompositeArea = () => shouldShowMoveOutHandle(store, props.visualElement);
 
   const keyDownHandler = (ev: KeyboardEvent) => {
+    if (edit_tableColumnHeaderTabKeyHandler(store, ev)) { return; }
     if (ev.key === "Escape") {
       ev.preventDefault();
       ev.stopPropagation();
