@@ -254,9 +254,9 @@ function listPageCreateTarget(
 }
 
 /**
- * Where among the children of grid, justified or catalog page pageVe an item created at desktopPosPx goes: as for a
- * drop there, at the cell under it (grid), before the item right of it (justified), or at the row boundary nearest it
- * (catalog). Null for other arrangements.
+ * Where among the children of grid, justified, catalog or document page pageVe an item created at desktopPosPx goes: as
+ * for a drop there, at the cell under it (grid), before the item right of it (justified), at the row boundary nearest it
+ * (catalog), or before the first item whose vertical midpoint is below it (document). Null for other arrangements.
  */
 function cellPageCreateIndexMaybe(
   store: StoreContextModel,
@@ -276,6 +276,9 @@ function cellPageCreateIndexMaybe(
     displayedIndex = justifiedInsertionFromDesktopPx(store, pageVe, desktopPosPx).index;
   } else if (arrangeAlgorithm == ArrangeAlgorithm.Catalog) {
     displayedIndex = catalogInsertionIndexFromDesktopPx(store, pageVe, displayedIds.length, desktopPosPx);
+  } else if (arrangeAlgorithm == ArrangeAlgorithm.Document) {
+    const displayedVes = VesCache.render.getNonMovingChildren(VeFns.veToPath(pageVe))().map(childVe => childVe.get());
+    displayedIndex = stackedInsertionIndexFromDesktopPx(store, displayedVes, desktopPosPx);
   } else {
     return null;
   }
