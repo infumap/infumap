@@ -45,6 +45,7 @@ export function stackedInsertionLineBoundsPx(
   childVes: Array<VisualElement>,
   containerWidthPx: number,
   moveOverIndex: number,
+  trailingGapPx: number | null = null,
 ): BoundingBox | null {
   if (moveOverIndex < 0) {
     return null;
@@ -66,9 +67,16 @@ export function stackedInsertionLineBoundsPx(
 
   if (moveOverIndex >= childVes.length) {
     const lastVe = childVes[childVes.length - 1];
+    const lastVisibleBottomPx = stackedChildVisibleVerticalBoundsPx(lastVe, lastVe.boundsPx).bottom;
+    // With a trailing gap (documents), place the line mid-way into the gap the insert would open, matching
+    // the between-items position. Without one the line hugs the last item's visible bottom, which reads as
+    // too close in documents, where items are separated by visible gaps.
+    const yPx = trailingGapPx == null
+      ? lastVisibleBottomPx
+      : (lastVisibleBottomPx + lastVe.boundsPx.y + lastVe.boundsPx.h + trailingGapPx) / 2;
     return {
       x: 0,
-      y: Math.round(stackedChildVisibleVerticalBoundsPx(lastVe, lastVe.boundsPx).bottom),
+      y: Math.round(yPx),
       w: widthPx,
       h: 1,
     };

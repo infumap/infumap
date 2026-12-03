@@ -46,6 +46,7 @@ import { pageAttachInsertBarBoundsPx } from "./PageAttachments";
 import { outlineTextWidthPx } from "./LineItemOutline";
 import { calculateCalendarDimensionsForVisualElement, calculateCalendarWindowForPage, decodeCalendarCombinedIndex, getCalendarDayMetrics, getCalendarMonthLeftPx, getCalendarMonthWidthPx } from "../../util/calendar-layout";
 import { stackedInsertionLineBoundsPx } from "../../layout/stacked-insertion";
+import { DOCUMENT_GAP_16PX_BL } from "../../layout/document-spacing";
 import { calcCatalogLayout, CATALOG_DETAIL_COLUMN_PADDING_PX } from "../../layout/catalog";
 import { ItemType } from "../../items/base/item";
 import { catalogPageDisplayContext, type CatalogRowFragmentDisplay } from "../../layout/catalog-display";
@@ -303,7 +304,8 @@ export const Page_Desktop: Component<VisualElementProps> = (props: VisualElement
         };
       }
 
-      return stackedInsertionLineBoundsPx(childVes, pageFns.childAreaBoundsPx().w, moveOverIndex);
+      const trailingGapPx = DOCUMENT_GAP_16PX_BL * NATURAL_BLOCK_SIZE_PX.h * pageFns.documentScale();
+      return stackedInsertionLineBoundsPx(childVes, pageFns.childAreaBoundsPx().w, moveOverIndex, trailingGapPx);
     },
 
     listMoveOverInsertLineBoundsPx: (band: ListPageRowBand = "middle"): BoundingBox | null => {
