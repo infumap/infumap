@@ -16,48 +16,49 @@
   along with this program.  If not, see <https://www.gnu.org/licenses/>.
 */
 
-import { Show, onCleanup } from "solid-js";
+import { Match, Show, Switch, onCleanup } from "solid-js";
 import {
-  chatPanelChatItem, chatPanelChatTitle, chatPanelOpen, openChatPanelChatInQueries, selectedQueriesChat, showChatInPanel,
-  toggleChatPanel,
+  chatPanelChatItem, chatPanelChatTitle, chatPanelOpen, openChatPanelChatInQueries, pinnedChatStatus, toggleChatPanel,
 } from "../../items/chat-panel";
 import { useStore } from "../../store/StoreProvider";
 import { setChatPanelButtonWidthPx } from "./toolbarDividers";
 
 /**
- * The toolbar's chat button: shows and hides the chat panel. With a chat in the panel it names it, as the Collections
- * button names the collection being curated, so the chat that follows the user around is always visible as a fact,
- * even while the panel is hidden. In the Queries page, where the panel is not shown, it opens the panel's chat there.
+ * The toolbar's chat button: shows and hides the chat panel. With a chat pinned it names it, as the Collections button
+ * names the collection being curated, so the pinned chat is always visible as a fact, even while the panel is hidden,
+ * and says when it is responding, waiting for an approval, or has answered since the panel was last shown. In the
+ * Queries page, where the panel is not shown, it goes to the pinned chat there.
  */
 export function Toolbar_ChatPanel() {
   const store = useStore();
   const chatItem = () => chatPanelChatItem(store);
   const onQueriesPage = () => store.history.currentPageVeid()?.itemId == store.user.getUserMaybe()?.queriesPageId;
   const chatTitle = () => chatPanelChatTitle(store);
-  // In the Queries page, where the panel is not shown, the button puts the chat being read into the panel, or goes to
-  // the panel's chat.
-  const selectedChat = () => onQueriesPage() ? selectedQueriesChat(store) : null;
-  const offersSelected = () => selectedChat() != null && selectedChat()!.id != chatItem()?.id;
+  const status = () => pinnedChatStatus(store);
+  const statusText = () => {
+    switch (status()) {
+      case "approval": return " A tool is waiting for your approval.";
+      case "running": return " Responding.";
+      case "unseen": return " Answered since you last looked.";
+      default: return "";
+    }
+  };
   const title = () => {
     if (onQueriesPage()) {
-      if (offersSelected()) {
-        const selectedTitle = selectedChat()!.title.trim() == "" ? "this chat" : selectedChat()!.title.trim();
-        return `Show ${selectedTitle} in the chat panel, which stays with you on other pages`;
-      }
-      return chatItem() == null ? "The chat panel is shown on other pages" : `Go to ${chatTitle()}, the chat panel's chat`;
+      return chatItem() == null
+        ? "No chat is pinned. Pin a chat from the button beside its model to keep it with you on other pages."
+        : `Go to ${chatTitle()}, the pinned chat.${statusText()}`;
     }
-    const action = chatPanelOpen() ? "Hide the chat panel" : "Show the chat panel";
-    return chatItem() == null ? `${action}: a chat that stays with you as you move between pages` : `${action} (${chatTitle()})`;
+    if (chatItem() == null) {
+      return chatPanelOpen() ? "Hide the chat panel" : "Show the chat panel: a chat that stays with you as you move between pages";
+    }
+    return `${chatPanelOpen() ? "Hide" : "Show"} ${chatTitle()}, the pinned chat.${statusText()}`;
   };
   const click = (ev: MouseEvent) => {
     ev.stopPropagation();
     (ev.currentTarget as HTMLElement).blur();
     if (onQueriesPage()) {
-      if (offersSelected()) {
-        showChatInPanel(store, selectedChat()!);
-      } else if (chatItem() != null) {
-        void openChatPanelChatInQueries(store);
-      }
+      if (chatItem() != null) { void openChatPanelChatInQueries(store); }
       return;
     }
     toggleChatPanel();
@@ -85,8 +86,16 @@ export function Toolbar_ChatPanel() {
         (chatPanelOpen() && !onQueriesPage() ? "border-control-border bg-control-selected" : "border-control-border hover:bg-control-hover")}
       style="top: 2px;"
       onMouseDown={ev => ev.stopPropagation()} onMouseUp={ev => ev.stopPropagation()} onClick={click}>
-      <i class="bi-chat-dots shrink-0 text-[13px]" aria-hidden="true" />
+      <Switch fallback={<i class="bi-chat-dots shrink-0 text-[13px]" aria-hidden="true" />}>
+        <Match when={status() == "running"}>
+          <i class="bi-arrow-repeat inline-block shrink-0 animate-spin text-[13px]" aria-hidden="true" />
+        </Match>
+      </Switch>
       <span class="min-w-0 truncate leading-none">{chatTitle()}</span>
+      <Show when={status() == "approval" || status() == "unseen"}>
+        <span class={"h-[6px] w-[6px] shrink-0 rounded-full " + (status() == "approval" ? "bg-amber-500" : "bg-blue-600")}
+          aria-hidden="true" />
+      </Show>
     </button>
   </Show>;
 }

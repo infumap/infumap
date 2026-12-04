@@ -358,25 +358,9 @@ struct ChatRequest {
   /// Confirmed inline mentions in message order. The server resolves each document's current Markdown.
   #[serde(rename = "skillMentions", default)]
   skill_mentions: Vec<ChatSkillMention>,
-  /// For a live chat sent from the chat panel: where the user is as they send it.
-  #[serde(default)]
-  location: Option<ChatLocationRequest>,
   #[serde(flatten)]
   settings: TurnSettings,
 }
-
-/// The page the user is looking at and the placements selected in it. Placement ids, not the items they show, so a
-/// selected link is that appearance.
-#[derive(Deserialize)]
-struct ChatLocationRequest {
-  #[serde(rename = "pageId")]
-  page_id: Uid,
-  #[serde(rename = "selectedIds", default)]
-  selected_ids: Vec<Uid>,
-}
-
-/// More would be a list the model can't use as "these", and the selection is shown to the user before sending.
-const CHAT_LOCATION_MAX_SELECTED: usize = 32;
 
 #[derive(Deserialize)]
 struct ChatSkillMention {
@@ -2824,48 +2808,6 @@ async fn message_attachments(
   Ok(attachments)
 }
 
-/// What the model is told about where the user was: the page with its breadcrumb, then the selected items, as links
-/// it can read with its tools. Only titles and kinds: content stays behind the chat's scope. Placements the user
-/// can't read are left out; None if the page itself is unreadable. Read without the chat's scope, as an attachment
-/// is: the user is on that page, so naming it tells the model nothing the user didn't choose to show.
-async fn chat_location_text(
-  db: &Arc<tokio::sync::Mutex<Db>>,
-  session: &Session,
-  location: &ChatLocationRequest,
-) -> Result<Option<String>, String> {
-  if !is_uid(&location.page_id) || location.selected_ids.iter().any(|id| !is_uid(id)) {
-    return Err("The chat location has an invalid id.".to_owned());
-  }
-  if location.selected_ids.len() > CHAT_LOCATION_MAX_SELECTED {
-    return Err(format!("At most {CHAT_LOCATION_MAX_SELECTED} selected items can be sent with a message."));
-  }
-  let db = db.lock().await;
-  let access = Access { user_id: &session.user_id, scope: None };
-  let readable = |id: &Uid| {
-    db.item.get(id).ok().filter(|item| access.can_read(&db, item)).and_then(|item| access.content(&db, item))
-  };
-  let Some(page) = readable(&location.page_id) else { return Ok(None) };
-  let (heading, path) = container_fragments::item_heading(&db, &access, page);
-  // It holds until another message gives a location: a message sent from the same place leaves the block out.
-  let mut text = format!("The user sent this from the chat panel, while looking at {heading}{path}.");
-  let mut seen = HashSet::new();
-  let selected = location
-    .selected_ids
-    .iter()
-    .filter(|id| seen.insert(id.as_str()))
-    .filter_map(|id| readable(id))
-    .map(|item| container_fragments::item_heading(&db, &access, item).0)
-    .collect::<Vec<_>>();
-  if !selected.is_empty() {
-    text.push_str("\nSelected there:");
-    for heading in selected {
-      text.push_str(&format!("\n- {heading}"));
-    }
-  }
-  text.push_str("\nThis is where the user is until a later message gives another location.");
-  Ok(Some(text))
-}
-
 async fn start_live_chat_turn(
   db: &Arc<tokio::sync::Mutex<Db>>,
   session: &Session,
@@ -2917,14 +2859,6 @@ async fn start_live_chat_turn(
   }
   let attachments =
     message_attachments(db, session, request, &text, attachments, scope, transcript.transcript()).await?;
-  let location = match request.location.as_ref() {
-    Some(location) => chat_location_text(db, session, location).await.map_err(|e| error(&e))?,
-    None => None,
-  };
-  // The same place again adds nothing, and the block is not free: every later request carries it.
-  let location = location.filter(|location| {
-    transcript.transcript().and_then(Transcript::last_location_in_history) != Some(location.as_str())
-  });
   if transcript.transcript().is_none() {
     let (created_at, setup) = match new_chat {
       Some((started_at, setup)) => (started_at, Some(setup)),
@@ -2944,8 +2878,7 @@ async fn start_live_chat_turn(
   request.system_prompt = header.and_then(|header| header.setup.as_ref()).map(|setup| setup.system_prompt.clone());
 
   let started_at = unix_now_millis();
-  let user = UserRecord::new(request_id.to_owned(), started_at, text, attachments, request.settings.clone())
-    .with_location(location);
+  let user = UserRecord::new(request_id.to_owned(), started_at, text, attachments, request.settings.clone());
   let content = user.model_content();
   let resolved_attachments = LoadChatAttachment::resolved(&user.attachments);
   transcript.append_user(user).await.map_err(transcript_error)?;
@@ -5767,51 +5700,6 @@ mod live_chat_tests {
     assert_eq!(request.messages.last().unwrap().content.as_deref(), Some("third"));
     // The item's content stays in the history from the turn that completed.
     assert!(request.messages[0].content.as_deref().unwrap().contains(&note_link));
-  }
-
-  #[tokio::test]
-  async fn a_location_goes_before_the_text_and_only_when_it_changed() {
-    let f = fixture().await;
-    let home_id = f.db.lock().await.user.get(&f.session.user_id).unwrap().home_page_id.clone();
-    let start = |revision: usize, text: &'static str, selected: Vec<Uid>| {
-      let f = &f;
-      let home_id = home_id.clone();
-      async move {
-        let mut request = request(&f.query_item_id, revision, text);
-        request.location = Some(ChatLocationRequest { page_id: home_id, selected_ids: selected });
-        let turn = f.start(&mut request, &format!("r-{text}")).await.ok().unwrap();
-        (turn, request.messages.last().unwrap().content.clone().unwrap())
-      }
-    };
-    let note_link = format!("(infumap://{}) (note)", f.note_id);
-    let home_link = format!("(infumap://{home_id}) (page)");
-
-    // Unreadable selections are left out; the page and the readable one are links.
-    let (mut turn, content) = start(0, "first", vec![f.note_id.clone(), new_uid()]).await;
-    assert!(content.starts_with("<location>\nThe user sent this from the chat panel, while looking at ["), "{content}");
-    assert!(content.contains(&home_link) && content.contains(&format!("\nSelected there:\n- [note]{note_link}\n")));
-    assert_eq!(content.matches("\n- ").count(), 1, "{content}");
-    assert!(content.ends_with("</location>\n\nfirst"), "{content}");
-    let user = &turn.transcript.transcript().unwrap().turns[0].user;
-    assert_eq!(user.text, "first");
-    assert!(user.location.as_deref().is_some_and(|location| content.contains(location)));
-    finish(&mut turn, vec![message("user", &content), message("assistant", "a")], "a").await;
-    drop(turn);
-
-    // The same place again is left out.
-    let (mut turn, content) = start(1, "second", vec![f.note_id.clone()]).await;
-    assert_eq!(content, "second");
-    finish(&mut turn, vec![message("user", &content), message("assistant", "b")], "b").await;
-    drop(turn);
-
-    // A different selection is a different location.
-    let (_turn, content) = start(2, "third", vec![]).await;
-    assert!(content.starts_with("<location>\n") && !content.contains("Selected there"), "{content}");
-
-    // The location is read back from the stored transcript as the model got it.
-    let transcript = f.transcript().await;
-    assert_eq!(transcript.last_location_in_history(), transcript.turns[0].user.location.as_deref());
-    assert_eq!(transcript.turns[2].user.model_content(), content);
   }
 
   #[tokio::test]

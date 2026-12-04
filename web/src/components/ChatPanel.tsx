@@ -24,28 +24,54 @@ import {
 } from "../items/chat";
 import { pastedChatItemId, pastedTextIsAttachment } from "../items/chat-attachment";
 import {
-  attachChatPanelPastedText, attachItemsToChatPanel, chatPanelActiveChatId, chatPanelAttachmentError,
-  chatPanelChatItem, chatPanelChatTitle, chatPanelDraftAttachments, chatPanelDraftText, chatPanelFocusRequest, chatPanelLocation, chatPanelOpen,
-  chatPanelPendingAttachments, chatPanelSendsLocation, chatPanelStarting, clearChatPanelAttachmentError, closeChatPanel,
-  ensureChatPanelChatLoaded, openChatPanelChatInQueries, removeChatPanelAttachment, restoreChatPanelState,
-  setChatPanelDraftText, setChatPanelElement, setChatPanelSendsLocation, startNewChatInPanel, submitChatPanelMessage,
-  userTurnText,
+  attachChatPanelPastedText, attachItemsToChatPanel, chatPanelActiveChatId, chatPanelAttachTargets,
+  chatPanelAttachmentError, chatPanelChatItem, chatPanelChatTitle, chatPanelDraftAttachments, chatPanelDraftText,
+  chatPanelFocusRequest, chatPanelOpen, chatPanelPendingAttachments, chatPanelStarting, clearChatPanelAttachmentError,
+  closeChatPanel, ensureChatPanelChatLoaded, loadChatsToPin, newQueryItemMaybe, noteChatPanelResponseEnded,
+  openChatPanelChatInQueries, pinChat, recentChatsToPin, removeChatPanelAttachment, restoreChatPanelState,
+  setChatPanelDraftText, setChatPanelElement, setChatPanelVisible, startNewChatInPanel, submitChatPanelMessage,
+  unpinChat, userTurnText,
 } from "../items/chat-panel";
+import { navigateToQueries } from "../layout/navigation";
 import { asNoteItem, isNote } from "../items/note-item";
-import { getQueryRuntime } from "../items/query-item";
+import { getQueryRuntime, type QueryItem } from "../items/query-item";
+import { queryConfigurationSummary } from "../items/query-configuration-labels";
+import {
+  appliedSavedProfile, applyQueryProfile, ensureQueryConfigurationReady, isQueryConfigurationModified,
+  queryConfigurationChangeBlockedReason,
+} from "../items/query-configuration-state";
+import type { QueryProfile } from "../items/query-configuration";
 import { itemState } from "../store/ItemState";
 import { useStore } from "../store/StoreProvider";
+import type { Uid } from "../util/uid";
 import { ChatPanelMarkdown } from "./items/ChatPanelMarkdown";
 import { QueryChatActivityRounds, queryChatActivityIsRunning } from "./items/QueryChatActivity";
-import { FLOATING_DIALOG_SURFACE_CLASS, dialogIconButtonClass } from "./library/dialogStyle";
+import { QueryPickerPopover } from "./items/QueryPickerPopover";
+import {
+  FLOATING_DIALOG_SURFACE_CLASS, MENU_ITEM_DISABLED_CLASS, MENU_SEPARATOR_CLASS, dialogIconButtonClass, menuItemClass,
+} from "./library/dialogStyle";
 
 const PANEL_WIDTH_PX = 420;
 const PANEL_MARGIN_PX = 12;
 const COMPOSER_MAX_HEIGHT_PX = 132;
 
+/** A page's or item's title for a menu. */
+function itemTitle(id: Uid): string {
+  const title = (itemState.get(id) as { title?: string } | undefined)?.title?.trim() ?? "";
+  return title == "" ? "Untitled" : title;
+}
+
+const chatTitle = (queryItem: QueryItem) => queryItem.title.trim() == "" ? "Untitled chat" : queryItem.title.trim();
+
+/** The icon-only look of a QueryPickerPopover button among the panel's icon buttons. */
+const ICON_POPOVER_APPEARANCE = {
+  class: `${dialogIconButtonClass()} border-transparent disabled:cursor-default disabled:opacity-50`,
+  style: "",
+};
+
 /**
- * The chat panel: the latest exchange of one chat and a composer, over the bottom right of the window on every page
- * but Queries, where the chat is shown whole. It shows only the latest exchange, not the conversation: a whole chat is
+ * The chat panel, which shows the pinned chat: its latest exchange and a composer, over the bottom right of the window
+ * on every page but Queries, where the chat is shown whole. It shows only the latest exchange, not the conversation: a whole chat is
  * the size of a page, and the panel has to leave the page usable. "Open in Queries" goes to the rest.
  *
  * It floats over the page rather than taking space from it, because the page's layout depends on the window size and
@@ -76,7 +102,35 @@ export const ChatPanel: Component = () => {
   };
   const busy = () => running() || chat()?.requestId != null || chat()?.runningElsewhere == true ||
     chat()?.loadState == "loading" || chatPanelStarting();
-  const location = () => chatPanelLocation(store);
+
+  createEffect(() => setChatPanelVisible(visible()));
+
+  // A response that ends while the panel is hidden is marked in the toolbar until the panel is shown again.
+  let respondingChatId: Uid | null = null;
+  let wasResponding = false;
+  createEffect(() => {
+    const item = chatItem();
+    const responding = item != null && (chat()?.requestId != null || chat()?.runningElsewhere == true);
+    if ((item?.id ?? null) != respondingChatId) {
+      respondingChatId = item?.id ?? null;
+      wasResponding = responding;
+      return;
+    }
+    if (wasResponding && !responding) { noteChatPanelResponseEnded(); }
+    wasResponding = responding;
+  });
+
+  // A chat started here gets New Query's setup, which is shown in the composer until the first message.
+  const newQuery = () => chatItem() == null ? newQueryItemMaybe(store) : null;
+  createEffect(() => {
+    if (visible() && chatItem() == null && newQuery() == null) { void loadChatsToPin(store); }
+  });
+  createEffect(() => {
+    const item = newQuery();
+    if (visible() && item != null && !getQueryRuntime(store, item).configurationInitialized) {
+      void ensureQueryConfigurationReady(store, item).catch(() => { /* the chip stays empty until it loads */ });
+    }
+  });
 
   // After a reload on another page the Queries page, which holds the chat, may not be loaded yet.
   createEffect(() => {
@@ -88,11 +142,12 @@ export const ChatPanel: Component = () => {
     if (visible() && item != null && chat()?.loadState == "unloaded") { void ensureQueryChatLoaded(store, item); }
   });
 
-  // As in the chat view: a response running in another tab is followed by polling until it ends.
+  // As in the chat view: a response running in another tab is followed by polling until it ends. Also while the panel
+  // is hidden, so the toolbar can say when it has ended.
   createEffect(() => {
     const item = chatItem();
     const state = chat();
-    if (!visible() || item == null || state == null || !state.runningElsewhere || state.requestId != null) { return; }
+    if (item == null || state == null || !state.runningElsewhere || state.requestId != null) { return; }
     let refreshing = false;
     const interval = window.setInterval(() => {
       if (refreshing) { return; }
@@ -199,16 +254,45 @@ export const ChatPanel: Component = () => {
   const headerTitle = () => chatItem() == null ? "New chat" : chatPanelChatTitle(store);
   const dropping = () => store.anItemIsMoving.get() && dropHover();
 
-  const locationTitle = () => {
-    const l = location();
-    if (l == null) { return ""; }
-    const selected = l.selectedTitles.length == 0 ? "" :
-      `\nSelected: ${l.selectedTitles.join(", ")}${l.selectedOmitted > 0 ? ` (and ${l.selectedOmitted} more, not sent)` : ""}`;
-    return chatPanelSendsLocation()
-      ? `Sent with your message, so the chat knows where you are: ${l.pageTitle}.${selected}\n` +
-        "Only titles and links, and only when it changed. Click to stop sending it."
-      : "Where you are is not sent. Click to send it with your messages.";
+  const recent = () => recentChatsToPin(store);
+  const goToQueries = () => void navigateToQueries(store);
+
+  /** One of the recent chats, as a menu entry that pins it. */
+  const recentChatEntry = (queryItem: QueryItem, close?: () => void) =>
+    <button type="button" class={`${menuItemClass()} flex items-center gap-1.5`}
+      title={`Pin ${chatTitle(queryItem)}`}
+      onClick={() => { close?.(); pinChat(store, queryItem); }}>
+      <i class="far fa-comment w-[14px] shrink-0 text-center text-[12px] text-neutral-500" aria-hidden="true" />
+      <span class="min-w-0 truncate">{chatTitle(queryItem)}</span>
+    </button>;
+
+  const allChatsEntry = (close?: () => void) =>
+    <button type="button" class={`${menuItemClass()} flex items-center gap-1.5`}
+      onClick={() => { close?.(); goToQueries(); }}>
+      <i class="bi-arrow-right w-[14px] shrink-0 text-center text-[12px] text-neutral-500" aria-hidden="true" />
+      <span class="min-w-0 truncate">
+        All chats in Queries{recent().more > 0 ? ` (${recent().more} more)` : ""}
+      </span>
+    </button>;
+
+  // The setup a chat started here gets: New Query's, as the profile chips in the Queries page set it.
+  const newQuerySetupLabel = (item: QueryItem) => {
+    const applied = getQueryRuntime(store, item).appliedProfile;
+    if (applied == null) { return "Custom setup"; }
+    const name = appliedSavedProfile(store, item)?.name ?? applied.name;
+    return isQueryConfigurationModified(store, item) ? `${name} · modified` : name;
   };
+  const newQuerySetupTitle = (item: QueryItem) =>
+    `A new chat starts with New Query's setup: ${queryConfigurationSummary(store, getQueryRuntime(store, item).configuration)}. ` +
+    "It is fixed by the first message.";
+  const profiles = () => store.general.queryProfiles.collection()?.profiles ?? [];
+  const applyProfile = (item: QueryItem, profile: QueryProfile, close: () => void) => {
+    if (queryConfigurationChangeBlockedReason(store, item) != null) { return; }
+    applyQueryProfile(store, item, profile);
+    close();
+  };
+
+  const attachTargets = () => chatPanelAttachTargets(store);
 
   const headerButton = (icon: string, title: string, onClick: () => void) =>
     <button type="button" class={`${dialogIconButtonClass()} border-transparent`} title={title} aria-label={title}
@@ -228,16 +312,52 @@ export const ChatPanel: Component = () => {
         onMouseDown={stopMouse} onMouseUp={stopMouse} onDblClick={ev => ev.stopPropagation()}
         onMouseEnter={() => setDropHover(true)} onMouseLeave={() => setDropHover(false)}>
 
-        <div class="flex h-[32px] shrink-0 items-center gap-1 border-b border-chrome-line pl-2 pr-1">
-          <i class="bi-chat-dots text-[13px] text-neutral-600" aria-hidden="true" />
-          <span class="min-w-0 grow truncate text-[13px] font-medium text-neutral-800" title={headerTitle()}>
-            {headerTitle()}
-          </span>
+        <div class="flex h-[32px] shrink-0 items-center gap-1 border-b border-chrome-line pl-1 pr-1">
+          {/* The title chooses the chat: a new one, a recent one, or none. */}
+          <div class="flex min-w-0 grow">
+            <QueryPickerPopover width={300} ariaLabel="Choose the pinned chat"
+              title={chatItem() == null ? "Pin a recent chat" : `${headerTitle()}: pin another chat, or unpin this one`}
+              buttonAppearance={{
+                class: "flex h-[24px] min-w-0 max-w-full cursor-pointer items-center gap-1.5 rounded-control px-1 text-neutral-800 hover:bg-control-hover",
+                style: "",
+              }}
+              onOpen={() => void loadChatsToPin(store)}
+              label={<>
+                <i class={`${chatItem() == null ? "bi-chat-dots" : "bi-pin-angle-fill"} shrink-0 text-[12px] text-neutral-600`}
+                  aria-hidden="true" />
+                <span class="min-w-0 truncate text-[13px] font-medium">{headerTitle()}</span>
+                <i class="bi-chevron-down shrink-0 text-[10px] text-neutral-500" aria-hidden="true" />
+              </>}>
+              {close => <div class="min-h-0 overflow-y-auto p-[3px]" role="menu">
+                <Show when={chatItem() != null}>
+                  <button type="button" class={`${menuItemClass()} flex items-center gap-1.5`}
+                    onClick={() => { close(); startNewChatInPanel(); }}>
+                    <i class="bi-plus-lg w-[14px] shrink-0 text-center text-[12px] text-neutral-500" aria-hidden="true" />
+                    <span>New chat</span>
+                  </button>
+                  <div class={MENU_SEPARATOR_CLASS} />
+                </Show>
+                <For each={recent().chats} fallback={<div class={MENU_ITEM_DISABLED_CLASS}>No other chats</div>}>
+                  {queryItem => recentChatEntry(queryItem, close)}
+                </For>
+                {allChatsEntry(close)}
+                <Show when={chatItem() != null}>
+                  <div class={MENU_SEPARATOR_CLASS} />
+                  <button type="button" class={`${menuItemClass()} flex items-center gap-1.5`}
+                    title="The chat stays in the Queries page. The panel and the toolbar stop showing it."
+                    onClick={() => { close(); unpinChat(); }}>
+                    <i class="bi-pin-angle w-[14px] shrink-0 text-center text-[12px] text-neutral-500" aria-hidden="true" />
+                    <span>Unpin</span>
+                  </button>
+                </Show>
+              </div>}
+            </QueryPickerPopover>
+          </div>
           <Show when={chatItem() != null}>
             {headerButton("bi-box-arrow-up-right", "Open the whole chat in Queries", () => void openChatPanelChatInQueries(store))}
             {headerButton("bi-plus-lg", "New chat", startNewChatInPanel)}
           </Show>
-          {headerButton("bi-dash-lg", "Hide (the toolbar's chat button shows it again)", closeChatPanel)}
+          {headerButton("bi-dash-lg", "Hide. The chat stays pinned: the toolbar's chat button shows it again.", closeChatPanel)}
         </div>
 
         {/* The dragged item is drawn under the panel, so the panel says what a drop will do. */}
@@ -250,9 +370,15 @@ export const ChatPanel: Component = () => {
         <div ref={scrollBody} class="min-h-0 grow overflow-y-auto px-3 py-2">
           <Show when={chatItem() != null} fallback={
             <div class="text-[12px] leading-[17px] text-neutral-500">
-              Ask about the page you're on: the chat is told the page and what you have selected. Drag items here, or
-              paste their links, to attach them. It stays open as you move between pages.
-              <div class="mt-1">The chat starts with New Query's scope, model and tools.</div>
+              A message here starts a new chat, pinned so it stays with you as you move between pages. Drag items here,
+              or paste their links, to attach them.
+              <Show when={recent().chats.length > 0}>
+                <div class="mb-0.5 mt-2 text-neutral-600">Or pin a recent chat:</div>
+                <div class="-mx-[3px]">
+                  <For each={recent().chats}>{queryItem => recentChatEntry(queryItem)}</For>
+                  {allChatsEntry()}
+                </div>
+              </Show>
             </div>
           }>
             <Show when={chat()?.loadState == "loading"}>
@@ -325,19 +451,62 @@ export const ChatPanel: Component = () => {
                 onClick={clearChatPanelAttachmentError}>×</button>
             </div>
           }</Show>
-          <Show when={location()}>{l =>
-            <button type="button"
-              class={"mb-1 flex max-w-full cursor-pointer items-center gap-1 rounded-control px-1 text-[12px] leading-[20px] hover:bg-control-hover " +
-                (chatPanelSendsLocation() ? "text-neutral-600" : "text-neutral-400 line-through")}
-              title={locationTitle()} aria-pressed={chatPanelSendsLocation()}
-              onClick={() => setChatPanelSendsLocation(!chatPanelSendsLocation())}>
-              <i class="bi-geo-alt shrink-0" aria-hidden="true" />
-              <span class="min-w-0 truncate">{l().pageTitle}</span>
-              <Show when={l().selectedTitles.length > 0}>
-                <span class="shrink-0">· {l().selectedTitles.length + l().selectedOmitted} selected</span>
+          <div class="mb-1 flex min-w-0 items-center gap-1">
+            <QueryPickerPopover width={280} ariaLabel="Attach" title="Attach this page or the selected items"
+              buttonAppearance={ICON_POPOVER_APPEARANCE}
+              label={<i class="bi-paperclip text-[13px]" aria-hidden="true" />}>
+              {close => <div class="p-[3px]" role="menu">
+                <Show when={attachTargets().pageId} fallback={<div class={MENU_ITEM_DISABLED_CLASS}>No page to attach</div>}>
+                  {pageId =>
+                    <button type="button" class={`${menuItemClass()} flex items-center gap-1.5`}
+                      onClick={() => { close(); attachItemsToChatPanel(store, [pageId()]); }}>
+                      <i class="bi-file-earmark w-[14px] shrink-0 text-center text-[12px] text-neutral-500" aria-hidden="true" />
+                      <span class="min-w-0 truncate">This page: {itemTitle(pageId())}</span>
+                    </button>}
+                </Show>
+                <Show when={attachTargets().selectedIds.length > 0}
+                  fallback={<div class={MENU_ITEM_DISABLED_CLASS}>No items selected</div>}>
+                  <button type="button" class={`${menuItemClass()} flex items-center gap-1.5`}
+                    onClick={() => { close(); attachItemsToChatPanel(store, attachTargets().selectedIds); }}>
+                    <i class="bi-check2-square w-[14px] shrink-0 text-center text-[12px] text-neutral-500" aria-hidden="true" />
+                    <span class="min-w-0 truncate">
+                      {attachTargets().selectedIds.length == 1
+                        ? `Selected: ${itemTitle(attachTargets().selectedIds[0])}`
+                        : `${attachTargets().selectedIds.length} selected items`}
+                    </span>
+                  </button>
+                </Show>
+              </div>}
+            </QueryPickerPopover>
+            <Show when={newQuery()}>{item =>
+              <Show when={getQueryRuntime(store, item()).configurationInitialized}>
+                <QueryPickerPopover width={320} ariaLabel="Setup for the new chat" title={newQuerySetupTitle(item())}
+                  disabled={queryConfigurationChangeBlockedReason(store, item()) != null}
+                  onOpen={() => void store.general.queryProfiles.refresh()}
+                  label={<span class="min-w-0 truncate">{newQuerySetupLabel(item())}</span>}>
+                  {close => <div class="min-h-0 overflow-y-auto p-[3px]" role="menu">
+                    <For each={profiles()} fallback={<div class={MENU_ITEM_DISABLED_CLASS}>No saved profiles</div>}>
+                      {profile =>
+                        <button type="button"
+                          class={`${menuItemClass(getQueryRuntime(store, item()).appliedProfile?.id == profile.id)} block`}
+                          onClick={() => applyProfile(item(), profile, close)}>
+                          <div class="truncate">{profile.name}</div>
+                          <div class="truncate text-[11px] leading-[15px] text-neutral-500">
+                            {queryConfigurationSummary(store, profile.configuration)}
+                          </div>
+                        </button>}
+                    </For>
+                    <div class={MENU_SEPARATOR_CLASS} />
+                    <button type="button" class={`${menuItemClass()} flex items-center gap-1.5`}
+                      onClick={() => { close(); goToQueries(); }}>
+                      <i class="bi-arrow-right w-[14px] shrink-0 text-center text-[12px] text-neutral-500" aria-hidden="true" />
+                      <span>Change it in New Query</span>
+                    </button>
+                  </div>}
+                </QueryPickerPopover>
               </Show>
-            </button>
-          }</Show>
+            }</Show>
+          </div>
           <div class="flex items-end gap-1.5">
             <textarea ref={textarea} rows={1}
               class="min-h-[28px] grow resize-none rounded-control border border-control-border bg-white px-2 py-[4px] text-[13px] leading-[18px] text-black placeholder:text-neutral-400 focus:border-focus focus:outline-1 focus:outline-focus"

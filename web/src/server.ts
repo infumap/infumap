@@ -149,14 +149,6 @@ export interface ChatRequest extends QueryChatSettings {
   attachments?: Array<{ id: Uid, title: string, mimeType: string, text: string }>,
   /** For a live chat: confirmed skill mentions in message order. */
   skillMentions?: Array<ChatSkillMention>,
-  /** For a live chat, from the chat panel: where the user is. The server tells the model when it changed. */
-  location?: ChatLocation,
-}
-
-/** The page the user is looking at, and the placements selected in it (link ids for links). */
-export interface ChatLocation {
-  pageId: Uid,
-  selectedIds: Array<Uid>,
 }
 
 /** A page with the Collection flag, outside the trash. */

@@ -118,6 +118,7 @@ import {
   refreshQueryChatRunningElsewhere,
   submitQueryChatMessage,
 } from "../../items/chat";
+import { canPinChat, chatPanelActiveChatId, pinChat, unpinChat } from "../../items/chat-panel";
 import {
   QUERY_CHAT_ACTIVITY_HEADER_HEIGHT_PX,
   QUERY_CHAT_ACTIVITY_MAX_HEIGHT_PX,
@@ -1619,6 +1620,25 @@ const QueryView: Component<VisualElementProps> = (props: VisualElementProps) => 
               </div>
             </Show>
             <div class="ml-auto flex min-w-0 items-center gap-2 pl-2">
+              {/* Pinned, the chat stays with the user on other pages, in the chat panel. Here, beside the chat's own
+                  setup, because this is where the user is reading the chat they want to take with them. */}
+              <Show when={canPinChat(store, queryItem())}>
+                <button type="button"
+                  class="flex h-[20px] w-[20px] shrink-0 cursor-pointer items-center justify-center rounded-control hover:bg-control-hover"
+                  style={`font-size: 13px; color: ${chatPanelActiveChatId() == queryItem().id ? "#262626" : "#999"};`}
+                  title={chatPanelActiveChatId() == queryItem().id
+                    ? "Pinned: this chat stays with you on other pages. Click to unpin."
+                    : "Pin: keep this chat with you on other pages, in the chat panel"}
+                  aria-label={chatPanelActiveChatId() == queryItem().id ? "Unpin this chat" : "Pin this chat"}
+                  aria-pressed={chatPanelActiveChatId() == queryItem().id}
+                  onMouseDown={ev => ev.stopPropagation()} onMouseUp={ev => ev.stopPropagation()}
+                  onClick={ev => {
+                    ev.stopPropagation();
+                    if (chatPanelActiveChatId() == queryItem().id) { unpinChat(); } else { pinChat(store, queryItem()); }
+                  }}>
+                  <i class={chatPanelActiveChatId() == queryItem().id ? "bi-pin-angle-fill" : "bi-pin-angle"} />
+                </button>
+              </Show>
               <Show when={isLiveQueryChat(store, queryItem()) && queryChatHasContent(store, queryItem())}>
                 {/* Chats in the Queries page are kept in the server's data directory, outside backups. */}
                 <span

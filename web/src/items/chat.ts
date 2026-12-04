@@ -48,7 +48,6 @@ import {
   ChatSubmissionRejectedError,
   ChatTranscriptConflictError,
   server,
-  type ChatLocation,
   type ChatModelSelection,
   type ChatRequest,
   type ChatSkillMention,
@@ -1174,7 +1173,6 @@ export async function submitQueryChatMessage(
   deepResearch: boolean = false,
   attachments: Array<ChatDraftAttachment> = [],
   skillMentions: Array<ChatSkillMention> = [],
-  location: ChatLocation | null = null,
 ): Promise<boolean> {
   if (rawText.trim() == "" && attachments.length == 0) { return true; }
   const chat = getQueryRuntime(store, queryItem).chat;
@@ -1187,7 +1185,7 @@ export async function submitQueryChatMessage(
   const generation = queryChatGenerations.get(queryItem.id) ?? 0;
   updateQueryRuntime(store, queryItem, current => ({ ...current, chat: { ...current.chat, requestId } }));
   try {
-    return await submitQueryChatTurn(store, queryItem, requestId, rawText, deepResearch, attachments, skillMentions, location);
+    return await submitQueryChatTurn(store, queryItem, requestId, rawText, deepResearch, attachments, skillMentions);
   } finally {
     if ((store.user.getUserMaybe()?.userId ?? null) == accountId &&
         (queryChatGenerations.get(queryItem.id) ?? 0) == generation &&
@@ -1205,7 +1203,6 @@ async function submitQueryChatTurn(
   deepResearch: boolean,
   attachments: Array<ChatDraftAttachment>,
   skillMentions: Array<ChatSkillMention>,
-  location: ChatLocation | null,
 ): Promise<boolean> {
   const text = rawText.trim();
   const accountId = store.user.getUserMaybe()?.userId ?? null;
@@ -1270,7 +1267,6 @@ async function submitQueryChatTurn(
           ? attachments.map(({ id, title, mimeType, text }) => ({ id, title, mimeType, text }))
           : undefined,
         skillMentions: skillMentions.length > 0 ? skillMentions : undefined,
-        location: location ?? undefined,
         ...settings,
       },
     },

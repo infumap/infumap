@@ -19,7 +19,6 @@
 import { Component, Show } from "solid-js";
 import { ClickState } from "../../../input/state";
 import { isLiveQueryChat, queryChatHasContent } from "../../../items/chat";
-import { canShowInChatPanel, chatPanelActiveChatId, showChatInPanel } from "../../../items/chat-panel";
 import { asQueryItem } from "../../../items/query-item";
 import { useStore } from "../../../store/StoreProvider";
 import { InfuIconButton } from "../../library/InfuIconButton";
@@ -34,11 +33,6 @@ export const Toolbar_Search: Component = () => {
   const queryItem = () => asQueryItem(getToolbarFocusItem(store));
   const canOpenChatFile = () => isLiveQueryChat(store, queryItem()) && queryChatHasContent(store, queryItem());
 
-  // A chat in the Queries page can follow the user to other pages in the chat panel. Shown here, not in the panel,
-  // because this is where the user is looking at the chat they want to take with them.
-  const canShowInPanel = () => canShowInChatPanel(store, queryItem()) && chatPanelActiveChatId() != queryItem().id;
-  const handleShowInPanel = () => showChatInPanel(store, queryItem());
-
   const handleOpenFile = () => {
     window.open(`/files/${queryItem().id}`, "_blank", "noopener");
   };
@@ -50,12 +44,6 @@ export const Toolbar_Search: Component = () => {
     <div id="toolbarItemOptionsDiv"
       class="grow-0" style="flex-order: 0">
       <div class="inline-block">
-        <Show when={canShowInPanel()}>
-          <div class="inline-block pl-[2px]">
-            <InfuIconButton icon="bi-pip" highlighted={false} clickHandler={handleShowInPanel}
-              title="Show in the chat panel: the chat stays with you on other pages" />
-          </div>
-        </Show>
         <Show when={canOpenChatFile()}>
           <div ref={openFileDiv} class="inline-block pl-[2px]" onMouseDown={handleOpenFileDown}>
             <InfuIconButton icon="bi-download" highlighted={false} clickHandler={handleOpenFile} title="Open text file" />

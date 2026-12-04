@@ -17,11 +17,20 @@
 */
 
 /**
- * The chat panel: one chat that stays on screen while the user moves between pages, with a composer that knows where
- * they are. It is a view of an ordinary chat in the Queries page, not a second kind of chat: the same transcript,
- * keeping and continuing. The Queries page stays the place to read a whole chat and to change its setup.
+ * The pinned chat: any chat in the Queries page can be pinned, one at a time, and then stays with the user on other
+ * pages, in the chat panel, so they can bring it things from wherever they are. It is a view of an ordinary chat, not a
+ * second kind of chat: the same transcript and setup. The Queries page stays the place to read a whole chat and to
+ * change its setup.
  *
- * Its state is here, not in the component, so the draft and the active chat survive navigation, and the toolbar
+ * Pinned and shown are separate: hiding the panel keeps the pin, and the toolbar keeps naming the chat, so it can be
+ * shown again with one click. Unpinning ends it.
+ *
+ * The chat is not told where the user is. An earlier version sent the page and selection with every message, which
+ * added a second way of giving the chat context, beside attachments, and still left the model unable to read a page
+ * outside the chat's scope. Context is attached instead, by dropping, pasting or the panel's attach menu, and is then
+ * readable whatever the scope, as attachments are.
+ *
+ * Its state is here, not in the component, so the draft and the pinned chat survive navigation, and the toolbar
  * button and item drops can reach it.
  */
 
@@ -29,13 +38,13 @@ import { createSignal } from "solid-js";
 import { VeFns } from "../layout/visual-element";
 import { ensureQueryItemUnderQueries, navigateToQueries, preloadQueries } from "../layout/navigation";
 import { arrangeNow } from "../layout/arrange";
-import type { ChatLocation } from "../server";
+import { PinnedTo } from "./base/item";
 import { itemState } from "../store/ItemState";
 import type { StoreContextModel } from "../store/StoreProvider";
 import type { Uid } from "../util/uid";
 import {
-  clearQueryChat, ensureQueryChatLoaded, ensureTemporaryQueryChatPage, isLiveQueryChat, queryChatHasContent,
-  submitQueryChatMessage,
+  chatStreamingStateForQuery, clearQueryChat, ensureQueryChatLoaded, ensureTemporaryQueryChatPage, isLiveQueryChat,
+  queryChatHasContent, submitQueryChatMessage,
 } from "./chat";
 import {
   CHAT_ATTACHMENTS_MAX_COUNT, ChatDraftAttachment, pastedItemAttachment, pastedTextAttachment,
@@ -47,8 +56,8 @@ import { asNoteItem, isNote } from "./note-item";
 import { ensureQueryConfigurationReady } from "./query-configuration-state";
 import { isLink, asLinkItem } from "./link-item";
 
-/** The server's CHAT_LOCATION_MAX_SELECTED. */
-export const CHAT_LOCATION_MAX_SELECTED = 32;
+/** How many recent chats the panel's chooser lists before "All chats in Queries". */
+const RECENT_CHATS_SHOWN = 8;
 
 const ATTACHMENT_LIMIT_MESSAGE = `A message can have at most ${CHAT_ATTACHMENTS_MAX_COUNT} attachments.`;
 
@@ -58,7 +67,10 @@ const [draftText, setDraftText] = createSignal("");
 const [draftAttachments, setDraftAttachments] = createSignal<Array<ChatDraftAttachment>>([]);
 const [pendingAttachments, setPendingAttachments] = createSignal(0);
 const [attachmentError, setAttachmentError] = createSignal<string | null>(null);
-const [sendsLocation, setSendsLocation] = createSignal(true);
+/** Whether the panel is on screen now: pinned, shown, and on a page where it is drawn. */
+const [panelVisible, setPanelVisible] = createSignal(false);
+/** An answer finished while the panel was not on screen. */
+const [unseenAnswer, setUnseenAnswer] = createSignal(false);
 const [starting, setStarting] = createSignal(false);
 /** Bumped when the user opens the panel to type in it. Not when it reappears after leaving Queries: taking the
  *  keyboard then would stop the page's keys working. */
@@ -79,7 +91,7 @@ export {
   draftAttachments as chatPanelDraftAttachments,
   pendingAttachments as chatPanelPendingAttachments,
   attachmentError as chatPanelAttachmentError,
-  sendsLocation as chatPanelSendsLocation,
+  unseenAnswer as chatPanelUnseenAnswer,
   starting as chatPanelStarting,
   focusRequest as chatPanelFocusRequest,
 };
@@ -101,7 +113,6 @@ export function chatPanelContainsClientPoint(px: { x: number, y: number }): bool
 interface StoredChatPanelState {
   chatId: Uid | null,
   open: boolean,
-  sendsLocation: boolean,
 }
 
 const storageKey = (userId: Uid) => `infumap.chatPanel.${userId}`;
@@ -120,21 +131,21 @@ export function restoreChatPanelState(userId: Uid | null): void {
   }
   setActiveChatId(typeof stored.chatId == "string" ? stored.chatId : null);
   setPanelOpen(stored.open == true);
-  setSendsLocation(stored.sendsLocation != false);
+  setUnseenAnswer(false);
 }
 
 function saveChatPanelState(): void {
   if (restoredForUserId == null) { return; }
-  const state: StoredChatPanelState = { chatId: activeChatId(), open: panelOpen(), sendsLocation: sendsLocation() };
+  const state: StoredChatPanelState = { chatId: activeChatId(), open: panelOpen() };
   try { localStorage.setItem(storageKey(restoredForUserId), JSON.stringify(state)); } catch { /* storage full or off */ }
 }
 
 
-// ---- The active chat ----------------------------------------------------------------------------------------------
+// ---- The pinned chat ----------------------------------------------------------------------------------------------
 
 /**
- * The chat the panel shows, while it is still a chat in the Queries page. Kept chats (`.chat` items), research runs and
- * New Query before its first message are not; the panel then offers a new chat.
+ * The pinned chat, while it is still a chat in the Queries page. Kept chats (`.chat` items) and research runs are not;
+ * the panel then offers a new chat. A chat started in the panel is New Query until its first answer, and is shown.
  */
 export function chatPanelChatItem(store: StoreContextModel): QueryItem | null {
   store.touchToolbarDependency();
@@ -177,18 +188,106 @@ export function chatPanelChatTitle(store: StoreContextModel): string {
   return "Chat";
 }
 
-/** Whether a chat can be shown in the panel: an earlier chat in the Queries page, not a research run. */
-export function canShowInChatPanel(store: StoreContextModel, queryItem: QueryItem): boolean {
-  return isLiveQueryChat(store, queryItem) && !isQueryResearchRun(queryItem) && queryChatHasContent(store, queryItem);
+/**
+ * Whether a chat can be pinned: a chat in the Queries page, not a research run. An earlier chat is one whatever is
+ * loaded of it; New Query is one once it has a message.
+ */
+export function canPinChat(store: StoreContextModel, queryItem: QueryItem): boolean {
+  return isLiveQueryChat(store, queryItem) && !isQueryResearchRun(queryItem) &&
+    (queryItem.pinnedTo != PinnedTo.Top || queryChatHasContent(store, queryItem));
 }
 
-/** Shows this chat in the panel and opens it. The draft stays: it was written for whatever chat comes next. */
-export function showChatInPanel(store: StoreContextModel, queryItem: QueryItem): void {
+/**
+ * Pins this chat and shows the panel, focused to type, when the user is on a page where it is drawn. The draft stays:
+ * it was written for whatever chat comes next.
+ */
+export function pinChat(store: StoreContextModel, queryItem: QueryItem): void {
+  if (activeChatId() != queryItem.id) { setUnseenAnswer(false); }
   setActiveChatId(queryItem.id);
   setPanelOpen(true);
   setFocusRequest(focusRequest() + 1);
   saveChatPanelState();
   void ensureQueryChatLoaded(store, queryItem);
+}
+
+/** Unpins the chat, which stays where it is in the Queries page, and hides the panel. The draft stays. */
+export function unpinChat(): void {
+  setActiveChatId(null);
+  setUnseenAnswer(false);
+  setPanelOpen(false);
+  saveChatPanelState();
+}
+
+/**
+ * Earlier chats to pin, in the Queries page's order (newest first unless the user reordered them), without the
+ * pinned one. More is the number left out, which "All chats in Queries" leads to.
+ */
+export function recentChatsToPin(store: StoreContextModel): { chats: Array<QueryItem>, more: number } {
+  const user = store.user.getUserMaybe();
+  store.touchToolbarDependency();
+  revision();
+  if (user == null) { return { chats: [], more: 0 }; }
+  const queriesPage = itemState.get(user.queriesPageId);
+  if (queriesPage == null || !isPage(queriesPage)) { return { chats: [], more: 0 }; }
+  const chats: Array<QueryItem> = [];
+  for (const childId of asPageItem(queriesPage).computed_children) {
+    const child = itemState.get(childId);
+    if (child == null || !isQueryItem(child) || child.id == activeChatId()) { continue; }
+    const queryItem = asQueryItem(child);
+    if (queryItem.pinnedTo != PinnedTo.Top && canPinChat(store, queryItem)) { chats.push(queryItem); }
+  }
+  return { chats: chats.slice(0, RECENT_CHATS_SHOWN), more: Math.max(0, chats.length - RECENT_CHATS_SHOWN) };
+}
+
+/** Loads the Queries page for the chooser, which lists its chats, and redraws once they are there. */
+export async function loadChatsToPin(store: StoreContextModel): Promise<void> {
+  await preloadQueries(store);
+  setRevision(revision() + 1);
+}
+
+/**
+ * New Query as it is in the Queries page, before its first message: the setup a chat started in the panel gets. Null
+ * when Queries is not loaded yet.
+ */
+export function newQueryItemMaybe(store: StoreContextModel): QueryItem | null {
+  const user = store.user.getUserMaybe();
+  revision();
+  if (user == null) { return null; }
+  const queriesPage = itemState.get(user.queriesPageId);
+  if (queriesPage == null || !isPage(queriesPage)) { return null; }
+  for (const childId of asPageItem(queriesPage).computed_children) {
+    const child = itemState.get(childId);
+    if (child != null && isQueryItem(child) && child.pinnedTo == PinnedTo.Top) {
+      return queryChatHasContent(store, asQueryItem(child)) ? null : asQueryItem(child);
+    }
+  }
+  return null;
+}
+
+/** What the toolbar shows about the pinned chat while the panel may be hidden. */
+export type PinnedChatStatus = "approval" | "running" | "unseen" | null;
+
+export function pinnedChatStatus(store: StoreContextModel): PinnedChatStatus {
+  const item = chatPanelChatItem(store);
+  if (item == null) { return null; }
+  const streaming = chatStreamingStateForQuery(item.id);
+  if ((streaming?.pendingApprovals?.length ?? 0) > 0) { return "approval"; }
+  const runtime = getQueryRuntime(store, item).chat;
+  if (runtime.requestId != null || runtime.runningElsewhere) { return "running"; }
+  return unseenAnswer() ? "unseen" : null;
+}
+
+/**
+ * Told by the panel whether it is on screen, and when a response of its chat ends: one that ends while the panel is
+ * not on screen is marked unseen in the toolbar until the panel is shown.
+ */
+export function setChatPanelVisible(visible: boolean): void {
+  setPanelVisible(visible);
+  if (visible) { setUnseenAnswer(false); }
+}
+
+export function noteChatPanelResponseEnded(): void {
+  if (!panelVisible()) { setUnseenAnswer(true); }
 }
 
 export function openChatPanel(focus: boolean = true): void {
@@ -206,9 +305,13 @@ export function toggleChatPanel(): void {
   if (panelOpen()) { closeChatPanel(); } else { openChatPanel(); }
 }
 
-/** Leaves the chat where it is in the Queries page; the panel offers a new chat. */
+/**
+ * Unpins the chat, which stays where it is in the Queries page, and leaves the panel shown with an empty composer: the
+ * next message starts a new chat, which is pinned.
+ */
 export function startNewChatInPanel(): void {
   setActiveChatId(null);
+  setUnseenAnswer(false);
   openChatPanel();
 }
 
@@ -234,23 +337,6 @@ export async function ensureChatPanelChatLoaded(store: StoreContextModel): Promi
   }
 }
 
-/** The chat selected in the Queries page, if it is one the panel could show. */
-export function selectedQueriesChat(store: StoreContextModel): QueryItem | null {
-  const user = store.user.getUserMaybe();
-  if (user == null) { return null; }
-  store.touchToolbarDependency();
-  revision();
-  const selected = store.perItem.getSelectedListPageItem({ itemId: user.queriesPageId, linkIdMaybe: null });
-  const item = itemState.get(selected.itemId);
-  if (item == null || !isQueryItem(item)) { return null; }
-  return canShowInChatPanel(store, asQueryItem(item)) ? asQueryItem(item) : null;
-}
-
-export function setChatPanelSendsLocation(sends: boolean): void {
-  setSendsLocation(sends);
-  saveChatPanelState();
-}
-
 /** Opens the panel's chat in the Queries page, where the whole conversation and its setup are. */
 export async function openChatPanelChatInQueries(store: StoreContextModel): Promise<void> {
   const user = store.user.getUserMaybe();
@@ -266,18 +352,10 @@ export async function openChatPanelChatInQueries(store: StoreContextModel): Prom
 }
 
 
-// ---- Location -----------------------------------------------------------------------------------------------------
-
-export interface ChatPanelLocation {
-  location: ChatLocation,
-  pageTitle: string,
-  selectedTitles: Array<string>,
-  /** More were selected than are sent. */
-  selectedOmitted: number,
-}
+// ---- Attaching what the user is looking at -----------------------------------------------------------------------
 
 /** The page the user is looking at: a page in a popup, else the innermost page titled in the toolbar. */
-function locationPageId(store: StoreContextModel): Uid | null {
+function currentPageId(store: StoreContextModel): Uid | null {
   const popup = store.history.currentPopupSpec();
   if (popup != null) {
     const item = itemState.get(popup.actualVeid.itemId);
@@ -288,45 +366,30 @@ function locationPageId(store: StoreContextModel): Uid | null {
   return store.history.currentPageVeid()?.itemId ?? null;
 }
 
-function titleOf(id: Uid): string {
-  let item = itemState.get(id);
-  if (item != null && isLink(item)) { item = itemState.get(asLinkItem(item).linkTo) ?? item; }
-  const title = (item as { title?: string } | undefined)?.title?.trim() ?? "";
-  return title == "" ? "untitled" : title;
+/** The item a placement shows: a link's target, as a dropped link is attached as what it links to. */
+function shownItemId(id: Uid): Uid {
+  const item = itemState.get(id);
+  return item != null && isLink(item) ? asLinkItem(item).linkTo : id;
 }
 
 /**
- * Where the user is, as the next message from the panel would send it: the page, and the placements selected in it.
- * Without a selection, the focused item stands in for one, as it is what toolbar actions act on. Placement ids, so a
- * selected link is sent as the link. None in the Queries page, which is not a place the user is working in.
+ * What the panel's attach menu offers: the page the user is on and the items selected in it. Without a selection, the
+ * focused item stands in for one, as it is what toolbar actions act on.
  */
-export function chatPanelLocation(store: StoreContextModel): ChatPanelLocation | null {
-  const user = store.user.getUserMaybe();
-  if (user == null) { return null; }
-  const pageId = locationPageId(store);
-  if (pageId == null || pageId == user.queriesPageId) { return null; }
-  const page = itemState.get(pageId);
-  if (page == null || !isPage(page) || page.parentId == user.queriesPageId) { return null; }
-
-  let selectedIds = store.overlay.selectedVeids.get().map(veid => veid.linkIdMaybe ?? veid.itemId);
-  if (selectedIds.length == 0) {
+export function chatPanelAttachTargets(store: StoreContextModel): { pageId: Uid | null, selectedIds: Array<Uid> } {
+  const pageId = currentPageId(store);
+  let selected = store.overlay.selectedVeids.get().map(veid => veid.itemId);
+  if (selected.length == 0) {
     const focusPath = store.history.getFocusPathMaybe();
     const focusVeid = focusPath == null ? null : VeFns.veidFromPath(focusPath);
     // Focus on a page the user is in, rather than on an item in it, is not a selection.
     const pagesIn = new Set([pageId, store.history.currentPageVeid()?.itemId,
       ...store.topTitledPages.get().map(path => VeFns.veidFromPath(path).itemId)]);
     if (focusVeid != null && itemState.get(focusVeid.itemId) != null && !pagesIn.has(focusVeid.itemId)) {
-      selectedIds = [focusVeid.linkIdMaybe ?? focusVeid.itemId];
+      selected = [focusVeid.itemId];
     }
   }
-  selectedIds = [...new Set(selectedIds)];
-  const sent = selectedIds.slice(0, CHAT_LOCATION_MAX_SELECTED);
-  return {
-    location: { pageId, selectedIds: sent },
-    pageTitle: titleOf(pageId),
-    selectedTitles: sent.map(titleOf),
-    selectedOmitted: selectedIds.length - sent.length,
-  };
+  return { pageId, selectedIds: [...new Set(selected.map(shownItemId))] };
 }
 
 
@@ -423,9 +486,6 @@ export async function submitChatPanelMessage(store: StoreContextModel): Promise<
   const text = draftText().trim();
   const attachments = draftAttachments();
   if ((text == "" && attachments.length == 0) || pendingAttachments() > 0 || starting()) { return; }
-  // Read now: where the user is when they press Enter, not after New Query is ready.
-  const location = sendsLocation() ? chatPanelLocation(store)?.location ?? null : null;
-
   let queryItem = chatPanelChatItem(store);
   if (queryItem == null) {
     setStarting(true);
@@ -447,7 +507,7 @@ export async function submitChatPanelMessage(store: StoreContextModel): Promise<
   setDraftText("");
   setDraftAttachments([]);
   setAttachmentError(null);
-  const recorded = await submitQueryChatMessage(store, queryItem, text, false, attachments, [], location);
+  const recorded = await submitQueryChatMessage(store, queryItem, text, false, attachments, []);
   if (!recorded && accountId == store.user.getUserMaybe()?.userId &&
     draftText() == "" && draftAttachments().length == 0) {
     setDraftText(text);

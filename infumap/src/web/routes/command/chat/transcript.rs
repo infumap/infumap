@@ -143,9 +143,6 @@ pub(super) struct UserRecord {
   pub(super) attachments: Vec<ChatAttachment>,
   /// The model, effort and approval this turn used. Scope and tools are the chat's (`ChatSetup`).
   pub(super) settings: TurnSettings,
-  /// Where the user was when they sent it from the chat panel, as the model got it: after the attachments, before
-  /// the text. None when it was sent elsewhere, or the location was the same as the last one in the history.
-  pub(super) location: Option<String>,
   content: String,
 }
 
@@ -159,8 +156,6 @@ struct StoredUserRecord {
   #[serde(default, skip_serializing_if = "Vec::is_empty")]
   attachments: Vec<StoredAttachment>,
   settings: TurnSettings,
-  #[serde(default, skip_serializing_if = "Option::is_none")]
-  location: Option<String>,
 }
 
 #[derive(Deserialize, Serialize)]
@@ -188,15 +183,8 @@ impl UserRecord {
     attachments: Vec<ChatAttachment>,
     settings: TurnSettings,
   ) -> Self {
-    let (content, _) = render_user_content(&text, &attachments, None);
-    Self { request_id, started_at, text, attachments, settings, location: None, content }
-  }
-
-  /// With the user's location, which goes in the model's message after the attachments.
-  pub(super) fn with_location(mut self, location: Option<String>) -> Self {
-    self.content = render_user_content(&self.text, &self.attachments, location.as_deref()).0;
-    self.location = location;
-    self
+    let (content, _) = render_user_content(&text, &attachments);
+    Self { request_id, started_at, text, attachments, settings, content }
   }
 
   /// The message exactly as the model got it.
@@ -206,11 +194,7 @@ impl UserRecord {
 }
 
 /// The message and, for each attachment, where its text is in it.
-fn render_user_content(
-  text: &str,
-  attachments: &[ChatAttachment],
-  location: Option<&str>,
-) -> (String, Vec<(usize, usize)>) {
+fn render_user_content(text: &str, attachments: &[ChatAttachment]) -> (String, Vec<(usize, usize)>) {
   let mut content = String::new();
   let mut spans = vec![(0, 0); attachments.len()];
   let mut wrap = |content: &mut String, index: usize, tag: &str| {
@@ -240,13 +224,6 @@ fn render_user_content(
     }
     wrap(&mut content, index, "attachment");
   }
-  // After the attachments, so their spans are the same with or without it.
-  if let Some(location) = location {
-    if !content.is_empty() {
-      content.push_str("\n\n");
-    }
-    content.push_str(&format!("<location>\n{}\n</location>", location.trim_end()));
-  }
   if !text.is_empty() {
     if !content.is_empty() {
       content.push_str("\n\n");
@@ -258,7 +235,7 @@ fn render_user_content(
 
 impl From<UserRecord> for StoredUserRecord {
   fn from(user: UserRecord) -> Self {
-    let (_, spans) = render_user_content(&user.text, &user.attachments, user.location.as_deref());
+    let (_, spans) = render_user_content(&user.text, &user.attachments);
     let attachments = user
       .attachments
       .into_iter()
@@ -279,7 +256,6 @@ impl From<UserRecord> for StoredUserRecord {
       content: user.content,
       attachments,
       settings: user.settings,
-      location: user.location,
     }
   }
 }
@@ -313,7 +289,6 @@ impl TryFrom<StoredUserRecord> for UserRecord {
       text: stored.text,
       attachments,
       settings: stored.settings,
-      location: stored.location,
       content: stored.content,
     })
   }
@@ -673,11 +648,6 @@ impl Transcript {
       .iter()
       .filter(|turn| turn.completed())
       .any(|turn| turn.user.attachments.iter().any(|attachment| attachment.item_id.as_deref() == Some(item_id)))
-  }
-
-  /// The location the model was last given, in a completed turn: later messages from the same place leave it out.
-  pub(super) fn last_location_in_history(&self) -> Option<&str> {
-    self.turns.iter().filter(|turn| turn.completed()).rev().find_map(|turn| turn.user.location.as_deref())
   }
 
   /// Whether an attachment with this id is in any turn.
