@@ -990,7 +990,7 @@ Sign in to Grafana and add Prometheus as a data source:
 Domain exposure for Grafana is profile-specific:
 
 - Public internet profile: see [Raspberry Pi / VPN + Public Internet](raspberry-pi-public-internet.md).
-- VPN-only profile: see [Raspberry Pi / VPN-Only HTTPS (Caddy Internal CA)](raspberry-pi-vpn-only.md).
+- VPN-only profile: see [Raspberry Pi / VPN-Only HTTPS (Caddy with a P-384 CA)](raspberry-pi-vpn-only.md).
 
 
 ### Periodic Admin Maintenance
@@ -1053,4 +1053,4 @@ Check storage usage:
 At this point, the shared baseline setup is complete. Continue with one of the profile guides:
 
 - [Public internet-facing deployment](raspberry-pi-public-internet.md)
-- [VPN-only deployment with HTTPS (Caddy internal CA)](raspberry-pi-vpn-only.md)
+- [VPN-only deployment with HTTPS (Caddy with a P-384 CA)](raspberry-pi-vpn-only.md)

@@ -1,4 +1,4 @@
-## Raspberry Pi / VPN-Only HTTPS (Caddy Internal CA)
+## Raspberry Pi / VPN-Only HTTPS (Caddy with a P-384 CA)
 
 In this setup, Infumap is reachable only from WireGuard peers. It is not exposed to the public internet.
 
@@ -110,87 +110,22 @@ Add:
     #10.0.0.2 grafana.yourdomain.tld
 
 
-### Run HTTPS with Caddy Internal CA
+### Set Up HTTPS with Caddy and a P-384 CA
 
-Install Caddy on the Pi:
+This setup uses an ECDSA P-384 certificate authority (CA) for VPN-only sites on the Pi. Each client trusts
+the root certificate once. To add another project, configure its hostname as described in
+[Domain and DNS model](#domain-and-dns-model) and add a Caddy site block that uses the same CA.
 
-    sudo apt update
-    sudo apt install -y caddy
+Clients that trust this CA can accept certificates it issues for any hostname. A stolen signing key could
+therefore be used to impersonate unrelated websites to those clients. Limit access to the signing keys and
+install the root only on clients you manage.
 
-Create or update `/etc/caddy/Caddyfile`:
-
-    {
-        log {
-            output file /var/log/caddy/access.log {
-                mode 0600
-                roll_size 10MiB
-                roll_keep 5
-                roll_keep_for 168h
-            }
-            format json
-        }
-    }
-
-    infumap.yourdomain.tld {
-        tls internal
-        reverse_proxy 127.0.0.1:8000
-    }
-
-    # Optional Grafana hostname:
-    #grafana.yourdomain.tld {
-    #    tls internal
-    #    reverse_proxy 127.0.0.1:3000
-    #}
-
-Reload and enable Caddy:
-
-    sudo systemctl daemon-reload
-    sudo systemctl enable caddy
-    sudo systemctl restart caddy
-    sudo systemctl status caddy
-
-If `sudo systemctl status caddy` shows a warning about the `caddy` user not being in `sudoers` while trying to install its local root CA into the system trust store, that is expected when Caddy runs as an unprivileged systemd service. It does not prevent Caddy from serving HTTPS with `tls internal`; you still distribute `root.crt` to trusted clients manually in the next step.
-
-### Trust Caddy's Root Certificate on Clients
-
-Caddy's internal CA root certificate is stored on the Raspberry Pi at:
-
-    /var/lib/caddy/.local/share/caddy/pki/authorities/local/root.crt
-
-Copy that `root.crt` file to each trusted client.
-
-On your Mac, open Terminal and add the public root certificate to your login keychain for HTTPS. Use the path to
-the certificate you copied from the Pi.
+Install Caddy and OpenSSL on the Pi.
 
 ```sh
-security add-trusted-cert -r trustRoot -p ssl \
-  -k "$HOME/Library/Keychains/login.keychain-db" "$HOME/Downloads/root.crt" && \
-  security dump-trust-settings
+sudo apt update
+sudo apt install -y caddy openssl
 ```
-
-Approve the macOS prompt if one appears. Check that the output includes your root's name, usually
-`Caddy Local Authority - <year> ECC Root`. Then quit and reopen your browser and retry `https://infumap.yourdomain.tld`.
-
-On iPhone:
-
-- AirDrop the certificate to the phone (rename it to `.crt` if needed).
-- Install it via `Settings -> General -> VPN & Device Management`.
-- Enable full trust via `Settings -> General -> About -> Certificate Trust Settings`.
-
-Any hostname issued by this Caddy internal CA (for example, `infumap.yourdomain.tld` and `grafana.yourdomain.tld`) will be trusted once this root is installed.
-
-The Infumap CLI uses the client machine's trusted certificates. On macOS, trusting the root in your login
-keychain also covers CLI commands run by that user.
-
-### Optional P-384 CA for Multiple VPN Sites
-
-Use this setup to replace Caddy's generated CA with an ECDSA P-384 CA and reuse it across VPN-only sites on the Pi.
-Install the new root on each client once. For each project, add a site block and resolve its hostname to `10.0.0.2`
-as described in [Domain and DNS model](#domain-and-dns-model).
-
-Like Caddy's default local CA, this CA has no DNS name restrictions. Clients that trust its root can accept
-certificates it issues for any hostname. A stolen signing key could therefore be used to impersonate unrelated
-websites to those clients. Limit access to the signing keys and use this CA for private sites on clients you manage.
 
 #### Generate the Root and Intermediate
 
@@ -258,7 +193,7 @@ sudo install -d -o root -g caddy -m 0750 /etc/caddy/infumap-pki && \
     /etc/caddy/infumap-pki/
 ```
 
-#### Trust the Root and Switch Caddy
+#### Trust Caddy's Root Certificate on Clients
 
 On your Mac, copy the public root certificate from the Pi using the `infumap-pi` SSH alias from the common guide.
 Check that the string after `Fingerprint=` matches the one printed on the Pi before you trust the certificate.
@@ -268,18 +203,47 @@ scp infumap-pi:infumap-p384/root.crt "$HOME/Downloads/infumap-p384-root.crt" && 
   openssl x509 -in "$HOME/Downloads/infumap-p384-root.crt" -noout -fingerprint -sha256
 ```
 
-After verifying the fingerprint, run the macOS Terminal command from
-[Trust Caddy's Root Certificate on Clients](#trust-caddys-root-certificate-on-clients) with
-`$HOME/Downloads/infumap-p384-root.crt` as the certificate path. Look for `Infumap P-384 Root` in the output. Use
-the iPhone instructions there to trust the same certificate before switching Caddy. Keep the old root trusted
-until you have verified all migrated sites.
+After verifying the fingerprint, add the root to your Mac's login keychain for HTTPS.
 
-Make a backup of `/etc/caddy/Caddyfile`. Put the global options block below at the very top of the file, above
-your site blocks. Caddy uses a single global options block. Keep any existing global settings, such as logging,
-inside the same outer braces as `pki`.
+```sh
+security add-trusted-cert -r trustRoot -p ssl \
+  -k "$HOME/Library/Keychains/login.keychain-db" "$HOME/Downloads/infumap-p384-root.crt" && \
+  security dump-trust-settings
+```
+
+Approve the macOS prompt if one appears. Check that the output includes `Infumap P-384 Root`, then quit and reopen
+your browser. The Infumap CLI also uses the login keychain for commands run by that user.
+
+On iPhone, AirDrop `infumap-p384-root.crt` from your Mac. Install it in **Settings → General → VPN & Device
+Management**, then enable full trust for `Infumap P-384 Root` in **Settings → General → About → Certificate
+Trust Settings**.
+
+#### Configure Caddy
+
+Back up `/etc/caddy/Caddyfile`, then edit it on the Pi.
+
+```sh
+sudo cp -a /etc/caddy/Caddyfile /etc/caddy/Caddyfile.backup &&
+  sudoedit /etc/caddy/Caddyfile
+```
+
+Use the configuration below with your hostname. Caddy's single global options block goes at the top of the
+file. If you already have global settings, merge them inside that block. Put the `(vpn_tls)` snippet below it
+and use `import vpn_tls` as the TLS configuration for each VPN-only site block. Uncomment the Grafana site
+block if you set up Grafana.
 
 ```caddyfile
 {
+    log {
+        output file /var/log/caddy/access.log {
+            mode 0600
+            roll_size 10MiB
+            roll_keep 5
+            roll_keep_for 168h
+        }
+        format json
+    }
+
     pki {
         ca infumap-p384 {
             root {
@@ -293,17 +257,7 @@ inside the same outer braces as `pki`.
         }
     }
 }
-```
 
-The repeated `key` path is intentional. Caddy requires a readable key file in `root` and uses only the configured
-intermediate key for site signing. The root signing key stays in your private working directory. Leave
-`sign_with_root` disabled.
-See [Caddy's private CA configuration](https://caddyserver.com/docs/caddyfile/options#pki-options).
-
-Put the `(vpn_tls)` snippet below the global block and above your site blocks. In each VPN-only site block you want
-to migrate, replace `tls internal` with `import vpn_tls`.
-
-```caddyfile
 (vpn_tls) {
     tls {
         key_type p384
@@ -317,25 +271,27 @@ infumap.yourdomain.tld {
     import vpn_tls
     reverse_proxy 127.0.0.1:8000
 }
+
+#grafana.yourdomain.tld {
+#    import vpn_tls
+#    reverse_proxy 127.0.0.1:3000
+#}
 ```
 
-Validate the configuration as the Caddy service user and reload only if validation succeeds.
+The repeated `key` path is intentional. Caddy requires a readable key file in `root` and uses the configured
+intermediate key for site signing. The root signing key stays in your private working directory. Leave
+`sign_with_root` disabled. See [Caddy's private CA configuration](https://caddyserver.com/docs/caddyfile/options#pki-options).
+
+Validate the configuration as the Caddy service user. If validation succeeds, enable Caddy and reload it.
 
 ```sh
 sudo -u caddy -H caddy validate --config /etc/caddy/Caddyfile --adapter caddyfile && \
+  sudo systemctl enable --now caddy && \
   sudo systemctl reload caddy
 ```
 
-From a VPN-connected client, open each migrated site in a browser. Check that its certificate chain shows
-`Infumap P-384 Intermediate` and `Infumap P-384 Root`. If a site fails, restore the saved Caddyfile and reload.
-Once every service that uses the old CA has migrated and been verified, remove the old root from your clients.
-
-Check the installed intermediate's expiry on the Pi with
-`sudo openssl x509 -in /etc/caddy/infumap-pki/intermediate.crt -noout -enddate`.
-Before that date, sign a replacement with `root.key` and `root.crt` from `~/infumap-p384`. Choose an expiry within
-the root's remaining lifetime or replace the root as well. Install the replacement in a new directory and give it a
-new Caddy CA ID. Update the snippet to use that ID, then validate, reload, and verify the new chain. If the root
-expires or you lose its key or passphrase, create a new CA and install its root on your clients before switching Caddy.
+If Caddy logs a warning about installing the root into the Pi's system trust store, the service can still serve
+HTTPS to clients that have already installed the root.
 
 ### Keep Access VPN-Only
 
@@ -356,19 +312,33 @@ From a VPN-connected admin client:
     curl -I https://grafana.yourdomain.tld   # if enabled
     ssh infumap@10.0.0.2
 
+Open each site in a browser and check that its certificate chain shows `Infumap P-384 Intermediate` and
+`Infumap P-384 Root`. If you changed an existing Caddy setup and a site fails, restore the saved Caddyfile and reload.
+
 If HTTPS fails, check the Caddy logs:
 
     sudo journalctl -u caddy -n 200 --no-pager
 
 For CLI use on a machine where you cannot add the root to the operating system's trust store, pass the public
-root certificate file to the CLI for that command. Use the certificate for the CA that signed the site's chain.
+root certificate file to the CLI for that command.
 
-    INFUMAP_CA_CERT="$HOME/Downloads/root.crt" infumap login
+    INFUMAP_CA_CERT="$HOME/Downloads/infumap-p384-root.crt" infumap login
 
 ### Maintenance
 
-- `tls internal` certificates are issued and renewed automatically by Caddy; no cron job is required.
-- For Caddy's generated CA, preserve its PKI state (`/var/lib/caddy/.local/share/caddy/pki`) in backups so client trust remains stable across rebuilds.
-- For the custom P-384 CA, track the intermediate's expiry. A protected backup of `/etc/caddy/infumap-pki` lets you restore the current chain while its certificates are valid.
-- If Caddy's root CA changes, redistribute the new `root.crt` to all client trust stores.
-- After hostname or Caddyfile changes, reload Caddy and verify with `curl -I https://infumap.yourdomain.tld`.
+Caddy renews site certificates automatically. Keep an encrypted backup of the installed CA files so you can
+restore the current chain while its certificates are valid. On the Pi, check the expiry of the intermediate
+listed in your Caddyfile.
+
+```sh
+sudo openssl x509 -in /etc/caddy/infumap-pki/intermediate.crt -noout -enddate
+```
+
+Before that date, sign a replacement with `root.key` and `root.crt` from `~/infumap-p384`. Choose an expiry within the
+root's remaining lifetime. Install the replacement in a new directory and update the file paths in the `pki`
+block. Change the CA ID in **both** the `pki` block and the `issuer internal` block in `(vpn_tls)`. Caddy uses
+the ID to find previously issued site certificates, so changing it makes Caddy issue fresh chains. Validate
+and reload Caddy, then check the intermediate's expiry in the browser on each site.
+
+If the root expires or you lose its key or passphrase, create a new CA and install its root on your clients
+before switching Caddy. Remove the previous root from each client after verifying all sites.
