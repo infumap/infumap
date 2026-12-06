@@ -27,10 +27,9 @@ import {
   attachChatPanelPastedText, attachItemsToChatPanel, chatPanelActiveChatId, chatPanelAttachTargets,
   chatPanelAttachmentError, chatPanelChatItem, chatPanelChatTitle, chatPanelDraftAttachments, chatPanelDraftText,
   chatPanelFocusRequest, chatPanelOpen, chatPanelPendingAttachments, chatPanelStarting, clearChatPanelAttachmentError,
-  closeChatPanel, ensureChatPanelChatLoaded, loadChatsToPin, newQueryItemMaybe, noteChatPanelResponseEnded,
-  openChatPanelChatInQueries, pinChat, recentChatsToPin, removeChatPanelAttachment, restoreChatPanelState,
-  setChatPanelDraftText, setChatPanelElement, setChatPanelVisible, startNewChatInPanel, submitChatPanelMessage,
-  unpinChat, userTurnText,
+  ensureChatPanelChatLoaded, loadChatsToPin, newQueryItemMaybe, openChatPanelChatInQueries, pinChat, recentChatsToPin,
+  removeChatPanelAttachment, restoreChatPanelState, setChatPanelDraftText, setChatPanelElement, submitChatPanelMessage,
+  userTurnText,
 } from "../items/chat-panel";
 import { navigateToQueries } from "../layout/navigation";
 import { asNoteItem, isNote } from "../items/note-item";
@@ -75,7 +74,8 @@ const ICON_POPOVER_APPEARANCE = {
  * the size of a page, and the panel has to leave the page usable. "Open in Queries" goes to the rest.
  *
  * It floats over the page rather than taking space from it, because the page's layout depends on the window size and
- * would rearrange every time the panel opened. Hidden, it is only the toolbar's chat button.
+ * would rearrange every time the panel opened. It has no hide button of its own: the toolbar's chat button shows and
+ * hides it, and hiding it unpins the chat.
  */
 export const ChatPanel: Component = () => {
   const store = useStore();
@@ -103,23 +103,6 @@ export const ChatPanel: Component = () => {
   const busy = () => running() || chat()?.requestId != null || chat()?.runningElsewhere == true ||
     chat()?.loadState == "loading" || chatPanelStarting();
 
-  createEffect(() => setChatPanelVisible(visible()));
-
-  // A response that ends while the panel is hidden is marked in the toolbar until the panel is shown again.
-  let respondingChatId: Uid | null = null;
-  let wasResponding = false;
-  createEffect(() => {
-    const item = chatItem();
-    const responding = item != null && (chat()?.requestId != null || chat()?.runningElsewhere == true);
-    if ((item?.id ?? null) != respondingChatId) {
-      respondingChatId = item?.id ?? null;
-      wasResponding = responding;
-      return;
-    }
-    if (wasResponding && !responding) { noteChatPanelResponseEnded(); }
-    wasResponding = responding;
-  });
-
   // A chat started here gets New Query's setup, which is shown in the composer until the first message.
   const newQuery = () => chatItem() == null ? newQueryItemMaybe(store) : null;
   createEffect(() => {
@@ -142,8 +125,7 @@ export const ChatPanel: Component = () => {
     if (visible() && item != null && chat()?.loadState == "unloaded") { void ensureQueryChatLoaded(store, item); }
   });
 
-  // As in the chat view: a response running in another tab is followed by polling until it ends. Also while the panel
-  // is hidden, so the toolbar can say when it has ended.
+  // As in the chat view: a response running in another tab is followed by polling until it ends.
   createEffect(() => {
     const item = chatItem();
     const state = chat();
@@ -316,7 +298,7 @@ export const ChatPanel: Component = () => {
           {/* The title chooses the chat: a new one, a recent one, or none. */}
           <div class="flex min-w-0 grow">
             <QueryPickerPopover width={300} ariaLabel="Choose the pinned chat"
-              title={chatItem() == null ? "Pin a recent chat" : `${headerTitle()}: pin another chat, or unpin this one`}
+              title={chatItem() == null ? "Pin a recent chat" : `${headerTitle()}: pin another chat`}
               buttonAppearance={{
                 class: "flex h-[24px] min-w-0 max-w-full cursor-pointer items-center gap-1.5 rounded-control px-1 text-neutral-800 hover:bg-control-hover",
                 style: "",
@@ -329,35 +311,16 @@ export const ChatPanel: Component = () => {
                 <i class="bi-chevron-down shrink-0 text-[10px] text-neutral-500" aria-hidden="true" />
               </>}>
               {close => <div class="min-h-0 overflow-y-auto p-[3px]" role="menu">
-                <Show when={chatItem() != null}>
-                  <button type="button" class={`${menuItemClass()} flex items-center gap-1.5`}
-                    onClick={() => { close(); startNewChatInPanel(); }}>
-                    <i class="bi-plus-lg w-[14px] shrink-0 text-center text-[12px] text-neutral-500" aria-hidden="true" />
-                    <span>New chat</span>
-                  </button>
-                  <div class={MENU_SEPARATOR_CLASS} />
-                </Show>
                 <For each={recent().chats} fallback={<div class={MENU_ITEM_DISABLED_CLASS}>No other chats</div>}>
                   {queryItem => recentChatEntry(queryItem, close)}
                 </For>
                 {allChatsEntry(close)}
-                <Show when={chatItem() != null}>
-                  <div class={MENU_SEPARATOR_CLASS} />
-                  <button type="button" class={`${menuItemClass()} flex items-center gap-1.5`}
-                    title="The chat stays in the Queries page. The panel and the toolbar stop showing it."
-                    onClick={() => { close(); unpinChat(); }}>
-                    <i class="bi-pin-angle w-[14px] shrink-0 text-center text-[12px] text-neutral-500" aria-hidden="true" />
-                    <span>Unpin</span>
-                  </button>
-                </Show>
               </div>}
             </QueryPickerPopover>
           </div>
           <Show when={chatItem() != null}>
             {headerButton("bi-box-arrow-up-right", "Open the whole chat in Queries", () => void openChatPanelChatInQueries(store))}
-            {headerButton("bi-plus-lg", "New chat", startNewChatInPanel)}
           </Show>
-          {headerButton("bi-dash-lg", "Hide. The chat stays pinned: the toolbar's chat button shows it again.", closeChatPanel)}
         </div>
 
         {/* The dragged item is drawn under the panel, so the panel says what a drop will do. */}

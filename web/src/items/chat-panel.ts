@@ -22,8 +22,10 @@
  * second kind of chat: the same transcript and setup. The Queries page stays the place to read a whole chat and to
  * change its setup.
  *
- * Pinned and shown are separate: hiding the panel keeps the pin, and the toolbar keeps naming the chat, so it can be
- * shown again with one click. Unpinning ends it.
+ * Pinned and shown are the same: the toolbar's chat button is the only way to hide the panel, and hiding it unpins the
+ * chat, which stays in the Queries page. Showing it again starts with a new chat. An earlier version kept the pin while
+ * hidden, so the panel needed its own hide, new-chat and unpin controls and the toolbar had to name the hidden chat and
+ * say how it was doing; one toggle that always means "a new chat" replaced all of that.
  *
  * The chat is not told where the user is. An earlier version sent the page and selection with every message, which
  * added a second way of giving the chat context, beside attachments, and still left the model unable to read a page
@@ -43,7 +45,7 @@ import { itemState } from "../store/ItemState";
 import type { StoreContextModel } from "../store/StoreProvider";
 import type { Uid } from "../util/uid";
 import {
-  chatStreamingStateForQuery, clearQueryChat, ensureQueryChatLoaded, ensureTemporaryQueryChatPage, isLiveQueryChat,
+  clearQueryChat, ensureQueryChatLoaded, ensureTemporaryQueryChatPage, isLiveQueryChat,
   queryChatHasContent, submitQueryChatMessage,
 } from "./chat";
 import {
@@ -67,10 +69,6 @@ const [draftText, setDraftText] = createSignal("");
 const [draftAttachments, setDraftAttachments] = createSignal<Array<ChatDraftAttachment>>([]);
 const [pendingAttachments, setPendingAttachments] = createSignal(0);
 const [attachmentError, setAttachmentError] = createSignal<string | null>(null);
-/** Whether the panel is on screen now: pinned, shown, and on a page where it is drawn. */
-const [panelVisible, setPanelVisible] = createSignal(false);
-/** An answer finished while the panel was not on screen. */
-const [unseenAnswer, setUnseenAnswer] = createSignal(false);
 const [starting, setStarting] = createSignal(false);
 /** Bumped when the user opens the panel to type in it. Not when it reappears after leaving Queries: taking the
  *  keyboard then would stop the page's keys working. */
@@ -91,7 +89,6 @@ export {
   draftAttachments as chatPanelDraftAttachments,
   pendingAttachments as chatPanelPendingAttachments,
   attachmentError as chatPanelAttachmentError,
-  unseenAnswer as chatPanelUnseenAnswer,
   starting as chatPanelStarting,
   focusRequest as chatPanelFocusRequest,
 };
@@ -129,9 +126,8 @@ export function restoreChatPanelState(userId: Uid | null): void {
   if (userId != null) {
     try { stored = JSON.parse(localStorage.getItem(storageKey(userId)) ?? "{}"); } catch { stored = {}; }
   }
-  setActiveChatId(typeof stored.chatId == "string" ? stored.chatId : null);
   setPanelOpen(stored.open == true);
-  setUnseenAnswer(false);
+  setActiveChatId(stored.open == true && typeof stored.chatId == "string" ? stored.chatId : null);
 }
 
 function saveChatPanelState(): void {
@@ -202,7 +198,6 @@ export function canPinChat(store: StoreContextModel, queryItem: QueryItem): bool
  * it was written for whatever chat comes next.
  */
 export function pinChat(store: StoreContextModel, queryItem: QueryItem): void {
-  if (activeChatId() != queryItem.id) { setUnseenAnswer(false); }
   setActiveChatId(queryItem.id);
   setPanelOpen(true);
   setFocusRequest(focusRequest() + 1);
@@ -210,12 +205,9 @@ export function pinChat(store: StoreContextModel, queryItem: QueryItem): void {
   void ensureQueryChatLoaded(store, queryItem);
 }
 
-/** Unpins the chat, which stays where it is in the Queries page, and hides the panel. The draft stays. */
+/** Unpins the chat, which stays where it is in the Queries page, and hides the panel: the same as hiding it. */
 export function unpinChat(): void {
-  setActiveChatId(null);
-  setUnseenAnswer(false);
-  setPanelOpen(false);
-  saveChatPanelState();
+  closeChatPanel();
 }
 
 /**
@@ -264,55 +256,24 @@ export function newQueryItemMaybe(store: StoreContextModel): QueryItem | null {
   return null;
 }
 
-/** What the toolbar shows about the pinned chat while the panel may be hidden. */
-export type PinnedChatStatus = "approval" | "running" | "unseen" | null;
-
-export function pinnedChatStatus(store: StoreContextModel): PinnedChatStatus {
-  const item = chatPanelChatItem(store);
-  if (item == null) { return null; }
-  const streaming = chatStreamingStateForQuery(item.id);
-  if ((streaming?.pendingApprovals?.length ?? 0) > 0) { return "approval"; }
-  const runtime = getQueryRuntime(store, item).chat;
-  if (runtime.requestId != null || runtime.runningElsewhere) { return "running"; }
-  return unseenAnswer() ? "unseen" : null;
-}
-
-/**
- * Told by the panel whether it is on screen, and when a response of its chat ends: one that ends while the panel is
- * not on screen is marked unseen in the toolbar until the panel is shown.
- */
-export function setChatPanelVisible(visible: boolean): void {
-  setPanelVisible(visible);
-  if (visible) { setUnseenAnswer(false); }
-}
-
-export function noteChatPanelResponseEnded(): void {
-  if (!panelVisible()) { setUnseenAnswer(true); }
-}
-
 export function openChatPanel(focus: boolean = true): void {
   setPanelOpen(true);
   if (focus) { setFocusRequest(focusRequest() + 1); }
   saveChatPanelState();
 }
 
+/**
+ * Hides the panel and unpins its chat, which stays in the Queries page, along with a response still running in it.
+ * The draft stays, so an accidental toggle loses no typing; it goes to the new chat the panel shows next.
+ */
 export function closeChatPanel(): void {
+  setActiveChatId(null);
   setPanelOpen(false);
   saveChatPanelState();
 }
 
 export function toggleChatPanel(): void {
   if (panelOpen()) { closeChatPanel(); } else { openChatPanel(); }
-}
-
-/**
- * Unpins the chat, which stays where it is in the Queries page, and leaves the panel shown with an empty composer: the
- * next message starts a new chat, which is pinned.
- */
-export function startNewChatInPanel(): void {
-  setActiveChatId(null);
-  setUnseenAnswer(false);
-  openChatPanel();
 }
 
 /**
