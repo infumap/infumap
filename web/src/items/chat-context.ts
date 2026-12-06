@@ -18,8 +18,8 @@
 
 /**
  * A chat's context: what the model has been given in the chat so far, as a list of items, worked out from the chat as
- * loaded. A chat is an append-only log, so whatever was sent stays in front of the model: an entry can't be removed,
- * only left out of a new chat. The list has no state of its own and changes nothing the model is sent.
+ * loaded. A chat is an append-only log, so whatever was sent stays in front of the model: an entry can't be removed.
+ * The list has no state of its own and changes nothing the model is sent.
  *
  * Only completed turns count, as only they are in the model history, and the turn running, whose message the model
  * has. An item whose text was attached is listed once, under the last message it came with. An item the model read
@@ -27,12 +27,10 @@
  * results are not listed: the model saw only their titles and snippets.
  */
 
-import { server, type LoadChatAttachment } from "../server";
 import type { StoreContextModel } from "../store/StoreProvider";
 import type { QueryChatActivityToolCall } from "../store/StoreProvider_PerItem";
 import { itemState } from "../store/ItemState";
-import { newUid, type Uid } from "../util/uid";
-import { CHAT_ATTACHMENTS_MAX_COUNT, pastedItemAttachment, type ChatDraftAttachment } from "./chat-attachment";
+import type { Uid } from "../util/uid";
 import { getQueryRuntime, type QueryItem } from "./query-item";
 
 export interface ChatContextEntry {
@@ -44,8 +42,6 @@ export interface ChatContextEntry {
   title: string,
   /** The message it came with, or the turn it was read in, from 1. */
   turn: number,
-  /** For text the user attached: its attachment in the transcript, to load its text from. */
-  attachment: LoadChatAttachment | null,
   /** For a read: how many of the item's fragments were read, and its last fragment's ordinal, if known. */
   fragmentsRead: number,
   lastFragment: number | null,
@@ -117,7 +113,7 @@ export function chatContextEntries(store: StoreContextModel, queryItem: QueryIte
       attached.delete(key);
       attached.set(key, {
         key, kind: "attached", itemId: attachment.itemId ?? null, title: attachment.title, turn,
-        attachment: attachment.itemId == null ? attachment : null, fragmentsRead: 0, lastFragment: null,
+        fragmentsRead: 0, lastFragment: null,
       });
     }
 
@@ -128,7 +124,7 @@ export function chatContextEntries(store: StoreContextModel, queryItem: QueryIte
           if (read == null) { continue; }
           const key = `item:${read.itemId}`;
           const entry = reads.get(key) ?? {
-            key, kind: "read" as const, itemId: read.itemId, title: "", turn, attachment: null,
+            key, kind: "read" as const, itemId: read.itemId, title: "", turn,
             fragmentsRead: 0, lastFragment: null, fragments: new Set<number>(),
           };
           entry.fragments.add(read.fragment);
@@ -159,30 +155,4 @@ export function chatContextReadExtent(entry: ChatContextEntry): string {
   if (entry.lastFragment == null || entry.lastFragment == 0) { return "read"; }
   const parts = entry.lastFragment + 1;
   return entry.fragmentsRead >= parts ? `all ${parts} parts` : `${entry.fragmentsRead} of ${parts} parts`;
-}
-
-/**
- * Attachments for a new chat with these entries: each item read again now, in full, and text the user attached loaded
- * from this chat. Errors say what could not be attached; the rest still are.
- */
-export async function chatContextAttachments(
-  store: StoreContextModel, queryItem: QueryItem, entries: Array<ChatContextEntry>,
-): Promise<{ attachments: Array<ChatDraftAttachment>, errors: Array<string> }> {
-  const userId = store.user.getUserMaybe()?.userId;
-  if (userId == null) { return { attachments: [], errors: [] }; }
-  const results = await Promise.all(entries.slice(0, CHAT_ATTACHMENTS_MAX_COUNT).map(async (entry): Promise<ChatDraftAttachment | string> => {
-    if (entry.itemId != null) { return pastedItemAttachment(entry.itemId, userId); }
-    const attachment = entry.attachment!;
-    try {
-      const text = await server.loadChatAttachment({ queryItemId: queryItem.id }, attachment.id);
-      return { id: newUid(), title: attachment.title, mimeType: attachment.mimeType, text };
-    } catch (error) {
-      console.error("Could not load a chat attachment:", error);
-      return `Could not load ${attachment.title}.`;
-    }
-  }));
-  return {
-    attachments: results.filter((result): result is ChatDraftAttachment => typeof result != "string"),
-    errors: results.filter((result): result is string => typeof result == "string"),
-  };
 }

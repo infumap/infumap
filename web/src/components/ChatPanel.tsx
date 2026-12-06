@@ -30,8 +30,8 @@ import {
   chatPanelImplicitPageId, chatPanelOpen, chatPanelPendingAttachments, chatPanelStarting, clearChatPanelAttachmentError,
   closeChatPanel, dismissChatPanelImplicitPage, ensureChatPanelChatLoaded, loadChatsToPin, newQueryItemMaybe,
   noteChatPanelPage, openChatPanelChatInQueries, pinChat, recentChatsToPin, removeChatPanelAttachment,
-  restoreChatPanelState, setChatPanelDraftText, setChatPanelElement, startNewChatInPanel, startNewChatInPanelWith,
-  submitChatPanelMessage, userTurnText,
+  restoreChatPanelState, setChatPanelDraftText, setChatPanelElement, startNewChatInPanel, submitChatPanelMessage,
+  userTurnText,
 } from "../items/chat-panel";
 import { chatContextEntries } from "../items/chat-context";
 import { navigateToQueries } from "../layout/navigation";
@@ -442,7 +442,7 @@ export const ChatPanel: Component = () => {
           <Show when={hasContext() || (newQuery() != null && getQueryRuntime(store, newQuery()!).configurationInitialized)}>
             <div class="mb-1 flex min-w-0 items-center gap-1">
               <Show when={chatItem()}>{item =>
-                <ChatContextPicker queryItem={item} onNewChat={startNewChatInPanelWith} />
+                <ChatContextPicker queryItem={item} />
               }</Show>
               <Show when={newQuery()}>{item =>
                 <Show when={getQueryRuntime(store, item()).configurationInitialized}>

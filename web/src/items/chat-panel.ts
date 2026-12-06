@@ -286,19 +286,6 @@ export function startNewChatInPanel(): void {
   openChatPanel();
 }
 
-/**
- * Starts a new chat, as above, with these attachments added to the draft: what the user chose from the last chat's
- * context. `errors` say what could not be attached.
- */
-export function startNewChatInPanelWith(attachments: Array<ChatDraftAttachment>, errors: Array<string>): void {
-  startNewChatInPanel();
-  const present = new Set(draftAttachments().map(attachment => attachment.itemId).filter(id => id != null));
-  const added = attachments.filter(attachment => attachment.itemId == null || !present.has(attachment.itemId));
-  const room = Math.max(0, CHAT_ATTACHMENTS_MAX_COUNT - draftAttachments().length - pendingAttachments());
-  setDraftAttachments([...draftAttachments(), ...added.slice(0, room)]);
-  setAttachmentError(errors[0] ?? (added.length > room ? ATTACHMENT_LIMIT_MESSAGE : null));
-}
-
 export function toggleChatPanel(): void {
   if (panelOpen()) { closeChatPanel(); } else { openChatPanel(); }
 }
