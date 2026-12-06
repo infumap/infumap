@@ -20,7 +20,8 @@ import { Component, For, Show, createEffect, createSignal, on, onCleanup } from 
 import { Z_INDEX_GLOBAL_POPUP } from "../constants";
 import { MOUSE_RIGHT } from "../input/mouse_down";
 import {
-  cancelQueryChatRequest, chatStreamingStateForQuery, ensureQueryChatLoaded, refreshQueryChatRunningElsewhere,
+  cancelQueryChatRequest, chatStreamingStateForQuery, ensureQueryChatLoaded, queryChatHasContent,
+  queryChatUsesInfumapData, refreshQueryChatRunningElsewhere,
 } from "../items/chat";
 import { pastedChatItemId, pastedTextIsAttachment } from "../items/chat-attachment";
 import {
@@ -46,8 +47,11 @@ import type { Uid } from "../util/uid";
 import { ChatPanelMarkdown } from "./items/ChatPanelMarkdown";
 import { QueryChatActivityRounds, queryChatActivityIsRunning } from "./items/QueryChatActivity";
 import { QueryPickerPopover } from "./items/QueryPickerPopover";
+import { QueryModelPicker } from "./items/QueryModelPicker";
+import { QueryScopePicker } from "./items/QueryScopePicker";
+import { QueryToolsPicker } from "./items/QueryToolsPicker";
 import {
-  FLOATING_DIALOG_SURFACE_CLASS, MENU_ITEM_DISABLED_CLASS, MENU_SEPARATOR_CLASS, dialogIconButtonClass, menuItemClass,
+  FLOATING_DIALOG_SURFACE_CLASS, MENU_ITEM_DISABLED_CLASS, dialogIconButtonClass, menuItemClass,
 } from "./library/dialogStyle";
 
 const PANEL_WIDTH_PX = 420;
@@ -276,6 +280,15 @@ export const ChatPanel: Component = () => {
 
   const attachTargets = () => chatPanelAttachTargets(store);
 
+  /** The query whose setup the panel's pickers change: the panel's chat, or New Query for a chat not started yet. */
+  const setupItem = () => chatItem() ?? newQuery();
+  const setupDisabled = () => {
+    const item = setupItem();
+    return item == null || busy() || queryConfigurationChangeBlockedReason(store, item) != null;
+  };
+  const setupNote = () => chatItem() != null && queryChatHasContent(store, chatItem()!)
+    ? "Changes apply from your next message." : null;
+
   const headerButton = (icon: string, title: string, onClick: () => void) =>
     <button type="button" class={`${dialogIconButtonClass()} border-transparent`} title={title} aria-label={title}
       onClick={onClick}>
@@ -459,12 +472,6 @@ export const ChatPanel: Component = () => {
                           </div>
                         </button>}
                     </For>
-                    <div class={MENU_SEPARATOR_CLASS} />
-                    <button type="button" class={`${menuItemClass()} flex items-center gap-1.5`}
-                      onClick={() => { close(); goToQueries(); }}>
-                      <i class="bi-arrow-right w-[14px] shrink-0 text-center text-[12px] text-neutral-500" aria-hidden="true" />
-                      <span>Change it in New Query</span>
-                    </button>
                   </div>}
                 </QueryPickerPopover>
               </Show>
@@ -495,6 +502,19 @@ export const ChatPanel: Component = () => {
               </button>
             </Show>
           </div>
+          {/* The chat's scope, model and tools, as under the Queries page's composer. For a new chat they are New
+              Query's, which the first message starts. An earlier version sent the user to the Queries page to change
+              them, which lost the panel's draft and landed wherever that page was left. */}
+          <Show when={setupItem()}>{item =>
+            <div class="mt-1 flex min-w-0 items-center justify-end gap-1.5 text-control-text"
+              style="font-size: 13px; line-height: 20px;">
+              <QueryScopePicker queryItem={item} disabled={setupDisabled} note={setupNote}
+                inUse={() => queryChatUsesInfumapData(store, item())} />
+              <QueryModelPicker queryItem={item} disabled={setupDisabled} note={setupNote} />
+              <QueryToolsPicker queryItem={item} locked={setupDisabled} note={setupNote}
+                lockedReason={queryConfigurationChangeBlockedReason(store, item()) ?? "Wait for the current response to finish."} />
+            </div>
+          }</Show>
         </div>
       </div>
     </Show>
