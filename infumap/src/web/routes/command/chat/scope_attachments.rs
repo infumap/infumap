@@ -77,7 +77,8 @@ pub(super) async fn draft_item_attachment(
         listing
       } else {
         format!(
-          "This listing covers the direct contents. Nested pages and tables are listed by reference.\n\n{listing}"
+          "This listing covers the direct contents. Files, images, nested pages and tables are listed by reference, \
+          with their size; their contents are not included.\n\n{listing}"
         )
       };
       (text, "text/markdown")
@@ -176,14 +177,33 @@ async fn item_attachment_text(
   Some((title, text))
 }
 
+/// A container as it reads on the page: its listing, with the whole text of each note the listing cut short. Files,
+/// images and nested containers stay references, with their size in the listing, as on the page, where only their
+/// icon or title shows. An earlier version added each file's extracted text after the listing, while a nested
+/// document page next to it was one line: what was included followed no visible rule, and a few PDFs took a page past
+/// the attachment limit and the model's context. The model reads the items it needs with its tools, where the chat's
+/// scope allows; attaching a page does not widen the scope, and an item can be attached on its own.
 async fn container_attachment_text(
   db: &Arc<tokio::sync::Mutex<Db>>,
   access: &Access<'_>,
   item_id: &Uid,
 ) -> InfuResult<String> {
   let (listing, untold_item_ids) = container_fragments::whole_container(db, access, item_id).await?;
+  let cut_short_notes = {
+    let db = db.lock().await;
+    untold_item_ids
+      .into_iter()
+      .filter(|id| {
+        db.item
+          .get(id)
+          .ok()
+          .and_then(|item| access.content(&db, item))
+          .is_some_and(|item| item.item_type == ItemType::Note)
+      })
+      .collect::<Vec<_>>()
+  };
   let mut parts = vec![listing];
-  for untold_item_id in untold_item_ids {
+  for untold_item_id in cut_short_notes {
     // The listing gives each item's location, so only its heading is repeated.
     if let Some((heading, _, text)) = item_text(db, access, &untold_item_id).await {
       parts.push(format!("{heading}\n{}", body_or_none(&text)));
@@ -274,6 +294,35 @@ mod tests {
     assert!(header.contains(&format!("(infumap://{note}) (note)")), "{header}");
     assert_eq!(body, text.trim());
     assert_eq!(attached[0].size_bytes, attached[0].text.len());
+  }
+
+  #[tokio::test]
+  async fn a_page_lists_its_files_with_their_size_but_not_their_text() {
+    let mut t = TestDb::new().await;
+    let home = t.home_id.clone();
+    let page = t.page(&home, "Reports").await;
+    let file = t
+      .non_note(&page, "report.txt", |item| {
+        item.item_type = ItemType::File;
+        item.mime_type = Some("text/plain".to_owned());
+        item.file_size_bytes = Some(1);
+        item.original_creation_date = Some(0);
+      })
+      .await;
+    let fragments = ["the text of the report", "its second part"].map(|text| crate::ai::fragment::FragmentInput {
+      text: text.to_owned(),
+      page_start: None,
+      page_end: None,
+    });
+    let data_dir = t.db.item.data_dir().to_owned();
+    let item = t.db.item.get(&file).unwrap().clone();
+    crate::ai::fragment::write_item_fragments(&data_dir, &item, FragmentSourceKind::Text, fragments.into(), None)
+      .await
+      .unwrap();
+    let attached = attachments(t, &[page.clone()]).await;
+    let text = &attached[0].text;
+    assert!(text.contains(&format!("[report.txt](infumap://{file}) (file, text/plain, 2 fragments)")), "{text}");
+    assert!(!text.contains("the text of the report"), "{text}");
   }
 
   #[tokio::test]
