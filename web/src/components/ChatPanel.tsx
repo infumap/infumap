@@ -29,7 +29,8 @@ import {
   chatPanelAttachmentError, chatPanelChatItem, chatPanelChatTitle, chatPanelDraftAttachments, chatPanelDraftText,
   chatPanelFocusRequest, chatPanelOpen, chatPanelPendingAttachments, chatPanelStarting, clearChatPanelAttachmentError,
   ensureChatPanelChatLoaded, loadChatsToPin, newQueryItemMaybe, openChatPanelChatInQueries, pinChat, recentChatsToPin,
-  removeChatPanelAttachment, restoreChatPanelState, setChatPanelDraftText, setChatPanelElement, submitChatPanelMessage,
+  removeChatPanelAttachment, restoreChatPanelState, setChatPanelDraftText, setChatPanelElement, startNewChatInPanel,
+  submitChatPanelMessage,
   userTurnText,
 } from "../items/chat-panel";
 import { navigateToQueries } from "../layout/navigation";
@@ -51,7 +52,7 @@ import { QueryModelPicker } from "./items/QueryModelPicker";
 import { QueryScopePicker } from "./items/QueryScopePicker";
 import { QueryToolsPicker } from "./items/QueryToolsPicker";
 import {
-  FLOATING_DIALOG_SURFACE_CLASS, MENU_ITEM_DISABLED_CLASS, dialogIconButtonClass, menuItemClass,
+  FLOATING_DIALOG_SURFACE_CLASS, MENU_ITEM_DISABLED_CLASS, MENU_SEPARATOR_CLASS, dialogIconButtonClass, menuItemClass,
 } from "./library/dialogStyle";
 
 const PANEL_WIDTH_PX = 420;
@@ -308,10 +309,10 @@ export const ChatPanel: Component = () => {
         onMouseEnter={() => setDropHover(true)} onMouseLeave={() => setDropHover(false)}>
 
         <div class="flex h-[32px] shrink-0 items-center gap-1 border-b border-chrome-line pl-1 pr-1">
-          {/* The title chooses the chat: a new one, a recent one, or none. */}
+          {/* The title chooses the chat: a new one or a recent one. */}
           <div class="flex min-w-0 grow">
             <QueryPickerPopover width={300} ariaLabel="Choose the pinned chat"
-              title={chatItem() == null ? "Pin a recent chat" : `${headerTitle()}: pin another chat`}
+              title={chatItem() == null ? "Pin a recent chat" : `${headerTitle()}: start a new chat or pin another`}
               buttonAppearance={{
                 class: "flex h-[24px] min-w-0 max-w-full cursor-pointer items-center gap-1.5 rounded-control px-1 text-neutral-800 hover:bg-control-hover",
                 style: "",
@@ -324,6 +325,14 @@ export const ChatPanel: Component = () => {
                 <i class="bi-chevron-down shrink-0 text-[10px] text-neutral-500" aria-hidden="true" />
               </>}>
               {close => <div class="min-h-0 overflow-y-auto p-[3px]" role="menu">
+                <Show when={chatItem() != null}>
+                  <button type="button" class={`${menuItemClass()} flex items-center gap-1.5`}
+                    onClick={() => { close(); startNewChatInPanel(); }}>
+                    <i class="bi-plus-lg w-[14px] shrink-0 text-center text-[12px] text-neutral-500" aria-hidden="true" />
+                    <span>New chat</span>
+                  </button>
+                  <div class={MENU_SEPARATOR_CLASS} />
+                </Show>
                 <For each={recent().chats} fallback={<div class={MENU_ITEM_DISABLED_CLASS}>No other chats</div>}>
                   {queryItem => recentChatEntry(queryItem, close)}
                 </For>

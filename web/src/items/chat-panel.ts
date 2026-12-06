@@ -272,6 +272,16 @@ export function closeChatPanel(): void {
   saveChatPanelState();
 }
 
+/**
+ * Unpins the chat, which stays in the Queries page, and leaves the panel shown, empty: the next message starts a new
+ * chat. Offered in the chooser beside the recent chats; the panel has no separate new-chat button, as toggling the
+ * panel also starts one.
+ */
+export function startNewChatInPanel(): void {
+  setActiveChatId(null);
+  openChatPanel();
+}
+
 export function toggleChatPanel(): void {
   if (panelOpen()) { closeChatPanel(); } else { openChatPanel(); }
 }
