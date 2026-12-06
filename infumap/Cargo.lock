@@ -1703,6 +1703,7 @@ dependencies = [
  "clap",
  "config",
  "cookie",
+ "crc32fast",
  "dirs",
  "filetime",
  "futures-util",

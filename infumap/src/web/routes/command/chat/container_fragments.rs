@@ -535,23 +535,32 @@ pub(in crate::web::routes::command) fn document_body_markdown(
 ) -> InfuResult<String> {
   let mut renderer = Renderer::new(db, access);
   renderer.document_byte_limit = Some((max_bytes, too_large_error));
-  renderer.active.insert(page.id.clone());
-  let mut body = String::new();
-  let counts = HashMap::new();
-  for child in renderer.children(page)? {
-    let mut pieces = Pieces::default();
-    renderer.document_block(child, 0, &mut pieces)?;
-    let block = pieces.render(&counts);
-    if block.trim().is_empty() {
-      continue;
-    }
-    if !body.is_empty() {
-      body.push_str("\n\n");
-    }
-    renderer.check_document_bytes(body.len().saturating_add(block.len()))?;
-    body.push_str(&block);
-  }
-  Ok(body)
+  renderer.document_body(page)
+}
+
+/// A page's Markdown for a page export, and the images and files it refers to, which the export carries, in the order
+/// they are first referred to. Every page is written as a document page shows its children, whatever its arrangement:
+/// a layout description, as chat outlines give, is noise to a person reading the file. Links to the carried items are
+/// infumap:// links like the others, which the export points at the files.
+pub(in crate::web::routes::command) fn page_export_markdown(
+  db: &Db,
+  access: &Access,
+  page: &Item,
+  max_bytes: usize,
+  too_large_error: &'static str,
+) -> InfuResult<(String, Vec<Uid>)> {
+  let mut renderer = Renderer::new(db, access);
+  renderer.document_byte_limit = Some((max_bytes, too_large_error));
+  renderer.export = Some(ExportFiles::default());
+  let body = renderer.document_body(page)?;
+  Ok((body, renderer.export.map(|export| export.ids).unwrap_or_default()))
+}
+
+/// Whether a page export carries the item's bytes: images and files, but not chats, whose files are transcripts.
+pub(in crate::web::routes::command) fn is_exported_data_item(item: &Item) -> bool {
+  infusdk::item::is_data_item_type(item.item_type)
+    && !crate::ai::chat_transcripts::is_chat_item(item)
+    && item.mime_type.as_deref().is_some_and(|mime_type| !mime_type.is_empty())
 }
 
 /// An item as Markdown to view, copy or download: a document page's body or a composite's members, as a document page
@@ -1554,6 +1563,15 @@ struct Renderer<'a, 'b> {
   placements: usize,
   unit_item_ids: Vec<Uid>,
   rows: Vec<(Vec<Uid>, Pieces)>,
+  /// Set when rendering a page export: the files it refers to.
+  export: Option<ExportFiles>,
+}
+
+/// The images and files a page export refers to, in the order first referred to.
+#[derive(Default)]
+struct ExportFiles {
+  ids: Vec<Uid>,
+  seen: HashSet<Uid>,
 }
 
 impl<'a, 'b> Renderer<'a, 'b> {
@@ -1572,6 +1590,7 @@ impl<'a, 'b> Renderer<'a, 'b> {
       placements: 0,
       unit_item_ids: Vec::new(),
       rows: Vec::new(),
+      export: None,
     }
   }
 
@@ -1828,6 +1847,27 @@ impl<'a, 'b> Renderer<'a, 'b> {
   }
 
   /// A note in a document page as Markdown, or any other item as a linked line.
+  /// A document page's or composite's children as Markdown blocks, in display order.
+  fn document_body(&mut self, page: &'a Item) -> InfuResult<String> {
+    self.active.insert(page.id.clone());
+    let mut body = String::new();
+    let counts = HashMap::new();
+    for child in self.children(page)? {
+      let mut pieces = Pieces::default();
+      self.document_block(child, 0, &mut pieces)?;
+      let block = pieces.render(&counts);
+      if block.trim().is_empty() {
+        continue;
+      }
+      if !body.is_empty() {
+        body.push_str("\n\n");
+      }
+      self.check_document_bytes(body.len().saturating_add(block.len()))?;
+      body.push_str(&block);
+    }
+    Ok(body)
+  }
+
   fn document_block(&mut self, placement: &'a Item, depth: usize, pieces: &mut Pieces) -> InfuResult<()> {
     if depth > MAX_DEPTH {
       return Err("Container is too deeply nested.".into());
@@ -1858,6 +1898,21 @@ impl<'a, 'b> Renderer<'a, 'b> {
       // its header repeated.
       ItemType::Table => self.document_table_markdown(content, true, pieces)?,
       _ => self.label(content, pieces)?,
+    }
+    // An export carries what the page shows, and attachments show on their items. A table's are not here: its rows'
+    // attachments are its cells.
+    if self.export.is_some() && content.item_type != ItemType::Table {
+      for attachment in self.attachments(content)? {
+        if attachment.item_type == ItemType::Placeholder || !self.access.can_read(self.db, attachment) {
+          continue;
+        }
+        let mut attached = Pieces::default();
+        self.document_block(attachment, depth + 1, &mut attached)?;
+        if !attached.render(&HashMap::new()).trim().is_empty() {
+          pieces.text("\n\n");
+          pieces.append(attached);
+        }
+      }
     }
     if let Some(Piece::Text(text)) = pieces.0.last() {
       self.check_document_bytes(text.len())?;
@@ -1916,11 +1971,12 @@ impl<'a, 'b> Renderer<'a, 'b> {
     Ok(())
   }
 
-  fn document_table_cell(&self, placement: &'a Item) -> String {
+  fn document_table_cell(&mut self, placement: &'a Item) -> String {
     let Some(item) = self.access.content(self.db, placement) else { return String::new() };
     let text = match item.item_type {
       ItemType::Placeholder => return String::new(),
       ItemType::Note => note_markdown_with_marks(item),
+      _ if self.export.is_some() => self.export_label(item),
       _ => item_link(item),
     };
     escape_cell(&text.replace('\n', "<br>"))
@@ -2074,6 +2130,10 @@ impl<'a, 'b> Renderer<'a, 'b> {
 
   /// A linked title and what kind of item it is. Notes are rendered by their callers.
   fn label(&mut self, content: &'a Item, pieces: &mut Pieces) -> InfuResult<()> {
+    if self.export.is_some() {
+      pieces.text(&self.export_label(content));
+      return Ok(());
+    }
     match content.item_type {
       // A search result says how many reads a page or table takes. Its items or rows are given where it is read, and
       // where its parent lists it: never both counts on one line, which a weak model could mix up.
@@ -2128,6 +2188,31 @@ impl<'a, 'b> Renderer<'a, 'b> {
       }
     }
     Ok(())
+  }
+}
+
+impl<'a> Renderer<'a, '_> {
+  /// An item in a page export, for a person rather than a model: an image is shown, a file linked, both carried in
+  /// the export, and counts and kinds left out. Passwords are never readable here, so are never exported: an export
+  /// file is copied around more carelessly than the instance it came from.
+  fn export_label(&mut self, content: &'a Item) -> String {
+    match content.item_type {
+      ItemType::Password | ItemType::Placeholder => String::new(),
+      ItemType::Rating => format!("rating {}", content.rating.unwrap_or(0)),
+      ItemType::Divider => "---".to_owned(),
+      // Only a composite inside itself gets here: others are expanded.
+      ItemType::Composite => format!("[composite]({})", link_url(content)),
+      _ if is_exported_data_item(content) => {
+        if let Some(export) = self.export.as_mut()
+          && export.seen.insert(content.id.clone())
+        {
+          export.ids.push(content.id.clone());
+        }
+        let link = item_link(content);
+        if content.item_type == ItemType::Image { format!("!{link}") } else { link }
+      }
+      _ => item_link(content),
+    }
   }
 }
 
@@ -2615,6 +2700,71 @@ mod tests {
     let db = Arc::new(tokio::sync::Mutex::new(t.db));
     let (whole, _) = whole_container(&db, &access, &document).await.unwrap();
     assert_eq!(whole.matches("| 2026-").count(), 150);
+  }
+
+  #[tokio::test]
+  async fn a_page_export_carries_the_images_and_files_the_page_shows() {
+    let mut t = TestDb::new().await;
+    let home = t.home_id.clone();
+    let page = t.arranged_page(&home, "Holiday", ArrangeAlgorithm::Grid, "").await;
+    let elsewhere = t.page(&home, "Elsewhere").await;
+    let image = |item: &mut Item| {
+      item.item_type = ItemType::Image;
+      item.mime_type = Some("image/jpeg".to_owned());
+    };
+    let a = t.non_note(&page, "a.jpg", image).await;
+    let b = t.non_note(&elsewhere, "b.jpg", image).await;
+    t.link(&page, &b).await;
+    // Shown twice, carried once.
+    t.link(&page, &a).await;
+    let pdf = t
+      .non_note(&page, "plan.pdf", |item| {
+        item.item_type = ItemType::File;
+        item.mime_type = Some("application/pdf".to_owned());
+      })
+      .await;
+    let note = t.note(&page, "Day one", RelationshipToParent::Child).await;
+    let c = t
+      .non_note(&note, "c.jpg", |item| {
+        image(item);
+        item.relationship_to_parent = RelationshipToParent::Attachment;
+      })
+      .await;
+    let table = t.table(&page, "Receipts", &["What", "Scan"]).await;
+    let row = t.note(&table, "Dinner", RelationshipToParent::Child).await;
+    let d = t
+      .non_note(&row, "d.jpg", |item| {
+        image(item);
+        item.relationship_to_parent = RelationshipToParent::Attachment;
+      })
+      .await;
+    let child = t.page(&page, "Day two").await;
+    t.non_note(&child, "e.jpg", image).await;
+    t.non_note(&page, "", |item| {
+      item.item_type = ItemType::Password;
+      item.title = None;
+      item.text = Some("hunter2".to_owned());
+    })
+    .await;
+
+    let user_id = t.user_id.clone();
+    let access = Access { user_id: &user_id, scope: None };
+    let (markdown, files) =
+      page_export_markdown(&t.db, &access, t.db.item.get(&page).unwrap(), 1 << 20, "too large").unwrap();
+    assert_eq!(files, vec![a.clone(), b.clone(), pdf.clone(), c.clone(), d.clone()]);
+    assert_eq!(
+      markdown,
+      format!(
+        "![a.jpg](infumap://{a})\n\n![b.jpg](infumap://{b})\n\n![a.jpg](infumap://{a})\n\n[plan.pdf](infumap://{pdf})\n\n\
+         Day one\n\n![c.jpg](infumap://{c})\n\n**Receipts**\n\n| What | Scan |\n| --- | --- |\n\
+         | Dinner | ![d.jpg](infumap://{d}) |\n\n[Day two](infumap://{child})"
+      )
+    );
+    // Open as Markdown is unchanged: no attachments, and labels as before.
+    let document = t.arranged_page(&home, "Doc", ArrangeAlgorithm::Document, "").await;
+    t.link(&document, &note).await;
+    let shown = item_markdown(&t.db, &access, t.db.item.get(&document).unwrap(), 1 << 20, "too large").unwrap();
+    assert_eq!(shown, "Day one");
   }
 
   #[tokio::test]

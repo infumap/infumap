@@ -306,6 +306,11 @@ pub async fn serve_files_route(
       return not_found_response();
     }
     super::command::serve_item_markdown_file(db, &session_user_id_maybe, uid, req).await
+  } else if let Some(uid) = name.strip_suffix("/export.zip") {
+    if !is_uid(uid) {
+      return not_found_response();
+    }
+    super::command::serve_page_export_file(db, object_store, &session_user_id_maybe, uid, req).await
   } else if name.contains("/fragments/") {
     let Some((uid, ordinal)) = parse_item_fragment_route(name) else {
       return not_found_response();

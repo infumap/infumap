@@ -81,7 +81,7 @@ pub(crate) async fn serve_item_markdown_file(
 /// The origin the browser used to reach the server. The server does not terminate TLS, so without a proxy saying
 /// otherwise the request came over http. Host is trusted as the public host because sessions already depend on it:
 /// a request whose Origin does not match Host is treated as cross-origin and its session cookie ignored.
-fn request_origin(req: &Request<hyper::body::Incoming>) -> Option<String> {
+pub(super) fn request_origin(req: &Request<hyper::body::Incoming>) -> Option<String> {
   let host = req.headers().get(HOST).and_then(|v| v.to_str().ok())?;
   let scheme = req
     .headers()
@@ -97,6 +97,11 @@ fn request_origin(req: &Request<hyper::body::Incoming>) -> Option<String> {
 /// The renderer writes links to items as infumap:// links, which mean nothing outside Infumap. Outside it, the item's
 /// web address opens it (after signing in). Links the user wrote in notes are written the same way and are rewritten too.
 fn with_web_links(markdown: &str, origin: &str) -> String {
+  rewrite_item_links(markdown, |id| format!("{origin}/{id}"))
+}
+
+/// The Markdown with each infumap://<id> replaced by `target(id)`. Other infumap:// text is left alone.
+pub(super) fn rewrite_item_links(markdown: &str, mut target: impl FnMut(&str) -> String) -> String {
   const PREFIX: &str = "infumap://";
   let mut out = String::with_capacity(markdown.len());
   let mut rest = markdown;
@@ -106,9 +111,7 @@ fn with_web_links(markdown: &str, origin: &str) -> String {
     let id_len = after.bytes().take_while(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase()).count();
     let next_is_word = after.as_bytes().get(32).is_some_and(|b| b.is_ascii_alphanumeric() || *b == b'_');
     if id_len >= 32 && !next_is_word {
-      out.push_str(origin);
-      out.push('/');
-      out.push_str(&after[..32]);
+      out.push_str(&target(&after[..32]));
       rest = &after[32..];
     } else {
       out.push_str(PREFIX);
@@ -122,12 +125,18 @@ fn with_web_links(markdown: &str, origin: &str) -> String {
 /// A file name for the title: characters file systems refuse become "_", and runs of whitespace one space. The title
 /// is the file name, not a heading in the file, because a .md file opened in Infumap takes its title from its name.
 fn markdown_file_name(title: &str, fallback: &str) -> String {
+  format!("{}.md", file_name_stem(title, fallback))
+}
+
+/// The title as a file name, without an extension added: characters file systems refuse become "_", runs of
+/// whitespace one space, and it is cut to 120 characters.
+pub(super) fn file_name_stem(title: &str, fallback: &str) -> String {
   let refused = |c: char| matches!(c, '\\' | '/' | ':' | '*' | '?' | '"' | '<' | '>' | '|') || c.is_control();
   let replaced: String = title.chars().map(|c| if refused(c) { '_' } else { c }).collect();
   let collapsed = replaced.split_whitespace().collect::<Vec<_>>().join(" ");
   let name: String = collapsed.chars().take(120).collect();
   let name = name.trim();
-  format!("{}.md", if name.is_empty() { fallback } else { name })
+  if name.is_empty() { fallback.to_owned() } else { name.to_owned() }
 }
 
 #[cfg(test)]

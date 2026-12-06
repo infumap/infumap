@@ -24,6 +24,7 @@ bytes = "1.6.0"
 clap = "4.5.4"
 config = "0.14.0"
 cookie = "0.18.0"
+crc32fast = "1.4.2"
 dirs = "5.0.1"
 filetime = "0.2.23"
 futures-util = { version = "0.3.30" }

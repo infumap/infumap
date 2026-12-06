@@ -239,7 +239,8 @@ use backend::{ChatAdapter, ChatEndpoint, ChatReasoning, OPENROUTER_APP_TITLE, ch
 pub(crate) use backend::{chat_providers_from_config, validate_chat_backend_config};
 use configuration::TurnSettings;
 pub(super) use container_fragments::{
-  Access, document_body_markdown, document_note_markdown, item_markdown, readable_children_in_display_order,
+  Access, document_body_markdown, document_note_markdown, item_markdown, page_export_markdown,
+  readable_children_in_display_order,
 };
 use markdown::chat_response_items_json;
 pub(crate) use mcp::chat_tool_servers_from_config;

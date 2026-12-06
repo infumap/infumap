@@ -131,6 +131,40 @@ pub fn mime_type_from_title_extension(title: &str) -> Option<String> {
   Some(mime_type.to_owned())
 }
 
+/// The usual file extension for a mime type, without the dot, for naming a file whose title has none.
+pub fn extension_for_mime_type(mime_type: &str) -> Option<&'static str> {
+  Some(match normalized_mime_type(mime_type).as_str() {
+    "audio/aac" => "aac",
+    "video/x-msvideo" => "avi",
+    "text/csv" => "csv",
+    CR2_MIME_TYPE => "cr2",
+    "image/gif" => "gif",
+    "application/gzip" => "gz",
+    "image/heic" => "heic",
+    "text/html" => "html",
+    "image/jpeg" => "jpg",
+    "application/json" => "json",
+    "audio/mp4" => "m4a",
+    "video/mp4" => "mp4",
+    "text/markdown" => "md",
+    "video/x-matroska" => "mkv",
+    "video/quicktime" => "mov",
+    "audio/mpeg" => "mp3",
+    "audio/ogg" => "ogg",
+    "application/pdf" => "pdf",
+    "image/png" => "png",
+    SVG_MIME_TYPE => "svg",
+    "image/tiff" => "tif",
+    "text/plain" => "txt",
+    "audio/wav" => "wav",
+    "video/webm" => "webm",
+    "image/webp" => "webp",
+    "application/xml" => "xml",
+    "application/zip" => "zip",
+    _ => return None,
+  })
+}
+
 fn looks_like_text(data: &[u8]) -> bool {
   if data.is_empty() || has_text_bom(data) {
     return true;
