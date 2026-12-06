@@ -298,8 +298,9 @@ export const ChatPanel: Component = () => {
 
   return (
     <Show when={visible()}>
+      {/* cursor-default: the page sets its hover cursor on the body, which the panel would otherwise inherit. */}
       <div ref={el => { setChatPanelElement(el); onCleanup(() => setChatPanelElement(null)); }}
-        class={`${FLOATING_DIALOG_SURFACE_CLASS} fixed flex flex-col overflow-hidden print:hidden ` +
+        class={`${FLOATING_DIALOG_SURFACE_CLASS} fixed flex cursor-default flex-col overflow-hidden print:hidden ` +
           (dropping() ? "outline outline-2 outline-focus" : "")}
         style={`right: ${PANEL_MARGIN_PX}px; bottom: ${PANEL_MARGIN_PX}px; width: ${PANEL_WIDTH_PX}px; ` +
           `max-height: calc(100vh - ${store.topToolbarHeightPx() + PANEL_MARGIN_PX * 2}px); ` +

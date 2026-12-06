@@ -61,6 +61,7 @@ import { RelationshipToParent } from "../layout/relationship-to-parent";
 import { ReadOnlyDocumentHandlePress, readOnlyDocumentHandleVeMaybe } from "./document_move_out";
 import { NativeTextSelectionState } from "./native_text_selection";
 import { readOnlyDocumentNoteBodyClick } from "./document_note_hit";
+import { chatPanelContainsClientPoint } from "../items/chat-panel";
 
 
 let lastMouseOverPath: VisualElementPath | null = null;
@@ -1691,6 +1692,10 @@ export function mouseMove_handleNoButtonDown(store: StoreContextModel, hasUser: 
     if (isInside(CursorEventState.getLatestClientPx(), toolbarPopupBoxBoundsPx(store))) {
       isInsideToolbarPopup = true;
     }
+  }
+  // The chat panel floats over the page like a toolbar popup: the items under it get no hover effects or cursor.
+  if (chatPanelContainsClientPoint(CursorEventState.getLatestClientPx())) {
+    isInsideToolbarPopup = true;
   }
 
   const userSettingsInfo = store.overlay.editUserSettingsInfo.get();
