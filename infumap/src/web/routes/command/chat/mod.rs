@@ -390,6 +390,9 @@ impl ChatSkillMention {
 #[derive(Deserialize)]
 struct ChatAttachmentRequest {
   id: Uid,
+  /// The item the text was read from, for an item the user attached; as `prepare-chat-item-attachment` gave it.
+  #[serde(rename = "itemId", default)]
+  item_id: Option<Uid>,
   title: String,
   #[serde(rename = "mimeType")]
   mime_type: String,
@@ -1508,7 +1511,7 @@ impl LiveChatTurn {
 
   /// The attachments of this turn's message made from items in scope.
   fn scope_attachments(&self) -> Vec<LoadChatAttachment> {
-    self.attachments().iter().filter(|attachment| attachment.item_id.is_some()).map(LoadChatAttachment::from).collect()
+    self.attachments().iter().filter(|attachment| attachment.is_from_scope()).map(LoadChatAttachment::from).collect()
   }
 
   fn attachments(&self) -> &[ChatAttachment] {
@@ -2464,9 +2467,12 @@ struct LoadChatAttachment {
   mime_type: String,
   #[serde(rename = "sizeBytes")]
   size_bytes: usize,
-  /// The item in scope this was read from. Absent for text the user attached.
+  /// The item this was read from: one in scope, or one the user attached. Absent for text the user attached.
   #[serde(rename = "itemId", skip_serializing_if = "Option::is_none")]
   item_id: Option<Uid>,
+  /// The user attached this rather than the server reading it from scope.
+  #[serde(rename = "attachedByUser", skip_serializing_if = "std::ops::Not::not")]
+  attached_by_user: bool,
   /// A snapshot of a selected skill, shown as Markdown.
   #[serde(skip_serializing_if = "std::ops::Not::not")]
   skill: bool,
@@ -2480,6 +2486,7 @@ impl From<&ChatAttachment> for LoadChatAttachment {
       mime_type: if attachment.is_skill() { "text/markdown".to_owned() } else { attachment.mime_type.clone() },
       size_bytes: attachment.size_bytes,
       item_id: attachment.item_id.clone(),
+      attached_by_user: attachment.attached_by_user,
       skill: attachment.is_skill(),
     }
   }
@@ -2489,7 +2496,7 @@ impl LoadChatAttachment {
   fn resolved(attachments: &[ChatAttachment]) -> Vec<Self> {
     attachments
       .iter()
-      .filter(|attachment| !attachment.is_inline_skill() && (attachment.item_id.is_some() || attachment.is_skill()))
+      .filter(|attachment| !attachment.is_inline_skill() && (attachment.is_from_scope() || attachment.is_skill()))
       .map(Self::from)
       .collect()
   }
@@ -2740,9 +2747,13 @@ fn chat_attachments_from_request(attachments: Vec<ChatAttachmentRequest>) -> Res
       if attachment.text.len() > CHAT_ATTACHMENT_MAX_BYTES {
         return Err(format!("Attachment '{}' is larger than 1 MB.", title));
       }
+      if attachment.item_id.as_ref().is_some_and(|item_id| !is_uid(item_id)) {
+        return Err(format!("Attachment '{}' has an invalid item id.", title));
+      }
       Ok(ChatAttachment {
         id: attachment.id,
-        item_id: None,
+        item_id: attachment.item_id,
+        attached_by_user: true,
         title,
         mime_type: attachment.mime_type,
         size_bytes: attachment.text.len(),
@@ -2750,6 +2761,30 @@ fn chat_attachments_from_request(attachments: Vec<ChatAttachmentRequest>) -> Res
       })
     })
     .collect()
+}
+
+/// Drops the item id of an attachment whose item the user can't read, keeping its text. The id only says where the
+/// text came from, for the chat's context list and so a scope item is not attached twice; the text is what the
+/// model gets, and the client sent it. An item deleted after it was attached keeps the message sendable.
+async fn forget_unreadable_attachment_items(
+  db: &Arc<tokio::sync::Mutex<Db>>,
+  session: &Session,
+  attachments: &mut [ChatAttachment],
+) {
+  if attachments.iter().all(|attachment| attachment.item_id.is_none()) {
+    return;
+  }
+  let db = db.lock().await;
+  let access = container_fragments::Access { user_id: &session.user_id, scope: None };
+  for attachment in attachments {
+    let readable = attachment
+      .item_id
+      .as_ref()
+      .is_some_and(|item_id| db.item.get(item_id).ok().is_some_and(|item| access.can_read(&db, item)));
+    if !readable {
+      attachment.item_id = None;
+    }
+  }
 }
 
 /// Starts a turn of a live chat: checks the query item and the expected revision, records the user message, and
@@ -2781,6 +2816,7 @@ async fn message_attachments(
         ChatAttachment {
           id: new_uid(),
           item_id: None,
+          attached_by_user: false,
           title,
           mime_type: mime_type.to_owned(),
           size_bytes: text.len(),
@@ -2792,13 +2828,15 @@ async fn message_attachments(
     attachments = skills;
   }
   // Items chosen as the scope go before the user's own attachments, the first time each is in scope. One whose turn
-  // did not complete is not in the history, so it is attached again.
+  // did not complete is not in the history, so it is attached again. One the user attached to this message is not
+  // attached twice.
   if let Some(scope) = scope
     && let Some(item_ids) = scope_items_to_attach(&scope.source)
   {
     let new_item_ids = item_ids
       .iter()
       .filter(|item_id| !existing.is_some_and(|existing| existing.has_item_in_history(item_id)))
+      .filter(|item_id| !attachments.iter().any(|attachment| attachment.item_id.as_ref() == Some(*item_id)))
       .cloned()
       .collect::<Vec<_>>();
     let mut scope_attachments =
@@ -2823,7 +2861,9 @@ async fn start_live_chat_turn(
     return Err(error("A chat request with a query item id must not include messages."));
   }
   let text = request.text.as_deref().map(str::trim).unwrap_or("").to_owned();
-  let attachments = chat_attachments_from_request(std::mem::take(&mut request.attachments)).map_err(|e| error(&e))?;
+  let mut attachments =
+    chat_attachments_from_request(std::mem::take(&mut request.attachments)).map_err(|e| error(&e))?;
+  forget_unreadable_attachment_items(db, session, &mut attachments).await;
   if text.is_empty() && attachments.is_empty() && !request.has_skills() {
     return Err(error("Chat request did not contain any message text."));
   }
@@ -4588,10 +4628,27 @@ fn fragment_result_position(result: &str) -> (usize, usize) {
   position.unwrap_or((0, 0))
 }
 
+/// The target of the first Markdown link in `text`, as an item id. Labels escape their brackets, so the first "]("
+/// ends the first label.
+fn first_link_item_id(text: &str) -> Option<Uid> {
+  let (_, rest) = text.split_once("](")?;
+  item_id_argument(rest.split(')').next()?)
+}
+
+/// The activity line of a read, and its preview: the text, with the item and fragment read for the chat's context
+/// list, which shows what the model has seen.
 fn get_fragment_tool_activity(result: &str) -> (String, Value) {
   let (ordinal, last) = fragment_result_position(result);
+  let header = fragment_result_header(result);
+  let mut preview = serde_json::json!({ "text": result, "fragment": ordinal, "lastFragment": last });
+  if let Some(item_id) = first_link_item_id(header) {
+    preview["itemId"] = Value::String(item_id);
+  }
+  if let Some(title) = first_link_label(header) {
+    preview["title"] = Value::String(title);
+  }
   let mut summary = String::new();
-  if let Some(title) = first_link_label(fragment_result_header(result)) {
+  if let Some(title) = first_link_label(header) {
     let (clipped_title, _) = clamp_text_chars(&title, CHAT_TOOL_SUMMARY_QUERY_MAX_CHARS);
     summary.push_str(&format!("\"{clipped_title}\" · "));
   }
@@ -4602,7 +4659,7 @@ fn get_fragment_tool_activity(result: &str) -> (String, Value) {
   if result.contains(FRAGMENT_CUT_MARKER) {
     summary.push_str(", truncated");
   }
-  (summary, serde_json::json!({ "text": result }))
+  (summary, preview)
 }
 
 #[derive(Default)]
@@ -5206,8 +5263,22 @@ mod tests {
 
     let read = "<fragment>\n[Notes](infumap://n) (page, list layout) in [test](infumap://h) · fragment 3 of 0–6\nab\n\
                 </fragment>\n\nThe item continues. For the next fragment, call infumap_get_fragment again with fragmentOrdinal 4.";
-    let (summary, _) = chat_tool_finished_activity("infumap_get_fragment", &Value::Null, read);
+    let (summary, preview) = chat_tool_finished_activity("infumap_get_fragment", &Value::Null, read);
     assert_eq!(summary, format!("\"Notes\" · fragment 3 of 0–6 · {} chars", read.chars().count()));
+    // The item and fragment, for the chat's context list. "n" is not an item id, so there is none.
+    assert_eq!(
+      (&preview["title"], &preview["fragment"], &preview["lastFragment"]),
+      (&serde_json::json!("Notes"), &serde_json::json!(3), &serde_json::json!(6))
+    );
+    assert!(preview.get("itemId").is_none());
+    let id = new_uid();
+    let read =
+      format!("<fragment>\n[a \\] b](infumap://{id}) (note) in [test](infumap://{})\nab\n</fragment>", new_uid());
+    let (_, preview) = chat_tool_finished_activity("infumap_get_fragment", &Value::Null, &read);
+    assert_eq!(
+      (&preview["itemId"], &preview["title"], &preview["lastFragment"]),
+      (&serde_json::json!(id), &serde_json::json!("a ] b"), &serde_json::json!(0))
+    );
   }
 
   #[tokio::test]
@@ -5704,6 +5775,41 @@ mod live_chat_tests {
   }
 
   #[tokio::test]
+  async fn an_item_the_user_attached_is_recorded_as_theirs_and_counts_as_in_the_history() {
+    let f = fixture().await;
+    let scope = resolve_item_scope(&*f.db.lock().await, &f.session.user_id, &[f.note_id.clone()]).unwrap();
+    let attached = ChatAttachmentRequest { item_id: Some(f.note_id.clone()), ..attachment_request("note", "the note") };
+    let missing = ChatAttachmentRequest { item_id: Some(new_uid()), ..attachment_request("gone", "deleted since") };
+    let mut request1 = request(&f.query_item_id, 0, "first");
+    request1.attachments = vec![attached, missing];
+    let mut turn = start_live_chat_turn(&f.db, &f.session, &mut request1, "r1", Some(&scope), None).await.ok().unwrap();
+
+    // The scope item the user attached is not attached a second time, nor reported back as read from scope.
+    let user = &turn.transcript.transcript().unwrap().turns[0].user;
+    let recorded =
+      user.attachments.iter().map(|a| (a.item_id.clone(), a.attached_by_user, a.title.as_str())).collect::<Vec<_>>();
+    assert_eq!(recorded, vec![(Some(f.note_id.clone()), true, "note"), (None, true, "gone")]);
+    assert!(turn.scope_attachments().is_empty());
+    assert!(LoadChatAttachment::resolved(&user.attachments).is_empty());
+    let mut messages = request1.messages.clone();
+    messages.push(message("assistant", "answer"));
+    finish(&mut turn, messages, "answer").await;
+    drop(turn);
+
+    // Its text is in the history, so the scope does not attach it again.
+    let mut request2 = request(&f.query_item_id, 1, "second");
+    let turn = start_live_chat_turn(&f.db, &f.session, &mut request2, "r2", Some(&scope), None).await.ok().unwrap();
+    assert!(turn.transcript.transcript().unwrap().turns[1].user.attachments.is_empty());
+    drop(turn);
+
+    let transcript = f.transcript().await;
+    let loaded = serde_json::to_value(load_chat_response(&f.session.user_id, Some(&transcript), false)).unwrap();
+    let attachment = &loaded["turns"][0]["attachments"][0];
+    assert_eq!(attachment["itemId"], serde_json::json!(f.note_id));
+    assert_eq!(attachment["attachedByUser"], serde_json::json!(true));
+  }
+
+  #[tokio::test]
   async fn first_turn_creates_the_transcript_and_records_the_turn() {
     let f = fixture().await;
     let mut request = request(&f.query_item_id, 0, "  first question ");
@@ -5945,8 +6051,8 @@ mod live_chat_tests {
     assert_eq!(
       loaded["turns"][0]["attachments"],
       serde_json::json!([
-        { "id": ids[0], "title": "Pasted text", "mimeType": "text/plain", "sizeBytes": 19 },
-        { "id": ids[1], "title": "Notes.md", "mimeType": "text/plain", "sizeBytes": 7 },
+        { "id": ids[0], "title": "Pasted text", "mimeType": "text/plain", "sizeBytes": 19, "attachedByUser": true },
+        { "id": ids[1], "title": "Notes.md", "mimeType": "text/plain", "sizeBytes": 7, "attachedByUser": true },
       ])
     );
 
@@ -5968,6 +6074,7 @@ mod live_chat_tests {
   fn attachment_request(title: &str, text: &str) -> ChatAttachmentRequest {
     ChatAttachmentRequest {
       id: new_uid(),
+      item_id: None,
       title: title.to_owned(),
       mime_type: "text/plain".to_owned(),
       text: text.to_owned(),
@@ -6044,6 +6151,7 @@ mod live_chat_tests {
       ("not text", with(&|a| a.mime_type = "application/pdf".to_owned())),
       ("empty", with(&|a| a.text = " \n ".to_owned())),
       ("larger", with(&|a| a.text = "x".repeat(CHAT_ATTACHMENT_MAX_BYTES + 1))),
+      ("item id", with(&|a| a.item_id = Some("not-a-uid".to_owned()))),
       ("already in the chat", with(&|a| a.id = reused_id.clone())),
     ];
     for (expected, attachments) in cases {

@@ -145,8 +145,8 @@ export interface ChatRequest extends QueryChatSettings {
   expectedRevision?: number,
   /** For a live chat: the new user message. */
   text?: string,
-  /** For a live chat: text attached to the new user message. */
-  attachments?: Array<{ id: Uid, title: string, mimeType: string, text: string }>,
+  /** For a live chat: text attached to the new user message, with the item it was read from, if it was. */
+  attachments?: Array<{ id: Uid, itemId?: Uid, title: string, mimeType: string, text: string }>,
   /** For a live chat: confirmed skill mentions in message order. */
   skillMentions?: Array<ChatSkillMention>,
 }
@@ -439,8 +439,10 @@ export interface LoadChatAttachment {
   title: string,
   mimeType: string,
   sizeBytes: number,
-  /** The item in scope this was read from. Absent for text the user attached. */
+  /** The item this was read from: one in scope, or one the user attached. Absent for text the user attached. */
   itemId?: Uid,
+  /** The user attached this, rather than the server reading it from scope. */
+  attachedByUser?: boolean,
   /** A snapshot of a selected skill. */
   skill?: boolean,
 }
@@ -1535,7 +1537,7 @@ export const server = {
 
   prepareChatItemAttachment: async (
     itemId: Uid, expectedUserId: Uid,
-  ): Promise<{ title: string, mimeType: string, text: string } | { error: string }> => {
+  ): Promise<{ itemId: Uid, title: string, mimeType: string, text: string } | { error: string }> => {
     return constructCommandPromise(null, COMMAND_PREPARE_CHAT_ITEM_ATTACHMENT, { itemId, expectedUserId }, null);
   },
 

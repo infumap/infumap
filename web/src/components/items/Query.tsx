@@ -28,6 +28,7 @@ import { InfuResizeTriangle } from "../library/InfuResizeTriangle";
 import { QueryModelPicker } from "./QueryModelPicker";
 import { QueryToolsPicker } from "./QueryToolsPicker";
 import { QueryScopePicker } from "./QueryScopePicker";
+import { ChatContextPicker } from "./ChatContextPicker";
 import { QuerySkillSuggestionList, createQuerySkillSuggestions } from "./QuerySkillPicker";
 import type { SkillSummary } from "../../server";
 import {
@@ -105,6 +106,7 @@ import {
   chatAboutResearchReport,
   runResearchAgain,
   takePendingNewQueryDraft,
+  openNewQueryWith,
 } from "../../items/query";
 import {
   cancelQueryChatRequest,
@@ -1620,6 +1622,13 @@ const QueryView: Component<VisualElementProps> = (props: VisualElementProps) => 
               </div>
             </Show>
             <div class="ml-auto flex min-w-0 items-center gap-2 pl-2">
+              <Show when={!isResearchRun() && isLiveQueryChat(store, queryItem())}>
+                <ChatContextPicker queryItem={queryItem} onNewChat={(attachments, errors) => {
+                  if (errors.length > 0) { showTransientMessage(errors[0], TransientMessageType.Error); }
+                  void openNewQueryWith(store, { text: "", attachments, deepResearch: false }).catch(error =>
+                    showTransientMessage(error instanceof Error ? error.message : String(error), TransientMessageType.Error));
+                }} />
+              </Show>
               {/* Pinned, the chat stays with the user on other pages, in the chat panel. Here, beside the chat's own
                   setup, because this is where the user is reading the chat they want to take with them. */}
               <Show when={canPinChat(store, queryItem())}>

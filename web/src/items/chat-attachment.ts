@@ -28,6 +28,8 @@ import { ChatAttachmentSource, TextFns, TextItem } from "./text-item";
  */
 export interface ChatDraftAttachment {
   id: Uid,
+  /** The item the text was read from. Absent for pasted text. */
+  itemId?: Uid,
   title: string,
   mimeType: string,
   text: string,

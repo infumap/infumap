@@ -25,14 +25,15 @@ import {
 } from "../items/chat";
 import { pastedChatItemId, pastedTextIsAttachment } from "../items/chat-attachment";
 import {
-  attachChatPanelPastedText, attachItemsToChatPanel, chatPanelActiveChatId, chatPanelAttachTargets,
-  chatPanelAttachmentError, chatPanelChatItem, chatPanelChatTitle, chatPanelDraftAttachments, chatPanelDraftText,
-  chatPanelFocusRequest, chatPanelOpen, chatPanelPendingAttachments, chatPanelStarting, clearChatPanelAttachmentError,
-  closeChatPanel, ensureChatPanelChatLoaded, loadChatsToPin, newQueryItemMaybe, openChatPanelChatInQueries, pinChat, recentChatsToPin,
-  removeChatPanelAttachment, restoreChatPanelState, setChatPanelDraftText, setChatPanelElement, startNewChatInPanel,
-  submitChatPanelMessage,
-  userTurnText,
+  attachChatPanelPastedText, attachItemsToChatPanel, chatPanelActiveChatId, chatPanelAttachmentError,
+  chatPanelChatItem, chatPanelChatTitle, chatPanelDraftAttachments, chatPanelDraftText, chatPanelFocusRequest,
+  chatPanelImplicitPageId, chatPanelOpen, chatPanelPendingAttachments, chatPanelStarting, clearChatPanelAttachmentError,
+  closeChatPanel, dismissChatPanelImplicitPage, ensureChatPanelChatLoaded, loadChatsToPin, newQueryItemMaybe,
+  noteChatPanelPage, openChatPanelChatInQueries, pinChat, recentChatsToPin, removeChatPanelAttachment,
+  restoreChatPanelState, setChatPanelDraftText, setChatPanelElement, startNewChatInPanel, startNewChatInPanelWith,
+  submitChatPanelMessage, userTurnText,
 } from "../items/chat-panel";
+import { chatContextEntries } from "../items/chat-context";
 import { navigateToQueries } from "../layout/navigation";
 import { asNoteItem, isNote } from "../items/note-item";
 import { getQueryRuntime, type QueryItem } from "../items/query-item";
@@ -45,6 +46,7 @@ import type { QueryProfile } from "../items/query-configuration";
 import { itemState } from "../store/ItemState";
 import { useStore } from "../store/StoreProvider";
 import type { Uid } from "../util/uid";
+import { ChatContextPicker } from "./items/ChatContextPicker";
 import { ChatPanelMarkdown } from "./items/ChatPanelMarkdown";
 import { QueryChatActivityRounds, queryChatActivityIsRunning } from "./items/QueryChatActivity";
 import { QueryPickerPopover } from "./items/QueryPickerPopover";
@@ -59,19 +61,13 @@ const PANEL_WIDTH_PX = 420;
 const PANEL_MARGIN_PX = 12;
 const COMPOSER_MAX_HEIGHT_PX = 132;
 
-/** A page's or item's title for a menu. */
+/** A page's or item's title, for its chip. */
 function itemTitle(id: Uid): string {
   const title = (itemState.get(id) as { title?: string } | undefined)?.title?.trim() ?? "";
   return title == "" ? "Untitled" : title;
 }
 
 const chatTitle = (queryItem: QueryItem) => queryItem.title.trim() == "" ? "Untitled chat" : queryItem.title.trim();
-
-/** The icon-only look of a QueryPickerPopover button among the panel's icon buttons. */
-const ICON_POPOVER_APPEARANCE = {
-  class: `${dialogIconButtonClass()} border-transparent disabled:cursor-default disabled:opacity-50`,
-  style: "",
-};
 
 /**
  * The chat panel, which shows the pinned chat: its latest exchange and a composer, over the bottom right of the window
@@ -90,6 +86,7 @@ export const ChatPanel: Component = () => {
   const [activityOpen, setActivityOpen] = createSignal(false);
 
   createEffect(() => restoreChatPanelState(store.user.getUserMaybe()?.userId ?? null));
+  createEffect(() => noteChatPanelPage(store));
 
   const user = () => store.user.getUserMaybe();
   const onQueriesPage = () => {
@@ -279,7 +276,8 @@ export const ChatPanel: Component = () => {
     close();
   };
 
-  const attachTargets = () => chatPanelAttachTargets(store);
+  const implicitPageId = () => chatPanelImplicitPageId(store);
+  const hasContext = () => { const item = chatItem(); return item != null && chatContextEntries(store, item).length > 0; };
 
   /** The query whose setup the panel's pickers change: the panel's chat, or New Query for a chat not started yet. */
   const setupItem = () => chatItem() ?? newQuery();
@@ -406,8 +404,20 @@ export const ChatPanel: Component = () => {
 
         {/* With no body, the header's bottom border already separates the composer. */}
         <div class={`shrink-0 border-chrome-line px-2 pb-2 pt-1.5 ${chatItem() != null ? "border-t" : ""}`}>
-          <Show when={chatPanelDraftAttachments().length > 0 || chatPanelPendingAttachments() > 0}>
+          <Show when={implicitPageId() != null || chatPanelDraftAttachments().length > 0 || chatPanelPendingAttachments() > 0}>
             <div class="mb-1.5 flex flex-wrap gap-1">
+              {/* The page the user is on, sent with the message unless removed. Dashed rather than greyed: greyed
+                  would read as "won't be sent", and it will be. */}
+              <Show when={implicitPageId()}>{pageId =>
+                <span class="inline-flex max-w-[180px] items-center gap-1 rounded-control border border-dashed border-neutral-400 bg-white px-1.5 text-[12px] leading-[20px] text-neutral-700"
+                  title={`${itemTitle(pageId())}: the page you are on, sent with your message. Remove it to send without it.`}>
+                  <i class="bi-file-earmark text-neutral-500" aria-hidden="true" />
+                  <span class="min-w-0 truncate">{itemTitle(pageId())}</span>
+                  <button type="button" class="cursor-pointer text-neutral-500 hover:text-neutral-900"
+                    title="Don't send this page" aria-label={`Don't send ${itemTitle(pageId())}`}
+                    onClick={() => dismissChatPanelImplicitPage(store)}>×</button>
+                </span>
+              }</Show>
               <For each={chatPanelDraftAttachments()}>{attachment =>
                 <span class="inline-flex max-w-[180px] items-center gap-1 rounded-control border border-control-border bg-white px-1.5 text-[12px] leading-[20px]">
                   <i class="bi-file-earmark-text text-neutral-500" aria-hidden="true" />
@@ -429,56 +439,35 @@ export const ChatPanel: Component = () => {
                 onClick={clearChatPanelAttachmentError}>×</button>
             </div>
           }</Show>
-          <div class="mb-1 flex min-w-0 items-center gap-1">
-            <QueryPickerPopover width={280} ariaLabel="Attach" title="Attach this page or the selected items"
-              buttonAppearance={ICON_POPOVER_APPEARANCE}
-              label={<i class="bi-paperclip text-[13px]" aria-hidden="true" />}>
-              {close => <div class="p-[3px]" role="menu">
-                <Show when={attachTargets().pageId} fallback={<div class={MENU_ITEM_DISABLED_CLASS}>No page to attach</div>}>
-                  {pageId =>
-                    <button type="button" class={`${menuItemClass()} flex items-center gap-1.5`}
-                      onClick={() => { close(); attachItemsToChatPanel(store, [pageId()]); }}>
-                      <i class="bi-file-earmark w-[14px] shrink-0 text-center text-[12px] text-neutral-500" aria-hidden="true" />
-                      <span class="min-w-0 truncate">This page: {itemTitle(pageId())}</span>
-                    </button>}
+          <Show when={hasContext() || (newQuery() != null && getQueryRuntime(store, newQuery()!).configurationInitialized)}>
+            <div class="mb-1 flex min-w-0 items-center gap-1">
+              <Show when={chatItem()}>{item =>
+                <ChatContextPicker queryItem={item} onNewChat={startNewChatInPanelWith} />
+              }</Show>
+              <Show when={newQuery()}>{item =>
+                <Show when={getQueryRuntime(store, item()).configurationInitialized}>
+                  <QueryPickerPopover width={320} ariaLabel="Setup for the new chat" title={newQuerySetupTitle(item())}
+                    disabled={queryConfigurationChangeBlockedReason(store, item()) != null}
+                    onOpen={() => void store.general.queryProfiles.refresh()}
+                    label={<span class="min-w-0 truncate">{newQuerySetupLabel(item())}</span>}>
+                    {close => <div class="min-h-0 overflow-y-auto p-[3px]" role="menu">
+                      <For each={profiles()} fallback={<div class={MENU_ITEM_DISABLED_CLASS}>No saved profiles</div>}>
+                        {profile =>
+                          <button type="button"
+                            class={`${menuItemClass(getQueryRuntime(store, item()).appliedProfile?.id == profile.id)} block`}
+                            onClick={() => applyProfile(item(), profile, close)}>
+                            <div class="truncate">{profile.name}</div>
+                            <div class="truncate text-[11px] leading-[15px] text-neutral-500">
+                              {queryConfigurationSummary(store, profile.configuration)}
+                            </div>
+                          </button>}
+                      </For>
+                    </div>}
+                  </QueryPickerPopover>
                 </Show>
-                <Show when={attachTargets().selectedIds.length > 0}
-                  fallback={<div class={MENU_ITEM_DISABLED_CLASS}>No items selected</div>}>
-                  <button type="button" class={`${menuItemClass()} flex items-center gap-1.5`}
-                    onClick={() => { close(); attachItemsToChatPanel(store, attachTargets().selectedIds); }}>
-                    <i class="bi-check2-square w-[14px] shrink-0 text-center text-[12px] text-neutral-500" aria-hidden="true" />
-                    <span class="min-w-0 truncate">
-                      {attachTargets().selectedIds.length == 1
-                        ? `Selected: ${itemTitle(attachTargets().selectedIds[0])}`
-                        : `${attachTargets().selectedIds.length} selected items`}
-                    </span>
-                  </button>
-                </Show>
-              </div>}
-            </QueryPickerPopover>
-            <Show when={newQuery()}>{item =>
-              <Show when={getQueryRuntime(store, item()).configurationInitialized}>
-                <QueryPickerPopover width={320} ariaLabel="Setup for the new chat" title={newQuerySetupTitle(item())}
-                  disabled={queryConfigurationChangeBlockedReason(store, item()) != null}
-                  onOpen={() => void store.general.queryProfiles.refresh()}
-                  label={<span class="min-w-0 truncate">{newQuerySetupLabel(item())}</span>}>
-                  {close => <div class="min-h-0 overflow-y-auto p-[3px]" role="menu">
-                    <For each={profiles()} fallback={<div class={MENU_ITEM_DISABLED_CLASS}>No saved profiles</div>}>
-                      {profile =>
-                        <button type="button"
-                          class={`${menuItemClass(getQueryRuntime(store, item()).appliedProfile?.id == profile.id)} block`}
-                          onClick={() => applyProfile(item(), profile, close)}>
-                          <div class="truncate">{profile.name}</div>
-                          <div class="truncate text-[11px] leading-[15px] text-neutral-500">
-                            {queryConfigurationSummary(store, profile.configuration)}
-                          </div>
-                        </button>}
-                    </For>
-                  </div>}
-                </QueryPickerPopover>
-              </Show>
-            }</Show>
-          </div>
+              }</Show>
+            </div>
+          </Show>
           <div class="flex items-end gap-1.5">
             <textarea ref={textarea} rows={1}
               class="min-h-[28px] grow resize-none rounded-control border border-control-border bg-white px-2 py-[4px] text-[13px] leading-[18px] text-black placeholder:text-neutral-400 focus:border-focus focus:outline-1 focus:outline-focus"

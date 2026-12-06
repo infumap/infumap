@@ -433,7 +433,7 @@ async fn run_worker(
       .user
       .attachments
       .iter()
-      .filter(|attachment| attachment.item_id.is_some())
+      .filter(|attachment| attachment.is_from_scope())
       .map(LoadChatAttachment::from)
       .collect();
     progress.send(ChatStreamEventKind::TurnAccepted { revision: 1, scope_attachments }).await;

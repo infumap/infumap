@@ -164,6 +164,8 @@ struct StoredAttachment {
   id: Uid,
   #[serde(default, skip_serializing_if = "Option::is_none")]
   item_id: Option<Uid>,
+  #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+  attached_by_user: bool,
   title: String,
   mime_type: String,
   /// Where its text is in the message, in bytes.
@@ -243,6 +245,7 @@ impl From<UserRecord> for StoredUserRecord {
       .map(|(attachment, (start, end))| StoredAttachment {
         id: attachment.id,
         item_id: attachment.item_id,
+        attached_by_user: attachment.attached_by_user,
         title: attachment.title,
         mime_type: attachment.mime_type,
         start,
@@ -276,6 +279,7 @@ impl TryFrom<StoredUserRecord> for UserRecord {
         Ok(ChatAttachment {
           id: attachment.id,
           item_id: attachment.item_id,
+          attached_by_user: attachment.attached_by_user,
           title: attachment.title,
           mime_type: attachment.mime_type,
           size_bytes: text.len(),
@@ -298,8 +302,12 @@ impl TryFrom<StoredUserRecord> for UserRecord {
 pub(super) struct ChatAttachment {
   /// A uid made by the client, or by the server for an item in scope, unique within the transcript.
   pub(super) id: Uid,
-  /// The item in the chat's scope whose content this is, read when the turn started. None for text the user attached.
+  /// The item whose content this is: one in the chat's scope, read when the turn started, or one the user attached
+  /// (`attached_by_user`), read when they attached it. None for text the user attached.
   pub(super) item_id: Option<Uid>,
+  /// The user attached this, as an item or as text, rather than the server reading it from the chat's scope. Without
+  /// it, an item the user attached would be taken for one read from scope, and reported back as one.
+  pub(super) attached_by_user: bool,
   pub(super) title: String,
   pub(super) mime_type: String,
   /// The UTF-8 length of `text`.
@@ -308,6 +316,11 @@ pub(super) struct ChatAttachment {
 }
 
 impl ChatAttachment {
+  /// An item in the chat's scope that the server read and attached.
+  pub(super) fn is_from_scope(&self) -> bool {
+    self.item_id.is_some() && !self.attached_by_user
+  }
+
   pub(super) fn is_skill(&self) -> bool {
     self.mime_type == SKILL_SNAPSHOT_MIME_TYPE || self.is_inline_skill()
   }
@@ -641,7 +654,8 @@ impl Transcript {
     })
   }
 
-  /// Whether the content of this scope item is in the model history: attached to the message of a completed turn.
+  /// Whether the content of this item is in the model history: attached to the message of a completed turn, read from
+  /// scope or attached by the user. Either way the model has it, so a scope item is not attached again.
   pub(super) fn has_item_in_history(&self, item_id: &str) -> bool {
     self
       .turns
@@ -1076,6 +1090,7 @@ mod tests {
     ChatAttachment {
       id: new_uid(),
       item_id: None,
+      attached_by_user: true,
       title: title.to_owned(),
       mime_type: "text/plain".to_owned(),
       size_bytes: text.len(),

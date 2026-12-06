@@ -352,16 +352,19 @@ export async function chatAboutResearchReport(store: StoreContextModel, runItem:
 }
 
 /**
- * New Query filled as a research run was started: its question, its own attachments (not items read from its scope,
- * which a new run reads again, nor skills, whose mentions stay in the question), and its scope, model and tools.
+ * New Query filled as a research run was started: its question, the attachments the user gave it (not items read from
+ * its scope, which a new run reads again, nor skills, whose mentions stay in the question), and its scope, model and
+ * tools.
  */
 export async function runResearchAgain(store: StoreContextModel, runItem: QueryItem): Promise<void> {
   const loaded = await server.loadChat(runItem.id);
   const turn = loaded.turns[0];
   if (turn == null) { throw new Error("This research run has no question."); }
-  const own = turn.attachments.filter(attachment => attachment.itemId == null && attachment.skill != true);
+  const own = turn.attachments.filter(attachment =>
+    (attachment.itemId == null || attachment.attachedByUser == true) && attachment.skill != true);
   const attachments = await Promise.all(own.map(async attachment => ({
     id: newUid(),
+    itemId: attachment.itemId,
     title: attachment.title,
     mimeType: attachment.mimeType,
     text: await server.loadChatAttachment({ queryItemId: runItem.id }, attachment.id),

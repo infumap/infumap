@@ -18,7 +18,7 @@
 
 import { EMPTY_VEID, Veid } from "../layout/visual-element";
 import { BooleanSignal, InfuSignal, NumberSignal, createBooleanSignal, createInfuSignal, createNumberSignal } from "../util/signals";
-import type { SearchResult } from "../server";
+import type { LoadChatAttachment, SearchResult } from "../server";
 import { EVERYTHING_SCOPE, cloneQueryConfiguration, snapshotQueryProfile, type InitialQuerySetup, type QueryChatFixedSetup, type QueryConfiguration, type QueryProfile, type QueryResearchState } from "../items/query-configuration";
 import type { ArrangeAlgorithm } from "../items/page-item";
 import type { Uid } from "../util/uid";
@@ -93,6 +93,8 @@ export interface QueryRuntime {
     /** A transcript load observed a response owned by another view or client. */
     runningElsewhere: boolean,
     completedActivities: Array<QueryChatCompletedActivity>,
+    /** Each message's attachments, by its "You" root, with the items they were read from: for the context list. */
+    userTurnAttachments: Record<Uid, Array<LoadChatAttachment>>,
     contextTokens: number | null,
     contextTokensExact: boolean,
     /** Set by the chat's first turn, after which scope, tools and mode can't change. */
@@ -207,6 +209,7 @@ export function makePerItemStore(
         requestId: null,
         runningElsewhere: false,
         completedActivities: [],
+        userTurnAttachments: {},
         contextTokens: null,
         contextTokensExact: false,
         fixedSetup: null,

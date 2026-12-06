@@ -847,6 +847,7 @@ function addLocalQueryUserTurn(
   );
   makeQueryChatTurnCopyable(composite);
   const items: Array<Item> = [composite];
+  setQueryChatUserTurnAttachments(store, queryItem, composite.id, attachments);
   for (const attachment of attachments) {
     items.push(addLocalQueryAttachment(queryItem, composite.id, itemState.newOrderingAtEndOfChildren(composite.id), attachment));
   }
@@ -876,11 +877,22 @@ function addLocalQueryAttachment(
   return attachmentItem;
 }
 
+function setQueryChatUserTurnAttachments(
+  store: StoreContextModel, queryItem: QueryItem, rootId: Uid, attachments: Array<LoadChatAttachment>,
+): void {
+  updateQueryRuntime(store, queryItem, current => ({
+    ...current,
+    chat: { ...current.chat, userTurnAttachments: { ...current.chat.userTurnAttachments, [rootId]: attachments } },
+  }));
+}
+
 /** Items read by the server go before the user's pasted attachments. */
 function addResolvedAttachmentsToLocalUserTurn(
   store: StoreContextModel, queryItem: QueryItem, compositeId: Uid, attachments: Array<LoadChatAttachment>,
 ): void {
   if (attachments.length == 0 || itemState.get(compositeId) == null) { return; }
+  const own = getQueryRuntime(store, queryItem).chat.userTurnAttachments[compositeId] ?? [];
+  setQueryChatUserTurnAttachments(store, queryItem, compositeId, [...attachments, ...own]);
   for (const attachment of [...attachments].reverse()) {
     addLocalQueryAttachment(queryItem, compositeId, itemState.newOrderingAtBeginningOfChildren(compositeId), attachment);
   }
@@ -1247,6 +1259,8 @@ async function submitQueryChatTurn(
   }
   const [userTurnRoot] = addLocalQueryUserTurn(store, queryItem, text, attachments.map(attachment => ({
     id: attachment.id,
+    itemId: attachment.itemId,
+    attachedByUser: true,
     title: attachment.title,
     mimeType: attachment.mimeType,
     sizeBytes: chatAttachmentSizeBytes(attachment.text),
@@ -1264,7 +1278,7 @@ async function submitQueryChatTurn(
       payload: {
         requestId, queryItemId: queryItem.id, expectedRevision, text,
         attachments: attachments.length > 0
-          ? attachments.map(({ id, title, mimeType, text }) => ({ id, title, mimeType, text }))
+          ? attachments.map(({ id, itemId, title, mimeType, text }) => ({ id, itemId, title, mimeType, text }))
           : undefined,
         skillMentions: skillMentions.length > 0 ? skillMentions : undefined,
         ...settings,
@@ -1702,6 +1716,7 @@ export function clearQueryChat(store: StoreContextModel, queryItem: QueryItem): 
       requestId: null,
       runningElsewhere: false,
       completedActivities: [],
+      userTurnAttachments: {},
       contextTokens: null,
       contextTokensExact: false,
       fixedSetup: null,

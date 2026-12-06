@@ -34,6 +34,9 @@ use crate::ai::fragment::{CHAT_SOURCE_KIND, FragmentSourceKind, read_item_fragme
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 pub(super) struct DraftItemAttachment {
+  /// The item read: a link's target when the link was attached. Sent back with the message, to record where the text
+  /// came from.
+  item_id: Uid,
   title: String,
   mime_type: String,
   text: String,
@@ -122,7 +125,7 @@ pub(super) async fn draft_item_attachment(
   if text.len() > CHAT_ATTACHMENT_MAX_BYTES {
     return Err(format!("{title} has more than 1 MB of text and cannot be attached in full."));
   }
-  Ok(DraftItemAttachment { title, mime_type: mime_type.to_owned(), text })
+  Ok(DraftItemAttachment { item_id: item.id.clone(), title, mime_type: mime_type.to_owned(), text })
 }
 
 /// Attachments for the items in `item_ids` that are still readable, in order.
@@ -141,6 +144,7 @@ pub(super) async fn scope_item_attachments(
     attachments.push(ChatAttachment {
       id: new_uid(),
       item_id: Some(item_id.clone()),
+      attached_by_user: false,
       title,
       mime_type: "text/markdown".to_owned(),
       size_bytes: text.len(),

@@ -29,8 +29,10 @@
  *
  * The chat is not told where the user is. An earlier version sent the page and selection with every message, which
  * added a second way of giving the chat context, beside attachments, and still left the model unable to read a page
- * outside the chat's scope. Context is attached instead, by dropping, pasting or the panel's attach menu, and is then
- * readable whatever the scope, as attachments are.
+ * outside the chat's scope. Context is attached instead, and is then readable whatever the scope, as attachments are.
+ * The page the user is on is offered as an attachment of the next message (the implicit page chip), as it is what
+ * they most often mean; other items are dropped or pasted on the panel. An attach menu (this page, or the selection)
+ * was replaced by the implicit chip: it was a step for the common case, and drops already cover the selection.
  *
  * Its state is here, not in the component, so the draft and the pinned chat survive navigation, and the toolbar
  * button and item drops can reach it.
@@ -51,12 +53,12 @@ import {
 import {
   CHAT_ATTACHMENTS_MAX_COUNT, ChatDraftAttachment, pastedItemAttachment, pastedTextAttachment,
 } from "./chat-attachment";
+import { chatAttachedItemIds } from "./chat-context";
 import { asPageItem, isPage } from "./page-item";
 import { asQueryItem, getQueryRuntime, isQueryItem, isQueryResearchRun, setQueryMode, type QueryItem } from "./query-item";
 import { asCompositeItem, isComposite } from "./composite-item";
 import { asNoteItem, isNote } from "./note-item";
 import { ensureQueryConfigurationReady } from "./query-configuration-state";
-import { isLink, asLinkItem } from "./link-item";
 
 /** How many recent chats the panel's chooser lists before "All chats in Queries". */
 const RECENT_CHATS_SHOWN = 8;
@@ -69,6 +71,8 @@ const [draftText, setDraftText] = createSignal("");
 const [draftAttachments, setDraftAttachments] = createSignal<Array<ChatDraftAttachment>>([]);
 const [pendingAttachments, setPendingAttachments] = createSignal(0);
 const [attachmentError, setAttachmentError] = createSignal<string | null>(null);
+/** The page whose implicit chip the user removed, until they go to another page. */
+const [dismissedPageId, setDismissedPageId] = createSignal<Uid | null>(null);
 const [starting, setStarting] = createSignal(false);
 /** Bumped when the user opens the panel to type in it. Not when it reappears after leaving Queries: taking the
  *  keyboard then would stop the page's keys working. */
@@ -282,6 +286,19 @@ export function startNewChatInPanel(): void {
   openChatPanel();
 }
 
+/**
+ * Starts a new chat, as above, with these attachments added to the draft: what the user chose from the last chat's
+ * context. `errors` say what could not be attached.
+ */
+export function startNewChatInPanelWith(attachments: Array<ChatDraftAttachment>, errors: Array<string>): void {
+  startNewChatInPanel();
+  const present = new Set(draftAttachments().map(attachment => attachment.itemId).filter(id => id != null));
+  const added = attachments.filter(attachment => attachment.itemId == null || !present.has(attachment.itemId));
+  const room = Math.max(0, CHAT_ATTACHMENTS_MAX_COUNT - draftAttachments().length - pendingAttachments());
+  setDraftAttachments([...draftAttachments(), ...added.slice(0, room)]);
+  setAttachmentError(errors[0] ?? (added.length > room ? ATTACHMENT_LIMIT_MESSAGE : null));
+}
+
 export function toggleChatPanel(): void {
   if (panelOpen()) { closeChatPanel(); } else { openChatPanel(); }
 }
@@ -323,7 +340,7 @@ export async function openChatPanelChatInQueries(store: StoreContextModel): Prom
 }
 
 
-// ---- Attaching what the user is looking at -----------------------------------------------------------------------
+// ---- The implicit page ---------------------------------------------------------------------------------------------
 
 /** The page the user is looking at: a page in a popup, else the innermost page titled in the toolbar. */
 function currentPageId(store: StoreContextModel): Uid | null {
@@ -337,30 +354,31 @@ function currentPageId(store: StoreContextModel): Uid | null {
   return store.history.currentPageVeid()?.itemId ?? null;
 }
 
-/** The item a placement shows: a link's target, as a dropped link is attached as what it links to. */
-function shownItemId(id: Uid): Uid {
-  const item = itemState.get(id);
-  return item != null && isLink(item) ? asLinkItem(item).linkTo : id;
+/**
+ * The page the implicit chip offers: the one the user is on, sent with the next message unless they remove the chip.
+ * Not the Queries page, and not a page the chat already has: its text is in the chat, and sending it again would
+ * repeat it. A change made to the page since is not looked for: the chat keeps the copy it was given. Null when there
+ * is nothing to offer.
+ */
+export function chatPanelImplicitPageId(store: StoreContextModel): Uid | null {
+  const user = store.user.getUserMaybe();
+  const pageId = currentPageId(store);
+  if (user == null || pageId == null || pageId == user.queriesPageId || pageId == dismissedPageId()) { return null; }
+  if (draftAttachments().some(attachment => attachment.itemId == pageId)) { return null; }
+  const chat = chatPanelChatItem(store);
+  if (chat != null && chatAttachedItemIds(store, chat).has(pageId)) { return null; }
+  return pageId;
 }
 
-/**
- * What the panel's attach menu offers: the page the user is on and the items selected in it. Without a selection, the
- * focused item stands in for one, as it is what toolbar actions act on.
- */
-export function chatPanelAttachTargets(store: StoreContextModel): { pageId: Uid | null, selectedIds: Array<Uid> } {
-  const pageId = currentPageId(store);
-  let selected = store.overlay.selectedVeids.get().map(veid => veid.itemId);
-  if (selected.length == 0) {
-    const focusPath = store.history.getFocusPathMaybe();
-    const focusVeid = focusPath == null ? null : VeFns.veidFromPath(focusPath);
-    // Focus on a page the user is in, rather than on an item in it, is not a selection.
-    const pagesIn = new Set([pageId, store.history.currentPageVeid()?.itemId,
-      ...store.topTitledPages.get().map(path => VeFns.veidFromPath(path).itemId)]);
-    if (focusVeid != null && itemState.get(focusVeid.itemId) != null && !pagesIn.has(focusVeid.itemId)) {
-      selected = [focusVeid.itemId];
-    }
-  }
-  return { pageId, selectedIds: [...new Set(selected.map(shownItemId))] };
+/** Removes the implicit chip, until the user goes to another page: coming back offers the page again. */
+export function dismissChatPanelImplicitPage(store: StoreContextModel): void {
+  setDismissedPageId(currentPageId(store));
+}
+
+/** Called as the user moves between pages, to end a removal of the implicit chip once they leave its page. */
+export function noteChatPanelPage(store: StoreContextModel): void {
+  const dismissed = dismissedPageId();
+  if (dismissed != null && dismissed != currentPageId(store)) { setDismissedPageId(null); }
 }
 
 
@@ -450,13 +468,43 @@ async function newQueryForPanel(store: StoreContextModel): Promise<QueryItem | n
 }
 
 /**
- * Sends the draft to the panel's chat, or starts a new chat with it. The draft is cleared as it goes and given back if
- * the message is not recorded, as in the chat view.
+ * The implicit page's attachment, read now: null when there is none, false when the message should not be sent, the
+ * page being unreadable or the draft gone. Its text is read on sending rather than as the user moves, which would
+ * read every page they pass. While it is read the draft counts as attaching, so it can't be sent twice.
+ */
+async function readImplicitPage(store: StoreContextModel): Promise<ChatDraftAttachment | null | false> {
+  const pageId = chatPanelImplicitPageId(store);
+  const userId = store.user.getUserMaybe()?.userId;
+  if (pageId == null || userId == null) { return null; }
+  if (draftAttachments().length >= CHAT_ATTACHMENTS_MAX_COUNT) {
+    setAttachmentError(`${ATTACHMENT_LIMIT_MESSAGE} Remove this page or another attachment.`);
+    return false;
+  }
+  const generation = draftGeneration;
+  setPendingAttachments(count => count + 1);
+  const page = await pastedItemAttachment(pageId, userId);
+  if (generation != draftGeneration) { return false; }
+  setPendingAttachments(count => count - 1);
+  if (typeof page == "string") {
+    setAttachmentError(`${page} Remove the page to send without it.`);
+    return false;
+  }
+  return page;
+}
+
+/**
+ * Sends the draft to the panel's chat, or starts a new chat with it, with the implicit page first. The draft is
+ * cleared as it goes and given back if the message is not recorded, as in the chat view. The implicit page alone is
+ * not a message: it goes with what the user wrote or attached.
  */
 export async function submitChatPanelMessage(store: StoreContextModel): Promise<void> {
+  if ((draftText().trim() == "" && draftAttachments().length == 0) || pendingAttachments() > 0 || starting()) { return; }
+  const page = await readImplicitPage(store);
+  if (page === false) { return; }
   const text = draftText().trim();
-  const attachments = draftAttachments();
-  if ((text == "" && attachments.length == 0) || pendingAttachments() > 0 || starting()) { return; }
+  const ownAttachments = draftAttachments();
+  if (text == "" && ownAttachments.length == 0) { return; }
+  const attachments = page == null ? ownAttachments : [page, ...ownAttachments];
   let queryItem = chatPanelChatItem(store);
   if (queryItem == null) {
     setStarting(true);
@@ -479,9 +527,10 @@ export async function submitChatPanelMessage(store: StoreContextModel): Promise<
   setDraftAttachments([]);
   setAttachmentError(null);
   const recorded = await submitQueryChatMessage(store, queryItem, text, false, attachments, []);
+  // The implicit page is not given back as an attachment: it is offered again, as the page the user is on.
   if (!recorded && accountId == store.user.getUserMaybe()?.userId &&
     draftText() == "" && draftAttachments().length == 0) {
     setDraftText(text);
-    setDraftAttachments(attachments);
+    setDraftAttachments(ownAttachments);
   }
 }
