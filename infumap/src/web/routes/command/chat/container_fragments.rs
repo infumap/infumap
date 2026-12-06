@@ -914,6 +914,31 @@ fn breadcrumb(db: &Db, access: &Access, path: &[&Item], marks: &HashMap<Uid, Pat
   crumbs.collect::<Vec<_>>().join(" › ")
 }
 
+/// One listing line per item, in order, with stored fragment counts: the members of a collection a chat is limited to,
+/// for its system prompt. Items the access can't read are left out.
+pub(super) async fn item_lines(
+  db: &Arc<tokio::sync::Mutex<Db>>,
+  access: &Access<'_>,
+  item_ids: &[Uid],
+) -> InfuResult<Vec<String>> {
+  let (labels, data_dir, data_item_ids) = {
+    let db = db.lock().await;
+    let mut renderer = Renderer::new(&db, access);
+    let mut labels = Vec::new();
+    for item_id in item_ids {
+      let Some(content) = db.item.get(item_id).ok().and_then(|item| access.content(&db, item)) else {
+        continue;
+      };
+      let mut pieces = Pieces::default();
+      renderer.label(content, &mut pieces)?;
+      labels.push(pieces);
+    }
+    (labels, db.item.data_dir().to_owned(), renderer.data_item_ids)
+  };
+  let counts = data_fragment_counts(&data_dir, access.user_id, &data_item_ids).await;
+  Ok(labels.iter().map(|pieces| pieces.render(&counts)).collect())
+}
+
 /// An item's attachments as its listing shows them, for when it is read on its own: otherwise a note holding a page
 /// shows no sign of it. None for an item without attachments the chat can read.
 pub(super) async fn attached_line(

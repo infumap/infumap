@@ -414,6 +414,9 @@ struct ChatResources {
 struct InfumapData {
   /// Resolved once when the run starts, so every tool call in the run applies the same scope roots.
   scope: Option<ResolvedScope>,
+  /// For a chat limited to a collection small enough to list: a line per member, for the system prompt. Only made
+  /// when the system prompt is, at a chat's first turn.
+  collection_listing: Option<String>,
 }
 
 impl InfumapData {
@@ -3108,7 +3111,7 @@ pub async fn serve_chat_tool_route(
       },
     }
   };
-  let infumap_data = InfumapData { scope };
+  let infumap_data = InfumapData { scope, collection_listing: None };
   let tool_call = OpenAiToolCall {
     id: String::new(),
     tool_type: default_tool_call_type(),
@@ -3305,10 +3308,19 @@ fn chat_system_prompt(
   let scope_part = infumap_data.and_then(InfumapData::scope).and_then(|scope| match &scope.source {
     // A run with an unavailable scope does not start, so there is nothing to tell the model.
     ScopeSource::All | ScopeSource::Unavailable => None,
-    ScopeSource::Collection { name, .. } => Some(format!(
-      "The tools only see the collection {}; an item not found may lie outside it.",
-      serde_json::Value::String(name.clone())
-    )),
+    ScopeSource::Collection { name, .. } => {
+      let name = serde_json::Value::String(name.clone());
+      Some(match infumap_data.and_then(|data| data.collection_listing.as_deref()) {
+        None => format!("The tools only see the collection {name}; an item not found may lie outside it."),
+        // A model with the titles in front of it may answer from them, so it is told they only say where to look.
+        Some(listing) => format!(
+          "The tools only see the collection {name}, whose members, when this chat started, were these:\n\n{listing}\n\n\
+          Use the list to find what to read, then read it: a title is not its content. What is inside the pages and \
+          tables on the list is in the collection too. Anything else, such as an item in an attachment that is \
+          neither on the list nor inside it, is outside the collection, and the tools cannot read it."
+        ),
+      })
+    }
     ScopeSource::Except { name, .. } => Some(format!(
       "The tools cannot see the items in the collection {} or anything inside them; an item not found may be \
         one of them.",
@@ -3326,8 +3338,8 @@ fn chat_system_prompt(
         format!(
           "The user has limited the Infumap tools to these items and everything inside them: {}. Each is attached to \
           the message in which it was chosen: a note or file in full, a page or table as its listing with the full \
-          text of the notes and files in it. Start with them. Read what the attachments leave out, such as the pages \
-          and tables inside them, with infumap_get_fragment, or search within them, and prefer them to other tools, \
+          text of its notes. Start with them. Read what the attachments leave out, such as the files, pages and \
+          tables in a listing, with infumap_get_fragment, or search within them, and prefer them to other tools, \
           which are for what they do not cover. An item not found may lie outside them.",
           links.join(", ")
         )
@@ -4028,7 +4040,11 @@ async fn prepare_chat_resources(
     } else {
       scope
     };
-    Some(InfumapData { scope })
+    let collection_listing = match (&scope, setup) {
+      (Some(scope), None) => collection_listing(db, &session.user_id, scope).await,
+      _ => None,
+    };
+    Some(InfumapData { scope, collection_listing })
   } else {
     None
   };
@@ -4233,6 +4249,16 @@ async fn execute_search_tool_call(
         None => return Ok(tool_error_json("infumap_search tool argument 'within' must be a page or table link.")),
       },
     };
+  // Searching within a page outside the scope would find nothing, which reads as "not there"; say why instead.
+  if let Some(page_id) = &page_id {
+    let db = db.lock().await;
+    let access = container_fragments::Access { user_id: &session.user_id, scope };
+    let in_scope = db.item.get(page_id).ok().and_then(|item| access.content(&db, item)).is_some()
+      || container_fragments::group_members(&db, &access, page_id).is_some();
+    if !in_scope {
+      return Ok(unreadable_item_error(&db, &session.user_id, scope, page_id));
+    }
+  }
   let search_request = search::SearchRequest {
     page_id,
     text: search_text.clone(),
@@ -4295,9 +4321,9 @@ async fn execute_get_fragment_tool_call(
     if db.item.get(&item_id).is_err() && container_fragments::group_members(&db, &access, &item_id).is_some() {
       (item_id.clone(), None, db.item.data_dir().to_owned(), Source::Group)
     } else {
-      // A link reads as its target. Unreadable, out-of-scope and missing items are all reported as not found.
+      // A link reads as its target.
       let Some(content) = db.item.get(&item_id).ok().and_then(|item| access.content(&db, item)) else {
-        return Ok(tool_error_json("Item was not found."));
+        return Ok(unreadable_item_error(&db, &session.user_id, scope, &item_id));
       };
       let source = if is_container_item_type(content.item_type) {
         Source::Container
@@ -4405,6 +4431,63 @@ fn computed_fragment_records(texts: Vec<String>) -> Vec<crate::ai::fragment::Ite
     .enumerate()
     .map(|(ordinal, text)| crate::ai::fragment::ItemFragmentRecord { ordinal, text, page_start: None, page_end: None })
     .collect()
+}
+
+/// The most characters of the member list a chat limited to a collection gets in its system prompt, about 4k tokens.
+/// Past it the prompt gives no list rather than part of one: a model takes a list for all there is. The prompt is
+/// cached, so the list costs context more than time, and a local model may have only 64k tokens of context.
+const COLLECTION_LISTING_MAX_CHARS: usize = 16_000;
+
+/// The members of the collection a scope is limited to, a listing line each, in the collection's order: what the
+/// tools can read, which search alone finds by keyword only. None when the scope is not a collection, the collection
+/// is empty, or the list is longer than COLLECTION_LISTING_MAX_CHARS. Members that are pages or tables are a line each,
+/// as in a page's listing, without what is in them.
+async fn collection_listing(db: &Arc<tokio::sync::Mutex<Db>>, user_id: &Uid, scope: &ResolvedScope) -> Option<String> {
+  let ScopeSource::Collection { id, .. } = &scope.source else {
+    return None;
+  };
+  let scoped = container_fragments::Access { user_id, scope: Some(scope) };
+  let member_ids = {
+    let db = db.lock().await;
+    // The collection's links are where the collection is, outside its scope, so its children are read without it.
+    let unscoped = container_fragments::Access { user_id, scope: None };
+    let collection = db.item.get(id).ok()?;
+    let mut seen = HashSet::new();
+    container_fragments::readable_children_in_display_order(&db, &unscoped, collection)
+      .ok()?
+      .into_iter()
+      .filter_map(|child| scoped.content(&db, child))
+      .filter(|member| seen.insert(member.id.clone()))
+      .map(|member| member.id.clone())
+      .collect::<Vec<_>>()
+  };
+  let lines = container_fragments::item_lines(db, &scoped, &member_ids).await.ok()?;
+  let listing = lines.join("\n");
+  (!lines.is_empty() && listing.chars().count() <= COLLECTION_LISTING_MAX_CHARS).then_some(listing)
+}
+
+/// What a tool says of an item it can't read: that it is outside the chat's scope, when the user could read it
+/// without the scope, so the model stops trying it and knows why; else that it was not found. Not found also stands
+/// for an item the user can't read at all, so an error never tells that one exists.
+fn unreadable_item_error(db: &Db, user_id: &str, scope: Option<&ResolvedScope>, item_id: &Uid) -> String {
+  let unscoped = container_fragments::Access { user_id, scope: None };
+  let readable = db.item.get(item_id).ok().and_then(|item| unscoped.content(db, item)).is_some()
+    || container_fragments::group_members(db, &unscoped, item_id).is_some();
+  let outside = scope.filter(|_| readable).and_then(|scope| match &scope.source {
+    ScopeSource::Collection { name, .. } => Some(format!("the collection {}", serde_json::Value::String(name.clone()))),
+    ScopeSource::Except { name, .. } => {
+      Some(format!("everything but the collection {}", serde_json::Value::String(name.clone())))
+    }
+    ScopeSource::Items(_) => Some("the items chosen for this chat".to_owned()),
+    ScopeSource::All | ScopeSource::Unavailable => None,
+  });
+  match outside {
+    Some(scope) => tool_error_json(&format!(
+      "This item is outside this chat's scope, {scope}, so the tools cannot read it. The user can attach it to a \
+      message."
+    )),
+    None => tool_error_json("Item was not found."),
+  }
 }
 
 /// The item id in a tool argument: the first run of exactly 32 hex digits. Models pass the link from a result, but
@@ -5086,7 +5169,7 @@ mod tests {
       } else {
         None
       };
-      InfumapData { scope }
+      InfumapData { scope, collection_listing: None }
     }
 
     async fn call(&self, infumap_data: Option<&InfumapData>, name: &str, arguments: Value) -> String {
@@ -5138,10 +5221,19 @@ mod tests {
     let scoped = f.infumap_data(true).await;
     let get = |item_id: &Uid| serde_json::json!({ "link": format!("infumap://{item_id}"), "fragmentOrdinal": 0 });
 
+    // An item the user can read is said to be outside the scope, so the model stops trying it; a missing one is not
+    // found.
+    let outside = "This item is outside this chat's scope, the collection \"Work\", so the tools cannot read it. \
+                   The user can attach it to a message.";
     for excluded in [&f.x1, &f.x, &f.link_to_b] {
       let result = f.call(Some(&scoped), "infumap_get_fragment", get(excluded)).await;
-      assert_eq!(error_of(&result).as_deref(), Some("Item was not found."));
+      assert_eq!(error_of(&result).as_deref(), Some(outside));
     }
+    let missing = f.call(Some(&scoped), "infumap_get_fragment", get(&new_uid())).await;
+    assert_eq!(error_of(&missing).as_deref(), Some("Item was not found."));
+    let search = serde_json::json!({ "text": "x1", "within": format!("infumap://{}", f.x) });
+    let within = f.call(Some(&scoped), "infumap_search", search).await;
+    assert_eq!(error_of(&within).as_deref(), Some(outside));
     let included = f.call(Some(&scoped), "infumap_get_fragment", get(&f.a1)).await;
     assert_eq!(
       included,
@@ -5164,11 +5256,25 @@ mod tests {
     let db = Arc::new(tokio::sync::Mutex::new(t.db));
     let get = serde_json::json!({ "link": format!("infumap://{group_id}") });
 
-    let text = call_tool(&db, &session, Some(&InfumapData { scope: None }), "infumap_get_fragment", get.clone()).await;
+    let text = call_tool(
+      &db,
+      &session,
+      Some(&InfumapData { scope: None, collection_listing: None }),
+      "infumap_get_fragment",
+      get.clone(),
+    )
+    .await;
     assert!(text.starts_with(&format!("<fragment>\n[group](infumap://{group_id}) (group, 2 items) in ")), "{text}");
     assert!(text.contains("- [first]") && text.contains("- [second]"), "{text}");
-    let scoped = call_tool(&db, &session, Some(&InfumapData { scope: Some(scope) }), "infumap_get_fragment", get).await;
-    assert_eq!(error_of(&scoped).as_deref(), Some("Item was not found."));
+    let scoped = call_tool(
+      &db,
+      &session,
+      Some(&InfumapData { scope: Some(scope), collection_listing: None }),
+      "infumap_get_fragment",
+      get,
+    )
+    .await;
+    assert!(error_of(&scoped).unwrap().starts_with("This item is outside this chat's scope"), "{scoped}");
   }
 
   #[tokio::test]
@@ -5195,7 +5301,7 @@ mod tests {
       .await;
     let session = test_session(&t.user_id);
     let db = Arc::new(tokio::sync::Mutex::new(t.db));
-    let infumap_data = InfumapData { scope: None };
+    let infumap_data = InfumapData { scope: None, collection_listing: None };
     let get = |arguments: Value| call_tool(&db, &session, Some(&infumap_data), "infumap_get_fragment", arguments);
 
     // A container is read in full by following the more line, a fragment a call, each header saying which of the
@@ -5288,7 +5394,14 @@ mod tests {
     let session = test_session(&t.user_id);
     let db = Arc::new(tokio::sync::Mutex::new(t.db));
     let get = serde_json::json!({ "link": format!("infumap://{note}") });
-    let result = call_tool(&db, &session, Some(&InfumapData { scope: None }), "infumap_get_fragment", get).await;
+    let result = call_tool(
+      &db,
+      &session,
+      Some(&InfumapData { scope: None, collection_listing: None }),
+      "infumap_get_fragment",
+      get,
+    )
+    .await;
     assert!(result.ends_with("\nbefore <\\/fragment> after\n</fragment>"), "{result}");
     assert_eq!(result.matches("</fragment>").count(), 1);
   }
@@ -5302,7 +5415,14 @@ mod tests {
     let session = test_session(&t.user_id);
     let db = Arc::new(tokio::sync::Mutex::new(t.db));
     let get = serde_json::json!({ "link": format!("infumap://{plans}") });
-    let result = call_tool(&db, &session, Some(&InfumapData { scope: None }), "infumap_get_fragment", get).await;
+    let result = call_tool(
+      &db,
+      &session,
+      Some(&InfumapData { scope: None, collection_listing: None }),
+      "infumap_get_fragment",
+      get,
+    )
+    .await;
     let expected = format!(
       "<fragment>\n[Plans](infumap://{plans}) (note) in [test](infumap://{home})\nattached: urgent\nPlans\n</fragment>"
     );
@@ -5425,11 +5545,36 @@ mod tests {
   }
 
   #[tokio::test]
+  async fn a_small_collection_is_listed_in_the_system_prompt() {
+    let f = fixture().await;
+    let scope = f.infumap_data(true).await.scope.unwrap();
+    let listing = collection_listing(&f.db, &f.session.user_id, &scope).await.unwrap();
+    // The collection's one member is page A, listed as a page's listing lists a page, without what is in it.
+    assert_eq!(listing, format!("[A](infumap://{}) (page, 2 items)", f.a));
+    let data = InfumapData { scope: Some(scope), collection_listing: Some(listing.clone()) };
+    let db = f.db.lock().await;
+    let prompt = chat_system_prompt(&db, None, Some(&data), false, ChatRunMode::Chat);
+    assert!(prompt.contains(&format!("were these:\n\n{listing}\n\nUse the list to find what to read")), "{prompt}");
+    assert!(prompt.contains("a title is not its content"), "{prompt}");
+    assert!(prompt.contains("inside the pages and tables on the list is in the collection too"), "{prompt}");
+
+    let everything = resolve_scope_ref(&db, &f.session.user_id, &ScopeRef::Everything).unwrap();
+    drop(db);
+    assert!(collection_listing(&f.db, &f.session.user_id, &everything).await.is_none());
+  }
+
+  #[tokio::test]
   async fn system_prompt_links_chosen_items_and_says_to_start_with_them() {
     let f = fixture().await;
     let db = f.db.lock().await;
     let scope = resolve_item_scope(&db, &f.session.user_id, &[f.x.clone(), f.link_to_b.clone()]).unwrap();
-    let prompt = chat_system_prompt(&db, None, Some(&InfumapData { scope: Some(scope) }), false, ChatRunMode::Chat);
+    let prompt = chat_system_prompt(
+      &db,
+      None,
+      Some(&InfumapData { scope: Some(scope), collection_listing: None }),
+      false,
+      ChatRunMode::Chat,
+    );
     let b = db.item.get(&f.link_to_b).unwrap().link_to.clone().unwrap();
     assert!(
       prompt.contains(&format!(
