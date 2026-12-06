@@ -22,10 +22,10 @@
  * second kind of chat: the same transcript and setup. The Queries page stays the place to read a whole chat and to
  * change its setup.
  *
- * Pinned and shown are the same: the toolbar's chat button is the only way to hide the panel, and hiding it unpins the
- * chat, which stays in the Queries page. Showing it again starts with a new chat. An earlier version kept the pin while
- * hidden, so the panel needed its own hide, new-chat and unpin controls and the toolbar had to name the hidden chat and
- * say how it was doing; one toggle that always means "a new chat" replaced all of that.
+ * Pinned and shown are the same: hiding the panel, from the toolbar's chat button or the panel's close button, unpins
+ * the chat, which stays in the Queries page. Showing it again starts with a new chat. An earlier version kept the pin
+ * while hidden, so the panel needed an unpin control and the toolbar had to name the hidden chat and say how it was
+ * doing; making hiding the same as unpinning replaced all of that.
  *
  * The chat is not told where the user is. An earlier version sent the page and selection with every message, which
  * added a second way of giving the chat context, beside attachments, and still left the model unable to read a page

@@ -28,7 +28,7 @@ import {
   attachChatPanelPastedText, attachItemsToChatPanel, chatPanelActiveChatId, chatPanelAttachTargets,
   chatPanelAttachmentError, chatPanelChatItem, chatPanelChatTitle, chatPanelDraftAttachments, chatPanelDraftText,
   chatPanelFocusRequest, chatPanelOpen, chatPanelPendingAttachments, chatPanelStarting, clearChatPanelAttachmentError,
-  ensureChatPanelChatLoaded, loadChatsToPin, newQueryItemMaybe, openChatPanelChatInQueries, pinChat, recentChatsToPin,
+  closeChatPanel, ensureChatPanelChatLoaded, loadChatsToPin, newQueryItemMaybe, openChatPanelChatInQueries, pinChat, recentChatsToPin,
   removeChatPanelAttachment, restoreChatPanelState, setChatPanelDraftText, setChatPanelElement, startNewChatInPanel,
   submitChatPanelMessage,
   userTurnText,
@@ -79,8 +79,8 @@ const ICON_POPOVER_APPEARANCE = {
  * the size of a page, and the panel has to leave the page usable. "Open in Queries" goes to the rest.
  *
  * It floats over the page rather than taking space from it, because the page's layout depends on the window size and
- * would rearrange every time the panel opened. It has no hide button of its own: the toolbar's chat button shows and
- * hides it, and hiding it unpins the chat.
+ * would rearrange every time the panel opened. Its close button and the toolbar's chat button both hide it, and
+ * hiding it unpins the chat.
  */
 export const ChatPanel: Component = () => {
   const store = useStore();
@@ -344,6 +344,8 @@ export const ChatPanel: Component = () => {
           <Show when={chatItem() != null}>
             {headerButton("bi-box-arrow-up-right", "Open the whole chat in Queries", () => void openChatPanelChatInQueries(store))}
           </Show>
+          {/* The same as the toolbar's chat button: hiding unpins the chat, which stays in the Queries page. */}
+          {headerButton("bi-x-lg", "Close. The chat stays in the Queries page.", closeChatPanel)}
         </div>
 
         {/* The dragged item is drawn under the panel, so the panel says what a drop will do. */}
