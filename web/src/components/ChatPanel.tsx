@@ -245,17 +245,17 @@ export const ChatPanel: Component = () => {
   const goToQueries = () => void navigateToQueries(store);
 
   /** One of the recent chats, as a menu entry that pins it. */
-  const recentChatEntry = (queryItem: QueryItem, close?: () => void) =>
+  const recentChatEntry = (queryItem: QueryItem, close: () => void) =>
     <button type="button" class={`${menuItemClass()} flex items-center gap-1.5`}
       title={`Pin ${chatTitle(queryItem)}`}
-      onClick={() => { close?.(); pinChat(store, queryItem); }}>
+      onClick={() => { close(); pinChat(store, queryItem); }}>
       <i class="far fa-comment w-[14px] shrink-0 text-center text-[12px] text-neutral-500" aria-hidden="true" />
       <span class="min-w-0 truncate">{chatTitle(queryItem)}</span>
     </button>;
 
-  const allChatsEntry = (close?: () => void) =>
+  const allChatsEntry = (close: () => void) =>
     <button type="button" class={`${menuItemClass()} flex items-center gap-1.5`}
-      onClick={() => { close?.(); goToQueries(); }}>
+      onClick={() => { close(); goToQueries(); }}>
       <i class="bi-arrow-right w-[14px] shrink-0 text-center text-[12px] text-neutral-500" aria-hidden="true" />
       <span class="min-w-0 truncate">
         All chats in Queries{recent().more > 0 ? ` (${recent().more} more)` : ""}
@@ -355,20 +355,9 @@ export const ChatPanel: Component = () => {
           </div>
         </Show>
 
-        <div ref={scrollBody} class="min-h-0 grow overflow-y-auto px-3 py-2">
-          <Show when={chatItem() != null} fallback={
-            <div class="text-[12px] leading-[17px] text-neutral-500">
-              A message here starts a new chat, pinned so it stays with you as you move between pages. Drag items here,
-              or paste their links, to attach them.
-              <Show when={recent().chats.length > 0}>
-                <div class="mb-0.5 mt-2 text-neutral-600">Or pin a recent chat:</div>
-                <div class="-mx-[3px]">
-                  <For each={recent().chats}>{queryItem => recentChatEntry(queryItem)}</For>
-                  {allChatsEntry()}
-                </div>
-              </Show>
-            </div>
-          }>
+        {/* With no chat yet there is nothing to show: the composer starts one, and the title's menu pins another. */}
+        <Show when={chatItem() != null}>
+          <div ref={scrollBody} class="min-h-0 grow overflow-y-auto px-3 py-2">
             <Show when={chat()?.loadState == "loading"}>
               <div class="text-[12px] text-neutral-500">Loading…</div>
             </Show>
@@ -412,10 +401,11 @@ export const ChatPanel: Component = () => {
             <Show when={!running() && latest()?.outcome}>{outcome =>
               <div class="text-[12px] text-neutral-500">{outcome()}</div>
             }</Show>
-          </Show>
-        </div>
+          </div>
+        </Show>
 
-        <div class="shrink-0 border-t border-chrome-line px-2 pb-2 pt-1.5">
+        {/* With no body, the header's bottom border already separates the composer. */}
+        <div class={`shrink-0 border-chrome-line px-2 pb-2 pt-1.5 ${chatItem() != null ? "border-t" : ""}`}>
           <Show when={chatPanelDraftAttachments().length > 0 || chatPanelPendingAttachments() > 0}>
             <div class="mb-1.5 flex flex-wrap gap-1">
               <For each={chatPanelDraftAttachments()}>{attachment =>
