@@ -3753,6 +3753,45 @@ impl Item {
     Item::new_query(parent_id, ordering, spatial_position_gr, spatial_width_gr, relationship)
   }
 
+  /// A placeholder has every type-specific field unset, so it is the base here.
+  pub fn new_rating(
+    parent_id: &Uid,
+    ordering: Vec<u8>,
+    spatial_position_gr: Vector<i64>,
+    relationship: RelationshipToParent,
+    rating: i64,
+    rating_type: RatingType,
+  ) -> Item {
+    Item {
+      item_type: ItemType::Rating,
+      relationship_to_parent: relationship,
+      spatial_position_gr: Some(spatial_position_gr),
+      rating: Some(rating),
+      rating_type: Some(rating_type),
+      ..Item::new_placeholder(parent_id, ordering)
+    }
+  }
+
+  /// A placeholder has every type-specific field unset, so it is the base here.
+  pub fn new_composite(
+    parent_id: &Uid,
+    ordering: Vec<u8>,
+    spatial_position_gr: Vector<i64>,
+    spatial_width_gr: i64,
+    relationship: RelationshipToParent,
+  ) -> Item {
+    Item {
+      item_type: ItemType::Composite,
+      relationship_to_parent: relationship,
+      spatial_position_gr: Some(spatial_position_gr),
+      spatial_width_gr: Some(spatial_width_gr),
+      title: Some(String::new()),
+      flags: Some(CompositeFlags::None.bits()),
+      order_children_by: Some(String::new()),
+      ..Item::new_placeholder(parent_id, ordering)
+    }
+  }
+
   pub fn new_divider(
     parent_id: &Uid,
     ordering: Vec<u8>,

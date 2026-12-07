@@ -967,7 +967,7 @@ fn markdown_link_ranges(chars: &[char]) -> Vec<(usize, usize)> {
   ranges
 }
 
-fn is_tabular(container: &Item) -> bool {
+pub(super) fn is_tabular(container: &Item) -> bool {
   container.item_type == ItemType::Table
     || (container.item_type == ItemType::Page && container.arrange_algorithm == Some(ArrangeAlgorithm::Table))
 }
@@ -1017,7 +1017,7 @@ fn heading(db: &Db, access: &Access, container: &Item, ancestors: &[&Item]) -> (
 /// client offers its sort control for (`showOrderByButton` in Toolbar_Page.tsx). Whether an order is deliberate
 /// matters to a reader: in a list in manual order, position can mean priority; in a sorted one, nothing. Spatial,
 /// document and calendar pages, and composites, get nothing: their layout already says how they are ordered.
-fn children_order(container: &Item) -> Option<String> {
+pub(super) fn children_order(container: &Item) -> Option<String> {
   let sortable = match container.item_type {
     ItemType::Table => true,
     ItemType::Page => matches!(
@@ -1510,7 +1510,7 @@ fn spatial_legend(page: &Item) -> String {
 
 /// "@x,y w×h " for a child of a spatial page, in blocks. `members` are the contents of a composite's members, for
 /// its height (see geometry::spatial_height_bl).
-fn spatial_prefix(placement: &Item, content: Option<&Item>, members: &[Option<&Item>]) -> String {
+pub(super) fn spatial_prefix(placement: &Item, content: Option<&Item>, members: &[Option<&Item>]) -> String {
   let blocks = |gr: i64| gr as f64 / GRID_SIZE as f64;
   let position = placement.spatial_position_gr.as_ref().map_or((0, 0), |position| (position.x, position.y));
   // A rating is drawn a block square, whatever width it was given.

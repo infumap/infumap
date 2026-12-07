@@ -44,6 +44,23 @@ const INDENT_SHIFT: i64 = 13;
 pub enum ProblemCode {
   InvalidInput,
   Limit,
+  NotFound,
+  OutsideScope,
+  OccupiedCell,
+  AmbiguousAnchor,
+}
+
+impl ProblemCode {
+  pub fn as_str(self) -> &'static str {
+    match self {
+      ProblemCode::InvalidInput => "invalid_input",
+      ProblemCode::Limit => "limit",
+      ProblemCode::NotFound => "not_found",
+      ProblemCode::OutsideScope => "outside_scope",
+      ProblemCode::OccupiedCell => "occupied_cell",
+      ProblemCode::AmbiguousAnchor => "ambiguous_anchor",
+    }
+  }
 }
 
 #[derive(Debug, PartialEq)]

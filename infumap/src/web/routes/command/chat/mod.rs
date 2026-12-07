@@ -4492,6 +4492,18 @@ async fn collection_listing(db: &Arc<tokio::sync::Mutex<Db>>, user_id: &Uid, sco
   (!lines.is_empty() && listing.chars().count() <= COLLECTION_LISTING_MAX_CHARS).then_some(listing)
 }
 
+/// A scope as errors name it: "the collection \"Trip\"". None for a scope that limits nothing.
+fn scope_name(scope: &ResolvedScope) -> Option<String> {
+  match &scope.source {
+    ScopeSource::Collection { name, .. } => Some(format!("the collection {}", serde_json::Value::String(name.clone()))),
+    ScopeSource::Except { name, .. } => {
+      Some(format!("everything but the collection {}", serde_json::Value::String(name.clone())))
+    }
+    ScopeSource::Items(_) => Some("the items chosen for this chat".to_owned()),
+    ScopeSource::All | ScopeSource::Unavailable => None,
+  }
+}
+
 /// What a tool says of an item it can't read: that it is outside the chat's scope, when the user could read it
 /// without the scope, so the model stops trying it and knows why; else that it was not found. Not found also stands
 /// for an item the user can't read at all, so an error never tells that one exists.
@@ -4499,15 +4511,7 @@ fn unreadable_item_error(db: &Db, user_id: &str, scope: Option<&ResolvedScope>, 
   let unscoped = container_fragments::Access { user_id, scope: None };
   let readable = db.item.get(item_id).ok().and_then(|item| unscoped.content(db, item)).is_some()
     || container_fragments::group_members(db, &unscoped, item_id).is_some();
-  let outside = scope.filter(|_| readable).and_then(|scope| match &scope.source {
-    ScopeSource::Collection { name, .. } => Some(format!("the collection {}", serde_json::Value::String(name.clone()))),
-    ScopeSource::Except { name, .. } => {
-      Some(format!("everything but the collection {}", serde_json::Value::String(name.clone())))
-    }
-    ScopeSource::Items(_) => Some("the items chosen for this chat".to_owned()),
-    ScopeSource::All | ScopeSource::Unavailable => None,
-  });
-  match outside {
+  match scope.filter(|_| readable).and_then(scope_name) {
     Some(scope) => tool_error_json(&format!(
       "This item is outside this chat's scope, {scope}, so the tools cannot read it. The user can attach it to a \
       message."

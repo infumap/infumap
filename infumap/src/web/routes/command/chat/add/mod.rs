@@ -17,15 +17,23 @@
 //! The `infumap_add` chat tool: a model adds notes, pages, composites, tables, ratings, links and dividers to the
 //! user's pages and tables, and attachments to items.
 //!
-//! `spec` reads a call into specs and makes every check that needs no database.
+//! `spec` reads a call into specs and makes every check that needs no database. `plan` resolves the specs against the
+//! database into the items to add and the result, with the checks that depend on where items go. `write` plans and
+//! writes a call under one lock.
 
-// Nothing outside the tests uses this until the tool is resolved against the database and wired into chats.
+// Nothing outside the tests uses this until the tool is wired into chats.
 #![allow(dead_code)]
 
+mod plan;
 mod spec;
+mod write;
 
+#[allow(unused_imports)]
+pub(super) use plan::{AddPlan, Created, Grant, plan, problems_json};
 #[allow(unused_imports)]
 pub(super) use spec::{
   AddCall, Addition, ColumnSpec, Destination, NoteSpec, NoteStyle, PageSpec, Place, Problem, ProblemCode, Sort, Spec,
   SpecKind, TableSpec, parse_call,
 };
+#[allow(unused_imports)]
+pub(super) use write::{Done, execute};

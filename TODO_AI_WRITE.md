@@ -28,10 +28,10 @@ spatial pages, so the API lets them write coordinates in the same units.
 - **Where to run it.** A throwaway server loaded with a copy of real data, not the live instance. There is no undo:
   a bad result is discarded with the copy.
 - **Authorization (experiment rule).** A destination must be owned by the user and either within the chat's read
-  scope or attached by the user to a message in this chat. The second case matters for a scoped chat started from
-  the chat panel: the page the user is on is attached, but often outside a collection scope. A link target must be
-  readable within the scope, as for reads. This merges read and write authority, which a real feature must not do
-  (see Deferred).
+  scope or attached by the user to a message in this chat, or in or attached to something that was. The second case
+  matters for a scoped chat started from the chat panel: the page the user is on is attached, but often outside a
+  collection scope, and adding to a table on that page is as natural as adding to the page. A link target follows
+  the same rule. This merges read and write authority, which a real feature must not do (see Deferred).
 - **Destinations the UI refuses** are refused too: the Queries page and everything under it (the server gives those
   items capabilities that forbid edits), the trash and anything in it, and the virtual search status pages.
 - **Approval.** The existing `toolApproval` setting. `always_ask` shows the call before it runs; the raw call is
@@ -533,38 +533,57 @@ reused by the add tool.
      - nesting depth and the item limit.
    - Problems are collected with their input paths rather than stopping at the first.
    - Pure functions, tested exhaustively.
-4. **Resolution and building.** Given the database, turn a validated call into a plan: the items to add and the
-   result.
-   - **Resolving destinations, anchors and link targets.** Apply the experiment's authorization rule: owned, and
-     within the scope or attached by the user in this chat (from the transcript, as `has_item_in_history` does).
-     Link targets must be readable within the scope.
+4. **Resolution and building.** Done 2026-12-07, in [add/plan.rs](infumap/src/web/routes/command/chat/add/plan.rs):
+   `plan(db, grant, call)` gives the items to add (parents first), the placeholders they replace, the created list
+   and warnings, or every problem. Nothing is written.
+   - **Resolving destinations, anchors and link targets** by the authorization rule (Setup). The caller passes the
+     ids the user attached in this chat. Step 6 must include the running turn's attachments: `has_item_in_history`
+     only looks at completed turns. A link given as a destination, `into` or `attachTo`, is its target.
    - **Checks that depend on the destination:**
-     - `x`/`y`/`w` only on spatial pages;
-     - dates only on calendar pages;
-     - positions only in manual order, pinned bands included;
-     - `sort` only on layouts with a sort control;
-     - `null` and `index` rules on table rows;
+     - `x`/`y`/`w`/`h` only on spatial pages, where `x` and `y` are required;
+     - dates only on calendar pages, where `date` is required;
+     - positions only in manual order, pinned bands included (not the dock);
+     - `null` cells only in rows of tables;
+     - the `index` rules on table rows and elsewhere;
      - occupied cells;
-     - ambiguous anchors.
+     - ambiguous anchors;
+     - composites into composites;
+     - attachments only on types that hold them;
+     - nothing added inside the Queries page or the trash, `attachTo` included.
    - **Building the items:**
-     - with infusdk's constructors (`new_note`, `new_page`, `new_table`, `new_link`, `new_divider`,
-       `new_placeholder`; ratings and composites need constructors added);
-     - the client's defaults for sizes;
-     - orderings from [ordering.rs](infumap/src/util/ordering.rs);
-     - calendar dates at 12:00 UTC;
-     - placeholders for empty slots;
-     - the sort setting;
-     - inline Markdown through the chat's converter.
-   - **Results and warnings:** paths, links, geometry, overlap warnings from step 1's estimate, and hidden extra
-     attachments.
-   - Tested against a test database, without writing.
-5. **Writing.** Steps 4 and 5 run under one lock. Then:
-   - Add each item.
-   - Record container sync deltas as `add-item` does, so open views update. That means
-     `build_child_upsert_delta`, `add_attachment_snapshot_delta_for_parent` and `record_container_delta` in
-     [command/mod.rs](infumap/src/web/routes/command/mod.rs), which may need to move somewhere both can use.
-   - Queue title index updates once the lock is released.
-   - Tests: items stored, deltas recorded, a failed validation writes nothing.
+     - `new_rating` and `new_composite` added to infusdk;
+     - `new_ordering_between` ported from the client;
+     - several additions to one place in a call are ordered among each other, and attachment slots are tracked
+       across additions, so a placeholder planned by one is filled by a later one rather than replaced.
+     - Tables the model makes show their column header and wrap rows, as tables from chat Markdown do.
+     - A new page's area is 60 blocks wide. Its shape is the user's `default_page_natural_aspect`, where the client
+       uses the screen's (`autoPageAspect`). So the explanation's "30 high" holds only for an aspect of 2.
+     - A table-layout page's columns default to 8 blocks each, the client's width for a page's first column.
+     - A code note keeps its text as given, with no inline marks.
+     - A note with `url` and inline links in its text is an error: the url covers the whole text.
+   - **Results and warnings:**
+     - `result_json` gives the paths, links, geometry (`spatial_prefix`, as reads give it) and warnings.
+     - Overlaps warn between new and existing items and between new items. Items the chat can't read are left out,
+       so a warning never names one.
+     - Errors: `problems_json` puts the first problem's code at the top, and gives each problem its own code where
+       it differs.
+   - Tested against a test database, with a helper that writes a plan, so display order is checked as well.
+5. **Writing.** Done 2026-12-07, in [add/write.rs](infumap/src/web/routes/command/chat/add/write.rs):
+   `execute(&mut guard, grant, call)` plans and writes under the lock the caller holds, and returns `Done` (the plan,
+   its result and the sync ack) or the problems, having written nothing.
+   - Removes the placeholders the plan replaces, then adds each item in the plan's order.
+   - Container sync deltas, built after everything is written so attachment snapshots are complete, using
+     add-item's helpers in [command/mod.rs](infumap/src/web/routes/command/mod.rs) as they are: they take the
+     lock's guard, which the chat tool holds anyway.
+     - A child upsert for each new item in an existing container.
+     - The attachment snapshot of each existing item given attachments, for the container that shows it.
+     - Nothing for items inside new containers: they load when the container is opened.
+   - `Done::queue_indexing`, to call once the lock is released, queues:
+     - title index updates for the new items and for existing items given attachments;
+     - index removal for replaced placeholders.
+   - A failure part way through the writes leaves what was written, as Setup accepts.
+   - Tests: items stored, the placeholder gone, deltas recorded for open views, and nothing written or recorded when
+     any problem is found.
 6. **Chat wiring.**
    - **Server:** the `infumap_write` capability (configuration normalization, and only alongside `infumap_data`),
      the tool spec, the write section of the system prompt when the chat starts, `infumap_add` among the tools

@@ -14,7 +14,7 @@
 // You should have received a copy of the GNU Affero General Public License
 // along with this program.  If not, see <https://www.gnu.org/licenses/>.
 
-use infusdk::item::TableColumnAlign;
+use infusdk::item::{NoteUrl, TableColumnAlign};
 use infusdk::util::geometry::GRID_SIZE;
 use infusdk::util::time::unix_now_secs_u64;
 use infusdk::util::uid::{Uid, new_uid};
@@ -818,6 +818,14 @@ fn markdown_standalone_inline_heading(line: &str) -> bool {
     }
   }
   false
+}
+
+/// One block of text with inline Markdown, as a note keeps it: the text without the marks, its bold and italic spans
+/// as inline marks (start, end, flags, in UTF-16 units), and its links as URL spans.
+pub(super) fn note_inline_text(input: &str) -> (String, Vec<i64>, Vec<NoteUrl>) {
+  let text = parse_markdown_inline(input);
+  let urls = text.urls.into_iter().map(|url| NoteUrl { start: url.start, end: url.end, url: url.url }).collect();
+  (text.title, text.inline_marks, urls)
 }
 
 fn parse_markdown_inline(input: &str) -> ChatMarkdownInlineText {
