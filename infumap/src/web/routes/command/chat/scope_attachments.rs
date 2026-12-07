@@ -339,7 +339,7 @@ mod tests {
     assert_eq!(attached.len(), 1);
     assert_eq!(attached[0].title, "Project");
     let text = &attached[0].text;
-    assert!(text.starts_with(&format!("[Project](infumap://{page}) (page, list layout)")), "{text}");
+    assert!(text.starts_with(&format!("[Project](infumap://{page}) (page, list layout, manual order)")), "{text}");
     assert!(text.contains("short note"));
     assert!(text.contains(&format!("[Inner](infumap://{inner}) (page, 1 item)")), "{text}");
     assert!(!text.contains("inside the inner page"));

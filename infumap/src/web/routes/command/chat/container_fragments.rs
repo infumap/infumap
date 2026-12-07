@@ -868,6 +868,20 @@ fn column_names(container: &Item) -> Vec<String> {
   container.table_columns.iter().flatten().map(|column| single_line(&column.name)).collect()
 }
 
+/// The column names with where each column's cells are: the first column is each row's own item, and column n after
+/// it the row item's attachment n − 1. Given only on the Columns line of a table read on its own, where rows can be
+/// written to: the model is to use these numbers rather than count columns, which it gets wrong by one.
+fn column_slots(container: &Item) -> Vec<String> {
+  column_names(container)
+    .into_iter()
+    .enumerate()
+    .map(|(index, name)| {
+      let slot = if index == 0 { "row item".to_owned() } else { format!("attachment {}", index - 1) };
+      if name.is_empty() { format!("({slot})") } else { format!("{name} ({slot})") }
+    })
+    .collect()
+}
+
 fn layout_name(arrange_algorithm: Option<ArrangeAlgorithm>) -> &'static str {
   match arrange_algorithm {
     Some(ArrangeAlgorithm::SpatialStretch) => "spatial",
@@ -877,13 +891,58 @@ fn layout_name(arrange_algorithm: Option<ArrangeAlgorithm>) -> &'static str {
   }
 }
 
-/// The container's link and kind, and its location, or nothing for a root page.
+/// The container's link and kind, with how it orders its children where its layout doesn't fix that, and its
+/// location, or nothing for a root page.
 fn heading(db: &Db, access: &Access, container: &Item, ancestors: &[&Item]) -> (String, String) {
-  let kind = match container.item_type {
+  let mut kind = match container.item_type {
     ItemType::Page => format!("page, {} layout", layout_name(container.arrange_algorithm)),
     item_type => item_type.as_str().to_owned(),
   };
+  if let Some(order) = children_order(container) {
+    kind.push_str(", ");
+    kind.push_str(&order);
+  }
   (format!("{} ({kind})", item_link(container)), location(db, access, ancestors, Some(container)))
+}
+
+/// How a container orders its children, for the containers the user can sort: tables, and the page layouts the web
+/// client offers its sort control for (`showOrderByButton` in Toolbar_Page.tsx). Whether an order is deliberate
+/// matters to a reader: in a list in manual order, position can mean priority; in a sorted one, nothing. Spatial,
+/// document and calendar pages, and composites, get nothing: their layout already says how they are ordered.
+fn children_order(container: &Item) -> Option<String> {
+  let sortable = match container.item_type {
+    ItemType::Table => true,
+    ItemType::Page => matches!(
+      container.arrange_algorithm,
+      Some(
+        ArrangeAlgorithm::List
+          | ArrangeAlgorithm::Grid
+          | ArrangeAlgorithm::Catalog
+          | ArrangeAlgorithm::Justified
+          | ArrangeAlgorithm::Table
+      )
+    ),
+    _ => false,
+  };
+  if !sortable {
+    return None;
+  }
+  let Some(order) = container.order_children_by.as_deref().and_then(SortOrder::parse) else {
+    return Some("manual order".to_owned());
+  };
+  // In the client's terms: a table sorts by a column, ascending or descending, and other pages by title.
+  Some(match order.key {
+    SortKey::Type => format!("sorted by type{}", if order.descending { ", descending" } else { "" }),
+    SortKey::Value if is_tabular(container) => {
+      let column = column_names(container)
+        .get(order.col)
+        .filter(|name| !name.is_empty())
+        .cloned()
+        .unwrap_or_else(|| format!("column {}", order.col + 1));
+      format!("sorted by {column}, {}", if order.descending { "descending" } else { "ascending" })
+    }
+    SortKey::Value => format!("sorted by title {}", if order.descending { "Z→A" } else { "A→Z" }),
+  })
 }
 
 /// " in " and the breadcrumb of `path`, the ancestors of `item` (a group's when it is none), or " attached to "
@@ -1334,45 +1393,28 @@ fn spatial_legend(page: &Item) -> String {
   let width = page.inner_spatial_width_gr.unwrap_or(0) as f64 / GRID_SIZE as f64;
   let height = page.natural_aspect.filter(|aspect| *aspect > 0.0).map_or(0.0, |aspect| (width / aspect).floor());
   format!(
-    "Page area {}×{} blocks. Items start with @x,y w×h in blocks from the top left; h is ? where text sets it.",
+    "Page area {}×{} blocks. Items start with @x,y w×h in blocks from the top left. A height with ~ is estimated: \
+     text sets it, laid out in the user's font. ? is unknown.",
     number(width),
     number(height)
   )
 }
 
-/// "@x,y w×h " for a child of a spatial page, in blocks. Heights the server can work out are given as the UI
-/// computes them; a height set by text wrapping, as for notes, files and composites, is "?".
-fn spatial_prefix(placement: &Item, content: Option<&Item>) -> String {
+/// "@x,y w×h " for a child of a spatial page, in blocks. `members` are the contents of a composite's members, for
+/// its height (see geometry::spatial_height_bl).
+fn spatial_prefix(placement: &Item, content: Option<&Item>, members: &[Option<&Item>]) -> String {
   let blocks = |gr: i64| gr as f64 / GRID_SIZE as f64;
-  // The UI rounds derived heights to half blocks, with half a block the least.
-  let half_blocks = |bl: f64| ((bl * 2.0).round() / 2.0).max(0.5);
   let position = placement.spatial_position_gr.as_ref().map_or((0, 0), |position| (position.x, position.y));
-  let mut width = blocks(placement.spatial_width_gr.unwrap_or(0));
-  let height = match content {
-    None => Some(1.0),
-    Some(content) => match content.item_type {
-      ItemType::Page => content.natural_aspect.filter(|aspect| *aspect > 0.0).map(|aspect| half_blocks(width / aspect)),
-      ItemType::Image => content
-        .image_size_px
-        .as_ref()
-        .filter(|size| size.w > 0)
-        .map(|size| half_blocks(width * size.h as f64 / size.w as f64)),
-      ItemType::Table => placement.spatial_height_gr.map(blocks),
-      // A link to such a note has a height of its own, as the link's size stands in for the note's.
-      ItemType::Note
-        if NoteFlags::from_bits_truncate(content.flags.unwrap_or(0)).contains(NoteFlags::ExplicitHeight) =>
-      {
-        placement.spatial_height_gr.filter(|height| *height > 0).map(blocks)
-      }
-      ItemType::Rating => {
-        width = 1.0;
-        Some(1.0)
-      }
-      ItemType::Password | ItemType::Search => Some(1.0),
-      _ => None,
-    },
+  // A rating is drawn a block square, whatever width it was given.
+  let width = match content {
+    Some(content) if content.item_type == ItemType::Rating => 1.0,
+    _ => blocks(placement.spatial_width_gr.unwrap_or(0)),
   };
-  let height = height.map_or("?".to_owned(), number);
+  let height = match geometry::spatial_height_bl(placement, content, members) {
+    geometry::Height::Known(height) => number(height),
+    geometry::Height::Estimated(height) => format!("~{}", number(height)),
+    geometry::Height::Unknown => "?".to_owned(),
+  };
   format!("@{},{} {}×{height} ", number(blocks(position.0)), number(blocks(position.1)), number(width))
 }
 
@@ -1640,6 +1682,19 @@ impl<'a, 'b> Renderer<'a, 'b> {
     readable_children_in_display_order(self.db, self.access, container)
   }
 
+  /// What a composite's members show, in order, with None for one the chat can't read. Unlike `children`, it keeps
+  /// those: the client draws them, so they take up height.
+  fn composite_members(&self, composite: &Item) -> InfuResult<Vec<Option<&'a Item>>> {
+    let mut members = self.db.item.get_children(&composite.id)?;
+    members.sort_by(|a, b| a.ordering.cmp(&b.ordering).then_with(|| a.id.cmp(&b.id)));
+    Ok(
+      members
+        .into_iter()
+        .map(|member| if self.access.can_read(self.db, member) { self.access.content(self.db, member) } else { None })
+        .collect(),
+    )
+  }
+
   /// Attachments in slot order. Unreadable ones are kept so table cells stay under their columns.
   fn attachments(&self, item: &Item) -> InfuResult<Vec<&'a Item>> {
     let mut items = self.db.item.get_attachments(&item.id)?;
@@ -1655,9 +1710,9 @@ impl<'a, 'b> Renderer<'a, 'b> {
   fn outline(self, heading: String, location: String, container: &Item, units: Vec<Unit>) -> ContainerOutline {
     let tabular = is_tabular(container);
     let preamble = match Layout::of(container) {
-      Layout::Table => Some(column_names(container))
-        .filter(|names| !names.is_empty())
-        .map(|names| format!("Columns: {}", names.join(" | "))),
+      Layout::Table => Some(column_slots(container))
+        .filter(|slots| !slots.is_empty())
+        .map(|slots| format!("Columns: {}", slots.join(" | "))),
       Layout::Spatial => Some(spatial_legend(container)),
       _ => None,
     };
@@ -1727,7 +1782,12 @@ impl<'a, 'b> Renderer<'a, 'b> {
       Layout::Document => self.document_block(child, 0, pieces),
       Layout::Calendar => self.item_lines(child, depth, &calendar_prefix(child), true, pieces),
       Layout::Spatial => {
-        let prefix = spatial_prefix(child, self.access.content(self.db, child));
+        let content = self.access.content(self.db, child);
+        let members = match content {
+          Some(composite) if composite.item_type == ItemType::Composite => self.composite_members(composite)?,
+          _ => Vec::new(),
+        };
+        let prefix = spatial_prefix(child, content, &members);
         self.item_lines(child, depth, &prefix, true, pieces)
       }
       Layout::Lines => self.item_lines(child, depth, "", true, pieces),
@@ -2247,6 +2307,79 @@ mod tests {
   use crate::web::routes::command::scope::test_db::TestDb;
   use infusdk::item::TableFlags;
 
+  fn columns(names: &[&str]) -> Vec<TableColumn> {
+    names.iter().map(|name| TableColumn { width_gr: 4 * GRID_SIZE, name: (*name).to_owned(), align: None }).collect()
+  }
+
+  fn page(arrange: ArrangeAlgorithm, order: &str, names: &[&str]) -> Item {
+    Item::new_page(
+      None,
+      vec![],
+      Vector { x: 0, y: 0 },
+      GRID_SIZE,
+      RelationshipToParent::Child,
+      "page",
+      order,
+      0,
+      0,
+      0,
+      2.0,
+      60 * GRID_SIZE,
+      arrange,
+      1,
+      1.5,
+      36,
+      7.0,
+      1.0,
+      columns(names),
+      names.len() as i64,
+    )
+  }
+
+  fn table(order: &str, names: &[&str]) -> Item {
+    let parent = "0".repeat(32);
+    let columns = columns(names);
+    let count = columns.len() as i64;
+    let flags = TableFlags::None;
+    Item::new_table(
+      &parent,
+      vec![],
+      Vector { x: 0, y: 0 },
+      GRID_SIZE,
+      GRID_SIZE,
+      RelationshipToParent::Child,
+      "t",
+      flags,
+      columns,
+      count,
+      order,
+    )
+  }
+
+  #[test]
+  fn sortable_containers_say_how_their_children_are_ordered() {
+    let order = |item: &Item| children_order(item);
+    assert_eq!(order(&page(ArrangeAlgorithm::List, "", &[])).as_deref(), Some("manual order"));
+    assert_eq!(order(&page(ArrangeAlgorithm::Grid, "value[ASC]", &[])).as_deref(), Some("sorted by title A→Z"));
+    assert_eq!(order(&page(ArrangeAlgorithm::Catalog, "value[DESC]", &[])).as_deref(), Some("sorted by title Z→A"));
+    assert_eq!(order(&page(ArrangeAlgorithm::Justified, "type[ASC]", &[])).as_deref(), Some("sorted by type"));
+    assert_eq!(order(&table("value@1[DESC]", &["Name", "Status"])).as_deref(), Some("sorted by Status, descending"));
+    assert_eq!(order(&table("value[ASC]", &["Name"])).as_deref(), Some("sorted by Name, ascending"));
+    assert_eq!(order(&table("value@1[ASC]", &["Name", ""])).as_deref(), Some("sorted by column 2, ascending"));
+    let table_page = page(ArrangeAlgorithm::Table, "value@1[DESC]", &["Title", "Due"]);
+    assert_eq!(order(&table_page).as_deref(), Some("sorted by Due, descending"));
+    // A position or date decides where children go on these, never a sort.
+    for arrange in [ArrangeAlgorithm::SpatialStretch, ArrangeAlgorithm::Document, ArrangeAlgorithm::Calendar] {
+      assert_eq!(order(&page(arrange, "value[ASC]", &[])), None, "{arrange:?}");
+    }
+  }
+
+  #[test]
+  fn column_slots_say_where_each_column_is_kept() {
+    let slots = column_slots(&table("", &["Name", "Status", "", "Due"]));
+    assert_eq!(slots, ["Name (row item)", "Status (attachment 0)", "(attachment 1)", "Due (attachment 2)"]);
+  }
+
   impl TestDb {
     async fn arranged_page(&mut self, parent_id: &Uid, title: &str, arrange: ArrangeAlgorithm, order: &str) -> Uid {
       self.page_as(parent_id, title, arrange, order, RelationshipToParent::Child).await
@@ -2366,10 +2499,15 @@ mod tests {
     for (ordinal, fragment) in fragments.iter().enumerate() {
       let mut lines = fragment.text.lines();
       let heading = lines.next().unwrap();
-      assert!(heading.starts_with(&format!("[Tasks](infumap://{table}) (table) in [test](infumap://{home})")));
+      assert!(
+        heading.starts_with(&format!("[Tasks](infumap://{table}) (table, manual order) in [test](infumap://{home})"))
+      );
       assert!(heading.contains(&format!("fragment {ordinal} of 0–{last}")));
       assert!(heading.contains("of 120"));
-      assert_eq!(lines.next(), Some("Columns: Name | Status | Notes | Due"));
+      assert_eq!(
+        lines.next(),
+        Some("Columns: Name (row item) | Status (attachment 0) | Notes (attachment 1) | Due (attachment 2)")
+      );
       let body = lines.collect::<Vec<_>>();
       assert!(body.join("\n").chars().count() <= FRAGMENT_MAX_CHARS);
       for line in body {
@@ -2490,7 +2628,10 @@ mod tests {
     );
     assert!(t.texts(&list).iter().all(|text| !text.contains(note)), "only on spatial pages");
     let group_text = t.texts(&spatial).into_iter().find(|text| text.contains("group a")).unwrap();
-    assert!(group_text.contains(&format!("- [group](infumap://{group_id}) (group, 3 items)\n  - @0,5 1×? [group a]")));
+    assert!(
+      group_text.contains(&format!("- [group](infumap://{group_id}) (group, 3 items)\n  - @0,5 1×~7 [group a]")),
+      "{group_text}"
+    );
     let composite_text = t.texts(&list).into_iter().find(|text| text.contains("first member")).unwrap();
     assert!(composite_text.contains("(composite, 3 items)\n  - [first member]"));
   }
@@ -2561,7 +2702,11 @@ mod tests {
       "{text}"
     );
     let tabular = group_fragments(&db, &access, &pages[3].1).await.unwrap();
-    assert!(tabular.fragments[0].text.contains("· rows 1–2 of 2\nColumns: Title\n"), "{}", tabular.fragments[0].text);
+    assert!(
+      tabular.fragments[0].text.contains("· rows 1–2 of 2\nColumns: Title (row item)\n"),
+      "{}",
+      tabular.fragments[0].text
+    );
     assert_eq!(
       group_fragments(&db, &access, stale).await.err().map(|e| e.to_string()),
       Some("Item was not found.".to_owned())
@@ -2720,7 +2865,10 @@ mod tests {
     assert_eq!(exported.matches(header).count(), 1);
     let table_alone = item_markdown(&t.db, &access, t.db.item.get(&small).unwrap(), 1 << 20, "too large").unwrap();
     assert_eq!(table_alone, "| Item | Cost |\n| --- | --- |\n| **Tea** | a\\|b |");
-    assert_eq!(item_markdown(&t.db, &access, t.db.item.get(&document).unwrap(), 100, "too large").unwrap_err().message(), "too large");
+    assert_eq!(
+      item_markdown(&t.db, &access, t.db.item.get(&document).unwrap(), 100, "too large").unwrap_err().message(),
+      "too large"
+    );
     assert!(item_markdown(&t.db, &access, t.db.item.get(&home).unwrap(), 1 << 20, "too large").is_err());
     let db = Arc::new(tokio::sync::Mutex::new(t.db));
     let (whole, _) = whole_container(&db, &access, &document).await.unwrap();
@@ -2821,7 +2969,11 @@ mod tests {
       item.image_size_px = Some(Dimensions { w: 400, h: 300 });
     })
     .await;
-    t.note_with(&spatial, "plain", |item| item.spatial_position_gr = at(0.0, 8.5)).await;
+    // 40 characters on 27-character lines of a 10-block note: two lines, estimated.
+    t.note_with(&spatial, &"x".repeat(40), |item| {
+      (item.spatial_position_gr, item.spatial_width_gr) = (at(0.0, 8.5), Some(10 * GRID_SIZE));
+    })
+    .await;
     t.note_with(&spatial, "boxed", |item| {
       item.spatial_position_gr = at(4.0, 8.5);
       item.flags = Some(NoteFlags::ExplicitHeight.bits());
@@ -2832,15 +2984,41 @@ mod tests {
     let mut item = t.db.item.get(&link).unwrap().clone();
     (item.spatial_position_gr, item.spatial_width_gr) = (at(21.0, 1.0), Some(4 * GRID_SIZE));
     t.db.item.update(&item).await.unwrap();
+    // A heading (1.5) and two lines of text (2) with a gap (0.15) between: 3.65, rounded up to half a block.
+    let composite = t.composite(&spatial).await;
+    let mut item = t.db.item.get(&composite).unwrap().clone();
+    (item.spatial_position_gr, item.spatial_width_gr) = (at(30.0, 1.0), Some(10 * GRID_SIZE));
+    t.db.item.update(&item).await.unwrap();
+    t.note_with(&composite, "Kyoto", |item| item.flags = Some(NoteFlags::Heading2.bits())).await;
+    t.note_with(&composite, &"y".repeat(40), |_| {}).await;
+    t.non_note(&spatial, "report.pdf", |item| {
+      item.item_type = ItemType::File;
+      (item.spatial_position_gr, item.spatial_width_gr) = (at(30.0, 8.5), Some(6 * GRID_SIZE));
+    })
+    .await;
 
     let text = &t.texts(&spatial)[0];
     let mut lines = text.lines().skip(1);
     assert_eq!(
       lines.next().unwrap(),
-      "Page area 60×30 blocks. Items start with @x,y w×h in blocks from the top left; h is ? where text sets it."
+      "Page area 60×30 blocks. Items start with @x,y w×h in blocks from the top left. A height with ~ is estimated: \
+       text sets it, laid out in the user's font. ? is unknown."
     );
-    let prefixes = lines.map(|line| line.split(" [").next().unwrap()).collect::<Vec<_>>();
-    assert_eq!(prefixes, ["- @2,1 10×5", "- @14,1 6×4.5", "- @21,1 4×2", "- @0,8.5 1×?", "- @4,8.5 1×3"], "{text}");
+    let prefixes =
+      lines.filter(|line| line.starts_with("- ")).map(|line| line.split(" [").next().unwrap()).collect::<Vec<_>>();
+    assert_eq!(
+      prefixes,
+      [
+        "- @2,1 10×5",
+        "- @14,1 6×4.5",
+        "- @21,1 4×2",
+        "- @30,1 10×~4",
+        "- @0,8.5 10×~2",
+        "- @4,8.5 1×3",
+        "- @30,8.5 6×~1"
+      ],
+      "{text}"
+    );
   }
 
   #[tokio::test]
@@ -3183,11 +3361,11 @@ mod tests {
 
     // In a table an attachment is a cell of its row; elsewhere it is attached to an item that says what it is.
     let toronto = format!(
-      "[Toronto](infumap://{in_row}) (page, list layout) in test › Trips › [Acme onboarding](infumap://{row}) (row)"
+      "[Toronto](infumap://{in_row}) (page, list layout, manual order) in test › Trips › [Acme onboarding](infumap://{row}) (row)"
     );
     assert!(header(&in_row).starts_with(&toronto), "{}", header(&in_row));
     let paris = format!(
-      "[Paris](infumap://{attached}) (page, list layout) attached to test › Notes › [Plans](infumap://{plans}) (note)"
+      "[Paris](infumap://{attached}) (page, list layout, manual order) attached to test › Notes › [Plans](infumap://{plans}) (note)"
     );
     assert!(header(&attached).starts_with(&paris), "{}", header(&attached));
     let access = Access { user_id: &t.user_id, scope: None };

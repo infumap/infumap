@@ -228,6 +228,7 @@ mod activity;
 mod backend;
 pub(crate) mod configuration;
 mod container_fragments;
+mod geometry;
 mod markdown;
 mod mcp;
 mod research;
@@ -5313,8 +5314,9 @@ mod tests {
       let result = get(serde_json::json!({ "link": format!("infumap://{page}"), "fragmentOrdinal": ordinal })).await;
       let (fragment, more) = fragment_text(&result);
       let header = fragment.lines().next().unwrap();
-      let expected =
-        format!("[Notes](infumap://{page}) (page, list layout) in [test](infumap://{home}) · fragment {ordinal} of 0–");
+      let expected = format!(
+        "[Notes](infumap://{page}) (page, list layout, manual order) in [test](infumap://{home}) · fragment {ordinal} of 0–"
+      );
       assert!(header.starts_with(&expected), "{header}");
       let (first_item, last_item) =
         header.rsplit_once(" · items ").unwrap().1.split_once(" of 150").unwrap().0.split_once('–').unwrap();

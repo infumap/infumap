@@ -295,7 +295,7 @@ differ. What differs is where a table appears:
      the two fonts, a little on the tall side for the common fonts: overestimating a height costs some unused space,
      underestimating it causes overlaps. Expect estimates within about 15% of what a user sees.
 4. **Headings say how children are ordered** where it isn't fixed by the layout: `(page, list layout, sorted by
-   title A→Z)`, `(page, list layout, manual order)`, `(table, sorted by column 2, descending)`. Spatial, document
+   title A→Z)`, `(page, list layout, manual order)`, `(table, sorted by Status, descending)` (the column's name, or "column N" when it has none). Spatial, document
    and calendar pages need nothing more: their layout says it. A reader benefits too: in a manually ordered list,
    position can mean priority; in a sorted one it means nothing.
 
@@ -493,11 +493,13 @@ reused by the add tool.
    - Decided: block Markdown in notes fails, overlaps warn, dates only on calendar pages, no time of day.
    - The height estimate: one font-independent model, measured against two fonts (read change 3).
    - The remaining open questions can wait until step 6.
-1. **Read changes 2–4, in every chat.** All in
+1. **Read changes 2–4, in every chat.** Done 2026-12-07, except the comparison with rendered heights. All in
    [container_fragments.rs](infumap/src/web/routes/command/chat/container_fragments.rs):
    - each column's slot on the Columns line of a table read on its own;
    - how children are ordered, in container headings;
-   - estimated note heights on spatial pages, in a function step 4 reuses, with the legend line updated.
+   - estimated note heights on spatial pages, in a function step 4 reuses, with the legend line updated. The
+     estimate is in [geometry.rs](infumap/src/web/routes/command/chat/geometry.rs); composites add up their
+     members, and files and other one-line items are `~1`.
 
    Unit tests beside the existing ones. Compare the estimates with rendered heights on a few real pages before
    relying on them.
