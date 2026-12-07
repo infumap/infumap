@@ -30,15 +30,13 @@ use crate::ai::fragment_indexing::enqueue_item_search_index_removal;
 use crate::ai::title_indexing::enqueue_item_title_index_update;
 use crate::storage::db::Db;
 use crate::web::routes::command::{
-  ContainerSyncAck, add_attachment_snapshot_delta_for_parent, build_child_upsert_delta, flush_container_sync_changes,
+  add_attachment_snapshot_delta_for_parent, build_child_upsert_delta, flush_container_sync_changes,
   maybe_container_id_for_attachment_parent, merge_container_delta,
 };
 
 /// A call written.
 pub struct Done {
   pub plan: AddPlan,
-  /// The versions of the containers whose views changed, as a command's response carries them.
-  pub sync_ack: Option<ContainerSyncAck>,
   user_id: Uid,
   /// Items whose titles are to be indexed: those added, and the existing items given attachments, whose cells and
   /// attachments are part of what search matches.
@@ -103,7 +101,9 @@ pub async fn execute(
       merge_container_delta(&mut deltas, &container_id, delta);
     }
   }
-  let sync_ack = flush_container_sync_changes(db, &grant.user_id.to_owned(), deltas, HashSet::new());
+  // A command returns the ack so the client that sent it knows it already has these versions. Here no client sent the
+  // write: the chat's client asks for a container sync when the tool finishes, and gets the deltas like any other view.
+  let _ = flush_container_sync_changes(db, &grant.user_id.to_owned(), deltas, HashSet::new());
 
   let indexed = plan
     .items
@@ -112,7 +112,7 @@ pub async fn execute(
     .map(|item| item.id.clone())
     .chain(given_attachments.into_iter().cloned())
     .collect();
-  Ok(Ok(Done { plan, sync_ack, user_id: grant.user_id.to_owned(), indexed }))
+  Ok(Ok(Done { plan, user_id: grant.user_id.to_owned(), indexed }))
 }
 
 #[cfg(test)]
@@ -225,12 +225,6 @@ mod tests {
       assert_eq!(db.item.get(id).unwrap().owner_id, user_id);
     }
     assert!(db.item.get(&placeholder).is_err(), "the filled cell's placeholder is gone");
-    let mut acked =
-      done.sync_ack.as_ref().unwrap().containers.iter().map(|container| container.id.clone()).collect::<Vec<_>>();
-    acked.sort();
-    let mut expected = vec![home.clone(), table.clone()];
-    expected.sort();
-    assert_eq!(acked, expected);
 
     // The page is told of its new children, with the new table's rows left to load when it is shown.
     let delta = delta_since(&mut db, &user_id, &home, home_version);

@@ -40,12 +40,13 @@ export function queryModelRouteLabel(store: StoreContextModel, selection: ChatMo
 }
 
 export function queryToolLabel(capability: string): string {
-  return capability == "infumap_data" ? "Infumap" : capability;
+  return capability == "infumap_data" ? "Infumap" : capability == "infumap_write" ? "Add to Infumap" : capability;
 }
 
 export function queryToolsLabel(capabilities: Array<string>): string {
-  // Infumap first; configured sources in their stored order.
-  const ordered = [...capabilities].sort((a, b) => Number(b == "infumap_data") - Number(a == "infumap_data"));
+  // Infumap, then writing to it, first; configured sources in their stored order.
+  const rank = (capability: string) => capability == "infumap_data" ? 2 : capability == "infumap_write" ? 1 : 0;
+  const ordered = [...capabilities].sort((a, b) => rank(b) - rank(a));
   return ordered.length == 0 ? "No tools" : ordered.map(queryToolLabel).join(" + ");
 }
 

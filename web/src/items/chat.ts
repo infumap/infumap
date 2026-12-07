@@ -47,6 +47,7 @@ import {
   ChatStreamControl,
   ChatSubmissionRejectedError,
   ChatTranscriptConflictError,
+  requestContainerSyncSoon,
   server,
   type ChatModelSelection,
   type ChatRequest,
@@ -284,6 +285,9 @@ function chatStatusTextFromEvent(event: ChatStreamEvent): string {
       }
       if (event.name == "infumap_get_fragment") {
         return "Reading Infumap item";
+      }
+      if (event.name == "infumap_add") {
+        return "Adding to Infumap";
       }
       if (event.name == "web_search") {
         return "Searching the web";
@@ -771,6 +775,10 @@ export function setQueryChatUsesCapability(
   enabled: boolean,
 ): void {
   setQueryChatCapability(store, queryItem, capability, enabled);
+  // Writing needs the read tools: the server drops infumap_write without infumap_data.
+  if (capability == "infumap_data" && !enabled && queryChatUsesCapability(store, queryItem, "infumap_write")) {
+    setQueryChatCapability(store, queryItem, "infumap_write", false);
+  }
 }
 
 /** The exact selection in this query, including unresolved provider/model references. */
@@ -1381,6 +1389,8 @@ async function followQueryChatRun(
         setQueryChatContextTokens(store, queryItem, event.tokens, event.exact);
       }
       if (event.type == "status") { noteQueryResearchStage(store, queryItem, event.text); }
+      // The server wrote items without a command from this client, so open views learn of them by a container sync.
+      if (event.type == "tool_call_finished" && event.name == "infumap_add") { requestContainerSyncSoon(store); }
       applyQueryChatStreamEvent(queryItem.id, event);
     };
     const onConnectionChange = (connectionState: ChatStreamConnectionState) => {

@@ -569,8 +569,8 @@ reused by the add tool.
        it differs.
    - Tested against a test database, with a helper that writes a plan, so display order is checked as well.
 5. **Writing.** Done 2026-12-07, in [add/write.rs](infumap/src/web/routes/command/chat/add/write.rs):
-   `execute(&mut guard, grant, call)` plans and writes under the lock the caller holds, and returns `Done` (the plan,
-   its result and the sync ack) or the problems, having written nothing.
+   `execute(&mut guard, grant, call)` plans and writes under the lock the caller holds, and returns `Done` (the plan
+   and what to index) or the problems, having written nothing. No sync ack: no client sent the write (step 6).
    - Removes the placeholders the plan replaces, then adds each item in the plan's order.
    - Container sync deltas, built after everything is written so attachment snapshots are complete, using
      add-item's helpers in [command/mod.rs](infumap/src/web/routes/command/mod.rs) as they are: they take the
@@ -584,15 +584,33 @@ reused by the add tool.
    - A failure part way through the writes leaves what was written, as Setup accepts.
    - Tests: items stored, the placeholder gone, deltas recorded for open views, and nothing written or recorded when
      any problem is found.
-6. **Chat wiring.**
-   - **Server:** the `infumap_write` capability (configuration normalization, and only alongside `infumap_data`),
-     the tool spec, the write section of the system prompt when the chat starts, `infumap_add` among the tools
-     `always_ask` stops for, and the activity line.
-   - **Client:** the capability in the chat settings (labels in
-     [query-configuration-labels.ts](web/src/items/query-configuration-labels.ts)), the activity rendering, and a
-     container sync request when an `infumap_add` call completes.
-   - **End-to-end check on the throwaway server:** the fake model server issues an `infumap_add` call, and
-     Playwright confirms the items appear in the open page.
+6. **Chat wiring.** Done 2026-12-07.
+   - **Server:**
+     - `infumap_write` in [query_configuration.rs](infumap/src/query_configuration.rs). Normalizing drops it
+       without `infumap_data`, and it is reserved as a tool server id.
+     - `infumap_add` is offered only in chat mode, never in research runs, and only with `infumap_data`.
+     - The write section of the system prompt is [add/explanation.md](infumap/src/web/routes/command/chat/add/explanation.md),
+       the draft below unwrapped. It adds an "Item fields" list, drops "30 high" (see step 4) and drops passwords
+       from the types with attachments.
+     - `infumap_add` is added to the tools `always_ask` stops for.
+     - The activity line is the result's summary, such as "Added 4 items to Home.", or "Nothing added: N problems ·
+       <first>". The result itself gained `summary`, with links.
+     - The ids attached in the chat are read from the locked transcript once the turn has started, the running
+       turn's included.
+     - The backends catalog lists the tool as `infumapWriteTools`.
+   - **Client:**
+     - "Add to Infumap" in the Tools picker, below Infumap. It can be ticked only while Infumap is, and
+       unticking Infumap unticks it.
+     - Labels, an activity name and signature, and the status "Adding to Infumap".
+     - A container sync request when an `infumap_add` call finishes.
+     - It is off by default everywhere, the chat panel included (open question 3).
+   - **Checked end to end** on a throwaway server with a fake model, from the chat panel over the home page:
+     - tick the box;
+     - the model calls `infumap_add` with a note and a table with a rated row;
+     - the items appear on the open page without a reload.
+
+     The panel attached the page itself, so the write went through the attachment rule rather than the scope.
+     Unticking Infumap with the box ticked wasn't exercised in the browser.
 7. **Harness and task set.**
    - The throwaway server, restored from a copy of real data before each run.
    - A script that runs each task through the chat endpoint for each model (local llama-server, OpenRouter) and

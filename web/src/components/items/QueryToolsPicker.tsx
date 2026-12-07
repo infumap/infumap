@@ -63,7 +63,11 @@ export function QueryToolsPicker(props: ToolsPickerProps) {
     const catalog = store.general.chatBackends();
     const result: ToolSource[] = [{ id: "infumap_data", label: "Infumap",
       description: "Find and read your Infumap items within the selected scope.",
-      available: true, reason: null, tools: catalog?.infumapTools ?? [], requireApproval: false, externalRequests: false }];
+      available: true, reason: null, tools: catalog?.infumapTools ?? [], requireApproval: false, externalRequests: false },
+    { id: "infumap_write", label: "Add to Infumap",
+      description: "Add new items to pages and tables in scope or attached to this chat. Never changes or deletes existing items.",
+      available: enabled().has("infumap_data"), reason: "Needs Infumap.", tools: catalog?.infumapWriteTools ?? [],
+      requireApproval: false, externalRequests: false }];
     for (const server of catalog?.toolServers ?? []) {
       const names = server.tools.map(functionName);
       const webSearch = names.includes("web_search");
@@ -138,11 +142,11 @@ export function QueryToolsPicker(props: ToolsPickerProps) {
                 setQueryChatUsesCapability(store, props.queryItem(), source.id, isEnabled);
               }} />
             <div class="min-w-0 grow">
-              <div class="flex items-center gap-1.5"><i class={source.id == "infumap_data" ? "bi-database shrink-0 text-[12px]" : "bi-tools shrink-0 text-[12px]"} /><span class="min-w-0 break-words">{source.label}</span></div>
+              <div class="flex items-center gap-1.5"><i class={source.id == "infumap_data" ? "bi-database shrink-0 text-[12px]" : source.id == "infumap_write" ? "bi-database-add shrink-0 text-[12px]" : "bi-tools shrink-0 text-[12px]"} /><span class="min-w-0 break-words">{source.label}</span></div>
               <Show when={source.description != ""}><div class="text-[11px] text-neutral-500">{source.description}</div></Show>
               <Show when={source.requireApproval}><div class="text-[11px] text-neutral-500">Always requires approval.</div></Show>
               <Show when={source.externalRequests && !source.requireApproval}><div class="text-[11px] text-neutral-500">May send arguments to external services.</div></Show>
-              <Show when={!source.available}><div class="text-[11px] text-amber-700">{store.general.chatBackendsRefreshing() ? "Checking availability…" : source.reason ?? "Unavailable"}</div></Show>
+              <Show when={!source.available}><div class="text-[11px] text-amber-700">{store.general.chatBackendsRefreshing() && source.id != "infumap_write" ? "Checking availability…" : source.reason ?? "Unavailable"}</div></Show>
             </div>
           </label>
           <Show when={source.tools.length > 0}>

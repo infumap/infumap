@@ -96,7 +96,7 @@ export function queryConfigurationIssues(
   }
   issues.push(...queryModelIssues(store, configuration.model).map(issue => ({ ...issue, active: mode == "chat" })));
   for (const id of new Set(configuration.capabilities)) {
-    if (id == "infumap_data") { continue; }
+    if (id == "infumap_data" || id == "infumap_write") { continue; }
     const catalog = store.general.chatBackends();
     const source = catalog?.toolServers?.find(server => server.id == id);
     const unverified = catalog == null || store.general.chatBackendsError() != null;

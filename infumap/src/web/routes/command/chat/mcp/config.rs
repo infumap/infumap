@@ -30,7 +30,7 @@ const DEFAULT_TIMEOUT_SECS: u64 = 60;
 /// model over it - legitimately takes minutes, which is what `timeout_secs`
 /// raises. The ceiling is there so a typo cannot hang a chat for a day.
 const MAX_TIMEOUT_SECS: u64 = 60 * 60;
-const RESERVED_CAPABILITY_IDS: &[&str] = &["infumap_data"];
+const RESERVED_CAPABILITY_IDS: &[&str] = &["infumap_data", "infumap_write"];
 
 #[derive(Clone, Debug)]
 pub struct ChatToolServer {

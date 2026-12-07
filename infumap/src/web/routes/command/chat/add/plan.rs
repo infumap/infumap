@@ -85,6 +85,8 @@ pub struct AddPlan {
   pub replaced: Vec<Uid>,
   pub created: Vec<Created>,
   pub warnings: Vec<String>,
+  /// What was added where, in a line: "Added 3 items to [Trip](infumap://…)."
+  pub summary: String,
 }
 
 /// An item the call creates, as the result lists it. Placeholders for empty cells aren't listed.
@@ -117,7 +119,7 @@ impl AddPlan {
         entry
       })
       .collect::<Vec<_>>();
-    let mut result = json!({ "created": created });
+    let mut result = json!({ "summary": self.summary, "created": created });
     if !self.warnings.is_empty() {
       result["warnings"] = json!(self.warnings);
     }
@@ -161,6 +163,7 @@ pub fn plan(db: &Db, grant: &Grant, call: &AddCall) -> Result<AddPlan, Vec<Probl
     warnings: Vec::new(),
     given: HashMap::new(),
     slots: HashMap::new(),
+    added: Vec::new(),
   };
   for addition in &call.additions {
     planner.addition(addition);
@@ -169,7 +172,13 @@ pub fn plan(db: &Db, grant: &Grant, call: &AddCall) -> Result<AddPlan, Vec<Probl
     return Err(planner.problems);
   }
   planner.place_on_spatial_pages();
-  Ok(AddPlan { items: planner.items, replaced: planner.replaced, created: planner.created, warnings: planner.warnings })
+  Ok(AddPlan {
+    summary: planner.summary(),
+    items: planner.items,
+    replaced: planner.replaced,
+    created: planner.created,
+    warnings: planner.warnings,
+  })
 }
 
 fn problem(code: ProblemCode, path: &str, message: impl Into<String>) -> Problem {
@@ -235,6 +244,8 @@ struct Planner<'a, 'g> {
   given: HashMap<Uid, Vec<Vec<u8>>>,
   /// Attachment slots of existing items, once the call touches them, so later additions see earlier ones.
   slots: HashMap<Uid, Vec<Slot>>,
+  /// How many items went to each destination, as (its link, whether attached, count), in the call's order.
+  added: Vec<(String, bool, usize)>,
 }
 
 impl<'a> Planner<'a, '_> {
@@ -247,9 +258,46 @@ impl<'a> Planner<'a, '_> {
   }
 
   fn addition(&mut self, addition: &Addition) {
-    match &addition.at {
-      Destination::Into { container, place } => self.into(addition, container, place),
-      Destination::AttachTo { item, index } => self.attach_to(addition, item, *index),
+    let (problems, created) = (self.problems.len(), self.created.len());
+    let (id, attached) = match &addition.at {
+      Destination::Into { container, place } => {
+        self.into(addition, container, place);
+        (container, false)
+      }
+      Destination::AttachTo { item, index } => {
+        self.attach_to(addition, item, *index);
+        (item, true)
+      }
+    };
+    // With a problem nothing is added, so there is nothing to sum up.
+    if self.problems.len() > problems {
+      return;
+    }
+    let Some(destination) =
+      self.db.item.get(id).ok().and_then(|item| resolve_content(self.db, item, self.grant.user_id))
+    else {
+      return;
+    };
+    let (link, count) = (item_link(destination), self.created.len() - created);
+    match self.added.iter_mut().find(|(known, known_attached, _)| *known == link && *known_attached == attached) {
+      Some((_, _, total)) => *total += count,
+      None => self.added.push((link, attached, count)),
+    }
+  }
+
+  fn summary(&self) -> String {
+    let items = |count: usize| format!("{count} item{}", if count == 1 { "" } else { "s" });
+    match self.added.as_slice() {
+      [(link, false, count)] => format!("Added {} to {link}.", items(*count)),
+      [(link, true, count)] => format!("Attached {} to {link}.", items(*count)),
+      added => {
+        let total = added.iter().map(|(_, _, count)| count).sum::<usize>();
+        let parts = added
+          .iter()
+          .map(|(link, attached, count)| format!("{count} {}to {link}", if *attached { "attached " } else { "" }))
+          .collect::<Vec<_>>();
+        format!("Added {}: {}.", items(total), parts.join(", "))
+      }
     }
   }
 
@@ -1291,6 +1339,7 @@ mod tests {
     let in_list = entries.iter().find(|entry| entry["path"] == "additions[0].items[2].items[0]").unwrap();
     assert!(in_list.get("geometry").is_none());
     assert!(json.get("warnings").is_none(), "{json}");
+    assert_eq!(json["summary"], format!("Added 14 items to [test](infumap://{home})."));
 
     write(&mut t, &result).await;
     assert_eq!(titles(&t, &steps.id), ["First", "", ""]);
@@ -1521,6 +1570,7 @@ mod tests {
     ));
     assert!(result.replaced.is_empty());
     assert!(result.items.iter().all(|item| item.item_type == ItemType::Note));
+    assert_eq!(result.summary, format!("Attached 2 items to [Kyoto Inn](infumap://{row})."));
     write(&mut t, &result).await;
     let cells = |t: &TestDb| {
       let mut cells = t.db.item.get_attachments(&row).unwrap();

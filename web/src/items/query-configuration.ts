@@ -56,7 +56,7 @@ export interface QueryConfiguration {
   scope: ScopeRef,
   /** Null means no model has been selected, for example before the catalog loads or in Search. */
   model: ChatModelSelection | null,
-  /** Capability IDs: "infumap_data" and configured MCP server IDs. Order has no meaning. */
+  /** Capability IDs: "infumap_data", "infumap_write" (only with infumap_data) and configured MCP server IDs. Order has no meaning. */
   capabilities: Array<string>,
   toolApproval: ToolApproval,
 }

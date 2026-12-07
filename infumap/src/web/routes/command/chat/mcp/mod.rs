@@ -243,8 +243,15 @@ pub async fn mapped_tools_for_capabilities(
   Ok((mapped, name_map))
 }
 
-pub fn reserved_openai_names(uses_infumap_data: bool) -> Vec<&'static str> {
-  if uses_infumap_data { vec!["infumap_search", "infumap_get_fragment"] } else { Vec::new() }
+pub fn reserved_openai_names(uses_infumap_data: bool, uses_infumap_write: bool) -> Vec<&'static str> {
+  let mut names = Vec::new();
+  if uses_infumap_data {
+    names.extend(["infumap_search", "infumap_get_fragment"]);
+  }
+  if uses_infumap_write {
+    names.push("infumap_add");
+  }
+  names
 }
 
 pub fn server_requires_approval(config: &Config, server_id: &str, private_sources_enabled: bool) -> bool {

@@ -99,6 +99,11 @@ pub(crate) fn upgrade_legacy_scope(configuration: &mut Value) -> InfuResult<()> 
   Ok(())
 }
 
+/// The Infumap tools: finding and reading items.
+pub const CAPABILITY_INFUMAP_DATA: &str = "infumap_data";
+/// Adding items, an experiment. Only alongside `CAPABILITY_INFUMAP_DATA`: the model places items by reading first.
+pub const CAPABILITY_INFUMAP_WRITE: &str = "infumap_write";
+
 impl QueryConfiguration {
   /// Validates the format of every field and sorts and deduplicates capabilities. Used wherever a
   /// configuration arrives from a client: profile writes, chat requests and search.
@@ -122,6 +127,9 @@ impl QueryConfiguration {
     }
     self.capabilities.sort();
     self.capabilities.dedup();
+    if !self.capabilities.iter().any(|capability| capability == CAPABILITY_INFUMAP_DATA) {
+      self.capabilities.retain(|capability| capability != CAPABILITY_INFUMAP_WRITE);
+    }
     if self.capabilities.len() > MAX_CAPABILITIES {
       return Err("Too many capabilities.".into());
     }

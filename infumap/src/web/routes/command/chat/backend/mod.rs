@@ -208,6 +208,8 @@ pub struct ChatBackendsResponse {
   backends: Vec<ChatBackendInfo>,
   #[serde(rename = "infumapTools")]
   infumap_tools: Vec<super::OpenAiToolSpec>,
+  #[serde(rename = "infumapWriteTools")]
+  infumap_write_tools: Vec<super::OpenAiToolSpec>,
   #[serde(rename = "toolServers")]
   tool_servers: Vec<ChatToolServerInfo>,
   #[serde(rename = "defaultConfiguration")]
@@ -258,7 +260,13 @@ pub async fn chat_backends(config: &Config) -> ChatBackendsResponse {
   let (mut backends, gpu_tools, tool_servers) = tokio::join!(catalogs, gpu_tools, mcp::tool_server_catalog(config));
   backends.extend(gpu_tools);
   let default_configuration = initial_query_configuration(&backends, &tool_servers);
-  ChatBackendsResponse { backends, infumap_tools: super::infumap_tool_specs(), tool_servers, default_configuration }
+  ChatBackendsResponse {
+    backends,
+    infumap_tools: super::infumap_tool_specs(),
+    infumap_write_tools: vec![super::add::tool_spec()],
+    tool_servers,
+    default_configuration,
+  }
 }
 
 /// What a new query starts with when the account has no default profile: the first model of the first available

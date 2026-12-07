@@ -54,18 +54,19 @@ mod tests {
   #[test]
   fn client_settings_are_normalized_before_use() {
     let mut normalized = settings(serde_json::json!({
-      "configuration": { "toolApproval": "automatic", "scope": { "kind": "everything" }, "model": null, "capabilities": ["web", "infumap_data", "web"] },
+      "configuration": { "toolApproval": "automatic", "scope": { "kind": "everything" }, "model": null, "capabilities": ["web", "infumap_write", "infumap_data", "web"] },
       "appliedProfile": {
         "id": "0123456789abcdef0123456789abcdef",
         "name": "  Research  ",
-        "configuration": { "toolApproval": "automatic", "scope": { "kind": "everything" }, "model": null, "capabilities": ["web", "web"] },
+        "configuration": { "toolApproval": "automatic", "scope": { "kind": "everything" }, "model": null, "capabilities": ["web", "infumap_write", "web"] },
       },
       "mode": "chat",
     }));
     normalized.normalize().unwrap();
-    assert_eq!(normalized.configuration.capabilities, ["infumap_data", "web"]);
+    assert_eq!(normalized.configuration.capabilities, ["infumap_data", "infumap_write", "web"]);
     let profile = normalized.applied_profile.unwrap();
     assert_eq!(profile.name, "Research");
+    // Writing goes with the read tools it relies on.
     assert_eq!(profile.configuration.capabilities, ["web"]);
 
     let invalid = [
