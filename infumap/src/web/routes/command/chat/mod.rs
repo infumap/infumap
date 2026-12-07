@@ -1024,6 +1024,22 @@ struct ChatFragmentToolArguments {
     deserialize_with = "lenient_i64"
   )]
   fragment_ordinal: Option<i64>,
+  #[serde(rename = "blockLinks", alias = "block_links", default, deserialize_with = "lenient_bool")]
+  block_links: Option<bool>,
+}
+
+/// true or false, given as a JSON boolean or as the string "true" or "false".
+fn lenient_bool<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<Option<bool>, D::Error> {
+  match Option::<Value>::deserialize(deserializer)? {
+    None | Some(Value::Null) => Ok(None),
+    Some(Value::Bool(value)) => Ok(Some(value)),
+    Some(Value::String(text)) => match text.trim().to_ascii_lowercase().as_str() {
+      "true" => Ok(Some(true)),
+      "false" => Ok(Some(false)),
+      _ => Err(serde::de::Error::custom("expected true or false")),
+    },
+    Some(_) => Err(serde::de::Error::custom("expected true or false")),
+  }
 }
 
 /// A whole number given as a JSON number, including `2.0`, or as a string such as `"2"`.
@@ -3657,6 +3673,12 @@ fn get_fragment_tool_spec() -> OpenAiToolSpec {
             "type": "integer",
             "minimum": 0,
             "description": "Fragment to start at, from 0 (the default); search results give the one holding a match."
+          },
+          "blockLinks": {
+            "type": "boolean",
+            "description": "Also give each block of a document page or composite, and each row of a table in one, its own \
+              link: [↗](infumap://…) at the end of the block, or [↗ table] / [↗ composite] at the start of a table or \
+              composite. For citing or pointing at one block. Fragments are the same either way. Off by default."
           }
         },
         "required": ["link"],
@@ -4309,6 +4331,8 @@ async fn execute_get_fragment_tool_call(
     }
   };
 
+  let block_links = arguments.block_links.unwrap_or(false);
+
   enum Source {
     Container,
     Group,
@@ -4346,8 +4370,8 @@ async fn execute_get_fragment_tool_call(
   let (heading, location, records, headed, clamped) = match source {
     source @ (Source::Container | Source::Group) => {
       let fragments = match source {
-        Source::Group => container_fragments::group_fragments(db, &access, &content_id).await,
-        _ => container_fragments::container_fragments(db, &access, &content_id).await,
+        Source::Group => container_fragments::group_fragments(db, &access, &content_id, block_links).await,
+        _ => container_fragments::container_fragments(db, &access, &content_id, block_links).await,
       };
       match fragments {
         Ok(fragments) => {
@@ -5520,6 +5544,10 @@ mod tests {
     assert_eq!(parse(serde_json::json!({ "link": id, "fragment_ordinal": 1.0 })).unwrap().fragment_ordinal, Some(1));
     assert!(parse(serde_json::json!({ "link": id, "fragmentOrdinal": "two" })).is_err());
     assert!(parse(serde_json::json!({ "link": id, "fragmentOrdinal": 1.5 })).is_err());
+    assert_eq!(parsed.block_links, None);
+    assert_eq!(parse(serde_json::json!({ "link": id, "blockLinks": true })).unwrap().block_links, Some(true));
+    assert_eq!(parse(serde_json::json!({ "link": id, "block_links": "False" })).unwrap().block_links, Some(false));
+    assert!(parse(serde_json::json!({ "link": id, "blockLinks": 1 })).is_err());
     let search = serde_json::from_value::<ChatSearchToolArguments>(
       serde_json::json!({ "query": "acme", "numResults": 5, "pageNum": "2" }),
     )

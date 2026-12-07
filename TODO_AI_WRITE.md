@@ -254,9 +254,15 @@ differ. What differs is where a table appears:
 - **A table on a document page:** written out whole as a Markdown table, with no links.
 
 1. **Block links, on request.** `infumap_get_fragment` gets `blockLinks: boolean`, available in every chat. It gives
-   each block of a document page a short link, for example `[↗](infumap://…)`, so a block can be an anchor or be
-   cited. A table on the page gets its own link and a link per row. Without it, notes on a document page are plain
-   Markdown without ids.
+   each block of a document page (or a composite read on its own) a short link, so a block can be an anchor or be
+   cited. Without it, notes on a document page are plain Markdown without ids.
+   - A note or other block ends with ` [↗](infumap://…)`; after a code fence or a divider the link goes on the next
+     line, since text on the fence's or divider's line would change the Markdown.
+   - A composite starts with a `[↗ composite](…)` line, before its members' own links.
+   - A table gets `[↗ table](…)` after its title, or on a line before its header when the title is hidden, and
+     again with the header a later fragment repeats. Each row's link is in its first cell: `| Tea [↗](…) | 3 |`.
+   - The link is the block's own item: for a link item, the link, not its target.
+   - Markdown views and page exports never have them.
    - **Fragment boundaries are computed without the links,** so fragment ordinals are the same in both modes and
      the ordinals search results give stay right. Fragments with links can run somewhat over the size cap.
    - **Not automatic in write chats:** links cost about 15–20 tokens a block. Document pages are mostly short notes,
@@ -503,8 +509,9 @@ reused by the add tool.
 
    Unit tests beside the existing ones. Compare the estimates with rendered heights on a few real pages before
    relying on them.
-2. **Block links (read change 1).** `blockLinks` in the `infumap_get_fragment` spec and its execution. Links on
-   document blocks, on tables on document pages and on their rows. Fragment boundaries computed without the links.
+2. **Block links (read change 1).** Done 2026-12-07. `blockLinks` in the `infumap_get_fragment` spec and its
+   execution. Links on document blocks, on tables on document pages and on their rows. Fragment boundaries computed
+   without the links.
    - Test: the same page gives the same fragment ordinals with and without links.
 3. **Specs and shape validation.** A new module, `chat/add/`, so `chat/mod.rs` (6,800 lines) doesn't grow.
    - Serde types for the call, destinations and each spec type, with unknown fields denied.

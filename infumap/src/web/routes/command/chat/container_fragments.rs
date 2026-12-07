@@ -250,7 +250,7 @@ pub(super) async fn hit_listings(
   let mut rendered = HashMap::new();
   for container_id in placements.values().map(|(container_id, ..)| container_id).chain(&container_item_ids) {
     if !rendered.contains_key(container_id) {
-      rendered.insert(container_id.clone(), container_fragments(db, access, container_id).await.ok());
+      rendered.insert(container_id.clone(), container_fragments(db, access, container_id, false).await.ok());
     }
   }
   // Rendered as infumap_get_fragment renders them, so the counts agree with what reading them gives.
@@ -368,9 +368,50 @@ enum Piece {
   /// rendered; otherwise nothing.
   FragmentCount(Uid),
   /// Where a document table's rows start, after its header, which this holds: a fragment that starts among the rows
-  /// repeats the header, so its rows keep their column names.
-  TableRowsStart(String),
+  /// repeats the header, so its rows keep their column names. With block links, it repeats the table's link too.
+  TableRowsStart {
+    header: String,
+    table_id: Uid,
+  },
   TableRowsEnd,
+  /// A document block's own link, given only when the model asks for block links (`blockLinks`). It takes no room
+  /// when the text is cut into fragments, so a page has the same fragments, and search results the same fragment
+  /// ordinals, with links or without.
+  BlockLink(BlockLink),
+}
+
+#[derive(Clone)]
+struct BlockLink {
+  /// The block's own item: for a link, the link and not its target, since it is the link that sits in the page.
+  item_id: Uid,
+  /// Said in the link's text where another block's link may sit close by: "table" or "composite".
+  kind: Option<&'static str>,
+  place: LinkPlace,
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum LinkPlace {
+  /// At the end of the text before it, after a space.
+  EndOfLine,
+  /// On a line of its own after the text before it: after a code fence or a divider, where text on the same line
+  /// would change what the Markdown means.
+  NextLine,
+  /// On a line of its own before the text after it.
+  LineBefore,
+}
+
+impl BlockLink {
+  fn text(&self) -> String {
+    let link = match self.kind {
+      Some(kind) => format!("[↗ {kind}](infumap://{})", self.item_id),
+      None => format!("[↗](infumap://{})", self.item_id),
+    };
+    match self.place {
+      LinkPlace::EndOfLine => format!(" {link}"),
+      LinkPlace::NextLine => format!("\n{link}"),
+      LinkPlace::LineBefore => format!("{link}\n"),
+    }
+  }
 }
 
 /// The rows of a document table in a rendered unit, as character offsets, and its header.
@@ -378,6 +419,14 @@ struct TableRows {
   start: usize,
   end: usize,
   header: String,
+  table_id: Uid,
+}
+
+/// A unit's text, where its document tables' rows are, and its block links with the character offsets they go at.
+struct RenderedUnit {
+  text: String,
+  tables: Vec<TableRows>,
+  links: Vec<(usize, BlockLink)>,
 }
 
 #[derive(Clone, Default)]
@@ -409,16 +458,18 @@ impl Pieces {
     self.0.is_empty()
   }
 
+  /// The text, without block links.
   fn render(&self, counts: &HashMap<Uid, usize>) -> String {
-    self.render_with_table_rows(counts).0
+    self.render_unit(counts).text
   }
 
-  /// The text, and where the rows of each document table in it are.
-  fn render_with_table_rows(&self, counts: &HashMap<Uid, usize>) -> (String, Vec<TableRows>) {
+  /// The text without block links, where the rows of each document table in it are, and where the links go.
+  fn render_unit(&self, counts: &HashMap<Uid, usize>) -> RenderedUnit {
     let mut result = String::new();
     let mut chars = 0;
     let mut tables = Vec::new();
-    let mut open: Option<(usize, &String)> = None;
+    let mut links = Vec::new();
+    let mut open: Option<(usize, &String, &Uid)> = None;
     for piece in &self.0 {
       match piece {
         Piece::Text(text) => {
@@ -432,30 +483,33 @@ impl Pieces {
             result.push_str(&text);
           }
         }
-        Piece::TableRowsStart(header) => open = Some((chars, header)),
+        Piece::TableRowsStart { header, table_id } => open = Some((chars, header, table_id)),
         Piece::TableRowsEnd => {
-          if let Some((start, header)) = open.take() {
-            tables.push(TableRows { start, end: chars, header: header.clone() });
+          if let Some((start, header, table_id)) = open.take() {
+            tables.push(TableRows { start, end: chars, header: header.clone(), table_id: table_id.clone() });
           }
         }
+        Piece::BlockLink(link) => links.push((chars, link.clone())),
       }
     }
-    (result, tables)
+    RenderedUnit { text: result, tables, links }
   }
 }
 
-/// Renders a container under the database lock, then reads stored fragment counts without it.
+/// Renders a container under the database lock, then reads stored fragment counts without it. `block_links` links
+/// each block of a document page or composite, and each row of a table in one.
 pub(super) async fn container_fragments(
   db: &Arc<tokio::sync::Mutex<Db>>,
   access: &Access<'_>,
   container_id: &Uid,
+  block_links: bool,
 ) -> InfuResult<ContainerFragments> {
   let (outline, data_dir) = {
     let db = db.lock().await;
     (container_outline(&db, access, container_id)?, db.item.data_dir().to_owned())
   };
   let counts = data_fragment_counts(&data_dir, access.user_id, &outline.data_item_ids).await;
-  Ok(outline.fragments(&counts))
+  Ok(outline.fragments(&counts, block_links))
 }
 
 /// A group's members as fragments, laid out as its page lays them out.
@@ -463,13 +517,14 @@ pub(super) async fn group_fragments(
   db: &Arc<tokio::sync::Mutex<Db>>,
   access: &Access<'_>,
   group_id: &Uid,
+  block_links: bool,
 ) -> InfuResult<ContainerFragments> {
   let (outline, data_dir) = {
     let db = db.lock().await;
     (group_outline(&db, access, group_id)?, db.item.data_dir().to_owned())
   };
   let counts = data_fragment_counts(&data_dir, access.user_id, &outline.data_item_ids).await;
-  Ok(outline.fragments(&counts))
+  Ok(outline.fragments(&counts, block_links))
 }
 
 /// A container's listing in one piece, for an item chosen as the chat's scope, and the items in it whose text the
@@ -535,6 +590,7 @@ pub(in crate::web::routes::command) fn document_body_markdown(
 ) -> InfuResult<String> {
   let mut renderer = Renderer::new(db, access);
   renderer.document_byte_limit = Some((max_bytes, too_large_error));
+  renderer.block_links = false;
   renderer.document_body(page)
 }
 
@@ -552,6 +608,7 @@ pub(in crate::web::routes::command) fn page_export_markdown(
   let mut renderer = Renderer::new(db, access);
   renderer.document_byte_limit = Some((max_bytes, too_large_error));
   renderer.export = Some(ExportFiles::default());
+  renderer.block_links = false;
   let body = renderer.document_body(page)?;
   Ok((body, renderer.export.map(|export| export.ids).unwrap_or_default()))
 }
@@ -582,8 +639,9 @@ pub(in crate::web::routes::command) fn item_markdown(
     ItemType::Table => {
       let mut renderer = Renderer::new(db, access);
       renderer.document_byte_limit = Some((max_bytes, too_large_error));
+      renderer.block_links = false;
       let mut pieces = Pieces::default();
-      renderer.document_table_markdown(item, false, &mut pieces)?;
+      renderer.document_table_markdown(item, item, false, &mut pieces)?;
       Ok(pieces.render(&HashMap::new()))
     }
     _ => Err("Only document pages, composites and tables can be shown as Markdown.".into()),
@@ -622,7 +680,8 @@ fn count_label(count: usize, noun: &str) -> String {
 }
 
 impl ContainerOutline {
-  pub fn fragments(&self, counts: &HashMap<Uid, usize>) -> ContainerFragments {
+  /// The fragments, cut the same with block links or without: the links are put in after the text is cut.
+  pub fn fragments(&self, counts: &HashMap<Uid, usize>, block_links: bool) -> ContainerFragments {
     struct Chunk {
       body: String,
       chars: usize,
@@ -633,9 +692,8 @@ impl ContainerOutline {
     let separator_chars = self.separator.chars().count();
     let mut chunks: Vec<Chunk> = Vec::new();
     for unit in &self.units {
-      let (text, tables) = unit.pieces.render_with_table_rows(counts);
-      for piece in split_unit_text(&text, &tables, FRAGMENT_MAX_CHARS) {
-        let piece_chars = piece.chars().count();
+      let rendered = unit.pieces.render_unit(counts);
+      for (piece_chars, piece) in unit_pieces(&rendered, FRAGMENT_MAX_CHARS, block_links) {
         let fits = chunks.last().is_some_and(|chunk| chunk.chars + separator_chars + piece_chars <= FRAGMENT_MAX_CHARS);
         if !fits {
           chunks.push(Chunk { body: String::new(), chars: 0, units: Vec::new(), rows: None, items: None });
@@ -772,24 +830,74 @@ fn split_ranges(chars: &[char], max_chars: usize) -> Vec<(usize, usize)> {
   ranges
 }
 
+/// Where a unit's text is cut: a character range, and the document table whose header the piece repeats, when it
+/// starts among the table's rows.
+struct UnitCut<'t> {
+  start: usize,
+  end: usize,
+  table: Option<&'t TableRows>,
+}
+
 /// A unit's text cut as split_text cuts it, where a piece that starts among a document table's rows begins with the
 /// table's header. The budget leaves room for the longest header, but no less than half of it.
-fn split_unit_text(text: &str, tables: &[TableRows], max_chars: usize) -> Vec<String> {
-  if tables.is_empty() || text.chars().count() <= max_chars {
-    return split_text(text, max_chars);
+fn unit_cuts<'t>(chars: &[char], tables: &'t [TableRows], max_chars: usize) -> Vec<UnitCut<'t>> {
+  let unheaded = |(start, end)| UnitCut { start, end, table: None };
+  if tables.is_empty() || chars.len() <= max_chars {
+    return split_ranges(chars, max_chars).into_iter().map(unheaded).collect();
   }
   let longest_header = tables.iter().map(|table| table.header.chars().count() + 1).max().unwrap_or(0);
-  let chars = text.chars().collect::<Vec<_>>();
-  let ranges = split_ranges(&chars, max_chars.saturating_sub(longest_header).max(max_chars / 2));
+  let ranges = split_ranges(chars, max_chars.saturating_sub(longest_header).max(max_chars / 2));
   ranges
     .into_iter()
     .enumerate()
-    .map(|(index, (start, end))| {
-      let piece = chars[start..end].iter().collect::<String>();
-      match tables.iter().find(|table| index > 0 && table.start <= start && start < table.end) {
-        Some(table) => format!("{}\n{piece}", table.header),
-        None => piece,
+    .map(|(index, (start, end))| UnitCut {
+      start,
+      end,
+      table: tables.iter().find(|table| index > 0 && table.start <= start && start < table.end),
+    })
+    .collect()
+}
+
+/// A unit's pieces as unit_cuts cuts them: each piece's length without block links, which is what fragments are
+/// filled to, and its text, with the links when `with_links`. A link goes in the piece holding the text it is
+/// placed against: a trailing link with the text before it, a leading one with the text after it. Where a cut falls
+/// between the two, the link goes at that piece's edge.
+fn unit_pieces(unit: &RenderedUnit, max_chars: usize, with_links: bool) -> Vec<(usize, String)> {
+  let chars = unit.text.chars().collect::<Vec<_>>();
+  let cuts = unit_cuts(&chars, &unit.tables, max_chars);
+  let mut links_in = (0..cuts.len()).map(|_| Vec::new()).collect::<Vec<_>>();
+  if with_links {
+    for (offset, link) in &unit.links {
+      let index = match link.place {
+        LinkPlace::LineBefore => cuts.iter().position(|cut| *offset < cut.end).unwrap_or(cuts.len() - 1),
+        LinkPlace::EndOfLine | LinkPlace::NextLine => cuts.iter().rposition(|cut| cut.start < *offset).unwrap_or(0),
+      };
+      links_in[index].push(((*offset).clamp(cuts[index].start, cuts[index].end), link));
+    }
+  }
+  cuts
+    .iter()
+    .zip(links_in)
+    .map(|(cut, links)| {
+      let mut text = String::new();
+      let mut chars_without_links = cut.end - cut.start;
+      if let Some(table) = cut.table {
+        if with_links {
+          let item_id = table.table_id.clone();
+          text.push_str(&BlockLink { item_id, kind: Some("table"), place: LinkPlace::LineBefore }.text());
+        }
+        text.push_str(&table.header);
+        text.push('\n');
+        chars_without_links += table.header.chars().count() + 1;
       }
+      let mut at = cut.start;
+      for (offset, link) in links {
+        text.extend(&chars[at..offset]);
+        text.push_str(&link.text());
+        at = offset;
+      }
+      text.extend(&chars[at..cut.end]);
+      (chars_without_links, text)
     })
     .collect()
 }
@@ -1632,6 +1740,9 @@ struct Renderer<'a, 'b> {
   rows: Vec<(Vec<Uid>, Pieces)>,
   /// Set when rendering a page export: the files it refers to.
   export: Option<ExportFiles>,
+  /// Whether document blocks carry their links, for fragments to show on request. Off for Markdown and exports, which
+  /// never show them, so their byte limit is checked on whole lines of text.
+  block_links: bool,
 }
 
 /// The images and files a page export refers to, in the order first referred to.
@@ -1658,6 +1769,13 @@ impl<'a, 'b> Renderer<'a, 'b> {
       unit_item_ids: Vec::new(),
       rows: Vec::new(),
       export: None,
+      block_links: true,
+    }
+  }
+
+  fn block_link(&self, pieces: &mut Pieces, item_id: &Uid, kind: Option<&'static str>, place: LinkPlace) {
+    if self.block_links {
+      pieces.0.push(Piece::BlockLink(BlockLink { item_id: item_id.clone(), kind, place }));
     }
   }
 
@@ -1967,9 +2085,21 @@ impl<'a, 'b> Renderer<'a, 'b> {
       self.document_list.end_lists();
     }
     match content.item_type {
-      ItemType::Note => pieces.text(&self.document_list.note_markdown(content)),
-      ItemType::Divider => pieces.text("---"),
+      ItemType::Note => {
+        let markdown = self.document_list.note_markdown(content);
+        let fenced = markdown.lines().last().is_some_and(|line| {
+          let line = line.trim_start();
+          line.starts_with("```") || line.starts_with("~~~")
+        });
+        pieces.text(&markdown);
+        self.block_link(pieces, &placement.id, None, if fenced { LinkPlace::NextLine } else { LinkPlace::EndOfLine });
+      }
+      ItemType::Divider => {
+        pieces.text("---");
+        self.block_link(pieces, &placement.id, None, LinkPlace::NextLine);
+      }
       ItemType::Composite if self.active.insert(content.id.clone()) => {
+        self.block_link(pieces, &placement.id, Some("composite"), LinkPlace::LineBefore);
         for (index, member) in self.children(content)?.into_iter().enumerate() {
           if index > 0 {
             pieces.text("\n\n");
@@ -1981,8 +2111,11 @@ impl<'a, 'b> Renderer<'a, 'b> {
       // A table is always written out whole, however long: tables in documents range from a few rows to thousands,
       // and every rule tried for when to give a link instead had exceptions. A long one is cut into fragments with
       // its header repeated.
-      ItemType::Table => self.document_table_markdown(content, true, pieces)?,
-      _ => self.label(content, pieces)?,
+      ItemType::Table => self.document_table_markdown(placement, content, true, pieces)?,
+      _ => {
+        self.label(content, pieces)?;
+        self.block_link(pieces, &placement.id, None, LinkPlace::EndOfLine);
+      }
     }
     // An export carries what the page shows, and attachments show on their items. A table's are not here: its rows'
     // attachments are its cells.
@@ -2006,8 +2139,14 @@ impl<'a, 'b> Renderer<'a, 'b> {
   }
 
   /// A table as a GFM table, with a header row even when the table hides it, since GFM requires one. With `title`, a
-  /// title the table shows comes first, in bold.
-  fn document_table_markdown(&mut self, table: &'a Item, title: bool, pieces: &mut Pieces) -> InfuResult<()> {
+  /// title the table shows comes first, in bold. `placement` is the table, or a link to it, as it sits in the page.
+  fn document_table_markdown(
+    &mut self,
+    placement: &Item,
+    table: &'a Item,
+    title: bool,
+    pieces: &mut Pieces,
+  ) -> InfuResult<()> {
     let columns = table.table_columns.as_deref().unwrap_or(&[]);
     let visible = table.number_of_visible_columns.map_or(columns.len(), |count| count.max(0) as usize);
     let columns = &columns[..visible.min(columns.len())];
@@ -2017,7 +2156,11 @@ impl<'a, 'b> Renderer<'a, 'b> {
     let table_title = table.title.as_deref().map(single_line).filter(|title| !title.is_empty());
     let shows_title = !TableFlags::from_bits_truncate(table.flags.unwrap_or(0)).contains(TableFlags::HideTitle);
     if let Some(table_title) = table_title.filter(|_| title && shows_title) {
-      pieces.text(&format!("**{table_title}**\n\n"));
+      pieces.text(&format!("**{table_title}**"));
+      self.block_link(pieces, &placement.id, Some("table"), LinkPlace::EndOfLine);
+      pieces.text("\n\n");
+    } else {
+      self.block_link(pieces, &placement.id, Some("table"), LinkPlace::LineBefore);
     }
     let markdown_row = |cells: Vec<String>| format!("| {} |", cells.join(" | "));
     let header = format!(
@@ -2035,7 +2178,7 @@ impl<'a, 'b> Renderer<'a, 'b> {
       )
     );
     pieces.text(&header);
-    pieces.0.push(Piece::TableRowsStart(header));
+    pieces.0.push(Piece::TableRowsStart { header, table_id: placement.id.clone() });
     for row in self.children(table)? {
       self.visit(row)?;
       let mut cells = vec![self.document_table_cell(row)];
@@ -2046,8 +2189,12 @@ impl<'a, 'b> Renderer<'a, 'b> {
         }
       }
       cells.resize(columns.len(), String::new());
-      pieces.text("\n");
-      pieces.text(&markdown_row(cells));
+      // A row's link goes in its first cell, which is the row item.
+      let rest = cells.split_off(1);
+      pieces.text(&format!("\n| {}", cells[0]));
+      self.block_link(pieces, &row.id, None, LinkPlace::EndOfLine);
+      pieces.text(&rest.iter().map(|cell| format!(" | {cell}")).collect::<String>());
+      pieces.text(" |");
       if let Some(Piece::Text(text)) = pieces.0.last() {
         self.check_document_bytes(text.len())?;
       }
@@ -2464,7 +2611,7 @@ mod tests {
     fn texts(&self, container_id: &Uid) -> Vec<String> {
       self
         .outline(container_id)
-        .fragments(&HashMap::new())
+        .fragments(&HashMap::new(), false)
         .fragments
         .into_iter()
         .map(|fragment| fragment.text)
@@ -2492,7 +2639,7 @@ mod tests {
       rows.push(row);
     }
 
-    let fragments = t.outline(&table).fragments(&HashMap::new()).fragments;
+    let fragments = t.outline(&table).fragments(&HashMap::new(), false).fragments;
     assert!(fragments.len() > 2, "120 rows do not fit one fragment");
     let last = fragments.len() - 1;
     let mut seen_rows = Vec::new();
@@ -2689,7 +2836,7 @@ mod tests {
     let user_id = t.user_id.clone();
     let db = Arc::new(tokio::sync::Mutex::new(t.db));
     let access = Access { user_id: &user_id, scope: None };
-    let group = group_fragments(&db, &access, group_id).await.unwrap();
+    let group = group_fragments(&db, &access, group_id, false).await.unwrap();
     let text = &group.fragments[0].text;
     assert!(text.starts_with(&format!("[group](infumap://{group_id}) (group, 2 items) in ")), "{text}");
     let position = format!(" › [List](infumap://{list}) · items 1–2 of 2\n");
@@ -2701,14 +2848,14 @@ mod tests {
       )),
       "{text}"
     );
-    let tabular = group_fragments(&db, &access, &pages[3].1).await.unwrap();
+    let tabular = group_fragments(&db, &access, &pages[3].1, false).await.unwrap();
     assert!(
       tabular.fragments[0].text.contains("· rows 1–2 of 2\nColumns: Title (row item)\n"),
       "{}",
       tabular.fragments[0].text
     );
     assert_eq!(
-      group_fragments(&db, &access, stale).await.err().map(|e| e.to_string()),
+      group_fragments(&db, &access, stale, false).await.err().map(|e| e.to_string()),
       Some("Item was not found.".to_owned())
     );
 
@@ -2873,6 +3020,97 @@ mod tests {
     let db = Arc::new(tokio::sync::Mutex::new(t.db));
     let (whole, _) = whole_container(&db, &access, &document).await.unwrap();
     assert_eq!(whole.matches("| 2026-").count(), 150);
+  }
+
+  #[tokio::test]
+  async fn block_links_are_put_in_without_moving_fragment_boundaries() {
+    let mut t = TestDb::new().await;
+    let home = t.home_id.clone();
+    let document = t.arranged_page(&home, "Doc", ArrangeAlgorithm::Document, "").await;
+    let intro = t.note(&document, "Intro", RelationshipToParent::Child).await;
+    let code = t.note_with(&document, "let x = 1;", |item| item.flags = Some(NoteFlags::Code.bits())).await;
+    let divider = Item::new_divider(
+      &document,
+      vec![],
+      Vector { x: 0, y: 0 },
+      4 * GRID_SIZE,
+      GRID_SIZE,
+      RelationshipToParent::Child,
+      infusdk::item::DividerDirection::Horizontal,
+    );
+    let divider = t.add(divider).await;
+    let composite = t.composite(&document).await;
+    let first = t.note(&composite, "First", RelationshipToParent::Child).await;
+    let second = t.note(&composite, "Second", RelationshipToParent::Child).await;
+    let prices = t.table(&document, "Prices", &["Item", "Cost"]).await;
+    let tea = t.note(&prices, "Tea", RelationshipToParent::Child).await;
+    t.note(&tea, "3", RelationshipToParent::Attachment).await;
+    let log = t.table(&document, "Log", &["When", "What"]).await;
+    let mut item = t.db.item.get(&log).unwrap().clone();
+    item.flags = Some(TableFlags::HideTitle.bits());
+    t.db.item.update(&item).await.unwrap();
+    let mut rows = Vec::new();
+    for index in 0..150 {
+      let row = t.note(&log, &format!("2026-01-{:02} {index:03}", index % 28 + 1), RelationshipToParent::Child).await;
+      t.note(&row, "an entry long enough to need a few fragments", RelationshipToParent::Attachment).await;
+      rows.push(row);
+    }
+
+    let outline = t.outline(&document);
+    let plain = outline.fragments(&HashMap::new(), false).fragments;
+    let linked = outline.fragments(&HashMap::new(), true).fragments;
+    assert!(plain.len() >= 3);
+    assert_eq!(plain.len(), linked.len());
+    let link = |id: &Uid| format!("[↗](infumap://{id})");
+    assert!(
+      body(&linked[0].text).starts_with(&format!(
+        "Intro {}\n\n```\nlet x = 1;\n```\n{}\n\n---\n{}\n\n[↗ composite](infumap://{composite})\nFirst {}\n\n\
+         Second {}\n\n**Prices** [↗ table](infumap://{prices})\n\n| Item | Cost |\n| --- | --- |\n| Tea {} | 3 |",
+        link(&intro),
+        link(&code),
+        link(&divider),
+        link(&first),
+        link(&second),
+        link(&tea),
+      )),
+      "{}",
+      linked[0].text
+    );
+    // A hidden title leaves the table's link on a line of its own; a row's is in its first cell.
+    let log_start = format!(
+      "[↗ table](infumap://{log})\n| When | What |\n| --- | --- |\n| 2026-01-01 000 {} | an entry",
+      link(&rows[0])
+    );
+    assert!(body(&linked[1].text).starts_with(&log_start), "{}", linked[1].text);
+    for text in &linked[2..] {
+      // A fragment starting among a table's rows repeats the table's link with its header.
+      assert!(body(&text.text).starts_with(&format!("[↗ table](infumap://{log})\n| When | What |\n")), "{}", text.text);
+    }
+    let links = [&intro, &code, &divider, &first, &second, &tea].into_iter().chain(&rows).map(link);
+    let removed = links
+      .flat_map(|link| [format!(" {link}"), format!("\n{link}")])
+      .chain([&prices, &log, &composite].into_iter().flat_map(|id| {
+        [
+          format!(" [↗ table](infumap://{id})"),
+          format!("[↗ table](infumap://{id})\n"),
+          format!("[↗ composite](infumap://{id})\n"),
+        ]
+      }))
+      .collect::<Vec<_>>();
+    for (plain, linked) in plain.iter().zip(&linked) {
+      let mut text = linked.text.clone();
+      for link in &removed {
+        text = text.replace(link.as_str(), "");
+      }
+      assert_eq!(text, plain.text, "the same fragment, links aside");
+      let units =
+        |fragment: &ContainerFragment| fragment.units.iter().map(|unit| unit.item_ids.clone()).collect::<Vec<_>>();
+      assert_eq!(units(plain), units(linked));
+    }
+    let user_id = t.user_id.clone();
+    let access = Access { user_id: &user_id, scope: None };
+    let exported = item_markdown(&t.db, &access, t.db.item.get(&document).unwrap(), 1 << 20, "too large").unwrap();
+    assert!(!exported.contains('↗'), "Markdown never has them");
   }
 
   #[tokio::test]
@@ -3312,7 +3550,7 @@ mod tests {
     let access = Access { user_id: &t.user_id, scope: Some(&scope) };
 
     let outline = container_outline(&t.db, &access, &work).unwrap();
-    let text = outline.fragments(&HashMap::new()).fragments.remove(0).text;
+    let text = outline.fragments(&HashMap::new(), false).fragments.remove(0).text;
     assert!(text.contains(&format!("[visible](infumap://{visible})")));
     assert!(!text.contains("Secret"));
     assert!(!text.contains("Elsewhere"));
@@ -3405,8 +3643,8 @@ mod tests {
 
     let outline = t.outline(&page);
     assert!(outline.data_item_ids.contains(&file));
-    let without = outline.fragments(&HashMap::new());
-    let with = outline.fragments(&HashMap::from([(file.clone(), 12)]));
+    let without = outline.fragments(&HashMap::new(), false);
+    let with = outline.fragments(&HashMap::from([(file.clone(), 12)]), false);
     assert!(without.fragments[0].text.contains(&format!("[report.pdf](infumap://{file}) (file, application/pdf)")));
     assert!(with.fragments[0].text.contains("(file, application/pdf, 12 fragments)"));
     assert_eq!(without.fragments[0].units.iter().map(|unit| unit.item_ids.clone()).collect::<Vec<_>>(), [[file]]);
@@ -3440,7 +3678,7 @@ mod tests {
     let listings = hit_listings(&db, &access, &hits.map(Uid::clone), "attached").await;
     assert_eq!(listings.len(), 8, "a missing item has no listing");
 
-    let table_fragments = container_fragments(&db, &access, &table).await.unwrap();
+    let table_fragments = container_fragments(&db, &access, &table, false).await.unwrap();
     let cell = &listings[&cells[100]];
     assert_eq!(cell.container_id.as_ref(), Some(&table));
     assert!(cell.container_fragment > 0);
