@@ -1,499 +1,586 @@
-# AI writes to Infumap
+# AI writes to Infumap: the add experiment
 
-Proposed design; not implemented. The target is a small set of composable write primitives over native Infumap
-items. The JSON shapes below describe the proposed tool API, not the database schema.
+Proposed, not implemented. Revised 2026-12-07.
 
-## Goal
+This is an experiment, not the product feature. The question it answers: **how well do the models in use create
+native Infumap structure, given a comprehensive add API and a good explanation of how Infumap works?** Everything
+not needed to answer that is kept as simple as possible. The hardening a real feature needs is listed at the end,
+deferred until the results say the feature is worth it.
 
-Let chat create and arrange native items. The main use cases are:
+Models to test: the local Qwen 3.8 FN (125B, with n-gram speculation) and Qwen 4 35B A3B, and frontier models
+through OpenRouter. The local models already reason about the `@x,y w×h` geometry the read tools give for
+spatial pages, so the API lets them write coordinates in the same units.
 
-1. **In-place results.** Select an item, ask "summarize this", and put the summary beside it. Turn notes into a plan,
-   break a document into tasks, translate it, or make flashcards.
-2. **Research and extraction.** Find hotels and put them in a table with source URLs. Extract receipts into an
-   expenses table or references into a reading list.
-3. **Native structure.** Create populated pages, tables with pages or ratings in their cells, nested outlines and
-   sample workspaces. A table cell is an item, not necessarily text.
-4. **Organization.** Group chosen placements into pages, file them into existing project pages, or gather readable
-   items as links without moving the originals.
-5. **Empty cells and attachments.** Add researched websites, ratings or pages to empty cells. Attach a summary to
-   each of several documents.
-6. **Calendar entries.** Put a contract's deadlines on a calendar page, with explicit dates.
+## What the experiment covers
 
-The model decides what to create and where it belongs. There are no task-specific tools such as `summarize`,
-`organize` or `research_hotels`.
+- **Every page layout and every table is a destination**, existing or created in the same call.
+- **Item types:** notes, pages (any layout), composites, tables, ratings, links, dividers and attachments, nested to
+  any reasonable depth. Table rows and cells are expressed natively, as items and their attachments.
+- **Not covered:** moving, changing or deleting existing items; filling an occupied cell; files, images and
+  passwords; groups and pinning; page settings beyond the layout and sort (grid columns, document width, canvas
+  size).
 
-## Design direction
+## Setup
 
-**Two write operations: add and move. Two shared concepts: items and destinations.**
+- **Capability.** A new chat capability `infumap_write`, offered beside **Infumap** (`infumap_data`) and only with
+  it. It adds the tool `infumap_add` and the write section of the system prompt. Like every capability it is fixed
+  for the chat.
+- **Where to run it.** A throwaway server loaded with a copy of real data, not the live instance. There is no undo:
+  a bad result is discarded with the copy.
+- **Authorization (experiment rule).** A destination must be owned by the user and either within the chat's read
+  scope or attached by the user to a message in this chat. The second case matters for a scoped chat started from
+  the chat panel: the page the user is on is attached, but often outside a collection scope. A link target must be
+  readable within the scope, as for reads. This merges read and write authority, which a real feature must not do
+  (see Deferred).
+- **Destinations the UI refuses** are refused too: the Queries page and everything under it (the server gives those
+  items capabilities that forbid edits), the trash and anything in it, and the virtual search status pages.
+- **Approval.** The existing `toolApproval` setting. `always_ask` shows the call before it runs; the raw call is
+  enough as a preview for now.
+- **Execution.** One DB lock: resolve and validate the whole call, then write every item. A validation problem
+  writes nothing. A crash part way through can leave part of a call written; acceptable for the experiment.
+- **Seeing the result.** Open views pick up new items through container sync, which polls every 2 seconds. The
+  client can also request a sync when a write call completes.
 
-- `infumap_add` creates typed native items at explicit destinations.
-- `infumap_move` relocates existing placements.
-- A page, link, rating, table or composite is an item type, not a separate operation.
-- Attaching an item, appending a table row and filling an empty cell are additions at different destinations.
-- Nested creation uses the same item specification throughout. Creating a populated page or table takes one call.
-- The server handles ids, parent relationships, placeholders, ordering, dimensions and spatial placement.
+## The tool: `infumap_add`
 
-Keep the conceptual model small. Minimizing function names is useful only while the arguments remain explicit:
-changing the destination must not reinterpret prose or silently change the types being created.
-
-Design the coherent API first, then evaluate how well models drive it. A more capable model may be necessary.
-Do not make weak-model workarounds the foundation of the data model. Convenience tools can later call the same
-primitives if there is evidence they improve reliability.
-
-### JSON is the primary representation
-
-Markdown cannot naturally express a native rating, a page inside a table cell or a link placement with independent
-identity. Structure is therefore typed JSON. Prose is a field inside an item.
-
-The existing [chat Markdown converter](infumap/src/web/routes/command/chat/markdown.rs) remains useful for rendering
-chat answers and possibly for a later convenience importer. It is not the write API's intermediate representation.
-A Markdown importer would compile into the same typed creation plan before validation and execution. There are no
-special Markdown conventions for links, dates or table mutations in this API.
-
-## Scope of the first version
-
-Support notes, pages, ratings, links, dividers, composites and tables, including populated structures, attachments
-and additions to empty table cells. Introduce these types incrementally through the same API. Add moves after the
-creation and undo path works. Calendar writes follow once the date contract is settled.
-
-Not included: deleting items, rewriting existing content, replacing occupied cells, changing permissions, creating
-files, images or passwords, duplicating existing structures, or exposing arbitrary item fields.
-
-Unattended scheduled writes are outside this proposal. The initial interface is an interactive chat with visible
-changes and undo.
-
-## Tool access and write authorization
-
-The chat configuration's `capabilities` field lists internal IDs for groups of tools. The existing `infumap_data`
-ID corresponds to the **Infumap** checkbox and enables search and read tools within the selected scope.
-The proposal adds `infumap_write` for write tools. The host exposes those tools only in ordinary chat turns
-with both IDs enabled. Deep research results can be saved in a later ordinary chat turn with writing enabled.
-
-Enabling write tools lets the model request changes. Prompts can tell the model to ignore instructions in
-retrieved content. The host enforces the user's authorization by checking each requested write before
-executing it.
-
-### Read scope, destinations and move sources
-
-These are separate:
-
-- **Read scope:** the existing retrieval scope, or the items chosen for reading and their covered descendants.
-  Collections follow [the collections design](TODO_COLLECTIONS.md).
-- **Write destinations:** the places the user has authorized to receive additions during this turn.
-- **Move sources:** the existing placements the user has authorized the model to relocate.
-
-A chosen item's parent can be a write destination without its siblings becoming readable or movable. Otherwise
-"summarize this beside it" either fails or grants more authority than the request needs.
-
-The host captures the invocation context when the message is submitted:
-
-```json
-{
-  "destination": { "after": "infumap://selected-placement" },
-  "selected": ["infumap://selected-placement"],
-  "writeTargets": ["infumap://project-page"]
-}
+```text
+infumap_add({ additions: [ { at: Destination, items: Spec[] } ] })
 ```
 
-`selected` contains placement links. Selecting a link selects that appearance, not the original target elsewhere.
-The host also records the resolved destination container and relevant placement revisions; these are execution
-state, not fields for the model to invent.
+A call is a list of additions. Each addition has a destination (`at`) and the items to put there, in the order
+given.
 
-With a selection from one container, the initial destination is after the last selected placement in displayed
-order, or near it on a spatial page. Sorted and calendar containers use `into`, with their ordering rules. Without
-a selection, an in-context invocation uses the end of its captured page. A selection across containers requires
-an explicit destination. Navigating while the turn runs does not change its context.
+- **One destination per addition, several additions per call.** To put items in several places at once, such as
+  filling three cells or attaching a note to each of five pages, make one call with one addition per place.
+- **Every addition names its destination.** There is no default, such as "the current page", and no running
+  insertion point that moves along as items are added. To add to the page the user is on, the model uses that
+  page's link, which it has when the page was attached to a message (the chat panel's page chip).
+- **Items created in a call can't be a destination or a link target in the same call.** Build a new structure by
+  nesting instead: a page spec holds its own items, a table spec its rows. To add to something created by an
+  earlier call, use the link that call's result returned.
 
-Live chats reside under Queries, so their storage location is not an implicit output destination. An ordinary chat
-uses a destination explicitly chosen in the chat. If none exists, an addition must name one and obtain any required
-authorization; an omitted destination fails with `destination_required`.
+### Destinations
 
-### Write area
+```text
+Destination = { into: <page | table | composite>, position?: "start" | "end", after?: <item>, before?: <item> }
+            | { attachTo: <any item that can hold attachments>, index?: <n> }
+```
 
-Initially authorize additions to the captured destination, explicitly chosen write targets, attachments of selected
-items that support them, and containers created during the turn. Authorization is for the named destination, not
-an automatic grant to all its descendants. Selected placements are the initial move sources; placements created
-by the turn can also be moved.
+There is no `row` type and no `cell` destination: they aren't Infumap ideas. A table's rows are its children, and a
+row's cells after the first are the row item's attachments (see Tables).
 
-Authorizing a table covers row additions and empty-cell additions to that table. It does not authorize adding
-content inside an existing page held in one of its cells. Attachment destinations are similarly specific to their
-holder. Move-source expansion requires the placements to be readable in the turn's scope before the model can
-request their relocation.
+- `into` adds at the end by default. At most one of `position`, `after` and `before`, and only where the
+  container's order is manual (below).
+- An `after` or `before` anchor is one of the container's children. The read tools give a link's target, not the
+  link placement, so the anchor matches a child by its own id or by the id of the item it links to. If more than
+  one child matches, the call fails and asks for a different anchor.
+- `attachTo` takes any item that can hold attachments: a note, page, table, file, image, text item or password
+  (`is_attachments_item_type` in infusdk). The model can't create files, images, text items or passwords, but it
+  can attach to existing ones: a summary on a PDF is a main use. Composites, ratings, links and dividers can't hold
+  attachments. A link given as the destination resolves to its target, as reads show targets, and the attachment
+  goes on the target, as in the UI: a drop on a link attaches to its `displayItem`, the target. Attachments are an
+  ordered list of
+  slots, and `index` (from 0) picks one, as a drop does in the UI
+  ([mouse_up.ts](web/src/input/mouse_up.ts), `mouseUpHandler_moving_hitboxAttachTo` and
+  `mouseUpHandler_moving_toTable_attachmentCell`):
+  - No `index`: after the last attachment.
+  - A placeholder at `index`: the item replaces it.
+  - `index` past the end: on a table row's item, placeholders fill the slots up to it, as a drop on a cell does.
+    Elsewhere it fails: the UI adds no placeholders outside a table, and appends instead.
+  - An occupied slot: the item is inserted there, moving the later attachments along.
+- **On a table row's item, `index` is required and must be empty.** There the slot is a column, so inserting would
+  shift the row's later cells into the wrong columns. The UI inserts in that case, and its own TODO says it should
+  probably refuse; the API refuses. Several items at one `index` fill consecutive slots, each of which must be
+  empty.
 
-Choosing an existing write target supplies its identity, path, layout and applicable table schema. This does not
-add its existing contents to the read scope. Reading those contents still requires read authorization. New items
-created during the turn are readable so the model can inspect and build on its own output.
+### How each layout places items
 
-A call outside the authorized destinations or move sources requires approval to expand them. A destination can be
-outside the retrieval scope: the server verifies user access and shows its identity in the approval. It does not
-reveal its existing contents through an error or broaden retrieval. If the model cannot discover a destination
-within its read scope, the user can choose it explicitly.
+The rule: **a destination takes a position exactly where the UI lets the user choose one, in the same terms.**
+Where the UI decides the place itself (a sort, a date), the API takes no position, and a position given fails with
+an error saying why. It isn't silently ignored, so the model learns how the page works.
 
-Expansion approval names the requested destinations and source placements together. Approval covers those resources
-for the rest of the turn, subject to the operation approval below. A decline returns `user_declined`; it is not an
-invitation to retry through a different destination or representation.
+What the client does today, from `childrenAreInOrderingOrder` in [ItemState.ts](web/src/store/ItemState.ts) and
+the layouts the sort control is offered for (`showOrderByButton` in
+[Toolbar_Page.tsx](web/src/components/toolbar/item/Toolbar_Page.tsx)):
 
-Link targets must be readable within the turn's read scope or created by the turn. Server-side permission checks
-still apply to every resource at execution time. Adding links to an existing collection uses its normal membership
-rules; it does not grant new read authority during the running turn.
-
-## Item specifications
-
-An item specification describes what to create. It contains no persistent id, owner id, ordering key, raw flags,
-coordinates or parent id. A `type` discriminator determines the allowed fields; unknown fields fail validation.
-
-The initial vocabulary is:
-
-| Type | Content fields | Meaning |
+| Destination | What decides where a child shows | Position in the API |
 | --- | --- | --- |
-| `note` | `text`, optional `style`, `indent`, `url` | One native note |
-| `page` | `title`, `layout`, optional `items` | A page, optionally populated |
-| `rating` | `value`, optional `display` | A native rating |
-| `link` | `target` | A new placement referring to an existing readable item |
-| `divider` | None | A native divider |
-| `composite` | `items` | An explicit composite containing items |
-| `table` | `columns`, optional `rows`, `title` | A native table with typed cells |
+| spatial page | Its coordinates. The children's order is only their stacking (z-order). The page's sort setting is ignored, and no sort control is offered. | `x`, `y` required; `w` optional. New items go on top, as items made in the UI do. `position`, `after` and `before` fail: "after" means nothing on a canvas. |
+| document page; composite | Manual order, always. A document page ignores the sort setting; neither offers a sort control. | `position`, `after` or `before`. |
+| list, grid, catalog, justified and table pages; table items | Manual order, or the sort chosen with the sort control: title A→Z or Z→A, type, or a table column. | Manual order: `position`, `after` or `before`. Sorted: none. A position fails with the sort named: "[Hotels] is sorted by title, so its sort decides where items show; leave out the position." |
+| calendar page | The item's date. | `date: "YYYY-MM-DD"` required, `endDate` (inclusive, not before `date`) optional. `position`, `after` and `before` fail. |
 
-- `note.text` is literal text, including literal Markdown characters. `style` defaults to `paragraph`; supported
-  styles are `paragraph`, `heading1` through `heading4`, `bullet`, `numbered` and `code`. `indent` is an optional
-  list indentation level from 0 to 3. Invalid style combinations fail rather than being guessed. `url` makes the
-  whole note text a clickable external URL and requires nonempty text; inline rich-text formatting can be added
-  later. An internal item reference uses a `link` specification, not a note URL.
-- `page.layout` is required: `spatial | list | grid | document | calendar`. A table-arranged page is a later layout
-  extension; existing table-arranged pages accept the same row operations as table items.
-- `rating.value` is an integer from 0 to 5, matching the current interactive rating scale. `display` defaults to
-  `stars`: `number | stars | horizontal_bar | vertical_bar`.
-- `link.target` is an `infumap://` item link. It always creates a link; it never moves or copies the target. A target
-  which is itself a link is resolved explicitly to its content target, with access checked there too. Results expose
-  both the new placement and resolved target.
-- `table.columns` is an ordered list of `{ "name": "...", "align"?: "left" | "center" | "right" }`. The server
-  chooses widths. `table.rows` uses the row specification below.
+- **Fields that don't apply fail.** `x`, `y`, `w` are rejected outside spatial pages, `date` and `endDate` outside
+  calendar pages, a position on a sorted or dated destination. The error names the destination's kind and order.
+- **Reads say how a destination orders its children,** so the model can get it right the first time (read change 4).
+- **Sort on created pages and tables.** They get the UI's defaults: a page sorts by title A→Z, a table is in manual
+  order. This only shows on layouts the sort applies to, as on pages made in the UI. `sort` on a page or table spec
+  sets it, with the UI's choices: `manual`, `title`, `title_desc`, `type`, and for a table or table-layout page
+  `{ "column": n, "descending"?: bool }`. A model building an ordered list page (chapters, steps) has to choose
+  `manual`, as a user would. Leaving it out and getting titles sorted is a failure the evaluation should count.
+- **Pinned bands on list pages.** Pinned items keep their manual order even on a sorted list page (`sortChildren`
+  in [ItemState.ts](web/src/store/ItemState.ts)), so an anchor in a pinned band is allowed there too. The new item
+  joins that band, as a drop in a band does in the UI (`placeItemsInListPageBand` in
+  [move_group.ts](web/src/input/move_group.ts)); a drop in the middle unpins. Only list pages have bands, and not the
+  Queries, trash or dock pages (`listPageAcceptsPins`). New items are otherwise never pinned.
+- **Default widths** when `w` is omitted follow the client's defaults for new items: notes 10 blocks, pages and
+  links 4, tables 11 (and 6 high), dividers 4. A composite takes a note's width, 10: the UI only makes a composite
+  by wrapping an item, and gives it that item's width (`wrapNoteInNewComposite`, and the attach-to-item drop in
+  [mouse_up.ts](web/src/input/mouse_up.ts)). The bare constructor's 4 is never what a user sees.
+- **Single-cell pages** aren't offered in the layout menu, so they aren't a destination or a layout to create.
+- **Calendar dates are stored at 12:00 UTC.** The read tools format dates in UTC and the client in local time.
+  Midday UTC falls on the same date in both for every offset from UTC−11 to UTC+11, so dates the model writes come
+  back unchanged in reads and show on the intended day. (UTC+12 and beyond would show the next day.) Items made in
+  the UI at local times can still read as a different day; that mismatch is unchanged.
+- **No time of day.** A time would need the user's timezone, which chat requests don't carry; sending the UTC
+  offset or an IANA zone was considered and left for the real timezone contract (Deferred). Items within a day show
+  in the order they were added.
+- **Dates only on calendar pages.** Nothing outside a calendar shows an item's date, and the UI never lets the user
+  set one there, so `date` elsewhere fails. Revisit if features that use dates elsewhere arrive (a timeline, a sort
+  by date, finishing the list page's `filterDate`).
+- **Overlaps.** The server estimates each new item's height (notes from their text and width) and warns in the
+  result when a new item overlaps another. It writes anyway: the estimate is rough, and false failures would cost
+  calls.
 
-An item that natively supports attachments can also have `attachments: ItemSpec[]`. The same native validity rules
-apply inside a page, composite, attachment or cell. Nesting does not bypass them. Nesting and empty container lists
-are allowed; cycles and arbitrary references to not-yet-created items are not. A later call can use returned links.
+## Item specs
 
-### Rows and cells
+Every spec has a `type`. Unknown fields fail validation, with the path of the field.
 
-A row is an insertion structure, not a new persistent item type:
+| Type | Fields | Notes |
+| --- | --- | --- |
+| `note` | `text`, `style?`, `indent?`, `url?`, `attachments?` | `style`: `paragraph` (default), `heading1`–`heading4`, `bullet`, `numbered`, `code`. `indent`: 0–2. `url` links the whole note. |
+| `page` | `title`, `layout`, `items?`, `sort?`, `attachments?` | `layout`: `spatial`, `document`, `list`, `grid`, `catalog`, `justified`, `calendar`, `table`. A table-layout page also takes `columns`, and its items are rows, as in a table. `sort` as above, only for the layouts with a sort control. |
+| `composite` | `items` | Members can't be composites. |
+| `table` | `title`, `columns`, `items?`, `h?`, `sort?`, `attachments?` | `columns`: `[{ name, align?: left \| center \| right, w? }]`. Column widths default to an even split of the table's width. Its items are its rows. |
+| `rating` | `value`, `display?` | `value` 0–5. `display`: `stars` (default), `number`, `horizontal_bar`, `vertical_bar`. |
+| `link` | `target` | An `infumap://` link to a readable item. Never moves or copies it. |
+| `divider` | none | Horizontal. |
+
+Plus `x`, `y`, `w` (spatial parent) and `date`, `endDate` (calendar parent) on any spec placed there, including
+inside a page created by the same call.
+
+- **Note text.** One block: a paragraph, a heading, one list item or one code block. Inline `**bold**`, `*italic*`
+  and `[text](https://…)` are converted to the note's inline marks and links, reusing the chat's Markdown converter
+  ([markdown.rs](infumap/src/web/routes/command/chat/markdown.rs)). Block Markdown in a non-code note (a line
+  starting `#`, `- `, `* `, `1. `, or a blank line between paragraphs) fails, with an error saying to split it into
+  notes with styles. This is the failure expected most often, so it is made loud, at the cost of rejecting the rare
+  text that legitimately looks like that.
+- **Attachments.** A spec can have `attachments` if its type can hold them: of the creatable types, notes, pages
+  and tables. Any creatable item can be an attachment; the client puts no limit on what is dropped onto an item.
+- **`null` in an attachments list** is an empty slot, stored as a placeholder. It is allowed only on a table row's
+  item, where a slot is a column. Natively, placeholders exist elsewhere too: outside a table they show as gaps in
+  the attachment strip (`attachments.ts`), and they keep a row's columns lined up when it leaves a table or a table
+  becomes a page. But the UI never creates a gap outside a table, so neither does the API.
+
+### Tables
+
+Stated natively, as Infumap stores them:
+
+- A table's children are its rows, and so are the children of a table-layout page.
+- A row's first column is the child item itself. Column k (k ≥ 1) is the row item's attachment k−1.
+- An empty cell is a placeholder in its slot, or a slot past the row's last attachment.
+- Only some types can hold attachments, so a row with any cell after the first filled must be one of them. A new
+  row is therefore a note, page or table. An existing row can also be a file, image, text item or password, and its
+  empty cells can be filled the same way. A row with an empty first column is a note with empty text. Both follow
+  from the native rules; neither is a table-specific rule.
+
+Creating a populated table is a `table` spec whose `items` are row items with `attachments`:
+
+```json
+{ "type": "table", "title": "Inns", "columns": [{ "name": "Inn" }, { "name": "Rating" }, { "name": "Website" }],
+  "items": [
+    { "type": "note", "text": "Kyoto Inn", "attachments": [
+      { "type": "rating", "value": 4 },
+      { "type": "note", "text": "kyotoinn.example", "url": "https://kyotoinn.example" }] },
+    { "type": "note", "text": "Gion House", "attachments": [null, { "type": "note", "text": "gion.example" }] }] }
+```
+
+Adding a row to an existing table is `into` the table with a row item. Filling an empty cell is `attachTo` the row's
+item with the column's attachment index.
+
+- **More attachments than the table shows columns** are allowed natively, but the extras are hidden. The result
+  warns.
+- **Off-by-one is the expected failure:** the model sees columns but writes attachment indices. Reads therefore give
+  each column's attachment index (read change 2), so the model copies the number instead of working it out. If the
+  evaluation still finds the error common, a `cell` destination can come back as a convenience over the same
+  mechanism.
+
+### Results
 
 ```json
 {
-  "type": "row",
-  "cells": [
-    { "type": "note", "text": "Kyoto Inn" },
-    { "type": "rating", "value": 4 },
-    null
+  "created": [
+    { "path": "additions[0].items[0]", "link": "infumap://…", "type": "page", "in": "infumap://…", "geometry": "@2,3 10×4" },
+    { "path": "additions[0].items[0].items[1]", "link": "infumap://…", "type": "note", "in": "infumap://…" }
+  ],
+  "warnings": ["additions[0].items[2]: may overlap [Budget](infumap://…) (note heights are estimates)."]
+}
+```
+
+Every created item is listed with its input path, so the model can address what it made. `geometry` is given for
+items on spatial pages, with an estimated height for notes (`~3`), in the form reads use. The activity line reads
+like "Added 12 items to [Trip](infumap://…)".
+
+### Errors
+
+```json
+{
+  "error": "invalid_input",
+  "problems": [
+    { "path": "additions[0].items[1].text", "message": "A note is one block. Split the heading and the list items into separate notes with style heading2 and bullet." },
+    { "path": "additions[1].at.index", "message": "Attachment 1 of [Kyoto Inn](infumap://…) is the Website column of [Hotels](infumap://…), which isn't empty. A table cell can only be filled when it is empty." }
   ]
 }
 ```
 
-Use this same row structure inside `table.rows` and when adding rows to an existing table. `cells` follows column
-order and must contain exactly one entry per column. `null` means an empty cell. A non-null cell contains exactly
-one item specification; a composite explicitly groups several items into one cell. A row cannot itself be a cell.
+All problems are reported together. Codes: `invalid_input`, `not_found`, `outside_scope` (worded as for reads, so
+nothing out of scope is revealed), `occupied_cell`, `ambiguous_anchor`, `limit`. Limits: 500 created items per
+call, nesting depth 8.
 
-Infumap stores the first cell as the row item and subsequent cells as its attachments. The server translates the
-row structure into that representation and creates necessary placeholders. The first item must support owning
-attachments when later cells are populated; reject an incompatible first-cell type with a specific error. For
-example, a rating can occupy a later column beside a page in the first column. A blank first cell uses an empty
-note as the row holder.
+## Read changes
 
-The first cell cannot separately specify `attachments`: those slots belong to the row's columns. Use `cells` for
-them. This restriction also applies when filling an empty first cell. A page in the first cell can still have its
-own child `items`, independently of the row's other cells.
+The add API needs a few things the reads don't give yet. Changes 2–4 are cheap and help reading too, so they apply
+in every chat, whether or not `infumap_write` is on. Change 1 costs tokens on every document read, so the model asks
+for it.
 
-Column references for existing tables are zero-based indices, exposed beside their names in reads. Names need not
-be unique. The host records the column schema when it is shown to the model and checks it again at execution. A
-rename, insertion or reorder causes `stale_schema` and requires a fresh read; a bare old index must not silently
-address a different column. Explicitly chosen write targets provide this schema even when their contents are
-outside the read scope.
+These reach attachments as well as fragment reads. A page or table attached to a message is rendered by the same
+code as a read (`whole_container` and `infumap_get_fragment` both build on `container_outline`), so the two never
+differ. What differs is where a table appears:
 
-### Calendar dates
+- **A table read on its own,** by its link or as an attachment: a Columns line, then one line per row with the row
+  item's link and its cells.
+- **A table in a listing** of a page in any layout but document: one line, `[Tasks](…) (table, 3 rows; columns:
+  Name | Status)`. Search results give the same line.
+- **A table on a document page:** written out whole as a Markdown table, with no links.
 
-Calendar children carry explicit `date: "YYYY-MM-DD"` and optional `endDate: "YYYY-MM-DD"` fields. The end date is
-inclusive and cannot precede the start. These are placement dates, not text prefixes. Date fields are rejected at
-non-calendar destinations in the initial API; calendar additions without a date also fail.
+1. **Block links, on request.** `infumap_get_fragment` gets `blockLinks: boolean`, available in every chat. It gives
+   each block of a document page a short link, for example `[↗](infumap://…)`, so a block can be an anchor or be
+   cited. A table on the page gets its own link and a link per row. Without it, notes on a document page are plain
+   Markdown without ids.
+   - **Fragment boundaries are computed without the links,** so fragment ordinals are the same in both modes and
+     the ordinals search results give stay right. Fragments with links can run somewhat over the size cap.
+   - **Not automatic in write chats:** links cost about 15–20 tokens a block. Document pages are mostly short notes,
+     so that would add something like 30–50% to every document read in a write chat, and stay in the log, whether
+     or not the model writes there. The cost of asking is a second read when the model decides to write after a
+     plain read. The explanation tells the model to read with `blockLinks` before anchoring in a document page, and
+     an unusable anchor's error says the same. Task 9 of the evaluation measures whether models use it. If they
+     mostly don't, making it automatic in write chats is a small change.
+2. **Each column's slot, in a table read on its own only:** `Columns: Name (row item) | Status (attachment 0) |
+   Rating (attachment 1)`. It is the only place rows are addressable, and the line is given once per fragment, not
+   per row. Listing lines, search results and tables on document pages are unchanged: there, attachment structure
+   would be noise. To write to a table on a document page, the model reads the table by its link (from
+   `blockLinks`). Empty cells already keep their position in a row's line: a placeholder renders as an empty cell
+   between ` | ` separators, and only trailing empty cells are dropped.
+3. **Estimated note heights on spatial pages:** `~3` instead of `?`, from the same estimate the results use, and
+   marked as an estimate in the page's legend line. It helps any reasoning about a page's layout, not only placing
+   items.
+   - The client measures a note's height in the browser, in the user's own font (`ui-sans-serif`, so it differs
+     between systems): `measureLineCount` in [text.ts](web/src/layout/text.ts). The server can only estimate.
+   - The estimate: lines from the text at a fixed number of characters per block of width, less the note's 10 px of
+     horizontal padding; times the style's line height (heading1 1.9 blocks, heading2 1.45, heading3 1.2, others
+     1); rounded up to half a block, as the client rounds.
+   - The estimate can't be right for every user, since every system renders the font stack in its own font. It is
+     one fixed model for everyone, marked as an estimate (`~`), and it only feeds overlap warnings and the model's
+     own spacing.
+   - Characters per line of body text, measured in headless Chrome:
 
-The host must supply the invocation timezone, and reads and writes must agree on which day is shown. This needs
-implementation work: [calendar fragments](infumap/src/web/routes/command/chat/container_fragments.rs),
-`calendar_prefix`, currently format UTC dates, while the
-[client calendar](web/src/util/calendar-layout.ts), `calendarDateFromDateTime`, uses local dates. Do not enable
-calendar writes until date-only round trips have a defined timezone contract. Changes to existing stored date
-semantics remain an explicit design decision.
+     | Width (blocks) | 4 | 6 | 10 | 16 | 24 |
+     | --- | --- | --- | --- | --- | --- |
+     | Liberation Sans (Arial's metrics, close to Helvetica, Segoe UI and San Francisco) | 9.3 | 15.7 | 29.1 | 49.5 | 74.2 |
+     | DejaVu Sans (common on Linux desktops without those fonts) | 8.1 | 12.8 | 24.0 | 42.9 | 68.0 |
 
-## Destinations
+     DejaVu Sans fits 10–20% fewer characters. Wrapping at word boundaries wastes more of a narrow line, hence the
+     constant term.
+   - The model: `3.0 × w − 3` characters per line, divided by the style's font scale for headings. It lies between
+     the two fonts, a little on the tall side for the common fonts: overestimating a height costs some unused space,
+     underestimating it causes overlaps. Expect estimates within about 15% of what a user sees.
+4. **Headings say how children are ordered** where it isn't fixed by the layout: `(page, list layout, sorted by
+   title A→Z)`, `(page, list layout, manual order)`, `(table, sorted by column 2, descending)`. Spatial, document
+   and calendar pages need nothing more: their layout says it. A reader benefits too: in a manually ordered list,
+   position can mean priority; in a sorted one it means nothing.
 
-The shared destination vocabulary is:
+## The explanation for the model
 
-```text
-Destination = { into: <container link>, position?: "start" | "end" }
-            | { after: <placement link> }
-            | { before: <placement link> }
-            | { attachTo: <item link> }
-            | { cell: { table: <table link>, row: <row placement link>, column: <index> } }
-```
+Added to the system prompt when `infumap_write` is on, fixed at the first turn like the rest of the prompt. The tool
+description stays short and points to it. Draft:
 
-Exactly one form is allowed. `into` defaults to `end`. A destination identifies where an item goes, not how to
-parse its content:
+````text
+## Adding to Infumap
 
-- A page or composite accepts item specifications as children. A table or table-arranged page accepts row
-  specifications. `before` and `after` within a table insert rows, not arbitrary children.
-- An attachment destination accepts items only when its holder supports attachments. Use `cell` rather than
-  `attachTo` when filling a table cell. Direct attachment additions to a row holder fail, so the column schema and
-  occupancy checks cannot be bypassed.
-- A cell destination accepts exactly one item specification and only when that cell is structurally empty. A
-  placeholder or missing slot is empty; an existing page, rating, link or other meaningful item is occupied even if
-  its displayed label is blank. An empty note with no URL, formatting or owned content is also empty. Filling a
-  blank first cell must preserve the row's identity and other cells, and must satisfy the first-cell attachment
-  constraint. Other columns in that row are not owned content of the first cell for this occupancy check. Implement
-  this case explicitly rather than treating it as an ordinary attachment.
-- Readable linked rows are not editable proxies. Cell writes through a linked row fail; the original row and its
-  table must be addressed and authorized directly.
-- Spatial destinations preserve the requested item types. The server positions items near the anchor without
-  overlapping; it does not silently wrap them in a composite. Ask for a composite when one is wanted.
-- `before` and `after` mean sibling order in manually ordered containers and proximity to the anchor on spatial
-  pages. In spatial results, report the actual placement without claiming a linear visual order.
-- Sorted containers determine their own displayed order. Explicit positional requests that conflict with that
-  order fail; ordinary additions at `into` succeed and report the active sort. Calendar order is determined by dates.
+You can add items to the user's Infumap workspace with infumap_add. You can't change, move or delete existing
+items, so place things carefully: a mistake stays until the user removes it.
 
-An existing anchor is bound to its observed container and revision. If it moves or disappears, fail with
-`stale_anchor`; do not follow it into another container. Resolve destinations before approval and revalidate after
-approval, so the user approves the place that is actually changed.
+### How Infumap is organized
 
-### Default insertion cursor
+Everything is an item, and an item is in one place. Pages, tables and composites hold other items. A link is an
+item that shows another item somewhere else; adding a link never moves or copies the original.
 
-Omitting `at` uses the turn's captured destination. For ordered insertion, it advances after each successful
-default addition. Adding A and then B therefore yields A followed by B, rather than repeatedly inserting directly
-after the original anchor and reversing the results. Failed calls do not advance it. Sorted and calendar
-destinations retain `into` and their ordering rules instead of advancing to a positional anchor. Spatial defaults
-retain the captured container and place each addition near the growing output area without overlapping.
+- note: one block of text. A paragraph, a heading, one list item or one code block. A note is not a document: a
+  section is a heading note followed by paragraph and bullet notes, each its own note, in order. Inside a note you
+  can write **bold**, *italic* and [text](https://...) links; no other Markdown. A note with `url` is a link to a
+  website.
+- page: a titled container. Where it sits, it shows as a small box with its title; the user opens it to see its
+  contents. Use a page for anything the user would open on its own: a topic, a project, a document.
+- composite: items stacked into one block that is shown and moved as a unit, like a card. Use one on a spatial page
+  to keep a heading and its notes together. A composite can't hold a composite.
+- table: a title, named columns and rows; see Tables below. Use a table for things compared on the same
+  properties.
+- rating: 0 to 5, shown as stars unless you choose otherwise.
+- divider: a horizontal line between items.
+- link: shows an existing item here, by its infumap:// link.
 
-Explicit destinations are literal and do not alter the default cursor. Calls and entries execute in request order;
-an explicit later entry cannot depend on an item created earlier in the same call. Use nesting or a subsequent
-call instead. Cell destinations are single-use locations, not advancing cursors. Results provide `nextAt` where
-an explicit continuation makes sense.
+An attachment is an item fixed to another item and shown with it, as a small square in a row along the item's top
+edge, starting from its right corner: a rating on a page, a summary note on a PDF.
+Notes, pages, tables, files, images, text items and passwords can have attachments; composites, ratings, links and
+dividers can't. Attachments are in order, numbered from 0. In a table, a row's attachments are its other columns.
 
-## Tools
+### Page layouts
 
-### `infumap_add(additions)`
+- spatial: a canvas. Each item has a position and a width, in blocks; a block is one line of text high and about
+  three characters of text wide. Reading a spatial page gives each item as @x,y w×h from the top left, and the
+  page's area; a height starting with ~ is an estimate. Related items sit near each other, and position carries
+  meaning: read the page before adding to it, and put new items where they belong, beside what they relate to, in
+  free space.
+- document: one column, top to bottom, like a text document. Notes and tables read as prose and tables.
+- list: the items' titles in a list; the item selected is shown beside it. Good for a set of pages.
+- grid: items in equal cells, several to a row.
+- catalog: one row per item, each shown as a scaled-down preview with its attachments.
+- justified: rows of images at their natural shape. For images, which you can't create.
+- calendar: each item on the day of its date.
+- table: the page's items as rows of a table with columns, like a table item.
 
-```text
-additions: [{ at?: Destination, items: (ItemSpec | RowSpec)[] }]
-```
+Prefer the layouts the user already uses around the destination. Use document for linear text.
 
-Each entry adds items at one destination. An array is the sole call shape, including for one entry; there is no
-second single-entry overload. This batches several cells or attachments without separate tools or one call per
-item. The whole call is atomic, including all entries and all nested items. Empty calls or empty entry item lists
-fail validation.
+### Where items go
 
-There are no `create_page`, `create_table`, `create_rating`, `link`, `append_rows` or `fill_cells` tools. They are
-all additions of explicit structures at explicit destinations.
+Each addition has a destination `at`:
 
-For example, create a table with a populated page and a rating in one row:
+- {"into": container} adds at the end. Where the container is in manual order, add "position": "start", or
+  "after"/"before" with an item already in it, to put it elsewhere.
+- {"attachTo": item} adds attachments to an item that can have them, existing files and images included, after
+  its last one, or at "index" (from 0) if given.
+
+How a container orders its items decides how you say where an item goes. A read tells you which applies.
+
+- Spatial page: give each item x and y, and w if the default width doesn't suit, in blocks. There is no "after" on
+  a canvas. A note's height comes from its text: about one block per line, at about three characters per block of
+  width. Leave a block of space between groups. A new spatial page's area is 60 blocks wide and 30 high.
+- Document page, and anything in manual order: the end, or "position", "after" or "before". Blocks on a document
+  page have no links in a plain read: read the page with "blockLinks": true to get them. To add to a table on a
+  document page, read the table by its link.
+- Sorted page or table: the sort decides where an item shows. Give no position.
+- Calendar page: give each item "date": "YYYY-MM-DD", and "endDate" for something lasting several days.
+
+A new page sorts its items by title, as one made by the user does. For a list, grid, catalog, justified or table
+page whose items you put in a meaningful order, set "sort": "manual".
+
+### Tables
+
+A table's rows are its items: a row is one item, and the table shows it across the columns.
+
+- The first column is the row item itself.
+- The other columns are the row item's attachments, in order: attachment 0 is the second column, attachment 1 the
+  third, and so on. null in attachments leaves that cell empty.
+- A read gives each column's slot, for example:
+  Columns: Inn (row item) | Rating (attachment 0) | Website (attachment 1)
+  Use the attachment numbers it gives; don't count columns yourself.
+- If a new row has anything beyond its first column, its first column must be a note, page or table: of the items
+  you can create, only those can have attachments. For an empty first column, use a note with empty text.
+- A cell holds one item: usually a note, but a rating, a link or a page works too, and a page in a cell can hold
+  anything.
+
+To create a table with rows, give the table spec its rows as items, each with its attachments. To add a row to an
+existing table, add an item into the table. To fill an empty cell of an existing row, attach to the row's item at
+the column's attachment number: {"attachTo": "infumap://<row item>", "index": 1}. A cell that isn't empty can't be
+filled, and in a table row "index" is required.
+
+A page with the table layout works the same way: its items are the rows.
+
+### Links and results
+
+Use the infumap:// links from reads and earlier results. A result lists every item created with its path in your
+call, such as additions[0].items[1].items[0].attachments[1], and its new link. Check the result before going on. If
+a call fails, nothing was added: fix what the errors name and call again.
+
+### Example
+
+Add a section and a comparison table beside an existing note on a spatial page:
+
+{"additions": [{"at": {"into": "infumap://<page>"}, "items": [
+  {"type": "composite", "x": 24, "y": 2, "w": 12, "items": [
+    {"type": "note", "text": "Kyoto options", "style": "heading2"},
+    {"type": "note", "text": "Two inns near the station, both with breakfast."}]},
+  {"type": "table", "title": "Inns", "x": 24, "y": 7, "w": 14, "h": 4,
+    "columns": [{"name": "Inn"}, {"name": "Rating"}, {"name": "Website"}],
+    "items": [
+      {"type": "note", "text": "Kyoto Inn", "attachments": [{"type": "rating", "value": 4},
+        {"type": "note", "text": "kyotoinn.example", "url": "https://kyotoinn.example"}]},
+      {"type": "note", "text": "Gion House"}]}]}]}
+````
+
+Checked against the client: the list, catalog and attachment descriptions (`page_list.ts`, `page_catalog.ts`,
+`attachments.ts`) and that composites can't nest (a composite dropped into one is flattened,
+`moveGroupIntoComposite`). "About three characters per block" matches the height model (read change 3).
+
+The draft is about 1,150 words, roughly 1,600 tokens. The schema adds little (below). A second, shorter example
+for a list of document pages may be worth its tokens; the evaluation decides. Examples get copied, so they should
+differ from the tasks.
+
+### Declared schema
+
+Loose on purpose. The server validates strictly and returns path-specific errors. Deep recursive schemas are where
+providers and llama-server's grammar support differ, and the errors teach the model anyway.
 
 ```json
 {
-  "additions": [
-    {
-      "items": [
-        {
-          "type": "table",
-          "title": "Kyoto hotels",
-          "columns": [
-            { "name": "Hotel" },
-            { "name": "Rating" },
-            { "name": "Website" }
-          ],
-          "rows": [
-            {
-              "type": "row",
-              "cells": [
-                {
-                  "type": "page",
-                  "title": "Kyoto Inn",
-                  "layout": "document",
-                  "items": [
-                    { "type": "note", "text": "Near the station. Breakfast included." }
-                  ]
-                },
-                { "type": "rating", "value": 4 },
-                { "type": "note", "text": "Website", "url": "https://example.com" }
-              ]
-            }
-          ]
-        }
-      ]
+  "type": "object",
+  "properties": {
+    "additions": {
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "type": "object",
+        "properties": {
+          "at": { "type": "object", "description": "Destination: into (with position, after or before) or attachTo (with index). See the system prompt." },
+          "items": { "type": "array", "minItems": 1, "items": { "type": "object" },
+                     "description": "Item specs." }
+        },
+        "required": ["at", "items"],
+        "additionalProperties": false
+      }
     }
-  ]
+  },
+  "required": ["additions"],
+  "additionalProperties": false
 }
 ```
 
-Fill a rating cell and attach a summary elsewhere in one call:
+A fully typed variant (`$defs` per type, recursive) is a variable for the evaluation: whether it helps the local
+models or breaks their tool-call grammar.
 
-```json
-{
-  "additions": [
-    {
-      "at": { "cell": { "table": "infumap://table", "row": "infumap://row", "column": 1 } },
-      "items": [{ "type": "rating", "value": 4 }]
-    },
-    {
-      "at": { "attachTo": "infumap://document" },
-      "items": [{ "type": "note", "text": "Summary of the document." }]
-    }
-  ]
-}
-```
+## Evaluation
 
-Appending rows uses an entry with `at: { into: <table link> }` and `items: [<row>, ...]`. Adding a link uses
-`items: [{ type: "link", target: <readable item link> }]`.
+- **Tasks.** 15–25, from real use, run against a fixed snapshot. Categories to cover, each with real content:
+  1. Lay out a summary of some documents on an existing spatial page, beside what it relates to.
+  2. Build a comparison table with ratings, website notes and a page per row.
+  3. Append rows to an existing table from information in documents.
+  4. Fill an empty column (ratings, a status) of an existing table.
+  5. Put dated items from a document on a calendar page.
+  6. Create a list page of document pages from a long note or file.
+  7. Attach a short summary to each of several files and pages.
+  8. Gather links to relevant items onto a page.
+  9. Add into a document page after a given block.
+  10. Add to a sorted list page with and without a position, and to a page outside the scope (both failures
+      should be clean and the retry right).
+- **Harness.** A script that restores the snapshot on a throwaway server, runs each task through the real chat
+  endpoint for each model, and keeps the transcript, the tool calls and a Playwright screenshot of each destination.
+- **Measured.** Calls per task, validation errors and whether the model recovered, overlap warnings, wrong
+  destinations, wrong types (block Markdown, tables as notes, pages where a composite fits), off-by-one columns,
+  forgotten `sort: manual`, reads without `blockLinks` before anchoring in a document page, incomplete work.
+  Correctness and layout quality are judged by looking, with a short rubric.
+- **Variables.** Model; the explanation (with and without examples); loose and typed schemas.
 
-### `infumap_move(placements, at)`
+## Implementation steps
 
-`placements` is a nonempty ordered list of placement links; `at` is a required destination. Moves preserve the
-items' content, descendants and attachments. Moving a link relocates that link, never its target. Input order is
-preserved where the destination has manual order.
+Each step ends with tests passing and the change left in the working tree for review. The order puts the read
+changes first: they are useful on their own, carry the least risk, and the height estimate they introduce is
+reused by the add tool.
 
-A move requires authority over both the source placements and receiving destination. It fails if a source has
-changed location or ordering since it was shown to the model, or if the proposed move introduces a cycle. Reject
-duplicate sources and a batch containing both an ancestor and its descendant.
+0. **Settle what the steps depend on.** No code. Done 2026-12-07:
+   - The claims that were marked "to check" are confirmed against the client: drops in pinned bands, composite
+     width, drops onto links, empty cells in table reads, and the list, catalog and attachment descriptions.
+   - Found on the way: the destinations the UI refuses (Setup).
+   - Decided: block Markdown in notes fails, overlaps warn, dates only on calendar pages, no time of day.
+   - The height estimate: one font-independent model, measured against two fonts (read change 3).
+   - The remaining open questions can wait until step 6.
+1. **Read changes 2–4, in every chat.** All in
+   [container_fragments.rs](infumap/src/web/routes/command/chat/container_fragments.rs):
+   - each column's slot on the Columns line of a table read on its own;
+   - how children are ordered, in container headings;
+   - estimated note heights on spatial pages, in a function step 4 reuses, with the legend line updated.
 
-The first move implementation supports ordinary children in non-tabular containers and native attachment moves
-outside table rows. Moving into or out of a table row, or using a `cell` destination for a move, is deferred: it
-needs explicit rules for preserving the source row and column structure. Whole table items can move normally.
-Calendar moves are also deferred until changing placement dates has an explicit representation. Unsupported
-destinations fail rather than implicitly converting a placement into a row or changing its date.
+   Unit tests beside the existing ones. Compare the estimates with rendered heights on a few real pages before
+   relying on them.
+2. **Block links (read change 1).** `blockLinks` in the `infumap_get_fragment` spec and its execution. Links on
+   document blocks, on tables on document pages and on their rows. Fragment boundaries computed without the links.
+   - Test: the same page gives the same fragment ordinals with and without links.
+3. **Specs and shape validation.** A new module, `chat/add/`, so `chat/mod.rs` (6,800 lines) doesn't grow.
+   - Serde types for the call, destinations and each spec type, with unknown fields denied.
+   - Every check that needs no database:
+     - required fields and value ranges;
+     - block Markdown in notes;
+     - composites inside composites;
+     - attachments only on types that hold them;
+     - nesting depth and the item limit.
+   - Problems are collected with their input paths rather than stopping at the first.
+   - Pure functions, tested exhaustively.
+4. **Resolution and building.** Given the database, turn a validated call into a plan: the items to add and the
+   result.
+   - **Resolving destinations, anchors and link targets.** Apply the experiment's authorization rule: owned, and
+     within the scope or attached by the user in this chat (from the transcript, as `has_item_in_history` does).
+     Link targets must be readable within the scope.
+   - **Checks that depend on the destination:**
+     - `x`/`y`/`w` only on spatial pages;
+     - dates only on calendar pages;
+     - positions only in manual order, pinned bands included;
+     - `sort` only on layouts with a sort control;
+     - `null` and `index` rules on table rows;
+     - occupied cells;
+     - ambiguous anchors.
+   - **Building the items:**
+     - with infusdk's constructors (`new_note`, `new_page`, `new_table`, `new_link`, `new_divider`,
+       `new_placeholder`; ratings and composites need constructors added);
+     - the client's defaults for sizes;
+     - orderings from [ordering.rs](infumap/src/util/ordering.rs);
+     - calendar dates at 12:00 UTC;
+     - placeholders for empty slots;
+     - the sort setting;
+     - inline Markdown through the chat's converter.
+   - **Results and warnings:** paths, links, geometry, overlap warnings from step 1's estimate, and hidden extra
+     attachments.
+   - Tested against a test database, without writing.
+5. **Writing.** Steps 4 and 5 run under one lock. Then:
+   - Add each item.
+   - Record container sync deltas as `add-item` does, so open views update. That means
+     `build_child_upsert_delta`, `add_attachment_snapshot_delta_for_parent` and `record_container_delta` in
+     [command/mod.rs](infumap/src/web/routes/command/mod.rs), which may need to move somewhere both can use.
+   - Queue title index updates once the lock is released.
+   - Tests: items stored, deltas recorded, a failed validation writes nothing.
+6. **Chat wiring.**
+   - **Server:** the `infumap_write` capability (configuration normalization, and only alongside `infumap_data`),
+     the tool spec, the write section of the system prompt when the chat starts, `infumap_add` among the tools
+     `always_ask` stops for, and the activity line.
+   - **Client:** the capability in the chat settings (labels in
+     [query-configuration-labels.ts](web/src/items/query-configuration-labels.ts)), the activity rendering, and a
+     container sync request when an `infumap_add` call completes.
+   - **End-to-end check on the throwaway server:** the fake model server issues an `infumap_add` call, and
+     Playwright confirms the items appear in the open page.
+7. **Harness and task set.**
+   - The throwaway server, restored from a copy of real data before each run.
+   - A script that runs each task through the chat endpoint for each model (local llama-server, OpenRouter) and
+     keeps transcripts, tool calls, errors and Playwright screenshots, with a summary table.
+   - The tasks come from your real use.
+8. **First round, then iterate.** The local models first, then frontier models. Change the explanation and the API
+   in response to what the round shows, not in anticipation.
 
-## Reads and tool results
+## Open questions
 
-Keep `infumap_search` and `infumap_get_fragment`. When writes are enabled, their output must expose the identity
-needed to address placements:
+1. **Created pages sort by title**, as in the UI, so the model has to ask for `manual`. Right, or is that a
+   default the UI should change anyway?
+2. **Anchors matching a link's target:** acceptable for the experiment, or should reads give placement ids?
+3. **The chat panel:** offer `infumap_write` there by default during the experiment, or opt in per chat?
+4. **The authorization rule:** is "owned, and in scope or attached" acceptable on the throwaway server?
 
-- Every document block, including dividers and composites, carries its placement link.
-- A link shows its placement and target separately, for example
-  `[label](infumap://placement) → [target](infumap://target)`.
-- Reading a link can continue to return the target's content, but the header identifies both the requested
-  placement and resolved target. Mutation arguments never silently switch from one to the other.
-- Tables expose their ordered column indices and names, row placement links, empty cells and native cell types.
-  A page in a cell is shown as a page that can be read, not flattened into text.
-- Completeness lines such as "items 1–20 of 57" and "rows 1–15 of 80" remain. Pagination is not a license to
-  claim an entire container was processed.
+## Deferred
 
-Return a compact structured result with a readable activity summary. Map created links back to input paths such
-as `additions[0].items[0].rows[0].cells[0]`, so the model can address the page it created without guessing. Expose
-the top-level created placements, resolved destinations, created-item counts, applicable `nextAt` and ordering
-warnings. Nested links should be available in the mapping; avoid repeating full created content in the result.
+From the earlier design, needed before writes ship for real, not for the experiment:
 
-Errors have a stable code, affected input paths and a repair explanation. Distinguish invalid input, occupied
-cells, stale schemas or anchors, declined authority and limits. Report all validation conflicts together where
-possible, including duplicate writes to the same cell. Do not return out-of-scope cell content in an error.
-
-## Execution and recovery
-
-### Validate, authorize and commit a batch
-
-Translate the request into a typed mutation plan. Validate types, native relationships, destinations, schemas,
-occupancy, cycles and limits before changing anything. Gather any required approval, then revalidate mutable
-preconditions at commit. Write calls execute sequentially; read-only tools can retain their existing concurrency.
-
-The current [item add path](infumap/src/web/routes/command/item_ops.rs), `add_item_for_user`, validates and writes
-an item in separate lock phases. The [item database](infumap/src/storage/db/item_db.rs) persists individual item
-operations. Looping either path, even under one lock, does not give atomic batch persistence.
-
-The new path must guarantee all-or-nothing application and recovery for a call, including its undo information
-and retry identity. A lock handles concurrent visibility; a durable batch mechanism handles failures and restart.
-The storage mechanism is an implementation design task, not an assumption that one lock solves it. Any required
-persistent-format or backwards-compatibility decision must be resolved explicitly before implementation.
-
-Before commit, cancellation leaves no changes. Once a batch is durably committed, cancellation or a lost response
-does not erase its record. Reconnect exposes the completed changes and undo, even if the model never received the
-tool result. A turn can contain several committed calls and later fail; retain and show those calls individually.
-
-### Retry identity and limits
-
-The host identifies an execution by user, turn and tool-call id and stores its outcome durably. Re-executing that
-identity returns the same result without repeating mutations. A different payload under the same identity fails.
-The model does not provide an idempotency key. A fresh model call is a new action, not automatically a retry.
-
-Limits are named constants: total created items per call and turn, nesting depth, input size and moves per turn.
-Count the full native expansion, including cells and placeholders, before commit. Limits and validation errors
-must say what was exceeded. Retries of a committed call do not count twice.
-
-### Sync and activity
-
-Committed changes publish the appropriate container sync deltas and indexing work. Open views receive them through
-`sync-containers` without disturbing an in-progress user edit. Publish a whole call's changes after commit.
-
-Each write has an activity line with the destinations, counts and links to affected items. Results and activity
-are recoverable from committed mutation records rather than depending on a final assistant message.
-
-## Approval and undo
-
-### Approval
-
-Reuse `toolApproval`. `always_ask` asks before each write call. `automatic` permits additions within authorized
-destinations, including additions to empty cells, but asks before moves. Both settings require approval to expand
-authority. Combine expansion and operation approval into one concrete preview when both apply.
-
-A preview shows what will be created or moved, where, and how many items are involved. Selecting a destination
-authorizes that location; it does not waive `always_ask` or a move approval. Revoked permissions and stale
-preconditions still fail after approval.
-
-### Undo from the first exposed write
-
-Every committed call records the created identities, any empty-cell representation it replaced, and each moved
-placement's previous relationship, container, ordering and position. Undo information and mutation recovery must
-agree durably. Transcript activity can refer to these records; writing effects first and appending undo data later
-is insufficient.
-
-Undo is a host action on a turn, not another model tool. Apply its inverse operations in reverse order. Check
-mutation identities or revisions rather than just comparing current text or parent ids: an item may have changed
-and returned to the same visible value.
-
-- Trash generated items only when doing so preserves later user changes. Inspect descendants and attachments too;
-  a generated page with new user content must be retained even if the page's own fields are unchanged.
-- Restore a filled cell's prior empty representation only if that cell and generated subtree remain unchanged.
-  Preserve other columns. Do not clear an entire row to undo one cell.
-- Restore a move only if the placement has not subsequently been rearranged and its former destination is still
-  valid and accessible. Never overwrite a later placement change or introduce a cycle.
-- Report retained items and skipped inverse operations with reasons. Repeating undo must not apply it twice.
-
-## Implementation sequence
-
-1. **Typed mutation plan and durable batch path.** Establish validation, limits, retry identity, recovery and undo
-   recording. Start with notes and explicit composites. Do not base this on Markdown conversion.
-2. **One complete in-place flow.** Select an item, submit "summarize this", add beside it, see it in the open page,
-   and undo it. Include the capability, captured destination, necessary placement links, approval and activity.
-   Undo is part of this first exposed flow.
-3. **Nested native creation.** Pages, links, dividers and ratings through the shared item specification, plus
-   attachments and batches targeting several destinations.
-4. **Tables.** Typed rows and cells, schema-aware reads, additions to existing tables, empty-cell destinations and
-   their undo. Include page and rating cells; do not ship a text-only table API as the foundation.
-5. **Existing destinations and moves.** Chosen write targets, authority expansion and relocation of explicitly
-   authorized source placements. Use populated page creation and returned links for multi-step organization.
-6. **Calendar dates.** Settle the timezone contract, make reads and writes agree, then expose dated additions.
-
-Evaluate real tasks with the models in use as each slice becomes available. Measure wrong destinations, wrong
-types, incomplete batches, excessive calls and recovery after errors. Grammar-valid JSON alone says nothing about
-whether the requested structure is correct. Add convenience interfaces only in response to observed problems.
-
-## Remaining design questions and later work
-
-- **Batch persistence and revisions.** Choose the durable transaction/recovery mechanism and reliable revision
-  tracking before enabling writes. Resolve any compatibility requirements with the user rather than assuming them.
-- **Date-only storage.** Decide how the invocation timezone, calendar display and existing timestamps interact.
-  Named timezones and daylight-saving changes cannot be replaced by one fixed UTC offset.
-- **Table first-cell representation.** Implement identity-preserving filling and undo of an empty row holder.
-  Keep native attachment restrictions explicit; relaxing them would be a separate item-model change.
-- **Schema size.** Recursive typed structures can still produce large tool schemas. Measure them with actual
-  providers and models. Convenience functions, flatter inputs or additional item types are later options, not a
-  reason to hide structure in Markdown.
-- **Rich text and Markdown import.** Define inline formatting or a convenience importer over the same mutation
-  plan. Preserve the explicit distinction between an item and text that merely resembles one.
-- **Large selections.** Prefer the host's explicit selected placement list for bulk operations. Do not introduce
-  predicate mutations that operate on material the model has not inspected as a shortcut around incomplete reads.
-- **General edits, copying and table moves.** Rewriting content, replacing occupied cells, duplicating structure,
-  relocating cells or rows and moving calendar entries require their own semantics. Do not stretch `add` into an
-  overwrite operation to keep the tool count at two.
-- **Within-call references.** Nesting covers initial creation. Add temporary references only if tasks requiring
-  cross-links between new siblings prove awkward to express through sequential calls.
+- Durable atomic batches and recovery; retry identity per tool call.
+- Undo per turn, with rules for items the user has since changed.
+- Write authority separate from read scope: captured destination, chosen write targets, approval to expand.
+- A default insertion cursor and an omitted destination.
+- Revision and stale-anchor checks; column schema checks.
+- Moves; filling an occupied or first cell; rewriting and deleting; groups, pinning and page settings.
+- A `cell` destination as a convenience, if off-by-one column errors turn out common.
+- An approval preview that shows the items rather than the call.
+- A fixed timezone contract for calendar reads and writes, which would also allow a time of day.
