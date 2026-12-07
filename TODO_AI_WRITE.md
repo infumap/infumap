@@ -116,7 +116,8 @@ the layouts the sort control is offered for (`showOrderByButton` in
 - **Sort on created pages and tables.** They get the UI's defaults: a page sorts by title A→Z, a table is in manual
   order. This only shows on layouts the sort applies to, as on pages made in the UI. `sort` on a page or table spec
   sets it, with the UI's choices: `manual`, `title`, `title_desc`, `type`, and for a table or table-layout page
-  `{ "column": n, "descending"?: bool }`. A model building an ordered list page (chapters, steps) has to choose
+  `{ "column": <name, or number from 1>, "descending"?: bool }`, numbered from 1 as reads number unnamed columns.
+  A model building an ordered list page (chapters, steps) has to choose
   `manual`, as a user would. Leaving it out and getting titles sorted is a failure the evaluation should count.
 - **Pinned bands on list pages.** Pinned items keep their manual order even on a sorted list page (`sortChildren`
   in [ItemState.ts](web/src/store/ItemState.ts)), so an anchor in a pinned band is allowed there too. The new item
@@ -144,11 +145,13 @@ the layouts the sort control is offered for (`showOrderByButton` in
 
 ## Item specs
 
-Every spec has a `type`. Unknown fields fail validation, with the path of the field.
+Every spec has a `type`. Unknown fields fail validation, with the path of the field; a near miss such as `end_date`
+is named ("did you mean `endDate`?"). A null field counts as left out, and a number may come as a string (`"24"`), as
+models send them.
 
 | Type | Fields | Notes |
 | --- | --- | --- |
-| `note` | `text`, `style?`, `indent?`, `url?`, `attachments?` | `style`: `paragraph` (default), `heading1`–`heading4`, `bullet`, `numbered`, `code`. `indent`: 0–2. `url` links the whole note. |
+| `note` | `text`, `style?`, `indent?`, `url?`, `attachments?` | `style`: `paragraph` (default), `heading1`–`heading4`, `bullet`, `numbered`, `code`. `indent`: 0–3, only on bullet and numbered notes, as in the client. `url` (http or https) links the whole note. |
 | `page` | `title`, `layout`, `items?`, `sort?`, `attachments?` | `layout`: `spatial`, `document`, `list`, `grid`, `catalog`, `justified`, `calendar`, `table`. A table-layout page also takes `columns`, and its items are rows, as in a table. `sort` as above, only for the layouts with a sort control. |
 | `composite` | `items` | Members can't be composites. |
 | `table` | `title`, `columns`, `items?`, `h?`, `sort?`, `attachments?` | `columns`: `[{ name, align?: left \| center \| right, w? }]`. Column widths default to an even split of the table's width. Its items are its rows. |
@@ -156,15 +159,17 @@ Every spec has a `type`. Unknown fields fail validation, with the path of the fi
 | `link` | `target` | An `infumap://` link to a readable item. Never moves or copies it. |
 | `divider` | none | Horizontal. |
 
-Plus `x`, `y`, `w` (spatial parent) and `date`, `endDate` (calendar parent) on any spec placed there, including
-inside a page created by the same call.
+Plus `x`, `y`, `w` (and a table's `h`) on a spatial parent, and `date`, `endDate` on a calendar parent, on any
+spec placed there, including inside a page created by the same call. Ranges: `x` and `y` 0–1000 blocks, `w` and
+`h` 1–200.
 
 - **Note text.** One block: a paragraph, a heading, one list item or one code block. Inline `**bold**`, `*italic*`
   and `[text](https://…)` are converted to the note's inline marks and links, reusing the chat's Markdown converter
-  ([markdown.rs](infumap/src/web/routes/command/chat/markdown.rs)). Block Markdown in a non-code note (a line
-  starting `#`, `- `, `* `, `1. `, or a blank line between paragraphs) fails, with an error saying to split it into
-  notes with styles. This is the failure expected most often, so it is made loud, at the cost of rejecting the rare
-  text that legitimately looks like that.
+  ([markdown.rs](infumap/src/web/routes/command/chat/markdown.rs)). Block Markdown in a non-code note fails, with
+  an error saying which style to use instead: an ATX heading (`## ` but not `#1`), a list marker (`- `, `* `, `+ `,
+  `1. `, `1) `), a code fence, a Markdown table, or a blank line between paragraphs. This is the failure expected
+  most often, so it is made loud, at the cost of rejecting the rare text that legitimately looks like that. A code
+  note may hold anything but its own ``` fences.
 - **Attachments.** A spec can have `attachments` if its type can hold them: of the creatable types, notes, pages
   and tables. Any creatable item can be an attachment; the client puts no limit on what is dropped onto an item.
 - **`null` in an attachments list** is an empty slot, stored as a placeholder. It is allowed only on a table row's
@@ -513,8 +518,13 @@ reused by the add tool.
    execution. Links on document blocks, on tables on document pages and on their rows. Fragment boundaries computed
    without the links.
    - Test: the same page gives the same fragment ordinals with and without links.
-3. **Specs and shape validation.** A new module, `chat/add/`, so `chat/mod.rs` (6,800 lines) doesn't grow.
-   - Serde types for the call, destinations and each spec type, with unknown fields denied.
+3. **Specs and shape validation.** Done 2026-12-07, in
+   [add/spec.rs](infumap/src/web/routes/command/chat/add/spec.rs). A new module, `chat/add/`, so `chat/mod.rs`
+   (6,800 lines) doesn't grow.
+   - Types for the call, destinations and each spec type, with unknown fields denied. The JSON is read by hand, not
+     with serde's derive, which stops at the first problem and gives no field path.
+   - Placement fields are checked here where the call itself says what holds the item (a page or table created in
+     the call, a composite, an attachment); items added into an existing container wait for step 4.
    - Every check that needs no database:
      - required fields and value ranges;
      - block Markdown in notes;
