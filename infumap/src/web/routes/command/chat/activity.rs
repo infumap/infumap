@@ -70,7 +70,7 @@ impl ChatActivity {
       }
       ChatStreamEventKind::ReasoningDelta { round, text } => self.round(*round).reasoning.push_str(text),
       ChatStreamEventKind::AnswerDelta { round, text } => self.round(*round).answer.push_str(text),
-      ChatStreamEventKind::ToolApprovalRequired { round, call_id, name, source, query, url, arguments } => {
+      ChatStreamEventKind::ToolApprovalRequired { round, call_id, name, source, query, url, arguments, preview } => {
         let round = self.round(*round);
         round.complete = true;
         round.tool_calls.retain(|tool_call| tool_call.call_id != *call_id);
@@ -85,6 +85,7 @@ impl ChatActivity {
           url: url.clone(),
           duration_ms: None,
           result_preview: None,
+          preview: preview.clone(),
         });
       }
       ChatStreamEventKind::ToolCallStarted { round, call_id, name, arguments } => {
@@ -103,6 +104,8 @@ impl ChatActivity {
           url: existing.as_ref().and_then(|e| e.url.clone()),
           duration_ms: None,
           result_preview: None,
+          // Only while it waits: once decided, the call's result says what it did.
+          preview: None,
         });
       }
       ChatStreamEventKind::ToolCallFinished { round, call_id, name, summary, duration_ms, result_preview } => {
@@ -121,6 +124,7 @@ impl ChatActivity {
           url: existing.and_then(|e| e.url.clone()),
           duration_ms: Some(*duration_ms),
           result_preview: non_null(result_preview),
+          preview: None,
         };
         match existing_index {
           Some(index) => round.tool_calls[index] = completed,
@@ -166,9 +170,15 @@ impl ChatActivity {
   }
 
   /// The rounds as the client has them once the turn ends, however it ended: every round complete. A tool call
-  /// that was running or awaiting approval keeps that status.
+  /// that was running or awaiting approval keeps that status, but not a write preview: the preview is for deciding,
+  /// and a 200-item one would otherwise sit in the transcript for good.
   pub(super) fn finished_rounds(&self) -> Vec<ActivityRound> {
-    self.rounds.iter().cloned().map(|round| ActivityRound { complete: true, ..round }).collect()
+    let finish = |mut round: ActivityRound| {
+      round.complete = true;
+      round.tool_calls.iter_mut().for_each(|call| call.preview = None);
+      round
+    };
+    self.rounds.iter().cloned().map(finish).collect()
   }
 
   pub(super) fn context_tokens(&self) -> Option<ContextTokenCount> {
@@ -230,6 +240,7 @@ mod tests {
         Some("rust".to_owned()),
         None,
         json!({ "query": "rust" }),
+        None,
       ),
       ChatStreamEventKind::tool_call_started(1, "c1", "web_search", Value::Null),
       ChatStreamEventKind::tool_call_finished(1, "c1", "web_search", "3 results", 42, json!({ "n": 3 })),
@@ -266,10 +277,31 @@ mod tests {
   fn interrupted_tool_calls_keep_their_status() {
     let activity = apply_all(vec![
       ChatStreamEventKind::ModelRoundStarted { round: 1 },
-      ChatStreamEventKind::tool_approval_required(1, "c1", "fetch_page", None, Some("https://x".to_owned()), json!({})),
+      ChatStreamEventKind::tool_approval_required(
+        1,
+        "c1",
+        "fetch_page",
+        None,
+        Some("https://x".to_owned()),
+        json!({}),
+        None,
+      ),
+      ChatStreamEventKind::tool_approval_required(
+        1,
+        "c3",
+        "infumap_update",
+        None,
+        None,
+        json!({}),
+        Some(json!({ "summary": "Trashed 1 item." })),
+      ),
       ChatStreamEventKind::ModelRoundStarted { round: 2 },
       ChatStreamEventKind::tool_call_started(2, "c2", "search", json!({ "text": "q" })),
     ]);
+    // A client that attaches while the call waits is shown the preview; the transcript never keeps it.
+    let waiting = serde_json::to_value(activity.snapshot()).unwrap();
+    assert_eq!(waiting["rounds"][0]["toolCalls"][1]["preview"]["summary"], "Trashed 1 item.", "{waiting}");
+    assert_eq!(activity.finished_rounds()[0].tool_calls[1].preview, None);
     let rounds = activity.finished_rounds();
     assert_eq!(rounds[0].tool_calls[0].status, ActivityToolCallStatus::AwaitingApproval);
     assert_eq!(rounds[0].tool_calls[0].url.as_deref(), Some("https://x"));

@@ -37,6 +37,8 @@ export interface QueryChatActivityToolCall {
   url?: string,
   durationMs?: number,
   resultPreview?: unknown,
+  /** What a write would do, from a plan made without writing; only while it waits for approval. */
+  preview?: unknown,
 }
 
 export interface QueryChatActivityModelRound {

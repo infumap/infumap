@@ -181,6 +181,71 @@ function queryChatToolApprovalPrompt(toolCall: QueryChatActivityToolCall): { lab
   return { label: "Arguments", value: queryChatPrettyJson(toolCall.arguments ?? {}) };
 }
 
+interface QueryChatWritePreview {
+  summary: string | null,
+  entries: Array<{ label: string, lines: Array<string> }>,
+  more: number,
+  warnings: Array<string>,
+  /** Set when the call would be refused: nothing would change. */
+  problems: Array<string> | null,
+}
+
+function queryChatStrings(value: unknown): Array<string> {
+  return Array.isArray(value) ? value.filter((v): v is string => typeof v == "string") : [];
+}
+
+/** The server's plan of an infumap_add or infumap_update call, made without writing it. */
+function queryChatWritePreview(value: unknown): QueryChatWritePreview | null {
+  const record = queryChatJsonRecord(value);
+  if (record == null) {
+    return null;
+  }
+  const entries = Array.isArray(record.entries)
+    ? record.entries.flatMap(entry => {
+      const e = queryChatJsonRecord(entry);
+      const label = queryChatJsonString(e?.label);
+      return label == null ? [] : [{ label, lines: queryChatStrings(e?.lines) }];
+    })
+    : [];
+  return {
+    summary: queryChatJsonString(record.summary),
+    entries,
+    more: typeof record.more == "number" ? record.more : 0,
+    warnings: queryChatStrings(record.warnings),
+    problems: Array.isArray(record.problems) ? queryChatStrings(record.problems) : null,
+  };
+}
+
+const QueryChatWritePreviewView: Component<{ preview: QueryChatWritePreview }> = (props) => (
+  <div
+    class="mt-1 max-h-[320px] select-text overflow-y-auto rounded-xs border border-neutral-200 bg-neutral-50 px-2 py-1 text-[12px] leading-[18px] text-neutral-700"
+    style="overflow-wrap: anywhere;">
+    <Show when={props.preview.problems != null}>
+      <div class="font-medium text-red-700">This call would fail; nothing would change.</div>
+      <Index each={props.preview.problems ?? []}>{problem =>
+        <div class="text-red-700">{problem()}</div>
+      }</Index>
+    </Show>
+    <Show when={props.preview.summary != null}>
+      <div class="mb-1 font-medium">{props.preview.summary}</div>
+    </Show>
+    <Index each={props.preview.entries}>{entry =>
+      <div class="py-0.5">
+        <div class="font-medium text-neutral-600">{entry().label}</div>
+        <Index each={entry().lines}>{line =>
+          <div class="whitespace-pre-wrap pl-3 text-neutral-600">{line()}</div>
+        }</Index>
+      </div>
+    }</Index>
+    <Show when={props.preview.more > 0}>
+      <div class="text-neutral-500">and {props.preview.more} more</div>
+    </Show>
+    <Index each={props.preview.warnings}>{warning =>
+      <div class="text-amber-700">{warning()}</div>
+    }</Index>
+  </div>
+);
+
 function queryChatToolCallHeadline(toolCall: QueryChatActivityToolCall): string | null {
   const signature = queryChatToolCallSignature(toolCall.name, toolCall.arguments);
   let summary = toolCall.summary?.trim() ?? "";
@@ -230,6 +295,7 @@ const QueryChatToolApproval: Component<{
     return approval != null && approval.requestId == props.requestId && approval.callId == props.toolCall.callId;
   };
   const prompt = () => queryChatToolApprovalPrompt(props.toolCall);
+  const writePreview = () => queryChatWritePreview(props.toolCall.preview);
   const decide = async (approved: boolean) => {
     const requestId = props.requestId;
     if (requestId == null || submitting()) {
@@ -250,14 +316,31 @@ const QueryChatToolApproval: Component<{
   return (
     <>
       <div class="mt-1 text-[12px] text-neutral-600">Tool source: {props.toolCall.source ?? props.toolCall.name}</div>
-      <div class="mt-1 text-[10px] font-medium uppercase tracking-wide text-neutral-400">
-        {prompt().label}
-      </div>
-      <div
-        class="select-text whitespace-pre-wrap text-[12px] leading-[18px] text-neutral-700"
-        style="overflow-wrap: anywhere;">
-        {prompt().value}
-      </div>
+      <Show
+        when={writePreview()}
+        fallback={<>
+          <div class="mt-1 text-[10px] font-medium uppercase tracking-wide text-neutral-400">
+            {prompt().label}
+          </div>
+          <div
+            class="select-text whitespace-pre-wrap text-[12px] leading-[18px] text-neutral-700"
+            style="overflow-wrap: anywhere;">
+            {prompt().value}
+          </div>
+        </>}>
+        {preview => <>
+          <div class="mt-1 text-[10px] font-medium uppercase tracking-wide text-neutral-400">What it would do</div>
+          <QueryChatWritePreviewView preview={preview()} />
+          <details class="mt-1 text-[11px] text-neutral-500">
+            <summary class="cursor-pointer select-none text-neutral-400">{prompt().label}</summary>
+            <pre
+              class="mt-1 select-text whitespace-pre-wrap text-neutral-600"
+              style="overflow-wrap: anywhere;">
+              {prompt().value}
+            </pre>
+          </details>
+        </>}
+      </Show>
       <Show when={props.requestId != null}>
         <div class="mt-2 flex gap-2">
           <button

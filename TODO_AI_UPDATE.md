@@ -520,7 +520,22 @@ explanation and the tests. Code goes in `chat/update/` (`mod.rs`, `spec.rs`, `pl
     - Tested at the tool level: both round trips with their undo, fields of the new type set with a conversion, the
       promoted heading, and the refusals. Not checked end to end or in the browser.
 11. **The approval preview:** `always_ask` shows what the call would do (old → new per item, moves, trashed items),
-    from a plan made without writing.
+    from a plan made without writing. Done 2026-12-08, in `chat/preview.rs` and `preview` in `add/mod.rs` and
+    `update/mod.rs`:
+    - Before a write call waits for approval, the server plans it under the db lock without writing, and sends the
+      result on the approval event as `preview`. The plan is made again when the call is allowed: the items may
+      have changed while the user read it.
+    - Update: one entry per changed item with lines for conversion, move (or reorder), trash, a composite merged
+      away, and `field: old → new` from the `item_fields` diff. Place fields are left out after a move or
+      conversion, and so are fields that only one type has. Add: one entry per new item ("new note in Trip",
+      attached, geometry) and one per item `below` moves into a new composite. Links in the summary become labels.
+    - Capped at 200 entries ("and N more"); values cut to the first line, 60 characters. A call with problems
+      previews as its problems ("This call would fail; nothing would change").
+    - The preview is kept in the live activity, so a reattaching client sees it. It is dropped when the call starts
+      or finishes, and from `finished_rounds`, so a transcript never keeps it.
+    - The client shows it in the approval box under "What it would do", scrolling past 320px, with the raw
+      arguments in a closed "Arguments" section.
+    - Not checked end to end in a browser yet.
 
 ## Decided 2026-12-08
 

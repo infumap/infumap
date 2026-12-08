@@ -25,15 +25,17 @@ mod plan;
 mod spec;
 mod write;
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
-use infusdk::item::Item;
+use infusdk::item::{Item, RelationshipToParent};
 use infusdk::util::uid::Uid;
 use serde_json::{Value, json};
 
 use super::add::{problems_json, write_activity};
+use super::container_fragments::item_label;
 use super::grant::Grant;
+use super::preview::{Entry, preview_json, problems_preview, value};
 use super::{OpenAiToolFunctionSpec, OpenAiToolSpec};
 use crate::storage::db::Db;
 use crate::web::routes::command::scope::ResolvedScope;
@@ -106,6 +108,87 @@ pub(super) fn tool_spec() -> OpenAiToolSpec {
 /// The activity line for a call's result, and the part of the result to show.
 pub(super) fn activity(result: &str) -> (String, Value) {
   write_activity(result, "Nothing changed", "changed")
+}
+
+/// The fields of an item's place, which a move or conversion replaces: said once, as "moved", rather than per field.
+const PLACE: &[&str] = &["x", "y", "w", "h", "date", "endDate", "pinned"];
+
+/// What a call would change, for the user to approve: planned as it would run, without writing anything. Each change
+/// is the item's fields as a `fields` read gives them, before and after, where they differ, and where it goes.
+pub(super) fn preview(
+  db: &Db,
+  user_id: &Uid,
+  scope: Option<&ResolvedScope>,
+  attached: &HashSet<Uid>,
+  arguments: &Value,
+) -> Value {
+  let call = match parse_call(arguments) {
+    Ok(call) => call,
+    Err(problems) => return problems_preview(&problems),
+  };
+  let grant = Grant { user_id, scope, attached };
+  let plan = match plan::plan(db, &grant, &call) {
+    Ok(plan) => plan,
+    Err(problems) => return problems_preview(&problems),
+  };
+  let Some(user) = db.user.get(user_id) else { return problems_preview(&[]) };
+  let new = plan.items.iter().map(|(_, item)| (&item.id, item)).chain(plan.created.iter().map(|item| (&item.id, item)));
+  let new = new.collect::<HashMap<_, _>>();
+  let created = plan.created.iter().map(|item| &item.id).collect::<HashSet<_>>();
+  let find = |id: &Uid| new.get(id).copied().or_else(|| db.item.get(id).ok());
+  let place = |id: Option<&Uid>| match id {
+    Some(id) if *id == user.trash_page_id => "the trash".to_owned(),
+    Some(id) if created.contains(id) => "a new composite".to_owned(),
+    Some(id) => find(id).map_or_else(|| "its container".to_owned(), item_label),
+    None => "its container".to_owned(),
+  };
+  let fields = |item: &Item| {
+    let parent = item.parent_id.as_ref().and_then(find);
+    match current::item_fields(item, parent, &user.dock_page_id) {
+      Value::Object(mut map) => map.remove("set").and_then(|set| set.as_object().cloned()).unwrap_or_default(),
+      _ => Default::default(),
+    }
+  };
+  let mut entries = Vec::new();
+  for changed in &plan.changed {
+    let Ok(old) = db.item.get(&changed.item_id) else { continue };
+    let mut lines = Vec::new();
+    match new.get(&changed.item_id) {
+      None => lines.push("its items join the composite below the item, and it is deleted".to_owned()),
+      Some(_) if changed.trashed => lines.push(format!("to the trash, from {}", place(old.parent_id.as_ref()))),
+      Some(item) => {
+        let converted = old.item_type != item.item_type;
+        if converted {
+          lines.push(format!("converted from {} to {}", old.item_type.as_str(), item.item_type.as_str()));
+        }
+        let moved = old.parent_id != item.parent_id || old.relationship_to_parent != item.relationship_to_parent;
+        if moved {
+          let (from, to) = (place(old.parent_id.as_ref()), place(item.parent_id.as_ref()));
+          lines.push(match item.relationship_to_parent {
+            RelationshipToParent::Attachment => format!("moved from {from}, attached to {to}"),
+            _ => format!("moved from {from} to {to}"),
+          });
+        } else if old.ordering != item.ordering {
+          lines.push(format!("moved to another place in {}", place(item.parent_id.as_ref())));
+        }
+        let (was, now) = (fields(old), fields(item));
+        let names = was.keys().chain(now.keys().filter(|name| !was.contains_key(*name))).collect::<Vec<_>>();
+        for name in names {
+          let replaced = (moved || converted) && PLACE.contains(&name.as_str());
+          let both = was.contains_key(name) && now.contains_key(name);
+          if replaced || (converted && !both) || was.get(name) == now.get(name) {
+            continue;
+          }
+          lines.push(format!("{name}: {} → {}", value(was.get(name)), value(now.get(name))));
+        }
+        if lines.is_empty() {
+          lines.push("nothing that shows changes".to_owned());
+        }
+      }
+    }
+    entries.push(Entry { label: item_label(old), lines });
+  }
+  preview_json(&plan.summary, entries, &plan.warnings)
 }
 
 /// Runs a call: its result, or its problems, as JSON for the model.
@@ -256,6 +339,62 @@ mod tests {
     assert_eq!(preview["changed"], 2);
     let problems = json!({"error": "invalid_input", "problems": [{"path": "changes[0].set.x", "message": "No x."}]});
     assert_eq!(activity(&problems.to_string()).0, "Nothing changed: 1 problem · No x.");
+  }
+
+  impl Fixture {
+    async fn preview(&self, arguments: Value) -> Value {
+      let db = self.db.lock().await;
+      let home = db.user.get(&self.user_id).unwrap().home_page_id.clone();
+      let scope = resolve_item_scope(&db, &self.user_id, &[home]).unwrap();
+      preview(&db, &self.user_id, Some(&scope), &HashSet::new(), &arguments)
+    }
+  }
+
+  #[tokio::test]
+  async fn the_preview_says_what_would_change_and_changes_nothing() {
+    let (mut trip, mut ideas, mut a, mut b, mut c, mut hotels) = Default::default();
+    let f = Fixture::new(async |t| {
+      let home = t.home_id.clone();
+      trip = t.page(&home, "Trip").await;
+      ideas = t.page(&home, "Ideas").await;
+      a = t.note(&trip, "A", RelationshipToParent::Child).await;
+      b = t.note(&trip, "B", RelationshipToParent::Child).await;
+      c = t.note(&trip, "C", RelationshipToParent::Child).await;
+      hotels = t.page(&home, "Hotels").await;
+      let mut item = t.db.item.get(&hotels).unwrap().clone();
+      item.arrange_algorithm = Some(ArrangeAlgorithm::Table);
+      t.db.item.update(&item).await.unwrap();
+    })
+    .await;
+    let before = [&trip, &ideas, &a, &b, &c, &hotels].map(|id| f.db.try_lock().unwrap().item.get(id).unwrap().clone());
+    let preview = f
+      .preview(json!({"changes": [
+        {"item": link(&a), "set": {"text": "Alpha\nsecond line"}},
+        {"item": link(&b), "moveTo": {"into": link(&ideas)}},
+        {"item": link(&c), "trash": true},
+        {"item": link(&hotels), "convertTo": "table"},
+      ]}))
+      .await;
+    assert!(preview.get("problems").is_none(), "{preview}");
+    // Links in the summary become their labels: the preview is read by a person, not the model.
+    assert!(!preview["summary"].as_str().unwrap().contains("infumap://"), "{preview}");
+    let entries = preview["entries"].as_array().unwrap();
+    assert_eq!(entries.len(), 4, "{preview}");
+    assert_eq!(entries[0], json!({"label": "A", "lines": ["text: “A” → “Alpha…”"]}));
+    assert_eq!(entries[1], json!({"label": "B", "lines": ["moved from Trip to Ideas"]}));
+    assert_eq!(entries[2], json!({"label": "C", "lines": ["to the trash, from Trip"]}));
+    assert_eq!(entries[3]["label"], "Hotels");
+    assert_eq!(entries[3]["lines"][0], "converted from page to table");
+    for (item, was) in [&trip, &ideas, &a, &b, &c, &hotels].iter().zip(before) {
+      assert_eq!(stored(&f.item(item).await), stored(&was));
+    }
+
+    let refused = f
+      .preview(json!({"changes": [{"item": link(&a), "set": {"text": "D"}}, {"item": link(&b), "set": {"x": 1}}]}))
+      .await;
+    assert_eq!(refused.as_object().unwrap().keys().collect::<Vec<_>>(), ["problems"], "{refused}");
+    assert!(refused["problems"][0].as_str().unwrap().starts_with("changes[1].set"), "{refused}");
+    assert!(f.preview(json!({"changes": "no"})).await["problems"].as_array().is_some());
   }
 
   #[tokio::test]

@@ -434,6 +434,7 @@ function reduceQueryChatStreamEvent(current: ChatStreamingState, event: ChatStre
             arguments: event.arguments,
             query: event.query,
             url: event.url,
+            preview: event.preview,
           }),
         })),
       };

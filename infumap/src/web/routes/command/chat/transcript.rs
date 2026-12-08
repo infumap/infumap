@@ -439,6 +439,9 @@ pub(super) struct ActivityToolCall {
   pub(super) duration_ms: Option<u64>,
   #[serde(rename = "resultPreview", default, skip_serializing_if = "Option::is_none")]
   pub(super) result_preview: Option<Value>,
+  /// What a write call awaiting approval would do. Dropped once it is decided, so a transcript never keeps one.
+  #[serde(default, skip_serializing_if = "Option::is_none")]
+  pub(super) preview: Option<Value>,
 }
 
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
@@ -536,6 +539,7 @@ impl TranscriptTurn {
                   url: None,
                   duration_ms: None,
                   result_preview: None,
+                  preview: None,
                 }
               })
             })
@@ -1237,6 +1241,7 @@ mod tests {
       url: None,
       duration_ms: Some(12),
       result_preview: None,
+      preview: None,
     }];
     locked.append_end(ended).await.unwrap();
     drop(locked);

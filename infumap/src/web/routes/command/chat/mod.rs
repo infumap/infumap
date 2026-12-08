@@ -234,6 +234,7 @@ mod geometry;
 mod grant;
 mod markdown;
 mod mcp;
+mod preview;
 mod research;
 mod runs;
 mod scope_attachments;
@@ -592,6 +593,9 @@ enum ChatStreamEventKind {
     #[serde(skip_serializing_if = "Option::is_none")]
     url: Option<String>,
     arguments: Value,
+    /// For a write tool, what the call would do, planned without writing (preview.rs).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    preview: Option<Value>,
   },
   ToolCallStarted {
     round: usize,
@@ -650,6 +654,7 @@ impl ChatStreamEventKind {
     query: Option<String>,
     url: Option<String>,
     arguments: Value,
+    preview: Option<Value>,
   ) -> Self {
     Self::ToolApprovalRequired {
       round,
@@ -659,6 +664,7 @@ impl ChatStreamEventKind {
       query,
       url,
       arguments,
+      preview,
     }
   }
 
@@ -763,8 +769,9 @@ impl ChatProgressReporter {
     query: Option<String>,
     url: Option<String>,
     arguments: Value,
+    preview: Option<Value>,
   ) {
-    let mut event = ChatStreamEventKind::tool_approval_required(round, call_id, name, query, url, arguments);
+    let mut event = ChatStreamEventKind::tool_approval_required(round, call_id, name, query, url, arguments, preview);
     if let ChatStreamEventKind::ToolApprovalRequired { source: event_source, .. } = &mut event {
       *event_source = Some(source.to_owned());
     }
@@ -3886,9 +3893,29 @@ async fn execute_chat_tool_call_with_progress(
   if approval_required.contains(&tool_call.function.name) {
     let (query, url) = web_tool_approval_prompt(&tool_call.function.name, &arguments);
     let source = name_map.get(&tool_call.function.name).map_or("Infumap", |target| target.server_id.as_str());
+    // A write call is planned without writing, so the user approves what it would do rather than its arguments.
+    let writes = infumap_data.filter(|data| data.write);
+    let preview = match (tool_call.function.name.as_str(), writes) {
+      (add::TOOL_NAME, Some(data)) => {
+        Some(add::preview(&*db.lock().await, &session.user_id, data.scope(), &data.attached, &arguments))
+      }
+      (update::TOOL_NAME, Some(data)) => {
+        Some(update::preview(&*db.lock().await, &session.user_id, data.scope(), &data.attached, &arguments))
+      }
+      _ => None,
+    };
     let decision = register_tool_approval(&progress.request_id, &tool_call.id, &session.user_id);
     progress
-      .tool_approval_required(round, &tool_call.id, &tool_call.function.name, source, query, url, arguments.clone())
+      .tool_approval_required(
+        round,
+        &tool_call.id,
+        &tool_call.function.name,
+        source,
+        query,
+        url,
+        arguments.clone(),
+        preview,
+      )
       .await;
     match wait_for_tool_approval(&progress.request_id, &tool_call.id, &session.user_id, decision).await {
       ToolApprovalDecision::Approved => {}

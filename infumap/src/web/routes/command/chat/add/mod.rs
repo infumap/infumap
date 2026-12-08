@@ -28,9 +28,12 @@ mod write;
 use std::collections::HashSet;
 use std::sync::Arc;
 
+use infusdk::item::{ItemType, RelationshipToParent};
 use infusdk::util::uid::Uid;
 use serde_json::{Value, json};
 
+use super::container_fragments::item_label;
+use super::preview::{Entry, labels, preview_json, problems_preview};
 use super::{OpenAiToolFunctionSpec, OpenAiToolSpec};
 use crate::storage::db::Db;
 use crate::storage::object::ObjectStore;
@@ -117,6 +120,54 @@ pub(super) async fn run(
   }
 }
 
+/// What a call would add, for the user to approve: planned as it would run, without writing anything.
+pub(super) fn preview(
+  db: &Db,
+  user_id: &Uid,
+  scope: Option<&ResolvedScope>,
+  attached: &HashSet<Uid>,
+  arguments: &Value,
+) -> Value {
+  let call = match parse_call(arguments) {
+    Ok(call) => call,
+    Err(problems) => return problems_preview(&problems),
+  };
+  let grant = Grant { user_id, scope, attached };
+  let plan = match plan::plan(db, &grant, &call) {
+    Ok(plan) => plan,
+    Err(problems) => return problems_preview(&problems),
+  };
+  let mut entries = Vec::new();
+  for (old, _) in &plan.moved {
+    entries.push(Entry {
+      label: item_label(old),
+      lines: vec!["goes into a new composite in its place, with the new items below it".to_owned()],
+    });
+  }
+  for created in &plan.created {
+    let item = plan.items.iter().find(|item| item.id == created.item_id);
+    // A composite made in this call has no title to give, so it is named for what it is.
+    let destination = match db.item.get(&created.in_id) {
+      Ok(item) => item_label(item),
+      Err(_) => match plan.items.iter().find(|item| item.id == created.in_id) {
+        Some(item) if item.item_type != ItemType::Composite => item_label(item),
+        _ => "a new composite".to_owned(),
+      },
+    };
+    let attached = item.is_some_and(|item| item.relationship_to_parent == RelationshipToParent::Attachment);
+    let mut line = match attached {
+      true => format!("new {}, attached to {destination}", created.item_type.as_str()),
+      false => format!("new {} in {destination}", created.item_type.as_str()),
+    };
+    if let Some(geometry) = &created.geometry {
+      line.push_str(&format!(", {geometry}"));
+    }
+    entries
+      .push(Entry { label: item.map_or_else(|| created.item_type.as_str().to_owned(), item_label), lines: vec![line] });
+  }
+  preview_json(&plan.summary, entries, &plan.warnings)
+}
+
 /// The activity line for a call's result, with its links as their labels, and the part of the result to show.
 pub(super) fn activity(result: &str) -> (String, Value) {
   write_activity(result, "Nothing added", "created")
@@ -145,25 +196,55 @@ pub(super) fn write_activity(result: &str, nothing: &str, listed: &str) -> (Stri
   (summary, preview)
 }
 
-/// Text with each `[label](infumap://…)` link as its label, for a plain line.
-fn labels(text: &str) -> String {
-  let mut result = String::new();
-  let mut rest = text;
-  while let Some(start) = rest.find('[') {
-    let after = &rest[start + 1..];
-    let Some(close) = after.find("](infumap://") else { break };
-    let Some(end) = after[close..].find(')') else { break };
-    result.push_str(&rest[..start]);
-    result.push_str(&after[..close]);
-    rest = &after[close + end + 1..];
-  }
-  result.push_str(rest);
-  result
-}
-
 #[cfg(test)]
 mod tests {
   use super::*;
+  use crate::web::routes::command::scope::resolve_item_scope;
+  use crate::web::routes::command::scope::test_db::TestDb;
+  use infusdk::web::WebApiJsonSerializable;
+
+  #[tokio::test]
+  async fn the_preview_lists_what_would_be_made_and_makes_nothing() {
+    let mut t = TestDb::new().await;
+    let home = t.home_id.clone();
+    let trip = t.page(&home, "Trip").await;
+    let anchor = t.note(&trip, "Day 1", RelationshipToParent::Child).await;
+    let link = |id: &Uid| format!("infumap://{id}");
+    let scope = resolve_item_scope(&t.db, &t.user_id, std::slice::from_ref(&home)).unwrap();
+    let count = t.db.item.get_children(&trip).unwrap().len();
+    let was = t.db.item.get(&anchor).unwrap().to_api_json().unwrap();
+    let shown = preview(
+      &t.db,
+      &t.user_id,
+      Some(&scope),
+      &HashSet::new(),
+      &json!({"additions": [
+        {"at": {"into": link(&trip)}, "items": [
+          {"type": "note", "text": "Packing list", "attachments": [{"type": "rating", "value": 4}]}]},
+        {"at": {"below": link(&anchor)}, "items": [{"type": "note", "text": "Kyoto"}]}]}),
+    );
+    assert!(!shown["summary"].as_str().unwrap().contains("infumap://"), "{shown}");
+    assert_eq!(
+      shown["entries"],
+      json!([
+        {"label": "Day 1", "lines": ["goes into a new composite in its place, with the new items below it"]},
+        {"label": "Packing list", "lines": ["new note in Trip"]},
+        {"label": "untitled rating", "lines": ["new rating, attached to Packing list"]},
+        {"label": "Kyoto", "lines": ["new note in a new composite"]},
+      ])
+    );
+    assert_eq!(t.db.item.get_children(&trip).unwrap().len(), count);
+    assert_eq!(t.db.item.get(&anchor).unwrap().to_api_json().unwrap(), was);
+
+    let refused = preview(
+      &t.db,
+      &t.user_id,
+      Some(&scope),
+      &HashSet::new(),
+      &json!({"additions": [{"at": {"into": link(&anchor)}, "items": [{"type": "note", "text": "A"}]}]}),
+    );
+    assert!(refused["problems"][0].as_str().unwrap().starts_with("additions[0].at.into: "), "{refused}");
+  }
 
   #[test]
   fn activity_lines_give_links_as_labels() {
