@@ -1,0 +1,560 @@
+// Copyright (C) The Infumap Authors
+// This file is part of Infumap.
+//
+// This program is free software: you can redistribute it and/or modify
+// it under the terms of the GNU Affero General Public License as
+// published by the Free Software Foundation, either version 3 of the
+// License, or (at your option) any later version.
+//
+// This program is distributed in the hope that it will be useful,
+// but WITHOUT ANY WARRANTY; without even the implied warranty of
+// MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+// GNU Affero General Public License for more details.
+//
+// You should have received a copy of the GNU Affero General Public License
+// along with this program.  If not, see <https://www.gnu.org/licenses/>.
+
+//! `infumap_update`: changes to existing items, in the add tool's terms. A call is a list of changes, each naming an
+//! item, with the fields to `set` and the fields to `clear`. Everything is checked before anything is written, and
+//! each change comes back with an `undo`, a change that reverses it.
+//!
+//! Field changes only for now, and not yet offered to any chat.
+
+mod plan;
+mod spec;
+mod write;
+
+use std::collections::HashSet;
+use std::sync::Arc;
+
+use infusdk::util::uid::Uid;
+use serde_json::{Value, json};
+
+use super::add::problems_json;
+use super::grant::Grant;
+use crate::storage::db::Db;
+use crate::web::routes::command::scope::ResolvedScope;
+use spec::parse_call;
+use write::execute;
+
+#[allow(dead_code)]
+pub(super) const TOOL_NAME: &str = "infumap_update";
+
+/// Runs a call: its result, or its problems, as JSON for the model.
+#[cfg_attr(not(test), allow(dead_code))]
+pub(super) async fn run(
+  db: &Arc<tokio::sync::Mutex<Db>>,
+  user_id: &Uid,
+  scope: Option<&ResolvedScope>,
+  attached: &HashSet<Uid>,
+  arguments: &Value,
+) -> String {
+  let call = match parse_call(arguments) {
+    Ok(call) => call,
+    Err(problems) => return problems_json(&problems).to_string(),
+  };
+  let grant = Grant { user_id, scope, attached };
+  let done = {
+    let mut db = db.lock().await;
+    execute(&mut db, &grant, &call).await
+  };
+  match done {
+    Ok(Ok(done)) => done.finish().result_json().to_string(),
+    Ok(Err(problems)) => problems_json(&problems).to_string(),
+    Err(e) => json!({
+      "error": format!(
+        "Writing failed part way, so some of the changes may have been made: {e}. Read the items before trying again."
+      )
+    })
+    .to_string(),
+  }
+}
+
+#[cfg(test)]
+mod tests {
+  use super::*;
+  use crate::storage::db::container_sync::ContainerSyncLookup;
+  use crate::web::routes::command::scope::test_db::TestDb;
+  use infusdk::item::{
+    ArrangeAlgorithm, DividerDirection, Item, ItemType, NoteFlags, PinnedTo, RatingType, RelationshipToParent,
+    TableColumn, TableFlags,
+  };
+  use infusdk::util::geometry::{GRID_SIZE, Vector};
+  use infusdk::web::WebApiJsonSerializable;
+  use serde_json::json;
+
+  fn link(id: &Uid) -> String {
+    format!("infumap://{id}")
+  }
+
+  struct Fixture {
+    db: Arc<tokio::sync::Mutex<Db>>,
+    user_id: Uid,
+    _dir: Box<dyn std::any::Any>,
+  }
+
+  impl Fixture {
+    async fn new(build: impl AsyncFnOnce(&mut TestDb)) -> Fixture {
+      let mut t = TestDb::new().await;
+      build(&mut t).await;
+      let TestDb { db, user_id, dir, .. } = t;
+      Fixture { db: Arc::new(tokio::sync::Mutex::new(db)), user_id, _dir: Box::new(dir) }
+    }
+
+    async fn call(&self, arguments: Value) -> Value {
+      self.call_with(None, &HashSet::new(), arguments).await
+    }
+
+    async fn call_with(&self, scope: Option<&ResolvedScope>, attached: &HashSet<Uid>, arguments: Value) -> Value {
+      serde_json::from_str(&run(&self.db, &self.user_id, scope, attached, &arguments).await).unwrap()
+    }
+
+    async fn item(&self, id: &Uid) -> Item {
+      self.db.lock().await.item.get(id).unwrap().clone()
+    }
+
+    /// Sends back every change's `undo`, in reverse order.
+    async fn undo(&self, result: &Value) -> Value {
+      let mut undos =
+        result["changed"].as_array().unwrap().iter().map(|changed| changed["undo"].clone()).collect::<Vec<_>>();
+      undos.reverse();
+      self.call(json!({ "changes": undos })).await
+    }
+  }
+
+  /// An item as stored, without the date a change stamps.
+  fn stored(item: &Item) -> Value {
+    let mut json = Value::Object(item.to_api_json().unwrap());
+    json.as_object_mut().unwrap().remove("lastModifiedDate");
+    json
+  }
+
+  fn problems(result: &Value) -> Vec<(String, String, String)> {
+    let code = result["error"].as_str().unwrap_or_default().to_owned();
+    result["problems"]
+      .as_array()
+      .unwrap_or_else(|| panic!("no problems: {result}"))
+      .iter()
+      .map(|problem| {
+        (
+          problem["code"].as_str().map_or_else(|| code.clone(), str::to_owned),
+          problem["path"].as_str().unwrap().to_owned(),
+          problem["message"].as_str().unwrap().to_owned(),
+        )
+      })
+      .collect()
+  }
+
+  async fn spatial_page(t: &mut TestDb, parent: &Uid, title: &str) -> Uid {
+    let page = t.page(parent, title).await;
+    let mut item = t.db.item.get(&page).unwrap().clone();
+    item.arrange_algorithm = Some(ArrangeAlgorithm::SpatialStretch);
+    t.db.item.update(&item).await.unwrap();
+    page
+  }
+
+  async fn file(t: &mut TestDb, parent: &Uid, title: &str, mime_type: &str) -> Uid {
+    let mut item = Item::new_text(
+      parent,
+      vec![],
+      Vector { x: 0, y: 0 },
+      8 * GRID_SIZE,
+      RelationshipToParent::Child,
+      title,
+      mime_type,
+      10,
+    );
+    if mime_type == "application/pdf" {
+      item.item_type = ItemType::File;
+    }
+    t.add(item).await
+  }
+
+  #[tokio::test]
+  async fn titles_change_and_the_undo_puts_them_back() {
+    let (mut page, mut pdf, mut text) = Default::default();
+    let f = Fixture::new(async |t| {
+      page = t.page(&t.home_id.clone(), "Press releases").await;
+      pdf = file(t, &page, "Acme expands into Europe.pdf", "application/pdf").await;
+      text = file(t, &page, "notes.md", "text/markdown").await;
+    })
+    .await;
+    let before = (stored(&f.item(&pdf).await), stored(&f.item(&text).await));
+    let result = f
+      .call(json!({"changes": [
+        {"item": link(&pdf), "set": {"title": "20240312_Acme expands into Europe.pdf"}},
+        {"item": link(&text), "set": {"title": "notes.txt", "type": "text"}},
+      ]}))
+      .await;
+    assert_eq!(result["summary"], format!("Changed 2 items in [Press releases]({}).", link(&page)));
+    assert_eq!(
+      result["changed"][0],
+      json!({"path": "changes[0]", "undo": {"item": link(&pdf), "set": {"title": "Acme expands into Europe.pdf"}}})
+    );
+    // The stored type was set from the old name, and doesn't follow.
+    assert_eq!(result["warnings"].as_array().unwrap().len(), 1, "{result}");
+    assert!(result["warnings"][0].as_str().unwrap().starts_with("changes[1]: the file name's extension changed"));
+    assert_eq!(f.item(&pdf).await.title.as_deref(), Some("20240312_Acme expands into Europe.pdf"));
+    assert_eq!(f.item(&text).await.mime_type.as_deref(), Some("text/markdown"));
+
+    let undone = f.undo(&result).await;
+    assert!(undone.get("error").is_none(), "{undone}");
+    assert_eq!((stored(&f.item(&pdf).await), stored(&f.item(&text).await)), before);
+  }
+
+  #[tokio::test]
+  async fn notes_take_text_style_and_url_as_add_gives_them() {
+    let (mut home, mut note, mut linked) = Default::default();
+    let f = Fixture::new(async |t| {
+      home = t.home_id.clone();
+      note = t
+        .note_with(&home, "Kyoto Inn", |item| {
+          item.inline_marks = Some(vec![0, 5, 1]);
+        })
+        .await;
+      linked = t.note(&home, "Site", RelationshipToParent::Child).await;
+    })
+    .await;
+    let before = stored(&f.item(&note).await);
+    let result = f
+      .call(json!({"changes": [
+        {"item": link(&note), "set": {"text": "Gion *House*, [map](https://map.example)", "style": "heading2"}},
+        {"item": link(&linked), "set": {"url": "https://site.example"}},
+      ]}))
+      .await;
+    assert!(result.get("error").is_none(), "{result}");
+    assert_eq!(
+      result["changed"][0]["undo"],
+      json!({"item": link(&note), "set": {"style": "paragraph", "text": "**Kyoto** Inn"}})
+    );
+    assert_eq!(result["changed"][1]["undo"], json!({"item": link(&linked), "clear": ["url"]}));
+    let changed = f.item(&note).await;
+    assert_eq!(changed.title.as_deref(), Some("Gion House, map"));
+    assert_eq!(changed.flags, Some(NoteFlags::Heading2.bits()));
+    assert_eq!(changed.urls.as_ref().unwrap()[0].url, "https://map.example");
+    let site = f.item(&linked).await;
+    assert_eq!((site.urls.as_ref().unwrap()[0].start, site.urls.as_ref().unwrap()[0].end), (0, 4));
+
+    // The whole-note link reads back as "url", so the text without it.
+    let result2 = f.call(json!({"changes": [{"item": link(&linked), "set": {"text": "The site"}}]})).await;
+    assert_eq!(result2["changed"][0]["undo"]["set"], json!({"text": "Site"}));
+    assert_eq!(f.item(&linked).await.urls.as_ref().unwrap()[0].end, 8, "the url stays over the new text");
+    let found = problems(
+      &f.call(json!({"changes": [{"item": link(&linked), "set": {"text": "See [x](https://x.example)"}}]})).await,
+    );
+    assert!(found[0].2.starts_with("\"url\" links the whole note"), "{found:?}");
+    let found = problems(&f.call(json!({"changes": [{"item": link(&note), "set": {"text": "# Title"}}]})).await);
+    assert_eq!(found[0].1, "changes[0].set.text");
+    f.call(json!({"changes": [{"item": link(&linked), "clear": ["url"]}]})).await;
+    assert!(f.item(&linked).await.urls.as_ref().unwrap().is_empty());
+
+    f.undo(&result).await;
+    assert_eq!(stored(&f.item(&note).await), before);
+
+    // Literal * and [ in the old text are escaped, so the undo doesn't turn them into formatting.
+    f.call(json!({"changes": [{"item": link(&note), "set": {"text": "a\\*b\\* [c]"}}]})).await;
+    assert_eq!(f.item(&note).await.title.as_deref(), Some("a*b* [c]"));
+    let result = f.call(json!({"changes": [{"item": link(&note), "set": {"text": "plain"}}]})).await;
+    assert_eq!(result["changed"][0]["undo"]["set"]["text"], "a\\*b\\* \\[c\\]");
+    f.undo(&result).await;
+    assert_eq!(f.item(&note).await.title.as_deref(), Some("a*b* [c]"));
+  }
+
+  #[tokio::test]
+  async fn positions_and_sizes_are_for_spatial_pages_and_come_back_with_geometry() {
+    let (mut canvas, mut list, mut note, mut other, mut listed, mut table) = Default::default();
+    let f = Fixture::new(async |t| {
+      canvas = spatial_page(t, &t.home_id.clone(), "Canvas").await;
+      list = t.page(&t.home_id.clone(), "List").await;
+      note = t.note(&canvas, "Kyoto", RelationshipToParent::Child).await;
+      other = t
+        .note_with(&canvas, "Budget", |item| item.spatial_position_gr = Some(Vector { x: 10 * GRID_SIZE, y: 0 }))
+        .await;
+      listed = t.note(&list, "Listed", RelationshipToParent::Child).await;
+      table = t
+        .add(Item::new_table(
+          &canvas,
+          vec![],
+          Vector { x: 0, y: 20 * GRID_SIZE },
+          10 * GRID_SIZE,
+          4 * GRID_SIZE,
+          RelationshipToParent::Child,
+          "Inns",
+          TableFlags::None,
+          vec![TableColumn { width_gr: 10 * GRID_SIZE, name: "Inn".to_owned(), align: None }],
+          1,
+          "",
+        ))
+        .await;
+    })
+    .await;
+    let before = (stored(&f.item(&note).await), stored(&f.item(&table).await));
+    let result = f
+      .call(json!({"changes": [
+        {"item": link(&note), "set": {"x": 9, "y": 0, "w": 6, "h": 3}},
+        {"item": link(&table), "set": {"h": 8}},
+      ]}))
+      .await;
+    assert!(result.get("error").is_none(), "{result}");
+    assert_eq!(result["changed"][0]["geometry"], "@9,0 6×3");
+    assert_eq!(result["changed"][0]["undo"]["set"], json!({"x": 0.0, "y": 0.0, "w": 1.0}));
+    assert_eq!(result["changed"][0]["undo"]["clear"], json!(["h"]));
+    assert_eq!(
+      result["warnings"],
+      json!([format!("changes[0]: may overlap [Budget]({}) (text heights are estimates).", link(&other))])
+    );
+    let moved = f.item(&note).await;
+    assert_eq!(moved.spatial_position_gr, Some(Vector { x: 9 * GRID_SIZE, y: 0 }));
+    assert_ne!(moved.flags.unwrap() & NoteFlags::ExplicitHeight.bits(), 0, "fixed height");
+    assert_eq!(f.item(&table).await.spatial_height_gr, Some(8 * GRID_SIZE));
+    f.undo(&result).await;
+    assert_eq!((stored(&f.item(&note).await), stored(&f.item(&table).await)), before);
+
+    let found = problems(&f.call(json!({"changes": [{"item": link(&listed), "set": {"x": 1, "w": 4}}]})).await);
+    assert_eq!(found.len(), 2);
+    assert_eq!(
+      found[0].2,
+      format!(
+        "This item is on [List]({}), which shows its items in order. x, y, w and h are only for items on spatial pages.",
+        link(&list)
+      )
+    );
+    let found = problems(&f.call(json!({"changes": [{"item": link(&note), "set": {"x": -1}}]})).await);
+    assert_eq!(found[0].2, "\"x\" is in blocks, from 0 to 1000.");
+  }
+
+  #[tokio::test]
+  async fn later_changes_see_earlier_ones_and_one_problem_stops_them_all() {
+    let (mut page, mut note) = Default::default();
+    let f = Fixture::new(async |t| {
+      page = t.page(&t.home_id.clone(), "Plan").await;
+      note = t.note(&page, "Kyoto", RelationshipToParent::Child).await;
+    })
+    .await;
+    // The page is a list page until the first change makes it spatial.
+    let result = f
+      .call(json!({"changes": [
+        {"item": link(&page), "set": {"layout": "spatial"}},
+        {"item": link(&note), "set": {"x": 4, "y": 2}},
+      ]}))
+      .await;
+    assert!(result.get("error").is_none(), "{result}");
+    assert_eq!(result["changed"][0]["undo"], json!({"item": link(&page), "set": {"layout": "list"}}));
+    assert!(result["changed"][1]["geometry"].as_str().unwrap().starts_with("@4,2 1×~"), "{result}");
+
+    let before = (stored(&f.item(&page).await), stored(&f.item(&note).await));
+    let result = f
+      .call(json!({"changes": [
+        {"item": link(&page), "set": {"title": "Renamed"}},
+        {"item": link(&note), "set": {"style": "loud"}},
+      ]}))
+      .await;
+    assert_eq!(problems(&result)[0].1, "changes[1].set.style");
+    assert_eq!((stored(&f.item(&page).await), stored(&f.item(&note).await)), before, "nothing written");
+  }
+
+  #[tokio::test]
+  async fn fields_are_checked_against_the_type() {
+    let (mut home, mut note, mut text, mut rating, mut page) = Default::default();
+    let f = Fixture::new(async |t| {
+      home = t.home_id.clone();
+      page = t.page(&home, "Trip").await;
+      note = t.note(&home, "Kyoto", RelationshipToParent::Child).await;
+      text = file(t, &home, "notes.md", "text/markdown").await;
+      rating = t
+        .add(Item::new_rating(&home, vec![], Vector { x: 0, y: 0 }, RelationshipToParent::Child, 3, RatingType::Star))
+        .await;
+    })
+    .await;
+    let found = problems(
+      &f.call(json!({"changes": [
+        {"item": link(&note), "set": {"type": "page", "title": "Kyoto"}},
+        {"item": link(&text), "set": {"text": "new"}},
+        {"item": link(&rating), "set": {"value": 9, "w": 3}},
+        {"item": link(&page), "set": {"sort": "title", "columns": []}, "clear": ["title", "endDate"]},
+      ]}))
+      .await,
+    );
+    let found = found.iter().map(|(code, path, message)| format!("{code} {path}: {message}")).collect::<Vec<_>>();
+    assert_eq!(
+      found,
+      [
+        "invalid_input changes[0].set.type: This item is a note, and \"set\" doesn't change an item's type. The conversions the UI offers are \"convertTo\": a table-layout page to a table and back, and a document page to a composite and back.",
+        "invalid_input changes[0].set.title: A note has no field \"title\". Its fields are \"type\", \"text\", \"style\", \"indent\", \"url\", \"align\", \"border\", \"copyButton\", \"icon\", \"x\", \"y\", \"w\", \"h\", \"date\", \"endDate\", \"pinned\".",
+        "invalid_input changes[1].set.text: A text item's content can't be changed. Add a new text item with the new content, and trash this one if it is no longer wanted.",
+        "invalid_input changes[2].set.value: A rating's \"value\" is a whole number from 0 to 5.",
+        "invalid_input changes[2].set.w: A rating has no field \"w\". Its fields are \"type\", \"value\", \"display\", \"x\", \"y\", \"date\", \"endDate\", \"pinned\".",
+        "invalid_input changes[3].set.columns: Changing columns isn't possible yet.",
+        "invalid_input changes[3].clear[0]: \"title\" can't be cleared: give it a new value in \"set\" instead. A page has no field to clear.",
+        "invalid_input changes[3].clear[1]: \"endDate\" can't be cleared: give it a new value in \"set\" instead. A page has no field to clear.",
+      ]
+    );
+    // A list page sorts; the toolbar's options read and restore as add gives them.
+    let result = f
+      .call(json!({"changes": [
+        {"item": link(&page), "set": {"sort": "title_desc", "color": 3}},
+        {"item": link(&note), "set": {"align": "center", "icon": "🏯"}},
+        {"item": link(&rating), "set": {"value": 5, "display": "number"}},
+      ]}))
+      .await;
+    assert!(result.get("error").is_none(), "{result}");
+    assert_eq!(result["changed"][0]["undo"]["set"], json!({"sort": "manual", "color": 0}));
+    assert_eq!(result["changed"][1]["undo"]["set"], json!({"align": "left", "icon": "auto"}));
+    assert_eq!(result["changed"][2]["undo"]["set"], json!({"value": 3, "display": "stars"}));
+    assert_eq!(f.item(&page).await.order_children_by.as_deref(), Some("value[DESC]"));
+    assert_eq!(f.item(&note).await.emoji.as_deref(), Some("🏯"));
+  }
+
+  #[tokio::test]
+  async fn dividers_links_pins_and_dates_change_where_they_apply() {
+    let (mut canvas, mut list, mut calendar, mut divider, mut target, mut other, mut link_item, mut listed, mut dated) =
+      Default::default();
+    let f = Fixture::new(async |t| {
+      let home = t.home_id.clone();
+      canvas = spatial_page(t, &home, "Canvas").await;
+      list = t.page(&home, "List").await;
+      calendar = t.page(&home, "Calendar").await;
+      let mut page = t.db.item.get(&calendar).unwrap().clone();
+      page.arrange_algorithm = Some(ArrangeAlgorithm::Calendar);
+      t.db.item.update(&page).await.unwrap();
+      divider = t
+        .add(Item::new_divider(
+          &canvas,
+          vec![],
+          Vector { x: 0, y: 0 },
+          6 * GRID_SIZE,
+          GRID_SIZE,
+          RelationshipToParent::Child,
+          DividerDirection::Horizontal,
+        ))
+        .await;
+      target = t.note(&home, "Target", RelationshipToParent::Child).await;
+      other = t.note(&home, "Other", RelationshipToParent::Child).await;
+      link_item = t.link(&canvas, &target).await;
+      listed = t.note(&list, "Listed", RelationshipToParent::Child).await;
+      // As add stores a date: at midday UTC, which the undo restores.
+      dated = t.note_with(&calendar, "Trip", |item| item.datetime = 1_767_268_800).await;
+    })
+    .await;
+    let before = [&divider, &link_item, &listed, &dated];
+    let mut stored_before = Vec::new();
+    for id in before {
+      stored_before.push(stored(&f.item(id).await));
+    }
+    let result = f
+      .call(json!({"changes": [
+        {"item": link(&divider), "set": {"direction": "vertical", "h": 9}},
+        {"item": link(&link_item), "set": {"target": link(&other)}},
+        {"item": link(&listed), "set": {"pinned": "top"}},
+        {"item": link(&dated), "set": {"date": "2026-03-01", "endDate": "2026-03-04"}},
+      ]}))
+      .await;
+    assert!(result.get("error").is_none(), "{result}");
+    assert_eq!(result["changed"][0]["undo"]["set"], json!({"direction": "horizontal", "w": 6.0}));
+    let turned = f.item(&divider).await;
+    assert_eq!((turned.spatial_width_gr, turned.spatial_height_gr), (Some(GRID_SIZE), Some(9 * GRID_SIZE)));
+    assert_eq!(f.item(&link_item).await.link_to.as_ref(), Some(&other));
+    assert_eq!(f.item(&listed).await.pinned_to, Some(PinnedTo::Top));
+    assert!(f.item(&dated).await.end_datetime.is_some());
+    f.undo(&result).await;
+    for (id, before) in [&divider, &link_item, &listed, &dated].into_iter().zip(stored_before) {
+      assert_eq!(stored(&f.item(id).await), before);
+    }
+
+    let found = problems(
+      &f.call(json!({"changes": [
+        {"item": link(&divider), "set": {"w": 3}},
+        {"item": link(&link_item), "set": {"target": link(&link_item)}},
+        {"item": link(&dated), "set": {"pinned": "top", "endDate": "2020-01-01"}},
+        {"item": link(&listed), "set": {"date": "2026-01-01"}},
+      ]}))
+      .await,
+    );
+    let found = found.iter().map(|(_, path, message)| format!("{path}: {message}")).collect::<Vec<_>>();
+    assert_eq!(
+      found,
+      [
+        "changes[1].set.target: A link can't show a link. Use the item the other link shows.",
+        "changes[2].set.endDate: \"endDate\" is the last day, so it can't be before \"date\".",
+        "changes[2].set.pinned: \"pinned\" is for items in a list page: its top or bottom band.",
+        "changes[3].set.date: \"date\" is only for items on a calendar page, and this item isn't on one.",
+      ]
+    );
+  }
+
+  #[tokio::test]
+  async fn only_what_the_chat_may_write_can_be_changed() {
+    let (mut attached_page, mut inner, mut deep_note, mut on_page, mut elsewhere, mut trashed, mut queries, mut dock) =
+      Default::default();
+    let mut scope = None;
+    let f = Fixture::new(async |t| {
+      let home = t.home_id.clone();
+      attached_page = t.page(&home, "Attached").await;
+      on_page = t.note(&attached_page, "On it", RelationshipToParent::Child).await;
+      inner = t.page(&attached_page, "Inner").await;
+      deep_note = t.note(&inner, "Deep", RelationshipToParent::Child).await;
+      elsewhere = t.note(&home, "Elsewhere", RelationshipToParent::Child).await;
+      trashed = t.note(&t.trash_id.clone(), "Old", RelationshipToParent::Child).await;
+      queries = t.db.user.get(&t.user_id).unwrap().queries_page_id.clone();
+      dock = t.dock_id.clone();
+      let unrelated = t.page(&home, "Unrelated").await;
+      scope = Some(t.scope_hiding(&[&unrelated], &[]).await);
+    })
+    .await;
+    let result = f
+      .call(json!({"changes": [
+        {"item": link(&trashed), "set": {"text": "x"}},
+        {"item": link(&queries), "set": {"title": "x"}},
+        {"item": link(&dock), "set": {"title": "x"}},
+        {"item": "infumap://0123456789abcdef0123456789abcdef", "set": {"text": "x"}},
+      ]}))
+      .await;
+    let found = problems(&result).into_iter().map(|(code, path, _)| format!("{code} {path}")).collect::<Vec<_>>();
+    assert_eq!(
+      found,
+      [
+        "invalid_input changes[0].item",
+        "protected changes[1].item",
+        "protected changes[2].item",
+        "not_found changes[3].item"
+      ]
+    );
+
+    // In a chat limited to a collection, the attached page's own items can be changed, but not the pages in it.
+    let attached = HashSet::from([attached_page.clone()]);
+    let change = |id: &Uid| json!({"changes": [{"item": link(id), "set": {"text": "Changed"}}]});
+    let result = f.call_with(scope.as_ref(), &attached, change(&on_page)).await;
+    assert!(result.get("error").is_none(), "{result}");
+    let found = problems(&f.call_with(scope.as_ref(), &attached, change(&deep_note)).await);
+    assert_eq!(found[0].0, "outside_scope");
+    assert!(found[0].2.contains(&format!("[Inner]({}) isn't attached", link(&inner))), "{found:?}");
+    let found = problems(&f.call_with(scope.as_ref(), &attached, change(&elsewhere)).await);
+    assert_eq!(found[0].0, "outside_scope");
+    assert!(found[0].2.starts_with("This item is outside this chat's scope"), "{found:?}");
+  }
+
+  #[tokio::test]
+  async fn open_views_are_sent_the_changes() {
+    let (mut page, mut note) = Default::default();
+    let f = Fixture::new(async |t| {
+      page = t.page(&t.home_id.clone(), "Trip").await;
+      note = t.note(&page, "Kyoto", RelationshipToParent::Child).await;
+      t.db.container_sync.mark_client_access(&t.user_id, &page);
+    })
+    .await;
+    let (epoch, version) = {
+      let db = f.db.lock().await;
+      (db.container_sync.epoch_for_user(&f.user_id), db.container_sync.version_for_container(&f.user_id, &page))
+    };
+    f.call(json!({"changes": [{"item": link(&note), "set": {"text": "Gion"}}]})).await;
+    let mut db = f.db.lock().await;
+    match db.container_sync.sync_lookup(&f.user_id, &page, Some(epoch), Some(version)) {
+      ContainerSyncLookup::Delta { delta, .. } => {
+        let upserts = delta.child_upserts();
+        assert_eq!(upserts.len(), 1);
+        assert_eq!(upserts[0]["title"], "Gion");
+      }
+      _ => panic!("no delta recorded"),
+    }
+  }
+}

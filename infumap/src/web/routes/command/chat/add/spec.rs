@@ -27,8 +27,8 @@ use time::Date;
 
 pub use super::super::fields::{ColumnSpec, NoteStyle, Problem, ProblemCode, Sort};
 use super::super::fields::{
-  Fields, LAYOUTS, MAX_SIZE_BL, RATING_DISPLAYS, Report, STYLES, Setting, SettingValue, block_markdown, capitalized,
-  columns, describe, layout_without_sort, settings, sort, title,
+  Fields, LAYOUTS, MAX_INDENT, MAX_SIZE_BL, NOTE_INDENT_SHIFT, RATING_DISPLAYS, Report, STYLES, Setting, SettingValue,
+  block_markdown, capitalized, columns, describe, layout_without_sort, settings, sort, title,
 };
 use crate::util::mime::mime_type_from_title_extension;
 
@@ -41,9 +41,6 @@ const MAX_ATTACHMENT_INDEX: i64 = 1000;
 /// The most text one text item may hold, and one call, in bytes of UTF-8.
 pub const MAX_TEXT_BYTES: usize = 256 * 1024;
 pub const MAX_CALL_TEXT_BYTES: usize = 2 * 1024 * 1024;
-/// A note's indent level, as the client's NOTE_INDENT_MAX_LEVEL.
-const MAX_INDENT: i64 = 3;
-const INDENT_SHIFT: i64 = 13;
 
 #[derive(Debug)]
 pub struct AddCall {
@@ -164,7 +161,7 @@ pub struct NoteSpec {
 
 impl NoteSpec {
   pub fn flags(&self) -> NoteFlags {
-    let indent = NoteFlags::from_bits_truncate(self.indent << INDENT_SHIFT);
+    let indent = NoteFlags::from_bits_truncate(self.indent << NOTE_INDENT_SHIFT);
     self.style.flags() | indent
   }
 }

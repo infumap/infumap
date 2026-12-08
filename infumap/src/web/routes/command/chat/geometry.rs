@@ -28,7 +28,7 @@
 //! 69: between the two at every width, and nearer the wider font. A height estimated too tall costs some unused
 //! space; one too short makes items overlap.
 
-use infusdk::item::{CompositeFlags, Item, ItemIconMode, ItemType, NoteFlags};
+use infusdk::item::{ArrangeAlgorithm, CompositeFlags, Item, ItemIconMode, ItemType, NoteFlags};
 use infusdk::util::geometry::GRID_SIZE;
 
 /// LINE_HEIGHT_PX: a block is one line of body text high and this many pixels square at natural size.
@@ -231,6 +231,45 @@ fn blocks(gr: i64) -> f64 {
 fn round_up_to_half_block(bl: f64) -> f64 {
   // Text measured at a whole number of lines can come out a hair over, from floating point.
   (bl * 2.0 - 1e-9).ceil() / 2.0
+}
+
+/// An item's box on a spatial page, in blocks, where its height is known or estimated.
+pub struct Rect {
+  pub x: f64,
+  pub y: f64,
+  pub w: f64,
+  pub h: f64,
+  pub estimated: bool,
+}
+
+impl Rect {
+  pub fn of(placement: &Item, content: Option<&Item>, members: &[Option<&Item>]) -> Option<Rect> {
+    let position = placement.spatial_position_gr.as_ref()?;
+    // A rating is drawn a block square, whatever width it was given.
+    let w = match content {
+      Some(content) if content.item_type == ItemType::Rating => 1.0,
+      _ => blocks(placement.spatial_width_gr.unwrap_or(0)),
+    };
+    let (h, estimated) = match spatial_height_bl(placement, content, members) {
+      Height::Known(h) => (h, false),
+      Height::Estimated(h) => (h, true),
+      Height::Unknown => return None,
+    };
+    Some(Rect { x: blocks(position.x), y: blocks(position.y), w, h, estimated })
+  }
+
+  pub fn overlaps(&self, other: &Rect) -> bool {
+    self.x < other.x + other.w && other.x < self.x + self.w && self.y < other.y + other.h && other.y < self.y + self.h
+  }
+}
+
+pub fn is_spatial_page(item: &Item) -> bool {
+  item.item_type == ItemType::Page && item.arrange_algorithm == Some(ArrangeAlgorithm::SpatialStretch)
+}
+
+/// Blocks to grid units.
+pub fn gr(blocks: f64) -> i64 {
+  (blocks * GRID_SIZE as f64).round() as i64
 }
 
 #[cfg(test)]

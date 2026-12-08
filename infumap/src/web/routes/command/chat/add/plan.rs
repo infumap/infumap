@@ -18,7 +18,7 @@
 //! place of, and the result for the model. Nothing is written here. Every check that depends on a destination is
 //! made here: whether the chat may add there, and whether the call places items the way the destination orders them.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 
 use infusdk::item::{
   ArrangeAlgorithm, DividerDirection, Item, ItemType, NoteFlags, NoteUrl, PinnedTo, RelationshipToParent, TableColumn,
@@ -27,7 +27,6 @@ use infusdk::item::{
 use infusdk::util::geometry::{GRID_SIZE, Vector};
 use infusdk::util::uid::Uid;
 use serde_json::{Value, json};
-use time::Date;
 
 use super::spec::{AddCall, Addition, ColumnSpec, Destination, Place, Problem, ProblemCode, Spec, SpecKind};
 use crate::ai::search_eligibility::is_in_trash;
@@ -36,10 +35,13 @@ use crate::util::ordering::{compare_orderings, new_ordering_within};
 use crate::web::routes::command::chat::container_fragments::{
   Access, children_order, is_tabular, item_link, spatial_prefix,
 };
-use crate::web::routes::command::chat::geometry::{Height, spatial_height_bl};
+use crate::web::routes::command::chat::fields::{has_pinned_bands, midday};
+use crate::web::routes::command::chat::geometry::{Rect, gr, is_spatial_page};
+pub use crate::web::routes::command::chat::grant::Grant;
+use crate::web::routes::command::chat::grant::{ancestry, reach};
 use crate::web::routes::command::chat::markdown::note_inline_text;
 use crate::web::routes::command::chat::scope_name;
-use crate::web::routes::command::scope::{ResolvedScope, readable, resolve_content};
+use crate::web::routes::command::scope::{readable, resolve_content};
 
 // The client's defaults for new items (the `create` functions in web/src/items), in blocks. A composite takes a note's
 // width: the UI only makes one by wrapping an item, and gives it that item's width. The bare constructor's 4 is never
@@ -62,21 +64,6 @@ const PAGE_JUSTIFIED_ROW_ASPECT: f64 = 7.0;
 const PAGE_CALENDAR_DAY_ROW_HEIGHT_BL: f64 = 1.0;
 /// The client sorts a new page's children by title, and keeps a new table's in the order given.
 const PAGE_DEFAULT_ORDER: &str = "value[ASC]";
-/// Calendar dates are stored at midday UTC. The read tools format dates in UTC and the client in local time, and
-/// midday falls on the same date in both for every offset from UTC−11 to UTC+11.
-const CALENDAR_SECONDS_INTO_DAY: i64 = 12 * 60 * 60;
-const MAX_ANCESTORS: usize = 64;
-
-/// Where the chat may add: the user's items in the chat's scope, and items on what the user attached to a message in
-/// this chat (see `Planner::writable`). A chat started from the chat panel has the page the user is on attached, often
-/// outside a collection scope; adding to a table on that page is as natural as adding to the page.
-///
-/// This merges read and write authority, which a real feature must not do. It is the experiment's rule.
-pub struct Grant<'a> {
-  pub user_id: &'a str,
-  pub scope: Option<&'a ResolvedScope>,
-  pub attached: &'a HashSet<Uid>,
-}
 
 #[derive(Debug)]
 pub struct AddPlan {
@@ -319,7 +306,7 @@ impl<'a> Planner<'a, '_> {
       return None;
     };
     if write && !self.writable(content) && self.visible(content) {
-      let page = self.reach(content).last().map_or_else(|| item_link(content), |page| item_link(page));
+      let page = reach(self.db, content).last().map_or_else(|| item_link(content), |page| item_link(page));
       self.problem(
         ProblemCode::OutsideScope,
         path,
@@ -353,51 +340,17 @@ impl<'a> Planner<'a, '_> {
     Some((item, content))
   }
 
-  fn in_scope(&self, item: &Item) -> bool {
-    self.grant.scope.is_none_or(|scope| scope.contains(self.db, item))
+  fn visible(&self, item: &Item) -> bool {
+    self.grant.visible(self.db, item)
   }
 
-  /// Whether the chat may see `item`, to name it as a link's target or an anchor: in the scope, or the user attached
-  /// it or something it is in.
-  fn visible(&self, item: &'a Item) -> bool {
-    self.in_scope(item) || self.ancestry(item).iter().any(|ancestor| self.grant.attached.contains(&ancestor.id))
-  }
-
-  /// Whether the chat may change `item`, as by adding to it: in the scope, or on what the user attached, which is the
-  /// attached item and what is in or attached to it up to the nearest page. So attaching a page lets the chat add to
-  /// its own items, tables, rows, cells, composites and attachments, but not to the pages inside it, which the user
-  /// may never have looked at: from the chat panel on Home, anything below would be almost the whole workspace.
-  fn writable(&self, item: &'a Item) -> bool {
-    self.in_scope(item) || self.reach(item).iter().any(|holder| self.grant.attached.contains(&holder.id))
-  }
-
-  /// The item and what holds it, up to and including the nearest page: itself, if it is a page.
-  fn reach(&self, item: &'a Item) -> Vec<&'a Item> {
-    let mut chain = self.ancestry(item);
-    if let Some(page) = chain.iter().position(|holder| holder.item_type == ItemType::Page) {
-      chain.truncate(page + 1);
-    }
-    chain
-  }
-
-  /// The item and what it is in or attached to, up to its root page.
-  fn ancestry(&self, item: &'a Item) -> Vec<&'a Item> {
-    let mut chain = vec![item];
-    let mut seen = HashSet::from([&item.id]);
-    let mut current = item;
-    while let Some(parent) = current.parent_id.as_ref().and_then(|id| self.db.item.get(id).ok()) {
-      if !seen.insert(&parent.id) || chain.len() > MAX_ANCESTORS {
-        break;
-      }
-      chain.push(parent);
-      current = parent;
-    }
-    chain
+  fn writable(&self, item: &Item) -> bool {
+    self.grant.writable(self.db, item)
   }
 
   /// The client gives the Queries page and everything in it capabilities that forbid edits, so nothing is added there.
   fn in_queries(&mut self, item: &'a Item, path: &str) -> bool {
-    let inside = self.ancestry(item).iter().any(|ancestor| ancestor.id == self.queries_page_id);
+    let inside = ancestry(self.db, item).iter().any(|ancestor| ancestor.id == self.queries_page_id);
     if inside {
       self.invalid(
         path,
@@ -1178,60 +1131,9 @@ impl<'a> Planner<'a, '_> {
   }
 }
 
-/// An item's box on a spatial page, in blocks, where its height is known or estimated.
-struct Rect {
-  x: f64,
-  y: f64,
-  w: f64,
-  h: f64,
-  estimated: bool,
-}
-
-impl Rect {
-  fn of(placement: &Item, content: Option<&Item>, members: &[Option<&Item>]) -> Option<Rect> {
-    let blocks = |gr: i64| gr as f64 / GRID_SIZE as f64;
-    let position = placement.spatial_position_gr.as_ref()?;
-    // A rating is drawn a block square, whatever width it was given.
-    let w = match content {
-      Some(content) if content.item_type == ItemType::Rating => 1.0,
-      _ => blocks(placement.spatial_width_gr.unwrap_or(0)),
-    };
-    let (h, estimated) = match spatial_height_bl(placement, content, members) {
-      Height::Known(h) => (h, false),
-      Height::Estimated(h) => (h, true),
-      Height::Unknown => return None,
-    };
-    Some(Rect { x: blocks(position.x), y: blocks(position.y), w, h, estimated })
-  }
-
-  fn overlaps(&self, other: &Rect) -> bool {
-    self.x < other.x + other.w && other.x < self.x + self.w && self.y < other.y + other.h && other.y < self.y + self.h
-  }
-}
-
-/// A list page keeps pinned bands at its top and bottom; the dock, a list page too, doesn't.
-fn has_pinned_bands(container: &Item, dock_page_id: &Uid) -> bool {
-  container.item_type == ItemType::Page
-    && container.arrange_algorithm == Some(ArrangeAlgorithm::List)
-    && container.id != *dock_page_id
-}
-
-fn is_spatial_page(item: &Item) -> bool {
-  item.item_type == ItemType::Page && item.arrange_algorithm == Some(ArrangeAlgorithm::SpatialStretch)
-}
-
 fn visible_columns(table: &Item) -> usize {
   let columns = table.table_columns.as_ref().map_or(1, Vec::len);
   table.number_of_visible_columns.map_or(columns, |count| count.max(1) as usize).min(columns.max(1))
-}
-
-/// Blocks to grid units.
-fn gr(blocks: f64) -> i64 {
-  (blocks * GRID_SIZE as f64).round() as i64
-}
-
-fn midday(date: Date) -> i64 {
-  date.midnight().assume_utc().unix_timestamp() + CALENDAR_SECONDS_INTO_DAY
 }
 
 /// Columns as stored. Widths not given share what the given ones leave of `total_gr`, a table's width, or are a new
@@ -1278,8 +1180,10 @@ mod tests {
   use super::super::spec::parse_call;
   use super::*;
   use crate::web::routes::command::chat::container_fragments::readable_children_in_display_order;
+  use crate::web::routes::command::scope::ResolvedScope;
   use crate::web::routes::command::scope::test_db::TestDb;
   use infusdk::web::WebApiJsonSerializable;
+  use std::collections::HashSet;
 
   fn link(id: &Uid) -> String {
     format!("infumap://{id}")

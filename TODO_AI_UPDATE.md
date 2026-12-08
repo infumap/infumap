@@ -401,7 +401,22 @@ explanation and the tests. Code goes in `chat/update/` (`mod.rs`, `spec.rs`, `pl
    limit). Planning: resolution, authorization, a working copy so later changes see earlier ones, each field's
    checks against the item's type and place (`x`/`y`/`w`/`h` on spatial pages, dates on calendar pages), `undo`,
    `geometry` and warnings, `unchanged`. Writing: under one lock, with update-item's sync deltas and its indexing
-   for changed titles. Tested at the tool level.
+   for changed titles. Tested at the tool level. Done 2026-12-08, in `chat/update/`, with `run` not yet called
+   outside tests:
+   - Shared now: `chat/grant.rs` (Grant, `writable`, `visible`, `reach`, `ancestry`, moved out of add's planner);
+     `item_ops::write_item_update` and `UpdateFollowUp` (update-item's write, deltas and indexing, split out so the
+     command and the tool run the same code); `Rect`, `gr` and `is_spatial_page` in `geometry.rs`; `midday` and
+     `has_pinned_bands` in `fields.rs`, which also gained `Protected` and `Unchanged`, `NoteStyle::of`, `Sort::of`
+     and `SettingValue::to_json` for undo values.
+   - `columns` in `set` is refused ("isn't possible yet") until step 9, since a column change moves cells.
+     `moveTo`, `trash` and `convertTo` are refused the same way.
+   - `clear` takes a note's `url` and `h`, a composite's `title`, and `endDate` on a calendar page. Clearing `h`
+     removes the stored height with the flag, so the undo of setting it is exact.
+   - The dock and everything in Queries are `protected`; the home page's fields can change.
+   - Undo limits, each said in a warning or here: a date comes back at midday UTC of its day, not its old time; a
+     toolbar option with no stored value (the client's default) can't be restored; a note's old text is escaped
+     where it has no marks or links, and a note with both marks and literal `*` or `[` gets a warning.
+   - Changed items get a new `lastModifiedDate`, as a client update stamps one.
 6. **Read change 3, `"fields": true`:** written from the shared table in reverse. A test reads items of every type
    and sends each back unchanged: no problems, and every field equal.
 7. **Chat wiring.** `infumap_update` offered with `infumap_write`, relabelled "Write to Infumap"; the system prompt

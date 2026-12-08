@@ -1420,7 +1420,7 @@ impl DocumentListColumns {
 /// A note's text with its bold and italic marks and its links as Markdown. Offsets are JavaScript UTF-16 indices.
 /// Marks are trimmed of the whitespace at their ends, since `**bold **` is not bold in CommonMark. Bold is opened
 /// outside italic, and both are closed and reopened where a link starts or ends, so they nest properly.
-fn note_markdown_with_marks(note: &Item) -> String {
+pub(super) fn note_markdown_with_marks(note: &Item) -> String {
   let text = note.title.as_deref().unwrap_or("");
   let marks = note.inline_marks.as_deref().unwrap_or(&[]);
   if marks.is_empty() {

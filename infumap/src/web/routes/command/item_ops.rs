@@ -755,29 +755,45 @@ async fn update_item(
     validate_link_target_for_item(&db, &item)?;
   }
 
-  let was_trashed = is_in_trash(&db, &old_item);
-  db.item.update(&item).await?;
-  let trashed = is_in_trash(&db, &item);
-  let trash_transition_items = if was_trashed != trashed { search_subtree_items(&db, &item)? } else { Vec::new() };
   let mut deltas_by_container = HashMap::new();
-  let snapshot_required_container_ids = HashSet::new();
+  let follow_up = write_item_update(&mut db, &old_item, &item, &mut deltas_by_container).await?;
+  let sync_ack = flush_container_sync_changes(&mut db, &item.owner_id, deltas_by_container, HashSet::new());
+  debug!("Executed 'update-item' command for item '{}'.", item.id);
+  drop(db);
+  follow_up.queue();
 
-  let old_child_container_id = maybe_container_id_for_child_item(&old_item);
-  let new_child_container_id = maybe_container_id_for_child_item(&item);
+  json_with_sync_ack(sync_ack, None)
+}
+
+/// Writes an update to an item that has passed the update-item command's checks, and records in `deltas_by_container`
+/// the changes open views are to be sent. What is left to do once the lock is released is returned.
+pub(crate) async fn write_item_update(
+  db: &mut MutexGuard<'_, Db>,
+  old_item: &Item,
+  item: &Item,
+  deltas_by_container: &mut HashMap<Uid, ContainerSyncDelta>,
+) -> InfuResult<UpdateFollowUp> {
+  let was_trashed = is_in_trash(db, old_item);
+  db.item.update(item).await?;
+  let trashed = is_in_trash(db, item);
+  let trash_transition_items = if was_trashed != trashed { search_subtree_items(db, item)? } else { Vec::new() };
+
+  let old_child_container_id = maybe_container_id_for_child_item(old_item);
+  let new_child_container_id = maybe_container_id_for_child_item(item);
 
   if let Some(old_container_id) = old_child_container_id.clone() {
     if new_child_container_id.as_ref() == Some(&old_container_id) {
-      merge_container_delta(&mut deltas_by_container, &old_container_id, build_child_upsert_delta(&db, &item)?);
+      merge_container_delta(deltas_by_container, &old_container_id, build_child_upsert_delta(db, item)?);
     } else {
       let mut delta = ContainerSyncDelta::default();
       delta.add_child_delete(&old_item.id);
-      merge_container_delta(&mut deltas_by_container, &old_container_id, delta);
+      merge_container_delta(deltas_by_container, &old_container_id, delta);
     }
   }
 
   if let Some(new_container_id) = new_child_container_id.clone() {
     if old_child_container_id.as_ref() != Some(&new_container_id) {
-      merge_container_delta(&mut deltas_by_container, &new_container_id, build_child_upsert_delta(&db, &item)?);
+      merge_container_delta(deltas_by_container, &new_container_id, build_child_upsert_delta(db, item)?);
     }
   }
 
@@ -787,80 +803,105 @@ async fn update_item(
     if item.relationship_to_parent == RelationshipToParent::Attachment { item.parent_id.clone() } else { None };
 
   for attachment_parent_id in [old_attachment_parent_id, new_attachment_parent_id].into_iter().flatten() {
-    if let Some(container_id) = maybe_container_id_for_attachment_parent(&db, &attachment_parent_id)? {
+    if let Some(container_id) = maybe_container_id_for_attachment_parent(db, &attachment_parent_id)? {
       let mut delta = ContainerSyncDelta::default();
-      add_attachment_snapshot_delta_for_parent(&db, &mut delta, &attachment_parent_id)?;
-      merge_container_delta(&mut deltas_by_container, &container_id, delta);
+      add_attachment_snapshot_delta_for_parent(db, &mut delta, &attachment_parent_id)?;
+      merge_container_delta(deltas_by_container, &container_id, delta);
     }
   }
 
-  let sync_ack =
-    flush_container_sync_changes(&mut db, &item.owner_id, deltas_by_container, snapshot_required_container_ids);
-
-  let owner_id = item.owner_id.clone();
   let old_title_parent_id = old_item.parent_id.clone().filter(|parent_id| item.parent_id.as_ref() != Some(parent_id));
   let image_fragment_context_dependents =
-    image_fragment_context_dependents_for_parent_title_change(&db, &old_item, &item)?
+    image_fragment_context_dependents_for_parent_title_change(db, old_item, item)?
       .into_iter()
-      .filter(|dependent| !is_in_trash(&db, dependent))
+      .filter(|dependent| !is_in_trash(db, dependent))
       .collect::<Vec<_>>();
-  debug!("Executed 'update-item' command for item '{}'.", item.id);
-  drop(db);
-  // Deliberate trade-off: most updates (moving, resizing, restyling) change
-  // nothing search depends on, so only queue work when a search input changed.
-  // Title fragments use the title, type, parent context and attachments; image
-  // fragments also use the title and parent context; document fragments use
-  // only their local text and kind.
-  let title_inputs_changed = old_item.title != item.title
-    || old_item.item_type != item.item_type
-    || old_item.parent_id != item.parent_id
-    || old_item.relationship_to_parent != item.relationship_to_parent;
-  let mime_type_changed = old_item.mime_type != item.mime_type;
-  if title_inputs_changed && !trashed && trash_transition_items.is_empty() {
-    enqueue_item_title_index_update(&owner_id, &item.id);
-  }
-  if let Some(parent_id) = old_title_parent_id {
-    enqueue_item_title_index_update(&owner_id, &parent_id);
-  }
-  // A container move changes search eligibility for its whole containment tree. Keep artifacts so a rare
-  // restoration can reuse extraction output; merely skipping indexing would leave old entries searchable.
-  for affected in &trash_transition_items {
-    if trashed {
-      dequeue_image_background_pipeline_item_if_active(&affected.id);
-      dequeue_pdf_item_if_active(&affected.id);
-      dequeue_document_fragment_item_if_active(&affected.id);
-      enqueue_item_search_index_removal(&affected.owner_id, &affected.id);
-    } else {
-      enqueue_item_title_index_update(&affected.owner_id, &affected.id);
-      if should_tag_image_item(affected) {
-        // Image fragments must first refresh their parent context, even when extraction is cached.
-        enqueue_image_background_pipeline_item_if_active(affected);
-      } else if SearchContentKind::from_item(affected).is_some() {
-        enqueue_pdf_item_if_active(affected);
-        enqueue_document_fragment_item_if_active(affected);
-        enqueue_fragment_lexical_index_update(&affected.owner_id, &affected.id);
+  Ok(UpdateFollowUp {
+    old_item: old_item.clone(),
+    item: item.clone(),
+    trashed,
+    trash_transition_items,
+    old_title_parent_id,
+    image_fragment_context_dependents,
+  })
+}
+
+/// The search indexing and background work an item update leaves, queued once the database lock is released: the
+/// indexers take it themselves.
+pub(crate) struct UpdateFollowUp {
+  old_item: Item,
+  item: Item,
+  trashed: bool,
+  trash_transition_items: Vec<Item>,
+  old_title_parent_id: Option<Uid>,
+  image_fragment_context_dependents: Vec<Item>,
+}
+
+impl UpdateFollowUp {
+  pub(crate) fn queue(self) {
+    let UpdateFollowUp {
+      old_item,
+      item,
+      trashed,
+      trash_transition_items,
+      old_title_parent_id,
+      image_fragment_context_dependents,
+    } = self;
+    let owner_id = item.owner_id.clone();
+    // Deliberate trade-off: most updates (moving, resizing, restyling) change
+    // nothing search depends on, so only queue work when a search input changed.
+    // Title fragments use the title, type, parent context and attachments; image
+    // fragments also use the title and parent context; document fragments use
+    // only their local text and kind.
+    let title_inputs_changed = old_item.title != item.title
+      || old_item.item_type != item.item_type
+      || old_item.parent_id != item.parent_id
+      || old_item.relationship_to_parent != item.relationship_to_parent;
+    let mime_type_changed = old_item.mime_type != item.mime_type;
+    if title_inputs_changed && !trashed && trash_transition_items.is_empty() {
+      enqueue_item_title_index_update(&owner_id, &item.id);
+    }
+    if let Some(parent_id) = old_title_parent_id {
+      enqueue_item_title_index_update(&owner_id, &parent_id);
+    }
+    // A container move changes search eligibility for its whole containment tree. Keep artifacts so a rare
+    // restoration can reuse extraction output; merely skipping indexing would leave old entries searchable.
+    for affected in &trash_transition_items {
+      if trashed {
+        dequeue_image_background_pipeline_item_if_active(&affected.id);
+        dequeue_pdf_item_if_active(&affected.id);
+        dequeue_document_fragment_item_if_active(&affected.id);
+        enqueue_item_search_index_removal(&affected.owner_id, &affected.id);
+      } else {
+        enqueue_item_title_index_update(&affected.owner_id, &affected.id);
+        if should_tag_image_item(affected) {
+          // Image fragments must first refresh their parent context, even when extraction is cached.
+          enqueue_image_background_pipeline_item_if_active(affected);
+        } else if SearchContentKind::from_item(affected).is_some() {
+          enqueue_pdf_item_if_active(affected);
+          enqueue_document_fragment_item_if_active(affected);
+          enqueue_fragment_lexical_index_update(&affected.owner_id, &affected.id);
+        }
       }
     }
-  }
-  if !trashed && trash_transition_items.is_empty() && should_tag_image_item(&item) {
-    if title_inputs_changed || mime_type_changed || !should_tag_image_item(&old_item) {
-      enqueue_image_background_pipeline_item_if_active(&item);
+    if !trashed && trash_transition_items.is_empty() && should_tag_image_item(&item) {
+      if title_inputs_changed || mime_type_changed || !should_tag_image_item(&old_item) {
+        enqueue_image_background_pipeline_item_if_active(&item);
+      }
+    } else if !should_tag_image_item(&item) && should_tag_image_item(&old_item) {
+      dequeue_image_background_pipeline_item_if_active(&old_item.id);
     }
-  } else if !should_tag_image_item(&item) && should_tag_image_item(&old_item) {
-    dequeue_image_background_pipeline_item_if_active(&old_item.id);
+    for dependent in image_fragment_context_dependents {
+      enqueue_image_background_pipeline_item_if_active(&dependent);
+    }
+    if !trashed
+      && trash_transition_items.is_empty()
+      && should_fragment_document_item(&item)
+      && (mime_type_changed || !should_fragment_document_item(&old_item))
+    {
+      enqueue_document_fragment_item_if_active(&item);
+    }
   }
-  for dependent in image_fragment_context_dependents {
-    enqueue_image_background_pipeline_item_if_active(&dependent);
-  }
-  if !trashed
-    && trash_transition_items.is_empty()
-    && should_fragment_document_item(&item)
-    && (mime_type_changed || !should_fragment_document_item(&old_item))
-  {
-    enqueue_document_fragment_item_if_active(&item);
-  }
-
-  json_with_sync_ack(sync_ack, None)
 }
 
 fn search_subtree_items(db: &Db, root: &Item) -> InfuResult<Vec<Item>> {

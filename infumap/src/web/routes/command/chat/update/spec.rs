@@ -1,0 +1,287 @@
+// Copyright (C) The Infumap Authors
+// This file is part of Infumap.
+//
+// This program is free software: you can redistribute it and/or modify
+// it under the terms of the GNU Affero General Public License as
+// published by the Free Software Foundation, either version 3 of the
+// License, or (at your option) any later version.
+//
+// This program is distributed in the hope that it will be useful,
+// but WITHOUT ANY WARRANTY; without even the implied warranty of
+// MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+// GNU Affero General Public License for more details.
+//
+// You should have received a copy of the GNU Affero General Public License
+// along with this program.  If not, see <https://www.gnu.org/licenses/>.
+
+//! An `infumap_update` call read into changes, with the checks that need no database: the shape of each change, a
+//! field given beside `set` rather than in it, one change per item, a change that changes nothing, and the limit. The
+//! fields in `set` and `clear` are checked when the item, and so its type and place, is known.
+
+use std::collections::HashMap;
+
+use infusdk::util::uid::Uid;
+use serde_json::{Map, Value};
+
+use super::super::fields::{Fields, Problem, ProblemCode, Report, SETTINGS, describe};
+
+/// The most changes one call may make.
+pub const MAX_CHANGES: usize = 500;
+
+/// The fields `set` takes for some item type, other than the toolbar options, which `SETTINGS` names.
+const FIELDS: &[&str] = &[
+  "type", "title", "text", "style", "indent", "url", "layout", "sort", "columns", "value", "display", "target", "x",
+  "y", "w", "h", "date", "endDate", "pinned",
+];
+
+/// The actions a change takes besides `set` and `clear`, which aren't available yet.
+const LATER: &[(&str, &str)] = &[
+  ("moveTo", "Moving items isn't possible yet."),
+  ("trash", "Trashing items isn't possible yet."),
+  ("convertTo", "Converting items isn't possible yet."),
+];
+
+#[derive(Debug)]
+pub struct UpdateCall {
+  pub changes: Vec<Change>,
+}
+
+#[derive(Debug)]
+pub struct Change {
+  /// `changes[0]`.
+  pub path: String,
+  pub item: Uid,
+  /// The fields to set, read once the item's type is known. Nulls are left out, as in add.
+  pub set: Map<String, Value>,
+  /// The fields to clear, each with its path.
+  pub clear: Vec<(String, String)>,
+}
+
+/// Reads a call's arguments. Every problem is reported, each at its path; with any, nothing is to be changed.
+pub fn parse_call(arguments: &Value) -> Result<UpdateCall, Vec<Problem>> {
+  let mut reader = Reader::default();
+  let call = reader.call(arguments);
+  match call {
+    Some(call) if reader.problems.is_empty() => Ok(call),
+    _ => Err(reader.problems),
+  }
+}
+
+#[derive(Default)]
+struct Reader {
+  problems: Vec<Problem>,
+}
+
+impl Report for Reader {
+  fn report(&mut self, problem: Problem) {
+    self.problems.push(problem);
+  }
+}
+
+impl Reader {
+  fn problem(&mut self, code: ProblemCode, path: &str, message: impl Into<String>) {
+    self.problems.push(Problem { code, path: path.to_owned(), message: message.into() });
+  }
+
+  fn call(&mut self, arguments: &Value) -> Option<UpdateCall> {
+    let mut fields = Fields::arguments(arguments, "{\"changes\": […]}", self)?;
+    let values = fields.array("changes", true, self);
+    fields.finish(self);
+    let values = values?;
+    if values.is_empty() {
+      self.problem(ProblemCode::InvalidInput, "changes", "\"changes\" is empty: give at least one change.");
+      return None;
+    }
+    if values.len() > MAX_CHANGES {
+      self.problem(
+        ProblemCode::Limit,
+        "changes",
+        format!(
+          "A call can make at most {MAX_CHANGES} changes; this one has {}. Split the work over several calls.",
+          values.len()
+        ),
+      );
+      return None;
+    }
+    let mut changes = Vec::new();
+    let mut first_change_of = HashMap::<Uid, String>::new();
+    for (index, value) in values.iter().enumerate() {
+      let path = format!("changes[{index}]");
+      let Some(change) = self.change(value, &path) else { continue };
+      match first_change_of.get(&change.item) {
+        Some(first) => self.problem(
+          ProblemCode::InvalidInput,
+          &format!("{path}.item"),
+          format!("{first} changes this item too. Give one change per item, with everything that changes in it."),
+        ),
+        None => {
+          first_change_of.insert(change.item.clone(), path.clone());
+        }
+      }
+      changes.push(change);
+    }
+    Some(UpdateCall { changes })
+  }
+
+  fn change(&mut self, value: &Value, path: &str) -> Option<Change> {
+    let mut fields = Fields::of(value, path, "A change", self)?;
+    let item = fields.link("item", true, self);
+    let set = match fields.value("set") {
+      None => Map::new(),
+      Some(Value::Object(set)) => {
+        set.iter().filter(|(_, value)| !value.is_null()).map(|(k, v)| (k.clone(), v.clone())).collect()
+      }
+      Some(other) => {
+        self.problem(
+          ProblemCode::InvalidInput,
+          &fields.path("set"),
+          format!("\"set\" is an object of the fields to change and their new values, not {}.", describe(other)),
+        );
+        Map::new()
+      }
+    };
+    let clear = match fields.value("clear") {
+      None => Vec::new(),
+      Some(Value::Array(names)) => {
+        let mut clear = Vec::new();
+        for (index, name) in names.iter().enumerate() {
+          let name_path = format!("{}[{index}]", fields.path("clear"));
+          match name {
+            Value::String(name) => clear.push((name.clone(), name_path)),
+            other => self.problem(
+              ProblemCode::InvalidInput,
+              &name_path,
+              format!("\"clear\" lists field names, as strings; this is {}.", describe(other)),
+            ),
+          }
+        }
+        clear
+      }
+      Some(other) => {
+        self.problem(
+          ProblemCode::InvalidInput,
+          &fields.path("clear"),
+          format!("\"clear\" is a list of field names, not {}.", describe(other)),
+        );
+        Vec::new()
+      }
+    };
+    for (name, message) in LATER {
+      if fields.value(name).is_some() {
+        self.problem(ProblemCode::InvalidInput, &fields.path(name), *message);
+      }
+    }
+    // A field beside "set" is said to go inside it, rather than reported as unknown.
+    for name in fields.names() {
+      let field =
+        FIELDS.iter().copied().chain(SETTINGS.iter().map(|setting| setting.name)).find(|field| *field == name);
+      if let Some(field) = field
+        && fields.value(field).is_some()
+      {
+        self.problem(
+          ProblemCode::InvalidInput,
+          &fields.path(field),
+          format!("\"{field}\" goes inside \"set\": {{\"item\": …, \"set\": {{\"{field}\": …}}}}."),
+        );
+      }
+    }
+    fields.finish(self);
+    if set.is_empty() && clear.is_empty() && !LATER.iter().any(|(name, _)| fields.has(name)) {
+      self.problem(
+        ProblemCode::Unchanged,
+        path,
+        "This change changes nothing: give the fields to change in \"set\", or the fields to remove in \"clear\".",
+      );
+    }
+    Some(Change { path: path.to_owned(), item: item?, set, clear })
+  }
+}
+
+#[cfg(test)]
+mod tests {
+  use super::*;
+  use serde_json::json;
+
+  const NOTE: &str = "infumap://fedcba9876543210fedcba9876543210";
+  const PAGE: &str = "infumap://0123456789abcdef0123456789abcdef";
+
+  fn problems(arguments: Value) -> Vec<(ProblemCode, String, String)> {
+    parse_call(&arguments)
+      .err()
+      .unwrap_or_default()
+      .into_iter()
+      .map(|problem| (problem.code, problem.path, problem.message))
+      .collect()
+  }
+
+  #[test]
+  fn changes_are_read_with_their_fields_and_nulls_left_out() {
+    let call = parse_call(&json!({"changes": [
+      {"item": NOTE, "set": {"text": "Kyoto", "url": null}, "clear": ["h"]},
+      {"item": PAGE, "set": {"title": "Trip"}, "clear": null},
+    ]}))
+    .unwrap_or_else(|problems| panic!("{problems:?}"));
+    assert_eq!(call.changes.len(), 2);
+    assert_eq!(call.changes[0].item, "fedcba9876543210fedcba9876543210");
+    assert_eq!(Value::Object(call.changes[0].set.clone()), json!({"text": "Kyoto"}));
+    assert_eq!(call.changes[0].clear, [("h".to_owned(), "changes[0].clear[0]".to_owned())]);
+    assert!(call.changes[1].clear.is_empty());
+  }
+
+  #[test]
+  fn a_change_is_shaped_as_the_tool_says() {
+    assert_eq!(
+      problems(json!({"changes": [{"item": NOTE, "title": "Trip"}]})),
+      [
+        (
+          ProblemCode::InvalidInput,
+          "changes[0].title".to_owned(),
+          "\"title\" goes inside \"set\": {\"item\": …, \"set\": {\"title\": …}}.".to_owned()
+        ),
+        (
+          ProblemCode::Unchanged,
+          "changes[0]".to_owned(),
+          "This change changes nothing: give the fields to change in \"set\", or the fields to remove in \"clear\"."
+            .to_owned()
+        )
+      ]
+    );
+    let found = problems(json!({"changes": [{"item": NOTE, "set": "Trip", "clear": "url", "colour": 3}]}));
+    let messages = found.iter().map(|(_, path, message)| format!("{path}: {message}")).collect::<Vec<_>>();
+    assert_eq!(
+      messages,
+      [
+        "changes[0].set: \"set\" is an object of the fields to change and their new values, not a string.",
+        "changes[0].clear: \"clear\" is a list of field names, not a string.",
+        "changes[0].colour: A change has no field \"colour\". Its fields are \"item\", \"set\", \"clear\", \"moveTo\", \"trash\", \"convertTo\".",
+        "changes[0]: This change changes nothing: give the fields to change in \"set\", or the fields to remove in \"clear\".",
+      ]
+    );
+    assert_eq!(problems(json!({"changes": [{"set": {"title": "T"}}]}))[0].1, "changes[0].item");
+    assert_eq!(
+      problems(json!({"changes": [{"item": NOTE, "moveTo": {"into": PAGE}}]}))[0].2,
+      "Moving items isn't possible yet."
+    );
+    assert_eq!(problems(json!({"changes": [{"item": NOTE, "set": {}}]}))[0].0, ProblemCode::Unchanged);
+    assert_eq!(problems(json!({"changes": [{"item": NOTE, "set": {"text": null}}]}))[0].0, ProblemCode::Unchanged);
+  }
+
+  #[test]
+  fn one_change_per_item_and_at_most_the_limit() {
+    let found = problems(json!({"changes": [
+      {"item": NOTE, "set": {"text": "a"}}, {"item": PAGE, "set": {"title": "b"}}, {"item": NOTE, "clear": ["url"]}]}));
+    assert_eq!(found.len(), 1);
+    assert_eq!(found[0].1, "changes[2].item");
+    assert_eq!(
+      found[0].2,
+      "changes[0] changes this item too. Give one change per item, with everything that changes in it."
+    );
+
+    let many = (0..=MAX_CHANGES).map(|_| json!({"item": NOTE, "set": {"text": "a"}})).collect::<Vec<_>>();
+    let found = problems(json!({ "changes": many }));
+    assert_eq!(found.len(), 1);
+    assert_eq!(found[0].0, ProblemCode::Limit);
+    assert_eq!(problems(json!({"changes": []}))[0].2, "\"changes\" is empty: give at least one change.");
+    assert_eq!(problems(json!([]))[0].2, "The arguments are an object, {\"changes\": […]}, not a list.");
+  }
+}

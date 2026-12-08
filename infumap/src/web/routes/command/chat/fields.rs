@@ -57,6 +57,10 @@ pub enum ProblemCode {
   OutsideScope,
   OccupiedCell,
   AmbiguousAnchor,
+  /// A special page, or a change the UI wouldn't let the user make there.
+  Protected,
+  /// A change that names nothing to change.
+  Unchanged,
 }
 
 impl ProblemCode {
@@ -68,6 +72,8 @@ impl ProblemCode {
       ProblemCode::OutsideScope => "outside_scope",
       ProblemCode::OccupiedCell => "occupied_cell",
       ProblemCode::AmbiguousAnchor => "ambiguous_anchor",
+      ProblemCode::Protected => "protected",
+      ProblemCode::Unchanged => "unchanged",
     }
   }
 }
@@ -109,7 +115,41 @@ impl NoteStyle {
   pub fn is_list(self) -> bool {
     matches!(self, NoteStyle::Bullet | NoteStyle::Numbered)
   }
+
+  /// The style a note's flags give it, as the client draws it: code over headings over lists.
+  pub fn of(flags: NoteFlags) -> NoteStyle {
+    [
+      (NoteFlags::Code, NoteStyle::Code),
+      (NoteFlags::Heading1, NoteStyle::Heading1),
+      (NoteFlags::Heading2, NoteStyle::Heading2),
+      (NoteFlags::Heading3, NoteStyle::Heading3),
+      (NoteFlags::Heading4, NoteStyle::Heading4),
+      (NoteFlags::Bullet1, NoteStyle::Bullet),
+      (NoteFlags::Numbered, NoteStyle::Numbered),
+    ]
+    .into_iter()
+    .find(|(flag, _)| flags.bits() & flag.bits() != 0)
+    .map_or(NoteStyle::Paragraph, |(_, style)| style)
+  }
+
+  pub fn name(self) -> &'static str {
+    STYLES.iter().find(|(_, style)| *style == self).map_or("paragraph", |(name, _)| *name)
+  }
 }
+
+/// Every flag a note style sets, which a new style replaces.
+pub const NOTE_STYLE_FLAGS: NoteFlags = NoteFlags::Heading1
+  .union(NoteFlags::Heading2)
+  .union(NoteFlags::Heading3)
+  .union(NoteFlags::Heading4)
+  .union(NoteFlags::Bullet1)
+  .union(NoteFlags::Numbered)
+  .union(NoteFlags::Code);
+/// A note's indent level is stored in these two flags, as a number from 0 to 3.
+pub const NOTE_INDENT_FLAGS: NoteFlags = NoteFlags::Indent1.union(NoteFlags::Indent2);
+pub const NOTE_INDENT_SHIFT: i64 = 13;
+/// A note's indent level, as the client's NOTE_INDENT_MAX_LEVEL.
+pub const MAX_INDENT: i64 = 3;
 
 #[derive(Debug)]
 pub struct ColumnSpec {
@@ -135,6 +175,40 @@ pub enum Sort {
 }
 
 impl Sort {
+  /// The sort a stored `orderChildrenBy` is, if it is one the sort control offers.
+  pub fn of(order_children_by: &str) -> Option<Sort> {
+    let (key, descending) = match order_children_by {
+      "" => return Some(Sort::Manual),
+      order => match (order.strip_suffix("[ASC]"), order.strip_suffix("[DESC]")) {
+        (Some(key), _) => (key, false),
+        (_, Some(key)) => (key, true),
+        _ => return None,
+      },
+    };
+    match key {
+      "value" => Some(Sort::Title { descending }),
+      "type" if !descending => Some(Sort::Type),
+      key => key.strip_prefix("value@")?.parse().ok().map(|index| Sort::Column { index, descending }),
+    }
+  }
+
+  /// As a call gives it: a column by its number from 1.
+  pub fn to_json(self) -> Value {
+    match self {
+      Sort::Manual => Value::from("manual"),
+      Sort::Title { descending: false } => Value::from("title"),
+      Sort::Title { descending: true } => Value::from("title_desc"),
+      Sort::Type => Value::from("type"),
+      Sort::Column { index, descending } => {
+        let mut sort = serde_json::json!({ "column": index + 1 });
+        if descending {
+          sort["descending"] = Value::Bool(true);
+        }
+        sort
+      }
+    }
+  }
+
   /// The stored `orderChildrenBy`, which SortOrder::parse reads.
   pub fn order_children_by(self) -> String {
     let direction = |descending| if descending { "[DESC]" } else { "[ASC]" };
@@ -450,6 +524,11 @@ impl<'v> Fields<'v> {
     self.map.get(name).is_some_and(|value| !value.is_null())
   }
 
+  /// The names of the fields given, nulls included.
+  pub fn names(&self) -> Vec<String> {
+    self.map.keys().cloned().collect()
+  }
+
   fn missing(&self, name: &str, reader: &mut dyn Report) {
     reader.problem(&self.path(name), format!("{} needs \"{name}\".", capitalized(self.kind)));
   }
@@ -626,6 +705,21 @@ pub enum SettingValue {
   Icon(Icon),
 }
 
+impl SettingValue {
+  /// As a call gives it.
+  pub fn to_json(&self) -> Value {
+    match self {
+      SettingValue::Bool(value) => Value::Bool(*value),
+      SettingValue::Choice(choice) => Value::from(*choice),
+      SettingValue::Number(number) if number.fract() == 0.0 && number.abs() < 1e15 => Value::from(*number as i64),
+      SettingValue::Number(number) => Value::from(*number),
+      SettingValue::Icon(Icon::Auto) => Value::from("auto"),
+      SettingValue::Icon(Icon::None) => Value::from("none"),
+      SettingValue::Icon(Icon::Emoji(emoji)) => Value::from(emoji.as_str()),
+    }
+  }
+}
+
 /// The Item icon popup's choices. Its favicon mode isn't one: the popup never sets it.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Icon {
@@ -657,9 +751,7 @@ pub struct Setting {
   pub layouts: &'static [ArrangeAlgorithm],
   pub kind: SettingKind,
   pub apply: fn(&mut Item, &SettingValue),
-  /// None where the item stores nothing, and the client shows its default. For `infumap_update` and reads that give an
-  /// item's fields, which come later.
-  #[allow(dead_code)]
+  /// None where the item stores nothing, and the client shows its default.
   pub current: fn(&Item) -> Option<SettingValue>,
 }
 
@@ -889,6 +981,22 @@ pub const SETTINGS: &[Setting] = &[
     current: |item| Some(SettingValue::Choice(item.divider_direction.unwrap_or(DividerDirection::Horizontal).as_str())),
   },
 ];
+
+/// Calendar dates are stored at midday UTC. The read tools format dates in UTC and the client in local time, and
+/// midday falls on the same date in both for every offset from UTC−11 to UTC+11.
+const CALENDAR_SECONDS_INTO_DAY: i64 = 12 * 60 * 60;
+
+/// A date as an item on a calendar page stores it.
+pub fn midday(date: Date) -> i64 {
+  date.midnight().assume_utc().unix_timestamp() + CALENDAR_SECONDS_INTO_DAY
+}
+
+/// A list page keeps pinned bands at its top and bottom; the dock, a list page too, doesn't.
+pub fn has_pinned_bands(container: &Item, dock_page_id: &Uid) -> bool {
+  container.item_type == ItemType::Page
+    && container.arrange_algorithm == Some(ArrangeAlgorithm::List)
+    && container.id != *dock_page_id
+}
 
 /// What an item type is called in a setting's message: "notes, files and text items".
 fn type_names(types: &[ItemType]) -> String {

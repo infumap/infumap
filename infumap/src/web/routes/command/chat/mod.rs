@@ -231,6 +231,7 @@ pub(crate) mod configuration;
 mod container_fragments;
 mod fields;
 mod geometry;
+mod grant;
 mod markdown;
 mod mcp;
 mod research;
@@ -238,6 +239,7 @@ mod runs;
 mod scope_attachments;
 mod search_results;
 mod transcript;
+mod update;
 use backend::{ChatAdapter, ChatEndpoint, ChatReasoning, OPENROUTER_APP_TITLE, chat_backends, resolve_chat_endpoint};
 pub(crate) use backend::{chat_providers_from_config, validate_chat_backend_config};
 use configuration::TurnSettings;
@@ -426,7 +428,7 @@ struct InfumapData {
   /// Whether the run may add items (`infumap_write`).
   write: bool,
   /// The items the user attached to a message in this chat, this turn's included, where the run may add even outside
-  /// its scope (see add::Grant). Filled in once the turn has started.
+  /// its scope (see grant::Grant). Filled in once the turn has started.
   attached: HashSet<Uid>,
   /// Where a writing run stores the text of the text items it adds. Given once the run is prepared.
   object_store: Option<Arc<object::ObjectStore>>,
