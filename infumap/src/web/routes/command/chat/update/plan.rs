@@ -210,18 +210,7 @@ impl<'a> Planner<'a, '_> {
     if !self.grant.writable(self.db, item) {
       match (self.grant.visible(self.db, item), self.grant.scope.and_then(scope_name)) {
         (true, _) => {
-          let page = ancestry(self.db, item).into_iter().skip(1).find(|holder| holder.item_type == ItemType::Page);
-          let page = page.map_or_else(|| item_link(item), item_link);
-          self.problem(
-            ProblemCode::OutsideScope,
-            path,
-            format!(
-              "{} is inside a page attached to this chat, but only what is directly on an attached page can be \
-               changed: its items, tables, composites and attachments, not the pages inside it. {page} isn't \
-               attached. The user can attach it to a message.",
-              item_link(item)
-            ),
-          );
+          self.problem(ProblemCode::OutsideScope, path, self.grant.unwritable_message(self.db, item, "changed"))
         }
         (false, Some(scope)) => self.problem(
           ProblemCode::OutsideScope,

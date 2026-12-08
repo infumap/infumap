@@ -245,10 +245,11 @@ to it as well.
   almost the whole workspace.
 - A move needs both the item and the destination to qualify.
 - **The scope decides most of it (found in step 2).** A chat whose scope is Everything has the whole workspace in
-  scope, so the attached rule changes nothing there: add, and update, can write anywhere the user owns outside the
-  Queries page and the trash. The narrower rule only matters in a chat limited to a collection or chosen items. To
-  decide: whether writing should need more than reading, for example only attached pages and an explicit collection
-  scope, never Everything.
+  scope, so the attached rule alone would let add and update write anywhere the user owns outside the Queries page
+  and the trash. **Decided 2026-12-08: a chat that reads everything writes only to attached pages.** Everything, and
+  everything except a collection, read the whole workspace but write only by the attached rule; a collection or
+  items chosen in the chat are written in scope as well. One instruction planted in a document the model reads
+  can't reach the rest of the workspace.
 - Owned and readable only, as for reads. Never the trash, the Queries page or anything in it, or the virtual search
   status pages. The home, trash, dock and Queries pages themselves can't be moved, trashed or converted.
 
@@ -436,7 +437,24 @@ explanation and the tests. Code goes in `chat/update/` (`mod.rs`, `spec.rs`, `pl
 7. **Chat wiring.** `infumap_update` offered with `infumap_write`, relabelled "Write to Infumap"; the system prompt
    split into a shared part and a part per tool; the activity line, the client (picker, labels, sync request on finish), and `always_ask`
    approval showing the raw call for now. Then an end-to-end check on the throwaway server, and the press-release
-   rename as the first real task.
+   rename as the first real task. Done 2026-12-08, except the press-release rename, which is the user's:
+   - The write rule above: `Grant::writable` takes the scope only when it is a collection or chosen items
+     (`grant::writes_only_attached`). The refusal for an item the chat can read but not write says why, from one
+     place for both tools (`Grant::unwritable_message`). Tests that relied on "no scope" meaning unrestricted now
+     run in a scope of the home page.
+   - The system prompt's write section: `chat/write_explanation.md` (organization, fields, layouts, tables), a line
+     saying where this chat writes (attached pages only, or the scope as well), then `add/explanation.md` (where
+     items go, results, example) and `update/explanation.md` (set, clear, `fields` reads, link items, what isn't
+     possible yet, undo, example).
+   - `infumap_get_fragment` gains the `fields` argument in its schema only in a chat that writes, so read-only chats
+     send the same tool definitions as before. Its activity line for a fields read is "N fields read".
+   - `always_ask` stops for both tools. The backend catalog lists both under the capability.
+   - Client: "Write to Infumap" in the picker and labels, with a description that says where it writes; activity
+     names and a call summary for `infumap_update` ("N changes"); a container sync when it finishes.
+   - End to end on a throwaway server with a scripted model: a chat limited to the home page read a note with
+     `fields`, sent it back with new text and style, and the note changed, with an undo in the result. A chat with
+     scope Everything and nothing attached was refused with the new message, and the note stayed. Not checked in
+     the browser: the picker and labels (typecheck only), and a live chat with an attached page (covered by tests).
 8. **Moves and trash:** `moveTo` and `trash`, which share the reparenting: into another container with the fields
    the new place needs, reordering, attaching and detaching, placeholders for attachments taken out and trailing
    ones removed, no cycles, composites dissolving, the `below` destination (add's destinations are the same reader,
@@ -457,3 +475,5 @@ explanation and the tests. Code goes in `chat/update/` (`mod.rs`, `spec.rs`, `pl
 4. The object store is immutable: no changing the content of files, images or text items, only item fields.
 5. Add moves to the narrower authorization rule (step 2).
 6. Add makes text items, plain text and Markdown (step 4).
+7. A chat that reads everything (Everything, or everything except a collection) writes only to attached pages;
+   a collection or chosen items are written in scope as well (step 7).

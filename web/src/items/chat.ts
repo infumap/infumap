@@ -289,6 +289,9 @@ function chatStatusTextFromEvent(event: ChatStreamEvent): string {
       if (event.name == "infumap_add") {
         return "Adding to Infumap";
       }
+      if (event.name == "infumap_update") {
+        return "Changing Infumap items";
+      }
       if (event.name == "web_search") {
         return "Searching the web";
       }
@@ -1390,7 +1393,7 @@ async function followQueryChatRun(
       }
       if (event.type == "status") { noteQueryResearchStage(store, queryItem, event.text); }
       // The server wrote items without a command from this client, so open views learn of them by a container sync.
-      if (event.type == "tool_call_finished" && event.name == "infumap_add") { requestContainerSyncSoon(store); }
+      if (event.type == "tool_call_finished" && (event.name == "infumap_add" || event.name == "infumap_update")) { requestContainerSyncSoon(store); }
       applyQueryChatStreamEvent(queryItem.id, event);
     };
     const onConnectionChange = (connectionState: ChatStreamConnectionState) => {

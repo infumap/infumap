@@ -18,7 +18,7 @@
 //! item, with the fields to `set` and the fields to `clear`. Everything is checked before anything is written, and
 //! each change comes back with an `undo`, a change that reverses it.
 //!
-//! Field changes only for now, and not yet offered to any chat.
+//! Field changes only for now. Offered with `infumap_add` under the `infumap_write` capability.
 
 mod current;
 mod plan;
@@ -32,8 +32,9 @@ use infusdk::item::Item;
 use infusdk::util::uid::Uid;
 use serde_json::{Value, json};
 
-use super::add::problems_json;
+use super::add::{problems_json, write_activity};
 use super::grant::Grant;
+use super::{OpenAiToolFunctionSpec, OpenAiToolSpec};
 use crate::storage::db::Db;
 use crate::web::routes::command::scope::ResolvedScope;
 use spec::parse_call;
@@ -50,11 +51,53 @@ pub(super) fn item_fields(db: &Db, item: &Item) -> Option<Value> {
   Some(current::item_fields(item, parent, &dock_page_id))
 }
 
-#[allow(dead_code)]
 pub(super) const TOOL_NAME: &str = "infumap_update";
 
+/// This tool's part of the write section of the system prompt, after the part it shares with add.
+pub(super) const SYSTEM_PROMPT: &str = include_str!("explanation.md");
+
+/// Loose, as add's is: the call is checked strictly when it runs, with every problem at its path.
+pub(super) fn tool_spec() -> OpenAiToolSpec {
+  OpenAiToolSpec {
+    tool_type: "function".to_owned(),
+    function: OpenAiToolFunctionSpec {
+      name: TOOL_NAME.to_owned(),
+      description:
+        "Change the fields of existing Infumap items: titles, text, styles, places, sizes and the rest. How \
+        is in the system prompt's \"Changing items\". A call is checked whole: with any problem, nothing changes. \
+        Each change comes back with an undo."
+          .to_owned(),
+      parameters: json!({
+        "type": "object",
+        "properties": {
+          "changes": {
+            "type": "array",
+            "minItems": 1,
+            "items": {
+              "type": "object",
+              "properties": {
+                "item": { "type": "string", "description": "The item's infumap:// link." },
+                "set": { "type": "object", "description": "Fields to change, with their new values." },
+                "clear": { "type": "array", "items": { "type": "string" }, "description": "Optional fields to remove." }
+              },
+              "required": ["item"],
+              "additionalProperties": false
+            }
+          }
+        },
+        "required": ["changes"],
+        "additionalProperties": false
+      }),
+    },
+  }
+}
+
+/// The activity line for a call's result, and the part of the result to show.
+pub(super) fn activity(result: &str) -> (String, Value) {
+  write_activity(result, "Nothing changed", "changed")
+}
+
 /// Runs a call: its result, or its problems, as JSON for the model.
-#[cfg_attr(not(test), allow(dead_code))]
 pub(super) async fn run(
   db: &Arc<tokio::sync::Mutex<Db>>,
   user_id: &Uid,
@@ -87,6 +130,7 @@ pub(super) async fn run(
 mod tests {
   use super::*;
   use crate::storage::db::container_sync::ContainerSyncLookup;
+  use crate::web::routes::command::scope::resolve_item_scope;
   use crate::web::routes::command::scope::test_db::TestDb;
   use infusdk::item::{
     ArrangeAlgorithm, CompositeFlags, DividerDirection, Item, ItemIconMode, ItemType, NoteFlags, NoteUrl, PinnedTo,
@@ -114,8 +158,15 @@ mod tests {
       Fixture { db: Arc::new(tokio::sync::Mutex::new(db)), user_id, _dir: Box::new(dir) }
     }
 
+    /// In a chat limited to the home page, so to everything below it: a chat that reads everything writes only to
+    /// attached pages.
     async fn call(&self, arguments: Value) -> Value {
-      self.call_with(None, &HashSet::new(), arguments).await
+      let scope = {
+        let db = self.db.lock().await;
+        let home = db.user.get(&self.user_id).unwrap().home_page_id.clone();
+        resolve_item_scope(&db, &self.user_id, &[home]).unwrap()
+      };
+      self.call_with(Some(&scope), &HashSet::new(), arguments).await
     }
 
     async fn call_with(&self, scope: Option<&ResolvedScope>, attached: &HashSet<Uid>, arguments: Value) -> Value {
@@ -181,6 +232,19 @@ mod tests {
       item.item_type = ItemType::File;
     }
     t.add(item).await
+  }
+
+  #[test]
+  fn activity_lines_say_what_changed() {
+    let result = json!({
+      "summary": "Changed 2 items in [Trip](infumap://0123456789abcdef0123456789abcdef).",
+      "changed": [{}, {}],
+    });
+    let (line, preview) = activity(&result.to_string());
+    assert_eq!(line, "Changed 2 items in Trip.");
+    assert_eq!(preview["changed"], 2);
+    let problems = json!({"error": "invalid_input", "problems": [{"path": "changes[0].set.x", "message": "No x."}]});
+    assert_eq!(activity(&problems.to_string()).0, "Nothing changed: 1 problem · No x.");
   }
 
   #[tokio::test]
@@ -497,8 +561,8 @@ mod tests {
 
   #[tokio::test]
   async fn only_what_the_chat_may_write_can_be_changed() {
-    let (mut attached_page, mut inner, mut deep_note, mut on_page, mut elsewhere, mut trashed, mut queries, mut dock) =
-      Default::default();
+    let (mut attached_page, mut inner, mut deep_note, mut on_page, mut elsewhere) = Default::default();
+    let (mut trash, mut trashed, mut queries, mut dock) = Default::default();
     let mut scope = None;
     let f = Fixture::new(async |t| {
       let home = t.home_id.clone();
@@ -507,21 +571,23 @@ mod tests {
       inner = t.page(&attached_page, "Inner").await;
       deep_note = t.note(&inner, "Deep", RelationshipToParent::Child).await;
       elsewhere = t.note(&home, "Elsewhere", RelationshipToParent::Child).await;
-      trashed = t.note(&t.trash_id.clone(), "Old", RelationshipToParent::Child).await;
+      trash = t.trash_id.clone();
+      trashed = t.note(&trash, "Old", RelationshipToParent::Child).await;
       queries = t.db.user.get(&t.user_id).unwrap().queries_page_id.clone();
       dock = t.dock_id.clone();
       let unrelated = t.page(&home, "Unrelated").await;
       scope = Some(t.scope_hiding(&[&unrelated], &[]).await);
     })
     .await;
-    let result = f
-      .call(json!({"changes": [
-        {"item": link(&trashed), "set": {"text": "x"}},
-        {"item": link(&queries), "set": {"title": "x"}},
-        {"item": link(&dock), "set": {"title": "x"}},
-        {"item": "infumap://0123456789abcdef0123456789abcdef", "set": {"text": "x"}},
-      ]}))
-      .await;
+    // Attached, which doesn't get past the trash, the Queries page or the dock.
+    let special = HashSet::from([trash.clone(), queries.clone(), dock.clone()]);
+    let call = json!({"changes": [
+      {"item": link(&trashed), "set": {"text": "x"}},
+      {"item": link(&queries), "set": {"title": "x"}},
+      {"item": link(&dock), "set": {"title": "x"}},
+      {"item": "infumap://0123456789abcdef0123456789abcdef", "set": {"text": "x"}},
+    ]});
+    let result = f.call_with(None, &special, call).await;
     let found = problems(&result).into_iter().map(|(code, path, _)| format!("{code} {path}")).collect::<Vec<_>>();
     assert_eq!(
       found,
@@ -544,6 +610,20 @@ mod tests {
     let found = problems(&f.call_with(scope.as_ref(), &attached, change(&elsewhere)).await);
     assert_eq!(found[0].0, "outside_scope");
     assert!(found[0].2.starts_with("This item is outside this chat's scope"), "{found:?}");
+
+    // A chat that reads everything changes only what is on attached pages.
+    let result = f.call_with(None, &attached, change(&on_page)).await;
+    assert!(result.get("error").is_none(), "{result}");
+    let found = problems(&f.call_with(None, &attached, change(&elsewhere)).await);
+    assert_eq!(found[0].0, "outside_scope");
+    assert!(
+      found[0].2.starts_with(
+        "This chat can read the whole workspace, but only what is directly on a page attached to it can be changed."
+      ),
+      "{found:?}"
+    );
+    let found = problems(&f.call_with(None, &attached, change(&deep_note)).await);
+    assert!(found[0].2.contains(&format!("[Inner]({}) isn't attached", link(&inner))), "{found:?}");
   }
 
   #[tokio::test]

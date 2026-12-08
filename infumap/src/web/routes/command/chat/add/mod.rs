@@ -41,8 +41,9 @@ use write::{Failed, write};
 
 pub(super) const TOOL_NAME: &str = "infumap_add";
 
-/// The write section of the system prompt, fixed with the rest of it when a chat starts. The tool's description is
-/// short and points here: the explanation of how Infumap places items is what lets a model use the tool well.
+/// This tool's part of the write section of the system prompt, after the part it shares with update. The section is
+/// fixed with the rest of the prompt when a chat starts. The tool's description is short and points here: the
+/// explanation of how Infumap places items is what lets a model use the tool well.
 pub(super) const SYSTEM_PROMPT: &str = include_str!("explanation.md");
 
 /// Loose on purpose: the call is checked strictly when it runs, and every problem is reported at its path. Deep
@@ -53,7 +54,7 @@ pub(super) fn tool_spec() -> OpenAiToolSpec {
     function: OpenAiToolFunctionSpec {
       name: TOOL_NAME.to_owned(),
       description: "Add items to the user's Infumap pages, tables and composites, and attachments to items. How is in \
-        the system prompt's \"Adding to Infumap\". A call is checked whole: with any problem, nothing is added."
+        the system prompt's \"Writing to Infumap\". A call is checked whole: with any problem, nothing is added."
         .to_owned(),
       parameters: json!({
         "type": "object",
@@ -118,21 +119,26 @@ pub(super) async fn run(
 
 /// The activity line for a call's result, with its links as their labels, and the part of the result to show.
 pub(super) fn activity(result: &str) -> (String, Value) {
+  write_activity(result, "Nothing added", "created")
+}
+
+/// The activity line for a write tool's result: `nothing` starts the line for a call with problems, and `listed` is the
+/// result's list of what was written, shown as its length.
+pub(super) fn write_activity(result: &str, nothing: &str, listed: &str) -> (String, Value) {
   let Ok(parsed) = serde_json::from_str::<Value>(result) else {
     return ("Completed".to_owned(), json!({ "text": result }));
   };
   if let Some(problems) = parsed.get("problems").and_then(Value::as_array) {
     let first = problems.first().and_then(|problem| problem["message"].as_str()).unwrap_or("");
     let count = problems.len();
-    let summary = format!("Nothing added: {count} problem{} · {}", if count == 1 { "" } else { "s" }, labels(first));
+    let summary = format!("{nothing}: {count} problem{} · {}", if count == 1 { "" } else { "s" }, labels(first));
     return (summary, parsed);
   }
   if let Some(error) = parsed.get("error").and_then(Value::as_str) {
     return (error.to_owned(), parsed);
   }
   let summary = parsed.get("summary").and_then(Value::as_str).map_or_else(|| "Completed".to_owned(), labels);
-  let mut preview =
-    json!({ "summary": parsed["summary"], "created": parsed["created"].as_array().map_or(0, Vec::len) });
+  let mut preview = json!({ "summary": parsed["summary"], listed: parsed[listed].as_array().map_or(0, Vec::len) });
   if let Some(warnings) = parsed.get("warnings") {
     preview["warnings"] = warnings.clone();
   }

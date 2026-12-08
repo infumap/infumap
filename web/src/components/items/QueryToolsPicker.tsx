@@ -64,8 +64,8 @@ export function QueryToolsPicker(props: ToolsPickerProps) {
     const result: ToolSource[] = [{ id: "infumap_data", label: "Infumap",
       description: "Find and read your Infumap items within the selected scope.",
       available: true, reason: null, tools: catalog?.infumapTools ?? [], requireApproval: false, externalRequests: false },
-    { id: "infumap_write", label: "Add to Infumap",
-      description: "Add new items to pages and tables in scope or attached to this chat. Never changes or deletes existing items.",
+    { id: "infumap_write", label: "Write to Infumap",
+      description: "Add items, and change existing ones, on pages attached to this chat, or in its scope when that is a collection or chosen items. Never deletes anything.",
       available: enabled().has("infumap_data"), reason: "Needs Infumap.", tools: catalog?.infumapWriteTools ?? [],
       requireApproval: false, externalRequests: false }];
     for (const server of catalog?.toolServers ?? []) {

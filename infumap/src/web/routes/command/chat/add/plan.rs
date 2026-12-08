@@ -38,7 +38,7 @@ use crate::web::routes::command::chat::container_fragments::{
 use crate::web::routes::command::chat::fields::{has_pinned_bands, midday};
 use crate::web::routes::command::chat::geometry::{Rect, gr, is_spatial_page};
 pub use crate::web::routes::command::chat::grant::Grant;
-use crate::web::routes::command::chat::grant::{ancestry, reach};
+use crate::web::routes::command::chat::grant::ancestry;
 use crate::web::routes::command::chat::markdown::note_inline_text;
 use crate::web::routes::command::chat::scope_name;
 use crate::web::routes::command::scope::{readable, resolve_content};
@@ -306,17 +306,7 @@ impl<'a> Planner<'a, '_> {
       return None;
     };
     if write && !self.writable(content) && self.visible(content) {
-      let page = reach(self.db, content).last().map_or_else(|| item_link(content), |page| item_link(page));
-      self.problem(
-        ProblemCode::OutsideScope,
-        path,
-        format!(
-          "{} is inside a page attached to this chat, but only what is directly on an attached page can be added to: \
-           its items, tables, composites and attachments, not the pages inside it. {page} isn't attached. The user can \
-           attach it to a message.",
-          item_link(content)
-        ),
-      );
+      self.problem(ProblemCode::OutsideScope, path, self.grant.unwritable_message(self.db, content, "added to"));
       return None;
     }
     if !self.visible(content) {
@@ -1180,8 +1170,8 @@ mod tests {
   use super::super::spec::parse_call;
   use super::*;
   use crate::web::routes::command::chat::container_fragments::readable_children_in_display_order;
-  use crate::web::routes::command::scope::ResolvedScope;
   use crate::web::routes::command::scope::test_db::TestDb;
+  use crate::web::routes::command::scope::{ResolvedScope, resolve_item_scope};
   use infusdk::web::WebApiJsonSerializable;
   use std::collections::HashSet;
 
@@ -1189,8 +1179,11 @@ mod tests {
     format!("infumap://{id}")
   }
 
+  /// In a chat limited to the home page, so to everything below it. A chat that reads everything writes only to
+  /// attached pages.
   fn run(t: &TestDb, call: Value) -> Result<AddPlan, Vec<Problem>> {
-    run_with(t, None, &HashSet::new(), call)
+    let home = resolve_item_scope(&t.db, &t.user_id, std::slice::from_ref(&t.home_id)).unwrap();
+    run_with(t, Some(&home), &HashSet::new(), call)
   }
 
   fn run_with(
@@ -1506,18 +1499,36 @@ mod tests {
     assert_eq!((found[0].0, found[0].1.as_str()), (ProblemCode::NotFound, "additions[0].at.into"));
     let found = problems(run(&t, into(&note)));
     assert!(found[0].2.contains("is a note. Items go into a page, table or composite"), "{found:?}");
+    // Outside the home page, but attached, which doesn't get past the trash or the Queries page.
+    let only = |id: &Uid| HashSet::from([id.clone()]);
     let trashed = t.page(&t.trash_id.clone(), "Old").await;
-    let found = problems(run(&t, into(&trashed)));
+    let found = problems(run_with(&t, None, &only(&trashed), into(&trashed)));
     assert!(found[0].2.contains("is in the trash"), "{found:?}");
     let queries = t.db.user.get(&t.user_id).unwrap().queries_page_id.clone();
-    let found = problems(run(&t, into(&queries)));
+    let found = problems(run_with(&t, None, &only(&queries), into(&queries)));
     assert!(found[0].2.contains("The Queries page"), "{found:?}");
     let chat = t.note(&queries, "A chat", RelationshipToParent::Child).await;
-    let found = problems(run(
+    let found = problems(run_with(
       &t,
+      None,
+      &only(&queries),
       json!({"additions": [{"at": {"attachTo": link(&chat)}, "items": [{"type": "note", "text": "x"}]}]}),
     ));
     assert!(found[0].2.contains("The Queries page"), "{found:?}");
+
+    // A chat that reads everything writes only to attached pages, and not to the pages inside them.
+    let found = problems(run_with(&t, None, &none, into(&inside)));
+    assert_eq!(found[0].0, ProblemCode::OutsideScope);
+    assert_eq!(
+      found[0].2,
+      format!(
+        "This chat can read the whole workspace, but only what is directly on a page attached to it can be added to. \
+         [Inside](infumap://{inside}) isn't attached. The user can attach it to a message."
+      )
+    );
+    assert!(run_with(&t, None, &only(&inside), into(&inside)).is_ok());
+    assert!(run_with(&t, None, &only(&outside), into(&nested)).is_ok());
+    assert!(run_with(&t, None, &only(&home), into(&inside)).is_err());
 
     // A link as the destination is its target, as reads show it.
     let to_inside = t.link(&home, &inside).await;
@@ -1767,7 +1778,11 @@ mod tests {
       [ItemType::Note, ItemType::Page, ItemType::Composite, ItemType::Table, ItemType::Divider, ItemType::Text];
     for setting in crate::web::routes::command::chat::fields::SETTINGS {
       if setting.types.iter().any(|item_type| makes.contains(item_type)) {
-        assert!(super::super::SYSTEM_PROMPT.contains(&format!("\"{}\"", setting.name)), "{}", setting.name);
+        assert!(
+          crate::web::routes::command::chat::WRITE_SYSTEM_PROMPT.contains(&format!("\"{}\"", setting.name)),
+          "{}",
+          setting.name
+        );
       }
     }
   }

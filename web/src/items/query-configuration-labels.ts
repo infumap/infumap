@@ -40,7 +40,7 @@ export function queryModelRouteLabel(store: StoreContextModel, selection: ChatMo
 }
 
 export function queryToolLabel(capability: string): string {
-  return capability == "infumap_data" ? "Infumap" : capability == "infumap_write" ? "Add to Infumap" : capability;
+  return capability == "infumap_data" ? "Infumap" : capability == "infumap_write" ? "Write to Infumap" : capability;
 }
 
 export function queryToolsLabel(capabilities: Array<string>): string {

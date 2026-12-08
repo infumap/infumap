@@ -288,6 +288,15 @@ use crate::query_configuration::{
 const CHAT_SYSTEM_PROMPT_CLOSING: &str = "\
 Answer concisely in Markdown. If the tools don't give you enough, \
 say what is missing rather than inventing details.";
+/// The part of the write section that add and update share: how Infumap is organized, the fields, layouts and tables.
+const WRITE_SYSTEM_PROMPT: &str = include_str!("write_explanation.md");
+const WRITE_WHERE_ATTACHED: &str = "\
+This chat can read the whole workspace, but writes only to pages the user attached to a message in it: their own \
+items, tables, rows, cells, composites and attachments, not the pages inside them. To write anywhere else, ask the \
+user to attach the page.";
+const WRITE_WHERE_SCOPE: &str = "\
+You can write to items in this chat's scope, and to pages the user attached to a message in it: their own items, \
+tables, rows, cells, composites and attachments, not the pages inside them.";
 const CHAT_SYSTEM_PROMPT_PLUGIN_TOOLS: &str = "\
 Cite sources with URLs the tools return; never invent a link.";
 const CHAT_DEEP_RESEARCH_SYSTEM_PROMPT: &str = "\
@@ -425,9 +434,9 @@ struct InfumapData {
   /// For a chat limited to a collection small enough to list: a line per member, for the system prompt. Only made
   /// when the system prompt is, at a chat's first turn.
   collection_listing: Option<String>,
-  /// Whether the run may add items (`infumap_write`).
+  /// Whether the run may add and change items (`infumap_write`).
   write: bool,
-  /// The items the user attached to a message in this chat, this turn's included, where the run may add even outside
+  /// The items the user attached to a message in this chat, this turn's included, where the run may write even outside
   /// its scope (see grant::Grant). Filled in once the turn has started.
   attached: HashSet<Uid>,
   /// Where a writing run stores the text of the text items it adds. Given once the run is prepared.
@@ -3406,8 +3415,11 @@ fn chat_system_prompt(
   if let Some(scope_part) = &scope_part {
     parts.push(scope_part);
   }
-  if infumap_data.is_some_and(|data| data.write) {
+  if let Some(data) = infumap_data.filter(|data| data.write) {
+    parts.push(WRITE_SYSTEM_PROMPT.trim_end());
+    parts.push(if grant::writes_only_attached(data.scope()) { WRITE_WHERE_ATTACHED } else { WRITE_WHERE_SCOPE });
     parts.push(add::SYSTEM_PROMPT.trim_end());
+    parts.push(update::SYSTEM_PROMPT.trim_end());
   }
   if has_plugin_tools {
     parts.push(CHAT_SYSTEM_PROMPT_PLUGIN_TOOLS);
@@ -3746,7 +3758,16 @@ fn chat_tool_specs(
     tools.extend(infumap_tool_specs());
   }
   if uses_infumap_write {
-    tools.push(add::tool_spec());
+    // Only a chat that writes reads items as changes, so a chat that can't keeps the read tool it always had.
+    if let Some(get_fragment) = tools.iter_mut().find(|tool| tool.function.name == "infumap_get_fragment") {
+      get_fragment.function.parameters["properties"]["fields"] = serde_json::json!({
+        "type": "boolean",
+        "description": "Instead of the item's text, give the item as an infumap_update change with every field it \
+          has and its value: {\"item\": …, \"set\": {…}}. For the item with this link itself: a link item's own \
+          fields, not its target's."
+      });
+    }
+    tools.extend([add::tool_spec(), update::tool_spec()]);
   }
   for tool in mcp_tools {
     tools.push(OpenAiToolSpec {
@@ -4155,7 +4176,7 @@ async fn prepare_chat_resources(
     approval_required.extend(["infumap_search".to_owned(), "infumap_get_fragment".to_owned()]);
   }
   if always_ask && writes {
-    approval_required.insert(add::TOOL_NAME.to_owned());
+    approval_required.extend([add::TOOL_NAME.to_owned(), update::TOOL_NAME.to_owned()]);
   }
   Ok(ChatResources { endpoint, infumap_data, tools, name_map, approval_required })
 }
@@ -4304,6 +4325,16 @@ async fn execute_chat_tool_call(
       };
       let object_store = infumap_data.object_store.as_ref();
       Ok(add::run(db, object_store, &session.user_id, infumap_data.scope(), &infumap_data.attached, &arguments).await)
+    }
+    update::TOOL_NAME => {
+      let Some(infumap_data) = infumap_data.filter(|data| data.write) else {
+        return Ok(tool_error_json("Infumap writes are not enabled for this chat."));
+      };
+      let arguments = match tool_call_arguments_value(tool_call) {
+        Ok(arguments) => arguments,
+        Err(e) => return Ok(tool_error_json(&e.to_string())),
+      };
+      Ok(update::run(db, &session.user_id, infumap_data.scope(), &infumap_data.attached, &arguments).await)
     }
     name => Ok(tool_error_json(&format!("Unknown tool '{name}'."))),
   }
@@ -4685,6 +4716,9 @@ fn chat_tool_finished_activity(name: &str, arguments: &Value, result_json: &str)
   if name == add::TOOL_NAME {
     return add::activity(result_json);
   }
+  if name == update::TOOL_NAME {
+    return update::activity(result_json);
+  }
   let parsed = serde_json::from_str::<Value>(result_json).ok();
   if let Some(error) = parsed.as_ref().and_then(|value| json_object_str(value, "error")).map(str::to_owned) {
     return (error.clone(), serde_json::json!({ "error": error }));
@@ -4830,6 +4864,13 @@ fn first_link_item_id(text: &str) -> Option<Uid> {
 /// The activity line of a read, and its preview: the text, with the item and fragment read for the chat's context
 /// list, which shows what the model has seen.
 fn get_fragment_tool_activity(result: &str) -> (String, Value) {
+  // A read with "fields" is a change, not a fragment: there is no title or position to show.
+  if let Some(fields) = result.strip_prefix("<fields>\n").and_then(|rest| rest.strip_suffix("\n</fields>")) {
+    let count =
+      serde_json::from_str::<Value>(fields).ok().and_then(|change| change["set"].as_object().map(|set| set.len()));
+    let summary = count.map_or_else(|| "Fields read".to_owned(), |count| format!("{count} fields read"));
+    return (summary, serde_json::json!({ "text": result }));
+  }
   let (ordinal, last) = fragment_result_position(result);
   let header = fragment_result_header(result);
   let mut preview = serde_json::json!({ "text": result, "fragment": ordinal, "lastFragment": last });
@@ -5381,6 +5422,9 @@ mod tests {
     );
     let outside = f.call(Some(&scoped), "infumap_get_fragment", get(&f.x1)).await;
     assert!(error_of(&outside).unwrap().starts_with("This item is outside this chat's scope"), "{outside}");
+    let read = f.call(Some(&scoped), "infumap_get_fragment", get(&f.a1)).await;
+    let (line, _) = chat_tool_finished_activity("infumap_get_fragment", &Value::Null, &read);
+    assert_eq!(line, format!("{} fields read", note["set"].as_object().unwrap().len()));
     let empty = f.call(Some(&scoped), "infumap_get_fragment", get(&placeholder)).await;
     assert_eq!(error_of(&empty).as_deref(), Some("This item has no fields a change can set."));
   }
@@ -5706,18 +5750,25 @@ mod tests {
   }
 
   #[tokio::test]
-  async fn system_prompt_explains_adding_only_when_the_chat_may() {
+  async fn system_prompt_explains_writing_only_when_the_chat_may() {
     let f = fixture().await;
     let mut data = f.infumap_data(false).await;
+    let mut scoped = f.infumap_data(true).await;
     let db = f.db.lock().await;
-    assert!(!chat_system_prompt(&db, None, Some(&data), false, ChatRunMode::Chat).contains("## Adding to Infumap"));
+    assert!(!chat_system_prompt(&db, None, Some(&data), false, ChatRunMode::Chat).contains("## Writing to Infumap"));
     data.write = true;
     let prompt = chat_system_prompt(&db, None, Some(&data), false, ChatRunMode::Chat);
-    assert!(prompt.contains("\n\n## Adding to Infumap\n\nYou can add items"), "{prompt}");
+    let shared = format!("\n\n{}\n\n{WRITE_WHERE_ATTACHED}\n\n### Adding items\n\n", WRITE_SYSTEM_PROMPT.trim_end());
+    assert!(prompt.contains(&shared), "{prompt}");
+    assert!(prompt.contains("\n\n### Changing items\n\ninfumap_update changes"), "{prompt}");
+    // A chat limited to a collection writes in it as well.
+    scoped.write = true;
+    let prompt = chat_system_prompt(&db, None, Some(&scoped), false, ChatRunMode::Chat);
+    assert!(prompt.contains(WRITE_WHERE_SCOPE) && !prompt.contains(WRITE_WHERE_ATTACHED), "{prompt}");
   }
 
   #[tokio::test]
-  async fn infumap_add_is_offered_with_infumap_data_in_a_chat() {
+  async fn infumap_write_tools_are_offered_with_infumap_data_in_a_chat() {
     let f = fixture().await;
     let config = config::Config::builder()
       .add_source(config::File::from_str(
@@ -5739,13 +5790,23 @@ mod tests {
       let (config, db, session) = (&config, &f.db, &f.session);
       async move { prepare_chat_resources(config, db, session, &request, None).await.unwrap_or_else(|e| panic!("{e}")) }
     };
-    let offers = |resources: &ChatResources| resources.tools.iter().any(|tool| tool.function.name == add::TOOL_NAME);
+    let tool = |resources: &ChatResources, name: &str| {
+      resources.tools.iter().find(|tool| tool.function.name == name).map(|tool| tool.function.parameters.clone())
+    };
+    let offers = |resources: &ChatResources| tool(resources, add::TOOL_NAME).is_some();
     let both = serde_json::json!(["infumap_data", "infumap_write"]);
 
     let writing = prepare(request(both.clone(), "automatic", "chat")).await;
     assert!(offers(&writing) && writing.infumap_data.as_ref().unwrap().write);
+    assert!(tool(&writing, update::TOOL_NAME).is_some());
+    assert!(tool(&writing, "infumap_get_fragment").unwrap()["properties"].get("fields").is_some());
     assert!(!writing.approval_required.contains(add::TOOL_NAME));
-    assert!(prepare(request(both.clone(), "always_ask", "chat")).await.approval_required.contains(add::TOOL_NAME));
+    let asking = prepare(request(both.clone(), "always_ask", "chat")).await;
+    assert!(asking.approval_required.contains(add::TOOL_NAME) && asking.approval_required.contains(update::TOOL_NAME));
+    // A chat that only reads keeps the read tool it always had.
+    let reading = prepare(request(serde_json::json!(["infumap_data"]), "automatic", "chat")).await;
+    assert_eq!(tool(&reading, "infumap_get_fragment").unwrap(), get_fragment_tool_spec().function.parameters);
+    assert!(tool(&reading, update::TOOL_NAME).is_none());
     for (capabilities, mode) in [
       (serde_json::json!(["infumap_write"]), "chat"),
       (serde_json::json!(["infumap_data"]), "chat"),

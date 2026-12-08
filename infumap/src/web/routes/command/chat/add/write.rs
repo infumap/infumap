@@ -238,6 +238,7 @@ mod tests {
   use super::*;
   use crate::storage::db::container_sync::ContainerSyncLookup;
   use crate::web::routes::command::scope::test_db::TestDb;
+  use crate::web::routes::command::scope::{ResolvedScope, resolve_item_scope};
   use infusdk::item::{Item, TableColumn, TableFlags};
   use infusdk::util::geometry::{GRID_SIZE, Vector};
   use infusdk::web::WebApiJsonSerializable;
@@ -247,11 +248,19 @@ mod tests {
     format!("infumap://{id}")
   }
 
+  /// A scope of the home page, so everything below it: a chat that reads everything writes only to attached pages.
+  fn home_scope(db: &Db, user_id: &Uid) -> ResolvedScope {
+    let home = db.user.get(user_id).unwrap().home_page_id.clone();
+    resolve_item_scope(db, user_id, &[home]).unwrap()
+  }
+
   async fn run(db: &tokio::sync::Mutex<Db>, user_id: &Uid, call: Value) -> Result<Done, Vec<Problem>> {
     let call = parse_call(&call).unwrap_or_else(|problems| panic!("{problems:?}"));
     let attached = HashSet::new();
-    let grant = Grant { user_id, scope: None, attached: &attached };
-    execute(&mut db.lock().await, &grant, &call).await.unwrap()
+    let mut db = db.lock().await;
+    let scope = home_scope(&db, user_id);
+    let grant = Grant { user_id, scope: Some(&scope), attached: &attached };
+    execute(&mut db, &grant, &call).await.unwrap()
   }
 
   /// The delta recorded for a container since `version`, which a client that has it open would be sent.
@@ -403,7 +412,8 @@ mod tests {
     call: &AddCall,
   ) -> Result<Done, Failed> {
     let attached = HashSet::new();
-    let grant = Grant { user_id, scope: None, attached: &attached };
+    let scope = home_scope(&*db.lock().await, user_id);
+    let grant = Grant { user_id, scope: Some(&scope), attached: &attached };
     write(db, object_store, &grant, call).await
   }
 
