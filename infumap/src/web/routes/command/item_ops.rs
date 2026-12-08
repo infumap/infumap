@@ -137,6 +137,29 @@ pub(super) async fn handle_add_link_note(
   add_item_for_user(db, object_store, &item_json, &base64_data_maybe, &session.user_id).await
 }
 
+/// What follows an item's insert, once the database lock is released (the indexers take it themselves): the local copy
+/// of a text item's data, given as `local_text_copy`, and, unless it was added to the trash, its search indexing.
+///
+/// The local copy is written now, from the bytes in hand, because a text item is very often opened just after it is
+/// added, and without a copy that is a fetch from object storage (see get_file). It is written after the insert so a
+/// failed insert leaves no copy behind, but before the response, so the item can't be opened before it exists. A
+/// failure here is not an error: the copy is made later from the object anyway.
+pub(crate) async fn item_added(data_dir: &str, item: &Item, local_text_copy: Option<&[u8]>, trashed: bool) {
+  if let Some(bytes) = local_text_copy {
+    if let Err(e) = write_local_text_copy(data_dir, item, bytes).await {
+      warn!("Could not write the local copy of new text item '{}': {}", item.id, e);
+    }
+  }
+  if !trashed {
+    enqueue_item_title_index_update(&item.owner_id, &item.id);
+    if should_tag_image_item(item) {
+      enqueue_image_background_pipeline_item_if_active(item);
+    }
+    enqueue_pdf_item_if_active(item);
+    enqueue_document_fragment_item_if_active(item);
+  }
+}
+
 pub async fn add_item_for_user(
   db: &Arc<tokio::sync::Mutex<Db>>,
   object_store: Arc<object::ObjectStore>,
@@ -551,23 +574,7 @@ pub(super) async fn add_item_for_user_with_mime_type(
     let data_dir = db.item.data_dir().to_owned();
     let trashed = is_in_trash(&db, &queued_item);
     drop(db);
-    // The local copy is written now, from the bytes in hand, because a text item is very often opened just after it
-    // is added, and without a copy that is a fetch from object storage (see get_file). It is written after the insert
-    // so a failed insert leaves no copy behind, but before the response, so the item can't be opened before it
-    // exists. A failure here is not an error: the copy is made later from the object anyway.
-    if let Some(bytes) = local_text_copy_maybe {
-      if let Err(e) = write_local_text_copy(&data_dir, &queued_item, &bytes).await {
-        warn!("Could not write the local copy of new text item '{}': {}", item_id, e);
-      }
-    }
-    if !trashed {
-      enqueue_item_title_index_update(&queued_item.owner_id, &queued_item.id);
-      if should_tag_image_item(&queued_item) {
-        enqueue_image_background_pipeline_item_if_active(&queued_item);
-      }
-      enqueue_pdf_item_if_active(&queued_item);
-      enqueue_document_fragment_item_if_active(&queued_item);
-    }
+    item_added(&data_dir, &queued_item, local_text_copy_maybe.as_deref(), trashed).await;
     if is_data_item_type(queued_item.item_type) {
       info!(
         "Upload item '{}' completed: validation={} ms, decode={} ms, storage={} ms, image={} ms, database={} ms, total={} ms",

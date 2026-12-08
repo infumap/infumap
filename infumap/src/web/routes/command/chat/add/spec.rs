@@ -21,7 +21,7 @@
 //! The fields themselves are read as `fields` reads them, which `infumap_update` shares.
 
 use infusdk::item::{ArrangeAlgorithm, ItemType, NoteFlags, PinnedTo, RatingType};
-use infusdk::util::uid::Uid;
+use infusdk::util::uid::{Uid, new_uid};
 use serde_json::Value;
 use time::Date;
 
@@ -30,6 +30,7 @@ use super::super::fields::{
   Fields, LAYOUTS, MAX_SIZE_BL, RATING_DISPLAYS, Report, STYLES, Setting, SettingValue, block_markdown, capitalized,
   columns, describe, layout_without_sort, settings, sort, title,
 };
+use crate::util::mime::mime_type_from_title_extension;
 
 /// The most items one call may create, attachments and items nested in created pages included.
 pub const MAX_CREATED_ITEMS: usize = 500;
@@ -37,6 +38,9 @@ pub const MAX_CREATED_ITEMS: usize = 500;
 pub const MAX_DEPTH: usize = 8;
 const MAX_POSITION_BL: f64 = 1000.0;
 const MAX_ATTACHMENT_INDEX: i64 = 1000;
+/// The most text one text item may hold, and one call, in bytes of UTF-8.
+pub const MAX_TEXT_BYTES: usize = 256 * 1024;
+pub const MAX_CALL_TEXT_BYTES: usize = 2 * 1024 * 1024;
 /// A note's indent level, as the client's NOTE_INDENT_MAX_LEVEL.
 const MAX_INDENT: i64 = 3;
 const INDENT_SHIFT: i64 = 13;
@@ -44,6 +48,27 @@ const INDENT_SHIFT: i64 = 13;
 #[derive(Debug)]
 pub struct AddCall {
   pub additions: Vec<Addition>,
+}
+
+impl AddCall {
+  /// The call's text items, at any depth.
+  pub fn texts(&self) -> Vec<&TextSpec> {
+    fn collect<'a>(specs: impl IntoIterator<Item = &'a Spec>, texts: &mut Vec<&'a TextSpec>) {
+      for spec in specs {
+        match &spec.kind {
+          SpecKind::Text(text) => texts.push(text),
+          SpecKind::Page(PageSpec { items, .. })
+          | SpecKind::Table(TableSpec { items, .. })
+          | SpecKind::Composite { items, .. } => collect(items, texts),
+          _ => {}
+        }
+        collect(spec.attachments.iter().flatten(), texts);
+      }
+    }
+    let mut texts = Vec::new();
+    collect(self.additions.iter().flat_map(|addition| &addition.items), &mut texts);
+    texts
+  }
 }
 
 #[derive(Debug)]
@@ -116,6 +141,17 @@ pub enum SpecKind {
     target: Uid,
   },
   Divider,
+  Text(TextSpec),
+}
+
+/// A text item's content is an object in the object store, written before the item is, so its id is chosen here,
+/// once, and every plan of the call gives the item that id.
+#[derive(Debug)]
+pub struct TextSpec {
+  pub id: Uid,
+  pub title: String,
+  pub text: String,
+  pub mime_type: &'static str,
 }
 
 #[derive(Debug)]
@@ -205,6 +241,7 @@ const TYPES: &[(&str, &str)] = &[
   ("rating", "a rating"),
   ("link", "a link"),
   ("divider", "a divider"),
+  ("text", "a text item"),
 ];
 
 const PINS: &[(&str, Option<PinnedTo>)] =
@@ -218,6 +255,7 @@ fn item_type(type_name: &str) -> ItemType {
     "a table" => ItemType::Table,
     "a rating" => ItemType::Rating,
     "a link" => ItemType::Link,
+    "a text item" => ItemType::Text,
     _ => ItemType::Divider,
   }
 }
@@ -226,6 +264,8 @@ fn item_type(type_name: &str) -> ItemType {
 struct Reader {
   problems: Vec<Problem>,
   created: usize,
+  /// The text of the call's text items so far, in bytes.
+  text_bytes: usize,
 }
 
 impl Report for Reader {
@@ -420,16 +460,17 @@ impl Reader {
         }
       }
       "a link" => fields.link("target", true, self).map(|target| SpecKind::Link { target }),
+      "a text item" => self.text(&mut fields),
       _ => Some(SpecKind::Divider),
     };
 
     let attachments = match fields.value("attachments") {
       None => Vec::new(),
-      Some(_) if !matches!(type_name, "a note" | "a page" | "a table") => {
+      Some(_) if !matches!(type_name, "a note" | "a page" | "a table" | "a text item") => {
         self.problem(
           &fields.path("attachments"),
           format!(
-            "{} can't have attachments. Of the items you can create, notes, pages and tables can.",
+            "{} can't have attachments. Of the items you can create, notes, pages, tables and text items can.",
             capitalized(type_name)
           ),
         );
@@ -576,6 +617,46 @@ impl Reader {
       self.problem(&fields.path("text"), message);
     }
     Some(SpecKind::Note(NoteSpec { text, style, indent: indent.clamp(0, MAX_INDENT), url }))
+  }
+
+  /// A text item is a file, so its title ends in the extension that says how it shows: Markdown, or plain text.
+  fn text(&mut self, fields: &mut Fields) -> Option<SpecKind> {
+    let title = title(fields, self);
+    let text = fields.string("text", true, self);
+    let mime_type = match title.as_deref().map(mime_type_from_title_extension) {
+      None => None,
+      Some(Some(mime_type)) if mime_type == "text/markdown" => Some("text/markdown"),
+      Some(Some(mime_type)) if mime_type == "text/plain" => Some("text/plain"),
+      Some(_) => {
+        self.problem(
+          &fields.path("title"),
+          "A text item's title is its file name: end it in .md for Markdown, or .txt for plain text.",
+        );
+        None
+      }
+    };
+    let text = text?;
+    if text.len() > MAX_TEXT_BYTES {
+      self.limit(
+        &fields.path("text"),
+        format!(
+          "A text item can hold at most {} KiB; this is {} KiB. Split it over several text items.",
+          MAX_TEXT_BYTES / 1024,
+          text.len().div_ceil(1024)
+        ),
+      );
+    }
+    self.text_bytes += text.len();
+    if self.text_bytes > MAX_CALL_TEXT_BYTES && self.text_bytes - text.len() <= MAX_CALL_TEXT_BYTES {
+      self.limit(
+        &fields.path("text"),
+        format!(
+          "A call can add at most {} MiB of text. Add the rest in a later call.",
+          MAX_CALL_TEXT_BYTES / (1024 * 1024)
+        ),
+      );
+    }
+    Some(SpecKind::Text(TextSpec { id: new_uid(), title: title?, text, mime_type: mime_type? }))
   }
 
   fn page(&mut self, fields: &mut Fields, depth: usize) -> Option<SpecKind> {
@@ -754,7 +835,7 @@ mod tests {
     assert_eq!(one_problem(into_page(json!(["a note"]))).1, "An item is an object; additions[0].items[0] is a string.");
     assert_eq!(
       one_problem(into_page(json!([{ "type": "heading" }]))).1,
-      "\"type\" can't be \"heading\". It is one of \"note\", \"page\", \"composite\", \"table\", \"rating\", \"link\", \"divider\"."
+      "\"type\" can't be \"heading\". It is one of \"note\", \"page\", \"composite\", \"table\", \"rating\", \"link\", \"divider\", \"text\"."
     );
   }
 
@@ -1023,7 +1104,8 @@ mod tests {
       one(into_page(json!([{ "type": "rating", "value": 1, "attachments": [{ "type": "divider" }] }]))),
       (
         "additions[0].items[0].attachments".to_owned(),
-        "A rating can't have attachments. Of the items you can create, notes, pages and tables can.".to_owned()
+        "A rating can't have attachments. Of the items you can create, notes, pages, tables and text items can."
+          .to_owned()
       )
     );
     assert_eq!(
@@ -1127,5 +1209,65 @@ mod tests {
     );
     assert!(found[0].1.contains("length is \"h\""), "{found:?}");
     assert!(found[4].1.contains("the document layout; this page has the list layout"), "{found:?}");
+  }
+
+  #[test]
+  fn text_items_are_files_named_by_their_extension() {
+    let text = |title: &str, text: &str| into_page(json!([{ "type": "text", "title": title, "text": text }]));
+    for (title, mime_type) in
+      [("Report.md", "text/markdown"), ("a.MARKDOWN", "text/markdown"), ("notes.txt", "text/plain")]
+    {
+      let call = parse_call(&text(title, "x")).unwrap_or_else(|problems| panic!("{problems:?}"));
+      let SpecKind::Text(spec) = &call.additions[0].items[0].kind else { panic!() };
+      assert_eq!((spec.title.as_str(), spec.mime_type), (title, mime_type));
+    }
+    for title in ["Report", "data.csv", "page.html"] {
+      assert_eq!(
+        one_problem(text(title, "x")),
+        (
+          "additions[0].items[0].title".to_owned(),
+          "A text item's title is its file name: end it in .md for Markdown, or .txt for plain text.".to_owned()
+        )
+      );
+    }
+    let SpecKind::Text(_) = &parse_call(&text("e.md", "")).unwrap().additions[0].items[0].kind else { panic!() };
+    assert_eq!(one_problem(into_page(json!([{ "type": "text", "title": "a.md" }]))).0, "additions[0].items[0].text");
+  }
+
+  #[test]
+  fn text_is_limited_per_item_and_per_call() {
+    let big = "a".repeat(MAX_TEXT_BYTES + 1);
+    let found = parse_call(&into_page(json!([{ "type": "text", "title": "a.md", "text": big }]))).unwrap_err();
+    assert_eq!(found.len(), 1);
+    assert_eq!(found[0].code, ProblemCode::Limit);
+    assert_eq!(
+      found[0].message,
+      "A text item can hold at most 256 KiB; this is 257 KiB. Split it over several text items."
+    );
+
+    // Nine items of 256 KiB are over 2 MiB: the item that goes over is named, once.
+    let full = "a".repeat(MAX_TEXT_BYTES);
+    let items = (0..9).map(|_| json!({ "type": "text", "title": "a.md", "text": full })).collect::<Vec<_>>();
+    let found = parse_call(&into_page(json!(items))).unwrap_err();
+    assert_eq!(found.len(), 1, "{found:?}");
+    assert_eq!(found[0].path, "additions[0].items[8].text");
+    assert_eq!(found[0].message, "A call can add at most 2 MiB of text. Add the rest in a later call.");
+  }
+
+  #[test]
+  fn text_items_take_attachments_and_are_found_at_any_depth() {
+    let call = parse_call(&into_page(json!([
+      { "type": "text", "title": "a.md", "text": "a", "icon": "📄",
+        "attachments": [{ "type": "text", "title": "b.txt", "text": "b" }] },
+      { "type": "page", "title": "P", "layout": "document", "items": [
+        { "type": "composite", "items": [{ "type": "text", "title": "c.md", "text": "c" }] }] },
+      { "type": "table", "title": "T", "columns": [{ "name": "File" }, { "name": "Note" }], "items": [
+        { "type": "text", "title": "d.md", "text": "d", "attachments": [{ "type": "note", "text": "n" }] }] },
+    ])))
+    .unwrap_or_else(|problems| panic!("{problems:?}"));
+    let texts = call.texts().iter().map(|text| text.text.as_str()).collect::<Vec<_>>();
+    assert_eq!(texts, ["a", "b", "c", "d"]);
+    let first = &call.additions[0].items[0];
+    assert!(matches!(first.setting("icon"), Some(SettingValue::Icon(_))));
   }
 }

@@ -112,28 +112,31 @@ pub async fn list(file_store: Arc<Mutex<FileStore>>, user_id: &Uid) -> InfuResul
 
 async fn ensure_files_dir(file_store: Arc<Mutex<FileStore>>, user_id: &Uid) -> InfuResult<PathBuf> {
   let files_dir = {
-    let mut file_store = file_store.lock().unwrap();
+    let file_store = file_store.lock().unwrap();
     let mut path = file_store.data_dir.clone();
     path.push(format!("{}{}", String::from("user_"), user_id));
     path.push("files");
     if file_store.user_existence_checked.contains(user_id) {
       return Ok(path);
     }
-    file_store.user_existence_checked.insert(String::from(user_id));
     path
   };
 
+  // The user is marked checked only once the directories exist: marked before, a concurrent put for the same user
+  // skipped ahead and wrote into a sub directory not yet created. Until then, concurrent calls each check, and
+  // tolerate the directories the others create.
   if !path_exists(&files_dir).await {
-    if let Err(e) = tokio::fs::create_dir(files_dir.as_path()).await {
-      return Err(format!("Could not create files directory: '{e}'").into());
-    } else {
-      info!("Created file store directory: '{}',", files_dir.as_path().to_str().unwrap());
+    match tokio::fs::create_dir(files_dir.as_path()).await {
+      Ok(()) => info!("Created file store directory: '{}',", files_dir.as_path().to_str().unwrap()),
+      Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
+      Err(e) => return Err(format!("Could not create files directory: '{e}'").into()),
     }
   }
   let num_created = ensure_256_subdirs(&files_dir).await?;
   if num_created > 0 {
     warn!("Created {} file store sub directories", num_created);
   }
+  file_store.lock().unwrap().user_existence_checked.insert(String::from(user_id));
 
   Ok(files_dir)
 }

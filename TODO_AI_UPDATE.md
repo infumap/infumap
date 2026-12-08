@@ -348,16 +348,19 @@ store is immutable), a change is a new text item.
 - Everywhere else as other items: positions, `w` on a spatial page, attachments, destinations. The height on a
   spatial page is estimated from the content, as for uploaded text items.
 - **Writing:** a text item's content goes to the object store, which can be remote and slow, so it is not written
-  under the database lock, as add-item doesn't. The call is planned under the lock (every check done, ids chosen),
-  the lock is released, every object is put (encrypted with the user's key), and then under the lock again the call
-  is planned once more with the same ids and written only if that plan matches the first. If anything changed in
-  between, or a put fails, the objects already put are deleted and nothing is written; the problem says to try again.
-  Holding the lock through the puts would be simpler, and would stop every other request for as long as the uploads
-  take.
+  under the database lock, as add-item doesn't. Each text spec gets its id when the call is read. The call is
+  planned under the lock as a dry run (a call with problems stores nothing), the lock is released, the objects are
+  put, eight at a time (encrypted with the user's key), and then under the lock again the call is planned once more
+  and written; the text items keep their ids, so their objects match. If the second plan has problems (something
+  changed in between), or a put fails, the objects already put are deleted and nothing is written. If writing fails
+  part way, the objects of text items not written are deleted. Holding the lock through the puts would be simpler,
+  and would stop every other request for as long as the uploads take.
 - **After the insert,** as add-item does for a text item: the local text copy from the bytes in hand, the title index
   update and the document fragment pipeline. That work moves into a function add-item and add both call.
-- **To check:** whether a text item just added can be read by `infumap_get_fragment` right away (from the local copy)
-  or only after the fragment pipeline has run, and what the result should say if not.
+- **Reading one just added:** `infumap_get_fragment` reads a text item's fragments, which the document pipeline
+  builds after the insert, so until it has run (and only if it is active) the read says "This item has no readable
+  text yet.", as for a text item the user uploads. Left as it is: the result lists what was created, and the model
+  wrote the text.
 - **The explanation says** when to use a text item and when a document page: a text item is one file whose content
   is fixed once made; a document page is notes that can be changed one by one later.
 
@@ -387,7 +390,12 @@ explanation and the tests. Code goes in `chat/update/` (`mod.rs`, `spec.rs`, `pl
    types it makes, a note's `h` (fixed height), vertical dividers (`direction`, length `h`), a composite's `title`,
    and `pinned` (end of the band; not with a position). The explanation lists them, checked by a test.
 4. **Add makes text items** (Add: text items): the object store passed to add, the write split around the
-   object puts, the post-insert work shared with add-item, and the explanation's section on text items.
+   object puts, the post-insert work shared with add-item, and the explanation's section on text items. Done
+   2026-12-08: `{"type": "text", "title": "….md", "text": …}`, with attachments and the `icon` option;
+   `Item::new_text` in infusdk; `write::write` around `execute`; `item_ops::item_added` shared with add-item; the
+   object store reaches add through `InfumapData`, from the chat stream route. Found on the way: the local file
+   store marked a user's directories as made before making them, so concurrent puts for a new user could fail
+   (the client's multi-file upload too); fixed in `storage/file` and `util/fs`.
 5. **The update tool, field changes only:** `set` and `clear`, not offered to any chat yet. Spec: the change shape
    and its problems (a field beside `set`, `type` in `set`, unknown fields for the type, one change per item, the
    limit). Planning: resolution, authorization, a working copy so later changes see earlier ones, each field's

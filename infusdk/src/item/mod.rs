@@ -3792,6 +3792,33 @@ impl Item {
     }
   }
 
+  /// A text item's content is an object in the object store, keyed by its id, which the caller stores.
+  pub fn new_text(
+    parent_id: &Uid,
+    ordering: Vec<u8>,
+    spatial_position_gr: Vector<i64>,
+    spatial_width_gr: i64,
+    relationship: RelationshipToParent,
+    title: &str,
+    mime_type: &str,
+    file_size_bytes: i64,
+  ) -> Item {
+    let placeholder = Item::new_placeholder(parent_id, ordering);
+    Item {
+      item_type: ItemType::Text,
+      relationship_to_parent: relationship,
+      spatial_position_gr: Some(spatial_position_gr),
+      spatial_width_gr: Some(spatial_width_gr),
+      title: Some(title.to_owned()),
+      flags: Some(0),
+      icon_mode: Some(ItemIconMode::Auto),
+      original_creation_date: Some(placeholder.creation_date),
+      mime_type: Some(mime_type.to_owned()),
+      file_size_bytes: Some(file_size_bytes),
+      ..placeholder
+    }
+  }
+
   pub fn new_divider(
     parent_id: &Uid,
     ordering: Vec<u8>,

@@ -51,6 +51,7 @@ const LINK_HEIGHT_BL: i64 = 4;
 const TABLE_WIDTH_BL: i64 = 11;
 const TABLE_HEIGHT_BL: i64 = 6;
 const DIVIDER_WIDTH_BL: i64 = 4;
+const TEXT_WIDTH_BL: i64 = 8;
 const COMPOSITE_WIDTH_BL: i64 = NOTE_WIDTH_BL;
 const PAGE_INNER_WIDTH_BL: i64 = 60;
 const PAGE_COLUMN_WIDTH_BL: i64 = 8;
@@ -943,6 +944,20 @@ impl<'a> Planner<'a, '_> {
         relationship,
         DividerDirection::Horizontal,
       ),
+      SpecKind::Text(text) => {
+        let mut item = Item::new_text(
+          parent_id,
+          ordering,
+          position,
+          width(TEXT_WIDTH_BL),
+          relationship,
+          &text.title,
+          text.mime_type,
+          text.text.len() as i64,
+        );
+        item.id = text.id.clone();
+        item
+      }
     };
     for (setting, value) in &spec.settings {
       (setting.apply)(&mut item, value);
@@ -1844,7 +1859,8 @@ mod tests {
 
   #[test]
   fn the_explanation_names_every_toolbar_option_of_the_items_it_makes() {
-    let makes = [ItemType::Note, ItemType::Page, ItemType::Composite, ItemType::Table, ItemType::Divider];
+    let makes =
+      [ItemType::Note, ItemType::Page, ItemType::Composite, ItemType::Table, ItemType::Divider, ItemType::Text];
     for setting in crate::web::routes::command::chat::fields::SETTINGS {
       if setting.types.iter().any(|item_type| makes.contains(item_type)) {
         assert!(super::super::SYSTEM_PROMPT.contains(&format!("\"{}\"", setting.name)), "{}", setting.name);

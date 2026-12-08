@@ -15,43 +15,158 @@
 // along with this program.  If not, see <https://www.gnu.org/licenses/>.
 
 //! An `infumap_add` call planned and written under one database lock, with the container sync deltas the add-item
-//! command records, so open views pick up the new items.
+//! command records, so open views pick up the new items. A call with text items stores their text first, as the
+//! add-item command does, without the lock.
 
 use std::collections::{HashMap, HashSet};
+use std::sync::Arc;
 
 use infusdk::item::{ItemType, RelationshipToParent};
-use infusdk::util::infu::InfuResult;
+use infusdk::util::infu::{InfuError, InfuResult};
 use infusdk::util::uid::Uid;
-use tokio::sync::MutexGuard;
+use log::warn;
+use tokio::sync::{Mutex, MutexGuard};
+use tokio::task::JoinSet;
 
 use super::plan::{AddPlan, Grant, plan};
-use super::spec::{AddCall, Problem};
+use super::spec::{AddCall, Problem, ProblemCode};
 use crate::ai::fragment_indexing::enqueue_item_search_index_removal;
 use crate::ai::title_indexing::enqueue_item_title_index_update;
 use crate::storage::db::Db;
+use crate::storage::object::{self, ObjectStore};
+use crate::web::routes::command::item_ops::item_added;
 use crate::web::routes::command::{
   add_attachment_snapshot_delta_for_parent, build_child_upsert_delta, flush_container_sync_changes,
   maybe_container_id_for_attachment_parent, merge_container_delta,
 };
 
+/// How many text items' objects are stored at once.
+const CONCURRENT_PUTS: usize = 8;
+
 /// A call written.
 pub struct Done {
   pub plan: AddPlan,
   user_id: Uid,
+  data_dir: String,
   /// Items whose titles are to be indexed: those added, and the existing items given attachments, whose cells and
   /// attachments are part of what search matches.
   indexed: Vec<Uid>,
+  /// The text of each text item added, by id, for its local copy.
+  texts: HashMap<Uid, String>,
 }
 
 impl Done {
-  /// Queues the search index updates. Call once the database lock is released, as the commands do: the indexers
-  /// take the lock themselves.
-  pub fn queue_indexing(&self) {
+  /// Writes text items' local copies and queues the search index updates. Call once the database lock is released,
+  /// as the commands do: the indexers take the lock themselves.
+  pub async fn finish(&self) {
     for id in &self.plan.replaced {
       enqueue_item_search_index_removal(&self.user_id, id);
     }
     for id in &self.indexed {
-      enqueue_item_title_index_update(&self.user_id, id);
+      let text_item =
+        self.texts.get(id).and_then(|text| Some((self.plan.items.iter().find(|item| &item.id == id)?, text)));
+      match text_item {
+        // A destination in the trash is refused, so nothing added is in it.
+        Some((item, text)) => item_added(&self.data_dir, item, Some(text.as_bytes()), false).await,
+        None => enqueue_item_title_index_update(&self.user_id, id),
+      }
+    }
+  }
+}
+
+/// Why a call wasn't written, or not all of it.
+pub enum Failed {
+  /// Nothing was written.
+  Problems(Vec<Problem>),
+  /// Text items' text couldn't be stored, so nothing was written.
+  NotStored(InfuError),
+  /// Writing failed part way, so some of the call may have been written.
+  PartWay(InfuError),
+}
+
+/// Writes a call as `execute` does, storing its text items' text first.
+///
+/// The text is stored without the database lock, as the add-item command stores data, since object storage can be
+/// slow. So the call is planned first, to answer one with problems without storing anything, then planned again under
+/// the lock that writes it; the text items keep the ids their specs were given, which their objects are stored under.
+/// If what changed in between gives the second plan problems, or writing fails, the objects of text items that weren't
+/// written are deleted.
+pub async fn write(
+  db: &Arc<Mutex<Db>>,
+  object_store: Option<&Arc<ObjectStore>>,
+  grant: &Grant<'_>,
+  call: &AddCall,
+) -> Result<Done, Failed> {
+  let outcome = |result: InfuResult<Result<Done, Vec<Problem>>>| match result {
+    Ok(Ok(done)) => Ok(done),
+    Ok(Err(problems)) => Err(Failed::Problems(problems)),
+    Err(e) => Err(Failed::PartWay(e)),
+  };
+  let texts = call.texts();
+  if texts.is_empty() {
+    return outcome(execute(&mut db.lock().await, grant, call).await);
+  }
+  let Some(object_store) = object_store else {
+    return Err(Failed::Problems(vec![Problem {
+      code: ProblemCode::InvalidInput,
+      path: String::new(),
+      message: "Text items can't be added here.".to_owned(),
+    }]));
+  };
+  let key = {
+    let db = db.lock().await;
+    if let Err(problems) = plan(&db, grant, call) {
+      return Err(Failed::Problems(problems));
+    }
+    match db.user.get(&grant.user_id.to_owned()) {
+      Some(user) => user.object_encryption_key.clone(),
+      None => return Err(Failed::NotStored("The user was not found.".into())),
+    }
+  };
+  let user_id = grant.user_id.to_owned();
+  let mut stored = Vec::new();
+  for chunk in texts.chunks(CONCURRENT_PUTS) {
+    let mut puts = JoinSet::new();
+    for text in chunk {
+      let (object_store, user_id, key) = (object_store.clone(), user_id.clone(), key.clone());
+      let (id, bytes) = (text.id.clone(), text.text.as_bytes().to_vec());
+      puts.spawn(async move {
+        object::put(object_store, &user_id, &id, &bytes, &key).await.map(|()| id).map_err(|e| e.to_string())
+      });
+    }
+    let mut failure = None;
+    while let Some(put) = puts.join_next().await {
+      match put.map_err(|e| e.to_string()).and_then(|put| put) {
+        Ok(id) => stored.push(id),
+        Err(e) => {
+          failure.get_or_insert(e);
+        }
+      }
+    }
+    if let Some(e) = failure {
+      discard(object_store, &user_id, &stored).await;
+      return Err(Failed::NotStored(e.into()));
+    }
+  }
+
+  let mut db = db.lock().await;
+  let result = execute(&mut db, grant, call).await;
+  let unwritten = match &result {
+    Ok(Ok(_)) => Vec::new(),
+    Ok(Err(_)) => stored,
+    Err(_) => stored.into_iter().filter(|id| db.item.get(id).is_err()).collect(),
+  };
+  drop(db);
+  discard(object_store, &user_id, &unwritten).await;
+  outcome(result)
+}
+
+/// Deletes the objects of text items that weren't written. One that can't be deleted is left behind: nothing refers to
+/// it, and the call's result is the same.
+async fn discard(object_store: &Arc<ObjectStore>, user_id: &Uid, ids: &[Uid]) {
+  for id in ids {
+    if let Err(e) = object::delete(object_store.clone(), user_id, id).await {
+      warn!("Could not delete the object of text item '{id}', which wasn't added: {e}");
     }
   }
 }
@@ -112,7 +227,9 @@ pub async fn execute(
     .map(|item| item.id.clone())
     .chain(given_attachments.into_iter().cloned())
     .collect();
-  Ok(Ok(Done { plan, user_id: grant.user_id.to_owned(), indexed }))
+  let texts = call.texts().into_iter().map(|text| (text.id.clone(), text.text.clone())).collect();
+  let data_dir = db.item.data_dir().to_owned();
+  Ok(Ok(Done { plan, user_id: grant.user_id.to_owned(), data_dir, indexed, texts }))
 }
 
 #[cfg(test)]
@@ -123,6 +240,7 @@ mod tests {
   use crate::web::routes::command::scope::test_db::TestDb;
   use infusdk::item::{Item, TableColumn, TableFlags};
   use infusdk::util::geometry::{GRID_SIZE, Vector};
+  use infusdk::web::WebApiJsonSerializable;
   use serde_json::{Value, json};
 
   fn link(id: &Uid) -> String {
@@ -270,5 +388,91 @@ mod tests {
     assert_eq!(count(&db), before);
     assert!(db.item.get(&placeholder).is_ok());
     assert_eq!(db.container_sync.version_for_container(&user_id, &table), version);
+  }
+
+  fn local_object_store(db: &Db) -> Arc<ObjectStore> {
+    let data_dir = db.item.data_dir().to_owned();
+    object::new(&data_dir, true, false, None, None, None, None, None, false, None, None, None, None, None, None)
+      .unwrap()
+  }
+
+  async fn write_call(
+    db: &Arc<Mutex<Db>>,
+    object_store: Option<&Arc<ObjectStore>>,
+    user_id: &Uid,
+    call: &AddCall,
+  ) -> Result<Done, Failed> {
+    let attached = HashSet::new();
+    let grant = Grant { user_id, scope: None, attached: &attached };
+    write(db, object_store, &grant, call).await
+  }
+
+  #[tokio::test]
+  async fn text_items_are_stored_then_written_with_a_local_copy() {
+    let (db, user_id, home, _, row, _, _dir) = setup().await;
+    let db = Arc::new(db);
+    let object_store = local_object_store(&*db.lock().await);
+    let call = parse_call(&json!({"additions": [
+      {"at": {"into": link(&home)}, "items": [
+        {"type": "text", "title": "Report.md", "text": "# Findings\n\nAll good.", "x": 2, "y": 2,
+          "attachments": [{"type": "rating", "value": 3}]}]},
+      {"at": {"attachTo": link(&row), "index": 1}, "items": [{"type": "text", "title": "notes.txt", "text": "plain"}]}]}))
+    .unwrap();
+    let texts = call.texts().into_iter().map(|text| (text.id.clone(), text.text.clone())).collect::<Vec<_>>();
+    let done = match write_call(&db, Some(&object_store), &user_id, &call).await {
+      Ok(done) => done,
+      Err(Failed::Problems(problems)) => panic!("{problems:?}"),
+      Err(Failed::NotStored(e) | Failed::PartWay(e)) => panic!("{e}"),
+    };
+    done.finish().await;
+
+    let db = db.lock().await;
+    let key = db.user.get(&user_id).unwrap().object_encryption_key.clone();
+    for ((id, text), mime_type) in texts.iter().zip(["text/markdown", "text/plain"]) {
+      let item = db.item.get(id).unwrap();
+      assert_eq!(item.item_type, ItemType::Text);
+      assert_eq!(item.mime_type.as_deref(), Some(mime_type));
+      assert_eq!(item.file_size_bytes, Some(text.len() as i64));
+      // The item serializes as one the client sent would, so the store and clients accept it.
+      Item::from_api_json(&item.to_api_json().unwrap()).unwrap();
+      let stored = object::get(object_store.clone(), user_id.clone(), id.clone(), &key).await.unwrap();
+      assert_eq!(stored, text.as_bytes());
+      let copy = crate::ai::fragment::sources::read_local_text_copy(db.item.data_dir(), item).await.unwrap();
+      assert_eq!(copy.as_deref(), Some(text.as_bytes()));
+    }
+    let report = db.item.get(&texts[0].0).unwrap();
+    assert_eq!(report.parent_id.as_ref(), Some(&home));
+    assert_eq!(report.spatial_position_gr, Some(Vector { x: 2 * GRID_SIZE, y: 2 * GRID_SIZE }));
+    assert_eq!(db.item.get_attachments(&texts[0].0).unwrap().len(), 1);
+  }
+
+  #[tokio::test]
+  async fn a_call_with_problems_stores_no_text() {
+    let (db, user_id, _, table, _, _, _dir) = setup().await;
+    let db = Arc::new(db);
+    let object_store = local_object_store(&*db.lock().await);
+    // A table's rows have no position, which only the database knows this table is.
+    let call = parse_call(&json!({"additions": [{"at": {"into": link(&table)}, "items": [
+      {"type": "text", "title": "a.md", "text": "a", "x": 1, "y": 1}]}]}))
+    .unwrap();
+    let id = call.texts()[0].id.clone();
+    let Err(Failed::Problems(problems)) = write_call(&db, Some(&object_store), &user_id, &call).await else {
+      panic!("written")
+    };
+    assert!(!problems.is_empty());
+    let key = db.lock().await.user.get(&user_id).unwrap().object_encryption_key.clone();
+    assert!(object::get(object_store.clone(), user_id.clone(), id.clone(), &key).await.is_err());
+    assert!(db.lock().await.item.get(&id).is_err());
+
+    // Without an object store, as when testing the tools, text items are refused and the rest isn't affected.
+    let call = parse_call(&json!({"additions": [{"at": {"into": link(&table)}, "items": [
+      {"type": "text", "title": "a.md", "text": "a"}]}]}))
+    .unwrap();
+    let Err(Failed::Problems(problems)) = write_call(&db, None, &user_id, &call).await else { panic!("written") };
+    assert_eq!(problems[0].message, "Text items can't be added here.");
+    let call = parse_call(&json!({"additions": [{"at": {"into": link(&table)}, "items": [
+      {"type": "note", "text": "a"}]}]}))
+    .unwrap();
+    assert!(write_call(&db, None, &user_id, &call).await.is_ok());
   }
 }

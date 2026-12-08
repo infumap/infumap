@@ -33,10 +33,11 @@ use serde_json::{Value, json};
 
 use super::{OpenAiToolFunctionSpec, OpenAiToolSpec};
 use crate::storage::db::Db;
+use crate::storage::object::ObjectStore;
 use crate::web::routes::command::scope::ResolvedScope;
 pub(super) use plan::{Grant, problems_json};
 pub(super) use spec::parse_call;
-pub(super) use write::execute;
+use write::{Failed, write};
 
 pub(super) const TOOL_NAME: &str = "infumap_add";
 
@@ -84,6 +85,7 @@ pub(super) fn tool_spec() -> OpenAiToolSpec {
 /// Runs a call: the result for the model, or its problems, as JSON.
 pub(super) async fn run(
   db: &Arc<tokio::sync::Mutex<Db>>,
+  object_store: Option<&Arc<ObjectStore>>,
   user_id: &Uid,
   scope: Option<&ResolvedScope>,
   attached: &HashSet<Uid>,
@@ -94,17 +96,17 @@ pub(super) async fn run(
     Err(problems) => return problems_json(&problems).to_string(),
   };
   let grant = Grant { user_id, scope, attached };
-  let done = {
-    let mut db = db.lock().await;
-    execute(&mut db, &grant, &call).await
-  };
-  match done {
-    Ok(Ok(done)) => {
-      done.queue_indexing();
+  match write(db, object_store, &grant, &call).await {
+    Ok(done) => {
+      done.finish().await;
       done.plan.result_json().to_string()
     }
-    Ok(Err(problems)) => problems_json(&problems).to_string(),
-    Err(e) => json!({
+    Err(Failed::Problems(problems)) => problems_json(&problems).to_string(),
+    Err(Failed::NotStored(e)) => {
+      json!({ "error": format!("The text of the text items couldn't be stored, so nothing was added: {e}") })
+        .to_string()
+    }
+    Err(Failed::PartWay(e)) => json!({
       "error": format!(
         "Writing failed part way, so some of the call may have been added: {e}. Read the destinations before trying \
          again."

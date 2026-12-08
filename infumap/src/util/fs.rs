@@ -57,9 +57,13 @@ pub async fn ensure_256_subdirs(path: &PathBuf) -> InfuResult<usize> {
   for i in 0..uid_chars().len() {
     for j in 0..uid_chars().len() {
       path.push(format!("{}{}", uid_chars().get(i).unwrap(), uid_chars().get(j).unwrap()));
+      // Another task may be creating the same directories at once, so one that appears in between is not an error.
       if !path_exists(&path).await {
-        std::fs::create_dir(&path)?;
-        num_created += 1;
+        match std::fs::create_dir(&path) {
+          Ok(()) => num_created += 1,
+          Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
+          Err(e) => return Err(e.into()),
+        }
       }
       path.pop();
     }

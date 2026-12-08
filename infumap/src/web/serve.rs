@@ -94,7 +94,7 @@ pub async fn http_serve(
   } else if req.uri().path() == "/command" {
     (serve_command_route(&db, &object_store, image_cache.clone(), req).await, CorsPolicy::EmbedAllowed)
   } else if req.uri().path() == "/chat/stream" {
-    (serve_chat_stream_route(config.clone(), &db, req).await, CorsPolicy::EmbedAllowed)
+    (serve_chat_stream_route(config.clone(), &db, object_store.clone(), req).await, CorsPolicy::EmbedAllowed)
   } else if req.uri().path() == "/chat/resume" {
     (serve_chat_resume_route(&db, req).await, CorsPolicy::EmbedAllowed)
   } else if req.uri().path() == "/chat/cancel" {

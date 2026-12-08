@@ -428,6 +428,8 @@ struct InfumapData {
   /// The items the user attached to a message in this chat, this turn's included, where the run may add even outside
   /// its scope (see add::Grant). Filled in once the turn has started.
   attached: HashSet<Uid>,
+  /// Where a writing run stores the text of the text items it adds. Given once the run is prepared.
+  object_store: Option<Arc<object::ObjectStore>>,
 }
 
 impl InfumapData {
@@ -1074,6 +1076,7 @@ fn lenient_i64<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<Opti
 pub async fn serve_chat_stream_route(
   config: Arc<Config>,
   db: &Arc<tokio::sync::Mutex<Db>>,
+  object_store: Arc<object::ObjectStore>,
   request: Request<hyper::body::Incoming>,
 ) -> Response<BoxBody<Bytes, hyper::Error>> {
   if request.method() == "OPTIONS" {
@@ -1211,6 +1214,9 @@ pub async fn serve_chat_stream_route(
     },
     false => None,
   };
+  if let Some(data) = resources.infumap_data.as_mut() {
+    data.object_store = Some(object_store);
+  }
   // Items the user attached in this chat, this turn's included, which a writing run may add to.
   if let (Some(turn), Some(data)) = (&live_turn, resources.infumap_data.as_mut())
     && let Some(transcript) = turn.transcript.transcript()
@@ -4107,7 +4113,7 @@ async fn prepare_chat_resources(
       (Some(scope), None) => collection_listing(db, &session.user_id, scope).await,
       _ => None,
     };
-    Some(InfumapData { scope, collection_listing, write: request.uses_infumap_write(), attached: HashSet::new() })
+    Some(InfumapData { scope, collection_listing, write: request.uses_infumap_write(), ..Default::default() })
   } else {
     None
   };
@@ -4291,7 +4297,8 @@ async fn execute_chat_tool_call(
         Ok(arguments) => arguments,
         Err(e) => return Ok(tool_error_json(&e.to_string())),
       };
-      Ok(add::run(db, &session.user_id, infumap_data.scope(), &infumap_data.attached, &arguments).await)
+      let object_store = infumap_data.object_store.as_ref();
+      Ok(add::run(db, object_store, &session.user_id, infumap_data.scope(), &infumap_data.attached, &arguments).await)
     }
     name => Ok(tool_error_json(&format!("Unknown tool '{name}'."))),
   }
