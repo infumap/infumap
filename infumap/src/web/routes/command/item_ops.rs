@@ -774,7 +774,19 @@ pub(crate) async fn write_item_update(
   deltas_by_container: &mut HashMap<Uid, ContainerSyncDelta>,
 ) -> InfuResult<UpdateFollowUp> {
   let was_trashed = is_in_trash(db, old_item);
-  db.item.update(item).await?;
+  if old_item.item_type != item.item_type {
+    // A conversion replaces the item whole, as the convert commands do, which an update can't, but only in place: a
+    // move made with it follows as an update.
+    let mut converted = item.clone();
+    converted.parent_id = old_item.parent_id.clone();
+    converted.relationship_to_parent = old_item.relationship_to_parent.clone();
+    db.item.replace_type(&converted).await?;
+    if converted.parent_id != item.parent_id || converted.relationship_to_parent != item.relationship_to_parent {
+      db.item.update(item).await?;
+    }
+  } else {
+    db.item.update(item).await?;
+  }
   let trashed = is_in_trash(db, item);
   let trash_transition_items = if was_trashed != trashed { search_subtree_items(db, item)? } else { Vec::new() };
 
@@ -1109,31 +1121,34 @@ pub(super) async fn handle_convert_page_composite(
 /// is converted to. A big composite usually starts with such a heading, and keeping it would repeat the page title
 /// directly beneath itself. Notes that would lose something when removed are left alone.
 fn promotable_heading_note(db: &MutexGuard<'_, Db>, composite: &Item) -> InfuResult<Option<Item>> {
-  if composite.title.as_deref().unwrap_or("").trim() != "" {
-    return Ok(None);
-  }
-  // Only in ordering order is the first child by ordering the one shown first.
-  if composite.order_children_by.as_deref().unwrap_or("") != "" {
-    return Ok(None);
-  }
   let children = db.item.get_children(&composite.id)?;
   let first = match children.into_iter().min_by(|a, b| a.ordering.cmp(&b.ordering).then_with(|| a.id.cmp(&b.id))) {
     Some(first) => first,
     None => return Ok(None),
   };
+  let attached = !db.item.get_attachments(&first.id)?.is_empty();
+  let linked = !db.item.get_linked_from_ids(&first.id).is_empty();
+  Ok(if promotable_heading(composite, first, attached, linked) { Some(first.clone()) } else { None })
+}
+
+/// Whether `first`, a composite's first child by ordering, is a heading that can become the title of the page the
+/// composite is converted to: `attached` if it has attachments, `linked` if links target it.
+pub(crate) fn promotable_heading(composite: &Item, first: &Item, attached: bool, linked: bool) -> bool {
   let heading_flags = (NoteFlags::Heading1 | NoteFlags::Heading2 | NoteFlags::Heading3 | NoteFlags::Heading4).bits();
-  let promotable = first.item_type == ItemType::Note
+  composite.title.as_deref().unwrap_or("").trim() == ""
+    // Only in ordering order is the first child by ordering the one shown first.
+    && composite.order_children_by.as_deref().unwrap_or("") == ""
+    && first.item_type == ItemType::Note
     && first.owner_id == composite.owner_id
     && first.flags.unwrap_or(0) & heading_flags != 0
     && first.title.as_deref().unwrap_or("").trim() != ""
     && first.url.as_deref().unwrap_or("") == ""
     && first.urls.as_ref().is_none_or(|urls| urls.is_empty())
-    && db.item.get_attachments(&first.id)?.is_empty()
-    && db.item.get_linked_from_ids(&first.id).is_empty();
-  Ok(if promotable { Some(first.clone()) } else { None })
+    && !attached
+    && !linked
 }
 
-fn convert_composite_to_page(
+pub(crate) fn convert_composite_to_page(
   composite: &Item,
   parent: &Item,
   promoted_note: Option<&Item>,
@@ -1168,7 +1183,7 @@ fn convert_composite_to_page(
   Ok(())
 }
 
-fn convert_page_to_composite(page: &Item, composite: &mut Item) -> InfuResult<()> {
+pub(crate) fn convert_page_to_composite(page: &Item, composite: &mut Item) -> InfuResult<()> {
   let page_flags = page.flags.ok_or("Page has no flags.")?;
   let title = page.title.clone().unwrap_or_default();
   let mut flags = 0;
@@ -1191,7 +1206,7 @@ fn convert_page_to_composite(page: &Item, composite: &mut Item) -> InfuResult<()
   Ok(())
 }
 
-fn convert_page_to_table(page: &Item, parent: &Item, table: &mut Item) -> InfuResult<()> {
+pub(crate) fn convert_page_to_table(page: &Item, parent: &Item, table: &mut Item) -> InfuResult<()> {
   let size = embedded_table_size_from_page(page, parent)?;
   let saved_page = SavedPageSettings::from_page(page)?;
   let mut flags = page.saved_table_settings.as_ref().map(|saved| saved.flags).unwrap_or(0);
@@ -1213,7 +1228,7 @@ fn convert_page_to_table(page: &Item, parent: &Item, table: &mut Item) -> InfuRe
   Ok(())
 }
 
-fn convert_table_to_page(table: &Item, page: &mut Item, default_page_aspect: Option<f64>) -> InfuResult<()> {
+pub(crate) fn convert_table_to_page(table: &Item, page: &mut Item, default_page_aspect: Option<f64>) -> InfuResult<()> {
   let saved_table = SavedTableSettings::from_table(table)?;
   let saved_page = if let Some(settings) = &table.saved_page_settings {
     settings.clone()

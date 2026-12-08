@@ -64,7 +64,7 @@ pub(super) fn tool_spec() -> OpenAiToolSpec {
       name: TOOL_NAME.to_owned(),
       description:
         "Change existing Infumap items: titles, text, styles, places, sizes and the rest; move them to other \
-        containers, or to the trash. How is in the system prompt's \"Changing items\". A call is checked whole: \
+        containers, or to the trash; convert pages to tables or composites and back. How is in the system prompt's \"Changing items\". A call is checked whole: \
         with any problem, nothing changes. Each change comes back with an undo."
           .to_owned(),
       parameters: json!({
@@ -83,7 +83,13 @@ pub(super) fn tool_spec() -> OpenAiToolSpec {
                   "type": "object",
                   "description": "Where to move the item, as infumap_add's \"at\": into, attachTo or below."
                 },
-                "trash": { "type": "boolean", "description": "true to move the item to the trash." }
+                "trash": { "type": "boolean", "description": "true to move the item to the trash." },
+                "convertTo": {
+                  "type": "string",
+                  "enum": ["page", "table", "composite"],
+                  "description": "The type to convert the item to: a table-layout page and a table, a document page \
+                    and a composite, convert to each other."
+                }
               },
               "required": ["item"],
               "additionalProperties": false
@@ -1321,5 +1327,127 @@ mod tests {
       .await;
     assert!(result.get("error").is_none(), "{result}");
     assert_eq!(headings(&f.item(&page).await), ["Place", "When"]);
+  }
+
+  /// An item as stored, without what each form keeps of the other's settings, which a conversion and back adds.
+  fn stored_kept(item: &Item) -> Value {
+    let mut json = stored(item);
+    for key in ["savedPageSettings", "savedTableSettings"] {
+      json.as_object_mut().unwrap().remove(key);
+    }
+    json
+  }
+
+  async fn arranged(t: &mut TestDb, title: &str, layout: ArrangeAlgorithm) -> Uid {
+    let page = t.page(&t.home_id.clone(), title).await;
+    let mut item = t.db.item.get(&page).unwrap().clone();
+    item.arrange_algorithm = Some(layout);
+    t.db.item.update(&item).await.unwrap();
+    page
+  }
+
+  #[tokio::test]
+  async fn a_table_layout_page_converts_to_a_table_and_back() {
+    let (mut page, mut row) = Default::default();
+    let f = Fixture::new(async |t| {
+      page = arranged(t, "Hotels", ArrangeAlgorithm::Table).await;
+      row = t.note(&page, "Kyoto Inn", RelationshipToParent::Child).await;
+    })
+    .await;
+    let before = f.item(&page).await;
+    let result =
+      f.call(json!({"changes": [{"item": link(&page), "convertTo": "table", "set": {"showTitle": false}}]})).await;
+    assert!(result.get("error").is_none(), "{result}");
+    let table = f.item(&page).await;
+    assert_eq!(table.item_type, ItemType::Table);
+    assert_eq!(f.item(&row).await.parent_id, Some(page.clone()));
+    assert_eq!(result["changed"][0]["undo"], json!({"item": link(&page), "convertTo": "page"}), "{result}");
+    assert!(result.get("warnings").is_none(), "{result}");
+    let undone = f.undo(&result).await;
+    assert!(undone.get("error").is_none(), "{undone}");
+    assert_eq!(stored_kept(&f.item(&page).await), stored_kept(&before));
+    assert_eq!(undone["changed"][0]["undo"]["convertTo"], "table");
+  }
+
+  #[tokio::test]
+  async fn a_composite_converts_to_a_document_page_and_back() {
+    let (mut composite, mut heading, mut body) = Default::default();
+    let f = Fixture::new(async |t| {
+      let home = t.home_id.clone();
+      composite = t
+        .add(Item::new_composite(&home, vec![], Vector { x: 0, y: 0 }, 10 * GRID_SIZE, RelationshipToParent::Child))
+        .await;
+      heading = t.note_with(&composite, "Kyoto", |item| item.flags = Some(NoteFlags::Heading2.bits())).await;
+      body = t.note(&composite, "Temples and gardens.", RelationshipToParent::Child).await;
+    })
+    .await;
+    let result = f.call(json!({"changes": [{"item": link(&composite), "convertTo": "page"}]})).await;
+    assert!(result.get("error").is_none(), "{result}");
+    let page = f.item(&composite).await;
+    assert_eq!(page.item_type, ItemType::Page);
+    assert_eq!(page.arrange_algorithm, Some(ArrangeAlgorithm::Document));
+    assert_eq!(page.title.as_deref(), Some("Kyoto"));
+    assert!(f.db.lock().await.item.get(&heading).is_err());
+    assert_eq!(f.item(&body).await.parent_id, Some(composite.clone()));
+    assert!(result["warnings"][0].as_str().unwrap().contains("can't bring the note back"), "{result}");
+    assert_eq!(
+      result["changed"][0]["undo"],
+      json!({"item": link(&composite), "convertTo": "composite", "set": {"showTitle": false, "w": 10.0}, "clear": ["title"]})
+    );
+    let undone = f.undo(&result).await;
+    assert!(undone.get("error").is_none(), "{undone}");
+    let back = f.item(&composite).await;
+    assert_eq!(back.item_type, ItemType::Composite);
+    assert_eq!((back.title.as_deref(), back.spatial_width_gr), (Some(""), Some(10 * GRID_SIZE)));
+    assert_eq!(titles(&f, &composite, false).await, ["Temples and gardens."]);
+
+    // A document page made a composite loses its page settings; the undo gives back those a change can set.
+    let result =
+      f.call(json!({"changes": [{"item": link(&composite), "convertTo": "page", "set": {"color": 3}}]})).await;
+    assert!(result.get("error").is_none(), "{result}");
+    let result = f.call(json!({"changes": [{"item": link(&composite), "convertTo": "composite"}]})).await;
+    assert!(result.get("error").is_none(), "{result}");
+    assert_eq!(result["changed"][0]["undo"]["set"]["color"], 3, "{result}");
+    let undone = f.undo(&result).await;
+    assert!(undone.get("error").is_none(), "{undone}");
+    assert_eq!(f.item(&composite).await.background_color_index, Some(3));
+  }
+
+  #[tokio::test]
+  async fn only_the_uis_conversions_are_made() {
+    let (mut list, mut document, mut empty, mut note, mut home, mut plain) = Default::default();
+    let f = Fixture::new(async |t| {
+      home = t.home_id.clone();
+      list = arranged(t, "List", ArrangeAlgorithm::List).await;
+      document = arranged(t, "Doc", ArrangeAlgorithm::Document).await;
+      t.note(&document, "Text", RelationshipToParent::Child).await;
+      t.note(&document, "Attached", RelationshipToParent::Attachment).await;
+      empty = arranged(t, "Empty", ArrangeAlgorithm::Document).await;
+      note = t.note(&list, "Note", RelationshipToParent::Child).await;
+      plain = arranged(t, "Plain", ArrangeAlgorithm::Document).await;
+      t.note(&plain, "Text", RelationshipToParent::Child).await;
+    })
+    .await;
+    let message = async |id: &Uid, to: &str| {
+      let found = problems(&f.call(json!({"changes": [{"item": link(id), "convertTo": to}]})).await);
+      assert_eq!(found.len(), 1, "{found:?}");
+      assert_eq!(found[0].1, "changes[0].convertTo");
+      found[0].2.clone()
+    };
+    assert!(message(&list, "table").await.contains("table layout"));
+    assert!(message(&list, "page").await.contains("already"));
+    assert!(message(&note, "page").await.contains("add an item of the new type"));
+    assert!(message(&document, "composite").await.contains("has attachments"));
+    assert!(message(&empty, "composite").await.contains("is empty"));
+    assert!(message(&home, "table").await.contains("can't be converted"));
+    // Fields given with a conversion are for the new type.
+    let found = problems(&f.call(json!({"changes": [{"item": link(&empty), "convertTo": "page"}]})).await);
+    assert!(found[0].2.contains("already"), "{found:?}");
+    let found = problems(
+      &f.call(json!({"changes": [
+      {"item": link(&plain), "convertTo": "composite", "set": {"layout": "list"}}]}))
+        .await,
+    );
+    assert!(found.iter().any(|(_, path, _)| path == "changes[0].set.layout"), "{found:?}");
   }
 }

@@ -10,7 +10,7 @@ infumap_update changes existing items: their fields, where they are, and whether
 - A note's "text" replaces all of its text, with the same Markdown as a new note. A file's, image's or text item's "title" is its file name; their contents can't change.
 - "x", "y", "w" and "h" are for items on spatial pages, "date" and "endDate" for items on calendar pages, and "pinned" for items in list pages.
 - An item a page shows through a link item has the link item's place and size: to move or resize it there, change the link item, by the link after [↗ link]. A change to the item itself shows everywhere it appears.
-- Changing an item's type isn't possible yet. Tell the user so rather than working around it.
+- "convertTo" changes an item's type, as the UI's conversions do: a page with the table layout to "table" and a table to "page"; a document page to "composite" and a composite to "page". Its items stay in it. Only an item directly on a page converts, and a page needs the layout first, set in an earlier call. "set" in the same change takes the fields of the new type. No other type changes: for those, add an item of the new type and trash the old one.
 
 Table columns:
 

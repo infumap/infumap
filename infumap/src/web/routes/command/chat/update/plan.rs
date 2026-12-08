@@ -22,6 +22,7 @@
 //! composites, and delete them, so the plan is of items to add, update and remove.
 
 mod columns;
+mod convert;
 mod moves;
 
 use std::collections::{HashMap, HashSet};
@@ -132,6 +133,7 @@ pub fn plan(db: &Db, grant: &Grant, call: &UpdateCall) -> Result<UpdatePlan, Vec
     dock_page_id: user.dock_page_id.clone(),
     home_page_id: user.home_page_id.clone(),
     trash_page_id: user.trash_page_id.clone(),
+    natural_aspect: Some(user.default_page_natural_aspect).filter(|aspect| *aspect > 0.0).unwrap_or(2.0),
     problems: Vec::new(),
     working: HashMap::new(),
     touched: Vec::new(),
@@ -223,6 +225,8 @@ struct Planner<'a, 'g> {
   dock_page_id: Uid,
   home_page_id: Uid,
   trash_page_id: Uid,
+  /// The user's page shape, for a page a conversion makes, where the UI would use the screen's.
+  natural_aspect: f64,
   problems: Vec<Problem>,
   /// Items as the changes so far leave them, those the call creates included.
   working: HashMap<Uid, Item>,
@@ -398,6 +402,16 @@ impl<'a> Planner<'a, '_> {
     let restoring = change.move_to.is_some() && change.set.is_empty() && change.clear.is_empty();
     let Some(old) = self.resolve(&change.item, &format!("{}.item", change.path), restoring) else { return };
     let problems_before = self.problems.len();
+    // A conversion comes first: "set" is for the item's new type.
+    let mut conversion = None;
+    let old = match change.convert_to {
+      Some(to) => {
+        let Some((converted, done)) = self.convert(&change.path, &old, to) else { return };
+        conversion = Some(done);
+        converted
+      }
+      None => old,
+    };
     let set = Value::Object(change.set.clone());
     let Some(mut fields) = Fields::of(&set, &format!("{}.set", change.path), article(old.item_type), self) else {
       return;
@@ -528,7 +542,7 @@ impl<'a> Planner<'a, '_> {
       }
       (setting.apply)(&mut item, value);
     }
-    for name in no_undo {
+    for name in no_undo.into_iter().filter(|_| conversion.is_none()) {
       self.warnings.push(format!(
         "{}: \"{name}\" had no value of its own, only the default the UI shows or one it follows, so the undo can't \
          restore it.",
@@ -576,6 +590,10 @@ impl<'a> Planner<'a, '_> {
       undo.clear.retain(|name| kept(name));
       undo.set.extend(back.set);
       undo.action = Some(back.action);
+    }
+    // A conversion's undo converts back, with what that wouldn't give back, whatever the fields set.
+    if let Some(conversion) = &conversion {
+      undo = self.conversion_undo(&change.path, conversion, &item);
     }
 
     // Overlaps are checked only for an item that moves or may change height, and not when the values given are the

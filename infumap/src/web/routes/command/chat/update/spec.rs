@@ -20,6 +20,7 @@
 
 use std::collections::HashMap;
 
+use infusdk::item::ItemType;
 use infusdk::util::uid::Uid;
 use serde_json::{Map, Value};
 
@@ -53,8 +54,9 @@ const FIELDS: &[&str] = &[
   "pinned",
 ];
 
-/// The actions a change can take that aren't available yet.
-const LATER: &[(&str, &str)] = &[("convertTo", "Converting items isn't possible yet.")];
+/// The types `convertTo` names: the conversions the UI offers are between these.
+const CONVERSIONS: &[(&str, ItemType)] =
+  &[("page", ItemType::Page), ("table", ItemType::Table), ("composite", ItemType::Composite)];
 
 #[derive(Debug)]
 pub struct UpdateCall {
@@ -74,6 +76,8 @@ pub struct Change {
   pub move_to: Option<Destination>,
   /// Whether the item goes to the trash. Alone in its change.
   pub trash: bool,
+  /// The type the item is converted to, before its fields are set.
+  pub convert_to: Option<ItemType>,
 }
 
 /// Reads a call's arguments. Every problem is reported, each at its path; with any, nothing is to be changed.
@@ -200,7 +204,7 @@ impl Reader {
       }
     };
     if trash {
-      for name in ["set", "clear", "moveTo"].into_iter().filter(|name| fields.has(name)) {
+      for name in ["set", "clear", "moveTo", "convertTo"].into_iter().filter(|name| fields.has(name)) {
         self.problem(
           ProblemCode::InvalidInput,
           &fields.path(name),
@@ -208,10 +212,14 @@ impl Reader {
         );
       }
     }
-    for (name, message) in LATER {
-      if fields.value(name).is_some() {
-        self.problem(ProblemCode::InvalidInput, &fields.path(name), *message);
-      }
+    let convert_to = fields.choice("convertTo", CONVERSIONS, false, self);
+    if convert_to.is_some() && fields.has("moveTo") {
+      // The convert commands replace an item in place, and a change makes one write per item.
+      self.problem(
+        ProblemCode::InvalidInput,
+        &fields.path("moveTo"),
+        "An item is converted where it is: convert it in one call and move it in the next, or the other way round.",
+      );
     }
     // A field beside "set" is said to go inside it, rather than reported as unknown.
     for name in fields.names() {
@@ -228,16 +236,16 @@ impl Reader {
       }
     }
     fields.finish(self);
-    let acts = trash || ["moveTo"].iter().chain(LATER.iter().map(|(name, _)| name)).any(|name| fields.has(name));
+    let acts = trash || ["moveTo", "convertTo"].iter().any(|name| fields.has(name));
     if set.is_empty() && clear.is_empty() && !acts {
       self.problem(
         ProblemCode::Unchanged,
         path,
         "This change changes nothing: give the fields to change in \"set\", the fields to remove in \"clear\", \
-         where to move it in \"moveTo\", or \"trash\": true.",
+         where to move it in \"moveTo\", what to convert it to in \"convertTo\", or \"trash\": true.",
       );
     }
-    Some(Change { path: path.to_owned(), item: item?, set, clear, move_to, trash })
+    Some(Change { path: path.to_owned(), item: item?, set, clear, move_to, trash, convert_to })
   }
 }
 
@@ -287,7 +295,7 @@ mod tests {
           ProblemCode::Unchanged,
           "changes[0]".to_owned(),
           "This change changes nothing: give the fields to change in \"set\", the fields to remove in \"clear\", where \
-           to move it in \"moveTo\", or \"trash\": true."
+           to move it in \"moveTo\", what to convert it to in \"convertTo\", or \"trash\": true."
             .to_owned()
         )
       ]
@@ -301,7 +309,7 @@ mod tests {
         "changes[0].clear: \"clear\" is a list of field names, not a string.",
         "changes[0].colour: A change has no field \"colour\". Its fields are \"item\", \"set\", \"clear\", \"moveTo\", \"trash\", \"convertTo\".",
         "changes[0]: This change changes nothing: give the fields to change in \"set\", the fields to remove in \
-         \"clear\", where to move it in \"moveTo\", or \"trash\": true.",
+         \"clear\", where to move it in \"moveTo\", what to convert it to in \"convertTo\", or \"trash\": true.",
       ]
     );
     assert_eq!(problems(json!({"changes": [{"set": {"title": "T"}}]}))[0].1, "changes[0].item");
@@ -320,9 +328,17 @@ mod tests {
       problems(json!({"changes": [{"item": NOTE, "moveTo": {"below": PAGE, "after": NOTE}}]}))[0].1,
       "changes[0].moveTo.after"
     );
+    let call = parse_call(&json!({"changes": [{"item": NOTE, "convertTo": "page", "set": {"title": "Trip"}}]}))
+      .unwrap_or_else(|problems| panic!("{problems:?}"));
+    assert_eq!(call.changes[0].convert_to, Some(ItemType::Page));
+    assert_eq!(problems(json!({"changes": [{"item": NOTE, "convertTo": "note"}]}))[0].1, "changes[0].convertTo");
     assert_eq!(
-      problems(json!({"changes": [{"item": NOTE, "convertTo": "page"}]}))[0].2,
-      "Converting items isn't possible yet."
+      problems(json!({"changes": [{"item": NOTE, "convertTo": "page", "moveTo": {"into": PAGE}}]}))[0].1,
+      "changes[0].moveTo"
+    );
+    assert_eq!(
+      problems(json!({"changes": [{"item": NOTE, "convertTo": "page", "trash": true}]}))[0].1,
+      "changes[0].convertTo"
     );
     assert_eq!(problems(json!({"changes": [{"item": NOTE, "set": {}}]}))[0].0, ProblemCode::Unchanged);
     assert_eq!(problems(json!({"changes": [{"item": NOTE, "set": {"text": null}}]}))[0].0, ProblemCode::Unchanged);

@@ -501,7 +501,24 @@ explanation and the tests. Code goes in `chat/update/` (`mod.rs`, `spec.rs`, `pl
      sent back, `headersOnly` and its undo, the column-list rules, a page given the table layout and columns in one
      change, and a link row the chat can't write. Not checked end to end or in the browser.
 10. **Conversions:** `convertTo` through the convert commands' code, with `set` checked against the new type, and
-   the reverse conversion as `undo`.
+   the reverse conversion as `undo`. Done 2026-12-08, in `update/plan/convert.rs`:
+    - The four `convert_*` functions and the heading-promotion test (`promotable_heading`) are shared from
+      `item_ops`, so the tool converts exactly as the commands do. The planner checks the commands' restrictions
+      itself, against the call's working state, to say why in the problem: special pages, only a child of a page,
+      a page's layout, and for a composite no attachments, not empty, no composite inside.
+    - A page made by a conversion takes the user's default page shape where the UI sends the screen's.
+    - `convertTo` with `moveTo` is refused: the convert commands replace an item in place, and `replace_type` refuses
+      a new parent. `write_item_update` stores a type change with `replace_type`, and a parent change made by another
+      change in the call (a composite made by `below`, say) as an update after it.
+    - The undo is the reverse conversion of the item as the change leaves it, simulated, with `set` and `clear` for
+      the fields that come back differently (`item_fields` of the original against the reverse). A warning names the
+      stored fields that neither restores, leaving out what each form keeps of the other's settings. A table-layout
+      page to a table and back comes back exactly; a document page to a composite loses its page settings, and the
+      undo sets those a change can set.
+    - A composite to a page removes its first note when the UI would make it the page's title; the note's artifacts
+      are cleaned up as the convert command cleans them, and a warning says the undo can't bring it back.
+    - Tested at the tool level: both round trips with their undo, fields of the new type set with a conversion, the
+      promoted heading, and the refusals. Not checked end to end or in the browser.
 11. **The approval preview:** `always_ask` shows what the call would do (old → new per item, moves, trashed items),
     from a plan made without writing.
 

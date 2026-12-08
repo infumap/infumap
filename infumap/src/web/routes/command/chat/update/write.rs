@@ -20,14 +20,19 @@
 
 use std::collections::{HashMap, HashSet};
 
-use infusdk::item::RelationshipToParent;
+use infusdk::item::{ItemType, RelationshipToParent};
 use infusdk::util::infu::InfuResult;
 use infusdk::util::uid::Uid;
 use tokio::sync::MutexGuard;
 
 use super::plan::{UpdatePlan, plan};
 use super::spec::UpdateCall;
+use crate::ai::document_pipeline::dequeue_document_fragment_item_if_active;
+use crate::ai::fragment::delete_item_fragment_artifacts;
 use crate::ai::fragment_indexing::enqueue_item_search_index_removal;
+use crate::ai::geo::delete_item_geo_artifacts;
+use crate::ai::image_tagging::delete_item_image_tag_dir;
+use crate::ai::text_extraction::delete_item_text_dir;
 use crate::ai::title_indexing::enqueue_item_title_index_update;
 use crate::storage::db::Db;
 use crate::storage::db::container_sync::ContainerSyncDelta;
@@ -88,8 +93,18 @@ pub async fn execute(
   for (old, item) in &plan.items {
     follow_ups.push(write_item_update(db, old, item, &mut deltas).await?);
   }
+  // What the delete-item command removes with an item: placeholders and composites have none of it, but a heading
+  // note a conversion made a page's title may.
+  let data_dir = db.item.data_dir().to_owned();
   for item in &plan.deleted {
     db.item.remove(&item.id).await?;
+    if item.item_type == ItemType::Note {
+      dequeue_document_fragment_item_if_active(&item.id);
+      delete_item_text_dir(&data_dir, &item.owner_id, &item.id).await?;
+      delete_item_image_tag_dir(&data_dir, &item.owner_id, &item.id).await?;
+      delete_item_geo_artifacts(&data_dir, &item.owner_id, &item.id).await?;
+      delete_item_fragment_artifacts(&data_dir, &item.owner_id, &item.id).await?;
+    }
   }
 
   // The deltas for made and deleted items, and attachment snapshots taken again once everything is written: the ones
