@@ -478,7 +478,28 @@ explanation and the tests. Code goes in `chat/update/` (`mod.rs`, `spec.rs`, `pl
      trash and restore, protected pages, cycles, groups, the write rule for destinations, deltas for both parents)
      and for add's `below`. Not checked end to end on a server or in the browser.
 9. **Table columns:** `from`, new columns with placeholders, trashed cells for columns left out, `headersOnly`, sort
-   renumbering, on tables and table-layout pages. The `undo` restores the columns and the trashed cells.
+   renumbering, on tables and table-layout pages. The `undo` restores the columns and the trashed cells. Done
+   2026-12-08, in `update/plan/columns.rs`:
+   - `from` counts from 0, as agreed, while a column sort counts from 1 and reads name cells by attachment number;
+     the explanation says the column of attachment n is n + 1, and a `fields` read gives each column with its
+     `from`, so a model mostly copies them. Watch for off-by-one mistakes in real use.
+   - Only shown columns can be named by `from`; hidden columns keep their headings and cells after the shown ones,
+     moving along as the UI's insert and delete move them. A new column is 2 blocks wide, the UI's inserted width.
+   - Rows are the container's children, or for a link row its target, whose cells the row shows. A row the chat
+     can't write is a problem, as the UI refuses a column change with a row it can't edit; `headersOnly` touches no
+     row. Rows whose cells stay put aren't written; those that change get fresh orderings for all their cells.
+   - Cells of a column left out go to the trash, each listed before the table's own entry with an undo of
+     `moveTo` `attachTo` the row at its old index, so undoing in reverse order brings the column back first, as an
+     empty column, and the cells then fill its slots. Empty cells left out are deleted, and so are empty cells left
+     at a row's end.
+   - The table's undo gives every old column with `align` (left included, which reads leave out), by `from` where
+     the column survived. With `headersOnly` it gives the old headings with `headersOnly`.
+   - A column sort is remapped only when cells move; a sort given in the same change wins, read against the new
+     columns. Warns when more rows than before have cells beyond the columns shown.
+   - Reads with `fields` now give `columns` for tables and table-layout pages, and sending one back moves nothing.
+   - Tested at the tool level: moves with a trashed column and the undo round trip back to the stored table, a read
+     sent back, `headersOnly` and its undo, the column-list rules, a page given the table layout and columns in one
+     change, and a link row the chat can't write. Not checked end to end or in the browser.
 10. **Conversions:** `convertTo` through the convert commands' code, with `set` checked against the new type, and
    the reverse conversion as `undo`.
 11. **The approval preview:** `always_ask` shows what the call would do (old → new per item, moves, trashed items),

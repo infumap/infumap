@@ -466,7 +466,7 @@ mod tests {
         "invalid_input changes[1].set.text: A text item's content can't be changed. Add a new text item with the new content, and trash this one if it is no longer wanted.",
         "invalid_input changes[2].set.value: A rating's \"value\" is a whole number from 0 to 5.",
         "invalid_input changes[2].set.w: A rating has no field \"w\". Its fields are \"type\", \"value\", \"display\", \"x\", \"y\", \"date\", \"endDate\", \"pinned\".",
-        "invalid_input changes[3].set.columns: Changing columns isn't possible yet.",
+        "invalid_input changes[3].set.columns: Only a page with the table layout has columns. Set \"layout\": \"table\" first.",
         "invalid_input changes[3].clear[0]: \"title\" can't be cleared: give it a new value in \"set\" instead. A page has no field to clear.",
         "invalid_input changes[3].clear[1]: \"endDate\" can't be cleared: give it a new value in \"set\" instead. A page has no field to clear.",
       ]
@@ -1146,5 +1146,180 @@ mod tests {
     };
     let upserts = to_delta.child_upserts();
     assert_eq!(upserts.len(), 2);
+  }
+
+  /// A table of four columns on the home page, sorted by its second column, descending.
+  async fn hotels(t: &mut TestDb) -> Uid {
+    let columns = ["Inn", "Rating", "Website", "Notes"]
+      .iter()
+      .map(|name| TableColumn { width_gr: 4 * GRID_SIZE, name: (*name).to_owned(), align: None })
+      .collect::<Vec<_>>();
+    t.add(Item::new_table(
+      &t.home_id.clone(),
+      vec![],
+      Vector { x: 0, y: 0 },
+      16 * GRID_SIZE,
+      6 * GRID_SIZE,
+      RelationshipToParent::Child,
+      "Hotels",
+      TableFlags::None,
+      columns,
+      4,
+      "value@1[DESC]",
+    ))
+    .await
+  }
+
+  fn headings(item: &Item) -> Vec<String> {
+    let shown = item.number_of_visible_columns.unwrap() as usize;
+    item.table_columns.as_ref().unwrap().iter().take(shown).map(|column| column.name.clone()).collect()
+  }
+
+  #[tokio::test]
+  async fn cells_move_with_their_columns_and_the_undo_moves_them_back() {
+    let (mut table, mut first, mut second, mut website) = Default::default();
+    let f = Fixture::new(async |t| {
+      table = hotels(t).await;
+      first = t.note(&table, "Kyoto Inn", RelationshipToParent::Child).await;
+      t.note(&first, "4", RelationshipToParent::Attachment).await;
+      website = t.note(&first, "kyoto.example", RelationshipToParent::Attachment).await;
+      t.note(&first, "Quiet", RelationshipToParent::Attachment).await;
+      second = t.note(&table, "Gion House", RelationshipToParent::Child).await;
+      t.note(&second, "5", RelationshipToParent::Attachment).await;
+    })
+    .await;
+    let table_item = f.item(&table).await;
+    let read = item_fields(&*f.db.lock().await, &table_item).unwrap();
+    assert_eq!(
+      read["set"]["columns"],
+      json!([
+        {"from": 0, "name": "Inn", "w": 4.0}, {"from": 1, "name": "Rating", "w": 4.0},
+        {"from": 2, "name": "Website", "w": 4.0}, {"from": 3, "name": "Notes", "w": 4.0}])
+    );
+    let before_table = stored(&f.item(&table).await);
+
+    // Website second and renamed, a new column, Rating last, Notes left out.
+    let result = f
+      .call(json!({"changes": [{"item": link(&table), "set": {"columns": [
+        {"from": 0}, {"from": 2, "name": "Site", "align": "right"}, {"name": "Booked"}, {"from": 1}]}}]}))
+      .await;
+    assert!(result.get("error").is_none(), "{result}");
+    let changed = f.item(&table).await;
+    assert_eq!(headings(&changed), ["Inn", "Site", "Booked", "Rating"]);
+    assert_eq!(changed.order_children_by.as_deref(), Some("value@3[DESC]"));
+    assert_eq!(titles(&f, &first, true).await, ["kyoto.example", "·", "4"]);
+    assert_eq!(titles(&f, &second, true).await, ["·", "·", "5"]);
+    // The cell of the column left out is in the trash, listed first so its undo comes after the table's.
+    assert_eq!(result["changed"].as_array().unwrap().len(), 2);
+    assert_eq!(result["changed"][0]["trashed"], true);
+    assert_eq!(result["changed"][0]["path"], "changes[0].set.columns");
+    assert_eq!(result["changed"][0]["undo"]["moveTo"], json!({"attachTo": link(&first), "index": 2}));
+    assert_eq!(
+      result["changed"][1]["undo"]["set"],
+      json!({
+        "columns": [
+          {"from": 0, "name": "Inn", "w": 4.0, "align": "left"}, {"from": 3, "name": "Rating", "w": 4.0, "align": "left"},
+          {"from": 1, "name": "Website", "w": 4.0, "align": "left"}, {"name": "Notes", "w": 4.0, "align": "left"}],
+        "sort": {"column": 2, "descending": true},
+      })
+    );
+    assert!(result["summary"].as_str().unwrap().ends_with("trashed 1 item."), "{result}");
+    assert_eq!(f.item(&website).await.parent_id, Some(first.clone()));
+
+    let undone = f.undo(&result).await;
+    assert!(undone.get("error").is_none(), "{undone}");
+    assert_eq!(stored(&f.item(&table).await), before_table);
+    assert_eq!(titles(&f, &first, true).await, ["4", "kyoto.example", "Quiet"]);
+    assert_eq!(titles(&f, &second, true).await, ["5"]);
+
+    // Sent back as read, nothing moves.
+    let result = f.call(json!({"changes": [read]})).await;
+    assert!(result.get("error").is_none(), "{result}");
+    assert_eq!(stored(&f.item(&table).await), before_table);
+    assert_eq!(titles(&f, &first, true).await, ["4", "kyoto.example", "Quiet"]);
+  }
+
+  #[tokio::test]
+  async fn headings_alone_change_with_headers_only() {
+    let (mut table, mut row) = Default::default();
+    let f = Fixture::new(async |t| {
+      table = hotels(t).await;
+      row = t.note(&table, "Kyoto Inn", RelationshipToParent::Child).await;
+      t.note(&row, "4", RelationshipToParent::Attachment).await;
+      t.note(&row, "kyoto.example", RelationshipToParent::Attachment).await;
+      t.note(&row, "Quiet", RelationshipToParent::Attachment).await;
+    })
+    .await;
+    let before = stored(&f.item(&table).await);
+    let result = f
+      .call(json!({"changes": [{"item": link(&table), "set": {"headersOnly": true, "columns": [
+        {"from": 0}, {"from": 2}, {"from": 3}]}}]}))
+      .await;
+    assert!(result.get("error").is_none(), "{result}");
+    assert_eq!(headings(&f.item(&table).await), ["Inn", "Website", "Notes"]);
+    assert_eq!(titles(&f, &row, true).await, ["4", "kyoto.example", "Quiet"]);
+    // The sort isn't moved, since no cell is.
+    assert_eq!(f.item(&table).await.order_children_by.as_deref(), Some("value@1[DESC]"));
+    assert!(result["warnings"][0].as_str().unwrap().contains("beyond its 3 columns"), "{result}");
+    let undone = f.undo(&result).await;
+    assert!(undone.get("error").is_none(), "{undone}");
+    assert_eq!(stored(&f.item(&table).await), before);
+  }
+
+  #[tokio::test]
+  async fn a_column_list_starts_with_the_row_item_and_names_each_column_once() {
+    let (mut table, mut page, mut elsewhere, mut home) = Default::default();
+    let f = Fixture::new(async |t| {
+      home = t.home_id.clone();
+      table = hotels(t).await;
+      page = t.page(&home, "Trip").await;
+      let other = t.page(&home, "Other").await;
+      elsewhere = t.note(&other, "Shown by a link", RelationshipToParent::Child).await;
+      t.note(&elsewhere, "4", RelationshipToParent::Attachment).await;
+      t.link(&table, &elsewhere).await;
+    })
+    .await;
+    // A row shown through a link has its target's cells, which a chat writing only to the home page can't move.
+    let attached = HashSet::from([home.clone()]);
+    let call =
+      json!({"changes": [{"item": link(&table), "set": {"columns": [{"from": 0}, {"from": 2}, {"from": 1}]}}]});
+    let found = problems(&f.call_with(None, &attached, call).await);
+    assert_eq!(found[0].0, "outside_scope", "{found:?}");
+    assert!(found[0].2.contains("through a link"), "{found:?}");
+    let call = json!({"changes": [{"item": link(&table), "set": {"headersOnly": true, "columns": [{"from": 0}, {"from": 2}, {"from": 1}]}}]});
+    let result = f.call_with(None, &attached, call).await;
+    assert!(result.get("error").is_none(), "{result}");
+    let result = f
+      .call(
+        json!({"changes": [{"item": link(&table), "set": {"columns": [{"from": 0}, {"name": "New"}, {"from": 1}]}}]}),
+      )
+      .await;
+    assert!(result.get("error").is_none(), "{result}");
+    assert_eq!(titles(&f, &elsewhere, true).await, ["·", "4"]);
+    let found = problems(
+      &f.call(json!({"changes": [{"item": link(&table), "set": {"columns": [
+        {"from": 1}, {"from": 0}, {"from": 2}, {"from": 2}, {"from": 7}, {"w": 3}]}}]}))
+        .await,
+    );
+    let paths = found.iter().map(|(_, path, _)| path.as_str()).collect::<Vec<_>>();
+    assert_eq!(
+      paths,
+      [
+        "changes[0].set.columns[0]",
+        "changes[0].set.columns[1].from",
+        "changes[0].set.columns[3].from",
+        "changes[0].set.columns[4].from",
+        "changes[0].set.columns[5]",
+      ]
+    );
+    let found = problems(&f.call(json!({"changes": [{"item": link(&table), "set": {"headersOnly": true}}]})).await);
+    assert_eq!(found[0].1, "changes[0].set.headersOnly");
+    // A page takes columns once it has the table layout, in the same change too.
+    let result = f
+      .call(json!({"changes": [{"item": link(&page), "set": {"layout": "table", "columns": [
+        {"from": 0, "name": "Place"}, {"name": "When"}]}}]}))
+      .await;
+    assert!(result.get("error").is_none(), "{result}");
+    assert_eq!(headings(&f.item(&page).await), ["Place", "When"]);
   }
 }

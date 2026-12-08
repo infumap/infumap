@@ -10,7 +10,17 @@ infumap_update changes existing items: their fields, where they are, and whether
 - A note's "text" replaces all of its text, with the same Markdown as a new note. A file's, image's or text item's "title" is its file name; their contents can't change.
 - "x", "y", "w" and "h" are for items on spatial pages, "date" and "endDate" for items on calendar pages, and "pinned" for items in list pages.
 - An item a page shows through a link item has the link item's place and size: to move or resize it there, change the link item, by the link after [↗ link]. A change to the item itself shows everywhere it appears.
-- Changing an item's type and changing a table's columns aren't possible yet. Tell the user so rather than working around it.
+- Changing an item's type isn't possible yet. Tell the user so rather than working around it.
+
+Table columns:
+
+- "columns" replaces the columns of a table, or of a page with the table layout, as add gives them, with each existing column named by "from": its number now, counted from 0, the row item's column, so the column of attachment n is n + 1. A read with "fields": true gives the columns this way. {"from": 0} comes first: it can be renamed but not moved or left out. A column with "from" keeps its name, "w" and "align" unless given; a new column needs "name".
+- Cells move with their columns: every row's cells go where their column goes, a new column's cells are empty, and a column left out has its cells moved to the trash, each with its own undo, listed before the table's. A sort by a column follows it, or goes back to the first column if it is left out.
+- "headersOnly": true beside "columns" changes only the headings and moves no cells, for headings out of line with the cells under them.
+
+{"item": "infumap://<table>", "set": {"columns": [{"from": 0}, {"from": 2, "name": "Website"}, {"name": "Notes"}, {"from": 1}]}}
+
+makes column 2 the second column, renamed, adds an empty "Notes" column, and moves column 1 to the end, with every row's cells.
 
 Moving and trashing:
 

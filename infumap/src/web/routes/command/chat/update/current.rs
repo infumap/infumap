@@ -22,6 +22,7 @@ use std::collections::HashSet;
 
 use infusdk::item::{
   ArrangeAlgorithm, DividerDirection, Item, ItemType, NoteFlags, PinnedTo, RatingType, RelationshipToParent,
+  TableColumn,
 };
 use infusdk::util::geometry::GRID_SIZE;
 use infusdk::util::uid::Uid;
@@ -29,9 +30,10 @@ use infusdk::web::WebApiJsonSerializable;
 use serde_json::{Map, Value, json};
 use time::{Date, OffsetDateTime};
 
+use crate::web::routes::command::chat::add::visible_columns;
 use crate::web::routes::command::chat::container_fragments::note_markdown_with_marks;
 use crate::web::routes::command::chat::fields::{
-  ALIGN_FLAGS, ColumnSpec, LAYOUTS, NOTE_INDENT_FLAGS, NOTE_INDENT_SHIFT, NoteStyle, RATING_DISPLAYS, SETTINGS,
+  ALIGN_FLAGS, ALIGNS, ColumnSpec, LAYOUTS, NOTE_INDENT_FLAGS, NOTE_INDENT_SHIFT, NoteStyle, RATING_DISPLAYS, SETTINGS,
   Setting, Sort, has_pinned_bands, layout_without_sort,
 };
 use crate::web::routes::command::chat::markdown::note_inline_text;
@@ -120,6 +122,13 @@ pub fn current(item: &Item, name: &str) -> Option<Value> {
     "date" => Some(Value::from(calendar_date(item.datetime).to_string())),
     "endDate" => item.end_datetime.map(|end| Value::from(calendar_date(end).to_string())),
     "pinned" => Some(Value::from(pin_name(item.pinned_to.clone()))),
+    // The columns shown, each by its number: sent back, no cell moves.
+    "columns" => item.table_columns.as_ref().map(|columns| {
+      let shown = visible_columns(item);
+      Value::Array(
+        columns.iter().take(shown).enumerate().map(|(from, column)| column_json(Some(from), column)).collect(),
+      )
+    }),
     _ => None,
   }
 }
@@ -167,9 +176,13 @@ pub fn item_fields(item: &Item, parent: Option<&Item>, dock_page_id: &Uid) -> Va
     }
     ItemType::Page => {
       let layout = item.arrange_algorithm.unwrap_or(ArrangeAlgorithm::SpatialStretch);
-      if layout_without_sort(layout).is_none() { vec!["title", "layout", "sort"] } else { vec!["title", "layout"] }
+      match layout {
+        ArrangeAlgorithm::Table => vec!["title", "layout", "columns", "sort"],
+        _ if layout_without_sort(layout).is_none() => vec!["title", "layout", "sort"],
+        _ => vec!["title", "layout"],
+      }
     }
-    ItemType::Table => vec!["title", "sort"],
+    ItemType::Table => vec!["title", "columns", "sort"],
     ItemType::Composite => vec!["title"],
     ItemType::Rating => vec!["value", "display"],
     ItemType::Link => vec!["target"],
@@ -255,6 +268,18 @@ pub fn note_parts(note: &Item) -> (String, Option<String>, bool) {
     }
   }
   (markdown, whole, false)
+}
+
+/// A column as reads and `set` give it: by its number `from`, unless it is to be a new one.
+pub fn column_json(from: Option<usize>, column: &TableColumn) -> Value {
+  let mut entry = json!({ "name": column.name, "w": column.width_gr as f64 / GRID_SIZE as f64 });
+  if let Some(from) = from {
+    entry["from"] = Value::from(from);
+  }
+  if let Some((name, _)) = ALIGNS.iter().find(|(_, align)| align.is_some() && *align == column.align) {
+    entry["align"] = Value::from(*name);
+  }
+  entry
 }
 
 /// A table's columns, or a table-layout page's, for a sort by column.

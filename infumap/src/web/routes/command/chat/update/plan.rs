@@ -21,6 +21,7 @@
 //! layout in one change takes positions for its items in the next. Moves (`moves`) also create items, placeholders and
 //! composites, and delete them, so the plan is of items to add, update and remove.
 
+mod columns;
 mod moves;
 
 use std::collections::{HashMap, HashSet};
@@ -726,7 +727,7 @@ impl<'a> Planner<'a, '_> {
       undo.restore("layout", current(old, "layout"));
       item.arrange_algorithm = Some(layout);
     }
-    self.columns_later(fields);
+    self.columns(fields, old, item, undo);
     if fields.has("sort") {
       let layout = item.arrange_algorithm.unwrap_or(ArrangeAlgorithm::SpatialStretch);
       match layout_without_sort(layout) {
@@ -749,16 +750,9 @@ impl<'a> Planner<'a, '_> {
       undo.restore("title", current(old, "title"));
       item.title = Some(value);
     }
-    self.columns_later(fields);
+    self.columns(fields, old, item, undo);
     let columns = column_specs(item);
     self.sort(fields, old, item, undo, &columns);
-  }
-
-  /// Columns move cells with them, which comes later. Until then a change can't set them.
-  fn columns_later(&mut self, fields: &mut Fields) {
-    if fields.value("columns").is_some() {
-      self.invalid(&fields.path("columns"), "Changing columns isn't possible yet.");
-    }
   }
 
   fn sort(&mut self, fields: &mut Fields, old: &Item, item: &mut Item, undo: &mut Undo, columns: &[ColumnSpec]) {

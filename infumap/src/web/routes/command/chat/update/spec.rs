@@ -31,8 +31,26 @@ pub const MAX_CHANGES: usize = 500;
 
 /// The fields `set` takes for some item type, other than the toolbar options, which `SETTINGS` names.
 const FIELDS: &[&str] = &[
-  "type", "title", "text", "style", "indent", "url", "layout", "sort", "columns", "value", "display", "target", "x",
-  "y", "w", "h", "date", "endDate", "pinned",
+  "type",
+  "title",
+  "text",
+  "style",
+  "indent",
+  "url",
+  "layout",
+  "sort",
+  "columns",
+  "headersOnly",
+  "value",
+  "display",
+  "target",
+  "x",
+  "y",
+  "w",
+  "h",
+  "date",
+  "endDate",
+  "pinned",
 ];
 
 /// The actions a change can take that aren't available yet.
