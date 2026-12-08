@@ -243,6 +243,11 @@ to it as well.
   the contents of pages inside it. Today add allows anything at any depth under an attached item, which from Home is
   almost the whole workspace.
 - A move needs both the item and the destination to qualify.
+- **The scope decides most of it (found in step 2).** A chat whose scope is Everything has the whole workspace in
+  scope, so the attached rule changes nothing there: add, and update, can write anywhere the user owns outside the
+  Queries page and the trash. The narrower rule only matters in a chat limited to a collection or chosen items. To
+  decide: whether writing should need more than reading, for example only attached pages and an explicit collection
+  scope, never Everything.
 - Owned and readable only, as for reads. Never the trash, the Queries page or anything in it, or the virtual search
   status pages. The home, trash, dock and Queries pages themselves can't be moved, trashed or converted.
 
@@ -369,7 +374,10 @@ explanation and the tests. Code goes in `chat/update/` (`mod.rs`, `spec.rs`, `pl
    text under `blockLinks`. Useful to add already (anchors by link item). Done 2026-12-08, in
    `container_fragments.rs`, with the `infumap_get_fragment` description updated.
 2. **The narrower authorization rule for add:** `Grant::permitted` becomes "in scope, or its nearest page is an
-   attached page". Add's tests change with it. Small, and separate so the change in behaviour is visible.
+   attached page". Add's tests change with it. Small, and separate so the change in behaviour is visible. Done
+   2026-12-08: `writable` (in scope, or the attached item's reach up to its nearest page) for destinations, and
+   `visible` (the old rule) for link targets and anchors, which are named but not changed. An attached table or
+   note is writable too, not only an attached page. Found on the way: see the scope note under Authorization.
 3. **Shared fields.** Add's field readers move to a module both tools use, as one table of name → reader → how it
    is applied to an item, so the names can't drift apart. The new fields (Fields add doesn't take yet) go in it,
    and add can create items with them. Add's tool spec and explanation list them.

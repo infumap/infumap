@@ -66,9 +66,9 @@ const PAGE_DEFAULT_ORDER: &str = "value[ASC]";
 const CALENDAR_SECONDS_INTO_DAY: i64 = 12 * 60 * 60;
 const MAX_ANCESTORS: usize = 64;
 
-/// Where the chat may add: the user's items in the chat's scope, and items the user attached to a message in this
-/// chat, with what is in them. A chat started from the chat panel has the page the user is on attached, often outside
-/// a collection scope; adding to a table on that page is as natural as adding to the page.
+/// Where the chat may add: the user's items in the chat's scope, and items on what the user attached to a message in
+/// this chat (see `Planner::writable`). A chat started from the chat panel has the page the user is on attached, often
+/// outside a collection scope; adding to a table on that page is as natural as adding to the page.
 ///
 /// This merges read and write authority, which a real feature must not do. It is the experiment's rule.
 pub struct Grant<'a> {
@@ -302,8 +302,9 @@ impl<'a> Planner<'a, '_> {
   }
 
   /// The item a link in the call names, and what it shows: itself, or a link's target, as reads show targets. Checks
-  /// that the chat may use it: the user's, not in the trash, and in the scope or attached by the user.
-  fn resolve(&mut self, id: &Uid, path: &str) -> Option<(&'a Item, &'a Item)> {
+  /// that the chat may use it: the user's, not in the trash, and in the scope or on what the user attached. `write`
+  /// for a destination, which is changed; otherwise, for a link's target, the chat need only be able to see it.
+  fn resolve(&mut self, id: &Uid, path: &str, write: bool) -> Option<(&'a Item, &'a Item)> {
     let not_found = "No item has this link. Use a link from a read or from an earlier result: an item made in this \
                      call can't be used in the same call.";
     let Some(item) = self.db.item.get(id).ok().filter(|item| readable(item, self.grant.user_id)) else {
@@ -314,7 +315,21 @@ impl<'a> Planner<'a, '_> {
       self.problem(ProblemCode::NotFound, path, "This link's item was not found.");
       return None;
     };
-    if !self.permitted(content) {
+    if write && !self.writable(content) && self.visible(content) {
+      let page = self.reach(content).last().map_or_else(|| item_link(content), |page| item_link(page));
+      self.problem(
+        ProblemCode::OutsideScope,
+        path,
+        format!(
+          "{} is inside a page attached to this chat, but only what is directly on an attached page can be added to: \
+           its items, tables, composites and attachments, not the pages inside it. {page} isn't attached. The user can \
+           attach it to a message.",
+          item_link(content)
+        ),
+      );
+      return None;
+    }
+    if !self.visible(content) {
       match self.grant.scope.and_then(scope_name) {
         Some(scope) => self.problem(
           ProblemCode::OutsideScope,
@@ -335,9 +350,31 @@ impl<'a> Planner<'a, '_> {
     Some((item, content))
   }
 
-  fn permitted(&self, item: &Item) -> bool {
+  fn in_scope(&self, item: &Item) -> bool {
     self.grant.scope.is_none_or(|scope| scope.contains(self.db, item))
-      || self.ancestry(item).iter().any(|ancestor| self.grant.attached.contains(&ancestor.id))
+  }
+
+  /// Whether the chat may see `item`, to name it as a link's target or an anchor: in the scope, or the user attached
+  /// it or something it is in.
+  fn visible(&self, item: &'a Item) -> bool {
+    self.in_scope(item) || self.ancestry(item).iter().any(|ancestor| self.grant.attached.contains(&ancestor.id))
+  }
+
+  /// Whether the chat may change `item`, as by adding to it: in the scope, or on what the user attached, which is the
+  /// attached item and what is in or attached to it up to the nearest page. So attaching a page lets the chat add to
+  /// its own items, tables, rows, cells, composites and attachments, but not to the pages inside it, which the user
+  /// may never have looked at: from the chat panel on Home, anything below would be almost the whole workspace.
+  fn writable(&self, item: &'a Item) -> bool {
+    self.in_scope(item) || self.reach(item).iter().any(|holder| self.grant.attached.contains(&holder.id))
+  }
+
+  /// The item and what holds it, up to and including the nearest page: itself, if it is a page.
+  fn reach(&self, item: &'a Item) -> Vec<&'a Item> {
+    let mut chain = self.ancestry(item);
+    if let Some(page) = chain.iter().position(|holder| holder.item_type == ItemType::Page) {
+      chain.truncate(page + 1);
+    }
+    chain
   }
 
   /// The item and what it is in or attached to, up to its root page.
@@ -369,7 +406,7 @@ impl<'a> Planner<'a, '_> {
 
   fn into(&mut self, addition: &Addition, container_id: &Uid, place: &Place) {
     let path = format!("{}.at.into", addition.path);
-    let Some((_, container)) = self.resolve(container_id, &path) else {
+    let Some((_, container)) = self.resolve(container_id, &path, true) else {
       return;
     };
     if self.in_queries(container, &path) {
@@ -502,7 +539,7 @@ impl<'a> Planner<'a, '_> {
       .filter(|child| {
         (child.id == *anchor_id || (child.item_type == ItemType::Link && child.link_to.as_ref() == Some(anchor_id)))
           && readable(child, self.grant.user_id)
-          && self.permitted(child)
+          && self.visible(child)
       })
       .collect::<Vec<_>>();
     match matches.as_slice() {
@@ -598,7 +635,7 @@ impl<'a> Planner<'a, '_> {
 
   fn attach_to(&mut self, addition: &Addition, item_id: &Uid, index: Option<usize>) {
     let path = format!("{}.at.attachTo", addition.path);
-    let Some((given, item)) = self.resolve(item_id, &path) else {
+    let Some((given, item)) = self.resolve(item_id, &path, true) else {
       return;
     };
     if self.in_queries(item, &path) {
@@ -862,7 +899,7 @@ impl<'a> Planner<'a, '_> {
         Item::new_rating(parent_id, ordering, position, relationship, *value, *display)
       }
       SpecKind::Link { target } => {
-        let Some((_, target)) = self.resolve(target, &format!("{}.target", spec.path)) else {
+        let Some((_, target)) = self.resolve(target, &format!("{}.target", spec.path), false) else {
           return;
         };
         Item::new_link(
@@ -1449,10 +1486,29 @@ mod tests {
     let found = problems(run_with(&t, Some(&scope), &none, into(&outside)));
     assert_eq!(found[0].0, ProblemCode::OutsideScope);
     assert!(found[0].2.contains("the collection \"Scope\""), "{found:?}");
-    // Attached by the user in this chat: the item and what is in it.
+    // Attached by the user in this chat: the item and what is on it, up to the pages inside it.
     let attached = HashSet::from([outside.clone()]);
     assert!(run_with(&t, Some(&scope), &attached, into(&outside)).is_ok());
     assert!(run_with(&t, Some(&scope), &attached, into(&nested)).is_ok());
+    let on_outside = t.note(&outside, "On outside", RelationshipToParent::Child).await;
+    let attach =
+      |id: &Uid| json!({"additions": [{"at": {"attachTo": link(id)}, "items": [{"type": "note", "text": "x"}]}]});
+    assert!(run_with(&t, Some(&scope), &attached, attach(&on_outside)).is_ok());
+    let inner = t.page(&outside, "Inner").await;
+    let inner_table = table(&mut t, &inner, "Deeper", &["Name"]).await;
+    for deeper in [&inner, &inner_table] {
+      let found = problems(run_with(&t, Some(&scope), &attached, into(deeper)));
+      assert_eq!((found[0].0, found[0].1.as_str()), (ProblemCode::OutsideScope, "additions[0].at.into"));
+      assert!(found[0].2.contains("only what is directly on an attached page"), "{found:?}");
+      assert!(found[0].2.contains(&format!("[Inner](infumap://{inner}) isn't attached")), "{found:?}");
+    }
+    // Seen, though not changed: an item deeper in an attached page can be linked to.
+    let link_to_inner = json!({"additions": [{"at": {"into": link(&outside)}, "items": [{"type": "link", "target": link(&inner_table)}]}]});
+    assert!(run_with(&t, Some(&scope), &attached, link_to_inner).is_ok());
+    // Attaching the inner page, or a table on its own, lets the chat add to it.
+    assert!(run_with(&t, Some(&scope), &HashSet::from([inner.clone()]), into(&inner_table)).is_ok());
+    assert!(run_with(&t, Some(&scope), &HashSet::from([inner_table.clone()]), into(&inner_table)).is_ok());
+    assert!(run_with(&t, Some(&scope), &HashSet::from([inner_table.clone()]), into(&inner)).is_err());
     // A link target is checked the same way.
     let found = problems(run_with(
       &t,
