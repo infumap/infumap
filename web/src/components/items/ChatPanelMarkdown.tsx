@@ -17,6 +17,7 @@
 */
 
 import { Component, For, JSX, Match, Show, Switch, createMemo } from "solid-js";
+import { Dynamic } from "solid-js/web";
 import { NoteFlags, noteHasBulletStyle, noteHasNumberedStyle, noteIndentLevelFromFlags } from "../../items/base/flags-item";
 import { TextDocumentBlock, TextDocumentInlineText, parseTextDocumentBlocks } from "../../items/markdown-blocks";
 import { NoteInlineMarkFlags, noteInlineTextSegments, safeNoteLinkUrl } from "../../items/note-item";
@@ -102,8 +103,11 @@ export const ChatPanelMarkdown: Component<{ text: string }> = (props) => {
               <table class="border-collapse text-[12px] leading-[17px]">
                 <thead>
                   <tr>
+                    {/* Solid's validator parses the template outside a table and strips the <th>. Dynamic creates it directly. */}
                     <For each={table().columns}>{column =>
-                      <th class="border border-chrome-line bg-neutral-50 px-1.5 py-0.5 text-left font-semibold">{column}</th>
+                      <Dynamic component="th" class="border border-chrome-line bg-neutral-50 px-1.5 py-0.5 text-left font-semibold">
+                        {column}
+                      </Dynamic>
                     }</For>
                   </tr>
                 </thead>
