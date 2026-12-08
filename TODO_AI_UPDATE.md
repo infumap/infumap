@@ -418,7 +418,21 @@ explanation and the tests. Code goes in `chat/update/` (`mod.rs`, `spec.rs`, `pl
      where it has no marks or links, and a note with both marks and literal `*` or `[` gets a warning.
    - Changed items get a new `lastModifiedDate`, as a client update stamps one.
 6. **Read change 3, `"fields": true`:** written from the shared table in reverse. A test reads items of every type
-   and sends each back unchanged: no problems, and every field equal.
+   and sends each back unchanged: no problems, and every field equal. Done 2026-12-08:
+   - `chat/update/current.rs` is the reverse table: `current(item, name)` gives a field as `set` takes it (None where
+     `clear` gives it), and `restorable` gives a toolbar option only where applying it stores exactly what is
+     stored. `undo` is built from the same two, so a read and an undo can't disagree.
+   - `infumap_get_fragment` takes `"fields": true` and answers `<fields>\n{"item": …, "set": {…}}\n</fields>`, for
+     the item with that id (a link item's own fields, not its target's), or an error for types a change can't set.
+     The argument is accepted but not in the tool's schema yet: step 7 adds it with the update tool, so chats
+     without writes keep the same tool definitions.
+   - Left out of a read: `indent` on notes that aren't lists (refused there); `columns` until step 9; place fields
+     that don't apply where the item is; a toolbar option with no stored value; and `align` on a note that follows
+     one, an attachment's or a table row's (its column's).
+   - Overlap warnings now come only when a change alters the item, so a read sent back with one field edited doesn't
+     warn about overlaps that were already there.
+   - Tested: 15 items of every changeable type, in spatial, calendar, list (pinned), table, composite, attachment and
+     document places, read and sent back with no problems or warnings and every stored field equal.
 7. **Chat wiring.** `infumap_update` offered with `infumap_write`, relabelled "Write to Infumap"; the system prompt
    split into a shared part and a part per tool; the activity line, the client (picker, labels, sync request on finish), and `always_ask`
    approval showing the raw call for now. Then an end-to-end check on the throwaway server, and the press-release

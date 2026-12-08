@@ -1047,6 +1047,9 @@ struct ChatFragmentToolArguments {
   fragment_ordinal: Option<i64>,
   #[serde(rename = "blockLinks", alias = "block_links", default, deserialize_with = "lenient_bool")]
   block_links: Option<bool>,
+  /// The item's fields as an `infumap_update` change, instead of its text.
+  #[serde(default, deserialize_with = "lenient_bool")]
+  fields: Option<bool>,
 }
 
 /// true or false, given as a JSON boolean or as the string "true" or "false".
@@ -4403,6 +4406,17 @@ async fn execute_get_fragment_tool_call(
     Stored,
   }
   let access = container_fragments::Access { user_id: &session.user_id, scope };
+  // The item with this id, not a link's target: a link item's fields are its own.
+  if arguments.fields.unwrap_or(false) {
+    let db = db.lock().await;
+    let Some(item) = db.item.get(&item_id).ok().filter(|item| access.can_read(&db, item)) else {
+      return Ok(unreadable_item_error(&db, &session.user_id, scope, &item_id));
+    };
+    return Ok(match update::item_fields(&db, item) {
+      Some(fields) => format!("<fields>\n{fields}\n</fields>"),
+      None => tool_error_json("This item has no fields a change can set."),
+    });
+  }
   let (content_id, item_heading, data_dir, source) = {
     let db = db.lock().await;
     // A group is not an item; its id reads as its members.
@@ -5336,6 +5350,39 @@ mod tests {
     );
     let text = f.call(Some(&scoped), "infumap_get_fragment", get(&f.a)).await;
     assert!(text.contains("[a1]") && !text.contains("[X]"), "{text}");
+  }
+
+  #[tokio::test]
+  async fn get_fragment_with_fields_gives_the_item_as_a_change() {
+    let f = fixture().await;
+    let placeholder = {
+      let mut db = f.db.lock().await;
+      let mut item = Item::new_placeholder(&f.a, vec![200]);
+      item.owner_id = f.session.user_id.clone();
+      let id = item.id.clone();
+      db.item.add(item).await.unwrap();
+      id
+    };
+    let scoped = f.infumap_data(true).await;
+    let get = |item_id: &Uid| serde_json::json!({ "link": format!("infumap://{item_id}"), "fields": true });
+    let fields = |result: &str| -> Value {
+      let json = result.strip_prefix("<fields>\n").and_then(|rest| rest.strip_suffix("\n</fields>"));
+      serde_json::from_str(json.unwrap_or_else(|| panic!("{result}"))).unwrap()
+    };
+
+    let note = fields(&f.call(Some(&scoped), "infumap_get_fragment", get(&f.a1)).await);
+    assert_eq!(note["item"], format!("infumap://{}", f.a1));
+    assert_eq!((&note["set"]["text"], &note["set"]["pinned"]), (&serde_json::json!("a1"), &serde_json::json!("none")));
+    // A link's own fields, not its target's, though the target is outside the scope.
+    let link = fields(&f.call(Some(&f.infumap_data(false).await), "infumap_get_fragment", get(&f.link_to_b)).await);
+    assert_eq!(
+      link["set"]["target"],
+      format!("infumap://{}", f.db.lock().await.item.get(&f.link_to_b).unwrap().link_to.as_ref().unwrap())
+    );
+    let outside = f.call(Some(&scoped), "infumap_get_fragment", get(&f.x1)).await;
+    assert!(error_of(&outside).unwrap().starts_with("This item is outside this chat's scope"), "{outside}");
+    let empty = f.call(Some(&scoped), "infumap_get_fragment", get(&placeholder)).await;
+    assert_eq!(error_of(&empty).as_deref(), Some("This item has no fields a change can set."));
   }
 
   #[tokio::test]

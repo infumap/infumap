@@ -23,26 +23,23 @@
 use std::collections::HashMap;
 use std::path::Path;
 
-use infusdk::item::{
-  ArrangeAlgorithm, DividerDirection, Item, ItemType, NoteFlags, NoteUrl, PinnedTo, RatingType, RelationshipToParent,
-};
-use infusdk::util::geometry::{GRID_SIZE, Vector};
+use infusdk::item::{ArrangeAlgorithm, DividerDirection, Item, ItemType, NoteFlags, NoteUrl, RelationshipToParent};
+use infusdk::util::geometry::Vector;
 use infusdk::util::time::unix_now_secs_i64;
 use infusdk::util::uid::Uid;
+use infusdk::web::WebApiJsonSerializable;
 use serde_json::{Map, Value, json};
-use time::{Date, OffsetDateTime};
 
+use super::current::{Holder, PINS, calendar_date, changeable, column_specs, current, note_parts, restorable};
 use super::spec::{Change, UpdateCall};
 use crate::ai::search_eligibility::is_in_trash;
 use crate::storage::db::Db;
 use crate::util::ordering::compare_orderings;
-use crate::web::routes::command::chat::container_fragments::{
-  Access, item_link, note_markdown_with_marks, spatial_prefix,
-};
+use crate::web::routes::command::chat::container_fragments::{Access, item_link, spatial_prefix};
 use crate::web::routes::command::chat::fields::{
   ColumnSpec, Fields, LAYOUTS, MAX_INDENT, MAX_SIZE_BL, NOTE_INDENT_FLAGS, NOTE_INDENT_SHIFT, NOTE_STYLE_FLAGS,
-  NoteStyle, Problem, ProblemCode, RATING_DISPLAYS, Report, STYLES, Setting, SettingValue, Sort, block_markdown,
-  capitalized, has_pinned_bands, layout_without_sort, midday, settings, sort, title,
+  NoteStyle, Problem, ProblemCode, RATING_DISPLAYS, Report, STYLES, Setting, SettingValue, block_markdown, capitalized,
+  has_pinned_bands, layout_without_sort, midday, settings, sort, title,
 };
 use crate::web::routes::command::chat::geometry::{Rect, gr, is_spatial_page};
 use crate::web::routes::command::chat::grant::{Grant, ancestry};
@@ -51,9 +48,6 @@ use crate::web::routes::command::chat::scope_name;
 use crate::web::routes::command::scope::readable;
 
 const MAX_POSITION_BL: f64 = 1000.0;
-
-const PINS: &[(&str, Option<PinnedTo>)] =
-  &[("top", Some(PinnedTo::Top)), ("bottom", Some(PinnedTo::Bottom)), ("none", None)];
 
 /// The fields `clear` takes, by the types that have them; `endDate` is for any item on a calendar page.
 const CLEARABLE: &[(&str, &[ItemType])] =
@@ -135,20 +129,6 @@ pub fn plan(db: &Db, grant: &Grant, call: &UpdateCall) -> Result<UpdatePlan, Vec
     changed: planner.changed,
     warnings: planner.warnings,
   })
-}
-
-/// What holds an item, which decides the fields of its place it takes.
-#[derive(Clone, Copy, Debug, PartialEq)]
-enum Holder {
-  Spatial,
-  Calendar,
-  /// A document, list, grid, catalog or justified page.
-  Ordered,
-  Composite,
-  TableRows,
-  Attachment,
-  /// A page with no parent: the home page.
-  Root,
 }
 
 /// A change's `undo`, built as its fields are applied.
@@ -268,20 +248,7 @@ impl<'a> Planner<'a, '_> {
       self.problem(ProblemCode::Protected, path, "The dock can't be changed.");
       return None;
     }
-    let changeable = matches!(
-      item.item_type,
-      ItemType::Note
-        | ItemType::Page
-        | ItemType::Table
-        | ItemType::Composite
-        | ItemType::Rating
-        | ItemType::Link
-        | ItemType::Divider
-        | ItemType::File
-        | ItemType::Image
-        | ItemType::Text
-    );
-    if !changeable {
+    if !changeable(item.item_type) {
       self.problem(ProblemCode::Protected, path, format!("{} can't be changed.", capitalized(article(item.item_type))));
       return None;
     }
@@ -290,22 +257,8 @@ impl<'a> Planner<'a, '_> {
 
   /// What holds an item, as the changes so far leave it.
   fn holder(&self, item: &Item) -> (Holder, Option<Item>) {
-    let Some(parent) = item.parent_id.as_ref().and_then(|id| self.current(id)).cloned() else {
-      return (Holder::Root, None);
-    };
-    let holder = match (&item.relationship_to_parent, parent.item_type) {
-      (RelationshipToParent::Attachment, _) => Holder::Attachment,
-      (_, ItemType::Composite) => Holder::Composite,
-      (_, ItemType::Table) => Holder::TableRows,
-      (_, ItemType::Page) => match parent.arrange_algorithm {
-        Some(ArrangeAlgorithm::SpatialStretch) => Holder::Spatial,
-        Some(ArrangeAlgorithm::Calendar) => Holder::Calendar,
-        Some(ArrangeAlgorithm::Table) => Holder::TableRows,
-        _ => Holder::Ordered,
-      },
-      _ => Holder::Root,
-    };
-    (holder, Some(parent))
+    let parent = item.parent_id.as_ref().and_then(|id| self.current(id)).cloned();
+    (Holder::of(item, parent.as_ref()), parent)
   }
 
   fn change(&mut self, change: &Change) {
@@ -341,7 +294,7 @@ impl<'a> Planner<'a, '_> {
           if value.contains('\n') {
             self.invalid(&fields.path("title"), "A title is one line.");
           }
-          undo.restore("title", composite_title(&old));
+          undo.restore("title", current(&old, "title"));
           item.title = Some(value.trim().to_owned());
         }
       }
@@ -349,14 +302,14 @@ impl<'a> Planner<'a, '_> {
         if let Some(value) = fields.integer("value", false, self) {
           match (0..=5).contains(&value) {
             true => {
-              undo.restore("value", old.rating.map(Value::from));
+              undo.restore("value", current(&old, "value"));
               item.rating = Some(value);
             }
             false => self.invalid(&fields.path("value"), "A rating's \"value\" is a whole number from 0 to 5."),
           }
         }
         if let Some(display) = fields.choice("display", RATING_DISPLAYS, false, self) {
-          undo.restore("display", Some(Value::from(rating_display(old.rating_type))));
+          undo.restore("display", current(&old, "display"));
           item.rating_type = Some(display);
         }
       }
@@ -364,7 +317,7 @@ impl<'a> Planner<'a, '_> {
         if let Some(target) = fields.link("target", false, self) {
           let path = fields.path("target");
           if self.target(&target, &old, &path) {
-            undo.restore("target", old.link_to.as_ref().map(|id| Value::from(format!("infumap://{id}"))));
+            undo.restore("target", current(&old, "target"));
             item.link_to = Some(target);
           }
         }
@@ -389,7 +342,7 @@ impl<'a> Planner<'a, '_> {
               change.path
             ));
           }
-          undo.restore("title", Some(Value::from(old_title)));
+          undo.restore("title", current(&old, "title"));
           item.title = Some(value);
         }
       }
@@ -403,9 +356,9 @@ impl<'a> Planner<'a, '_> {
     let chosen = settings(&mut fields, old.item_type, layout, self);
     let mut no_undo = Vec::new();
     for (setting, value) in &chosen {
-      match (setting.current)(&old) {
+      match restorable(setting, &old) {
         Some(current) => {
-          undo.set.insert(setting.name.to_owned(), current.to_json());
+          undo.set.insert(setting.name.to_owned(), current);
         }
         None => no_undo.push(setting.name),
       }
@@ -413,7 +366,8 @@ impl<'a> Planner<'a, '_> {
     }
     for name in no_undo {
       self.warnings.push(format!(
-        "{}: \"{name}\" had no value of its own, only the default the UI shows, so the undo can't restore it.",
+        "{}: \"{name}\" had no value of its own, only the default the UI shows or one it follows, so the undo can't \
+         restore it.",
         change.path
       ));
     }
@@ -424,8 +378,12 @@ impl<'a> Planner<'a, '_> {
       return;
     }
 
+    // Overlaps are checked only for an item that moves or may change height, and not when the values given are the
+    // ones it has: a read with "fields" gives all of them, so a model sending one back with a single field changed
+    // would otherwise be warned about overlaps that were there before.
     let height_inputs = ["text", "style", "indent", "title", "icon", "border", "showTitle", "direction"];
-    if holder == Holder::Spatial && (placed || height_inputs.iter().any(|name| change.set.contains_key(*name))) {
+    let given = placed || height_inputs.iter().any(|name| change.set.contains_key(*name));
+    if holder == Holder::Spatial && given && item.to_api_json().ok() != old.to_api_json().ok() {
       self.moved_on_page.push(self.changed.len());
     }
     let page = ancestry(self.db, &old).into_iter().skip(1).find(|holder| holder.item_type == ItemType::Page);
@@ -462,11 +420,10 @@ impl<'a> Planner<'a, '_> {
     let url = fields.string("url", false, self);
     let old_flags = NoteFlags::from_bits_truncate(old.flags.unwrap_or(0));
     let old_style = NoteStyle::of(NoteFlags::from_bits_truncate(old_flags.bits()));
-    let old_indent = (old_flags.bits() & NOTE_INDENT_FLAGS.bits()) >> NOTE_INDENT_SHIFT;
     let new_style = style.unwrap_or(old_style);
     let mut flags = old_flags.bits();
     if let Some(style) = style {
-      undo.restore("style", Some(Value::from(old_style.name())));
+      undo.restore("style", current(old, "style"));
       flags = (flags & !NOTE_STYLE_FLAGS.bits()) | style.flags().bits();
     }
     if let Some(indent) = indent {
@@ -475,7 +432,7 @@ impl<'a> Planner<'a, '_> {
       } else if indent > 0 && !new_style.is_list() {
         self.invalid(&fields.path("indent"), "\"indent\" nests list items: it is only for bullet and numbered notes.");
       } else {
-        undo.restore("indent", Some(Value::from(old_indent)));
+        undo.restore("indent", current(old, "indent"));
         flags = (flags & !NOTE_INDENT_FLAGS.bits()) | (indent << NOTE_INDENT_SHIFT);
       }
     }
@@ -504,7 +461,7 @@ impl<'a> Planner<'a, '_> {
       }
     }
     if url.is_some() {
-      undo.restore("url", old_url.clone().map(Value::from));
+      undo.restore("url", current(old, "url"));
     }
     let new_text = text.unwrap_or(old_text);
     let new_url = if clear_url { None } else { url.or(old_url) };
@@ -531,11 +488,11 @@ impl<'a> Planner<'a, '_> {
 
   fn page(&mut self, fields: &mut Fields, old: &Item, item: &mut Item, undo: &mut Undo) {
     if let Some(value) = self.title(fields) {
-      undo.restore("title", Some(Value::from(old.title.clone().unwrap_or_default())));
+      undo.restore("title", current(old, "title"));
       item.title = Some(value);
     }
     if let Some(layout) = fields.choice("layout", LAYOUTS, false, self) {
-      undo.restore("layout", old.arrange_algorithm.map(|layout| Value::from(layout_name(layout))));
+      undo.restore("layout", current(old, "layout"));
       item.arrange_algorithm = Some(layout);
     }
     self.columns_later(fields);
@@ -558,7 +515,7 @@ impl<'a> Planner<'a, '_> {
 
   fn table(&mut self, fields: &mut Fields, old: &Item, item: &mut Item, undo: &mut Undo) {
     if let Some(value) = self.title(fields) {
-      undo.restore("title", Some(Value::from(old.title.clone().unwrap_or_default())));
+      undo.restore("title", current(old, "title"));
       item.title = Some(value);
     }
     self.columns_later(fields);
@@ -575,10 +532,9 @@ impl<'a> Planner<'a, '_> {
 
   fn sort(&mut self, fields: &mut Fields, old: &Item, item: &mut Item, undo: &mut Undo, columns: &[ColumnSpec]) {
     if let Some(new) = sort(fields, columns, self) {
-      let old_order = old.order_children_by.clone().unwrap_or_default();
-      match Sort::of(&old_order) {
+      match current(old, "sort") {
         Some(old_sort) => {
-          undo.set.insert("sort".to_owned(), old_sort.to_json());
+          undo.set.insert("sort".to_owned(), old_sort);
         }
         None => self.warnings.push(format!(
           "{}: the sort was one the sort control doesn't offer, so the undo can't restore it.",
@@ -669,15 +625,13 @@ impl<'a> Planner<'a, '_> {
         placed = true;
       }
     }
-    let blocks = |gr: i64| Value::from(gr as f64 / GRID_SIZE as f64);
-    let position = old.spatial_position_gr.clone().unwrap_or(Vector { x: 0, y: 0 });
     if holder == Holder::Spatial {
       if let Some(x) = x {
-        undo.restore("x", Some(blocks(position.x)));
+        undo.restore("x", current(old, "x"));
         item.spatial_position_gr.get_or_insert(Vector { x: 0, y: 0 }).x = gr(x);
       }
       if let Some(y) = y {
-        undo.restore("y", Some(blocks(position.y)));
+        undo.restore("y", current(old, "y"));
         item.spatial_position_gr.get_or_insert(Vector { x: 0, y: 0 }).y = gr(y);
       }
     }
@@ -699,10 +653,8 @@ impl<'a> Planner<'a, '_> {
       }
       // The undo turns it back first, so it restores the length as the divider was.
       if holder == Holder::Spatial && (w.is_some() || h.is_some()) {
-        match was_vertical {
-          true => undo.restore("h", old.spatial_height_gr.map(blocks)),
-          false => undo.restore("w", old.spatial_width_gr.map(blocks)),
-        }
+        let length = if was_vertical { "h" } else { "w" };
+        undo.restore(length, current(old, length));
       }
       if holder == Holder::Spatial {
         if let Some(w) = w.filter(|_| !vertical) {
@@ -714,18 +666,14 @@ impl<'a> Planner<'a, '_> {
       }
     } else if holder == Holder::Spatial {
       if let Some(w) = w {
-        undo.restore("w", old.spatial_width_gr.map(blocks));
+        undo.restore("w", current(old, "w"));
         item.spatial_width_gr = Some(gr(w));
       }
       if let Some(h) = h {
-        match item_type {
-          // The toolbar's "Fixed height".
-          ItemType::Note => {
-            let fixed = old.flags.unwrap_or(0) & NoteFlags::ExplicitHeight.bits() != 0;
-            undo.restore("h", if fixed { old.spatial_height_gr.map(blocks) } else { None });
-            item.flags = Some(item.flags.unwrap_or(0) | NoteFlags::ExplicitHeight.bits());
-          }
-          _ => undo.restore("h", old.spatial_height_gr.map(blocks)),
+        undo.restore("h", current(old, "h"));
+        // The toolbar's "Fixed height".
+        if item_type == ItemType::Note {
+          item.flags = Some(item.flags.unwrap_or(0) | NoteFlags::ExplicitHeight.bits());
         }
         item.spatial_height_gr = Some(gr(h));
       }
@@ -744,13 +692,13 @@ impl<'a> Planner<'a, '_> {
       let old_date = calendar_date(old.datetime);
       let old_end = old.end_datetime.map(calendar_date);
       if let Some(date) = date {
-        undo.restore("date", Some(Value::from(old_date.to_string())));
+        undo.restore("date", current(old, "date"));
         item.datetime = midday(date);
       }
       let new_date = date.unwrap_or(old_date);
       let new_end = if clears.contains(&"endDate") { None } else { end_date.or(old_end) };
       if let Some(end_date) = end_date {
-        undo.restore("endDate", old_end.map(|end| Value::from(end.to_string())));
+        undo.restore("endDate", current(old, "endDate"));
         if end_date < new_date {
           self.invalid(&fields.path("endDate"), "\"endDate\" is the last day, so it can't be before \"date\".");
         }
@@ -763,7 +711,7 @@ impl<'a> Planner<'a, '_> {
     if let Some(pinned) = fields.choice("pinned", PINS, false, self) {
       match parent.filter(|parent| holder == Holder::Ordered && has_pinned_bands(parent, &self.dock_page_id)) {
         Some(_) => {
-          undo.restore("pinned", Some(Value::from(pin_name(old.pinned_to.clone()))));
+          undo.restore("pinned", current(old, "pinned"));
           item.pinned_to = pinned;
         }
         None => self.invalid(&fields.path("pinned"), "\"pinned\" is for items in a list page: its top or bottom band."),
@@ -797,22 +745,18 @@ impl<'a> Planner<'a, '_> {
       }
       match name.as_str() {
         // The note's text and its links stay as they are: `note` dropped only the link over the whole note.
-        "url" => undo.restore("url", note_parts(old).1.map(Value::from)),
+        "url" => undo.restore("url", current(old, "url")),
         "h" => {
-          let fixed = old.flags.unwrap_or(0) & NoteFlags::ExplicitHeight.bits() != 0;
-          undo.restore(
-            "h",
-            if fixed { old.spatial_height_gr.map(|gr| Value::from(gr as f64 / GRID_SIZE as f64)) } else { None },
-          );
+          undo.restore("h", current(old, "h"));
           // The height goes with the flag, so the undo of setting "h" leaves the note as it was.
           item.flags = Some(item.flags.unwrap_or(0) & !NoteFlags::ExplicitHeight.bits());
           item.spatial_height_gr = None;
         }
         "title" => {
-          undo.restore("title", composite_title(old));
+          undo.restore("title", current(old, "title"));
           item.title = Some(String::new());
         }
-        _ => undo.restore("endDate", old.end_datetime.map(|end| Value::from(calendar_date(end).to_string()))),
+        _ => undo.restore("endDate", current(old, "endDate")),
       }
     }
   }
@@ -894,82 +838,6 @@ impl<'a> Planner<'a, '_> {
       }
     }
   }
-}
-
-/// A note's text as Markdown and the link over the whole note, as a change gives them, and whether the Markdown reads
-/// back as the same text. A link that covers all of the text is the note's "url", as add stores one: the two can't be
-/// told apart.
-///
-/// Reads give a note's text as Markdown without escaping it, so a literal `*` or `[` reads back as formatting. Here,
-/// where the text is an undo that must restore the note, a note with no marks or links of its own has those
-/// characters escaped. One with both is left as reads give it, and said not to be exact.
-fn note_parts(note: &Item) -> (String, Option<String>, bool) {
-  let text = note.title.clone().unwrap_or_default();
-  let urls = note.urls.as_deref().unwrap_or(&[]);
-  let whole = match urls {
-    [url] if url.start == 0 && url.end == text.encode_utf16().count() as i64 && !text.is_empty() => {
-      Some(url.url.clone())
-    }
-    _ => None,
-  };
-  let flags = NoteFlags::from_bits_truncate(note.flags.unwrap_or(0));
-  if flags.contains(NoteFlags::Code) {
-    return (text, whole, true);
-  }
-  let inline_urls = if whole.is_some() { 0 } else { urls.len() };
-  let reads_back = |markdown: &str| {
-    let (plain, _, read_urls) = note_inline_text(markdown);
-    plain == text && read_urls.len() == inline_urls
-  };
-  let markdown = match whole {
-    Some(_) => note_markdown_with_marks(&Item { urls: Some(Vec::new()), ..note.clone() }),
-    None => note_markdown_with_marks(note),
-  };
-  if reads_back(&markdown) {
-    return (markdown, whole, true);
-  }
-  if note.inline_marks.as_deref().unwrap_or(&[]).is_empty() && inline_urls == 0 {
-    let escaped = text
-      .chars()
-      .flat_map(|ch| if "\\*_[]`~<>!".contains(ch) { vec!['\\', ch] } else { vec![ch] })
-      .collect::<String>();
-    if reads_back(&escaped) {
-      return (escaped, whole, true);
-    }
-  }
-  (markdown, whole, false)
-}
-
-fn composite_title(composite: &Item) -> Option<Value> {
-  composite.title.clone().filter(|title| !title.is_empty()).map(Value::from)
-}
-
-/// A table's columns, or a table-layout page's, for a sort by column.
-fn column_specs(item: &Item) -> Vec<ColumnSpec> {
-  item
-    .table_columns
-    .iter()
-    .flatten()
-    .map(|column| ColumnSpec { name: column.name.clone(), align: column.align.clone(), w: None })
-    .collect()
-}
-
-fn layout_name(layout: ArrangeAlgorithm) -> &'static str {
-  LAYOUTS.iter().find(|(_, known)| *known == layout).map_or("spatial", |(name, _)| *name)
-}
-
-fn rating_display(display: Option<RatingType>) -> &'static str {
-  let display = display.unwrap_or(RatingType::Star);
-  RATING_DISPLAYS.iter().find(|(_, known)| *known == display).map_or("stars", |(name, _)| *name)
-}
-
-fn pin_name(pinned: Option<PinnedTo>) -> &'static str {
-  PINS.iter().find(|(_, known)| *known == pinned).map_or("none", |(name, _)| *name)
-}
-
-/// The day a calendar item is on, as reads give it: in UTC.
-fn calendar_date(datetime: i64) -> Date {
-  OffsetDateTime::from_unix_timestamp(datetime).map_or(OffsetDateTime::UNIX_EPOCH.date(), |datetime| datetime.date())
 }
 
 /// "a note", "an image", "a text item".

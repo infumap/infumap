@@ -20,6 +20,7 @@
 //!
 //! Field changes only for now, and not yet offered to any chat.
 
+mod current;
 mod plan;
 mod spec;
 mod write;
@@ -27,6 +28,7 @@ mod write;
 use std::collections::HashSet;
 use std::sync::Arc;
 
+use infusdk::item::Item;
 use infusdk::util::uid::Uid;
 use serde_json::{Value, json};
 
@@ -36,6 +38,17 @@ use crate::storage::db::Db;
 use crate::web::routes::command::scope::ResolvedScope;
 use spec::parse_call;
 use write::execute;
+
+/// An item's fields as a change, `{"item": …, "set": {…}}`, for a read with `"fields": true`; None for an item no change
+/// can be made to.
+pub(super) fn item_fields(db: &Db, item: &Item) -> Option<Value> {
+  if !current::changeable(item.item_type) {
+    return None;
+  }
+  let parent = item.parent_id.as_ref().and_then(|id| db.item.get(id).ok());
+  let dock_page_id = db.user.get(&item.owner_id).map(|user| user.dock_page_id.clone()).unwrap_or_default();
+  Some(current::item_fields(item, parent, &dock_page_id))
+}
 
 #[allow(dead_code)]
 pub(super) const TOOL_NAME: &str = "infumap_update";
@@ -76,10 +89,10 @@ mod tests {
   use crate::storage::db::container_sync::ContainerSyncLookup;
   use crate::web::routes::command::scope::test_db::TestDb;
   use infusdk::item::{
-    ArrangeAlgorithm, DividerDirection, Item, ItemType, NoteFlags, PinnedTo, RatingType, RelationshipToParent,
-    TableColumn, TableFlags,
+    ArrangeAlgorithm, CompositeFlags, DividerDirection, Item, ItemIconMode, ItemType, NoteFlags, NoteUrl, PinnedTo,
+    RatingType, RelationshipToParent, TableColumn, TableFlags,
   };
-  use infusdk::util::geometry::{GRID_SIZE, Vector};
+  use infusdk::util::geometry::{Dimensions, GRID_SIZE, Vector};
   use infusdk::web::WebApiJsonSerializable;
   use serde_json::json;
 
@@ -531,6 +544,169 @@ mod tests {
     let found = problems(&f.call_with(scope.as_ref(), &attached, change(&elsewhere)).await);
     assert_eq!(found[0].0, "outside_scope");
     assert!(found[0].2.starts_with("This item is outside this chat's scope"), "{found:?}");
+  }
+
+  #[tokio::test]
+  async fn every_item_read_as_fields_sends_back_unchanged() {
+    let mut ids: Vec<Uid> = Vec::new();
+    let (mut note, mut attached, mut row) = Default::default();
+    let f = Fixture::new(async |t| {
+      let home = t.home_id.clone();
+      let at = |x: i64, y: i64| Vector { x: x * GRID_SIZE, y: y * GRID_SIZE };
+      let canvas = spatial_page(t, &home, "Canvas").await;
+      // Marks, a link over the whole note, a fixed height, centered, with its own icon.
+      note = t
+        .note_with(&canvas, "Kyoto Inn", |item| {
+          item.inline_marks = Some(vec![0, 5, 1]);
+          item.urls = Some(vec![NoteUrl { start: 0, end: 9, url: "https://inn.example".to_owned() }]);
+          item.flags = Some((NoteFlags::ExplicitHeight | NoteFlags::AlignCenter).bits());
+          item.spatial_width_gr = Some(6 * GRID_SIZE);
+          item.spatial_height_gr = Some(3 * GRID_SIZE);
+          item.emoji = Some("🏯".to_owned());
+          item.icon_mode = Some(ItemIconMode::Symbol);
+        })
+        .await;
+      let page = t.page(&canvas, "Trip").await;
+      let mut item = t.db.item.get(&page).unwrap().clone();
+      (item.spatial_position_gr, item.spatial_width_gr, item.background_color_index) =
+        (Some(at(10, 0)), Some(4 * GRID_SIZE), Some(3));
+      t.db.item.update(&item).await.unwrap();
+      // With no alignment of its own, the note follows the page, and the read leaves "align" out.
+      attached = t.note(&page, "Booked", RelationshipToParent::Attachment).await;
+      let mut item = Item::new_table(
+        &canvas,
+        vec![],
+        at(20, 0),
+        10 * GRID_SIZE,
+        4 * GRID_SIZE,
+        RelationshipToParent::Child,
+        "Inns",
+        TableFlags::ShowColHeader,
+        vec![
+          TableColumn { width_gr: 5 * GRID_SIZE, name: "Inn".to_owned(), align: None },
+          TableColumn { width_gr: 5 * GRID_SIZE, name: "Price".to_owned(), align: None },
+        ],
+        2,
+        "",
+      );
+      item.order_children_by = Some("value@1[DESC]".to_owned());
+      let table = t.add(item).await;
+      row = t.note(&table, "Gion House", RelationshipToParent::Child).await;
+      let mut item = Item::new_composite(&canvas, vec![], at(0, 10), 8 * GRID_SIZE, RelationshipToParent::Child);
+      (item.title, item.flags) = (Some("Day 1".to_owned()), Some(CompositeFlags::ShowTitle.bits()));
+      let composite = t.add(item).await;
+      t.note(&composite, "Temple", RelationshipToParent::Child).await;
+      let mut item = Item::new_rating(&canvas, vec![], at(10, 10), RelationshipToParent::Child, 4, RatingType::Number);
+      item.spatial_position_gr = Some(at(10, 10));
+      let rating = t.add(item).await;
+      let link_item = t.link(&canvas, &note).await;
+      let mut item = t.db.item.get(&link_item).unwrap().clone();
+      item.spatial_position_gr = Some(at(14, 10));
+      t.db.item.update(&item).await.unwrap();
+      let divider = t
+        .add(Item::new_divider(
+          &canvas,
+          vec![],
+          at(18, 10),
+          GRID_SIZE,
+          5 * GRID_SIZE,
+          RelationshipToParent::Child,
+          DividerDirection::Vertical,
+        ))
+        .await;
+      let pdf = file(t, &canvas, "Booking.pdf", "application/pdf").await;
+      let text = file(t, &canvas, "notes.md", "text/markdown").await;
+      let mut item = Item::new_text(
+        &canvas,
+        vec![],
+        at(0, 30),
+        8 * GRID_SIZE,
+        RelationshipToParent::Child,
+        "Gate.jpg",
+        "image/jpeg",
+        10,
+      );
+      (item.item_type, item.image_size_px, item.thumbnail, item.icon_mode) =
+        (ItemType::Image, Some(Dimensions { w: 400, h: 300 }), Some(String::new()), None);
+      let image = t.add(item).await;
+      for (id, position) in [(&pdf, at(0, 20)), (&text, at(10, 20))] {
+        let mut item = t.db.item.get(id).unwrap().clone();
+        item.spatial_position_gr = Some(position);
+        t.db.item.update(&item).await.unwrap();
+      }
+
+      let calendar = t.page(&home, "Calendar").await;
+      let mut item = t.db.item.get(&calendar).unwrap().clone();
+      item.arrange_algorithm = Some(ArrangeAlgorithm::Calendar);
+      t.db.item.update(&item).await.unwrap();
+      let dated = t
+        .note_with(&calendar, "Trip", |item| (item.datetime, item.end_datetime) = (1_767_268_800, Some(1_767_528_000)))
+        .await;
+      let list = t.page(&home, "Packing").await;
+      let pinned = t
+        .note_with(&list, "Passport", |item| {
+          item.flags = Some((NoteFlags::Bullet1 | NoteFlags::Indent1).bits());
+          item.pinned_to = Some(PinnedTo::Top);
+        })
+        .await;
+      let document = t.page(&home, "Report").await;
+      let mut item = t.db.item.get(&document).unwrap().clone();
+      item.arrange_algorithm = Some(ArrangeAlgorithm::Document);
+      t.db.item.update(&item).await.unwrap();
+
+      ids = vec![
+        note.clone(),
+        page,
+        attached.clone(),
+        table,
+        row.clone(),
+        composite,
+        rating,
+        link_item,
+        divider,
+        pdf,
+        text,
+        image,
+        dated,
+        pinned,
+        document,
+      ];
+    })
+    .await;
+
+    let mut changes = Vec::new();
+    let mut before = Vec::new();
+    {
+      let db = f.db.lock().await;
+      for id in &ids {
+        let item = db.item.get(id).unwrap();
+        changes.push(item_fields(&db, item).unwrap());
+        before.push(stored(item));
+      }
+    }
+    assert_eq!(
+      changes[0]["set"],
+      json!({
+        "text": "**Kyoto** Inn", "style": "paragraph", "url": "https://inn.example", "align": "center",
+        "border": true, "copyButton": false, "icon": "🏯", "x": 0.0, "y": 0.0, "w": 6.0, "h": 3.0,
+      })
+    );
+    // Notes that follow an alignment, of their page or their column, read without one.
+    let set = |id: &Uid| &changes[ids.iter().position(|known| known == id).unwrap()]["set"];
+    assert!(set(&attached).get("align").is_none(), "{}", set(&attached));
+    assert_eq!(
+      set(&row),
+      &json!({"text": "Gion House", "style": "paragraph", "border": true, "copyButton": false, "icon": "auto"})
+    );
+
+    let result = f.call(json!({ "changes": changes })).await;
+    assert!(result.get("error").is_none(), "{result}");
+    assert_eq!(result["changed"].as_array().unwrap().len(), ids.len());
+    // The pages on the home page overlap, as they did before: nothing moved, so nothing is said.
+    assert!(result.get("warnings").is_none(), "{result}");
+    for (id, before) in ids.iter().zip(before) {
+      assert_eq!(stored(&f.item(id).await), before, "{id}");
+    }
   }
 
   #[tokio::test]

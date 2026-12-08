@@ -764,7 +764,7 @@ impl std::fmt::Debug for Setting {
 const PAGE_EMBEDDED_INTERACTIVE_FLAG: i64 = 0x001;
 const PAGE_HIDE_EMBEDDED_INTERACTIVE_TITLE_FLAG: i64 = 0x040;
 const IMAGE_HIDE_BORDER_FLAG: i64 = 0x001;
-const ALIGN_FLAGS: [(&str, i64); 4] = [
+pub const ALIGN_FLAGS: [(&str, i64); 4] = [
   ("left", NoteFlags::AlignLeft.bits()),
   ("center", NoteFlags::AlignCenter.bits()),
   ("right", NoteFlags::AlignRight.bits()),
