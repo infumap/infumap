@@ -15,25 +15,37 @@
 // along with this program.  If not, see <https://www.gnu.org/licenses/>.
 
 //! An `infumap_update` call planned and written under one database lock, each item as the update-item command writes
-//! it, so open views get the same container sync deltas and search the same indexing.
+//! it, so open views get the same container sync deltas and search the same indexing. The items a move makes and
+//! deletes, placeholders and composites, are written as the add-item and delete-item commands write them.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
+use infusdk::item::RelationshipToParent;
 use infusdk::util::infu::InfuResult;
+use infusdk::util::uid::Uid;
 use tokio::sync::MutexGuard;
 
 use super::plan::{UpdatePlan, plan};
 use super::spec::UpdateCall;
+use crate::ai::fragment_indexing::enqueue_item_search_index_removal;
+use crate::ai::title_indexing::enqueue_item_title_index_update;
 use crate::storage::db::Db;
+use crate::storage::db::container_sync::ContainerSyncDelta;
 use crate::web::routes::command::chat::fields::Problem;
 use crate::web::routes::command::chat::grant::Grant;
-use crate::web::routes::command::flush_container_sync_changes;
 use crate::web::routes::command::item_ops::{UpdateFollowUp, write_item_update};
+use crate::web::routes::command::{
+  add_attachment_snapshot_delta_for_parent, build_child_upsert_delta, flush_container_sync_changes,
+  maybe_container_id_for_attachment_parent, merge_container_delta,
+};
 
 /// A call written.
 pub struct Done {
   pub plan: UpdatePlan,
+  user_id: Uid,
   follow_ups: Vec<UpdateFollowUp>,
+  /// Items whose attachments changed through placeholders, and composites made, whose titles are to be indexed.
+  indexed: Vec<Uid>,
 }
 
 impl Done {
@@ -42,6 +54,12 @@ impl Done {
   pub fn finish(self) -> UpdatePlan {
     for follow_up in self.follow_ups {
       follow_up.queue();
+    }
+    for item in &self.plan.deleted {
+      enqueue_item_search_index_removal(&self.user_id, &item.id);
+    }
+    for id in &self.indexed {
+      enqueue_item_title_index_update(&self.user_id, id);
     }
     self.plan
   }
@@ -60,13 +78,74 @@ pub async fn execute(
     Ok(plan) => plan,
     Err(problems) => return Ok(Err(problems)),
   };
+  // Made first, so items moved into a new composite or onto a new placeholder's slot find it; deleted last, once
+  // what they held has moved out.
+  for item in &plan.created {
+    db.item.add(item.clone()).await?;
+  }
   let mut deltas = HashMap::new();
   let mut follow_ups = Vec::new();
   for (old, item) in &plan.items {
     follow_ups.push(write_item_update(db, old, item, &mut deltas).await?);
   }
+  for item in &plan.deleted {
+    db.item.remove(&item.id).await?;
+  }
+
+  // The deltas for made and deleted items, and attachment snapshots taken again once everything is written: the ones
+  // each update recorded were taken part way, and a later snapshot replaces an earlier one.
+  let created_ids = plan.created.iter().map(|item| &item.id).collect::<HashSet<_>>();
+  let attachment_parents = plan
+    .created
+    .iter()
+    .chain(plan.deleted.iter())
+    .chain(plan.items.iter().flat_map(|(old, item)| [old, item]))
+    .filter(|item| item.relationship_to_parent == RelationshipToParent::Attachment)
+    .filter_map(|item| item.parent_id.as_ref())
+    .collect::<HashSet<_>>();
+  for item in &plan.created {
+    let Some(parent_id) = item.parent_id.as_ref().filter(|parent_id| !created_ids.contains(parent_id)) else {
+      continue;
+    };
+    if item.relationship_to_parent == RelationshipToParent::Child {
+      merge_container_delta(&mut deltas, parent_id, build_child_upsert_delta(db, item)?);
+    }
+  }
+  for item in &plan.deleted {
+    if let Some(parent_id) =
+      item.parent_id.as_ref().filter(|_| item.relationship_to_parent == RelationshipToParent::Child)
+    {
+      let mut delta = ContainerSyncDelta::default();
+      delta.add_child_delete(&item.id);
+      merge_container_delta(&mut deltas, parent_id, delta);
+    }
+  }
+  for parent_id in attachment_parents {
+    if db.item.get(parent_id).is_err() {
+      continue;
+    }
+    if let Some(container_id) = maybe_container_id_for_attachment_parent(db, parent_id)? {
+      let mut delta = ContainerSyncDelta::default();
+      add_attachment_snapshot_delta_for_parent(db, &mut delta, parent_id)?;
+      merge_container_delta(&mut deltas, &container_id, delta);
+    }
+  }
+  // An item's attachments are part of what search matches for it. The update follow-ups index the parent an
+  // attachment left; this indexes the one it joined, and those whose placeholders came and went, and new composites.
+  let mut indexed = Vec::<Uid>::new();
+  let joined = plan.items.iter().filter(|(old, item)| old.parent_id != item.parent_id).map(|(_, item)| item);
+  for item in plan.created.iter().chain(plan.deleted.iter()).chain(joined) {
+    let id = match item.relationship_to_parent {
+      RelationshipToParent::Attachment => item.parent_id.as_ref(),
+      _ if created_ids.contains(&item.id) => Some(&item.id),
+      _ => None,
+    };
+    if let Some(id) = id.filter(|id| !indexed.contains(id) && db.item.get(id).is_ok()) {
+      indexed.push(id.clone());
+    }
+  }
   // A command returns the ack so the client that sent it knows it already has these versions. Here no client sent the
   // write: the chat's client asks for a container sync when the tool finishes, and gets the deltas like any other view.
   let _ = flush_container_sync_changes(db, &grant.user_id.to_owned(), deltas, Default::default());
-  Ok(Ok(Done { plan, follow_ups }))
+  Ok(Ok(Done { plan, user_id: grant.user_id.to_owned(), follow_ups, indexed }))
 }

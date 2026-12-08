@@ -22,7 +22,7 @@ use std::collections::HashMap;
 
 use infusdk::item::{
   ArrangeAlgorithm, DividerDirection, Item, ItemType, NoteFlags, NoteUrl, PinnedTo, RelationshipToParent, TableColumn,
-  TableFlags, is_attachments_item_type,
+  TableFlags, is_attachments_item_type, is_x_sizeable_item_type,
 };
 use infusdk::util::geometry::{GRID_SIZE, Vector};
 use infusdk::util::uid::Uid;
@@ -31,7 +31,7 @@ use serde_json::{Value, json};
 use super::spec::{AddCall, Addition, ColumnSpec, Destination, Place, Problem, ProblemCode, Spec, SpecKind};
 use crate::ai::search_eligibility::is_in_trash;
 use crate::storage::db::Db;
-use crate::util::ordering::{compare_orderings, new_ordering_within};
+use crate::util::ordering::{compare_orderings, new_ordering, new_ordering_within};
 use crate::web::routes::command::chat::container_fragments::{
   Access, children_order, is_tabular, item_link, spatial_prefix,
 };
@@ -71,6 +71,9 @@ pub struct AddPlan {
   pub items: Vec<Item>,
   /// Placeholders that items in `items` take the place of, taking their orderings. They are to be removed.
   pub replaced: Vec<Uid>,
+  /// Existing items moved into a composite made in their place for items added below them, as they are and as they
+  /// will be. Written after `items`, which has the composite.
+  pub moved: Vec<(Item, Item)>,
   pub created: Vec<Created>,
   pub warnings: Vec<String>,
   /// What was added where, in a line: "Added 3 items to [Trip](infumap://…)."
@@ -147,10 +150,12 @@ pub fn plan(db: &Db, grant: &Grant, call: &AddCall) -> Result<AddPlan, Vec<Probl
     problems: Vec::new(),
     items: Vec::new(),
     replaced: Vec::new(),
+    moved: Vec::new(),
     created: Vec::new(),
     warnings: Vec::new(),
     given: HashMap::new(),
     slots: HashMap::new(),
+    stacked: HashMap::new(),
     added: Vec::new(),
   };
   for addition in &call.additions {
@@ -164,6 +169,7 @@ pub fn plan(db: &Db, grant: &Grant, call: &AddCall) -> Result<AddPlan, Vec<Probl
     summary: planner.summary(),
     items: planner.items,
     replaced: planner.replaced,
+    moved: planner.moved,
     created: planner.created,
     warnings: planner.warnings,
   })
@@ -209,6 +215,14 @@ struct At {
   pins: bool,
 }
 
+/// How items went to a destination, for the summary.
+#[derive(Clone, Copy, PartialEq)]
+enum Went {
+  Into,
+  Attached,
+  Below,
+}
+
 /// An attachment slot of an existing item, as the call leaves it so far.
 #[derive(Clone)]
 struct Slot {
@@ -227,6 +241,7 @@ struct Planner<'a, 'g> {
   problems: Vec<Problem>,
   items: Vec<Item>,
   replaced: Vec<Uid>,
+  moved: Vec<(Item, Item)>,
   created: Vec<Created>,
   warnings: Vec<String>,
   /// Orderings given out to children of existing containers, so a later addition to the same container places its
@@ -234,8 +249,11 @@ struct Planner<'a, 'g> {
   given: HashMap<Uid, Vec<Vec<u8>>>,
   /// Attachment slots of existing items, once the call touches them, so later additions see earlier ones.
   slots: HashMap<Uid, Vec<Slot>>,
-  /// How many items went to each destination, as (its link, whether attached, count), in the call's order.
-  added: Vec<(String, bool, usize)>,
+  /// The composite made for items added below an item, by that item's id, and the item's ordering in it, so a later
+  /// addition below the same item goes into the same composite.
+  stacked: HashMap<Uid, (Item, Vec<u8>)>,
+  /// How many items went to each destination, as (its link, how they went, count), in the call's order.
+  added: Vec<(String, Went, usize)>,
 }
 
 impl<'a> Planner<'a, '_> {
@@ -249,14 +267,18 @@ impl<'a> Planner<'a, '_> {
 
   fn addition(&mut self, addition: &Addition) {
     let (problems, created) = (self.problems.len(), self.created.len());
-    let (id, attached) = match &addition.at {
+    let (id, went) = match &addition.at {
       Destination::Into { container, place } => {
         self.into(addition, container, place);
-        (container, false)
+        (container, Went::Into)
       }
       Destination::AttachTo { item, index } => {
         self.attach_to(addition, item, *index);
-        (item, true)
+        (item, Went::Attached)
+      }
+      Destination::Below { item } => {
+        self.below(addition, item);
+        (item, Went::Below)
       }
     };
     // With a problem nothing is added, so there is nothing to sum up.
@@ -269,22 +291,27 @@ impl<'a> Planner<'a, '_> {
       return;
     };
     let (link, count) = (item_link(destination), self.created.len() - created);
-    match self.added.iter_mut().find(|(known, known_attached, _)| *known == link && *known_attached == attached) {
+    match self.added.iter_mut().find(|(known, known_went, _)| *known == link && *known_went == went) {
       Some((_, _, total)) => *total += count,
-      None => self.added.push((link, attached, count)),
+      None => self.added.push((link, went, count)),
     }
   }
 
   fn summary(&self) -> String {
     let items = |count: usize| format!("{count} item{}", if count == 1 { "" } else { "s" });
     match self.added.as_slice() {
-      [(link, false, count)] => format!("Added {} to {link}.", items(*count)),
-      [(link, true, count)] => format!("Attached {} to {link}.", items(*count)),
+      [(link, Went::Into, count)] => format!("Added {} to {link}.", items(*count)),
+      [(link, Went::Attached, count)] => format!("Attached {} to {link}.", items(*count)),
+      [(link, Went::Below, count)] => format!("Added {} below {link}.", items(*count)),
       added => {
         let total = added.iter().map(|(_, _, count)| count).sum::<usize>();
         let parts = added
           .iter()
-          .map(|(link, attached, count)| format!("{count} {}to {link}", if *attached { "attached " } else { "" }))
+          .map(|(link, went, count)| match went {
+            Went::Into => format!("{count} to {link}"),
+            Went::Attached => format!("{count} attached to {link}"),
+            Went::Below => format!("{count} below {link}"),
+          })
           .collect::<Vec<_>>();
         format!("Added {}: {}.", items(total), parts.join(", "))
       }
@@ -414,6 +441,127 @@ impl<'a> Planner<'a, '_> {
     }
     if holder == Holder::TableRows {
       self.warn_hidden_cells(&addition.items, container);
+    }
+  }
+
+  /// Directly below an item, in one composite: the item's, or a new one made in the item's place, with the item first
+  /// in it, as dropping an item on the bottom of another does in the client (mouseUpHandler_moving_
+  /// hitboxAttachToComposite).
+  fn below(&mut self, addition: &Addition, anchor_id: &Uid) {
+    let path = format!("{}.at.below", addition.path);
+    let Some(anchor) =
+      self.db.item.get(anchor_id).ok().filter(|item| readable(item, self.grant.user_id) && self.visible(item))
+    else {
+      self.problem(
+        ProblemCode::NotFound,
+        &path,
+        "No item has this link. Use a link from a read or from an earlier result: an item made in this call can't be \
+         used in the same call.",
+      );
+      return;
+    };
+    if !self.writable(anchor) {
+      self.problem(ProblemCode::OutsideScope, &path, self.grant.unwritable_message(self.db, anchor, "added below"));
+      return;
+    }
+    if is_in_trash(self.db, anchor) {
+      self.invalid(&path, format!("{} is in the trash.", item_link(anchor)));
+      return;
+    }
+    if self.in_queries(anchor, &path) {
+      return;
+    }
+    if anchor.item_type == ItemType::Composite {
+      self.invalid(&path, format!("{} is a composite. To add items to it, use {{\"into\": …}}.", item_link(anchor)));
+      return;
+    }
+    let parent = anchor.parent_id.as_ref().and_then(|id| self.db.item.get(id).ok());
+    let stacks = match parent {
+      _ if anchor.relationship_to_parent != RelationshipToParent::Child => None,
+      Some(parent) if parent.item_type == ItemType::Composite => Some((parent, true)),
+      Some(parent) if parent.item_type == ItemType::Page => match parent.arrange_algorithm {
+        Some(ArrangeAlgorithm::Calendar | ArrangeAlgorithm::SingleCell | ArrangeAlgorithm::Table) | None => None,
+        Some(_) => Some((parent, false)),
+      },
+      _ => None,
+    };
+    let Some((parent, in_composite)) = stacks else {
+      self.invalid(
+        &path,
+        format!(
+          "{} isn't on a page or in a composite. Items stack below items on spatial, document and other ordered \
+           pages, and in composites; not in tables, calendars or attachments.",
+          item_link(anchor)
+        ),
+      );
+      return;
+    };
+    for spec in addition.items.iter().filter(|spec| spec.pinned.is_some()) {
+      self.invalid(
+        &format!("{}.pinned", spec.path),
+        "\"pinned\" is for items in a list page. Items below an item go in a composite with it.",
+      );
+    }
+    let (composite, after) = match (in_composite, self.stacked.get(&anchor.id)) {
+      (true, _) => (parent.clone(), anchor.ordering.clone()),
+      (false, Some((composite, ordering))) => (composite.clone(), ordering.clone()),
+      (false, None) => {
+        // The composite takes the item's place, pin and width included; members take a composite's width. An item
+        // with no width of its own gets CompositeFns.create's, not COMPOSITE_WIDTH_BL, which is for composites added.
+        let width = anchor.spatial_width_gr.filter(|_| is_x_sizeable_item_type(anchor.item_type));
+        let mut composite = Item::new_composite(
+          &parent.id,
+          anchor.ordering.clone(),
+          anchor.spatial_position_gr.clone().unwrap_or(Vector { x: 0, y: 0 }),
+          width.unwrap_or(4 * GRID_SIZE),
+          RelationshipToParent::Child,
+        );
+        composite.owner_id = self.grant.user_id.to_owned();
+        composite.pinned_to = anchor.pinned_to;
+        // A pin and a group place an item in its parent, so they go when it leaves (moveToNewParent).
+        let mut moved = anchor.clone();
+        moved.parent_id = Some(composite.id.clone());
+        moved.ordering = new_ordering();
+        moved.spatial_position_gr = Some(Vector { x: 0, y: 0 });
+        moved.pinned_to = None;
+        moved.group_id = None;
+        let after = moved.ordering.clone();
+        self.given.entry(composite.id.clone()).or_default().push(after.clone());
+        self.items.push(composite.clone());
+        self.moved.push((anchor.clone(), moved));
+        self.stacked.insert(anchor.id.clone(), (composite.clone(), after.clone()));
+        (composite, after)
+      }
+    };
+    // Directly below: before whatever follows the item, its other members and earlier additions alike.
+    let next = self
+      .db
+      .item
+      .get_children(&composite.id)
+      .unwrap_or_default()
+      .into_iter()
+      .map(|child| child.ordering.clone())
+      .chain(self.given.get(&composite.id).into_iter().flatten().cloned())
+      .filter(|ordering| compare_orderings(ordering, &after) > 0)
+      .min_by(|a, b| compare_orderings(a, b).cmp(&0));
+    let mut after = Some(after);
+    for spec in &addition.items {
+      self.check_placement(spec, &composite, Holder::Composite);
+      let ordering = new_ordering_within(after.as_ref(), next.as_ref());
+      self.given.entry(composite.id.clone()).or_default().push(ordering.clone());
+      after = Some(ordering.clone());
+      self.build(
+        spec,
+        At {
+          parent_id: composite.id.clone(),
+          relationship: RelationshipToParent::Child,
+          ordering,
+          holder: Holder::Composite,
+          composite_width_gr: composite.spatial_width_gr,
+          pinned_to: None,
+          pins: false,
+        },
+      );
     }
   }
 
@@ -1121,7 +1269,8 @@ impl<'a> Planner<'a, '_> {
   }
 }
 
-fn visible_columns(table: &Item) -> usize {
+/// How many of a table's columns show.
+pub fn visible_columns(table: &Item) -> usize {
   let columns = table.table_columns.as_ref().map_or(1, Vec::len);
   table.number_of_visible_columns.map_or(columns, |count| count.max(1) as usize).min(columns.max(1))
 }

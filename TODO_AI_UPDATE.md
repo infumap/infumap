@@ -459,7 +459,24 @@ explanation and the tests. Code goes in `chat/update/` (`mod.rs`, `spec.rs`, `pl
    the new place needs, reordering, attaching and detaching, placeholders for attachments taken out and trailing
    ones removed, no cycles, composites dissolving, the `below` destination (add's destinations are the same reader,
    so add gains it too), groups kept only when whole, the trash path's indexing and pipeline dequeue, restoring
-   from the trash, protected pages, sync deltas for both old and new parents, and `undo` as `moveTo`.
+   from the trash, protected pages, sync deltas for both old and new parents, and `undo` as `moveTo`. Done
+   2026-12-08, in `update/plan/moves.rs`:
+   - A change moves first, then its fields apply to the moved item, so `set` carries the new place's x/y or date.
+     The plan now lists items made (placeholders, composites from `below`) and deleted (filled or trailing
+     placeholders, dissolved or merged composites) beside the items changed; `write.rs` adds, updates, then
+     deletes, and takes attachment snapshots again at the end, since each update's were taken part way.
+   - `below` for add: a composite made in the anchor's place (its position, pin, and width if it has one, else the
+     client's 4 blocks), the anchor first in it, written through `write_item_update`. A second addition below the
+     same anchor in one call joins that composite, directly below the anchor.
+   - An item directly in the trash is outside every scope: a change with only `moveTo` restores it whatever the
+     scope, the destination being checked as for any move; any other change to it says how to restore it. The
+     trash as a destination says to use `"trash": true`.
+   - What the undo can't restore exactly is a warning: a composite merged into another (no undo), the anchor left
+     in a composite a moved composite took the place of, the order of an item stacked back below a dissolved
+     composite's last member, a group, and an attachment index past trimmed placeholders outside tables.
+   - Tests at the tool level (moves and undo round trips, attachments and placeholders, composites and `below`,
+     trash and restore, protected pages, cycles, groups, the write rule for destinations, deltas for both parents)
+     and for add's `below`. Not checked end to end on a server or in the browser.
 9. **Table columns:** `from`, new columns with placeholders, trashed cells for columns left out, `headersOnly`, sort
    renumbering, on tables and table-layout pages. The `undo` restores the columns and the trashed cells.
 10. **Conversions:** `convertTo` through the convert commands' code, with `set` checked against the new type, and

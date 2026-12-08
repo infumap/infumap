@@ -34,7 +34,7 @@ use crate::ai::fragment_indexing::enqueue_item_search_index_removal;
 use crate::ai::title_indexing::enqueue_item_title_index_update;
 use crate::storage::db::Db;
 use crate::storage::object::{self, ObjectStore};
-use crate::web::routes::command::item_ops::item_added;
+use crate::web::routes::command::item_ops::{UpdateFollowUp, item_added, write_item_update};
 use crate::web::routes::command::{
   add_attachment_snapshot_delta_for_parent, build_child_upsert_delta, flush_container_sync_changes,
   maybe_container_id_for_attachment_parent, merge_container_delta,
@@ -53,12 +53,17 @@ pub struct Done {
   indexed: Vec<Uid>,
   /// The text of each text item added, by id, for its local copy.
   texts: HashMap<Uid, String>,
+  /// What moving items into composites made for items added below them leaves to do.
+  follow_ups: Vec<UpdateFollowUp>,
 }
 
 impl Done {
   /// Writes text items' local copies and queues the search index updates. Call once the database lock is released,
   /// as the commands do: the indexers take the lock themselves.
-  pub async fn finish(&self) {
+  pub async fn finish(&mut self) {
+    for follow_up in std::mem::take(&mut self.follow_ups) {
+      follow_up.queue();
+    }
     for id in &self.plan.replaced {
       enqueue_item_search_index_removal(&self.user_id, id);
     }
@@ -191,12 +196,16 @@ pub async fn execute(
   for item in &plan.items {
     db.item.add(item.clone()).await?;
   }
+  let mut deltas = HashMap::new();
+  let mut follow_ups = Vec::new();
+  for (old, item) in &plan.moved {
+    follow_ups.push(write_item_update(db, old, item, &mut deltas).await?);
+  }
 
   // Deltas are built once everything is written, so the attachment snapshots they carry are complete. Items inside
   // new containers need none: the container arrives with the delta for its own parent, and its children load when it
   // is opened.
   let new_ids = plan.items.iter().map(|item| &item.id).collect::<HashSet<_>>();
-  let mut deltas = HashMap::new();
   let mut given_attachments = Vec::<&Uid>::new();
   for item in &plan.items {
     let Some(parent_id) = item.parent_id.as_ref().filter(|parent_id| !new_ids.contains(parent_id)) else {
@@ -229,7 +238,7 @@ pub async fn execute(
     .collect();
   let texts = call.texts().into_iter().map(|text| (text.id.clone(), text.text.clone())).collect();
   let data_dir = db.item.data_dir().to_owned();
-  Ok(Ok(Done { plan, user_id: grant.user_id.to_owned(), data_dir, indexed, texts }))
+  Ok(Ok(Done { plan, user_id: grant.user_id.to_owned(), data_dir, indexed, texts, follow_ups }))
 }
 
 #[cfg(test)]
@@ -429,7 +438,7 @@ mod tests {
       {"at": {"attachTo": link(&row), "index": 1}, "items": [{"type": "text", "title": "notes.txt", "text": "plain"}]}]}))
     .unwrap();
     let texts = call.texts().into_iter().map(|text| (text.id.clone(), text.text.clone())).collect::<Vec<_>>();
-    let done = match write_call(&db, Some(&object_store), &user_id, &call).await {
+    let mut done = match write_call(&db, Some(&object_store), &user_id, &call).await {
       Ok(done) => done,
       Err(Failed::Problems(problems)) => panic!("{problems:?}"),
       Err(Failed::NotStored(e) | Failed::PartWay(e)) => panic!("{e}"),
@@ -484,5 +493,84 @@ mod tests {
       {"type": "note", "text": "a"}]}]}))
     .unwrap();
     assert!(write_call(&db, None, &user_id, &call).await.is_ok());
+  }
+
+  #[tokio::test]
+  async fn items_added_below_an_item_stack_with_it_in_a_composite() {
+    let mut t = TestDb::new().await;
+    let home = t.home_id.clone();
+    let canvas = t.page(&home, "Canvas").await;
+    let mut page = t.db.item.get(&canvas).unwrap().clone();
+    page.arrange_algorithm = Some(infusdk::item::ArrangeAlgorithm::SpatialStretch);
+    t.db.item.update(&page).await.unwrap();
+    let kyoto = t
+      .note_with(&canvas, "Kyoto", |item| {
+        item.spatial_position_gr = Some(Vector { x: 2 * GRID_SIZE, y: 3 * GRID_SIZE });
+        item.spatial_width_gr = Some(8 * GRID_SIZE);
+      })
+      .await;
+    t.db.container_sync.mark_client_access(&t.user_id, &canvas);
+    let version = t.db.container_sync.version_for_container(&t.user_id, &canvas);
+    let TestDb { db, user_id, dir: _dir, .. } = t;
+    let db = tokio::sync::Mutex::new(db);
+
+    let note = |text: &str| json!({"type": "note", "text": text});
+    let mut done = run(
+      &db,
+      &user_id,
+      json!({"additions": [
+        {"at": {"below": link(&kyoto)}, "items": [note("Gion"), note("Arashiyama")]},
+        {"at": {"below": link(&kyoto)}, "items": [note("Fushimi")]}]}),
+    )
+    .await
+    .unwrap_or_else(|problems| panic!("{problems:?}"));
+    done.finish().await;
+    assert_eq!(done.plan.summary, format!("Added 3 items below [Kyoto]({}).", link(&kyoto)));
+    let mut guard = db.lock().await;
+    let composite = guard.item.get(&kyoto).unwrap().parent_id.clone().unwrap();
+    let made = guard.item.get(&composite).unwrap().clone();
+    assert_eq!(made.item_type, ItemType::Composite);
+    assert_eq!(made.parent_id, Some(canvas.clone()));
+    assert_eq!(made.spatial_position_gr, Some(Vector { x: 2 * GRID_SIZE, y: 3 * GRID_SIZE }));
+    assert_eq!(made.spatial_width_gr, Some(8 * GRID_SIZE));
+    let mut members = guard.item.get_children(&composite).unwrap();
+    members.sort_by(|a, b| crate::util::ordering::compare_orderings(&a.ordering, &b.ordering).cmp(&0));
+    let titles = members.iter().map(|item| item.title.clone().unwrap()).collect::<Vec<_>>();
+    // Each addition goes directly below the item, so the later one goes above the earlier.
+    assert_eq!(titles, ["Kyoto", "Fushimi", "Gion", "Arashiyama"]);
+    assert!(members.iter().all(|item| item.spatial_width_gr == Some(8 * GRID_SIZE)));
+    assert_eq!(guard.item.get(&kyoto).unwrap().spatial_position_gr, Some(Vector { x: 0, y: 0 }));
+    assert!(done.plan.created.iter().all(|created| created.in_id == composite));
+
+    // Open views of the page are told the item left and the composite came.
+    let delta = delta_since(&mut guard, &user_id, &canvas, version);
+    assert_eq!(delta.child_deletes(), [kyoto.clone()]);
+    assert_eq!(ids(&delta.child_upserts()), [composite.clone()]);
+    drop(guard);
+
+    // Below an item already in a composite, items join that composite.
+    let gion = done.plan.created[0].item_id.clone();
+    let below_gion = json!({"additions": [{"at": {"below": link(&gion)}, "items": [note("Uji")]}]});
+    let result = run(&db, &user_id, below_gion).await.unwrap_or_else(|problems| panic!("{problems:?}"));
+    assert_eq!(result.plan.created[0].in_id, composite);
+    assert!(result.plan.moved.is_empty());
+    let guard = db.lock().await;
+    let mut members = guard.item.get_children(&composite).unwrap();
+    members.sort_by(|a, b| crate::util::ordering::compare_orderings(&a.ordering, &b.ordering).cmp(&0));
+    let titles = members.iter().map(|item| item.title.clone().unwrap()).collect::<Vec<_>>();
+    assert_eq!(titles, ["Kyoto", "Fushimi", "Gion", "Uji", "Arashiyama"]);
+    drop(guard);
+    let found = run(&db, &user_id, json!({"additions": [{"at": {"below": link(&composite)}, "items": [note("x")]}]}))
+      .await
+      .err()
+      .unwrap();
+    assert!(found[0].message.contains("is a composite"), "{found:?}");
+    // What goes below an item goes in a composite, so the call is read as for one.
+    let found = parse_call(
+      &json!({"additions": [{"at": {"below": link(&kyoto)}, "items": [{"type": "note", "text": "x", "x": 1, "y": 1}]}]}),
+    )
+    .err()
+    .unwrap();
+    assert_eq!(found[0].path, "additions[0].items[0].x");
   }
 }

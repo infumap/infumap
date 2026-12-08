@@ -77,8 +77,19 @@ pub struct Addition {
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum Destination {
-  Into { container: Uid, place: Place },
-  AttachTo { item: Uid, index: Option<usize> },
+  Into {
+    container: Uid,
+    place: Place,
+  },
+  AttachTo {
+    item: Uid,
+    index: Option<usize>,
+  },
+  /// Directly below an item, in one composite: the item's, or a new one in the item's place, as dropping onto an
+  /// item's lower edge composes in the UI.
+  Below {
+    item: Uid,
+  },
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -194,6 +205,83 @@ pub fn parse_call(arguments: &Value) -> Result<AddCall, Vec<Problem>> {
   }
 }
 
+/// A destination: where an addition's items go, or where `infumap_update` moves an item.
+pub fn destination(value: &Value, path: &str, reader: &mut dyn Report) -> Option<Destination> {
+  let mut fields = Fields::of(value, path, "A destination", reader)?;
+  let into = fields.link("into", false, reader);
+  let attach_to = fields.link("attachTo", false, reader);
+  let below = fields.link("below", false, reader);
+  let position = fields.choice("position", &[("start", Place::Start), ("end", Place::End)], false, reader);
+  let after = fields.link("after", false, reader);
+  let before = fields.link("before", false, reader);
+  let index = fields.integer("index", false, reader);
+  fields.finish(reader);
+  let given = |name: &str| fields.has(name);
+  match (given("into"), given("attachTo"), given("below")) {
+    (false, false, true) => {
+      for name in ["position", "after", "before", "index"].into_iter().filter(|name| given(name)) {
+        reader.problem(
+          &fields.path(name),
+          format!("\"{name}\" doesn't go with \"below\", which puts items directly below the item it names."),
+        );
+      }
+      Some(Destination::Below { item: below? })
+    }
+    (into, attach, below) if [into, attach, below].iter().filter(|given| **given).count() > 1 => {
+      reader.problem(
+        path,
+        "A destination is one of \"into\" a page, table or composite, \"attachTo\" an item, or \"below\" an item; \
+         not more than one.",
+      );
+      None
+    }
+    (false, false, false) => {
+      reader.problem(
+        path,
+        "A destination needs \"into\" (a page, table or composite), \"attachTo\" (an item to attach to) or \
+         \"below\" (an item to stack below, in a composite).",
+      );
+      None
+    }
+    (true, ..) => {
+      if given("index") {
+        reader.problem(
+          &fields.path("index"),
+          "\"index\" goes with \"attachTo\". With \"into\", use \"position\", \"after\" or \"before\".",
+        );
+      }
+      let places = ["position", "after", "before"].into_iter().filter(|name| given(name)).count();
+      if places > 1 {
+        reader.problem(path, "Give at most one of \"position\", \"after\" and \"before\".");
+      }
+      let place = match (position, after, before) {
+        (_, Some(after), _) => Some(Place::After(after)),
+        (_, _, Some(before)) => Some(Place::Before(before)),
+        (Some(position), ..) => Some(position),
+        _ if places == 0 => Some(Place::End),
+        _ => None,
+      };
+      Some(Destination::Into { container: into?, place: place? })
+    }
+    _ => {
+      for name in ["position", "after", "before"].into_iter().filter(|name| given(name)) {
+        reader.problem(
+          &fields.path(name),
+          format!("\"{name}\" goes with \"into\". With \"attachTo\", \"index\" picks the attachment slot."),
+        );
+      }
+      let index = match index {
+        Some(index) if !(0..=MAX_ATTACHMENT_INDEX).contains(&index) => {
+          reader.problem(&fields.path("index"), "\"index\" counts attachment slots from 0.");
+          None
+        }
+        index => Some(index.map(|index| index as usize)),
+      };
+      Some(Destination::AttachTo { item: attach_to?, index: index? })
+    }
+  }
+}
+
 /// What holds an item, as far as the call says. Items added `into` an existing container are placed by it, which only
 /// the database knows, so their placement fields are checked later.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -302,17 +390,19 @@ impl Reader {
     let items = fields.array("items", true, self);
     fields.finish(self);
     let at = match at {
-      Some((at, at_path)) => self.destination(at, &at_path),
+      Some((at, at_path)) => destination(at, &at_path, self),
       None => {
         self.problem(
           &fields.path("at"),
-          "An addition needs \"at\", its destination: {\"into\": …} or {\"attachTo\": …}.",
+          "An addition needs \"at\", its destination: {\"into\": …}, {\"attachTo\": …} or {\"below\": …}.",
         );
         None
       }
     };
     let parent = match at {
       Some(Destination::AttachTo { .. }) => Parent::Attachment,
+      // Below an item is in a composite, whether the item is in one already or one is made.
+      Some(Destination::Below { .. }) => Parent::Composite,
       _ => Parent::Destination,
     };
     let items = items?;
@@ -321,70 +411,6 @@ impl Reader {
     }
     let items = self.specs(items, &fields.path("items"), parent, 1);
     Some(Addition { path: path.to_owned(), at: at?, items })
-  }
-
-  fn destination(&mut self, value: &Value, path: &str) -> Option<Destination> {
-    let mut fields = Fields::of(value, path, "A destination", self)?;
-    let into = fields.link("into", false, self);
-    let attach_to = fields.link("attachTo", false, self);
-    let position = fields.choice("position", &[("start", Place::Start), ("end", Place::End)], false, self);
-    let after = fields.link("after", false, self);
-    let before = fields.link("before", false, self);
-    let index = fields.integer("index", false, self);
-    fields.finish(self);
-    let given = |name: &str| fields.has(name);
-    match (given("into"), given("attachTo")) {
-      (true, true) => {
-        self.problem(
-          path,
-          "A destination is either \"into\" a page, table or composite, or \"attachTo\" an item; not both.",
-        );
-        None
-      }
-      (false, false) => {
-        self.problem(
-          path,
-          "A destination needs \"into\" (a page, table or composite) or \"attachTo\" (an item to attach to).",
-        );
-        None
-      }
-      (true, false) => {
-        if given("index") {
-          self.problem(
-            &fields.path("index"),
-            "\"index\" goes with \"attachTo\". With \"into\", use \"position\", \"after\" or \"before\".",
-          );
-        }
-        let places = ["position", "after", "before"].into_iter().filter(|name| given(name)).count();
-        if places > 1 {
-          self.problem(path, "Give at most one of \"position\", \"after\" and \"before\".");
-        }
-        let place = match (position, after, before) {
-          (_, Some(after), _) => Some(Place::After(after)),
-          (_, _, Some(before)) => Some(Place::Before(before)),
-          (Some(position), ..) => Some(position),
-          _ if places == 0 => Some(Place::End),
-          _ => None,
-        };
-        Some(Destination::Into { container: into?, place: place? })
-      }
-      (false, true) => {
-        for name in ["position", "after", "before"].into_iter().filter(|name| given(name)) {
-          self.problem(
-            &fields.path(name),
-            format!("\"{name}\" goes with \"into\". With \"attachTo\", \"index\" picks the attachment slot."),
-          );
-        }
-        let index = match index {
-          Some(index) if !(0..=MAX_ATTACHMENT_INDEX).contains(&index) => {
-            self.problem(&fields.path("index"), "\"index\" counts attachment slots from 0.");
-            None
-          }
-          index => Some(index.map(|index| index as usize)),
-        };
-        Some(Destination::AttachTo { item: attach_to?, index: index? })
-      }
-    }
   }
 
   fn specs(&mut self, values: &[Value], path: &str, parent: Parent, depth: usize) -> Vec<Spec> {
@@ -825,7 +851,7 @@ mod tests {
       one_problem(json!({ "additions": [{ "items": [{ "type": "divider" }] }] })),
       (
         "additions[0].at".to_owned(),
-        "An addition needs \"at\", its destination: {\"into\": …} or {\"attachTo\": …}.".to_owned()
+        "An addition needs \"at\", its destination: {\"into\": …}, {\"attachTo\": …} or {\"below\": …}.".to_owned()
       )
     );
     assert_eq!(one_problem(into_page(json!([null]))).0, "additions[0].items[0]");

@@ -18,9 +18,12 @@
 //! result for the model, with an `undo` for every change. Nothing is written here.
 //!
 //! Changes apply in order to working copies, so a change sees what earlier ones did: a page switched to the spatial
-//! layout in one change takes positions for its items in the next.
+//! layout in one change takes positions for its items in the next. Moves (`moves`) also create items, placeholders and
+//! composites, and delete them, so the plan is of items to add, update and remove.
 
-use std::collections::HashMap;
+mod moves;
+
+use std::collections::{HashMap, HashSet};
 use std::path::Path;
 
 use infusdk::item::{ArrangeAlgorithm, DividerDirection, Item, ItemType, NoteFlags, NoteUrl, RelationshipToParent};
@@ -46,6 +49,7 @@ use crate::web::routes::command::chat::grant::{Grant, ancestry};
 use crate::web::routes::command::chat::markdown::note_inline_text;
 use crate::web::routes::command::chat::scope_name;
 use crate::web::routes::command::scope::readable;
+use moves::{GroupMove, Moved, Target};
 
 const MAX_POSITION_BL: f64 = 1000.0;
 
@@ -55,8 +59,13 @@ const CLEARABLE: &[(&str, &[ItemType])] =
 
 #[derive(Debug)]
 pub struct UpdatePlan {
-  /// Each item changed, as it is and as it will be, in the call's order.
+  /// Each existing item changed, as it is and as it will be, in the order the call first changed it.
   pub items: Vec<(Item, Item)>,
+  /// Items the call makes: placeholders left in attachment slots, and composites made by "below".
+  pub created: Vec<Item>,
+  /// Existing items the call deletes, as they are: placeholders filled or left at the end of attachments, and
+  /// composites left empty or with one member.
+  pub deleted: Vec<Item>,
   pub changed: Vec<Changed>,
   pub warnings: Vec<String>,
   /// What was changed where, in a line: "Changed 3 items in [Trip](infumap://…)."
@@ -67,10 +76,14 @@ pub struct UpdatePlan {
 #[derive(Debug)]
 pub struct Changed {
   pub path: String,
-  /// The change that reverses this one, ready to send back.
-  pub undo: Value,
+  pub item_id: Uid,
+  /// The change that reverses this one, ready to send back. None for a composite merged into another.
+  pub undo: Option<Value>,
   /// "@x,y w×h", as reads give it, for an item on a spatial page.
   pub geometry: Option<String>,
+  /// Where a moved item is now: what it is in or attached to.
+  pub moved_to: Option<Uid>,
+  pub trashed: bool,
 }
 
 impl UpdatePlan {
@@ -79,7 +92,15 @@ impl UpdatePlan {
       .changed
       .iter()
       .map(|changed| {
-        let mut entry = json!({ "path": changed.path, "undo": changed.undo });
+        let mut entry = json!({ "path": changed.path });
+        if changed.trashed {
+          entry["trashed"] = Value::Bool(true);
+        } else if let Some(moved_to) = &changed.moved_to {
+          entry["in"] = Value::String(format!("infumap://{moved_to}"));
+        }
+        if let Some(undo) = &changed.undo {
+          entry["undo"] = undo.clone();
+        }
         if let Some(geometry) = &changed.geometry {
           entry["geometry"] = Value::String(geometry.clone());
         }
@@ -108,13 +129,21 @@ pub fn plan(db: &Db, grant: &Grant, call: &UpdateCall) -> Result<UpdatePlan, Vec
     access: Access { user_id: grant.user_id, scope: grant.scope },
     queries_page_id: user.queries_page_id.clone(),
     dock_page_id: user.dock_page_id.clone(),
+    home_page_id: user.home_page_id.clone(),
+    trash_page_id: user.trash_page_id.clone(),
     problems: Vec::new(),
     working: HashMap::new(),
-    items: Vec::new(),
+    touched: Vec::new(),
+    created: Vec::new(),
+    deleted: HashSet::new(),
+    groups: Vec::new(),
+    moved_out: HashMap::new(),
     changed: Vec::new(),
     warnings: Vec::new(),
     moved_on_page: Vec::new(),
     pages: Vec::new(),
+    moved: Vec::new(),
+    trashed: 0,
   };
   for change in &call.changes {
     planner.change(change);
@@ -122,10 +151,30 @@ pub fn plan(db: &Db, grant: &Grant, call: &UpdateCall) -> Result<UpdatePlan, Vec
   if !planner.problems.is_empty() {
     return Err(planner.problems);
   }
+  planner.settle_groups();
   planner.spatial();
+  // As the client stamps an item it changes.
+  let now = unix_now_secs_i64().ok();
+  let items = planner
+    .touched
+    .iter()
+    .filter(|id| !planner.deleted.contains(*id))
+    .filter_map(|id| {
+      let stored = db.item.get(id).ok()?.clone();
+      let mut item = planner.working.get(id)?.clone();
+      if let Some(now) = now {
+        item.last_modified_date = now;
+      }
+      Some((stored, item))
+    })
+    .collect();
+  let created = planner.created.iter().filter_map(|id| planner.working.get(id).cloned()).collect();
+  let deleted = planner.deleted.iter().filter_map(|id| db.item.get(id).ok().cloned()).collect();
   Ok(UpdatePlan {
     summary: planner.summary(),
-    items: planner.items,
+    items,
+    created,
+    deleted,
     changed: planner.changed,
     warnings: planner.warnings,
   })
@@ -134,6 +183,8 @@ pub fn plan(db: &Db, grant: &Grant, call: &UpdateCall) -> Result<UpdatePlan, Vec
 /// A change's `undo`, built as its fields are applied.
 #[derive(Default)]
 struct Undo {
+  /// `moveTo` or `trash`, for a move.
+  action: Option<(&'static str, Value)>,
   set: Map<String, Value>,
   clear: Vec<String>,
 }
@@ -150,6 +201,9 @@ impl Undo {
 
   fn json(self, item_id: &Uid) -> Value {
     let mut undo = json!({ "item": format!("infumap://{item_id}") });
+    if let Some((name, value)) = self.action {
+      undo[name] = value;
+    }
     if !self.set.is_empty() {
       undo["set"] = Value::Object(self.set);
     }
@@ -166,17 +220,30 @@ struct Planner<'a, 'g> {
   access: Access<'g>,
   queries_page_id: Uid,
   dock_page_id: Uid,
+  home_page_id: Uid,
+  trash_page_id: Uid,
   problems: Vec<Problem>,
-  /// Items as the changes so far leave them.
+  /// Items as the changes so far leave them, those the call creates included.
   working: HashMap<Uid, Item>,
-  items: Vec<(Item, Item)>,
+  /// Existing items changed, in the order first changed.
+  touched: Vec<Uid>,
+  /// Items the call creates, in order.
+  created: Vec<Uid>,
+  /// Existing items the call deletes.
+  deleted: HashSet<Uid>,
+  /// Groups items moved out of, and each item that moved out of one, with its group and change's path.
+  groups: Vec<GroupMove>,
+  moved_out: HashMap<Uid, (Uid, String)>,
   changed: Vec<Changed>,
   warnings: Vec<String>,
   /// The changes that moved or resized an item on a spatial page, or changed what sets its height, by index into
   /// `changed`, whose overlaps are checked.
   moved_on_page: Vec<usize>,
-  /// How many items were changed on each page, as (its link, count), in the call's order.
+  /// How many items were changed on each page, as (its link, count), in the call's order: moved items by where they
+  /// went, and trashed ones counted alone.
   pages: Vec<(String, usize)>,
+  moved: Vec<(String, usize)>,
+  trashed: usize,
 }
 
 impl Report for Planner<'_, '_> {
@@ -194,20 +261,90 @@ impl<'a> Planner<'a, '_> {
     self.problem(ProblemCode::InvalidInput, path, message);
   }
 
-  /// An item as the changes so far leave it.
+  /// An item as the changes so far leave it, or None once deleted.
   fn current(&self, id: &Uid) -> Option<&Item> {
+    if self.deleted.contains(id) {
+      return None;
+    }
     self.working.get(id).or_else(|| self.db.item.get(id).ok())
   }
 
+  /// A parent's children, or its attachments, as the changes so far leave them, in order.
+  fn children(&self, parent_id: &Uid, attachments: bool) -> Vec<Item> {
+    let stored = match attachments {
+      true => self.db.item.get_attachments(parent_id),
+      false => self.db.item.get_children(parent_id),
+    };
+    let mut ids = stored.unwrap_or_default().into_iter().map(|item| item.id.clone()).collect::<Vec<_>>();
+    ids.extend(
+      self.working.values().filter(|item| item.parent_id.as_ref() == Some(parent_id)).map(|item| item.id.clone()),
+    );
+    ids.sort();
+    ids.dedup();
+    let relationship = if attachments { RelationshipToParent::Attachment } else { RelationshipToParent::Child };
+    let mut items = ids
+      .iter()
+      .filter_map(|id| self.current(id))
+      .filter(|item| item.parent_id.as_ref() == Some(parent_id) && item.relationship_to_parent == relationship)
+      .cloned()
+      .collect::<Vec<_>>();
+    items.sort_by(|a, b| compare_orderings(&a.ordering, &b.ordering).cmp(&0).then_with(|| a.id.cmp(&b.id)));
+    items
+  }
+
+  /// Records an item as the changes leave it.
+  fn put(&mut self, item: Item) {
+    if !self.created.contains(&item.id) && !self.touched.contains(&item.id) {
+      self.touched.push(item.id.clone());
+    }
+    self.working.insert(item.id.clone(), item);
+  }
+
+  fn create(&mut self, item: Item) {
+    self.created.push(item.id.clone());
+    self.working.insert(item.id.clone(), item);
+  }
+
+  /// Deletes an item: one the call made is just not made.
+  fn delete(&mut self, id: &Uid) {
+    match self.created.iter().position(|created| created == id) {
+      Some(index) => {
+        self.created.remove(index);
+        self.working.remove(id);
+      }
+      None => {
+        self.deleted.insert(id.clone());
+      }
+    }
+  }
+
   /// The item a change names: the item with that id, never a link's target, since a link item is changed through its
-  /// own link. Checks that the chat may change it.
-  fn resolve(&mut self, id: &Uid, path: &str) -> Option<Item> {
+  /// own link. Checks that the chat may change it. `restoring` for a change with only `moveTo`, which may take an item
+  /// out of the trash: the way a trash's `undo` works. Where it goes is checked as for any move.
+  fn resolve(&mut self, id: &Uid, path: &str, restoring: bool) -> Option<Item> {
     let not_found = "No item has this link. Use a link from a read or from an earlier result.";
-    let Some(item) = self.db.item.get(id).ok().filter(|item| readable(item, self.grant.user_id)) else {
+    let Some(item) = self.current(id).filter(|item| readable(item, self.grant.user_id)) else {
       self.problem(ProblemCode::NotFound, path, not_found);
       return None;
     };
-    if !self.grant.writable(self.db, item) {
+    let item = self.db.item.get(id).ok().unwrap_or(item);
+    // An item directly in the trash is outside every scope, which never takes in the trash, and a chat knows its link
+    // only from a result or read before it was trashed. Restoring it is how a trash is undone; where it goes must be
+    // writable, which `moveTo` checks.
+    let in_trash = item.parent_id.as_ref() == Some(&self.trash_page_id);
+    let restore = restoring && in_trash;
+    if in_trash && !restore {
+      self.invalid(
+        path,
+        format!(
+          "{} is in the trash, and items in the trash can't be changed. A change with only \"moveTo\" restores it \
+           from the trash.",
+          item_link(item)
+        ),
+      );
+      return None;
+    }
+    if !restore && !self.grant.writable(self.db, item) {
       match (self.grant.visible(self.db, item), self.grant.scope.and_then(scope_name)) {
         (true, _) => {
           self.problem(ProblemCode::OutsideScope, path, self.grant.unwritable_message(self.db, item, "changed"))
@@ -221,8 +358,14 @@ impl<'a> Planner<'a, '_> {
       }
       return None;
     }
-    if is_in_trash(self.db, item) {
-      self.invalid(path, format!("{} is in the trash, and items in the trash can't be changed.", item_link(item)));
+    if is_in_trash(self.db, item) && !restore {
+      self.invalid(
+        path,
+        format!(
+          "{} is in the trash, inside an item there, and can't be changed. Restore the item it is in.",
+          item_link(item)
+        ),
+      );
       return None;
     }
     if ancestry(self.db, item).iter().any(|ancestor| ancestor.id == self.queries_page_id) {
@@ -251,9 +394,9 @@ impl<'a> Planner<'a, '_> {
   }
 
   fn change(&mut self, change: &Change) {
-    let Some(old) = self.resolve(&change.item, &format!("{}.item", change.path)) else { return };
+    let restoring = change.move_to.is_some() && change.set.is_empty() && change.clear.is_empty();
+    let Some(old) = self.resolve(&change.item, &format!("{}.item", change.path), restoring) else { return };
     let problems_before = self.problems.len();
-    let (holder, parent) = self.holder(&old);
     let set = Value::Object(change.set.clone());
     let Some(mut fields) = Fields::of(&set, &format!("{}.set", change.path), article(old.item_type), self) else {
       return;
@@ -261,6 +404,37 @@ impl<'a> Planner<'a, '_> {
     let mut item = old.clone();
     let mut undo = Undo::default();
     let clears = change.clear.iter().map(|(name, _)| name.as_str()).collect::<Vec<_>>();
+
+    // The move comes first: the fields of an item's place in "set" are for where it goes.
+    let target = if change.trash { Some(Target::Trash) } else { change.move_to.as_ref().map(Target::To) };
+    let mut moved: Option<Moved> = None;
+    if let Some(target) = target {
+      let Some((landed, info)) = self.move_item(&change.path, &old, target) else { return };
+      if info.merged {
+        if !change.set.is_empty() || !change.clear.is_empty() {
+          self.invalid(
+            &change.path,
+            "This composite's items join the composite below the item, and it is deleted, so it has no fields left to \
+             set or clear. Leave out \"set\" and \"clear\".",
+          );
+          return;
+        }
+        let page = self.nearest_page(&info.into);
+        self.count(&mut Some(()), page);
+        self.changed.push(Changed {
+          path: change.path.clone(),
+          item_id: old.id.clone(),
+          undo: None,
+          geometry: None,
+          moved_to: Some(info.into.clone()),
+          trashed: false,
+        });
+        return;
+      }
+      item = landed;
+      moved = Some(info);
+    }
+    let (holder, parent) = self.holder(&item);
 
     if let Some(value) = fields.value("type") {
       if value.as_str() != Some(old.item_type.as_str()) {
@@ -362,33 +536,101 @@ impl<'a> Planner<'a, '_> {
     }
     let placed = self.place(&mut fields, &old, &mut item, &mut undo, holder, parent.as_ref(), &chosen, &clears);
     self.clear(change, &old, &mut item, &mut undo, holder);
+    // An item moved to a spatial page needs a position there, and one moved to a calendar page a date, as add's
+    // items do.
+    if let Some(moved) = moved.as_ref().filter(|moved| !moved.trashed) {
+      let destination = parent.as_ref().map_or_else(String::new, item_link);
+      let set_path = format!("{}.set", change.path);
+      if holder == Holder::Spatial && !(change.set.contains_key("x") && change.set.contains_key("y")) {
+        self.invalid(
+          &set_path,
+          format!(
+            "{destination} is a spatial page: give \"x\" and \"y\" in \"set\", where the item's top left goes, in \
+             blocks from the page's top left."
+          ),
+        );
+      }
+      if holder == Holder::Calendar && !change.set.contains_key("date") {
+        self.invalid(&set_path, format!("{destination} is a calendar page: give \"date\": \"YYYY-MM-DD\" in \"set\"."));
+      }
+      if moved.placed_in_order && change.set.contains_key("pinned") {
+        self.invalid(
+          &fields.path("pinned"),
+          "\"pinned\" puts the item at the end of its band. Leave out \"position\", \"after\" and \"before\", or \
+           leave out \"pinned\": an item put beside a pinned one joins its band.",
+        );
+      }
+    }
     fields.finish(self);
     if self.problems.len() > problems_before {
       return;
+    }
+    // A moved item's undo takes it back, with the fields its old place needs in place of those for the new one.
+    if let Some(back) = moved.as_mut().and_then(|moved| moved.back.take()) {
+      const PLACE: [&str; 7] = ["x", "y", "w", "h", "date", "endDate", "pinned"];
+      // A size applies only on a spatial page, so its old value goes back only to one.
+      let to_spatial = back.set.contains_key("x");
+      let kept = |name: &str| !PLACE.contains(&name) || (to_spatial && (name == "w" || name == "h"));
+      undo.set.retain(|name, _| kept(name));
+      undo.clear.retain(|name| kept(name));
+      undo.set.extend(back.set);
+      undo.action = Some(back.action);
     }
 
     // Overlaps are checked only for an item that moves or may change height, and not when the values given are the
     // ones it has: a read with "fields" gives all of them, so a model sending one back with a single field changed
     // would otherwise be warned about overlaps that were there before.
     let height_inputs = ["text", "style", "indent", "title", "icon", "border", "showTitle", "direction"];
-    let given = placed || height_inputs.iter().any(|name| change.set.contains_key(*name));
+    let given = placed || moved.is_some() || height_inputs.iter().any(|name| change.set.contains_key(*name));
     if holder == Holder::Spatial && given && item.to_api_json().ok() != old.to_api_json().ok() {
       self.moved_on_page.push(self.changed.len());
     }
-    let page = ancestry(self.db, &old).into_iter().skip(1).find(|holder| holder.item_type == ItemType::Page);
-    let page = page.map_or_else(|| item_link(&old), item_link);
-    match self.pages.iter_mut().find(|(known, _)| *known == page) {
+    let trashed = moved.as_ref().is_some_and(|moved| moved.trashed);
+    match &moved {
+      Some(_) if trashed => self.trashed += 1,
+      Some(_) => {
+        let page = self.nearest_page(item.parent_id.as_ref().unwrap_or(&item.id));
+        self.count(&mut Some(()), page);
+      }
+      None => {
+        let page = ancestry(self.db, &old).into_iter().skip(1).find(|holder| holder.item_type == ItemType::Page);
+        let page = page.map_or_else(|| item_link(&old), item_link);
+        self.count(&mut None, page);
+      }
+    }
+    let moved_to = moved.as_ref().filter(|_| !trashed).and_then(|_| item.parent_id.clone());
+    self.changed.push(Changed {
+      path: change.path.clone(),
+      item_id: old.id.clone(),
+      undo: Some(undo.json(&old.id)),
+      geometry: None,
+      moved_to,
+      trashed,
+    });
+    self.put(item);
+  }
+
+  /// Counts a change for the summary: by the page an item was changed on, or `moved` to.
+  fn count(&mut self, moved: &mut Option<()>, page: String) {
+    let counts = if moved.is_some() { &mut self.moved } else { &mut self.pages };
+    match counts.iter_mut().find(|(known, _)| *known == page) {
       Some((_, count)) => *count += 1,
-      None => self.pages.push((page, 1)),
+      None => counts.push((page, 1)),
     }
-    // As the client stamps an item it changes.
-    if let Ok(now) = unix_now_secs_i64() {
-      item.last_modified_date = now;
+  }
+
+  /// The nearest page to an item, itself included, as the changes leave them: the page it is on.
+  fn nearest_page(&self, id: &Uid) -> String {
+    let mut current = self.current(id);
+    let mut steps = 0;
+    while let Some(item) = current {
+      if item.item_type == ItemType::Page || steps > 64 {
+        return item_link(item);
+      }
+      steps += 1;
+      current = item.parent_id.as_ref().and_then(|id| self.current(id));
     }
-    let db_item = self.db.item.get(&old.id).map(Clone::clone).unwrap_or_else(|_| old.clone());
-    self.changed.push(Changed { path: change.path.clone(), undo: undo.json(&old.id), geometry: None });
-    self.working.insert(item.id.clone(), item.clone());
-    self.items.push((db_item, item));
+    format!("infumap://{id}")
   }
 
   /// A new title, if one is given: optional here, where add requires one.
@@ -754,7 +996,8 @@ impl<'a> Planner<'a, '_> {
   fn spatial(&mut self) {
     let mut geometries = Vec::new();
     let mut warnings = Vec::new();
-    for (index, (_, item)) in self.items.iter().enumerate() {
+    for (index, changed) in self.changed.iter().enumerate() {
+      let Some(item) = self.current(&changed.item_id).filter(|_| !changed.trashed) else { continue };
       let Some(page) = item.parent_id.as_ref().and_then(|id| self.current(id)) else { continue };
       if item.relationship_to_parent != RelationshipToParent::Child || !is_spatial_page(page) {
         continue;
@@ -767,12 +1010,9 @@ impl<'a> Planner<'a, '_> {
         continue;
       }
       let Some(rect) = Rect::of(item, content.as_ref(), &member_refs) else { continue };
-      let mut siblings = self.db.item.get_children(&page.id).unwrap_or_default();
-      siblings.sort_by(|a, b| compare_orderings(&a.ordering, &b.ordering).cmp(&0));
-      for sibling in siblings.into_iter().filter(|sibling| sibling.id != item.id) {
+      for sibling in self.children(&page.id, false).into_iter().filter(|sibling| sibling.id != item.id) {
         // Items the chat can't read are left out, so a warning never names one.
-        let sibling = self.current(&sibling.id).cloned().unwrap_or_else(|| sibling.clone());
-        if !self.access.can_read(self.db, &sibling) {
+        if !self.access.can_read(self.db, self.db.item.get(&sibling.id).ok().unwrap_or(&sibling)) {
           continue;
         }
         let sibling_content = self.content(&sibling).filter(|content| self.access.can_read(self.db, content));
@@ -805,27 +1045,29 @@ impl<'a> Planner<'a, '_> {
     let Some(composite) = composite.filter(|item| item.item_type == ItemType::Composite) else {
       return Vec::new();
     };
-    let mut children = self.db.item.get_children(&composite.id).unwrap_or_default();
-    children.sort_by(|a, b| compare_orderings(&a.ordering, &b.ordering).cmp(&0));
-    children
+    self
+      .children(&composite.id, false)
       .into_iter()
-      .map(|child| {
-        let child = self.current(&child.id).cloned().unwrap_or_else(|| child.clone());
-        self.content(&child).filter(|content| self.access.can_read(self.db, content))
-      })
+      .map(|child| self.content(&child).filter(|content| self.access.can_read(self.db, content)))
       .collect()
   }
 
+  /// "Changed 3 items in [Trip](…); moved 1 item to [Inbox](…); trashed 2 items."
   fn summary(&self) -> String {
     let items = |count: usize| format!("{count} item{}", if count == 1 { "" } else { "s" });
-    match self.pages.as_slice() {
-      [(page, count)] => format!("Changed {} in {page}.", items(*count)),
+    let part = |verb: &str, preposition: &str, pages: &[(String, usize)]| match pages {
+      [] => None,
+      [(page, count)] => Some(format!("{verb} {} {preposition} {page}", items(*count))),
       pages => {
         let total = pages.iter().map(|(_, count)| count).sum::<usize>();
-        let parts = pages.iter().map(|(page, count)| format!("{count} in {page}")).collect::<Vec<_>>();
-        format!("Changed {}: {}.", items(total), parts.join(", "))
+        let each = pages.iter().map(|(page, count)| format!("{count} {preposition} {page}")).collect::<Vec<_>>();
+        Some(format!("{verb} {}: {}", items(total), each.join(", ")))
       }
-    }
+    };
+    let trashed = (self.trashed > 0).then(|| format!("trashed {}", items(self.trashed)));
+    let parts = [part("changed", "in", &self.pages), part("moved", "to", &self.moved), trashed];
+    let line = parts.into_iter().flatten().collect::<Vec<_>>().join("; ");
+    format!("{}.", capitalized(&line))
   }
 }
 

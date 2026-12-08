@@ -23,6 +23,7 @@ use std::collections::HashMap;
 use infusdk::util::uid::Uid;
 use serde_json::{Map, Value};
 
+use super::super::add::{Destination, destination};
 use super::super::fields::{Fields, Problem, ProblemCode, Report, SETTINGS, describe};
 
 /// The most changes one call may make.
@@ -34,12 +35,8 @@ const FIELDS: &[&str] = &[
   "y", "w", "h", "date", "endDate", "pinned",
 ];
 
-/// The actions a change takes besides `set` and `clear`, which aren't available yet.
-const LATER: &[(&str, &str)] = &[
-  ("moveTo", "Moving items isn't possible yet."),
-  ("trash", "Trashing items isn't possible yet."),
-  ("convertTo", "Converting items isn't possible yet."),
-];
+/// The actions a change can take that aren't available yet.
+const LATER: &[(&str, &str)] = &[("convertTo", "Converting items isn't possible yet.")];
 
 #[derive(Debug)]
 pub struct UpdateCall {
@@ -55,6 +52,10 @@ pub struct Change {
   pub set: Map<String, Value>,
   /// The fields to clear, each with its path.
   pub clear: Vec<(String, String)>,
+  /// Where the item goes, add's destinations.
+  pub move_to: Option<Destination>,
+  /// Whether the item goes to the trash. Alone in its change.
+  pub trash: bool,
 }
 
 /// Reads a call's arguments. Every problem is reported, each at its path; with any, nothing is to be changed.
@@ -166,6 +167,29 @@ impl Reader {
         Vec::new()
       }
     };
+    let move_to = fields.value("moveTo").map(|value| (value, fields.path("moveTo")));
+    let move_to = move_to.and_then(|(value, path)| destination(value, &path, self));
+    let trash = match fields.value("trash") {
+      None | Some(Value::Bool(false)) => false,
+      Some(Value::Bool(true)) => true,
+      Some(other) => {
+        self.problem(
+          ProblemCode::InvalidInput,
+          &fields.path("trash"),
+          format!("\"trash\" is true, to move the item to the trash, not {}.", describe(other)),
+        );
+        false
+      }
+    };
+    if trash {
+      for name in ["set", "clear", "moveTo"].into_iter().filter(|name| fields.has(name)) {
+        self.problem(
+          ProblemCode::InvalidInput,
+          &fields.path(name),
+          format!("\"trash\" moves the item to the trash, so a change with it has nothing else; leave out \"{name}\"."),
+        );
+      }
+    }
     for (name, message) in LATER {
       if fields.value(name).is_some() {
         self.problem(ProblemCode::InvalidInput, &fields.path(name), *message);
@@ -186,19 +210,22 @@ impl Reader {
       }
     }
     fields.finish(self);
-    if set.is_empty() && clear.is_empty() && !LATER.iter().any(|(name, _)| fields.has(name)) {
+    let acts = trash || ["moveTo"].iter().chain(LATER.iter().map(|(name, _)| name)).any(|name| fields.has(name));
+    if set.is_empty() && clear.is_empty() && !acts {
       self.problem(
         ProblemCode::Unchanged,
         path,
-        "This change changes nothing: give the fields to change in \"set\", or the fields to remove in \"clear\".",
+        "This change changes nothing: give the fields to change in \"set\", the fields to remove in \"clear\", \
+         where to move it in \"moveTo\", or \"trash\": true.",
       );
     }
-    Some(Change { path: path.to_owned(), item: item?, set, clear })
+    Some(Change { path: path.to_owned(), item: item?, set, clear, move_to, trash })
   }
 }
 
 #[cfg(test)]
 mod tests {
+  use super::super::super::add::Place;
   use super::*;
   use serde_json::json;
 
@@ -241,7 +268,8 @@ mod tests {
         (
           ProblemCode::Unchanged,
           "changes[0]".to_owned(),
-          "This change changes nothing: give the fields to change in \"set\", or the fields to remove in \"clear\"."
+          "This change changes nothing: give the fields to change in \"set\", the fields to remove in \"clear\", where \
+           to move it in \"moveTo\", or \"trash\": true."
             .to_owned()
         )
       ]
@@ -254,13 +282,29 @@ mod tests {
         "changes[0].set: \"set\" is an object of the fields to change and their new values, not a string.",
         "changes[0].clear: \"clear\" is a list of field names, not a string.",
         "changes[0].colour: A change has no field \"colour\". Its fields are \"item\", \"set\", \"clear\", \"moveTo\", \"trash\", \"convertTo\".",
-        "changes[0]: This change changes nothing: give the fields to change in \"set\", or the fields to remove in \"clear\".",
+        "changes[0]: This change changes nothing: give the fields to change in \"set\", the fields to remove in \
+         \"clear\", where to move it in \"moveTo\", or \"trash\": true.",
       ]
     );
     assert_eq!(problems(json!({"changes": [{"set": {"title": "T"}}]}))[0].1, "changes[0].item");
+    let call = parse_call(&json!({"changes": [
+      {"item": NOTE, "moveTo": {"into": PAGE, "after": NOTE}}, {"item": PAGE, "trash": true}]}))
+    .unwrap_or_else(|problems| panic!("{problems:?}"));
+    assert!(matches!(&call.changes[0].move_to, Some(Destination::Into { place: Place::After(_), .. })));
+    assert!(call.changes[1].trash && call.changes[1].move_to.is_none());
     assert_eq!(
-      problems(json!({"changes": [{"item": NOTE, "moveTo": {"into": PAGE}}]}))[0].2,
-      "Moving items isn't possible yet."
+      problems(json!({"changes": [{"item": NOTE, "trash": true, "moveTo": {"into": PAGE}}]}))[0].2,
+      "\"trash\" moves the item to the trash, so a change with it has nothing else; leave out \"moveTo\"."
+    );
+    assert_eq!(problems(json!({"changes": [{"item": NOTE, "trash": false}]}))[0].0, ProblemCode::Unchanged);
+    assert_eq!(problems(json!({"changes": [{"item": NOTE, "trash": "yes"}]}))[0].1, "changes[0].trash");
+    assert_eq!(
+      problems(json!({"changes": [{"item": NOTE, "moveTo": {"below": PAGE, "after": NOTE}}]}))[0].1,
+      "changes[0].moveTo.after"
+    );
+    assert_eq!(
+      problems(json!({"changes": [{"item": NOTE, "convertTo": "page"}]}))[0].2,
+      "Converting items isn't possible yet."
     );
     assert_eq!(problems(json!({"changes": [{"item": NOTE, "set": {}}]}))[0].0, ProblemCode::Unchanged);
     assert_eq!(problems(json!({"changes": [{"item": NOTE, "set": {"text": null}}]}))[0].0, ProblemCode::Unchanged);

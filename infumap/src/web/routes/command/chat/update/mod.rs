@@ -63,9 +63,9 @@ pub(super) fn tool_spec() -> OpenAiToolSpec {
     function: OpenAiToolFunctionSpec {
       name: TOOL_NAME.to_owned(),
       description:
-        "Change the fields of existing Infumap items: titles, text, styles, places, sizes and the rest. How \
-        is in the system prompt's \"Changing items\". A call is checked whole: with any problem, nothing changes. \
-        Each change comes back with an undo."
+        "Change existing Infumap items: titles, text, styles, places, sizes and the rest; move them to other \
+        containers, or to the trash. How is in the system prompt's \"Changing items\". A call is checked whole: \
+        with any problem, nothing changes. Each change comes back with an undo."
           .to_owned(),
       parameters: json!({
         "type": "object",
@@ -78,7 +78,12 @@ pub(super) fn tool_spec() -> OpenAiToolSpec {
               "properties": {
                 "item": { "type": "string", "description": "The item's infumap:// link." },
                 "set": { "type": "object", "description": "Fields to change, with their new values." },
-                "clear": { "type": "array", "items": { "type": "string" }, "description": "Optional fields to remove." }
+                "clear": { "type": "array", "items": { "type": "string" }, "description": "Optional fields to remove." },
+                "moveTo": {
+                  "type": "object",
+                  "description": "Where to move the item, as infumap_add's \"at\": into, attachTo or below."
+                },
+                "trash": { "type": "boolean", "description": "true to move the item to the trash." }
               },
               "required": ["item"],
               "additionalProperties": false
@@ -812,5 +817,334 @@ mod tests {
       }
       _ => panic!("no delta recorded"),
     }
+  }
+
+  /// The titles of a container's children, or its attachments, in order; an empty cell as "·".
+  async fn titles(f: &Fixture, parent: &Uid, attachments: bool) -> Vec<String> {
+    let db = f.db.lock().await;
+    let mut items =
+      if attachments { db.item.get_attachments(parent).unwrap() } else { db.item.get_children(parent).unwrap() };
+    items.sort_by(|a, b| crate::util::ordering::compare_orderings(&a.ordering, &b.ordering).cmp(&0));
+    items
+      .iter()
+      .map(|item| match item.item_type {
+        ItemType::Placeholder => "·".to_owned(),
+        _ => item.title.clone().unwrap_or_default(),
+      })
+      .collect()
+  }
+
+  async fn composite(t: &mut TestDb, parent: &Uid, x: i64, y: i64, width_bl: i64) -> Uid {
+    t.add(Item::new_composite(
+      parent,
+      vec![],
+      Vector { x: x * GRID_SIZE, y: y * GRID_SIZE },
+      width_bl * GRID_SIZE,
+      RelationshipToParent::Child,
+    ))
+    .await
+  }
+
+  #[tokio::test]
+  async fn items_move_between_containers_and_the_undo_moves_them_back() {
+    let (mut trip, mut ideas, mut canvas, mut a, mut b, mut c) = Default::default();
+    let f = Fixture::new(async |t| {
+      let home = t.home_id.clone();
+      trip = t.page(&home, "Trip").await;
+      ideas = t.page(&home, "Ideas").await;
+      canvas = spatial_page(t, &home, "Canvas").await;
+      a = t.note(&trip, "A", RelationshipToParent::Child).await;
+      b = t.note(&trip, "B", RelationshipToParent::Child).await;
+      c = t.note(&trip, "C", RelationshipToParent::Child).await;
+      t.note(&ideas, "Z", RelationshipToParent::Child).await;
+    })
+    .await;
+    let result = f
+      .call(json!({"changes": [
+        {"item": link(&b), "moveTo": {"into": link(&ideas), "position": "start"}},
+        {"item": link(&c), "moveTo": {"into": link(&canvas)}, "set": {"x": 3, "y": 4}}]}))
+      .await;
+    assert!(result.get("error").is_none(), "{result}");
+    assert_eq!(
+      result["summary"],
+      format!("Moved 2 items: 1 to [Ideas]({}), 1 to [Canvas]({}).", link(&ideas), link(&canvas))
+    );
+    assert_eq!(result["changed"][0]["in"], link(&ideas));
+    assert_eq!(
+      result["changed"][0]["undo"],
+      json!({"item": link(&b), "moveTo": {"into": link(&trip), "after": link(&a)}})
+    );
+    assert_eq!(
+      result["changed"][1]["undo"],
+      // B has gone by then, so the way back is after A; undone in reverse order, B goes back between them.
+      json!({"item": link(&c), "moveTo": {"into": link(&trip), "after": link(&a)}})
+    );
+    assert_eq!(result["changed"][1]["geometry"], "@3,4 1×~1");
+    assert_eq!(titles(&f, &trip, false).await, ["A"]);
+    assert_eq!(titles(&f, &ideas, false).await, ["B", "Z"]);
+    assert_eq!(f.item(&c).await.spatial_position_gr, Some(Vector { x: 3 * GRID_SIZE, y: 4 * GRID_SIZE }));
+
+    let undone = f.undo(&result).await;
+    assert!(undone.get("error").is_none(), "{undone}");
+    assert_eq!(titles(&f, &trip, false).await, ["A", "B", "C"]);
+    assert_eq!(titles(&f, &ideas, false).await, ["Z"]);
+    // The way back to a spatial page has the place it had there.
+    let there = f
+      .call(json!({"changes": [{"item": link(&a), "moveTo": {"into": link(&canvas)}, "set": {"x": 1, "y": 2}}]}))
+      .await;
+    let back = f.undo(&there).await;
+    assert!(back.get("error").is_none(), "{back}");
+    let again = f.undo(&back).await;
+    assert!(again.get("error").is_none(), "{again}");
+    assert_eq!(f.item(&a).await.spatial_position_gr, Some(Vector { x: GRID_SIZE, y: 2 * GRID_SIZE }));
+    assert_eq!(again["changed"][0]["undo"]["moveTo"], json!({"into": link(&trip), "before": link(&b)}));
+
+    let found = problems(&f.call(json!({"changes": [{"item": link(&b), "moveTo": {"into": link(&canvas)}}]})).await);
+    assert_eq!(found[0].1, "changes[0].set");
+    assert!(found[0].2.contains("\"x\" and \"y\""), "{}", found[0].2);
+  }
+
+  #[tokio::test]
+  async fn attachments_taken_out_leave_empty_slots_but_never_at_the_end() {
+    let (mut trip, mut note, mut first, mut second, mut third) = Default::default();
+    let f = Fixture::new(async |t| {
+      trip = t.page(&t.home_id.clone(), "Trip").await;
+      note = t.note(&trip, "Note", RelationshipToParent::Child).await;
+      first = t.note(&note, "1", RelationshipToParent::Attachment).await;
+      second = t.note(&note, "2", RelationshipToParent::Attachment).await;
+      third = t.note(&note, "3", RelationshipToParent::Attachment).await;
+    })
+    .await;
+    let result = f.call(json!({"changes": [{"item": link(&second), "moveTo": {"into": link(&trip)}}]})).await;
+    assert!(result.get("error").is_none(), "{result}");
+    assert_eq!(titles(&f, &note, true).await, ["1", "·", "3"]);
+    assert_eq!(result["changed"][0]["undo"]["moveTo"], json!({"attachTo": link(&note), "index": 1}));
+    // The undo fills the empty slot again.
+    f.undo(&result).await;
+    assert_eq!(titles(&f, &note, true).await, ["1", "2", "3"]);
+
+    f.call(json!({"changes": [{"item": link(&second), "moveTo": {"into": link(&trip)}}]})).await;
+    f.call(json!({"changes": [{"item": link(&third), "moveTo": {"into": link(&trip)}}]})).await;
+    assert_eq!(titles(&f, &note, true).await, ["1"]);
+    // Attaching a child, at a slot past the end, pads with empty slots as the table cells do.
+    let result =
+      f.call(json!({"changes": [{"item": link(&third), "moveTo": {"attachTo": link(&note), "index": 0}}]})).await;
+    assert!(result.get("error").is_none(), "{result}");
+    assert_eq!(titles(&f, &note, true).await, ["3", "1"]);
+    assert_eq!(titles(&f, &trip, false).await, ["Note", "2"]);
+    assert_eq!(f.item(&third).await.spatial_position_gr, Some(Vector { x: 0, y: 0 }));
+    let found =
+      problems(&f.call(json!({"changes": [{"item": link(&note), "moveTo": {"attachTo": link(&third)}}]})).await);
+    assert!(found[0].2.contains("to itself"), "{found:?}");
+  }
+
+  #[tokio::test]
+  async fn composites_dissolve_and_below_stacks_items_in_one() {
+    let (mut canvas, mut list, mut kyoto, mut nara, mut osaka, mut stack, mut one, mut two) = Default::default();
+    let f = Fixture::new(async |t| {
+      let home = t.home_id.clone();
+      canvas = spatial_page(t, &home, "Canvas").await;
+      list = t.page(&home, "List").await;
+      kyoto = t
+        .note_with(&canvas, "Kyoto", |item| {
+          item.spatial_position_gr = Some(Vector { x: 2 * GRID_SIZE, y: 3 * GRID_SIZE });
+          item.spatial_width_gr = Some(8 * GRID_SIZE);
+        })
+        .await;
+      nara = t.note(&list, "Nara", RelationshipToParent::Child).await;
+      osaka = t.note(&list, "Osaka", RelationshipToParent::Child).await;
+      stack = composite(t, &canvas, 20, 1, 6).await;
+      one = t.note(&stack, "One", RelationshipToParent::Child).await;
+      two = t.note(&stack, "Two", RelationshipToParent::Child).await;
+    })
+    .await;
+    // Below an item not in a composite: a composite takes its place, with the item first.
+    let result = f.call(json!({"changes": [{"item": link(&nara), "moveTo": {"below": link(&kyoto)}}]})).await;
+    assert!(result.get("error").is_none(), "{result}");
+    let made = f.item(&kyoto).await.parent_id.unwrap();
+    assert_ne!(made, canvas);
+    let made_item = f.item(&made).await;
+    assert_eq!(made_item.item_type, ItemType::Composite);
+    assert_eq!(made_item.parent_id, Some(canvas.clone()));
+    assert_eq!(made_item.spatial_position_gr, Some(Vector { x: 2 * GRID_SIZE, y: 3 * GRID_SIZE }));
+    assert_eq!(made_item.spatial_width_gr, Some(8 * GRID_SIZE));
+    assert_eq!(titles(&f, &made, false).await, ["Kyoto", "Nara"]);
+    assert_eq!(result["changed"][0]["in"], link(&made));
+    // Below an item in a composite: directly below it.
+    f.call(json!({"changes": [{"item": link(&osaka), "moveTo": {"below": link(&kyoto)}}]})).await;
+    assert_eq!(titles(&f, &made, false).await, ["Kyoto", "Osaka", "Nara"]);
+
+    // A composite left with one member gives it its place; the undo stacks the item below it again.
+    let result = f.call(json!({"changes": [{"item": link(&two), "moveTo": {"into": link(&list)}}]})).await;
+    assert!(result.get("error").is_none(), "{result}");
+    assert!(f.db.lock().await.item.get(&stack).is_err());
+    let one_item = f.item(&one).await;
+    assert_eq!(one_item.parent_id, Some(canvas.clone()));
+    assert_eq!(one_item.spatial_position_gr, Some(Vector { x: 20 * GRID_SIZE, y: GRID_SIZE }));
+    assert_eq!(one_item.spatial_width_gr, Some(6 * GRID_SIZE));
+    assert_eq!(result["changed"][0]["undo"]["moveTo"], json!({"below": link(&one)}));
+    let undone = f.undo(&result).await;
+    assert!(undone.get("error").is_none(), "{undone}");
+    let restacked = f.item(&one).await.parent_id.unwrap();
+    assert_eq!(titles(&f, &restacked, false).await, ["One", "Two"]);
+    assert_eq!(f.item(&restacked).await.spatial_position_gr, Some(Vector { x: 20 * GRID_SIZE, y: GRID_SIZE }));
+
+    // A composite moved below an item in a composite is merged into it.
+    let result = f.call(json!({"changes": [{"item": link(&restacked), "moveTo": {"below": link(&kyoto)}}]})).await;
+    assert!(result.get("error").is_none(), "{result}");
+    assert!(f.db.lock().await.item.get(&restacked).is_err());
+    assert_eq!(titles(&f, &made, false).await, ["Kyoto", "One", "Two", "Osaka", "Nara"]);
+    assert!(result["changed"][0].get("undo").is_none(), "{result}");
+
+    let found = problems(&f.call(json!({"changes": [{"item": link(&made), "moveTo": {"into": link(&made)}}]})).await);
+    assert!(found[0].2.contains("into itself"), "{found:?}");
+    let found = problems(&f.call(json!({"changes": [{"item": link(&nara), "moveTo": {"below": link(&made)}}]})).await);
+    assert!(found[0].2.contains("is a composite"), "{found:?}");
+  }
+
+  #[tokio::test]
+  async fn trashed_items_come_back_with_the_undo_and_special_pages_stay() {
+    let (mut trip, mut a, mut b, mut attachment, mut home, mut trash) = Default::default();
+    let f = Fixture::new(async |t| {
+      home = t.home_id.clone();
+      trash = t.trash_id.clone();
+      trip = t.page(&home, "Trip").await;
+      a = t.note(&trip, "A", RelationshipToParent::Child).await;
+      b = t.note(&trip, "B", RelationshipToParent::Child).await;
+      attachment = t.note(&a, "Inside", RelationshipToParent::Attachment).await;
+      t.note(&a, "Last", RelationshipToParent::Attachment).await;
+    })
+    .await;
+    let result =
+      f.call(json!({"changes": [{"item": link(&b), "trash": true}, {"item": link(&attachment), "trash": true}]})).await;
+    assert!(result.get("error").is_none(), "{result}");
+    assert_eq!(result["summary"], "Trashed 2 items.");
+    assert_eq!(result["changed"][0]["trashed"], true);
+    assert_eq!(
+      result["changed"][0]["undo"],
+      json!({"item": link(&b), "moveTo": {"into": link(&trip), "after": link(&a)}})
+    );
+    assert_eq!(f.item(&b).await.parent_id, Some(trash.clone()));
+    assert_eq!(titles(&f, &a, true).await, ["·", "Last"]);
+    // An item in the trash can't be changed, only moved out.
+    let found = problems(&f.call(json!({"changes": [{"item": link(&b), "set": {"text": "C"}}]})).await);
+    assert!(found[0].2.contains("restores it from the trash"), "{found:?}");
+    let undone = f.undo(&result).await;
+    assert!(undone.get("error").is_none(), "{undone}");
+    assert_eq!(titles(&f, &trip, false).await, ["A", "B"]);
+    assert_eq!(titles(&f, &a, true).await, ["Inside", "Last"]);
+    assert_eq!(undone["changed"][0]["undo"], json!({"item": link(&attachment), "trash": true}));
+
+    let user = f.db.lock().await.user.get(&f.user_id).unwrap().clone();
+    for id in [&home, &trash, &user.dock_page_id, &user.queries_page_id] {
+      let found = problems(&f.call(json!({"changes": [{"item": link(id), "trash": true}]})).await);
+      assert_eq!(found.len(), 1, "{id}: {found:?}");
+    }
+    let found = problems(&f.call(json!({"changes": [{"item": link(&a), "moveTo": {"into": link(&trash)}}]})).await);
+    assert!(found[0].2.contains("\"trash\": true"), "{found:?}");
+    let found = problems(&f.call(json!({"changes": [{"item": link(&trip), "moveTo": {"into": link(&a)}}]})).await);
+    assert_eq!(found[0].1, "changes[0].moveTo.into");
+  }
+
+  #[tokio::test]
+  async fn groups_move_only_whole() {
+    let (mut canvas, mut other, mut a, mut b, mut c) = Default::default();
+    let group = infusdk::util::uid::new_uid();
+    let f = Fixture::new(async |t| {
+      let home = t.home_id.clone();
+      canvas = spatial_page(t, &home, "Canvas").await;
+      other = spatial_page(t, &home, "Other").await;
+      for (id, title) in [(&mut a, "A"), (&mut b, "B"), (&mut c, "C")] {
+        let group = group.clone();
+        *id = t.note_with(&canvas, title, |item| item.group_id = Some(group)).await;
+      }
+    })
+    .await;
+    let whole = f
+      .call(json!({"changes": [
+        {"item": link(&a), "moveTo": {"into": link(&other)}, "set": {"x": 1, "y": 1}},
+        {"item": link(&b), "moveTo": {"into": link(&other)}, "set": {"x": 1, "y": 3}},
+        {"item": link(&c), "moveTo": {"into": link(&other)}, "set": {"x": 1, "y": 5}}]}))
+      .await;
+    assert!(whole.get("warnings").is_none(), "{whole}");
+    assert_eq!(f.item(&b).await.group_id, Some(group.clone()));
+    let part = f
+      .call(json!({"changes": [{"item": link(&a), "moveTo": {"into": link(&canvas)}, "set": {"x": 1, "y": 1}}]}))
+      .await;
+    assert!(part["warnings"][0].as_str().unwrap().contains("left its group"), "{part}");
+    assert_eq!(f.item(&a).await.group_id, None);
+    assert_eq!(f.item(&b).await.group_id, Some(group));
+  }
+
+  #[tokio::test]
+  async fn moves_write_only_where_the_chat_may() {
+    let (mut attached_page, mut other_page, mut note) = Default::default();
+    let f = Fixture::new(async |t| {
+      let home = t.home_id.clone();
+      attached_page = t.page(&home, "Attached").await;
+      other_page = t.page(&home, "Other").await;
+      note = t.note(&attached_page, "Note", RelationshipToParent::Child).await;
+    })
+    .await;
+    let attached = HashSet::from([attached_page.clone()]);
+    let call = json!({"changes": [{"item": link(&note), "moveTo": {"into": link(&other_page)}}]});
+    let found = problems(&f.call_with(None, &attached, call).await);
+    assert_eq!(found[0].0, "outside_scope", "{found:?}");
+    assert_eq!(found[0].1, "changes[0].moveTo.into");
+    let both = HashSet::from([attached_page.clone(), other_page.clone()]);
+    let call = json!({"changes": [{"item": link(&note), "moveTo": {"into": link(&other_page)}}]});
+    let result = f.call_with(None, &both, call).await;
+    assert!(result.get("error").is_none(), "{result}");
+  }
+
+  #[tokio::test]
+  async fn open_views_of_both_parents_are_sent_a_move() {
+    let (mut from, mut to, mut note, mut holder, mut cell) = Default::default();
+    let f = Fixture::new(async |t| {
+      let home = t.home_id.clone();
+      from = t.page(&home, "From").await;
+      to = t.page(&home, "To").await;
+      note = t.note(&from, "Note", RelationshipToParent::Child).await;
+      holder = t.note(&from, "Holder", RelationshipToParent::Child).await;
+      cell = t.note(&holder, "Cell", RelationshipToParent::Attachment).await;
+      t.note(&holder, "Last", RelationshipToParent::Attachment).await;
+      t.db.container_sync.mark_client_access(&t.user_id, &from);
+      t.db.container_sync.mark_client_access(&t.user_id, &to);
+    })
+    .await;
+    let versions = {
+      let db = f.db.lock().await;
+      let epoch = db.container_sync.epoch_for_user(&f.user_id);
+      (
+        epoch,
+        db.container_sync.version_for_container(&f.user_id, &from),
+        db.container_sync.version_for_container(&f.user_id, &to),
+      )
+    };
+    let result = f
+      .call(json!({"changes": [
+        {"item": link(&note), "moveTo": {"into": link(&to)}}, {"item": link(&cell), "moveTo": {"into": link(&to)}}]}))
+      .await;
+    assert!(result.get("error").is_none(), "{result}");
+    let mut db = f.db.lock().await;
+    let ContainerSyncLookup::Delta { delta: from_delta, .. } =
+      db.container_sync.sync_lookup(&f.user_id, &from, Some(versions.0), Some(versions.1))
+    else {
+      panic!("no delta for the old parent");
+    };
+    assert_eq!(from_delta.child_deletes(), [note.clone()]);
+    // The attachment snapshot has the empty slot the cell left.
+    let snapshots = Value::Object(from_delta.attachment_snapshots_json());
+    let mut types =
+      snapshots[&holder].as_array().unwrap().iter().map(|item| item["itemType"].clone()).collect::<Vec<_>>();
+    types.sort_by_key(|value| value.to_string());
+    assert_eq!(types, [json!("note"), json!("placeholder")]);
+    let ContainerSyncLookup::Delta { delta: to_delta, .. } =
+      db.container_sync.sync_lookup(&f.user_id, &to, Some(versions.0), Some(versions.2))
+    else {
+      panic!("no delta for the new parent");
+    };
+    let upserts = to_delta.child_upserts();
+    assert_eq!(upserts.len(), 2);
   }
 }

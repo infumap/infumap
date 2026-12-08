@@ -35,8 +35,8 @@ use super::{OpenAiToolFunctionSpec, OpenAiToolSpec};
 use crate::storage::db::Db;
 use crate::storage::object::ObjectStore;
 use crate::web::routes::command::scope::ResolvedScope;
-pub(super) use plan::{Grant, problems_json};
-pub(super) use spec::parse_call;
+pub(super) use plan::{Grant, problems_json, visible_columns};
+pub(super) use spec::{Destination, Place, destination, parse_call};
 use write::{Failed, write};
 
 pub(super) const TOOL_NAME: &str = "infumap_add";
@@ -67,7 +67,7 @@ pub(super) fn tool_spec() -> OpenAiToolSpec {
               "properties": {
                 "at": {
                   "type": "object",
-                  "description": "Destination: into (with position, after or before) or attachTo (with index)."
+                  "description": "Destination: into (with position, after or before), attachTo (with index) or below."
                 },
                 "items": { "type": "array", "minItems": 1, "items": { "type": "object" }, "description": "Item specs." }
               },
@@ -98,7 +98,7 @@ pub(super) async fn run(
   };
   let grant = Grant { user_id, scope, attached };
   match write(db, object_store, &grant, &call).await {
-    Ok(done) => {
+    Ok(mut done) => {
       done.finish().await;
       done.plan.result_json().to_string()
     }
