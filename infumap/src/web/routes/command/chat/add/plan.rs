@@ -217,6 +217,8 @@ struct At {
   /// The width of the composite an item is in, which its members take.
   composite_width_gr: Option<i64>,
   pinned_to: Option<PinnedTo>,
+  /// Whether the parent is a list page with pinned bands, which a spec's "pinned" can put the item in.
+  pins: bool,
 }
 
 /// An attachment slot of an existing item, as the call leaves it so far.
@@ -435,6 +437,19 @@ impl<'a> Planner<'a, '_> {
     let Some((mut after, before, pinned_to)) = self.place(addition, container, holder, place) else {
       return;
     };
+    let pins = has_pinned_bands(container, &self.dock_page_id);
+    for spec in addition.items.iter().filter(|spec| spec.pinned.is_some()) {
+      let path = format!("{}.pinned", spec.path);
+      if !pins {
+        self.invalid(&path, format!("\"pinned\" is for items in a list page, and {} isn't one.", item_link(container)));
+      } else if *place != Place::End {
+        self.invalid(
+          &path,
+          "\"pinned\" puts the item at the end of its band. Leave out \"position\", \"after\" and \"before\", or leave \
+           out \"pinned\": an item put beside a pinned one joins its band.",
+        );
+      }
+    }
     for spec in &addition.items {
       self.check_placement(spec, container, holder);
       let ordering = new_ordering_within(after.as_ref(), before.as_ref());
@@ -449,6 +464,7 @@ impl<'a> Planner<'a, '_> {
           holder,
           composite_width_gr: container.spatial_width_gr.filter(|_| holder == Holder::Composite),
           pinned_to,
+          pins,
         },
       );
     }
@@ -506,9 +522,7 @@ impl<'a> Planner<'a, '_> {
     let anchor = self.anchor(container, anchor_id, &anchor_path)?;
     // A list page keeps its pinned bands in manual order whatever its sort, and an item put beside a pinned one joins
     // its band, as a drop in a band does in the client (placeItemsInListPageBand).
-    let bands = container.item_type == ItemType::Page
-      && container.arrange_algorithm == Some(ArrangeAlgorithm::List)
-      && container.id != self.dock_page_id;
+    let bands = has_pinned_bands(container, &self.dock_page_id);
     let pinned_to = anchor.pinned_to.filter(|_| bands);
     if let Some(sort) = sort.filter(|_| pinned_to.is_none()) {
       self.sorted(&anchor_path, container, &sort);
@@ -576,11 +590,7 @@ impl<'a> Planner<'a, '_> {
   /// items in containers created by the call were made when it was read.
   fn check_placement(&mut self, spec: &Spec, container: &Item, holder: Holder) {
     let link = item_link(container);
-    let h = match &spec.kind {
-      SpecKind::Table(table) => table.h,
-      _ => None,
-    };
-    for (name, value) in [("x", spec.x), ("y", spec.y), ("w", spec.w), ("h", h)] {
+    for (name, value) in [("x", spec.x), ("y", spec.y), ("w", spec.w), ("h", spec.h)] {
       if value.is_none() || holder == Holder::Spatial {
         continue;
       }
@@ -616,6 +626,12 @@ impl<'a> Planner<'a, '_> {
           }
         }
       }
+    }
+    if spec.vertical() && holder != Holder::Spatial {
+      self.invalid(
+        &format!("{}.direction", spec.path),
+        format!("{link} isn't a spatial page. Only a divider on a spatial page can be vertical."),
+      );
     }
     if holder == Holder::Composite && matches!(spec.kind, SpecKind::Composite { .. }) {
       self.invalid(
@@ -754,6 +770,7 @@ impl<'a> Planner<'a, '_> {
           holder: Holder::Attachment,
           composite_width_gr: None,
           pinned_to: None,
+          pins: false,
         },
       );
     }
@@ -873,8 +890,12 @@ impl<'a> Planner<'a, '_> {
         set_default_popup(&mut item);
         item
       }
-      SpecKind::Composite { .. } => {
-        Item::new_composite(parent_id, ordering, position, width(COMPOSITE_WIDTH_BL), relationship)
+      SpecKind::Composite { title, .. } => {
+        let mut item = Item::new_composite(parent_id, ordering, position, width(COMPOSITE_WIDTH_BL), relationship);
+        if let Some(title) = title {
+          item.title = Some(title.clone());
+        }
+        item
       }
       SpecKind::Table(table) => {
         let width_gr = width(TABLE_WIDTH_BL);
@@ -886,7 +907,7 @@ impl<'a> Planner<'a, '_> {
           ordering,
           position,
           width_gr,
-          table.h.map_or(TABLE_HEIGHT_BL * GRID_SIZE, gr),
+          spec.h.map_or(TABLE_HEIGHT_BL * GRID_SIZE, gr),
           relationship,
           &table.title,
           TableFlags::ShowColHeader | TableFlags::WrapRows,
@@ -912,18 +933,38 @@ impl<'a> Planner<'a, '_> {
           &target.id,
         )
       }
+      // Made horizontal, with its length as its width; the direction setting turns it, swapping the two.
       SpecKind::Divider => Item::new_divider(
         parent_id,
         ordering,
         position,
-        width(DIVIDER_WIDTH_BL),
+        if spec.vertical() { spec.h.map_or(DIVIDER_WIDTH_BL * GRID_SIZE, gr) } else { width(DIVIDER_WIDTH_BL) },
         GRID_SIZE,
         relationship,
         DividerDirection::Horizontal,
       ),
     };
+    for (setting, value) in &spec.settings {
+      (setting.apply)(&mut item, value);
+    }
+    if let (SpecKind::Note(_), Some(h)) = (&spec.kind, spec.h) {
+      // The toolbar's "Fixed height".
+      item.flags = Some(item.flags.unwrap_or(0) | NoteFlags::ExplicitHeight.bits());
+      item.spatial_height_gr = Some(gr(h));
+    }
     item.owner_id = self.grant.user_id.to_owned();
     item.pinned_to = at.pinned_to;
+    if let Some(pinned) = spec.pinned {
+      match at.pins {
+        true => item.pinned_to = pinned,
+        // Only a page made in this call gets here: one that exists was checked with its place.
+        false if at.holder == Holder::Ordered => self.invalid(
+          &format!("{}.pinned", spec.path),
+          "\"pinned\" is for items in a list page, and this page isn't one.",
+        ),
+        false => {}
+      }
+    }
     if at.holder == Holder::Calendar
       && let Some(date) = spec.date
     {
@@ -943,14 +984,22 @@ impl<'a> Planner<'a, '_> {
 
     match &spec.kind {
       SpecKind::Page(page) => {
-        self.build_children(&page.items, &id, Holder::of_layout(page.layout), None);
+        self.build_children(
+          &page.items,
+          &id,
+          Holder::of_layout(page.layout),
+          None,
+          page.layout == ArrangeAlgorithm::List,
+        );
         if let Some(columns) = &page.columns {
           self.warn_hidden_new_cells(&page.items, columns.len(), &page.title);
         }
       }
-      SpecKind::Composite { items } => self.build_children(items, &id, Holder::Composite, composite_width_gr),
+      SpecKind::Composite { items, .. } => {
+        self.build_children(items, &id, Holder::Composite, composite_width_gr, false)
+      }
       SpecKind::Table(table) => {
-        self.build_children(&table.items, &id, Holder::TableRows, None);
+        self.build_children(&table.items, &id, Holder::TableRows, None, false);
         self.warn_hidden_new_cells(&table.items, table.columns.len(), &table.title);
       }
       _ => {}
@@ -969,6 +1018,7 @@ impl<'a> Planner<'a, '_> {
             holder: Holder::Attachment,
             composite_width_gr: None,
             pinned_to: None,
+            pins: false,
           },
         ),
         None => {
@@ -980,7 +1030,14 @@ impl<'a> Planner<'a, '_> {
     }
   }
 
-  fn build_children(&mut self, specs: &[Spec], parent_id: &Uid, holder: Holder, composite_width_gr: Option<i64>) {
+  fn build_children(
+    &mut self,
+    specs: &[Spec],
+    parent_id: &Uid,
+    holder: Holder,
+    composite_width_gr: Option<i64>,
+    pins: bool,
+  ) {
     let mut ordering: Option<Vec<u8>> = None;
     for spec in specs {
       let next = new_ordering_within(ordering.as_ref(), None);
@@ -994,6 +1051,7 @@ impl<'a> Planner<'a, '_> {
           holder,
           composite_width_gr,
           pinned_to: None,
+          pins,
         },
       );
     }
@@ -1134,6 +1192,13 @@ impl Rect {
   fn overlaps(&self, other: &Rect) -> bool {
     self.x < other.x + other.w && other.x < self.x + self.w && self.y < other.y + other.h && other.y < self.y + self.h
   }
+}
+
+/// A list page keeps pinned bands at its top and bottom; the dock, a list page too, doesn't.
+fn has_pinned_bands(container: &Item, dock_page_id: &Uid) -> bool {
+  container.item_type == ItemType::Page
+    && container.arrange_algorithm == Some(ArrangeAlgorithm::List)
+    && container.id != *dock_page_id
 }
 
 fn is_spatial_page(item: &Item) -> bool {
@@ -1695,5 +1760,95 @@ mod tests {
     assert_eq!(json["error"], "invalid_input");
     assert!(json["problems"][0].get("code").is_none());
     assert_eq!(json["problems"][1]["code"], "not_found");
+  }
+
+  #[tokio::test]
+  async fn toolbar_options_are_stored_as_the_toolbars_store_them() {
+    let mut t = TestDb::new().await;
+    let home = t.home_id.clone();
+    let result = planned(run(
+      &t,
+      json!({"additions": [{"at": {"into": link(&home)}, "items": [
+        {"type": "note", "text": "Total", "align": "center", "border": false, "copyButton": true, "icon": "🧾",
+          "x": 1, "y": 1, "h": 3},
+        {"type": "page", "title": "Board", "layout": "grid", "gridColumns": 4, "cellAspect": 2, "color": 2,
+          "embedded": true, "x": 12, "y": 1},
+        {"type": "table", "title": "Inns", "showHeader": false, "showTitle": false, "wrapRows": false,
+          "columns": [{"name": "Inn"}], "x": 1, "y": 6},
+        {"type": "composite", "title": "Card", "showTitle": true, "border": false, "x": 20, "y": 1,
+          "items": [{"type": "note", "text": "x"}]},
+        {"type": "divider", "direction": "vertical", "x": 30, "y": 1, "h": 6}]}]}),
+    ));
+    let by_path = |path: &str| {
+      &result.items[result
+        .items
+        .iter()
+        .position(|item| item.id == result.created.iter().find(|created| created.path == path).unwrap().item_id)
+        .unwrap()]
+    };
+    let note = by_path("additions[0].items[0]");
+    assert_eq!(
+      note.flags,
+      Some(
+        (NoteFlags::AlignCenter | NoteFlags::HideBorder | NoteFlags::ShowCopyIcon | NoteFlags::ExplicitHeight).bits()
+      )
+    );
+    assert_eq!((note.emoji.as_deref(), note.spatial_height_gr), (Some("🧾"), Some(3 * GRID_SIZE)));
+    let page = by_path("additions[0].items[1]");
+    assert_eq!(
+      (page.grid_number_of_columns, page.grid_cell_aspect, page.background_color_index),
+      (Some(4), Some(2.0), Some(2))
+    );
+    assert_eq!(page.flags.unwrap() & 0x001, 0x001, "interactive when embedded");
+    assert_eq!(by_path("additions[0].items[2]").flags, Some(TableFlags::HideTitle.bits()));
+    let composite = by_path("additions[0].items[3]");
+    assert_eq!((composite.title.as_deref(), composite.flags), (Some("Card"), Some(0x003)));
+    let divider = by_path("additions[0].items[4]");
+    assert_eq!(divider.divider_direction, Some(DividerDirection::Vertical));
+    assert_eq!((divider.spatial_width_gr, divider.spatial_height_gr), (Some(GRID_SIZE), Some(6 * GRID_SIZE)));
+    for item in &result.items {
+      let json = item.to_api_json().unwrap();
+      assert_eq!(Item::from_api_json(&json).unwrap().id, item.id, "{json:?}");
+    }
+
+    // A pin puts an item in a list page's band, at its end; elsewhere it is a problem, as is a vertical divider.
+    let list = arranged(&mut t, &home, "List", ArrangeAlgorithm::List, "").await;
+    let first = t.note(&list, "First", RelationshipToParent::Child).await;
+    let pinned = planned(run(
+      &t,
+      json!({"additions": [{"at": {"into": link(&list)}, "items": [
+      {"type": "note", "text": "On top", "pinned": "top"}]}]}),
+    ));
+    assert_eq!(pinned.items[0].pinned_to, Some(PinnedTo::Top));
+    let found = problems(run(
+      &t,
+      json!({"additions": [
+      {"at": {"into": link(&list), "after": link(&first)}, "items": [{"type": "note", "text": "x", "pinned": "bottom"}]},
+      {"at": {"into": link(&home)}, "items": [{"type": "note", "text": "x", "x": 1, "y": 1, "pinned": "top"}]},
+      {"at": {"into": link(&list)}, "items": [{"type": "divider", "direction": "vertical"}]},
+      {"at": {"into": link(&home)}, "items": [{"type": "page", "title": "Steps", "layout": "grid", "x": 1, "y": 1,
+        "items": [{"type": "note", "text": "x", "pinned": "top"}]}]}]}),
+    ));
+    let paths = found.iter().map(|(_, path, _)| path.as_str()).collect::<Vec<_>>();
+    assert_eq!(
+      paths,
+      [
+        "additions[0].items[0].pinned",
+        "additions[1].items[0].pinned",
+        "additions[2].items[0].direction",
+        "additions[3].items[0].items[0].pinned"
+      ],
+      "{found:?}"
+    );
+  }
+
+  #[test]
+  fn the_explanation_names_every_toolbar_option_of_the_items_it_makes() {
+    let makes = [ItemType::Note, ItemType::Page, ItemType::Composite, ItemType::Table, ItemType::Divider];
+    for setting in crate::web::routes::command::chat::fields::SETTINGS {
+      if setting.types.iter().any(|item_type| makes.contains(item_type)) {
+        assert!(super::super::SYSTEM_PROMPT.contains(&format!("\"{}\"", setting.name)), "{}", setting.name);
+      }
+    }
   }
 }

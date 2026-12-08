@@ -18,58 +18,28 @@
 //! fields that don't apply where an item is placed (when that is known from the call itself), block Markdown in
 //! notes, composites in composites, attachments only on items that hold them, nesting depth and the item limit.
 //!
-//! The JSON is read by hand rather than with serde's derive. Serde stops at the first problem and reports it without
-//! the field's path; a model fixes a call best when it is told every problem at once, each at its path, in words that
-//! say what to do instead.
+//! The fields themselves are read as `fields` reads them, which `infumap_update` shares.
 
-use infusdk::item::{ArrangeAlgorithm, NoteFlags, RatingType, TableColumnAlign};
+use infusdk::item::{ArrangeAlgorithm, ItemType, NoteFlags, PinnedTo, RatingType};
 use infusdk::util::uid::Uid;
-use serde_json::{Map, Value};
-use time::{Date, Month};
+use serde_json::Value;
+use time::Date;
 
-use super::super::item_id_argument;
+pub use super::super::fields::{ColumnSpec, NoteStyle, Problem, ProblemCode, Sort};
+use super::super::fields::{
+  Fields, LAYOUTS, MAX_SIZE_BL, RATING_DISPLAYS, Report, STYLES, Setting, SettingValue, block_markdown, capitalized,
+  columns, describe, layout_without_sort, settings, sort, title,
+};
 
 /// The most items one call may create, attachments and items nested in created pages included.
 pub const MAX_CREATED_ITEMS: usize = 500;
 /// How deeply specs may nest: an item in a page in a table row is three deep.
 pub const MAX_DEPTH: usize = 8;
 const MAX_POSITION_BL: f64 = 1000.0;
-const MAX_SIZE_BL: f64 = 200.0;
 const MAX_ATTACHMENT_INDEX: i64 = 1000;
 /// A note's indent level, as the client's NOTE_INDENT_MAX_LEVEL.
 const MAX_INDENT: i64 = 3;
 const INDENT_SHIFT: i64 = 13;
-
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub enum ProblemCode {
-  InvalidInput,
-  Limit,
-  NotFound,
-  OutsideScope,
-  OccupiedCell,
-  AmbiguousAnchor,
-}
-
-impl ProblemCode {
-  pub fn as_str(self) -> &'static str {
-    match self {
-      ProblemCode::InvalidInput => "invalid_input",
-      ProblemCode::Limit => "limit",
-      ProblemCode::NotFound => "not_found",
-      ProblemCode::OutsideScope => "outside_scope",
-      ProblemCode::OccupiedCell => "occupied_cell",
-      ProblemCode::AmbiguousAnchor => "ambiguous_anchor",
-    }
-  }
-}
-
-#[derive(Debug, PartialEq)]
-pub struct Problem {
-  pub code: ProblemCode,
-  /// Where in the call, as `additions[0].items[1].text`.
-  pub path: String,
-  pub message: String,
-}
 
 #[derive(Debug)]
 pub struct AddCall {
@@ -105,21 +75,46 @@ pub struct Spec {
   pub x: Option<f64>,
   pub y: Option<f64>,
   pub w: Option<f64>,
+  /// A table's height, a note's fixed height, or a vertical divider's length, in blocks, on a spatial page.
+  pub h: Option<f64>,
   /// On a calendar page. `end_date` is inclusive and not before `date`.
   pub date: Option<Date>,
   pub end_date: Option<Date>,
   /// In slot order. None is an empty slot, a table row's empty cell.
   pub attachments: Vec<Option<Spec>>,
+  /// The item toolbar's options, as `fields::SETTINGS` has them.
+  pub settings: Vec<(&'static Setting, SettingValue)>,
+  /// The pinned band of a list page the item goes in, when given: Some(None) is "none".
+  pub pinned: Option<Option<PinnedTo>>,
+}
+
+impl Spec {
+  pub fn setting(&self, name: &str) -> Option<&SettingValue> {
+    self.settings.iter().find(|(setting, _)| setting.name == name).map(|(_, value)| value)
+  }
+
+  pub fn vertical(&self) -> bool {
+    self.setting("direction") == Some(&SettingValue::Choice("vertical"))
+  }
 }
 
 #[derive(Debug)]
 pub enum SpecKind {
   Note(NoteSpec),
   Page(PageSpec),
-  Composite { items: Vec<Spec> },
+  /// A composite's title shows only with its "showTitle" option.
+  Composite {
+    items: Vec<Spec>,
+    title: Option<String>,
+  },
   Table(TableSpec),
-  Rating { value: i64, display: RatingType },
-  Link { target: Uid },
+  Rating {
+    value: i64,
+    display: RatingType,
+  },
+  Link {
+    target: Uid,
+  },
   Divider,
 }
 
@@ -138,37 +133,6 @@ impl NoteSpec {
   }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub enum NoteStyle {
-  Paragraph,
-  Heading1,
-  Heading2,
-  Heading3,
-  Heading4,
-  Bullet,
-  Numbered,
-  Code,
-}
-
-impl NoteStyle {
-  pub fn flags(self) -> NoteFlags {
-    match self {
-      NoteStyle::Paragraph => NoteFlags::None,
-      NoteStyle::Heading1 => NoteFlags::Heading1,
-      NoteStyle::Heading2 => NoteFlags::Heading2,
-      NoteStyle::Heading3 => NoteFlags::Heading3,
-      NoteStyle::Heading4 => NoteFlags::Heading4,
-      NoteStyle::Bullet => NoteFlags::Bullet1,
-      NoteStyle::Numbered => NoteFlags::Numbered,
-      NoteStyle::Code => NoteFlags::Code,
-    }
-  }
-
-  fn is_list(self) -> bool {
-    matches!(self, NoteStyle::Bullet | NoteStyle::Numbered)
-  }
-}
-
 #[derive(Debug)]
 pub struct PageSpec {
   pub title: String,
@@ -184,46 +148,7 @@ pub struct TableSpec {
   pub title: String,
   pub columns: Vec<ColumnSpec>,
   pub items: Vec<Spec>,
-  /// In blocks, on a spatial page.
-  pub h: Option<f64>,
   pub sort: Option<Sort>,
-}
-
-#[derive(Debug)]
-pub struct ColumnSpec {
-  pub name: String,
-  /// None is left, as stored.
-  pub align: Option<TableColumnAlign>,
-  pub w: Option<f64>,
-}
-
-/// The sort control's choices.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub enum Sort {
-  Manual,
-  Title {
-    descending: bool,
-  },
-  Type,
-  /// A column, counted from 0 as stored.
-  Column {
-    index: usize,
-    descending: bool,
-  },
-}
-
-impl Sort {
-  /// The stored `orderChildrenBy`, which SortOrder::parse reads.
-  pub fn order_children_by(self) -> String {
-    let direction = |descending| if descending { "[DESC]" } else { "[ASC]" };
-    match self {
-      Sort::Manual => String::new(),
-      Sort::Title { descending } => format!("value{}", direction(descending)),
-      Sort::Type => "type[ASC]".to_owned(),
-      Sort::Column { index: 0, descending } => format!("value{}", direction(descending)),
-      Sort::Column { index, descending } => format!("value@{index}{}", direction(descending)),
-    }
-  }
 }
 
 /// Reads a call's arguments. Every problem is reported, each at its path; with any, nothing is to be added.
@@ -282,42 +207,31 @@ const TYPES: &[(&str, &str)] = &[
   ("divider", "a divider"),
 ];
 
-const LAYOUTS: &[(&str, ArrangeAlgorithm)] = &[
-  ("spatial", ArrangeAlgorithm::SpatialStretch),
-  ("document", ArrangeAlgorithm::Document),
-  ("list", ArrangeAlgorithm::List),
-  ("grid", ArrangeAlgorithm::Grid),
-  ("catalog", ArrangeAlgorithm::Catalog),
-  ("justified", ArrangeAlgorithm::Justified),
-  ("calendar", ArrangeAlgorithm::Calendar),
-  ("table", ArrangeAlgorithm::Table),
-];
+const PINS: &[(&str, Option<PinnedTo>)] =
+  &[("top", Some(PinnedTo::Top)), ("bottom", Some(PinnedTo::Bottom)), ("none", None)];
 
-const STYLES: &[(&str, NoteStyle)] = &[
-  ("paragraph", NoteStyle::Paragraph),
-  ("heading1", NoteStyle::Heading1),
-  ("heading2", NoteStyle::Heading2),
-  ("heading3", NoteStyle::Heading3),
-  ("heading4", NoteStyle::Heading4),
-  ("bullet", NoteStyle::Bullet),
-  ("numbered", NoteStyle::Numbered),
-  ("code", NoteStyle::Code),
-];
-
-const RATING_DISPLAYS: &[(&str, RatingType)] = &[
-  ("stars", RatingType::Star),
-  ("number", RatingType::Number),
-  ("horizontal_bar", RatingType::HorizontalBar),
-  ("vertical_bar", RatingType::VerticalBar),
-];
-
-const ALIGNS: &[(&str, Option<TableColumnAlign>)] =
-  &[("left", None), ("center", Some(TableColumnAlign::Center)), ("right", Some(TableColumnAlign::Right))];
+fn item_type(type_name: &str) -> ItemType {
+  match type_name {
+    "a note" => ItemType::Note,
+    "a page" => ItemType::Page,
+    "a composite" => ItemType::Composite,
+    "a table" => ItemType::Table,
+    "a rating" => ItemType::Rating,
+    "a link" => ItemType::Link,
+    _ => ItemType::Divider,
+  }
+}
 
 #[derive(Default)]
 struct Reader {
   problems: Vec<Problem>,
   created: usize,
+}
+
+impl Report for Reader {
+  fn report(&mut self, problem: Problem) {
+    self.problems.push(problem);
+  }
 }
 
 impl Reader {
@@ -330,7 +244,7 @@ impl Reader {
   }
 
   fn call(&mut self, arguments: &Value) -> Option<AddCall> {
-    let mut fields = Fields::of(arguments, "", "The call", self)?;
+    let mut fields = Fields::arguments(arguments, "{\"additions\": […]}", self)?;
     let additions = fields.array("additions", true, self);
     fields.finish(self);
     let additions = additions?;
@@ -468,7 +382,7 @@ impl Reader {
     let x = fields.number("x", self);
     let y = fields.number("y", self);
     let w = fields.number("w", self);
-    let h = if type_name == "a table" { fields.number("h", self) } else { None };
+    let h = if matches!(type_name, "a table" | "a note" | "a divider") { fields.number("h", self) } else { None };
     let date = fields.date("date", self);
     let end_date = fields.date("endDate", self);
     self.check_placement(&fields, parent, x, y, w, h, date, end_date);
@@ -488,9 +402,11 @@ impl Reader {
           self.problem(&fields.path("items"), "A composite needs at least one item.");
         }
         let items = items.map(|items| self.specs(items, &fields.path("items"), Parent::Composite, depth + 1));
-        items.map(|items| SpecKind::Composite { items })
+        let title =
+          if fields.has("title") { title(&mut fields, self) } else { fields.value("title").map(|_| String::new()) };
+        items.map(|items| SpecKind::Composite { items, title })
       }
-      "a table" => self.table(&mut fields, h, depth),
+      "a table" => self.table(&mut fields, depth),
       "a rating" => {
         let value = fields.integer("value", true, self);
         let display = fields.choice("display", RATING_DISPLAYS, false, self).unwrap_or(RatingType::Star);
@@ -525,8 +441,39 @@ impl Reader {
         Vec::new()
       }
     };
+    let layout = match &kind {
+      Some(SpecKind::Page(page)) => Some(page.layout),
+      _ => None,
+    };
+    let settings = settings(&mut fields, item_type(type_name), layout, self);
+    let pinned = fields.choice("pinned", PINS, false, self);
+    if pinned.is_some() && !matches!(parent, Parent::Ordered | Parent::Destination) {
+      self.problem(&fields.path("pinned"), "\"pinned\" is for items in a list page: its top or bottom band.");
+    }
     fields.finish(self);
-    Some(Spec { path: path.to_owned(), kind: kind?, x, y, w, date, end_date, attachments })
+    let spec = Spec { path: path.to_owned(), kind: kind?, x, y, w, h, date, end_date, attachments, settings, pinned };
+    if matches!(spec.kind, SpecKind::Divider) {
+      self.check_divider(&spec, parent);
+    }
+    Some(spec)
+  }
+
+  /// A divider's length is its width when it is horizontal and its height when vertical, and only a divider on a
+  /// spatial page can be vertical: elsewhere dividers are lines between items.
+  fn check_divider(&mut self, spec: &Spec, parent: Parent) {
+    let vertical = spec.vertical();
+    if vertical && spec.w.is_some() {
+      self.problem(&format!("{}.w", spec.path), "A vertical divider's length is \"h\"; give \"h\" instead of \"w\".");
+    }
+    if !vertical && spec.h.is_some() {
+      self.problem(&format!("{}.h", spec.path), "A horizontal divider's length is \"w\"; \"h\" is for a vertical one.");
+    }
+    if vertical && !matches!(parent, Parent::Spatial | Parent::Destination) {
+      self.problem(
+        &format!("{}.direction", spec.path),
+        "Only a divider on a spatial page can be vertical; elsewhere a divider is a line between items.",
+      );
+    }
   }
 
   /// A null leaves a slot empty, which only a table row has: there a slot is a column. Rows added to an existing
@@ -632,7 +579,7 @@ impl Reader {
   }
 
   fn page(&mut self, fields: &mut Fields, depth: usize) -> Option<SpecKind> {
-    let title = self.title(fields);
+    let title = title(fields, self);
     let layout = fields.choice("layout", LAYOUTS, true, self);
     let columns = match fields.value("columns") {
       None => None,
@@ -640,7 +587,7 @@ impl Reader {
         self.problem(&fields.path("columns"), "\"columns\" is only for a table, or a page with the table layout.");
         None
       }
-      Some(_) => self.columns(fields, false),
+      Some(_) => columns(fields, false, self),
     };
     let sort = match (fields.value("sort"), layout) {
       (Some(_), Some(layout)) => match layout_without_sort(layout) {
@@ -648,7 +595,7 @@ impl Reader {
           self.problem(&fields.path("sort"), reason);
           None
         }
-        None => self.sort(fields, columns.as_deref().unwrap_or(&[])),
+        None => sort(fields, columns.as_deref().unwrap_or(&[]), self),
       },
       _ => None,
     };
@@ -659,10 +606,10 @@ impl Reader {
     Some(SpecKind::Page(PageSpec { title: title?, layout: layout?, items, sort, columns }))
   }
 
-  fn table(&mut self, fields: &mut Fields, h: Option<f64>, depth: usize) -> Option<SpecKind> {
-    let title = self.title(fields);
+  fn table(&mut self, fields: &mut Fields, depth: usize) -> Option<SpecKind> {
+    let title = title(fields, self);
     let columns = match fields.value("columns") {
-      Some(_) => self.columns(fields, true),
+      Some(_) => columns(fields, true, self),
       None => {
         self.problem(&fields.path("columns"), "A table needs \"columns\": [{\"name\": …}, …], its first column first.");
         None
@@ -670,452 +617,24 @@ impl Reader {
     };
     // A sort by a column is checked against the columns, so not when they are wrong.
     let sort = match (fields.value("sort"), &columns) {
-      (Some(_), Some(columns)) => self.sort(fields, columns),
+      (Some(_), Some(columns)) => sort(fields, columns, self),
       _ => None,
     };
     let items = match fields.array("items", false, self) {
       Some(items) => self.specs(items, &fields.path("items"), Parent::TableRows, depth + 1),
       None => Vec::new(),
     };
-    Some(SpecKind::Table(TableSpec { title: title?, columns: columns?, items, h, sort }))
-  }
-
-  fn title(&mut self, fields: &mut Fields) -> Option<String> {
-    let title = fields.string("title", true, self)?;
-    if title.trim().is_empty() {
-      self.problem(&fields.path("title"), "\"title\" is empty.");
-      return None;
-    }
-    if title.contains('\n') {
-      self.problem(&fields.path("title"), "A title is one line.");
-      return None;
-    }
-    Some(title.trim().to_owned())
-  }
-
-  fn columns(&mut self, fields: &mut Fields, required: bool) -> Option<Vec<ColumnSpec>> {
-    let path = fields.path("columns");
-    let values = fields.array("columns", required, self)?;
-    if values.is_empty() {
-      self.problem(&path, "\"columns\" needs at least one column.");
-      return None;
-    }
-    let mut columns = Vec::new();
-    let mut complete = true;
-    for (index, value) in values.iter().enumerate() {
-      let Some(mut column) = Fields::of(value, &format!("{path}[{index}]"), "A column", self) else {
-        complete = false;
-        continue;
-      };
-      let name = column.string("name", true, self);
-      let align = column.choice("align", ALIGNS, false, self).flatten();
-      let w = column.number("w", self);
-      if let Some(w) = w
-        && !(1.0..=MAX_SIZE_BL).contains(&w)
-      {
-        self.problem(&column.path("w"), format!("A column's \"w\" is in blocks, from 1 to {MAX_SIZE_BL}."));
-      }
-      if name.as_ref().is_some_and(|name| name.contains('\n')) {
-        self.problem(&column.path("name"), "A column's name is one line.");
-      }
-      column.finish(self);
-      match name {
-        Some(name) => columns.push(ColumnSpec { name: name.trim().to_owned(), align, w }),
-        None => complete = false,
-      }
-    }
-    complete.then_some(columns)
-  }
-
-  /// The sort control's choices. A column is named, or numbered from 1 as reads number unnamed columns.
-  fn sort(&mut self, fields: &mut Fields, columns: &[ColumnSpec]) -> Option<Sort> {
-    let path = fields.path("sort");
-    let value = fields.value("sort")?;
-    let choices = "\"manual\", \"title\", \"title_desc\" or \"type\"";
-    match value {
-      Value::String(text) => match text.as_str() {
-        "manual" => Some(Sort::Manual),
-        "title" => Some(Sort::Title { descending: false }),
-        "title_desc" => Some(Sort::Title { descending: true }),
-        "type" => Some(Sort::Type),
-        other => {
-          let column = if columns.is_empty() { "" } else { ", or {\"column\": …, \"descending\": …}" };
-          self.problem(&path, format!("\"sort\" can't be \"{other}\". It is {choices}{column}."));
-          None
-        }
-      },
-      Value::Object(_) => {
-        let mut sort = Fields::of(value, &path, "A column sort", self)?;
-        let column = sort.value("column");
-        let descending = sort.boolean("descending", self).unwrap_or(false);
-        sort.finish(self);
-        if columns.is_empty() {
-          self.problem(&path, "Only a table, or a page with the table layout, sorts by a column.");
-          return None;
-        }
-        let index = match column {
-          Some(Value::String(name)) => columns
-            .iter()
-            .position(|column| column.name == *name)
-            .or_else(|| columns.iter().position(|column| column.name.eq_ignore_ascii_case(name))),
-          Some(Value::Number(number)) => number
-            .as_u64()
-            .filter(|number| (1..=columns.len() as u64).contains(number))
-            .map(|number| number as usize - 1),
-          _ => {
-            self.problem(&format!("{path}.column"), "\"column\" is a column's name, or its number counted from 1.");
-            return None;
-          }
-        };
-        match index {
-          Some(index) => Some(Sort::Column { index, descending }),
-          None => {
-            self.problem(
-              &format!("{path}.column"),
-              format!(
-                "There is no such column. The columns are {}.",
-                columns
-                  .iter()
-                  .enumerate()
-                  .map(|(index, column)| if column.name.is_empty() {
-                    format!("{}", index + 1)
-                  } else {
-                    format!("\"{}\"", column.name)
-                  })
-                  .collect::<Vec<_>>()
-                  .join(", ")
-              ),
-            );
-            None
-          }
-        }
-      }
-      other => {
-        self.problem(&path, format!("\"sort\" is {choices}, not {}.", describe(other)));
-        None
-      }
-    }
-  }
-}
-
-/// Why a layout takes no sort, or None when it offers the sort control.
-fn layout_without_sort(layout: ArrangeAlgorithm) -> Option<&'static str> {
-  match layout {
-    ArrangeAlgorithm::SpatialStretch => Some("A spatial page has no sort: its items are placed by position."),
-    ArrangeAlgorithm::Document => Some("A document page has no sort: it always shows its items in the order given."),
-    ArrangeAlgorithm::Calendar => Some("A calendar page has no sort: it places its items by date."),
-    _ => None,
-  }
-}
-
-/// Why a note's text can't be stored as given: a note is one block, and Markdown blocks in it would show as literal
-/// characters. Inline bold, italic and links are fine. It errs toward rejecting: of the failures expected, this one
-/// costs the user most, since a page full of `#` and `-` has to be fixed by hand.
-fn block_markdown(text: &str, style: NoteStyle) -> Option<String> {
-  let lines = text.lines().collect::<Vec<_>>();
-  let fence = |line: &&str| {
-    let line = line.trim_start();
-    line.starts_with("```") || line.starts_with("~~~")
-  };
-  if style == NoteStyle::Code {
-    return lines
-      .iter()
-      .any(fence)
-      .then(|| "Leave out the ``` fences: a code note's text is the code itself.".to_owned());
-  }
-  let one_line = text.trim().lines().count() == 1;
-  let split = "A note is one block: put each heading, paragraph and list item in a note of its own, in order.";
-  let table_row = |line: &&str| line.trim_start().starts_with('|') && line.matches('|').count() >= 2;
-  let delimiter_row = |line: &&str| {
-    let line = line.trim();
-    line.contains("---") && line.chars().all(|ch| matches!(ch, '|' | '-' | ':' | ' '))
-  };
-  if lines.iter().any(table_row) && lines.iter().any(delimiter_row) {
-    return Some("A Markdown table can't be a note. Use a table item: columns, and a row item per row.".to_owned());
-  }
-  if lines.iter().any(fence) {
-    return Some(format!(
-      "Code is a note of its own with \"style\": \"code\", without the ``` fences.{}",
-      if one_line { "" } else { " Put any text around it in separate notes." }
-    ));
-  }
-  if let Some(level) = lines.iter().find_map(|line| heading_level(line)) {
-    let level = level.min(4);
-    return Some(if one_line {
-      format!("A heading is a note with \"style\": \"heading{level}\" and its text without the #s.")
-    } else {
-      format!("{split} A heading is a note with \"style\": \"heading{level}\", without the #s.")
-    });
-  }
-  for (style, marker) in [("bullet", list_marker as fn(&str) -> bool), ("numbered", numbered_marker)] {
-    if lines.iter().any(|line| marker(line)) {
-      return Some(if one_line {
-        format!("A list item is a note with \"style\": \"{style}\" and its text without the marker.")
-      } else {
-        format!("{split} A list item is a note with \"style\": \"{style}\", without the marker; \"indent\" nests it.")
-      });
-    }
-  }
-  if text.trim().lines().any(|line| line.trim().is_empty()) {
-    return Some("A note is one paragraph. Make each paragraph its own note.".to_owned());
-  }
-  None
-}
-
-/// An ATX heading's level: up to three spaces, one to six #s, then a space or the line's end.
-fn heading_level(line: &str) -> Option<usize> {
-  let indent = line.len() - line.trim_start_matches(' ').len();
-  let rest = &line[indent..];
-  let level = rest.len() - rest.trim_start_matches('#').len();
-  let after = &rest[level..];
-  (indent <= 3 && (1..=6).contains(&level) && (after.is_empty() || after.starts_with([' ', '\t']))).then_some(level)
-}
-
-fn list_marker(line: &str) -> bool {
-  let rest = line.trim_start();
-  rest.len() > 2
-    && rest.starts_with(['-', '*', '+'])
-    && rest[1..].starts_with([' ', '\t'])
-    && !rest[2..].trim().is_empty()
-}
-
-fn numbered_marker(line: &str) -> bool {
-  let rest = line.trim_start();
-  let digits = rest.len() - rest.trim_start_matches(|ch: char| ch.is_ascii_digit()).len();
-  let after = &rest[digits..];
-  (1..=9).contains(&digits)
-    && after.starts_with(['.', ')'])
-    && after[1..].starts_with([' ', '\t'])
-    && !after[1..].trim().is_empty()
-}
-
-fn describe(value: &Value) -> &'static str {
-  match value {
-    Value::Null => "null",
-    Value::Bool(_) => "true or false",
-    Value::Number(_) => "a number",
-    Value::String(_) => "a string",
-    Value::Array(_) => "a list",
-    Value::Object(_) => "an object",
-  }
-}
-
-fn capitalized(text: &str) -> String {
-  let mut chars = text.chars();
-  chars.next().map(|first| first.to_uppercase().chain(chars).collect()).unwrap_or_default()
-}
-
-/// An object's fields, read one by one. Each field read is recorded, so `finish` can name the ones left over.
-struct Fields<'v> {
-  map: &'v Map<String, Value>,
-  path: String,
-  /// What the object is, for messages: "a note", "A destination".
-  kind: &'static str,
-  known: Vec<&'static str>,
-}
-
-impl<'v> Fields<'v> {
-  fn of(value: &'v Value, path: &str, kind: &'static str, reader: &mut Reader) -> Option<Fields<'v>> {
-    match value {
-      Value::Object(map) => Some(Fields { map, path: path.to_owned(), kind, known: Vec::new() }),
-      other if path.is_empty() => {
-        reader.problem(path, format!("The arguments are an object, {{\"additions\": […]}}, not {}.", describe(other)));
-        None
-      }
-      other => {
-        reader.problem(path, format!("{kind} is an object; {path} is {}.", describe(other)));
-        None
-      }
-    }
-  }
-
-  fn path(&self, name: &str) -> String {
-    if self.path.is_empty() { name.to_owned() } else { format!("{}.{name}", self.path) }
-  }
-
-  /// A field's value. A null is taken as left out, as models often send one for an optional field.
-  fn value(&mut self, name: &'static str) -> Option<&'v Value> {
-    if !self.known.contains(&name) {
-      self.known.push(name);
-    }
-    self.map.get(name).filter(|value| !value.is_null())
-  }
-
-  fn has(&self, name: &str) -> bool {
-    self.map.get(name).is_some_and(|value| !value.is_null())
-  }
-
-  fn missing(&self, name: &str, reader: &mut Reader) {
-    reader.problem(&self.path(name), format!("{} needs \"{name}\".", capitalized(self.kind)));
-  }
-
-  fn string(&mut self, name: &'static str, required: bool, reader: &mut Reader) -> Option<String> {
-    match self.value(name) {
-      Some(Value::String(text)) => Some(text.clone()),
-      Some(other) => {
-        reader.problem(&self.path(name), format!("\"{name}\" is a string, not {}.", describe(other)));
-        None
-      }
-      None => {
-        if required {
-          self.missing(name, reader);
-        }
-        None
-      }
-    }
-  }
-
-  /// A JSON number, or a number in a string, as models sometimes send.
-  fn number(&mut self, name: &'static str, reader: &mut Reader) -> Option<f64> {
-    let number = match self.value(name)? {
-      Value::Number(number) => number.as_f64(),
-      Value::String(text) => text.trim().parse::<f64>().ok(),
-      _ => None,
-    };
-    match number.filter(|number| number.is_finite()) {
-      Some(number) => Some(number),
-      None => {
-        reader.problem(&self.path(name), format!("\"{name}\" is a number."));
-        None
-      }
-    }
-  }
-
-  fn integer(&mut self, name: &'static str, required: bool, reader: &mut Reader) -> Option<i64> {
-    if !self.has(name) {
-      if required {
-        self.missing(name, reader);
-      }
-      self.value(name);
-      return None;
-    }
-    let number = self.number(name, reader)?;
-    if number.fract() != 0.0 || number.abs() > 1e12 {
-      reader.problem(&self.path(name), format!("\"{name}\" is a whole number."));
-      return None;
-    }
-    Some(number as i64)
-  }
-
-  fn boolean(&mut self, name: &'static str, reader: &mut Reader) -> Option<bool> {
-    match self.value(name)? {
-      Value::Bool(value) => Some(*value),
-      Value::String(text) if text == "true" => Some(true),
-      Value::String(text) if text == "false" => Some(false),
-      other => {
-        reader.problem(&self.path(name), format!("\"{name}\" is true or false, not {}.", describe(other)));
-        None
-      }
-    }
-  }
-
-  fn choice<T: Clone>(
-    &mut self,
-    name: &'static str,
-    choices: &[(&str, T)],
-    required: bool,
-    reader: &mut Reader,
-  ) -> Option<T> {
-    let listed = || choices.iter().map(|(choice, _)| format!("\"{choice}\"")).collect::<Vec<_>>().join(", ");
-    match self.value(name) {
-      Some(Value::String(text)) => match choices.iter().find(|(choice, _)| choice == text) {
-        Some((_, value)) => Some(value.clone()),
-        None => {
-          reader.problem(&self.path(name), format!("\"{name}\" can't be \"{text}\". It is one of {}.", listed()));
-          None
-        }
-      },
-      Some(other) => {
-        reader.problem(&self.path(name), format!("\"{name}\" is one of {}, not {}.", listed(), describe(other)));
-        None
-      }
-      None => {
-        if required {
-          reader
-            .problem(&self.path(name), format!("{} needs \"{name}\": one of {}.", capitalized(self.kind), listed()));
-        }
-        None
-      }
-    }
-  }
-
-  /// An item's infumap:// link, as reads and results give it.
-  fn link(&mut self, name: &'static str, required: bool, reader: &mut Reader) -> Option<Uid> {
-    let text = self.string(name, required, reader)?;
-    match item_id_argument(&text) {
-      Some(item_id) => Some(item_id),
-      None => {
-        reader.problem(
-          &self.path(name),
-          format!("\"{name}\" is an item's infumap:// link, from a read or an earlier result."),
-        );
-        None
-      }
-    }
-  }
-
-  fn array(&mut self, name: &'static str, required: bool, reader: &mut Reader) -> Option<&'v Vec<Value>> {
-    match self.value(name) {
-      Some(Value::Array(values)) => Some(values),
-      Some(other) => {
-        reader.problem(&self.path(name), format!("\"{name}\" is a list, not {}.", describe(other)));
-        None
-      }
-      None => {
-        if required {
-          self.missing(name, reader);
-        }
-        None
-      }
-    }
-  }
-
-  /// A calendar day, as "YYYY-MM-DD". No time of day: chat requests don't carry the user's timezone.
-  fn date(&mut self, name: &'static str, reader: &mut Reader) -> Option<Date> {
-    let text = match self.value(name)? {
-      Value::String(text) => text.trim().to_owned(),
-      other => {
-        reader
-          .problem(&self.path(name), format!("\"{name}\" is a date string \"YYYY-MM-DD\", not {}.", describe(other)));
-        return None;
-      }
-    };
-    let parsed = (text.len() == 10 && text.as_bytes()[4] == b'-' && text.as_bytes()[7] == b'-')
-      .then(|| {
-        let year = text[0..4].parse::<i32>().ok()?;
-        let month = Month::try_from(text[5..7].parse::<u8>().ok()?).ok()?;
-        let day = text[8..10].parse::<u8>().ok()?;
-        Date::from_calendar_date(year, month, day).ok()
-      })
-      .flatten();
-    if parsed.is_none() {
-      let time = if text.len() > 10 { ", with no time of day" } else { "" };
-      reader.problem(&self.path(name), format!("\"{name}\" is a day, as \"YYYY-MM-DD\"{time}."));
-    }
-    parsed
-  }
-
-  /// Reports the fields nothing read. A near miss, such as "end_date" for "endDate", is named.
-  fn finish(&self, reader: &mut Reader) {
-    let normalize = |name: &str| name.chars().filter(|ch| *ch != '_' && *ch != '-').collect::<String>().to_lowercase();
-    for name in self.map.keys().filter(|name| !self.known.contains(&name.as_str())) {
-      let near = self.known.iter().find(|known| normalize(known) == normalize(name));
-      let message = match near {
-        Some(known) => format!("Unknown field \"{name}\"; did you mean \"{known}\"?"),
-        None => {
-          let known = self.known.iter().map(|known| format!("\"{known}\"")).collect::<Vec<_>>().join(", ");
-          format!("{} has no field \"{name}\". Its fields are {known}.", capitalized(self.kind))
-        }
-      };
-      reader.problem(&self.path(name), message);
-    }
+    Some(SpecKind::Table(TableSpec { title: title?, columns: columns?, items, sort }))
   }
 }
 
 #[cfg(test)]
 mod tests {
   use super::*;
+  use crate::web::routes::command::chat::fields::SettingValue;
+  use infusdk::item::TableColumnAlign;
   use serde_json::json;
+  use time::Month;
 
   const PAGE: &str = "infumap://0123456789abcdef0123456789abcdef";
   const NOTE: &str = "infumap://fedcba9876543210fedcba9876543210";
@@ -1167,14 +686,14 @@ mod tests {
       Destination::Into { container: page_id(), place: Place::After(NOTE.trim_start_matches("infumap://").to_owned()) }
     );
     assert_eq!(first.items.len(), 5);
-    let SpecKind::Composite { items } = &first.items[0].kind else { panic!() };
+    let SpecKind::Composite { items, .. } = &first.items[0].kind else { panic!() };
     assert_eq!((first.items[0].x, first.items[0].y, first.items[0].w), (Some(24.0), Some(2.0), Some(12.0)));
     let SpecKind::Note(note) = &items[1].kind else { panic!() };
     assert_eq!(items[1].path, "additions[0].items[0].items[1]");
     assert_eq!(note.flags().bits(), (NoteFlags::Bullet1 | NoteFlags::Indent1).bits());
     let SpecKind::Table(table) = &first.items[1].kind else { panic!() };
     assert_eq!(first.items[1].x, Some(24.0), "a number in a string is taken");
-    assert_eq!(table.h, Some(4.0));
+    assert_eq!(first.items[1].h, Some(4.0));
     assert_eq!(table.sort, Some(Sort::Column { index: 1, descending: true }));
     assert_eq!(table.columns[1].align, Some(TableColumnAlign::Center));
     let row = &table.items[0];
@@ -1214,7 +733,8 @@ mod tests {
     assert!(found[2].1.contains("\"spatial\", \"document\", \"list\""), "{}", found[2].1);
     assert_eq!(
       found[3].1,
-      "A note has no field \"colour\". Its fields are \"type\", \"x\", \"y\", \"w\", \"date\", \"endDate\", \"text\", \"style\", \"indent\", \"url\", \"attachments\"."
+      "A note has no field \"colour\". Its fields are \"type\", \"x\", \"y\", \"w\", \"h\", \"date\", \"endDate\", \"text\", \
+       \"style\", \"indent\", \"url\", \"attachments\", \"align\", \"border\", \"copyButton\", \"icon\", \"pinned\"."
     );
   }
 
@@ -1281,7 +801,11 @@ mod tests {
     assert_eq!(one_problem(into_page(json!([{ "type": "divider", "x": "left", "y": 0 }]))).1, "\"x\" is a number.");
     assert_eq!(
       one_problem(into_page(json!([{ "type": "note", "text": "", "h": 3 }]))).1,
-      "A note has no field \"h\". Its fields are \"type\", \"x\", \"y\", \"w\", \"date\", \"endDate\", \"text\", \"style\", \"indent\", \"url\", \"attachments\"."
+      "\"w\" and \"h\" go with \"x\" and \"y\", on a spatial page."
+    );
+    assert_eq!(
+      one_problem(into_page(json!([{ "type": "rating", "value": 3, "h": 3 }]))).1,
+      "A rating has no field \"h\". Its fields are \"type\", \"x\", \"y\", \"w\", \"date\", \"endDate\", \"value\", \"display\", \"attachments\", \"pinned\"."
     );
 
     let in_page = |layout: &str, item: Value| {
@@ -1559,5 +1083,49 @@ mod tests {
       let order = SortOrder::parse(&sort.order_children_by()).unwrap();
       assert_eq!((order.key, order.col, order.descending), (key, col, descending), "{sort:?}");
     }
+  }
+
+  #[test]
+  fn toolbar_options_vertical_dividers_and_pins_are_read() {
+    let call = parse_call(&into_page(json!([
+      { "type": "note", "text": "Total", "align": "right", "border": false, "icon": "🧾", "x": 1, "y": 1, "h": 3 },
+      { "type": "page", "title": "Board", "layout": "grid", "gridColumns": 4, "color": 2, "items": [
+        { "type": "divider", "pinned": null }] },
+      { "type": "composite", "title": "Card", "showTitle": true, "items": [{ "type": "note", "text": "x" }] },
+      { "type": "divider", "direction": "vertical", "x": 1, "y": 1, "h": 6 },
+      { "type": "note", "text": "On top", "pinned": "top" }
+    ])))
+    .unwrap();
+    let items = &call.additions[0].items;
+    let names = |spec: &Spec| spec.settings.iter().map(|(setting, _)| setting.name).collect::<Vec<_>>();
+    assert_eq!(names(&items[0]), ["align", "border", "icon"]);
+    assert_eq!(items[0].h, Some(3.0));
+    assert_eq!(items[1].setting("gridColumns"), Some(&SettingValue::Number(4.0)));
+    let SpecKind::Composite { title, .. } = &items[2].kind else { panic!() };
+    assert_eq!(title.as_deref(), Some("Card"));
+    assert!(items[3].vertical());
+    assert_eq!(items[4].pinned, Some(Some(PinnedTo::Top)));
+
+    let found = problems(into_page(json!([
+      { "type": "divider", "direction": "vertical", "x": 1, "y": 1, "w": 6 },
+      { "type": "divider", "x": 1, "y": 1, "h": 6 },
+      { "type": "page", "title": "Doc", "layout": "document", "items": [{ "type": "divider", "direction": "vertical" }] },
+      { "type": "page", "title": "Canvas", "layout": "spatial", "items": [{ "type": "note", "text": "x", "x": 1, "y": 1, "pinned": "top" }] },
+      { "type": "page", "title": "List", "layout": "list", "docWidth": 40 }
+    ])));
+    let paths = found.iter().map(|(path, _)| path.as_str()).collect::<Vec<_>>();
+    assert_eq!(
+      paths,
+      [
+        "additions[0].items[0].w",
+        "additions[0].items[1].h",
+        "additions[0].items[2].items[0].direction",
+        "additions[0].items[3].items[0].pinned",
+        "additions[0].items[4].docWidth"
+      ],
+      "{found:?}"
+    );
+    assert!(found[0].1.contains("length is \"h\""), "{found:?}");
+    assert!(found[4].1.contains("the document layout; this page has the list layout"), "{found:?}");
   }
 }

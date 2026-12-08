@@ -132,17 +132,18 @@ specs gain them too, so anything a change can set, a new item can be created wit
 | `page` | `docWidth` (blocks) | Document layout |
 | `page` | `gridColumns`, `cellAspect` | Grid layout; Catalog layout (`cellAspect` only) |
 | `page` | `rowAspect` | Justified layout |
-| `page` | `showHeader`, `wrapRows`, `visibleColumns` (table layout) | Table layout, Show column headers, Wrap row text |
+| `page` | `showHeader`, `wrapRows` (table layout) | Table layout, Show column headers, Wrap row text |
 | `page` | `listWidth` (the list column of a list page, blocks) | dragging the list's edge |
-| `table` | `showHeader`, `showTitle`, `wrapRows`, `visibleColumns` | Show column headers, Show table title, Wrap row text, Visible columns |
-| `composite` | `border`, `showTitle` | Show border, Show composite title |
+| `table` | `showHeader`, `showTitle`, `wrapRows` | Show column headers, Show table title, Wrap row text |
+| `composite` | `border`, `showTitle`, and `title`, which shows only with `showTitle` | Show border, Show composite title |
 | `divider` | `direction` (`horizontal`, `vertical`) | Horizontal / Vertical divider |
 | any child of a list page | `pinned` (`top`, `bottom`, `none`) | dragging into a pinned band |
 
 - **`icon`** is `"auto"`, `"none"` or one emoji, as the Item icon popup offers. The stored favicon mode isn't
   offered: the popup doesn't set it.
-- **`visibleColumns`** is stored on the item and set from the toolbar, so it is a field, not view state. A
-  `columns` change that would leave columns hidden says so in a warning, as add does.
+- **No `visibleColumns`** (changed in step 3). The "Visible columns" stepper of tables and table pages is how the
+  user adds columns as well as hides them, which `columns` does; a column it hides is one the model can't see.
+  `columns` sets the visible count to the number of columns given.
 
 Not changeable:
 
@@ -380,7 +381,11 @@ explanation and the tests. Code goes in `chat/update/` (`mod.rs`, `spec.rs`, `pl
    note is writable too, not only an attached page. Found on the way: see the scope note under Authorization.
 3. **Shared fields.** Add's field readers move to a module both tools use, as one table of name → reader → how it
    is applied to an item, so the names can't drift apart. The new fields (Fields add doesn't take yet) go in it,
-   and add can create items with them. Add's tool spec and explanation list them.
+   and add can create items with them. Add's tool spec and explanation list them. Done 2026-12-08:
+   `chat/fields.rs` holds problems, the JSON object reader, the field vocabulary and readers (titles, columns, sorts,
+   block Markdown), and `SETTINGS`, the toolbar options with `apply` and `current`. Add takes every option for the
+   types it makes, a note's `h` (fixed height), vertical dividers (`direction`, length `h`), a composite's `title`,
+   and `pinned` (end of the band; not with a position). The explanation lists them, checked by a test.
 4. **Add makes text items** (Add: text items): the object store passed to add, the write split around the
    object puts, the post-insert work shared with add-item, and the explanation's section on text items.
 5. **The update tool, field changes only:** `set` and `clear`, not offered to any chat yet. Spec: the change shape

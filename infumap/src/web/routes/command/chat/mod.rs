@@ -229,6 +229,7 @@ mod add;
 mod backend;
 pub(crate) mod configuration;
 mod container_fragments;
+mod fields;
 mod geometry;
 mod markdown;
 mod mcp;
