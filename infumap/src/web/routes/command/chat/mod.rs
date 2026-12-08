@@ -3690,7 +3690,8 @@ fn get_fragment_tool_spec() -> OpenAiToolSpec {
       description:
         "Read an Infumap item by its link. A document or image gives its extracted text, a note its text, and a page, \
         table, composite or group its items as lines with links; a page or table inside one is a single line, read by its \
-        own link. Long items come in fragments, one per call."
+        own link. An item shown through a link item is followed by the link item's own link, [↗ link](infumap://…). \
+        Long items come in fragments, one per call."
           .to_owned(),
       parameters: serde_json::json!({
         "type": "object",
@@ -3706,9 +3707,10 @@ fn get_fragment_tool_spec() -> OpenAiToolSpec {
           },
           "blockLinks": {
             "type": "boolean",
-            "description": "Also give each block of a document page or composite, and each row of a table in one, its own \
-              link: [↗](infumap://…) at the end of the block, or [↗ table] / [↗ composite] at the start of a table or \
-              composite. For citing or pointing at one block. Fragments are the same either way. Off by default."
+            "description": "Also give each block of a document page or composite, each row of a table in one, and each \
+              table cell or attachment shown as text (a note, a rating), its own link: [↗](infumap://…) at the end of the \
+              block or cell, or [↗ table] / [↗ composite] at the start of a table or composite. For citing or pointing \
+              at one block or cell. Fragments are the same either way. Off by default."
           }
         },
         "required": ["link"],
@@ -4487,7 +4489,7 @@ async fn execute_get_fragment_tool_call(
 
   // An item read on its own shows its attachments as its listing does, after the header, so a note holding a page is
   // seen to hold it.
-  if let Some(line) = container_fragments::attached_line(db, &access, &content_id).await {
+  if let Some(line) = container_fragments::attached_line(db, &access, &content_id, block_links).await {
     let header_end = text.find('\n').unwrap_or(text.len());
     text.insert_str(header_end, &format!("\n{line}"));
   }

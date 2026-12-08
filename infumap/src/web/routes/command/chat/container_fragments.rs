@@ -463,6 +463,21 @@ impl Pieces {
     self.render_unit(counts).text
   }
 
+  /// The text with its block links, for text that is never cut into fragments.
+  fn render_with_links(&self, counts: &HashMap<Uid, usize>) -> String {
+    let unit = self.render_unit(counts);
+    let chars = unit.text.chars().collect::<Vec<_>>();
+    let mut text = String::new();
+    let mut at = 0;
+    for (offset, link) in &unit.links {
+      text.extend(&chars[at..*offset]);
+      text.push_str(&link.text());
+      at = *offset;
+    }
+    text.extend(&chars[at..]);
+    text
+  }
+
   /// The text without block links, where the rows of each document table in it are, and where the links go.
   fn render_unit(&self, counts: &HashMap<Uid, usize>) -> RenderedUnit {
     let mut result = String::new();
@@ -591,6 +606,7 @@ pub(in crate::web::routes::command) fn document_body_markdown(
   let mut renderer = Renderer::new(db, access);
   renderer.document_byte_limit = Some((max_bytes, too_large_error));
   renderer.block_links = false;
+  renderer.link_item_links = false;
   renderer.document_body(page)
 }
 
@@ -609,6 +625,7 @@ pub(in crate::web::routes::command) fn page_export_markdown(
   renderer.document_byte_limit = Some((max_bytes, too_large_error));
   renderer.export = Some(ExportFiles::default());
   renderer.block_links = false;
+  renderer.link_item_links = false;
   let body = renderer.document_body(page)?;
   Ok((body, renderer.export.map(|export| export.ids).unwrap_or_default()))
 }
@@ -640,6 +657,7 @@ pub(in crate::web::routes::command) fn item_markdown(
       let mut renderer = Renderer::new(db, access);
       renderer.document_byte_limit = Some((max_bytes, too_large_error));
       renderer.block_links = false;
+      renderer.link_item_links = false;
       let mut pieces = Pieces::default();
       renderer.document_table_markdown(item, item, false, &mut pieces)?;
       Ok(pieces.render(&HashMap::new()))
@@ -1107,11 +1125,12 @@ pub(super) async fn item_lines(
 }
 
 /// An item's attachments as its listing shows them, for when it is read on its own: otherwise a note holding a page
-/// shows no sign of it. None for an item without attachments the chat can read.
+/// shows no sign of it. None for an item without attachments the chat can read. `block_links` as for containers.
 pub(super) async fn attached_line(
   db: &Arc<tokio::sync::Mutex<Db>>,
   access: &Access<'_>,
   item_id: &Uid,
+  block_links: bool,
 ) -> Option<String> {
   let (pieces, data_dir, data_item_ids) = {
     let db = db.lock().await;
@@ -1131,7 +1150,7 @@ pub(super) async fn attached_line(
     (pieces, db.item.data_dir().to_owned(), renderer.data_item_ids)
   };
   let counts = data_fragment_counts(&data_dir, access.user_id, &data_item_ids).await;
-  Some(pieces.render(&counts))
+  Some(if block_links { pieces.render_with_links(&counts) } else { pieces.render(&counts) })
 }
 
 fn link_url(item: &Item) -> String {
@@ -1743,6 +1762,10 @@ struct Renderer<'a, 'b> {
   /// Whether document blocks carry their links, for fragments to show on request. Off for Markdown and exports, which
   /// never show them, so their byte limit is checked on whole lines of text.
   block_links: bool,
+  /// Whether a link item's own link follows what its target shows. Always for a model: a read gives the target's link,
+  /// so without its own the link item couldn't be named, and moving or trashing the target's link would move or trash
+  /// the target itself. Off for Markdown and exports, which are for people.
+  link_item_links: bool,
 }
 
 /// The images and files a page export refers to, in the order first referred to.
@@ -1770,12 +1793,24 @@ impl<'a, 'b> Renderer<'a, 'b> {
       rows: Vec::new(),
       export: None,
       block_links: true,
+      link_item_links: true,
     }
   }
 
-  fn block_link(&self, pieces: &mut Pieces, item_id: &Uid, kind: Option<&'static str>, place: LinkPlace) {
-    if self.block_links {
-      pieces.0.push(Piece::BlockLink(BlockLink { item_id: item_id.clone(), kind, place }));
+  /// A block's own link, at `place`, given only on request. A link item's is given always instead, as `[↗ link]`
+  /// (see `link_item_links`): one link per block either way.
+  fn block_link(&self, pieces: &mut Pieces, placement: &Item, kind: Option<&'static str>, place: LinkPlace) {
+    if placement.item_type == ItemType::Link && self.link_item_links {
+      pieces.text(&BlockLink { item_id: placement.id.clone(), kind: Some("link"), place }.text());
+    } else if self.block_links {
+      pieces.0.push(Piece::BlockLink(BlockLink { item_id: placement.id.clone(), kind, place }));
+    }
+  }
+
+  /// A link item's own link, after what its target shows on the line: ` [↗ link](infumap://…)`.
+  fn link_item_link(&self, pieces: &mut Pieces, placement: &Item) {
+    if placement.item_type == ItemType::Link && self.link_item_links {
+      pieces.text(&BlockLink { item_id: placement.id.clone(), kind: Some("link"), place: LinkPlace::EndOfLine }.text());
     }
   }
 
@@ -1919,7 +1954,10 @@ impl<'a, 'b> Renderer<'a, 'b> {
     let content = self.access.content(self.db, row);
     self.visit(row)?;
     match content {
-      None => row_pieces.text("(unavailable link)"),
+      None => {
+        row_pieces.text("(unavailable link)");
+        self.link_item_link(&mut row_pieces, row);
+      }
       Some(content) => {
         if content.item_type == ItemType::Note {
           let (label, link_urls) = plain_label(content.title.as_deref().unwrap_or(""));
@@ -1934,6 +1972,7 @@ impl<'a, 'b> Renderer<'a, 'b> {
         } else {
           self.label(content, &mut row_pieces)?;
         }
+        self.link_item_link(&mut row_pieces, row);
         let mut cells = Vec::new();
         for attachment in self.attachments(content)? {
           cells.push(self.cell(attachment)?);
@@ -1952,7 +1991,8 @@ impl<'a, 'b> Renderer<'a, 'b> {
     Ok(())
   }
 
-  /// A table cell or attachment on one line. Empty for placeholders and attachments the chat cannot read.
+  /// A table cell or attachment on one line. Empty for placeholders and attachments the chat cannot read. One shown
+  /// as text, with no link of its own (a note, a rating, a divider), gets its block link, so it can be named.
   fn cell(&mut self, attachment: &'a Item) -> InfuResult<Pieces> {
     let mut pieces = Pieces::default();
     if !self.access.can_read(self.db, attachment) || attachment.item_type == ItemType::Placeholder {
@@ -1961,7 +2001,10 @@ impl<'a, 'b> Renderer<'a, 'b> {
     let content = self.access.content(self.db, attachment);
     self.visit(attachment)?;
     match content {
-      None => pieces.text("(unavailable link)"),
+      None => {
+        pieces.text("(unavailable link)");
+        self.link_item_link(&mut pieces, attachment);
+      }
       Some(content) if content.item_type == ItemType::Note => {
         let text = note_markdown(content.title.as_deref().unwrap_or(""), note_urls(content));
         let (text, truncated) = excerpt(&single_line(&text), CELL_MAX_CHARS);
@@ -1970,8 +2013,19 @@ impl<'a, 'b> Renderer<'a, 'b> {
           self.untold(content);
           pieces.text(&format!("… [more]({})", link_url(content)));
         }
+        // A cut note's [more] is its link already.
+        if !truncated || attachment.item_type == ItemType::Link {
+          self.block_link(&mut pieces, attachment, None, LinkPlace::EndOfLine);
+        }
       }
-      Some(content) => self.label(content, &mut pieces)?,
+      Some(content) if matches!(content.item_type, ItemType::Rating | ItemType::Divider) => {
+        self.label(content, &mut pieces)?;
+        self.block_link(&mut pieces, attachment, None, LinkPlace::EndOfLine);
+      }
+      Some(content) => {
+        self.label(content, &mut pieces)?;
+        self.link_item_link(&mut pieces, attachment);
+      }
     }
     Ok(pieces)
   }
@@ -1997,6 +2051,7 @@ impl<'a, 'b> Renderer<'a, 'b> {
     pieces.text(&format!("{indent}- {prefix}"));
     let Some(content) = content else {
       pieces.text("(unavailable link)");
+      self.link_item_link(pieces, placement);
       return Ok(());
     };
     match content.item_type {
@@ -2023,6 +2078,7 @@ impl<'a, 'b> Renderer<'a, 'b> {
       }
       _ => self.label(content, pieces)?,
     }
+    self.link_item_link(pieces, placement);
     let mut attached = Vec::new();
     for attachment in self.attachments(content)? {
       let cell = self.cell(attachment)?;
@@ -2079,6 +2135,7 @@ impl<'a, 'b> Renderer<'a, 'b> {
     self.visit(placement)?;
     let Some(content) = content else {
       pieces.text("(unavailable link)");
+      self.link_item_link(pieces, placement);
       return Ok(());
     };
     if !matches!(content.item_type, ItemType::Note | ItemType::Composite) {
@@ -2092,14 +2149,14 @@ impl<'a, 'b> Renderer<'a, 'b> {
           line.starts_with("```") || line.starts_with("~~~")
         });
         pieces.text(&markdown);
-        self.block_link(pieces, &placement.id, None, if fenced { LinkPlace::NextLine } else { LinkPlace::EndOfLine });
+        self.block_link(pieces, placement, None, if fenced { LinkPlace::NextLine } else { LinkPlace::EndOfLine });
       }
       ItemType::Divider => {
         pieces.text("---");
-        self.block_link(pieces, &placement.id, None, LinkPlace::NextLine);
+        self.block_link(pieces, placement, None, LinkPlace::NextLine);
       }
       ItemType::Composite if self.active.insert(content.id.clone()) => {
-        self.block_link(pieces, &placement.id, Some("composite"), LinkPlace::LineBefore);
+        self.block_link(pieces, placement, Some("composite"), LinkPlace::LineBefore);
         for (index, member) in self.children(content)?.into_iter().enumerate() {
           if index > 0 {
             pieces.text("\n\n");
@@ -2114,7 +2171,7 @@ impl<'a, 'b> Renderer<'a, 'b> {
       ItemType::Table => self.document_table_markdown(placement, content, true, pieces)?,
       _ => {
         self.label(content, pieces)?;
-        self.block_link(pieces, &placement.id, None, LinkPlace::EndOfLine);
+        self.block_link(pieces, placement, None, LinkPlace::EndOfLine);
       }
     }
     // An export carries what the page shows, and attachments show on their items. A table's are not here: its rows'
@@ -2157,10 +2214,10 @@ impl<'a, 'b> Renderer<'a, 'b> {
     let shows_title = !TableFlags::from_bits_truncate(table.flags.unwrap_or(0)).contains(TableFlags::HideTitle);
     if let Some(table_title) = table_title.filter(|_| title && shows_title) {
       pieces.text(&format!("**{table_title}**"));
-      self.block_link(pieces, &placement.id, Some("table"), LinkPlace::EndOfLine);
+      self.block_link(pieces, placement, Some("table"), LinkPlace::EndOfLine);
       pieces.text("\n\n");
     } else {
-      self.block_link(pieces, &placement.id, Some("table"), LinkPlace::LineBefore);
+      self.block_link(pieces, placement, Some("table"), LinkPlace::LineBefore);
     }
     let markdown_row = |cells: Vec<String>| format!("| {} |", cells.join(" | "));
     let header = format!(
@@ -2181,19 +2238,25 @@ impl<'a, 'b> Renderer<'a, 'b> {
     pieces.0.push(Piece::TableRowsStart { header, table_id: placement.id.clone() });
     for row in self.children(table)? {
       self.visit(row)?;
-      let mut cells = vec![self.document_table_cell(row)];
+      // A row's link goes in its first cell, which is the row item.
+      pieces.text(&format!("\n| {}", self.document_table_cell(row)));
+      self.block_link(pieces, row, None, LinkPlace::EndOfLine);
+      let mut cell_count = 1;
       if let Some(content) = self.access.content(self.db, row) {
         for cell in self.attachments(content)?.into_iter().take(columns.len() - 1) {
           self.visit(cell)?;
-          cells.push(self.document_table_cell(cell));
+          let text = self.document_table_cell(cell);
+          pieces.text(&format!(" | {text}"));
+          // A note is shown as its text, with no link of its own; anything else is shown as its link, which is its
+          // own unless it is shown through a link item.
+          let note = self.access.content(self.db, cell).is_some_and(|content| content.item_type == ItemType::Note);
+          if !text.is_empty() && (note || cell.item_type == ItemType::Link) {
+            self.block_link(pieces, cell, None, LinkPlace::EndOfLine);
+          }
+          cell_count += 1;
         }
       }
-      cells.resize(columns.len(), String::new());
-      // A row's link goes in its first cell, which is the row item.
-      let rest = cells.split_off(1);
-      pieces.text(&format!("\n| {}", cells[0]));
-      self.block_link(pieces, &row.id, None, LinkPlace::EndOfLine);
-      pieces.text(&rest.iter().map(|cell| format!(" | {cell}")).collect::<String>());
+      pieces.text(&" | ".repeat(columns.len().saturating_sub(cell_count)));
       pieces.text(" |");
       if let Some(Piece::Text(text)) = pieces.0.last() {
         self.check_document_bytes(text.len())?;
@@ -3044,15 +3107,17 @@ mod tests {
     let second = t.note(&composite, "Second", RelationshipToParent::Child).await;
     let prices = t.table(&document, "Prices", &["Item", "Cost"]).await;
     let tea = t.note(&prices, "Tea", RelationshipToParent::Child).await;
-    t.note(&tea, "3", RelationshipToParent::Attachment).await;
+    let tea_cost = t.note(&tea, "3", RelationshipToParent::Attachment).await;
     let log = t.table(&document, "Log", &["When", "What"]).await;
     let mut item = t.db.item.get(&log).unwrap().clone();
     item.flags = Some(TableFlags::HideTitle.bits());
     t.db.item.update(&item).await.unwrap();
     let mut rows = Vec::new();
+    let mut entries = Vec::new();
     for index in 0..150 {
       let row = t.note(&log, &format!("2026-01-{:02} {index:03}", index % 28 + 1), RelationshipToParent::Child).await;
-      t.note(&row, "an entry long enough to need a few fragments", RelationshipToParent::Attachment).await;
+      entries
+        .push(t.note(&row, "an entry long enough to need a few fragments", RelationshipToParent::Attachment).await);
       rows.push(row);
     }
 
@@ -3065,28 +3130,32 @@ mod tests {
     assert!(
       body(&linked[0].text).starts_with(&format!(
         "Intro {}\n\n```\nlet x = 1;\n```\n{}\n\n---\n{}\n\n[↗ composite](infumap://{composite})\nFirst {}\n\n\
-         Second {}\n\n**Prices** [↗ table](infumap://{prices})\n\n| Item | Cost |\n| --- | --- |\n| Tea {} | 3 |",
+         Second {}\n\n**Prices** [↗ table](infumap://{prices})\n\n| Item | Cost |\n| --- | --- |\n| Tea {} | 3 {} |",
         link(&intro),
         link(&code),
         link(&divider),
         link(&first),
         link(&second),
         link(&tea),
+        link(&tea_cost),
       )),
       "{}",
       linked[0].text
     );
     // A hidden title leaves the table's link on a line of its own; a row's is in its first cell.
     let log_start = format!(
-      "[↗ table](infumap://{log})\n| When | What |\n| --- | --- |\n| 2026-01-01 000 {} | an entry",
-      link(&rows[0])
+      "[↗ table](infumap://{log})\n| When | What |\n| --- | --- |\n| 2026-01-01 000 {} | an entry long enough to need a \
+       few fragments {} |",
+      link(&rows[0]),
+      link(&entries[0])
     );
     assert!(body(&linked[1].text).starts_with(&log_start), "{}", linked[1].text);
     for text in &linked[2..] {
       // A fragment starting among a table's rows repeats the table's link with its header.
       assert!(body(&text.text).starts_with(&format!("[↗ table](infumap://{log})\n| When | What |\n")), "{}", text.text);
     }
-    let links = [&intro, &code, &divider, &first, &second, &tea].into_iter().chain(&rows).map(link);
+    let links =
+      [&intro, &code, &divider, &first, &second, &tea, &tea_cost].into_iter().chain(&rows).chain(&entries).map(link);
     let removed = links
       .flat_map(|link| [format!(" {link}"), format!("\n{link}")])
       .chain([&prices, &log, &composite].into_iter().flat_map(|id| {
@@ -3111,6 +3180,99 @@ mod tests {
     let access = Access { user_id: &user_id, scope: None };
     let exported = item_markdown(&t.db, &access, t.db.item.get(&document).unwrap(), 1 << 20, "too large").unwrap();
     assert!(!exported.contains('↗'), "Markdown never has them");
+  }
+
+  #[tokio::test]
+  async fn link_items_carry_their_own_links_wherever_they_are_shown() {
+    let mut t = TestDb::new().await;
+    let home = t.home_id.clone();
+    let target = t.page(&home, "Target").await;
+    let shown = format!("[Target](infumap://{target}) (page, 0 items)");
+    let own = |id: &Uid| format!(" [↗ link](infumap://{id})");
+
+    let list = t.arranged_page(&home, "List", ArrangeAlgorithm::List, "").await;
+    let in_list = t.link(&list, &target).await;
+    assert_eq!(body(&t.texts(&list)[0]), format!("- {shown}{}", own(&in_list)));
+
+    let spatial = t.arranged_page(&home, "Spatial", ArrangeAlgorithm::SpatialStretch, "").await;
+    let on_canvas = t.link(&spatial, &target).await;
+    assert!(t.texts(&spatial)[0].ends_with(&format!("{shown}{}", own(&on_canvas))), "{}", t.texts(&spatial)[0]);
+
+    let table = t.table(&home, "Places", &["Name", "See also"]).await;
+    let row_link = t.link(&table, &target).await;
+    let row = t.note(&table, "Paris", RelationshipToParent::Child).await;
+    let cell_link = t
+      .add(Item::new_link(
+        &row,
+        vec![],
+        Vector { x: 0, y: 0 },
+        GRID_SIZE,
+        GRID_SIZE,
+        RelationshipToParent::Attachment,
+        &target,
+      ))
+      .await;
+    let table_text = t.texts(&table)[0].clone();
+    assert!(table_text.contains(&format!("\n{shown}{}\n", own(&row_link))), "a row: {table_text}");
+    assert!(table_text.contains(&format!(" | {shown}{}", own(&cell_link))), "a cell: {table_text}");
+
+    // In a document page a link block has its own link without block links; with them, it is still the one link.
+    let document = t.arranged_page(&home, "Doc", ArrangeAlgorithm::Document, "").await;
+    t.note(&document, "Intro", RelationshipToParent::Child).await;
+    let in_document = t.link(&document, &target).await;
+    let outline = t.outline(&document);
+    for linked in [false, true] {
+      let text = outline.fragments(&HashMap::new(), linked).fragments[0].text.clone();
+      assert!(text.ends_with(&format!("\n\n{shown}{}", own(&in_document))), "{text}");
+      assert_eq!(text.matches(&in_document.to_string()).count(), 1, "{text}");
+    }
+    let user_id = t.user_id.clone();
+    let access = Access { user_id: &user_id, scope: None };
+    let exported = item_markdown(&t.db, &access, t.db.item.get(&document).unwrap(), 1 << 20, "too large").unwrap();
+    assert!(!exported.contains('↗'), "Markdown is for people: {exported}");
+  }
+
+  #[tokio::test]
+  async fn cells_and_attachments_shown_as_text_get_their_links_on_request() {
+    let mut t = TestDb::new().await;
+    let home = t.home_id.clone();
+    let list = t.arranged_page(&home, "List", ArrangeAlgorithm::List, "").await;
+    let tagged = t.note(&list, "tagged", RelationshipToParent::Child).await;
+    let urgent = t.note(&tagged, "urgent", RelationshipToParent::Attachment).await;
+    let stars = t
+      .non_note(&tagged, "", |item| {
+        item.item_type = ItemType::Rating;
+        item.relationship_to_parent = RelationshipToParent::Attachment;
+        item.title = None;
+        item.rating = Some(3);
+        item.rating_type = Some(infusdk::item::RatingType::Star);
+        item.spatial_width_gr = None;
+        item.flags = None;
+      })
+      .await;
+    let table = t.table(&home, "Inns", &["Name", "Website"]).await;
+    let inn = t.note(&table, "Kyoto Inn", RelationshipToParent::Child).await;
+    let website = t.note(&inn, "kyotoinn.example", RelationshipToParent::Attachment).await;
+    let link = |id: &Uid| format!(" [↗](infumap://{id})");
+
+    let fragment =
+      |t: &TestDb, id: &Uid, linked: bool| t.outline(id).fragments(&HashMap::new(), linked).fragments[0].text.clone();
+    assert!(fragment(&t, &list, false).ends_with("\n  attached: urgent; rating 3"), "{}", fragment(&t, &list, false));
+    let linked = fragment(&t, &list, true);
+    assert!(linked.ends_with(&format!("\n  attached: urgent{}; rating 3{}", link(&urgent), link(&stars))), "{linked}");
+    assert!(fragment(&t, &table, false).ends_with(" | kyotoinn.example"));
+    let linked = fragment(&t, &table, true);
+    assert!(linked.ends_with(&format!(" | kyotoinn.example{}", link(&website))), "{linked}");
+
+    // Read on its own, an item's attachments follow block links too.
+    let user_id = t.user_id.clone();
+    let db = Arc::new(tokio::sync::Mutex::new(t.db));
+    let access = Access { user_id: &user_id, scope: None };
+    assert_eq!(attached_line(&db, &access, &tagged, false).await.unwrap(), "attached: urgent; rating 3");
+    assert_eq!(
+      attached_line(&db, &access, &tagged, true).await.unwrap(),
+      format!("attached: urgent{}; rating 3{}", link(&urgent), link(&stars))
+    );
   }
 
   #[tokio::test]
@@ -3455,7 +3617,7 @@ mod tests {
       t.note_with(&spatial, title, |item| item.spatial_position_gr = Some(Vector { x, y })).await;
     }
     let sorted = t.arranged_page(&home, "Sorted", ArrangeAlgorithm::List, "value[DESC]").await;
-    t.link(&sorted, &new_uid()).await;
+    let broken = t.link(&sorted, &new_uid()).await;
     for title in ["b", "c", "a"] {
       t.note(&sorted, title, RelationshipToParent::Child).await;
     }
@@ -3472,7 +3634,10 @@ mod tests {
     };
     let spatial_text = &t.texts(&spatial)[0];
     assert_eq!(titles(spatial_text)[1..], ["first", "second", "third"], "after the geometry legend");
-    assert_eq!(titles(&t.texts(&sorted)[0]), ["c", "b", "a", "- (unavailable link)"]);
+    let sorted_text = &t.texts(&sorted)[0];
+    assert_eq!(titles(sorted_text), ["c", "b", "a", "↗ link"]);
+    // A link to nothing still has its own link, so it can be moved or trashed.
+    assert!(sorted_text.ends_with(&format!("\n- (unavailable link) [↗ link](infumap://{broken})")), "{sorted_text}");
     let calendar_text = &t.texts(&calendar)[0];
     assert!(calendar_text.lines().next().unwrap().contains("(page, calendar layout) in "));
     assert!(!calendar_text.contains("UTC"), "{calendar_text}");
@@ -3568,7 +3733,7 @@ mod tests {
     let page = t.page(&home, "Page").await;
     let composite = t.composite(&page).await;
     let member = t.note(&composite, "member", RelationshipToParent::Child).await;
-    t.link(&composite, &composite).await;
+    let link = t.link(&composite, &composite).await;
 
     let text = t.texts(&page).join("\n");
     assert_eq!(text.matches("member").count(), 1);
@@ -3576,9 +3741,16 @@ mod tests {
     // Read on its own, a composite is laid out as a document: its notes are their Markdown.
     let read_alone = t.texts(&composite).join("\n");
     assert!(read_alone.contains("\nmember\n\n"), "{read_alone}");
-    assert!(read_alone.ends_with(&format!("[composite](infumap://{composite}) (composite, 2 items, shown above)")));
     assert!(
-      text.contains(&format!("\n  - [composite](infumap://{composite}) (composite, 2 items, shown above)")),
+      read_alone.ends_with(&format!(
+        "[composite](infumap://{composite}) (composite, 2 items, shown above) [↗ link](infumap://{link})"
+      )),
+      "{read_alone}"
+    );
+    assert!(
+      text.contains(&format!(
+        "\n  - [composite](infumap://{composite}) (composite, 2 items, shown above) [↗ link](infumap://{link})"
+      )),
       "{text}"
     );
   }
@@ -3622,9 +3794,9 @@ mod tests {
     );
 
     // A note read on its own shows what is attached to it, as its listing does.
-    let line = attached_line(&db, &access, &plans).await.unwrap();
+    let line = attached_line(&db, &access, &plans, false).await.unwrap();
     assert_eq!(line, format!("attached: [Paris](infumap://{attached}) (page, 1 item)"));
-    assert_eq!(attached_line(&db, &access, &museum).await, None);
+    assert_eq!(attached_line(&db, &access, &museum, false).await, None);
   }
 
   #[tokio::test]
