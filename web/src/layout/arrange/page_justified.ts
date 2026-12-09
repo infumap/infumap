@@ -20,6 +20,7 @@ import { LINE_HEIGHT_PX } from "../../constants";
 import { orderedGroupMoveItems } from "../../input/move_group";
 import { PageFlags } from "../../items/base/flags-item";
 import { ItemFns } from "../../items/base/item-polymorphism";
+import { Item } from "../../items/base/item";
 import { LinkItem, asLinkItem, isLink } from "../../items/link-item";
 import { ArrangeAlgorithm, PageItem, asPageItem, isPage, pageUsesEmbeddedInteractiveMode } from "../../items/page-item";
 import { itemState } from "../../store/ItemState";
@@ -28,12 +29,12 @@ import { cloneBoundingBox, zeroBoundingBoxTopLeft } from "../../util/geometry";
 import { panic } from "../../util/lang";
 import { ItemGeometry } from "../item-geometry";
 import { VesCache } from "../ves-cache";
-import { VeFns, VisualElementFlags, VisualElementPath, VisualElementRelationships, VisualElementSpec } from "../visual-element";
+import { VeFns, VisualElementFlags, VisualElementPath, VisualElementRelationships, VisualElementSpec, MoveSourceOutline } from "../visual-element";
 import { ArrangeItemFlags, arrangeFlagIsRoot, arrangeItemPath, arrangedItemIsInOverlaySelection, getCommonVisualElementFlags, pageContentScale } from "./item";
 import { calcJustifiedBoxSpacingPx, calcJustifiedPagePaddingPx, calcJustifiedTargetRowHeightPx } from "./justified_metrics";
 import { arrangeMovingPile } from "./moving";
 import { arrangeCellPopupPath, arrangeSourceAnchoredPopupPath, shouldArrangeSourceAnchoredPopup } from "./popup";
-import { childIdsSizingPageDuringMove, getMovingTreeItemInParentMaybe } from "./util";
+import { childIdsSizingPageDuringMove, getMovingTreeItemInParentMaybe, withMoveSourceGaps } from "./util";
 import { addLinkTriangleHitboxMaybe } from "../link-triangle";
 import { addAttachCompositeHitboxMaybe, setNaturalAttachmentBlockSizePx } from "./attachments";
 import createJustifiedLayout from "justified-layout";
@@ -64,16 +65,20 @@ export function arrange_justified_page(
   const movingItemsInThisPage = movingItemInThisPage ? orderedGroupMoveItems(movingItemInThisPage) : [];
   const movingIds = new Set(movingItemsInThisPage.map(item => item.id));
 
+  // An item kept a gap for (see withMoveSourceGaps) is null. It may have been carried into another page, but its
+  // size is the same.
   let dims = [];
-  let items = [];
-  for (let i = 0; i < displayItem_pageWithChildren.computed_children.length; ++i) {
-    const item = itemState.get(displayItem_pageWithChildren.computed_children[i])!;
-    if (movingIds.has(item.id)) {
-      continue;
-    }
+  let items: Array<Item | null> = [];
+  const slots = withMoveSourceGaps(
+    displayItem_pageWithChildren.id,
+    displayItem_pageWithChildren.computed_children.filter(id => !movingIds.has(id)),
+    id => id);
+  for (const slot of slots) {
+    const item = itemState.get(slot.item ?? slot.gapId!);
+    if (item == null) { continue; }
     let dimensions = ItemFns.calcSpatialDimensionsBl(item);
     dims.push({ width: dimensions.w, height: dimensions.h });
-    items.push(item);
+    items.push(slot.item == null ? null : item);
   }
 
   const justifyOptions = createJustifyOptions(geometry.boundsPx.w, displayItem_pageWithChildren.justifiedRowAspect);
@@ -126,16 +131,21 @@ export function arrange_justified_page(
   const pageRelationships: VisualElementRelationships = {};
 
   const childrenPaths: Array<VisualElementPath> = [];
+  const moveSourceOutlines: Array<MoveSourceOutline> = [];
 
   for (let i = 0; i < items.length; ++i) {
-    const childItem = items[i];
-    const actualLinkItemMaybe = isLink(childItem) ? asLinkItem(childItem) : null;
     const cellBoundsPx = {
       x: layout.boxes[i].left,
       y: layout.boxes[i].top,
       w: layout.boxes[i].width,
       h: layout.boxes[i].height
     };
+    const childItem = items[i];
+    if (childItem == null) {
+      moveSourceOutlines.push({ boundsPx: cellBoundsPx, listPageRowBand: null });
+      continue;
+    }
+    const actualLinkItemMaybe = isLink(childItem) ? asLinkItem(childItem) : null;
 
     const childItemIsEmbeddedInteractive = isPage(childItem) && pageUsesEmbeddedInteractiveMode(asPageItem(childItem));
     const renderChildrenAsFull = !(flags & ArrangeItemFlags.IsPreview) && (isEmbeddedInteractive || arrangeFlagIsRoot(flags));
@@ -160,6 +170,7 @@ export function arrange_justified_page(
   }
 
   pageRelationships.childrenPaths = childrenPaths;
+  pageSpec.moveSourceOutlines = moveSourceOutlines;
 
   if (flags & ArrangeItemFlags.IsTopRoot) {
     const currentPopupSpec = store.history.currentPopupSpec();

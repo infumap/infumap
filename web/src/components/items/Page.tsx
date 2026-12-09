@@ -700,6 +700,21 @@ export const Page_Desktop: Component<VisualElementProps> = (props: VisualElement
       </Show>;
     },
 
+    /**
+     * Outlines where the items being dragged from this page were (see moveSourceOutlines), in the colours calendar pages
+     * mark the day an item is dragged from. For a list page, band is the band this is drawn in.
+     */
+    renderMoveSourceOutlinesMaybe: (band: ListPageRowBand = "middle") =>
+      <Show when={store.anItemIsMoving.get()}>
+        <For each={props.visualElement.moveSourceOutlines.filter(outline =>
+          outline.listPageRowBand == null || outline.listPageRowBand == band)}>{outline =>
+          <div class="absolute pointer-events-none"
+            style={`left: ${outline.boundsPx.x}px; top: ${outline.boundsPx.y}px; ` +
+              `width: ${outline.boundsPx.w}px; height: ${outline.boundsPx.h}px; ` +
+              `background-color: #f59e0b33; border: 1px solid #f59e0b;`} />
+        }</For>
+      </Show>,
+
     /** For a list page, band is the band this is drawn in. It is drawn there if that is where the item would go. */
     renderMoveOverAnnotationMaybe: (band: ListPageRowBand = "middle") => {
       if (!store.perVe.getMovingItemIsOver(pageFns.vePath())) {

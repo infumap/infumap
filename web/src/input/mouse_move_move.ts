@@ -60,7 +60,7 @@ import { markChildrenLoadAsInitiatedOrComplete } from "../layout/load";
 import { newUid } from "../util/uid";
 import { isDataItem } from "../items/base/data-item";
 import { justifiedInsertionFromDesktopPx } from "../layout/justified-insertion";
-import { gridInsertionIndexFromDesktopPx } from "../layout/grid-insertion";
+import { gridInsertionIndexFromDesktopPx, gridMoveSourceCellIndices } from "../layout/grid-insertion";
 import { stackedInsertionIndexFromDesktopPx } from "../layout/stacked-insertion";
 import { catalogInsertionIndexFromDesktopPx } from "../layout/catalog-display";
 import { GroupMoveItem, calculateMoveToPagePositionGr, moveGroupToChildParentPreservingOffsets, movingHitIgnoreIds, stackedGroupMoveStartPositionsGr } from "./move_group";
@@ -111,6 +111,22 @@ function captureMoveRollbackSnapshot(store: StoreContextModel, activeVisualEleme
     }));
 
   MouseActionState.setMoveRollback(snapshot);
+}
+
+/** See MoveSourceSlots. Taken for the page the item is shown in: for a row of a list page, the list page. */
+function captureMoveSourceSlots(store: StoreContextModel, activeVisualElement: VisualElement) {
+  const parentVe = MouseActionState.readVisualElement(activeVisualElement.parentPath);
+  if (parentVe == null || !isPage(parentVe.displayItem)) {
+    MouseActionState.setMoveSourceSlots(null);
+    return;
+  }
+  const page = asPageItem(parentVe.displayItem);
+  if (page.arrangeAlgorithm == ArrangeAlgorithm.List) {
+    const listRows = PageFns.getListPageVisibleRows(store, page, VeFns.veToPath(parentVe));
+    MouseActionState.setMoveSourceSlots({ pageId: page.id, ids: listRows.map(row => row.treeItemId), listRows });
+  } else {
+    MouseActionState.setMoveSourceSlots({ pageId: page.id, ids: page.computed_children.slice(), listRows: null });
+  }
 }
 
 function movingChildIdFromVe(visualElement: VisualElement): string {
@@ -578,6 +594,7 @@ export function moving_initiate(store: StoreContextModel, activeItem: Positional
     store.overlay.selectedVeids.set([]);
   }
   captureMoveRollbackSnapshot(store, activeVisualElement, activeItem);
+  captureMoveSourceSlots(store, activeVisualElement);
   const parentItem = itemState.get(activeItem.parentId)!;
   // For a selection, the copies or links are moved as a plain group move, in place of the originals.
   const sourceActiveVisualElement = activeVisualElement;
@@ -1463,8 +1480,10 @@ function updatePageMoveOverIndex(
   }
 
   else if (hasValidMoveTarget && asPageItem(inElement).arrangeAlgorithm == ArrangeAlgorithm.Grid) {
-    const numNonMovingChildren = VesCache.render.getNonMovingChildren(VeFns.veToPath(inElementVe))().length;
-    const index = gridInsertionIndexFromDesktopPx(store, inElementVe, numNonMovingChildren, desktopPosPx);
+    // A cell index, which counts the cells kept empty for the items being moved: see gridInsertionIndexFromCellIndex.
+    const numCells = VesCache.render.getNonMovingChildren(VeFns.veToPath(inElementVe))().length +
+      gridMoveSourceCellIndices(inElementVe).length;
+    const index = gridInsertionIndexFromDesktopPx(store, inElementVe, numCells, desktopPosPx);
     store.perVe.setMoveOverIndex(VeFns.veToPath(inElementVe), index);
   }
 

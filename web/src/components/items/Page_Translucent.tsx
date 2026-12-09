@@ -223,6 +223,7 @@ export const Page_Translucent: Component<PageVisualElementProps> = (props: PageV
           <For each={childVes()}>{childVe =>
             <VisualElement_LineItem visualElement={childVe.get()} />
           }</For>
+          {pageFns().renderMoveSourceOutlinesMaybe(band)}
           {pageFns().renderMoveOverAnnotationMaybe(band)}
         </div>;
       const commonStyle = () =>
@@ -346,6 +347,7 @@ export const Page_Translucent: Component<PageVisualElementProps> = (props: PageV
           {pageFns().renderGridLinesMaybe()}
           {pageFns().renderCatalogResultHoverMaybe()}
           {pageFns().renderCatalogMetadataMaybe(false)}
+          {pageFns().renderMoveSourceOutlinesMaybe()}
           {pageFns().renderMoveOverAnnotationMaybe()}
         </div>
       </div>

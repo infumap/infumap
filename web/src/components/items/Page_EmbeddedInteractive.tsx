@@ -362,6 +362,7 @@ export const Page_EmbeddedInteractive: Component<PageVisualElementProps> = (prop
         <For each={childVes()}>{childVe =>
           <VisualElement_LineItem visualElement={childVe.get()} />
         }</For>
+        {pageFns().renderMoveSourceOutlinesMaybe(band)}
         {pageFns().renderMoveOverAnnotationMaybe(band)}
       </div>;
 
@@ -460,6 +461,7 @@ export const Page_EmbeddedInteractive: Component<PageVisualElementProps> = (prop
         {pageFns().renderGridLinesMaybe()}
         {pageFns().renderCatalogResultHoverMaybe()}
         {pageFns().renderCatalogMetadataMaybe()}
+        {pageFns().renderMoveSourceOutlinesMaybe()}
         {pageFns().renderMoveOverAnnotationMaybe()}
       </div>
       {renderSelectedRootMaybe()}

@@ -21,7 +21,7 @@ import { compareBoundingBox, compareDimensions } from "../../util/geometry";
 import { panic } from "../../util/lang";
 import { Uid } from "../../util/uid";
 import { HitboxFns } from "../hitbox";
-import { AttachmentsOverflowMarker, NONE_VISUAL_ELEMENT, VisualElement, VisualElementSpec } from "../visual-element";
+import { AttachmentsOverflowMarker, MoveSourceOutline, NONE_VISUAL_ELEMENT, VisualElement, VisualElementSpec } from "../visual-element";
 
 export function prepareVisualElementSpec(spec: VisualElementSpec): VisualElementSpec {
   if (spec.displayItemFingerprint) {
@@ -54,6 +54,7 @@ export function cloneVisualElementSnapshot(ve: VisualElement): VisualElement {
       days: monthLayout.days.map(dayLayout => ({ ...dayLayout })),
     })),
     calendarMiniDayLayouts: (ve.calendarMiniDayLayouts ?? []).map(dayLayout => ({ ...dayLayout })),
+    moveSourceOutlines: (ve.moveSourceOutlines ?? []).map(outline => ({ ...outline, boundsPx: { ...outline.boundsPx } })),
     calendarRangeLayouts: (ve.calendarRangeLayouts ?? []).map(rangeLayout => ({
       ...rangeLayout,
       segments: rangeLayout.segments.map(segment => ({ ...segment, boundsPx: { ...segment.boundsPx } })),
@@ -151,6 +152,17 @@ function calendarRangeLayoutsEqual(
   return true;
 }
 
+function moveSourceOutlinesEqual(a: Array<MoveSourceOutline> | undefined, b: Array<MoveSourceOutline> | undefined): boolean {
+  const aOutlines = a ?? [];
+  const bOutlines = b ?? [];
+  if (aOutlines.length !== bOutlines.length) { return false; }
+  for (let i = 0; i < aOutlines.length; ++i) {
+    if (aOutlines[i].listPageRowBand !== bOutlines[i].listPageRowBand) { return false; }
+    if (compareBoundingBox(aOutlines[i].boundsPx, bOutlines[i].boundsPx) !== 0) { return false; }
+  }
+  return true;
+}
+
 function attachmentsOverflowMarkersEqual(a: AttachmentsOverflowMarker | null, b: AttachmentsOverflowMarker | null): boolean {
   if (a == null || b == null) { return a == b; }
   return a.rightX === b.rightX && a.centerY === b.centerY && a.blockSizePx === b.blockSizePx;
@@ -191,6 +203,7 @@ export function visualElementMatchesPreparedSpec(preparedSpec: VisualElementSpec
   if (!calendarMonthLayoutsEqual(existingVe.calendarMonthLayouts, specValueOrDefault(preparedSpec.calendarMonthLayouts, NONE_VISUAL_ELEMENT.calendarMonthLayouts))) { return false; }
   if (!calendarMiniDayLayoutsEqual(existingVe.calendarMiniDayLayouts, specValueOrDefault(preparedSpec.calendarMiniDayLayouts, NONE_VISUAL_ELEMENT.calendarMiniDayLayouts))) { return false; }
   if (!calendarRangeLayoutsEqual(existingVe.calendarRangeLayouts, specValueOrDefault(preparedSpec.calendarRangeLayouts, NONE_VISUAL_ELEMENT.calendarRangeLayouts))) { return false; }
+  if (!moveSourceOutlinesEqual(existingVe.moveSourceOutlines, specValueOrDefault(preparedSpec.moveSourceOutlines, NONE_VISUAL_ELEMENT.moveSourceOutlines))) { return false; }
   if ((existingVe.parentPath ?? null) !== (specValueOrDefault(preparedSpec.parentPath, NONE_VISUAL_ELEMENT.parentPath) ?? null)) { return false; }
   if ((existingVe.evaluatedTitle ?? null) !== (specValueOrDefault(preparedSpec.evaluatedTitle, NONE_VISUAL_ELEMENT.evaluatedTitle) ?? null)) { return false; }
   if ((existingVe.listItemNumber ?? null) !== (specValueOrDefault(preparedSpec.listItemNumber, NONE_VISUAL_ELEMENT.listItemNumber) ?? null)) { return false; }

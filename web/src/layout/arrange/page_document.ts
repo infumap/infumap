@@ -38,14 +38,14 @@ import { ItemGeometry } from "../item-geometry";
 import { assignFlowListItemNumbers } from "../list-numbering";
 import { initiateLoadChildItemsMaybe } from "../load";
 import { VesCache } from "../ves-cache";
-import { VeFns, VisualElementFlags, VisualElementPath, VisualElementRelationships, VisualElementSpec } from "../visual-element";
+import { VeFns, VisualElementFlags, VisualElementPath, VisualElementRelationships, VisualElementSpec, MoveSourceOutline } from "../visual-element";
 import { ArrangeItemFlags, arrangeFlagIsRoot, arrangeItemNoChildrenPath, arrangeItemPath, arrangedItemIsInOverlaySelection, getCommonVisualElementFlags } from "./item";
 import { arrangeMovingPile } from "./moving";
 import { arrangeCellPopupPath, arrangeSourceAnchoredPopupPath, shouldArrangeSourceAnchoredPopup } from "./popup";
 import { arrangeTable } from "./table";
 import { arrangeComposite } from "./composite";
 import { setNaturalAttachmentBlockSizePx } from "./attachments";
-import { addContiguousStackedGapHitboxes, addContiguousStackedRowMarginHitboxes, getMovingTreeItemInParentMaybe, getVePropertiesForItem, previewChildIsDetailed } from "./util";
+import { addContiguousStackedGapHitboxes, addContiguousStackedRowMarginHitboxes, getMovingTreeItemInParentMaybe, getVePropertiesForItem, moveSourceGapIds, previewChildIsDetailed, withMoveSourceGaps } from "./util";
 import { queryChatCompositeActivityLayoutPx } from "../../items/query-chat-activity-ui";
 import { isLinkInTrash } from "../../items/trash-link";
 
@@ -113,15 +113,18 @@ export function arrange_document_page(
     actualLinkItemMaybe: LinkItem | null,
     displayWidthBl: number,
     childItemIsEmbeddedInteractive: boolean,
+    // Where an item being moved was, kept empty: see withMoveSourceGaps.
+    isMoveSourceGap: boolean,
   }> = [];
 
   let topPx = PAGE_DOCUMENT_TOP_MARGIN_PX * scale;
-  for (let idx = 0; idx < displayItem_pageWithChildren.computed_children.length; ++idx) {
-    const childId = displayItem_pageWithChildren.computed_children[idx];
-    const childItem = itemState.get(childId)!;
-    if (movingIds.has(childItem.id)) {
-      continue;
-    }
+  const slots = withMoveSourceGaps(
+    displayItem_pageWithChildren.id,
+    displayItem_pageWithChildren.computed_children.filter(id => !movingIds.has(id)),
+    id => id);
+  for (const slot of slots) {
+    const childItem = itemState.get(slot.item ?? slot.gapId!);
+    if (childItem == null) { continue; }
     const actualLinkItemMaybe = isLink(childItem) ? asLinkItem(childItem) : null;
 
     const { displayItem: displayItem_childItem, linkItemMaybe: linkItemMaybe_childItem } = getVePropertiesForItem(store, childItem);
@@ -135,6 +138,7 @@ export function arrange_document_page(
       actualLinkItemMaybe,
       displayWidthBl,
       childItemIsEmbeddedInteractive: isPage(childItem) && pageUsesEmbeddedInteractiveMode(asPageItem(childItem)),
+      isMoveSourceGap: slot.item == null,
     });
   }
 
@@ -146,6 +150,13 @@ export function arrange_document_page(
   }
 
   let displayIdx = 0;
+  const moveSourceOutlines: Array<MoveSourceOutline> = [];
+  const advancePastChild = (idx: number, heightPx: number) => {
+    topPx += heightPx;
+    if (idx < documentChildren.length - 1) {
+      topPx += documentGapBetweenBl(documentChildren[idx].displayItem, documentChildren[idx + 1].displayItem) * blockSizePx.h;
+    }
+  };
   for (let idx = 0; idx < documentChildren.length; ++idx) {
     const child = documentChildren[idx];
     const geometry = calcDocumentChildGeometry(
@@ -158,6 +169,11 @@ export function arrange_document_page(
       leftMarginBl,
       topPx,
       store.smallScreenMode() && !isPrintRoot);
+    if (child.isMoveSourceGap) {
+      moveSourceOutlines.push({ boundsPx: geometry.boundsPx, listPageRowBand: null });
+      advancePastChild(idx, geometry.boundsPx.h);
+      continue;
+    }
     if (isPage(child.displayItem) || isImage(child.displayItem)) {
       geometry.hitboxes.push(HitboxFns.create(HitboxFlags.Move, zeroBoundingBoxTopLeft(geometry.boundsPx)));
     }
@@ -183,10 +199,7 @@ export function arrange_document_page(
       childItemIsEmbeddedInteractive: child.childItemIsEmbeddedInteractive,
     });
 
-    topPx += geometry.boundsPx.h;
-    if (idx < documentChildren.length - 1) {
-      topPx += documentGapBetweenBl(child.displayItem, documentChildren[idx + 1].displayItem) * blockSizePx.h;
-    }
+    advancePastChild(idx, geometry.boundsPx.h);
   }
 
   assignFlowListItemNumbers(childArrangeData.map(child => ({
@@ -231,8 +244,12 @@ export function arrange_document_page(
       (parentIsPopup ? ArrangeItemFlags.ParentIsPopup : ArrangeItemFlags.None)));
   }
 
-  const movingItemsReservedHeightPx = movingItemsInThisPage.reduce((heightPx, item) =>
-    heightPx + calcMovingItemReservedHeightPx(store, item, displayItem_pageWithChildren.docWidthBl, blockSizePx), 0);
+  // Those moving from this page already have their gaps.
+  const gapIds = moveSourceGapIds(displayItem_pageWithChildren.id);
+  const movingItemsReservedHeightPx = movingItemsInThisPage
+    .filter(item => !gapIds.has(item.id))
+    .reduce((heightPx, item) =>
+      heightPx + calcMovingItemReservedHeightPx(store, item, displayItem_pageWithChildren.docWidthBl, blockSizePx), 0);
   const childAreaBoundsPx = zeroBoundingBoxTopLeft(cloneBoundingBox(geometry.boundsPx)!);
   childAreaBoundsPx.w = documentWidthPx;
   childAreaBoundsPx.h = topPx + movingItemsReservedHeightPx + PAGE_DOCUMENT_BOTTOM_PADDING_PX;
@@ -271,6 +288,7 @@ export function arrange_document_page(
     viewportBoundsPx: geometry.viewportBoundsPx!,
     hitboxes: geometry.hitboxes,
     childAreaBoundsPx,
+    moveSourceOutlines,
     parentPath,
   };
 

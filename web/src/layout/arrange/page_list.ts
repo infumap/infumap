@@ -44,10 +44,10 @@ import { ItemGeometry } from "../item-geometry";
 import { initiateLoadChildItemsMaybe } from "../load";
 import { RelationshipToParent } from "../relationship-to-parent";
 import { VesCache } from "../ves-cache";
-import { isEmptyVeid, VeFns, Veid, VisualElementFlags, VisualElementPath, VisualElementRelationships, VisualElementSpec, type ListPageRowBand } from "../visual-element";
+import { isEmptyVeid, VeFns, Veid, VisualElementFlags, VisualElementPath, VisualElementRelationships, VisualElementSpec, type ListPageRowBand, type MoveSourceOutline } from "../visual-element";
 import { ArrangeItemFlags, arrangeFlagIsRoot, arrangeItem, arrangeItemNoChildren, arrangeItemPath, arrangedItemIsInOverlaySelection, getCommonVisualElementFlags, pageIsPreview } from "./item";
 import { arrangeCellPopupPath, arrangeSourceAnchoredPopupPath, shouldArrangeSourceAnchoredPopup } from "./popup";
-import { getMovingTreeItemInParentMaybe, getVePropertiesForItem, previewChildIsDetailed, scaleGeometry } from "./util";
+import { getMovingTreeItemInParentMaybe, getVePropertiesForItem, previewChildIsDetailed, scaleGeometry, withMoveSourceGaps } from "./util";
 import { isImage } from "../../items/image-item";
 import { isRating, RatingFns } from "../../items/rating-item";
 import { DividerFns, isDivider } from "../../items/divider-item";
@@ -261,6 +261,7 @@ export function arrange_list_page(
 
   let listChildPaths: Array<VisualElementPath> = [];
   let arrangedRows: Array<ListPageArrangedRow> = [];
+  const moveSourceOutlines: Array<MoveSourceOutline> = [];
   let topPinnedHeightPx = 0;
   let bottomPinnedHeightPx = 0;
   let topPinnedContentHeightPx = 0;
@@ -274,8 +275,32 @@ export function arrange_list_page(
     };
     const hiddenBranchIds = new Set<string>();
 
-    for (let idx = 0; idx < visibleRows.length; ++idx) {
-      const row = visibleRows[idx];
+    const rowIsMoving = (row: ListPageVisibleRow) => movingItemInThisPage != null &&
+      (movingIds.has(row.treeItemId) ||
+        row.displayItem.id == movingItemInThisPage.id ||
+        row.ancestorIds.some(id => movingIds.has(id)));
+    const slots = withMoveSourceGaps(
+      displayItem_pageWithChildren.id,
+      visibleRows.map((row, idx) => ({ row, idx })).filter(({ row }) => !rowIsMoving(row)),
+      ({ row }) => row.treeItemId);
+
+    for (const slot of slots) {
+      if (slot.item == null) {
+        // The row of an item being moved, kept empty as it was when the move started.
+        const startRow = MouseActionState.getMoveSourceSlots()?.listRows?.find(row => row.treeItemId == slot.gapId);
+        const gapItem = itemState.get(slot.gapId);
+        if (startRow == null || gapItem == null) { continue; }
+        const band = listPageRowBandForVisibleRow(startRow);
+        const blockSizePx = { w: LINE_HEIGHT_PX * listScale, h: LINE_HEIGHT_PX * listScale };
+        const indentBl = Math.min(startRow.depth, Math.max(0, renderedListWidthBl - 1));
+        const geometry = ItemFns.calcGeometry_ListItem(
+          getVePropertiesForItem(store, gapItem).displayItem, blockSizePx, rowCounts[band], indentBl,
+          Math.max(1, renderedListWidthBl - indentBl), insidePopup, false, false, false);
+        rowCounts[band] += 1;
+        moveSourceOutlines.push({ boundsPx: geometry.boundsPx, listPageRowBand: band });
+        continue;
+      }
+      const { row, idx } = slot.item;
       if (row.ancestorIds.some(id => hiddenBranchIds.has(id))) {
         continue;
       }
@@ -291,13 +316,6 @@ export function arrange_list_page(
       const { displayItem, linkItemMaybe } = getVePropertiesForItem(store, childItem);
       const childVeid = VeFns.veidFromItems(displayItem, linkItemMaybe);
       const childPath = VeFns.addVeidToPath(childVeid, pageWithChildrenVePath);
-
-      if (movingItemInThisPage &&
-        (movingIds.has(row.treeItemId) ||
-          row.displayItem.id == movingItemInThisPage.id ||
-          row.ancestorIds.some(id => movingIds.has(id)))) {
-        continue;
-      }
 
       const trashLink = linkItemMaybe && isLinkInTrash(linkItemMaybe, store.user.getUserMaybe()?.trashPageId);
       const expandable = !trashLink && isContainer(displayItem) && itemCanExpandInLineItem(displayItem);
@@ -394,6 +412,7 @@ export function arrange_list_page(
     listPagePinnedBottomContentHeightPx: bottomPinnedContentHeightPx,
     blockSizePx,
     hitboxes,
+    moveSourceOutlines,
     parentPath,
   };
 

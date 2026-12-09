@@ -162,6 +162,15 @@ export function isVeTranslucentPage(ve: Pick<VisualElement, "displayItem" | "fla
 
 export type ListPageRowBand = "top" | "middle" | "bottom";
 
+/**
+ * Where an item being dragged was in its page (see VisualElement.moveSourceOutlines): relative to the page's child
+ * area, or for a row of a list page, to the child area of its band.
+ */
+export interface MoveSourceOutline {
+  boundsPx: BoundingBox,
+  listPageRowBand: ListPageRowBand | null,
+}
+
 /** The veid the scroll position of page pageVe (for a list page, of its list) is kept under. */
 export function pageScrollVeid(store: StoreContextModel, pageVe: VisualElement): Veid {
   return pageVe.flags & VisualElementFlags.Popup
@@ -403,6 +412,12 @@ export interface VisualElement {
   calendarMiniDayLayouts: Array<CalendarMiniDayLayout>,
   calendarRangeLayouts: Array<CalendarRangeLayout>,
 
+  /**
+   * While items are dragged from this page, the slots they were in, which are outlined. Pages that lay out their
+   * children in order keep these slots empty until the drop.
+   */
+  moveSourceOutlines: Array<MoveSourceOutline>,
+
   parentPath: VisualElementPath | null,
 
   evaluatedTitle: string | null,
@@ -533,6 +548,7 @@ export const NONE_VISUAL_ELEMENT: VisualElement = {
   calendarMonthLayouts: [],
   calendarMiniDayLayouts: [],
   calendarRangeLayouts: [],
+  moveSourceOutlines: [],
 
   parentPath: null,
   evaluatedTitle: null,
@@ -585,6 +601,7 @@ export interface VisualElementSpec {
   calendarMonthLayouts?: Array<CalendarMonthLayout>,
   calendarMiniDayLayouts?: Array<CalendarMiniDayLayout>,
   calendarRangeLayouts?: Array<CalendarRangeLayout>,
+  moveSourceOutlines?: Array<MoveSourceOutline>,
   parentPath?: VisualElementPath,
   evaluatedTitle?: string | null,
   listItemNumber?: number | null,
@@ -657,6 +674,7 @@ export const VeFns = {
       calendarMonthLayouts: [],
       calendarMiniDayLayouts: [],
       calendarRangeLayouts: [],
+      moveSourceOutlines: [],
 
       parentPath: null,
       evaluatedTitle: null,
@@ -711,6 +729,7 @@ export const VeFns = {
     ve.calendarMonthLayouts = [];
     ve.calendarMiniDayLayouts = [];
     ve.calendarRangeLayouts = [];
+    ve.moveSourceOutlines = [];
 
     ve.parentPath = null;
     ve.evaluatedTitle = null;
@@ -1361,6 +1380,7 @@ function overrideVeFields(result: VisualElement, override: VisualElementSpec) {
   if (typeof (override.calendarMonthLayouts) != 'undefined') { result.calendarMonthLayouts = override.calendarMonthLayouts; }
   if (typeof (override.calendarMiniDayLayouts) != 'undefined') { result.calendarMiniDayLayouts = override.calendarMiniDayLayouts; }
   if (typeof (override.calendarRangeLayouts) != 'undefined') { result.calendarRangeLayouts = override.calendarRangeLayouts; }
+  if (typeof (override.moveSourceOutlines) != 'undefined') { result.moveSourceOutlines = override.moveSourceOutlines; }
   if (typeof (override.parentPath) != 'undefined') { result.parentPath = override.parentPath; }
   if (typeof (override.evaluatedTitle) != 'undefined') { result.evaluatedTitle = override.evaluatedTitle; }
   if (typeof (override.listItemNumber) != 'undefined') { result.listItemNumber = override.listItemNumber; }

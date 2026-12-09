@@ -32,6 +32,7 @@ import { Item } from "../items/base/item";
 import { HitInfo, HitInfoFns } from "./hit";
 import type { CalendarMonthResize } from "../util/calendar-layout";
 import type { TextItem } from "../items/text-item";
+import type { ListPageVisibleRow } from "../items/page-item";
 
 
 // ### MouseAction State
@@ -73,6 +74,18 @@ export interface MoveRollbackSnapshotEntry {
   groupId: string | null,
   pinnedTo: PinnedTo | null,
   rollbackFlags?: number | null,
+}
+
+/**
+ * The order of the slots of the page an item was dragged from, when the drag started: its children, or for a list page
+ * its rows. Pages that lay out their children in order keep the slots of the moving items empty while they are dragged
+ * (see moveSourceGapIds), and need the order to put back the slots of items that have left the page.
+ */
+export interface MoveSourceSlots {
+  pageId: string,
+  ids: Array<string>,
+  /** For a list page, its rows, of which ids are the treeItemIds. */
+  listRows: Array<ListPageVisibleRow> | null,
 }
 
 export interface TextDocumentMaterializeMoveState {
@@ -148,6 +161,8 @@ export interface MouseActionStateType {
   hitEmbeddedInteractive: boolean,
 
   groupMoveItems?: Array<{ veid: { itemId: string, linkIdMaybe: string | null }, startPosGr: { x: number, y: number }, parentId: string }>,
+
+  moveSourceSlots?: MoveSourceSlots | null,
 
   groupResizeItems?: Array<GroupResizeItem>,
 
@@ -647,6 +662,15 @@ export let MouseActionState = {
   setMoveRollback: (moveRollback: Array<MoveRollbackSnapshotEntry> | null): void => {
     if (mouseActionState == null) { return; }
     mouseActionState.moveRollback = moveRollback;
+  },
+
+  getMoveSourceSlots: (): MoveSourceSlots | null => {
+    return mouseActionState?.moveSourceSlots ?? null;
+  },
+
+  setMoveSourceSlots: (moveSourceSlots: MoveSourceSlots | null): void => {
+    if (mouseActionState == null) { return; }
+    mouseActionState.moveSourceSlots = moveSourceSlots;
   },
 
   getTextDocumentMaterializeMove: (): TextDocumentMaterializeMoveState | null => {

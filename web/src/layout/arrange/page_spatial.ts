@@ -29,10 +29,11 @@ import { BoundingBox, cloneBoundingBox, zeroBoundingBoxTopLeft } from "../../uti
 import { HitboxFlags, HitboxFns } from "../hitbox";
 import { ItemGeometry } from "../item-geometry";
 import { VesCache } from "../ves-cache";
-import { VeFns, VisualElementFlags, VisualElementPath, VisualElementRelationships, VisualElementSpec } from "../visual-element";
+import { VeFns, VisualElementFlags, VisualElementPath, VisualElementRelationships, VisualElementSpec, MoveSourceOutline } from "../visual-element";
 import { ArrangeItemFlags, arrangeFlagIsRoot, arrangeItem, arrangeItemPath, arrangePreviewChildPath, arrangedItemIsInOverlaySelection, getCommonVisualElementFlags } from "./item";
 import { arrangeCellPopupPath, calcSpatialPopupGeometry } from "./popup";
-import { getVePropertiesForItem } from "./util";
+import { getVePropertiesForItem, moveSourceGapIds } from "./util";
+import { MouseActionState } from "../../input/state";
 
 
 // A spatial page is stretched to fill its viewport unless its aspect differs from the viewport's by more than these
@@ -209,6 +210,23 @@ export function arrange_spatial_page(
     childrenPaths.push(childPath);
   }
   pageRelationships.childrenPaths = childrenPaths;
+
+  // Where the moving items were: their places are left empty anyway, so this only outlines them.
+  const moveSourceOutlines: Array<MoveSourceOutline> = [];
+  const gapIds = moveSourceGapIds(displayItem_pageWithChildren.id);
+  for (const entry of MouseActionState.getMoveRollback() ?? []) {
+    const item = itemState.get(entry.id);
+    if (!gapIds.has(entry.id) || item == null) { continue; }
+    const startItem = { ...item, spatialPositionGr: entry.spatialPositionGr } as Item;
+    const { displayItem, linkItemMaybe } = getVePropertiesForItem(store, item);
+    const compositeIsCollapsed = isComposite(displayItem) &&
+      store.perItem.getCompositeIsCollapsed(VeFns.veidFromItems(displayItem, linkItemMaybe));
+    const startGeometry = ItemFns.calcGeometry_Spatial(
+      startItem, zeroBoundingBoxTopLeft(pageChildAreaBoundsPx), parentPageInnerDimensionsBl,
+      parentIsPopup, false, false, false, false, false, store.smallScreenMode(), compositeIsCollapsed);
+    moveSourceOutlines.push({ boundsPx: keepGeometryInsideScrollableArea(startGeometry).geometry.boundsPx, listPageRowBand: null });
+  }
+  pageSpec.moveSourceOutlines = moveSourceOutlines;
 
   if (flags & ArrangeItemFlags.IsTopRoot) {
     const currentPopupSpec = store.history.currentPopupSpec();

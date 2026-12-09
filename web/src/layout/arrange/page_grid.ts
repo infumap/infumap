@@ -28,13 +28,13 @@ import { cloneBoundingBox, zeroBoundingBoxTopLeft } from "../../util/geometry";
 import { ItemGeometry } from "../item-geometry";
 import { HitboxFlags, HitboxFns } from "../hitbox";
 import { VesCache } from "../ves-cache";
-import { VeFns, VisualElementFlags, VisualElementPath, VisualElementRelationships, VisualElementSpec } from "../visual-element";
+import { VeFns, VisualElementFlags, VisualElementPath, VisualElementRelationships, VisualElementSpec, MoveSourceOutline } from "../visual-element";
 import { ArrangeItemFlags, arrangeFlagIsRoot, arrangeItemPath, arrangedItemIsInOverlaySelection, getCommonVisualElementFlags, pageContentScale } from "./item";
 import { catalogResultControlsTopInsetPx, catalogResultFooterHeightPx, hasCatalogResultContext } from "../catalog-display";
 import { calcJustifiedPagePaddingPx } from "./justified_metrics";
 import { arrangeMovingPile } from "./moving";
 import { arrangeCellPopupPath, arrangeSourceAnchoredPopupPath, shouldArrangeSourceAnchoredPopup } from "./popup";
-import { childIdsSizingPageDuringMove, getMovingTreeItemInParentMaybe } from "./util";
+import { childIdsSizingPageDuringMove, getMovingTreeItemInParentMaybe, withMoveSourceGaps } from "./util";
 import { addLinkTriangleHitboxMaybe } from "../link-triangle";
 import { addAttachCompositeHitboxMaybe, setNaturalAttachmentBlockSizePx } from "./attachments";
 
@@ -69,7 +69,10 @@ export function arrange_grid_page(
   const hasCatalogResults = hasCatalogResultContext(displayItem_pageWithChildren);
   const catalogFooterHeightPx = catalogResultFooterHeightPx(store, displayItem_pageWithChildren);
 
-  const numRows = Math.ceil(childIdsSizingPageDuringMove(pageItem, movingIds).length / numCols);
+  const slots = withMoveSourceGaps(
+    pageItem.id, pageItem.computed_children.filter(id => !movingIds.has(id)), id => id);
+  const numRows = Math.ceil(
+    Math.max(slots.length, childIdsSizingPageDuringMove(pageItem, movingIds).length) / numCols);
   const pageSidePaddingPx = calcJustifiedPagePaddingPx(geometry.boundsPx.w, pageItem.justifiedRowAspect);
   const pageTopPaddingPx = catalogResultControlsTopInsetPx(displayItem_pageWithChildren) ?? pageSidePaddingPx;
   const gridContentWidthPx = Math.max(0, geometry.boundsPx.w - pageSidePaddingPx * 2.0);
@@ -120,22 +123,23 @@ export function arrange_grid_page(
   const pageRelationships: VisualElementRelationships = {};
 
   const childrenPaths: Array<VisualElementPath> = [];
-  let idx = 0;
-  for (let i = 0; i < pageItem.computed_children.length; ++i) {
-    const childItem = itemState.get(pageItem.computed_children[i])!;
-    const actualLinkItemMaybe = isLink(childItem) ? asLinkItem(childItem) : null;
-    if (movingIds.has(childItem.id)) {
-      continue;
-    }
+  const moveSourceOutlines: Array<MoveSourceOutline> = [];
+  for (let idx = 0; idx < slots.length; ++idx) {
     const col = idx % numCols;
     const row = Math.floor(idx / numCols);
-    idx += 1;
     const cellBoundsPx = {
       x: pageSidePaddingPx + col * cellWPx + marginPx,
       y: pageTopPaddingPx + row * cellHPx + marginPx,
       w: cellWPx - marginPx * 2.0,
       h: cellHPx - marginPx * 2.0
     };
+    const childId = slots[idx].item;
+    if (childId == null) {
+      moveSourceOutlines.push({ boundsPx: cellBoundsPx, listPageRowBand: null });
+      continue;
+    }
+    const childItem = itemState.get(childId)!;
+    const actualLinkItemMaybe = isLink(childItem) ? asLinkItem(childItem) : null;
 
     const childItemIsEmbeddedInteractive = isPage(childItem) && pageUsesEmbeddedInteractiveMode(asPageItem(childItem));
     const renderChildrenAsFull = !(flags & ArrangeItemFlags.IsPreview) &&
@@ -232,6 +236,7 @@ export function arrange_grid_page(
   }
 
   pageRelationships.childrenPaths = childrenPaths;
+  pageSpec.moveSourceOutlines = moveSourceOutlines;
 
   if (flags & ArrangeItemFlags.IsTopRoot) {
     const currentPopupSpec = store.history.currentPopupSpec();

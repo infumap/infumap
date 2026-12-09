@@ -50,3 +50,29 @@ export function gridInsertionIndexFromDesktopPx(
   const index = cellY * page.gridNumberOfColumns + cellX;
   return Math.max(0, Math.min(index, numChildren));
 }
+
+
+/**
+ * The cells of grid page pageVe kept empty for items being dragged from it (see moveSourceGapIds), in order.
+ */
+export function gridMoveSourceCellIndices(pageVe: VisualElement): Array<number> {
+  const boundsPx = pageVe.moveSourceOutlines.map(outline => outline.boundsPx);
+  if (boundsPx.length == 0 || pageVe.cellSizePx == null || pageVe.childAreaBoundsPx == null) { return []; }
+  const page = asPageItem(pageVe.displayItem);
+  const pagePaddingPx = calcJustifiedPagePaddingPx(pageVe.childAreaBoundsPx.w, page.justifiedRowAspect);
+  return boundsPx
+    .map(b => {
+      const col = Math.floor((b.x + b.w / 2 - pagePaddingPx) / pageVe.cellSizePx!.w);
+      const row = Math.floor((b.y + b.h / 2 - pagePaddingPx) / pageVe.cellSizePx!.h);
+      return row * page.gridNumberOfColumns + col;
+    })
+    .sort((a, b) => a - b);
+}
+
+/**
+ * The insertion index among the children not being moved of the item at grid cell cellIndex, given the cells kept
+ * empty for the items being moved (gapCellIndices, in order). A drop on one of those cells puts the items back.
+ */
+export function gridInsertionIndexFromCellIndex(cellIndex: number, gapCellIndices: Array<number>): number {
+  return cellIndex - gapCellIndices.filter(gapCellIndex => gapCellIndex < cellIndex).length;
+}

@@ -162,6 +162,70 @@ export function getMovingTreeItemInParentMaybe(parentId: string): Item | null {
 }
 
 /**
+ * The ids of the items being moved: the active item and the rest of a group. When the drag made copies or links, these
+ * are what moves, and the originals stay where they are.
+ */
+function movingItemIds(): Set<string> {
+  const ids = new Set<string>();
+  const activeElementPath = MouseActionState.getActiveElementPath();
+  const activeItem = activeElementPath == null ? null : VeFns.treeItemFromPath(activeElementPath);
+  if (activeItem != null) { ids.add(activeItem.id); }
+  for (const entry of MouseActionState.getGroupMoveItems() ?? []) {
+    ids.add(entry.veid.linkIdMaybe ?? entry.veid.itemId);
+  }
+  return ids;
+}
+
+/**
+ * The slots of page pageId (children, or for a list page rows) that are kept empty during a move: those of the items
+ * being dragged from it, whether they are still in it or have been carried into another page on the way to the drop.
+ *
+ * Laying out the page without them, as was done before, closed the gap at once, so nothing showed where the items came
+ * from. That matters most when the drop doesn't move them, as when they are dropped on the chat panel to attach them.
+ */
+export function moveSourceGapIds(pageId: string): Set<string> {
+  if (MouseActionState.empty() || !MouseActionState.isAction(MouseAction.Moving)) { return new Set(); }
+  const slots = MouseActionState.getMoveSourceSlots();
+  if (slots == null || slots.pageId != pageId) { return new Set(); }
+  const moving = movingItemIds();
+  return new Set(slots.ids.filter(id => moving.has(id)));
+}
+
+export type MoveSourceSlot<T> = { item: T, gapId: null } | { item: null, gapId: string };
+
+/**
+ * laidOut, the children or rows of page pageId not being moved, in order, with the gaps of moveSourceGapIds back where
+ * they were when the move started.
+ */
+export function withMoveSourceGaps<T>(
+  pageId: string,
+  laidOut: Array<T>,
+  idOf: (t: T) => string,
+): Array<MoveSourceSlot<T>> {
+  const gapIds = moveSourceGapIds(pageId);
+  if (gapIds.size == 0) { return laidOut.map(item => ({ item, gapId: null })); }
+  const byId = new Map(laidOut.map(item => [idOf(item), item]));
+  const used = new Set<T>();
+  const result: Array<MoveSourceSlot<T>> = [];
+  for (const id of MouseActionState.getMoveSourceSlots()!.ids) {
+    if (gapIds.has(id)) {
+      result.push({ item: null, gapId: id });
+      continue;
+    }
+    const item = byId.get(id);
+    if (item != null && !used.has(item)) {
+      result.push({ item, gapId: null });
+      used.add(item);
+    }
+  }
+  // Anything added to the page since the move started goes after.
+  for (const item of laidOut) {
+    if (!used.has(item)) { result.push({ item, gapId: null }); }
+  }
+  return result;
+}
+
+/**
  * The children a grid, justified or catalog page is sized for during a move, in order: those not moving (movingIds),
  * and those that were its children when the move started, even if they have since left. Sizing the page for just the
  * children it lays out would change its height as items are lifted out and, since scroll position is proportional to
