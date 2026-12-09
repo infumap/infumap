@@ -135,7 +135,7 @@ export function arrange_grid_page(
     };
     const childId = slots[idx].item;
     if (childId == null) {
-      moveSourceOutlines.push({ boundsPx: cellBoundsPx, listPageRowBand: null });
+      moveSourceOutlines.push({ boundsPx: cellBoundsPx, listPageRowBand: null, slotIndex: idx });
       continue;
     }
     const childItem = itemState.get(childId)!;

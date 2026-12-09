@@ -29,6 +29,7 @@ import { isPage } from "../../items/page-item";
 import { linkHasTriangle } from "../../layout/link-triangle";
 import { InfuLinkTriangle } from "../library/InfuLinkTriangle";
 import { useStore } from "../../store/StoreProvider";
+import { MoveSourceOutlines } from "./MoveSourceOutlines";
 import { InfuResizeTriangle } from "../library/InfuResizeTriangle";
 import { edit_inputListener, edit_keyDownHandler, edit_keyUpHandler } from "../../input/edit";
 import { MouseAction, MouseActionState } from "../../input/state";
@@ -337,6 +338,7 @@ export const Composite_Desktop: Component<VisualElementProps> = (props: VisualEl
         <Show when={showMoveOutOfCompositeArea()}>
           <CompositeMoveOutHandle boundsPx={moveOutOfCompositeBox()} active={store.perVe.getMouseIsOverCompositeMoveOut(vePath())} vePath={vePath()} />
         </Show>
+        <MoveSourceOutlines outlines={props.visualElement.moveSourceOutlines} />
         <Show when={store.perVe.getMovingItemIsOver(vePath()) &&
           moveOverInsertLineBoundsPx()}>
           {lineBoundsPx => (

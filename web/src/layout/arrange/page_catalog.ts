@@ -27,10 +27,10 @@ import { StoreContextModel } from "../../store/StoreProvider";
 import { cloneBoundingBox, zeroBoundingBoxTopLeft } from "../../util/geometry";
 import { ItemGeometry } from "../item-geometry";
 import { HitboxFlags, HitboxFns } from "../hitbox";
-import { addContiguousStackedGapHitboxes, addContiguousStackedRowMarginHitboxes, childIdsSizingPageDuringMove, getMovingTreeItemInParentMaybe, getVePropertiesForItem, scaleGeometry } from "./util";
+import { addContiguousStackedGapHitboxes, addContiguousStackedRowMarginHitboxes, childIdsSizingPageDuringMove, getMovingTreeItemInParentMaybe, getVePropertiesForItem, scaleGeometry, withMoveSourceGaps } from "./util";
 import { addLinkTriangleHitboxMaybe } from "../link-triangle";
 import { VesCache } from "../ves-cache";
-import { VeFns, VisualElementFlags, VisualElementPath, VisualElementRelationships, VisualElementSpec } from "../visual-element";
+import { MoveSourceOutline, VeFns, VisualElementFlags, VisualElementPath, VisualElementRelationships, VisualElementSpec } from "../visual-element";
 import { ArrangeItemFlags, arrangeItemPath, arrangePreviewChildPath, arrangedItemIsInOverlaySelection, getCommonVisualElementFlags, pageContentScale, pageIsPreview } from "./item";
 import { calcCatalogLayout } from "../catalog";
 import { catalogResultControlsTopInsetPx, catalogResultFooterHeightPx, hasCatalogResultContext } from "../catalog-display";
@@ -83,7 +83,11 @@ export function arrange_catalog_page(
   const hasCatalogResults = hasCatalogResultContext(displayItem_pageWithChildren);
   const pageTopPaddingPx = catalogResultControlsTopInsetPx(displayItem_pageWithChildren) ?? layout.verticalMarginPx;
   const catalogFooterHeightPx = catalogResultFooterHeightPx(store, displayItem_pageWithChildren);
-  const numRows = childIdsSizingPageDuringMove(displayItem_pageWithChildren, movingIds).length;
+  const slots = withMoveSourceGaps(
+    displayItem_pageWithChildren.id,
+    displayItem_pageWithChildren.computed_children.filter(id => !movingIds.has(id)),
+    id => id);
+  const numRows = Math.max(slots.length, childIdsSizingPageDuringMove(displayItem_pageWithChildren, movingIds).length);
   const pageHeightPx = pageTopPaddingPx + numRows * rowHeightPx + layout.verticalMarginPx + catalogFooterHeightPx;
   const childAreaBoundsPx = (() => {
     const result = zeroBoundingBoxTopLeft(cloneBoundingBox(geometry.viewportBoundsPx)!);
@@ -120,21 +124,26 @@ export function arrange_catalog_page(
   const pageRelationships: VisualElementRelationships = {};
 
   const childGeometries: Array<{ childItem: Item, actualLinkItemMaybe: LinkItem | null, geometry: ItemGeometry }> = [];
-  let idx = 0;
-  for (let i = 0; i < displayItem_pageWithChildren.computed_children.length; ++i) {
-    const childItem = itemState.get(displayItem_pageWithChildren.computed_children[i])!;
-    const actualLinkItemMaybe = isLink(childItem) ? asLinkItem(childItem) : null;
-    if (movingIds.has(childItem.id)) {
-      continue;
-    }
-
+  const moveSourceOutlines: Array<MoveSourceOutline> = [];
+  for (let slotIdx = 0; slotIdx < slots.length; ++slotIdx) {
     const cellBoundsPx = {
       x: layout.horizontalMarginPx + marginPx,
-      y: pageTopPaddingPx + idx * rowHeightPx + marginPx,
+      y: pageTopPaddingPx + slotIdx * rowHeightPx + marginPx,
       w: previewColumnWidthPx - marginPx * 2.0,
       h: rowHeightPx - marginPx * 2.0,
     };
-    idx += 1;
+    const childId = slots[slotIdx].item;
+    if (childId == null) {
+      // The whole row, as the insertion line runs the full width.
+      moveSourceOutlines.push({
+        boundsPx: { x: layout.horizontalMarginPx, y: pageTopPaddingPx + slotIdx * rowHeightPx, w: layout.contentWidthPx, h: rowHeightPx },
+        listPageRowBand: null,
+        slotIndex: slotIdx,
+      });
+      continue;
+    }
+    const childItem = itemState.get(childId)!;
+    const actualLinkItemMaybe = isLink(childItem) ? asLinkItem(childItem) : null;
 
     // Items are laid out in their cell at full size, then scaled with the page.
     const fullSizeCellBoundsPx = {
@@ -147,7 +156,7 @@ export function arrange_catalog_page(
     if (catalogScale != 1.0) {
       childGeometry = scaleGeometry(childGeometry, { x: 0, y: 0, w: 0, h: 0 }, catalogScale);
     }
-    childGeometry.row = idx - 1;
+    childGeometry.row = slotIdx;
     childGeometry.col = 0;
     setNaturalAttachmentBlockSizePx(store, childItem, childGeometry, attachmentBlockSizePx, !hasCatalogResults);
     addLinkTriangleHitboxMaybe(childGeometry, actualLinkItemMaybe);
@@ -220,6 +229,7 @@ export function arrange_catalog_page(
   }
 
   pageRelationships.childrenPaths = childrenPaths;
+  pageSpec.moveSourceOutlines = moveSourceOutlines;
 
   if (flags & ArrangeItemFlags.IsTopRoot) {
     const currentPopupSpec = store.history.currentPopupSpec();

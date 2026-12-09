@@ -224,7 +224,7 @@ export function arrange_spatial_page(
     const startGeometry = ItemFns.calcGeometry_Spatial(
       startItem, zeroBoundingBoxTopLeft(pageChildAreaBoundsPx), parentPageInnerDimensionsBl,
       parentIsPopup, false, false, false, false, false, store.smallScreenMode(), compositeIsCollapsed);
-    moveSourceOutlines.push({ boundsPx: keepGeometryInsideScrollableArea(startGeometry).geometry.boundsPx, listPageRowBand: null });
+    moveSourceOutlines.push({ boundsPx: keepGeometryInsideScrollableArea(startGeometry).geometry.boundsPx, listPageRowBand: null, slotIndex: null });
   }
   pageSpec.moveSourceOutlines = moveSourceOutlines;
 

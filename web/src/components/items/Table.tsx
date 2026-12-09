@@ -27,6 +27,7 @@ import { VesCache } from "../../layout/ves-cache";
 import { compositeMoveOutHitboxBoundsPx } from "../../layout/composite-move-out";
 import { BoundingBox } from "../../util/geometry";
 import { useStore } from "../../store/StoreProvider";
+import { MoveSourceOutlines } from "./MoveSourceOutlines";
 import { VisualElementFlags, VeFns } from "../../layout/visual-element";
 import { linkHasTriangle } from "../../layout/link-triangle";
 import { rearrangeTableAfterScroll } from "../../layout/arrange/table";
@@ -362,6 +363,14 @@ export const Table_Desktop: Component<VisualElementProps> = (props: VisualElemen
               style={`background-color: var(--color-item-border); left: ${spec.endPosPx}px; width: 1px; top: 0px; height: ${viewportBoundsLocalPx().h + colHeaderHeightPx()}px`} />
           </Show>
         }</For>
+      </div>
+      <div class="absolute pointer-events-none overflow-hidden"
+        style={`left: ${viewportBoundsLocalPx().x}px; top: ${tableHeaderHeightBl(tableItem()) * blockSizePx().h}px; ` +
+          `width: ${viewportBoundsLocalPx().w}px; ` +
+          `height: ${Math.max(0, viewportBoundsLocalPx().y + viewportBoundsLocalPx().h - tableHeaderHeightBl(tableItem()) * blockSizePx().h)}px; ` +
+          `z-index: ${Z_INDEX_LOCAL_OVERLAY};`}>
+        <MoveSourceOutlines outlines={props.visualElement.moveSourceOutlines}
+          offsetYPx={-store.perItem.getTableScrollYPos(VeFns.veidFromVe(props.visualElement)) * blockSizePx().h} />
       </div>
       <Show when={store.perVe.getMovingItemIsOverAttach(vePath()) &&
         store.perVe.getMoveOverAttachmentIndex(vePath()) >= 0}>

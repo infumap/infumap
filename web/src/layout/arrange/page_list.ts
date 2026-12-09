@@ -297,7 +297,7 @@ export function arrange_list_page(
           getVePropertiesForItem(store, gapItem).displayItem, blockSizePx, rowCounts[band], indentBl,
           Math.max(1, renderedListWidthBl - indentBl), insidePopup, false, false, false);
         rowCounts[band] += 1;
-        moveSourceOutlines.push({ boundsPx: geometry.boundsPx, listPageRowBand: band });
+        moveSourceOutlines.push({ boundsPx: geometry.boundsPx, listPageRowBand: band, slotIndex: null });
         continue;
       }
       const { row, idx } = slot.item;

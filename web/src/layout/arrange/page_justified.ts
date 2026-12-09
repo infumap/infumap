@@ -142,7 +142,7 @@ export function arrange_justified_page(
     };
     const childItem = items[i];
     if (childItem == null) {
-      moveSourceOutlines.push({ boundsPx: cellBoundsPx, listPageRowBand: null });
+      moveSourceOutlines.push({ boundsPx: cellBoundsPx, listPageRowBand: null, slotIndex: null });
       continue;
     }
     const actualLinkItemMaybe = isLink(childItem) ? asLinkItem(childItem) : null;

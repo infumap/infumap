@@ -169,6 +169,8 @@ export type ListPageRowBand = "top" | "middle" | "bottom";
 export interface MoveSourceOutline {
   boundsPx: BoundingBox,
   listPageRowBand: ListPageRowBand | null,
+  /** In a grid page the cell, and in a catalog page the row: see insertionIndexFromSlotIndex. */
+  slotIndex: number | null,
 }
 
 /** The veid the scroll position of page pageVe (for a list page, of its list) is kept under. */

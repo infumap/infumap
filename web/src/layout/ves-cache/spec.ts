@@ -158,6 +158,7 @@ function moveSourceOutlinesEqual(a: Array<MoveSourceOutline> | undefined, b: Arr
   if (aOutlines.length !== bOutlines.length) { return false; }
   for (let i = 0; i < aOutlines.length; ++i) {
     if (aOutlines[i].listPageRowBand !== bOutlines[i].listPageRowBand) { return false; }
+    if (aOutlines[i].slotIndex !== bOutlines[i].slotIndex) { return false; }
     if (compareBoundingBox(aOutlines[i].boundsPx, bOutlines[i].boundsPx) !== 0) { return false; }
   }
   return true;

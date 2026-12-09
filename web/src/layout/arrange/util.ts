@@ -28,7 +28,7 @@ import { RemoteSessions } from "../../store/RemoteSessions";
 import { ItemGeometry } from "../item-geometry";
 import { BoundingBox } from "../../util/geometry";
 import { HitboxFlags, HitboxFns } from "../hitbox";
-import { VeFns } from "../visual-element";
+import { VeFns, VisualElement } from "../visual-element";
 import { isQuerySearchResultLink } from "../../items/search-item";
 import { LINK_TRIANGLE_SIZE_PX, MIN_DETAILED_CHILD_SCALE } from "../../constants";
 import { NoteFlags } from "../../items/base/flags-item";
@@ -177,32 +177,59 @@ function movingItemIds(): Set<string> {
 }
 
 /**
- * The slots of page pageId (children, or for a list page rows) that are kept empty during a move: those of the items
- * being dragged from it, whether they are still in it or have been carried into another page on the way to the drop.
+ * The slots of container containerId (children, or for a list page or table rows) that are kept empty during a move:
+ * those of the items being dragged from it, whether they are still in it or have been carried into another page on the
+ * way to the drop.
  *
  * Laying out the page without them, as was done before, closed the gap at once, so nothing showed where the items came
  * from. That matters most when the drop doesn't move them, as when they are dropped on the chat panel to attach them.
  */
-export function moveSourceGapIds(pageId: string): Set<string> {
+export function moveSourceGapIds(containerId: string): Set<string> {
   if (MouseActionState.empty() || !MouseActionState.isAction(MouseAction.Moving)) { return new Set(); }
   const slots = MouseActionState.getMoveSourceSlots();
-  if (slots == null || slots.pageId != pageId) { return new Set(); }
+  if (slots == null || slots.containerId != containerId) { return new Set(); }
   const moving = movingItemIds();
   return new Set(slots.ids.filter(id => moving.has(id)));
+}
+
+/**
+ * The slots kept empty in container containerId, in order, as the ids of the items they are for, among its children
+ * not being moved, which are given by childIds. For measuring the container as it is laid out during a move.
+ */
+export function childIdsWithMoveSourceGaps(containerId: string, childIds: Array<string>): Array<string> {
+  if (moveSourceGapIds(containerId).size == 0) { return childIds; }
+  return withMoveSourceGaps(containerId, childIds, id => id).map(slot => slot.item ?? slot.gapId!);
+}
+
+/** The slot indices of the moveSourceOutlines of an ordered page that has them (grid, catalog), in order. */
+export function moveSourceSlotIndices(pageVe: VisualElement): Array<number> {
+  return pageVe.moveSourceOutlines
+    .map(outline => outline.slotIndex)
+    .filter((slotIndex): slotIndex is number => slotIndex != null)
+    .sort((a, b) => a - b);
+}
+
+/**
+ * The insertion index among the children not being moved of slot slotIndex of a grid or catalog page (a cell, or a row
+ * boundary), given the slots kept empty for the items being moved (gapSlotIndices, in order). A drop on one of those
+ * slots puts the items back.
+ */
+export function insertionIndexFromSlotIndex(slotIndex: number, gapSlotIndices: Array<number>): number {
+  return slotIndex - gapSlotIndices.filter(gapSlotIndex => gapSlotIndex < slotIndex).length;
 }
 
 export type MoveSourceSlot<T> = { item: T, gapId: null } | { item: null, gapId: string };
 
 /**
- * laidOut, the children or rows of page pageId not being moved, in order, with the gaps of moveSourceGapIds back where
- * they were when the move started.
+ * laidOut, the children or rows of container containerId not being moved, in order, with the gaps of moveSourceGapIds
+ * back where they were when the move started.
  */
 export function withMoveSourceGaps<T>(
-  pageId: string,
+  containerId: string,
   laidOut: Array<T>,
   idOf: (t: T) => string,
 ): Array<MoveSourceSlot<T>> {
-  const gapIds = moveSourceGapIds(pageId);
+  const gapIds = moveSourceGapIds(containerId);
   if (gapIds.size == 0) { return laidOut.map(item => ({ item, gapId: null })); }
   const byId = new Map(laidOut.map(item => [idOf(item), item]));
   const used = new Set<T>();

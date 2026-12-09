@@ -46,6 +46,7 @@ import { asLinkItem, isLink, LinkFns } from './link-item';
 import { DOCUMENT_NOTE_HEIGHT_QUANTUM_PX } from '../layout/text';
 import { closestCaretPositionToClientPx, setCaretPosition } from '../util/caret';
 import { CursorEventState } from '../input/state';
+import { childIdsWithMoveSourceGaps } from '../layout/arrange/util';
 
 
 export interface CompositeItem extends CompositeMeasurable, XSizableItem, ContainerItem, AttachmentsItem, TitledItem { }
@@ -168,7 +169,8 @@ export const CompositeFns = {
     const showTitle = CompositeFns.showTitle(composite);
     let bh = showTitle ? 1.0 : 0.0;
     let previousDisplayItem: Item | null = null;
-    for (let childId of composite.computed_children) {
+    // With the places kept, empty, for items being dragged out of it (see withMoveSourceGaps), as it is laid out.
+    for (let childId of childIdsWithMoveSourceGaps(composite.id, composite.computed_children)) {
       let item = itemState.get(childId)!;
       if (!item) { continue; }
       let displayItem = item;

@@ -31,8 +31,9 @@ import { Dimensions } from "../util/geometry";
 import { panic } from "../util/lang";
 import { Hitbox, HitboxFlags, HitboxFns } from "./hitbox";
 import { initiateLoadChildItemsMaybe } from "./load";
-import { VeFns, VisualElementPath } from "./visual-element";
-import { getMovingTreeItemInParentMaybe, getVePropertiesForItem } from "./arrange/util";
+import { MoveSourceOutline, VeFns, VisualElementPath } from "./visual-element";
+import { getMovingTreeItemInParentMaybe, getVePropertiesForItem, moveSourceGapIds } from "./arrange/util";
+import { MouseActionState } from "../input/state";
 import { attachmentsStripWidthBl } from "./arrange/attachments";
 import { orderedGroupMoveItems } from "../input/move_group";
 import { linkHasTriangle } from "./link-triangle";
@@ -55,6 +56,8 @@ export interface TabularVisibleRowInfo {
 export interface TabularRowsExtent {
   numRows: number;
   heightBl: number;
+  /** The rows kept empty for the items being moved (see moveSourceGapIds), which have no row number. */
+  moveSourceGaps: Array<{ offsetBl: number, heightBl: number, indentBl: number }>;
 }
 
 export interface TabularInsertionTarget {
@@ -158,6 +161,32 @@ export function walkTabularRows(
   const movingItem = getMovingTreeItemInParentMaybe(container.id);
   const movingIds = movingItem == null ? null : new Set(orderedGroupMoveItems(movingItem).map(item => item.id));
 
+  // The rows of the items being dragged from this table are kept, empty, where they were when the move started: before
+  // the row that followed them then, or at the end. Most have left it by now, since an item dragged from a table is put
+  // in the table's page at once. They are not numbered, so row numbers (and so insertion targets) are as without them.
+  const gapIds = moveSourceGapIds(container.id);
+  const moveSourceGaps: TabularRowsExtent["moveSourceGaps"] = [];
+  const gapsBeforeRow = new Map<string, Array<{ heightBl: number, indentBl: number }>>();
+  let trailingGaps: Array<{ heightBl: number, indentBl: number }> = [];
+  if (gapIds.size > 0) {
+    const slots = MouseActionState.getMoveSourceSlots()!;
+    for (let i = 0; i < slots.ids.length; ++i) {
+      if (!gapIds.has(slots.ids[i])) {
+        if (trailingGaps.length > 0) { gapsBeforeRow.set(slots.ids[i], trailingGaps); }
+        trailingGaps = [];
+        continue;
+      }
+      trailingGaps.push(slots.tabularRows?.[i] ?? { heightBl: 1, indentBl: 0 });
+    }
+  }
+  const emitGaps = (gaps: Array<{ heightBl: number, indentBl: number }>) => {
+    for (const gap of gaps) {
+      moveSourceGaps.push({ offsetBl, heightBl: gap.heightBl, indentBl: gap.indentBl });
+      offsetBl += gap.heightBl;
+    }
+  };
+  let stopped = false;
+
   while (iterIndices.length > 0) {
     const depth = iterIndices.length - 1;
     const parentContainer = iterContainers[depth];
@@ -169,9 +198,14 @@ export function walkTabularRows(
     }
 
     const itemId = parentContainer.computed_children[indexInParent];
-    if (depth == 0 && movingIds != null && movingIds.has(itemId)) {
+    if ((depth == 0 && movingIds != null && movingIds.has(itemId)) || gapIds.has(itemId)) {
       iterIndices[depth] = indexInParent + 1;
       continue;
+    }
+    const gapsBefore = gapsBeforeRow.get(itemId);
+    if (gapsBefore != null) {
+      emitGaps(gapsBefore);
+      gapsBeforeRow.delete(itemId);
     }
     const item = itemState.get(itemId);
     if (item == null) { panic(`walkTabularRows: row item '${itemId}' not found.`); }
@@ -193,7 +227,7 @@ export function walkTabularRows(
     };
     rowIdx += 1;
     offsetBl += heightBl;
-    if (onRow(row) === false) { break; }
+    if (onRow(row) === false) { stopped = true; break; }
 
     iterIndices[depth] = indexInParent + 1;
     const expandable = isContainer(displayItem) && itemCanExpandInLineItem(displayItem);
@@ -207,7 +241,33 @@ export function walkTabularRows(
     }
   }
 
-  return { numRows: rowIdx, heightBl: offsetBl };
+  if (!stopped) {
+    for (const gaps of gapsBeforeRow.values()) { emitGaps(gaps); }
+    emitGaps(trailingGaps);
+  }
+
+  return { numRows: rowIdx, heightBl: offsetBl, moveSourceGaps };
+}
+
+/**
+ * The outlines (see VisualElement.moveSourceOutlines) of the rows kept empty for the items being moved, relative to the
+ * top of the first row.
+ */
+export function tabularMoveSourceOutlines(
+  extent: TabularRowsExtent,
+  widthBl: number,
+  blockSizePx: Dimensions,
+): Array<MoveSourceOutline> {
+  return extent.moveSourceGaps.map(gap => ({
+    boundsPx: {
+      x: gap.indentBl * blockSizePx.w,
+      y: gap.offsetBl * blockSizePx.h,
+      w: Math.max(0, widthBl - gap.indentBl) * blockSizePx.w,
+      h: gap.heightBl * blockSizePx.h,
+    },
+    listPageRowBand: null,
+    slotIndex: null,
+  }));
 }
 
 export function tabularVisibleRows(

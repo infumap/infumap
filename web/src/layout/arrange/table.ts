@@ -37,7 +37,7 @@ import { HitboxFlags } from "../hitbox";
 import { ItemGeometry } from "../item-geometry";
 import { initiateLoadChildItemsMaybe } from "../load";
 import { RelationshipToParent } from "../relationship-to-parent";
-import { TabularContainerItem, TabularRowsExtent, tabularAttachmentCellLayouts, tabularColumnAlign, tabularColumnLayouts, walkTabularRows } from "../tabular";
+import { TabularContainerItem, TabularRowsExtent, tabularAttachmentCellLayouts, tabularColumnAlign, tabularColumnLayouts, tabularMoveSourceOutlines, walkTabularRows } from "../tabular";
 
 import { VesCache } from "../ves-cache";
 import { VeFns, Veid, VisualElement, VisualElementFlags, VisualElementPath, VisualElementRelationships, VisualElementSpec, isTableView } from "../visual-element";
@@ -105,6 +105,7 @@ export const arrangeTable = (
   const childAreaBoundsPx = zeroBoundingBoxTopLeft(cloneBoundingBox(tableGeometry.viewportBoundsPx)!);
   childAreaBoundsPx.h = rowsExtent.heightBl * blockSizePx.h;
   tableSpec.childAreaBoundsPx = childAreaBoundsPx;
+  tableSpec.moveSourceOutlines = tabularMoveSourceOutlines(rowsExtent, sizeBl.w, blockSizePx);
 
   const parentItemSizeBl = ItemFns.calcSpatialDimensionsBl(linkItemMaybe_Table == null ? displayItem_Table : linkItemMaybe_Table);
   const attachments = arrangeItemAttachments(store, displayItem_Table.computed_attachments, parentItemSizeBl, tableGeometry.boundsPx, tableVePath, tableGeometry.attachmentBlockSizePx, tableGeometry.attachmentAnchorRightPx);

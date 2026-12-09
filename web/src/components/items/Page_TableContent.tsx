@@ -35,6 +35,7 @@ import { edit_inputListener, edit_keyDownHandler, edit_keyUpHandler, edit_tableC
 import { HiddenAttachmentsMarker } from "./HiddenAttachmentsMarker";
 import { TableCellAttachments } from "./TableCellAttachments";
 import { TableHeaderMarks } from "./TableHeaderMarks";
+import { MoveSourceOutlines } from "./MoveSourceOutlines";
 
 // Darker than the header background, as the text it stands in for is.
 const HEADER_OUTLINE_COLOR = "#94a3b8";
@@ -240,6 +241,11 @@ export const Page_TableContent: Component<PageTableContentProps> = props => {
               style={`background-color: ${lineColor()}; left: ${column.endBl * blockSize().w}px; top: 0px; width: 1px; height: ${viewport().h}px;`} />
           </Show>
         }</For>
+      </div>
+      <div class="absolute pointer-events-none overflow-hidden"
+        style={`left: 0px; top: ${headerHeightPx()}px; width: ${bodyViewport().w}px; height: ${bodyViewport().h}px; z-index: ${Z_INDEX_LOCAL_OVERLAY};`}>
+        <MoveSourceOutlines outlines={props.visualElement.moveSourceOutlines}
+          offsetYPx={-store.perItem.getTableScrollYPos(pageVeid()) * blockSize().h} />
       </div>
       <Show when={store.perVe.getMovingItemIsOver(pagePath()) &&
         store.perVe.getMoveOverRowNumber(pagePath()) >= 0 &&

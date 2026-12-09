@@ -26,7 +26,7 @@ import { StoreContextModel } from "../../store/StoreProvider";
 import { BoundingBox, Dimensions, cloneBoundingBox, zeroBoundingBoxTopLeft } from "../../util/geometry";
 import { VisualElementSignal } from "../../util/signals";
 import { ItemGeometry } from "../item-geometry";
-import { tabularColumnHitboxes } from "../tabular";
+import { tabularColumnHitboxes, tabularMoveSourceOutlines } from "../tabular";
 import { VesCache } from "../ves-cache";
 import { VeFns, VisualElementFlags, VisualElementPath, VisualElementRelationships, VisualElementSpec, isVeTranslucentPage } from "../visual-element";
 import { ArrangeItemFlags, arrangeItem, arrangedItemIsInOverlaySelection, getCommonVisualElementFlags, pageIsPreview } from "./item";
@@ -126,6 +126,7 @@ export function arrange_table_page(
     childAreaBoundsPx,
     blockSizePx: rowBlockSizePx,
     tableWidthBl: sizeBl.w,
+    moveSourceOutlines: tabularMoveSourceOutlines(rowsExtent, sizeBl.w, rowBlockSizePx),
     // Column editing and resizing are available only when the page is interactive.
     hitboxes: isTranslucent
       ? geometry.hitboxes

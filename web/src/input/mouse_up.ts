@@ -37,7 +37,7 @@ import { CHAT_TRANSCRIPT_MIME_TYPE, RESEARCH_RUN_MIME_TYPE, clientTextCopyData, 
 import { openQueryChatTurnMarkdownPopup } from "../items/chat-turn-markdown";
 import { LinkFns, asLinkItem, isLink } from "../items/link-item";
 import { attachItemsToChatPanel, chatPanelContainsClientPoint } from "../items/chat-panel";
-import { gridInsertionIndexFromCellIndex, gridMoveSourceCellIndices } from "../layout/grid-insertion";
+import { insertionIndexFromSlotIndex, moveSourceSlotIndices } from "../layout/arrange/util";
 import { ArrangeAlgorithm, PageFns, asPageItem, documentPageChildClickIsInsideVisibleBounds, editLastDocumentRowFromBelowClickMaybe, handleDocumentRowSideClickMaybe, isPage } from "../items/page-item";
 import { NoteFns, asNoteItem, isNote } from "../items/note-item";
 import { asPasswordItem, isPassword } from "../items/password-item";
@@ -2062,9 +2062,9 @@ function mouseUpHandler_moving_toOrderedPage(store: StoreContextModel, activeIte
   const pageItem = asPageItem(overContainerVe.displayItem);
   const path = VeFns.veToPath(overContainerVe);
   const moveOverIndex = store.perVe.getMoveOverIndex(path);
-  // For a grid page, the index of the cell under the cursor (see updatePageMoveOverIndex).
-  const idx = pageItem.arrangeAlgorithm == ArrangeAlgorithm.Grid
-    ? gridInsertionIndexFromCellIndex(moveOverIndex, gridMoveSourceCellIndices(overContainerVe))
+  // For a grid page, the cell under the cursor, and for a catalog page, the row boundary (see updatePageMoveOverIndex).
+  const idx = pageItem.arrangeAlgorithm == ArrangeAlgorithm.Grid || pageItem.arrangeAlgorithm == ArrangeAlgorithm.Catalog
+    ? insertionIndexFromSlotIndex(moveOverIndex, moveSourceSlotIndices(overContainerVe))
     : moveOverIndex;
   // Ordered pages draw a group move together under the cursor, so a drop inserts the whole group there, in order.
   const movingItems = orderedGroupMoveItems(activeItem).map(item => asPositionalItem(item));

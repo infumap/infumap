@@ -51,7 +51,7 @@ import { Vector, compareVector, getBoundingBoxTopLeft, vectorAdd, vectorSubtract
 import { assert, currentUnixTimeSeconds, panic } from "../util/lang";
 import { HitInfoFns } from "./hit";
 import { dockListPageIconMoveTargetMaybe, moveTargetWouldCreateRelationshipCycle, resolveInternalMoveTarget, resolveMoveTargetPageVe } from "./move_target";
-import { CursorEventState, ItemCopyMoveState, MouseAction, MouseActionState, itemCopyMovePendingIds } from "./state";
+import { CursorEventState, ItemCopyMoveState, MouseAction, MouseActionState, MoveSourceSlots, itemCopyMovePendingIds } from "./state";
 import { ReadOnlyDocumentHandlePress } from "./document_move_out";
 import { veIsSelected } from "./click_selection";
 import { dockInsertIndexAndPositionFromDockChildAreaY, getDockScrollYPx } from "../layout/arrange/dock";
@@ -60,7 +60,8 @@ import { markChildrenLoadAsInitiatedOrComplete } from "../layout/load";
 import { newUid } from "../util/uid";
 import { isDataItem } from "../items/base/data-item";
 import { justifiedInsertionFromDesktopPx } from "../layout/justified-insertion";
-import { gridInsertionIndexFromDesktopPx, gridMoveSourceCellIndices } from "../layout/grid-insertion";
+import { gridInsertionIndexFromDesktopPx } from "../layout/grid-insertion";
+import { moveSourceSlotIndices } from "../layout/arrange/util";
 import { stackedInsertionIndexFromDesktopPx } from "../layout/stacked-insertion";
 import { catalogInsertionIndexFromDesktopPx } from "../layout/catalog-display";
 import { GroupMoveItem, calculateMoveToPagePositionGr, moveGroupToChildParentPreservingOffsets, movingHitIgnoreIds, stackedGroupMoveStartPositionsGr } from "./move_group";
@@ -113,20 +114,39 @@ function captureMoveRollbackSnapshot(store: StoreContextModel, activeVisualEleme
   MouseActionState.setMoveRollback(snapshot);
 }
 
-/** See MoveSourceSlots. Taken for the page the item is shown in: for a row of a list page, the list page. */
+/**
+ * See MoveSourceSlots. Taken for the container the item is shown in: for a row of a list page or table, the list page
+ * or table.
+ */
 function captureMoveSourceSlots(store: StoreContextModel, activeVisualElement: VisualElement) {
   const parentVe = MouseActionState.readVisualElement(activeVisualElement.parentPath);
-  if (parentVe == null || !isPage(parentVe.displayItem)) {
-    MouseActionState.setMoveSourceSlots(null);
-    return;
+  const container = parentVe?.displayItem ?? null;
+  const tabularSlots = (containerId: string): MoveSourceSlots => {
+    const rows = TableFns.tableVisibleRows(store, parentVe!);
+    return {
+      containerId,
+      ids: rows.map(row => row.item.id),
+      listRows: null,
+      tabularRows: rows.map(row => ({ heightBl: row.heightBl, indentBl: row.indentBl })),
+    };
+  };
+  let slots: MoveSourceSlots | null = null;
+  if (container != null && isPage(container)) {
+    const page = asPageItem(container);
+    if (page.arrangeAlgorithm == ArrangeAlgorithm.List) {
+      const listRows = PageFns.getListPageVisibleRows(store, page, VeFns.veToPath(parentVe!));
+      slots = { containerId: page.id, ids: listRows.map(row => row.treeItemId), listRows, tabularRows: null };
+    } else if (page.arrangeAlgorithm == ArrangeAlgorithm.Table) {
+      slots = tabularSlots(page.id);
+    } else {
+      slots = { containerId: page.id, ids: page.computed_children.slice(), listRows: null, tabularRows: null };
+    }
+  } else if (container != null && isTable(container)) {
+    slots = tabularSlots(container.id);
+  } else if (container != null && isComposite(container)) {
+    slots = { containerId: container.id, ids: asCompositeItem(container).computed_children.slice(), listRows: null, tabularRows: null };
   }
-  const page = asPageItem(parentVe.displayItem);
-  if (page.arrangeAlgorithm == ArrangeAlgorithm.List) {
-    const listRows = PageFns.getListPageVisibleRows(store, page, VeFns.veToPath(parentVe));
-    MouseActionState.setMoveSourceSlots({ pageId: page.id, ids: listRows.map(row => row.treeItemId), listRows });
-  } else {
-    MouseActionState.setMoveSourceSlots({ pageId: page.id, ids: page.computed_children.slice(), listRows: null });
-  }
+  MouseActionState.setMoveSourceSlots(slots);
 }
 
 function movingChildIdFromVe(visualElement: VisualElement): string {
@@ -1480,16 +1500,18 @@ function updatePageMoveOverIndex(
   }
 
   else if (hasValidMoveTarget && asPageItem(inElement).arrangeAlgorithm == ArrangeAlgorithm.Grid) {
-    // A cell index, which counts the cells kept empty for the items being moved: see gridInsertionIndexFromCellIndex.
+    // A cell index, which counts the cells kept empty for the items being moved: see insertionIndexFromSlotIndex.
     const numCells = VesCache.render.getNonMovingChildren(VeFns.veToPath(inElementVe))().length +
-      gridMoveSourceCellIndices(inElementVe).length;
+      moveSourceSlotIndices(inElementVe).length;
     const index = gridInsertionIndexFromDesktopPx(store, inElementVe, numCells, desktopPosPx);
     store.perVe.setMoveOverIndex(VeFns.veToPath(inElementVe), index);
   }
 
   else if (hasValidMoveTarget && asPageItem(inElement).arrangeAlgorithm == ArrangeAlgorithm.Catalog) {
-    const numNonMovingChildren = VesCache.render.getNonMovingChildren(VeFns.veToPath(inElementVe))().length;
-    const moveOverIndex = catalogInsertionIndexFromDesktopPx(store, inElementVe, numNonMovingChildren, desktopPosPx);
+    // A row boundary, which counts the rows kept empty for the items being moved: see insertionIndexFromSlotIndex.
+    const numRows = VesCache.render.getNonMovingChildren(VeFns.veToPath(inElementVe))().length +
+      moveSourceSlotIndices(inElementVe).length;
+    const moveOverIndex = catalogInsertionIndexFromDesktopPx(store, inElementVe, numRows, desktopPosPx);
     store.perVe.setMoveOverIndex(VeFns.veToPath(inElementVe), moveOverIndex);
   }
 

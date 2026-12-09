@@ -22,6 +22,7 @@ import { VesCache } from "../../layout/ves-cache";
 import { ArrangeAlgorithm, PageFns, asPageItem, isPage } from "../../items/page-item";
 import { ATTACH_AREA_SIZE_PX, COMPOSITE_ITEM_GAP_BL, COMPOSITE_MOVE_OUT_AREA_MARGIN_PX, COMPOSITE_MOVE_OUT_AREA_SIZE_PX, CONTAINER_IN_COMPOSITE_PADDING_PX, FONT_SIZE_PX, GRID_SIZE, LINE_HEIGHT_PX, LIST_PAGE_TOP_PADDING_PX, MIN_DETAILED_CHILD_SCALE, NATURAL_BLOCK_SIZE_PX, PAGE_DOCUMENT_LEFT_MARGIN_BL, PAGE_DOCUMENT_RIGHT_MARGIN_BL, PAGE_DOCUMENT_TOP_MARGIN_PX } from "../../constants";
 import { useStore } from "../../store/StoreProvider";
+import { MoveSourceOutlines } from "./MoveSourceOutlines";
 import { VisualElementProps } from "../VisualElement";
 import { HitboxFlags } from "../../layout/hitbox";
 import { BoundingBox, zeroBoundingBoxTopLeft } from "../../util/geometry";
@@ -700,20 +701,10 @@ export const Page_Desktop: Component<VisualElementProps> = (props: VisualElement
       </Show>;
     },
 
-    /**
-     * Outlines where the items being dragged from this page were (see moveSourceOutlines), in the colours calendar pages
-     * mark the day an item is dragged from. For a list page, band is the band this is drawn in.
-     */
+    /** Outlines where the items being dragged from this page were. For a list page, band is the band this is drawn in. */
     renderMoveSourceOutlinesMaybe: (band: ListPageRowBand = "middle") =>
-      <Show when={store.anItemIsMoving.get()}>
-        <For each={props.visualElement.moveSourceOutlines.filter(outline =>
-          outline.listPageRowBand == null || outline.listPageRowBand == band)}>{outline =>
-          <div class="absolute pointer-events-none"
-            style={`left: ${outline.boundsPx.x}px; top: ${outline.boundsPx.y}px; ` +
-              `width: ${outline.boundsPx.w}px; height: ${outline.boundsPx.h}px; ` +
-              `background-color: #f59e0b33; border: 1px solid #f59e0b;`} />
-        }</For>
-      </Show>,
+      <MoveSourceOutlines outlines={props.visualElement.moveSourceOutlines.filter(outline =>
+        outline.listPageRowBand == null || outline.listPageRowBand == band)} />,
 
     /** For a list page, band is the band this is drawn in. It is drawn there if that is where the item would go. */
     renderMoveOverAnnotationMaybe: (band: ListPageRowBand = "middle") => {

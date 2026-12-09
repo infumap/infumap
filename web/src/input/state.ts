@@ -77,15 +77,18 @@ export interface MoveRollbackSnapshotEntry {
 }
 
 /**
- * The order of the slots of the page an item was dragged from, when the drag started: its children, or for a list page
- * its rows. Pages that lay out their children in order keep the slots of the moving items empty while they are dragged
- * (see moveSourceGapIds), and need the order to put back the slots of items that have left the page.
+ * The order of the slots of the container an item was dragged from, when the drag started: its children, or for a list
+ * page, table or table page its rows. Containers that lay out their children in order keep the slots of the moving
+ * items empty while they are dragged (see moveSourceGapIds), and need the order to put back the slots of items that
+ * have left them, as items dragged from a table or composite do at once.
  */
 export interface MoveSourceSlots {
-  pageId: string,
+  containerId: string,
   ids: Array<string>,
   /** For a list page, its rows, of which ids are the treeItemIds. */
   listRows: Array<ListPageVisibleRow> | null,
+  /** For a table or table page, the size of each row, in the order of ids. */
+  tabularRows: Array<{ heightBl: number, indentBl: number }> | null,
 }
 
 export interface TextDocumentMaterializeMoveState {

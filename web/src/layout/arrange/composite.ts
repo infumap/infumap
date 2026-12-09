@@ -42,12 +42,12 @@ import { HitboxFlags, HitboxFns } from "../hitbox";
 import { assignFlowListItemNumbers } from "../list-numbering";
 import { initiateLoadChildItemsMaybe } from "../load";
 import { VesCache } from "../ves-cache";
-import { VeFns, VisualElementFlags, VisualElementPath, VisualElementRelationships, VisualElementSpec } from "../visual-element";
+import { MoveSourceOutline, VeFns, VisualElementFlags, VisualElementPath, VisualElementRelationships, VisualElementSpec } from "../visual-element";
 import { arrangeItemAttachments } from "./attachments";
 import { ArrangeItemFlags, arrangeItemNoChildrenPath, getCommonVisualElementFlags } from "./item";
 import { arrangePageWithChildren } from "./page";
 import { arrangeTable } from "./table";
-import { addContiguousStackedGapHitboxes, getVePropertiesForItem } from "./util";
+import { addContiguousStackedGapHitboxes, getVePropertiesForItem, withMoveSourceGaps } from "./util";
 import { isLinkInTrash } from "../../items/trash-link";
 
 
@@ -162,19 +162,24 @@ export const arrangeComposite = (
       topPx = (CompositeFns.showTitle(displayItem_Composite) ? blockSizePx.h : 0.0) + activityLayoutPx;
     }
   }
-  for (let idx = 0; !compositeIsCollapsed && idx < displayItem_Composite.computed_children.length; ++idx) {
-    const childId = displayItem_Composite.computed_children[idx];
-    const childItem = itemState.get(childId)!;
+  // An item dragged out of the composite is put in its page at once, but its place is kept, empty, until the drop (see
+  // withMoveSourceGaps). CompositeFns.calcSpatialDimensionsBl measures the composite with it.
+  const moveSourceOutlines: Array<MoveSourceOutline> = [];
+  const slots = compositeIsCollapsed ? [] : withMoveSourceGaps(displayItem_Composite.id, displayItem_Composite.computed_children, id => id);
+  let previousDisplayItem: Item | null = null;
+  for (const slot of slots) {
+    const childItem = itemState.get(slot.item ?? slot.gapId!);
+    if (childItem == null) { continue; }
 
     const { displayItem: displayItem_childItem, linkItemMaybe: linkItemMaybe_childItem } = getVePropertiesForItem(store, childItem);
 
-    const previousChild = compositeChildArrangeData[compositeChildArrangeData.length - 1];
-    if (previousChild != null) {
+    if (previousDisplayItem != null) {
       const gapBl = useDocumentTypography
-        ? documentGapBetweenBl(previousChild.displayItem_childItem, displayItem_childItem)
+        ? documentGapBetweenBl(previousDisplayItem, displayItem_childItem)
         : COMPOSITE_ITEM_GAP_BL;
       topPx += gapBl * blockSizePx.h;
     }
+    previousDisplayItem = displayItem_childItem;
 
     const geometry = useDocumentTypography && isNote(displayItem_childItem)
       ? NoteFns.calcGeometry_InDocument(
@@ -191,13 +196,18 @@ export const arrangeComposite = (
         x: 0, y: 0, w: LINK_TRIANGLE_SIZE_PX + 2, h: LINK_TRIANGLE_SIZE_PX + 2,
       }));
     }
+    if (slot.item == null) {
+      moveSourceOutlines.push({ boundsPx: geometry.boundsPx, listPageRowBand: null, slotIndex: null });
+      topPx += geometry.boundsPx.h;
+      continue;
+    }
     // Attachments are rendered at the composite's block size, not the child's spatial size.
     if (isAttachmentsItem(displayItem_childItem)) {
       setGeometryAttachmentBlockSizePx(geometry, asAttachmentsItem(displayItem_childItem).computed_attachments.length, blockSizePx.w, false);
     }
     const compositeChildGeometry: ItemGeometry = {
       ...geometry,
-      row: idx,
+      row: compositeChildArrangeData.length,
       col: 0,
     };
 
@@ -234,6 +244,7 @@ export const arrangeComposite = (
   const compositeRelationships: VisualElementRelationships = {
     childrenPaths: compositeChildPaths,
   };
+  compositeSpec.moveSourceOutlines = moveSourceOutlines;
 
   const compositeVisualElementSignal = VesCache.arrange.writeVisualElementSignal(compositeSpec, compositeRelationships, compositeVePath);
 
