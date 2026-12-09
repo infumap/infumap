@@ -23,22 +23,24 @@ use infusdk::util::uid::Uid;
 
 use crate::storage::db::Db;
 use crate::web::routes::command::chat::container_fragments::item_link;
-use crate::web::routes::command::scope::{ResolvedScope, ScopeSource};
+use crate::web::routes::command::scope::ResolvedScope;
 
 const MAX_ANCESTORS: usize = 64;
 
-/// Where the chat may write: the user's items in a scope the user chose (a collection or items picked in the chat), and
-/// items on what the user attached to a message in this chat (see `writable`). A chat started from the chat panel has
-/// the page the user is on attached, often outside a collection scope; adding to a table on that page is as natural as
-/// adding to the page.
+/// Where the chat may write: what the user gave it, never what its scope covers. The user gives the chat the page
+/// each message is sent from (`UserRecord::sent_from`) and the items they attach to a message, and the chat has the
+/// pages it made itself (see `granted_ids`). Each is granted for the rest of the chat, with what is in it or attached
+/// to it up to the nearest page (`reach`).
 ///
-/// A scope of everything, or everything except a collection, lets the chat read the whole workspace but write only to
-/// attached pages. Reading widely is what such a scope is for; writing anywhere would let one instruction planted in a
-/// document the model reads change, or trash, anything the user owns.
+/// A scope only limits what the model finds on its own. A collection of good sources, or everything except private
+/// material shown in a demo, says what is worth reading, not what may be changed. An earlier rule also let a chat
+/// limited to a collection or chosen items write anywhere in it, which let one instruction planted in a document the
+/// model reads change, or trash, anything in the scope. What the user gives is chosen by their navigation and
+/// gestures, which text the model reads can't choose.
 pub struct Grant<'a> {
   pub user_id: &'a str,
   pub scope: Option<&'a ResolvedScope>,
-  pub attached: &'a HashSet<Uid>,
+  pub granted: &'a HashSet<Uid>,
 }
 
 impl Grant<'_> {
@@ -46,49 +48,44 @@ impl Grant<'_> {
     self.scope.is_none_or(|scope| scope.contains(db, item))
   }
 
-  /// Whether `item` is in a scope that limits the chat to what the user chose, which writing needs.
-  fn in_chosen_scope(&self, db: &Db, item: &Item) -> bool {
-    !writes_only_attached(self.scope) && self.scope.is_some_and(|scope| scope.contains(db, item))
-  }
-
-  /// Whether the chat may see `item`, to name it as a link's target or an anchor: in the scope, or the user attached
-  /// it or something it is in.
+  /// Whether the chat may see `item`, to name it as a link's target or an anchor: in the scope, or in or attached to
+  /// something granted, at any depth.
   pub fn visible(&self, db: &Db, item: &Item) -> bool {
-    self.in_scope(db, item) || ancestry(db, item).iter().any(|ancestor| self.attached.contains(&ancestor.id))
+    self.in_scope(db, item) || ancestry(db, item).iter().any(|ancestor| self.granted.contains(&ancestor.id))
   }
 
-  /// Whether the chat may change `item`, or add to it: in a chosen scope, or on what the user attached, which is the
-  /// attached item and what is in or attached to it up to the nearest page. So attaching a page lets the chat write to
-  /// its own items, tables, rows, cells, composites and attachments, but not to the pages inside it, which the user may
-  /// never have looked at: from the chat panel on Home, anything below would be almost the whole workspace.
+  /// Whether the chat may change `item`, or add to it: it is on something granted, which is the granted item and what
+  /// is in or attached to it up to the nearest page. So a granted page lets the chat write to its own items, tables,
+  /// rows, cells, composites and attachments, but not to the pages inside it, which the user may never have looked
+  /// at: from the chat panel on Home, anything below would be almost the whole workspace.
   pub fn writable(&self, db: &Db, item: &Item) -> bool {
-    self.in_chosen_scope(db, item) || reach(db, item).iter().any(|holder| self.attached.contains(&holder.id))
+    holds(self.granted, db, item)
   }
 
   /// Why the chat may see `item` but not write to it, for a problem's message. `done` is what writing would do: "added
   /// to", "changed".
   pub fn unwritable_message(&self, db: &Db, item: &Item, done: &str) -> String {
     let page = reach(db, item).last().map_or_else(|| item_link(item), |page| item_link(page));
-    if ancestry(db, item).iter().any(|ancestor| self.attached.contains(&ancestor.id)) {
+    let inside = if ancestry(db, item).iter().any(|ancestor| self.granted.contains(&ancestor.id)) {
       format!(
-        "{} is inside a page attached to this chat, but only what is directly on an attached page can be {done}: its \
-         items, tables, composites and attachments, not the pages inside it. {page} isn't attached. The user can attach \
-         it to a message.",
+        "{} is inside a page this chat can change, but only what is directly on such a page can be {done}: its \
+               items, tables, composites and attachments, not the pages inside it. ",
         item_link(item)
       )
     } else {
-      format!(
-        "This chat can read the whole workspace, but only what is directly on a page attached to it can be {done}. \
-         {page} isn't attached. The user can attach it to a message."
-      )
-    }
+      String::new()
+    };
+    format!(
+      "{inside}This chat can change only what is directly on a page a user message was sent from, on an item the user \
+       attached, or on a page this chat made. {page} is none of these. The user can send a message from it, or attach \
+       it to one."
+    )
   }
 }
 
-/// Whether a chat with this scope reads the whole workspace, everything or everything except a collection, and so
-/// writes only to attached pages.
-pub fn writes_only_attached(scope: Option<&ResolvedScope>) -> bool {
-  scope.is_none_or(|scope| matches!(scope.source, ScopeSource::All | ScopeSource::Except { .. }))
+/// Whether `item` is on something granted: the item, or what it is in or attached to up to the nearest page, is one.
+pub fn holds(granted: &HashSet<Uid>, db: &Db, item: &Item) -> bool {
+  reach(db, item).iter().any(|holder| granted.contains(&holder.id))
 }
 
 /// The item and what holds it, up to and including the nearest page: itself, if it is a page.
@@ -113,4 +110,20 @@ pub fn ancestry<'a>(db: &'a Db, item: &'a Item) -> Vec<&'a Item> {
     current = parent;
   }
   chain
+}
+
+/// Every page from `root` down, `root` included: granted together, they let a test write anywhere below it, as a chat
+/// that was sent a message from each page could.
+#[cfg(test)]
+pub fn pages_below(db: &Db, root: &Uid) -> HashSet<Uid> {
+  let mut pages = HashSet::new();
+  let mut pending = vec![root.clone()];
+  while let Some(id) = pending.pop() {
+    if db.item.get(&id).is_ok_and(|item| item.item_type == ItemType::Page) {
+      pages.insert(id.clone());
+    }
+    pending.extend(db.item.get_children(&id).unwrap_or_default().into_iter().map(|child| child.id.clone()));
+    pending.extend(db.item.get_attachments(&id).unwrap_or_default().into_iter().map(|child| child.id.clone()));
+  }
+  pages
 }

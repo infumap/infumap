@@ -148,7 +148,11 @@ impl RunLog {
 
   /// Records a message the run added that isn't a model reply: a tool result, or a stage instruction.
   async fn message(&mut self, message: &OpenAiChatMessage) -> InfuResult<()> {
-    let record = MessageRecord { request_id: self.request_id.clone(), message: ChatHistoryMessage::from_wire(message) };
+    let record = MessageRecord {
+      request_id: self.request_id.clone(),
+      message: ChatHistoryMessage::from_wire(message),
+      made: vec![],
+    };
     self.append(&RunRecord::Message(record)).await
   }
 
@@ -370,7 +374,7 @@ pub(super) async fn start_research_run(
   let scope = resources.infumap_data.as_ref().and_then(InfumapData::scope);
   let attachments = message_attachments(db, session, &request, &text, attachments, scope, None).await?;
   let started_at = unix_now_millis();
-  let user = UserRecord::new(request_id.to_owned(), started_at, text, attachments, request.settings.clone());
+  let user = UserRecord::new(request_id.to_owned(), started_at, text, attachments, request.settings.clone(), None);
   let setup = first_turn_chat_setup(&*db.lock().await, &request, &resources, started_at);
   let header = RunHeader {
     version: RUN_LOG_VERSION,
@@ -618,6 +622,7 @@ pub(super) fn load_chat_response(owner_id: &Uid, run: SavedRun, running: bool) -
     ended_at: end.map(|end| end.ended_at),
     error: end.and_then(|end| end.error.clone()),
     attachments: user.attachments.iter().filter(|attachment| !attachment.is_inline_skill()).map(Into::into).collect(),
+    sent_from: None,
     assistant_text: report,
     items,
     rounds: run.turn.rounds(),

@@ -246,6 +246,7 @@ mod tests {
   use super::super::spec::parse_call;
   use super::*;
   use crate::storage::db::container_sync::ContainerSyncLookup;
+  use crate::web::routes::command::chat::grant::pages_below;
   use crate::web::routes::command::scope::test_db::TestDb;
   use crate::web::routes::command::scope::{ResolvedScope, resolve_item_scope};
   use infusdk::item::{Item, TableColumn, TableFlags};
@@ -257,18 +258,18 @@ mod tests {
     format!("infumap://{id}")
   }
 
-  /// A scope of the home page, so everything below it: a chat that reads everything writes only to attached pages.
-  fn home_scope(db: &Db, user_id: &Uid) -> ResolvedScope {
+  /// A scope of the home page, so everything below it, with every page below it granted, so the chat may write
+  /// anywhere below it.
+  fn home_scope(db: &Db, user_id: &Uid) -> (ResolvedScope, HashSet<Uid>) {
     let home = db.user.get(user_id).unwrap().home_page_id.clone();
-    resolve_item_scope(db, user_id, &[home]).unwrap()
+    (resolve_item_scope(db, user_id, std::slice::from_ref(&home)).unwrap(), pages_below(db, &home))
   }
 
   async fn run(db: &tokio::sync::Mutex<Db>, user_id: &Uid, call: Value) -> Result<Done, Vec<Problem>> {
     let call = parse_call(&call).unwrap_or_else(|problems| panic!("{problems:?}"));
-    let attached = HashSet::new();
     let mut db = db.lock().await;
-    let scope = home_scope(&db, user_id);
-    let grant = Grant { user_id, scope: Some(&scope), attached: &attached };
+    let (scope, granted) = home_scope(&db, user_id);
+    let grant = Grant { user_id, scope: Some(&scope), granted: &granted };
     execute(&mut db, &grant, &call).await.unwrap()
   }
 
@@ -420,9 +421,8 @@ mod tests {
     user_id: &Uid,
     call: &AddCall,
   ) -> Result<Done, Failed> {
-    let attached = HashSet::new();
-    let scope = home_scope(&*db.lock().await, user_id);
-    let grant = Grant { user_id, scope: Some(&scope), attached: &attached };
+    let (scope, granted) = home_scope(&*db.lock().await, user_id);
+    let grant = Grant { user_id, scope: Some(&scope), granted: &granted };
     write(db, object_store, &grant, call).await
   }
 

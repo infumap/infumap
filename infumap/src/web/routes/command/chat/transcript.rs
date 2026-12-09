@@ -32,7 +32,7 @@
 //! incomplete last line; taking the chat lock truncates it before anything else is appended.
 //! Readers do not take the lock.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, OnceLock, Weak};
 
@@ -143,7 +143,20 @@ pub(super) struct UserRecord {
   pub(super) attachments: Vec<ChatAttachment>,
   /// The model, effort and approval this turn used. Scope and tools are the chat's (`ChatSetup`).
   pub(super) settings: TurnSettings,
+  /// The page the user sent this message from, named in the message as context for it. It also lets the chat read and
+  /// change that page for the rest of the chat (see `grant::Grant`). None for a message sent from the Queries page, in
+  /// a chat that could do nothing with it, or in a turn recorded before this was sent.
+  pub(super) sent_from: Option<SentFrom>,
   content: String,
+}
+
+/// The page a message was sent from, as it was when the message was sent.
+#[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(super) struct SentFrom {
+  pub(super) item_id: Uid,
+  /// Its title as a one-line label.
+  pub(super) title: String,
 }
 
 #[derive(Deserialize, Serialize)]
@@ -156,6 +169,8 @@ struct StoredUserRecord {
   #[serde(default, skip_serializing_if = "Vec::is_empty")]
   attachments: Vec<StoredAttachment>,
   settings: TurnSettings,
+  #[serde(default, skip_serializing_if = "Option::is_none")]
+  sent_from: Option<SentFrom>,
 }
 
 #[derive(Deserialize, Serialize)]
@@ -174,7 +189,8 @@ struct StoredAttachment {
 }
 
 impl UserRecord {
-  /// The user message the model gets: the selected skills as instructions, then the attachments and message. Attachments are
+  /// The user message the model gets: the selected skills as instructions, then the attachments, the page it was sent
+  /// from and the message. Attachments are
   /// inline rather than a reference to read with a tool, because weak models skip reads, and for a summary a part
   /// left unread is the worst failure; they also work in a chat without tools. Nothing is cut to fit the context: a
   /// summary of part of a text, presented as a summary of all of it, is worse than the backend's error.
@@ -184,9 +200,10 @@ impl UserRecord {
     text: String,
     attachments: Vec<ChatAttachment>,
     settings: TurnSettings,
+    sent_from: Option<SentFrom>,
   ) -> Self {
-    let (content, _) = render_user_content(&text, &attachments);
-    Self { request_id, started_at, text, attachments, settings, content }
+    let (content, _) = render_user_content(&text, &attachments, sent_from.as_ref());
+    Self { request_id, started_at, text, attachments, settings, sent_from, content }
   }
 
   /// The message exactly as the model got it.
@@ -195,8 +212,13 @@ impl UserRecord {
   }
 }
 
-/// The message and, for each attachment, where its text is in it.
-fn render_user_content(text: &str, attachments: &[ChatAttachment]) -> (String, Vec<(usize, usize)>) {
+/// The message and, for each attachment, where its text is in it. The page it was sent from goes after the
+/// attachments, just before the text it is context for, so the spans don't depend on it.
+fn render_user_content(
+  text: &str,
+  attachments: &[ChatAttachment],
+  sent_from: Option<&SentFrom>,
+) -> (String, Vec<(usize, usize)>) {
   let mut content = String::new();
   let mut spans = vec![(0, 0); attachments.len()];
   let mut wrap = |content: &mut String, index: usize, tag: &str| {
@@ -226,6 +248,16 @@ fn render_user_content(text: &str, attachments: &[ChatAttachment]) -> (String, V
     }
     wrap(&mut content, index, "attachment");
   }
+  if let Some(sent_from) = sent_from {
+    if !content.is_empty() {
+      content.push_str("\n\n");
+    }
+    content.push_str(&format!(
+      "The user sent this message from the page [{}](infumap://{}).",
+      sent_from.title.replace('[', "\\[").replace(']', "\\]"),
+      sent_from.item_id
+    ));
+  }
   if !text.is_empty() {
     if !content.is_empty() {
       content.push_str("\n\n");
@@ -237,7 +269,7 @@ fn render_user_content(text: &str, attachments: &[ChatAttachment]) -> (String, V
 
 impl From<UserRecord> for StoredUserRecord {
   fn from(user: UserRecord) -> Self {
-    let (_, spans) = render_user_content(&user.text, &user.attachments);
+    let (_, spans) = render_user_content(&user.text, &user.attachments, user.sent_from.as_ref());
     let attachments = user
       .attachments
       .into_iter()
@@ -259,6 +291,7 @@ impl From<UserRecord> for StoredUserRecord {
       content: user.content,
       attachments,
       settings: user.settings,
+      sent_from: user.sent_from,
     }
   }
 }
@@ -293,6 +326,7 @@ impl TryFrom<StoredUserRecord> for UserRecord {
       text: stored.text,
       attachments,
       settings: stored.settings,
+      sent_from: stored.sent_from,
       content: stored.content,
     })
   }
@@ -378,6 +412,10 @@ pub(super) struct ResponseRecord {
 pub(super) struct MessageRecord {
   pub(super) request_id: String,
   pub(super) message: ChatHistoryMessage,
+  /// For a write call's result: the pages it made, which the chat may fill for the rest of the chat (see
+  /// `grant::Grant`). Recorded rather than read from the result, which is text for the model.
+  #[serde(default, skip_serializing_if = "Vec::is_empty")]
+  pub(super) made: Vec<Uid>,
 }
 
 /// Written, and synced, when a turn ends, before completion is reported.
@@ -666,6 +704,25 @@ impl Transcript {
       .iter()
       .filter(|turn| turn.completed())
       .any(|turn| turn.user.attachments.iter().any(|attachment| attachment.item_id.as_deref() == Some(item_id)))
+  }
+
+  /// What the user gave this chat, and what it made, which it may read and write whatever its scope (see
+  /// `grant::Grant`): the page each message was sent from, the items the user attached, and the pages write calls
+  /// made. From every turn, the running one and those that didn't complete included: a grant isn't taken back.
+  /// Items attached by the server from a scope of chosen items are not given: a scope says what to read.
+  pub(super) fn granted_ids(&self) -> HashSet<Uid> {
+    let mut granted = HashSet::new();
+    for turn in &self.turns {
+      granted.extend(turn.user.sent_from.iter().map(|sent_from| sent_from.item_id.clone()));
+      let attached = turn.user.attachments.iter().filter(|attachment| attachment.attached_by_user);
+      granted.extend(attached.filter_map(|attachment| attachment.item_id.clone()));
+      for entry in &turn.entries {
+        if let TurnEntry::Message(message) = entry {
+          granted.extend(message.made.iter().cloned());
+        }
+      }
+    }
+    granted
   }
 
   /// Whether an attachment with this id is in any turn.
@@ -1087,7 +1144,7 @@ mod tests {
   }
 
   fn user_with(request_id: &str, text: &str, attachments: Vec<ChatAttachment>) -> UserRecord {
-    UserRecord::new(request_id.to_owned(), 10, text.to_owned(), attachments, settings())
+    UserRecord::new(request_id.to_owned(), 10, text.to_owned(), attachments, settings(), None)
   }
 
   fn attachment(title: &str, text: &str) -> ChatAttachment {
@@ -1161,7 +1218,10 @@ mod tests {
         locked.append_request(request(request_id, number, 2)).await.unwrap();
         locked.append_response(response(request_id, number, message, false)).await.unwrap();
       } else {
-        locked.append_message(MessageRecord { request_id: request_id.to_owned(), message }).await.unwrap();
+        locked
+          .append_message(MessageRecord { request_id: request_id.to_owned(), message, made: vec![] })
+          .await
+          .unwrap();
       }
     }
     locked.append_end(end(request_id, outcome)).await.unwrap();
@@ -1224,7 +1284,11 @@ mod tests {
     locked.append_request(request("r1", 1, 2)).await.unwrap();
     locked.append_response(response("r1", 1, calling, false)).await.unwrap();
     locked
-      .append_message(MessageRecord { request_id: "r1".to_owned(), message: message("tool", "3 results") })
+      .append_message(MessageRecord {
+        request_id: "r1".to_owned(),
+        message: message("tool", "3 results"),
+        made: vec![],
+      })
       .await
       .unwrap();
     locked.append_request(request("r1", 2, 4)).await.unwrap();
@@ -1347,6 +1411,72 @@ mod tests {
     let line = record_line(&TranscriptRecord::User(self::user("r2", "q"))).unwrap();
     assert!(!line.contains("attachments"));
     assert!(!line.contains("scopeItemIds"));
+  }
+
+  /// The page a message was sent from is named just before its text, kept with the record, and absent from records
+  /// made before it was sent, which read as they were.
+  #[test]
+  fn a_user_record_names_the_page_it_was_sent_from() {
+    let page = new_uid();
+    let sent_from = SentFrom { item_id: page.clone(), title: "Trip [2026]".to_owned() };
+    let user = UserRecord::new(
+      "r1".to_owned(),
+      10,
+      "summarize this".to_owned(),
+      vec![attachment("notes", "attached words")],
+      settings(),
+      Some(sent_from.clone()),
+    );
+    let line = format!("The user sent this message from the page [Trip \\[2026\\]](infumap://{page}).");
+    assert!(
+      user.model_content().ends_with(&format!("</attachment>\n\n{line}\n\nsummarize this")),
+      "{}",
+      user.model_content()
+    );
+    let stored = record_line(&TranscriptRecord::User(user.clone())).unwrap();
+    let TranscriptRecord::User(read) = serde_json::from_str::<TranscriptRecord>(&stored).unwrap() else {
+      panic!("expected a user record");
+    };
+    assert_eq!(read.sent_from, Some(sent_from));
+    assert_eq!(read.model_content(), user.model_content());
+    assert_eq!(read.attachments[0].text, "attached words");
+
+    let earlier = record_line(&TranscriptRecord::User(self::user("r2", "q"))).unwrap();
+    assert!(!earlier.contains("sentFrom"));
+    let TranscriptRecord::User(read) = serde_json::from_str::<TranscriptRecord>(&earlier).unwrap() else {
+      panic!("expected a user record");
+    };
+    assert_eq!((read.sent_from.as_ref(), read.model_content()), (None, "q".to_owned()));
+  }
+
+  /// A chat is given the pages its messages were sent from, the items the user attached and the pages its write calls
+  /// made, in every turn; not text, and not items the server attached from a scope of chosen items.
+  #[tokio::test]
+  async fn the_chat_is_given_what_the_user_gave_and_what_it_made() {
+    let f = Fixture::new();
+    let mut locked = f.create().await;
+    let (sent_from, dropped, from_scope, made) = (new_uid(), new_uid(), new_uid(), new_uid());
+    let mut item = attachment("dropped", "text");
+    item.item_id = Some(dropped.clone());
+    let mut scope_item = attachment("scope item", "text");
+    (scope_item.item_id, scope_item.attached_by_user) = (Some(from_scope.clone()), false);
+    let first = UserRecord::new(
+      "r1".to_owned(),
+      10,
+      "q1".to_owned(),
+      vec![item, scope_item, attachment("pasted", "text")],
+      settings(),
+      Some(SentFrom { item_id: sent_from.clone(), title: "Trip".to_owned() }),
+    );
+    locked.append_user(first).await.unwrap();
+    let message = message("tool", "Added 1 item");
+    locked
+      .append_message(MessageRecord { request_id: "r1".to_owned(), message, made: vec![made.clone()] })
+      .await
+      .unwrap();
+    locked.append_end(end("r1", TurnOutcome::Completed)).await.unwrap();
+    locked.append_user(user("r2", "q2")).await.unwrap();
+    assert_eq!(locked.transcript().unwrap().granted_ids(), HashSet::from([sent_from, dropped, made]));
   }
 
   #[test]

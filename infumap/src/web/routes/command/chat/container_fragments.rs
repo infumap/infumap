@@ -65,17 +65,45 @@ const HIT_ANCESTOR_BACKLINKS_MAX: usize = 2;
 const NOTE_INLINE_MARK_BOLD: i64 = 0x001;
 const NOTE_INLINE_MARK_ITALIC: i64 = 0x002;
 
-/// What the chat tools may read: the user's readable items, limited to the chat's scope if it has one.
+/// What the chat tools may read: the user's readable items, limited to the chat's scope if it has one, and what the
+/// user gave the chat whatever its scope (see `grant::Grant`).
 pub(in crate::web::routes::command) struct Access<'a> {
   pub user_id: &'a str,
   pub scope: Option<&'a ResolvedScope>,
+  /// What a chat run was given, readable outside its scope with what is directly on it. None outside chat runs.
+  pub granted: Option<&'a HashSet<Uid>>,
 }
 
 impl Access<'_> {
+  /// Whether `item` may be read, or listed where it is. A page directly on something granted is listed, but its
+  /// contents are not readable unless it is granted too (`can_read_contents`): the grant reaches as far as writes do.
   pub fn can_read(&self, db: &Db, item: &Item) -> bool {
-    readable(item, self.user_id)
-      && !crate::ai::search_eligibility::is_in_trash(db, item)
-      && self.scope.is_none_or(|scope| scope.contains(db, item))
+    self.allowed(db, item)
+      && (self.in_scope(db, item)
+        || self.granted_holds(db, item)
+        || (item.item_type == ItemType::Page
+          && item
+            .parent_id
+            .as_ref()
+            .and_then(|id| db.item.get(id).ok())
+            .is_some_and(|parent| self.granted_holds(db, parent))))
+  }
+
+  /// Whether what is in a container may be read: it is in scope, or on something granted.
+  pub fn can_read_contents(&self, db: &Db, container: &Item) -> bool {
+    self.allowed(db, container) && (self.in_scope(db, container) || self.granted_holds(db, container))
+  }
+
+  fn allowed(&self, db: &Db, item: &Item) -> bool {
+    readable(item, self.user_id) && !crate::ai::search_eligibility::is_in_trash(db, item)
+  }
+
+  fn in_scope(&self, db: &Db, item: &Item) -> bool {
+    self.scope.is_none_or(|scope| scope.contains(db, item))
+  }
+
+  fn granted_holds(&self, db: &Db, item: &Item) -> bool {
+    self.granted.is_some_and(|granted| super::grant::holds(granted, db, item))
   }
 
   /// The item a placement displays. A link whose target is outside the scope has no content.
@@ -580,7 +608,7 @@ async fn data_fragment_counts(data_dir: &str, user_id: &str, item_ids: &HashSet<
 
 pub(super) fn container_outline(db: &Db, access: &Access, container_id: &Uid) -> InfuResult<ContainerOutline> {
   let container = db.item.get(container_id).map_err(|_| "Container was not found.")?;
-  if !access.can_read(db, container) {
+  if !access.can_read_contents(db, container) {
     return Err("Container was not found.".into());
   }
   if !is_container_item_type(container.item_type) {
@@ -2442,6 +2470,10 @@ impl<'a, 'b> Renderer<'a, 'b> {
         }
         pieces.text(")");
       }
+      // A page inside a granted page, outside the scope: its count would be 0, which reads as empty.
+      ItemType::Page if !self.access.can_read_contents(self.db, content) => {
+        pieces.text(&format!("{} (page, outside this chat's scope)", item_link(content)));
+      }
       ItemType::Page => {
         let count = self.readable_child_count(content)?;
         pieces.text(&format!("{} (page, {count} item{})", item_link(content), if count == 1 { "" } else { "s" }));
@@ -2668,7 +2700,7 @@ mod tests {
     }
 
     fn outline(&self, container_id: &Uid) -> ContainerOutline {
-      container_outline(&self.db, &Access { user_id: &self.user_id, scope: None }, container_id).unwrap()
+      container_outline(&self.db, &Access { user_id: &self.user_id, scope: None, granted: None }, container_id).unwrap()
     }
 
     fn texts(&self, container_id: &Uid) -> Vec<String> {
@@ -2768,7 +2800,7 @@ mod tests {
       rows.insert(row, name);
     }
 
-    let access = Access { user_id: &t.user_id, scope: None };
+    let access = Access { user_id: &t.user_id, scope: None, granted: None };
     let sorted = |container_id: &Uid, order: &str| {
       let mut container = t.db.item.get(container_id).unwrap().clone();
       container.order_children_by = Some(order.to_owned());
@@ -2898,7 +2930,7 @@ mod tests {
     let (list, group_id, members, stale, lone) = &pages[0];
     let user_id = t.user_id.clone();
     let db = Arc::new(tokio::sync::Mutex::new(t.db));
-    let access = Access { user_id: &user_id, scope: None };
+    let access = Access { user_id: &user_id, scope: None, granted: None };
     let group = group_fragments(&db, &access, group_id, false).await.unwrap();
     let text = &group.fragments[0].text;
     assert!(text.starts_with(&format!("[group](infumap://{group_id}) (group, 2 items) in ")), "{text}");
@@ -3069,7 +3101,7 @@ mod tests {
 
     // A chat attachment and an export hold the same table, whole.
     let user_id = t.user_id.clone();
-    let access = Access { user_id: &user_id, scope: None };
+    let access = Access { user_id: &user_id, scope: None, granted: None };
     let exported = item_markdown(&t.db, &access, t.db.item.get(&document).unwrap(), 1 << 20, "too large").unwrap();
     assert_eq!(exported.matches("| 2026-").count(), 150);
     assert_eq!(exported.matches(header).count(), 1);
@@ -3177,7 +3209,7 @@ mod tests {
       assert_eq!(units(plain), units(linked));
     }
     let user_id = t.user_id.clone();
-    let access = Access { user_id: &user_id, scope: None };
+    let access = Access { user_id: &user_id, scope: None, granted: None };
     let exported = item_markdown(&t.db, &access, t.db.item.get(&document).unwrap(), 1 << 20, "too large").unwrap();
     assert!(!exported.contains('↗'), "Markdown never has them");
   }
@@ -3227,7 +3259,7 @@ mod tests {
       assert_eq!(text.matches(&in_document.to_string()).count(), 1, "{text}");
     }
     let user_id = t.user_id.clone();
-    let access = Access { user_id: &user_id, scope: None };
+    let access = Access { user_id: &user_id, scope: None, granted: None };
     let exported = item_markdown(&t.db, &access, t.db.item.get(&document).unwrap(), 1 << 20, "too large").unwrap();
     assert!(!exported.contains('↗'), "Markdown is for people: {exported}");
   }
@@ -3267,7 +3299,7 @@ mod tests {
     // Read on its own, an item's attachments follow block links too.
     let user_id = t.user_id.clone();
     let db = Arc::new(tokio::sync::Mutex::new(t.db));
-    let access = Access { user_id: &user_id, scope: None };
+    let access = Access { user_id: &user_id, scope: None, granted: None };
     assert_eq!(attached_line(&db, &access, &tagged, false).await.unwrap(), "attached: urgent; rating 3");
     assert_eq!(
       attached_line(&db, &access, &tagged, true).await.unwrap(),
@@ -3321,7 +3353,7 @@ mod tests {
     .await;
 
     let user_id = t.user_id.clone();
-    let access = Access { user_id: &user_id, scope: None };
+    let access = Access { user_id: &user_id, scope: None, granted: None };
     let (markdown, files) =
       page_export_markdown(&t.db, &access, t.db.item.get(&page).unwrap(), 1 << 20, "too large").unwrap();
     assert_eq!(files, vec![a.clone(), b.clone(), pdf.clone(), c.clone(), d.clone()]);
@@ -3348,7 +3380,7 @@ mod tests {
     t.note_with(&composite, "Steps", |item| item.flags = Some(NoteFlags::Heading3.bits())).await;
     t.note_with(&composite, "one", |item| item.flags = Some(NoteFlags::Bullet1.bits())).await;
     let user_id = t.user_id.clone();
-    let access = Access { user_id: &user_id, scope: None };
+    let access = Access { user_id: &user_id, scope: None, granted: None };
     let exported = item_markdown(&t.db, &access, t.db.item.get(&composite).unwrap(), 1 << 20, "too large").unwrap();
     assert_eq!(exported, "### Steps\n\n- one");
   }
@@ -3441,7 +3473,7 @@ mod tests {
     }
     let user_id = t.user_id.clone();
     let db = Arc::new(tokio::sync::Mutex::new(t.db));
-    let access = Access { user_id: &user_id, scope: None };
+    let access = Access { user_id: &user_id, scope: None, granted: None };
     let hits = ids.iter().flat_map(|(item, tag, ..)| [item.clone(), tag.clone()]).collect::<Vec<_>>();
     let listings = hit_listings(&db, &access, &hits, "vendor cat").await;
 
@@ -3505,7 +3537,7 @@ mod tests {
     let lonely = t.note(&bookings, "not linked", RelationshipToParent::Child).await;
     let user_id = t.user_id.clone();
     let db = Arc::new(tokio::sync::Mutex::new(t.db));
-    let access = Access { user_id: &user_id, scope: None };
+    let access = Access { user_id: &user_id, scope: None, granted: None };
 
     let listings = hit_listings(&db, &access, &[booking.clone(), lonely.clone()], "").await;
     let expected = format!(
@@ -3535,7 +3567,7 @@ mod tests {
     t.link(&home, &dated).await;
     let user_id = t.user_id.clone();
     let db = Arc::new(tokio::sync::Mutex::new(t.db));
-    let access = Access { user_id: &user_id, scope: None };
+    let access = Access { user_id: &user_id, scope: None, granted: None };
 
     let listings = hit_listings(&db, &access, &[booking.clone(), receipt.clone()], "").await;
     let booking_listing = &listings[&booking];
@@ -3564,7 +3596,7 @@ mod tests {
     let cell = t.note(&row, "alice@example.com", RelationshipToParent::Attachment).await;
     let user_id = t.user_id.clone();
     let db = Arc::new(tokio::sync::Mutex::new(t.db));
-    let access = Access { user_id: &user_id, scope: None };
+    let access = Access { user_id: &user_id, scope: None, granted: None };
 
     let listings = hit_listings(&db, &access, &[row.clone(), cell.clone()], "").await;
     let row_text = format!("[Alice](infumap://{row}) | alice@example.com");
@@ -3594,7 +3626,7 @@ mod tests {
     let elsewhere = t.note_with(&home, "not on a calendar", |item| item.datetime = 1_767_225_600).await;
     let user_id = t.user_id.clone();
     let db = Arc::new(tokio::sync::Mutex::new(t.db));
-    let access = Access { user_id: &user_id, scope: None };
+    let access = Access { user_id: &user_id, scope: None, granted: None };
 
     let listings =
       hit_listings(&db, &access, &[dentist.clone(), trip.clone(), member.clone(), elsewhere.clone()], "").await;
@@ -3712,7 +3744,7 @@ mod tests {
     let elsewhere = t.page(&home, "Elsewhere").await;
     t.link(&work, &elsewhere).await;
     let scope = t.scope_hiding(&[&work], &[&secret]).await;
-    let access = Access { user_id: &t.user_id, scope: Some(&scope) };
+    let access = Access { user_id: &t.user_id, scope: Some(&scope), granted: None };
 
     let outline = container_outline(&t.db, &access, &work).unwrap();
     let text = outline.fragments(&HashMap::new(), false).fragments.remove(0).text;
@@ -3778,13 +3810,13 @@ mod tests {
       "[Paris](infumap://{attached}) (page, list layout, manual order) attached to test › Notes › [Plans](infumap://{plans}) (note)"
     );
     assert!(header(&attached).starts_with(&paris), "{}", header(&attached));
-    let access = Access { user_id: &t.user_id, scope: None };
+    let access = Access { user_id: &t.user_id, scope: None, granted: None };
     let (_, location) = item_heading(&t.db, &access, t.db.item.get(&museum).unwrap());
     assert_eq!(location, format!(" in test › Notes › Plans (note) › attached: [Paris](infumap://{attached})"));
 
     let user_id = t.user_id.clone();
     let db = Arc::new(tokio::sync::Mutex::new(t.db));
-    let access = Access { user_id: &user_id, scope: None };
+    let access = Access { user_id: &user_id, scope: None, granted: None };
     let listings = hit_listings(&db, &access, &[review.clone(), museum.clone()], "").await;
     let mark = |prefix: &'static str, suffix: &str| PathMark { prefix, suffix: suffix.to_owned() };
     assert_eq!(listings[&review].ancestor_marks, HashMap::from([(row.clone(), mark("", " (row)"))]));
@@ -3844,7 +3876,7 @@ mod tests {
     let attached = t.note(&child, "attached to child page", RelationshipToParent::Attachment).await;
     let user_id = t.user_id.clone();
     let db = Arc::new(tokio::sync::Mutex::new(t.db));
-    let access = Access { user_id: &user_id, scope: None };
+    let access = Access { user_id: &user_id, scope: None, granted: None };
 
     let hits = [&cells[100], &rows[100], &table, &member, &long, &attached, &child, &composite, &new_uid()];
     let listings = hit_listings(&db, &access, &hits.map(Uid::clone), "attached").await;
@@ -3897,11 +3929,18 @@ mod tests {
     let user_id = t.user_id.clone();
     let db = Arc::new(tokio::sync::Mutex::new(t.db));
 
-    let scoped =
-      hit_listings(&db, &Access { user_id: &user_id, scope: Some(&scope) }, std::slice::from_ref(&note), "").await;
+    let scoped = hit_listings(
+      &db,
+      &Access { user_id: &user_id, scope: Some(&scope), granted: None },
+      std::slice::from_ref(&note),
+      "",
+    )
+    .await;
     assert_eq!(scoped[&note].container_id, None);
     assert_eq!(scoped[&note].text, format!("[included on its own](infumap://{note}) (note)"));
-    let unscoped = hit_listings(&db, &Access { user_id: &user_id, scope: None }, std::slice::from_ref(&note), "").await;
+    let unscoped =
+      hit_listings(&db, &Access { user_id: &user_id, scope: None, granted: None }, std::slice::from_ref(&note), "")
+        .await;
     assert_eq!(unscoped[&note].container_id.as_ref(), Some(&page));
   }
 
@@ -3957,7 +3996,7 @@ mod tests {
 
     let user_id = t.user_id.clone();
     let db = Arc::new(tokio::sync::Mutex::new(t.db));
-    let access = Access { user_id: &user_id, scope: None };
+    let access = Access { user_id: &user_id, scope: None, granted: None };
     let listings = hit_listings(&db, &access, std::slice::from_ref(&long), "").await;
     assert!(
       listings[&long].text.starts_with("[Mandarin Oriental · Reservation details. Reservation"),

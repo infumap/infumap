@@ -336,7 +336,7 @@ impl Planner<'_, '_> {
       (false, Some(scope)) => self.problem(
         ProblemCode::OutsideScope,
         path,
-        format!("This item is outside this chat's scope, {scope}, so nothing can be {done} it. The user can attach it to a message."),
+        format!("This item is outside this chat's scope, {scope}, so nothing can be {done} it. The user can attach it to a message, or send one from its page."),
       ),
       (false, None) => {
         self.problem(ProblemCode::NotFound, path, "No item has this link. Use a link from a read or from an earlier result.")

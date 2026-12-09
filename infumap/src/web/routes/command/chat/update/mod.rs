@@ -28,7 +28,7 @@ mod write;
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
-use infusdk::item::{Item, RelationshipToParent};
+use infusdk::item::{Item, ItemType, RelationshipToParent};
 use infusdk::util::uid::Uid;
 use serde_json::{Value, json};
 
@@ -119,14 +119,14 @@ pub(super) fn preview(
   db: &Db,
   user_id: &Uid,
   scope: Option<&ResolvedScope>,
-  attached: &HashSet<Uid>,
+  granted: &HashSet<Uid>,
   arguments: &Value,
 ) -> Value {
   let call = match parse_call(arguments) {
     Ok(call) => call,
     Err(problems) => return problems_preview(&problems),
   };
-  let grant = Grant { user_id, scope, attached };
+  let grant = Grant { user_id, scope, granted };
   let plan = match plan::plan(db, &grant, &call) {
     Ok(plan) => plan,
     Err(problems) => return problems_preview(&problems),
@@ -191,25 +191,33 @@ pub(super) fn preview(
   preview_json(&plan.summary, entries, &plan.warnings)
 }
 
-/// Runs a call: its result, or its problems, as JSON for the model.
+/// Runs a call: its result, or its problems, as JSON for the model, and the items it made pages, by converting them,
+/// which the chat may then fill (see `Grant`): what was in reach before a conversion would otherwise fall out of it.
 pub(super) async fn run(
   db: &Arc<tokio::sync::Mutex<Db>>,
   user_id: &Uid,
   scope: Option<&ResolvedScope>,
-  attached: &HashSet<Uid>,
+  granted: &HashSet<Uid>,
   arguments: &Value,
-) -> String {
+) -> (String, Vec<Uid>) {
   let call = match parse_call(arguments) {
     Ok(call) => call,
-    Err(problems) => return problems_json(&problems).to_string(),
+    Err(problems) => return (problems_json(&problems).to_string(), vec![]),
   };
-  let grant = Grant { user_id, scope, attached };
+  let grant = Grant { user_id, scope, granted };
   let done = {
     let mut db = db.lock().await;
     execute(&mut db, &grant, &call).await
   };
-  match done {
-    Ok(Ok(done)) => done.finish().result_json().to_string(),
+  let result = match done {
+    Ok(Ok(done)) => {
+      let plan = done.finish();
+      let made_pages =
+        plan.items.iter().filter(|(old, new)| old.item_type != ItemType::Page && new.item_type == ItemType::Page);
+      let created_pages = plan.created.iter().filter(|item| item.item_type == ItemType::Page);
+      let pages = made_pages.map(|(_, new)| new.id.clone()).chain(created_pages.map(|item| item.id.clone())).collect();
+      return (plan.result_json().to_string(), pages);
+    }
     Ok(Err(problems)) => problems_json(&problems).to_string(),
     Err(e) => json!({
       "error": format!(
@@ -217,13 +225,15 @@ pub(super) async fn run(
       )
     })
     .to_string(),
-  }
+  };
+  (result, vec![])
 }
 
 #[cfg(test)]
 mod tests {
   use super::*;
   use crate::storage::db::container_sync::ContainerSyncLookup;
+  use crate::web::routes::command::chat::grant::pages_below;
   use crate::web::routes::command::scope::resolve_item_scope;
   use crate::web::routes::command::scope::test_db::TestDb;
   use infusdk::item::{
@@ -252,19 +262,19 @@ mod tests {
       Fixture { db: Arc::new(tokio::sync::Mutex::new(db)), user_id, _dir: Box::new(dir) }
     }
 
-    /// In a chat limited to the home page, so to everything below it: a chat that reads everything writes only to
-    /// attached pages.
+    /// In a chat limited to the home page, so to everything below it, with every page below it granted, so it may
+    /// write anywhere below it.
     async fn call(&self, arguments: Value) -> Value {
-      let scope = {
+      let (scope, granted) = {
         let db = self.db.lock().await;
         let home = db.user.get(&self.user_id).unwrap().home_page_id.clone();
-        resolve_item_scope(&db, &self.user_id, &[home]).unwrap()
+        (resolve_item_scope(&db, &self.user_id, std::slice::from_ref(&home)).unwrap(), pages_below(&db, &home))
       };
-      self.call_with(Some(&scope), &HashSet::new(), arguments).await
+      self.call_with(Some(&scope), &granted, arguments).await
     }
 
-    async fn call_with(&self, scope: Option<&ResolvedScope>, attached: &HashSet<Uid>, arguments: Value) -> Value {
-      serde_json::from_str(&run(&self.db, &self.user_id, scope, attached, &arguments).await).unwrap()
+    async fn call_with(&self, scope: Option<&ResolvedScope>, granted: &HashSet<Uid>, arguments: Value) -> Value {
+      serde_json::from_str(&run(&self.db, &self.user_id, scope, granted, &arguments).await.0).unwrap()
     }
 
     async fn item(&self, id: &Uid) -> Item {
@@ -345,8 +355,8 @@ mod tests {
     async fn preview(&self, arguments: Value) -> Value {
       let db = self.db.lock().await;
       let home = db.user.get(&self.user_id).unwrap().home_page_id.clone();
-      let scope = resolve_item_scope(&db, &self.user_id, &[home]).unwrap();
-      preview(&db, &self.user_id, Some(&scope), &HashSet::new(), &arguments)
+      let scope = resolve_item_scope(&db, &self.user_id, std::slice::from_ref(&home)).unwrap();
+      preview(&db, &self.user_id, Some(&scope), &pages_below(&db, &home), &arguments)
     }
   }
 
@@ -749,31 +759,33 @@ mod tests {
       ]
     );
 
-    // In a chat limited to a collection, the attached page's own items can be changed, but not the pages in it.
+    // In a chat limited to a collection, the given page's own items can be changed, but not the pages in it, and
+    // not what is in the scope: a scope says what to read.
     let attached = HashSet::from([attached_page.clone()]);
     let change = |id: &Uid| json!({"changes": [{"item": link(id), "set": {"text": "Changed"}}]});
     let result = f.call_with(scope.as_ref(), &attached, change(&on_page)).await;
     assert!(result.get("error").is_none(), "{result}");
     let found = problems(&f.call_with(scope.as_ref(), &attached, change(&deep_note)).await);
     assert_eq!(found[0].0, "outside_scope");
-    assert!(found[0].2.contains(&format!("[Inner]({}) isn't attached", link(&inner))), "{found:?}");
+    assert!(found[0].2.contains(&format!("[Inner]({}) is none of these", link(&inner))), "{found:?}");
     let found = problems(&f.call_with(scope.as_ref(), &attached, change(&elsewhere)).await);
     assert_eq!(found[0].0, "outside_scope");
     assert!(found[0].2.starts_with("This item is outside this chat's scope"), "{found:?}");
 
-    // A chat that reads everything changes only what is on attached pages.
+    // A chat that reads everything changes only what it was given too.
     let result = f.call_with(None, &attached, change(&on_page)).await;
     assert!(result.get("error").is_none(), "{result}");
     let found = problems(&f.call_with(None, &attached, change(&elsewhere)).await);
     assert_eq!(found[0].0, "outside_scope");
     assert!(
       found[0].2.starts_with(
-        "This chat can read the whole workspace, but only what is directly on a page attached to it can be changed."
+        "This chat can change only what is directly on a page a user message was sent from, on an item the user \
+         attached, or on a page this chat made."
       ),
       "{found:?}"
     );
     let found = problems(&f.call_with(None, &attached, change(&deep_note)).await);
-    assert!(found[0].2.contains(&format!("[Inner]({}) isn't attached", link(&inner))), "{found:?}");
+    assert!(found[0].2.contains(&format!("[Inner]({}) is none of these", link(&inner))), "{found:?}");
   }
 
   #[tokio::test]
@@ -1506,6 +1518,35 @@ mod tests {
     assert!(undone.get("error").is_none(), "{undone}");
     assert_eq!(stored_kept(&f.item(&page).await), stored_kept(&before));
     assert_eq!(undone["changed"][0]["undo"]["convertTo"], "table");
+  }
+
+  /// A composite converted to a page is a page the chat made: what was in it was in reach, and would otherwise fall out
+  /// of it, so the chat couldn't go on with what it was doing.
+  #[tokio::test]
+  async fn a_conversion_to_a_page_is_given_back_as_a_page_made() {
+    let (mut home, mut composite, mut body) = Default::default();
+    let f = Fixture::new(async |t| {
+      home = t.home_id.clone();
+      composite = t
+        .add(Item::new_composite(&home, vec![], Vector { x: 0, y: 0 }, 10 * GRID_SIZE, RelationshipToParent::Child))
+        .await;
+      t.note(&composite, "Kyoto", RelationshipToParent::Child).await;
+      body = t.note(&composite, "Temples and gardens.", RelationshipToParent::Child).await;
+    })
+    .await;
+    let home_only = HashSet::from([home.clone()]);
+    let convert = json!({"changes": [{"item": link(&composite), "convertTo": "page"}]});
+    let (result, pages) = run(&f.db, &f.user_id, None, &home_only, &convert).await;
+    assert!(!result.contains("\"error\""), "{result}");
+    assert_eq!(pages, [composite.clone()]);
+    let change = json!({"changes": [{"item": link(&body), "set": {"text": "Moss."}}]});
+    assert!(f.call_with(None, &home_only, change.clone()).await.get("error").is_some());
+    let granted = HashSet::from([home.clone(), composite.clone()]);
+    let result = f.call_with(None, &granted, change).await;
+    assert!(result.get("error").is_none(), "{result}");
+    // A change that makes no page gives none back.
+    let rename = json!({"changes": [{"item": link(&body), "set": {"text": "Moss and stone."}}]});
+    assert!(run(&f.db, &f.user_id, None, &granted, &rename).await.1.is_empty());
   }
 
   #[tokio::test]

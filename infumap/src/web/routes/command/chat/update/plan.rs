@@ -128,7 +128,7 @@ pub fn plan(db: &Db, grant: &Grant, call: &UpdateCall) -> Result<UpdatePlan, Vec
   let mut planner = Planner {
     db,
     grant,
-    access: Access { user_id: grant.user_id, scope: grant.scope },
+    access: Access { user_id: grant.user_id, scope: grant.scope, granted: Some(grant.granted) },
     queries_page_id: user.queries_page_id.clone(),
     dock_page_id: user.dock_page_id.clone(),
     home_page_id: user.home_page_id.clone(),
@@ -357,7 +357,7 @@ impl<'a> Planner<'a, '_> {
         (false, Some(scope)) => self.problem(
           ProblemCode::OutsideScope,
           path,
-          format!("This item is outside this chat's scope, {scope}, so it can't be changed. The user can attach it to a message."),
+          format!("This item is outside this chat's scope, {scope}, so it can't be changed. The user can attach it to a message, or send one from its page."),
         ),
         (false, None) => self.problem(ProblemCode::NotFound, path, not_found),
       }

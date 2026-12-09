@@ -61,7 +61,7 @@ pub(crate) async fn serve_page_export_file(
   };
   let (folder, title, markdown, files) = {
     let db = db.lock().await;
-    let access = Access { user_id, scope: None };
+    let access = Access { user_id, scope: None, granted: None };
     let Some(item) = db.item.get(&uid.to_owned()).ok().filter(|item| access.can_read(&db, item)) else {
       return not_found_response();
     };

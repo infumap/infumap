@@ -27,12 +27,17 @@
  * while hidden, so the panel needed an unpin control and the toolbar had to name the hidden chat and say how it was
  * doing; making hiding the same as unpinning replaced all of that.
  *
- * The chat is not told where the user is. An earlier version sent the page and selection with every message, which
- * added a second way of giving the chat context, beside attachments, and still left the model unable to read a page
- * outside the chat's scope. Context is attached instead, and is then readable whatever the scope, as attachments are.
- * The page the user is on is offered as an attachment of the next message (the implicit page chip), as it is what
- * they most often mean; other items are dropped or pasted on the panel. An attach menu (this page, or the selection)
- * was replaced by the implicit chip: it was a step for the common case, and drops already cover the selection.
+ * Each message names the page it was sent from (`sentFromPageId`), unless that is the Queries page: with the chat open
+ * on a page, the user asks about it and expects the model to know which page they mean, even after removing the page
+ * chip. An earlier version sent the page and selection with every message and was dropped, before the panel had been
+ * used much: it was a second context channel, and the model could not read a page outside the chat's scope. Use showed
+ * the page is needed, so it is back as a field of the user's turn, separate from attachments, and it lets the chat read
+ * and change that page whatever its scope, so the scope no longer gets in the way. The selection is not sent.
+ *
+ * The page's contents are a separate matter: offered as an attachment of the next message (the implicit page chip),
+ * which the user can remove to send the message without them. Other items are dropped or pasted on the panel. An
+ * attach menu (this page, or the selection) was replaced by the implicit chip: it was a step for the common case, and
+ * drops already cover the selection.
  *
  * Its state is here, not in the component, so the draft and the pinned chat survive navigation, and the toolbar
  * button and item drops can reach it.
@@ -48,7 +53,7 @@ import type { StoreContextModel } from "../store/StoreProvider";
 import type { Uid } from "../util/uid";
 import {
   clearQueryChat, ensureQueryChatLoaded, ensureTemporaryQueryChatPage, isLiveQueryChat,
-  queryChatHasContent, submitQueryChatMessage,
+  isQueryChatSentFromNote, queryChatHasContent, submitQueryChatMessage,
 } from "./chat";
 import {
   CHAT_ATTACHMENTS_MAX_COUNT, ChatDraftAttachment, pastedItemAttachment, pastedTextAttachment,
@@ -167,7 +172,8 @@ export function userTurnText(rootId: Uid): { text: string, attachmentCount: numb
   let attachmentCount = 0;
   for (const childId of asCompositeItem(root).computed_children) {
     const child = itemState.get(childId);
-    if (child != null && isNote(child)) { text = asNoteItem(child).title; } else { attachmentCount++; }
+    if (child == null || isQueryChatSentFromNote(child.id)) { continue; }
+    if (isNote(child)) { text = asNoteItem(child).title; } else { attachmentCount++; }
   }
   return { text, attachmentCount };
 }
@@ -357,6 +363,12 @@ export function chatPanelImplicitPageId(store: StoreContextModel): Uid | null {
   return pageId;
 }
 
+/** The page a message sent now is sent from, named in it as context: the page the user is on, unless that is Queries. */
+function sentFromPage(store: StoreContextModel): Uid | null {
+  const pageId = currentPageId(store);
+  return pageId == null || pageId == store.user.getUserMaybe()?.queriesPageId ? null : pageId;
+}
+
 /** Removes the implicit chip, until the user goes to another page: coming back offers the page again. */
 export function dismissChatPanelImplicitPage(store: StoreContextModel): void {
   setDismissedPageId(currentPageId(store));
@@ -486,6 +498,9 @@ async function readImplicitPage(store: StoreContextModel): Promise<ChatDraftAtta
  */
 export async function submitChatPanelMessage(store: StoreContextModel): Promise<void> {
   if ((draftText().trim() == "" && draftAttachments().length == 0) || pendingAttachments() > 0 || starting()) { return; }
+  // Where the user is when they press Send, before anything is awaited: moving on while the page is read must not
+  // change the page the message was sent from.
+  const sentFromPageId = sentFromPage(store);
   const page = await readImplicitPage(store);
   if (page === false) { return; }
   const text = draftText().trim();
@@ -513,7 +528,7 @@ export async function submitChatPanelMessage(store: StoreContextModel): Promise<
   setDraftText("");
   setDraftAttachments([]);
   setAttachmentError(null);
-  const recorded = await submitQueryChatMessage(store, queryItem, text, false, attachments, []);
+  const recorded = await submitQueryChatMessage(store, queryItem, text, false, attachments, [], sentFromPageId);
   // The implicit page is not given back as an attachment: it is offered again, as the page the user is on.
   if (!recorded && accountId == store.user.getUserMaybe()?.userId &&
     draftText() == "" && draftAttachments().length == 0) {

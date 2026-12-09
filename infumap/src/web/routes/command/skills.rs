@@ -34,7 +34,7 @@ pub(super) async fn handle_list_skills(
   let session = session_maybe.as_ref().ok_or("Session is required to list skills.")?;
   let db = db.lock().await;
   let page_id = prompts_page_id(&session.user_id);
-  let access = Access { user_id: &session.user_id, scope: None };
+  let access = Access { user_id: &session.user_id, scope: None, granted: None };
   let mut skills = Vec::new();
   if let Ok(page) = db.item.get(&page_id) {
     for item in readable_children_in_display_order(&db, &access, page)? {
@@ -54,7 +54,7 @@ pub(super) fn read_skills(db: &Db, user_id: &Uid, ids: &[Uid]) -> InfuResult<Vec
   }
   let mut seen = HashSet::new();
   let page_id = prompts_page_id(user_id);
-  let access = Access { user_id, scope: None };
+  let access = Access { user_id, scope: None, granted: None };
   let mut remaining = MAX_SKILL_BYTES_PER_MESSAGE;
   ids
     .iter()

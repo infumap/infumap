@@ -402,7 +402,7 @@ export const ChatPanel: Component = () => {
                   <i class="bi-file-earmark text-neutral-500" aria-hidden="true" />
                   <span class="min-w-0 truncate">{itemTitle(pageId())}</span>
                   <button type="button" class="cursor-pointer text-neutral-500 hover:text-neutral-900"
-                    title="Don't send this page" aria-label={`Don't send ${itemTitle(pageId())}`}
+                    title="Don't send this page's contents" aria-label={`Don't send the contents of ${itemTitle(pageId())}`}
                     onClick={() => dismissChatPanelImplicitPage(store)}>×</button>
                 </span>
               }</Show>

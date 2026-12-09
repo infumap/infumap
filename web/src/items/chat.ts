@@ -27,7 +27,7 @@ import { ClientOnlyItemKind, Item } from "./base/item";
 import { ItemFns } from "./base/item-polymorphism";
 import { TableFns, asTableItem, isTable } from "./table-item";
 import { CompositeFns, asCompositeItem, isComposite } from "./composite-item";
-import { NoteFns } from "./note-item";
+import { NoteFns, NoteInlineMarkFlags } from "./note-item";
 import { isPlaceholder } from "./placeholder-item";
 import { ArrangeAlgorithm, PageFns, PageItem, asPageItem, isPage } from "./page-item";
 import { ensureQueryEntryUnderQueries } from "./query-entry";
@@ -54,6 +54,7 @@ import {
   type ChatSkillMention,
   type ChatStreamEvent,
   type ChatStreamConnectionState,
+  type ChatSentFrom,
   type ChatStreamPhase,
   type LoadChatAttachment,
   type LoadChatResponse,
@@ -842,12 +843,21 @@ function createTurnNote(
   return note;
 }
 
-/** A "You" composite: the message's attachments, as text items, then its text. */
+/** The "from <page>" notes of "You" composites, which are not the message's text. */
+const sentFromNoteIds = new Set<Uid>();
+
+/** Whether a note in a "You" composite names the page the message was sent from, rather than being its text. */
+export function isQueryChatSentFromNote(id: Uid): boolean {
+  return sentFromNoteIds.has(id);
+}
+
+/** A "You" composite: the message's attachments, as text items, then its text, then the page it was sent from. */
 function addLocalQueryUserTurn(
   store: StoreContextModel,
   queryItem: QueryItem,
   text: string,
   attachments: Array<LoadChatAttachment>,
+  sentFrom: ChatSentFrom | null = null,
 ): Array<Item> {
   const chatPage = ensureTemporaryQueryChatPage(store, queryItem);
   const composite = createTurnComposite(
@@ -872,6 +882,21 @@ function addLocalQueryUserTurn(
       true,
     );
     makeQueryChatTurnCopyable(note);
+    items.push(note);
+  }
+  if (sentFrom != null) {
+    const prefix = "from ";
+    const note = createTurnNote(
+      queryItem.ownerId,
+      composite.id,
+      prefix + sentFrom.title,
+      itemState.newOrderingAtEndOfChildren(composite.id),
+      true,
+    );
+    const end = prefix.length + sentFrom.title.length;
+    note.urls = [{ start: prefix.length, end, url: `infumap://${sentFrom.itemId}` }];
+    note.inlineMarks = [{ start: 0, end, flags: NoteInlineMarkFlags.Italic }];
+    sentFromNoteIds.add(note.id);
     items.push(note);
   }
   setQueryChatRootIds(store, queryItem, [...queryChatRootIds(store, queryItem), composite.id]);
@@ -1197,6 +1222,7 @@ export async function submitQueryChatMessage(
   deepResearch: boolean = false,
   attachments: Array<ChatDraftAttachment> = [],
   skillMentions: Array<ChatSkillMention> = [],
+  sentFromPageId: Uid | null = null,
 ): Promise<boolean> {
   if (rawText.trim() == "" && attachments.length == 0) { return true; }
   const chat = getQueryRuntime(store, queryItem).chat;
@@ -1209,7 +1235,9 @@ export async function submitQueryChatMessage(
   const generation = queryChatGenerations.get(queryItem.id) ?? 0;
   updateQueryRuntime(store, queryItem, current => ({ ...current, chat: { ...current.chat, requestId } }));
   try {
-    return await submitQueryChatTurn(store, queryItem, requestId, rawText, deepResearch, attachments, skillMentions);
+    return await submitQueryChatTurn(
+      store, queryItem, requestId, rawText, deepResearch, attachments, skillMentions, sentFromPageId,
+    );
   } finally {
     if ((store.user.getUserMaybe()?.userId ?? null) == accountId &&
         (queryChatGenerations.get(queryItem.id) ?? 0) == generation &&
@@ -1217,6 +1245,30 @@ export async function submitQueryChatMessage(
       updateQueryRuntime(store, queryItem, current => ({ ...current, chat: { ...current.chat, requestId: null } }));
     }
   }
+}
+
+/**
+ * The page to name as where a message was sent from, by the rule the server applies (`message_sent_from`): only in a
+ * chat with Infumap tools, or one that has the page's contents, in this message or an earlier one. The server
+ * decides what is recorded; this is what the "You" turn shows until the chat is next loaded.
+ */
+function localSentFrom(
+  store: StoreContextModel,
+  queryItem: QueryItem,
+  settings: { configuration: { capabilities: Array<string> } },
+  attachments: Array<ChatDraftAttachment>,
+  pageId: Uid | null,
+): ChatSentFrom | null {
+  if (pageId == null) { return null; }
+  const page = itemState.get(pageId);
+  if (page == null || !isPage(page)) { return null; }
+  const hasTools = settings.configuration.capabilities.some(c => c == "infumap_data" || c == "infumap_write");
+  const hasContents = attachments.some(attachment => attachment.itemId == pageId) ||
+    Object.values(getQueryRuntime(store, queryItem).chat.userTurnAttachments)
+      .some(turn => turn.some(attachment => attachment.itemId == pageId));
+  if (!hasTools && !hasContents) { return null; }
+  const title = asPageItem(page).title.trim();
+  return { itemId: pageId, title: title == "" ? "untitled page" : title };
 }
 
 async function submitQueryChatTurn(
@@ -1227,6 +1279,7 @@ async function submitQueryChatTurn(
   deepResearch: boolean,
   attachments: Array<ChatDraftAttachment>,
   skillMentions: Array<ChatSkillMention>,
+  sentFromPageId: Uid | null,
 ): Promise<boolean> {
   const text = rawText.trim();
   const accountId = store.user.getUserMaybe()?.userId ?? null;
@@ -1269,6 +1322,7 @@ async function submitQueryChatTurn(
   for (const attachment of attachments) {
     seedChatAttachmentContent({ chat: { queryItemId: queryItem.id }, attachmentId: attachment.id }, attachment.text);
   }
+  const sentFrom = research ? null : localSentFrom(store, queryItem, settings, attachments, sentFromPageId);
   const [userTurnRoot] = addLocalQueryUserTurn(store, queryItem, text, attachments.map(attachment => ({
     id: attachment.id,
     itemId: attachment.itemId,
@@ -1276,7 +1330,7 @@ async function submitQueryChatTurn(
     title: attachment.title,
     mimeType: attachment.mimeType,
     sizeBytes: chatAttachmentSizeBytes(attachment.text),
-  })));
+  })), sentFrom);
   const stored = getQueryRuntime(store, queryItem).chat.contextTokens ?? 0;
   setQueryChatContextTokens(
     store, queryItem, stored + estimateTextTokens(text) + estimateChatAttachmentTokens(attachments), false,
@@ -1293,6 +1347,7 @@ async function submitQueryChatTurn(
           ? attachments.map(({ id, itemId, title, mimeType, text }) => ({ id, itemId, title, mimeType, text }))
           : undefined,
         skillMentions: skillMentions.length > 0 ? skillMentions : undefined,
+        sentFromPageId: sentFrom?.itemId ?? undefined,
         ...settings,
       },
     },
@@ -1649,7 +1704,7 @@ function applyLoadedQueryChat(
       return;
     }
     for (const turn of response.turns) {
-      addLocalQueryUserTurn(store, queryItem, turn.text, turn.attachments);
+      addLocalQueryUserTurn(store, queryItem, turn.text, turn.attachments, turn.sentFrom ?? null);
       if (turn.status == "completed" && turn.items != null && turn.assistantText != null) {
         insertQueryChatAssistantTurn(store, queryItem, turn.items, {
           requestId: turn.requestId,

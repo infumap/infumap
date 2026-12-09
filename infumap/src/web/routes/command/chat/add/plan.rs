@@ -143,7 +143,7 @@ pub fn plan(db: &Db, grant: &Grant, call: &AddCall) -> Result<AddPlan, Vec<Probl
   let mut planner = Planner {
     db,
     grant,
-    access: Access { user_id: grant.user_id, scope: grant.scope },
+    access: Access { user_id: grant.user_id, scope: grant.scope, granted: Some(grant.granted) },
     queries_page_id: user.queries_page_id.clone(),
     dock_page_id: user.dock_page_id.clone(),
     natural_aspect: Some(user.default_page_natural_aspect).filter(|aspect| *aspect > 0.0).unwrap_or(2.0),
@@ -343,7 +343,7 @@ impl<'a> Planner<'a, '_> {
           path,
           format!(
             "This item is outside this chat's scope, {scope}, so nothing can be added to it or link to it. The user \
-             can attach it to a message."
+             can attach it to a message, or send one from its page."
           ),
         ),
         None => self.problem(ProblemCode::NotFound, path, not_found),
@@ -1319,6 +1319,7 @@ mod tests {
   use super::super::spec::parse_call;
   use super::*;
   use crate::web::routes::command::chat::container_fragments::readable_children_in_display_order;
+  use crate::web::routes::command::chat::grant::pages_below;
   use crate::web::routes::command::scope::test_db::TestDb;
   use crate::web::routes::command::scope::{ResolvedScope, resolve_item_scope};
   use infusdk::web::WebApiJsonSerializable;
@@ -1328,21 +1329,21 @@ mod tests {
     format!("infumap://{id}")
   }
 
-  /// In a chat limited to the home page, so to everything below it. A chat that reads everything writes only to
-  /// attached pages.
+  /// In a chat limited to the home page, so to everything below it, with every page below it granted, so it may
+  /// write anywhere below it.
   fn run(t: &TestDb, call: Value) -> Result<AddPlan, Vec<Problem>> {
     let home = resolve_item_scope(&t.db, &t.user_id, std::slice::from_ref(&t.home_id)).unwrap();
-    run_with(t, Some(&home), &HashSet::new(), call)
+    run_with(t, Some(&home), &pages_below(&t.db, &t.home_id), call)
   }
 
   fn run_with(
     t: &TestDb,
     scope: Option<&ResolvedScope>,
-    attached: &HashSet<Uid>,
+    granted: &HashSet<Uid>,
     call: Value,
   ) -> Result<AddPlan, Vec<Problem>> {
     let call = parse_call(&call).unwrap_or_else(|problems| panic!("{problems:?}"));
-    plan(&t.db, &Grant { user_id: &t.user_id, scope, attached }, &call)
+    plan(&t.db, &Grant { user_id: &t.user_id, scope, granted }, &call)
   }
 
   fn planned(result: Result<AddPlan, Vec<Problem>>) -> AddPlan {
@@ -1368,7 +1369,7 @@ mod tests {
   }
 
   fn titles(t: &TestDb, container: &Uid) -> Vec<String> {
-    let access = Access { user_id: &t.user_id, scope: None };
+    let access = Access { user_id: &t.user_id, scope: None, granted: None };
     let container = t.db.item.get(container).unwrap();
     readable_children_in_display_order(&t.db, &access, container)
       .unwrap()
@@ -1608,11 +1609,15 @@ mod tests {
     let none = HashSet::new();
     let into = |id: &Uid| json!({"additions": [{"at": {"into": link(id)}, "items": [{"type": "note", "text": "x"}]}]});
 
-    assert!(run_with(&t, Some(&scope), &none, into(&inside)).is_ok());
+    // In scope, but a scope doesn't let a chat write: only what the user gave it.
+    let found = problems(run_with(&t, Some(&scope), &none, into(&inside)));
+    assert_eq!(found[0].0, ProblemCode::OutsideScope);
+    assert!(found[0].2.contains(&format!("[Inside](infumap://{inside}) is none of these")), "{found:?}");
+    assert!(run_with(&t, Some(&scope), &HashSet::from([inside.clone()]), into(&inside)).is_ok());
     let found = problems(run_with(&t, Some(&scope), &none, into(&outside)));
     assert_eq!(found[0].0, ProblemCode::OutsideScope);
     assert!(found[0].2.contains("the collection \"Scope\""), "{found:?}");
-    // Attached by the user in this chat: the item and what is on it, up to the pages inside it.
+    // Given to the chat, outside its scope: the item and what is on it, up to the pages inside it.
     let attached = HashSet::from([outside.clone()]);
     assert!(run_with(&t, Some(&scope), &attached, into(&outside)).is_ok());
     assert!(run_with(&t, Some(&scope), &attached, into(&nested)).is_ok());
@@ -1625,8 +1630,8 @@ mod tests {
     for deeper in [&inner, &inner_table] {
       let found = problems(run_with(&t, Some(&scope), &attached, into(deeper)));
       assert_eq!((found[0].0, found[0].1.as_str()), (ProblemCode::OutsideScope, "additions[0].at.into"));
-      assert!(found[0].2.contains("only what is directly on an attached page"), "{found:?}");
-      assert!(found[0].2.contains(&format!("[Inner](infumap://{inner}) isn't attached")), "{found:?}");
+      assert!(found[0].2.contains("only what is directly on such a page"), "{found:?}");
+      assert!(found[0].2.contains(&format!("[Inner](infumap://{inner}) is none of these")), "{found:?}");
     }
     // Seen, though not changed: an item deeper in an attached page can be linked to.
     let link_to_inner = json!({"additions": [{"at": {"into": link(&outside)}, "items": [{"type": "link", "target": link(&inner_table)}]}]});
@@ -1639,7 +1644,7 @@ mod tests {
     let found = problems(run_with(
       &t,
       Some(&scope),
-      &none,
+      &HashSet::from([inside.clone()]),
       json!({"additions": [{"at": {"into": link(&inside)}, "items": [{"type": "link", "target": link(&outside)}]}]}),
     ));
     assert_eq!((found[0].0, found[0].1.as_str()), (ProblemCode::OutsideScope, "additions[0].items[0].target"));
@@ -1665,14 +1670,15 @@ mod tests {
     ));
     assert!(found[0].2.contains("The Queries page"), "{found:?}");
 
-    // A chat that reads everything writes only to attached pages, and not to the pages inside them.
+    // A chat that reads everything writes the same way: to what it was given, and not to the pages inside it.
     let found = problems(run_with(&t, None, &none, into(&inside)));
     assert_eq!(found[0].0, ProblemCode::OutsideScope);
     assert_eq!(
       found[0].2,
       format!(
-        "This chat can read the whole workspace, but only what is directly on a page attached to it can be added to. \
-         [Inside](infumap://{inside}) isn't attached. The user can attach it to a message."
+        "This chat can change only what is directly on a page a user message was sent from, on an item the user \
+         attached, or on a page this chat made. [Inside](infumap://{inside}) is none of these. The user can send a \
+         message from it, or attach it to one."
       )
     );
     assert!(run_with(&t, None, &only(&inside), into(&inside)).is_ok());

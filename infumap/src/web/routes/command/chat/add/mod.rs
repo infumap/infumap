@@ -86,24 +86,26 @@ pub(super) fn tool_spec() -> OpenAiToolSpec {
   }
 }
 
-/// Runs a call: the result for the model, or its problems, as JSON.
+/// Runs a call: the result for the model, or its problems, as JSON, and the pages it made, which the chat may then
+/// fill (see `Grant`).
 pub(super) async fn run(
   db: &Arc<tokio::sync::Mutex<Db>>,
   object_store: Option<&Arc<ObjectStore>>,
   user_id: &Uid,
   scope: Option<&ResolvedScope>,
-  attached: &HashSet<Uid>,
+  granted: &HashSet<Uid>,
   arguments: &Value,
-) -> String {
+) -> (String, Vec<Uid>) {
   let call = match parse_call(arguments) {
     Ok(call) => call,
-    Err(problems) => return problems_json(&problems).to_string(),
+    Err(problems) => return (problems_json(&problems).to_string(), vec![]),
   };
-  let grant = Grant { user_id, scope, attached };
-  match write(db, object_store, &grant, &call).await {
+  let grant = Grant { user_id, scope, granted };
+  let result = match write(db, object_store, &grant, &call).await {
     Ok(mut done) => {
       done.finish().await;
-      done.plan.result_json().to_string()
+      let pages = done.plan.items.iter().filter(|item| item.item_type == ItemType::Page).map(|item| item.id.clone());
+      return (done.plan.result_json().to_string(), pages.collect());
     }
     Err(Failed::Problems(problems)) => problems_json(&problems).to_string(),
     Err(Failed::NotStored(e)) => {
@@ -117,7 +119,8 @@ pub(super) async fn run(
       )
     })
     .to_string(),
-  }
+  };
+  (result, vec![])
 }
 
 /// What a call would add, for the user to approve: planned as it would run, without writing anything.
@@ -125,14 +128,14 @@ pub(super) fn preview(
   db: &Db,
   user_id: &Uid,
   scope: Option<&ResolvedScope>,
-  attached: &HashSet<Uid>,
+  granted: &HashSet<Uid>,
   arguments: &Value,
 ) -> Value {
   let call = match parse_call(arguments) {
     Ok(call) => call,
     Err(problems) => return problems_preview(&problems),
   };
-  let grant = Grant { user_id, scope, attached };
+  let grant = Grant { user_id, scope, granted };
   let plan = match plan::plan(db, &grant, &call) {
     Ok(plan) => plan,
     Err(problems) => return problems_preview(&problems),
@@ -203,6 +206,28 @@ mod tests {
   use crate::web::routes::command::scope::test_db::TestDb;
   use infusdk::web::WebApiJsonSerializable;
 
+  /// The pages a call makes are given back, so the chat may fill them; nothing else is.
+  #[tokio::test]
+  async fn the_pages_a_call_makes_are_given_back() {
+    let mut t = TestDb::new().await;
+    let home = t.home_id.clone();
+    let trip = t.page(&home, "Trip").await;
+    let user_id = t.user_id.clone();
+    let db = Arc::new(tokio::sync::Mutex::new(t.db));
+    let call = json!({"additions": [{"at": {"into": format!("infumap://{trip}")}, "items": [
+      {"type": "page", "title": "Day 1", "layout": "list", "items": [{"type": "page", "title": "Morning", "layout": "list"}]},
+      {"type": "note", "text": "Packing list"}]}]});
+    let (result, pages) = run(&db, None, &user_id, None, &HashSet::from([trip.clone()]), &call).await;
+    let parsed: Value = serde_json::from_str(&result).unwrap();
+    let created = parsed["created"].as_array().unwrap_or_else(|| panic!("{result}"));
+    let id = |index: usize| created[index]["link"].as_str().unwrap().strip_prefix("infumap://").unwrap().to_owned();
+    let made = (0..created.len()).filter(|&index| created[index]["type"] == "page").map(id).collect::<Vec<_>>();
+    assert_eq!(made.len(), 2, "{result}");
+    assert_eq!(pages.iter().collect::<HashSet<_>>(), made.iter().collect::<HashSet<_>>());
+    let (refused, pages) = run(&db, None, &user_id, None, &HashSet::new(), &call).await;
+    assert!(refused.contains("\"problems\"") && pages.is_empty(), "{refused}");
+  }
+
   #[tokio::test]
   async fn the_preview_lists_what_would_be_made_and_makes_nothing() {
     let mut t = TestDb::new().await;
@@ -217,7 +242,7 @@ mod tests {
       &t.db,
       &t.user_id,
       Some(&scope),
-      &HashSet::new(),
+      &HashSet::from([trip.clone()]),
       &json!({"additions": [
         {"at": {"into": link(&trip)}, "items": [
           {"type": "note", "text": "Packing list", "attachments": [{"type": "rating", "value": 4}]}]},

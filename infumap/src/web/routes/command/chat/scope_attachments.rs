@@ -49,7 +49,7 @@ pub(super) async fn draft_item_attachment(
   session: &Session,
   item_id: &Uid,
 ) -> Result<DraftItemAttachment, String> {
-  let access = Access { user_id: &session.user_id, scope: None };
+  let access = Access { user_id: &session.user_id, scope: None, granted: None };
   let (item, data_dir, encryption_key) = {
     let db = db.lock().await;
     let item = db
@@ -136,7 +136,7 @@ pub(super) async fn scope_item_attachments(
   scope: &ResolvedScope,
   item_ids: &[Uid],
 ) -> Vec<ChatAttachment> {
-  let access = Access { user_id, scope: Some(scope) };
+  let access = Access { user_id, scope: Some(scope), granted: None };
   let mut attachments = Vec::new();
   for item_id in item_ids {
     let Some((title, text)) = item_attachment_text(db, &access, item_id).await else { continue };

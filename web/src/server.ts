@@ -149,6 +149,8 @@ export interface ChatRequest extends QueryChatSettings {
   attachments?: Array<{ id: Uid, itemId?: Uid, title: string, mimeType: string, text: string }>,
   /** For a live chat: confirmed skill mentions in message order. */
   skillMentions?: Array<ChatSkillMention>,
+  /** The page the user sent the message from, when not the Queries page. */
+  sentFromPageId?: Uid,
 }
 
 /** A page with the Collection flag, outside the trash. */
@@ -448,6 +450,12 @@ export interface LoadChatAttachment {
   skill?: boolean,
 }
 
+/** The page a chat message was sent from, as it was when it was sent. */
+export interface ChatSentFrom {
+  itemId: Uid,
+  title: string,
+}
+
 export interface LoadChatTurn {
   requestId: string,
   text: string,
@@ -456,6 +464,8 @@ export interface LoadChatTurn {
   endedAt: number | null,
   error: string | null,
   attachments: Array<LoadChatAttachment>,
+  /** The page the user sent the message from, if it was named in it. */
+  sentFrom: ChatSentFrom | null,
   assistantText: string | null,
   items: Array<object> | null,
   rounds: Array<QueryChatActivityModelRound>,

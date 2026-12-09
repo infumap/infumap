@@ -66,7 +66,7 @@ pub(super) async fn handle_list_prompts(
 
 /// The prompts in the order the prompts page shows them. Empty ones are left out.
 fn list_prompts(db: &Db, user_id: &Uid) -> InfuResult<Vec<PromptSummary>> {
-  let access = Access { user_id, scope: None };
+  let access = Access { user_id, scope: None, granted: None };
   let Ok(page) = db.item.get(&prompts_page_id(user_id)) else {
     return Ok(Vec::new());
   };
