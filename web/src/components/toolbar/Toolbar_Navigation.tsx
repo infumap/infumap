@@ -43,7 +43,7 @@ export const Toolbar_Navigation: Component = () => {
       <Show when={store.user.getUserMaybe()}>
         <InfuIconButton icon="bi-house-fill" highlighted={false} clickHandler={handleHome} title={`Home (${MOD}+Shift+H)`} />
       </Show>
-      <InfuIconButton icon="bi-search" highlighted={false} clickHandler={handleSearchClick} title={`Search (${MOD}+Shift+F)`} />
+      <InfuIconButton icon="bi-search" highlighted={false} clickHandler={handleSearchClick} title="Search" />
       <InfuIconButton icon="bi-arrow-up-circle-fill" highlighted={false} clickHandler={handleUp} title="Up" />
       <InfuIconButton icon="bi-arrow-left-circle-fill" highlighted={false} clickHandler={handleBack} title="Back (right-click)" />
     </div>

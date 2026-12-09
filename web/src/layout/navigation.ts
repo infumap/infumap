@@ -433,8 +433,8 @@ function loadedBlankQueryEntryId(store: StoreContextModel, queriesPageId: Uid): 
 }
 
 /**
- * Shows New Query in the Queries page. discardSearch discards a search it is showing, as its X button does, so the
- * shortcut always lands on a fresh input.
+ * Shows New Query in the Queries page. discardSearch clears the current search as its X button does, so the
+ * toolbar's Search button always lands on a fresh input.
  */
 export async function navigateToQueries(store: StoreContextModel, discardSearch: boolean = false): Promise<void> {
   const userMaybe = store.user.getUserMaybe();
@@ -446,7 +446,7 @@ export async function navigateToQueries(store: StoreContextModel, discardSearch:
   const queriesPageId = userMaybe.queriesPageId;
 
   // Show the loaded New Query at once and let the server confirm it afterwards. Awaiting ensureQueryEntry first made
-  // the shortcut wait behind every queued mutation plus a transcript read, and repeated presses then landed after
+  // navigation wait behind every queued mutation plus a transcript read, and repeated requests could land after
   // the user had navigated elsewhere.
   const loadedQueryItemId = loadedBlankQueryEntryId(store, queriesPageId);
   if (loadedQueryItemId != null) {

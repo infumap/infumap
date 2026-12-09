@@ -257,7 +257,7 @@ export function makeHistoryStore(beforeNavigation: () => void): HistoryStoreCont
   };
 
   // Synthetic links are never in itemState. Missing the list page main item link made Back into a list page whose
-  // selected item had focus (e.g. New Query after Ctrl-Shift-F) drop the rest of the breadcrumb chain.
+  // selected item had focus (e.g. New Query after clicking Search) drop the rest of the breadcrumb chain.
   const linkIsAvailable = (linkIdMaybe: Uid | null): boolean =>
     linkIdMaybe == null || linkIdMaybe == POPUP_LINK_UID || linkIdMaybe == LIST_PAGE_MAIN_ITEM_LINK_ITEM ||
     itemState.get(linkIdMaybe) != null;

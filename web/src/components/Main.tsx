@@ -31,6 +31,7 @@ import { useStore } from "../store/StoreProvider";
 import { ROOT_USERNAME } from "../constants";
 import { Desktop } from "./Desktop";
 import { ItemType } from "../items/base/item";
+import { openChatPanel } from "../items/chat-panel";
 import {
   clearLoadState,
   InitiateLoadResult,
@@ -39,7 +40,7 @@ import {
   markChildrenLoadAsInitiatedOrComplete,
 } from "../layout/load";
 import { itemState } from "../store/ItemState";
-import { ensureQueryItemUnderQueries, highlightGroup, navigateToLocalRoot, navigateToQueries, preloadQueries, replaceUrlWithCurrentPage, switchToItem, switchToNonPage, switchToPage } from "../layout/navigation";
+import { ensureQueryItemUnderQueries, highlightGroup, navigateToLocalRoot, preloadQueries, replaceUrlWithCurrentPage, switchToItem, switchToNonPage, switchToPage } from "../layout/navigation";
 import { panic } from "../util/lang";
 import { VesCache } from "../layout/ves-cache";
 import { Toolbar } from "./toolbar/Toolbar";
@@ -382,15 +383,19 @@ export const Main: Component = () => {
   const captureKeyDownListener = (ev: KeyboardEvent) => {
     pasteKeyDownListener(ev);
     if (edit_structuralKeyDownGuard(store, ev) || ev.defaultPrevented) { return; }
-    // Capture the Queries and Home shortcuts even while a search or chat input has focus.
-    if (ev.code == "KeyF" && (ev.ctrlKey || ev.metaKey) && ev.shiftKey && !ev.altKey && store.user.getUserMaybe()) {
+    const user = store.user.getUserMaybe();
+    // Capture the Chat and Home shortcuts even while a search or chat input has focus.
+    if (ev.code == "KeyF" && (ev.ctrlKey || ev.metaKey) && ev.shiftKey && !ev.altKey && user != null) {
       ev.preventDefault();
       ev.stopPropagation();
-      void navigateToQueries(store, true);
+      // The panel is hidden in these views. Leave its saved state alone until it can be shown.
+      if (!store.smallScreenMode() && store.history.currentPageVeid()?.itemId != user.queriesPageId) {
+        openChatPanel();
+      }
       return;
     }
     // Same chord as Home in macOS Finder, Safari and Chrome, so it's what the hand already expects.
-    if (ev.code == "KeyH" && (ev.ctrlKey || ev.metaKey) && ev.shiftKey && !ev.altKey && store.user.getUserMaybe()) {
+    if (ev.code == "KeyH" && (ev.ctrlKey || ev.metaKey) && ev.shiftKey && !ev.altKey && user != null) {
       ev.preventDefault();
       ev.stopPropagation();
       void navigateToLocalRoot(store, "push");

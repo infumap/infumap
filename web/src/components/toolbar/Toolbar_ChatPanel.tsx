@@ -19,6 +19,7 @@
 import { onCleanup } from "solid-js";
 import { chatPanelChatItem, chatPanelOpen, openChatPanelChatInQueries, toggleChatPanel } from "../../items/chat-panel";
 import { useStore } from "../../store/StoreProvider";
+import { MOD } from "../../util/platform";
 import { setChatPanelButtonWidthPx } from "./toolbarDividers";
 
 /**
@@ -36,7 +37,8 @@ export function Toolbar_ChatPanel() {
         ? "No chat is pinned. Pin a chat from the button beside its model to keep it with you on other pages."
         : "Go to the pinned chat";
     }
-    return chatPanelOpen() ? "Hide the chat panel" : "Show the chat panel: a new chat that stays with you as you move between pages";
+    return chatPanelOpen() ? "Hide the chat panel"
+      : `Show the chat panel (${MOD}+Shift+F): a new chat that stays with you as you move between pages`;
   };
   const click = (ev: MouseEvent) => {
     ev.stopPropagation();
