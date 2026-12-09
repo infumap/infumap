@@ -57,7 +57,7 @@ import { asCompositeItem, isComposite } from "./composite-item";
 import { TabularItem, TabularMixin } from "./base/tabular-item";
 import { newOrdering } from "../util/ordering";
 import { initiateLoadItemMaybe, markChildrenLoadAsInitiatedOrComplete } from "../layout/load";
-import { TabularContainerItem, TabularInsertionTarget, TabularVisibleRowInfo, tabularColumnAtBl, tabularColumnHitboxes, tabularColumnLayouts, tabularColumnWidthBl, tabularInsertionContainerRowsSpanBl, tabularInsertionTarget, tabularRowBoundaryNearestOffsetBl, tabularRowIndexAtOffsetBl, tabularRowSpanBl, tabularRowsHeightBl, tabularRowsHeightBlForItems, tabularVisibleRows } from "../layout/tabular";
+import { TabularContainerItem, TabularInsertionTarget, TabularVisibleRowInfo, tabularColumnAtBl, tabularColumnHitboxes, tabularColumnLayouts, tabularColumnWidthBl, tabularInsertionContainerRowsSpanBl, tabularInsertionLineOffsetBl, tabularInsertionTarget, tabularRowBoundaryNearestOffsetBl, tabularRowIndexAtOffsetBl, tabularRowSpanBl, tabularRowsHeightBl, tabularRowsHeightBlForItems, tabularVisibleRows } from "../layout/tabular";
 import { asPageItem, isPage } from "./page-item";
 import { SavedPageSettings } from "./base/conversion-settings";
 import { asLinkItem, isLink, LinkFns } from "./link-item";
@@ -614,6 +614,12 @@ export const TableFns = {
   fitGeneratedTableHeight: (table: TableItem, rows: Array<{ item: Item, attachments: Array<Item> }>): void => {
     const heightBl = tableHeaderHeightBl(table) + tabularRowsHeightBlForItems(table, table.spatialWidthGr / GRID_SIZE, rows);
     table.spatialHeightGr = Math.max(3, Math.min(heightBl, GENERATED_TABLE_MAX_HEIGHT_BL)) * GRID_SIZE;
+  },
+
+  /** See tabularInsertionLineOffsetBl. */
+  tableInsertionLineOffsetBl: (store: StoreContextModel, tableVe: VisualElement, insertRow: number): number => {
+    const widthBl = tableVe.tableWidthBl ?? tableVisualDimensionsBl(tableVe).w;
+    return tabularInsertionLineOffsetBl(store, tabularViewItem(tableVe), VeFns.veToPath(tableVe), widthBl, insertRow);
   },
 
   /** The vertical extent of row rowIdx, in blocks. rowIdx == the row count is the position after the last row. */

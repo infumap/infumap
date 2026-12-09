@@ -1330,6 +1330,7 @@ function moving_activeItemToPage(store: StoreContextModel, moveToVe: VisualEleme
       const oldActiveItemOrdering = treeActiveItem.ordering;
       const parent = asAttachmentsItem(itemState.get(treeActiveItem.parentId)!);
       const isLast = parent.computed_attachments[asAttachmentsItem(parent).computed_attachments.length - 1] == treeActiveItem.id;
+      MouseActionState.setMoveSourceAttachment({ parentId: parent.id, index: parent.computed_attachments.indexOf(treeActiveItem.id) });
       if (!isLast) {
         const placeholderItem = PlaceholderFns.create(treeActiveItem.ownerId, parent.id, RelationshipToParent.Attachment, oldActiveItemOrdering);
         itemState.add(placeholderItem);

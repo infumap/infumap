@@ -167,6 +167,12 @@ export interface MouseActionStateType {
 
   moveSourceSlots?: MoveSourceSlots | null,
 
+  /**
+   * When an attachment is dragged out of the item it is attached to: that item, and the attachment's index. In a table,
+   * its cell is outlined until the drop. Its place is kept by a placeholder (see newPlaceholderItem), or is the end.
+   */
+  moveSourceAttachment?: { parentId: string, index: number } | null,
+
   groupResizeItems?: Array<GroupResizeItem>,
 
   /** Taken from the modifiers held on mouse down, so letting go of one before mouse up doesn't change the click. */
@@ -674,6 +680,15 @@ export let MouseActionState = {
   setMoveSourceSlots: (moveSourceSlots: MoveSourceSlots | null): void => {
     if (mouseActionState == null) { return; }
     mouseActionState.moveSourceSlots = moveSourceSlots;
+  },
+
+  getMoveSourceAttachment: (): { parentId: string, index: number } | null => {
+    return mouseActionState?.moveSourceAttachment ?? null;
+  },
+
+  setMoveSourceAttachment: (moveSourceAttachment: { parentId: string, index: number } | null): void => {
+    if (mouseActionState == null) { return; }
+    mouseActionState.moveSourceAttachment = moveSourceAttachment;
   },
 
   getTextDocumentMaterializeMove: (): TextDocumentMaterializeMoveState | null => {

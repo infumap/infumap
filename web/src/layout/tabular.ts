@@ -33,7 +33,7 @@ import { Hitbox, HitboxFlags, HitboxFns } from "./hitbox";
 import { initiateLoadChildItemsMaybe } from "./load";
 import { MoveSourceOutline, VeFns, VisualElementPath } from "./visual-element";
 import { getMovingTreeItemInParentMaybe, getVePropertiesForItem, moveSourceGapIds } from "./arrange/util";
-import { MouseActionState } from "../input/state";
+import { MouseAction, MouseActionState } from "../input/state";
 import { attachmentsStripWidthBl } from "./arrange/attachments";
 import { orderedGroupMoveItems } from "../input/move_group";
 import { linkHasTriangle } from "./link-triangle";
@@ -56,8 +56,11 @@ export interface TabularVisibleRowInfo {
 export interface TabularRowsExtent {
   numRows: number;
   heightBl: number;
-  /** The rows kept empty for the items being moved (see moveSourceGapIds), which have no row number. */
-  moveSourceGaps: Array<{ offsetBl: number, heightBl: number, indentBl: number }>;
+  /**
+   * The rows kept empty for the items being moved (see moveSourceGapIds), which have no row number, and the cell of an
+   * attachment being dragged out of one (cellBl, the horizontal extent of the cell).
+   */
+  moveSourceGaps: Array<{ offsetBl: number, heightBl: number, indentBl: number, cellBl: { startBl: number, endBl: number } | null }>;
 }
 
 export interface TabularInsertionTarget {
@@ -181,11 +184,16 @@ export function walkTabularRows(
   }
   const emitGaps = (gaps: Array<{ heightBl: number, indentBl: number }>) => {
     for (const gap of gaps) {
-      moveSourceGaps.push({ offsetBl, heightBl: gap.heightBl, indentBl: gap.indentBl });
+      moveSourceGaps.push({ offsetBl, heightBl: gap.heightBl, indentBl: gap.indentBl, cellBl: null });
       offsetBl += gap.heightBl;
     }
   };
   let stopped = false;
+  // The cell of an attachment being dragged out of a row, in every row showing the item it is attached to.
+  const sourceAttachment = MouseActionState.isAction(MouseAction.Moving) ? MouseActionState.getMoveSourceAttachment() : null;
+  const sourceAttachmentCell = sourceAttachment == null
+    ? null
+    : tabularColumnLayouts(container, widthBl).find(column => column.index == sourceAttachment.index + 1) ?? null;
 
   while (iterIndices.length > 0) {
     const depth = iterIndices.length - 1;
@@ -225,6 +233,12 @@ export function walkTabularRows(
       indentBl: depth,
       path,
     };
+    if (sourceAttachmentCell != null && displayItem.id == sourceAttachment!.parentId) {
+      moveSourceGaps.push({
+        offsetBl, heightBl, indentBl: 0,
+        cellBl: { startBl: sourceAttachmentCell.startBl, endBl: sourceAttachmentCell.endBl },
+      });
+    }
     rowIdx += 1;
     offsetBl += heightBl;
     if (onRow(row) === false) { stopped = true; break; }
@@ -260,14 +274,34 @@ export function tabularMoveSourceOutlines(
 ): Array<MoveSourceOutline> {
   return extent.moveSourceGaps.map(gap => ({
     boundsPx: {
-      x: gap.indentBl * blockSizePx.w,
+      x: (gap.cellBl?.startBl ?? gap.indentBl) * blockSizePx.w,
       y: gap.offsetBl * blockSizePx.h,
-      w: Math.max(0, widthBl - gap.indentBl) * blockSizePx.w,
+      w: Math.max(0, (gap.cellBl?.endBl ?? widthBl) - (gap.cellBl?.startBl ?? gap.indentBl)) * blockSizePx.w,
       h: gap.heightBl * blockSizePx.h,
     },
     listPageRowBand: null,
     slotIndex: null,
   }));
+}
+
+/**
+ * Where the line for an insertion at row boundary insertRow is drawn, in blocks from the top of the first row: on the
+ * boundary, or where rows are kept empty there for the items being moved (see moveSourceGapIds), midway across them, as
+ * list and document pages draw it. A drop there puts the items back.
+ */
+export function tabularInsertionLineOffsetBl(
+  store: StoreContextModel,
+  container: TabularContainerItem,
+  containerPath: VisualElementPath,
+  widthBl: number,
+  insertRow: number,
+): number {
+  const rows: Array<TabularVisibleRowInfo> = [];
+  const extent = walkTabularRows(store, container, containerPath, widthBl, row => { rows.push(row); });
+  const idx = Math.max(0, Math.min(Math.floor(insertRow), rows.length));
+  const aboveBl = idx > 0 ? rows[idx - 1].offsetBl + rows[idx - 1].heightBl : 0;
+  const belowBl = idx < rows.length ? rows[idx].offsetBl : extent.heightBl;
+  return (aboveBl + belowBl) / 2;
 }
 
 export function tabularVisibleRows(

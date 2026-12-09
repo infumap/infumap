@@ -123,6 +123,11 @@ export const Table_Desktop: Component<VisualElementProps> = (props: VisualElemen
     const rowBl = overRowSpanBl().offsetBl - store.perItem.getTableScrollYPos(VeFns.veidFromVe(props.visualElement)) + tableHeaderHeightBl(tableItem());
     return rowBl * blockSizePx().h;
   };
+  // The row insertion line, which is midway across rows kept empty for the items being moved.
+  const overLineRowPx = (): number => {
+    const lineBl = TableFns.tableInsertionLineOffsetBl(store, props.visualElement, Math.max(0, store.perVe.getMoveOverRowNumber(vePath())));
+    return (lineBl - store.perItem.getTableScrollYPos(VeFns.veidFromVe(props.visualElement)) + tableHeaderHeightBl(tableItem())) * blockSizePx().h;
+  };
   const insertBoundsPx = (): BoundingBox => {
     const colNum = store.perVe.getMoveOverColAttachmentNumber(vePath());
     const columns = tabularColumnLayouts(tableItem(), displayWidthBl());
@@ -385,7 +390,7 @@ export const Table_Desktop: Component<VisualElementProps> = (props: VisualElemen
         !store.perVe.getMovingItemIsOverAttachComposite(vePath()) &&
         moveOverIndicator().kind == "line"}>
         <div class="absolute border border-black"
-          style={`left: 0px; top: ${overPosRowPx()}px; width: ${boundsPx().w}px; height: 1px; z-index: ${Z_INDEX_LOCAL_OVERLAY};`} />
+          style={`left: 0px; top: ${overLineRowPx()}px; width: ${boundsPx().w}px; height: 1px; z-index: ${Z_INDEX_LOCAL_OVERLAY};`} />
       </Show>
       <Show when={store.perVe.getMovingItemIsOver(vePath()) &&
         store.perVe.getMoveOverColAttachmentNumber(vePath()) >= 0 &&

@@ -90,6 +90,10 @@ export const Page_TableContent: Component<PageTableContentProps> = props => {
     TableFns.tableRowSpanBl(store, props.visualElement, Math.max(0, store.perVe.getMoveOverRowNumber(pagePath())));
   const moveOverRowY = () => headerHeightPx() +
     (moveOverRowSpanBl().offsetBl - store.perItem.getTableScrollYPos(pageVeid())) * blockSize().h;
+  // The row insertion line, which is midway across rows kept empty for the items being moved.
+  const moveOverLineY = () => headerHeightPx() +
+    (TableFns.tableInsertionLineOffsetBl(store, props.visualElement, Math.max(0, store.perVe.getMoveOverRowNumber(pagePath()))) -
+      store.perItem.getTableScrollYPos(pageVeid())) * blockSize().h;
   const moveOverIndicator = () =>
     TableFns.tableMoveOverIndicator(store, props.visualElement, Math.max(0, store.perVe.getMoveOverRowNumber(pagePath())));
   // The shaded area for a drop in a sorted container: the table body, or the visible part of an expanded container's rows.
@@ -260,7 +264,7 @@ export const Page_TableContent: Component<PageTableContentProps> = props => {
               style={`background-color: #0044ff0a; left: ${moveOverShadeBoundsPx().x}px; top: ${moveOverShadeBoundsPx().y}px; ` +
                 `width: ${moveOverShadeBoundsPx().w}px; height: ${moveOverShadeBoundsPx().h}px; z-index: ${Z_INDEX_LOCAL_OVERLAY};`} />}>
             <div class="absolute border border-black pointer-events-none"
-              style={`left: 0px; top: ${moveOverRowY()}px; width: ${viewport().w}px; height: 1px; z-index: ${Z_INDEX_LOCAL_OVERLAY};`} />
+              style={`left: 0px; top: ${moveOverLineY()}px; width: ${viewport().w}px; height: 1px; z-index: ${Z_INDEX_LOCAL_OVERLAY};`} />
           </Show>
         </Show>
       </Show>
