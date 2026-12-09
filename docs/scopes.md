@@ -92,15 +92,15 @@ control's label states the choice in full, such as **Key sources** or **Everythi
 Exclusion wins: an item a collection covers stays hidden even if it is also linked from somewhere else.
 
 Search remembers the last scope you chose for it, separately for each account in each browser. Until you choose
-one, search covers everything. Chats instead copy the scope from the default [query profile](chats.md#query-profiles), and cover
+one, search covers everything. Chats instead copy the scope from the first [query profile](chats.md#query-profiles), and cover
 everything when there is none.
 A chat's scope is chosen before its first message and fixed after it; to use another scope, start a new chat. On
 New Query, switching between Search and Chat switches the scope shown.
 Items you add to a chat's context yourself are always sent, whatever the scope. Choosing a collection
 does not send its contents to the model; it only limits what the model can find.
 
-When Infumap tools are off, the control displays **Scope: Not used** and retains its saved selection.
-Turn Infumap on again to use that scope. Search always uses scope, regardless of chat tool choices.
+In a chat, the Scope control is hidden while Infumap tools are off, and the saved selection is kept.
+Turn Infumap on again to show the control and use that scope. Search always uses scope, regardless of chat tool choices.
 The scope popup is labelled **Search within Infumap**: it does not constrain web tools or existing chat context.
 
 If a chosen collection is deleted, moved to the trash or made an ordinary page, the control shows it

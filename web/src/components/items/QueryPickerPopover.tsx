@@ -13,6 +13,8 @@ export interface QueryPickerProps {
   note?: () => string | null,
   buttonRef?: (el: HTMLButtonElement) => void,
   onTabKey?: (ev: KeyboardEvent) => void,
+  /** Shorter labels, for the chat panel's narrow row. */
+  compact?: boolean,
 }
 
 interface PopoverProps {
@@ -23,6 +25,8 @@ interface PopoverProps {
   /** Replaces the pill style, and its chevron, for a button that sits among other buttons rather than pills. */
   buttonAppearance?: { class: string, style: string },
   width?: number,
+  /** No chevron and less padding, for a narrow row such as the chat panel's. The button still reads as a pill. */
+  compact?: boolean,
   disabled?: boolean,
   buttonRef?: (el: HTMLButtonElement) => void,
   onTabKey?: (ev: KeyboardEvent) => void,
@@ -126,7 +130,7 @@ export function QueryPickerPopover(props: PopoverProps) {
   return <>
     <button
       ref={el => { button = el; props.buttonRef?.(el); }} type="button" disabled={props.disabled}
-      class={props.buttonAppearance?.class ?? `flex h-[22px] min-w-0 items-center gap-1 overflow-hidden rounded-md border border-control-border bg-white px-2 text-control-text hover:bg-control-hover disabled:cursor-default disabled:opacity-50 ${props.buttonClass ?? ""}`}
+      class={props.buttonAppearance?.class ?? `flex h-[22px] min-w-0 items-center gap-1 overflow-hidden rounded-md border border-control-border bg-white ${props.compact ? "px-1.5" : "px-2"} text-control-text hover:bg-control-hover disabled:cursor-default disabled:opacity-50 ${props.buttonClass ?? ""}`}
       style={props.buttonAppearance?.style ?? "font-size: 12px; line-height: 18px;"} title={props.title}
       aria-label={props.ariaLabel} aria-haspopup="dialog" aria-expanded={open()}
       onMouseDown={stopQueryPickerEvent} onMouseUp={stopQueryPickerEvent}
@@ -136,7 +140,7 @@ export function QueryPickerPopover(props: PopoverProps) {
         else { updateAnchor(); props.onOpen?.(); setOpen(true); }
       }}
       onKeyDown={ev => { ev.stopPropagation(); if (ev.key == "Tab" && !open()) { props.onTabKey?.(ev); } }}>
-      {props.label}<Show when={props.buttonAppearance == null}><i class="bi-chevron-expand ml-auto shrink-0 text-[10px]" /></Show>
+      {props.label}<Show when={props.buttonAppearance == null && !props.compact}><i class="bi-chevron-expand ml-auto shrink-0 text-[10px]" /></Show>
     </button>
     <Show when={open()}>
       <Portal mount={document.body}>

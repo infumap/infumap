@@ -35,7 +35,7 @@ import {
   MAX_SKILLS_PER_MESSAGE, draftSkillToken, querySkillSlash, selectedDraftSkills, updateDraftSkillSelection,
   type DraftSkillSelection, type QuerySkillSlash,
 } from "../../items/query-skill";
-import { QueryProfileBar } from "./QueryProfileBar";
+import { QueryProfilePicker } from "./QueryProfilePicker";
 import { QuerySearchStatusLinks } from "./QuerySearchStatusLinks";
 import { initializeQueryConfiguration, queryConfigurationChangeBlockedReason } from "../../items/query-configuration-state";
 import { queryConfigurationUnavailableReason } from "../../items/query-configuration-availability";
@@ -59,8 +59,8 @@ import {
   chatPersistPreview,
   QUERY_WORKSPACE_CONTROLS_GAP_PX,
   QUERY_WORKSPACE_CONTROLS_HEIGHT_PX,
-  QUERY_PROFILE_ROW_HEIGHT_PX,
-  QUERY_PROFILE_ROW_GAP_PX,
+  QUERY_RESEARCH_ROW_HEIGHT_PX,
+  QUERY_RESEARCH_ROW_GAP_PX,
   QUERY_WORKSPACE_SETTINGS_ROW_GAP_PX,
   QUERY_WORKSPACE_SETTINGS_ROW_HEIGHT_PX,
   QUERY_WORKSPACE_MATERIALIZE_BUTTON_WIDTH_PX,
@@ -246,7 +246,7 @@ const QueryView: Component<VisualElementProps> = (props: VisualElementProps) => 
   let queryScopeButton: HTMLButtonElement | undefined;
   let queryModelButton: HTMLButtonElement | undefined;
   let queryToolsButton: HTMLButtonElement | undefined;
-  let queryProfileBar: HTMLDivElement | undefined;
+  let queryProfileButton: HTMLButtonElement | undefined;
   let chatTextarea: HTMLTextAreaElement | undefined;
   let chatActivityBody: HTMLDivElement | undefined;
   let activeSearchRequestSerial = 0;
@@ -265,6 +265,7 @@ const QueryView: Component<VisualElementProps> = (props: VisualElementProps) => 
   const draftAttachmentsRowPx = () => hasDraftAttachmentRow()
     ? QUERY_DRAFT_ATTACHMENTS_ROW_HEIGHT_PX + QUERY_DRAFT_ATTACHMENTS_ROW_GAP_PX
     : 0;
+  const researchRowPx = () => isResearchRun() ? QUERY_RESEARCH_ROW_HEIGHT_PX + QUERY_RESEARCH_ROW_GAP_PX : 0;
   const chatActivityHeaderVisible = () => liveChatActivity() != null && chatActivityPanelHeightPx() > 0;
   const chatActivityContentRevision = createMemo(() => {
     const live = liveChatActivity();
@@ -286,7 +287,7 @@ const QueryView: Component<VisualElementProps> = (props: VisualElementProps) => 
     const headersPx = QUERY_CHAT_ACTIVITY_HEADER_HEIGHT_PX;
     if (chatActivityExpanded()) {
       const activityBottomPx = QUERY_CHAT_COMPOSER_BOTTOM_PX +
-        QUERY_PROFILE_ROW_HEIGHT_PX + QUERY_PROFILE_ROW_GAP_PX +
+        researchRowPx() +
         QUERY_CHAT_SETTINGS_HEIGHT_PX +
         chatTextareaHeightPx() +
         draftAttachmentsRowPx() +
@@ -297,7 +298,7 @@ const QueryView: Component<VisualElementProps> = (props: VisualElementProps) => 
       );
     }
     const reservedWithoutActivityPx = QUERY_CHAT_COMPOSER_BOTTOM_PX +
-      QUERY_PROFILE_ROW_HEIGHT_PX + QUERY_PROFILE_ROW_GAP_PX +
+      researchRowPx() +
       QUERY_CHAT_SETTINGS_HEIGHT_PX +
       chatTextareaHeightPx() +
       draftAttachmentsRowPx() +
@@ -568,13 +569,11 @@ const QueryView: Component<VisualElementProps> = (props: VisualElementProps) => 
     queryDiscardButton.focus();
   };
 
-  type QueryControlName = "mode" | "input" | "send" | "discard" | "scope" | "model" | "tools" | `profile:${number}`;
-
-  const queryProfileButtons = () => Array.from(queryProfileBar?.querySelectorAll<HTMLButtonElement>("button:not([disabled])") ?? []).filter(button => button.isConnected);
+  type QueryControlName = "mode" | "input" | "send" | "discard" | "profile" | "scope" | "model" | "tools";
 
   const queryControlButton = (control: QueryControlName): HTMLButtonElement | undefined => {
-    if (control.startsWith("profile:")) { return queryProfileButtons()[Number(control.slice("profile:".length))]; }
     switch (control) {
+      case "profile": return queryProfileButton;
       case "mode": return queryModeButtons[selectedInputModeOption()];
       case "send": return querySendButton;
       case "discard": return queryDiscardButton;
@@ -587,8 +586,8 @@ const QueryView: Component<VisualElementProps> = (props: VisualElementProps) => 
 
   const queryControlOrder = (): Array<QueryControlName> => {
     const controls: Array<QueryControlName> = isSearchMode() ? ["input", "send"] : ["mode", "input", "send"];
-    controls.unshift(...queryProfileButtons().map((_, index): QueryControlName => `profile:${index}`));
     if (hasSubmittedQuery()) { controls.push("discard"); }
+    if (selectedInputMode() == "chat" && queryProfileButton?.isConnected && !queryProfileButton.disabled) { controls.push("profile"); }
     if (queryScopeButton?.isConnected && !queryScopeButton.disabled) { controls.push("scope"); }
     if (selectedInputMode() == "chat") {
       if (queryModelButton?.isConnected && !queryModelButton.disabled) { controls.push("model"); }
@@ -602,9 +601,7 @@ const QueryView: Component<VisualElementProps> = (props: VisualElementProps) => 
   };
 
   const focusQueryControl = (control: QueryControlName) => {
-    if (control.startsWith("profile:")) {
-      queryProfileButtons()[Number(control.slice("profile:".length))]?.focus();
-    } else if (control == "mode") {
+    if (control == "mode") {
       focusModeSelector();
     } else if (control == "input") {
       focusQueryInputControl();
@@ -631,11 +628,6 @@ const QueryView: Component<VisualElementProps> = (props: VisualElementProps) => 
     ev.preventDefault();
     ev.stopPropagation();
     focusAdjacentQueryControl(currentControl, ev.shiftKey ? -1 : 1);
-  };
-
-  const handleQueryProfileTab = (ev: KeyboardEvent) => {
-    const index = queryProfileButtons().indexOf(ev.currentTarget as HTMLButtonElement);
-    if (index >= 0) { handleQueryControlTab(ev, `profile:${index}`); }
   };
 
   /** Deep research is chat plus a flag, so the three selector entries map onto two pieces of state. */
@@ -1116,12 +1108,12 @@ const QueryView: Component<VisualElementProps> = (props: VisualElementProps) => 
   });
 
   createEffect(() => {
-    // The transcript ends above the composer: the input, any attachments of the message being written, and any
-    // items chosen as the scope.
+    // The transcript ends above the composer: the input, any attachments of the message being written, and a
+    // research run's stages.
     if (!isChatMode()) {
       return;
     }
-    const nextHeightPx = chatTextareaHeightPx() + draftAttachmentsRowPx();
+    const nextHeightPx = chatTextareaHeightPx() + draftAttachmentsRowPx() + researchRowPx();
     if (getQueryRuntime(store, queryItem()).chat.composerHeightPx == nextHeightPx) {
       return;
     }
@@ -1361,7 +1353,7 @@ const QueryView: Component<VisualElementProps> = (props: VisualElementProps) => 
       960,
     );
     const contentLeftPx = () => Math.max(0, Math.round((boundsPx().w - contentWidthPx()) / 2));
-    const wrapperHeightPx = () => QUERY_PROFILE_ROW_HEIGHT_PX + QUERY_PROFILE_ROW_GAP_PX +
+    const wrapperHeightPx = () => researchRowPx() +
       chatTextareaHeightPx() + draftAttachmentsRowPx() + QUERY_CHAT_SETTINGS_HEIGHT_PX;
     const activityBottomPx = () =>
       QUERY_CHAT_COMPOSER_BOTTOM_PX + wrapperHeightPx() + QUERY_CHAT_TRANSCRIPT_COMPOSER_GAP_PX / 2;
@@ -1491,12 +1483,11 @@ const QueryView: Component<VisualElementProps> = (props: VisualElementProps) => 
           onClick={stop}
           onKeyDown={stop}
           onKeyUp={stop}>
-          <div style={`height: ${QUERY_PROFILE_ROW_HEIGHT_PX}px; margin-bottom: ${QUERY_PROFILE_ROW_GAP_PX}px;`}>
-            <Show when={!isResearchRun()} fallback={renderResearchStages()}>
-              <QueryProfileBar queryItem={queryItem} searchMode={() => false} disabled={chatRequestActive}
-                blockedReason={queryProfileBlockedReason} />
-            </Show>
-          </div>
+          <Show when={isResearchRun()}>
+            <div style={`height: ${QUERY_RESEARCH_ROW_HEIGHT_PX}px; margin-bottom: ${QUERY_RESEARCH_ROW_GAP_PX}px;`}>
+              {renderResearchStages()}
+            </div>
+          </Show>
           <Show when={hasDraftAttachmentRow()}>
             <div style={`margin-bottom: ${QUERY_DRAFT_ATTACHMENTS_ROW_GAP_PX}px;`}>
               {renderDraftAttachments()}
@@ -1597,6 +1588,12 @@ const QueryView: Component<VisualElementProps> = (props: VisualElementProps) => 
           <div
             class="flex items-center gap-3 text-control-text"
             style={`height: ${QUERY_CHAT_SETTINGS_HEIGHT_PX}px;`}>
+            {/* The profile at the left end, as on New Query. A research run's setup is fixed, so it has none. */}
+            <Show when={!isResearchRun()}>
+              <div class="flex shrink-0">
+                <QueryProfilePicker queryItem={queryItem} disabled={chatRequestActive} blockedReason={queryProfileBlockedReason} />
+              </div>
+            </Show>
             <Show when={!chatActivityHeaderVisible() && chatContextTokens()}>
               {(display) =>
                 <span
@@ -1731,8 +1728,7 @@ const QueryView: Component<VisualElementProps> = (props: VisualElementProps) => 
       getQuerySearchFocusedResultIndex(store, queryItem()) == QUERY_SEARCH_MORE_BUTTON_FOCUS_INDEX &&
       store.history.getFocusPathMaybe() == vePath();
     const initialControlsTopPx = () => {
-      const aboveInputPx = QUERY_PROFILE_ROW_HEIGHT_PX + QUERY_PROFILE_ROW_GAP_PX +
-        (showDraftAttachments() ? draftAttachmentsRowPx() : 0);
+      const aboveInputPx = showDraftAttachments() ? draftAttachmentsRowPx() : 0;
       const groupHeightPx = aboveInputPx + queryTextareaHeightPx() +
         QUERY_WORKSPACE_SETTINGS_ROW_GAP_PX + QUERY_WORKSPACE_SETTINGS_ROW_HEIGHT_PX;
       const preferredTopPx = Math.round(boundsPx().h * 0.45 - aboveInputPx - queryTextareaHeightPx() / 2);
@@ -1742,16 +1738,6 @@ const QueryView: Component<VisualElementProps> = (props: VisualElementProps) => 
     /** Attachments are for a chat; a search ignores them, but they stay for a chat started later. */
     const showDraftAttachments = () => selectedInputMode() == "chat" && hasDraftAttachmentRow();
     const renderQueryControls = () => <>
-      {/* Search uses only the scope, so search results have no profile row. New Query keeps the row's height while
-          Search is selected, so switching modes does not move the input. */}
-      <Show when={!isSearchMode()}>
-        <div style={`height: ${QUERY_PROFILE_ROW_HEIGHT_PX}px; margin-bottom: ${QUERY_PROFILE_ROW_GAP_PX}px;`}>
-          <QueryProfileBar queryItem={queryItem} searchMode={() => selectedInputMode() == "search"} disabled={queryRequestActive}
-            blockedReason={queryProfileBlockedReason}
-            beforeChange={() => setQueryText(store, queryItem(), readQueryTextFromDom())}
-            barRef={el => { queryProfileBar = el; }} onTabKey={handleQueryProfileTab} />
-        </div>
-      </Show>
       <Show when={showDraftAttachments()}>
         <div
           style={`width: ${inputShellWidthPx()}px; margin-bottom: ${QUERY_DRAFT_ATTACHMENTS_ROW_GAP_PX}px; ` +
@@ -1939,6 +1925,15 @@ const QueryView: Component<VisualElementProps> = (props: VisualElementProps) => 
         onMouseDown={(ev) => ev.stopPropagation()}
         onMouseUp={(ev) => ev.stopPropagation()}
         onClick={(ev) => ev.stopPropagation()}>
+        {/* Search uses only the scope, so it has no profile. The profile sits at the left end, under the input's
+            start, and the controls it sets stay on the right. */}
+        <Show when={selectedInputMode() == "chat"}>
+          <div class="mr-auto flex shrink-0">
+            <QueryProfilePicker queryItem={queryItem} disabled={queryRequestActive} blockedReason={queryProfileBlockedReason}
+              beforeChange={() => setQueryText(store, queryItem(), readQueryTextFromDom())}
+              buttonRef={el => { queryProfileButton = el; }} onTabKey={ev => handleQueryControlTab(ev, "profile")} />
+          </div>
+        </Show>
         <QueryScopePicker
           queryItem={queryItem} disabled={queryRequestActive}
           inUse={() => selectedInputMode() == "search" || queryChatUsesInfumapData(store, queryItem())}

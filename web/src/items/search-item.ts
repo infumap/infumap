@@ -42,8 +42,6 @@ const NEW_QUERY_DISPLAY_TITLE = "New Query";
 export const SEARCH_WORKSPACE_TOP_INSET_PX = 25;
 export const SEARCH_WORKSPACE_SIDE_INSET_PX = 26;
 export const SEARCH_WORKSPACE_CONTROLS_HEIGHT_PX = 44;
-export const SEARCH_WORKSPACE_PROFILE_ROW_HEIGHT_PX = 26;
-export const SEARCH_WORKSPACE_PROFILE_ROW_GAP_PX = 8;
 /** The row under the input holding the independent configuration controls. */
 export const SEARCH_WORKSPACE_SETTINGS_ROW_GAP_PX = 10;
 export const SEARCH_WORKSPACE_SETTINGS_ROW_HEIGHT_PX = 22;

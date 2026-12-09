@@ -11,7 +11,7 @@ import { DIALOG_INPUT_CLASS, DIALOG_NOTE_CLASS, DialogHeader } from "../library/
 import { queryConfigurationChangeBlockedReason } from "../../items/query-configuration-state";
 import { queryModelIssues } from "../../items/query-configuration-availability";
 import {
-  REASONING_EFFORTS, queryModelLabel, queryModelRouteLabel, queryProviderLabel, reasoningEffortLabel,
+  REASONING_EFFORTS, queryModelCompactLabel, queryModelLabel, queryModelRouteLabel, queryProviderLabel, reasoningEffortLabel,
 } from "../../items/query-configuration-labels";
 
 const keyFor = (model: QueryModelFavorite) => JSON.stringify([model.backend, model.model]);
@@ -119,7 +119,8 @@ export function QueryModelPicker(props: QueryPickerProps) {
   const model = () => backend()?.models.find(model => model.id == selection()?.model);
   const label = () => {
     if (!ready()) { return store.general.queryProfiles.error() != null || store.general.chatBackendsError() != null ? "Unavailable" : "Loading…"; }
-    return selection() == null ? "Choose a model" : queryModelLabel(store, selection(), true);
+    return selection() == null ? "Choose a model"
+      : props.compact ? queryModelCompactLabel(store, selection()) : queryModelLabel(store, selection(), true);
   };
   const rank = (effort: string) => REASONING_EFFORTS.indexOf(effort) < 0 ? 99 : REASONING_EFFORTS.indexOf(effort);
   const efforts = () => [...(model()?.reasoningEfforts ?? [])]
@@ -194,7 +195,7 @@ export function QueryModelPicker(props: QueryPickerProps) {
     </>;
   };
 
-  return <QueryPickerPopover buttonRef={props.buttonRef} onTabKey={props.onTabKey} disabled={props.disabled?.() || blockedReason() != null}
+  return <QueryPickerPopover buttonRef={props.buttonRef} onTabKey={props.onTabKey} compact={props.compact} disabled={props.disabled?.() || blockedReason() != null}
     buttonClass="max-w-[260px] cursor-pointer" ariaLabel="Choose model and provider"
     title={[`Model: ${ready() && selection() != null ? queryModelRouteLabel(store, selection()) : label()}`, ...selectionIssues().map(issue => issue.message), blockedReason(), props.note?.()].filter(Boolean).join("\n")}
     label={<><i class="bi-cpu shrink-0 text-[11px]" />

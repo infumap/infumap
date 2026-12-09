@@ -4,7 +4,6 @@ import { For, Show, createEffect, createSignal, onCleanup, onMount } from "solid
 import { Portal } from "solid-js/web";
 import { Z_INDEX_GLOBAL_APP_OVERLAY } from "../../constants";
 import type { QueryProfile } from "../../items/query-configuration";
-import { queryConfigurationSummary } from "../../items/query-configuration-labels";
 import { useStore } from "../../store/StoreProvider";
 import type { Uid } from "../../util/uid";
 import { stopQueryPickerEvent } from "./QueryPickerPopover";
@@ -24,8 +23,15 @@ export function profileNameProblem(name: string): string | null {
 const iconButtonClass = "flex h-7 w-7 shrink-0 cursor-pointer items-center justify-center rounded text-neutral-500 hover:bg-control-hover hover:text-neutral-800 disabled:cursor-default disabled:opacity-30 disabled:hover:bg-transparent";
 const moveButtonClass = "flex h-[14px] w-6 cursor-pointer items-center justify-center rounded text-neutral-500 hover:bg-control-hover hover:text-neutral-800 disabled:cursor-default disabled:opacity-25 disabled:hover:bg-transparent";
 
-/** Account profile management. Queries keep their setups. */
-export function QueryProfileManager(props: { onClose: () => void }) {
+const MANAGER_WIDTH_PX = 300;
+const MANAGER_MAX_HEIGHT_PX = 480;
+
+/**
+ * Account profile management. Queries keep their setups. It opens beside the profile button it came from, at the
+ * width of a list of short names: centred near the top of the window, at a page's width, it was far from where it was
+ * opened and mostly empty.
+ */
+export function QueryProfileManager(props: { anchor: DOMRect | null, onClose: () => void }) {
   const store = useStore();
   const ownerId = store.user.getUserMaybe()?.userId ?? null;
   let panel: HTMLDivElement | undefined;
@@ -36,8 +42,6 @@ export function QueryProfileManager(props: { onClose: () => void }) {
   const [deleting, setDeleting] = createSignal<Uid | null>(null);
   const collection = () => store.general.queryProfiles.collection();
   const profiles = () => collection()?.profiles ?? [];
-  const isDefault = (id: Uid) => collection()?.preferences.defaultProfileId == id;
-  const isPinned = (id: Uid) => collection()?.preferences.pinnedProfileIds.includes(id) == true;
   createEffect(() => {
     if ((store.user.getUserMaybe()?.userId ?? null) != ownerId) { props.onClose(); }
   });
@@ -111,32 +115,14 @@ export function QueryProfileManager(props: { onClose: () => void }) {
               <button type="button" class={dialogButtonClass()} disabled={busy()} onClick={() => setRenaming(null)}>Cancel</button>
             </form>
           </Show>
-          <div class="truncate px-1 text-[11px] text-neutral-500">{queryConfigurationSummary(store, profile.configuration)}</div>
         </div>
-        <button type="button" class={iconButtonClass} aria-pressed={isPinned(profile.id)}
-          aria-label={`${isPinned(profile.id) ? "Unpin" : "Pin"} ${profile.name}`}
-          title={isPinned(profile.id) ? "Pinned: shown as a shortcut above the input" : "Pin as a shortcut above the input"}
-          disabled={busy()} onClick={() => void run(() => store.general.queryProfiles.setPinned(profile.id, !isPinned(profile.id)))}>
-          <i class={isPinned(profile.id) ? "bi-pin-angle-fill text-neutral-800" : "bi-pin-angle"} /></button>
-        <button type="button" class={iconButtonClass} aria-pressed={isDefault(profile.id)}
-          aria-label={isDefault(profile.id) ? `Stop using ${profile.name} as the default` : `Make ${profile.name} the default`}
-          title={isDefault(profile.id) ? "Default for new queries. Click to start new queries with the server's settings instead." : "Make the default for new queries"}
-          disabled={busy()}
-          onClick={() => void run(() => store.general.queryProfiles.setDefault(isDefault(profile.id) ? null : profile.id))}>
-          <i class={isDefault(profile.id) ? "bi-house-fill text-neutral-800" : "bi-house"} /></button>
-        <button type="button" class={iconButtonClass} aria-label={`Duplicate ${profile.name}`} title="Duplicate"
-          disabled={busy()} onClick={() => void run(() => store.general.queryProfiles.duplicate(profile.id))}>
-          <i class="bi-copy" /></button>
         <button type="button" class={iconButtonClass} aria-label={`Delete ${profile.name}`} title="Delete"
           disabled={busy()} onClick={() => { setRenaming(null); setError(null); setDeleting(profile.id); }}>
           <i class="bi-trash" /></button>
       </div>
     }>
       <div class="flex flex-wrap items-center gap-2 py-1 text-[12px]">
-        <span class="min-w-0 grow">
-          Delete “{profile.name}”?
-          <Show when={isDefault(profile.id)}><span class="text-neutral-500"> New queries will start with the server's settings.</span></Show>
-        </span>
+        <span class="min-w-0 grow">Delete “{profile.name}”?</span>
         <button type="button" class={`${dialogButtonClass()} !text-red-700`} disabled={busy()}
           ref={el => queueMicrotask(() => el.focus())}
           onClick={() => void run(async () => { await store.general.queryProfiles.delete(profile.id); setDeleting(null); })}>Delete</button>
@@ -145,22 +131,51 @@ export function QueryProfileManager(props: { onClose: () => void }) {
     </Show>
   </div>;
 
+  const panelStyle = () => {
+    const margin = 8;
+    const gap = 6;
+    const width = Math.min(MANAGER_WIDTH_PX, window.innerWidth - margin * 2);
+    const rect = props.anchor;
+    if (rect == null) {
+      return `left: ${Math.max(margin, (window.innerWidth - width) / 2)}px; top: 10vh; width: ${width}px; ` +
+        `max-height: ${Math.min(MANAGER_MAX_HEIGHT_PX, window.innerHeight * 0.8)}px;`;
+    }
+    const above = rect.top - margin - gap;
+    const below = window.innerHeight - rect.bottom - margin - gap;
+    const placeAbove = above > below;
+    const left = Math.max(margin, Math.min(rect.left, window.innerWidth - width - margin));
+    const vertical = placeAbove ? `bottom: ${window.innerHeight - rect.top + gap}px;` : `top: ${rect.bottom + gap}px;`;
+    return `left: ${left}px; ${vertical} width: ${width}px; max-height: ${Math.min(MANAGER_MAX_HEIGHT_PX, placeAbove ? above : below)}px;`;
+  };
+
+  // A right click means Back in Infumap, so anywhere, in the dialog or outside it, it closes the dialog. The dialog is
+  // portalled outside the app's main div, so the app's own handling (and its suppression of the browser menu) does not
+  // reach it. Shift+right-click in the rename field keeps the browser's menu, as in the app's text editors.
+  const panelMouseDown = (ev: MouseEvent) => {
+    ev.stopPropagation();
+    if (ev.button == 2 && !(ev.shiftKey && ev.target instanceof HTMLInputElement)) { props.onClose(); }
+  };
+  const suppressContextMenu = (ev: MouseEvent) => {
+    if (ev.shiftKey && ev.target instanceof HTMLInputElement) { return; }
+    ev.preventDefault();
+  };
+
   return <Portal mount={document.body}>
     <div class="fixed inset-0 bg-black/20" style={`z-index: ${Z_INDEX_GLOBAL_APP_OVERLAY + 2};`}
-      onMouseDown={ev => { ev.stopPropagation(); props.onClose(); }} onClick={stopQueryPickerEvent} />
+      onMouseDown={ev => { ev.stopPropagation(); props.onClose(); }} onClick={stopQueryPickerEvent}
+      onContextMenu={suppressContextMenu} />
     <div ref={panel} tabindex={-1} role="dialog" aria-modal="true" aria-label="Manage query profiles"
-      class={`fixed left-1/2 top-[10vh] flex max-h-[80vh] w-[calc(100vw-32px)] max-w-[560px] -translate-x-1/2 flex-col overflow-hidden outline-hidden ${FLOATING_DIALOG_SURFACE_CLASS}`}
-      style={`z-index: ${Z_INDEX_GLOBAL_APP_OVERLAY + 3};`}
-      onMouseDown={stopQueryPickerEvent} onMouseUp={stopQueryPickerEvent} onClick={stopQueryPickerEvent}
-      onKeyDown={panelKeyDown} onKeyUp={stopQueryPickerEvent}>
-      <DialogHeader title="Query profiles" onClose={props.onClose}
-        description="Pinned profiles are shortcuts above the input. New queries start with the default profile, or with the server's settings when there is none." />
+      class={`fixed flex flex-col overflow-hidden outline-hidden ${FLOATING_DIALOG_SURFACE_CLASS}`}
+      style={`${panelStyle()} z-index: ${Z_INDEX_GLOBAL_APP_OVERLAY + 3};`}
+      onMouseDown={panelMouseDown} onMouseUp={stopQueryPickerEvent} onClick={stopQueryPickerEvent}
+      onContextMenu={suppressContextMenu} onKeyDown={panelKeyDown} onKeyUp={stopQueryPickerEvent}>
+      <DialogHeader title="Query profiles" />
       <Show when={error() ?? store.general.queryProfiles.error()}>{message =>
         <div role="alert" class="shrink-0 border-b border-chrome-line bg-red-50 px-3 py-2 text-[12px] text-red-700">{message()}</div>
       }</Show>
       <div class="min-h-0 grow overflow-y-auto">
         <Show when={collection() != null} fallback={<div class="px-3 py-3 text-[12px] text-neutral-500">Loading profiles…</div>}>
-          <For each={profiles()} fallback={<div class="px-3 py-3 text-[12px] text-neutral-500">No saved profiles. Use Profiles → Save as new… to save a query's setup.</div>}>
+          <For each={profiles()} fallback={<div class="px-3 py-3 text-[12px] text-neutral-500">No saved profiles. To save a query's setup, choose Save as new… in its profile menu.</div>}>
             {(profile, index) => row(profile, index)}</For>
         </Show>
       </div>

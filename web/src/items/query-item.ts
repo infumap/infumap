@@ -49,8 +49,6 @@ import {
   SEARCH_WORKSPACE_BUTTON_WIDTH_PX,
   SEARCH_WORKSPACE_CONTROLS_GAP_PX,
   SEARCH_WORKSPACE_CONTROLS_HEIGHT_PX,
-  SEARCH_WORKSPACE_PROFILE_ROW_HEIGHT_PX,
-  SEARCH_WORKSPACE_PROFILE_ROW_GAP_PX,
   SEARCH_WORKSPACE_SETTINGS_ROW_GAP_PX,
   SEARCH_WORKSPACE_SETTINGS_ROW_HEIGHT_PX,
   SEARCH_WORKSPACE_MATERIALIZE_BUTTON_WIDTH_PX,
@@ -135,8 +133,9 @@ export {
 export const QUERY_WORKSPACE_TOP_INSET_PX = SEARCH_WORKSPACE_TOP_INSET_PX;
 export const QUERY_WORKSPACE_SIDE_INSET_PX = SEARCH_WORKSPACE_SIDE_INSET_PX;
 export const QUERY_WORKSPACE_CONTROLS_HEIGHT_PX = SEARCH_WORKSPACE_CONTROLS_HEIGHT_PX;
-export const QUERY_PROFILE_ROW_HEIGHT_PX = SEARCH_WORKSPACE_PROFILE_ROW_HEIGHT_PX;
-export const QUERY_PROFILE_ROW_GAP_PX = SEARCH_WORKSPACE_PROFILE_ROW_GAP_PX;
+/** The row above the composer showing a research run's stages. Other chats have nothing there. */
+export const QUERY_RESEARCH_ROW_HEIGHT_PX = 26;
+export const QUERY_RESEARCH_ROW_GAP_PX = 8;
 export const QUERY_WORKSPACE_SETTINGS_ROW_GAP_PX = SEARCH_WORKSPACE_SETTINGS_ROW_GAP_PX;
 export const QUERY_WORKSPACE_SETTINGS_ROW_HEIGHT_PX = SEARCH_WORKSPACE_SETTINGS_ROW_HEIGHT_PX;
 export const QUERY_WORKSPACE_RESULTS_TOP_GAP_PX = SEARCH_WORKSPACE_RESULTS_TOP_GAP_PX;
@@ -164,13 +163,13 @@ export const calcQueryWorkspaceResultsTopPx = calcSearchWorkspaceResultsTopPx;
 export const calcQueryWorkspaceResultsFooterHeightPx = calcSearchWorkspaceResultsFooterHeightPx;
 export const calcQueryWorkspaceMoreButtonTopPx = calcSearchWorkspaceMoreButtonTopPx;
 
+/** `composerHeightPx` is everything above the settings row: the input, draft attachments and a research run's stages. */
 export function calcQueryChatTranscriptBoundsPx(
   boundsPx: BoundingBox,
   composerHeightPx: number = QUERY_WORKSPACE_CONTROLS_HEIGHT_PX,
   activityHeightPx: number = 0,
 ): BoundingBox {
   const reservedBottomPx = QUERY_CHAT_COMPOSER_BOTTOM_PX +
-    QUERY_PROFILE_ROW_HEIGHT_PX + QUERY_PROFILE_ROW_GAP_PX +
     QUERY_CHAT_SETTINGS_HEIGHT_PX +
     Math.max(QUERY_WORKSPACE_CONTROLS_HEIGHT_PX, composerHeightPx) +
     Math.max(0, activityHeightPx) +

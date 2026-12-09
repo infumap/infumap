@@ -79,9 +79,15 @@ export interface QueryProfileCollection {
   /** All profiles in their user-selected order. */
   profiles: Array<QueryProfile>,
   preferences: {
-    /** Null: new queries start from the server's catalog-derived configuration. */
+    /**
+     * No longer read or set: new queries start with the first profile. It stays because it is part of the saved
+     * preferences.
+     */
     defaultProfileId: Uid | null,
-    /** One-click shortcuts, in profile order. */
+    /**
+     * Profiles once shown as one-click chips above the query input. The chips were replaced by a single profile
+     * picker, so nothing reads or sets this now; it stays because it is part of the saved preferences.
+     */
     pinnedProfileIds: Array<Uid>,
     modelFavorites: Array<QueryModelFavorite>,
   },

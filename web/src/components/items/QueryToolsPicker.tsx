@@ -91,13 +91,15 @@ export function QueryToolsPicker(props: ToolsPickerProps) {
   });
   const selected = () => sources().filter(source => enabled().has(source.id));
   const summary = () => !ready() ? store.general.queryProfiles.error() == null && store.general.chatBackendsError() == null ? "Loading…" : "Unavailable" : selected().length == 0 ? "No tools" : selected().map(source => source.label).join(" + ");
+  /** Two or more sources are counted, with the names in the tooltip; one is still named, so swapping it shows. */
+  const label = () => props.compact && ready() && selected().length > 1 ? `${selected().length} tools` : summary();
   const title = () => [`Tools: ${summary()}`, `Tool approvals: ${queryToolApprovalLabel(approval())}`,
     ...issues().map(issue => issue.message), lockedReason(), sourcesFixedReason() == null ? null : `Tool sources: ${sourcesFixedReason()}`,
     props.note?.()].filter(Boolean).join("\n");
 
-  return <QueryPickerPopover buttonRef={props.buttonRef} onTabKey={props.onTabKey}
+  return <QueryPickerPopover buttonRef={props.buttonRef} onTabKey={props.onTabKey} compact={props.compact}
     buttonClass="max-w-[240px] shrink-[2] cursor-pointer" ariaLabel="Choose tools" title={title()}
-    label={<><i class="bi-tools shrink-0 text-[11px]" /><span class="min-w-0 truncate">{summary()}</span>
+    label={<><i class="bi-tools shrink-0 text-[11px]" /><span class="min-w-0 truncate">{label()}</span>
       <Show when={ready() && issues().length > 0}>
         <i class="bi-exclamation-triangle shrink-0 text-[11px] text-amber-600" />
       </Show></>}

@@ -133,10 +133,11 @@ export function makeQueryProfilesStore(accountId: () => Uid | null): QueryProfil
       const collection = storedCollection();
       return collection == null ? null : cloneQueryProfileCollection(collection);
     },
+    // The first profile in the user's order. A separately chosen default (a house toggle per profile) was dropped as
+    // one more control in Manage profiles: the order, which the user already controls, says the same thing.
     defaultProfile: () => {
       synchronizeAccount();
-      const collection = storedCollection();
-      const profile = collection?.profiles.find(profile => profile.id == collection.preferences.defaultProfileId);
+      const profile = storedCollection()?.profiles[0];
       return profile == null ? null : snapshotQueryProfile(profile);
     },
     error: () => { synchronizeAccount(); return error(); },

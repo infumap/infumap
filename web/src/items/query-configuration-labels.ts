@@ -1,8 +1,7 @@
 /* Copyright (C) The Infumap Authors. SPDX-License-Identifier: AGPL-3.0-or-later */
 
 import type { StoreContextModel } from "../store/StoreProvider";
-import type { ChatModelSelection, QueryConfiguration, ToolApproval } from "./query-configuration";
-import { queryScopeName } from "./query-scope";
+import type { ChatModelSelection, ToolApproval } from "./query-configuration";
 
 /** Display order of reasoning efforts; unknown values sort last. */
 export const REASONING_EFFORTS = ["none", "minimal", "low", "medium", "high", "xhigh", "max"];
@@ -34,6 +33,14 @@ export function queryModelLabel(store: StoreContextModel, selection: ChatModelSe
   return `${selection.backend}: ${short ? shortModelName(name) : name}${effort}`;
 }
 
+/** The model's short name without its backend, for narrow places such as the chat panel. The tooltip names both. */
+export function queryModelCompactLabel(store: StoreContextModel, selection: ChatModelSelection | null): string {
+  if (selection == null || selection.model == null) { return queryModelLabel(store, selection); }
+  const effort = selection.reasoningEffort == null ? "" : ` · ${reasoningEffortLabel(selection.reasoningEffort)}`;
+  const provider = store.general.chatBackends()?.backends.find(provider => provider.id == selection.backend);
+  return shortModelName(provider?.models.find(model => model.id == selection.model)?.name ?? selection.model) + effort;
+}
+
 /** The full backend and model label for tooltips and summaries. */
 export function queryModelRouteLabel(store: StoreContextModel, selection: ChatModelSelection | null): string {
   return queryModelLabel(store, selection);
@@ -54,8 +61,3 @@ export function queryToolApprovalLabel(approval: ToolApproval): string {
   return approval == "always_ask" ? "Always ask" : "Automatic";
 }
 
-/** Includes the approval policy so profiles with otherwise identical resources are distinct. */
-export function queryConfigurationSummary(store: StoreContextModel, configuration: QueryConfiguration): string {
-  return [queryScopeName(configuration.scope), queryModelLabel(store, configuration.model, true),
-    queryToolsLabel(configuration.capabilities), `Approvals: ${queryToolApprovalLabel(configuration.toolApproval)}`].join(" · ");
-}

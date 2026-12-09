@@ -33,10 +33,13 @@ over the bottom right of the window on every page except Queries.
   to the pinned chat.
 - **The panel's title chooses the chat:** a new chat, one of your recent chats, or all chats in Queries. **New chat**
   (+) unpins the current chat, and your next message starts a new one, which is pinned. A new chat starts with New
-  Query's setup, shown beside the input until the first message. Choose a profile there to change it.
+  Query's setup. The profile, scope, model and tools under the input show it, as they do in Queries, and change it.
 - **It shows the latest exchange only:** your last message and its answer, or the response as it runs. Links to items
   in the answer open them. **Open the whole chat in Queries** (the arrow in the panel's header) shows the rest and the
   chat's settings.
+- **To move the panel,** drag its header to any corner of the window. Drag its edges away from that corner to resize
+  it. It grows with the answer until you drag its top or bottom edge, which sets its height; double-click that edge
+  to let it grow again, or a side edge for the default width. Its corner and size are kept in this browser.
 - **Stop** ends a running response, as in the chat view. Tool approvals appear in the panel when a tool needs one.
   **Activity** shows the rest of what the model is doing.
 
@@ -93,21 +96,19 @@ the search provider supplies one. Snippet availability and content vary by provi
 ## Query profiles
 
 A profile saves **Scope**, **Model** (with its reasoning effort), **Tools** and **Tool approvals** under a
-name. Pinned profiles are shortcuts above the input: click one to apply its complete setup. The **Profiles**
-menu at the end of the row lists every profile, including shortcuts that do not fit. Selecting a profile
+name. The profile control is the first of the controls under the input: click it and choose a profile to
+apply its complete setup, which the Scope, Model and Tools controls beside it then show. Selecting a profile
 leaves the draft, attachments and Chat / Deep research mode unchanged. Search uses only a scope, and
-remembers its own ([Choosing a scope](scopes.md#choosing-a-scope)), so the shortcuts are hidden there.
+remembers its own ([Choosing a scope](scopes.md#choosing-a-scope)), so the profile control is hidden there.
 
-Profiles are optional. New queries start with your default profile, or, if you have not chosen one, with
-the server's settings: every item in scope, the first available model, and Infumap tools plus any tool
+Profiles are optional. New queries start with the first profile in **Manage profiles…**, or, if you have
+none, with the server's settings: every item in scope, the first available model, and Infumap tools plus any tool
 sources the server enables by default. Changing Scope, Model or Tools affects only the current
-query: the applied profile's shortcut then shows a dot. Click that profile again, in the row or the
-**Profiles** menu, to restore its saved settings. To update the saved profile, open **Profiles → Save
-changes to “Profile name”**. To keep a setup under a new name, use **Profiles → Save as new…**;
-the new profile is pinned. **Profiles → Manage…** orders, renames, pins, duplicates and deletes profiles
-and chooses the default; click the default's house icon again to go back to the server's settings.
-Deleting the default does the same. Saving or managing profiles leaves other chats and their recorded turns
-unchanged.
+query: the profile control then shows a dot. To go back to the profile's saved settings, choose **Reset to
+“Profile name”** in its menu, or choose the profile again. To update the saved profile, choose **Save changes to
+“Profile name”**. To keep a setup under a new name, use **Save as new…**. **Manage profiles…** orders, renames
+and deletes profiles; move a profile to the top to start new queries with it. Saving or managing profiles leaves
+other chats and their recorded turns unchanged.
 
 A chat's **Scope** and **Tools** are fixed by its first message. They shape what the model is told at the start of
 every request, and keeping them fixed lets the model's server reuse its work on the earlier conversation instead

@@ -37,28 +37,23 @@ import { chatContextEntries } from "../items/chat-context";
 import { navigateToQueries } from "../layout/navigation";
 import { asNoteItem, isNote } from "../items/note-item";
 import { getQueryRuntime, type QueryItem } from "../items/query-item";
-import { queryConfigurationSummary } from "../items/query-configuration-labels";
-import {
-  appliedSavedProfile, applyQueryProfile, ensureQueryConfigurationReady, isQueryConfigurationModified,
-  queryConfigurationChangeBlockedReason,
-} from "../items/query-configuration-state";
-import type { QueryProfile } from "../items/query-configuration";
+import { ensureQueryConfigurationReady, queryConfigurationChangeBlockedReason } from "../items/query-configuration-state";
 import { itemState } from "../store/ItemState";
 import { useStore } from "../store/StoreProvider";
 import type { Uid } from "../util/uid";
 import { ChatContextPicker } from "./items/ChatContextPicker";
 import { ChatPanelMarkdown } from "./items/ChatPanelMarkdown";
 import { QueryChatActivityRounds, queryChatActivityIsRunning } from "./items/QueryChatActivity";
+import { createChatPanelGeometry } from "./chatPanelGeometry";
 import { QueryPickerPopover } from "./items/QueryPickerPopover";
 import { QueryModelPicker } from "./items/QueryModelPicker";
+import { QueryProfilePicker } from "./items/QueryProfilePicker";
 import { QueryScopePicker } from "./items/QueryScopePicker";
 import { QueryToolsPicker } from "./items/QueryToolsPicker";
 import {
   FLOATING_DIALOG_SURFACE_CLASS, MENU_ITEM_DISABLED_CLASS, MENU_SEPARATOR_CLASS, dialogIconButtonClass, menuItemClass,
 } from "./library/dialogStyle";
 
-const PANEL_WIDTH_PX = 420;
-const PANEL_MARGIN_PX = 12;
 const COMPOSER_MAX_HEIGHT_PX = 132;
 
 /** A page's or item's title, for its chip. */
@@ -82,6 +77,7 @@ export const ChatPanel: Component = () => {
   const store = useStore();
   let textarea: HTMLTextAreaElement | undefined;
   let scrollBody: HTMLDivElement | undefined;
+  let panelElement: HTMLDivElement | undefined;
   const [dropHover, setDropHover] = createSignal(false);
   const [activityOpen, setActivityOpen] = createSignal(false);
 
@@ -259,28 +255,14 @@ export const ChatPanel: Component = () => {
       </span>
     </button>;
 
-  // The setup a chat started here gets: New Query's, as the profile chips in the Queries page set it.
-  const newQuerySetupLabel = (item: QueryItem) => {
-    const applied = getQueryRuntime(store, item).appliedProfile;
-    if (applied == null) { return "Custom setup"; }
-    const name = appliedSavedProfile(store, item)?.name ?? applied.name;
-    return isQueryConfigurationModified(store, item) ? `${name} · modified` : name;
-  };
-  const newQuerySetupTitle = (item: QueryItem) =>
-    `A new chat starts with New Query's setup: ${queryConfigurationSummary(store, getQueryRuntime(store, item).configuration)}. ` +
-    "It is fixed by the first message.";
-  const profiles = () => store.general.queryProfiles.collection()?.profiles ?? [];
-  const applyProfile = (item: QueryItem, profile: QueryProfile, close: () => void) => {
-    if (queryConfigurationChangeBlockedReason(store, item) != null) { return; }
-    applyQueryProfile(store, item, profile);
-    close();
-  };
-
   const implicitPageId = () => chatPanelImplicitPageId(store);
   const hasContext = () => { const item = chatItem(); return item != null && chatContextEntries(store, item).length > 0; };
 
   /** The query whose setup the panel's pickers change: the panel's chat, or New Query for a chat not started yet. */
   const setupItem = () => chatItem() ?? newQuery();
+
+  // Moved by its header to any corner, and resized by its edges away from that corner.
+  const geometry = createChatPanelGeometry(store, () => panelElement, () => chatItem() != null);
   const setupDisabled = () => {
     const item = setupItem();
     return item == null || busy() || queryConfigurationChangeBlockedReason(store, item) != null;
@@ -297,17 +279,20 @@ export const ChatPanel: Component = () => {
   return (
     <Show when={visible()}>
       {/* cursor-default: the page sets its hover cursor on the body, which the panel would otherwise inherit. */}
-      <div ref={el => { setChatPanelElement(el); onCleanup(() => setChatPanelElement(null)); }}
+      {geometry.gestureOverlay(Z_INDEX_GLOBAL_POPUP + 2)}
+      <div ref={el => { panelElement = el; setChatPanelElement(el); onCleanup(() => setChatPanelElement(null)); }}
         class={`${FLOATING_DIALOG_SURFACE_CLASS} fixed flex cursor-default flex-col overflow-hidden print:hidden ` +
           (dropping() ? "outline outline-2 outline-focus" : "")}
-        style={`right: ${PANEL_MARGIN_PX}px; bottom: ${PANEL_MARGIN_PX}px; width: ${PANEL_WIDTH_PX}px; ` +
-          `max-height: calc(100vh - ${store.topToolbarHeightPx() + PANEL_MARGIN_PX * 2}px); ` +
-          `z-index: ${Z_INDEX_GLOBAL_POPUP + 1};`}
+        style={`${geometry.style()} z-index: ${Z_INDEX_GLOBAL_POPUP + 1};`}
         role="dialog" aria-label="Chat panel"
         onMouseDown={stopMouse} onMouseUp={stopMouse} onDblClick={ev => ev.stopPropagation()}
         onMouseEnter={() => setDropHover(true)} onMouseLeave={() => setDropHover(false)}>
 
-        <div class="flex h-[32px] shrink-0 items-center gap-1 border-b border-chrome-line pl-1 pr-1">
+        {geometry.resizeHandles()}
+
+        {/* Dragging the header, outside its buttons, moves the panel. */}
+        <div class="flex h-[32px] shrink-0 items-center gap-1 border-b border-chrome-line pl-1 pr-1"
+          onMouseDown={geometry.headerMouseDown}>
           {/* The title chooses the chat: a new one or a recent one. */}
           <div class="flex min-w-0 grow">
             <QueryPickerPopover width={300} ariaLabel="Choose the pinned chat"
@@ -404,8 +389,11 @@ export const ChatPanel: Component = () => {
 
         {/* With no body, the header's bottom border already separates the composer. */}
         <div class={`shrink-0 border-chrome-line px-2 pb-2 pt-1.5 ${chatItem() != null ? "border-t" : ""}`}>
-          <Show when={implicitPageId() != null || chatPanelDraftAttachments().length > 0 || chatPanelPendingAttachments() > 0}>
-            <div class="mb-1.5 flex flex-wrap gap-1">
+          {/* What goes with the message: the chat's context so far, the page the user is on, and attachments. The
+              Queries page has its context list in the settings row, which is too narrow here. */}
+          <Show when={hasContext() || implicitPageId() != null || chatPanelDraftAttachments().length > 0 || chatPanelPendingAttachments() > 0}>
+            <div class="mb-1.5 flex flex-wrap items-center gap-1">
+              <Show when={chatItem()}>{item => <ChatContextPicker queryItem={item} />}</Show>
               {/* The page the user is on, sent with the message unless removed. Dashed rather than greyed: greyed
                   would read as "won't be sent", and it will be. */}
               <Show when={implicitPageId()}>{pageId =>
@@ -439,35 +427,6 @@ export const ChatPanel: Component = () => {
                 onClick={clearChatPanelAttachmentError}>×</button>
             </div>
           }</Show>
-          <Show when={hasContext() || (newQuery() != null && getQueryRuntime(store, newQuery()!).configurationInitialized)}>
-            <div class="mb-1 flex min-w-0 items-center gap-1">
-              <Show when={chatItem()}>{item =>
-                <ChatContextPicker queryItem={item} />
-              }</Show>
-              <Show when={newQuery()}>{item =>
-                <Show when={getQueryRuntime(store, item()).configurationInitialized}>
-                  <QueryPickerPopover width={320} ariaLabel="Setup for the new chat" title={newQuerySetupTitle(item())}
-                    disabled={queryConfigurationChangeBlockedReason(store, item()) != null}
-                    onOpen={() => void store.general.queryProfiles.refresh()}
-                    label={<span class="min-w-0 truncate">{newQuerySetupLabel(item())}</span>}>
-                    {close => <div class="min-h-0 overflow-y-auto p-[3px]" role="menu">
-                      <For each={profiles()} fallback={<div class={MENU_ITEM_DISABLED_CLASS}>No saved profiles</div>}>
-                        {profile =>
-                          <button type="button"
-                            class={`${menuItemClass(getQueryRuntime(store, item()).appliedProfile?.id == profile.id)} block`}
-                            onClick={() => applyProfile(item(), profile, close)}>
-                            <div class="truncate">{profile.name}</div>
-                            <div class="truncate text-[11px] leading-[15px] text-neutral-500">
-                              {queryConfigurationSummary(store, profile.configuration)}
-                            </div>
-                          </button>}
-                      </For>
-                    </div>}
-                  </QueryPickerPopover>
-                </Show>
-              }</Show>
-            </div>
-          </Show>
           <div class="flex items-end gap-1.5">
             <textarea ref={textarea} rows={1}
               class="min-h-[28px] grow resize-none rounded-control border border-control-border bg-white px-2 py-[4px] text-[13px] leading-[18px] text-black placeholder:text-neutral-400 focus:border-focus focus:outline-1 focus:outline-focus"
@@ -493,16 +452,18 @@ export const ChatPanel: Component = () => {
               </button>
             </Show>
           </div>
-          {/* The chat's scope, model and tools, as under the Queries page's composer. For a new chat they are New
-              Query's, which the first message starts. An earlier version sent the user to the Queries page to change
-              them, which lost the panel's draft and landed wherever that page was left. */}
+          {/* The chat's profile, scope, model and tools, as under the Queries page's composer, with shorter labels.
+              For a new chat they are New Query's, which the first message starts. An earlier version sent the user
+              to the Queries page to change them, which lost the panel's draft and landed wherever that page was
+              left. */}
           <Show when={setupItem()}>{item =>
             <div class="mt-1 flex min-w-0 items-center justify-end gap-1.5 text-control-text"
               style="font-size: 13px; line-height: 20px;">
-              <QueryScopePicker queryItem={item} disabled={setupDisabled} note={setupNote}
+              <div class="mr-auto flex shrink-0"><QueryProfilePicker queryItem={item} disabled={busy} /></div>
+              <QueryScopePicker queryItem={item} disabled={setupDisabled} note={setupNote} compact
                 inUse={() => queryChatUsesInfumapData(store, item())} />
-              <QueryModelPicker queryItem={item} disabled={setupDisabled} note={setupNote} />
-              <QueryToolsPicker queryItem={item} locked={setupDisabled} note={setupNote}
+              <QueryModelPicker queryItem={item} disabled={setupDisabled} note={setupNote} compact />
+              <QueryToolsPicker queryItem={item} locked={setupDisabled} note={setupNote} compact
                 lockedReason={queryConfigurationChangeBlockedReason(store, item()) ?? "Wait for the current response to finish."} />
             </div>
           }</Show>

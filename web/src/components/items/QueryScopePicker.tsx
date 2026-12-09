@@ -36,7 +36,11 @@ import { DIALOG_INPUT_CLASS, DIALOG_NOTE_CLASS, DialogHeader } from "../library/
 const COLLECTION_FILTER_MIN_COUNT = 7;
 
 interface QueryScopePickerProps extends QueryPickerProps {
-  /** Search always uses scope; chat uses it when Infumap tools are enabled. */
+  /**
+   * Search always uses scope; chat uses it when Infumap tools are enabled. When it is not used the picker is hidden,
+   * not shown disabled: a greyed "Not used" took the room of a control that did nothing, and in the chat panel it
+   * made the model and tools pickers truncate. Turning on Infumap tools brings it back.
+   */
   inUse?: () => boolean,
   note?: () => string | null,
   onChange?: () => void,
@@ -62,15 +66,11 @@ export function QueryScopePicker(props: QueryScopePickerProps) {
   const previousScopeItems = () => searchScope() ? [] : getQueryRuntime(store, props.queryItem()).scopeItemIds;
   const needsCollection = () => previousScopeItems().length > 0;
   const ready = () => searchScope() || getQueryRuntime(store, props.queryItem()).configurationInitialized || store.general.initialQuerySetup() != null;
-  const disabled = () => props.disabled?.() == true || blockedReason() != null || !ready() || !inUse();
-  const label = () => !inUse() ? "Not used" : needsCollection() ? "Choose a collection" : queryScopeName(selected());
-  const warning = () => inUse() && (needsCollection() || unavailable() || unverified() || queryScopeEmptyText(selected()) != null);
+  const disabled = () => props.disabled?.() == true || blockedReason() != null || !ready();
+  const label = () => needsCollection() ? "Choose a collection" : queryScopeName(selected());
+  const warning = () => needsCollection() || unavailable() || unverified() || queryScopeEmptyText(selected()) != null;
   const title = () => {
     if (blockedReason() != null) { return blockedReason()!; }
-    if (!inUse()) {
-      return needsCollection() ? "Choose a collection when you turn Infumap tools on." :
-        `Infumap tools are off. Saved scope: ${queryScopeName(selected())}.`;
-    }
     if (!ready()) { return store.general.queryProfiles.error() ?? store.general.chatBackendsError() ?? "Loading the default query settings…"; }
     if (needsCollection()) { return RETIRED_CHAT_SCOPE_MESSAGE; }
     if (unverified()) { return `${queryCollectionsError()} Could not verify the saved collection.`; }
@@ -142,7 +142,7 @@ export function QueryScopePicker(props: QueryScopePickerProps) {
   const showFilter = () => (queryCollections()?.length ?? 0) >= COLLECTION_FILTER_MIN_COUNT;
   const sectionHeading = (text: string) => <div class="px-3 pb-0.5 pt-2 text-[11px] font-medium text-neutral-500">{text}</div>;
 
-  return <QueryPickerPopover width={340} disabled={disabled()} buttonRef={props.buttonRef} onTabKey={props.onTabKey}
+  return <Show when={inUse()}><QueryPickerPopover width={340} compact={props.compact} disabled={disabled()} buttonRef={props.buttonRef} onTabKey={props.onTabKey}
     buttonClass="max-w-[220px] shrink-[3] cursor-pointer" ariaLabel={`Scope: ${label()}`} title={title()}
     label={<><i class={warning() ? "bi-exclamation-triangle shrink-0 text-[11px] text-amber-600" : "bi-funnel shrink-0 text-[11px]"} />
       <span class="min-w-0 truncate">{label()}</span></>}
@@ -215,5 +215,5 @@ export function QueryScopePicker(props: QueryScopePickerProps) {
         </div>
       </div>
     </>}
-  </QueryPickerPopover>;
+  </QueryPickerPopover></Show>;
 }

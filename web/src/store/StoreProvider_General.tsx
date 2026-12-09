@@ -195,8 +195,8 @@ export function makeGeneralStore(accountId: () => Uid | null): GeneralStoreConte
     setNetworkBusy(false);
   };
   const queryProfiles = makeQueryProfilesStore(accountId);
-  // Profiles are optional. Without a default one, new queries start from the configuration the server derives from
-  // its current catalog, so a server configured after an account was created is picked up.
+  // Profiles are optional. New queries start with the first one; without any, they start from the configuration the
+  // server derives from its current catalog, so a server configured after an account was created is picked up.
   const initialQuerySetup = (): InitialQuerySetup | null => {
     if (queryProfiles.collection() == null) { return null; }
     const profile = queryProfiles.defaultProfile();
