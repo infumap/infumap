@@ -277,6 +277,9 @@ pub async fn serve_command_route(
     "work-item-info" => {
       work_items::handle_work_item_info(db, object_store.clone(), &request.json_data, &session_maybe).await
     }
+    "detach-work-item-result" => {
+      work_items::handle_detach_work_item_result(db, &request.json_data, &session_maybe).await
+    }
     "fill-work-item" => work_items::handle_fill_work_item(db, &request.json_data, &session_maybe).await,
     "check-work-item-archetype" => {
       work_items::handle_check_work_item_archetype(db, &request.json_data, &session_maybe).await

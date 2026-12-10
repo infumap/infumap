@@ -30,6 +30,7 @@ import { toolbarInfoDividerRightPx } from "../toolbarDividers";
 import { ToolbarPopupType } from "../../../store/StoreProvider_Overlay";
 import { ClickState } from "../../../input/state";
 import { openWorkItemEditor, WORK_ITEM_EDIT_BUTTON_ID } from "../workItemPopupSize";
+import { detachWorkItemResult, workItemCanDetachResult } from "../../../items/work-actions";
 
 
 /** Run or stop the focused work item, and its state: why it failed, if it did. */
@@ -91,6 +92,15 @@ export const Toolbar_Work: Component = () => {
               <InfuIconButton icon="bi-stop-fill" highlighted={false} clickHandler={stop} title="Stop" />
             </Show>
           </div>
+          <Show when={workItemCanDetachResult(workItem())}>
+            <div class="inline-block mr-[4px] align-middle">
+              <InfuIconButton icon="bi-clipboard-check" highlighted={false}
+                clickHandler={() => void detachWorkItemResult(store, workItem())}
+                title={Array.isArray(workItem().workRun?.result)
+                  ? "Replace with its answer, as notes"
+                  : "Replace with its answer, as a note"} />
+            </div>
+          </Show>
         </Show>
         <div class="inline-block align-middle ml-[4px] mr-[8px] text-sm text-neutral-600 max-w-[360px] truncate"
           title={error() ?? undefined}>

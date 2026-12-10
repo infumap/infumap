@@ -27,7 +27,7 @@ import { CREATE_KEYS, Key } from "../HelpContent";
 import { MENU_ITEM_DISABLED_CLASS, MENU_SEPARATOR_CLASS, MENU_SURFACE_CLASS, menuItemClass } from "../library/dialogStyle";
 import { asWorkItem, isWork } from "../../items/work-item";
 import { itemCanEdit } from "../../items/base/capabilities-item";
-import { fillFromWorkItem, workItemFillLabel } from "../../items/work-fill";
+import { fillFromWorkItem, workItemFillLabel } from "../../items/work-actions";
 
 
 type ContextMenuProps = {

@@ -988,6 +988,9 @@ impl ItemDb {
         | (ItemType::Table, ItemType::Page)
         | (ItemType::Page, ItemType::Composite)
         | (ItemType::Composite, ItemType::Page)
+        // A work item replaced by its answer (detach result).
+        | (ItemType::Work, ItemType::Note)
+        | (ItemType::Work, ItemType::Composite)
     ) || old_item.owner_id != item.owner_id
       || old_item.parent_id != item.parent_id
       || old_item.relationship_to_parent != item.relationship_to_parent

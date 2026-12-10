@@ -662,6 +662,7 @@ const COMMAND_GET_BACKLINKS = "get-backlinks";
 const COMMAND_WORK_ITEM_INFO = "work-item-info";
 const COMMAND_CHECK_WORK_ITEM_ARCHETYPE = "check-work-item-archetype";
 const COMMAND_FILL_WORK_ITEM = "fill-work-item";
+const COMMAND_DETACH_WORK_ITEM_RESULT = "detach-work-item-result";
 const COMMAND_RUN_WORK_ITEMS = "run-work-items";
 const COMMAND_CANCEL_WORK_ITEMS = "cancel-work-items";
 const COMMAND_LINK_TARGET_CANDIDATES = "link-target-candidates";
@@ -1614,6 +1615,17 @@ export const server = {
    */
   fillWorkItem: async (request: { id: Uid, containerId?: Uid }): Promise<{ count: number, skipped: number }> => {
     return constructCommandPromise(null, COMMAND_FILL_WORK_ITEM, request, null);
+  },
+
+  /**
+   * Replaces a work item with its answer, in place and with the same id: a note, a composite of notes, or (inside a
+   * composite) notes. `refused` says why it wasn't, when it wasn't.
+   */
+  detachWorkItemResult: async (id: Uid): Promise<
+    { refused: string } | { item: object, children: Array<object>, siblings: Array<object> }> => {
+    const response = await constructCommandPromise(null, COMMAND_DETACH_WORK_ITEM_RESULT, { id }, null);
+    applySyncAck(response?.syncAck);
+    return response;
   },
 
   /**

@@ -1,0 +1,95 @@
+/* Copyright (C) The Infumap Authors. SPDX-License-Identifier: AGPL-3.0-or-later */
+
+import { RelationshipToParent } from "../layout/relationship-to-parent";
+import { requestContainerSyncSoon, server } from "../server";
+import { itemState } from "../store/ItemState";
+import { StoreContextModel } from "../store/StoreProvider";
+import { TransientMessageType } from "../store/StoreProvider_Overlay";
+import { isContainer } from "./base/container-item";
+import { isTable } from "./table-item";
+import { WorkItem, workItemIsPending } from "./work-item";
+import { ItemFns } from "./base/item-polymorphism";
+import { asContainerItem } from "./base/container-item";
+import { markChildrenLoadAsInitiatedOrComplete } from "../layout/load";
+import { requestArrange } from "../layout/arrange";
+
+
+/**
+ * What filling from a work item would fill, as a menu names it, or null where it can't fill from. The server decides
+ * the same way (`fill-work-item`): a table cell fills its column; an attachment of anything else fills every item in
+ * the container that thing is in.
+ */
+export function workItemFillLabel(work: WorkItem): string | null {
+  if (work.relationshipToParent != RelationshipToParent.Attachment) { return null; }
+  const holder = itemState.get(work.parentId);
+  if (holder == null || holder.relationshipToParent != RelationshipToParent.Child) { return null; }
+  const container = itemState.get(holder.parentId);
+  if (container == null || !isContainer(container)) { return null; }
+  return isTable(container) ? "Fill this column" : "Fill every item here";
+}
+
+const MESSAGE_MS = 3000;
+
+export function showWorkItemMessage(store: StoreContextModel, text: string, type: TransientMessageType): void {
+  store.overlay.toolbarTransientMessage.set({ text, type });
+  setTimeout(() => {
+    if (store.overlay.toolbarTransientMessage.get()?.text == text) { store.overlay.toolbarTransientMessage.set(null); }
+  }, MESSAGE_MS);
+}
+
+/** Fills from a work item, and says how many were added. They arrive through container sync, asked for at once. */
+export async function fillFromWorkItem(store: StoreContextModel, work: WorkItem): Promise<void> {
+  try {
+    const { count, skipped } = await server.fillWorkItem({ id: work.id });
+    requestContainerSyncSoon(store);
+    const already = skipped == 0 ? "" : ` ${skipped} already had one.`;
+    showWorkItemMessage(store,
+      count == 0 ? `Nothing to fill.${already}` : `Added ${count} work item${count == 1 ? "" : "s"}.${already}`,
+      TransientMessageType.Info);
+  } catch (e) {
+    console.error("Could not fill from work item:", e);
+    showWorkItemMessage(store, "Could not fill from this work item.", TransientMessageType.Error);
+  }
+}
+
+/**
+ * Whether a work item's answer can replace it, as far as the client knows: it has one, and isn't being run. The
+ * server also refuses an archetype others inherit from, and says so.
+ */
+export function workItemCanDetachResult(work: WorkItem): boolean {
+  return work.workRun?.result != null && !workItemIsPending(work) &&
+    !(Array.isArray(work.workRun.result) && work.workRun.result.length == 0);
+}
+
+/**
+ * Replaces a work item with its answer (paste-as-value): a text answer with a note, a list with a composite of notes,
+ * or, inside a composite, with notes in its place. The item keeps its id, so its focus and anything linking to it stay.
+ */
+export async function detachWorkItemResult(store: StoreContextModel, work: WorkItem): Promise<void> {
+  let response;
+  try {
+    response = await server.detachWorkItemResult(work.id);
+  } catch (e) {
+    console.error("Could not detach the result of a work item:", e);
+    showWorkItemMessage(store, "Could not replace the work item with its answer.", TransientMessageType.Error);
+    return;
+  }
+  if ("refused" in response) {
+    showWorkItemMessage(store, response.refused, TransientMessageType.Error);
+    return;
+  }
+  const replacement = itemState.upsertItemFromServerObject(response.item, null);
+  if (isContainer(replacement)) {
+    // A new composite: its children come with it, so it needn't ask the server for them.
+    const container = asContainerItem(replacement);
+    container.computed_children = [];
+    itemState.setChildItemsFromServerObjects(replacement.id, response.children, null);
+    container.childrenLoaded = true;
+    markChildrenLoadAsInitiatedOrComplete(replacement.id);
+  }
+  for (const sibling of response.siblings) {
+    itemState.add(ItemFns.fromObject(sibling, null));
+  }
+  store.touchToolbar();
+  requestArrange(store, "work-item-detach-result");
+}
