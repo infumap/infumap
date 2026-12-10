@@ -182,19 +182,13 @@ pub fn validate_archetype(db: &Db, work_item: &Item) -> InfuResult<()> {
   let first = archetype(db, &work_item.owner_id, archetype_id).map_err(|chain_break| chain_break.message())?;
   let (above, broken) = chain(db, first);
   if above.iter().any(|item| item.id == work_item.id) || broken == Some(ChainBreak::Cycle(work_item.id.clone())) {
-    return Err(format!("Work item '{}' would inherit from itself.", work_item.id).into());
+    return Err("A work item can't inherit from itself, directly or through others.".into());
   }
   let direct = direct_inheritors(db, &work_item.owner_id);
   let below = depth_below(&direct, &work_item.id, &mut HashSet::new());
   // The archetypes above the work item, and the levels inheriting from it, which would all get deeper.
   if above.len() + below > MAX_ARCHETYPE_DEPTH || broken == Some(ChainBreak::TooDeep) {
-    return Err(
-      format!(
-        "Work item '{}' can't inherit from '{}': there would be more than {} archetypes in a chain.",
-        work_item.id, archetype_id, MAX_ARCHETYPE_DEPTH
-      )
-      .into(),
-    );
+    return Err(format!("There would be more than {} archetypes in a chain.", MAX_ARCHETYPE_DEPTH).into());
   }
   Ok(())
 }

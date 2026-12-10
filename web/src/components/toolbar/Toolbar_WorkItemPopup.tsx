@@ -1,0 +1,539 @@
+/* Copyright (C) The Infumap Authors. SPDX-License-Identifier: AGPL-3.0-or-later */
+
+import { Component, For, JSX, Show, createMemo, createResource, createSignal, onCleanup, onMount } from "solid-js";
+import { useStore } from "../../store/StoreProvider";
+import { asWorkItem, WorkItem, WorkModel, WorkShape } from "../../items/work-item";
+import { asTableItem, isTable } from "../../items/table-item";
+import { itemState } from "../../store/ItemState";
+import { asTitledItem, isTitledItem } from "../../items/base/titled-item";
+import { requestArrange } from "../../layout/arrange";
+import { server, serverOrRemote, WorkItemInfo } from "../../server";
+import { isUid, Uid } from "../../util/uid";
+import { Z_INDEX_GLOBAL_TOOLBAR_OVERLAY } from "../../constants";
+import { getToolbarFocusItem } from "./toolbarFocus";
+import { toolbarDialogContentRef } from "./toolbarDialog";
+import { TOOLBAR_POPUP_CLASS } from "./toolbarPopupStyle";
+import { ItemCandidatesPopup, createItemCandidateSearch } from "../library/ItemCandidates";
+import {
+  DIALOG_INPUT_CLASS, DIALOG_LABEL_CLASS, DIALOG_LINK_CLASS, DIALOG_NOTE_CLASS, DialogHeader, dialogButtonClass,
+  dialogIconButtonClass,
+} from "../library/dialogStyle";
+
+
+/** Room kept below the dialog: it scrolls rather than run off the bottom of the window. */
+const BOTTOM_MARGIN_PX = 16;
+
+type RecipeField = "instruction" | "shape" | "inputs" | "model";
+
+type InputReference =
+  { attached: true } | { parent: true } | { item: Uid } | { children: Uid } | { column: Uid, index: number };
+
+type TargetKind = "item" | "children" | "column";
+
+const SECTION_CLASS = "border-t border-chrome-line px-3 py-2";
+const READ_ONLY_CLASS = "rounded-control border border-chrome-line bg-neutral-50 px-[6px] py-[3px] text-[13px] text-neutral-700";
+
+function sameReference(a: object, b: object): boolean {
+  return JSON.stringify(a) == JSON.stringify(b);
+}
+
+function formatTokens(tokens: number): string {
+  return tokens >= 10_000 ? `${Math.round(tokens / 1000)}k` : tokens >= 1000 ? `${(tokens / 1000).toFixed(1)}k` : String(tokens);
+}
+
+/** A box to find an item by its title, or take a pasted id. */
+const ItemPicker: Component<{
+  placeholder: string,
+  itemType?: string,
+  autofocus?: boolean,
+  onPick: (id: Uid, title: string | null) => void,
+  onCancel?: () => void,
+}> = (props) => {
+  let input: HTMLInputElement | undefined;
+  const search = createItemCandidateSearch({
+    anchor: () => input,
+    itemType: props.itemType,
+    onPick: candidate => { input!.value = ""; props.onPick(candidate.id, candidate.title); },
+  });
+  const keyDown = (ev: KeyboardEvent) => {
+    if (search.keyDown(ev)) { return; }
+    if (ev.key == "Enter") {
+      const text = input!.value.trim();
+      if (isUid(text)) {
+        ev.preventDefault();
+        input!.value = "";
+        props.onPick(text, null);
+      }
+    } else if (ev.key == "Escape" && props.onCancel != null) {
+      ev.preventDefault();
+      props.onCancel();
+    }
+  };
+  onMount(() => { if (props.autofocus) { input?.focus(); } });
+  return (
+    <>
+      <input ref={input} class={`w-full ${DIALOG_INPUT_CLASS}`} type="text" spellcheck={false} autocomplete="off"
+        placeholder={props.placeholder}
+        onInput={ev => search.search(ev.currentTarget.value)}
+        onBlur={search.close}
+        onKeyDown={keyDown} />
+      <ItemCandidatesPopup search={search}
+        class={`${TOOLBAR_POPUP_CLASS} py-[3px] overflow-hidden`}
+        style={`position: fixed; left: ${search.anchorBoundsPx()?.x ?? 0}px; top: ${(search.anchorBoundsPx()?.bottom ?? 0) + 2}px; ` +
+          `width: ${search.anchorBoundsPx()?.width ?? 0}px; z-index: ${Z_INDEX_GLOBAL_TOOLBAR_OVERLAY + 1};`} />
+    </>
+  );
+};
+
+/** A field's label, and where its value comes from: this work item (with a way back to the inherited one) or an archetype. */
+const FieldHeading: Component<{
+  label: string,
+  own: boolean,
+  inheritedFrom: string | null,
+  canRevert: boolean,
+  onOverride: () => void,
+  onRevert: () => void,
+}> = (props) => (
+  <div class="mb-[4px] flex items-baseline gap-2">
+    <div class={DIALOG_LABEL_CLASS}>{props.label}</div>
+    <Show when={!props.own && props.inheritedFrom != null}>
+      <div class={`truncate ${DIALOG_NOTE_CLASS}`}>from {props.inheritedFrom}</div>
+      <button type="button" class={`ml-auto shrink-0 ${DIALOG_LINK_CLASS}`} onClick={props.onOverride}>Override</button>
+    </Show>
+    <Show when={props.own && props.canRevert}>
+      <button type="button" class={`ml-auto shrink-0 ${DIALOG_LINK_CLASS}`} onClick={props.onRevert}>Revert to inherited</button>
+    </Show>
+  </div>
+);
+
+
+/**
+ * Edits the focused work item's recipe. A field it doesn't set is inherited from its archetype and shown read-only,
+ * with where it comes from; Override copies it here to change it, and Revert clears it so it's inherited again. What
+ * an archetype gives, and what the inputs resolve to, come from the server (`work-item-info`), read again after each
+ * change is saved.
+ */
+export const Toolbar_WorkItemPopup: Component = () => {
+  const store = useStore();
+
+  // The item's fields aren't reactive: a change bumps this. The item is read from the store each time, because
+  // container sync can replace it while the dialog is open (a run finishing, say).
+  const [revision, setRevision] = createSignal(0);
+  const workItem = (): WorkItem => { revision(); return asWorkItem(getToolbarFocusItem(store)); };
+  const [infoRevision, setInfoRevision] = createSignal(0);
+  const [info] = createResource(
+    () => ({ id: asWorkItem(getToolbarFocusItem(store)).id, revision: infoRevision() }),
+    ({ id }) => server.workItemInfo(id));
+  const current = (): WorkItemInfo | undefined => info.latest;
+  const [saveError, setSaveError] = createSignal<string | null>(null);
+  const [archetypeError, setArchetypeError] = createSignal<string | null>(null);
+  const [changingArchetype, setChangingArchetype] = createSignal(false);
+  const [addingKind, setAddingKind] = createSignal<TargetKind | null>(null);
+  // Titles of items picked in this dialog, before the server's answer names them.
+  const pickedTitles = new Map<Uid, string>();
+
+  onMount(() => { void store.general.retrieveChatBackends(); });
+
+  const save = async (reason: string) => {
+    const item = asWorkItem(getToolbarFocusItem(store));
+    setRevision(revision() + 1);
+    store.touchToolbar();
+    requestArrange(store, reason);
+    try {
+      await serverOrRemote.updateItem(item);
+      setSaveError(null);
+    } catch (e) {
+      setSaveError("Could not save the change.");
+      console.error("Could not save work item:", e);
+    }
+    setInfoRevision(infoRevision() + 1);
+  };
+
+  const change = (reason: string, apply: (item: WorkItem) => void) => {
+    apply(asWorkItem(getToolbarFocusItem(store)));
+    void save(reason);
+  };
+
+  const ownValue = (field: RecipeField): unknown => {
+    const item = workItem();
+    return field == "instruction" ? item.instruction
+      : field == "shape" ? item.workShape
+        : field == "inputs" ? item.workInputs
+          : item.workModel;
+  };
+  const setOwnValue = (item: WorkItem, field: RecipeField, value: any) => {
+    if (field == "instruction") { item.instruction = value; }
+    else if (field == "shape") { item.workShape = value; }
+    else if (field == "inputs") { item.workInputs = value; }
+    else { item.workModel = value; }
+  };
+  const nameOf = (id: Uid): string => current()?.chain.find(entry => entry.id == id)?.title ?? "an archetype";
+  /** Where an inherited value comes from, when the field isn't set here and an archetype sets it. */
+  const inheritedFrom = (field: RecipeField): string | null => {
+    if (ownValue(field) != null) { return null; }
+    const sourced = current()?.recipe[field];
+    if (sourced == null || sourced.from == workItem().id) { return null; }
+    return nameOf(sourced.from);
+  };
+  const inheritedValue = (field: RecipeField): any => inheritedFrom(field) == null ? null : current()!.recipe[field]!.value;
+  const heading = (field: RecipeField, label: string): JSX.Element =>
+    <FieldHeading label={label} own={ownValue(field) != null} inheritedFrom={inheritedFrom(field)}
+      canRevert={workItem().archetypeId != null}
+      onOverride={() => change("work-item-override", item => setOwnValue(item, field, structuredClone(current()!.recipe[field]!.value)))}
+      onRevert={() => change("work-item-revert", item => setOwnValue(item, field, null))} />;
+
+  // Name ----------------------------------------------------------------------------------------------------------
+
+  const nameInput = () =>
+    <div class="px-3 py-2">
+      <div class={`mb-[4px] ${DIALOG_LABEL_CLASS}`}>Name</div>
+      <input class={`w-full ${DIALOG_INPUT_CLASS}`} type="text" value={workItem().title}
+        placeholder="Shown where other work items inherit from this one"
+        onChange={ev => change("work-item-title", item => { item.title = ev.currentTarget.value.trim(); })} />
+    </div>;
+
+  // Archetype -----------------------------------------------------------------------------------------------------
+
+  const setArchetype = async (id: Uid) => {
+    setArchetypeError(null);
+    const item = asWorkItem(getToolbarFocusItem(store));
+    try {
+      const check = await server.checkWorkItemArchetype(item.id, id);
+      if (check.error != null) { setArchetypeError(check.error); return; }
+    } catch (e) {
+      setArchetypeError("Could not check that work item.");
+      return;
+    }
+    setChangingArchetype(false);
+    change("work-item-archetype", item => { item.archetypeId = id; });
+  };
+
+  /** Copies the effective recipe here and stops inheriting. */
+  const detach = () => {
+    const recipe = current()?.recipe;
+    if (recipe == null) { return; }
+    change("work-item-detach", item => {
+      item.instruction = item.instruction ?? recipe.instruction?.value ?? null;
+      item.workShape = item.workShape ?? (recipe.shape == null ? null : structuredClone(recipe.shape.value));
+      item.workInputs = item.workInputs ?? (recipe.inputs == null ? null : structuredClone(recipe.inputs.value));
+      item.workModel = item.workModel ?? (recipe.model == null ? null : structuredClone(recipe.model.value));
+      item.archetypeId = null;
+    });
+  };
+
+  const archetypeSection = () =>
+    <div class={SECTION_CLASS}>
+      <div class={`mb-[4px] ${DIALOG_LABEL_CLASS}`}>Inherits from</div>
+      <Show when={workItem().archetypeId != null && !changingArchetype()} fallback={
+        <div class="flex items-center gap-2">
+          <div class="min-w-0 grow">
+            <ItemPicker placeholder="Another work item: find it by name, or paste its id" itemType="work"
+              autofocus={changingArchetype()} onPick={id => void setArchetype(id)}
+              onCancel={workItem().archetypeId == null ? undefined : () => { setChangingArchetype(false); setArchetypeError(null); }} />
+          </div>
+          <Show when={changingArchetype()}>
+            <button type="button" class={dialogButtonClass()} onClick={() => { setChangingArchetype(false); setArchetypeError(null); }}>Cancel</button>
+          </Show>
+        </div>
+      }>
+        <div class="flex items-baseline gap-2">
+          <div class="min-w-0 grow truncate text-[13px] text-neutral-800"
+            title={current()?.chain.map(entry => entry.title).join(", then ")}>
+            {current()?.chain.map(entry => entry.title).join(" ← ") || "…"}
+          </div>
+          <button type="button" class={`shrink-0 ${DIALOG_LINK_CLASS}`} onClick={() => setChangingArchetype(true)}>Change</button>
+          <button type="button" class={`shrink-0 ${DIALOG_LINK_CLASS}`} disabled={current() == null}
+            title="Copy what it inherits into this work item, and stop inheriting" onClick={detach}>Detach recipe</button>
+        </div>
+      </Show>
+      <Show when={archetypeError() ?? current()?.broken}>{message =>
+        <div class="mt-[4px] text-[11px] leading-[16px] text-red-700">{message()}</div>
+      }</Show>
+    </div>;
+
+  // Instruction ---------------------------------------------------------------------------------------------------
+
+  let instructionArea: HTMLTextAreaElement | undefined;
+  let instructionDirty = false;
+  const instructionValue = (text: string): string | null => text.trim() == "" ? null : text;
+  const applyInstruction = (reason: string) => {
+    if (!instructionDirty || instructionArea == null) { return; }
+    instructionDirty = false;
+    change(reason, item => { item.instruction = instructionValue(instructionArea!.value); });
+  };
+  // A press outside the dialog closes it and saves the item, but the textarea may not get a change event first.
+  onCleanup(() => applyInstruction("work-item-instruction-close"));
+
+  const instructionSection = () =>
+    <div class={SECTION_CLASS}>
+      {heading("instruction", "Instruction")}
+      <Show when={inheritedFrom("instruction") == null} fallback={
+        <div class={`whitespace-pre-wrap max-h-[120px] overflow-y-auto ${READ_ONLY_CLASS}`}>{inheritedValue("instruction")}</div>
+      }>
+        <textarea ref={instructionArea} rows={4}
+          class={`w-full h-auto py-[4px] resize-y leading-[18px] ${DIALOG_INPUT_CLASS}`}
+          placeholder="What to do. It must stand alone: the model sees only this and the inputs."
+          value={workItem().instruction ?? ""}
+          onInput={ev => {
+            instructionDirty = true;
+            // Shown at once in the item, which is drawn from this field while the instruction is all it has.
+            asWorkItem(getToolbarFocusItem(store)).instruction = instructionValue(ev.currentTarget.value);
+            requestArrange(store, "work-item-instruction-input");
+          }}
+          onChange={() => applyInstruction("work-item-instruction")} />
+      </Show>
+    </div>;
+
+  // Answer shape --------------------------------------------------------------------------------------------------
+
+  // Unset all the way up, a work item answers in text.
+  const shape = (): WorkShape => (ownValue("shape") as WorkShape | null) ?? inheritedValue("shape") ?? { kind: "text" };
+  const setShape = (next: WorkShape) => change("work-item-shape", item => { item.workShape = next; });
+  const shapeSection = () =>
+    <div class={SECTION_CLASS}>
+      {heading("shape", "Answer")}
+      <Show when={inheritedFrom("shape") == null} fallback={
+        <div class={READ_ONLY_CLASS}>
+          {shape().kind == "list" ? "A list" : "Text"}{shape().allowIrrelevant ? ", or “not relevant”" : ""}
+        </div>
+      }>
+        <div class="flex items-center gap-2">
+          <button type="button" class={dialogButtonClass(shape().kind == "text")}
+            onClick={() => setShape({ ...shape(), kind: "text" })}>Text</button>
+          <button type="button" class={dialogButtonClass(shape().kind == "list")}
+            onClick={() => setShape({ ...shape(), kind: "list" })}>List</button>
+          <label class={`ml-2 flex items-center gap-[6px] ${DIALOG_LABEL_CLASS}`}
+            title="The model may say the question doesn't apply to these inputs, instead of answering">
+            <input type="checkbox" class="accent-neutral-700" checked={shape().allowIrrelevant == true}
+              onChange={ev => setShape({ ...shape(), allowIrrelevant: ev.currentTarget.checked })} />
+            May answer “not relevant”
+          </label>
+        </div>
+      </Show>
+    </div>;
+
+  // Inputs --------------------------------------------------------------------------------------------------------
+
+  const references = (): Array<InputReference> =>
+    ((ownValue("inputs") as Array<object> | null) ?? inheritedValue("inputs") ?? []) as Array<InputReference>;
+  const inputsEditable = () => inheritedFrom("inputs") == null;
+  const setReferences = (next: Array<InputReference>) =>
+    change("work-item-inputs", item => { item.workInputs = next.length == 0 ? null : next; });
+
+  const titleOf = (id: Uid): string => {
+    const loaded = itemState.get(id);
+    const known = pickedTitles.get(id) ?? (loaded != null && isTitledItem(loaded) ? asTitledItem(loaded).title : null);
+    if (known != null && known.trim() != "") { return known; }
+    const fromInfo = current()?.inputs.flatMap(input => input.items).find(item => item.id == id)?.title;
+    return fromInfo ?? id;
+  };
+  const columnName = (tableId: Uid, index: number): string => {
+    const table = itemState.get(tableId);
+    const name = table != null && isTable(table) ? asTableItem(table).tableColumns[index]?.name?.trim() : null;
+    return name ? `“${name}”` : `${index + 1}`;
+  };
+  const describe = (reference: InputReference): string => {
+    if ("attached" in reference) { return "What it's attached to (a table cell's row)"; }
+    if ("parent" in reference) { return "The container it's in"; }
+    if ("item" in reference) { return titleOf(reference.item); }
+    if ("children" in reference) { return `Everything in ${titleOf(reference.children)}`; }
+    return `Column ${columnName(reference.column, reference.index)} of ${titleOf(reference.column)}`;
+  };
+  const resolution = (index: number, reference: InputReference) => {
+    const input = current()?.inputs[index];
+    return input != null && sameReference(input.reference, reference) ? input : null;
+  };
+  const summary = (index: number, reference: InputReference): JSX.Element => {
+    const input = resolution(index, reference);
+    if (input == null) { return null; }
+    if (input.error != null) { return <span class="text-red-700">{input.error}</span>; }
+    const read = input.items.filter(item => item.leftOut == null);
+    const leftOut = input.items.filter(item => item.leftOut != null);
+    const tokens = read.reduce((sum, item) => sum + item.estimatedTokens, 0);
+    const parts = [
+      input.items.length == 0 ? "Nothing to read" : `${read.length} item${read.length == 1 ? "" : "s"}, ~${formatTokens(tokens)} tokens`,
+    ];
+    if (leftOut.length > 0) { parts.push(`${leftOut.length} left out: ${leftOut[0].leftOut}`); }
+    return parts.join(" · ");
+  };
+
+  const addReference = (reference: InputReference) => {
+    setAddingKind(null);
+    setReferences([...references(), reference]);
+  };
+  const pickTarget = (kind: TargetKind, id: Uid, title: string | null) => {
+    if (title != null) { pickedTitles.set(id, title); }
+    addReference(kind == "item" ? { item: id } : kind == "children" ? { children: id } : { column: id, index: 1 });
+  };
+  const chooseAdd = (value: string) => {
+    if (value == "attached") { addReference({ attached: true }); }
+    else if (value == "parent") { addReference({ parent: true }); }
+    else if (value == "item" || value == "children" || value == "column") { setAddingKind(value); }
+  };
+  const setColumnIndex = (position: number, index: number) => {
+    const next = references().slice();
+    const reference = next[position];
+    if (!("column" in reference) || index < 0) { return; }
+    next[position] = { column: reference.column, index };
+    setReferences(next);
+  };
+
+  const totalTokens = () => current()?.estimatedInputTokens ?? 0;
+  const overBudget = () => current() != null && totalTokens() > current()!.inputTokenBudget;
+
+  const inputsSection = () =>
+    <div class={SECTION_CLASS}>
+      {heading("inputs", "Inputs")}
+      <div class="flex flex-col gap-[6px]">
+        <For each={references()}>{(reference, index) =>
+          <div class={inputsEditable() ? "" : READ_ONLY_CLASS}>
+            <div class="flex items-center gap-2">
+              <div class="min-w-0 grow truncate text-[13px] text-neutral-800" title={describe(reference)}>{describe(reference)}</div>
+              <Show when={inputsEditable() && "column" in reference}>
+                <div class={DIALOG_LABEL_CLASS}>column</div>
+                <button type="button" class={dialogIconButtonClass()} aria-label="Previous column"
+                  disabled={"column" in reference && reference.index <= 0}
+                  onClick={() => "column" in reference && setColumnIndex(index(), reference.index - 1)}><i class="bi-dash" /></button>
+                <div class="w-[18px] text-center text-[13px]">{"column" in reference ? reference.index + 1 : ""}</div>
+                <button type="button" class={dialogIconButtonClass()} aria-label="Next column"
+                  onClick={() => "column" in reference && setColumnIndex(index(), reference.index + 1)}><i class="bi-plus" /></button>
+              </Show>
+              <Show when={inputsEditable()}>
+                <button type="button" class={dialogIconButtonClass()} aria-label="Remove input" title="Remove input"
+                  onClick={() => setReferences(references().filter((_, i) => i != index()))}><i class="bi-x" /></button>
+              </Show>
+            </div>
+            <div class={DIALOG_NOTE_CLASS}>{summary(index(), reference)}</div>
+          </div>
+        }</For>
+        <Show when={references().length == 0}>
+          <div class={DIALOG_NOTE_CLASS}>None: the model sees only the instruction.</div>
+        </Show>
+        <Show when={inputsEditable()}>
+          <Show when={addingKind()} fallback={
+            <select class={`w-[180px] ${DIALOG_INPUT_CLASS}`} aria-label="Add an input"
+              onChange={ev => { chooseAdd(ev.currentTarget.value); ev.currentTarget.value = ""; }}>
+              <option value="" selected>Add an input…</option>
+              <option value="attached">What it's attached to</option>
+              <option value="parent">The container it's in</option>
+              <option value="item">An item</option>
+              <option value="children">Everything in a container</option>
+              <option value="column">A column of a table</option>
+            </select>
+          }>{kind =>
+            <div class="flex items-center gap-2">
+              <div class="min-w-0 grow">
+                <ItemPicker autofocus
+                  placeholder={kind() == "item" ? "Find an item by title, or paste its id"
+                    : kind() == "children" ? "Find a page or table by title, or paste its id"
+                      : "Find a table by title, or paste its id"}
+                  itemType={kind() == "column" ? "table" : undefined}
+                  onPick={(id, title) => pickTarget(kind(), id, title)}
+                  onCancel={() => setAddingKind(null)} />
+              </div>
+              <button type="button" class={dialogButtonClass()} onClick={() => setAddingKind(null)}>Cancel</button>
+            </div>
+          }</Show>
+        </Show>
+        <Show when={current() != null && references().length > 0}>
+          <div class={`${DIALOG_NOTE_CLASS} ${overBudget() ? "text-red-700" : ""}`}>
+            ~{formatTokens(totalTokens())} of {formatTokens(current()!.inputTokenBudget)} tokens
+            {overBudget() ? ": too large to run. Split the input, for example one table per year." : ""}
+          </div>
+        </Show>
+      </div>
+    </div>;
+
+  // Model ---------------------------------------------------------------------------------------------------------
+
+  const backends = () => store.general.chatBackends()?.backends ?? [];
+  const modelKey = (model: { backend: string, model: string }) => `${model.backend}\u0000${model.model}`;
+  const model = (): WorkModel | null => (ownValue("model") as WorkModel | null) ?? inheritedValue("model");
+  const modelInfo = (selection: WorkModel | null) =>
+    selection == null ? null : backends().find(b => b.id == selection.backend)?.models.find(m => m.id == selection.model) ?? null;
+  const modelLabel = (selection: WorkModel | null): string => {
+    if (selection == null) { return "Default"; }
+    const backend = backends().find(b => b.id == selection.backend);
+    const name = modelInfo(selection)?.name ?? selection.model;
+    const effort = selection.reasoningEffort == null ? "" : `, ${selection.reasoningEffort} effort`;
+    return `${name} (${backend?.label ?? selection.backend})${effort}`;
+  };
+  const knownModel = createMemo(() => {
+    const selection = model();
+    return selection == null || modelInfo(selection) != null;
+  });
+  const chooseModel = (key: string) => {
+    if (key == "") { change("work-item-model", item => { item.workModel = null; }); return; }
+    const [backend, modelId] = key.split("\u0000");
+    change("work-item-model", item => { item.workModel = { backend, model: modelId }; });
+  };
+  const chooseEffort = (effort: string) => {
+    const selection = model();
+    if (selection == null) { return; }
+    change("work-item-effort", item => {
+      item.workModel = effort == "" ? { backend: selection.backend, model: selection.model }
+        : { backend: selection.backend, model: selection.model, reasoningEffort: effort };
+    });
+  };
+
+  const modelSection = () =>
+    <div class={SECTION_CLASS}>
+      {heading("model", "Model")}
+      <Show when={inheritedFrom("model") == null} fallback={<div class={READ_ONLY_CLASS}>{modelLabel(model())}</div>}>
+        <div class="flex items-center gap-2">
+          <select class={`min-w-0 grow ${DIALOG_INPUT_CLASS}`} aria-label="Model"
+            value={model() == null ? "" : modelKey(model()!)}
+            onChange={ev => chooseModel(ev.currentTarget.value)}>
+            <option value="">Default (your default chat model)</option>
+            <Show when={!knownModel()}>
+              <option value={modelKey(model()!)} selected>{modelLabel(model())}, not available</option>
+            </Show>
+            <For each={backends()}>{backend =>
+              <optgroup label={backend.available ? backend.label : `${backend.label} (unavailable)`}>
+                <For each={backend.models}>{m =>
+                  <option value={modelKey({ backend: backend.id, model: m.id })}
+                    selected={model() != null && modelKey(model()!) == modelKey({ backend: backend.id, model: m.id })}>
+                    {m.name}
+                  </option>
+                }</For>
+              </optgroup>
+            }</For>
+          </select>
+          <Show when={(modelInfo(model())?.reasoningEfforts.length ?? 0) > 0}>
+            <select class={`w-[110px] ${DIALOG_INPUT_CLASS}`} aria-label="Reasoning effort"
+              value={model()?.reasoningEffort ?? ""}
+              onChange={ev => chooseEffort(ev.currentTarget.value)}>
+              <option value="">Default effort</option>
+              <For each={modelInfo(model())!.reasoningEfforts}>{effort =>
+                <option value={effort} selected={model()?.reasoningEffort == effort}>{effort}</option>
+              }</For>
+            </select>
+          </Show>
+        </div>
+      </Show>
+    </div>;
+
+  // ---------------------------------------------------------------------------------------------------------------
+
+  const usedBy = () => current()?.usedBy ?? 0;
+  const maxHeightPx = () => Math.max(160, window.innerHeight - (store.topToolbarHeightPx() + 5) - BOTTOM_MARGIN_PX);
+
+  return (
+    <div ref={el => toolbarDialogContentRef(el)} class="flex shrink-0 flex-col overflow-y-auto"
+      style={`max-height: ${maxHeightPx()}px;`}>
+      <DialogHeader title="Work item"
+        description={usedBy() > 0
+          ? usedBy() == 1 ? "Used by 1 work item: a change here changes what it does too."
+            : `Used by ${usedBy()} work items: a change here changes what they do too.`
+          : undefined}>
+        <Show when={saveError()}>{message => <div class="mt-[2px] text-[11px] text-red-700">{message()}</div>}</Show>
+      </DialogHeader>
+      {nameInput()}
+      {archetypeSection()}
+      {instructionSection()}
+      {shapeSection()}
+      {inputsSection()}
+      {modelSection()}
+    </div>
+  );
+}

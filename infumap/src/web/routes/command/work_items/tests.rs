@@ -393,3 +393,33 @@ async fn an_update_making_a_cycle_is_refused() {
   assert!(error.message().contains("inherit from itself"));
   assert_eq!(db.lock().await.item.get(&ids[0]).unwrap().work.as_ref().unwrap().archetype_id, None);
 }
+
+#[tokio::test]
+async fn the_editor_can_check_an_archetype_before_saving_it() {
+  let mut t = TestDb::new().await;
+  let ids = chain_of(&mut t, 2).await;
+  let home = t.home_id.clone();
+  let other = work(
+    &mut t,
+    &home,
+    RelationshipToParent::Child,
+    instruction("List the questions an investor would ask about this filing, one per line."),
+  )
+  .await;
+  let user_id = t.user_id.clone();
+  let db = Arc::new(tokio::sync::Mutex::new(t.db));
+  let check = async |id: &Uid, archetype_id: &str| -> Value {
+    let json = serde_json::json!({ "id": id, "archetypeId": archetype_id }).to_string();
+    let response = handle_check_work_item_archetype(&db, &json, &session(&user_id)).await.unwrap().unwrap();
+    serde_json::from_str(&response).unwrap()
+  };
+
+  let fine = check(&ids[1], &other).await;
+  assert_eq!(fine["error"], Value::Null);
+  assert_eq!(fine["name"], "List the questions an investor would ask about…");
+  assert!(check(&ids[0], &ids[1]).await["error"].as_str().unwrap().contains("inherit from itself"));
+  assert!(check(&ids[0], &new_uid()).await["error"].as_str().unwrap().contains("missing"));
+  assert!(check(&ids[0], "not an id").await["error"].as_str().unwrap().contains("isn't an item id"));
+  // Nothing was written.
+  assert_eq!(db.lock().await.item.get(&ids[1]).unwrap().work.as_ref().unwrap().archetype_id.as_ref(), Some(&ids[0]));
+}

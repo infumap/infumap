@@ -277,6 +277,9 @@ pub async fn serve_command_route(
     "work-item-info" => {
       work_items::handle_work_item_info(db, object_store.clone(), &request.json_data, &session_maybe).await
     }
+    "check-work-item-archetype" => {
+      work_items::handle_check_work_item_archetype(db, &request.json_data, &session_maybe).await
+    }
     "run-work-items" => match work_items::runner() {
       Ok(runner) => work_items::handle_run_work_items(db, &runner, &request.json_data, &session_maybe).await,
       Err(e) => Err(e),

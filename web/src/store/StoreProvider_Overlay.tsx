@@ -47,6 +47,7 @@ export enum ToolbarPopupType {
   Backlinks = "backlinks",
   Id = "id",
   MoreActions = "moreactions",
+  WorkItem = "workitem",
 }
 
 export interface ToolbarPopupInfo {

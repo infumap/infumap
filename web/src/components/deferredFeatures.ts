@@ -10,3 +10,4 @@ export { Toolbar_PageCatalogLayoutPopup } from "./toolbar/Toolbar_PageCatalogLay
 export { Toolbar_PageShapePopup } from "./toolbar/Toolbar_PageShapePopup";
 export { Toolbar_PageTableLayoutPopup } from "./toolbar/Toolbar_PageTableLayoutPopup";
 export { Toolbar_PageDocumentLayoutPopup } from "./toolbar/Toolbar_PageDocumentLayoutPopup";
+export { Toolbar_WorkItemPopup } from "./toolbar/Toolbar_WorkItemPopup";

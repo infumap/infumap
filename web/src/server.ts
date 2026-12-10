@@ -24,6 +24,7 @@ import {
   NetworkFailureReason, NetworkProblemReport, NetworkRequestInfo, NetworkRequestKind, SessionEnded, networkProblemKey,
 } from "./store/StoreProvider_General";
 import type { QueryChatActivityModelRound } from "./store/StoreProvider_PerItem";
+import type { WorkModel, WorkShape } from "./items/work-item";
 import { EMPTY_UID, SOLO_ITEM_HOLDER_PAGE_UID, UMBRELLA_PAGE_UID, Uid } from "./util/uid";
 import { StoreContextModel } from "./store/StoreProvider";
 import { VesCache } from "./layout/ves-cache";
@@ -263,6 +264,42 @@ export interface LinkTargetCandidate {
 export interface LinkTargetCandidatesResponse {
   /** Best first. Excludes links, passwords, untitled items and items in the trash. */
   candidates: Array<LinkTargetCandidate>,
+}
+
+/** A recipe field's value, and the work item it was read from: this one, or an archetype. */
+export interface WorkSourced<T> {
+  value: T,
+  from: Uid,
+}
+
+export interface WorkItemInfoInputItem {
+  id: Uid,
+  title: string,
+  attachedTo?: Uid,
+  column?: string,
+  estimatedTokens: number,
+  /** Why it isn't read (an unrun work item, say). */
+  leftOut?: string,
+}
+
+/** What a work item is and what it would read, as its editor shows it. */
+export interface WorkItemInfo {
+  recipe: {
+    instruction: WorkSourced<string> | null,
+    shape: WorkSourced<WorkShape> | null,
+    inputs: WorkSourced<Array<object>> | null,
+    model: WorkSourced<WorkModel> | null,
+  },
+  /** The archetypes, nearest first. */
+  chain: Array<{ id: Uid, title: string }>,
+  /** Why the archetype chain stops short: a run would fail with this. */
+  broken: string | null,
+  /** How many work items inherit from this one, directly or through others. */
+  usedBy: number,
+  /** One for each input reference, in order. */
+  inputs: Array<{ reference: object, error?: string, items: Array<WorkItemInfoInputItem> }>,
+  estimatedInputTokens: number,
+  inputTokenBudget: number,
 }
 
 export interface ChatModelInfo {
@@ -622,6 +659,8 @@ const COMMAND_LOAD_CHAT_ATTACHMENT = "load-chat-attachment";
 const COMMAND_PREPARE_CHAT_ITEM_ATTACHMENT = "prepare-chat-item-attachment";
 const COMMAND_ENSURE_QUERY_ENTRY = "ensure-query-entry";
 const COMMAND_GET_BACKLINKS = "get-backlinks";
+const COMMAND_WORK_ITEM_INFO = "work-item-info";
+const COMMAND_CHECK_WORK_ITEM_ARCHETYPE = "check-work-item-archetype";
 const COMMAND_RUN_WORK_ITEMS = "run-work-items";
 const COMMAND_CANCEL_WORK_ITEMS = "cancel-work-items";
 const COMMAND_LINK_TARGET_CANDIDATES = "link-target-candidates";
@@ -1557,6 +1596,15 @@ export const server = {
   /** The user's links and notes that refer to an item they own. Local items only: backlinks are not tracked across servers. */
   getBacklinks: async (itemId: Uid): Promise<GetBacklinksResponse> => {
     return constructCommandPromise(null, COMMAND_GET_BACKLINKS, { itemId }, null);
+  },
+
+  workItemInfo: async (id: Uid): Promise<WorkItemInfo> => {
+    return constructCommandPromise(null, COMMAND_WORK_ITEM_INFO, { id }, null);
+  },
+
+  /** Whether a work item could inherit from another, as saving it would check. Writes nothing. */
+  checkWorkItemArchetype: async (id: Uid, archetypeId: string): Promise<{ error?: string, name?: string }> => {
+    return constructCommandPromise(null, COMMAND_CHECK_WORK_ITEM_ARCHETYPE, { id, archetypeId }, null);
   },
 
   /**

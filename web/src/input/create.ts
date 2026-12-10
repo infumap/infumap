@@ -54,6 +54,7 @@ import { restoreContentEditablePlaceholderIfEmpty } from "../util/string";
 import { SOLO_ITEM_HOLDER_PAGE_UID, Uid } from "../util/uid";
 import { HitInfo, HitInfoFns } from "./hit";
 import { prepareNewTextItemForClipboardCreate } from "./text_clipboard_create";
+import { openWorkItemEditor } from "../components/toolbar/workItemPopupSize";
 
 
 function createNewItem(
@@ -859,9 +860,13 @@ export const newItemInContext = (store: StoreContextModel, type: string, hitInfo
     focusNewItemForEditing(store, type, newItem, newItemPath);
   } else if (type == ItemType.Link) {
     store.history.setFocus(newItemPath);
-  } else if (type == ItemType.Divider || type == ItemType.Work) {
-    // A new work item is focused, so its toolbar shows. It has nothing to type in place.
+  } else if (type == ItemType.Divider) {
     store.history.setFocus(newItemPath);
+  } else if (type == ItemType.Work) {
+    // Nothing to type in place: what a work item does is set in its dialog, so that opens straight away. It is
+    // placed under the toolbar's Edit button, which shows once the new focus has been drawn.
+    store.history.setFocus(newItemPath);
+    setTimeout(() => openWorkItemEditor(store), 0);
   } else if (type == ItemType.Rating) {
     // noop.
   } else {

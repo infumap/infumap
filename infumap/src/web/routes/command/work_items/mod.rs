@@ -139,7 +139,7 @@ pub(super) async fn handle_work_item_info(
     let chain = recipe
       .chain
       .iter()
-      .map(|id| ChainEntryJson { id: id.clone(), title: db.item.get(id).map(item_label).unwrap_or_default() })
+      .map(|id| ChainEntryJson { id: id.clone(), title: db.item.get(id).map(work_item_name).unwrap_or_default() })
       .collect::<Vec<_>>();
     let used_by = inheritors(&db, &session.user_id, &work_item.id).len();
     let access = Access { user_id: &session.user_id, scope: None, granted: None };
@@ -186,6 +186,81 @@ pub(super) async fn handle_work_item_info(
     input_token_budget: input_token_budget(),
   };
   Ok(Some(serde_json::to_string(&response)?))
+}
+
+/// What a work item is called where it's named as an archetype ("from Questions"): its title, or else the start of
+/// its own instruction, since most work items are never given a title.
+fn work_item_name(item: &Item) -> String {
+  let title = item.title.as_deref().unwrap_or("").trim();
+  if !title.is_empty() || item.item_type != ItemType::Work {
+    return item_label(item);
+  }
+  let instruction = item.work.as_ref().and_then(|work| work.instruction.as_deref()).unwrap_or("").trim();
+  if instruction.is_empty() {
+    return "untitled work item".to_owned();
+  }
+  let first_line = instruction.lines().next().unwrap_or("");
+  const MAX_CHARS: usize = 48;
+  if first_line.chars().count() <= MAX_CHARS && first_line.len() == instruction.len() {
+    return first_line.to_owned();
+  }
+  let start = first_line.chars().take(MAX_CHARS).collect::<String>();
+  // Stop at the last whole word, unless that loses most of it.
+  let cut = match start.rfind(' ') {
+    Some(space) if first_line.chars().count() > MAX_CHARS && space > MAX_CHARS / 2 => &start[..space],
+    _ => &start,
+  };
+  format!("{}…", cut.trim_end())
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct CheckArchetypeRequest {
+  id: Uid,
+  archetype_id: Uid,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct CheckArchetypeResponse {
+  /// Why the work item can't inherit from it; absent when it can.
+  #[serde(skip_serializing_if = "Option::is_none")]
+  error: Option<String>,
+  /// The archetype's name, when it is a work item.
+  #[serde(skip_serializing_if = "Option::is_none")]
+  name: Option<String>,
+}
+
+/// Whether a work item could inherit from another, as a save of the change would check it. The editor asks first,
+/// because a refused update leaves the client's copy of the item ahead of the server's, with nothing said about why.
+pub(super) async fn handle_check_work_item_archetype(
+  db: &Arc<tokio::sync::Mutex<Db>>,
+  json_data: &str,
+  session_maybe: &Option<Session>,
+) -> InfuResult<Option<String>> {
+  let session = session_maybe.as_ref().ok_or("Session is required to check an archetype.")?;
+  let request: CheckArchetypeRequest = serde_json::from_str(json_data)?;
+  let db = db.lock().await;
+  let work_item = db
+    .item
+    .get(&request.id)
+    .ok()
+    .filter(|item| item.owner_id == session.user_id && item.item_type == ItemType::Work)
+    .ok_or("Work item was not found.")?;
+  let name = db
+    .item
+    .get(&request.archetype_id)
+    .ok()
+    .filter(|item| item.owner_id == session.user_id && item.item_type == ItemType::Work)
+    .map(work_item_name);
+  let mut candidate = work_item.clone();
+  candidate.work.get_or_insert_with(Default::default).archetype_id = Some(request.archetype_id.clone());
+  let error = if !is_uid(&request.archetype_id) {
+    Some("That isn't an item id.".to_owned())
+  } else {
+    validate_archetype(&db, &candidate).err().map(|e| e.message().to_owned())
+  };
+  Ok(Some(serde_json::to_string(&CheckArchetypeResponse { error, name })?))
 }
 
 /// Names work items: by id, or as everything under a container.

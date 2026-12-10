@@ -79,6 +79,8 @@ import { TOOLBAR_DIALOG_CLASS, toolbarDialogHeightPx } from "./toolbarDialog";
 import { TABLE_COLUMNS_POPUP_HEIGHT_PX, TABLE_COLUMNS_POPUP_WIDTH_PX, Toolbar_TableColumnsPopup } from "./Toolbar_TableColumnsPopup";
 import { NOTE_INDENT_POPUP_HEIGHT_PX, NOTE_INDENT_POPUP_WIDTH_PX, Toolbar_NoteIndentPopup } from "./Toolbar_NoteIndentPopup";
 import { NOTE_URL_POPUP_HEIGHT_PX, NOTE_URL_POPUP_WIDTH_PX, Toolbar_NoteUrlPopup } from "./Toolbar_NoteUrlPopup";
+// Constants only: the dialog itself is deferred, so importing them doesn't load it.
+import { WORK_ITEM_POPUP_HEIGHT_PX, WORK_ITEM_POPUP_WIDTH_PX } from "./workItemPopupSize";
 
 
 const Toolbar_PageSizePopup = deferredComponent("Toolbar_PageSizePopup");
@@ -87,6 +89,7 @@ const Toolbar_PageCatalogLayoutPopup = deferredComponent("Toolbar_PageCatalogLay
 const Toolbar_PageShapePopup = deferredComponent("Toolbar_PageShapePopup");
 const Toolbar_PageTableLayoutPopup = deferredComponent("Toolbar_PageTableLayoutPopup");
 const Toolbar_PageDocumentLayoutPopup = deferredComponent("Toolbar_PageDocumentLayoutPopup");
+const Toolbar_WorkItemPopup = deferredComponent("Toolbar_WorkItemPopup");
 
 type EmojiPickerModule = typeof import("./emojiPicker");
 let emojiPickerPromise: Promise<EmojiPickerModule | null> | null = null;
@@ -243,6 +246,7 @@ function toolbarPopupHeight(store: StoreContextModel, overlayType: ToolbarPopupT
   if (overlayType == ToolbarPopupType.Info) { return infoPopupHeightPx(store); }
   if (overlayType == ToolbarPopupType.Backlinks) { return BACKLINKS_POPUP_HEIGHT_PX; }
   if (overlayType == ToolbarPopupType.Id) { return ID_POPUP_HEIGHT_PX; }
+  if (overlayType == ToolbarPopupType.WorkItem) { return toolbarDialogHeightPx(WORK_ITEM_POPUP_HEIGHT_PX); }
   return 30;
 }
 
@@ -265,7 +269,8 @@ export function toolbarPopupBoxBoundsPx(store: StoreContextModel): BoundingBox {
           : popupType == ToolbarPopupType.NoteUrl ? NOTE_URL_POPUP_WIDTH_PX
         : popupType == ToolbarPopupType.ItemIcon ? 334
           : popupType == ToolbarPopupType.Info || popupType == ToolbarPopupType.Backlinks ? INFO_POPUP_WIDTH_PX
-            : popupType == ToolbarPopupType.Id ? ID_POPUP_WIDTH_PX : 330;
+            : popupType == ToolbarPopupType.Id ? ID_POPUP_WIDTH_PX
+              : popupType == ToolbarPopupType.WorkItem ? WORK_ITEM_POPUP_WIDTH_PX : 330;
     const maxX = store.desktopBoundsPx().w - popupWidth - 20;
     let x = popupInfo.topLeftPx.x;
     if (x > maxX) { x = maxX; }
@@ -1429,6 +1434,14 @@ export const Toolbar_Popup: Component = () => {
             onMouseDown={handleMouseDown}
             onMouseMove={handleMouseMove}>
             <Toolbar_TableColumnsPopup />
+          </div>
+        </Match>
+        <Match when={overlayType() == ToolbarPopupType.WorkItem}>
+          <div class={TOOLBAR_DIALOG_CLASS}
+            style={`left: ${boxBoundsPx().x}px; top: ${boxBoundsPx().y}px; width: ${boxBoundsPx().w}px; height: ${boxBoundsPx().h}px; z-index: ${Z_INDEX_GLOBAL_TOOLBAR_OVERLAY}; cursor: default;`}
+            onMouseDown={handleMouseDown}
+            onMouseMove={handleMouseMove}>
+            <Toolbar_WorkItemPopup />
           </div>
         </Match>
       </Switch>

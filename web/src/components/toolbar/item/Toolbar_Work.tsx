@@ -27,6 +27,9 @@ import { getToolbarFocusItem } from "../toolbarFocus";
 import { Toolbar_ItemOrdering } from "./Toolbar_ItemOrdering";
 import { Toolbar_InfoAndId } from "./Toolbar_InfoAndId";
 import { toolbarInfoDividerRightPx } from "../toolbarDividers";
+import { ToolbarPopupType } from "../../../store/StoreProvider_Overlay";
+import { ClickState } from "../../../input/state";
+import { openWorkItemEditor, WORK_ITEM_EDIT_BUTTON_ID } from "../workItemPopupSize";
 
 
 /** Run or stop the focused work item, and its state: why it failed, if it did. */
@@ -64,12 +67,24 @@ export const Toolbar_Work: Component = () => {
     }
   };
 
+  let editDiv: HTMLDivElement | undefined;
+  const editorOpen = () => store.overlay.toolbarPopupInfoMaybe.get()?.type == ToolbarPopupType.WorkItem;
+  const handleEditClick = () => {
+    if (editorOpen()) { store.overlay.toolbarPopupInfoMaybe.set(null); return; }
+    openWorkItemEditor(store);
+  };
+  // Lets the button close the dialog it opened, instead of the press outside the dialog closing it first.
+  const handleEditDown = () => { ClickState.setButtonClickBoundsPx(editDiv!.getBoundingClientRect()); };
+
   return (
     <div id="toolbarItemOptionsDiv"
       class="grow-0" style="flex-order: 0">
       <div class="inline-block">
         <Show when={canEdit()}>
-          <div class="inline-block ml-[10px] mr-[4px] align-middle">
+          <div ref={editDiv} id={WORK_ITEM_EDIT_BUTTON_ID} class="inline-block ml-[10px] align-middle" onMouseDown={handleEditDown}>
+            <InfuIconButton icon="bi-sliders" highlighted={editorOpen()} clickHandler={handleEditClick} title="Edit" />
+          </div>
+          <div class="inline-block ml-[4px] mr-[4px] align-middle">
             <Show when={pending()} fallback={
               <InfuIconButton icon="bi-play-fill" highlighted={false} clickHandler={run} title="Run" />
             }>
