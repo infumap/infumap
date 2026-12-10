@@ -34,6 +34,7 @@ export const ItemType = {
   Link: "link",
   Query: "query",
   Search: "query",
+  Work: "work",
   Divider: "divider",
   Placeholder: "placeholder",
 };

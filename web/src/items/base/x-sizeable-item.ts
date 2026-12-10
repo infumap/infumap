@@ -20,8 +20,8 @@ import { panic } from "../../util/lang";
 import { Item, ItemTypeMixin, ItemType } from "./item";
 
 
-const ITEM_TYPES = [ItemType.Page, ItemType.Note, ItemType.Table, ItemType.Image, ItemType.File, ItemType.Text, ItemType.Password, ItemType.Search, ItemType.Divider, ItemType.Composite];
-const HALF_SIZEABLE_ITEM_TYPES = [ItemType.Note, ItemType.Table, ItemType.Image, ItemType.File, ItemType.Text, ItemType.Password, ItemType.Composite];
+const ITEM_TYPES = [ItemType.Page, ItemType.Note, ItemType.Table, ItemType.Image, ItemType.File, ItemType.Text, ItemType.Password, ItemType.Search, ItemType.Divider, ItemType.Composite, ItemType.Work];
+const HALF_SIZEABLE_ITEM_TYPES = [ItemType.Note, ItemType.Table, ItemType.Image, ItemType.File, ItemType.Text, ItemType.Password, ItemType.Composite, ItemType.Work];
 
 export interface XSizableMixin {
   spatialWidthGr: number,

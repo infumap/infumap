@@ -36,6 +36,7 @@ import { asPasswordItem, isPassword, PasswordFns } from '../password-item';
 import { asCompositeItem, isComposite, CompositeFns } from '../composite-item';
 import { asQueryItem, chatPersistPreview, isQueryItem, QueryFns } from '../query-item';
 import { asDividerItem, isDivider, DividerFns } from '../divider-item';
+import { asWorkItem, isWork, WorkFns } from '../work-item';
 import { calcGeometryOfEmptyItem_ListItem, isInsidePopupHierarchy } from './item-common-fns';
 import { HitboxFlags, HitboxMeta } from '../../layout/hitbox';
 import { LINE_HEIGHT_PX } from '../../constants';
@@ -79,6 +80,7 @@ export const ItemFns = {
       return QueryFns.calcSpatialDimensionsBl(QueryFns.asQueryMeasurable(measurable));
     }
     if (isDivider(measurable)) { return DividerFns.calcSpatialDimensionsBl(DividerFns.asDividerMeasurable(measurable)); }
+    if (isWork(measurable)) { return WorkFns.calcSpatialDimensionsBl(WorkFns.asWorkMeasurable(measurable)); }
     if (isPlaceholder(measurable)) { return PlaceholderFns.calcSpatialDimensionsBl(PlaceholderFns.asPlaceholderMeasurable(measurable)); }
     panic(`calcSpatialDimensionsBl: unknown item type: ${measurable.itemType}`);
   },
@@ -111,6 +113,7 @@ export const ItemFns = {
       return QueryFns.calcGeometry_Spatial(QueryFns.asQueryMeasurable(measurable), containerBoundsPx, containerInnerSizeBl, parentIsPopup, emitHitboxes);
     }
     if (isDivider(measurable)) { return DividerFns.calcGeometry_Spatial(DividerFns.asDividerMeasurable(measurable), containerBoundsPx, containerInnerSizeBl, parentIsPopup, emitHitboxes); }
+    if (isWork(measurable)) { return WorkFns.calcGeometry_Spatial(WorkFns.asWorkMeasurable(measurable), containerBoundsPx, containerInnerSizeBl, parentIsPopup, emitHitboxes); }
     if (isLink(measurable)) { return LinkFns.calcGeometry_Spatial(asLinkItem(measurable), containerBoundsPx, containerInnerSizeBl, parentIsPopup, emitHitboxes, isPopup, hasChildChanges, hasDefaultChanges, editing, smallScreenMode, collapsedComposite); }
     if (isPlaceholder(measurable)) { return PlaceholderFns.calcGeometry_Spatial(PlaceholderFns.asPlaceholderMeasurable(measurable), containerBoundsPx, containerInnerSizeBl, parentIsPopup, emitHitboxes); }
     panic(`Unknown item type: ${measurable.itemType}`);
@@ -133,6 +136,7 @@ export const ItemFns = {
     if (isRating(measurable)) { return RatingFns.calcGeometry_Attachment(RatingFns.asRatingMeasurable(measurable), parentBoundsPx, parentSizeBl, index, isSelected); }
     if (isQueryItem(measurable)) { return QueryFns.calcGeometry_Attachment(QueryFns.asQueryMeasurable(measurable), parentBoundsPx, parentSizeBl, index, isSelected); }
     if (isDivider(measurable)) { return DividerFns.calcGeometry_Attachment(DividerFns.asDividerMeasurable(measurable), parentBoundsPx, parentSizeBl, index, isSelected); }
+    if (isWork(measurable)) { return WorkFns.calcGeometry_Attachment(WorkFns.asWorkMeasurable(measurable), parentBoundsPx, parentSizeBl, index, isSelected); }
     if (isLink(measurable)) { return LinkFns.calcGeometry_Attachment(asLinkItem(measurable), parentBoundsPx, parentSizeBl, index, isSelected); }
     if (isPlaceholder(measurable)) { return PlaceholderFns.calcGeometry_Attachment(PlaceholderFns.asPlaceholderMeasurable(measurable), parentBoundsPx, parentSizeBl, index, isSelected); }
     panic(`Unknown item type: ${measurable.itemType}`);
@@ -164,6 +168,7 @@ export const ItemFns = {
       return chatPersistPreviewMaybe(measurable) != null ? withoutHitboxes(geometry) : geometry;
     }
     if (isDivider(measurable)) { return DividerFns.calcGeometry_ListItem(DividerFns.asDividerMeasurable(measurable), blockSizePx, row, col, widthBl, padTop, expandable); }
+    if (isWork(measurable)) { return WorkFns.calcGeometry_ListItem(WorkFns.asWorkMeasurable(measurable), blockSizePx, row, col, widthBl, padTop, expandable); }
     if (isLink(measurable)) { return LinkFns.calcGeometry_ListItem(asLinkItem(measurable), blockSizePx, row, col, widthBl, parentIsPopup, padTop, expandable, inTable, isTableAttachment); }
     if (isPlaceholder(measurable)) { return PlaceholderFns.calcGeometry_ListItem(PlaceholderFns.asPlaceholderMeasurable(measurable), blockSizePx, row, col, widthBl, padTop, expandable); }
     panic(`Unknown item type: ${measurable.itemType}`);
@@ -196,6 +201,7 @@ export const ItemFns = {
       return QueryFns.calcGeometry_InCell(QueryFns.asQueryMeasurable(measurable), cellBoundsPx, maximize);
     }
     if (isDivider(measurable)) { return DividerFns.calcGeometry_InCell(DividerFns.asDividerMeasurable(measurable), cellBoundsPx, parentIsDock); }
+    if (isWork(measurable)) { return WorkFns.calcGeometry_InCell(WorkFns.asWorkMeasurable(measurable), cellBoundsPx, maximize); }
     if (isLink(measurable)) { return LinkFns.calcGeometry_InCell(asLinkItem(measurable), cellBoundsPx, expandable, parentIsPopup, parentIsDock, isPopup, hasChildChanges, hasDefaultChanges, maximize, ignoreCellHeight, smallScreenMode); }
     if (isPlaceholder(measurable)) { return PlaceholderFns.calcGeometry_InCell(PlaceholderFns.asPlaceholderMeasurable(measurable), cellBoundsPx); }
     panic(`Unknown item type: ${measurable.itemType}`);
@@ -243,6 +249,7 @@ export const ItemFns = {
       return QueryFns.calcGeometry_InComposite(QueryFns.asQueryMeasurable(measurable), blockSizePx, compositeWidthBl, leftMarginBl, topPx);
     }
     if (isDivider(measurable)) { return DividerFns.calcGeometry_InComposite(DividerFns.asDividerMeasurable(measurable), blockSizePx, compositeWidthBl, leftMarginBl, topPx); }
+    if (isWork(measurable)) { return WorkFns.calcGeometry_InComposite(WorkFns.asWorkMeasurable(measurable), blockSizePx, compositeWidthBl, leftMarginBl, topPx); }
     if (isLink(measurable)) { return LinkFns.calcGeometry_InComposite(asLinkItem(measurable), blockSizePx, compositeWidthBl, leftMarginBl, topPx, smallScreenMode); }
     if (isPlaceholder(measurable)) { return PlaceholderFns.calcGeometry_InComposite(PlaceholderFns.asPlaceholderMeasurable(measurable), blockSizePx, compositeWidthBl, leftMarginBl, topPx); }
     panic(`Unknown item type: ${measurable.itemType}`);
@@ -268,6 +275,7 @@ export const ItemFns = {
       return QueryFns.getFingerprint(asQueryItem(item)) + (preview == null ? "" : `~~~!@#~~~${preview.title}`);
     }
     if (isDivider(item)) { return DividerFns.getFingerprint(asDividerItem(item)); }
+    if (isWork(item)) { return WorkFns.getFingerprint(asWorkItem(item)); }
     if (isLink(item)) { return LinkFns.getFingerprint(asLinkItem(item)); }
     if (isPlaceholder(item)) { return PlaceholderFns.getFingerprint(asPlaceholderItem(item)); }
     panic(`Unknown item type: ${item.itemType}`);
@@ -286,6 +294,7 @@ export const ItemFns = {
     if (isLink(o)) { return LinkFns.fromObject(o, origin); }
     if (isQueryItem(o)) { return QueryFns.fromObject(o, origin); }
     if (isDivider(o)) { return DividerFns.fromObject(o, origin); }
+    if (isWork(o)) { return WorkFns.fromObject(o, origin); }
     if (isPlaceholder(o)) { return PlaceholderFns.fromObject(o, origin); }
     panic(`fromObject: Unknown item type: ${o.itemType}`);
   },
@@ -303,6 +312,7 @@ export const ItemFns = {
     if (isLink(item)) { return LinkFns.toObject(asLinkItem(item)); }
     if (isQueryItem(item)) { return QueryFns.toObject(asQueryItem(item)); }
     if (isDivider(item)) { return DividerFns.toObject(asDividerItem(item)); }
+    if (isWork(item)) { return WorkFns.toObject(asWorkItem(item)); }
     if (isPlaceholder(item)) { return PlaceholderFns.toObject(asPlaceholderItem(item)); }
     panic(`toObject: Unknown item type: ${item.itemType}`);
   },
@@ -343,6 +353,7 @@ export const ItemFns = {
     else if (isRating(item)) { RatingFns.handleClick(store, visualElementSignal, hitboxMeta); }
     else if (isQueryItem(item)) { QueryFns.handleClick(visualElementSignal.get(), store); }
     else if (isDivider(item)) { DividerFns.handleClick(visualElementSignal.get(), store); }
+    else if (isWork(item)) { WorkFns.handleClick(visualElementSignal.get(), store); }
     else if (isLink(item)) { }
     else if (isPlaceholder(item)) { panic("handleClick: placeholder."); }
     else { panic(`Unknown item type: ${item.itemType}`); }
@@ -362,6 +373,7 @@ export const ItemFns = {
     else if (isLink(item)) { panic("handleLinkClick: link"); }
     else if (isQueryItem(item)) { QueryFns.handleLinkClick(visualElement); }
     else if (isDivider(item)) { panic("handleLinkClick: divider"); }
+    else if (isWork(item)) { panic("handleLinkClick: work item"); }
     else if (isPlaceholder(item)) { panic("handleLinkClick: placeholder"); }
     else { panic(`Unknown item type: ${item.itemType}`); }
   },
@@ -417,6 +429,7 @@ export const ItemFns = {
     else if (isRating(measurable)) { return RatingFns.cloneMeasurableFields(RatingFns.asRatingMeasurable(measurable)); }
     else if (isQueryItem(measurable)) { return QueryFns.cloneMeasurableFields(QueryFns.asQueryMeasurable(measurable)); }
     else if (isDivider(measurable)) { return DividerFns.cloneMeasurableFields(DividerFns.asDividerMeasurable(measurable)); }
+    else if (isWork(measurable)) { return WorkFns.cloneMeasurableFields(WorkFns.asWorkMeasurable(measurable)); }
     else if (isLink(measurable)) { return LinkFns.cloneMeasurableFields(LinkFns.asLinkMeasurable(measurable)); }
     else if (isPlaceholder(measurable)) { return PlaceholderFns.cloneMeasurableFields(PlaceholderFns.asPlaceholderMeasurable(measurable)); }
     else { panic(`cloneMeasurableFields: Unknown item type: ${measurable.itemType}`); }
@@ -434,6 +447,7 @@ export const ItemFns = {
     if (isRating(item)) { return RatingFns.debugSummary(asRatingItem(item)); }
     if (isQueryItem(item)) { return QueryFns.debugSummary(asQueryItem(item)); }
     if (isDivider(item)) { return DividerFns.debugSummary(asDividerItem(item)); }
+    if (isWork(item)) { return WorkFns.debugSummary(asWorkItem(item)); }
     if (isImage(item)) { return ImageFns.debugSummary(asImageItem(item)); }
     if (isPlaceholder(item)) { return PlaceholderFns.debugSummary(asPlaceholderItem(item)); }
     if (isLink(item)) { return LinkFns.debugSummary(asLinkItem(item)); }

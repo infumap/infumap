@@ -141,6 +141,7 @@ export const Page_Desktop: Component<VisualElementProps> = (props: VisualElement
         <Match when={itemType == ItemType.Password}><i class="fa fa-eye-slash" /></Match>
         <Match when={itemType == ItemType.Rating}><i class="fa fa-star" /></Match>
         <Match when={itemType == ItemType.Divider}><i class="fa fa-arrows-h" /></Match>
+        <Match when={itemType == ItemType.Work}><i class="fa fa-gear" /></Match>
       </Switch>
     );
   };

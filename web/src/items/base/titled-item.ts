@@ -20,7 +20,7 @@ import { panic } from "../../util/lang";
 import { Item, ItemTypeMixin, ItemType} from "./item";
 
 
-const ITEM_TYPES = [ItemType.Page, ItemType.Note, ItemType.Table, ItemType.Composite, ItemType.File, ItemType.Text, ItemType.Image, ItemType.Query];
+const ITEM_TYPES = [ItemType.Page, ItemType.Note, ItemType.Table, ItemType.Composite, ItemType.File, ItemType.Text, ItemType.Image, ItemType.Query, ItemType.Work];
 
 export interface TitledMixin {
   title: string

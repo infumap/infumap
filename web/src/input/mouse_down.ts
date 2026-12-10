@@ -45,6 +45,7 @@ import { serverOrRemote } from "../server";
 import { commitActiveTextEdit } from "./edit";
 import { isRating } from "../items/rating-item";
 import { DividerFns, isDivider } from "../items/divider-item";
+import { isWork, WorkFns } from "../items/work-item";
 import { isLink } from "../items/link-item";
 import { MouseEventActionFlags } from "./enums";
 import { isNote, NoteFns } from "../items/note-item";
@@ -965,6 +966,9 @@ export function mouseLeftDownHandler(store: StoreContextModel, defaultResult: Mo
       MouseActionState.set(null);
     } else if (isDivider(overDisplayItem)) {
       DividerFns.handleClick(hitVe, store, true);
+      MouseActionState.set(null);
+    } else if (isWork(overDisplayItem)) {
+      WorkFns.handleClick(hitVe, store, true);
       MouseActionState.set(null);
     } else if (isTable(overDisplayItem)) {
       ClickState.setLinkWasClicked(false);

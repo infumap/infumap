@@ -622,6 +622,8 @@ const COMMAND_LOAD_CHAT_ATTACHMENT = "load-chat-attachment";
 const COMMAND_PREPARE_CHAT_ITEM_ATTACHMENT = "prepare-chat-item-attachment";
 const COMMAND_ENSURE_QUERY_ENTRY = "ensure-query-entry";
 const COMMAND_GET_BACKLINKS = "get-backlinks";
+const COMMAND_RUN_WORK_ITEMS = "run-work-items";
+const COMMAND_CANCEL_WORK_ITEMS = "cancel-work-items";
 const COMMAND_LINK_TARGET_CANDIDATES = "link-target-candidates";
 const COMMAND_CHAT = "chat";
 const COMMAND_EMPTY_TRASH = "empty-trash";
@@ -1555,6 +1557,19 @@ export const server = {
   /** The user's links and notes that refer to an item they own. Local items only: backlinks are not tracked across servers. */
   getBacklinks: async (itemId: Uid): Promise<GetBacklinksResponse> => {
     return constructCommandPromise(null, COMMAND_GET_BACKLINKS, { itemId }, null);
+  },
+
+  /**
+   * Queues work items to run: those named, or every never-run one under a container. The server leaves one already
+   * queued or running as it is. Progress arrives through container sync. Returns how many were queued.
+   */
+  runWorkItems: async (request: { ids: Array<Uid> } | { containerId: Uid }): Promise<{ count: number }> => {
+    return constructCommandPromise(null, COMMAND_RUN_WORK_ITEMS, request, null);
+  },
+
+  /** Stops work items that are queued or running. Returns how many were stopped. */
+  cancelWorkItems: async (request: { ids: Array<Uid> } | { containerId: Uid }): Promise<{ count: number }> => {
+    return constructCommandPromise(null, COMMAND_CANCEL_WORK_ITEMS, request, null);
   },
 
   /**

@@ -42,6 +42,7 @@ function fallbackTitleForItem(item: Item): string {
     case ItemType.Link: return "[link]";
     case ItemType.Search: return "[query]";
     case ItemType.Divider: return "[divider]";
+    case ItemType.Work: return "[work item]";
     default: return `[${item.itemType}]`;
   }
 }

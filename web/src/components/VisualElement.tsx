@@ -61,6 +61,9 @@ import { isQueryItem } from "../items/query-item";
 import { Divider_Desktop } from "./items/Divider";
 import { Divider_LineItem } from "./items/Divider_LineItem";
 import { isDivider } from "../items/divider-item";
+import { WorkItem_Desktop } from "./items/WorkItem";
+import { WorkItem_LineItem } from "./items/WorkItem_LineItem";
+import { isWork } from "../items/work-item";
 import { TrashLink_Desktop, TrashLink_LineItem } from "./items/TrashLink";
 import { isLinkInTrash } from "../items/trash-link";
 import { useStore } from "../store/StoreProvider";
@@ -107,6 +110,7 @@ export const VisualElement_Desktop: Component<VisualElementProps> = (props: Visu
       <Match when={isRating(props.visualElement.displayItem)}><Rating_Desktop {...props} /></Match>
       <Match when={isQueryItem(props.visualElement.displayItem)}><Query_Desktop {...props} /></Match>
       <Match when={isDivider(props.visualElement.displayItem)}><Divider_Desktop {...props} /></Match>
+      <Match when={isWork(props.visualElement.displayItem)}><WorkItem_Desktop {...props} /></Match>
       <Match when={isPlaceholder(props.visualElement.displayItem)}><Placeholder_Desktop {...props} /></Match>
     </Switch>
   );
@@ -145,6 +149,7 @@ export const VisualElement_LineItem: Component<VisualElementProps> = (props: Vis
       <Match when={isRating(props.visualElement.displayItem)}><Rating_LineItem {...props} /></Match>
       <Match when={isQueryItem(props.visualElement.displayItem)}><Query_LineItem {...props} /></Match>
       <Match when={isDivider(props.visualElement.displayItem)}><Divider_LineItem {...props} /></Match>
+      <Match when={isWork(props.visualElement.displayItem)}><WorkItem_LineItem {...props} /></Match>
       <Match when={isPlaceholder(props.visualElement.displayItem)}><Placeholder_LineItem {...props} /></Match>
       <Match when={props.visualElement.displayItem == EMPTY_ITEM()}><></></Match> {/* generated only for the hitboxes. */}
     </Switch>

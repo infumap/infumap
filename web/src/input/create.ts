@@ -28,6 +28,7 @@ import { NoteFns } from "../items/note-item";
 import { PageFns, asPageItem, isPage, ArrangeAlgorithm, applyAutoPageAspectToNewPage } from "../items/page-item";
 import { PasswordFns } from "../items/password-item";
 import { DividerFns } from "../items/divider-item";
+import { WorkFns } from "../items/work-item";
 import { calculateCalendarDateTime } from "../util/calendar-layout";
 import { PlaceholderFns, isPlaceholder } from "../items/placeholder-item";
 import { RatingFns } from "../items/rating-item";
@@ -78,6 +79,8 @@ function createNewItem(
     newItem = PasswordFns.create(store.user.getUser().userId, parentId, relationship, "", ordering);
   } else if (type == "divider")  {
     newItem = DividerFns.create(store.user.getUser().userId, parentId, relationship, ordering);
+  } else if (type == "work")  {
+    newItem = WorkFns.create(store.user.getUser().userId, parentId, relationship, ordering);
   } else if (type == "text")  {
     newItem = TextFns.create(store.user.getUser().userId, parentId, relationship, "", ordering);
     prepareNewTextItemForClipboardCreate(newItem);
@@ -856,7 +859,8 @@ export const newItemInContext = (store: StoreContextModel, type: string, hitInfo
     focusNewItemForEditing(store, type, newItem, newItemPath);
   } else if (type == ItemType.Link) {
     store.history.setFocus(newItemPath);
-  } else if (type == ItemType.Divider) {
+  } else if (type == ItemType.Divider || type == ItemType.Work) {
+    // A new work item is focused, so its toolbar shows. It has nothing to type in place.
     store.history.setFocus(newItemPath);
   } else if (type == ItemType.Rating) {
     // noop.

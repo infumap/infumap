@@ -44,6 +44,7 @@ const MENU_ENTRIES: Array<{ type: string | null, label: string, icon: string, se
   { type: "link", label: "Link", icon: "fa fa-link" },
   { type: "password", label: "Password", icon: "fa fa-eye-slash" },
   { type: "divider", label: "Divider", icon: "fa fa-arrows-h" },
+  { type: "work", label: "Work item", icon: "fa fa-gear" },
   { type: "text", label: "Text file", icon: "far fa-file-lines", separatorBefore: true },
   { type: null, label: "Image", icon: "fa fa-image" },
   { type: null, label: "File", icon: "fa fa-file" },

@@ -80,7 +80,8 @@ function itemIsCompactDocumentRow(item: Item): boolean {
     item.itemType == ItemType.Text ||
     item.itemType == ItemType.Password ||
     item.itemType == ItemType.Rating ||
-    item.itemType == ItemType.Search;
+    item.itemType == ItemType.Search ||
+    item.itemType == ItemType.Work;
 }
 
 // Shared by document pages and composites using document typography.

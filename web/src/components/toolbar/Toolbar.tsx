@@ -59,6 +59,8 @@ import { isQueryItem } from '../../items/query-item';
 import { Toolbar_Search } from './item/Toolbar_Search';
 import { isDivider } from '../../items/divider-item';
 import { Toolbar_Divider } from './item/Toolbar_Divider';
+import { isWork } from '../../items/work-item';
+import { Toolbar_Work } from './item/Toolbar_Work';
 import { VesCache } from '../../layout/ves-cache';
 import { logout } from '../Main';
 import { getFocusedSearchWorkspaceChromeSpec } from '../../util/search-focus-chrome';
@@ -396,6 +398,9 @@ export const Toolbar: Component = () => {
           </Match>
           <Match when={isDivider(toolbarFocusItem())}>
             <Toolbar_Divider />
+          </Match>
+          <Match when={isWork(toolbarFocusItem())}>
+            <Toolbar_Work />
           </Match>
         </Switch>
       </Show>

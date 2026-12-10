@@ -29,6 +29,7 @@ import { asLinkItem, isLink, LinkFns } from "../items/link-item";
 import { ArrangeAlgorithm, asPageItem, isPage, PageFns } from "../items/page-item";
 import { isPlaceholder } from "../items/placeholder-item";
 import { asRatingItem, isRating } from "../items/rating-item";
+import { isWork, WorkFns, workItemSortText } from "../items/work-item";
 import { RelationshipToParent } from "../layout/relationship-to-parent";
 import { panic } from "../util/lang";
 import { compareOrderings, newOrderingAtBeginning, newOrderingAtEnd, newOrderingBetween, newOrderingDirectlyAfter } from "../util/ordering";
@@ -184,6 +185,8 @@ function sortCell(row: Item, col: number): Item | null {
 function itemSortValue(item: Item | null): SortValue {
   if (item == null) { return null; }
   if (isRating(item)) { return { number: asRatingItem(item).rating, text: "" }; }
+  // Its result, as the server sorts it: its title names it as an archetype, which isn't what it shows.
+  if (isWork(item)) { return textSortValue(workItemSortText(WorkFns.asWorkMeasurable(item))); }
   if (isTitledItem(item)) { return textSortValue(asTitledItem(item).title); }
   return null;
 }
