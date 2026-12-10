@@ -69,7 +69,10 @@ export interface WorkRun {
   result?: WorkResult,
   error?: string,
   ranAt?: number,
-  ranWith?: Array<{ id: Uid, lastModifiedDate: number }>,
+  /** The inputs read, each with a stamp of how it read then. */
+  ranWith?: Array<{ id: Uid, stamp?: string }>,
+  /** A stamp of the recipe the run used. */
+  recipe?: string,
 }
 
 export interface WorkItem extends WorkMeasurable, XSizableItem, TitledItem {
@@ -84,6 +87,11 @@ export interface WorkItem extends WorkMeasurable, XSizableItem, TitledItem {
 export interface WorkMeasurable extends ItemTypeMixin, PositionalMixin, XSizableMixin, TitledMixin {
   instruction: string | null,
   workRun: WorkRun | null,
+  /**
+   * The answer shown is out of date: the recipe or an input reads differently from when it ran. Worked out by the
+   * server whenever it sends the item, like capabilities, and never sent back.
+   */
+  workStale: boolean,
   /** Unrun, an inheriting work item shows what its archetype would do. */
   archetypeId: Uid | null,
 }
@@ -121,6 +129,8 @@ function inheritedDescription(work: WorkMeasurable): string | null {
 
 /** The marker's icon: what state the work item is in. */
 export function workItemMarkerClass(work: WorkMeasurable): string {
+  if (work.workStale && work.workRun?.status == "done") { return "fa fa-gear text-amber-600"; }
+  if (work.workStale && work.workRun?.status == "irrelevant") { return "fa fa-minus text-amber-600"; }
   switch (work.workRun?.status) {
     case "queued": return "fa fa-hourglass-half text-neutral-500";
     case "running": return "fa fa-circle-notch fa-spin text-neutral-500";
@@ -132,6 +142,8 @@ export function workItemMarkerClass(work: WorkMeasurable): string {
 }
 
 export function workItemStatusLabel(work: WorkMeasurable): string {
+  if (work.workStale && work.workRun?.status == "done") { return "Out of date"; }
+  if (work.workStale && work.workRun?.status == "irrelevant") { return "Not relevant, out of date"; }
   switch (work.workRun?.status) {
     case "queued": return "Queued";
     case "running": return "Running";
@@ -184,6 +196,7 @@ export const WorkFns = {
       workInputs: null,
       workModel: null,
       workRun: null,
+      workStale: false,
     };
   },
 
@@ -214,6 +227,7 @@ export const WorkFns = {
       workInputs: o.workInputs ?? null,
       workModel: o.workModel ?? null,
       workRun: o.workRun ?? null,
+      workStale: o.workStale === true,
     });
   },
 
@@ -389,6 +403,7 @@ export const WorkFns = {
       title: work.title,
       instruction: work.instruction,
       workRun: work.workRun,
+      workStale: work.workStale,
       archetypeId: work.archetypeId,
     });
   },
@@ -399,7 +414,7 @@ export const WorkFns = {
 
   getFingerprint: (work: WorkItem): string => {
     // The text shown, rather than the archetype id: an edit to the archetype's instruction changes what's shown here.
-    return JSON.stringify([work.title, workItemText(work).text, work.workRun]);
+    return JSON.stringify([work.title, workItemText(work).text, work.workRun, work.workStale]);
   },
 };
 
@@ -418,6 +433,7 @@ export function makeInheritingCopy(copy: WorkItem, source: WorkItem): void {
   copy.workInputs = null;
   copy.workModel = null;
   copy.workRun = null;
+  copy.workStale = false;
   copy.title = "";
 }
 

@@ -780,9 +780,12 @@ async fn update_item(
     super::work_items::validate_archetype(&db, &item)?;
   }
 
+  let staleness = super::work_items::StalenessWatch::before(&db, &old_item, &item);
   let mut deltas_by_container = HashMap::new();
   let follow_up = write_item_update(&mut db, &old_item, &item, &mut deltas_by_container).await?;
   let sync_ack = flush_container_sync_changes(&mut db, &item.owner_id, deltas_by_container, HashSet::new());
+  // After the acknowledged changes, so the client fetches these.
+  staleness.send_changes(&mut db);
   debug!("Executed 'update-item' command for item '{}'.", item.id);
   drop(db);
   follow_up.queue();
@@ -1738,6 +1741,7 @@ mod tests {
       error: None,
       ran_at: Some(1),
       ran_with: None,
+      recipe: None,
     }
   }
 

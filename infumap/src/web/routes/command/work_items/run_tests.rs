@@ -78,7 +78,10 @@ fn recipe(instruction: &str, kind: WorkShapeKind, inputs: Vec<WorkInput>) -> Wor
 }
 
 fn with_run(fields: WorkFields, status: WorkStatus, result: Option<WorkResult>) -> WorkFields {
-  WorkFields { run: Some(WorkRun { status, result, error: None, ran_at: Some(1), ran_with: None }), ..fields }
+  WorkFields {
+    run: Some(WorkRun { status, result, error: None, ran_at: Some(1), ran_with: None, recipe: None }),
+    ..fields
+  }
 }
 
 async fn work(t: &mut TestDb, parent_id: &Uid, relationship: RelationshipToParent, fields: WorkFields) -> Uid {
@@ -148,7 +151,6 @@ async fn a_queued_work_item_runs_and_records_its_answer() {
     (filing, cell)
   })
   .await;
-  let filing_modified = f.db.lock().await.item.get(&filing).unwrap().last_modified_date;
   f.runner.spawn_loop();
   assert_eq!(f.run(json!({ "ids": [cell] })).await, 1);
   f.settle().await;
@@ -156,11 +158,14 @@ async fn a_queued_work_item_runs_and_records_its_answer() {
   let run = f.work_run(&cell).await;
   assert_eq!(run.status, WorkStatus::Done, "{:?}", run.error);
   assert_eq!(run.result, Some(WorkResult::List(vec!["Why?".to_owned(), "How much?".to_owned()])));
-  assert_eq!(
-    run.ran_with.unwrap(),
-    vec![infusdk::item::work::WorkRead { id: filing, last_modified_date: filing_modified }]
-  );
+  let ran_with = run.ran_with.unwrap();
+  assert_eq!(ran_with.iter().map(|read| &read.id).collect::<Vec<_>>(), vec![&filing]);
+  assert!(ran_with[0].stamp.is_some() && run.recipe.is_some());
   assert!(run.ran_at.is_some());
+  {
+    let db = f.db.lock().await;
+    assert!(!is_stale(&db, db.item.get(&cell).unwrap()));
+  }
 
   let bodies = f.bodies();
   assert_eq!(bodies.len(), 1);
@@ -240,8 +245,9 @@ async fn a_work_item_waits_for_the_work_items_it_reads() {
   assert!(bodies[1]["messages"][1]["content"].as_str().unwrap().contains("the answer"));
   assert_eq!(f.work_run(&summary).await.result, Some(WorkResult::Text("summary".to_owned())));
   // The answer it read is recorded as of after that answer was written.
-  let question_modified = f.db.lock().await.item.get(&question).unwrap().last_modified_date;
-  assert_eq!(f.work_run(&summary).await.ran_with.unwrap()[0].last_modified_date, question_modified);
+  let db = f.db.lock().await;
+  assert!(!is_stale(&db, db.item.get(&summary).unwrap()));
+  assert!(db.item.get(&question).is_ok());
 }
 
 #[tokio::test]
@@ -381,6 +387,41 @@ async fn running_a_container_queues_the_unrun_work_items_under_it() {
   assert!(!f.runner.busy());
 
   let json = json!({ "ids": [page] }).to_string();
+  assert!(handle_run_work_items(&f.db, &f.runner, &json, &session(&f.user_id)).await.is_err());
+}
+
+#[tokio::test]
+async fn running_stale_under_a_container_queues_only_the_stale_ones() {
+  let (f, (page, filing, edited, untouched)) = fixture("", answer(json!({ "answer": "x" })), async |t| {
+    let home = t.home_id.clone();
+    let page = t.page(&home, "Filings").await;
+    let filing = t.note(&page, "Revenue grew 12%.", RelationshipToParent::Child).await;
+    let other = t.note(&page, "Costs fell.", RelationshipToParent::Child).await;
+    let fields = || recipe("Ask.", WorkShapeKind::Text, vec![WorkInput::Attached]);
+    let edited = work(t, &filing, RelationshipToParent::Attachment, fields()).await;
+    let untouched = work(t, &other, RelationshipToParent::Attachment, fields()).await;
+    work(t, &page, RelationshipToParent::Child, recipe("Say.", WorkShapeKind::Text, vec![])).await;
+    (page, filing, edited, untouched)
+  })
+  .await;
+  f.runner.spawn_loop();
+  assert_eq!(f.run(json!({ "ids": [edited, untouched] })).await, 2);
+  f.settle().await;
+  {
+    let mut db = f.db.lock().await;
+    let mut item = db.item.get(&filing).unwrap().clone();
+    item.title = Some("Revenue grew 15%.".to_owned());
+    db.item.update(&item).await.unwrap();
+  }
+  // The one never run isn't stale: Run picks that.
+  assert_eq!(f.run(json!({ "containerId": page, "stale": true })).await, 1);
+  f.settle().await;
+  assert_eq!(f.bodies().len(), 3);
+  assert!(f.bodies()[2]["messages"][1]["content"].as_str().unwrap().contains("15%"));
+  assert_eq!(f.work_run(&untouched).await.status, WorkStatus::Done);
+  assert_eq!(f.run(json!({ "containerId": page, "stale": true })).await, 0);
+
+  let json = json!({ "ids": [edited], "stale": true }).to_string();
   assert!(handle_run_work_items(&f.db, &f.runner, &json, &session(&f.user_id)).await.is_err());
 }
 

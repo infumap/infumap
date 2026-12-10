@@ -750,6 +750,7 @@ fn item_to_api_json_map_with_capabilities(
   item: &Item,
 ) -> InfuResult<serde_json::Map<String, serde_json::Value>> {
   let mut item_json = item_to_api_json_map(item)?;
+  insert_work_stale(db, item, &mut item_json);
   if is_queries_page_item(db, item) {
     item_json.insert(String::from("arrangeAlgorithm"), Value::String(ArrangeAlgorithm::List.as_str().to_owned()));
   }
@@ -779,10 +780,22 @@ fn virtual_search_status_item_to_api_json_map(item: &Item) -> InfuResult<serde_j
   Ok(item_json)
 }
 
-fn attachments_to_api_json(items: Vec<&Item>) -> InfuResult<Vec<serde_json::Map<String, serde_json::Value>>> {
+/// Response-only, like capabilities: whether a work item's answer is out of date. Worked out on each send from the
+/// items it depends on, so it is never stored and can't go out of step with them.
+fn insert_work_stale(db: &Db, item: &Item, item_json: &mut serde_json::Map<String, serde_json::Value>) {
+  if item.item_type == ItemType::Work && work_items::is_stale(db, item) {
+    item_json.insert(String::from("workStale"), Value::Bool(true));
+  }
+}
+
+fn attachments_to_api_json(db: &Db, items: Vec<&Item>) -> InfuResult<Vec<serde_json::Map<String, serde_json::Value>>> {
   items
     .iter()
-    .map(|item| item.to_api_json().ok())
+    .map(|item| {
+      let mut item_json = item.to_api_json().ok()?;
+      insert_work_stale(db, item, &mut item_json);
+      Some(item_json)
+    })
     .collect::<Option<Vec<_>>>()
     .ok_or("Error occurred converting one or more attachment items to API JSON.".into())
 }
@@ -821,13 +834,13 @@ fn build_authoritative_child_attachment_snapshot(
         continue;
       }
       let nested_attachments =
-        attachments_to_api_json(get_attachments_authorized(db, &attachment.id, session_user_id_maybe)?)?;
+        attachments_to_api_json(db, get_attachments_authorized(db, &attachment.id, session_user_id_maybe)?)?;
       attachments.insert(
         attachment.id.clone(),
         Value::Array(nested_attachments.into_iter().map(Value::from).collect::<Vec<_>>()),
       );
     }
-    let item_attachments = attachments_to_api_json(child_attachments)?;
+    let item_attachments = attachments_to_api_json(db, child_attachments)?;
     attachments
       .insert(child.id.clone(), Value::Array(item_attachments.into_iter().map(Value::from).collect::<Vec<_>>()));
   }
@@ -875,14 +888,14 @@ fn build_item_attachment_snapshot_authorized(
   item_id: &Uid,
   session_user_id_maybe: &Option<String>,
 ) -> InfuResult<Vec<serde_json::Map<String, serde_json::Value>>> {
-  attachments_to_api_json(get_attachments_authorized(db, item_id, session_user_id_maybe)?)
+  attachments_to_api_json(db, get_attachments_authorized(db, item_id, session_user_id_maybe)?)
 }
 
 fn build_item_attachment_snapshot(
   db: &MutexGuard<'_, Db>,
   item_id: &Uid,
 ) -> InfuResult<Vec<serde_json::Map<String, serde_json::Value>>> {
-  attachments_to_api_json(db.item.get_attachments(item_id)?)
+  attachments_to_api_json(db, db.item.get_attachments(item_id)?)
 }
 
 fn build_child_upsert_delta(db: &MutexGuard<'_, Db>, child: &Item) -> InfuResult<ContainerSyncDelta> {

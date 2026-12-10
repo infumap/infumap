@@ -36,6 +36,7 @@ use super::super::flush_container_sync_changes;
 use super::super::item_ops::write_item_update;
 use super::inputs::{DEFAULT_INPUT_TOKEN_BUDGET, ResolvedReference, input_text, resolve_references};
 use super::recipe::effective_recipe;
+use super::stale::{StalenessWatch, ran_with, recipe_stamp};
 use crate::ai::search_eligibility::is_in_trash;
 use crate::config::{CONFIG_WORK_ITEM_CONCURRENCY, CONFIG_WORK_ITEM_INPUT_TOKENS};
 use crate::query_configuration::ChatModelSelection;
@@ -130,6 +131,7 @@ enum Answer {
 struct Attempt {
   answer: Result<Answer, String>,
   ran_with: Vec<WorkRead>,
+  recipe: Option<String>,
   model: Option<ChatModelSelection>,
   request: Option<Value>,
   reply: Option<Value>,
@@ -137,7 +139,7 @@ struct Attempt {
 
 impl Attempt {
   fn failed(error: String, ran_with: Vec<WorkRead>) -> Self {
-    Attempt { answer: Err(error), ran_with, model: None, request: None, reply: None }
+    Attempt { answer: Err(error), ran_with, recipe: None, model: None, request: None, reply: None }
   }
 }
 
@@ -212,7 +214,14 @@ impl WorkRunner {
           }
           let run = match &work.run {
             Some(run) => WorkRun { status: WorkStatus::Queued, error: None, ..run.clone() },
-            None => WorkRun { status: WorkStatus::Queued, result: None, error: None, ran_at: None, ran_with: None },
+            None => WorkRun {
+              status: WorkStatus::Queued,
+              result: None,
+              error: None,
+              ran_at: None,
+              ran_with: None,
+              recipe: None,
+            },
           };
           let mut item = item.clone();
           item.work.as_mut()?.run = Some(run);
@@ -330,6 +339,7 @@ impl WorkRunner {
       Err(error) => format!("failed: {error}"),
     };
     let ran_with = attempt.ran_with.clone();
+    let recipe = attempt.recipe.clone();
     let answer = attempt.answer;
     let written = self
       .write_item(id, |item| {
@@ -347,7 +357,7 @@ impl WorkRunner {
               Answer::Result(result) => (WorkStatus::Done, Some(result)),
               Answer::Irrelevant => (WorkStatus::Irrelevant, None),
             };
-            WorkRun { status, result, error: None, ran_at: Some(finished_at), ran_with: Some(ran_with) }
+            WorkRun { status, result, error: None, ran_at: Some(finished_at), ran_with: Some(ran_with), recipe }
           }
           // The answer shown, and what it ran with, are still the last good run's.
           Err(error) => WorkRun { status: WorkStatus::Failed, error: Some(error), ..run.clone() },
@@ -414,7 +424,14 @@ impl WorkRunner {
       Ok(reply) => (answer_from_reply(&prepared.shape, &reply.text, &reply.tool_calls), Some(reply.raw)),
       Err(error) => (Err(error), None),
     };
-    Attempt { answer, ran_with, model: Some(selection), request: outcome.request, reply }
+    Attempt {
+      answer,
+      ran_with,
+      recipe: Some(prepared.recipe_stamp),
+      model: Some(selection),
+      request: outcome.request,
+      reply,
+    }
   }
 
   /// Changes a work item's run fields through `change`, which returns None to leave them. Returns whether it wrote.
@@ -439,6 +456,8 @@ impl WorkRunner {
     let Some(item) = change(&old_item) else {
       return false;
     };
+    // A new answer makes stale the work items near it that read it.
+    let staleness = StalenessWatch::before(&db, &old_item, &item);
     let mut deltas_by_container = HashMap::new();
     let follow_up = match write_item_update(&mut db, &old_item, &item, &mut deltas_by_container).await {
       Ok(follow_up) => follow_up,
@@ -448,6 +467,7 @@ impl WorkRunner {
       }
     };
     flush_container_sync_changes(&mut db, &item.owner_id, deltas_by_container, HashSet::new());
+    staleness.send_changes(&mut db);
     drop(db);
     follow_up.queue();
     true
@@ -517,6 +537,7 @@ struct Prepared {
   profiles: Option<crate::query_configuration::QueryProfileCollection>,
   resolved: Vec<ResolvedReference>,
   ran_with: Vec<WorkRead>,
+  recipe_stamp: String,
 }
 
 fn prepare(db: &Db, id: &Uid) -> Result<Prepared, String> {
@@ -528,6 +549,7 @@ fn prepare(db: &Db, id: &Uid) -> Result<Prepared, String> {
   if let Some(broken) = &recipe.broken {
     return Err(broken.message());
   }
+  let recipe_stamp = recipe_stamp(&recipe);
   let instruction = recipe
     .instruction
     .map(|instruction| instruction.value.trim().to_owned())
@@ -546,14 +568,9 @@ fn prepare(db: &Db, id: &Uid) -> Result<Prepared, String> {
   if let Some(reference) = resolved.iter().find(|reference| reference.error.is_some()) {
     return Err(format!("Input {}: {}", reference.reference.to_json(), reference.error.as_deref().unwrap_or_default()));
   }
-  // As each item was when read. An edit made during the run makes the answer stale straight away.
-  let ran_with = recipe
-    .chain
-    .iter()
-    .chain(resolved.iter().flat_map(|reference| reference.items.iter().map(|item| &item.id)))
-    .filter_map(|id| db.item.get(id).ok())
-    .map(|item| WorkRead { id: item.id.clone(), last_modified_date: item.last_modified_date })
-    .collect();
+  // As each input was when read. An edit made during the run makes the answer stale straight away. The archetypes
+  // are covered by the recipe stamp, not listed here.
+  let ran_with = ran_with(db, &access, &work_item.id, &resolved);
   Ok(Prepared {
     owner_id: work_item.owner_id.clone(),
     instruction,
@@ -562,6 +579,7 @@ fn prepare(db: &Db, id: &Uid) -> Result<Prepared, String> {
     profiles: db.user.get(&work_item.owner_id).and_then(|user| user.query_profiles.clone()),
     resolved,
     ran_with,
+    recipe_stamp,
   })
 }
 

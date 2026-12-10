@@ -22,6 +22,7 @@ mod fill;
 mod inputs;
 mod recipe;
 mod runner;
+mod stale;
 
 use std::sync::Arc;
 
@@ -45,6 +46,7 @@ pub(super) use runner::delete_last_run_log;
 pub(super) use runner::runner;
 use runner::{WorkRunner, input_token_budget};
 pub(crate) use runner::{start_work_item_runner, work_item_settings};
+pub(super) use stale::{StalenessWatch, is_stale};
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -273,6 +275,9 @@ pub(super) async fn handle_check_work_item_archetype(
 struct WorkItemsRequest {
   ids: Option<Vec<Uid>>,
   container_id: Option<Uid>,
+  /// With `containerId`, for run-work-items: the stale work items under it, in place of those never run.
+  #[serde(default)]
+  stale: bool,
 }
 
 #[derive(Serialize)]
@@ -298,14 +303,17 @@ fn work_items_under<'a>(db: &'a Db, access: &Access, container: &'a Item, found:
 }
 
 /// The ids a request names: each of `ids`, which must be the user's work items, or each work item under
-/// `containerId` that `under` picks.
+/// `containerId` that `under` picks, given whether the request asks for stale ones.
 async fn requested_work_items(
   db: &Arc<tokio::sync::Mutex<Db>>,
   user_id: &Uid,
   json_data: &str,
-  under: impl Fn(&Item) -> bool,
+  under: impl Fn(&Db, &Item, bool) -> bool,
 ) -> InfuResult<Vec<Uid>> {
   let request: WorkItemsRequest = serde_json::from_str(json_data)?;
+  if request.stale && request.container_id.is_none() {
+    return Err("'stale' picks from the work items under a 'containerId'.".into());
+  }
   let db = db.lock().await;
   let own = |id: &Uid| db.item.get(id).ok().filter(|item| &item.owner_id == user_id);
   match (request.ids, request.container_id) {
@@ -324,14 +332,14 @@ async fn requested_work_items(
       let access = Access { user_id, scope: None, granted: None };
       let mut found = Vec::new();
       work_items_under(&db, &access, container, &mut found)?;
-      Ok(found.into_iter().filter(|item| under(item)).map(|item| item.id.clone()).collect())
+      Ok(found.into_iter().filter(|item| under(&db, item, request.stale)).map(|item| item.id.clone()).collect())
     }
     _ => Err("Name the work items with either 'ids' or 'containerId'.".into()),
   }
 }
 
-/// Queues work items: those named, or every work item under a container that has never run. One already queued or
-/// running is left as it is. Returns how many were queued.
+/// Queues work items: those named, or every work item under a container that has never run, or with `stale`, every one
+/// under it whose answer is out of date. One already queued or running is left as it is. Returns how many were queued.
 pub(super) async fn handle_run_work_items(
   db: &Arc<tokio::sync::Mutex<Db>>,
   runner: &WorkRunner,
@@ -339,8 +347,10 @@ pub(super) async fn handle_run_work_items(
   session_maybe: &Option<Session>,
 ) -> InfuResult<Option<String>> {
   let session = session_maybe.as_ref().ok_or("Session is required to run work items.")?;
-  let unrun = |item: &Item| item.work.as_ref().is_some_and(|work| work.run.is_none());
-  let ids = requested_work_items(db, &session.user_id, json_data, unrun).await?;
+  let picked = |db: &Db, item: &Item, stale: bool| {
+    if stale { is_stale(db, item) } else { item.work.as_ref().is_some_and(|work| work.run.is_none()) }
+  };
+  let ids = requested_work_items(db, &session.user_id, json_data, picked).await?;
   let count = runner.enqueue(&ids).await;
   Ok(Some(serde_json::to_string(&CountResponse { count })?))
 }
@@ -353,7 +363,7 @@ pub(super) async fn handle_cancel_work_items(
   session_maybe: &Option<Session>,
 ) -> InfuResult<Option<String>> {
   let session = session_maybe.as_ref().ok_or("Session is required to cancel work items.")?;
-  let ids = requested_work_items(db, &session.user_id, json_data, |_| true).await?;
+  let ids = requested_work_items(db, &session.user_id, json_data, |_, _, _| true).await?;
   let count = runner.cancel(&ids).await;
   Ok(Some(serde_json::to_string(&CountResponse { count })?))
 }
@@ -364,5 +374,7 @@ mod detach_tests;
 mod fill_tests;
 #[cfg(test)]
 mod run_tests;
+#[cfg(test)]
+mod stale_tests;
 #[cfg(test)]
 mod tests;

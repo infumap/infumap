@@ -1629,10 +1629,11 @@ export const server = {
   },
 
   /**
-   * Queues work items to run: those named, or every never-run one under a container. The server leaves one already
-   * queued or running as it is. Progress arrives through container sync. Returns how many were queued.
+   * Queues work items to run: those named, or every never-run one under a container, or with `stale`, every one under
+   * it whose answer is out of date. The server leaves one already queued or running as it is. Progress arrives through
+   * container sync. Returns how many were queued.
    */
-  runWorkItems: async (request: { ids: Array<Uid> } | { containerId: Uid }): Promise<{ count: number }> => {
+  runWorkItems: async (request: { ids: Array<Uid> } | { containerId: Uid, stale?: boolean }): Promise<{ count: number }> => {
     return constructCommandPromise(null, COMMAND_RUN_WORK_ITEMS, request, null);
   },
 

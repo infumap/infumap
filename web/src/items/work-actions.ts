@@ -53,6 +53,45 @@ export async function fillFromWorkItem(store: StoreContextModel, work: WorkItem)
 }
 
 /**
+ * The container a work item is in, as "Run stale" takes it: a table cell's table, an attachment's holder's container,
+ * otherwise its parent. Null when that isn't loaded here or isn't a container.
+ */
+function workItemContainer(work: WorkItem): { id: string, isTable: boolean } | null {
+  let parent = itemState.get(work.parentId);
+  if (parent != null && work.relationshipToParent == RelationshipToParent.Attachment) {
+    parent = itemState.get(parent.parentId);
+  }
+  if (parent == null || !isContainer(parent)) { return null; }
+  return { id: parent.id, isTable: isTable(parent) };
+}
+
+/** What "Run stale" from this work item would run, as its button names it, or null where there's no container. */
+export function workItemRunStaleLabel(work: WorkItem): string | null {
+  const container = workItemContainer(work);
+  if (container == null) { return null; }
+  return `Run every out-of-date work item in this ${container.isTable ? "table" : "page"}`;
+}
+
+/**
+ * Queues every out-of-date work item under the container this one is in, and says how many. Their new states arrive
+ * through container sync, asked for at once.
+ */
+export async function runStaleWorkItems(store: StoreContextModel, work: WorkItem): Promise<void> {
+  const container = workItemContainer(work);
+  if (container == null) { return; }
+  try {
+    const { count } = await server.runWorkItems({ containerId: container.id, stale: true });
+    requestContainerSyncSoon(store);
+    showWorkItemMessage(store,
+      count == 0 ? "Nothing out of date to run." : `Queued ${count} work item${count == 1 ? "" : "s"}.`,
+      TransientMessageType.Info);
+  } catch (e) {
+    console.error("Could not run out-of-date work items:", e);
+    showWorkItemMessage(store, "Could not run the out-of-date work items.", TransientMessageType.Error);
+  }
+}
+
+/**
  * Whether a work item's answer can replace it, as far as the client knows: it has one, and isn't being run. The
  * server also refuses an archetype others inherit from, and says so.
  */

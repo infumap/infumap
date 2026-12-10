@@ -30,7 +30,9 @@ import { toolbarInfoDividerRightPx } from "../toolbarDividers";
 import { ToolbarPopupType } from "../../../store/StoreProvider_Overlay";
 import { ClickState } from "../../../input/state";
 import { openWorkItemEditor, WORK_ITEM_EDIT_BUTTON_ID } from "../workItemPopupSize";
-import { detachWorkItemResult, workItemCanDetachResult } from "../../../items/work-actions";
+import {
+  detachWorkItemResult, runStaleWorkItems, workItemCanDetachResult, workItemRunStaleLabel,
+} from "../../../items/work-actions";
 
 
 /** Run or stop the focused work item, and its state: why it failed, if it did. */
@@ -92,6 +94,13 @@ export const Toolbar_Work: Component = () => {
               <InfuIconButton icon="bi-stop-fill" highlighted={false} clickHandler={stop} title="Stop" />
             </Show>
           </div>
+          <Show when={workItem().workStale && !pending() && workItemRunStaleLabel(workItem())}>
+            {label =>
+              <div class="inline-block mr-[4px] align-middle">
+                <InfuIconButton icon="bi-arrow-repeat" highlighted={false}
+                  clickHandler={() => void runStaleWorkItems(store, workItem())} title={label()} />
+              </div>}
+          </Show>
           <Show when={workItemCanDetachResult(workItem())}>
             <div class="inline-block mr-[4px] align-middle">
               <InfuIconButton icon="bi-clipboard-check" highlighted={false}

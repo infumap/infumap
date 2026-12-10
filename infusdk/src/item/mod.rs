@@ -4389,7 +4389,8 @@ mod tests {
         result: Some(WorkResult::List(vec!["Why?".to_owned()])),
         error: None,
         ran_at: Some(1_700_000_000),
-        ran_with: Some(vec![WorkRead { id: new_uid(), last_modified_date: 1_699_999_999 }]),
+        ran_with: Some(vec![WorkRead { id: new_uid(), stamp: Some("0123456789abcdef".to_owned()) }]),
+        recipe: Some("fedcba9876543210".to_owned()),
       }),
     });
     let map = to_json(&item).unwrap();
@@ -4439,8 +4440,14 @@ mod tests {
     use work::*;
     let old = work_item();
     let mut new = old.clone();
-    new.work.as_mut().unwrap().run =
-      Some(WorkRun { status: WorkStatus::Queued, result: None, error: None, ran_at: None, ran_with: None });
+    new.work.as_mut().unwrap().run = Some(WorkRun {
+      status: WorkStatus::Queued,
+      result: None,
+      error: None,
+      ran_at: None,
+      ran_with: None,
+      recipe: None,
+    });
     assert_ne!(old.hash(), new.hash());
   }
 

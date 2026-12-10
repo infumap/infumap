@@ -39,7 +39,14 @@ fn instruction(text: &str) -> WorkFields {
 
 fn answered(answer: WorkResult) -> WorkFields {
   WorkFields {
-    run: Some(WorkRun { status: WorkStatus::Done, result: Some(answer), error: None, ran_at: Some(1), ran_with: None }),
+    run: Some(WorkRun {
+      status: WorkStatus::Done,
+      result: Some(answer),
+      error: None,
+      ran_at: Some(1),
+      ran_with: None,
+      recipe: None,
+    }),
     ..WorkFields::default()
   }
 }

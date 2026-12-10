@@ -198,12 +198,18 @@ pub enum WorkResult {
   List(Vec<String>),
 }
 
-/// An item a run read, as it was then. A work item is stale once one of these is newer, or gone.
+/// An input a run read, as it was then. A work item is stale once one of these reads differently, or is gone.
+///
+/// The stamp is a hash of what the item's text is made of, not its lastModifiedDate: a client edit doesn't change
+/// that date, so a note edited after the run would look unchanged.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
+// Not deny_unknown_fields: runs recorded before stamps carry a lastModifiedDate, which is ignored.
+#[serde(rename_all = "camelCase")]
 pub struct WorkRead {
   pub id: Uid,
-  pub last_modified_date: i64,
+  /// Absent in runs recorded before stamps. Such a read only counts as changed when the item is gone.
+  #[serde(default, skip_serializing_if = "Option::is_none")]
+  pub stamp: Option<String>,
 }
 
 /// What the server records about running a work item. No `workRun` means it has never been queued.
@@ -221,9 +227,15 @@ pub struct WorkRun {
   /// When the answer shown was produced.
   #[serde(default, skip_serializing_if = "Option::is_none")]
   pub ran_at: Option<i64>,
-  /// What the run that produced the answer shown read: the archetype chain and the inputs.
+  /// The inputs the run that produced the answer shown read, in the order read.
   #[serde(default, skip_serializing_if = "Option::is_none")]
   pub ran_with: Option<Vec<WorkRead>>,
+  /// A hash of the effective recipe that run used: instruction, shape, inputs and model, wherever in the archetype
+  /// chain each came from. Comparing it, rather than the archetypes' dates, means an archetype getting a new answer
+  /// of its own doesn't make every work item that inherits from it stale, and an edit to a field a work item
+  /// overrides doesn't either.
+  #[serde(default, skip_serializing_if = "Option::is_none")]
+  pub recipe: Option<String>,
 }
 
 impl WorkRun {
