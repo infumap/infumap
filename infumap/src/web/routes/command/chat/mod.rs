@@ -241,6 +241,7 @@ mod scope_attachments;
 mod search_results;
 mod transcript;
 mod update;
+pub(crate) use add::web_download_url_from_config;
 use backend::{ChatAdapter, ChatEndpoint, ChatReasoning, OPENROUTER_APP_TITLE, chat_backends, resolve_chat_endpoint};
 pub(crate) use backend::{chat_providers_from_config, validate_chat_backend_config};
 use configuration::TurnSettings;
@@ -454,6 +455,8 @@ struct InfumapData {
   made: Mutex<HashMap<String, Vec<Uid>>>,
   /// Where a writing run stores the text of the text items it adds. Given once the run is prepared.
   object_store: Option<Arc<object::ObjectStore>>,
+  /// The download service text items' "fromUrl" goes through (`web_download_url`), for a writing run, if set up.
+  downloader: Option<add::Downloader>,
 }
 
 impl InfumapData {
@@ -3499,6 +3502,9 @@ fn chat_system_prompt(
     parts.push(WRITE_SYSTEM_PROMPT.trim_end());
     parts.push(WRITE_WHERE);
     parts.push(add::SYSTEM_PROMPT.trim_end());
+    if infumap_data.is_some_and(|data| data.downloader.is_some()) {
+      parts.push(add::DOWNLOAD_SYSTEM_PROMPT.trim_end());
+    }
     parts.push(update::SYSTEM_PROMPT.trim_end());
   }
   if has_plugin_tools {
@@ -3831,6 +3837,7 @@ fn infumap_tool_specs() -> Vec<OpenAiToolSpec> {
 fn chat_tool_specs(
   uses_infumap_data: bool,
   uses_infumap_write: bool,
+  downloads: bool,
   mcp_tools: &[mcp::MappedMcpTool],
 ) -> Vec<OpenAiToolSpec> {
   let mut tools = Vec::new();
@@ -3847,7 +3854,7 @@ fn chat_tool_specs(
           fields, not its target's."
       });
     }
-    tools.extend([add::tool_spec(), update::tool_spec()]);
+    tools.extend([add::tool_spec(downloads), update::tool_spec()]);
   }
   for tool in mcp_tools {
     tools.push(OpenAiToolSpec {
@@ -3963,7 +3970,11 @@ async fn execute_chat_tool_call_with_progress(
   {
     arguments.extend(target.argument_overrides.clone());
   }
-  if approval_required.contains(&tool_call.function.name) {
+  // A download asks for a page at an address the model chose, with the user's items in its context: like an external
+  // tool server's call, which needs approval when private sources are enabled (`server_requires_approval`), and a
+  // writing chat always has them.
+  let downloads = tool_call.function.name == add::TOOL_NAME && add::downloads(&arguments);
+  if approval_required.contains(&tool_call.function.name) || downloads {
     let (query, url) = web_tool_approval_prompt(&tool_call.function.name, &arguments);
     let source = name_map.get(&tool_call.function.name).map_or("Infumap", |target| target.server_id.as_str());
     // A write call is planned without writing, so the user approves what it would do rather than its arguments.
@@ -4240,7 +4251,15 @@ async fn prepare_chat_resources(
       (Some(scope), None) => collection_listing(db, &session.user_id, scope).await,
       _ => None,
     };
-    Some(InfumapData { scope, collection_listing, write: request.uses_infumap_write(), ..Default::default() })
+    let write = request.uses_infumap_write();
+    let downloader = match write {
+      true => add::Downloader::from_config(config).unwrap_or_else(|e| {
+        warn!("Downloads into text items are unavailable: {e}");
+        None
+      }),
+      false => None,
+    };
+    Some(InfumapData { scope, collection_listing, write, downloader, ..Default::default() })
   } else {
     None
   };
@@ -4259,7 +4278,8 @@ async fn prepare_chat_resources(
         name_map.retain(|name, _| read_only_names.contains(name.as_str()));
       }
       configure_web_search_tools(request.settings.mode, &mut mcp_tools, &mut name_map);
-      (chat_tool_specs(infumap_data.is_some(), writes, &mcp_tools), name_map)
+      let downloads = infumap_data.as_ref().is_some_and(|data| data.downloader.is_some());
+      (chat_tool_specs(infumap_data.is_some(), writes, downloads, &mcp_tools), name_map)
     }
   };
   // The live-chat path also protects retained attachments and skill snapshots. Earlier Infumap retrieval
@@ -4427,8 +4447,9 @@ async fn execute_chat_tool_call(
       };
       let object_store = infumap_data.object_store.as_ref();
       let granted = infumap_data.granted();
+      let downloader = infumap_data.downloader.as_ref();
       let (result, pages) =
-        add::run(db, object_store, &session.user_id, infumap_data.scope(), &granted, &arguments).await;
+        add::run(db, object_store, downloader, &session.user_id, infumap_data.scope(), &granted, &arguments).await;
       infumap_data.made_pages(&tool_call.id, pages);
       Ok(result)
     }
@@ -5935,6 +5956,20 @@ mod tests {
     scoped.write = true;
     let prompt = chat_system_prompt(&db, None, Some(&scoped), false, ChatRunMode::Chat);
     assert!(prompt.contains(&shared), "{prompt}");
+    // "fromUrl" is explained only where a download service is set up.
+    assert!(!prompt.contains("#### Downloading text items"), "{prompt}");
+    let config = config::Config::builder()
+      .add_source(config::File::from_str(
+        "web_download_url = \"http://127.0.0.1:8791/download\"",
+        config::FileFormat::Toml,
+      ))
+      .build()
+      .unwrap();
+    scoped.downloader = add::Downloader::from_config(&config).unwrap();
+    let prompt = chat_system_prompt(&db, None, Some(&scoped), false, ChatRunMode::Chat);
+    assert!(prompt.contains("\n\n#### Downloading text items\n\nA text item can take \"fromUrl\""), "{prompt}");
+    assert!(add::tool_spec(true).function.description.contains("notAdded"));
+    assert!(!add::tool_spec(false).function.description.contains("fromUrl"));
   }
 
   #[tokio::test]

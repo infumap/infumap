@@ -28,7 +28,7 @@ use infusdk::util::geometry::{GRID_SIZE, Vector};
 use infusdk::util::uid::Uid;
 use serde_json::{Value, json};
 
-use super::spec::{AddCall, Addition, ColumnSpec, Destination, Place, Problem, ProblemCode, Spec, SpecKind};
+use super::spec::{AddCall, Addition, ColumnSpec, Destination, Place, Problem, ProblemCode, Spec, SpecKind, TextSpec};
 use crate::ai::search_eligibility::is_in_trash;
 use crate::storage::db::Db;
 use crate::util::ordering::{compare_orderings, new_ordering, new_ordering_within};
@@ -75,10 +75,23 @@ pub struct AddPlan {
   /// will be. Written after `items`, which has the composite.
   pub moved: Vec<(Item, Item)>,
   pub created: Vec<Created>,
+  /// Text items whose download failed, which aren't added, nor anything in them or attached to them.
+  pub not_added: Vec<NotAdded>,
   pub warnings: Vec<String>,
   /// What was added where, in a line: "Added 3 items to [Trip](infumap://…)."
   pub summary: String,
 }
+
+/// An item of the call left out, at its path in the call, and why.
+#[derive(Debug)]
+pub struct NotAdded {
+  pub path: String,
+  pub reason: String,
+}
+
+/// How much of a downloaded text item's text its result entry gives: enough for a title or a date line, so the model
+/// can check what it got and name it, without reading the whole of it into the chat.
+const DOWNLOAD_START_CHARS: usize = 300;
 
 /// An item the call creates, as the result lists it. Placeholders for empty cells aren't listed.
 #[derive(Debug)]
@@ -90,6 +103,10 @@ pub struct Created {
   pub in_id: Uid,
   /// "@x,y w×h", as reads give it, for an item on a spatial page.
   pub geometry: Option<String>,
+  /// For a text item downloaded from "fromUrl": where its text came from, after redirects if known.
+  pub source: Option<String>,
+  /// For a text item once downloaded: the start of its text.
+  pub start: Option<String>,
 }
 
 impl AddPlan {
@@ -107,10 +124,20 @@ impl AddPlan {
         if let Some(geometry) = &created.geometry {
           entry["geometry"] = Value::String(geometry.clone());
         }
+        if let Some(source) = &created.source {
+          entry["source"] = Value::String(source.clone());
+        }
+        if let Some(start) = &created.start {
+          entry["start"] = Value::String(start.clone());
+        }
         entry
       })
       .collect::<Vec<_>>();
     let mut result = json!({ "summary": self.summary, "created": created });
+    if !self.not_added.is_empty() {
+      result["notAdded"] =
+        self.not_added.iter().map(|not_added| json!({ "path": not_added.path, "reason": not_added.reason })).collect();
+    }
     if !self.warnings.is_empty() {
       result["warnings"] = json!(self.warnings);
     }
@@ -152,6 +179,7 @@ pub fn plan(db: &Db, grant: &Grant, call: &AddCall) -> Result<AddPlan, Vec<Probl
     replaced: Vec::new(),
     moved: Vec::new(),
     created: Vec::new(),
+    not_added: Vec::new(),
     warnings: Vec::new(),
     given: HashMap::new(),
     slots: HashMap::new(),
@@ -165,14 +193,33 @@ pub fn plan(db: &Db, grant: &Grant, call: &AddCall) -> Result<AddPlan, Vec<Probl
     return Err(planner.problems);
   }
   planner.place_on_spatial_pages();
+  let mut summary = planner.summary();
+  if !planner.not_added.is_empty() {
+    let count = planner.not_added.len();
+    summary.push_str(&format!(
+      " {count} text item{} not added: {} download failed, as notAdded says.",
+      if count == 1 { "" } else { "s" },
+      if count == 1 { "its" } else { "their" }
+    ));
+  }
   Ok(AddPlan {
-    summary: planner.summary(),
+    summary,
     items: planner.items,
     replaced: planner.replaced,
     moved: planner.moved,
     created: planner.created,
+    not_added: planner.not_added,
     warnings: planner.warnings,
   })
+}
+
+/// The first `DOWNLOAD_START_CHARS` characters of a text, marked where it is cut.
+fn text_start(text: &str) -> String {
+  let text = text.trim_start();
+  match text.char_indices().nth(DOWNLOAD_START_CHARS) {
+    Some((end, _)) => format!("{}…", &text[..end]),
+    None => text.to_owned(),
+  }
 }
 
 fn problem(code: ProblemCode, path: &str, message: impl Into<String>) -> Problem {
@@ -243,6 +290,7 @@ struct Planner<'a, 'g> {
   replaced: Vec<Uid>,
   moved: Vec<(Item, Item)>,
   created: Vec<Created>,
+  not_added: Vec<NotAdded>,
   warnings: Vec<String>,
   /// Orderings given out to children of existing containers, so a later addition to the same container places its
   /// items among them.
@@ -265,7 +313,25 @@ impl<'a> Planner<'a, '_> {
     self.problem(ProblemCode::InvalidInput, path, message);
   }
 
+  /// Whether a spec is a text item whose download failed, which is then left out and reported. Nothing in it or
+  /// attached to it is added either: it has nothing to be in.
+  fn skip_failed(&mut self, spec: &Spec) -> bool {
+    let Some(reason) = spec.failed_download() else {
+      return false;
+    };
+    self.not_added.push(NotAdded { path: spec.path.clone(), reason: format!("Not added: {reason}.") });
+    true
+  }
+
   fn addition(&mut self, addition: &Addition) {
+    // With every item's download failed there is nothing to add, so nothing is made for them, such as the composite
+    // items below an item go in.
+    if !addition.items.is_empty() && addition.items.iter().all(|spec| spec.failed_download().is_some()) {
+      for spec in &addition.items {
+        self.skip_failed(spec);
+      }
+      return;
+    }
     let (problems, created) = (self.problems.len(), self.created.len());
     let (id, went) = match &addition.at {
       Destination::Into { container, place } => {
@@ -291,6 +357,9 @@ impl<'a> Planner<'a, '_> {
       return;
     };
     let (link, count) = (item_link(destination), self.created.len() - created);
+    if count == 0 {
+      return;
+    }
     match self.added.iter_mut().find(|(known, known_went, _)| *known == link && *known_went == went) {
       Some((_, _, total)) => *total += count,
       None => self.added.push((link, went, count)),
@@ -300,6 +369,7 @@ impl<'a> Planner<'a, '_> {
   fn summary(&self) -> String {
     let items = |count: usize| format!("{count} item{}", if count == 1 { "" } else { "s" });
     match self.added.as_slice() {
+      [] => "Nothing was added.".to_owned(),
       [(link, Went::Into, count)] => format!("Added {} to {link}.", items(*count)),
       [(link, Went::Attached, count)] => format!("Attached {} to {link}.", items(*count)),
       [(link, Went::Below, count)] => format!("Added {} below {link}.", items(*count)),
@@ -769,8 +839,17 @@ impl<'a> Planner<'a, '_> {
     });
     let mut slots = self.slots.remove(&item.id).unwrap_or_else(|| self.existing_slots(item));
     let index_path = format!("{}.at.index", addition.path);
+    // A row's slots are its columns, so a failed item leaves its column empty. Elsewhere attachments leave no gaps,
+    // so the items after it take its place.
+    let mut skipped = 0;
     for (offset, spec) in addition.items.iter().enumerate() {
-      let slot = index.map(|index| index + offset);
+      if self.skip_failed(spec) {
+        if table.is_none() {
+          skipped += 1;
+        }
+        continue;
+      }
+      let slot = index.map(|index| index + offset - skipped);
       let ordering = match (table, slot) {
         (Some(table), None) => {
           self.invalid(
@@ -912,6 +991,10 @@ impl<'a> Planner<'a, '_> {
   }
 
   fn build(&mut self, spec: &Spec, at: At) {
+    if self.skip_failed(spec) {
+      return;
+    }
+    let row = at.holder == Holder::TableRows;
     let position = match at.holder {
       Holder::Spatial => Vector { x: gr(spec.x.unwrap_or(0.0)), y: gr(spec.y.unwrap_or(0.0)) },
       _ => Vector { x: 0, y: 0 },
@@ -1079,12 +1162,21 @@ impl<'a> Planner<'a, '_> {
     }
     let id = item.id.clone();
     let composite_width_gr = item.spatial_width_gr;
+    let (source, start) = match &spec.kind {
+      SpecKind::Text(TextSpec { from_url: Some(from_url), final_url, text, .. }) => {
+        let start = (!text.is_empty()).then(|| text_start(text));
+        (Some(final_url.clone().unwrap_or_else(|| from_url.clone())), start)
+      }
+      _ => (None, None),
+    };
     self.created.push(Created {
       path: spec.path.clone(),
       item_id: id.clone(),
       item_type: item.item_type,
       in_id: parent_id.clone(),
       geometry: None,
+      source,
+      start,
     });
     self.items.push(item);
 
@@ -1111,10 +1203,22 @@ impl<'a> Planner<'a, '_> {
       _ => {}
     }
     let mut ordering: Option<Vec<u8>> = None;
-    for attachment in &spec.attachments {
+    for (index, attachment) in spec.attachments.iter().enumerate() {
       let next = new_ordering_within(ordering.as_ref(), None);
       ordering = Some(next.clone());
       match attachment {
+        // A failed cell of a row is left empty, so the cells after it stay in their columns. With none after it,
+        // there is nothing to keep in place, and an empty cell at the end would only show as a hatched box.
+        Some(attachment) if row && self.skip_failed(attachment) => {
+          let later = spec.attachments[index + 1..]
+            .iter()
+            .any(|later| later.as_ref().is_none_or(|later| later.failed_download().is_none()));
+          if later {
+            let mut placeholder = Item::new_placeholder(&id, next);
+            placeholder.owner_id = self.grant.user_id.to_owned();
+            self.items.push(placeholder);
+          }
+        }
         Some(attachment) => self.build(
           attachment,
           At {

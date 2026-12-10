@@ -16,7 +16,7 @@
 
 //! An `infumap_add` call planned and written under one database lock, with the container sync deltas the add-item
 //! command records, so open views pick up the new items. A call with text items stores their text first, as the
-//! add-item command does, without the lock.
+//! add-item command does, without the lock, and downloads the text of those given "fromUrl" before that.
 
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
@@ -28,6 +28,7 @@ use log::warn;
 use tokio::sync::{Mutex, MutexGuard};
 use tokio::task::JoinSet;
 
+use super::download::{Downloader, download_all};
 use super::plan::{AddPlan, Grant, plan};
 use super::spec::{AddCall, Problem, ProblemCode};
 use crate::ai::fragment_indexing::enqueue_item_search_index_removal;
@@ -89,26 +90,27 @@ pub enum Failed {
   PartWay(InfuError),
 }
 
-/// Writes a call as `execute` does, storing its text items' text first.
+/// Writes a call as `execute` does, downloading and storing its text items' text first.
 ///
-/// The text is stored without the database lock, as the add-item command stores data, since object storage can be
-/// slow. So the call is planned first, to answer one with problems without storing anything, then planned again under
-/// the lock that writes it; the text items keep the ids their specs were given, which their objects are stored under.
-/// If what changed in between gives the second plan problems, or writing fails, the objects of text items that weren't
-/// written are deleted.
+/// The text is downloaded and stored without the database lock, as the add-item command stores data, since both can
+/// be slow. So the call is planned first, to answer one with problems without downloading or storing anything, then
+/// planned again under the lock that writes it; the text items keep the ids their specs were given, which their
+/// objects are stored under. A failed download leaves out only its item, which the second plan reports. If what
+/// changed in between gives the second plan problems, or writing fails, the objects of text items that weren't written
+/// are deleted.
 pub async fn write(
   db: &Arc<Mutex<Db>>,
   object_store: Option<&Arc<ObjectStore>>,
+  downloader: Option<&Downloader>,
   grant: &Grant<'_>,
-  call: &AddCall,
+  call: &mut AddCall,
 ) -> Result<Done, Failed> {
   let outcome = |result: InfuResult<Result<Done, Vec<Problem>>>| match result {
     Ok(Ok(done)) => Ok(done),
     Ok(Err(problems)) => Err(Failed::Problems(problems)),
     Err(e) => Err(Failed::PartWay(e)),
   };
-  let texts = call.texts();
-  if texts.is_empty() {
+  if call.texts().is_empty() {
     return outcome(execute(&mut db.lock().await, grant, call).await);
   }
   let Some(object_store) = object_store else {
@@ -118,6 +120,14 @@ pub async fn write(
       message: "Text items can't be added here.".to_owned(),
     }]));
   };
+  let downloads = !call.downloads().is_empty();
+  if downloads && downloader.is_none() {
+    return Err(Failed::Problems(vec![Problem {
+      code: ProblemCode::InvalidInput,
+      path: String::new(),
+      message: "\"fromUrl\" isn't available: no download service is set up. Give text items their \"text\".".to_owned(),
+    }]));
+  }
   let key = {
     let db = db.lock().await;
     if let Err(problems) = plan(&db, grant, call) {
@@ -128,6 +138,10 @@ pub async fn write(
       None => return Err(Failed::NotStored("The user was not found.".into())),
     }
   };
+  if let (true, Some(downloader)) = (downloads, downloader) {
+    download_all(downloader, call).await;
+  }
+  let texts = call.texts().into_iter().filter(|text| text.failed.is_none()).collect::<Vec<_>>();
   let user_id = grant.user_id.to_owned();
   let mut stored = Vec::new();
   for chunk in texts.chunks(CONCURRENT_PUTS) {
@@ -236,7 +250,12 @@ pub async fn execute(
     .map(|item| item.id.clone())
     .chain(given_attachments.into_iter().cloned())
     .collect();
-  let texts = call.texts().into_iter().map(|text| (text.id.clone(), text.text.clone())).collect();
+  let texts = call
+    .texts()
+    .into_iter()
+    .filter(|text| text.failed.is_none())
+    .map(|text| (text.id.clone(), text.text.clone()))
+    .collect();
   let data_dir = db.item.data_dir().to_owned();
   Ok(Ok(Done { plan, user_id: grant.user_id.to_owned(), data_dir, indexed, texts, follow_ups }))
 }
@@ -249,7 +268,7 @@ mod tests {
   use crate::web::routes::command::chat::grant::pages_below;
   use crate::web::routes::command::scope::test_db::TestDb;
   use crate::web::routes::command::scope::{ResolvedScope, resolve_item_scope};
-  use infusdk::item::{Item, TableColumn, TableFlags};
+  use infusdk::item::{Item, NoteFlags, TableColumn, TableFlags};
   use infusdk::util::geometry::{GRID_SIZE, Vector};
   use infusdk::web::WebApiJsonSerializable;
   use serde_json::{Value, json};
@@ -419,11 +438,21 @@ mod tests {
     db: &Arc<Mutex<Db>>,
     object_store: Option<&Arc<ObjectStore>>,
     user_id: &Uid,
-    call: &AddCall,
+    call: &mut AddCall,
+  ) -> Result<Done, Failed> {
+    write_with(db, object_store, None, user_id, call).await
+  }
+
+  async fn write_with(
+    db: &Arc<Mutex<Db>>,
+    object_store: Option<&Arc<ObjectStore>>,
+    downloader: Option<&Downloader>,
+    user_id: &Uid,
+    call: &mut AddCall,
   ) -> Result<Done, Failed> {
     let (scope, granted) = home_scope(&*db.lock().await, user_id);
     let grant = Grant { user_id, scope: Some(&scope), granted: &granted };
-    write(db, object_store, &grant, call).await
+    write(db, object_store, downloader, &grant, call).await
   }
 
   #[tokio::test]
@@ -431,14 +460,14 @@ mod tests {
     let (db, user_id, home, _, row, _, _dir) = setup().await;
     let db = Arc::new(db);
     let object_store = local_object_store(&*db.lock().await);
-    let call = parse_call(&json!({"additions": [
+    let mut call = parse_call(&json!({"additions": [
       {"at": {"into": link(&home)}, "items": [
         {"type": "text", "title": "Report.md", "text": "# Findings\n\nAll good.", "x": 2, "y": 2,
           "attachments": [{"type": "rating", "value": 3}]}]},
       {"at": {"attachTo": link(&row), "index": 1}, "items": [{"type": "text", "title": "notes.txt", "text": "plain"}]}]}))
     .unwrap();
     let texts = call.texts().into_iter().map(|text| (text.id.clone(), text.text.clone())).collect::<Vec<_>>();
-    let mut done = match write_call(&db, Some(&object_store), &user_id, &call).await {
+    let mut done = match write_call(&db, Some(&object_store), &user_id, &mut call).await {
       Ok(done) => done,
       Err(Failed::Problems(problems)) => panic!("{problems:?}"),
       Err(Failed::NotStored(e) | Failed::PartWay(e)) => panic!("{e}"),
@@ -471,11 +500,11 @@ mod tests {
     let db = Arc::new(db);
     let object_store = local_object_store(&*db.lock().await);
     // A table's rows have no position, which only the database knows this table is.
-    let call = parse_call(&json!({"additions": [{"at": {"into": link(&table)}, "items": [
+    let mut call = parse_call(&json!({"additions": [{"at": {"into": link(&table)}, "items": [
       {"type": "text", "title": "a.md", "text": "a", "x": 1, "y": 1}]}]}))
     .unwrap();
     let id = call.texts()[0].id.clone();
-    let Err(Failed::Problems(problems)) = write_call(&db, Some(&object_store), &user_id, &call).await else {
+    let Err(Failed::Problems(problems)) = write_call(&db, Some(&object_store), &user_id, &mut call).await else {
       panic!("written")
     };
     assert!(!problems.is_empty());
@@ -484,15 +513,183 @@ mod tests {
     assert!(db.lock().await.item.get(&id).is_err());
 
     // Without an object store, as when testing the tools, text items are refused and the rest isn't affected.
-    let call = parse_call(&json!({"additions": [{"at": {"into": link(&table)}, "items": [
+    let mut call = parse_call(&json!({"additions": [{"at": {"into": link(&table)}, "items": [
       {"type": "text", "title": "a.md", "text": "a"}]}]}))
     .unwrap();
-    let Err(Failed::Problems(problems)) = write_call(&db, None, &user_id, &call).await else { panic!("written") };
+    let Err(Failed::Problems(problems)) = write_call(&db, None, &user_id, &mut call).await else { panic!("written") };
     assert_eq!(problems[0].message, "Text items can't be added here.");
-    let call = parse_call(&json!({"additions": [{"at": {"into": link(&table)}, "items": [
+    let mut call = parse_call(&json!({"additions": [{"at": {"into": link(&table)}, "items": [
       {"type": "note", "text": "a"}]}]}))
     .unwrap();
-    assert!(write_call(&db, None, &user_id, &call).await.is_ok());
+    assert!(write_call(&db, None, &user_id, &mut call).await.is_ok());
+  }
+
+  fn written(result: Result<Done, Failed>) -> Done {
+    match result {
+      Ok(done) => done,
+      Err(Failed::Problems(problems)) => panic!("{problems:?}"),
+      Err(Failed::NotStored(e) | Failed::PartWay(e)) => panic!("{e}"),
+    }
+  }
+
+  /// Ordered as shown: a row's cells are its attachments in order.
+  fn attachments_in_order(db: &Db, id: &Uid) -> Vec<Item> {
+    let mut attachments = db.item.get_attachments(id).unwrap().into_iter().cloned().collect::<Vec<_>>();
+    attachments.sort_by(|a, b| crate::util::ordering::compare_orderings(&a.ordering, &b.ordering).cmp(&0));
+    attachments
+  }
+
+  #[tokio::test]
+  async fn a_failed_download_leaves_out_only_its_item() {
+    let (db, user_id, _, table, row, placeholder, _dir) = setup().await;
+    let db = Arc::new(db);
+    let object_store = local_object_store(&*db.lock().await);
+    let downloader = super::super::download::tests::downloader(super::super::download::tests::fake_service().await);
+    let download = |title: &str, path: &str| json!({"type": "text", "title": title, "fromUrl": format!("https://news.example{path}")});
+    let mut call = parse_call(&json!({"additions": [
+      {"at": {"into": link(&table)}, "items": [
+        {"type": "note", "text": "20240312_A", "attachments": [download("a.md", "/ok/a"), {"type": "rating", "value": 4}]},
+        {"type": "note", "text": "B", "attachments": [download("b.md", "/missing"), {"type": "rating", "value": 2}]},
+        {"type": "note", "text": "C", "attachments": [{"type": "rating", "value": 3}, download("e.md", "/missing")]},
+        {"type": "text", "title": "c.md", "fromUrl": "https://news.example/missing", "attachments": [{"type": "rating", "value": 1}]}]},
+      {"at": {"attachTo": link(&row), "index": 0}, "items": [download("d.md", "/missing")]}]}))
+    .unwrap();
+    let ids = call.texts().into_iter().map(|text| text.id.clone()).collect::<Vec<_>>();
+    let mut done = written(write_with(&db, Some(&object_store), Some(&downloader), &user_id, &mut call).await);
+    done.finish().await;
+
+    let result = done.plan.result_json();
+    assert_eq!(
+      result["notAdded"],
+      json!([
+        {"path": "additions[0].items[1].attachments[0]", "reason": "Not added: Failed to fetch URL: HTTP 404."},
+        {"path": "additions[0].items[2].attachments[1]", "reason": "Not added: Failed to fetch URL: HTTP 404."},
+        {"path": "additions[0].items[3]", "reason": "Not added: Failed to fetch URL: HTTP 404."},
+        {"path": "additions[1].items[0]", "reason": "Not added: Failed to fetch URL: HTTP 404."},
+      ])
+    );
+    assert!(
+      result["summary"]
+        .as_str()
+        .unwrap()
+        .ends_with(" 4 text items not added: their download failed, as notAdded says."),
+      "{result}"
+    );
+    let downloaded = result["created"]
+      .as_array()
+      .unwrap()
+      .iter()
+      .find(|created| created["path"] == "additions[0].items[0].attachments[0]")
+      .unwrap();
+    assert_eq!(downloaded["source"], "https://news.example/ok/a");
+    assert_eq!(downloaded["start"], "# a\n\nText of a.");
+
+    let db = db.lock().await;
+    let key = db.user.get(&user_id).unwrap().object_encryption_key.clone();
+    let stored = object::get(object_store.clone(), user_id.clone(), ids[0].clone(), &key).await.unwrap();
+    assert_eq!(stored, b"# a\n\nText of a.");
+    assert_eq!(db.item.get(&ids[0]).unwrap().file_size_bytes, Some(stored.len() as i64));
+    for id in &ids[1..] {
+      assert!(db.item.get(id).is_err());
+      assert!(object::get(object_store.clone(), user_id.clone(), id.clone(), &key).await.is_err(), "{id}");
+    }
+    // Row B keeps its rating in the second column, with the first left empty.
+    let rows = db.item.get_children(&table).unwrap();
+    let b = rows.iter().find(|item| item.title.as_deref() == Some("B")).unwrap();
+    let cells = attachments_in_order(&db, &b.id).into_iter().map(|item| item.item_type).collect::<Vec<_>>();
+    assert_eq!(cells, [ItemType::Placeholder, ItemType::Rating]);
+    // A failed last cell leaves no empty cell behind.
+    let c = rows.iter().find(|item| item.title.as_deref() == Some("C")).unwrap();
+    let cells = attachments_in_order(&db, &c.id).into_iter().map(|item| item.item_type).collect::<Vec<_>>();
+    assert_eq!(cells, [ItemType::Rating]);
+    // The text item that failed was a row: neither it nor its rating was added.
+    assert_eq!(rows.len(), 4);
+    // The existing row's empty cell stays empty.
+    assert!(db.item.get(&placeholder).is_ok());
+  }
+
+  #[tokio::test]
+  async fn after_a_failed_attachment_the_rest_close_the_gap() {
+    let (db, user_id, home, _, _, _, _dir) = setup().await;
+    let note = {
+      let mut db = db.lock().await;
+      let item = Item::new_note(
+        &home,
+        vec![],
+        Vector { x: 0, y: 10 * GRID_SIZE },
+        6 * GRID_SIZE,
+        RelationshipToParent::Child,
+        "Releases",
+        NoteFlags::None,
+        None,
+      );
+      let mut item = item;
+      item.owner_id = user_id.clone();
+      let id = item.id.clone();
+      db.item.add(item).await.unwrap();
+      id
+    };
+    let db = Arc::new(db);
+    let object_store = local_object_store(&*db.lock().await);
+    let downloader = super::super::download::tests::downloader(super::super::download::tests::fake_service().await);
+    let mut call = parse_call(&json!({"additions": [{"at": {"attachTo": link(&note), "index": 0}, "items": [
+      {"type": "text", "title": "x.md", "fromUrl": "https://news.example/missing"},
+      {"type": "text", "title": "y.md", "fromUrl": "https://news.example/ok/y"}]}]}))
+    .unwrap();
+    let done = written(write_with(&db, Some(&object_store), Some(&downloader), &user_id, &mut call).await);
+    assert_eq!(done.plan.not_added.len(), 1);
+    let db = db.lock().await;
+    let attachments = attachments_in_order(&db, &note);
+    assert_eq!(attachments.iter().map(|item| item.title.as_deref()).collect::<Vec<_>>(), [Some("y.md")]);
+  }
+
+  #[tokio::test]
+  async fn with_every_download_failed_nothing_is_made() {
+    let (db, user_id, home, _, _, _, _dir) = setup().await;
+    let kyoto = {
+      let mut db = db.lock().await;
+      let mut item = Item::new_note(
+        &home,
+        vec![],
+        Vector { x: 0, y: 10 * GRID_SIZE },
+        6 * GRID_SIZE,
+        RelationshipToParent::Child,
+        "Kyoto",
+        NoteFlags::None,
+        None,
+      );
+      item.owner_id = user_id.clone();
+      let id = item.id.clone();
+      db.item.add(item).await.unwrap();
+      id
+    };
+    let db = Arc::new(db);
+    let object_store = local_object_store(&*db.lock().await);
+    let downloader = super::super::download::tests::downloader(super::super::download::tests::fake_service().await);
+    let before = db.lock().await.item.get_children(&home).unwrap().len();
+    let mut call = parse_call(&json!({"additions": [{"at": {"below": link(&kyoto)}, "items": [
+      {"type": "text", "title": "x.md", "fromUrl": "https://news.example/missing"}]}]}))
+    .unwrap();
+    let done = written(write_with(&db, Some(&object_store), Some(&downloader), &user_id, &mut call).await);
+    assert_eq!(done.plan.summary, "Nothing was added. 1 text item not added: its download failed, as notAdded says.");
+    let db = db.lock().await;
+    // No composite was made for it: the note is where it was.
+    assert_eq!(db.item.get(&kyoto).unwrap().parent_id.as_ref(), Some(&home));
+    assert_eq!(db.item.get_children(&home).unwrap().len(), before);
+  }
+
+  #[tokio::test]
+  async fn without_a_download_service_from_url_is_refused() {
+    let (db, user_id, _, table, _, _, _dir) = setup().await;
+    let db = Arc::new(db);
+    let object_store = local_object_store(&*db.lock().await);
+    let mut call = parse_call(&json!({"additions": [{"at": {"into": link(&table)}, "items": [
+      {"type": "text", "title": "x.md", "fromUrl": "https://news.example/ok/x"}]}]}))
+    .unwrap();
+    let Err(Failed::Problems(problems)) = write_call(&db, Some(&object_store), &user_id, &mut call).await else {
+      panic!("written")
+    };
+    assert!(problems[0].message.starts_with("\"fromUrl\" isn't available"), "{problems:?}");
   }
 
   #[tokio::test]

@@ -48,7 +48,7 @@ pub struct AddCall {
 }
 
 impl AddCall {
-  /// The call's text items, at any depth.
+  /// The call's text items, at any depth, in the call's order.
   pub fn texts(&self) -> Vec<&TextSpec> {
     fn collect<'a>(specs: impl IntoIterator<Item = &'a Spec>, texts: &mut Vec<&'a TextSpec>) {
       for spec in specs {
@@ -65,6 +65,30 @@ impl AddCall {
     let mut texts = Vec::new();
     collect(self.additions.iter().flat_map(|addition| &addition.items), &mut texts);
     texts
+  }
+
+  /// The call's text items, at any depth, in the call's order, to be given their downloaded text.
+  pub fn texts_mut(&mut self) -> Vec<&mut TextSpec> {
+    fn collect<'a>(specs: impl IntoIterator<Item = &'a mut Spec>, texts: &mut Vec<&'a mut TextSpec>) {
+      for spec in specs {
+        match &mut spec.kind {
+          SpecKind::Text(text) => texts.push(text),
+          SpecKind::Page(PageSpec { items, .. })
+          | SpecKind::Table(TableSpec { items, .. })
+          | SpecKind::Composite { items, .. } => collect(items.iter_mut(), texts),
+          _ => {}
+        }
+        collect(spec.attachments.iter_mut().flatten(), texts);
+      }
+    }
+    let mut texts = Vec::new();
+    collect(self.additions.iter_mut().flat_map(|addition| addition.items.iter_mut()), &mut texts);
+    texts
+  }
+
+  /// The text items whose text is to be downloaded.
+  pub fn downloads(&self) -> Vec<&TextSpec> {
+    self.texts().into_iter().filter(|text| text.from_url.is_some()).collect()
   }
 }
 
@@ -158,8 +182,25 @@ pub enum SpecKind {
 pub struct TextSpec {
   pub id: Uid,
   pub title: String,
+  /// Given in the call, or, for one with `from_url`, downloaded once the call has been checked.
   pub text: String,
   pub mime_type: &'static str,
+  /// The address to download the text from ("fromUrl").
+  pub from_url: Option<String>,
+  /// Where the downloaded text came from, after redirects, as the download service reports it.
+  pub final_url: Option<String>,
+  /// Why the download failed. The item isn't added, nor anything in it or attached to it; the rest of the call is.
+  pub failed: Option<String>,
+}
+
+impl Spec {
+  /// A text item whose download failed: planning leaves it out, and reports it as not added.
+  pub fn failed_download(&self) -> Option<&str> {
+    match &self.kind {
+      SpecKind::Text(text) => text.failed.as_deref(),
+      _ => None,
+    }
+  }
 }
 
 #[derive(Debug)]
@@ -314,6 +355,23 @@ impl Parent {
       Parent::TableRows => "A table row has no position: rows show in the table's order.",
       Parent::Calendar => "A calendar page places items by \"date\", not by position.",
       _ => "x, y, w and h are only for items on a spatial page; this page shows its items in order.",
+    }
+  }
+}
+
+/// The type a text item's title gives it, by its extension. The title decides, not what a download was served as: it
+/// is the item's file name.
+fn text_mime_type(fields: &Fields, title: Option<&str>, reader: &mut Reader) -> Option<&'static str> {
+  match title.map(mime_type_from_title_extension) {
+    None => None,
+    Some(Some(mime_type)) if mime_type == "text/markdown" => Some("text/markdown"),
+    Some(Some(mime_type)) if mime_type == "text/plain" => Some("text/plain"),
+    Some(_) => {
+      reader.problem(
+        &fields.path("title"),
+        "A text item's title is its file name: end it in .md for Markdown, or .txt for plain text.",
+      );
+      None
     }
   }
 }
@@ -642,22 +700,37 @@ impl Reader {
     Some(SpecKind::Note(NoteSpec { text, style, indent: indent.clamp(0, MAX_INDENT), url }))
   }
 
-  /// A text item is a file, so its title ends in the extension that says how it shows: Markdown, or plain text.
+  /// A text item is a file, so its title ends in the extension that says how it shows: Markdown, or plain text. Its
+  /// text is given, or downloaded from "fromUrl".
   fn text(&mut self, fields: &mut Fields) -> Option<SpecKind> {
     let title = title(fields, self);
-    let text = fields.string("text", true, self);
-    let mime_type = match title.as_deref().map(mime_type_from_title_extension) {
-      None => None,
-      Some(Some(mime_type)) if mime_type == "text/markdown" => Some("text/markdown"),
-      Some(Some(mime_type)) if mime_type == "text/plain" => Some("text/plain"),
-      Some(_) => {
-        self.problem(
-          &fields.path("title"),
-          "A text item's title is its file name: end it in .md for Markdown, or .txt for plain text.",
-        );
-        None
+    let from_url = fields.string("fromUrl", false, self);
+    if let Some(url) = &from_url {
+      let web = reqwest::Url::parse(url)
+        .is_ok_and(|parsed| matches!(parsed.scheme(), "http" | "https") && parsed.host_str().is_some());
+      if !web {
+        self.problem(&fields.path("fromUrl"), "\"fromUrl\" is a web address starting https:// or http://.");
       }
-    };
+      if fields.has("text") {
+        self.problem(
+          &fields.path("text"),
+          "Give a text item \"text\" or \"fromUrl\", not both: with \"fromUrl\", its text is downloaded.",
+        );
+      }
+      fields.value("text");
+      let mime_type = text_mime_type(fields, title.as_deref(), self);
+      return Some(SpecKind::Text(TextSpec {
+        id: new_uid(),
+        title: title?,
+        text: String::new(),
+        mime_type: mime_type?,
+        from_url,
+        final_url: None,
+        failed: None,
+      }));
+    }
+    let text = fields.string("text", true, self);
+    let mime_type = text_mime_type(fields, title.as_deref(), self);
     let text = text?;
     if text.len() > MAX_TEXT_BYTES {
       self.limit(
@@ -679,7 +752,15 @@ impl Reader {
         ),
       );
     }
-    Some(SpecKind::Text(TextSpec { id: new_uid(), title: title?, text, mime_type: mime_type? }))
+    Some(SpecKind::Text(TextSpec {
+      id: new_uid(),
+      title: title?,
+      text,
+      mime_type: mime_type?,
+      from_url: None,
+      final_url: None,
+      failed: None,
+    }))
   }
 
   fn page(&mut self, fields: &mut Fields, depth: usize) -> Option<SpecKind> {
@@ -1255,6 +1336,43 @@ mod tests {
     }
     let SpecKind::Text(_) = &parse_call(&text("e.md", "")).unwrap().additions[0].items[0].kind else { panic!() };
     assert_eq!(one_problem(into_page(json!([{ "type": "text", "title": "a.md" }]))).0, "additions[0].items[0].text");
+  }
+
+  #[test]
+  fn a_text_item_is_given_its_text_or_where_to_download_it() {
+    let text = |fields: Value| {
+      let mut item = json!({ "type": "text", "title": "release.md" });
+      item.as_object_mut().unwrap().extend(fields.as_object().unwrap().clone());
+      into_page(json!([item]))
+    };
+    let call = parse_call(&text(json!({ "fromUrl": "https://acme.example/news/1" }))).unwrap();
+    let SpecKind::Text(spec) = &call.additions[0].items[0].kind else { panic!() };
+    assert_eq!((spec.from_url.as_deref(), spec.text.as_str()), (Some("https://acme.example/news/1"), ""));
+    assert_eq!(call.downloads().len(), 1);
+    // Text given in the call is nothing to download.
+    assert!(parse_call(&text(json!({ "text": "x" }))).unwrap().downloads().is_empty());
+    assert_eq!(
+      one_problem(text(json!({ "fromUrl": "https://acme.example/news/1", "text": "x" }))),
+      (
+        "additions[0].items[0].text".to_owned(),
+        "Give a text item \"text\" or \"fromUrl\", not both: with \"fromUrl\", its text is downloaded.".to_owned()
+      )
+    );
+    for url in ["acme.example/news/1", "ftp://acme.example/a", "https://", "infumap://0123456789abcdef0123456789abcdef"]
+    {
+      assert_eq!(
+        one_problem(text(json!({ "fromUrl": url }))),
+        (
+          "additions[0].items[0].fromUrl".to_owned(),
+          "\"fromUrl\" is a web address starting https:// or http://.".to_owned()
+        ),
+        "{url}"
+      );
+    }
+    // The title still names the file, whatever the download is served as.
+    let mut named = text(json!({ "fromUrl": "https://acme.example/report.pdf" }));
+    named["additions"][0]["items"][0]["title"] = json!("report.pdf");
+    assert_eq!(one_problem(named).0, "additions[0].items[0].title");
   }
 
   #[test]

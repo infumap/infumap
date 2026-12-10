@@ -176,6 +176,20 @@ The web-search sidecar remains external even when its MCP endpoints listen on lo
 sends queries and URLs to web services. Discovery includes both settings so the Tools picker can show
 external disclosure and mandatory approval requirements.
 
+`web_download_url` lets a chat that can add items save web pages and PDFs as text items. The model
+gives a text item an address instead of its text, and Infumap asks this service for the page's text
+and stores it, so a long document never passes through the model. IMWebSearch provides the service:
+
+```toml
+web_download_url = "http://127.0.0.1:8791/download"
+```
+
+The service is not a chat tool and is never offered to the model; only `infumap_add` uses it. Any
+service with the same interface works: `POST` with `{"url": "…"}` as JSON, answered with the text as
+the body and the address it was read from, after redirects, in `X-Final-Url`, or with an error status
+and `{"error": "…"}`. A download that fails leaves out only that item, and the model is told which.
+A call that downloads always asks for approval, listing each address, because the model chose them.
+
 API keys are instance wide: every user shares the configured credentials and any associated spending.
 They are sent as Bearer tokens by the server and are never included in the browser's provider catalog.
 

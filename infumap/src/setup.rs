@@ -315,6 +315,10 @@ pub async fn init_fs_maybe_and_get_config(settings_path_maybe: Option<&String>) 
       );
     }
   }
+  match crate::web::routes::command::web_download_url_from_config(&config)? {
+    Some(url) => info!(" {} = '{}'", CONFIG_WEB_DOWNLOAD_URL, url),
+    None => info!(" {} = {}", CONFIG_WEB_DOWNLOAD_URL, "<not set>"),
+  }
   let chat_tool_servers = crate::web::routes::command::chat_tool_servers_from_config(&config)?;
   if chat_tool_servers.is_empty() {
     info!(" {} = {}", CONFIG_CHAT_TOOL_SERVERS, "<not set>");
@@ -568,6 +572,7 @@ fn finish_config(config_builder: ConfigBuilder<DefaultState>) -> InfuResult<Conf
   crate::web::routes::command::validate_chat_backend_config(&result)?;
   startup_compact_min_savings_bytes(&result)?;
   crate::web::routes::command::chat_tool_servers_from_config(&result)?;
+  crate::web::routes::command::web_download_url_from_config(&result)?;
   return Ok(result);
 }
 

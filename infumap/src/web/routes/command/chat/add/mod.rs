@@ -19,8 +19,9 @@
 //!
 //! `spec` reads a call into specs and makes every check that needs no database. `plan` resolves the specs against the
 //! database into the items to add and the result, with the checks that depend on where items go. `write` plans and
-//! writes a call under one lock.
+//! writes a call under one lock. `download` gets the text of text items given "fromUrl".
 
+mod download;
 mod plan;
 mod spec;
 mod write;
@@ -38,6 +39,8 @@ use super::{OpenAiToolFunctionSpec, OpenAiToolSpec};
 use crate::storage::db::Db;
 use crate::storage::object::ObjectStore;
 use crate::web::routes::command::scope::ResolvedScope;
+pub(super) use download::Downloader;
+pub(crate) use download::web_download_url_from_config;
 pub(super) use plan::{Grant, problems_json, visible_columns};
 pub(super) use spec::{Destination, Place, destination, parse_call};
 use write::{Failed, write};
@@ -48,17 +51,28 @@ pub(super) const TOOL_NAME: &str = "infumap_add";
 /// fixed with the rest of the prompt when a chat starts. The tool's description is short and points here: the
 /// explanation of how Infumap places items is what lets a model use the tool well.
 pub(super) const SYSTEM_PROMPT: &str = include_str!("explanation.md");
+/// Added to `SYSTEM_PROMPT` when a download service is set up (`web_download_url`), so a model is only told of
+/// "fromUrl" where it works.
+pub(super) const DOWNLOAD_SYSTEM_PROMPT: &str = include_str!("download_explanation.md");
 
 /// Loose on purpose: the call is checked strictly when it runs, and every problem is reported at its path. Deep
-/// recursive schemas are where providers and llama-server's grammar support differ.
-pub(super) fn tool_spec() -> OpenAiToolSpec {
+/// recursive schemas are where providers and llama-server's grammar support differ. `downloads` is whether text items
+/// can be downloaded ("fromUrl"), the one thing that can fail for an item on its own.
+pub(super) fn tool_spec(downloads: bool) -> OpenAiToolSpec {
+  let mut description = "Add items to the user's Infumap pages, tables and composites, and attachments to items. How \
+    is in the system prompt's \"Writing to Infumap\". A call is checked whole: with any problem, nothing is added."
+    .to_owned();
+  if downloads {
+    description.push_str(
+      " Only a download (\"fromUrl\") can fail on its own: that text item isn't added, and the result's notAdded says \
+       why.",
+    );
+  }
   OpenAiToolSpec {
     tool_type: "function".to_owned(),
     function: OpenAiToolFunctionSpec {
       name: TOOL_NAME.to_owned(),
-      description: "Add items to the user's Infumap pages, tables and composites, and attachments to items. How is in \
-        the system prompt's \"Writing to Infumap\". A call is checked whole: with any problem, nothing is added."
-        .to_owned(),
+      description,
       parameters: json!({
         "type": "object",
         "properties": {
@@ -91,17 +105,18 @@ pub(super) fn tool_spec() -> OpenAiToolSpec {
 pub(super) async fn run(
   db: &Arc<tokio::sync::Mutex<Db>>,
   object_store: Option<&Arc<ObjectStore>>,
+  downloader: Option<&Downloader>,
   user_id: &Uid,
   scope: Option<&ResolvedScope>,
   granted: &HashSet<Uid>,
   arguments: &Value,
 ) -> (String, Vec<Uid>) {
-  let call = match parse_call(arguments) {
+  let mut call = match parse_call(arguments) {
     Ok(call) => call,
     Err(problems) => return (problems_json(&problems).to_string(), vec![]),
   };
   let grant = Grant { user_id, scope, granted };
-  let result = match write(db, object_store, &grant, &call).await {
+  let result = match write(db, object_store, downloader, &grant, &mut call).await {
     Ok(mut done) => {
       done.finish().await;
       let pages = done.plan.items.iter().filter(|item| item.item_type == ItemType::Page).map(|item| item.id.clone());
@@ -121,6 +136,12 @@ pub(super) async fn run(
     .to_string(),
   };
   (result, vec![])
+}
+
+/// Whether a call downloads text ("fromUrl"), so needs the user's approval. A call that can't be read downloads
+/// nothing: it is refused when it runs.
+pub(super) fn downloads(arguments: &Value) -> bool {
+  parse_call(arguments).is_ok_and(|call| !call.downloads().is_empty())
 }
 
 /// What a call would add, for the user to approve: planned as it would run, without writing anything.
@@ -164,6 +185,10 @@ pub(super) fn preview(
     };
     if let Some(geometry) = &created.geometry {
       line.push_str(&format!(", {geometry}"));
+    }
+    // Downloading is a request to the web, whose address the model chose, so the user sees each one.
+    if let Some(source) = &created.source {
+      line.push_str(&format!(", downloaded from {source}"));
     }
     entries
       .push(Entry { label: item.map_or_else(|| created.item_type.as_str().to_owned(), item_label), lines: vec![line] });
@@ -217,14 +242,14 @@ mod tests {
     let call = json!({"additions": [{"at": {"into": format!("infumap://{trip}")}, "items": [
       {"type": "page", "title": "Day 1", "layout": "list", "items": [{"type": "page", "title": "Morning", "layout": "list"}]},
       {"type": "note", "text": "Packing list"}]}]});
-    let (result, pages) = run(&db, None, &user_id, None, &HashSet::from([trip.clone()]), &call).await;
+    let (result, pages) = run(&db, None, None, &user_id, None, &HashSet::from([trip.clone()]), &call).await;
     let parsed: Value = serde_json::from_str(&result).unwrap();
     let created = parsed["created"].as_array().unwrap_or_else(|| panic!("{result}"));
     let id = |index: usize| created[index]["link"].as_str().unwrap().strip_prefix("infumap://").unwrap().to_owned();
     let made = (0..created.len()).filter(|&index| created[index]["type"] == "page").map(id).collect::<Vec<_>>();
     assert_eq!(made.len(), 2, "{result}");
     assert_eq!(pages.iter().collect::<HashSet<_>>(), made.iter().collect::<HashSet<_>>());
-    let (refused, pages) = run(&db, None, &user_id, None, &HashSet::new(), &call).await;
+    let (refused, pages) = run(&db, None, None, &user_id, None, &HashSet::new(), &call).await;
     assert!(refused.contains("\"problems\"") && pages.is_empty(), "{refused}");
   }
 
@@ -269,6 +294,24 @@ mod tests {
       &json!({"additions": [{"at": {"into": link(&anchor)}, "items": [{"type": "note", "text": "A"}]}]}),
     );
     assert!(refused["problems"][0].as_str().unwrap().starts_with("additions[0].at.into: "), "{refused}");
+  }
+
+  /// A download asks for a page at an address the model chose, so the user is asked first and sees each address.
+  #[tokio::test]
+  async fn a_download_is_approved_with_its_address() {
+    let mut t = TestDb::new().await;
+    let home = t.home_id.clone();
+    let trip = t.page(&home, "Trip").await;
+    let call = |item: Value| json!({"additions": [{"at": {"into": format!("infumap://{trip}")}, "items": [item]}]});
+    let download = call(json!({"type": "text", "title": "a.md", "fromUrl": "https://acme.example/news/1"}));
+    assert!(downloads(&download));
+    assert!(!downloads(&call(json!({"type": "text", "title": "a.md", "text": "x"}))));
+    assert!(!downloads(&json!({"additions": "not a call"})));
+    let shown = preview(&t.db, &t.user_id, None, &HashSet::from([trip.clone()]), &download);
+    assert_eq!(
+      shown["entries"],
+      json!([{"label": "a.md", "lines": ["new text in Trip, downloaded from https://acme.example/news/1"]}])
+    );
   }
 
   #[test]
