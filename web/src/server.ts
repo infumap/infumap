@@ -661,6 +661,7 @@ const COMMAND_ENSURE_QUERY_ENTRY = "ensure-query-entry";
 const COMMAND_GET_BACKLINKS = "get-backlinks";
 const COMMAND_WORK_ITEM_INFO = "work-item-info";
 const COMMAND_CHECK_WORK_ITEM_ARCHETYPE = "check-work-item-archetype";
+const COMMAND_FILL_WORK_ITEM = "fill-work-item";
 const COMMAND_RUN_WORK_ITEMS = "run-work-items";
 const COMMAND_CANCEL_WORK_ITEMS = "cancel-work-items";
 const COMMAND_LINK_TARGET_CANDIDATES = "link-target-candidates";
@@ -1605,6 +1606,14 @@ export const server = {
   /** Whether a work item could inherit from another, as saving it would check. Writes nothing. */
   checkWorkItemArchetype: async (id: Uid, archetypeId: string): Promise<{ error?: string, name?: string }> => {
     return constructCommandPromise(null, COMMAND_CHECK_WORK_ITEM_ARCHETYPE, { id, archetypeId }, null);
+  },
+
+  /**
+   * Adds a work item inheriting from this one's archetype (or this one) to every empty cell of its table column, or to
+   * every item in its container (or the container named) that has none. They arrive through container sync.
+   */
+  fillWorkItem: async (request: { id: Uid, containerId?: Uid }): Promise<{ count: number, skipped: number }> => {
+    return constructCommandPromise(null, COMMAND_FILL_WORK_ITEM, request, null);
   },
 
   /**

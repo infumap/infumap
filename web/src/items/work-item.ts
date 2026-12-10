@@ -42,6 +42,7 @@ import { ItemFns } from './base/item-polymorphism';
 import { desktopPopupIconTextIndentPx, measureLineCount } from '../layout/text';
 import { arrangeNow } from '../layout/arrange';
 import { EMPTY_UID, newUid, Uid } from '../util/uid';
+import { itemState } from '../store/ItemState';
 
 
 export type WorkShapeKind = "text" | "list";
@@ -83,6 +84,8 @@ export interface WorkItem extends WorkMeasurable, XSizableItem, TitledItem {
 export interface WorkMeasurable extends ItemTypeMixin, PositionalMixin, XSizableMixin, TitledMixin {
   instruction: string | null,
   workRun: WorkRun | null,
+  /** Unrun, an inheriting work item shows what its archetype would do. */
+  archetypeId: Uid | null,
 }
 
 
@@ -93,9 +96,27 @@ export function workItemText(work: WorkMeasurable): { text: string, dimmed: bool
     return { text: Array.isArray(result) ? result.map(entry => "• " + entry).join("\n") : result, dimmed: false };
   }
   if (work.workRun?.status == "irrelevant") { return { text: "Not relevant", dimmed: true }; }
-  // An inherited instruction isn't on the item. The title names an archetype, so it says what this one does.
-  const what = work.instruction?.trim() || work.title.trim() || "Work item";
-  return { text: what, dimmed: true };
+  return { text: work.instruction?.trim() || work.title.trim() || inheritedDescription(work) || "Work item", dimmed: true };
+}
+
+/**
+ * What an inheriting work item would do, read up its archetypes as far as they are loaded here: the nearest
+ * instruction, else the nearest name. A filled column of unrun work items then says what each will ask, not just
+ * "Work item". The server's reading (`work-item-info`) is the authority; this is only for display, and an archetype
+ * on a page that isn't loaded is simply not found.
+ */
+function inheritedDescription(work: WorkMeasurable): string | null {
+  let name: string | null = null;
+  let id = work.archetypeId;
+  for (let depth = 0; id != null && depth < 8; depth++) {
+    const archetype = itemState.get(id);
+    if (archetype == null || !isWork(archetype)) { break; }
+    const w = asWorkItem(archetype);
+    if (w.instruction?.trim()) { return w.instruction.trim(); }
+    name = name ?? (w.title.trim() || null);
+    id = w.archetypeId;
+  }
+  return name;
 }
 
 /** The marker's icon: what state the work item is in. */
@@ -368,6 +389,7 @@ export const WorkFns = {
       title: work.title,
       instruction: work.instruction,
       workRun: work.workRun,
+      archetypeId: work.archetypeId,
     });
   },
 
@@ -376,10 +398,28 @@ export const WorkFns = {
   },
 
   getFingerprint: (work: WorkItem): string => {
-    return JSON.stringify([work.title, work.instruction, work.workRun]);
+    // The text shown, rather than the archetype id: an edit to the archetype's instruction changes what's shown here.
+    return JSON.stringify([work.title, workItemText(work).text, work.workRun]);
   },
 };
 
+
+/**
+ * Makes `copy`, a copy of the work item `source`, a new instance of its recipe: it inherits from the source's
+ * archetype, or from the source if it has none, with nothing of its own and no result. Pointing at the archetype
+ * keeps copies of copies from forming long chains. What the source sets itself (an override of the archetype's
+ * inputs for its own cell, say) is usually particular to it, so it isn't carried over. The title is cleared too: it
+ * names an archetype, and two with one name can't be told apart where they're picked.
+ */
+export function makeInheritingCopy(copy: WorkItem, source: WorkItem): void {
+  copy.archetypeId = source.archetypeId ?? source.id;
+  copy.instruction = null;
+  copy.workShape = null;
+  copy.workInputs = null;
+  copy.workModel = null;
+  copy.workRun = null;
+  copy.title = "";
+}
 
 export function isWork(item: ItemTypeMixin | null): boolean {
   if (item == null) { return false; }

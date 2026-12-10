@@ -17,6 +17,7 @@
 //! Work items: stored, re-runnable model requests, each with one result. This module resolves what a work item is (its
 //! recipe, read up its archetype chain) and what it reads (its inputs).
 
+mod fill;
 mod inputs;
 mod recipe;
 mod runner;
@@ -35,6 +36,7 @@ use crate::storage::db::Db;
 use crate::storage::db::session::Session;
 use crate::storage::object;
 
+pub(super) use fill::handle_fill_work_item;
 pub(super) use inputs::{input_text, resolve_references};
 pub(super) use recipe::{Sourced, effective_recipe, inheritors, validate_archetype};
 pub(super) use runner::delete_last_run_log;
@@ -354,6 +356,8 @@ pub(super) async fn handle_cancel_work_items(
   Ok(Some(serde_json::to_string(&CountResponse { count })?))
 }
 
+#[cfg(test)]
+mod fill_tests;
 #[cfg(test)]
 mod run_tests;
 #[cfg(test)]

@@ -25,6 +25,9 @@ import { Z_INDEX_GLOBAL_APP_OVERLAY } from "../../constants";
 import { newItemInContext } from "../../input/create";
 import { CREATE_KEYS, Key } from "../HelpContent";
 import { MENU_ITEM_DISABLED_CLASS, MENU_SEPARATOR_CLASS, MENU_SURFACE_CLASS, menuItemClass } from "../library/dialogStyle";
+import { asWorkItem, isWork } from "../../items/work-item";
+import { itemCanEdit } from "../../items/base/capabilities-item";
+import { fillFromWorkItem, workItemFillLabel } from "../../items/work-fill";
 
 
 type ContextMenuProps = {
@@ -59,8 +62,30 @@ const createKeyFor = (type: string | null): string | null =>
 export const AddItem: Component<ContextMenuProps> = (props: ContextMenuProps) => {
   const store = useStore();
 
+  // Opened over a work item, the menu also offers to fill from it: what's under the cursor is what it acts on, as
+  // where an item is added is where the menu was opened.
+  const work = () => {
+    const item = props.hitInfo.overVes?.get().displayItem ?? null;
+    return item != null && isWork(item) && itemCanEdit(item) ? asWorkItem(item) : null;
+  };
+  const fillLabel = () => { const w = work(); return w == null ? null : workItemFillLabel(w); };
+  const fill = () => {
+    const w = work();
+    store.overlay.contextMenuInfo.set(null);
+    if (w != null) { void fillFromWorkItem(store, w); }
+  };
+
   return (
     <div class={`w-[160px] ${MENU_SURFACE_CLASS}`}>
+      <Show when={fillLabel()}>{label => <>
+        <div class={`flex items-center ${menuItemClass()}`}
+             title="Add a work item with the same recipe to each place that has none"
+             onClick={fill}>
+          <div class="inline-block text-center w-[18px] mr-[6px]"><i class="fa fa-clone" /></div>
+          <span class="flex-1">{label()}</span>
+        </div>
+        <div class={MENU_SEPARATOR_CLASS} />
+      </>}</Show>
       <For each={MENU_ENTRIES}>{entry => <>
         <Show when={entry.separatorBefore}>
           <div class={MENU_SEPARATOR_CLASS} />

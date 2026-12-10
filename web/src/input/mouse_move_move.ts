@@ -66,6 +66,7 @@ import { stackedInsertionIndexFromDesktopPx } from "../layout/stacked-insertion"
 import { catalogInsertionIndexFromDesktopPx } from "../layout/catalog-display";
 import { GroupMoveItem, calculateMoveToPagePositionGr, moveGroupToChildParentPreservingOffsets, movingHitIgnoreIds, stackedGroupMoveStartPositionsGr } from "./move_group";
 import { LIST_PAGE_MAIN_ITEM_LINK_ITEM } from "../layout/arrange/page_list";
+import { asWorkItem, isWork, makeInheritingCopy } from "../items/work-item";
 
 
 
@@ -173,6 +174,7 @@ function prepareShiftDragClone(cloned: Item, source: Item): void {
   cloned.groupId = null;
   // Where the clone is dropped decides whether it is pinned.
   cloned.pinnedTo = null;
+  if (isWork(cloned) && isWork(source)) { makeInheritingCopy(asWorkItem(cloned), asWorkItem(source)); }
 }
 
 /**
@@ -250,6 +252,7 @@ function copyContentsForShiftDrag(source: Item, cloned: Item): Array<string> {
       copy.pinnedTo = null;
       copy.creationDate = now;
       copy.lastModifiedDate = now;
+      if (isWork(copy) && isWork(sourceItem)) { makeInheritingCopy(asWorkItem(copy), asWorkItem(sourceItem)); }
       itemState.add(copy);
       ids.push(copy.id);
       copyInto(sourceItem, copy);
