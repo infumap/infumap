@@ -53,6 +53,8 @@ function queryChatToolDisplayName(name: string): string {
       return "Add to Infumap";
     case "infumap_update":
       return "Change Infumap items";
+    case "infumap_work":
+      return "Work items";
     case "web_search":
       return "Search the web";
     case "web_fetch":
@@ -142,6 +144,11 @@ function queryChatToolCallSignature(name: string, args: unknown): string | null 
   if (name == "infumap_update") {
     const changes = Array.isArray(record?.changes) ? record.changes : null;
     return changes == null ? `${name}()` : `${name}(${changes.length} change${changes.length == 1 ? "" : "s"})`;
+  }
+  if (name == "infumap_work") {
+    const action = queryChatJsonString(record?.action);
+    const which = queryChatJsonString(record?.which);
+    return action == null ? `${name}()` : `${name}(${[action, which].filter(part => part != null).join(", ")})`;
   }
   if (name == "web_search") {
     const query = queryChatJsonString(record?.query) ?? queryChatJsonString(record?.text);

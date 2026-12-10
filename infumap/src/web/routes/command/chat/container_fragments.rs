@@ -813,6 +813,7 @@ pub(super) fn item_heading(db: &Db, access: &Access, content: &Item) -> (String,
         Some((label, _)) => format!("[{}]({}) (note)", escape_label(&label), link_url(content)),
         None => format!("{} (note)", item_link(content)),
       },
+      ItemType::Work => format!("{} (work item, {})", item_link(content), work_state(db, content)),
       ItemType::File => match content.mime_type.as_deref().filter(|mime_type| !mime_type.is_empty()) {
         Some(mime_type) => format!("{} (file, {mime_type})", item_link(content)),
         None => format!("{} (file)", item_link(content)),
@@ -834,6 +835,49 @@ pub(super) fn note_fragments(note: &Item) -> Vec<String> {
 /// A note's text, with its URLs as Markdown links.
 pub(super) fn note_text(note: &Item) -> String {
   note_markdown(note.title.as_deref().unwrap_or(""), note_urls(note)).trim().to_owned()
+}
+
+/// A work item's answer as Markdown, a list as bullets: what it is when read. None when it has none: never run, or not
+/// relevant.
+pub(in crate::web::routes::command) fn work_result_markdown(item: &Item) -> Option<String> {
+  use infusdk::item::work::WorkResult;
+  match item.work.as_ref()?.run.as_ref()?.result.as_ref()? {
+    WorkResult::Text(text) => Some(text.clone()),
+    WorkResult::List(entries) => {
+      Some(entries.iter().map(|entry| format!("- {}", entry.replace('\n', " "))).collect::<Vec<_>>().join("\n"))
+    }
+  }
+}
+
+/// A work item's state as a model is told it: whether it has run and how, and whether its answer is out of date. An
+/// answer kept from an earlier run is said to be, so a failed re-run isn't taken for no answer.
+pub(in crate::web::routes::command) fn work_state(db: &Db, item: &Item) -> String {
+  use infusdk::item::work::WorkStatus;
+  let Some(run) = item.work.as_ref().and_then(|work| work.run.as_ref()) else { return "not run".to_owned() };
+  let earlier = if run.result.is_some() { ", showing an earlier answer" } else { "" };
+  let mut state = match run.status {
+    WorkStatus::Queued => format!("queued to run{earlier}"),
+    WorkStatus::Running => format!("running{earlier}"),
+    WorkStatus::Done => "done".to_owned(),
+    WorkStatus::Irrelevant => "found nothing relevant".to_owned(),
+    WorkStatus::Failed => {
+      format!("failed: {}{earlier}", run.error.as_deref().unwrap_or("").trim_end_matches('.'))
+    }
+  };
+  if super::super::work_items::is_stale(db, item) {
+    state.push_str(", out of date");
+  }
+  state
+}
+
+/// A work item read on its own: its instruction, as inherited, then its answer, split into fragments.
+pub(super) fn work_fragments(db: &Db, item: &Item) -> Vec<String> {
+  let recipe = super::super::work_items::effective_recipe(db, item);
+  let instruction = recipe.instruction.map(|instruction| instruction.value.trim().to_owned()).unwrap_or_default();
+  let answer = work_result_markdown(item)
+    .map(|answer| format!("Answer:\n{answer}"))
+    .unwrap_or_else(|| format!("No answer: {}.", work_state(db, item)));
+  split_text(&format!("Instruction: {instruction}\n\n{answer}"), FRAGMENT_MAX_CHARS)
 }
 
 /// The start of `text` where split_text would first cut it, and whether anything was left out. Only that cut is
@@ -1190,6 +1234,12 @@ pub(in crate::web::routes::command) fn item_label(item: &Item) -> String {
   let title = plain_label(item.title.as_deref().unwrap_or("")).0;
   match item.item_type {
     ItemType::Composite => "composite".to_owned(),
+    // An untitled work item is named by what it asks, as the UI shows it. One that inherits its instruction asks
+    // nothing of its own, and stays untitled here.
+    ItemType::Work if title.is_empty() => {
+      let instruction = plain_label(item.work.as_ref().and_then(|work| work.instruction.as_deref()).unwrap_or("")).0;
+      if instruction.is_empty() { "untitled work item".to_owned() } else { clamp_label(&instruction, LABEL_MAX_CHARS) }
+    }
     _ if title.is_empty() => format!("untitled {}", item.item_type.as_str()),
     _ => clamp_label(&title, LABEL_MAX_CHARS),
   }
@@ -2050,6 +2100,25 @@ impl<'a, 'b> Renderer<'a, 'b> {
         self.label(content, &mut pieces)?;
         self.block_link(&mut pieces, attachment, None, LinkPlace::EndOfLine);
       }
+      // A cell of a grid of work items is its answer, as a note's cell is its text, with the state when it isn't
+      // simply done.
+      Some(content) if content.item_type == ItemType::Work => {
+        let state = work_state(self.db, content);
+        match work_result_markdown(content) {
+          Some(answer) => {
+            let (text, truncated) = excerpt(&single_line(&answer), CELL_MAX_CHARS);
+            pieces.text(&escape_cell(&text));
+            if truncated {
+              pieces.text(&format!("… [more]({})", link_url(content)));
+            }
+            if state != "done" {
+              pieces.text(&format!(" (work item, {})", escape_cell(&state)));
+            }
+          }
+          None => pieces.text(&format!("(work item, {})", escape_cell(&state))),
+        }
+        self.block_link(&mut pieces, attachment, None, LinkPlace::EndOfLine);
+      }
       Some(content) => {
         self.label(content, &mut pieces)?;
         self.link_item_link(&mut pieces, attachment);
@@ -2299,6 +2368,14 @@ impl<'a, 'b> Renderer<'a, 'b> {
     let text = match item.item_type {
       ItemType::Placeholder => return String::new(),
       ItemType::Note => note_markdown_with_marks(item),
+      ItemType::Work if self.export.is_none() => {
+        let state = work_state(self.db, item);
+        match work_result_markdown(item) {
+          Some(answer) if state == "done" => answer,
+          Some(answer) => format!("{answer} (work item, {state})"),
+          None => format!("(work item, {state})"),
+        }
+      }
       _ if self.export.is_some() => self.export_label(item),
       _ => item_link(item),
     };
@@ -2513,8 +2590,19 @@ impl<'a, 'b> Renderer<'a, 'b> {
       ItemType::Link | ItemType::Password => {
         pieces.text(&format!("{} ({})", item_link(content), content.item_type.as_str()))
       }
-      // Until chats are given work items (as their results), they see only that one is there.
-      ItemType::Work => pieces.text(&format!("{} (work item)", item_link(content))),
+      // A work item is its answer, as a note is its text, with its state: an answer can be out of date, or an
+      // earlier one kept after a failed run.
+      ItemType::Work => {
+        pieces.text(&format!("{} (work item, {})", item_link(content), work_state(self.db, content)));
+        if let Some(answer) = work_result_markdown(content) {
+          let (body, truncated) = excerpt(&answer, NOTE_INLINE_MAX_CHARS);
+          pieces.text(&format!(": {body}"));
+          if truncated {
+            let count = work_fragments(self.db, content).len();
+            pieces.text(&format!("… (truncated; full text in {count} fragment{})", if count == 1 { "" } else { "s" }));
+          }
+        }
+      }
     }
     Ok(())
   }

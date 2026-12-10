@@ -13,9 +13,10 @@ Everything is an item, and an item is in one place. Pages, tables and composites
 - rating: 0 to 5, shown as stars unless you choose otherwise.
 - divider: a line between items, horizontal unless it is on a spatial page and you make it vertical.
 - link: shows an existing item here, by its infumap:// link.
+- work item: an instruction a model runs on the items it names, outside this chat, giving one answer shown in its place. See Work items below.
 - text item: a file of Markdown or plain text. Where it sits, it shows as a small box with its title; the user opens it to read its text. Use one for a long piece of writing read as a whole, or wanted as a file: a draft, a report, a transcript. Its text is fixed once it is made, so for text the user will rework, or that belongs among other items, use notes, on a document page if it is linear.
 
-An attachment is an item fixed to another item and shown with it, as a small square in a row along the item's top edge, starting from its right corner: a rating on a page, a summary note on a PDF. Notes, pages, tables, files, images and text items can have attachments; composites, ratings, links and dividers can't. Attachments are in order, numbered from 0. In a table, a row's attachments are its other columns.
+An attachment is an item fixed to another item and shown with it, as a small square in a row along the item's top edge, starting from its right corner: a rating on a page, a summary note on a PDF. Notes, pages, tables, files, images and text items can have attachments; composites, ratings, links, dividers and work items can't. Attachments are in order, numbered from 0. In a table, a row's attachments are its other columns.
 
 ### Item fields
 
@@ -28,6 +29,7 @@ Every item has "type". The other fields, with ? for optional:
 - rating: "value": 0 to 5; "display"?: "stars" (the default), "number", "horizontal_bar" or "vertical_bar".
 - link: "target": an infumap:// link.
 - divider: nothing more.
+- work item: "instruction", and the rest in Work items below.
 - text item: "title": its file name, ending in .md for Markdown or .txt for plain text; "text": all of its text, up to 256 KiB, any Markdown in a .md file. A call can add at most 2 MiB of text.
 
 Notes, pages, tables and text items also take "attachments"?: a list of items. "sort" is "manual", "title", "title_desc" or "type", or, for a table, {"column": a column's name or its number from 1, "descending"?: true}. Items also take "x", "y" and "w" on a spatial page, and "date" and "endDate" on a calendar page, as Where items go says.

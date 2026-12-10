@@ -51,7 +51,7 @@ struct FillRequest {
 
 #[derive(Serialize, Debug, PartialEq)]
 #[serde(rename_all = "camelCase")]
-pub(super) struct FillResponse {
+pub(in crate::web::routes::command) struct FillResponse {
   /// The work items added.
   pub count: usize,
   /// Places that already had one: a filled cell, or an item with a work item of the same recipe attached.
@@ -145,7 +145,8 @@ fn plan(db: &Db, user_id: &Uid, source: &Item, target: &Target) -> InfuResult<Pl
   match target {
     Target::Column { table, slot } => {
       for row in readable_children_in_display_order(db, &access, table).map_err(|e| e.message().to_owned())? {
-        if !is_attachments_item_type(row.item_type) {
+        // The source's own place isn't one that "already had one": it is where the fill comes from.
+        if !is_attachments_item_type(row.item_type) || source.parent_id.as_ref() == Some(&row.id) {
           continue;
         }
         let mut row_slots = slots(db, row);
@@ -177,7 +178,10 @@ fn plan(db: &Db, user_id: &Uid, source: &Item, target: &Target) -> InfuResult<Pl
     Target::Container(container) => {
       for child in readable_children_in_display_order(db, &access, container).map_err(|e| e.message().to_owned())? {
         // A work item answers about something; another work item, or a link standing in for an item, isn't that.
-        if !is_attachments_item_type(child.item_type) || child.item_type == ItemType::Work {
+        if !is_attachments_item_type(child.item_type)
+          || child.item_type == ItemType::Work
+          || source.parent_id.as_ref() == Some(&child.id)
+        {
           continue;
         }
         if has_work_item_of(db, child, &archetype_id) {
@@ -207,12 +211,47 @@ pub(in crate::web::routes::command) async fn handle_fill_work_item(
   Ok(Some(serde_json::to_string(&response)?))
 }
 
-pub(super) async fn fill(
-  db: &mut MutexGuard<'_, Db>,
+/// What a fill would do, worked out without writing anything: where, and how many it would add and skip.
+pub(in crate::web::routes::command) struct FillPreview {
+  /// The container whose items get work items: the table, for a column.
+  pub container_id: Uid,
+  /// For a column: its name, or its number counted from 1 when unnamed.
+  pub column: Option<String>,
+  pub added: usize,
+  pub skipped: usize,
+}
+
+pub(in crate::web::routes::command) fn preview_fill(
+  db: &Db,
   user_id: &Uid,
   source_id: &Uid,
   container_id: Option<&Uid>,
-) -> InfuResult<FillResponse> {
+) -> InfuResult<FillPreview> {
+  let (source, target) = resolve(db, user_id, source_id, container_id)?;
+  let plan = plan(db, user_id, source, &target)?;
+  let (container, column) = match target {
+    Target::Column { table, slot } => {
+      let name = table
+        .table_columns
+        .as_ref()
+        .and_then(|columns| columns.get(slot + 1))
+        .map(|column| column.name.trim().to_owned())
+        .filter(|name| !name.is_empty())
+        .unwrap_or_else(|| format!("{}", slot + 2));
+      (table, Some(name))
+    }
+    Target::Container(container) => (container, None),
+  };
+  Ok(FillPreview { container_id: container.id.clone(), column, added: plan.added, skipped: plan.skipped })
+}
+
+/// The work item to fill from, and where it fills.
+fn resolve<'a>(
+  db: &'a Db,
+  user_id: &Uid,
+  source_id: &Uid,
+  container_id: Option<&Uid>,
+) -> InfuResult<(&'a Item, Target<'a>)> {
   let own = |id: &Uid| db.item.get(id).ok().filter(|item| &item.owner_id == user_id);
   let source = own(source_id)
     .filter(|item| is_uid(source_id) && item.item_type == ItemType::Work)
@@ -236,6 +275,16 @@ pub(super) async fn fill(
       }
     }
   };
+  Ok((source, target))
+}
+
+pub(in crate::web::routes::command) async fn fill(
+  db: &mut MutexGuard<'_, Db>,
+  user_id: &Uid,
+  source_id: &Uid,
+  container_id: Option<&Uid>,
+) -> InfuResult<FillResponse> {
+  let (source, target) = resolve(db, user_id, source_id, container_id)?;
   let plan = plan(db, user_id, source, &target)?;
   // Every new work item has the same archetype and nothing inheriting from it, so checking one checks them all.
   if let Some(first) = plan.items.iter().find(|item| item.item_type == ItemType::Work) {

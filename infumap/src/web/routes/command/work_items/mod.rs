@@ -39,7 +39,7 @@ use crate::storage::db::session::Session;
 use crate::storage::object;
 
 pub(super) use detach::handle_detach_work_item_result;
-pub(super) use fill::handle_fill_work_item;
+pub(super) use fill::{FillPreview, fill, handle_fill_work_item, preview_fill};
 pub(super) use inputs::{input_text, resolve_references};
 pub(super) use recipe::{Sourced, effective_recipe, inheritors, validate_archetype};
 pub(super) use runner::delete_last_run_log;
@@ -287,7 +287,12 @@ struct CountResponse {
 
 /// The work items under a container: its children, their attachments (table cells), and so on down through the
 /// containers among its children. Links are not followed.
-fn work_items_under<'a>(db: &'a Db, access: &Access, container: &'a Item, found: &mut Vec<&'a Item>) -> InfuResult<()> {
+pub(super) fn work_items_under<'a>(
+  db: &'a Db,
+  access: &Access,
+  container: &'a Item,
+  found: &mut Vec<&'a Item>,
+) -> InfuResult<()> {
   for child in readable_children_in_display_order(db, access, container).map_err(|e| e.message().to_owned())? {
     if child.item_type == ItemType::Work {
       found.push(child);

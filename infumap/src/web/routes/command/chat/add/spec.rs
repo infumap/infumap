@@ -20,6 +20,7 @@
 //!
 //! The fields themselves are read as `fields` reads them, which `infumap_update` shares.
 
+use infusdk::item::work::{WorkInput, WorkShape, WorkShapeKind};
 use infusdk::item::{ArrangeAlgorithm, ItemType, NoteFlags, PinnedTo, RatingType};
 use infusdk::util::uid::{Uid, new_uid};
 use serde_json::Value;
@@ -174,6 +175,18 @@ pub enum SpecKind {
   },
   Divider,
   Text(TextSpec),
+  Work(WorkSpec),
+}
+
+/// A work item's recipe as given: every field left out is inherited from the archetype, if there is one. There is no
+/// model: a work item uses its archetype's, or the user's default, which a chat has no business choosing for them.
+#[derive(Debug)]
+pub struct WorkSpec {
+  pub title: Option<String>,
+  pub archetype: Option<Uid>,
+  pub instruction: Option<String>,
+  pub shape: Option<WorkShape>,
+  pub inputs: Option<Vec<WorkInput>>,
 }
 
 /// A text item's content is an object in the object store, written before the item is, so its id is chosen here,
@@ -385,7 +398,10 @@ const TYPES: &[(&str, &str)] = &[
   ("link", "a link"),
   ("divider", "a divider"),
   ("text", "a text item"),
+  ("work", "a work item"),
 ];
+
+const ANSWERS: &[(&str, WorkShapeKind)] = &[("text", WorkShapeKind::Text), ("list", WorkShapeKind::List)];
 
 const PINS: &[(&str, Option<PinnedTo>)] =
   &[("top", Some(PinnedTo::Top)), ("bottom", Some(PinnedTo::Bottom)), ("none", None)];
@@ -399,6 +415,7 @@ fn item_type(type_name: &str) -> ItemType {
     "a rating" => ItemType::Rating,
     "a link" => ItemType::Link,
     "a text item" => ItemType::Text,
+    "a work item" => ItemType::Work,
     _ => ItemType::Divider,
   }
 }
@@ -542,6 +559,7 @@ impl Reader {
       }
       "a link" => fields.link("target", true, self).map(|target| SpecKind::Link { target }),
       "a text item" => self.text(&mut fields),
+      "a work item" => self.work(&mut fields),
       _ => Some(SpecKind::Divider),
     };
 
@@ -763,6 +781,99 @@ impl Reader {
     }))
   }
 
+  /// A work item: an instruction, or an archetype to take one from, and optionally the shape of its answer and what it
+  /// reads. Where its relative inputs ("attached", "parent") point is checked once its place is known.
+  fn work(&mut self, fields: &mut Fields) -> Option<SpecKind> {
+    let title = if fields.has("title") { title(fields, self) } else { None };
+    let archetype = fields.link("archetype", false, self);
+    let instruction = fields.string("instruction", false, self);
+    if instruction.as_ref().is_some_and(|instruction| instruction.trim().is_empty()) {
+      self.problem(&fields.path("instruction"), "\"instruction\" is empty.");
+    }
+    if !fields.has("instruction") && !fields.has("archetype") {
+      self.problem(
+        &fields.path,
+        "A work item needs \"instruction\", or \"archetype\": the link of a work item whose recipe it uses.",
+      );
+    }
+    let answer = fields.choice("answer", ANSWERS, false, self);
+    let allow_irrelevant = fields.boolean("allowNotRelevant", self);
+    if allow_irrelevant.is_some() && !fields.has("answer") {
+      self.problem(&fields.path("allowNotRelevant"), "\"allowNotRelevant\" goes with \"answer\": give that too.");
+    }
+    let shape = answer.map(|kind| WorkShape { kind, allow_irrelevant: allow_irrelevant.unwrap_or(false) });
+    let inputs = match fields.array("inputs", false, self) {
+      None => None,
+      Some(values) => {
+        let path = fields.path("inputs");
+        let inputs = values
+          .iter()
+          .enumerate()
+          .map(|(index, value)| self.work_input(value, &format!("{path}[{index}]")))
+          .collect::<Vec<_>>();
+        inputs.into_iter().collect::<Option<Vec<_>>>()
+      }
+    };
+    Some(SpecKind::Work(WorkSpec {
+      title,
+      archetype,
+      instruction: instruction.map(|text| text.trim().to_owned()),
+      shape,
+      inputs,
+    }))
+  }
+
+  /// One input: {"attached": true}, {"parent": true}, {"item": link}, {"children": link} or {"column": link, "index":
+  /// n}.
+  fn work_input(&mut self, value: &Value, path: &str) -> Option<WorkInput> {
+    let mut fields = Fields::of(value, path, "An input", self)?;
+    const KINDS: [&str; 5] = ["attached", "parent", "item", "children", "column"];
+    let given = KINDS.iter().filter(|kind| fields.has(kind)).copied().collect::<Vec<_>>();
+    if given.len() != 1 {
+      self.problem(
+        path,
+        "An input is one of {\"attached\": true}, {\"parent\": true}, {\"item\": link}, {\"children\": link} or \
+         {\"column\": link, \"index\": n}.",
+      );
+      for kind in KINDS {
+        fields.value(kind);
+      }
+      fields.value("index");
+      return None;
+    }
+    let input = match given[0] {
+      kind @ ("attached" | "parent") => {
+        let name = if kind == "attached" { "attached" } else { "parent" };
+        match fields.boolean(name, self) {
+          Some(true) if kind == "attached" => Some(WorkInput::Attached),
+          Some(true) => Some(WorkInput::Parent),
+          Some(false) => {
+            self.problem(&fields.path(name), format!("\"{name}\" is true, or left out."));
+            None
+          }
+          None => None,
+        }
+      }
+      "item" => fields.link("item", true, self).map(WorkInput::Item),
+      "children" => fields.link("children", true, self).map(WorkInput::Children),
+      _ => {
+        let table_id = fields.link("column", true, self);
+        let index = fields.integer("index", true, self);
+        if index.is_some_and(|index| index < 0) {
+          self.problem(&fields.path("index"), "\"index\" counts the table's columns from 0, the rows themselves.");
+          return None;
+        }
+        Some(WorkInput::Column { table_id: table_id?, index: index? })
+      }
+    };
+    if given[0] != "column" && fields.has("index") {
+      self.problem(&fields.path("index"), "\"index\" goes with \"column\".");
+      fields.value("index");
+    }
+    fields.finish(self);
+    input
+  }
+
   fn page(&mut self, fields: &mut Fields, depth: usize) -> Option<SpecKind> {
     let title = title(fields, self);
     let layout = fields.choice("layout", LAYOUTS, true, self);
@@ -939,7 +1050,7 @@ mod tests {
     assert_eq!(one_problem(into_page(json!(["a note"]))).1, "An item is an object; additions[0].items[0] is a string.");
     assert_eq!(
       one_problem(into_page(json!([{ "type": "heading" }]))).1,
-      "\"type\" can't be \"heading\". It is one of \"note\", \"page\", \"composite\", \"table\", \"rating\", \"link\", \"divider\", \"text\"."
+      "\"type\" can't be \"heading\". It is one of \"note\", \"page\", \"composite\", \"table\", \"rating\", \"link\", \"divider\", \"text\", \"work\"."
     );
   }
 

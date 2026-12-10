@@ -98,7 +98,8 @@ async fn a_cell_fills_the_empty_cells_of_its_column() {
   t.note(&occupied, "Already answered", RelationshipToParent::Attachment).await;
 
   let (db, result) = run(t, &source, None).await;
-  assert_eq!(result.unwrap(), FillResponse { count: 2, skipped: 2 });
+  // The source's own cell isn't counted as skipped: it is where the fill comes from.
+  assert_eq!(result.unwrap(), FillResponse { count: 2, skipped: 1 });
   let db = db.lock().await;
   assert_eq!(cells(&db, &empty), vec![(ItemType::Work, Some(source.clone()))]);
   assert_eq!(cells(&db, &with_placeholder), vec![(ItemType::Work, Some(source.clone()))]);
@@ -119,7 +120,7 @@ async fn a_later_column_gets_placeholders_before_it_and_inherits_from_the_source
   let source = work(&mut t, &has_source, RelationshipToParent::Attachment, inherits(&archetype)).await;
 
   let (db, result) = run(t, &source, None).await;
-  assert_eq!(result.unwrap(), FillResponse { count: 1, skipped: 1 });
+  assert_eq!(result.unwrap(), FillResponse { count: 1, skipped: 0 });
   let db = db.lock().await;
   assert_eq!(cells(&db, &empty), vec![(ItemType::Placeholder, None), (ItemType::Work, Some(archetype))]);
 }
@@ -139,8 +140,9 @@ async fn an_attached_work_item_fills_every_item_in_its_container_once() {
   work(&mut t, &third, RelationshipToParent::Attachment, inherits(&source)).await;
 
   let (db, result) = run(t, &source, None).await;
-  // The first has the source and the third an inheritor already; the work item and the link get none.
-  assert_eq!(result.unwrap(), FillResponse { count: 1, skipped: 2 });
+  // The first has the source, which isn't counted, and the third an inheritor already; the work item and the link get
+  // none.
+  assert_eq!(result.unwrap(), FillResponse { count: 1, skipped: 1 });
   {
     let db = db.lock().await;
     assert_eq!(cells(&db, &second), vec![(ItemType::Note, None), (ItemType::Work, Some(source.clone()))]);
@@ -149,7 +151,7 @@ async fn an_attached_work_item_fills_every_item_in_its_container_once() {
   // A second fill finds everything filled.
   let user_id = db.lock().await.item.get(&source).unwrap().owner_id.clone();
   let again = fill(&mut db.lock().await, &user_id, &source, None).await.unwrap();
-  assert_eq!(again, FillResponse { count: 0, skipped: 3 });
+  assert_eq!(again, FillResponse { count: 0, skipped: 2 });
 }
 
 #[tokio::test]

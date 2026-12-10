@@ -244,6 +244,7 @@ mod search_results;
 pub(super) mod test_model_server;
 mod transcript;
 mod update;
+mod work;
 pub(crate) use add::web_download_url_from_config;
 pub(super) use backend::default_model_selection;
 use backend::{ChatAdapter, ChatEndpoint, ChatReasoning, OPENROUTER_APP_TITLE, chat_backends, resolve_chat_endpoint};
@@ -3512,6 +3513,7 @@ fn chat_system_prompt(
       parts.push(add::DOWNLOAD_SYSTEM_PROMPT.trim_end());
     }
     parts.push(update::SYSTEM_PROMPT.trim_end());
+    parts.push(work::SYSTEM_PROMPT.trim_end());
   }
   if has_plugin_tools {
     parts.push(CHAT_SYSTEM_PROMPT_PLUGIN_TOOLS);
@@ -3860,7 +3862,7 @@ fn chat_tool_specs(
           fields, not its target's."
       });
     }
-    tools.extend([add::tool_spec(downloads), update::tool_spec()]);
+    tools.extend([add::tool_spec(downloads), update::tool_spec(), work::tool_spec()]);
   }
   for tool in mcp_tools {
     tools.push(OpenAiToolSpec {
@@ -3991,6 +3993,9 @@ async fn execute_chat_tool_call_with_progress(
       }
       (update::TOOL_NAME, Some(data)) => {
         Some(update::preview(&*db.lock().await, &session.user_id, data.scope(), &data.granted(), &arguments))
+      }
+      (work::TOOL_NAME, Some(data)) => {
+        Some(work::preview(&*db.lock().await, &session.user_id, data.scope(), &data.granted(), &arguments))
       }
       _ => None,
     };
@@ -4303,7 +4308,7 @@ async fn prepare_chat_resources(
     approval_required.extend(["infumap_search".to_owned(), "infumap_get_fragment".to_owned()]);
   }
   if always_ask && writes {
-    approval_required.extend([add::TOOL_NAME.to_owned(), update::TOOL_NAME.to_owned()]);
+    approval_required.extend([add::TOOL_NAME.to_owned(), update::TOOL_NAME.to_owned(), work::TOOL_NAME.to_owned()]);
   }
   Ok(ChatResources { endpoint, infumap_data, tools, name_map, approval_required })
 }
@@ -4472,6 +4477,21 @@ async fn execute_chat_tool_call(
       infumap_data.made_pages(&tool_call.id, pages);
       Ok(result)
     }
+    work::TOOL_NAME => {
+      let Some(infumap_data) = infumap_data.filter(|data| data.write) else {
+        return Ok(tool_error_json("Infumap writes are not enabled for this chat."));
+      };
+      let arguments = match tool_call_arguments_value(tool_call) {
+        Ok(arguments) => arguments,
+        Err(e) => return Ok(tool_error_json(&e.to_string())),
+      };
+      let enqueue = async |ids: Vec<Uid>| -> Result<usize, String> {
+        let runner = super::work_items::runner().map_err(|e| e.message().to_owned())?;
+        Ok(runner.enqueue(&ids).await)
+      };
+      let granted = infumap_data.granted();
+      Ok(work::run(db, &session.user_id, infumap_data.scope(), &granted, &arguments, enqueue).await)
+    }
     name => Ok(tool_error_json(&format!("Unknown tool '{name}'."))),
   }
 }
@@ -4603,6 +4623,8 @@ async fn execute_get_fragment_tool_call(
         Source::Container
       } else if content.item_type == ItemType::Note {
         Source::Note(container_fragments::note_fragments(content))
+      } else if content.item_type == ItemType::Work {
+        Source::Note(container_fragments::work_fragments(&db, content))
       } else if is_data_item_type(content.item_type) || content.item_type == ItemType::Search {
         Source::Stored
       } else {
@@ -4859,6 +4881,9 @@ fn chat_tool_finished_activity(name: &str, arguments: &Value, result_json: &str)
   }
   if name == update::TOOL_NAME {
     return update::activity(result_json);
+  }
+  if name == work::TOOL_NAME {
+    return work::activity(result_json);
   }
   let parsed = serde_json::from_str::<Value>(result_json).ok();
   if let Some(error) = parsed.as_ref().and_then(|value| json_object_str(value, "error")).map(str::to_owned) {

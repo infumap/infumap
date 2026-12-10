@@ -30,7 +30,6 @@ use crate::ai::fragment::sources::{
   is_local_text_copy_item, load_pdf_markdown_artifact, read_or_create_local_text_copy,
 };
 use crate::ai::fragment::{CHAT_SOURCE_KIND, FragmentSourceKind, read_item_fragments};
-use infusdk::item::work::WorkResult;
 
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -94,12 +93,8 @@ pub(in crate::web::routes::command) async fn item_full_text(
   let (text, mime_type) = match item.item_type {
     ItemType::Note => (container_fragments::note_text(&item), "text/markdown"),
     // A work item is its result. One without, never run or not relevant, has no text.
-    ItemType::Work => match item.work.as_ref().and_then(|work| work.run.as_ref()).and_then(|run| run.result.as_ref()) {
-      Some(WorkResult::Text(text)) => (text.clone(), "text/markdown"),
-      Some(WorkResult::List(entries)) => (
-        entries.iter().map(|entry| format!("- {}", entry.replace('\n', " "))).collect::<Vec<_>>().join("\n"),
-        "text/markdown",
-      ),
+    ItemType::Work => match container_fragments::work_result_markdown(&item) {
+      Some(text) => (text, "text/markdown"),
       None => return Err(format!("{title} has no result.")),
     },
     ItemType::Page | ItemType::Table | ItemType::Composite => {

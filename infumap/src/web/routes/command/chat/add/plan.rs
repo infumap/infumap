@@ -20,15 +20,18 @@
 
 use std::collections::HashMap;
 
+use infusdk::item::work::{WorkFields, WorkInput};
 use infusdk::item::{
   ArrangeAlgorithm, DividerDirection, Item, ItemType, NoteFlags, NoteUrl, PinnedTo, RelationshipToParent, TableColumn,
-  TableFlags, is_attachments_item_type, is_x_sizeable_item_type,
+  TableFlags, is_attachments_item_type, is_container_item_type, is_x_sizeable_item_type,
 };
 use infusdk::util::geometry::{GRID_SIZE, Vector};
 use infusdk::util::uid::Uid;
 use serde_json::{Value, json};
 
-use super::spec::{AddCall, Addition, ColumnSpec, Destination, Place, Problem, ProblemCode, Spec, SpecKind, TextSpec};
+use super::spec::{
+  AddCall, Addition, ColumnSpec, Destination, Place, Problem, ProblemCode, Spec, SpecKind, TextSpec, WorkSpec,
+};
 use crate::ai::search_eligibility::is_in_trash;
 use crate::storage::db::Db;
 use crate::util::ordering::{compare_orderings, new_ordering, new_ordering_within};
@@ -42,6 +45,7 @@ use crate::web::routes::command::chat::grant::ancestry;
 use crate::web::routes::command::chat::markdown::note_inline_text;
 use crate::web::routes::command::chat::scope_name;
 use crate::web::routes::command::scope::{readable, resolve_content};
+use crate::web::routes::command::work_items::validate_archetype;
 
 // The client's defaults for new items (the `create` functions in web/src/items), in blocks. A composite takes a note's
 // width: the UI only makes one by wrapping an item, and gives it that item's width. The bare constructor's 4 is never
@@ -54,6 +58,7 @@ const TABLE_WIDTH_BL: i64 = 11;
 const TABLE_HEIGHT_BL: i64 = 6;
 const DIVIDER_WIDTH_BL: i64 = 4;
 const TEXT_WIDTH_BL: i64 = 8;
+const WORK_WIDTH_BL: i64 = 8;
 const COMPOSITE_WIDTH_BL: i64 = NOTE_WIDTH_BL;
 const PAGE_INNER_WIDTH_BL: i64 = 60;
 const PAGE_COLUMN_WIDTH_BL: i64 = 8;
@@ -1132,6 +1137,20 @@ impl<'a> Planner<'a, '_> {
         item.id = text.id.clone();
         item
       }
+      SpecKind::Work(work) => {
+        let Some(fields) = self.work_fields(spec, work, &at.relationship) else {
+          return;
+        };
+        let mut item = Item::new_work(parent_id, ordering, position, width(WORK_WIDTH_BL), relationship, fields);
+        item.title = work.title.clone();
+        item.owner_id = self.grant.user_id.to_owned();
+        if work.archetype.is_some()
+          && let Err(e) = validate_archetype(self.db, &item)
+        {
+          self.invalid(&format!("{}.archetype", spec.path), e.message().to_owned());
+        }
+        item
+      }
     };
     for (setting, value) in &spec.settings {
       (setting.apply)(&mut item, value);
@@ -1238,6 +1257,78 @@ impl<'a> Planner<'a, '_> {
         }
       }
     }
+  }
+
+  /// A work item's fields from its spec, with each link checked as one the chat may see and given as its target's id,
+  /// so a link item stands for what it links to. None, with the problems reported, if anything is wrong.
+  fn work_fields(&mut self, spec: &Spec, work: &WorkSpec, relationship: &RelationshipToParent) -> Option<WorkFields> {
+    let mut ok = true;
+    let archetype_id = match &work.archetype {
+      None => None,
+      Some(id) => {
+        let path = format!("{}.archetype", spec.path);
+        let found = match self.resolve(id, &path, false) {
+          Some((_, content)) if content.item_type == ItemType::Work => Some(content.id.clone()),
+          Some((_, content)) => {
+            self.invalid(&path, format!("{} is not a work item.", item_link(content)));
+            None
+          }
+          None => None,
+        };
+        ok &= found.is_some();
+        found
+      }
+    };
+    let mut inputs = Vec::new();
+    for (index, input) in work.inputs.iter().flatten().enumerate() {
+      let path = format!("{}.inputs[{index}]", spec.path);
+      let container = |planner: &mut Self, id: &Uid, field: &str| -> Option<Uid> {
+        let path = format!("{path}.{field}");
+        let (_, content) = planner.resolve(id, &path, false)?;
+        if !is_container_item_type(content.item_type) {
+          planner.invalid(&path, format!("{} is not a page, table or composite.", item_link(content)));
+          return None;
+        }
+        Some(content.id.clone())
+      };
+      let resolved = match input {
+        WorkInput::Attached if relationship != &RelationshipToParent::Attachment => {
+          self.invalid(
+            &path,
+            "{\"attached\": true} reads the item a work item is attached to, and this one isn't attached to one. \
+             Add it with \"attachTo\", or name what it reads with \"item\".",
+          );
+          None
+        }
+        WorkInput::Parent if relationship != &RelationshipToParent::Child => {
+          self.invalid(
+            &path,
+            "{\"parent\": true} reads the container a work item is in, and this one is attached to an item.",
+          );
+          None
+        }
+        WorkInput::Attached | WorkInput::Parent => Some(input.clone()),
+        WorkInput::Item(id) => {
+          self.resolve(id, &format!("{path}.item"), false).map(|(_, content)| WorkInput::Item(content.id.clone()))
+        }
+        WorkInput::Children(id) => container(self, id, "children").map(WorkInput::Children),
+        WorkInput::Column { table_id, index } => {
+          container(self, table_id, "column").map(|table_id| WorkInput::Column { table_id, index: *index })
+        }
+      };
+      match resolved {
+        Some(input) => inputs.push(input),
+        None => ok = false,
+      }
+    }
+    ok.then(|| WorkFields {
+      archetype_id,
+      instruction: work.instruction.clone(),
+      shape: work.shape.clone(),
+      inputs: work.inputs.as_ref().map(|_| inputs),
+      model: None,
+      run: None,
+    })
   }
 
   fn build_children(
