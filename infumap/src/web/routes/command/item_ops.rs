@@ -375,6 +375,7 @@ pub(super) async fn add_item_for_user_with_mime_type(
     validate_group_id_for_item(&db, &item)?;
     validate_composite_parent_for_item(&db, &item)?;
     validate_link_target_for_item(&db, &item)?;
+    super::work_items::validate_archetype(&db, &item)?;
 
     if is_empty_uid(&item.id) {
       return Err(format!("Attempt was made by user '{}' to add an item with an empty id.", &session_user_id).into());
@@ -707,9 +708,7 @@ async fn update_item(
   }
   let old_item = db.item.get(&item.id)?.clone();
   let mut item = item;
-  if client_request
-    && let (Some(old_work), Some(work)) = (&old_item.work, item.work.as_mut())
-  {
+  if client_request && let (Some(old_work), Some(work)) = (&old_item.work, item.work.as_mut()) {
     // Only the runner writes run fields. A client's copy lags behind a running work item, so what it sends back is
     // ignored, not refused: refusing would fail every edit made while a run is in progress.
     work.run = old_work.run.clone();
@@ -774,6 +773,11 @@ async fn update_item(
   // only on retarget, so an existing link to a link can still be moved or resized.
   if old_item.link_to != item.link_to {
     validate_link_target_for_item(&db, &item)?;
+  }
+  // Only on change, as for links: a work item whose archetype broke later can still be moved and edited.
+  let archetype_id = |item: &Item| item.work.as_ref().and_then(|work| work.archetype_id.clone());
+  if archetype_id(&old_item) != archetype_id(&item) {
+    super::work_items::validate_archetype(&db, &item)?;
   }
 
   let mut deltas_by_container = HashMap::new();

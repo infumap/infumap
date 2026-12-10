@@ -81,7 +81,10 @@ pub enum WorkInput {
   /// The container's children, in order, each with its attachments.
   Children(Uid),
   /// The cell in column `index` of each row of the table, counted as the table's columns are: 0 is the row item.
-  Column { table_id: Uid, index: i64 },
+  Column {
+    table_id: Uid,
+    index: i64,
+  },
 }
 
 impl WorkInput {

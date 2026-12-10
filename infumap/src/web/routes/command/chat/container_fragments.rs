@@ -1186,7 +1186,7 @@ fn link_url(item: &Item) -> String {
 }
 
 /// An item's title on one line, cut to label length, or what it is when untitled. Composites have no titles.
-pub(super) fn item_label(item: &Item) -> String {
+pub(in crate::web::routes::command) fn item_label(item: &Item) -> String {
   let title = plain_label(item.title.as_deref().unwrap_or("")).0;
   match item.item_type {
     ItemType::Composite => "composite".to_owned(),
@@ -1195,7 +1195,7 @@ pub(super) fn item_label(item: &Item) -> String {
   }
 }
 
-pub(super) fn item_link(item: &Item) -> String {
+pub(in crate::web::routes::command) fn item_link(item: &Item) -> String {
   format!("[{}]({})", escape_label(&item_label(item)), link_url(item))
 }
 

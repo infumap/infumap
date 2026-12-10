@@ -246,12 +246,13 @@ use backend::{ChatAdapter, ChatEndpoint, ChatReasoning, OPENROUTER_APP_TITLE, ch
 pub(crate) use backend::{chat_providers_from_config, validate_chat_backend_config};
 use configuration::TurnSettings;
 pub(super) use container_fragments::{
-  Access, document_body_markdown, document_note_markdown, item_markdown, page_export_markdown,
+  Access, document_body_markdown, document_note_markdown, item_label, item_link, item_markdown, page_export_markdown,
   readable_children_in_display_order,
 };
 use markdown::chat_response_items_json;
 pub(crate) use mcp::chat_tool_servers_from_config;
 pub use research::serve_research_start_route;
+pub(super) use scope_attachments::item_full_text;
 use transcript::{
   ActivityRound, ChatAttachment, ChatSetup, ContextTokenCount, LockedTranscript, SentFrom, TRANSCRIPT_FORMAT_VERSION,
   Transcript, TranscriptHeader, TurnOutcome, TurnStatus, UserRecord, chat_is_locked, read_transcript,

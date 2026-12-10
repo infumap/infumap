@@ -30,6 +30,7 @@ use crate::ai::fragment::sources::{
   is_local_text_copy_item, load_pdf_markdown_artifact, read_or_create_local_text_copy,
 };
 use crate::ai::fragment::{CHAT_SOURCE_KIND, FragmentSourceKind, read_item_fragments};
+use infusdk::item::work::WorkResult;
 
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -50,6 +51,30 @@ pub(super) async fn draft_item_attachment(
   item_id: &Uid,
 ) -> Result<DraftItemAttachment, String> {
   let access = Access { user_id: &session.user_id, scope: None, granted: None };
+  let text = item_full_text(db, object_store, &access, item_id).await?;
+  if text.text.len() > CHAT_ATTACHMENT_MAX_BYTES {
+    return Err(format!("{} has more than 1 MB of text and cannot be attached in full.", text.title));
+  }
+  Ok(DraftItemAttachment { item_id: text.item_id, title: text.title, mime_type: text.mime_type, text: text.text })
+}
+
+/// The whole text of an item, as a person reading it would want it all: also what a work item's inputs are made of.
+pub(in crate::web::routes::command) struct ItemFullText {
+  /// The item read: a link's target when given a link.
+  pub item_id: Uid,
+  pub title: String,
+  pub mime_type: String,
+  pub text: String,
+}
+
+/// The whole text of a note, data item, work item or container, read with `access`. An item with no readable text is
+/// an error saying so, as is one over 1 MB of text before it is read, where its size is known.
+pub(in crate::web::routes::command) async fn item_full_text(
+  db: &Arc<tokio::sync::Mutex<Db>>,
+  object_store: Arc<object::ObjectStore>,
+  access: &Access<'_>,
+  item_id: &Uid,
+) -> Result<ItemFullText, String> {
   let (item, data_dir, encryption_key) = {
     let db = db.lock().await;
     let item = db
@@ -59,7 +84,7 @@ pub(super) async fn draft_item_attachment(
       .filter(|item| access.can_read(&db, item))
       .and_then(|item| access.content(&db, item))
       .ok_or("No readable item matches that link or ID.")?;
-    let user = db.user.get(&session.user_id).ok_or("Could not read the item.")?;
+    let user = db.user.get(&access.user_id.to_owned()).ok_or("Could not read the item.")?;
     (item.clone(), db.item.data_dir().to_owned(), user.object_encryption_key.clone())
   };
   let title = container_fragments::item_label(&item).replace(char::is_control, " ");
@@ -68,8 +93,17 @@ pub(super) async fn draft_item_attachment(
   let mime_type = item.mime_type.as_deref().unwrap_or("");
   let (text, mime_type) = match item.item_type {
     ItemType::Note => (container_fragments::note_text(&item), "text/markdown"),
+    // A work item is its result. One without, never run or not relevant, has no text.
+    ItemType::Work => match item.work.as_ref().and_then(|work| work.run.as_ref()).and_then(|run| run.result.as_ref()) {
+      Some(WorkResult::Text(text)) => (text.clone(), "text/markdown"),
+      Some(WorkResult::List(entries)) => (
+        entries.iter().map(|entry| format!("- {}", entry.replace('\n', " "))).collect::<Vec<_>>().join("\n"),
+        "text/markdown",
+      ),
+      None => return Err(format!("{title} has no result.")),
+    },
     ItemType::Page | ItemType::Table | ItemType::Composite => {
-      let listing = container_attachment_text(db, &access, &item.id).await.map_err(|_| unreadable())?;
+      let listing = container_attachment_text(db, access, &item.id).await.map_err(|_| unreadable())?;
       // A document page or composite is its Markdown, with its tables written out, so it is not a listing.
       let is_document = item.item_type == ItemType::Composite
         || (item.item_type == ItemType::Page && item.arrange_algorithm == Some(ArrangeAlgorithm::Document));
@@ -123,10 +157,7 @@ pub(super) async fn draft_item_attachment(
   if text.trim().is_empty() || text.contains('\0') {
     return Err(no_text());
   }
-  if text.len() > CHAT_ATTACHMENT_MAX_BYTES {
-    return Err(format!("{title} has more than 1 MB of text and cannot be attached in full."));
-  }
-  Ok(DraftItemAttachment { item_id: item.id.clone(), title, mime_type: mime_type.to_owned(), text })
+  Ok(ItemFullText { item_id: item.id.clone(), title, mime_type: mime_type.to_owned(), text })
 }
 
 /// Attachments for the items in `item_ids` that are still readable, in order.

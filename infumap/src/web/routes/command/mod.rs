@@ -93,6 +93,7 @@ mod query_profiles;
 mod scope;
 mod search;
 mod skills;
+mod work_items;
 
 pub(crate) use chat::{
   chat_providers_from_config, chat_tool_servers_from_config, pretty_transcript_json, serve_live_chat_file,
@@ -272,6 +273,9 @@ pub async fn serve_command_route(
     }
     "empty-trash" => item_ops::handle_empty_trash(db, object_store.clone(), image_cache, &session_maybe).await,
     "reprocess-item" => item_ops::handle_reprocess_item(db, &request.json_data, &session_maybe).await,
+    "work-item-info" => {
+      work_items::handle_work_item_info(db, object_store.clone(), &request.json_data, &session_maybe).await
+    }
     _ => {
       if let Some(session) = &session_maybe {
         warn!("Unknown command '{}' issued by user '{}', session '{}'", request.command, session.user_id, session.id);

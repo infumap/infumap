@@ -24,10 +24,10 @@ use crate::util::json;
 use crate::util::time::unix_now_secs_i64;
 use crate::util::uid::{EMPTY_UID, Uid, is_uid, new_uid};
 use crate::web::WebApiJsonSerializable;
-use work::WorkFields;
 use bitflags::bitflags;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Number, Value};
+use work::WorkFields;
 
 use crate::db::kv_store::JsonLogSerializable;
 
