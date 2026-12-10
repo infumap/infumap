@@ -1,0 +1,489 @@
+// Copyright (C) The Infumap Authors
+// This file is part of Infumap.
+//
+// This program is free software: you can redistribute it and/or modify
+// it under the terms of the GNU Affero General Public License as
+// published by the Free Software Foundation, either version 3 of the
+// License, or (at your option) any later version.
+//
+// This program is distributed in the hope that it will be useful,
+// but WITHOUT ANY WARRANTY; without even the implied warranty of
+// MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+// GNU Affero General Public License for more details.
+//
+// You should have received a copy of the GNU Affero General Public License
+// along with this program.  If not, see <https://www.gnu.org/licenses/>.
+
+//! The fields of a work item: a stored, re-runnable model request with one result.
+//!
+//! The recipe fields (archetype, instruction, shape, inputs, model) are each optional: an unset one is read from the
+//! archetype, another work item, and so on up the chain. A field set to null in an update goes back to being
+//! inherited, which is why every recipe field can be cleared.
+//!
+//! The run fields are kept together in `workRun`, because only the server writes them: a client's copy may lag behind
+//! a running work item, so the server keeps its own run fields in place of whatever a client sends, and one field is
+//! simpler to keep than five.
+//!
+//! In JSON the fields stay flat on the item, as every other item field does. In Rust they are grouped, so the many
+//! item constructors carry one `work: None` rather than six.
+
+use serde::{Deserialize, Serialize};
+use serde_json::{Map, Value};
+
+use crate::util::infu::InfuResult;
+use crate::util::uid::{Uid, is_uid};
+
+pub const ARCHETYPE_ID_FIELD: &str = "archetypeId";
+pub const INSTRUCTION_FIELD: &str = "instruction";
+pub const WORK_SHAPE_FIELD: &str = "workShape";
+pub const WORK_INPUTS_FIELD: &str = "workInputs";
+pub const WORK_MODEL_FIELD: &str = "workModel";
+pub const WORK_RUN_FIELD: &str = "workRun";
+
+pub const WORK_JSON_FIELDS: [&str; 6] =
+  [ARCHETYPE_ID_FIELD, INSTRUCTION_FIELD, WORK_SHAPE_FIELD, WORK_INPUTS_FIELD, WORK_MODEL_FIELD, WORK_RUN_FIELD];
+
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct WorkFields {
+  pub archetype_id: Option<Uid>,
+  pub instruction: Option<String>,
+  pub shape: Option<WorkShape>,
+  pub inputs: Option<Vec<WorkInput>>,
+  pub model: Option<String>,
+  pub run: Option<WorkRun>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum WorkShapeKind {
+  Text,
+  List,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct WorkShape {
+  pub kind: WorkShapeKind,
+  /// The answer may be "not relevant", which leaves the result empty, rather than an answer of the shape's kind.
+  #[serde(default)]
+  pub allow_irrelevant: bool,
+}
+
+/// A reference to what a work item reads. Relative references resolve from where the work item is, so a copy of it
+/// in another row reads that row: this is what makes fill and duplication work.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum WorkInput {
+  /// The item this work item is attached to: for a table cell, the row item.
+  Attached,
+  /// The container this work item is a child of.
+  Parent,
+  Item(Uid),
+  /// The container's children, in order, each with its attachments.
+  Children(Uid),
+  /// The cell in column `index` of each row of the table, counted as the table's columns are: 0 is the row item.
+  Column { table_id: Uid, index: i64 },
+}
+
+impl WorkInput {
+  pub fn to_json(&self) -> Value {
+    let mut map = Map::new();
+    match self {
+      WorkInput::Attached => {
+        map.insert("attached".to_owned(), Value::Bool(true));
+      }
+      WorkInput::Parent => {
+        map.insert("parent".to_owned(), Value::Bool(true));
+      }
+      WorkInput::Item(id) => {
+        map.insert("item".to_owned(), Value::String(id.clone()));
+      }
+      WorkInput::Children(id) => {
+        map.insert("children".to_owned(), Value::String(id.clone()));
+      }
+      WorkInput::Column { table_id, index } => {
+        map.insert("column".to_owned(), Value::String(table_id.clone()));
+        map.insert("index".to_owned(), Value::Number((*index).into()));
+      }
+    }
+    Value::Object(map)
+  }
+
+  pub fn from_json(value: &Value) -> InfuResult<WorkInput> {
+    let map = value.as_object().ok_or("A work input must be an object.")?;
+    let uid = |field: &str| -> InfuResult<Uid> {
+      match map.get(field) {
+        Some(Value::String(id)) if is_uid(id) => Ok(id.clone()),
+        _ => Err(format!("Work input '{}' must be an item id.", field).into()),
+      }
+    };
+    let expect_keys = |keys: &[&str]| -> InfuResult<()> {
+      if map.len() != keys.len() || !keys.iter().all(|key| map.contains_key(*key)) {
+        return Err(format!("A work input has unexpected fields: {}.", Value::Object(map.clone())).into());
+      }
+      Ok(())
+    };
+    if map.contains_key("attached") {
+      expect_keys(&["attached"])?;
+      if map.get("attached") != Some(&Value::Bool(true)) {
+        return Err("Work input 'attached' must be true.".into());
+      }
+      Ok(WorkInput::Attached)
+    } else if map.contains_key("parent") {
+      expect_keys(&["parent"])?;
+      if map.get("parent") != Some(&Value::Bool(true)) {
+        return Err("Work input 'parent' must be true.".into());
+      }
+      Ok(WorkInput::Parent)
+    } else if map.contains_key("item") {
+      expect_keys(&["item"])?;
+      Ok(WorkInput::Item(uid("item")?))
+    } else if map.contains_key("children") {
+      expect_keys(&["children"])?;
+      Ok(WorkInput::Children(uid("children")?))
+    } else if map.contains_key("column") {
+      expect_keys(&["column", "index"])?;
+      let index = map
+        .get("index")
+        .and_then(Value::as_i64)
+        .filter(|index| *index >= 0)
+        .ok_or("Work input 'index' must be a column number, 0 or more.")?;
+      Ok(WorkInput::Column { table_id: uid("column")?, index })
+    } else {
+      Err(format!("Unknown work input: {}.", value).into())
+    }
+  }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum WorkStatus {
+  Queued,
+  Running,
+  Done,
+  Irrelevant,
+  Failed,
+}
+
+impl WorkStatus {
+  pub fn as_str(&self) -> &'static str {
+    match self {
+      WorkStatus::Queued => "queued",
+      WorkStatus::Running => "running",
+      WorkStatus::Done => "done",
+      WorkStatus::Irrelevant => "irrelevant",
+      WorkStatus::Failed => "failed",
+    }
+  }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum WorkResult {
+  Text(String),
+  List(Vec<String>),
+}
+
+/// An item a run read, as it was then. A work item is stale once one of these is newer, or gone.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct WorkRead {
+  pub id: Uid,
+  pub last_modified_date: i64,
+}
+
+/// What the server records about running a work item. No `workRun` means it has never been queued.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct WorkRun {
+  pub status: WorkStatus,
+  /// The answer shown: required when done, absent when irrelevant. While a re-run is queued or running, or after it
+  /// fails, the previous answer stays, so the work item doesn't go blank.
+  #[serde(default, skip_serializing_if = "Option::is_none")]
+  pub result: Option<WorkResult>,
+  /// Why the last run failed. Only when failed.
+  #[serde(default, skip_serializing_if = "Option::is_none")]
+  pub error: Option<String>,
+  /// When the answer shown was produced.
+  #[serde(default, skip_serializing_if = "Option::is_none")]
+  pub ran_at: Option<i64>,
+  /// What the run that produced the answer shown read: the archetype chain and the inputs.
+  #[serde(default, skip_serializing_if = "Option::is_none")]
+  pub ran_with: Option<Vec<WorkRead>>,
+}
+
+impl WorkRun {
+  pub fn validate(&self, item_id: &str) -> InfuResult<()> {
+    let invalid = |reason: &str| -> InfuResult<()> {
+      Err(format!("'{}' of work item '{}' is invalid: {}.", WORK_RUN_FIELD, item_id, reason).into())
+    };
+    match self.status {
+      WorkStatus::Done if self.result.is_none() => invalid("a done run needs a result")?,
+      WorkStatus::Irrelevant if self.result.is_some() => invalid("an irrelevant run has no result")?,
+      _ => {}
+    }
+    if self.error.is_some() && self.status != WorkStatus::Failed {
+      invalid("only a failed run has an error")?;
+    }
+    if let Some(ran_with) = &self.ran_with {
+      if let Some(read) = ran_with.iter().find(|read| !is_uid(&read.id)) {
+        invalid(&format!("'{}' is not an item id", read.id))?;
+      }
+    }
+    Ok(())
+  }
+}
+
+fn archetype_id_from_value(value: &Value, item_id: &str) -> InfuResult<Uid> {
+  match value {
+    Value::String(id) if is_uid(id) => {
+      if id == item_id {
+        return Err(format!("Work item '{}' cannot be its own archetype.", item_id).into());
+      }
+      Ok(id.clone())
+    }
+    _ => Err(format!("'{}' of work item '{}' must be an item id.", ARCHETYPE_ID_FIELD, item_id).into()),
+  }
+}
+
+fn string_from_value(value: &Value, field: &str, item_id: &str) -> InfuResult<String> {
+  value.as_str().map(str::to_owned).ok_or(format!("'{}' of work item '{}' must be a string.", field, item_id).into())
+}
+
+fn inputs_from_value(value: &Value, item_id: &str) -> InfuResult<Vec<WorkInput>> {
+  value
+    .as_array()
+    .ok_or(format!("'{}' of work item '{}' must be an array.", WORK_INPUTS_FIELD, item_id))?
+    .iter()
+    .map(WorkInput::from_json)
+    .collect()
+}
+
+fn model_from_value(value: &Value, item_id: &str) -> InfuResult<String> {
+  let model = string_from_value(value, WORK_MODEL_FIELD, item_id)?;
+  if model.trim().is_empty() {
+    return Err(format!("'{}' of work item '{}' must not be empty.", WORK_MODEL_FIELD, item_id).into());
+  }
+  Ok(model)
+}
+
+fn run_from_value(value: &Value, item_id: &str) -> InfuResult<WorkRun> {
+  let run: WorkRun = serde_json::from_value(value.clone())
+    .map_err(|e| format!("'{}' of work item '{}' is invalid: {}.", WORK_RUN_FIELD, item_id, e))?;
+  run.validate(item_id)?;
+  Ok(run)
+}
+
+fn shape_from_value(value: &Value, item_id: &str) -> InfuResult<WorkShape> {
+  serde_json::from_value(value.clone())
+    .map_err(|e| format!("'{}' of work item '{}' is invalid: {}.", WORK_SHAPE_FIELD, item_id, e).into())
+}
+
+/// Sets one field from its JSON value, null clearing it.
+fn set_field(fields: &mut WorkFields, field: &str, value: &Value, item_id: &str) -> InfuResult<()> {
+  let null = value.is_null();
+  match field {
+    ARCHETYPE_ID_FIELD => {
+      fields.archetype_id = if null { None } else { Some(archetype_id_from_value(value, item_id)?) };
+    }
+    INSTRUCTION_FIELD => {
+      fields.instruction = if null { None } else { Some(string_from_value(value, INSTRUCTION_FIELD, item_id)?) };
+    }
+    WORK_SHAPE_FIELD => {
+      fields.shape = if null { None } else { Some(shape_from_value(value, item_id)?) };
+    }
+    WORK_INPUTS_FIELD => {
+      fields.inputs = if null { None } else { Some(inputs_from_value(value, item_id)?) };
+    }
+    WORK_MODEL_FIELD => {
+      fields.model = if null { None } else { Some(model_from_value(value, item_id)?) };
+    }
+    WORK_RUN_FIELD => {
+      fields.run = if null { None } else { Some(run_from_value(value, item_id)?) };
+    }
+    _ => return Err(format!("'{}' is not a work item field.", field).into()),
+  }
+  Ok(())
+}
+
+fn not_work_item_err(map: &Map<String, Value>, item_type: &str, item_id: &str) -> InfuResult<()> {
+  match WORK_JSON_FIELDS.iter().find(|field| map.contains_key(**field)) {
+    Some(field) => {
+      Err(format!("'{}' field is not valid for item type '{}' - item '{}'.", field, item_type, item_id).into())
+    }
+    None => Ok(()),
+  }
+}
+
+/// The work fields of an item read whole, `Some` exactly for a work item.
+pub fn work_fields_from_json(
+  map: &Map<String, Value>,
+  is_work_item: bool,
+  item_type: &str,
+  item_id: &str,
+) -> InfuResult<Option<WorkFields>> {
+  if !is_work_item {
+    not_work_item_err(map, item_type, item_id)?;
+    return Ok(None);
+  }
+  let mut fields = WorkFields::default();
+  for field in WORK_JSON_FIELDS {
+    if let Some(value) = map.get(field) {
+      set_field(&mut fields, field, value, item_id)?;
+    }
+  }
+  Ok(Some(fields))
+}
+
+pub fn work_fields_to_json(fields: &WorkFields, result: &mut Map<String, Value>) -> InfuResult<()> {
+  for (field, value) in work_field_values(fields)? {
+    if !value.is_null() {
+      result.insert(field.to_owned(), value);
+    }
+  }
+  Ok(())
+}
+
+/// Each field's JSON value, null when unset.
+fn work_field_values(fields: &WorkFields) -> InfuResult<[(&'static str, Value); 6]> {
+  Ok([
+    (ARCHETYPE_ID_FIELD, fields.archetype_id.clone().map(Value::String).unwrap_or(Value::Null)),
+    (INSTRUCTION_FIELD, fields.instruction.clone().map(Value::String).unwrap_or(Value::Null)),
+    (WORK_SHAPE_FIELD, fields.shape.as_ref().map(serde_json::to_value).transpose()?.unwrap_or(Value::Null)),
+    (
+      WORK_INPUTS_FIELD,
+      fields
+        .inputs
+        .as_ref()
+        .map(|inputs| Value::Array(inputs.iter().map(WorkInput::to_json).collect()))
+        .unwrap_or(Value::Null),
+    ),
+    (WORK_MODEL_FIELD, fields.model.clone().map(Value::String).unwrap_or(Value::Null)),
+    (WORK_RUN_FIELD, fields.run.as_ref().map(serde_json::to_value).transpose()?.unwrap_or(Value::Null)),
+  ])
+}
+
+/// Adds to an update record each work field that differs, as null where it was cleared.
+pub fn insert_work_fields_update(
+  old: &Option<WorkFields>,
+  new: &Option<WorkFields>,
+  result: &mut Map<String, Value>,
+) -> InfuResult<()> {
+  if old == new {
+    return Ok(());
+  }
+  let empty = WorkFields::default();
+  let old_values = work_field_values(old.as_ref().unwrap_or(&empty))?;
+  let new_values = work_field_values(new.as_ref().unwrap_or(&empty))?;
+  for ((field, old_value), (_, new_value)) in old_values.into_iter().zip(new_values) {
+    if old_value != new_value {
+      result.insert(field.to_owned(), new_value);
+    }
+  }
+  Ok(())
+}
+
+/// Applies the work fields of an update record.
+pub fn apply_work_fields_update(
+  fields: &mut Option<WorkFields>,
+  map: &Map<String, Value>,
+  is_work_item: bool,
+  item_type: &str,
+  item_id: &str,
+) -> InfuResult<()> {
+  if !is_work_item {
+    return not_work_item_err(map, item_type, item_id);
+  }
+  let fields = fields.get_or_insert_with(WorkFields::default);
+  for field in WORK_JSON_FIELDS {
+    if let Some(value) = map.get(field) {
+      set_field(fields, field, value, item_id)?;
+    }
+  }
+  Ok(())
+}
+
+/// The work fields as one canonical string, for the item's content hash.
+pub fn work_fields_hash_string(fields: &WorkFields) -> InfuResult<String> {
+  let mut map = Map::new();
+  work_fields_to_json(fields, &mut map)?;
+  Ok(Value::Object(map).to_string())
+}
+
+#[cfg(test)]
+mod tests {
+  use super::*;
+  use crate::util::uid::new_uid;
+  use serde_json::json;
+
+  #[test]
+  fn inputs_round_trip() {
+    let table = new_uid();
+    let inputs = vec![
+      WorkInput::Attached,
+      WorkInput::Parent,
+      WorkInput::Item(new_uid()),
+      WorkInput::Children(new_uid()),
+      WorkInput::Column { table_id: table.clone(), index: 2 },
+    ];
+    for input in inputs {
+      assert_eq!(WorkInput::from_json(&input.to_json()).unwrap(), input);
+    }
+    assert_eq!(
+      WorkInput::from_json(&json!({"column": table, "index": 0})).unwrap(),
+      WorkInput::Column { table_id: table, index: 0 }
+    );
+  }
+
+  #[test]
+  fn malformed_inputs_are_refused() {
+    let id = new_uid();
+    for bad in [
+      json!("attached"),
+      json!({}),
+      json!({"attached": false}),
+      json!({"attached": true, "parent": true}),
+      json!({"item": "not-an-id"}),
+      json!({"item": id, "index": 1}),
+      json!({"column": id}),
+      json!({"column": id, "index": -1}),
+      json!({"sibling": true}),
+    ] {
+      assert!(WorkInput::from_json(&bad).is_err(), "accepted {}", bad);
+    }
+  }
+
+  #[test]
+  fn run_rules() {
+    let id = new_uid();
+    let done_without_result = json!({"status": "done"});
+    assert!(run_from_value(&done_without_result, &id).is_err());
+    let irrelevant_with_result = json!({"status": "irrelevant", "result": "x"});
+    assert!(run_from_value(&irrelevant_with_result, &id).is_err());
+    let error_when_done = json!({"status": "done", "result": "x", "error": "boom"});
+    assert!(run_from_value(&error_when_done, &id).is_err());
+    let unknown_status = json!({"status": "paused"});
+    assert!(run_from_value(&unknown_status, &id).is_err());
+
+    let failed_keeping_answer = json!({"status": "failed", "result": ["a", "b"], "error": "timeout", "ranAt": 5});
+    let run = run_from_value(&failed_keeping_answer, &id).unwrap();
+    assert_eq!(run.result, Some(WorkResult::List(vec!["a".to_owned(), "b".to_owned()])));
+    assert_eq!(serde_json::to_value(&run).unwrap(), failed_keeping_answer);
+  }
+
+  #[test]
+  fn archetype_cannot_be_self() {
+    let id = new_uid();
+    let mut fields = WorkFields::default();
+    assert!(set_field(&mut fields, ARCHETYPE_ID_FIELD, &Value::String(id.clone()), &id).is_err());
+  }
+
+  #[test]
+  fn work_fields_are_refused_on_other_types() {
+    let mut map = Map::new();
+    map.insert(INSTRUCTION_FIELD.to_owned(), Value::String("x".to_owned()));
+    assert!(work_fields_from_json(&map, false, "note", &new_uid()).is_err());
+    let mut fields = None;
+    assert!(apply_work_fields_update(&mut fields, &map, false, "note", &new_uid()).is_err());
+    assert_eq!(work_fields_from_json(&Map::new(), false, "note", &new_uid()).unwrap(), None);
+  }
+}

@@ -15,6 +15,7 @@
 // along with this program.  If not, see <https://www.gnu.org/licenses/>.
 
 pub mod sort_order;
+pub mod work;
 
 use crate::util::geometry::{Dimensions, GRID_SIZE, Vector};
 use crate::util::hash::{combine_hashes, hash_f64_to_uid, hash_i64_to_uid, hash_string_to_uid, hash_u8_vec_to_uid};
@@ -23,6 +24,7 @@ use crate::util::json;
 use crate::util::time::unix_now_secs_i64;
 use crate::util::uid::{EMPTY_UID, Uid, is_uid, new_uid};
 use crate::web::WebApiJsonSerializable;
+use work::WorkFields;
 use bitflags::bitflags;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Number, Value};
@@ -466,6 +468,7 @@ pub enum ItemType {
   Search,
   Divider,
   Placeholder,
+  Work,
 }
 
 impl ItemType {
@@ -484,6 +487,7 @@ impl ItemType {
       ItemType::Search => "query",
       ItemType::Divider => "divider",
       ItemType::Placeholder => "placeholder",
+      ItemType::Work => "work",
     }
   }
 
@@ -502,6 +506,7 @@ impl ItemType {
       "query" | "search" => Ok(ItemType::Search),
       "divider" => Ok(ItemType::Divider),
       "placeholder" => Ok(ItemType::Placeholder),
+      "work" => Ok(ItemType::Work),
       other => Err(format!("Invalid ItemType value: '{}'.", other).into()),
     }
   }
@@ -546,6 +551,7 @@ pub fn is_x_sizeable_item_type(item_type: ItemType) -> bool {
     || item_type == ItemType::Search
     || item_type == ItemType::Divider
     || item_type == ItemType::Composite
+    || item_type == ItemType::Work
 }
 
 pub fn is_y_sizeable_item_type(item_type: ItemType) -> bool {
@@ -561,6 +567,7 @@ pub fn is_titled_item_type(item_type: ItemType) -> bool {
     || item_type == ItemType::Composite
     || item_type == ItemType::Image
     || item_type == ItemType::Search
+    || item_type == ItemType::Work
 }
 
 pub fn is_tabular_item_type(item_type: ItemType) -> bool {
@@ -622,7 +629,7 @@ pub fn is_popup_positionable_item_type(item_type: ItemType) -> bool {
   item_type == ItemType::Page || item_type == ItemType::Image
 }
 
-const ALL_JSON_FIELDS: [&'static str; 59] = [
+const ALL_JSON_FIELDS: [&'static str; 65] = [
   "__recordType",
   "itemType",
   "ownerId",
@@ -682,6 +689,12 @@ const ALL_JSON_FIELDS: [&'static str; 59] = [
   "numberOfVisibleColumns",
   "savedPageSettings",
   "savedTableSettings",
+  work::ARCHETYPE_ID_FIELD,
+  work::INSTRUCTION_FIELD,
+  work::WORK_SHAPE_FIELD,
+  work::WORK_INPUTS_FIELD,
+  work::WORK_MODEL_FIELD,
+  work::WORK_RUN_FIELD,
 ];
 
 /// All-encompassing Item type and corresponding serialization / validation logic.
@@ -800,6 +813,9 @@ pub struct Item {
   // link
   pub link_to: Option<Uid>,
   // composite
+
+  // work: `Some` exactly for a work item.
+  pub work: Option<WorkFields>,
 }
 
 impl Clone for Item {
@@ -863,6 +879,7 @@ impl Clone for Item {
       divider_direction: self.divider_direction.clone(),
       link_to: self.link_to.clone(),
       text: self.text.clone(),
+      work: self.work.clone(),
     }
   }
 }
@@ -1722,6 +1739,9 @@ impl JsonLogSerializable<Item> for Item {
       }
     }
     // composite
+
+    // work
+    work::insert_work_fields_update(&old.work, &new.work, &mut result)?;
     Ok(result)
   }
 
@@ -2184,6 +2204,15 @@ impl JsonLogSerializable<Item> for Item {
       self.link_to = Some(v);
     }
     // composite
+
+    // work
+    work::apply_work_fields_update(
+      &mut self.work,
+      map,
+      self.item_type == ItemType::Work,
+      self.item_type.as_str(),
+      &self.id,
+    )?;
     Ok(())
   }
 }
@@ -2582,6 +2611,14 @@ fn to_json(item: &Item) -> InfuResult<serde_json::Map<String, serde_json::Value>
     result.insert(String::from("linkTo"), Value::String(link_to.clone()));
   }
   // composite
+
+  // work
+  if let Some(work) = &item.work {
+    if item.item_type != ItemType::Work {
+      unexpected_field_err("work fields", &item.id, item.item_type)?
+    }
+    work::work_fields_to_json(work, &mut result)?;
+  }
   Ok(result)
 }
 
@@ -3386,6 +3423,9 @@ fn from_json(map: &serde_json::Map<String, serde_json::Value>) -> InfuResult<Ite
       }
     }?,
     // composite
+
+    // work
+    work: work::work_fields_from_json(map, item_type == ItemType::Work, item_type.as_str(), &id)?,
   };
 
   Ok(r)
@@ -3462,6 +3502,7 @@ impl Item {
       rating: None,
       rating_type: None,
       divider_direction: None,
+      work: None,
     }
   }
 
@@ -3533,6 +3574,7 @@ impl Item {
       rating: None,
       rating_type: None,
       divider_direction: None,
+      work: None,
     }
   }
 
@@ -3608,6 +3650,7 @@ impl Item {
       rating: None,
       rating_type: None,
       divider_direction: None,
+      work: None,
     }
   }
 
@@ -3671,6 +3714,7 @@ impl Item {
       rating: None,
       rating_type: None,
       divider_direction: None,
+      work: None,
     }
   }
 
@@ -3740,6 +3784,7 @@ impl Item {
       rating: None,
       rating_type: None,
       divider_direction: None,
+      work: None,
     }
   }
 
@@ -3788,6 +3833,26 @@ impl Item {
       title: Some(String::new()),
       flags: Some(CompositeFlags::None.bits()),
       order_children_by: Some(String::new()),
+      ..Item::new_placeholder(parent_id, ordering)
+    }
+  }
+
+  /// A placeholder has every type-specific field unset, so it is the base here.
+  pub fn new_work(
+    parent_id: &Uid,
+    ordering: Vec<u8>,
+    spatial_position_gr: Vector<i64>,
+    spatial_width_gr: i64,
+    relationship: RelationshipToParent,
+    work: WorkFields,
+  ) -> Item {
+    Item {
+      item_type: ItemType::Work,
+      relationship_to_parent: relationship,
+      spatial_position_gr: Some(spatial_position_gr),
+      spatial_width_gr: Some(spatial_width_gr),
+      title: Some(String::new()),
+      work: Some(work),
       ..Item::new_placeholder(parent_id, ordering)
     }
   }
@@ -3887,6 +3952,7 @@ impl Item {
       rating: None,
       rating_type: None,
       divider_direction: Some(divider_direction),
+      work: None,
     }
   }
 
@@ -3980,6 +4046,7 @@ impl Item {
       rating: None,
       rating_type: None,
       divider_direction: None,
+      work: None,
     }
   }
 
@@ -4244,6 +4311,13 @@ impl Item {
       }
     }
 
+    // Work-specific properties
+    if let Some(work) = &self.work {
+      if let Ok(work) = work::work_fields_hash_string(work) {
+        hashes.push(hash_string_to_uid(&work));
+      }
+    }
+
     // Link-specific properties
     if self.item_type == ItemType::Link {
       if let Some(link_to) = &self.link_to {
@@ -4284,6 +4358,112 @@ mod tests {
     assert_eq!(from_json(&to_json(&new).unwrap()).unwrap().title.as_deref(), Some("Rust lifetimes"));
     let update = Item::create_json_update(&old, &new).unwrap();
     assert_eq!(update.get("title"), Some(&Value::String("Rust lifetimes".to_owned())));
+  }
+
+  fn work_item() -> Item {
+    let mut item = Item::new_work(
+      &new_uid(),
+      vec![128],
+      Vector { x: 0, y: 0 },
+      4 * GRID_SIZE,
+      RelationshipToParent::Attachment,
+      WorkFields::default(),
+    );
+    item.owner_id = new_uid();
+    item
+  }
+
+  #[test]
+  fn work_item_round_trips_with_every_field() {
+    use work::*;
+    let mut item = work_item();
+    item.title = Some("Questions".to_owned());
+    item.work = Some(WorkFields {
+      archetype_id: Some(new_uid()),
+      instruction: Some("List the questions an investor would ask.".to_owned()),
+      shape: Some(WorkShape { kind: WorkShapeKind::List, allow_irrelevant: true }),
+      inputs: Some(vec![WorkInput::Attached, WorkInput::Column { table_id: new_uid(), index: 3 }]),
+      model: Some("gpu-tools".to_owned()),
+      run: Some(WorkRun {
+        status: WorkStatus::Done,
+        result: Some(WorkResult::List(vec!["Why?".to_owned()])),
+        error: None,
+        ran_at: Some(1_700_000_000),
+        ran_with: Some(vec![WorkRead { id: new_uid(), last_modified_date: 1_699_999_999 }]),
+      }),
+    });
+    let map = to_json(&item).unwrap();
+    assert_eq!(map.get("workShape"), Some(&serde_json::json!({"kind": "list", "allowIrrelevant": true})));
+    let read = from_json(&map).unwrap();
+    assert_eq!(read.work, item.work);
+    assert_eq!(read.title.as_deref(), Some("Questions"));
+    assert_eq!(read.hash(), item.hash());
+  }
+
+  #[test]
+  fn work_item_with_nothing_set_round_trips() {
+    let item = work_item();
+    let map = to_json(&item).unwrap();
+    for field in work::WORK_JSON_FIELDS {
+      assert!(!map.contains_key(field), "{field} written when unset");
+    }
+    assert_eq!(from_json(&map).unwrap().work, Some(WorkFields::default()));
+  }
+
+  #[test]
+  fn work_fields_update_sets_and_clears_back_to_inherited() {
+    let old = work_item();
+    let mut new = old.clone();
+    let archetype = new_uid();
+    new.work.as_mut().unwrap().archetype_id = Some(archetype.clone());
+    new.work.as_mut().unwrap().instruction = Some("Summarize.".to_owned());
+
+    let update = Item::create_json_update(&old, &new).unwrap();
+    assert_eq!(update.get("archetypeId"), Some(&Value::String(archetype)));
+    assert_eq!(update.get("instruction"), Some(&Value::String("Summarize.".to_owned())));
+    assert!(!update.contains_key("workShape"));
+    let mut applied = old.clone();
+    applied.apply_json_update(&update).unwrap();
+    assert_eq!(applied.work, new.work);
+
+    // Clearing the instruction makes it inherited again.
+    let clear = Item::create_json_update(&new, &old).unwrap();
+    assert_eq!(clear.get("instruction"), Some(&Value::Null));
+    assert_eq!(clear.get("archetypeId"), Some(&Value::Null));
+    applied.apply_json_update(&clear).unwrap();
+    assert_eq!(applied.work, Some(WorkFields::default()));
+  }
+
+  #[test]
+  fn work_item_hash_follows_its_run() {
+    use work::*;
+    let old = work_item();
+    let mut new = old.clone();
+    new.work.as_mut().unwrap().run =
+      Some(WorkRun { status: WorkStatus::Queued, result: None, error: None, ran_at: None, ran_with: None });
+    assert_ne!(old.hash(), new.hash());
+  }
+
+  #[test]
+  fn work_fields_are_refused_on_other_items() {
+    let mut map = to_json(&query_item()).unwrap();
+    map.insert(String::from("instruction"), Value::String("x".to_owned()));
+    assert!(from_json(&map).is_err());
+
+    let mut item = query_item();
+    let mut update = Map::new();
+    update.insert(String::from("workRun"), serde_json::json!({"status": "queued"}));
+    assert!(item.apply_json_update(&update).is_err());
+  }
+
+  #[test]
+  fn work_item_needs_a_width_and_title() {
+    let mut map = to_json(&work_item()).unwrap();
+    map.remove("spatialWidthGr");
+    assert!(from_json(&map).is_err());
+    let mut map = to_json(&work_item()).unwrap();
+    map.remove("title");
+    assert!(from_json(&map).is_err());
   }
 
   #[test]

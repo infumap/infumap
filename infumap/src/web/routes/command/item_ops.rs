@@ -24,6 +24,7 @@ use crate::ai::search_processing::SearchContentKind;
 use crate::ai::text_extraction::{MAX_PDF_CONVERSION_TIMEOUT_SECS, requeue_pdf_item_now};
 use crate::util::mime::SVG_MIME_TYPE;
 use infusdk::item::IMAGE_NO_CROP_FLAG;
+use infusdk::item::work;
 
 #[derive(Deserialize)]
 pub struct GetAttachmentsRequest {
@@ -264,6 +265,18 @@ pub(super) async fn add_item_for_user_with_mime_type(
       }
       if !item_map.contains_key("spatialHeightGr") {
         item_map.insert("spatialHeightGr".to_owned(), Value::Number(GRID_SIZE.into()));
+      }
+    }
+
+    if item_type == ItemType::Work.as_str() {
+      // Only the runner writes run fields. A copy of a work item is therefore a new, unrun one: its result isn't
+      // copied, which is what duplicating a work item means.
+      item_map.remove(work::WORK_RUN_FIELD);
+      if !item_map.contains_key("title") {
+        item_map.insert("title".to_owned(), Value::String(String::new()));
+      }
+      if !item_map.contains_key("spatialWidthGr") {
+        item_map.insert("spatialWidthGr".to_owned(), Value::Number((8 * GRID_SIZE).into()));
       }
     }
 
@@ -693,6 +706,14 @@ async fn update_item(
     return Err(format!("Virtual search status page '{}' cannot be updated.", item.id).into());
   }
   let old_item = db.item.get(&item.id)?.clone();
+  let mut item = item;
+  if client_request
+    && let (Some(old_work), Some(work)) = (&old_item.work, item.work.as_mut())
+  {
+    // Only the runner writes run fields. A client's copy lags behind a running work item, so what it sends back is
+    // ignored, not refused: refusing would fail every edit made while a run is in progress.
+    work.run = old_work.run.clone();
+  }
 
   if &old_item.owner_id != &session.user_id {
     return Err(
@@ -1682,4 +1703,75 @@ async fn delete_recursive(
   }
 
   Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+  use super::super::scope::test_db::TestDb;
+  use super::*;
+  use infusdk::item::RelationshipToParent;
+  use infusdk::item::work::{WorkFields, WorkResult, WorkRun, WorkStatus};
+  use infusdk::util::geometry::Vector;
+
+  fn session(user_id: &Uid) -> Option<Session> {
+    Some(Session {
+      id: new_uid(),
+      user_id: user_id.clone(),
+      expires: i64::MAX,
+      issued_at: 0,
+      username: "test".to_owned(),
+      successor_id: None,
+      predecessor_id: None,
+    })
+  }
+
+  fn done(answer: &str) -> WorkRun {
+    WorkRun {
+      status: WorkStatus::Done,
+      result: Some(WorkResult::Text(answer.to_owned())),
+      error: None,
+      ran_at: Some(1),
+      ran_with: None,
+    }
+  }
+
+  #[tokio::test]
+  async fn a_client_update_keeps_the_servers_run_fields() {
+    let mut t = TestDb::new().await;
+    let home = t.home_id.clone();
+    let mut work = Item::new_work(
+      &home,
+      vec![],
+      Vector { x: 0, y: 0 },
+      8 * GRID_SIZE,
+      RelationshipToParent::Child,
+      WorkFields { instruction: Some("Old.".to_owned()), run: Some(done("server")), ..WorkFields::default() },
+    );
+    work.owner_id = t.user_id.clone();
+    let id = t.add(work).await;
+    let user_id = t.user_id.clone();
+    let db = Arc::new(tokio::sync::Mutex::new(t.db));
+
+    // A client whose copy lags: it has no run yet, and edits the instruction.
+    let mut sent = db.lock().await.item.get(&id).unwrap().clone();
+    sent.work.as_mut().unwrap().instruction = Some("New.".to_owned());
+    sent.work.as_mut().unwrap().run = None;
+    let json = serde_json::Value::Object(sent.to_api_json().unwrap()).to_string();
+    handle_update_item(&db, &json, &session(&user_id)).await.unwrap();
+    let stored = db.lock().await.item.get(&id).unwrap().work.clone().unwrap();
+    assert_eq!(stored.instruction.as_deref(), Some("New."));
+    assert_eq!(stored.run, Some(done("server")));
+
+    // A client can't write a result either.
+    let mut sent = db.lock().await.item.get(&id).unwrap().clone();
+    sent.work.as_mut().unwrap().run = Some(done("client"));
+    let json = serde_json::Value::Object(sent.to_api_json().unwrap()).to_string();
+    handle_update_item(&db, &json, &session(&user_id)).await.unwrap();
+    assert_eq!(db.lock().await.item.get(&id).unwrap().work.as_ref().unwrap().run, Some(done("server")));
+
+    // The server can.
+    let json = serde_json::Value::Object(sent.to_api_json().unwrap()).to_string();
+    update_item_for_server(&db, &json, &session(&user_id)).await.unwrap();
+    assert_eq!(db.lock().await.item.get(&id).unwrap().work.as_ref().unwrap().run, Some(done("client")));
+  }
 }

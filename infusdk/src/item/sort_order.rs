@@ -24,6 +24,7 @@
 
 use std::cmp::Ordering;
 
+use super::work::WorkResult;
 use super::{Item, ItemType};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -127,6 +128,12 @@ pub fn item_sort_value(item: &Item) -> Option<SortValue> {
     | ItemType::Text
     | ItemType::Image
     | ItemType::Search => item.title.as_deref().and_then(text_sort_value),
+    // A work item shows its result, so sorts by it: a list by its first entry.
+    ItemType::Work => match item.work.as_ref().and_then(|work| work.run.as_ref()).and_then(|run| run.result.as_ref()) {
+      Some(WorkResult::Text(text)) => text_sort_value(text),
+      Some(WorkResult::List(entries)) => entries.first().and_then(|entry| text_sort_value(entry)),
+      None => None,
+    },
     ItemType::Password | ItemType::Link | ItemType::Divider | ItemType::Placeholder => None,
   }
 }

@@ -2513,6 +2513,8 @@ impl<'a, 'b> Renderer<'a, 'b> {
       ItemType::Link | ItemType::Password => {
         pieces.text(&format!("{} ({})", item_link(content), content.item_type.as_str()))
       }
+      // Until chats are given work items (as their results), they see only that one is there.
+      ItemType::Work => pieces.text(&format!("{} (work item)", item_link(content))),
     }
     Ok(())
   }

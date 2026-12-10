@@ -149,6 +149,7 @@ pub async fn execute(sub_matches: &ArgMatches) -> InfuResult<()> {
       ItemType::Divider => "D",
       ItemType::Image => "I",
       ItemType::Placeholder => "H",
+      ItemType::Work => "K",
     };
     let title_str = match child_map.get("title") {
       Some(s) => s.as_str().ok_or("Item title is not of type string.")?,
