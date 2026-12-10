@@ -234,14 +234,18 @@ mod geometry;
 mod grant;
 mod markdown;
 mod mcp;
+mod one_shot;
 mod preview;
 mod research;
 mod runs;
 mod scope_attachments;
 mod search_results;
+#[cfg(test)]
+pub(super) mod test_model_server;
 mod transcript;
 mod update;
 pub(crate) use add::web_download_url_from_config;
+pub(super) use backend::default_model_selection;
 use backend::{ChatAdapter, ChatEndpoint, ChatReasoning, OPENROUTER_APP_TITLE, chat_backends, resolve_chat_endpoint};
 pub(crate) use backend::{chat_providers_from_config, validate_chat_backend_config};
 use configuration::TurnSettings;
@@ -251,6 +255,7 @@ pub(super) use container_fragments::{
 };
 use markdown::chat_response_items_json;
 pub(crate) use mcp::chat_tool_servers_from_config;
+pub(super) use one_shot::{OneShotRequest, one_shot};
 pub use research::serve_research_start_route;
 pub(super) use scope_attachments::item_full_text;
 use transcript::{
@@ -6940,72 +6945,13 @@ mod live_chat_tests {
 
   /// Records each request body and answers it with "answer N" in a stream, as llama-server does.
   async fn fake_model_server() -> (reqwest::Url, Arc<Mutex<Vec<Value>>>) {
-    use tokio::io::{AsyncReadExt, AsyncWriteExt};
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let url = reqwest::Url::parse(&format!("http://{}/v1/chat/completions", listener.local_addr().unwrap())).unwrap();
-    let bodies = Arc::new(Mutex::new(Vec::new()));
-    let recorded = bodies.clone();
-    tokio::spawn(async move {
-      while let Ok((mut socket, _)) = listener.accept().await {
-        let recorded = recorded.clone();
-        tokio::spawn(async move {
-          let mut buffer = Vec::new();
-          let mut chunk = [0u8; 8192];
-          let header_end = loop {
-            let read = socket.read(&mut chunk).await.unwrap();
-            if read == 0 {
-              return;
-            }
-            buffer.extend_from_slice(&chunk[..read]);
-            if let Some(index) = buffer.windows(4).position(|window| window == b"\r\n\r\n") {
-              break index + 4;
-            }
-          };
-          let headers = String::from_utf8_lossy(&buffer[..header_end]).to_lowercase();
-          let length = headers
-            .lines()
-            .find_map(|line| line.strip_prefix("content-length:"))
-            .map_or(0, |value| value.trim().parse::<usize>().unwrap());
-          while buffer.len() < header_end + length {
-            let read = socket.read(&mut chunk).await.unwrap();
-            if read == 0 {
-              break;
-            }
-            buffer.extend_from_slice(&chunk[..read]);
-          }
-          let body: Value = serde_json::from_slice(&buffer[header_end..header_end + length]).unwrap();
-          let answer = {
-            let mut recorded = recorded.lock().unwrap();
-            recorded.push(body);
-            format!("answer {}", recorded.len())
-          };
-          let content = serde_json::json!({ "choices": [{ "index": 0, "delta": { "content": answer } }] });
-          let stop = serde_json::json!({ "choices": [{ "index": 0, "delta": {}, "finish_reason": "stop" }] });
-          let response = format!(
-            "HTTP/1.1 200 OK\r\ncontent-type: text/event-stream\r\nconnection: close\r\n\r\n\
-             data: {content}\n\ndata: {stop}\n\ndata: [DONE]\n\n"
-          );
-          socket.write_all(response.as_bytes()).await.unwrap();
-          socket.shutdown().await.ok();
-        });
-      }
-    });
-    (url, bodies)
+    test_model_server::fake_model_server_with(|_, before| {
+      test_model_server::FakeReply::text(&format!("answer {}", before + 1))
+    })
+    .await
   }
 
-  /// A server configuration with one provider, `test`, at the fake model server.
-  fn fake_provider_config(url: &reqwest::Url) -> Arc<config::Config> {
-    let base_url = url.as_str().strip_suffix("/chat/completions").unwrap();
-    Arc::new(
-      config::Config::builder()
-        .add_source(config::File::from_str(
-          &format!("[[chat_providers]]\nid = \"test\"\nurl = \"{base_url}\"\ndiscover_models = false"),
-          config::FileFormat::Toml,
-        ))
-        .build()
-        .unwrap(),
-    )
-  }
+  use test_model_server::fake_provider_config;
 
   /// Every request a chat sends must start with everything the request before it sent, across turns too, or the
   /// provider's prompt cache stops matching and the history is processed again. Each turn goes through the route's

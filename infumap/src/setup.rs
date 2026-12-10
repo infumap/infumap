@@ -319,6 +319,9 @@ pub async fn init_fs_maybe_and_get_config(settings_path_maybe: Option<&String>) 
     Some(url) => info!(" {} = '{}'", CONFIG_WEB_DOWNLOAD_URL, url),
     None => info!(" {} = {}", CONFIG_WEB_DOWNLOAD_URL, "<not set>"),
   }
+  let work_item_settings = crate::web::routes::command::work_item_settings(&config)?;
+  info!(" {} = {}", CONFIG_WORK_ITEM_CONCURRENCY, work_item_settings.concurrency);
+  info!(" {} = {}", CONFIG_WORK_ITEM_INPUT_TOKENS, work_item_settings.input_token_budget);
   let chat_tool_servers = crate::web::routes::command::chat_tool_servers_from_config(&config)?;
   if chat_tool_servers.is_empty() {
     info!(" {} = {}", CONFIG_CHAT_TOOL_SERVERS, "<not set>");
@@ -573,6 +576,7 @@ fn finish_config(config_builder: ConfigBuilder<DefaultState>) -> InfuResult<Conf
   startup_compact_min_savings_bytes(&result)?;
   crate::web::routes::command::chat_tool_servers_from_config(&result)?;
   crate::web::routes::command::web_download_url_from_config(&result)?;
+  crate::web::routes::command::work_item_settings(&result)?;
   return Ok(result);
 }
 
@@ -617,6 +621,10 @@ pub fn add_config_defaults(builder: ConfigBuilder<DefaultState>) -> InfuResult<C
       .set_default(CONFIG_DATA_DIR, CONFIG_DATA_DIR_DEFAULT)
       .map_err(|e| e.to_string())?
       .set_default(CONFIG_STARTUP_COMPACT_MIN_SAVINGS_BYTES, CONFIG_STARTUP_COMPACT_MIN_SAVINGS_BYTES_DEFAULT)
+      .map_err(|e| e.to_string())?
+      .set_default(CONFIG_WORK_ITEM_CONCURRENCY, CONFIG_WORK_ITEM_CONCURRENCY_DEFAULT)
+      .map_err(|e| e.to_string())?
+      .set_default(CONFIG_WORK_ITEM_INPUT_TOKENS, CONFIG_WORK_ITEM_INPUT_TOKENS_DEFAULT)
       .map_err(|e| e.to_string())?
       .set_default(CONFIG_CACHE_DIR, CONFIG_CACHE_DIR_DEFAULT)
       .map_err(|e| e.to_string())?

@@ -107,6 +107,7 @@ pub use chat::{
 pub(crate) use item_markdown::serve_item_markdown_file;
 pub use item_ops::add_item_for_user;
 pub(crate) use page_export::serve_page_export_file;
+pub(crate) use work_items::{start_work_item_runner, work_item_settings};
 
 // Uploads are sent as base64 inside JSON. 256 MiB request limit supports roughly
 // 190+ MiB raw files while remaining bounded.
@@ -276,6 +277,14 @@ pub async fn serve_command_route(
     "work-item-info" => {
       work_items::handle_work_item_info(db, object_store.clone(), &request.json_data, &session_maybe).await
     }
+    "run-work-items" => match work_items::runner() {
+      Ok(runner) => work_items::handle_run_work_items(db, &runner, &request.json_data, &session_maybe).await,
+      Err(e) => Err(e),
+    },
+    "cancel-work-items" => match work_items::runner() {
+      Ok(runner) => work_items::handle_cancel_work_items(db, &runner, &request.json_data, &session_maybe).await,
+      Err(e) => Err(e),
+    },
     _ => {
       if let Some(session) = &session_maybe {
         warn!("Unknown command '{}' issued by user '{}', session '{}'", request.command, session.user_id, session.id);

@@ -272,6 +272,22 @@ pub async fn chat_backends(config: &Config) -> ChatBackendsResponse {
   }
 }
 
+/// The model a new chat starts with for an account: its default profile's model, or else the first model of the
+/// first available provider.
+pub async fn default_model_selection(
+  config: &Config,
+  profiles: Option<&crate::query_configuration::QueryProfileCollection>,
+) -> Option<ChatModelSelection> {
+  let from_profile = profiles.and_then(|profiles| {
+    let id = profiles.preferences.default_profile_id.as_ref()?;
+    profiles.profiles.iter().find(|profile| &profile.id == id)?.configuration.model.clone()
+  });
+  match from_profile {
+    Some(selection) => Some(selection),
+    None => chat_backends(config).await.default_configuration.model,
+  }
+}
+
 /// What a new query starts with when the account has no default profile: the first model of the first available
 /// provider, and the tool sources enabled by default, in configuration/catalog order. It is derived from the catalog on
 /// every request and never saved. Saving it as a profile when an account was created froze whatever was discoverable

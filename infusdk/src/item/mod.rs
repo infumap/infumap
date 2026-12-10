@@ -4383,7 +4383,7 @@ mod tests {
       instruction: Some("List the questions an investor would ask.".to_owned()),
       shape: Some(WorkShape { kind: WorkShapeKind::List, allow_irrelevant: true }),
       inputs: Some(vec![WorkInput::Attached, WorkInput::Column { table_id: new_uid(), index: 3 }]),
-      model: Some("gpu-tools".to_owned()),
+      model: Some(WorkModel { backend: "gpu-tools".to_owned(), model: "default".to_owned(), reasoning_effort: None }),
       run: Some(WorkRun {
         status: WorkStatus::Done,
         result: Some(WorkResult::List(vec!["Why?".to_owned()])),

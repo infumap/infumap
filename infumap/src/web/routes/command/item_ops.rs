@@ -1466,6 +1466,7 @@ pub(super) async fn handle_delete_item<'a>(
   delete_item_geo_artifacts(&data_dir, &session.user_id, &request.id).await?;
   delete_item_fragment_artifacts(&data_dir, &session.user_id, &request.id).await?;
   chat::delete_query_item_transcript(&data_dir, &session.user_id, &item).await;
+  super::work_items::delete_last_run_log(&data_dir, &session.user_id, &item).await;
   enqueue_item_search_index_removal(&session.user_id, &request.id);
 
   let _item = db.item.remove(&request.id).await?;
@@ -1686,6 +1687,7 @@ async fn delete_recursive(
     delete_item_geo_artifacts(&data_dir, user_id, &item.id).await?;
     delete_item_fragment_artifacts(&data_dir, user_id, &item.id).await?;
     chat::delete_query_item_transcript(&data_dir, user_id, &item).await;
+    super::work_items::delete_last_run_log(&data_dir, user_id, &item).await;
     enqueue_item_search_index_removal(user_id, &item.id);
 
     let _item = db.item.remove(&item_id).await?;

@@ -352,6 +352,7 @@ pub async fn start_server_controlled(
   );
 
   crate::web::routes::command::remove_orphan_chat_transcripts(&db).await?;
+  crate::web::routes::command::start_work_item_runner(config.clone(), db.clone(), object_store.clone()).await?;
 
   let location_enabled = crate::ai::geo::geoapify_api_key_from_config(config.as_ref())?.is_some();
   let startup_work = Arc::new(

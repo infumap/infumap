@@ -49,8 +49,20 @@ pub struct WorkFields {
   pub instruction: Option<String>,
   pub shape: Option<WorkShape>,
   pub inputs: Option<Vec<WorkInput>>,
-  pub model: Option<String>,
+  pub model: Option<WorkModel>,
   pub run: Option<WorkRun>,
+}
+
+/// The model that runs a work item, as the chat model picker selects one: a provider, one of its models, and
+/// optionally a reasoning effort. Not one string: OpenRouter's model ids contain '/', so any joined form would need
+/// escaping.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct WorkModel {
+  pub backend: String,
+  pub model: String,
+  #[serde(default, skip_serializing_if = "Option::is_none")]
+  pub reasoning_effort: Option<String>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -261,10 +273,11 @@ fn inputs_from_value(value: &Value, item_id: &str) -> InfuResult<Vec<WorkInput>>
     .collect()
 }
 
-fn model_from_value(value: &Value, item_id: &str) -> InfuResult<String> {
-  let model = string_from_value(value, WORK_MODEL_FIELD, item_id)?;
-  if model.trim().is_empty() {
-    return Err(format!("'{}' of work item '{}' must not be empty.", WORK_MODEL_FIELD, item_id).into());
+fn model_from_value(value: &Value, item_id: &str) -> InfuResult<WorkModel> {
+  let model: WorkModel = serde_json::from_value(value.clone())
+    .map_err(|e| format!("'{}' of work item '{}' is invalid: {}.", WORK_MODEL_FIELD, item_id, e))?;
+  if model.backend.trim().is_empty() || model.model.trim().is_empty() {
+    return Err(format!("'{}' of work item '{}' needs a provider and a model.", WORK_MODEL_FIELD, item_id).into());
   }
   Ok(model)
 }
@@ -360,7 +373,7 @@ fn work_field_values(fields: &WorkFields) -> InfuResult<[(&'static str, Value); 
         .map(|inputs| Value::Array(inputs.iter().map(WorkInput::to_json).collect()))
         .unwrap_or(Value::Null),
     ),
-    (WORK_MODEL_FIELD, fields.model.clone().map(Value::String).unwrap_or(Value::Null)),
+    (WORK_MODEL_FIELD, fields.model.as_ref().map(serde_json::to_value).transpose()?.unwrap_or(Value::Null)),
     (WORK_RUN_FIELD, fields.run.as_ref().map(serde_json::to_value).transpose()?.unwrap_or(Value::Null)),
   ])
 }
@@ -471,6 +484,17 @@ mod tests {
     let run = run_from_value(&failed_keeping_answer, &id).unwrap();
     assert_eq!(run.result, Some(WorkResult::List(vec!["a".to_owned(), "b".to_owned()])));
     assert_eq!(serde_json::to_value(&run).unwrap(), failed_keeping_answer);
+  }
+
+  #[test]
+  fn model_round_trip() {
+    let id = new_uid();
+    let value = json!({"backend": "openrouter", "model": "qwen/qwen3-235b", "reasoningEffort": "low"});
+    let model = model_from_value(&value, &id).unwrap();
+    assert_eq!(serde_json::to_value(&model).unwrap(), value);
+    for bad in [json!("openrouter/qwen"), json!({"backend": "x", "model": " "}), json!({"backend": "x"})] {
+      assert!(model_from_value(&bad, &id).is_err(), "accepted {}", bad);
+    }
   }
 
   #[test]

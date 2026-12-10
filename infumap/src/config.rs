@@ -54,6 +54,11 @@ pub const CONFIG_CHAT_PROVIDERS: &'static str = "chat_providers";
 pub const CONFIG_CHAT_TOOL_SERVERS: &'static str = "chat_tool_servers";
 pub const CONFIG_WEB_DOWNLOAD_URL: &'static str = "web_download_url";
 
+pub const CONFIG_WORK_ITEM_CONCURRENCY: &'static str = "work_item_concurrency";
+pub const CONFIG_WORK_ITEM_CONCURRENCY_DEFAULT: u64 = 1;
+pub const CONFIG_WORK_ITEM_INPUT_TOKENS: &'static str = "work_item_input_tokens";
+pub const CONFIG_WORK_ITEM_INPUT_TOKENS_DEFAULT: u64 = 48000;
+
 pub const CONFIG_GEOAPIFY_URL: &'static str = "geoapify_url";
 pub const CONFIG_GEOAPIFY_URL_DEFAULT: &'static str = "https://api.geoapify.com/v1/geocode/reverse";
 pub const CONFIG_GEOAPIFY_API_KEY: &'static str = "geoapify_api_key";

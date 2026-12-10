@@ -29,9 +29,8 @@ use super::super::chat::{Access, item_full_text, item_label, item_link, readable
 use crate::storage::db::Db;
 use crate::storage::object;
 
-/// Inputs are cut off at this many estimated tokens unless a setting says otherwise. Chats assume a 64k context; this
-/// leaves room for the instruction and the answer.
-pub const DEFAULT_INPUT_TOKEN_BUDGET: usize = 48_000;
+/// The input budget when no runner has read the setting, `work_item_input_tokens`, as in tests.
+pub const DEFAULT_INPUT_TOKEN_BUDGET: usize = crate::config::CONFIG_WORK_ITEM_INPUT_TOKENS_DEFAULT as usize;
 
 /// Tokens are estimated from characters, as a check before sending, not exactly.
 const CHARS_PER_TOKEN: usize = 4;
@@ -181,7 +180,6 @@ pub struct InputSection {
 pub struct InputText {
   pub sections: Vec<InputSection>,
   /// What the request is given: the sections not left out.
-  #[allow(dead_code)] // Read by the runner, still to come.
   pub markdown: String,
   pub estimated_tokens: usize,
 }

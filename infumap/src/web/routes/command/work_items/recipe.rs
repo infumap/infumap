@@ -19,7 +19,7 @@
 
 use std::collections::{HashMap, HashSet};
 
-use infusdk::item::work::{WorkInput, WorkShape};
+use infusdk::item::work::{WorkInput, WorkModel, WorkShape};
 use infusdk::item::{Item, ItemType};
 use infusdk::util::infu::InfuResult;
 use infusdk::util::uid::Uid;
@@ -67,7 +67,7 @@ pub struct Recipe {
   pub instruction: Option<Sourced<String>>,
   pub shape: Option<Sourced<WorkShape>>,
   pub inputs: Option<Sourced<Vec<WorkInput>>>,
-  pub model: Option<Sourced<String>>,
+  pub model: Option<Sourced<WorkModel>>,
   /// The archetypes read, nearest first.
   pub chain: Vec<Uid>,
   pub broken: Option<ChainBreak>,

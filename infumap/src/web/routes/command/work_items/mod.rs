@@ -19,23 +19,28 @@
 
 mod inputs;
 mod recipe;
+mod runner;
 
 use std::sync::Arc;
 
-use infusdk::item::ItemType;
-use infusdk::item::work::{WorkInput, WorkShape};
+use infusdk::item::work::{WorkInput, WorkModel, WorkShape};
+use infusdk::item::{Item, ItemType, is_container_item_type};
 use infusdk::util::infu::InfuResult;
 use infusdk::util::uid::{Uid, is_uid};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use super::chat::{Access, item_label};
+use super::chat::{Access, item_label, readable_children_in_display_order};
 use crate::storage::db::Db;
 use crate::storage::db::session::Session;
 use crate::storage::object;
 
-pub(super) use inputs::{DEFAULT_INPUT_TOKEN_BUDGET, input_text, resolve_references};
+pub(super) use inputs::{input_text, resolve_references};
 pub(super) use recipe::{Sourced, effective_recipe, inheritors, validate_archetype};
+pub(super) use runner::delete_last_run_log;
+pub(super) use runner::runner;
+use runner::{WorkRunner, input_token_budget};
+pub(crate) use runner::{start_work_item_runner, work_item_settings};
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -61,7 +66,7 @@ struct RecipeJson {
   instruction: Option<SourcedJson<String>>,
   shape: Option<SourcedJson<WorkShape>>,
   inputs: Option<SourcedJson<Vec<Value>>>,
-  model: Option<SourcedJson<String>>,
+  model: Option<SourcedJson<WorkModel>>,
 }
 
 #[derive(Serialize)]
@@ -178,10 +183,103 @@ pub(super) async fn handle_work_item_info(
     used_by,
     inputs,
     estimated_input_tokens: text.estimated_tokens,
-    input_token_budget: DEFAULT_INPUT_TOKEN_BUDGET,
+    input_token_budget: input_token_budget(),
   };
   Ok(Some(serde_json::to_string(&response)?))
 }
 
+/// Names work items: by id, or as everything under a container.
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct WorkItemsRequest {
+  ids: Option<Vec<Uid>>,
+  container_id: Option<Uid>,
+}
+
+#[derive(Serialize)]
+struct CountResponse {
+  count: usize,
+}
+
+/// The work items under a container: its children, their attachments (table cells), and so on down through the
+/// containers among its children. Links are not followed.
+fn work_items_under<'a>(db: &'a Db, access: &Access, container: &'a Item, found: &mut Vec<&'a Item>) -> InfuResult<()> {
+  for child in readable_children_in_display_order(db, access, container).map_err(|e| e.message().to_owned())? {
+    if child.item_type == ItemType::Work {
+      found.push(child);
+    }
+    let mut attachments = db.item.get_attachments(&child.id).unwrap_or_default();
+    attachments.sort_by(|a, b| a.ordering.cmp(&b.ordering).then_with(|| a.id.cmp(&b.id)));
+    found.extend(attachments.into_iter().filter(|attachment| attachment.item_type == ItemType::Work));
+    if is_container_item_type(child.item_type) {
+      work_items_under(db, access, child, found)?;
+    }
+  }
+  Ok(())
+}
+
+/// The ids a request names: each of `ids`, which must be the user's work items, or each work item under
+/// `containerId` that `under` picks.
+async fn requested_work_items(
+  db: &Arc<tokio::sync::Mutex<Db>>,
+  user_id: &Uid,
+  json_data: &str,
+  under: impl Fn(&Item) -> bool,
+) -> InfuResult<Vec<Uid>> {
+  let request: WorkItemsRequest = serde_json::from_str(json_data)?;
+  let db = db.lock().await;
+  let own = |id: &Uid| db.item.get(id).ok().filter(|item| &item.owner_id == user_id);
+  match (request.ids, request.container_id) {
+    (Some(ids), None) => {
+      for id in &ids {
+        if !is_uid(id) || !own(id).is_some_and(|item| item.item_type == ItemType::Work) {
+          return Err(format!("Work item '{}' was not found.", id).into());
+        }
+      }
+      Ok(ids)
+    }
+    (None, Some(container_id)) => {
+      let container = own(&container_id)
+        .filter(|item| is_container_item_type(item.item_type))
+        .ok_or(format!("Container '{}' was not found.", container_id))?;
+      let access = Access { user_id, scope: None, granted: None };
+      let mut found = Vec::new();
+      work_items_under(&db, &access, container, &mut found)?;
+      Ok(found.into_iter().filter(|item| under(item)).map(|item| item.id.clone()).collect())
+    }
+    _ => Err("Name the work items with either 'ids' or 'containerId'.".into()),
+  }
+}
+
+/// Queues work items: those named, or every work item under a container that has never run. One already queued or
+/// running is left as it is. Returns how many were queued.
+pub(super) async fn handle_run_work_items(
+  db: &Arc<tokio::sync::Mutex<Db>>,
+  runner: &WorkRunner,
+  json_data: &str,
+  session_maybe: &Option<Session>,
+) -> InfuResult<Option<String>> {
+  let session = session_maybe.as_ref().ok_or("Session is required to run work items.")?;
+  let unrun = |item: &Item| item.work.as_ref().is_some_and(|work| work.run.is_none());
+  let ids = requested_work_items(db, &session.user_id, json_data, unrun).await?;
+  let count = runner.enqueue(&ids).await;
+  Ok(Some(serde_json::to_string(&CountResponse { count })?))
+}
+
+/// Stops work items that are queued or running: those named, or every one under a container. Returns how many.
+pub(super) async fn handle_cancel_work_items(
+  db: &Arc<tokio::sync::Mutex<Db>>,
+  runner: &WorkRunner,
+  json_data: &str,
+  session_maybe: &Option<Session>,
+) -> InfuResult<Option<String>> {
+  let session = session_maybe.as_ref().ok_or("Session is required to cancel work items.")?;
+  let ids = requested_work_items(db, &session.user_id, json_data, |_| true).await?;
+  let count = runner.cancel(&ids).await;
+  Ok(Some(serde_json::to_string(&CountResponse { count })?))
+}
+
+#[cfg(test)]
+mod run_tests;
 #[cfg(test)]
 mod tests;

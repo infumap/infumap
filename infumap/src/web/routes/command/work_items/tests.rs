@@ -14,13 +14,13 @@
 // You should have received a copy of the GNU Affero General Public License
 // along with this program.  If not, see <https://www.gnu.org/licenses/>.
 
-use infusdk::item::work::{WorkFields, WorkResult, WorkRun, WorkShape, WorkShapeKind, WorkStatus};
+use infusdk::item::work::{WorkFields, WorkModel, WorkResult, WorkRun, WorkShape, WorkShapeKind, WorkStatus};
 use infusdk::item::{Item, RelationshipToParent, TableColumn};
 use infusdk::util::geometry::{GRID_SIZE, Vector};
 use infusdk::util::uid::new_uid;
 
 use super::super::scope::test_db::TestDb;
-use super::inputs::InputItem;
+use super::inputs::{DEFAULT_INPUT_TOKEN_BUDGET, InputItem};
 use super::recipe::{ChainBreak, MAX_ARCHETYPE_DEPTH};
 use super::*;
 
@@ -73,7 +73,7 @@ async fn each_field_comes_from_the_nearest_work_item_that_sets_it() {
     WorkFields {
       instruction: Some("Grand.".to_owned()),
       inputs: Some(vec![WorkInput::Attached]),
-      model: Some("m".to_owned()),
+      model: Some(WorkModel { backend: "b".to_owned(), model: "m".to_owned(), reasoning_effort: None }),
       ..WorkFields::default()
     },
   )

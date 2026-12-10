@@ -190,6 +190,18 @@ the body and the address it was read from, after redirects, in `X-Final-Url`, or
 and `{"error": "…"}`. A download that fails leaves out only that item, and the model is told which.
 A call that downloads always asks for approval, listing each address, because the model chose them.
 
+Work items are model requests stored as items, each with one result. The server runs queued work items
+in the background, `work_item_concurrency` at a time (default `1`, at most `64`). Raise it only if the
+model server answers several requests at once, for example a llama-server with more than one slot. A
+work item whose inputs come to more than `work_item_input_tokens` estimated tokens (default `48000`, at
+four characters a token) fails without being sent. Keep it below the model's context size, leaving room
+for the instruction and the answer.
+
+```toml
+work_item_concurrency = 1
+work_item_input_tokens = 48000
+```
+
 API keys are instance wide: every user shares the configured credentials and any associated spending.
 They are sent as Bearer tokens by the server and are never included in the browser's provider catalog.
 
