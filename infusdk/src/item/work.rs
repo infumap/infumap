@@ -81,6 +81,43 @@ pub struct WorkShape {
   pub allow_irrelevant: bool,
 }
 
+/// The item type a work item's answer is. Each is a type the user knows; the form the model gives it in is the
+/// server's business.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum WorkAnswerType {
+  Note,
+  Composite,
+  Table,
+  Rating,
+}
+
+impl WorkAnswerType {
+  pub fn as_str(self) -> &'static str {
+    match self {
+      WorkAnswerType::Note => "note",
+      WorkAnswerType::Composite => "composite",
+      WorkAnswerType::Table => "table",
+      WorkAnswerType::Rating => "rating",
+    }
+  }
+}
+
+/// What a work item's answer is: its item type, with that type's settings. An object rather than a bare type so each
+/// type can carry its own settings: `columns` for a table now, a layout for a page later.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct WorkAnswer {
+  #[serde(rename = "type")]
+  pub answer_type: WorkAnswerType,
+  /// A table's column names, first column first. An answer must have exactly these. Unset, the model names them.
+  #[serde(default, skip_serializing_if = "Option::is_none")]
+  pub columns: Option<Vec<String>>,
+  /// The answer may be "not relevant", which leaves no answer, rather than an answer of the type.
+  #[serde(default)]
+  pub allow_irrelevant: bool,
+}
+
 /// A reference to what a work item reads. Relative references resolve from where the work item is, so a copy of it
 /// in another row reads that row: this is what makes fill and duplication work.
 #[derive(Clone, Debug, PartialEq, Eq)]

@@ -419,6 +419,10 @@ pub fn block_markdown(text: &str, style: NoteStyle) -> Option<String> {
       format!("{split} A heading is a note with \"style\": \"heading{level}\", without the #s.")
     });
   }
+  // Seen from models asked for a quote: Infumap has no quote style, so the > would show as it is.
+  if lines.iter().any(|line| quote_marker(line)) {
+    return Some("A note has no quote style: give the quoted text without the >.".to_owned());
+  }
   for (style, marker) in [("bullet", list_marker as fn(&str) -> bool), ("numbered", numbered_marker)] {
     if lines.iter().any(|line| marker(line)) {
       return Some(if one_line {
@@ -441,6 +445,12 @@ fn heading_level(line: &str) -> Option<usize> {
   let level = rest.len() - rest.trim_start_matches('#').len();
   let after = &rest[level..];
   (indent <= 3 && (1..=6).contains(&level) && (after.is_empty() || after.starts_with([' ', '\t']))).then_some(level)
+}
+
+/// A blockquote line: up to three spaces, then > and the quote.
+fn quote_marker(line: &str) -> bool {
+  let indent = line.len() - line.trim_start_matches(' ').len();
+  indent <= 3 && line[indent..].starts_with('>') && !line[indent + 1..].trim().is_empty()
 }
 
 fn list_marker(line: &str) -> bool {

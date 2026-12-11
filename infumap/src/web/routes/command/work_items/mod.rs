@@ -17,6 +17,9 @@
 //! Work items: stored, re-runnable model requests, each with one result. This module resolves what a work item is (its
 //! recipe, read up its archetype chain) and what it reads (its inputs).
 
+// Not used by the runner yet: runs still give answers as fields.
+#[cfg_attr(not(test), allow(dead_code))]
+mod answer;
 mod detach;
 mod fill;
 mod inputs;

@@ -21,6 +21,7 @@
 //! database into the items to add and the result, with the checks that depend on where items go. `write` plans and
 //! writes a call under one lock. `download` gets the text of text items given "fromUrl".
 
+mod build;
 mod download;
 mod plan;
 mod spec;
@@ -39,10 +40,12 @@ use super::{OpenAiToolFunctionSpec, OpenAiToolSpec};
 use crate::storage::db::Db;
 use crate::storage::object::ObjectStore;
 use crate::web::routes::command::scope::ResolvedScope;
+pub(in crate::web::routes::command) use build::{At, Build, Holder};
 pub(super) use download::Downloader;
 pub(crate) use download::web_download_url_from_config;
 pub(super) use plan::{Grant, problems_json, visible_columns};
 pub(super) use spec::{Destination, Place, destination, parse_call};
+pub(in crate::web::routes::command) use spec::{NoteSpec, Spec, SpecKind, TableSpec, note_spec};
 use write::{Failed, write};
 
 pub(super) const TOOL_NAME: &str = "infumap_add";

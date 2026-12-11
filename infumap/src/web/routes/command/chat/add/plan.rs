@@ -22,53 +22,28 @@ use std::collections::HashMap;
 
 use infusdk::item::work::{WorkFields, WorkInput};
 use infusdk::item::{
-  ArrangeAlgorithm, DividerDirection, Item, ItemType, NoteFlags, NoteUrl, PinnedTo, RelationshipToParent, TableColumn,
-  TableFlags, is_attachments_item_type, is_container_item_type, is_x_sizeable_item_type,
+  ArrangeAlgorithm, Item, ItemType, PinnedTo, RelationshipToParent, is_attachments_item_type, is_container_item_type,
+  is_x_sizeable_item_type,
 };
 use infusdk::util::geometry::{GRID_SIZE, Vector};
 use infusdk::util::uid::Uid;
 use serde_json::{Value, json};
 
-use super::spec::{
-  AddCall, Addition, ColumnSpec, Destination, Place, Problem, ProblemCode, Spec, SpecKind, TextSpec, WorkSpec,
-};
+use super::build::{At, Build, Holder, LINK_HEIGHT_BL, LINK_WIDTH_BL, TEXT_WIDTH_BL, WORK_WIDTH_BL, width_gr};
+use super::spec::{AddCall, Addition, Destination, Place, Problem, ProblemCode, Spec, SpecKind, TextSpec, WorkSpec};
 use crate::ai::search_eligibility::is_in_trash;
 use crate::storage::db::Db;
 use crate::util::ordering::{compare_orderings, new_ordering, new_ordering_within};
 use crate::web::routes::command::chat::container_fragments::{
   Access, children_order, is_tabular, item_link, spatial_prefix,
 };
-use crate::web::routes::command::chat::fields::{has_pinned_bands, midday};
-use crate::web::routes::command::chat::geometry::{Rect, gr, is_spatial_page};
+use crate::web::routes::command::chat::fields::has_pinned_bands;
+use crate::web::routes::command::chat::geometry::{Rect, is_spatial_page};
 pub use crate::web::routes::command::chat::grant::Grant;
 use crate::web::routes::command::chat::grant::ancestry;
-use crate::web::routes::command::chat::markdown::note_inline_text;
 use crate::web::routes::command::chat::scope_name;
 use crate::web::routes::command::scope::{readable, resolve_content};
 use crate::web::routes::command::work_items::validate_archetype;
-
-// The client's defaults for new items (the `create` functions in web/src/items), in blocks. A composite takes a note's
-// width: the UI only makes one by wrapping an item, and gives it that item's width. The bare constructor's 4 is never
-// what a user sees.
-const NOTE_WIDTH_BL: i64 = 10;
-const PAGE_WIDTH_BL: i64 = 4;
-const LINK_WIDTH_BL: i64 = 4;
-const LINK_HEIGHT_BL: i64 = 4;
-const TABLE_WIDTH_BL: i64 = 11;
-const TABLE_HEIGHT_BL: i64 = 6;
-const DIVIDER_WIDTH_BL: i64 = 4;
-const TEXT_WIDTH_BL: i64 = 8;
-const WORK_WIDTH_BL: i64 = 8;
-const COMPOSITE_WIDTH_BL: i64 = NOTE_WIDTH_BL;
-const PAGE_INNER_WIDTH_BL: i64 = 60;
-const PAGE_COLUMN_WIDTH_BL: i64 = 8;
-const PAGE_GRID_COLUMNS: i64 = 6;
-const PAGE_GRID_CELL_ASPECT: f64 = 1.5;
-const PAGE_DOCUMENT_WIDTH_BL: i64 = 30;
-const PAGE_JUSTIFIED_ROW_ASPECT: f64 = 7.0;
-const PAGE_CALENDAR_DAY_ROW_HEIGHT_BL: f64 = 1.0;
-/// The client sorts a new page's children by title, and keeps a new table's in the order given.
-const PAGE_DEFAULT_ORDER: &str = "value[ASC]";
 
 #[derive(Debug)]
 pub struct AddPlan {
@@ -229,42 +204,6 @@ fn text_start(text: &str) -> String {
 
 fn problem(code: ProblemCode, path: &str, message: impl Into<String>) -> Problem {
   Problem { code, path: path.to_owned(), message: message.into() }
-}
-
-/// What holds an item, which decides how it is placed.
-#[derive(Clone, Copy, Debug, PartialEq)]
-enum Holder {
-  Spatial,
-  Calendar,
-  /// A document, list, grid, catalog or justified page.
-  Ordered,
-  Composite,
-  TableRows,
-  Attachment,
-}
-
-impl Holder {
-  fn of_layout(layout: ArrangeAlgorithm) -> Holder {
-    match layout {
-      ArrangeAlgorithm::SpatialStretch => Holder::Spatial,
-      ArrangeAlgorithm::Calendar => Holder::Calendar,
-      ArrangeAlgorithm::Table => Holder::TableRows,
-      _ => Holder::Ordered,
-    }
-  }
-}
-
-/// Where an item goes.
-struct At {
-  parent_id: Uid,
-  relationship: RelationshipToParent,
-  ordering: Vec<u8>,
-  holder: Holder,
-  /// The width of the composite an item is in, which its members take.
-  composite_width_gr: Option<i64>,
-  pinned_to: Option<PinnedTo>,
-  /// Whether the parent is a list page with pinned bands, which a spec's "pinned" can put the item in.
-  pins: bool,
 }
 
 /// How items went to a destination, for the summary.
@@ -995,270 +934,6 @@ impl<'a> Planner<'a, '_> {
     }
   }
 
-  fn build(&mut self, spec: &Spec, at: At) {
-    if self.skip_failed(spec) {
-      return;
-    }
-    let row = at.holder == Holder::TableRows;
-    let position = match at.holder {
-      Holder::Spatial => Vector { x: gr(spec.x.unwrap_or(0.0)), y: gr(spec.y.unwrap_or(0.0)) },
-      _ => Vector { x: 0, y: 0 },
-    };
-    // Members of a composite take its width, but for pages, which keep their own up to the composite's.
-    let width = |default_bl: i64| match at.composite_width_gr {
-      Some(width) if !matches!(spec.kind, SpecKind::Page(_)) => width,
-      Some(width) => (default_bl * GRID_SIZE).min(width),
-      None => spec.w.map_or(default_bl * GRID_SIZE, gr),
-    };
-    let parent_id = &at.parent_id;
-    let relationship = at.relationship.clone();
-    let ordering = at.ordering.clone();
-    let mut item = match &spec.kind {
-      SpecKind::Note(note) => {
-        // A code note's text is code, so * and [ are kept as they are.
-        let (text, marks, mut urls) = match note.flags().contains(NoteFlags::Code) {
-          true => (note.text.clone(), Vec::new(), Vec::new()),
-          false => note_inline_text(&note.text),
-        };
-        if let Some(url) = &note.url {
-          if !urls.is_empty() {
-            self.invalid(
-              &format!("{}.url", spec.path),
-              "\"url\" links the whole note, so its text can't have links of its own. Leave out the [text](…) \
-               links, or the \"url\".",
-            );
-          }
-          urls = vec![NoteUrl { start: 0, end: text.encode_utf16().count() as i64, url: url.clone() }];
-        }
-        let mut item =
-          Item::new_note(parent_id, ordering, position, width(NOTE_WIDTH_BL), relationship, &text, note.flags(), None);
-        item.inline_marks = Some(marks);
-        item.urls = Some(urls);
-        item
-      }
-      SpecKind::Page(page) => {
-        let columns = match &page.columns {
-          Some(columns) => table_columns(columns, None),
-          None => {
-            vec![TableColumn { width_gr: PAGE_COLUMN_WIDTH_BL * GRID_SIZE, name: "Title".to_owned(), align: None }]
-          }
-        };
-        let column_count = columns.len() as i64;
-        let order = page.sort.map_or_else(|| PAGE_DEFAULT_ORDER.to_owned(), |sort| sort.order_children_by());
-        let mut item = Item::new_page(
-          Some(parent_id),
-          ordering,
-          position,
-          width(PAGE_WIDTH_BL),
-          relationship,
-          &page.title,
-          &order,
-          0,
-          0,
-          0,
-          self.natural_aspect,
-          PAGE_INNER_WIDTH_BL * GRID_SIZE,
-          page.layout,
-          PAGE_GRID_COLUMNS,
-          PAGE_GRID_CELL_ASPECT,
-          PAGE_DOCUMENT_WIDTH_BL,
-          PAGE_JUSTIFIED_ROW_ASPECT,
-          PAGE_CALENDAR_DAY_ROW_HEIGHT_BL,
-          columns,
-          column_count,
-        );
-        set_default_popup(&mut item);
-        item
-      }
-      SpecKind::Composite { title, .. } => {
-        let mut item = Item::new_composite(parent_id, ordering, position, width(COMPOSITE_WIDTH_BL), relationship);
-        if let Some(title) = title {
-          item.title = Some(title.clone());
-        }
-        item
-      }
-      SpecKind::Table(table) => {
-        let width_gr = width(TABLE_WIDTH_BL);
-        let columns = table_columns(&table.columns, Some(width_gr));
-        let column_count = columns.len() as i64;
-        // Column names are given, so the header shows them. Rows wrap, as tables made from chat Markdown do.
-        Item::new_table(
-          parent_id,
-          ordering,
-          position,
-          width_gr,
-          spec.h.map_or(TABLE_HEIGHT_BL * GRID_SIZE, gr),
-          relationship,
-          &table.title,
-          TableFlags::ShowColHeader | TableFlags::WrapRows,
-          columns,
-          column_count,
-          &table.sort.map(|sort| sort.order_children_by()).unwrap_or_default(),
-        )
-      }
-      SpecKind::Rating { value, display } => {
-        Item::new_rating(parent_id, ordering, position, relationship, *value, *display)
-      }
-      SpecKind::Link { target } => {
-        let Some((_, target)) = self.resolve(target, &format!("{}.target", spec.path), false) else {
-          return;
-        };
-        Item::new_link(
-          parent_id,
-          ordering,
-          position,
-          width(LINK_WIDTH_BL),
-          LINK_HEIGHT_BL * GRID_SIZE,
-          relationship,
-          &target.id,
-        )
-      }
-      // Made horizontal, with its length as its width; the direction setting turns it, swapping the two.
-      SpecKind::Divider => Item::new_divider(
-        parent_id,
-        ordering,
-        position,
-        if spec.vertical() { spec.h.map_or(DIVIDER_WIDTH_BL * GRID_SIZE, gr) } else { width(DIVIDER_WIDTH_BL) },
-        GRID_SIZE,
-        relationship,
-        DividerDirection::Horizontal,
-      ),
-      SpecKind::Text(text) => {
-        let mut item = Item::new_text(
-          parent_id,
-          ordering,
-          position,
-          width(TEXT_WIDTH_BL),
-          relationship,
-          &text.title,
-          text.mime_type,
-          text.text.len() as i64,
-        );
-        item.id = text.id.clone();
-        item
-      }
-      SpecKind::Work(work) => {
-        let Some(fields) = self.work_fields(spec, work, &at.relationship) else {
-          return;
-        };
-        let mut item = Item::new_work(parent_id, ordering, position, width(WORK_WIDTH_BL), relationship, fields);
-        item.title = work.title.clone();
-        item.owner_id = self.grant.user_id.to_owned();
-        if work.archetype.is_some()
-          && let Err(e) = validate_archetype(self.db, &item)
-        {
-          self.invalid(&format!("{}.archetype", spec.path), e.message().to_owned());
-        }
-        item
-      }
-    };
-    for (setting, value) in &spec.settings {
-      (setting.apply)(&mut item, value);
-    }
-    if let (SpecKind::Note(_), Some(h)) = (&spec.kind, spec.h) {
-      // The toolbar's "Fixed height".
-      item.flags = Some(item.flags.unwrap_or(0) | NoteFlags::ExplicitHeight.bits());
-      item.spatial_height_gr = Some(gr(h));
-    }
-    item.owner_id = self.grant.user_id.to_owned();
-    item.pinned_to = at.pinned_to;
-    if let Some(pinned) = spec.pinned {
-      match at.pins {
-        true => item.pinned_to = pinned,
-        // Only a page made in this call gets here: one that exists was checked with its place.
-        false if at.holder == Holder::Ordered => self.invalid(
-          &format!("{}.pinned", spec.path),
-          "\"pinned\" is for items in a list page, and this page isn't one.",
-        ),
-        false => {}
-      }
-    }
-    if at.holder == Holder::Calendar
-      && let Some(date) = spec.date
-    {
-      item.datetime = midday(date);
-      item.end_datetime = spec.end_date.filter(|end_date| *end_date > date).map(midday);
-    }
-    let id = item.id.clone();
-    let composite_width_gr = item.spatial_width_gr;
-    let (source, start) = match &spec.kind {
-      SpecKind::Text(TextSpec { from_url: Some(from_url), final_url, text, .. }) => {
-        let start = (!text.is_empty()).then(|| text_start(text));
-        (Some(final_url.clone().unwrap_or_else(|| from_url.clone())), start)
-      }
-      _ => (None, None),
-    };
-    self.created.push(Created {
-      path: spec.path.clone(),
-      item_id: id.clone(),
-      item_type: item.item_type,
-      in_id: parent_id.clone(),
-      geometry: None,
-      source,
-      start,
-    });
-    self.items.push(item);
-
-    match &spec.kind {
-      SpecKind::Page(page) => {
-        self.build_children(
-          &page.items,
-          &id,
-          Holder::of_layout(page.layout),
-          None,
-          page.layout == ArrangeAlgorithm::List,
-        );
-        if let Some(columns) = &page.columns {
-          self.warn_hidden_new_cells(&page.items, columns.len(), &page.title);
-        }
-      }
-      SpecKind::Composite { items, .. } => {
-        self.build_children(items, &id, Holder::Composite, composite_width_gr, false)
-      }
-      SpecKind::Table(table) => {
-        self.build_children(&table.items, &id, Holder::TableRows, None, false);
-        self.warn_hidden_new_cells(&table.items, table.columns.len(), &table.title);
-      }
-      _ => {}
-    }
-    let mut ordering: Option<Vec<u8>> = None;
-    for (index, attachment) in spec.attachments.iter().enumerate() {
-      let next = new_ordering_within(ordering.as_ref(), None);
-      ordering = Some(next.clone());
-      match attachment {
-        // A failed cell of a row is left empty, so the cells after it stay in their columns. With none after it,
-        // there is nothing to keep in place, and an empty cell at the end would only show as a hatched box.
-        Some(attachment) if row && self.skip_failed(attachment) => {
-          let later = spec.attachments[index + 1..]
-            .iter()
-            .any(|later| later.as_ref().is_none_or(|later| later.failed_download().is_none()));
-          if later {
-            let mut placeholder = Item::new_placeholder(&id, next);
-            placeholder.owner_id = self.grant.user_id.to_owned();
-            self.items.push(placeholder);
-          }
-        }
-        Some(attachment) => self.build(
-          attachment,
-          At {
-            parent_id: id.clone(),
-            relationship: RelationshipToParent::Attachment,
-            ordering: next,
-            holder: Holder::Attachment,
-            composite_width_gr: None,
-            pinned_to: None,
-            pins: false,
-          },
-        ),
-        None => {
-          let mut placeholder = Item::new_placeholder(&id, next);
-          placeholder.owner_id = self.grant.user_id.to_owned();
-          self.items.push(placeholder);
-        }
-      }
-    }
-  }
-
   /// A work item's fields from its spec, with each link checked as one the chat may see and given as its target's id,
   /// so a link item stands for what it links to. None, with the problems reported, if anything is wrong.
   fn work_fields(&mut self, spec: &Spec, work: &WorkSpec, relationship: &RelationshipToParent) -> Option<WorkFields> {
@@ -1329,44 +1004,6 @@ impl<'a> Planner<'a, '_> {
       model: None,
       run: None,
     })
-  }
-
-  fn build_children(
-    &mut self,
-    specs: &[Spec],
-    parent_id: &Uid,
-    holder: Holder,
-    composite_width_gr: Option<i64>,
-    pins: bool,
-  ) {
-    let mut ordering: Option<Vec<u8>> = None;
-    for spec in specs {
-      let next = new_ordering_within(ordering.as_ref(), None);
-      ordering = Some(next.clone());
-      self.build(
-        spec,
-        At {
-          parent_id: parent_id.clone(),
-          relationship: RelationshipToParent::Child,
-          ordering: next,
-          holder,
-          composite_width_gr,
-          pinned_to: None,
-          pins,
-        },
-      );
-    }
-  }
-
-  fn warn_hidden_new_cells(&mut self, rows: &[Spec], columns: usize, title: &str) {
-    for row in rows.iter().filter(|row| row.attachments.len() + 1 > columns) {
-      self.warnings.push(format!(
-        "{}: {} has {columns} columns, so this row's attachments after the first {} are hidden.",
-        row.path,
-        Value::String(title.to_owned()),
-        columns.saturating_sub(1)
-      ));
-    }
   }
 
   /// Gives each item placed on a spatial page its geometry, and warns where one may overlap another. Heights are the
@@ -1464,43 +1101,110 @@ impl<'a> Planner<'a, '_> {
   }
 }
 
+impl<'a> Build for Planner<'a, '_> {
+  fn owner_id(&self) -> Uid {
+    self.grant.user_id.to_owned()
+  }
+
+  fn natural_aspect(&self) -> f64 {
+    self.natural_aspect
+  }
+
+  fn push_item(&mut self, item: Item) {
+    self.items.push(item);
+  }
+
+  fn record_created(&mut self, spec: &Spec, item: &Item) {
+    let id = item.id.clone();
+    let parent_id = item.parent_id.clone().unwrap_or_default();
+    let (source, start) = match &spec.kind {
+      SpecKind::Text(TextSpec { from_url: Some(from_url), final_url, text, .. }) => {
+        let start = (!text.is_empty()).then(|| text_start(text));
+        (Some(final_url.clone().unwrap_or_else(|| from_url.clone())), start)
+      }
+      _ => (None, None),
+    };
+    self.created.push(Created {
+      path: spec.path.clone(),
+      item_id: id,
+      item_type: item.item_type,
+      in_id: parent_id,
+      geometry: None,
+      source,
+      start,
+    });
+  }
+
+  fn report_invalid(&mut self, path: &str, message: &str) {
+    self.invalid(path, message);
+  }
+
+  fn push_warning(&mut self, message: String) {
+    self.warnings.push(message);
+  }
+
+  fn skip(&mut self, spec: &Spec) -> bool {
+    self.skip_failed(spec)
+  }
+
+  fn chat_item(&mut self, spec: &Spec, at: &At, position: Vector<i64>) -> Option<Item> {
+    let width = |default_bl: i64| width_gr(spec, at, default_bl);
+    let parent_id = &at.parent_id;
+    let relationship = at.relationship.clone();
+    let ordering = at.ordering.clone();
+    let item = match &spec.kind {
+      SpecKind::Link { target } => {
+        let Some((_, target)) = self.resolve(target, &format!("{}.target", spec.path), false) else {
+          return None;
+        };
+        Item::new_link(
+          parent_id,
+          ordering,
+          position,
+          width(LINK_WIDTH_BL),
+          LINK_HEIGHT_BL * GRID_SIZE,
+          relationship,
+          &target.id,
+        )
+      }
+      SpecKind::Text(text) => {
+        let mut item = Item::new_text(
+          parent_id,
+          ordering,
+          position,
+          width(TEXT_WIDTH_BL),
+          relationship,
+          &text.title,
+          text.mime_type,
+          text.text.len() as i64,
+        );
+        item.id = text.id.clone();
+        item
+      }
+      SpecKind::Work(work) => {
+        let Some(fields) = self.work_fields(spec, work, &at.relationship) else {
+          return None;
+        };
+        let mut item = Item::new_work(parent_id, ordering, position, width(WORK_WIDTH_BL), relationship, fields);
+        item.title = work.title.clone();
+        item.owner_id = self.grant.user_id.to_owned();
+        if work.archetype.is_some()
+          && let Err(e) = validate_archetype(self.db, &item)
+        {
+          self.invalid(&format!("{}.archetype", spec.path), e.message().to_owned());
+        }
+        item
+      }
+      _ => return None,
+    };
+    Some(item)
+  }
+}
+
 /// How many of a table's columns show.
 pub fn visible_columns(table: &Item) -> usize {
   let columns = table.table_columns.as_ref().map_or(1, Vec::len);
   table.number_of_visible_columns.map_or(columns, |count| count.max(1) as usize).min(columns.max(1))
-}
-
-/// Columns as stored. Widths not given share what the given ones leave of `total_gr`, a table's width, or are a new
-/// page's column width when there is no total.
-fn table_columns(columns: &[ColumnSpec], total_gr: Option<i64>) -> Vec<TableColumn> {
-  let given = columns.iter().filter_map(|column| column.w).map(gr).sum::<i64>();
-  let open = columns.iter().filter(|column| column.w.is_none()).count() as i64;
-  let shared = match total_gr {
-    Some(total) if open > 0 => ((total - given) / open).max(GRID_SIZE),
-    _ => PAGE_COLUMN_WIDTH_BL * GRID_SIZE,
-  };
-  columns
-    .iter()
-    .map(|column| TableColumn { width_gr: column.w.map_or(shared, gr), name: column.name.clone(), align: column.align })
-    .collect()
-}
-
-/// The default popup of a new page, as the client sets it once it knows the page's shape
-/// (applyAutoPageAspectToNewPage), and the default popup of a table cell.
-fn set_default_popup(page: &mut Item) {
-  let inner_width_gr = page.inner_spatial_width_gr.unwrap_or(PAGE_INNER_WIDTH_BL * GRID_SIZE) as f64;
-  let aspect = page.natural_aspect.unwrap_or(2.0);
-  let grid = GRID_SIZE as f64;
-  page.default_popup_position_gr = Some(Vector {
-    x: ((inner_width_gr / 2.0) / grid).round() as i64 * GRID_SIZE,
-    y: ((inner_width_gr / aspect) * 0.4 / grid).round() as i64 * GRID_SIZE,
-  });
-  let width_candidate = ((inner_width_gr / 2.0) / grid).floor() * grid;
-  let height_candidate = (((inner_width_gr / aspect) / 2.0) / grid).floor() * grid;
-  let width_candidate_2 = (height_candidate * aspect / grid).floor() * grid;
-  page.default_popup_width_gr = Some(width_candidate.min(width_candidate_2) as i64);
-  page.default_cell_popup_position_norm = Some(Vector { x: 0.5, y: 0.5 });
-  page.default_cell_popup_width_norm = Some(0.6);
 }
 
 fn article(item_type: ItemType) -> String {
@@ -1511,12 +1215,14 @@ fn article(item_type: ItemType) -> String {
 
 #[cfg(test)]
 mod tests {
+  use super::super::build::{DIVIDER_WIDTH_BL, PAGE_WIDTH_BL};
   use super::super::spec::parse_call;
   use super::*;
   use crate::web::routes::command::chat::container_fragments::readable_children_in_display_order;
   use crate::web::routes::command::chat::grant::pages_below;
   use crate::web::routes::command::scope::test_db::TestDb;
   use crate::web::routes::command::scope::{ResolvedScope, resolve_item_scope};
+  use infusdk::item::{DividerDirection, NoteFlags, TableColumn, TableFlags};
   use infusdk::web::WebApiJsonSerializable;
   use std::collections::HashSet;
 

@@ -420,6 +420,30 @@ fn item_type(type_name: &str) -> ItemType {
   }
 }
 
+/// A note's fields, checked as for every note a model adds: "text" is one block, "indent" goes with a list style.
+/// Without `with_url` there is no "url" field, and one given is left for `Fields::finish` to report.
+pub fn note_spec(fields: &mut Fields, with_url: bool, reader: &mut dyn Report) -> Option<NoteSpec> {
+  let text = fields.string("text", true, reader);
+  let style = fields.choice("style", STYLES, false, reader).unwrap_or(NoteStyle::Paragraph);
+  let indent = fields.integer("indent", false, reader).unwrap_or(0);
+  let url = if with_url { fields.string("url", false, reader) } else { None };
+  if !(0..=MAX_INDENT).contains(&indent) {
+    reader.problem(&fields.path("indent"), format!("\"indent\" is a level from 0 to {MAX_INDENT}."));
+  } else if indent > 0 && !style.is_list() {
+    reader.problem(&fields.path("indent"), "\"indent\" nests list items: it is only for bullet and numbered notes.");
+  }
+  if let Some(url) = &url
+    && !(url.starts_with("https://") || url.starts_with("http://"))
+  {
+    reader.problem(&fields.path("url"), "\"url\" is a web address starting https:// or http://.");
+  }
+  let text = text?;
+  if let Some(message) = block_markdown(&text, style) {
+    reader.problem(&fields.path("text"), message);
+  }
+  Some(NoteSpec { text, style, indent: indent.clamp(0, MAX_INDENT), url })
+}
+
 #[derive(Default)]
 struct Reader {
   problems: Vec<Problem>,
@@ -697,25 +721,7 @@ impl Reader {
   }
 
   fn note(&mut self, fields: &mut Fields) -> Option<SpecKind> {
-    let text = fields.string("text", true, self);
-    let style = fields.choice("style", STYLES, false, self).unwrap_or(NoteStyle::Paragraph);
-    let indent = fields.integer("indent", false, self).unwrap_or(0);
-    let url = fields.string("url", false, self);
-    if !(0..=MAX_INDENT).contains(&indent) {
-      self.problem(&fields.path("indent"), format!("\"indent\" is a level from 0 to {MAX_INDENT}."));
-    } else if indent > 0 && !style.is_list() {
-      self.problem(&fields.path("indent"), "\"indent\" nests list items: it is only for bullet and numbered notes.");
-    }
-    if let Some(url) = &url
-      && !(url.starts_with("https://") || url.starts_with("http://"))
-    {
-      self.problem(&fields.path("url"), "\"url\" is a web address starting https:// or http://.");
-    }
-    let text = text?;
-    if let Some(message) = block_markdown(&text, style) {
-      self.problem(&fields.path("text"), message);
-    }
-    Some(SpecKind::Note(NoteSpec { text, style, indent: indent.clamp(0, MAX_INDENT), url }))
+    note_spec(fields, true, self).map(SpecKind::Note)
   }
 
   /// A text item is a file, so its title ends in the extension that says how it shows: Markdown, or plain text. Its
@@ -1185,6 +1191,8 @@ mod tests {
       "line one\nline two",
       "a | b",
       "2026 was a year",
+      "a > b",
+      "->",
       "",
     ] {
       assert_eq!(note(fine, "paragraph"), None, "{fine}");
@@ -1203,6 +1211,10 @@ mod tests {
       "A list item is a note with \"style\": \"bullet\" and its text without the marker."
     );
     assert!(note("Buy:\n* milk\n* eggs", "paragraph").unwrap().contains("\"style\": \"bullet\""));
+    assert_eq!(
+      note("> To be, or not to be", "paragraph").unwrap(),
+      "A note has no quote style: give the quoted text without the >."
+    );
     assert!(note("1. first", "paragraph").unwrap().contains("\"numbered\""));
     assert!(note("Steps\n2) second", "paragraph").unwrap().contains("\"numbered\""));
     assert!(note("```\nlet x = 1;\n```", "paragraph").unwrap().starts_with("Code is a note of its own"));

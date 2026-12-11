@@ -246,6 +246,7 @@ mod transcript;
 mod update;
 mod work;
 pub(crate) use add::web_download_url_from_config;
+pub(super) use add::{At as BuildAt, Build, Holder, NoteSpec, Spec, SpecKind, TableSpec, note_spec};
 pub(super) use backend::default_model_selection;
 use backend::{ChatAdapter, ChatEndpoint, ChatReasoning, OPENROUTER_APP_TITLE, chat_backends, resolve_chat_endpoint};
 pub(crate) use backend::{chat_providers_from_config, validate_chat_backend_config};
@@ -253,6 +254,9 @@ use configuration::TurnSettings;
 pub(super) use container_fragments::{
   Access, document_body_markdown, document_note_markdown, item_label, item_link, item_markdown, page_export_markdown,
   readable_children_in_display_order,
+};
+pub(super) use fields::{
+  ColumnSpec, Fields, MAX_SIZE_BL, NoteStyle, Problem, ProblemCode, Report, STYLES, block_markdown, describe,
 };
 use markdown::chat_response_items_json;
 pub(crate) use mcp::chat_tool_servers_from_config;
