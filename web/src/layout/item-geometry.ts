@@ -16,8 +16,9 @@
   along with this program.  If not, see <https://www.gnu.org/licenses/>.
 */
 
+import { RESIZE_BOX_SIZE_PX, WIDTH_RESIZE_STRIP_PX } from "../constants";
 import { BoundingBox, Dimensions } from "../util/geometry";
-import { Hitbox } from "./hitbox";
+import { Hitbox, HitboxFlags, HitboxFns } from "./hitbox";
 
 
 /**
@@ -73,4 +74,19 @@ export interface ItemGeometry {
    * Hitbox boundsPx are relative to this item's boundsPx.
    */
   hitboxes: Array<Hitbox>,
+}
+
+/** Adds a width resize strip beside the content when the bottom-right resize corner may be out of reach. */
+export function addWidthResizeHitboxMaybe(geometry: ItemGeometry): void {
+  const hitboxes = geometry.hitboxes;
+  const resizeIdx = hitboxes.findIndex(hb => hb.type == HitboxFlags.Resize);
+  if (resizeIdx == -1) { return; }
+  const { w, h } = geometry.boundsPx;
+  // Stop above the corner and preserve its position in the hitbox order for table and composite hit handling.
+  hitboxes.splice(resizeIdx, 0, HitboxFns.create(HitboxFlags.WidthResize, {
+    x: w - WIDTH_RESIZE_STRIP_PX,
+    y: 0,
+    w: WIDTH_RESIZE_STRIP_PX,
+    h: Math.max(0, h - RESIZE_BOX_SIZE_PX),
+  }));
 }

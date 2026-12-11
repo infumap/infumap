@@ -956,10 +956,14 @@ function hitNonPagePopupMaybe(
   const { flags: hitboxType, meta: hitboxMeta } = scanHitboxes(rootVe, posRelativeToRootVeBoundsPx, undefined, hitboxOptions);
   // The popup covers whatever is under it, so a position inside it that hits nothing more specific still hits the
   // popup, not the parent page.
-  const popupHitOrParent = (): RootInfo => {
+  const popupHitOrParent = (flags = hitboxType, meta = hitboxMeta): RootInfo => {
     if (isIgnored(rootVe.displayItem.id, ignoreItems)) { return parentRootInfo; }
-    return ({ parentRootVe: parentRootInfo.parentRootVe, rootVes, rootVe, posRelativeToRootVeBoundsPx, posRelativeToRootVeViewportPx, hitMaybe: new HitBuilder(parentRootInfo.rootVe, rootVes).over(rootVes).hitboxes(hitboxType, HitboxFlags.None).meta(hitboxMeta).pos(posRelativeToRootVeBoundsPx).allowEmbeddedInteractive(canHitEmbeddedInteractive).createdAt("hitNonPagePopupMaybe1").build() });
+    return ({ parentRootVe: parentRootInfo.parentRootVe, rootVes, rootVe, posRelativeToRootVeBoundsPx, posRelativeToRootVeViewportPx, hitMaybe: new HitBuilder(parentRootInfo.rootVe, rootVes).over(rootVes).hitboxes(flags, HitboxFlags.None).meta(meta).pos(posRelativeToRootVeBoundsPx).allowEmbeddedInteractive(canHitEmbeddedInteractive).createdAt("hitNonPagePopupMaybe1").build() });
   };
+  // Children can reach the right edge of the popup, so the resize strip takes precedence there.
+  if (hitboxType & HitboxFlags.WidthResize) {
+    return popupHitOrParent(HitboxFlags.WidthResize, null);
+  }
   if (isTable(rootVe.displayItem)) {
     if (hitboxType != HitboxFlags.None && hitboxType != HitboxFlags.Move && !isIgnored(rootVe.displayItem.id, ignoreItems)) {
       return ({

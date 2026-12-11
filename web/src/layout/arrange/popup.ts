@@ -26,7 +26,7 @@ import { itemState } from "../../store/ItemState";
 import { BoundingBox, Dimensions, zeroBoundingBoxTopLeft } from "../../util/geometry";
 import { newOrdering } from "../../util/ordering";
 import { VisualElementSignal } from "../../util/signals";
-import { ItemGeometry } from "../item-geometry";
+import { ItemGeometry, addWidthResizeHitboxMaybe } from "../item-geometry";
 import { RelationshipToParent } from "../relationship-to-parent";
 import { VeFns, VisualElementPath } from "../visual-element";
 import { ArrangeItemFlags, arrangeItem } from "./item";
@@ -36,6 +36,8 @@ import { asYSizableItem, isYSizableItem } from "../../items/base/y-sizeable-item
 import { Item } from "../../items/base/item";
 import { ImageFns, asImageItem, isImage } from "../../items/image-item";
 import { asNoteItem, isNote, NoteFns } from "../../items/note-item";
+import { isComposite } from "../../items/composite-item";
+import { itemCanResize } from "../../items/base/capabilities-item";
 import { NoteFlags } from "../../items/base/flags-item";
 import { HitboxFlags } from "../hitbox";
 import { linkHasTriangle, linkTriangleHitbox } from "../link-triangle";
@@ -512,6 +514,7 @@ export function calcSpatialPopupGeometry(
   const popupItem = itemState.get(popupVeid.itemId)!;
   const popupPage = isPage(popupItem) ? asPageItem(popupItem) : null;
   const popupImage = isImage(popupItem) ? asImageItem(popupItem) : null;
+  const popupIsComposite = isComposite(popupItem);
 
   // Check if this popup is from an attachment
   const currentPopupSpec = store.history.currentPopupSpec();
@@ -651,11 +654,12 @@ export function calcSpatialPopupGeometry(
 
   let wasAutoAdjusted = false;
   let adjustedPopupCenter = popupCenter;
+  // At the parent block scale, narrowing a note or composite can wrap its text and increase its height.
   const sizeFit = shrinkPopupSizeUntilItFits(
     (nextWidthGr) => buildGeometry(adjustedPopupCenter, nextWidthGr).geometry,
     widthGr,
     visibleBoundsPx,
-    popupItem && isNote(popupItem) ? geometryCanFitVisibleWidth : geometryCanFitVisibleBounds,
+    popupIsComposite || isNote(popupItem) ? geometryCanFitVisibleWidth : geometryCanFitVisibleBounds,
   );
   widthGr = sizeFit.sizeValue;
   let geometry = sizeFit.geometry;
@@ -681,6 +685,10 @@ export function calcSpatialPopupGeometry(
   }
 
   geometry = withPopupLinkTriangleHitbox(geometry, actualLinkItemMaybe);
+  if (popupIsComposite && itemCanResize(actualLinkItemMaybe ?? popupItem) &&
+    geometry.boundsPx.y + geometry.boundsPx.h > visibleBoundsPx.y + visibleBoundsPx.h) {
+    addWidthResizeHitboxMaybe(geometry);
+  }
 
   return { geometry, renderAsFixed: false, linkItem: li, actualLinkItemMaybe, wasAutoAdjusted, widthGr, heightGr };
 }
