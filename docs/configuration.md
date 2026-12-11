@@ -194,14 +194,12 @@ requested addresses.
 
 Work items are model requests stored as items, each with one result. The server runs queued work items
 in the background, `work_item_concurrency` at a time (default `1`, at most `64`). Raise it only if the
-model server answers several requests at once, for example a llama-server with more than one slot. A
-work item whose inputs come to more than `work_item_input_tokens` estimated tokens (default `48000`, at
-four characters a token) fails without being sent. Keep it below the model's context size, leaving room
-for the instruction and the answer.
+model server answers several requests at once, for example a llama-server with more than one slot.
+The work-item editor estimates input size at four characters per token. If the model server rejects a
+request, the failed run shows its error.
 
 ```toml
 work_item_concurrency = 1
-work_item_input_tokens = 48000
 ```
 
 API keys are instance wide: every user shares the configured credentials and any associated spending.

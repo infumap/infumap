@@ -43,10 +43,10 @@ pub(super) use detach::handle_detach_work_item_result;
 pub(super) use fill::{FillPreview, fill, handle_fill_work_item, preview_fill};
 pub(super) use inputs::{input_text, resolve_references};
 pub(super) use recipe::{Sourced, effective_recipe, inheritors, validate_archetype};
+use runner::WorkRunner;
 pub(super) use runner::delete_last_run_log;
 pub(super) use runner::runner;
-use runner::{WorkRunner, input_token_budget};
-pub(crate) use runner::{start_work_item_runner, work_item_settings};
+pub(crate) use runner::{start_work_item_runner, work_item_concurrency};
 pub(super) use stale::{StalenessWatch, is_stale};
 
 /// A work item's answer: its one child. None until a run gives one, and after a run finds nothing relevant.
@@ -172,7 +172,6 @@ struct WorkItemInfoResponse {
   used_by: usize,
   inputs: Vec<InputJson>,
   estimated_input_tokens: usize,
-  input_token_budget: usize,
 }
 
 /// What a work item is and what it would read, for its editor: each recipe field with where it came from, the work
@@ -244,7 +243,6 @@ pub(super) async fn handle_work_item_info(
     used_by,
     inputs,
     estimated_input_tokens: text.estimated_tokens,
-    input_token_budget: input_token_budget(),
   };
   Ok(Some(serde_json::to_string(&response)?))
 }

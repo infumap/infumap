@@ -299,7 +299,6 @@ export interface WorkItemInfo {
   /** One for each input reference, in order. */
   inputs: Array<{ reference: object, error?: string, items: Array<WorkItemInfoInputItem> }>,
   estimatedInputTokens: number,
-  inputTokenBudget: number,
 }
 
 export interface ChatModelInfo {

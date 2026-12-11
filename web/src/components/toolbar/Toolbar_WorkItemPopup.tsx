@@ -450,7 +450,6 @@ export const Toolbar_WorkItemPopup: Component = () => {
   };
 
   const totalTokens = () => current()?.estimatedInputTokens ?? 0;
-  const overBudget = () => current() != null && totalTokens() > current()!.inputTokenBudget;
 
   const inputsSection = () =>
     <div class={SECTION_CLASS}>
@@ -507,10 +506,7 @@ export const Toolbar_WorkItemPopup: Component = () => {
           }</Show>
         </Show>
         <Show when={current() != null && references().length > 0}>
-          <div class={`${DIALOG_NOTE_CLASS} ${overBudget() ? "text-red-700" : ""}`}>
-            ~{formatTokens(totalTokens())} of {formatTokens(current()!.inputTokenBudget)} tokens
-            {overBudget() ? ": too large to run. Split the input, for example one table per year." : ""}
-          </div>
+          <div class={DIALOG_NOTE_CLASS}>~{formatTokens(totalTokens())} tokens</div>
         </Show>
       </div>
     </div>;

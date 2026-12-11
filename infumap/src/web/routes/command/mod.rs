@@ -108,7 +108,7 @@ pub use chat::{
 pub(crate) use item_markdown::serve_item_markdown_file;
 pub use item_ops::add_item_for_user;
 pub(crate) use page_export::serve_page_export_file;
-pub(crate) use work_items::{start_work_item_runner, work_item_settings};
+pub(crate) use work_items::{start_work_item_runner, work_item_concurrency};
 
 // Uploads are sent as base64 inside JSON. 256 MiB request limit supports roughly
 // 190+ MiB raw files while remaining bounded.

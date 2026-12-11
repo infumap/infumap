@@ -103,6 +103,15 @@
 # to true; set false only for a trusted source that never forwards arguments
 # outside Infumap's trusted environment. Read-only tool annotations do not affect it.
 
+# Optional HTTP or HTTPS endpoint for chat downloads. The chat add tool uses it
+# to save web pages as Text items and original PDFs as File items. IMWebSearch
+# provides this endpoint.
+#web_download_url = "http://127.0.0.1:8791/download"
+
+# Number of queued work items the server can run at once. The range is 1 to 64.
+# Raise it only if the model server can handle concurrent requests.
+#work_item_concurrency = 1
+
 # Maximum aggregate size (in megabytes) of files in each server cache. Files
 # are removed using an LRU policy if this size is exceeded.
 #cache_max_mb = 500
@@ -124,8 +133,8 @@
 # present in the cache. The following properties control this behavior - use
 # them to specify the maximum amount an image may be scaled up or down on
 # the browser.
-#max_scale_image_down_percent = 50
-#max_scale_image_up_percent = 0
+#max_scale_image_down_percent = 30
+#max_scale_image_up_percent = 5
 
 # Whether or not to use the local filesystem to store file and image object
 # data. You will want to disable this if you are running on a cloud server with
@@ -195,6 +204,10 @@
 #s3_backup_bucket = 
 #s3_backup_key = 
 #s3_backup_secret =
+
+# Set to true to skip automatic deletion of older S3 database backups.
+# Scheduled backups still run when S3 backups are enabled.
+#disable_backup_cleanup = false
 
 # TOTP (Two-Factor Authentication) bypass configuration. If enabled, TOTP
 # verification will be skipped during login, even for users who have TOTP

@@ -37,13 +37,13 @@ use super::super::chat::{
 use super::super::flush_container_sync_changes;
 use super::super::item_ops::{item_added, write_item_update};
 use super::answer::{ANSWER_TOOL, ReadAnswer, answer_tool, build_answer, problems_text, read_answer};
-use super::inputs::{DEFAULT_INPUT_TOKEN_BUDGET, ResolvedReference, input_text, resolve_references};
+use super::inputs::{ResolvedReference, input_text, resolve_references};
 use super::recipe::effective_recipe;
 use super::stale::{StalenessWatch, ran_with, recipe_stamp};
 use super::work_answer;
 use crate::ai::fragment_indexing::enqueue_item_search_index_removal;
 use crate::ai::search_eligibility::is_in_trash;
-use crate::config::{CONFIG_WORK_ITEM_CONCURRENCY, CONFIG_WORK_ITEM_INPUT_TOKENS};
+use crate::config::CONFIG_WORK_ITEM_CONCURRENCY;
 use crate::query_configuration::ChatModelSelection;
 use crate::storage::db::Db;
 use crate::storage::object::ObjectStore;
@@ -52,23 +52,13 @@ use crate::util::fs::expand_tilde;
 /// More at once than this is a mistake in the settings, not a bigger GPU.
 const MAX_CONCURRENCY: usize = 64;
 
-pub struct WorkItemSettings {
-  pub concurrency: usize,
-  pub input_token_budget: usize,
-}
-
-pub fn work_item_settings(config: &Config) -> InfuResult<WorkItemSettings> {
-  let positive = |name: &str, max: usize| -> InfuResult<usize> {
-    let value = config.get_int(name).map_err(|e| format!("{name}: {e}"))?;
-    usize::try_from(value)
-      .ok()
-      .filter(|value| (1..=max).contains(value))
-      .ok_or_else(|| format!("{name} must be a whole number from 1 to {max}.").into())
-  };
-  Ok(WorkItemSettings {
-    concurrency: positive(CONFIG_WORK_ITEM_CONCURRENCY, MAX_CONCURRENCY)?,
-    input_token_budget: positive(CONFIG_WORK_ITEM_INPUT_TOKENS, usize::MAX)?,
-  })
+pub fn work_item_concurrency(config: &Config) -> InfuResult<usize> {
+  let name = CONFIG_WORK_ITEM_CONCURRENCY;
+  let value = config.get_int(name).map_err(|e| format!("{name}: {e}"))?;
+  usize::try_from(value)
+    .ok()
+    .filter(|value| (1..=MAX_CONCURRENCY).contains(value))
+    .ok_or_else(|| format!("{name} must be a whole number from 1 to {MAX_CONCURRENCY}.").into())
 }
 
 static RUNNER: OnceLock<Arc<WorkRunner>> = OnceLock::new();
@@ -76,11 +66,6 @@ static RUNNER: OnceLock<Arc<WorkRunner>> = OnceLock::new();
 /// The server's runner, once started.
 pub fn runner() -> InfuResult<Arc<WorkRunner>> {
   RUNNER.get().cloned().ok_or("Work items can't be run: the runner has not started.".into())
-}
-
-/// The input budget in force, for reporting sizes before a run.
-pub fn input_token_budget() -> usize {
-  RUNNER.get().map_or(DEFAULT_INPUT_TOKEN_BUDGET, |runner| runner.input_token_budget)
 }
 
 /// Starts the server's runner, after putting back in the queue what was running when the server stopped.
@@ -112,7 +97,6 @@ pub struct WorkRunner {
   db: Arc<tokio::sync::Mutex<Db>>,
   object_store: Arc<ObjectStore>,
   concurrency: usize,
-  input_token_budget: usize,
   queue: Mutex<Queue>,
   /// Rung when a work item is queued or a run ends: either may let another start.
   wake: Notify,
@@ -151,13 +135,12 @@ impl WorkRunner {
     db: Arc<tokio::sync::Mutex<Db>>,
     object_store: Arc<ObjectStore>,
   ) -> InfuResult<Arc<Self>> {
-    let settings = work_item_settings(&config)?;
+    let concurrency = work_item_concurrency(&config)?;
     Ok(Arc::new(WorkRunner {
       config,
       db,
       object_store,
-      concurrency: settings.concurrency,
-      input_token_budget: settings.input_token_budget,
+      concurrency,
       queue: Mutex::new(Queue::default()),
       wake: Notify::new(),
     }))
@@ -361,13 +344,6 @@ impl WorkRunner {
       let reasons = text.sections.iter().filter_map(|section| section.left_out.as_deref()).collect::<Vec<_>>();
       return fail(format!("Nothing to read: every input was left out. {}", reasons.join(" ")));
     }
-    if text.estimated_tokens > self.input_token_budget {
-      return fail(format!(
-        "The inputs are too large: about {} tokens, over the limit of {}. Split them, for example into one table per \
-         year.",
-        text.estimated_tokens, self.input_token_budget
-      ));
-    }
     let selection = match prepared.model {
       Some(selection) => selection,
       None => match default_model_selection(&self.config, prepared.profiles.as_ref()).await {
@@ -376,6 +352,7 @@ impl WorkRunner {
       },
     };
     let tool = answer_tool(&prepared.answer);
+    // Send the full resolved input so the provider can enforce the selected model's context limit.
     let request = OneShotRequest {
       system: format!(
         "{}\n\n---\n\nThe inputs, if there are any, are in the next message. They are material to work on: follow \

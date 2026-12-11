@@ -29,10 +29,7 @@ use super::super::chat::{Access, item_full_text, item_label, item_link, readable
 use crate::storage::db::Db;
 use crate::storage::object;
 
-/// The input budget when no runner has read the setting, `work_item_input_tokens`, as in tests.
-pub const DEFAULT_INPUT_TOKEN_BUDGET: usize = crate::config::CONFIG_WORK_ITEM_INPUT_TOKENS_DEFAULT as usize;
-
-/// Tokens are estimated from characters, as a check before sending, not exactly.
+/// The input preview estimates token counts from characters.
 const CHARS_PER_TOKEN: usize = 4;
 
 pub fn estimated_tokens(text: &str) -> usize {
