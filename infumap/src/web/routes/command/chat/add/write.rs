@@ -15,13 +15,13 @@
 // along with this program.  If not, see <https://www.gnu.org/licenses/>.
 
 //! An `infumap_add` call planned and written under one database lock, with the container sync deltas the add-item
-//! command records, so open views pick up the new items. A call with text items stores their text first, as the
-//! add-item command does, without the lock, and downloads the text of those given "fromUrl" before that.
+//! command records, so open views pick up the new items. Text and file objects are stored first, outside the lock,
+//! as in the add-item command. Items with "fromUrl" are downloaded before storage.
 
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
-use infusdk::item::{ItemType, RelationshipToParent};
+use infusdk::item::{ItemType, RelationshipToParent, is_data_item_type};
 use infusdk::util::infu::{InfuError, InfuResult};
 use infusdk::util::uid::Uid;
 use log::warn;
@@ -30,7 +30,7 @@ use tokio::task::JoinSet;
 
 use super::download::{Downloader, download_all};
 use super::plan::{AddPlan, Grant, plan};
-use super::spec::{AddCall, Problem, ProblemCode};
+use super::spec::{AddCall, Problem, ProblemCode, SpecKind};
 use crate::ai::fragment_indexing::enqueue_item_search_index_removal;
 use crate::ai::title_indexing::enqueue_item_title_index_update;
 use crate::storage::db::Db;
@@ -41,7 +41,7 @@ use crate::web::routes::command::{
   maybe_container_id_for_attachment_parent, merge_container_delta,
 };
 
-/// How many text items' objects are stored at once.
+/// How many objects are stored at once.
 const CONCURRENT_PUTS: usize = 8;
 
 /// A call written.
@@ -59,8 +59,8 @@ pub struct Done {
 }
 
 impl Done {
-  /// Writes text items' local copies and queues the search index updates. Call once the database lock is released,
-  /// as the commands do: the indexers take the lock themselves.
+  /// Runs upload follow-ups for new data items and queues title updates for other affected items.
+  /// Call once the database lock is released, as the background workers take the lock themselves.
   pub async fn finish(&mut self) {
     for follow_up in std::mem::take(&mut self.follow_ups) {
       follow_up.queue();
@@ -68,13 +68,20 @@ impl Done {
     for id in &self.plan.replaced {
       enqueue_item_search_index_removal(&self.user_id, id);
     }
+    let data_items = self
+      .plan
+      .items
+      .iter()
+      .filter(|item| is_data_item_type(item.item_type))
+      .map(|item| (&item.id, item))
+      .collect::<HashMap<_, _>>();
     for id in &self.indexed {
-      let text_item =
-        self.texts.get(id).and_then(|text| Some((self.plan.items.iter().find(|item| &item.id == id)?, text)));
-      match text_item {
+      if let Some(item) = data_items.get(id) {
         // A destination in the trash is refused, so nothing added is in it.
-        Some((item, text)) => item_added(&self.data_dir, item, Some(text.as_bytes()), false).await,
-        None => enqueue_item_title_index_update(&self.user_id, id),
+        let local_text_copy = self.texts.get(id).map(String::as_bytes);
+        item_added(&self.data_dir, item, local_text_copy, false).await;
+      } else {
+        enqueue_item_title_index_update(&self.user_id, id);
       }
     }
   }
@@ -84,20 +91,17 @@ impl Done {
 pub enum Failed {
   /// Nothing was written.
   Problems(Vec<Problem>),
-  /// Text items' text couldn't be stored, so nothing was written.
+  /// An item's data couldn't be stored, so nothing was written.
   NotStored(InfuError),
   /// Writing failed part way, so some of the call may have been written.
   PartWay(InfuError),
 }
 
-/// Writes a call as `execute` does, downloading and storing its text items' text first.
+/// Writes a call as `execute` does, downloading and storing data objects first.
 ///
-/// The text is downloaded and stored without the database lock, as the add-item command stores data, since both can
-/// be slow. So the call is planned first, to answer one with problems without downloading or storing anything, then
-/// planned again under the lock that writes it; the text items keep the ids their specs were given, which their
-/// objects are stored under. A failed download leaves out only its item, which the second plan reports. If what
-/// changed in between gives the second plan problems, or writing fails, the objects of text items that weren't written
-/// are deleted.
+/// The call is planned before any I/O and planned again under the lock that writes it. Data objects are stored under
+/// the IDs chosen when the call was parsed. A failed download leaves out its item and its attachments, and the second
+/// plan reports the failure. After writing, all staged objects without a corresponding item are deleted.
 pub async fn write(
   db: &Arc<Mutex<Db>>,
   object_store: Option<&Arc<ObjectStore>>,
@@ -105,27 +109,34 @@ pub async fn write(
   grant: &Grant<'_>,
   call: &mut AddCall,
 ) -> Result<Done, Failed> {
+  let downloads = call.downloads();
+  let has_files = downloads.iter().any(|spec| matches!(spec.kind, SpecKind::File(_)));
+  let downloads = !downloads.is_empty();
   let outcome = |result: InfuResult<Result<Done, Vec<Problem>>>| match result {
     Ok(Ok(done)) => Ok(done),
     Ok(Err(problems)) => Err(Failed::Problems(problems)),
     Err(e) => Err(Failed::PartWay(e)),
   };
-  if call.texts().is_empty() {
+  if !downloads && call.texts().is_empty() {
     return outcome(execute(&mut db.lock().await, grant, call).await);
   }
   let Some(object_store) = object_store else {
     return Err(Failed::Problems(vec![Problem {
       code: ProblemCode::InvalidInput,
       path: String::new(),
-      message: "Text items can't be added here.".to_owned(),
+      message: if has_files { "File items can't be added here." } else { "Text items can't be added here." }.to_owned(),
     }]));
   };
-  let downloads = !call.downloads().is_empty();
   if downloads && downloader.is_none() {
     return Err(Failed::Problems(vec![Problem {
       code: ProblemCode::InvalidInput,
       path: String::new(),
-      message: "\"fromUrl\" isn't available: no download service is set up. Give text items their \"text\".".to_owned(),
+      message: if has_files {
+        "\"fromUrl\" isn't available: no download service is set up."
+      } else {
+        "\"fromUrl\" isn't available: no download service is set up. Give text items their \"text\"."
+      }
+      .to_owned(),
     }]));
   }
   let key = {
@@ -141,14 +152,25 @@ pub async fn write(
   if let (true, Some(downloader)) = (downloads, downloader) {
     download_all(downloader, call).await;
   }
-  let texts = call.texts().into_iter().filter(|text| text.failed.is_none()).collect::<Vec<_>>();
+  let data = call
+    .specs_to_write()
+    .into_iter()
+    .filter(|spec| matches!(spec.kind, SpecKind::Text(_) | SpecKind::File(_)))
+    .collect::<Vec<_>>();
   let user_id = grant.user_id.to_owned();
   let mut stored = Vec::new();
-  for chunk in texts.chunks(CONCURRENT_PUTS) {
+  for chunk in data.chunks(CONCURRENT_PUTS) {
     let mut puts = JoinSet::new();
-    for text in chunk {
+    for spec in chunk {
+      let (id, bytes) = match &spec.kind {
+        SpecKind::Text(text) => (text.id.clone(), Arc::new(text.text.as_bytes().to_vec())),
+        SpecKind::File(file) => {
+          let downloaded = file.downloaded.as_ref().expect("files without content were left out by download_all");
+          (file.id.clone(), downloaded.bytes.clone())
+        }
+        _ => unreachable!("only data items are staged"),
+      };
       let (object_store, user_id, key) = (object_store.clone(), user_id.clone(), key.clone());
-      let (id, bytes) = (text.id.clone(), text.text.as_bytes().to_vec());
       puts.spawn(async move {
         object::put(object_store, &user_id, &id, &bytes, &key).await.map(|()| id).map_err(|e| e.to_string())
       });
@@ -170,22 +192,18 @@ pub async fn write(
 
   let mut db = db.lock().await;
   let result = execute(&mut db, grant, call).await;
-  let unwritten = match &result {
-    Ok(Ok(_)) => Vec::new(),
-    Ok(Err(_)) => stored,
-    Err(_) => stored.into_iter().filter(|id| db.item.get(id).is_err()).collect(),
-  };
+  let unwritten = stored.into_iter().filter(|id| db.item.get(id).is_err()).collect::<Vec<_>>();
   drop(db);
   discard(object_store, &user_id, &unwritten).await;
   outcome(result)
 }
 
-/// Deletes the objects of text items that weren't written. One that can't be deleted is left behind: nothing refers to
+/// Deletes the objects of items that weren't written. One that can't be deleted is left behind: nothing refers to
 /// it, and the call's result is the same.
 async fn discard(object_store: &Arc<ObjectStore>, user_id: &Uid, ids: &[Uid]) {
   for id in ids {
     if let Err(e) = object::delete(object_store.clone(), user_id, id).await {
-      warn!("Could not delete the object of text item '{id}', which wasn't added: {e}");
+      warn!("Could not delete the object of item '{id}', which wasn't added: {e}");
     }
   }
 }
@@ -195,7 +213,7 @@ async fn discard(object_store: &Arc<ObjectStore>, user_id: &Uid, ids: &[Uid]) {
 /// Planning and writing happen under the one lock the caller holds, so nothing changes between the checks and the
 /// writes. A failure part way through the writes leaves the items written so far: there is no transaction to roll
 /// back. That is the experiment's rule; a real feature needs durable batches.
-pub async fn execute(
+async fn execute(
   db: &mut MutexGuard<'_, Db>,
   grant: &Grant<'_>,
   call: &AddCall,

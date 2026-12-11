@@ -21,7 +21,7 @@
 //! The fields themselves are read as `fields` reads them, which `infumap_update` shares.
 
 use infusdk::item::work::{WorkAnswer, WorkAnswerType, WorkInput};
-use infusdk::item::{ArrangeAlgorithm, ItemType, NoteFlags, PinnedTo, RatingType};
+use infusdk::item::{ArrangeAlgorithm, ItemType, NoteFlags, PinnedTo, RatingType, is_attachments_item_type};
 use infusdk::util::uid::{Uid, new_uid};
 use serde_json::Value;
 use time::Date;
@@ -49,47 +49,80 @@ pub struct AddCall {
 }
 
 impl AddCall {
+  fn specs(&self) -> Vec<&Spec> {
+    self.collect_specs(true)
+  }
+
+  /// A failed download leaves out its whole subtree, including data objects that would otherwise be stored.
+  pub fn specs_to_write(&self) -> Vec<&Spec> {
+    self.collect_specs(false)
+  }
+
+  fn collect_specs(&self, include_failed: bool) -> Vec<&Spec> {
+    fn collect<'a>(items: impl IntoIterator<Item = &'a Spec>, specs: &mut Vec<&'a Spec>, include_failed: bool) {
+      for spec in items {
+        if !include_failed && spec.failed_download().is_some() {
+          continue;
+        }
+        specs.push(spec);
+        match &spec.kind {
+          SpecKind::Page(PageSpec { items, .. })
+          | SpecKind::Table(TableSpec { items, .. })
+          | SpecKind::Composite { items, .. } => collect(items, specs, include_failed),
+          _ => {}
+        }
+        collect(spec.attachments.iter().flatten(), specs, include_failed);
+      }
+    }
+    let mut specs = Vec::new();
+    collect(self.additions.iter().flat_map(|addition| &addition.items), &mut specs, include_failed);
+    specs
+  }
+
   /// The call's text items, at any depth, in the call's order.
   pub fn texts(&self) -> Vec<&TextSpec> {
-    fn collect<'a>(specs: impl IntoIterator<Item = &'a Spec>, texts: &mut Vec<&'a TextSpec>) {
-      for spec in specs {
-        match &spec.kind {
-          SpecKind::Text(text) => texts.push(text),
-          SpecKind::Page(PageSpec { items, .. })
-          | SpecKind::Table(TableSpec { items, .. })
-          | SpecKind::Composite { items, .. } => collect(items, texts),
-          _ => {}
-        }
-        collect(spec.attachments.iter().flatten(), texts);
-      }
-    }
-    let mut texts = Vec::new();
-    collect(self.additions.iter().flat_map(|addition| &addition.items), &mut texts);
-    texts
+    self
+      .specs()
+      .into_iter()
+      .filter_map(|spec| match &spec.kind {
+        SpecKind::Text(text) => Some(text),
+        _ => None,
+      })
+      .collect()
   }
 
-  /// The call's text items, at any depth, in the call's order, to be given their downloaded text.
-  pub fn texts_mut(&mut self) -> Vec<&mut TextSpec> {
-    fn collect<'a>(specs: impl IntoIterator<Item = &'a mut Spec>, texts: &mut Vec<&'a mut TextSpec>) {
+  /// Download targets, in call order within each kind.
+  pub fn downloads_mut(&mut self) -> (Vec<&mut TextSpec>, Vec<&mut FileSpec>) {
+    fn collect<'a>(
+      specs: impl IntoIterator<Item = &'a mut Spec>,
+      texts: &mut Vec<&'a mut TextSpec>,
+      files: &mut Vec<&'a mut FileSpec>,
+    ) {
       for spec in specs {
         match &mut spec.kind {
-          SpecKind::Text(text) => texts.push(text),
+          SpecKind::Text(text) if text.from_url.is_some() => texts.push(text),
+          SpecKind::File(file) => files.push(file),
           SpecKind::Page(PageSpec { items, .. })
           | SpecKind::Table(TableSpec { items, .. })
-          | SpecKind::Composite { items, .. } => collect(items.iter_mut(), texts),
+          | SpecKind::Composite { items, .. } => collect(items.iter_mut(), texts, files),
           _ => {}
         }
-        collect(spec.attachments.iter_mut().flatten(), texts);
+        collect(spec.attachments.iter_mut().flatten(), texts, files);
       }
     }
     let mut texts = Vec::new();
-    collect(self.additions.iter_mut().flat_map(|addition| addition.items.iter_mut()), &mut texts);
-    texts
+    let mut files = Vec::new();
+    collect(self.additions.iter_mut().flat_map(|addition| addition.items.iter_mut()), &mut texts, &mut files);
+    (texts, files)
   }
 
-  /// The text items whose text is to be downloaded.
-  pub fn downloads(&self) -> Vec<&TextSpec> {
-    self.texts().into_iter().filter(|text| text.from_url.is_some()).collect()
+  /// Every item that requests a download, including nested items and attachments.
+  pub fn downloads(&self) -> Vec<&Spec> {
+    self
+      .specs()
+      .into_iter()
+      .filter(|spec| matches!(&spec.kind, SpecKind::Text(TextSpec { from_url: Some(_), .. }) | SpecKind::File(_)))
+      .collect()
   }
 }
 
@@ -175,6 +208,7 @@ pub enum SpecKind {
   },
   Divider,
   Text(TextSpec),
+  File(FileSpec),
   Work(WorkSpec),
 }
 
@@ -206,11 +240,28 @@ pub struct TextSpec {
   pub failed: Option<String>,
 }
 
+/// A PDF from the web. The ID is fixed when parsed so the download can be stored under the ID the plan uses.
+#[derive(Debug)]
+pub struct FileSpec {
+  pub id: Uid,
+  pub title: String,
+  pub from_url: String,
+  pub downloaded: Option<DownloadedFile>,
+  pub failed: Option<String>,
+}
+
+#[derive(Debug)]
+pub struct DownloadedFile {
+  pub bytes: std::sync::Arc<Vec<u8>>,
+  pub final_url: Option<String>,
+}
+
 impl Spec {
-  /// A text item whose download failed: planning leaves it out, and reports it as not added.
+  /// Planning leaves out items whose downloads failed and reports them as not added.
   pub fn failed_download(&self) -> Option<&str> {
     match &self.kind {
       SpecKind::Text(text) => text.failed.as_deref(),
+      SpecKind::File(file) => file.failed.as_deref(),
       _ => None,
     }
   }
@@ -398,6 +449,7 @@ const TYPES: &[(&str, &str)] = &[
   ("link", "a link"),
   ("divider", "a divider"),
   ("text", "a text item"),
+  ("file", "a file"),
   ("work", "a work item"),
 ];
 
@@ -420,6 +472,7 @@ fn item_type(type_name: &str) -> ItemType {
     "a rating" => ItemType::Rating,
     "a link" => ItemType::Link,
     "a text item" => ItemType::Text,
+    "a file" => ItemType::File,
     "a work item" => ItemType::Work,
     _ => ItemType::Divider,
   }
@@ -537,6 +590,7 @@ impl Reader {
     }
     let mut fields = Fields::of(value, path, "An item", self)?;
     let type_name = fields.choice("type", TYPES, true, self)?;
+    let item_type = item_type(type_name);
     self.created += 1;
     if self.created == MAX_CREATED_ITEMS + 1 {
       self.limit(
@@ -588,13 +642,14 @@ impl Reader {
       }
       "a link" => fields.link("target", true, self).map(|target| SpecKind::Link { target }),
       "a text item" => self.text(&mut fields),
+      "a file" => self.file(&mut fields),
       "a work item" => self.work(&mut fields),
       _ => Some(SpecKind::Divider),
     };
 
     let attachments = match fields.value("attachments") {
       None => Vec::new(),
-      Some(_) if !matches!(type_name, "a note" | "a page" | "a table" | "a text item") => {
+      Some(_) if !is_attachments_item_type(item_type) => {
         self.problem(
           &fields.path("attachments"),
           format!(
@@ -614,7 +669,7 @@ impl Reader {
       Some(SpecKind::Page(page)) => Some(page.layout),
       _ => None,
     };
-    let settings = settings(&mut fields, item_type(type_name), layout, self);
+    let settings = settings(&mut fields, item_type, layout, self);
     let pinned = fields.choice("pinned", PINS, false, self);
     if pinned.is_some() && !matches!(parent, Parent::Ordered | Parent::Destination) {
       self.problem(&fields.path("pinned"), "\"pinned\" is for items in a list page: its top or bottom band.");
@@ -729,17 +784,21 @@ impl Reader {
     note_spec(fields, true, self).map(SpecKind::Note)
   }
 
+  fn check_from_url(&mut self, fields: &Fields, url: &str) {
+    let web = reqwest::Url::parse(url)
+      .is_ok_and(|parsed| matches!(parsed.scheme(), "http" | "https") && parsed.host_str().is_some());
+    if !web {
+      self.problem(&fields.path("fromUrl"), "\"fromUrl\" is a web address starting https:// or http://.");
+    }
+  }
+
   /// A text item is a file, so its title ends in the extension that says how it shows: Markdown, or plain text. Its
   /// text is given, or downloaded from "fromUrl".
   fn text(&mut self, fields: &mut Fields) -> Option<SpecKind> {
     let title = title(fields, self);
     let from_url = fields.string("fromUrl", false, self);
     if let Some(url) = &from_url {
-      let web = reqwest::Url::parse(url)
-        .is_ok_and(|parsed| matches!(parsed.scheme(), "http" | "https") && parsed.host_str().is_some());
-      if !web {
-        self.problem(&fields.path("fromUrl"), "\"fromUrl\" is a web address starting https:// or http://.");
-      }
+      self.check_from_url(fields, url);
       if fields.has("text") {
         self.problem(
           &fields.path("text"),
@@ -790,6 +849,20 @@ impl Reader {
       final_url: None,
       failed: None,
     }))
+  }
+
+  fn file(&mut self, fields: &mut Fields) -> Option<SpecKind> {
+    let title = title(fields, self);
+    let from_url = fields.string("fromUrl", true, self);
+    if let Some(url) = &from_url {
+      self.check_from_url(fields, url);
+    }
+    let title = title?;
+    if mime_type_from_title_extension(&title).as_deref() != Some("application/pdf") {
+      self.problem(&fields.path("title"), "A downloaded file's title is its file name. End it in .pdf.");
+      return None;
+    }
+    Some(SpecKind::File(FileSpec { id: new_uid(), title, from_url: from_url?, downloaded: None, failed: None }))
   }
 
   /// A work item: an instruction, or an archetype to take one from, and optionally what its answer is and what it

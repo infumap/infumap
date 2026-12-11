@@ -14,12 +14,12 @@
 // You should have received a copy of the GNU Affero General Public License
 // along with this program.  If not, see <https://www.gnu.org/licenses/>.
 
-//! Text items whose text is downloaded from a web address ("fromUrl"), through the service `web_download_url` names.
+//! Downloads for "fromUrl" items, through the service `web_download_url` names.
 //!
 //! Infumap doesn't fetch pages itself. Getting a page's text can take a real browser, a person passing a challenge in
 //! one, and PDF extraction; a separate service (IMWebSearch's `/download`) does that, and Infumap only needs its
-//! interface: `POST {"url": …}` as JSON; 200 with the text as the body and the address it was read from, after
-//! redirects, in `X-Final-Url`; otherwise `{"error": …}`.
+//! interface: `POST {"url": …}` for text, or `POST {"url": …, "format": "pdf"}` for an original PDF.
+//! Both return the content as the body and the resolved address in `X-Final-Url`, or `{"error": …}`.
 //!
 //! The text goes from the service into the item without passing through the model, which is the point: a model that
 //! fetched a page and then wrote it into a text item would spend the page's length twice, in its context and its
@@ -30,12 +30,12 @@ use std::time::Duration;
 
 use config::Config;
 use infusdk::util::infu::InfuResult;
-use reqwest::{StatusCode, Url};
+use reqwest::header::CONTENT_TYPE;
+use reqwest::{Response, StatusCode, Url};
 use serde_json::{Value, json};
-use tokio::sync::Semaphore;
 use tokio::task::JoinSet;
 
-use super::spec::AddCall;
+use super::spec::{AddCall, DownloadedFile, FileSpec, TextSpec};
 use crate::config::CONFIG_WEB_DOWNLOAD_URL;
 
 /// Above the download service's own budget for one page: IMWebSearch allows up to five minutes when a person may have
@@ -47,8 +47,10 @@ const FINAL_URL_HEADER: &str = "x-final-url";
 /// article; an item past it is not added rather than cut short, since a cut document would pass for a whole one.
 pub const MAX_DOWNLOAD_BYTES: usize = 16 * 1024 * 1024;
 pub const MAX_CALL_DOWNLOAD_BYTES: usize = 64 * 1024 * 1024;
-/// How many downloads run at once. The service paces itself per site; this only keeps a long call moving.
-const CONCURRENT_DOWNLOADS: usize = 4;
+/// The sidecar's per-PDF limit also bounds the combined PDF bytes streamed for one add call.
+const MAX_PDF_DOWNLOAD_BYTES: usize = 128 * 1024 * 1024;
+pub(super) const PDF_MIME_TYPE: &str = "application/pdf";
+const CONCURRENT_TEXT_DOWNLOADS: usize = 4;
 
 #[derive(Clone, Debug)]
 pub struct Downloader {
@@ -73,44 +75,92 @@ impl Downloader {
     Ok(Some(Downloader { endpoint, client }))
   }
 
-  /// The text at `url`, and where it came from after redirects; or why it couldn't be had, written for the model.
-  async fn download(&self, url: &str) -> Result<(String, Option<String>), String> {
-    let mut response =
-      self.client.post(self.endpoint.clone()).json(&json!({ "url": url })).send().await.map_err(|e| {
-        match e.is_timeout() {
-          true => "the download took too long".to_owned(),
-          false => format!("the download service couldn't be reached ({e})"),
-        }
-      })?;
-    let status = response.status();
-    let final_url = response
-      .headers()
-      .get(FINAL_URL_HEADER)
-      .and_then(|value| value.to_str().ok())
-      .filter(|value| Url::parse(value).is_ok_and(|url| matches!(url.scheme(), "http" | "https")))
-      .map(str::to_owned);
-    let mut body = Vec::new();
-    loop {
-      match response.chunk().await {
-        Ok(Some(chunk)) => {
-          body.extend_from_slice(&chunk);
-          if body.len() > MAX_DOWNLOAD_BYTES {
-            return Err(format!("its text is over the {} MiB a download may be", MAX_DOWNLOAD_BYTES / (1024 * 1024)));
-          }
-        }
-        Ok(None) => break,
-        Err(e) if e.is_timeout() => return Err("the download took too long".to_owned()),
-        Err(e) => return Err(format!("the download was cut off ({e})")),
+  async fn request(&self, body: Value, too_large: &str) -> Result<Response, String> {
+    let mut response = self.client.post(self.endpoint.clone()).json(&body).send().await.map_err(|e| {
+      if e.is_timeout() {
+        "the download took too long".to_owned()
+      } else {
+        format!("the download service couldn't be reached ({e})")
       }
+    })?;
+    if response.status() != StatusCode::OK {
+      let mut remaining = MAX_DOWNLOAD_BYTES;
+      let body = read_body(&mut response, &mut remaining, too_large).await?;
+      return Err(error_message(response.status(), &body));
     }
-    if status != StatusCode::OK {
-      return Err(error_message(status, &body));
-    }
+    Ok(response)
+  }
+
+  async fn download_text(&self, url: &str) -> Result<(String, Option<String>), String> {
+    let too_large = format!("its text is over the {} MiB a download may be", MAX_DOWNLOAD_BYTES / (1024 * 1024));
+    let mut response = self.request(json!({ "url": url }), &too_large).await?;
+    let final_url = final_url(&response);
+    let mut remaining = MAX_DOWNLOAD_BYTES;
+    let body = read_body(&mut response, &mut remaining, &too_large).await?;
     let text = String::from_utf8(body).map_err(|_| "the download service sent text that isn't UTF-8".to_owned())?;
     if text.trim().is_empty() {
       return Err("the page has no text".to_owned());
     }
     Ok((text, final_url))
+  }
+
+  async fn download_pdf(&self, url: &str, remaining: &mut usize) -> Result<DownloadedFile, String> {
+    let call_limit = format!(
+      "the call's PDFs would exceed {} MiB; add this one in a later call",
+      MAX_PDF_DOWNLOAD_BYTES / (1024 * 1024)
+    );
+    if *remaining == 0 {
+      return Err(call_limit);
+    }
+    let file_limit = format!("the PDF exceeds the {} MiB download limit", MAX_PDF_DOWNLOAD_BYTES / (1024 * 1024));
+    let mut response = self.request(json!({ "url": url, "format": "pdf" }), &file_limit).await?;
+    let content_type = response
+      .headers()
+      .get(CONTENT_TYPE)
+      .and_then(|value| value.to_str().ok())
+      .and_then(|value| value.split(';').next());
+    if !content_type.is_some_and(|value| value.trim().eq_ignore_ascii_case(PDF_MIME_TYPE)) {
+      return Err("the download service did not return application/pdf".to_owned());
+    }
+    let final_url = final_url(&response);
+    let limit = if *remaining == MAX_PDF_DOWNLOAD_BYTES { &file_limit } else { &call_limit };
+    let bytes = read_body(&mut response, remaining, limit).await?;
+    // Some PDFs have leading bytes. Check the same first 1024 bytes as the download service.
+    if !bytes[..bytes.len().min(1024)].windows(5).any(|window| window == b"%PDF-") {
+      return Err("the download service returned a file without a PDF signature".to_owned());
+    }
+    Ok(DownloadedFile { bytes: Arc::new(bytes), final_url })
+  }
+}
+
+fn final_url(response: &Response) -> Option<String> {
+  response
+    .headers()
+    .get(FINAL_URL_HEADER)
+    .and_then(|value| value.to_str().ok())
+    .filter(|value| Url::parse(value).is_ok_and(|url| matches!(url.scheme(), "http" | "https")))
+    .map(str::to_owned)
+}
+
+async fn read_body(response: &mut Response, remaining: &mut usize, too_large: &str) -> Result<Vec<u8>, String> {
+  if response.content_length().is_some_and(|length| length > *remaining as u64) {
+    return Err(too_large.to_owned());
+  }
+  let mut body = Vec::new();
+  loop {
+    match response.chunk().await {
+      Ok(Some(chunk)) => {
+        if chunk.len() > *remaining {
+          *remaining = 0;
+          return Err(too_large.to_owned());
+        }
+        *remaining -= chunk.len();
+        body.extend_from_slice(&chunk);
+      }
+      Ok(None) => return Ok(body),
+      Err(e) if e.is_timeout() => return Err("the download took too long".to_owned()),
+      Err(e) => return Err(format!("the download was cut off ({e})")),
+    }
   }
 }
 
@@ -141,55 +191,57 @@ fn error_message(status: StatusCode, body: &[u8]) -> String {
   }
 }
 
-/// Downloads the text of the call's "fromUrl" text items, without the database lock, a few at a time. Each gets its
-/// text and where it came from, or why it failed: one failure doesn't stop the rest. Past the call's limit, later
-/// items fail, in the call's order, so the same call fails the same items.
+/// Resolves the call's downloads outside the database lock. Each gets its content or a failure for the planner.
 pub async fn download_all(downloader: &Downloader, call: &mut AddCall) {
-  let urls = call.texts().into_iter().map(|text| text.from_url.clone()).collect::<Vec<_>>();
-  let permits = Arc::new(Semaphore::new(CONCURRENT_DOWNLOADS));
-  let mut downloads = JoinSet::new();
-  for (index, url) in urls.into_iter().enumerate() {
-    let Some(url) = url else { continue };
-    let (downloader, permits) = (downloader.clone(), permits.clone());
-    downloads.spawn(async move {
-      let _permit = permits.acquire_owned().await;
-      (index, downloader.download(&url).await)
-    });
-  }
-  let mut results = Vec::new();
-  while let Some(joined) = downloads.join_next().await {
-    match joined {
-      Ok(result) => results.push(result),
-      // A task that panicked leaves its item without text; it is marked failed below.
-      Err(e) => log::warn!("A download task failed: {e}"),
-    }
-  }
-  results.sort_by_key(|(index, _)| *index);
-  let mut results = results.into_iter().peekable();
+  let (texts, files) = call.downloads_mut();
+  tokio::join!(download_texts(downloader, texts), download_files(downloader, files));
+}
+
+async fn download_texts(downloader: &Downloader, mut texts: Vec<&mut TextSpec>) {
   let mut total = 0;
-  for (index, text) in call.texts_mut().into_iter().enumerate() {
-    if text.from_url.is_none() {
-      continue;
+  for batch in texts.chunks_mut(CONCURRENT_TEXT_DOWNLOADS) {
+    let mut tasks = JoinSet::new();
+    for (index, text) in batch.iter().enumerate() {
+      let Some(url) = text.from_url.clone() else { continue };
+      let downloader = downloader.clone();
+      tasks.spawn(async move { (index, downloader.download_text(&url).await) });
     }
-    let result = match results.peek() {
-      Some((at, _)) if *at == index => results.next().map(|(_, result)| result),
-      _ => None,
-    };
-    match result {
-      Some(Ok((downloaded, final_url))) => {
-        total += downloaded.len();
-        if total > MAX_CALL_DOWNLOAD_BYTES {
-          text.failed = Some(format!(
-            "the call's downloads came to over {} MiB; add this one in a later call",
-            MAX_CALL_DOWNLOAD_BYTES / (1024 * 1024)
-          ));
-          continue;
-        }
-        text.text = downloaded;
-        text.final_url = final_url;
+    let mut results = vec![None; batch.len()];
+    while let Some(joined) = tasks.join_next().await {
+      match joined {
+        Ok((index, result)) => results[index] = Some(result),
+        Err(e) => log::warn!("A download task failed: {e}"),
       }
-      Some(Err(message)) => text.failed = Some(message),
-      None => text.failed = Some("the download failed".to_owned()),
+    }
+    // Apply the total in call order and release each batch's rejected bodies before fetching more.
+    for (text, result) in batch.iter_mut().zip(results) {
+      match result {
+        Some(Ok((downloaded, final_url))) => {
+          total += downloaded.len();
+          if total > MAX_CALL_DOWNLOAD_BYTES {
+            text.failed = Some(format!(
+              "the call's downloads came to over {} MiB; add this one in a later call",
+              MAX_CALL_DOWNLOAD_BYTES / (1024 * 1024)
+            ));
+            continue;
+          }
+          text.text = downloaded;
+          text.final_url = final_url;
+        }
+        Some(Err(message)) => text.failed = Some(message),
+        None => text.failed = Some("the download failed".to_owned()),
+      }
+    }
+  }
+}
+
+async fn download_files(downloader: &Downloader, files: Vec<&mut FileSpec>) {
+  // Read PDF bodies one at a time so each uses the call's remaining byte limit while streaming.
+  let mut remaining = MAX_PDF_DOWNLOAD_BYTES;
+  for file in files {
+    match downloader.download_pdf(&file.from_url, &mut remaining).await {
+      Ok(downloaded) => file.downloaded = Some(downloaded),
+      Err(message) => file.failed = Some(message),
     }
   }
 }

@@ -30,6 +30,7 @@ use infusdk::util::uid::Uid;
 use serde_json::{Value, json};
 
 use super::build::{At, Build, Holder, LINK_HEIGHT_BL, LINK_WIDTH_BL, TEXT_WIDTH_BL, WORK_WIDTH_BL, width_gr};
+use super::download::PDF_MIME_TYPE;
 use super::spec::{AddCall, Addition, Destination, Place, Problem, ProblemCode, Spec, SpecKind, TextSpec, WorkSpec};
 use crate::ai::search_eligibility::is_in_trash;
 use crate::storage::db::Db;
@@ -55,7 +56,7 @@ pub struct AddPlan {
   /// will be. Written after `items`, which has the composite.
   pub moved: Vec<(Item, Item)>,
   pub created: Vec<Created>,
-  /// Text items whose download failed, which aren't added, nor anything in them or attached to them.
+  /// Items whose downloads failed, including any that would have held other items.
   pub not_added: Vec<NotAdded>,
   pub warnings: Vec<String>,
   /// What was added where, in a line: "Added 3 items to [Trip](infumap://…)."
@@ -67,6 +68,7 @@ pub struct AddPlan {
 pub struct NotAdded {
   pub path: String,
   pub reason: String,
+  item_type: ItemType,
 }
 
 /// How much of a downloaded text item's text its result entry gives: enough for a title or a date line, so the model
@@ -83,7 +85,7 @@ pub struct Created {
   pub in_id: Uid,
   /// "@x,y w×h", as reads give it, for an item on a spatial page.
   pub geometry: Option<String>,
-  /// For a text item downloaded from "fromUrl": where its text came from, after redirects if known.
+  /// Where a downloaded item came from, after redirects if known.
   pub source: Option<String>,
   /// For a text item once downloaded: the start of its text.
   pub start: Option<String>,
@@ -176,8 +178,17 @@ pub fn plan(db: &Db, grant: &Grant, call: &AddCall) -> Result<AddPlan, Vec<Probl
   let mut summary = planner.summary();
   if !planner.not_added.is_empty() {
     let count = planner.not_added.len();
+    let first = planner.not_added[0].item_type;
+    let kind = if planner.not_added.iter().all(|item| item.item_type == first) {
+      match first {
+        ItemType::File => "file",
+        _ => "text item",
+      }
+    } else {
+      "item"
+    };
     summary.push_str(&format!(
-      " {count} text item{} not added: {} download failed, as notAdded says.",
+      " {count} {kind}{} not added: {} download failed, as notAdded says.",
       if count == 1 { "" } else { "s" },
       if count == 1 { "its" } else { "their" }
     ));
@@ -257,13 +268,17 @@ impl<'a> Planner<'a, '_> {
     self.problem(ProblemCode::InvalidInput, path, message);
   }
 
-  /// Whether a spec is a text item whose download failed, which is then left out and reported. Nothing in it or
+  /// Whether a spec's download failed, so it is left out and reported. Nothing in it or
   /// attached to it is added either: it has nothing to be in.
   fn skip_failed(&mut self, spec: &Spec) -> bool {
     let Some(reason) = spec.failed_download() else {
       return false;
     };
-    self.not_added.push(NotAdded { path: spec.path.clone(), reason: format!("Not added: {reason}.") });
+    self.not_added.push(NotAdded {
+      path: spec.path.clone(),
+      reason: format!("Not added: {reason}."),
+      item_type: if matches!(spec.kind, SpecKind::File(_)) { ItemType::File } else { ItemType::Text },
+    });
     true
   }
 
@@ -1122,6 +1137,16 @@ impl<'a> Build for Planner<'a, '_> {
         let start = (!text.is_empty()).then(|| text_start(text));
         (Some(final_url.clone().unwrap_or_else(|| from_url.clone())), start)
       }
+      SpecKind::File(file) => (
+        Some(
+          file
+            .downloaded
+            .as_ref()
+            .and_then(|downloaded| downloaded.final_url.clone())
+            .unwrap_or_else(|| file.from_url.clone()),
+        ),
+        None,
+      ),
       _ => (None, None),
     };
     self.created.push(Created {
@@ -1186,6 +1211,22 @@ impl<'a> Build for Planner<'a, '_> {
         item.id = text.id.clone();
         item
       }
+      SpecKind::File(file) => Item {
+        id: file.id.clone(),
+        item_type: ItemType::File,
+        // The preview has no bytes. A finished download supplies the size for the write.
+        file_size_bytes: file.downloaded.as_ref().map(|downloaded| downloaded.bytes.len() as i64),
+        ..Item::new_text(
+          parent_id,
+          ordering,
+          position,
+          width(TEXT_WIDTH_BL),
+          relationship,
+          &file.title,
+          PDF_MIME_TYPE,
+          0,
+        )
+      },
       SpecKind::Work(work) => {
         let Some(fields) = self.work_fields(spec, work, &at.relationship) else {
           return None;

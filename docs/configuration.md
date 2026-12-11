@@ -176,19 +176,21 @@ The web-search sidecar remains external even when its MCP endpoints listen on lo
 sends queries and URLs to web services. Discovery includes both settings so the Tools picker can show
 external disclosure and mandatory approval requirements.
 
-`web_download_url` lets a chat that can add items save web pages and PDFs as text items. The model
-gives a text item an address instead of its text, and Infumap asks this service for the page's text
-and stores it, so a long document never passes through the model. IMWebSearch provides the service:
+`web_download_url` lets a chat that can add items save web pages as Text items and save original PDFs
+as File items. The model gives an item a web address, and Infumap stores the response directly.
+IMWebSearch provides the service with this setting.
 
 ```toml
 web_download_url = "http://127.0.0.1:8791/download"
 ```
 
-The service is not a chat tool and is never offered to the model; only `infumap_add` uses it. Any
-service with the same interface works: `POST` with `{"url": "…"}` as JSON, answered with the text as
-the body and the address it was read from, after redirects, in `X-Final-Url`, or with an error status
-and `{"error": "…"}`. A download that fails leaves out only that item, and the model is told which.
-A call that downloads always asks for approval, listing each address, because the model chose them.
+Only `infumap_add` calls the service. It sends a JSON `POST` with `{"url":"…"}` for a text response
+or `{"url":"…","format":"pdf"}` for the original bytes as `application/pdf`. Successful responses
+include the URL after redirects in `X-Final-Url`. Errors use an error status and `{"error":"…"}`.
+Text downloads can also return a PDF's extracted text. A tool call can download up to 16 MiB of text
+per item and 64 MiB in total, plus up to 128 MiB of PDF bytes per file and in total. A failed download
+leaves out that item and its attachments. Each call that downloads requires approval and shows the
+requested addresses.
 
 Work items are model requests stored as items, each with one result. The server runs queued work items
 in the background, `work_item_concurrency` at a time (default `1`, at most `64`). Raise it only if the

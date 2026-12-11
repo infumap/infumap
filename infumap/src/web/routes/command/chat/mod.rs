@@ -3516,6 +3516,7 @@ fn chat_system_prompt(
     parts.push(add::SYSTEM_PROMPT.trim_end());
     if infumap_data.is_some_and(|data| data.downloader.is_some()) {
       parts.push(add::DOWNLOAD_SYSTEM_PROMPT.trim_end());
+      parts.push(add::FILE_DOWNLOAD_SYSTEM_PROMPT.trim_end());
     }
     parts.push(update::SYSTEM_PROMPT.trim_end());
     parts.push(work::SYSTEM_PROMPT.trim_end());

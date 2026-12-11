@@ -57,18 +57,18 @@ pub(super) const SYSTEM_PROMPT: &str = include_str!("explanation.md");
 /// Added to `SYSTEM_PROMPT` when a download service is set up (`web_download_url`), so a model is only told of
 /// "fromUrl" where it works.
 pub(super) const DOWNLOAD_SYSTEM_PROMPT: &str = include_str!("download_explanation.md");
+pub(super) const FILE_DOWNLOAD_SYSTEM_PROMPT: &str = include_str!("file_download_explanation.md");
 
 /// Loose on purpose: the call is checked strictly when it runs, and every problem is reported at its path. Deep
-/// recursive schemas are where providers and llama-server's grammar support differ. `downloads` is whether text items
-/// can be downloaded ("fromUrl"), the one thing that can fail for an item on its own.
+/// recursive schemas are where providers and llama-server's grammar support differ. `downloads` is whether an item
+/// can use "fromUrl", the one thing that can fail for an item on its own.
 pub(super) fn tool_spec(downloads: bool) -> OpenAiToolSpec {
   let mut description = "Add items to the user's Infumap pages, tables and composites, and attachments to items. How \
     is in the system prompt's \"Writing to Infumap\". A call is checked whole: with any problem, nothing is added."
     .to_owned();
   if downloads {
     description.push_str(
-      " Only a download (\"fromUrl\") can fail on its own: that text item isn't added, and the result's notAdded says \
-       why.",
+      " Only a download (\"fromUrl\") can fail on its own: that item isn't added, and the result's notAdded says why.",
     );
   }
   OpenAiToolSpec {
@@ -127,8 +127,7 @@ pub(super) async fn run(
     }
     Err(Failed::Problems(problems)) => problems_json(&problems).to_string(),
     Err(Failed::NotStored(e)) => {
-      json!({ "error": format!("The text of the text items couldn't be stored, so nothing was added: {e}") })
-        .to_string()
+      json!({ "error": format!("An item's data couldn't be stored, so nothing was added: {e}") }).to_string()
     }
     Err(Failed::PartWay(e)) => json!({
       "error": format!(
@@ -141,7 +140,7 @@ pub(super) async fn run(
   (result, vec![])
 }
 
-/// Whether a call downloads text ("fromUrl"), so needs the user's approval. A call that can't be read downloads
+/// Whether a call requests a download ("fromUrl"), so needs the user's approval. A call that can't be read downloads
 /// nothing: it is refused when it runs.
 pub(super) fn downloads(arguments: &Value) -> bool {
   parse_call(arguments).is_ok_and(|call| !call.downloads().is_empty())
