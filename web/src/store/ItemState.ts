@@ -122,7 +122,12 @@ function removeRelationshipSubtreeIfCurrent(
  * answer of another type, or none ("not relevant"), takes the place of the last, which goes with what's in it.
  */
 function applyWorkAnswer(item: Item, itemObject: object, previousAnswerId: Uid | null, origin: string | null): void {
-  if (!isWork(item)) { return; }
+  if (!isWork(item)) {
+    // A work item replaced by its answer (Detach): the replacement has the work item's id, so the answer, and what's
+    // in it, would otherwise stay behind as the replacement's orphans. What moved into the replacement comes with it.
+    if (previousAnswerId != null) { removeRelationshipSubtreeIfCurrent(previousAnswerId, item.id, RelationshipToParent.Child); }
+    return;
+  }
   const work = asWorkItem(item);
   if (previousAnswerId != null && previousAnswerId != work.computed_answerId) {
     removeRelationshipSubtreeIfCurrent(previousAnswerId, work.id, RelationshipToParent.Child);

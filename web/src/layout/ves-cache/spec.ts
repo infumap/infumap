@@ -21,6 +21,7 @@ import { compareBoundingBox, compareDimensions } from "../../util/geometry";
 import { panic } from "../../util/lang";
 import { Uid } from "../../util/uid";
 import { HitboxFns } from "../hitbox";
+import { isWork } from "../../items/work-item";
 import { AttachmentsOverflowMarker, MoveSourceOutline, NONE_VISUAL_ELEMENT, VisualElement, VisualElementSpec } from "../visual-element";
 
 export function prepareVisualElementSpec(spec: VisualElementSpec): VisualElementSpec {
@@ -28,9 +29,13 @@ export function prepareVisualElementSpec(spec: VisualElementSpec): VisualElement
     panic("displayItemFingerprint is already set.");
   }
   const treeItemGroupId = spec.linkItemMaybe?.groupId ?? spec.displayItem.groupId ?? "";
+  // A work item drawn as its answer shows its run state in the corner triangle, so a run that leaves the answer alone
+  // (queued, running, failed, made stale) must still redraw it.
+  const workStandIn = [spec.actualLinkItemMaybe, spec.linkItemMaybe].find(item => item != null && isWork(item));
+  const workFingerprint = workStandIn != null ? `|work:${ItemFns.getFingerprint(workStandIn)}` : "";
   return {
     ...spec,
-    displayItemFingerprint: `${ItemFns.getFingerprint(spec.displayItem)}|group:${treeItemGroupId}`,
+    displayItemFingerprint: `${ItemFns.getFingerprint(spec.displayItem)}|group:${treeItemGroupId}${workFingerprint}`,
   };
 }
 

@@ -19,8 +19,6 @@
 import { Component, Show } from "solid-js";
 import { itemCanEdit } from "../../../items/base/capabilities-item";
 import { asWorkItem, workItemIsPending, workItemStatusLabel } from "../../../items/work-item";
-import { requestArrange } from "../../../layout/arrange";
-import { server } from "../../../server";
 import { useStore } from "../../../store/StoreProvider";
 import { InfuIconButton } from "../../library/InfuIconButton";
 import { getToolbarFocusItem } from "../toolbarFocus";
@@ -31,7 +29,7 @@ import { ToolbarPopupType } from "../../../store/StoreProvider_Overlay";
 import { ClickState } from "../../../input/state";
 import { openWorkItemEditor, WORK_ITEM_EDIT_BUTTON_ID } from "../workItemPopupSize";
 import {
-  detachWorkItemResult, runStaleWorkItems, workItemCanDetachResult, workItemRunStaleLabel,
+  detachWorkItemResult, runStaleWorkItems, runWorkItem, stopWorkItem, workItemCanDetachResult, workItemRunStaleLabel,
 } from "../../../items/work-actions";
 
 
@@ -44,31 +42,8 @@ export const Toolbar_Work: Component = () => {
   const pending = () => workItemIsPending(workItem());
   const error = () => workItem().workRun?.status == "failed" ? workItem().workRun?.error ?? null : null;
 
-  // The server writes the new status, which container sync brings back within seconds. It is shown at once here,
-  // so the button doesn't seem to do nothing meanwhile; sync then replaces it with the server's.
-  const run = async () => {
-    const item = workItem();
-    if (pending()) { return; }
-    item.workRun = { ...(item.workRun ?? {}), status: "queued", error: undefined };
-    requestArrange(store, "work-item-run");
-    try {
-      await server.runWorkItems({ ids: [item.id] });
-    } catch (e) {
-      console.error("Could not run work item:", e);
-    }
-  };
-
-  const stop = async () => {
-    const item = workItem();
-    if (!pending()) { return; }
-    item.workRun = { ...item.workRun!, status: "failed", error: "Cancelled." };
-    requestArrange(store, "work-item-stop");
-    try {
-      await server.cancelWorkItems({ ids: [item.id] });
-    } catch (e) {
-      console.error("Could not stop work item:", e);
-    }
-  };
+  const run = () => void runWorkItem(store, workItem());
+  const stop = () => void stopWorkItem(store, workItem());
 
   let editDiv: HTMLDivElement | undefined;
   const editorOpen = () => store.overlay.toolbarPopupInfoMaybe.get()?.type == ToolbarPopupType.WorkItem;

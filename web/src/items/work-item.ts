@@ -224,6 +224,18 @@ export function workItemStatusLabel(work: WorkMeasurable): string {
   }
 }
 
+/**
+ * The state of the answer a work item is drawn as, which its corner triangle shows. Only a work item with an answer
+ * has one: a run that is queued or running leaves the last answer in place, as a failed one does; stale is never set
+ * on the server while a run is pending.
+ */
+export type WorkAnswerState = "current" | "stale" | "failed";
+
+export function workAnswerState(work: WorkMeasurable): WorkAnswerState {
+  if (work.workRun?.status == "failed") { return "failed"; }
+  return work.workStale ? "stale" : "current";
+}
+
 export function workItemIsPending(work: WorkMeasurable): boolean {
   const status = work.workRun?.status;
   return status == "queued" || status == "running";
@@ -451,12 +463,14 @@ export const WorkFns = {
   },
 
   /** A click focuses it, which shows its toolbar: Run, Stop and its state. It has no text to edit in place. */
-  handleClick: (visualElement: VisualElement, store: StoreContextModel, forceFocus: boolean = false): void => {
+  /** Focuses it, as a click does where an item isn't edited by one. Whether it did. */
+  handleClick: (visualElement: VisualElement, store: StoreContextModel, forceFocus: boolean = false): boolean => {
     const handledByList = handleListPageLineItemClickMaybe(visualElement, store);
-    if (!forceFocus && handledByList) { return; }
-    if (!forceFocus && !itemCanEdit(visualElement.displayItem) && isInsideReadOnlyDocumentPage(visualElement)) { return; }
+    if (!forceFocus && handledByList) { return false; }
+    if (!forceFocus && !itemCanEdit(visualElement.displayItem) && isInsideReadOnlyDocumentPage(visualElement)) { return false; }
     store.history.setFocus(VeFns.veToPath(visualElement));
     arrangeNow(store, "work-item-focus");
+    return true;
   },
 
   asWorkMeasurable: (item: ItemTypeMixin): WorkMeasurable => {

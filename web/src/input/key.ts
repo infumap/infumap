@@ -17,6 +17,7 @@
 */
 
 import { isAnswerOrInAnswer } from "../items/work-item";
+import { answerVeMaybe, offerDetachToEditFocused } from "./answer_detach";
 import { collectionModeActive, exitCollectionMode } from "../items/collection-mode";
 import { itemCanEdit } from "../items/base/capabilities-item";
 import { ArrangeAlgorithm, PageFns, asPageItem, isPage, pageUsesEmbeddedInteractiveMode } from "../items/page-item";
@@ -1336,8 +1337,12 @@ function openPopupForFocusedItemMaybe(store: StoreContextModel, focusVe: VisualE
 }
 
 function editFocusedItemMaybe(store: StoreContextModel, focusVe: VisualElement): boolean {
-  // Answers are read-only.
-  if (isAnswerOrInAnswer(focusVe.displayItem)) { return false; }
+  // Answers are read-only: editing one is offered Detach, then editing what replaces it.
+  const answerVe = answerVeMaybe(focusVe);
+  if (answerVe != null) {
+    offerDetachToEditFocused(store, answerVe, replacementVe => editFocusedItemMaybe(store, replacementVe));
+    return true;
+  }
   if (isPage(focusVe.displayItem)) {
     PageFns.handleEditTitleClick(focusVe, store);
     return true;

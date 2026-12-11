@@ -12,6 +12,8 @@ import { ItemFns } from "./base/item-polymorphism";
 import { asContainerItem } from "./base/container-item";
 import { markChildrenLoadAsInitiatedOrComplete } from "../layout/load";
 import { requestArrange } from "../layout/arrange";
+import { VeFns, Veid } from "../layout/visual-element";
+import { Uid } from "../util/uid";
 
 
 /**
@@ -104,21 +106,24 @@ export function workItemCanDetachResult(work: WorkItem): boolean {
 /**
  * Replaces a work item with its answer (paste-as-value): the answer's item in its place, or, for a composite answer
  * inside a composite, its notes. The item keeps the work item's id, so its focus and anything linking to it stay.
+ * Whether it was replaced: if not, the user has been told why.
  */
-export async function detachWorkItemResult(store: StoreContextModel, work: WorkItem): Promise<void> {
+export async function detachWorkItemResult(store: StoreContextModel, work: WorkItem): Promise<boolean> {
   let response;
   try {
     response = await server.detachWorkItemResult(work.id);
   } catch (e) {
     console.error("Could not detach the result of a work item:", e);
     showWorkItemMessage(store, "Could not replace the work item with its answer.", TransientMessageType.Error);
-    return;
+    return false;
   }
   if ("refused" in response) {
     showWorkItemMessage(store, response.refused, TransientMessageType.Error);
-    return;
+    return false;
   }
+  const answerId = work.computed_answerId;
   const replacement = itemState.upsertItemFromServerObject(response.item, null);
+  if (answerId != null) { moveOffDetachedAnswer(store, answerId, work.id); }
   if (isContainer(replacement)) {
     // A new composite or table: its children come with it, so it needn't ask the server for them.
     const container = asContainerItem(replacement);
@@ -136,4 +141,56 @@ export async function detachWorkItemResult(store: StoreContextModel, work: WorkI
   }
   store.touchToolbar();
   requestArrange(store, "work-item-detach-result");
+  return true;
+}
+
+/**
+ * What was focused or selected through a work item's answer, or in it, is now so through what replaced the work item.
+ * Its veid was {answer, work item} (or {answer, link} through a link), and the replacement's is {work item} (or
+ * {work item, link}): the work item's id. The answer's visual element is gone, and with it what was in it, so focus
+ * there goes to the replacement as a whole. Left alone, focus would name an item that no longer exists.
+ */
+function moveOffDetachedAnswer(store: StoreContextModel, answerId: Uid, workId: Uid): void {
+  const replacementVeid = (veid: Veid): Veid => ({ itemId: workId, linkIdMaybe: veid.linkIdMaybe == workId ? null : veid.linkIdMaybe });
+  const focusPath = store.history.getFocusPathMaybe();
+  for (let path = focusPath; path != null && path != ""; path = VeFns.parentPath(path)) {
+    const veid = VeFns.veidFromPath(path);
+    if (veid.itemId != answerId) { continue; }
+    store.history.setFocus(VeFns.addVeidToPath(replacementVeid(veid), VeFns.parentPath(path)));
+    break;
+  }
+  const selected = store.overlay.selectedVeids.get();
+  if (selected.some(veid => veid.itemId == answerId)) {
+    store.overlay.selectedVeids.set(selected.map(veid => veid.itemId == answerId ? replacementVeid(veid) : veid));
+  }
+}
+
+/**
+ * Runs a work item, unless it's already queued or running. The server writes the new status, which container sync
+ * brings back within seconds. It's shown at once here, so Run doesn't seem to do nothing meanwhile; sync then replaces
+ * it with the server's.
+ */
+export async function runWorkItem(store: StoreContextModel, work: WorkItem): Promise<void> {
+  if (workItemIsPending(work)) { return; }
+  work.workRun = { ...(work.workRun ?? {}), status: "queued", error: undefined };
+  store.touchToolbar();
+  requestArrange(store, "work-item-run");
+  try {
+    await server.runWorkItems({ ids: [work.id] });
+  } catch (e) {
+    console.error("Could not run work item:", e);
+  }
+}
+
+/** Stops a queued or running work item, shown at once as runWorkItem shows a run. */
+export async function stopWorkItem(store: StoreContextModel, work: WorkItem): Promise<void> {
+  if (!workItemIsPending(work)) { return; }
+  work.workRun = { ...work.workRun!, status: "failed", error: "Cancelled." };
+  store.touchToolbar();
+  requestArrange(store, "work-item-stop");
+  try {
+    await server.cancelWorkItems({ ids: [work.id] });
+  } catch (e) {
+    console.error("Could not stop work item:", e);
+  }
 }

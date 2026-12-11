@@ -59,11 +59,15 @@ import { itemState, wouldCreateRelationshipCycle } from "../store/ItemState";
 import { panic } from "../util/lang";
 import { isUid } from "../util/uid";
 import { HitInfoFns } from "./hit";
+import { isWork } from "../items/work-item";
+import { answerVeMaybe, offerDetach } from "./answer_detach";
+import { mouseAction_moving } from "./mouse_move_move";
+import { openWorkItemEditor } from "../components/toolbar/workItemPopupSize";
 import { DoubleClickState, MouseAction, MouseActionState, UserSettingsMoveState, ClickState, CursorEventState, MoveRollbackSnapshotEntry, itemCopyMovePendingIds } from "./state";
 import { applyCollectionClick, applySelectionClick } from "./click_selection";
 import { collectionModeActive, sweepCollectionMembers } from "../items/collection-mode";
 import { MouseEventActionFlags } from "./enums";
-import { boundingBoxFromDOMRect, isInside } from "../util/geometry";
+import { boundingBoxFromDOMRect, isInside, vectorSubtract } from "../util/geometry";
 import {
   calculateCalendarDateTimeForPosition,
   calculateCalendarPosition,
@@ -1241,6 +1245,7 @@ function currentDropTargetRejectionMessage(store: StoreContextModel): string | n
     ignoreIds,
     MouseActionState.usesEmbeddedInteractiveHitTesting(),
     false,
+    true,
   );
   const resolvedTarget = resolveInternalMoveTarget(hitInfo, ignoreIds);
   if (moveTargetWouldCreateRelationshipCycle(hitInfo, resolvedTarget, activeVisualElement, MouseActionState.getGroupMoveItems())) {
@@ -1658,6 +1663,15 @@ export function mouseUpHandler(store: StoreContextModel): MouseEventActionFlags 
         store.history.setFocus(linkFocusPath);
         arrangeNow(store, "mouse-up-focus-link");
 
+      } else if (MouseActionState.hitboxTypeIncludes(HitboxFlags.TriangleLinkSettings) &&
+        isWork(activeVisualElement.actualLinkItemMaybe ?? activeVisualElement.linkItemMaybe)) {
+        // A work item drawn as its answer: there's no visual element of the work item alone to focus, as there is of a
+        // link, so focus the one drawn (its toolbar is the work item's) and open the work item's dialog from there.
+        DoubleClickState.preventDoubleClick();
+        store.history.setFocus(MouseActionState.getActiveElementPath()!);
+        arrangeNow(store, "mouse-up-work-triangle");
+        setTimeout(() => openWorkItemEditor(store), 0);
+
       } else if (MouseActionState.hitboxTypeIncludes(HitboxFlags.TriangleLinkSettings)) {
         // The path link id may be synthetic (e.g. POPUP_LINK_UID for popups), which is not in itemState,
         // so prefer the actual link item.
@@ -1822,6 +1836,55 @@ export function mouseUpHandler(store: StoreContextModel): MouseEventActionFlags 
 
 
 /**
+ * A drop into an answer (a composite's notes, a table's rows or cells, or what's attached to an item in one), which is
+ * read-only: the drop waits, held where it was let go, while Detach is offered. Accepted, it's made again there on what
+ * replaced the answer, the move worked out again as if the pointer had moved there, so the place in a composite or a
+ * table is found as that's now drawn (paths and veids changed: see answer_detach.ts). Declined, the item goes back, as
+ * for a drop nowhere.
+ */
+function offerDetachForDropMaybe(store: StoreContextModel): boolean {
+  // In the order mouseUpHandler_moving_groupAware takes them.
+  const target = MouseActionState.readMoveOverAttachHitbox() ??
+    MouseActionState.readMoveOverAttachComposite() ??
+    MouseActionState.readMoveOverContainer();
+  const answerVe = target != null ? answerVeMaybe(target) : null;
+  if (answerVe == null) { return false; }
+
+  const held = MouseActionState.get();
+  const dropClientPx = CursorEventState.getLatestClientPx();
+  MouseActionState.set(null);
+  const resume = () => {
+    MouseActionState.set(held);
+    CursorEventState.setFromClientPx(dropClientPx.x, dropClientPx.y);
+  };
+  const putBack = (reason: string) => {
+    rollbackInvalidMove(store);
+    MouseActionState.set(null);
+    arrangeNow(store, reason);
+  };
+  // Where it would go stays shown while the offer is, but not once the answer is being replaced: the answer's visual
+  // element is drawn until the replacement is arranged, and its drop indicator reads the answer, which goes.
+  const clearDropIndicator = () => {
+    MouseActionState.set(held);
+    clearMoveOverState(store);
+    MouseActionState.set(null);
+  };
+  offerDetach(store, answerVe, "drop", () => {
+    resume();
+    const desktopPx = CursorEventState.getLatestDesktopPx(store);
+    mouseAction_moving(vectorSubtract(desktopPx, MouseActionState.getStartPx()!), desktopPx, store);
+    const activeVe = MouseActionState.getActiveVisualElement();
+    if (activeVe == null) { putBack("mouse-up-detach-offer-drop-lost"); return; }
+    mouseUpHandler_moving_groupAware(store, asPositionalItem(VeFns.treeItem(activeVe)));
+    MouseActionState.set(null);
+  }, () => {
+    resume();
+    putBack("mouse-up-detach-offer-declined");
+  }, clearDropIndicator);
+  return true;
+}
+
+/**
  * The items a drag onto the chat panel attaches: the dragged item, or the selection dragged with it. A link created by
  * the drag attaches what it links to. Null for a copy, whose items the server does not have.
  */
@@ -1855,6 +1918,8 @@ function mouseUpHandler_moving_groupAware(store: StoreContextModel, activeItem: 
     }
     return;
   }
+
+  if (offerDetachForDropMaybe(store)) { return; }
 
   const dropRejectionMessage = currentDropTargetRejectionMessage(store);
   if (dropRejectionMessage != null) {

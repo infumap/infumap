@@ -35,6 +35,11 @@ export interface HitInfo {
   overPositionableVe: VisualElement | null,
   overPositionGr: Vector | null,
   debugCreatedAt: string,
+  /**
+   * A hit for dropping a moved item: answers are containers like any other here, so the drag shows where it would go,
+   * and the drop offers Detach first (see offerDetachForDropMaybe). Every other hit leaves them out.
+   */
+  intoAnswers?: boolean,
 }
 
 export interface HitboxScanOptions {

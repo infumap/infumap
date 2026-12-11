@@ -2,7 +2,8 @@
 
 import { Component, For, JSX, Show, createMemo, createResource, createSignal, onCleanup, onMount } from "solid-js";
 import { useStore } from "../../store/StoreProvider";
-import { asWorkItem, WorkAnswer, WorkAnswerType, WorkItem, WorkModel } from "../../items/work-item";
+import { asWorkItem, WorkAnswer, WorkAnswerType, WorkItem, workItemIsPending, workItemStatusLabel, WorkModel } from "../../items/work-item";
+import { runStaleWorkItems, runWorkItem, stopWorkItem, workItemRunStaleLabel } from "../../items/work-actions";
 import { asTableItem, isTable } from "../../items/table-item";
 import { itemState } from "../../store/ItemState";
 import { asTitledItem, isTitledItem } from "../../items/base/titled-item";
@@ -182,10 +183,35 @@ export const Toolbar_WorkItemPopup: Component = () => {
       onOverride={() => change("work-item-override", item => setOwnValue(item, field, structuredClone(current()!.recipe[field]!.value)))}
       onRevert={() => change("work-item-revert", item => setOwnValue(item, field, null))} />;
 
+  // Run -----------------------------------------------------------------------------------------------------------
+
+  // What the corner triangle of its answer shows, and what to do about it: the triangle opens this dialog.
+  const pending = () => workItemIsPending(workItem());
+  const error = () => workItem().workRun?.status == "failed" ? workItem().workRun?.error ?? null : null;
+  const runStaleLabel = () => workItem().workStale && !pending() ? workItemRunStaleLabel(workItem()) : null;
+  const runSection = () =>
+    <div class="px-3 py-2">
+      <div class="flex items-center gap-2">
+        <div class="min-w-0 grow text-[13px] text-neutral-800">{workItemStatusLabel(workItem())}</div>
+        <Show when={runStaleLabel()}>{label =>
+          <button type="button" class={dialogButtonClass()} title={label()}
+            onClick={() => void runStaleWorkItems(store, workItem())}>Run all out of date</button>
+        }</Show>
+        <Show when={pending()} fallback={
+          <button type="button" class={dialogButtonClass()} onClick={() => void runWorkItem(store, workItem())}>Run</button>
+        }>
+          <button type="button" class={dialogButtonClass()} onClick={() => void stopWorkItem(store, workItem())}>Stop</button>
+        </Show>
+      </div>
+      <Show when={error()}>{message =>
+        <div class="mt-[4px] whitespace-pre-wrap break-words text-[11px] leading-[16px] text-red-700">{message()}</div>
+      }</Show>
+    </div>;
+
   // Name ----------------------------------------------------------------------------------------------------------
 
   const nameInput = () =>
-    <div class="px-3 py-2">
+    <div class={SECTION_CLASS}>
       <div class={`mb-[4px] ${DIALOG_LABEL_CLASS}`}>Name</div>
       <input class={`w-full ${DIALOG_INPUT_CLASS}`} type="text" value={workItem().title}
         placeholder="Shown where other work items inherit from this one"
@@ -573,6 +599,7 @@ export const Toolbar_WorkItemPopup: Component = () => {
           : undefined}>
         <Show when={saveError()}>{message => <div class="mt-[2px] text-[11px] text-red-700">{message()}</div>}</Show>
       </DialogHeader>
+      {runSection()}
       {nameInput()}
       {archetypeSection()}
       {instructionSection()}

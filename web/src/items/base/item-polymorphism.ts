@@ -45,6 +45,8 @@ import { arrangeNow, requestArrange } from '../../layout/arrange';
 import { navigateToContainingPageOfItem, switchToItem, switchToPage } from '../../layout/navigation';
 import { VesCache } from '../../layout/ves-cache';
 import { VisualElementFlags, VeFns } from '../../layout/visual-element';
+import { CursorEventState } from '../../input/state';
+import { offerDetachToClickAt } from '../../input/answer_detach';
 import { RelationshipToParent } from '../../layout/relationship-to-parent';
 
 
@@ -363,8 +365,13 @@ export const ItemFns = {
     const item = visualElement.displayItem;
     // An answer stands for its work item and is read-only: a click focuses it, with the work item's toolbar, rather
     // than editing it (or, for a rating, changing it). What's in an answer is hit as the answer (answerHitAsAWhole).
+    // A click on it once it's focused is one to edit it, as a click is on an item that isn't an answer: that's offered
+    // Detach, then made again on what replaces it.
     if (answerHolderMaybe(item) != null) {
-      WorkFns.handleClick(visualElement, store);
+      const alreadyFocused = store.history.getFocusPath() == VeFns.veToPath(visualElement);
+      if (WorkFns.handleClick(visualElement, store) && alreadyFocused) {
+        offerDetachToClickAt(store, visualElement, CursorEventState.getLatestClientPx());
+      }
       return;
     }
     if (hitboxMeta?.openActualItem) {

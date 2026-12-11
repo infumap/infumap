@@ -930,7 +930,7 @@ export function mouseAction_moving(deltaPx: Vector, desktopPosPx: Vector, store:
 
   const ignoreIds = movingHitIgnoreIds(activeVisualElement, MouseActionState.getGroupMoveItems());
 
-  const hitInfo = HitInfoFns.hitForDrop(store, desktopPosPx, ignoreIds, MouseActionState.usesEmbeddedInteractiveHitTesting(), false);
+  const hitInfo = HitInfoFns.hitForDrop(store, desktopPosPx, ignoreIds, MouseActionState.usesEmbeddedInteractiveHitTesting(), false, true);
   const tableContainerVeMaybe = HitInfoFns.getTableContainerVe(hitInfo);
   const normalizedTableMoveDesktopPx = tableContainerVeMaybe != null
     ? TableFns.normalizeMoveOverDesktopPx(store, tableContainerVeMaybe, desktopPosPx)

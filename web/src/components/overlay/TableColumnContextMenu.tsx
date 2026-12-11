@@ -32,6 +32,8 @@ import { VesCache } from "../../layout/ves-cache";
 import { itemState } from "../../store/ItemState";
 import { serverOrRemote } from "../../server";
 import { TransientMessageType } from "../../store/StoreProvider_Overlay";
+import { answerVeMaybe, offerDetach, replacementPathMaybe } from "../../input/answer_detach";
+import { answerHolderMaybe } from "../../items/work-item";
 import { InfuIconButton } from "../library/InfuIconButton";
 import { MENU_SEPARATOR_CLASS, MENU_SURFACE_CLASS, menuItemClass } from "../library/dialogStyle";
 
@@ -47,24 +49,32 @@ export const TableColumnContextMenu: Component = () => {
   }
 
   const posPx = () => store.overlay.tableColumnContextMenuInfo.get()!.posPx;
-  const tableVePath = () => store.overlay.tableColumnContextMenuInfo.get()!.tablePath;
-  const tableId = () => VeFns.veidFromPath(tableVePath()).itemId;
-  const tableItem = () => asTabularItem(itemState.get(tableId())!);
   const colNum = () => store.overlay.tableColumnContextMenuInfo.get()!.colNum;
-  const canChangeColumns = () => {
-    const ve = VesCache.current.readNode(tableVePath());
-    const item = itemState.get(tableId());
+  const tableItemShown = () => asTabularItem(itemState.get(VeFns.veidFromPath(store.overlay.tableColumnContextMenuInfo.get()!.tablePath).itemId)!);
+
+  /**
+   * The table and column an entry acts on: taken when it's chosen, as what's shown, except that a table answer is acted
+   * on once it has replaced its work item (it's read-only), which draws it at another path.
+   */
+  interface Target { tablePath: string, colNum: number }
+  const tableItemOf = (t: Target) => asTabularItem(itemState.get(VeFns.veidFromPath(t.tablePath).itemId)!);
+
+  const canChangeColumns = (t: Target) => {
+    const ve = VesCache.current.readNode(t.tablePath);
+    const item = itemState.get(VeFns.veidFromPath(t.tablePath).itemId);
     return ve != null && isTableView(ve) && item != null && isTabularItem(item) &&
       itemCanEdit(item) && itemCanEdit(VeFns.treeItem(ve)) &&
-      colNum() >= 0 && colNum() < asTabularItem(item).numberOfVisibleColumns &&
-      colNum() < asTabularItem(item).tableColumns.length;
+      t.colNum >= 0 && t.colNum < asTabularItem(item).numberOfVisibleColumns &&
+      t.colNum < asTabularItem(item).tableColumns.length;
   };
-  const finishChange = (reason: string, item: TabularItem = tableItem()) => {
+
+  const finishChange = (reason: string, item: TabularItem) => {
     requestArrange(store, reason);
     serverOrRemote.updateItem(item);
     store.overlay.tableColumnContextMenuInfo.set(null);
     store.touchToolbar();
   };
+
   const rejectCellChange = () => {
     const message = { text: "Could not change column: a row is unavailable or cannot be edited.", type: TransientMessageType.Error };
     store.overlay.toolbarTransientMessage.set(message);
@@ -74,6 +84,23 @@ export const TableColumnContextMenu: Component = () => {
       }
     }, 5000);
   };
+
+  /** An entry: on a table answer, offered Detach first, then done to what replaced it. */
+  const entry = (action: (t: Target) => void | Promise<void>) => () => {
+    const info = store.overlay.tableColumnContextMenuInfo.get();
+    if (info == null) { return; }
+    const t: Target = { tablePath: info.tablePath, colNum: info.colNum };
+    const tableVe = VesCache.current.readNode(t.tablePath);
+    const answerVe = tableVe != null ? answerVeMaybe(tableVe) : null;
+    const work = answerVe != null ? answerHolderMaybe(answerVe.displayItem) : null;
+    if (answerVe == null || work == null) { void action(t); return; }
+    store.overlay.tableColumnContextMenuInfo.set(null);
+    offerDetach(store, answerVe, "column", () => {
+      const tablePath = replacementPathMaybe(answerVe, work.id);
+      if (tablePath != null) { void action({ ...t, tablePath }); }
+    });
+  };
+
   // The menu is MENU_WIDTH_PX wide, and its height is 26px per row, 7px per separator and 8px of padding and border.
   const MENU_WIDTH_PX = 210;
   const menuHeightPx = () => 8 + 7 + 26 * (colNum() == 0 ? 4 : 6);
@@ -82,10 +109,10 @@ export const TableColumnContextMenu: Component = () => {
     y: Math.max(0, Math.min(posPx().y - 12, store.desktopBoundsPx().h - menuHeightPx() - 10)),
   });
 
-  const newColToRight = async () => {
-    if (!canChangeColumns()) { store.overlay.tableColumnContextMenuInfo.set(null); return; }
-    const item = tableItem();
-    const column = colNum();
+  const newColToRight = entry(async t => {
+    if (!canChangeColumns(t)) { store.overlay.tableColumnContextMenuInfo.set(null); return; }
+    const item = tableItemOf(t);
+    const column = t.colNum;
     store.overlay.tableColumnContextMenuInfo.set(null);
     if (!await TableFns.insertEmptyColAt(item.id, column, store)) { rejectCellChange(); return; }
     const insertHeaderIdx = Math.min(column + 1, item.tableColumns.length);
@@ -94,60 +121,61 @@ export const TableColumnContextMenu: Component = () => {
     // The cells right of the new column moved. Inserting or deleting a header only moves headers, not cells.
     remapSortColumn(asContainerItem(item), col => col > column ? col + 1 : col);
     finishChange("table-column-insert-right", item);
-  };
+  });
 
-  const newHeaderOnlyToRight = () => {
-    if (!canChangeColumns()) { store.overlay.tableColumnContextMenuInfo.set(null); return; }
-    const insertHeaderIdx = Math.min(colNum() + 1, tableItem().tableColumns.length);
-    tableItem().tableColumns.splice(insertHeaderIdx, 0, { name: `col ${insertHeaderIdx}` , widthGr: 120 });
-    tableItem().numberOfVisibleColumns += 1;
-    finishChange("table-column-insert-header-right");
-  };
+  const newHeaderOnlyToRight = entry(t => {
+    if (!canChangeColumns(t)) { store.overlay.tableColumnContextMenuInfo.set(null); return; }
+    const item = tableItemOf(t);
+    const insertHeaderIdx = Math.min(t.colNum + 1, item.tableColumns.length);
+    item.tableColumns.splice(insertHeaderIdx, 0, { name: `col ${insertHeaderIdx}` , widthGr: 120 });
+    item.numberOfVisibleColumns += 1;
+    finishChange("table-column-insert-header-right", item);
+  });
 
-  const deleteColumn = async () => {
-    if (!canChangeColumns() || colNum() == 0) { store.overlay.tableColumnContextMenuInfo.set(null); return; }
-    const item = tableItem();
-    const column = colNum();
+  const deleteColumn = entry(async t => {
+    if (!canChangeColumns(t) || t.colNum == 0) { store.overlay.tableColumnContextMenuInfo.set(null); return; }
+    const item = tableItemOf(t);
+    const column = t.colNum;
     store.overlay.tableColumnContextMenuInfo.set(null);
     if (!await TableFns.removeColItemsAt(item.id, column - 1, store)) { rejectCellChange(); return; }
     item.tableColumns.splice(column, 1);
     item.numberOfVisibleColumns -= 1;
     remapSortColumn(asContainerItem(item), col => col == column ? null : col > column ? col - 1 : col);
     finishChange("table-column-delete", item);
-  }
+  });
 
-  const columnSort = () => columnSortDirection(asContainerItem(tableItem()).orderChildrenBy, colNum());
-
-  const setColumnSort = (descending: boolean) => {
-    const item = itemState.get(tableId());
-    if (item == null || !itemCanEdit(item) || colNum() >= tableItem().numberOfVisibleColumns) {
+  const columnSort = () => columnSortDirection(asContainerItem(tableItemShown()).orderChildrenBy, colNum());
+  const setColumnSort = (descending: boolean) => entry(t => {
+    const item = itemState.get(VeFns.veidFromPath(t.tablePath).itemId);
+    if (item == null || !itemCanEdit(item) || t.colNum >= tableItemOf(t).numberOfVisibleColumns) {
       store.overlay.tableColumnContextMenuInfo.set(null);
       return;
     }
     // Choosing the order the table is in again turns sorting off: unlike alignment, it has an off state.
-    const orderChildrenBy = columnSort() == (descending ? "desc" : "asc")
+    const orderChildrenBy = columnSortDirection(asContainerItem(item).orderChildrenBy, t.colNum) == (descending ? "desc" : "asc")
       ? ""
-      : formatSortOrder({ key: "value", col: colNum(), descending });
+      : formatSortOrder({ key: "value", col: t.colNum, descending });
     setSortOrder(store, asContainerItem(item), orderChildrenBy, "table-column-sort");
     store.overlay.tableColumnContextMenuInfo.set(null);
-  };
+  })();
 
-  const columnAlign = (): TableColumnAlign | null => tableItem().tableColumns[colNum()]?.align ?? null;
-
-  const setColumnAlign = (align: TableColumnAlign | null) => {
-    if (!canChangeColumns()) { store.overlay.tableColumnContextMenuInfo.set(null); return; }
-    const column = tableItem().tableColumns[colNum()];
+  const columnAlign = (): TableColumnAlign | null => tableItemShown().tableColumns[colNum()]?.align ?? null;
+  const setColumnAlign = (align: TableColumnAlign | null) => entry(t => {
+    if (!canChangeColumns(t)) { store.overlay.tableColumnContextMenuInfo.set(null); return; }
+    const item = tableItemOf(t);
+    const column = item.tableColumns[t.colNum];
     // Left is implicit via absence.
     if (align == null) { delete column.align; } else { column.align = align; }
-    finishChange("table-column-align");
-  };
+    finishChange("table-column-align", item);
+  })();
 
-  const deleteColumnHeaderOnly = () => {
-    if (!canChangeColumns() || colNum() == 0) { store.overlay.tableColumnContextMenuInfo.set(null); return; }
-    tableItem().tableColumns.splice(colNum(), 1);
-    tableItem().numberOfVisibleColumns -= 1;
-    finishChange("table-column-delete-header");
-  }
+  const deleteColumnHeaderOnly = entry(t => {
+    if (!canChangeColumns(t) || t.colNum == 0) { store.overlay.tableColumnContextMenuInfo.set(null); return; }
+    const item = tableItemOf(t);
+    item.tableColumns.splice(t.colNum, 1);
+    item.numberOfVisibleColumns -= 1;
+    finishChange("table-column-delete-header", item);
+  });
 
   return (
     <div class="absolute"

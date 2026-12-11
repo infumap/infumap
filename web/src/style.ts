@@ -190,8 +190,15 @@ export let SELECTED_LIGHT = "#f3f3f3";
 
 export let LINK_TRIANGLE_COLOR = "#b143";
 
-/** The corner triangle of a work item drawn as its answer, which leads back to the work item. */
+/** The corner triangle of a work item drawn as its answer, which leads back to the work item: the answer is current. */
 export let WORK_TRIANGLE_COLOR = "#26d7";
+/** The answer is out of date. */
+export let WORK_TRIANGLE_STALE_COLOR = "#d80d";
+/**
+ * The last run failed and the answer shown is an earlier one. Stronger than LINK_TRIANGLE_COLOR, a faint red, so the
+ * two read apart: a link to a work item shows the link's triangle, not this one.
+ */
+export let WORK_TRIANGLE_FAILED_COLOR = "#d22e";
 
 export const FIND_HIGHLIGHT_COLOR = 'rgba(255, 255, 0, 0.4)';
 export const SELECTION_HIGHLIGHT_COLOR = '#4a90e24d';

@@ -48,6 +48,7 @@ import { ChatPanel } from "./ChatPanel";
 import { FindOverlay } from "./overlay/FindOverlay";
 import { UploadOverlay } from "./overlay/UploadOverlay";
 import { EmptyTrashOverlay } from "./overlay/EmptyTrashOverlay";
+import { DetachOffer } from "./overlay/DetachOffer";
 import { Toolbar_Popup } from "./toolbar/Toolbar_Popup";
 import { mouseUpHandler } from "../input/mouse_up";
 import { mouseMoveHandler, clearMouseOverState, mouseMove_handleNoButtonDown } from "../input/mouse_move";
@@ -848,6 +849,9 @@ export const Main: Component = () => {
           <RemoteLoginOverlay />
         </Show>
         <EmptyTrashOverlay />
+        <Show when={store.overlay.detachOfferInfo.get() != null}>
+          <DetachOffer />
+        </Show>
         <Show when={store.overlay.helpOverlayVisible.get()}>
           <HelpOverlay />
         </Show>

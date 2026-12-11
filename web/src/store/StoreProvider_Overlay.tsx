@@ -101,6 +101,22 @@ export interface RemoteLoginInfo {
   linkPath: string,
 }
 
+/** What a gesture that would change an answer was going to do, which Detach then carries on with. */
+export type DetachOfferGesture = "edit" | "drop" | "column";
+
+/**
+ * A gesture would change a work item's answer, which is read-only: it's offered Detach first (input/answer_detach.ts).
+ * Exactly one of accept and cancel is called, once.
+ */
+export interface DetachOfferInfo {
+  workId: Uid,
+  gesture: DetachOfferGesture,
+  /** The answer's bounds on the desktop, which the offer is shown next to. */
+  answerBoundsPx: BoundingBox,
+  accept: () => void,
+  cancel: () => void,
+}
+
 export enum TransientMessageType {
   Error = "error",
   Info = "info"
@@ -152,6 +168,7 @@ export interface OverlayStoreContextModel {
   uploadOverlayInfo: InfuSignal<UploadOverlayInfo | null>,
   remoteLoginInfo: InfuSignal<RemoteLoginInfo | null>,
   emptyTrashInProgress: InfuSignal<boolean>,
+  detachOfferInfo: InfuSignal<DetachOfferInfo | null>,
 
   textEditInfo: () => TextEditInfo | null,
   setTextEditInfo: (historyStore: HistoryStoreContextModel, info: TextEditInfo | null, preserveFocus?: boolean) => void,
@@ -191,6 +208,7 @@ export function makeOverlayStore(onTextEditChange: (info: TextEditInfo | null) =
   const uploadOverlayInfo = createInfuSignal<UploadOverlayInfo | null>(null);
   const remoteLoginInfo = createInfuSignal<RemoteLoginInfo | null>(null);
   const emptyTrashInProgress = createInfuSignal<boolean>(false);
+  const detachOfferInfo = createInfuSignal<DetachOfferInfo | null>(null);
 
   function clear() {
     onTextEditChange(null);
@@ -216,6 +234,10 @@ export function makeOverlayStore(onTextEditChange: (info: TextEditInfo | null) =
     uploadOverlayInfo.set(null);
     remoteLoginInfo.set(null);
     emptyTrashInProgress.set(false);
+    // Cancelled, not dropped: a drop waiting on it is put back.
+    const detachOffer = detachOfferInfo.get();
+    detachOfferInfo.set(null);
+    detachOffer?.cancel();
   }
 
   function anOverlayIsVisible(): boolean {
@@ -230,7 +252,8 @@ export function makeOverlayStore(onTextEditChange: (info: TextEditInfo | null) =
       // networkOverlayVisible.get() ||  // Allow keyboard navigation when network status is visible
       uploadOverlayInfo.get() != null ||
       remoteLoginInfo.get() != null ||
-      emptyTrashInProgress.get()
+      emptyTrashInProgress.get() ||
+      detachOfferInfo.get() != null
     );
   }
 
@@ -297,6 +320,7 @@ export function makeOverlayStore(onTextEditChange: (info: TextEditInfo | null) =
     uploadOverlayInfo,
     remoteLoginInfo,
     emptyTrashInProgress,
+    detachOfferInfo,
 
     clear,
     anOverlayIsVisible,

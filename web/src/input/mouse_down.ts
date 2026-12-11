@@ -32,7 +32,8 @@ import { StoreContextModel } from "../store/StoreProvider";
 import { itemState } from "../store/ItemState";
 import { BoundingBox, boundingBoxFromDOMRect, isInside } from "../util/geometry";
 import { UMBRELLA_PAGE_UID } from "../util/uid";
-import { HitInfoFns } from "./hit";
+import { HitInfo, HitInfoFns } from "./hit";
+import { answerVeMaybe, offerDetachToEditAt } from "./answer_detach";
 import { mouseMove_handleNoButtonDown } from "./mouse_move";
 import { DoubleClickState, CursorEventState, MouseAction, MouseActionState, UserSettingsMoveState, ClickState } from "./state";
 import { selectionClickFromModifiers } from "./click_selection";
@@ -45,7 +46,7 @@ import { serverOrRemote } from "../server";
 import { commitActiveTextEdit } from "./edit";
 import { isRating } from "../items/rating-item";
 import { DividerFns, isDivider } from "../items/divider-item";
-import { isWork, WorkFns } from "../items/work-item";
+import { isAnswerOrInAnswer, isWork, WorkFns } from "../items/work-item";
 import { isLink } from "../items/link-item";
 import { MouseEventActionFlags } from "./enums";
 import { isNote, NoteFns } from "../items/note-item";
@@ -155,9 +156,66 @@ function readOnlyDocumentTableCellPathAtPointer(hitInfo: ReturnType<typeof HitIn
   return path;
 }
 
+/** What a long hold on an item does where it isn't dragged: mostly, edit it. Whether it does anything. */
+function editOnLongHold(store: StoreContextModel, hitVe: VisualElement, hitInfo: HitInfo): boolean {
+  const activeElementPath = VeFns.veToPath(hitVe);
+  const overDisplayItem = hitVe.displayItem;
+  // A long hold on a column heading edits that heading. In a narrow column the menu hitbox covers the whole heading,
+  // so this is the only way to edit it there. Not from a column resize handle, whose meta has no column extent.
+  const columnHeaderMeta = (hitInfo.hitboxType & (HitboxFlags.TableColumnContextMenu | HitboxFlags.ContentEditable)) &&
+    !(hitInfo.hitboxType & HitboxFlags.HorizontalResize) &&
+    hitInfo.overElementMeta?.colNum != null && hitInfo.overElementMeta.startBl != null
+    ? hitInfo.overElementMeta
+    : null;
+  if (columnHeaderMeta != null && isPage(overDisplayItem) && isTableView(hitVe)) {
+    PageFns.handleClick(hitVe, HitboxFlags.ContentEditable, store, columnHeaderMeta);
+  } else if (isPage(overDisplayItem) &&
+    (hitVe.linkItemMaybe?.overrideArrangeAlgorithm ?? asPageItem(overDisplayItem).arrangeAlgorithm) == ArrangeAlgorithm.Calendar &&
+    hitVe.calendarMiniDayLayouts.length > 0 &&
+    !!(hitVe.flags & VisualElementFlags.ShowChildren)) {
+    // The embedded calendar shows a date range instead of an editable page title.
+    store.history.setFocus(activeElementPath);
+    arrangeNow(store, "mouse-long-hold-focus-embedded-calendar");
+  } else if (isPage(overDisplayItem) && !veFlagIsRoot(hitVe.flags)) {
+    PageFns.handleEditTitleClick(hitVe, store);
+  } else if (isRating(overDisplayItem)) {
+    store.history.setFocus(activeElementPath);
+  } else if (isDivider(overDisplayItem)) {
+    DividerFns.handleClick(hitVe, store, true);
+  } else if (isWork(overDisplayItem)) {
+    WorkFns.handleClick(hitVe, store, true);
+  } else if (isTable(overDisplayItem)) {
+    ClickState.setLinkWasClicked(false);
+    TableFns.handleClick(hitVe, columnHeaderMeta, store, true);
+  } else if (isComposite(overDisplayItem)) {
+    ClickState.setLinkWasClicked(false);
+    CompositeFns.handleClick(hitVe, store, true);
+  } else if (isNote(overDisplayItem)) {
+    ClickState.setLinkWasClicked(false);
+    NoteFns.handleClick(hitVe, store, true);
+  } else if (isFile(overDisplayItem)) {
+    ClickState.setLinkWasClicked(false);
+    FileFns.handleClick(hitVe, store, true);
+  } else if (isText(overDisplayItem)) {
+    ClickState.setLinkWasClicked(false);
+    TextFns.handleClick(hitVe, store, true);
+  } else if (isPassword(overDisplayItem)) {
+    ClickState.setLinkWasClicked(false);
+    PasswordFns.handleClick(hitVe, store, true);
+  } else if (isImage(overDisplayItem)) {
+    ClickState.setLinkWasClicked(false);
+    ImageFns.handleEditClick(hitVe, store);
+  } else {
+    return false;
+  }
+  return true;
+}
+
 function shouldEditDocumentNoteOnMouseDown(hitVe: VisualElement, hitInfo: ReturnType<typeof HitInfoFns.hit>): boolean {
+  // Not an answer, which is read-only: a press on one is a click, which focuses it, or offers Detach once it's focused.
   return selectionClickFromModifiers() == null &&
     itemCanEdit(VeFns.treeItem(hitVe)) &&
+    !isAnswerOrInAnswer(hitVe.displayItem) &&
     documentNoteBodyClick(hitVe, hitInfo);
 }
 
@@ -930,15 +988,8 @@ export function mouseLeftDownHandler(store: StoreContextModel, defaultResult: Mo
     clearTimeout(longHoldTimeoutId);
   }
 
-  const overDisplayItem = hitVe.displayItem;
-  // A long hold on a column heading edits that heading. In a narrow column the menu hitbox covers the whole heading,
-  // so this is the only way to edit it there. Not from a column resize handle, whose meta has no column extent.
-  const columnHeaderMeta = (hitInfo.hitboxType & (HitboxFlags.TableColumnContextMenu | HitboxFlags.ContentEditable)) &&
-    !(hitInfo.hitboxType & HitboxFlags.HorizontalResize) &&
-    hitInfo.overElementMeta?.colNum != null && hitInfo.overElementMeta.startBl != null
-    ? hitInfo.overElementMeta
-    : null;
   const selectionClick = selectionClickFromModifiers();
+  const pressClientPx = CursorEventState.getLatestClientPx();
   longHoldTimeoutId = setTimeout(() => {
     if (MouseActionState.empty()) { return; }
     if (selectionClick != null) { return; }
@@ -947,58 +998,16 @@ export function mouseLeftDownHandler(store: StoreContextModel, defaultResult: Mo
     // A move handle is only a drag affordance. Entering edit mode from it hides the handle, and presses where it was
     // then land in the text being edited, so the item can't be dragged until editing ends.
     if (pressedMoveHandle) { return; }
-    if (columnHeaderMeta != null && isPage(overDisplayItem) && isTableView(hitVe)) {
-      PageFns.handleClick(hitVe, HitboxFlags.ContentEditable, store, columnHeaderMeta);
+    // An answer is read-only: editing it is offered Detach, then the long hold is made again on what replaces it.
+    const answerVe = answerVeMaybe(hitVe);
+    if (answerVe != null) {
       MouseActionState.set(null);
-    } else if (isPage(overDisplayItem) &&
-      (hitVe.linkItemMaybe?.overrideArrangeAlgorithm ?? asPageItem(overDisplayItem).arrangeAlgorithm) == ArrangeAlgorithm.Calendar &&
-      hitVe.calendarMiniDayLayouts.length > 0 &&
-      !!(hitVe.flags & VisualElementFlags.ShowChildren)) {
-      // The embedded calendar shows a date range instead of an editable page title.
-      store.history.setFocus(activeElementPath);
-      arrangeNow(store, "mouse-long-hold-focus-embedded-calendar");
-      MouseActionState.set(null);
-    } else if (isPage(overDisplayItem) && !veFlagIsRoot(hitVe.flags)) {
-      PageFns.handleEditTitleClick(hitVe, store);
-      MouseActionState.set(null);
-    } else if (isRating(overDisplayItem)) {
-      store.history.setFocus(activeElementPath);
-      MouseActionState.set(null);
-    } else if (isDivider(overDisplayItem)) {
-      DividerFns.handleClick(hitVe, store, true);
-      MouseActionState.set(null);
-    } else if (isWork(overDisplayItem)) {
-      WorkFns.handleClick(hitVe, store, true);
-      MouseActionState.set(null);
-    } else if (isTable(overDisplayItem)) {
-      ClickState.setLinkWasClicked(false);
-      TableFns.handleClick(hitVe, columnHeaderMeta, store, true);
-      MouseActionState.set(null);
-    } else if (isComposite(overDisplayItem)) {
-      ClickState.setLinkWasClicked(false);
-      CompositeFns.handleClick(hitVe, store, true);
-      MouseActionState.set(null);
-    } else if (isNote(overDisplayItem)) {
-      ClickState.setLinkWasClicked(false);
-      NoteFns.handleClick(hitVe, store, true);
-      MouseActionState.set(null);
-    } else if (isFile(overDisplayItem)) {
-      ClickState.setLinkWasClicked(false);
-      FileFns.handleClick(hitVe, store, true);
-      MouseActionState.set(null);
-    } else if (isText(overDisplayItem)) {
-      ClickState.setLinkWasClicked(false);
-      TextFns.handleClick(hitVe, store, true);
-      MouseActionState.set(null);
-    } else if (isPassword(overDisplayItem)) {
-      ClickState.setLinkWasClicked(false);
-      PasswordFns.handleClick(hitVe, store, true);
-      MouseActionState.set(null);
-    } else if (isImage(overDisplayItem)) {
-      ClickState.setLinkWasClicked(false);
-      ImageFns.handleEditClick(hitVe, store);
-      MouseActionState.set(null);
+      offerDetachToEditAt(store, answerVe, pressClientPx, (replacementVes, replacementHit) => {
+        editOnLongHold(store, replacementVes.get(), replacementHit);
+      });
+      return;
     }
+    if (editOnLongHold(store, hitVe, hitInfo)) { MouseActionState.set(null); }
   }, 750);
 
   MouseActionState.beginFromHit({

@@ -87,9 +87,13 @@ export const HitInfoFns = {
     const ignoreSet = new Set<Uid>(ignoreItems);
     return getHitInfo(store, posOnDesktopPx, ignoreSet, canHitEmbeddedInteractive, allowOutsideBoundsHitboxes, allowCopyMove, false, excludeCompositeMoveOut);
   },
-  hitForDrop: (store: StoreContextModel, posOnDesktopPx: Vector, ignoreItems: Array<Uid>, canHitEmbeddedInteractive: boolean, allowOutsideBoundsHitboxes: boolean = true): HitInfo => {
+  /**
+   * `intoAnswers`: for an item being moved, which can be dropped into an answer once its work item is replaced by it
+   * (see HitInfo.intoAnswers). Files dropped from outside aren't offered that.
+   */
+  hitForDrop: (store: StoreContextModel, posOnDesktopPx: Vector, ignoreItems: Array<Uid>, canHitEmbeddedInteractive: boolean, allowOutsideBoundsHitboxes: boolean = true, intoAnswers: boolean = false): HitInfo => {
     const ignoreSet = new Set<Uid>(ignoreItems);
-    return getHitInfo(store, posOnDesktopPx, ignoreSet, canHitEmbeddedInteractive, allowOutsideBoundsHitboxes, false, true);
+    return getHitInfo(store, posOnDesktopPx, ignoreSet, canHitEmbeddedInteractive, allowOutsideBoundsHitboxes, false, true, false, intoAnswers);
   },
   /**
    * Whether the position is over an attachment of a page whose title is shown in the toolbar. These are rendered
@@ -102,19 +106,23 @@ export const HitInfoFns = {
 
 /**
  * Each candidate is taken out of any answer it's in (see outsideAnswers) before it's checked against ignoreItems, so
- * a hit on an answer inside an item being moved isn't the moved item itself as the drop target.
+ * a hit on an answer inside an item being moved isn't the moved item itself as the drop target. A hit that may go into
+ * answers (HitInfo.intoAnswers) keeps the candidate, but not when what holds its answer is ignored.
  */
 function overContainerVe(hitInfo: HitInfo, ignoreItems: Array<Uid> | Set<Uid>): VisualElement {
   const ignoredSet: Set<Uid> = Array.isArray(ignoreItems) ? new Set(ignoreItems) : ignoreItems;
   const usable = (ve: VisualElement | null | undefined): VisualElement | null => {
     if (ve == null) { return null; }
     const outside = outsideAnswers(ve);
-    return isIgnored(outside.displayItem.id, ignoredSet) ? null : outside;
+    if (isIgnored(outside.displayItem.id, ignoredSet)) { return null; }
+    if (!hitInfo.intoAnswers) { return outside; }
+    return isIgnored(ve.displayItem.id, ignoredSet) ? null : ve;
   };
+  const leaveAnswers = (ve: VisualElement): VisualElement => hitInfo.intoAnswers ? ve : outsideAnswers(ve);
   if (hitInfo.overVes) {
     // Prefer the nearest container ancestor of the directly-over element
     // so drops target containers instead of leaf items (important in dock).
-    let candidate = outsideAnswers(hitInfo.overVes.get());
+    let candidate = leaveAnswers(hitInfo.overVes.get());
     while (candidate && (!isContainer(candidate.displayItem) || (candidate.flags & VisualElementFlags.LineItem))) {
       if (!candidate.parentPath) { break; }
       const parent = VesCache.current.readNode(candidate.parentPath)!;
@@ -131,13 +139,17 @@ function overContainerVe(hitInfo: HitInfo, ignoreItems: Array<Uid> | Set<Uid>): 
     const over = usable(hitInfo.overVes.get());
     if (over) { return over; }
   }
-  return usable(hitInfo.subSubRootVe) ?? usable(hitInfo.subRootVe) ?? outsideAnswers(hitInfo.rootVes.get());
+  return usable(hitInfo.subSubRootVe) ?? usable(hitInfo.subRootVe) ?? leaveAnswers(hitInfo.rootVes.get());
 }
 
-/** The candidates for the composite or table a hit is in, nearest first, leaving out answers, which take nothing in. */
+/**
+ * The candidates for the composite or table a hit is in, nearest first, leaving out answers, which take nothing in,
+ * unless the hit may go into them (HitInfo.intoAnswers).
+ */
 function containerCandidates(hitInfo: HitInfo, includeRoot: boolean): Array<VisualElement> {
   const candidates = [hitInfo.overVes?.get(), hitInfo.subSubRootVe, hitInfo.subRootVe, includeRoot ? hitInfo.rootVes.get() : null];
-  return candidates.filter((ve): ve is VisualElement => ve != null && !isAnswerOrInAnswer(ve.displayItem));
+  return candidates.filter((ve): ve is VisualElement =>
+    ve != null && (hitInfo.intoAnswers === true || !isAnswerOrInAnswer(ve.displayItem)));
 }
 
 function compositeContainerVe(hitInfo: HitInfo): VisualElement | null {
@@ -162,10 +174,25 @@ function outsideAnswers(ve: VisualElement): VisualElement {
   return current;
 }
 
-/** What hitboxes on an answer do: act on its work item, which it stands for, or only view it. */
+/**
+ * What hitboxes on an answer do: act on its work item, which it stands for, or only view it. A table answer's column
+ * menu is kept too: what it changes is offered after Detach (TableColumnContextMenu).
+ */
 const ANSWER_HITBOX_FLAGS =
   HitboxFlags.Click | HitboxFlags.Move | HitboxFlags.Resize | HitboxFlags.WidthResize | HitboxFlags.VerticalResize |
-  HitboxFlags.OpenPopup | HitboxFlags.Expand | HitboxFlags.TriangleLinkSettings | HitboxFlags.ShowPointer;
+  HitboxFlags.OpenPopup | HitboxFlags.Expand | HitboxFlags.TriangleLinkSettings | HitboxFlags.ShowPointer |
+  HitboxFlags.TableColumnContextMenu;
+
+/**
+ * A drop hit that may go into answers (HitInfo.intoAnswers) is the hit as if answers were like any other item, but for
+ * the answer's own AttachComposite: that would put its work item in a new composite, which the drop code would judge
+ * from the answer (a work item's child) rather than from the work item.
+ */
+function answerDropHit(hit: HitInfo): HitInfo {
+  const overVe = hit.overVes?.get();
+  const onAnswer = overVe != null && answerHolderMaybe(overVe.displayItem) != null;
+  return { ...hit, intoAnswers: true, hitboxType: onAnswer ? hit.hitboxType & ~HitboxFlags.AttachComposite : hit.hitboxType };
+}
 
 /**
  * An answer is read-only (see isAnswerOrInAnswer) and drawn in its work item's place, so it's hit as a whole, as the
@@ -173,8 +200,8 @@ const ANSWER_HITBOX_FLAGS =
  * added to. This is the one place that decides it, for every gesture that starts from a hit (mouse, and the keyboard
  * and paste handling, which act on what a click focused), rather than each item component and gesture.
  * - A hit on the answer keeps only the hitboxes that act on the work item or view the answer.
- * - A hit on anything in it is a hit on the answer where nothing is drawn in it: a click, and the move that the
- *   answer's own hitboxes give there (all of it on a spatial page, only the grip in a document or composite), with
+ * - A hit on anything in it is a hit on the answer where nothing is drawn in it: a click, the corner triangle (which
+ *   something in the answer may be drawn under), and the move that the answer's own hitboxes give there (all of it on a spatial page, only the grip in a document or composite), with
  *   the hitbox of the composite it's in, if it is, as for any item in one (so a drag there moves the composite).
  */
 function answerHitAsAWhole(store: StoreContextModel, posOnDesktopPx: Vector, hit: HitInfo): HitInfo {
@@ -203,7 +230,7 @@ function answerHitAsAWhole(store: StoreContextModel, posOnDesktopPx: Vector, hit
     ? hitboxesAt(answerParentVe).flags
     : HitboxFlags.None;
   return finalize(
-    HitboxFlags.Click | (own.flags & HitboxFlags.Move), compositeHitboxType, hit.parentRootVe, hit.rootVes, answerVes,
+    HitboxFlags.Click | (own.flags & (HitboxFlags.Move | HitboxFlags.TriangleLinkSettings)), compositeHitboxType, hit.parentRootVe, hit.rootVes, answerVes,
     own.meta?.compositeMoveOut ? own.meta : null, { x: 0, y: 0 }, false, "answer-as-a-whole (" + hit.debugCreatedAt + ")");
 }
 
@@ -450,10 +477,12 @@ export function getHitInfo(
   allowCopyMove: boolean = false,
   includeDropTargets: boolean = false,
   excludeCompositeMoveOut: boolean = false,
+  intoAnswers: boolean = false,
 ): HitInfo {
-  return answerHitAsAWhole(store, posOnDesktopPx, getHitInfoInAnswers(
+  const hit = getHitInfoInAnswers(
     store, posOnDesktopPx, ignoreItems, canHitEmbeddedInteractive, allowOutsideBoundsHitboxes, allowCopyMove,
-    includeDropTargets, excludeCompositeMoveOut));
+    includeDropTargets, excludeCompositeMoveOut);
+  return intoAnswers ? answerDropHit(hit) : answerHitAsAWhole(store, posOnDesktopPx, hit);
 }
 
 /** The hit, as if answers were like any other item. */
