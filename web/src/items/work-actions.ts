@@ -92,17 +92,18 @@ export async function runStaleWorkItems(store: StoreContextModel, work: WorkItem
 }
 
 /**
- * Whether a work item's answer can replace it, as far as the client knows: it has one, and isn't being run. The
- * server also refuses an archetype others inherit from, and says so.
+ * Whether a work item's answer can replace it, as far as the client knows: a run gave one, and it isn't being run. A
+ * failed re-run keeps the answer before it. The server refuses one with no answer, and an archetype others inherit
+ * from, and says so.
  */
 export function workItemCanDetachResult(work: WorkItem): boolean {
-  return work.workRun?.result != null && !workItemIsPending(work) &&
-    !(Array.isArray(work.workRun.result) && work.workRun.result.length == 0);
+  const run = work.workRun;
+  return run != null && !workItemIsPending(work) && (run.status == "done" || (run.status == "failed" && run.ranAt != null));
 }
 
 /**
- * Replaces a work item with its answer (paste-as-value): a text answer with a note, a list with a composite of notes,
- * or, inside a composite, with notes in its place. The item keeps its id, so its focus and anything linking to it stay.
+ * Replaces a work item with its answer (paste-as-value): the answer's item in its place, or, for a composite answer
+ * inside a composite, its notes. The item keeps the work item's id, so its focus and anything linking to it stay.
  */
 export async function detachWorkItemResult(store: StoreContextModel, work: WorkItem): Promise<void> {
   let response;
@@ -119,10 +120,14 @@ export async function detachWorkItemResult(store: StoreContextModel, work: WorkI
   }
   const replacement = itemState.upsertItemFromServerObject(response.item, null);
   if (isContainer(replacement)) {
-    // A new composite: its children come with it, so it needn't ask the server for them.
+    // A new composite or table: its children come with it, so it needn't ask the server for them.
     const container = asContainerItem(replacement);
     container.computed_children = [];
     itemState.setChildItemsFromServerObjects(replacement.id, response.children, null);
+    // A table's rows come with their cells.
+    for (const [rowId, cells] of Object.entries(response.attachments)) {
+      itemState.setAttachmentItemsFromServerObjects(rowId, cells, null);
+    }
     container.childrenLoaded = true;
     markChildrenLoadAsInitiatedOrComplete(replacement.id);
   }

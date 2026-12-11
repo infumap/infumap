@@ -348,6 +348,9 @@ pub(super) async fn add_item_for_user_with_mime_type(
       return Err(format!("Cannot add child item to '{}' because user '{}' is not the owner.", &parent_item.id, &session_user_id,).into());
     }
 
+    if let Some(refusal) = super::work_items::answer_change_refusal(&db, None, &item) {
+      return Err(refusal.into());
+    }
     match item.relationship_to_parent {
       RelationshipToParent::Child => {
         if !is_container_item_type(parent_item.item_type) {
@@ -766,6 +769,9 @@ async fn update_item(
     let name = queries_subpage_name(&old_item.owner_id, &old_item.id).unwrap_or("Special");
     return Err(format!("{} page '{}' cannot be modified.", name, item.id).into());
   }
+  if let Some(refusal) = super::work_items::answer_change_refusal(&db, Some(&old_item), &item) {
+    return Err(refusal.into());
+  }
   validate_group_id_for_item(&db, &item)?;
   if old_item.parent_id != item.parent_id || old_item.relationship_to_parent != item.relationship_to_parent {
     validate_composite_parent_for_item(&db, &item)?;
@@ -1033,6 +1039,9 @@ fn convertible_source_and_parent(
   let source = db.item.get(id)?.clone();
   if source.owner_id != session.user_id || source.item_type != expected_type {
     return Err(format!("Item '{}' is not an owned '{}' item.", id, expected_type).into());
+  }
+  if let Some(refusal) = super::work_items::answer_refusal(db, &source) {
+    return Err(refusal.into());
   }
   if source.relationship_to_parent != RelationshipToParent::Child {
     return Err(format!("Item '{}' must be an ordinary child to be converted.", id).into());
@@ -1425,6 +1434,35 @@ pub(super) async fn handle_delete_item<'a>(
   if let Some(name) = queries_subpage_name(&session.user_id, &request.id) {
     return Err(format!("{} page '{}' cannot be deleted.", name, request.id).into());
   }
+  if let Some(refusal) = super::work_items::answer_refusal(&db, db.item.get(&request.id)?) {
+    return Err(refusal.into());
+  }
+  // A work item's answer goes with it, as it goes to the trash with it. Any other item's children must be deleted
+  // first, by the client.
+  let answer_id = db
+    .item
+    .get(&request.id)
+    .ok()
+    .and_then(|item| super::work_items::work_answer(&db, item))
+    .map(|answer| answer.id.clone());
+  if let Some(answer_id) = answer_id {
+    let (mut count, mut img_cache_count, mut object_count) = (0, 0, 0);
+    let (mut touched_container_ids, mut deleted_item_ids) = (HashSet::new(), Vec::new());
+    delete_recursive(
+      &mut db,
+      object_store.clone(),
+      image_cache.clone(),
+      &session.user_id,
+      answer_id,
+      true,
+      &mut count,
+      &mut img_cache_count,
+      &mut object_count,
+      &mut touched_container_ids,
+      &mut deleted_item_ids,
+    )
+    .await?;
+  }
 
   if db.item.get_children(&request.id)?.len() > 0 {
     let child_ids: Vec<&String> = db.item.get_children(&request.id)?.iter().map(|itm| &itm.id).collect();
@@ -1719,7 +1757,7 @@ mod tests {
   use super::super::scope::test_db::TestDb;
   use super::*;
   use infusdk::item::RelationshipToParent;
-  use infusdk::item::work::{WorkFields, WorkResult, WorkRun, WorkStatus};
+  use infusdk::item::work::{WorkFields, WorkRun, WorkStatus};
   use infusdk::util::geometry::Vector;
 
   fn session(user_id: &Uid) -> Option<Session> {
@@ -1734,15 +1772,8 @@ mod tests {
     })
   }
 
-  fn done(answer: &str) -> WorkRun {
-    WorkRun {
-      status: WorkStatus::Done,
-      result: Some(WorkResult::Text(answer.to_owned())),
-      error: None,
-      ran_at: Some(1),
-      ran_with: None,
-      recipe: None,
-    }
+  fn done(ran_at: i64) -> WorkRun {
+    WorkRun { status: WorkStatus::Done, error: None, ran_at: Some(ran_at), ran_with: None, recipe: None }
   }
 
   #[tokio::test]
@@ -1755,7 +1786,7 @@ mod tests {
       Vector { x: 0, y: 0 },
       8 * GRID_SIZE,
       RelationshipToParent::Child,
-      WorkFields { instruction: Some("Old.".to_owned()), run: Some(done("server")), ..WorkFields::default() },
+      WorkFields { instruction: Some("Old.".to_owned()), run: Some(done(1)), ..WorkFields::default() },
     );
     work.owner_id = t.user_id.clone();
     let id = t.add(work).await;
@@ -1770,18 +1801,72 @@ mod tests {
     handle_update_item(&db, &json, &session(&user_id)).await.unwrap();
     let stored = db.lock().await.item.get(&id).unwrap().work.clone().unwrap();
     assert_eq!(stored.instruction.as_deref(), Some("New."));
-    assert_eq!(stored.run, Some(done("server")));
+    assert_eq!(stored.run, Some(done(1)));
 
-    // A client can't write a result either.
+    // A client can't write a run either.
     let mut sent = db.lock().await.item.get(&id).unwrap().clone();
-    sent.work.as_mut().unwrap().run = Some(done("client"));
+    sent.work.as_mut().unwrap().run = Some(done(2));
     let json = serde_json::Value::Object(sent.to_api_json().unwrap()).to_string();
     handle_update_item(&db, &json, &session(&user_id)).await.unwrap();
-    assert_eq!(db.lock().await.item.get(&id).unwrap().work.as_ref().unwrap().run, Some(done("server")));
+    assert_eq!(db.lock().await.item.get(&id).unwrap().work.as_ref().unwrap().run, Some(done(1)));
 
     // The server can.
     let json = serde_json::Value::Object(sent.to_api_json().unwrap()).to_string();
     update_item_for_server(&db, &json, &session(&user_id)).await.unwrap();
-    assert_eq!(db.lock().await.item.get(&id).unwrap().work.as_ref().unwrap().run, Some(done("client")));
+    assert_eq!(db.lock().await.item.get(&id).unwrap().work.as_ref().unwrap().run, Some(done(2)));
+  }
+
+  #[tokio::test]
+  async fn a_work_items_answer_is_read_only_and_goes_with_it() {
+    let mut t = TestDb::new().await;
+    let home = t.home_id.clone();
+    let work = Item::new_work(
+      &home,
+      vec![],
+      Vector { x: 0, y: 0 },
+      8 * GRID_SIZE,
+      RelationshipToParent::Child,
+      WorkFields { instruction: Some("Say.".to_owned()), run: Some(done(1)), ..WorkFields::default() },
+    );
+    let id = t.add(work).await;
+    let answer = super::super::work_items::test_answers::give_note(&mut t.db, &id, "An answer.").await;
+    let link =
+      Item::new_link(&home, vec![], Vector { x: 0, y: 0 }, GRID_SIZE, GRID_SIZE, RelationshipToParent::Child, &id);
+    let link = t.add(link).await;
+    let user_id = t.user_id.clone();
+    let data_dir = t.db.item.data_dir().to_owned();
+    let db = Arc::new(tokio::sync::Mutex::new(t.db));
+    let object_store =
+      object::new(&data_dir, true, false, None, None, None, None, None, false, None, None, None, None, None, None)
+        .unwrap();
+    let image_cache = storage_cache::new(&format!("{data_dir}/cache"), 10).await.unwrap();
+    let refused = |result: InfuResult<Option<String>>| result.unwrap_err().message().contains("work item's answer");
+
+    let mut sent = db.lock().await.item.get(&answer).unwrap().clone();
+    sent.title = Some("Edited.".to_owned());
+    let json = serde_json::Value::Object(sent.to_api_json().unwrap()).to_string();
+    assert!(refused(handle_update_item(&db, &json, &session(&user_id)).await));
+
+    // Nothing moves into an answer, nor is added to one.
+    let mut sent = db.lock().await.item.get(&link).unwrap().clone();
+    sent.parent_id = Some(answer.clone());
+    sent.relationship_to_parent = RelationshipToParent::Attachment;
+    let json = serde_json::Value::Object(sent.to_api_json().unwrap()).to_string();
+    assert!(refused(handle_update_item(&db, &json, &session(&user_id)).await));
+    let note = serde_json::json!({ "itemType": "note", "parentId": id, "relationshipToParent": "child", "title": "x" });
+    assert!(add_item_for_user(&db, object_store.clone(), &note.to_string(), &None, &user_id).await.is_err());
+
+    // A link may show the answer, but nothing inside one: a re-run replaces those.
+    let mut sent = db.lock().await.item.get(&link).unwrap().clone();
+    sent.link_to = Some(answer.clone());
+    let json = serde_json::Value::Object(sent.to_api_json().unwrap()).to_string();
+    handle_update_item(&db, &json, &session(&user_id)).await.unwrap();
+
+    let delete = |id: &Uid| serde_json::json!({ "id": id }).to_string();
+    let (json, session) = (delete(&answer), session(&user_id));
+    assert!(refused(handle_delete_item(&db, object_store.clone(), image_cache.clone(), &json, &session).await));
+    handle_delete_item(&db, object_store, image_cache, &delete(&id), &session).await.unwrap();
+    let db = db.lock().await;
+    assert!(db.item.get(&id).is_err() && db.item.get(&answer).is_err());
   }
 }

@@ -58,13 +58,17 @@ impl Grant<'_> {
   /// is in or attached to it up to the nearest page. So a granted page lets the chat write to its own items, tables,
   /// rows, cells, composites and attachments, but not to the pages inside it, which the user may never have looked
   /// at: from the chat panel on Home, anything below would be almost the whole workspace.
+  /// Nothing in a work item's answer is, wherever it is: only a run changes an answer.
   pub fn writable(&self, db: &Db, item: &Item) -> bool {
-    holds(self.granted, db, item)
+    holds(self.granted, db, item) && super::super::work_items::answer_refusal(db, item).is_none()
   }
 
   /// Why the chat may see `item` but not write to it, for a problem's message. `done` is what writing would do: "added
   /// to", "changed".
   pub fn unwritable_message(&self, db: &Db, item: &Item, done: &str) -> String {
+    if let Some(refusal) = super::super::work_items::answer_refusal(db, item) {
+      return refusal;
+    }
     let page = reach(db, item).last().map_or_else(|| item_link(item), |page| item_link(page));
     let inside = if ancestry(db, item).iter().any(|ancestor| self.granted.contains(&ancestor.id)) {
       format!(

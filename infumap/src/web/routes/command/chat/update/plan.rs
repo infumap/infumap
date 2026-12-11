@@ -814,6 +814,10 @@ impl<'a> Planner<'a, '_> {
       self.invalid(path, "A link can't show a link. Use the item the other link shows.");
       return false;
     }
+    if super::super::super::work_items::inside_answer(self.db, &target) {
+      self.invalid(path, super::super::super::work_items::LINK_INTO_ANSWER);
+      return false;
+    }
     true
   }
 

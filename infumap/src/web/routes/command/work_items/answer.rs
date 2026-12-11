@@ -25,7 +25,7 @@
 //! accepted everywhere (type, properties, required, items, enum, minimum, maximum, description).
 
 use infusdk::item::work::{WorkAnswer, WorkAnswerType};
-use infusdk::item::{Item, ItemType, RatingType, RelationshipToParent};
+use infusdk::item::{Item, RatingType, RelationshipToParent};
 use infusdk::util::geometry::{GRID_SIZE, Vector};
 use infusdk::util::uid::Uid;
 use serde_json::{Map, Value, json};
@@ -50,8 +50,6 @@ pub const MAX_ANSWER_DEPTH: usize = 3;
 /// order, so these names put "irrelevant" before the answer, and a table's "columns" before its "rows".
 struct AnswerTypeDef {
   answer_type: WorkAnswerType,
-  /// The item type the answer is.
-  item_type: ItemType,
   /// The answer's fields and their schemas, all required.
   fields: fn(&WorkAnswer) -> Vec<(&'static str, Value)>,
   /// What the system message says about giving the answer.
@@ -65,7 +63,6 @@ struct AnswerTypeDef {
 const ANSWER_TYPES: &[AnswerTypeDef] = &[
   AnswerTypeDef {
     answer_type: WorkAnswerType::Note,
-    item_type: ItemType::Note,
     fields: note_fields,
     form: note_form,
     empty: |_| "\"text\": \"\"".to_owned(),
@@ -73,7 +70,6 @@ const ANSWER_TYPES: &[AnswerTypeDef] = &[
   },
   AnswerTypeDef {
     answer_type: WorkAnswerType::Composite,
-    item_type: ItemType::Composite,
     fields: composite_fields,
     form: composite_form,
     empty: |_| "\"notes\": []".to_owned(),
@@ -81,7 +77,6 @@ const ANSWER_TYPES: &[AnswerTypeDef] = &[
   },
   AnswerTypeDef {
     answer_type: WorkAnswerType::Table,
-    item_type: ItemType::Table,
     fields: table_fields,
     form: table_form,
     empty: |answer| match answer.columns {
@@ -92,7 +87,6 @@ const ANSWER_TYPES: &[AnswerTypeDef] = &[
   },
   AnswerTypeDef {
     answer_type: WorkAnswerType::Rating,
-    item_type: ItemType::Rating,
     fields: rating_fields,
     form: rating_form,
     empty: |_| "\"rating\": 0".to_owned(),
@@ -102,11 +96,6 @@ const ANSWER_TYPES: &[AnswerTypeDef] = &[
 
 fn def(answer_type: WorkAnswerType) -> &'static AnswerTypeDef {
   ANSWER_TYPES.iter().find(|def| def.answer_type == answer_type).expect("every answer type has an entry")
-}
-
-/// The item type an answer of this type is.
-pub fn answer_item_type(answer_type: WorkAnswerType) -> ItemType {
-  def(answer_type).item_type
 }
 
 const INLINE: &str = "**bold**, *italic* and [links](https://…) are kept as formatting";
@@ -234,32 +223,6 @@ fn rating_form(_: &WorkAnswer) -> String {
 
 fn quoted_list(names: &[String]) -> String {
   names.iter().map(|name| Value::String(name.clone()).to_string()).collect::<Vec<_>>().join(", ")
-}
-
-/// Why an answer setting can't be used, if it can't: `columns` only for a table, each named, once, on one line.
-pub fn check_answer(answer: &WorkAnswer) -> Result<(), String> {
-  let Some(columns) = &answer.columns else {
-    return Ok(());
-  };
-  if answer.answer_type != WorkAnswerType::Table {
-    return Err("\"columns\" is only for a table answer.".to_owned());
-  }
-  if columns.is_empty() {
-    return Err("A table answer's \"columns\" needs at least one column.".to_owned());
-  }
-  for (index, name) in columns.iter().enumerate() {
-    if name.trim().is_empty() || name.trim() != name {
-      return Err("Each column has a name, with no space around it.".to_owned());
-    }
-    if name.contains('\n') {
-      return Err("A column's name is one line.".to_owned());
-    }
-    // Rows are objects keyed by column name, so a name can't repeat.
-    if columns[..index].contains(name) {
-      return Err(format!("The column name {} is given twice.", Value::String(name.clone())));
-    }
-  }
-  Ok(())
 }
 
 /// The `answer` tool for an answer type: what the system message says about it, and the tool's parameters.

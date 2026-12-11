@@ -521,7 +521,7 @@ pub(super) fn activity(result: &str) -> (String, Value) {
 mod tests {
   use std::sync::Mutex;
 
-  use infusdk::item::work::{WorkFields, WorkInput, WorkResult, WorkRun};
+  use infusdk::item::work::{WorkAnswerType, WorkFields, WorkInput, WorkRun};
   use infusdk::item::{TableColumn, TableFlags};
   use infusdk::util::geometry::{GRID_SIZE, Vector};
 
@@ -612,7 +612,7 @@ mod tests {
     let granted = HashSet::from([page.clone()]);
 
     let made = add_call(&db, &user_id, &granted, json!({"additions": [{"at": {"attachTo": link(&first), "index": 0}, "items": [
-      {"type": "work", "title": "Questions", "instruction": "List the questions an investor would ask.", "answer": "list",
+      {"type": "work", "title": "Questions", "instruction": "List the questions an investor would ask.", "answer": "composite",
        "allowNotRelevant": true, "inputs": [{"attached": true}]}]}]})).await;
     let cell = made["created"][0]["link"]
       .as_str()
@@ -623,7 +623,8 @@ mod tests {
       let db = db.lock().await;
       let work = db.item.get(&cell).unwrap().work.clone().unwrap();
       assert_eq!(work.inputs, Some(vec![WorkInput::Attached]));
-      assert!(work.shape.is_some_and(|shape| shape.allow_irrelevant));
+      let answer = work.answer.unwrap();
+      assert_eq!((answer.answer_type, answer.allow_irrelevant), (WorkAnswerType::Composite, true));
       assert_eq!(work.run, None);
     }
 
@@ -785,14 +786,7 @@ mod tests {
     let (table, first, second) = filings(&mut t, &page).await;
     let answered = WorkFields {
       instruction: Some("List the questions.".to_owned()),
-      run: Some(WorkRun {
-        status: WorkStatus::Done,
-        result: Some(WorkResult::List(vec!["Why did margins fall?".to_owned(), "What is the debt?".to_owned()])),
-        error: None,
-        ran_at: Some(1),
-        ran_with: None,
-        recipe: None,
-      }),
+      run: Some(WorkRun { status: WorkStatus::Done, error: None, ran_at: Some(1), ran_with: None, recipe: None }),
       ..Default::default()
     };
     let cell = t
@@ -805,11 +799,12 @@ mod tests {
         answered,
       ))
       .await;
+    let text = "Why did margins fall, and what is the debt?";
+    crate::web::routes::command::work_items::test_answers::give_note(&mut t.db, &cell, text).await;
     let failed = WorkFields {
       archetype_id: Some(cell.clone()),
       run: Some(WorkRun {
         status: WorkStatus::Failed,
-        result: None,
         error: Some("The model timed out.".to_owned()),
         ran_at: None,
         ran_with: None,
@@ -834,7 +829,7 @@ mod tests {
 
     let listing = container_fragments(&db, &access, &table, false).await.unwrap();
     let text = listing.fragments.iter().map(|fragment| fragment.text.clone()).collect::<Vec<_>>().join("\n");
-    assert!(text.contains("- Why did margins fall? - What is the debt?"), "{text}");
+    assert!(text.contains("| Why did margins fall, and what is the debt?"), "{text}");
     assert!(text.contains("(work item, failed: The model timed out)"), "{text}");
 
     let db = db.lock().await;
@@ -846,7 +841,7 @@ mod tests {
     let fragments = work_fragments(&db, db.item.get(&cell).unwrap());
     assert_eq!(
       fragments[0],
-      "Instruction: List the questions.\n\nAnswer:\n- Why did margins fall?\n- What is the debt?"
+      "Instruction: List the questions.\n\nAnswer:\nWhy did margins fall, and what is the debt?"
     );
     let _ = other;
   }

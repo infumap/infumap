@@ -24,7 +24,7 @@ import {
   NetworkFailureReason, NetworkProblemReport, NetworkRequestInfo, NetworkRequestKind, SessionEnded, networkProblemKey,
 } from "./store/StoreProvider_General";
 import type { QueryChatActivityModelRound } from "./store/StoreProvider_PerItem";
-import type { WorkModel, WorkShape } from "./items/work-item";
+import type { WorkAnswer, WorkModel } from "./items/work-item";
 import { EMPTY_UID, SOLO_ITEM_HOLDER_PAGE_UID, UMBRELLA_PAGE_UID, Uid } from "./util/uid";
 import { StoreContextModel } from "./store/StoreProvider";
 import { VesCache } from "./layout/ves-cache";
@@ -286,7 +286,7 @@ export interface WorkItemInfoInputItem {
 export interface WorkItemInfo {
   recipe: {
     instruction: WorkSourced<string> | null,
-    shape: WorkSourced<WorkShape> | null,
+    answer: WorkSourced<WorkAnswer> | null,
     inputs: WorkSourced<Array<object>> | null,
     model: WorkSourced<WorkModel> | null,
   },
@@ -1622,7 +1622,8 @@ export const server = {
    * composite) notes. `refused` says why it wasn't, when it wasn't.
    */
   detachWorkItemResult: async (id: Uid): Promise<
-    { refused: string } | { item: object, children: Array<object>, siblings: Array<object> }> => {
+    { refused: string } |
+    { item: object, children: Array<object>, siblings: Array<object>, attachments: { [id: Uid]: Array<object> } }> => {
     const response = await constructCommandPromise(null, COMMAND_DETACH_WORK_ITEM_RESULT, { id }, null);
     applySyncAck(response?.syncAck);
     return response;

@@ -42,6 +42,9 @@ pub struct OneShotReply {
   pub tool_calls: Vec<(String, Result<Value, String>)>,
   /// The reply as it came, for a log.
   pub raw: Value,
+  /// The reply as it goes back in a follow-up, its tool calls given ids where the provider gave none.
+  assistant_message: OpenAiChatMessage,
+  tool_call_ids: Vec<String>,
 }
 
 pub struct OneShotOutcome {
@@ -50,18 +53,49 @@ pub struct OneShotOutcome {
   pub reply: Result<OneShotReply, String>,
 }
 
-pub async fn one_shot(config: &Config, selection: &ChatModelSelection, request: OneShotRequest) -> OneShotOutcome {
+pub async fn one_shot(config: &Config, selection: &ChatModelSelection, request: &OneShotRequest) -> OneShotOutcome {
+  send(config, selection, request, Vec::new()).await
+}
+
+/// Asks again after `reply`, with `feedback` on what was wrong with it: as the result of each tool call it made, or as
+/// a user message if it made none. The model sees its own reply, so it can fix it rather than start over.
+pub async fn one_shot_retry(
+  config: &Config,
+  selection: &ChatModelSelection,
+  request: &OneShotRequest,
+  reply: &OneShotReply,
+  feedback: &str,
+) -> OneShotOutcome {
+  let mut follow_up = vec![reply.assistant_message.clone()];
+  if reply.tool_call_ids.is_empty() {
+    follow_up.push(OpenAiChatMessage::text("user", feedback.to_owned()));
+  } else {
+    follow_up.extend(reply.tool_call_ids.iter().map(|id| OpenAiChatMessage::tool(id.clone(), feedback.to_owned())));
+  }
+  send(config, selection, request, follow_up).await
+}
+
+async fn send(
+  config: &Config,
+  selection: &ChatModelSelection,
+  request: &OneShotRequest,
+  follow_up: Vec<OpenAiChatMessage>,
+) -> OneShotOutcome {
   let endpoint = match resolve_chat_endpoint(config, selection).await {
     Ok(endpoint) => endpoint,
     Err(e) => return OneShotOutcome { request: None, reply: Err(e.to_string()) },
   };
-  let messages = [OpenAiChatMessage::text("system", request.system), OpenAiChatMessage::text("user", request.user)];
+  let mut messages = vec![
+    OpenAiChatMessage::text("system", request.system.clone()),
+    OpenAiChatMessage::text("user", request.user.clone()),
+  ];
+  messages.extend(follow_up);
   let tools = [OpenAiToolSpec {
     tool_type: "function".to_owned(),
     function: OpenAiToolFunctionSpec {
       name: request.tool_name.to_owned(),
       description: request.tool_description.to_owned(),
-      parameters: request.tool_parameters,
+      parameters: request.tool_parameters.clone(),
     },
   }];
   let payload = chat_completion_payload(&endpoint, &messages, &tools, Some("required"));
@@ -82,7 +116,12 @@ pub async fn one_shot(config: &Config, selection: &ChatModelSelection, request: 
       .iter()
       .map(|call| (call.function.name.clone(), tool_call_arguments_value(call).map_err(|e| e.to_string())))
       .collect();
-    Ok(OneShotReply { text, tool_calls, raw })
+    let tool_call_ids = completed.tool_calls.iter().map(|call| call.id.clone()).collect();
+    let mut assistant_message = completed.assistant_message.without_reasoning();
+    if !completed.tool_calls.is_empty() {
+      assistant_message.tool_calls = Some(completed.tool_calls);
+    }
+    Ok(OneShotReply { text, tool_calls, raw, assistant_message, tool_call_ids })
   }
   .await;
   OneShotOutcome { request: logged_request, reply }

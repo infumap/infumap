@@ -19,7 +19,7 @@
 
 use std::collections::{HashMap, HashSet};
 
-use infusdk::item::work::{WorkInput, WorkModel, WorkShape};
+use infusdk::item::work::{WorkAnswer, WorkInput, WorkModel};
 use infusdk::item::{Item, ItemType};
 use infusdk::util::infu::InfuResult;
 use infusdk::util::uid::Uid;
@@ -65,7 +65,7 @@ impl ChainBreak {
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Recipe {
   pub instruction: Option<Sourced<String>>,
-  pub shape: Option<Sourced<WorkShape>>,
+  pub answer: Option<Sourced<WorkAnswer>>,
   pub inputs: Option<Sourced<Vec<WorkInput>>>,
   pub model: Option<Sourced<WorkModel>>,
   /// The archetypes read, nearest first.
@@ -117,7 +117,7 @@ pub fn effective_recipe(db: &Db, work_item: &Item) -> Recipe {
   }
   Recipe {
     instruction: nearest(&items, |item| item.work.as_ref()?.instruction.as_ref()),
-    shape: nearest(&items, |item| item.work.as_ref()?.shape.as_ref()),
+    answer: nearest(&items, |item| item.work.as_ref()?.answer.as_ref()),
     inputs: nearest(&items, |item| item.work.as_ref()?.inputs.as_ref()),
     model: nearest(&items, |item| item.work.as_ref()?.model.as_ref()),
     chain: items.iter().skip(1).map(|item| item.id.clone()).collect(),

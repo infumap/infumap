@@ -105,9 +105,7 @@ export const Toolbar_Work: Component = () => {
             <div class="inline-block mr-[4px] align-middle">
               <InfuIconButton icon="bi-clipboard-check" highlighted={false}
                 clickHandler={() => void detachWorkItemResult(store, workItem())}
-                title={Array.isArray(workItem().workRun?.result)
-                  ? "Replace with its answer, as notes"
-                  : "Replace with its answer, as a note"} />
+                title="Replace with its answer" />
             </div>
           </Show>
         </Show>

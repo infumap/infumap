@@ -10,7 +10,8 @@ Add a work item with infumap_add, type "work":
 
 - "instruction": what to do, written for a model that sees only the inputs. Say what to answer and how, as you would in a prompt.
 - "title"?: a name for it, for one others will inherit from.
-- "answer"?: "text" (the default), Markdown; or "list", a list of separate entries, each making sense alone.
+- "answer"?: what the answer is, an item of that type: "note" (the default), one paragraph; "composite", notes such as headings, paragraphs and bullet points, for a list of things or anything longer; "table", rows with a cell per column; "rating", a whole number from 0 to 5, whose meaning the instruction gives.
+- "columns"?: for a "table" answer, the names of the columns it must have, first column first. Left out, the model names them.
 - "allowNotRelevant"?: true lets it answer that its inputs have nothing the instruction asks for, rather than force an answer. Goes with "answer".
 - "inputs"?: what it reads, in order. Each is one of:
   - {"attached": true}: the item it is attached to. In a table cell, that is the row's item.
@@ -20,7 +21,7 @@ Add a work item with infumap_add, type "work":
   - {"column": link of a table, "index": n}: column n of every row, counting the row items themselves as 0, the table's first attachment column as 1.
 - "archetype"?: the link of a work item whose recipe it uses. Fields it leaves out are taken from the archetype, so one archetype can be changed for all that inherit from it.
 
-A work item doesn't run when it is made. Its model is the archetype's, or the user's default.
+A work item doesn't run when it is made. Its model is the archetype's, or the user's default. Its answer is an item inside it, which only a run changes: nothing in an answer can be changed, moved, added to or linked to, though a link may show the whole answer.
 
 #### Filling, running and status
 

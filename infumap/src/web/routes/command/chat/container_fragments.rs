@@ -837,16 +837,15 @@ pub(super) fn note_text(note: &Item) -> String {
   note_markdown(note.title.as_deref().unwrap_or(""), note_urls(note)).trim().to_owned()
 }
 
-/// A work item's answer as Markdown, a list as bullets: what it is when read. None when it has none: never run, or not
-/// relevant.
-pub(in crate::web::routes::command) fn work_result_markdown(item: &Item) -> Option<String> {
-  use infusdk::item::work::WorkResult;
-  match item.work.as_ref()?.run.as_ref()?.result.as_ref()? {
-    WorkResult::Text(text) => Some(text.clone()),
-    WorkResult::List(entries) => {
-      Some(entries.iter().map(|entry| format!("- {}", entry.replace('\n', " "))).collect::<Vec<_>>().join("\n"))
-    }
-  }
+/// A work item's answer, if it has one: the item a run made, which a work item reads as, as a link reads as its target.
+fn answer<'a>(db: &'a Db, item: &Item) -> Option<&'a Item> {
+  super::super::work_items::work_answer(db, item)
+}
+
+/// What an item sorts as: a work item as its answer, as a link sorts as its target (resolved by the caller). One
+/// without an answer has no value, and sorts last.
+fn sorted_as<'a>(db: &'a Db, item: &'a Item) -> &'a Item {
+  if item.item_type == ItemType::Work { answer(db, item).unwrap_or(item) } else { item }
 }
 
 /// A work item's state as a model is told it: whether it has run and how, and whether its answer is out of date. An
@@ -854,7 +853,7 @@ pub(in crate::web::routes::command) fn work_result_markdown(item: &Item) -> Opti
 pub(in crate::web::routes::command) fn work_state(db: &Db, item: &Item) -> String {
   use infusdk::item::work::WorkStatus;
   let Some(run) = item.work.as_ref().and_then(|work| work.run.as_ref()) else { return "not run".to_owned() };
-  let earlier = if run.result.is_some() { ", showing an earlier answer" } else { "" };
+  let earlier = if answer(db, item).is_some() { ", showing an earlier answer" } else { "" };
   let mut state = match run.status {
     WorkStatus::Queued => format!("queued to run{earlier}"),
     WorkStatus::Running => format!("running{earlier}"),
@@ -870,14 +869,25 @@ pub(in crate::web::routes::command) fn work_state(db: &Db, item: &Item) -> Strin
   state
 }
 
-/// A work item read on its own: its instruction, as inherited, then its answer, split into fragments.
+/// A work item read on its own, when its answer is a note or a rating or it has none: its instruction, as inherited,
+/// then its answer, split into fragments. One whose answer is a composite or table reads as that answer instead (see
+/// work_reads_as_answer).
 pub(super) fn work_fragments(db: &Db, item: &Item) -> Vec<String> {
   let recipe = super::super::work_items::effective_recipe(db, item);
   let instruction = recipe.instruction.map(|instruction| instruction.value.trim().to_owned()).unwrap_or_default();
-  let answer = work_result_markdown(item)
-    .map(|answer| format!("Answer:\n{answer}"))
-    .unwrap_or_else(|| format!("No answer: {}.", work_state(db, item)));
+  let answer = match answer(db, item) {
+    Some(answer) if answer.item_type == ItemType::Note => format!("Answer:\n{}", note_text(answer)),
+    Some(answer) if answer.item_type == ItemType::Rating => format!("Answer: rating {}", answer.rating.unwrap_or(0)),
+    Some(answer) => format!("Answer: {} ({})", item_link(answer), answer.item_type.as_str()),
+    None => format!("No answer: {}.", work_state(db, item)),
+  };
   split_text(&format!("Instruction: {instruction}\n\n{answer}"), FRAGMENT_MAX_CHARS)
+}
+
+/// The answer a work item reads as when read on its own: a composite or table, which is read as a container. A note
+/// or a rating is short enough to give with the instruction, in work_fragments.
+pub(in crate::web::routes::command) fn work_reads_as_answer<'a>(db: &'a Db, item: &Item) -> Option<&'a Item> {
+  answer(db, item).filter(|answer| is_container_item_type(answer.item_type))
 }
 
 /// The start of `text` where split_text would first cut it, and whether anything was left out. Only that cut is
@@ -1772,8 +1782,8 @@ pub(in crate::web::routes::command) fn readable_children_in_display_order<'a>(
             item,
             unresolved: row.is_none(),
             type_key: cell.filter(|_| order.key == SortKey::Type).map(type_sort_key),
-            value: cell.and_then(item_sort_value),
-            row_value: row.filter(|_| order.col > 0).and_then(item_sort_value),
+            value: cell.map(|cell| sorted_as(db, cell)).and_then(item_sort_value),
+            row_value: row.filter(|_| order.col > 0).map(|row| sorted_as(db, row)).and_then(item_sort_value),
           });
         }
         // As the client's sortChildren: unresolved links last, a missing cell's type last, ties broken by the row's
@@ -2100,16 +2110,21 @@ impl<'a, 'b> Renderer<'a, 'b> {
         self.label(content, &mut pieces)?;
         self.block_link(&mut pieces, attachment, None, LinkPlace::EndOfLine);
       }
-      // A cell of a grid of work items is its answer, as a note's cell is its text, with the state when it isn't
+      // A cell of a grid of work items is its answer, read as that item's cell is, with the state when it isn't
       // simply done.
       Some(content) if content.item_type == ItemType::Work => {
         let state = work_state(self.db, content);
-        match work_result_markdown(content) {
+        match answer(self.db, content) {
           Some(answer) => {
-            let (text, truncated) = excerpt(&single_line(&answer), CELL_MAX_CHARS);
-            pieces.text(&escape_cell(&text));
-            if truncated {
-              pieces.text(&format!("… [more]({})", link_url(content)));
+            match answer.item_type {
+              ItemType::Note => {
+                let (text, truncated) = excerpt(&single_line(&note_text(answer)), CELL_MAX_CHARS);
+                pieces.text(&escape_cell(&text));
+                if truncated {
+                  pieces.text(&format!("… [more]({})", link_url(content)));
+                }
+              }
+              _ => self.label(answer, &mut pieces)?,
             }
             if state != "done" {
               pieces.text(&format!(" (work item, {})", escape_cell(&state)));
@@ -2266,6 +2281,17 @@ impl<'a, 'b> Renderer<'a, 'b> {
       // and every rule tried for when to give a link instead had exceptions. A long one is cut into fragments with
       // its header repeated.
       ItemType::Table => self.document_table_markdown(placement, content, true, pieces)?,
+      // A work item is its answer, written out as that item is. A model is told the work item and its state first; an
+      // export, for a person, has only the answer.
+      ItemType::Work if answer(self.db, content).is_some() => {
+        let answer = answer(self.db, content).expect("checked above");
+        if self.export.is_none() {
+          pieces.text(&format!("{} (work item, {}):", item_link(content), work_state(self.db, content)));
+          self.block_link(pieces, placement, None, LinkPlace::EndOfLine);
+          pieces.text("\n\n");
+        }
+        self.document_block(answer, depth + 1, pieces)?;
+      }
       _ => {
         self.label(content, pieces)?;
         self.block_link(pieces, placement, None, LinkPlace::EndOfLine);
@@ -2368,9 +2394,17 @@ impl<'a, 'b> Renderer<'a, 'b> {
     let text = match item.item_type {
       ItemType::Placeholder => return String::new(),
       ItemType::Note => note_markdown_with_marks(item),
-      ItemType::Work if self.export.is_none() => {
+      // A work item is its answer, read as that item's cell is, with its state for a model when it isn't simply
+      // done. An export, for a person, has just the answer.
+      ItemType::Work => {
+        let answer = answer(self.db, item).map(|answer| match answer.item_type {
+          ItemType::Note => note_markdown_with_marks(answer),
+          _ if self.export.is_some() => self.export_label(answer),
+          _ => item_link(answer),
+        });
         let state = work_state(self.db, item);
-        match work_result_markdown(item) {
+        match answer {
+          _ if self.export.is_some() => answer.unwrap_or_default(),
           Some(answer) if state == "done" => answer,
           Some(answer) => format!("{answer} (work item, {state})"),
           None => format!("(work item, {state})"),
@@ -2594,13 +2628,21 @@ impl<'a, 'b> Renderer<'a, 'b> {
       // earlier one kept after a failed run.
       ItemType::Work => {
         pieces.text(&format!("{} (work item, {})", item_link(content), work_state(self.db, content)));
-        if let Some(answer) = work_result_markdown(content) {
-          let (body, truncated) = excerpt(&answer, NOTE_INLINE_MAX_CHARS);
-          pieces.text(&format!(": {body}"));
-          if truncated {
-            let count = work_fragments(self.db, content).len();
-            pieces.text(&format!("… (truncated; full text in {count} fragment{})", if count == 1 { "" } else { "s" }));
+        match answer(self.db, content) {
+          Some(answer) if answer.item_type == ItemType::Note => {
+            let (body, truncated) = excerpt(&note_text(answer), NOTE_INLINE_MAX_CHARS);
+            pieces.text(&format!(": {body}"));
+            if truncated {
+              let count = work_fragments(self.db, content).len();
+              pieces
+                .text(&format!("… (truncated; full text in {count} fragment{})", if count == 1 { "" } else { "s" }));
+            }
           }
+          Some(answer) => {
+            pieces.text(": ");
+            self.label(answer, pieces)?;
+          }
+          None => {}
         }
       }
     }
@@ -2619,6 +2661,12 @@ impl<'a> Renderer<'a, '_> {
       ItemType::Divider => "---".to_owned(),
       // Only a composite inside itself gets here: others are expanded.
       ItemType::Composite => format!("[composite]({})", link_url(content)),
+      // A work item is its answer. One without shows as itself, as any item the export can't carry does.
+      ItemType::Work => match answer(self.db, content) {
+        Some(answer) if answer.item_type == ItemType::Note => note_markdown_with_marks(answer),
+        Some(answer) => self.export_label(answer),
+        None => item_link(content),
+      },
       _ if is_exported_data_item(content) => {
         if let Some(export) = self.export.as_mut()
           && export.seen.insert(content.id.clone())

@@ -259,8 +259,9 @@ pub(super) use fields::{
   ColumnSpec, Fields, MAX_SIZE_BL, NoteStyle, Problem, ProblemCode, Report, STYLES, block_markdown, describe,
 };
 use markdown::chat_response_items_json;
+pub(super) use markdown::markdown_answer_notes;
 pub(crate) use mcp::chat_tool_servers_from_config;
-pub(super) use one_shot::{OneShotRequest, one_shot};
+pub(super) use one_shot::{OneShotReply, OneShotRequest, one_shot, one_shot_retry};
 pub use research::serve_research_start_route;
 pub(super) use scope_attachments::item_full_text;
 use transcript::{
@@ -4619,6 +4620,9 @@ async fn execute_get_fragment_tool_call(
       let Some(content) = db.item.get(&item_id).ok().and_then(|item| access.content(&db, item)) else {
         return Ok(unreadable_item_error(&db, &session.user_id, scope, &item_id));
       };
+      // So does a work item whose answer is a composite or a table. One whose answer is a note or a rating is read
+      // with its instruction, below.
+      let content = container_fragments::work_reads_as_answer(&db, content).unwrap_or(content);
       let source = if is_container_item_type(content.item_type) {
         // A page listed on a granted page, but neither in scope nor granted itself: listed, but not read.
         if !access.can_read_contents(&db, content) {

@@ -728,12 +728,15 @@ fn search_result_path_for_item(
       return Ok(None);
     }
   }
-  let stats = search_result_stats_for_item(db, db.item.get(item_id)?)?;
+  let shown_id = path.last().map_or(item_id, |element| &element.id);
+  let stats = search_result_stats_for_item(db, db.item.get(shown_id)?)?;
   Ok(Some(SearchResult { path, score: 0.0, stats, fragment_match: None, additional_fragment_matches: Vec::new() }))
 }
 
 /// The path from a root page down to the item, inclusive. None if the item or one of the items
-/// above it is missing, not owned by the user, or a password.
+/// above it is missing, not owned by the user, or a password. An item in a work item's answer is shown as the work
+/// item, as the answer is drawn through it: the path ends there, so hits on the answer and on what is in it are one
+/// result, and a link picked from them points at the work item rather than inside an answer, where links can't.
 pub(super) fn item_path(db: &Db, item_id: &Uid, user_id: &Uid) -> InfuResult<Option<Vec<SearchPathElement>>> {
   let mut path = Vec::new();
   let mut current_id = item_id.clone();
@@ -763,6 +766,9 @@ pub(super) fn item_path(db: &Db, item_id: &Uid, user_id: &Uid) -> InfuResult<Opt
   }
 
   path.reverse();
+  if let Some(work) = path.iter().position(|element| element.item_type == ItemType::Work.as_str()) {
+    path.truncate(work + 1);
+  }
   Ok(Some(path))
 }
 

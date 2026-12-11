@@ -14,12 +14,15 @@
 // You should have received a copy of the GNU Affero General Public License
 // along with this program.  If not, see <https://www.gnu.org/licenses/>.
 
-use infusdk::item::{NoteUrl, TableColumnAlign};
+use infusdk::item::{Item, NoteFlags, NoteUrl, RelationshipToParent, TableColumnAlign};
 use infusdk::util::geometry::GRID_SIZE;
+use infusdk::util::geometry::Vector;
 use infusdk::util::time::unix_now_secs_u64;
+use infusdk::util::uid::EMPTY_UID;
 use infusdk::util::uid::{Uid, new_uid};
 use serde_json::Value;
 
+use super::container_fragments::note_markdown_with_marks;
 use crate::util::ordering::new_ordering_at_end;
 
 const CHAT_RESPONSE_ITEM_WIDTH_GR: i64 = 30 * GRID_SIZE;
@@ -149,6 +152,57 @@ pub(super) fn chat_response_items_json(owner_id: &Uid, assistant_text: &str) -> 
   }
 
   serde_json::json!({ "items": items })
+}
+
+/// Markdown as the `notes` of a composite answer, read as a chat reply is read: each block a note with its style and
+/// indent, its inline formatting written back as Markdown. For a work item whose model answered in prose rather than
+/// through its answer tool. Dividers are left out; None if there is a table, which notes can't hold.
+pub(in crate::web::routes::command) fn markdown_answer_notes(markdown: &str) -> Option<Vec<Value>> {
+  let mut notes = Vec::new();
+  for item in chat_markdown_items_from_text(markdown.trim()) {
+    let note = match item {
+      ChatMarkdownItem::Note(note) => note,
+      ChatMarkdownItem::Divider => continue,
+      ChatMarkdownItem::Table(_) => return None,
+    };
+    let is_code = note.flags & NOTE_FLAG_CODE != 0;
+    let style = [
+      (NOTE_FLAG_CODE, "code"),
+      (NOTE_FLAG_HEADING1, "heading1"),
+      (NOTE_FLAG_HEADING2, "heading2"),
+      (NOTE_FLAG_HEADING3, "heading3"),
+      (NOTE_FLAG_HEADING4, "heading4"),
+      (NOTE_FLAG_BULLET1, "bullet"),
+      (NOTE_FLAG_NUMBERED, "numbered"),
+    ]
+    .iter()
+    .find(|(flag, _)| note.flags & flag != 0)
+    .map_or("paragraph", |(_, style)| style);
+    let mut item = Item::new_note(
+      &EMPTY_UID.to_owned(),
+      Vec::new(),
+      Vector { x: 0, y: 0 },
+      0,
+      RelationshipToParent::Child,
+      &note.title,
+      NoteFlags::empty(),
+      None,
+    );
+    item.inline_marks = (!note.inline_marks.is_empty()).then_some(note.inline_marks);
+    item.urls = (!note.urls.is_empty())
+      .then(|| note.urls.into_iter().map(|url| NoteUrl { start: url.start, end: url.end, url: url.url }).collect());
+    let mut text = note_markdown_with_marks(&item);
+    // A paragraph's lines are one line in a note; only code keeps its line breaks.
+    if !is_code {
+      text = text.split_whitespace().collect::<Vec<_>>().join(" ");
+    }
+    notes.push(serde_json::json!({
+      "text": text,
+      "style": style,
+      "indent": note_indent_level_from_flags(note.flags),
+    }));
+  }
+  Some(notes)
 }
 
 fn chat_response_note_json(

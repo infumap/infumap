@@ -238,6 +238,9 @@ fn migration_for(descriptor: LogDescriptor) -> InfuResult<Migration> {
       41 => {
         |output, descriptor, records| migrate_records(output, descriptor, records, item_db::migrate_record_v41_to_v42)
       }
+      42 => {
+        |output, descriptor, records| migrate_records(output, descriptor, records, item_db::migrate_record_v42_to_v43)
+      }
       _ => return Err(format!("Unsupported item log migration from version {}.", descriptor.version).into()),
     },
     LogKind::User => match descriptor.version {

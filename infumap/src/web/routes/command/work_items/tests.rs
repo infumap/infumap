@@ -14,7 +14,7 @@
 // You should have received a copy of the GNU Affero General Public License
 // along with this program.  If not, see <https://www.gnu.org/licenses/>.
 
-use infusdk::item::work::{WorkFields, WorkModel, WorkResult, WorkRun, WorkShape, WorkShapeKind, WorkStatus};
+use infusdk::item::work::{WorkAnswer, WorkAnswerType, WorkFields, WorkModel, WorkRun, WorkStatus};
 use infusdk::item::{Item, RelationshipToParent, TableColumn};
 use infusdk::util::geometry::{GRID_SIZE, Vector};
 use infusdk::util::uid::new_uid;
@@ -37,16 +37,9 @@ fn instruction(text: &str) -> WorkFields {
   WorkFields { instruction: Some(text.to_owned()), ..WorkFields::default() }
 }
 
-fn answered(answer: WorkResult) -> WorkFields {
+fn answered() -> WorkFields {
   WorkFields {
-    run: Some(WorkRun {
-      status: WorkStatus::Done,
-      result: Some(answer),
-      error: None,
-      ran_at: Some(1),
-      ran_with: None,
-      recipe: None,
-    }),
+    run: Some(WorkRun { status: WorkStatus::Done, error: None, ran_at: Some(1), ran_with: None, recipe: None }),
     ..WorkFields::default()
   }
 }
@@ -72,7 +65,7 @@ async fn chain_of(t: &mut TestDb, count: usize) -> Vec<Uid> {
 async fn each_field_comes_from_the_nearest_work_item_that_sets_it() {
   let mut t = TestDb::new().await;
   let home = t.home_id.clone();
-  let shape = WorkShape { kind: WorkShapeKind::List, allow_irrelevant: false };
+  let answer = WorkAnswer { answer_type: WorkAnswerType::Composite, ..WorkAnswer::default() };
   let grand = work(
     &mut t,
     &home,
@@ -86,7 +79,7 @@ async fn each_field_comes_from_the_nearest_work_item_that_sets_it() {
   )
   .await;
   let parent =
-    work(&mut t, &home, RelationshipToParent::Child, WorkFields { shape: Some(shape.clone()), ..inherit(&grand) })
+    work(&mut t, &home, RelationshipToParent::Child, WorkFields { answer: Some(answer.clone()), ..inherit(&grand) })
       .await;
   let own = work(
     &mut t,
@@ -98,7 +91,7 @@ async fn each_field_comes_from_the_nearest_work_item_that_sets_it() {
 
   let recipe = effective_recipe(&t.db, t.db.item.get(&own).unwrap());
   assert_eq!(recipe.instruction, Some(Sourced { value: "Own.".to_owned(), from: own.clone() }));
-  assert_eq!(recipe.shape, Some(Sourced { value: shape, from: parent.clone() }));
+  assert_eq!(recipe.answer, Some(Sourced { value: answer, from: parent.clone() }));
   assert_eq!(recipe.inputs, Some(Sourced { value: vec![WorkInput::Attached], from: grand.clone() }));
   assert_eq!(recipe.model.map(|model| model.from), Some(grand.clone()));
   assert_eq!(recipe.chain, vec![parent, grand]);
@@ -290,17 +283,16 @@ async fn an_item_named_twice_is_read_once() {
 }
 
 #[tokio::test]
-async fn input_text_reads_results_and_leaves_out_what_has_none() {
+async fn input_text_reads_answers_and_leaves_out_what_has_none() {
   let mut t = TestDb::new().await;
   let table = table(&mut t).await;
   let filing = t.note(&table, "Revenue grew 12% in FY25.", RelationshipToParent::Child).await;
-  let answered = work(
-    &mut t,
-    &filing,
-    RelationshipToParent::Attachment,
-    answered(WorkResult::List(vec!["Why did revenue grow?".to_owned(), "Is it\nrepeatable?".to_owned()])),
-  )
-  .await;
+  let answered = work(&mut t, &filing, RelationshipToParent::Attachment, answered()).await;
+  let questions = serde_json::json!({ "notes": [
+    { "text": "Why did revenue grow?", "style": "bullet" },
+    { "text": "Is it repeatable?", "style": "bullet" },
+  ] });
+  super::test_answers::give_answer(&mut t.db, &answered, WorkAnswerType::Composite, questions).await;
   let unrun = work(&mut t, &table, RelationshipToParent::Child, WorkFields::default()).await;
   let home = t.home_id.clone();
   let asking = work(&mut t, &home, RelationshipToParent::Child, WorkFields::default()).await;
@@ -323,7 +315,8 @@ async fn input_text_reads_results_and_leaves_out_what_has_none() {
   assert!(
     text.markdown.contains(&format!("](infumap://{answered}) (column \"Questions\" of [Revenue grew 12% in FY25.]"))
   );
-  assert!(text.markdown.ends_with("- Why did revenue grow?\n- Is it repeatable?"));
+  // Read as a composite reads: its notes as Markdown.
+  assert!(text.markdown.ends_with("- Why did revenue grow?\n\n- Is it repeatable?"), "{}", text.markdown);
   assert_eq!(text.estimated_tokens, text.markdown.chars().count().div_ceil(4));
 }
 
@@ -364,7 +357,7 @@ async fn info_says_where_each_field_came_from_who_uses_it_and_what_it_reads() {
   let response = handle_work_item_info(&db, object_store, &json, &session(&user_id)).await.unwrap().unwrap();
   let response: Value = serde_json::from_str(&response).unwrap();
   assert_eq!(response["recipe"]["instruction"], serde_json::json!({ "value": "Ask.", "from": archetype }));
-  assert_eq!(response["recipe"]["shape"], Value::Null);
+  assert_eq!(response["recipe"]["answer"], Value::Null);
   assert_eq!(response["chain"][0]["id"], Value::String(archetype.clone()));
   assert_eq!(response["broken"], Value::Null);
   assert_eq!(response["usedBy"], 1);

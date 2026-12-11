@@ -532,8 +532,16 @@ pub fn is_attachments_item_type(item_type: ItemType) -> bool {
     || item_type == ItemType::Password
 }
 
+/// A container the user puts items in: a page, table or composite. A work item holds its answer as a child, but isn't
+/// one of these: nothing can be put in it, nor is it listed, read, filled or searched as a container. Code about where
+/// items may be stored and how changes to them are synced uses `holds_children_item_type`.
 pub fn is_container_item_type(item_type: ItemType) -> bool {
   item_type == ItemType::Page || item_type == ItemType::Table || item_type == ItemType::Composite
+}
+
+/// Whether items of the type may have children: containers, and work items, whose one child is their answer.
+pub fn holds_children_item_type(item_type: ItemType) -> bool {
+  is_container_item_type(item_type) || item_type == ItemType::Work
 }
 
 pub fn is_data_item_type(item_type: ItemType) -> bool {
@@ -691,7 +699,7 @@ const ALL_JSON_FIELDS: [&'static str; 65] = [
   "savedTableSettings",
   work::ARCHETYPE_ID_FIELD,
   work::INSTRUCTION_FIELD,
-  work::WORK_SHAPE_FIELD,
+  work::WORK_ANSWER_FIELD,
   work::WORK_INPUTS_FIELD,
   work::WORK_MODEL_FIELD,
   work::WORK_RUN_FIELD,
@@ -4381,12 +4389,15 @@ mod tests {
     item.work = Some(WorkFields {
       archetype_id: Some(new_uid()),
       instruction: Some("List the questions an investor would ask.".to_owned()),
-      shape: Some(WorkShape { kind: WorkShapeKind::List, allow_irrelevant: true }),
+      answer: Some(WorkAnswer {
+        answer_type: WorkAnswerType::Table,
+        columns: Some(vec!["Question".to_owned(), "Asked by".to_owned()]),
+        allow_irrelevant: true,
+      }),
       inputs: Some(vec![WorkInput::Attached, WorkInput::Column { table_id: new_uid(), index: 3 }]),
       model: Some(WorkModel { backend: "gpu-tools".to_owned(), model: "default".to_owned(), reasoning_effort: None }),
       run: Some(WorkRun {
         status: WorkStatus::Done,
-        result: Some(WorkResult::List(vec!["Why?".to_owned()])),
         error: None,
         ran_at: Some(1_700_000_000),
         ran_with: Some(vec![WorkRead { id: new_uid(), stamp: Some("0123456789abcdef".to_owned()) }]),
@@ -4394,7 +4405,10 @@ mod tests {
       }),
     });
     let map = to_json(&item).unwrap();
-    assert_eq!(map.get("workShape"), Some(&serde_json::json!({"kind": "list", "allowIrrelevant": true})));
+    assert_eq!(
+      map.get("workAnswer"),
+      Some(&serde_json::json!({"type": "table", "columns": ["Question", "Asked by"], "allowIrrelevant": true}))
+    );
     let read = from_json(&map).unwrap();
     assert_eq!(read.work, item.work);
     assert_eq!(read.title.as_deref(), Some("Questions"));
@@ -4422,7 +4436,7 @@ mod tests {
     let update = Item::create_json_update(&old, &new).unwrap();
     assert_eq!(update.get("archetypeId"), Some(&Value::String(archetype)));
     assert_eq!(update.get("instruction"), Some(&Value::String("Summarize.".to_owned())));
-    assert!(!update.contains_key("workShape"));
+    assert!(!update.contains_key("workAnswer"));
     let mut applied = old.clone();
     applied.apply_json_update(&update).unwrap();
     assert_eq!(applied.work, new.work);
@@ -4440,14 +4454,8 @@ mod tests {
     use work::*;
     let old = work_item();
     let mut new = old.clone();
-    new.work.as_mut().unwrap().run = Some(WorkRun {
-      status: WorkStatus::Queued,
-      result: None,
-      error: None,
-      ran_at: None,
-      ran_with: None,
-      recipe: None,
-    });
+    new.work.as_mut().unwrap().run =
+      Some(WorkRun { status: WorkStatus::Queued, error: None, ran_at: None, ran_with: None, recipe: None });
     assert_ne!(old.hash(), new.hash());
   }
 

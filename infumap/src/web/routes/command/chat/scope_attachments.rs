@@ -59,7 +59,7 @@ pub(super) async fn draft_item_attachment(
 
 /// The whole text of an item, as a person reading it would want it all: also what a work item's inputs are made of.
 pub(in crate::web::routes::command) struct ItemFullText {
-  /// The item read: a link's target when given a link.
+  /// The item read: a link's target when given a link, and a work item, not its answer, when given one.
   pub item_id: Uid,
   pub title: String,
   pub mime_type: String,
@@ -74,7 +74,7 @@ pub(in crate::web::routes::command) async fn item_full_text(
   access: &Access<'_>,
   item_id: &Uid,
 ) -> Result<ItemFullText, String> {
-  let (item, data_dir, encryption_key) = {
+  let (item, item_id, title, data_dir, encryption_key) = {
     let db = db.lock().await;
     let item = db
       .item
@@ -84,19 +84,22 @@ pub(in crate::web::routes::command) async fn item_full_text(
       .and_then(|item| access.content(&db, item))
       .ok_or("No readable item matches that link or ID.")?;
     let user = db.user.get(&access.user_id.to_owned()).ok_or("Could not read the item.")?;
-    (item.clone(), db.item.data_dir().to_owned(), user.object_encryption_key.clone())
+    let title = container_fragments::item_label(item).replace(char::is_control, " ");
+    // A work item reads as its answer, as a link reads as its target, but stays the item read: it is what was named,
+    // and its answer is replaced by each run. One without an answer, never run or not relevant, has no text.
+    let item_id = item.id.clone();
+    let item = match item.item_type {
+      ItemType::Work => super::super::work_items::work_answer(&db, item).ok_or(format!("{title} has no answer."))?,
+      _ => item,
+    };
+    (item.clone(), item_id, title, db.item.data_dir().to_owned(), user.object_encryption_key.clone())
   };
-  let title = container_fragments::item_label(&item).replace(char::is_control, " ");
   let unreadable = || format!("Could not read the text of {title}.");
   let no_text = || format!("{title} has no readable text to attach.");
   let mime_type = item.mime_type.as_deref().unwrap_or("");
   let (text, mime_type) = match item.item_type {
     ItemType::Note => (container_fragments::note_text(&item), "text/markdown"),
-    // A work item is its result. One without, never run or not relevant, has no text.
-    ItemType::Work => match container_fragments::work_result_markdown(&item) {
-      Some(text) => (text, "text/markdown"),
-      None => return Err(format!("{title} has no result.")),
-    },
+    ItemType::Rating => (format!("rating {}", item.rating.unwrap_or(0)), "text/markdown"),
     ItemType::Page | ItemType::Table | ItemType::Composite => {
       let listing = container_attachment_text(db, access, &item.id).await.map_err(|_| unreadable())?;
       // A document page or composite is its Markdown, with its tables written out, so it is not a listing.
@@ -152,7 +155,7 @@ pub(in crate::web::routes::command) async fn item_full_text(
   if text.trim().is_empty() || text.contains('\0') {
     return Err(no_text());
   }
-  Ok(ItemFullText { item_id: item.id.clone(), title, mime_type: mime_type.to_owned(), text })
+  Ok(ItemFullText { item_id, title, mime_type: mime_type.to_owned(), text })
 }
 
 /// Attachments for the items in `item_ids` that are still readable, in order.

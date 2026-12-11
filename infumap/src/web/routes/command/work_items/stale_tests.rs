@@ -16,7 +16,7 @@
 
 //! Staleness, from runs recorded as the runner records them.
 
-use infusdk::item::work::{WorkFields, WorkRead, WorkResult, WorkRun, WorkStatus};
+use infusdk::item::work::{WorkFields, WorkRead, WorkRun, WorkStatus};
 use infusdk::item::{Item, RelationshipToParent, TableColumn, TableFlags};
 use infusdk::util::geometry::{GRID_SIZE, Vector};
 use infusdk::util::uid::new_uid;
@@ -25,6 +25,7 @@ use infusdk::web::WebApiJsonSerializable;
 use super::super::item_to_api_json_map_with_capabilities;
 use super::super::scope::test_db::TestDb;
 use super::stale::{ran_with, recipe_stamp};
+use super::test_answers::give_note;
 use super::*;
 
 async fn work(t: &mut TestDb, parent_id: &Uid, relationship: RelationshipToParent, fields: WorkFields) -> Uid {
@@ -36,8 +37,12 @@ fn asks(text: &str, inputs: Vec<WorkInput>) -> WorkFields {
   WorkFields { instruction: Some(text.to_owned()), inputs: Some(inputs), ..WorkFields::default() }
 }
 
-/// Gives the work item an answer, recording what it read as a run would.
+/// Gives the work item a note answer in place of any it had, recording what it read as a run would.
 async fn answer(db: &mut Db, id: &Uid, text: &str) {
+  if let Some(old) = work_answer(db, db.item.get(id).unwrap()).map(|answer| answer.id.clone()) {
+    db.item.remove(&old).await.unwrap();
+  }
+  give_note(db, id, text).await;
   let mut item = db.item.get(id).unwrap().clone();
   let recipe = effective_recipe(db, &item);
   let access = Access { user_id: &item.owner_id, scope: None, granted: None };
@@ -45,7 +50,6 @@ async fn answer(db: &mut Db, id: &Uid, text: &str) {
   let read = ran_with(db, &access, id, &resolve_references(db, &access, &item, &inputs));
   item.work.as_mut().unwrap().run = Some(WorkRun {
     status: WorkStatus::Done,
-    result: Some(WorkResult::Text(text.to_owned())),
     error: None,
     ran_at: Some(1),
     ran_with: Some(read),
@@ -183,6 +187,10 @@ async fn a_work_item_read_as_an_input_counts_with_its_answer() {
   assert!(!stale(&t.db, &summary));
   answer(&mut t.db, &question, "another answer").await;
   assert!(stale(&t.db, &summary));
+  answer(&mut t.db, &summary, "summary").await;
+  // A re-run that gives the same answer makes new items, with new ids, and changes nothing that reads it.
+  answer(&mut t.db, &question, "another answer").await;
+  assert!(!stale(&t.db, &summary));
 }
 
 #[tokio::test]
@@ -205,7 +213,6 @@ async fn a_run_recorded_before_stamps_is_stale_only_once_something_it_read_is_go
   let mut fields = asks("Summarize.", vec![WorkInput::Item(note.clone())]);
   fields.run = Some(WorkRun {
     status: WorkStatus::Done,
-    result: Some(WorkResult::Text("Growth.".to_owned())),
     error: None,
     ran_at: Some(1),
     ran_with: Some(vec![WorkRead { id: note.clone(), stamp: None }]),
@@ -218,7 +225,7 @@ async fn a_run_recorded_before_stamps_is_stale_only_once_something_it_read_is_go
   assert!(stale(&t.db, &summary));
 
   // As such a run was stored.
-  let old = serde_json::json!({ "status": "done", "result": "x", "ranWith": [{ "id": note, "lastModifiedDate": 3 }] });
+  let old = serde_json::json!({ "status": "done", "ranWith": [{ "id": note, "lastModifiedDate": 3 }] });
   let run: WorkRun = serde_json::from_value(old).unwrap();
   assert_eq!(run.ran_with, Some(vec![WorkRead { id: note, stamp: None }]));
 }

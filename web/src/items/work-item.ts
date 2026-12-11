@@ -17,7 +17,8 @@
 */
 
 /**
- * A work item: a stored, re-runnable model request with one result, shown as that result. Its recipe fields are its
+ * A work item: a stored, re-runnable model request with one answer, an item it holds as its only child. Its recipe
+ * fields are its
  * own only: an unset one is inherited from its archetype, which only the server reads (the `work-item-info` command).
  * The run fields (`workRun`) are written only by the server, and never sent back.
  */
@@ -45,10 +46,13 @@ import { EMPTY_UID, newUid, Uid } from '../util/uid';
 import { itemState } from '../store/ItemState';
 
 
-export type WorkShapeKind = "text" | "list";
+/** The item type a work item's answer is. */
+export type WorkAnswerType = "note" | "composite" | "table" | "rating";
 
-export interface WorkShape {
-  kind: WorkShapeKind,
+export interface WorkAnswer {
+  type: WorkAnswerType,
+  /** A table answer's column names, first column first. Unset, the model names them. */
+  columns?: Array<string>,
   allowIrrelevant?: boolean,
 }
 
@@ -61,12 +65,9 @@ export interface WorkModel {
 
 export type WorkStatus = "queued" | "running" | "done" | "irrelevant" | "failed";
 
-export type WorkResult = string | Array<string>;
-
+/** The answer itself is the work item's child item, kept while a re-run is queued or running, and after it fails. */
 export interface WorkRun {
   status: WorkStatus,
-  /** The answer shown: kept while a re-run is queued or running, and after it fails. */
-  result?: WorkResult,
   error?: string,
   ranAt?: number,
   /** The inputs read, each with a stamp of how it read then. */
@@ -77,7 +78,7 @@ export interface WorkRun {
 
 export interface WorkItem extends WorkMeasurable, XSizableItem, TitledItem {
   archetypeId: Uid | null,
-  workShape: WorkShape | null,
+  workAnswer: WorkAnswer | null,
   /** Input references, edited in the work item dialog; kept as the server sends them. */
   workInputs: Array<object> | null,
   workModel: WorkModel | null,
@@ -97,12 +98,11 @@ export interface WorkMeasurable extends ItemTypeMixin, PositionalMixin, XSizable
 }
 
 
-/** What a work item shows: its result, or, dimmed, what it would do. */
+/**
+ * What a work item shows, dimmed, until its answer is drawn in its place: what it would do. An answer is an item of its
+ * own, the work item's child, which this doesn't draw.
+ */
 export function workItemText(work: WorkMeasurable): { text: string, dimmed: boolean } {
-  const result = work.workRun?.result;
-  if (result != null) {
-    return { text: Array.isArray(result) ? result.map(entry => "• " + entry).join("\n") : result, dimmed: false };
-  }
   if (work.workRun?.status == "irrelevant") { return { text: "Not relevant", dimmed: true }; }
   return { text: work.instruction?.trim() || work.title.trim() || inheritedDescription(work) || "Work item", dimmed: true };
 }
@@ -159,12 +159,6 @@ export function workItemIsPending(work: WorkMeasurable): boolean {
   return status == "queued" || status == "running";
 }
 
-/** The text it sorts by, as on the server: its result, a list by its first entry. */
-export function workItemSortText(work: WorkMeasurable): string {
-  const result = work.workRun?.result;
-  if (result == null) { return ""; }
-  return Array.isArray(result) ? (result[0] ?? "") : result;
-}
 
 
 export const WorkFns = {
@@ -192,7 +186,7 @@ export const WorkFns = {
 
       archetypeId: null,
       instruction: null,
-      workShape: null,
+      workAnswer: null,
       workInputs: null,
       workModel: null,
       workRun: null,
@@ -223,7 +217,7 @@ export const WorkFns = {
 
       archetypeId: o.archetypeId ?? null,
       instruction: o.instruction ?? null,
-      workShape: o.workShape ?? null,
+      workAnswer: o.workAnswer ?? null,
       workInputs: o.workInputs ?? null,
       workModel: o.workModel ?? null,
       workRun: o.workRun ?? null,
@@ -256,7 +250,7 @@ export const WorkFns = {
     };
     if (w.archetypeId != null) { result.archetypeId = w.archetypeId; }
     if (w.instruction != null) { result.instruction = w.instruction; }
-    if (w.workShape != null) { result.workShape = w.workShape; }
+    if (w.workAnswer != null) { result.workAnswer = w.workAnswer; }
     if (w.workInputs != null) { result.workInputs = w.workInputs; }
     if (w.workModel != null) { result.workModel = w.workModel; }
     return result;
@@ -343,7 +337,7 @@ export const WorkFns = {
     return calcGeometryOfAttachmentItemImpl(work, parentBoundsPx, parentInnerSizeBl, index, isSelected, true);
   },
 
-  /** One line: the result's start, or what it would do. The marker is in the first block. */
+  /** One line: what it would do. The marker is in the first block. */
   calcGeometry_ListItem: (_work: WorkMeasurable, blockSizePx: Dimensions, row: number, col: number, widthBl: number, padTop: boolean, _expandable: boolean): ItemGeometry => {
     const scale = blockSizePx.h / LINE_HEIGHT_PX;
     const innerBoundsPx = { x: 0.0, y: 0.0, w: blockSizePx.w * widthBl, h: blockSizePx.h };
@@ -421,7 +415,7 @@ export const WorkFns = {
 
 /**
  * Makes `copy`, a copy of the work item `source`, a new instance of its recipe: it inherits from the source's
- * archetype, or from the source if it has none, with nothing of its own and no result. Pointing at the archetype
+ * archetype, or from the source if it has none, with nothing of its own and no answer. Pointing at the archetype
  * keeps copies of copies from forming long chains. What the source sets itself (an override of the archetype's
  * inputs for its own cell, say) is usually particular to it, so it isn't carried over. The title is cleared too: it
  * names an archetype, and two with one name can't be told apart where they're picked.
@@ -429,7 +423,7 @@ export const WorkFns = {
 export function makeInheritingCopy(copy: WorkItem, source: WorkItem): void {
   copy.archetypeId = source.archetypeId ?? source.id;
   copy.instruction = null;
-  copy.workShape = null;
+  copy.workAnswer = null;
   copy.workInputs = null;
   copy.workModel = null;
   copy.workRun = null;

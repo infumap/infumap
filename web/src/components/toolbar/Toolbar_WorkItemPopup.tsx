@@ -2,7 +2,7 @@
 
 import { Component, For, JSX, Show, createMemo, createResource, createSignal, onCleanup, onMount } from "solid-js";
 import { useStore } from "../../store/StoreProvider";
-import { asWorkItem, WorkItem, WorkModel, WorkShape } from "../../items/work-item";
+import { asWorkItem, WorkAnswer, WorkAnswerType, WorkItem, WorkModel } from "../../items/work-item";
 import { asTableItem, isTable } from "../../items/table-item";
 import { itemState } from "../../store/ItemState";
 import { asTitledItem, isTitledItem } from "../../items/base/titled-item";
@@ -23,7 +23,7 @@ import {
 /** Room kept below the dialog: it scrolls rather than run off the bottom of the window. */
 const BOTTOM_MARGIN_PX = 16;
 
-type RecipeField = "instruction" | "shape" | "inputs" | "model";
+type RecipeField = "instruction" | "answer" | "inputs" | "model";
 
 type InputReference =
   { attached: true } | { parent: true } | { item: Uid } | { children: Uid } | { column: Uid, index: number };
@@ -157,13 +157,13 @@ export const Toolbar_WorkItemPopup: Component = () => {
   const ownValue = (field: RecipeField): unknown => {
     const item = workItem();
     return field == "instruction" ? item.instruction
-      : field == "shape" ? item.workShape
+      : field == "answer" ? item.workAnswer
         : field == "inputs" ? item.workInputs
           : item.workModel;
   };
   const setOwnValue = (item: WorkItem, field: RecipeField, value: any) => {
     if (field == "instruction") { item.instruction = value; }
-    else if (field == "shape") { item.workShape = value; }
+    else if (field == "answer") { item.workAnswer = value; }
     else if (field == "inputs") { item.workInputs = value; }
     else { item.workModel = value; }
   };
@@ -214,7 +214,7 @@ export const Toolbar_WorkItemPopup: Component = () => {
     if (recipe == null) { return; }
     change("work-item-detach", item => {
       item.instruction = item.instruction ?? recipe.instruction?.value ?? null;
-      item.workShape = item.workShape ?? (recipe.shape == null ? null : structuredClone(recipe.shape.value));
+      item.workAnswer = item.workAnswer ?? (recipe.answer == null ? null : structuredClone(recipe.answer.value));
       item.workInputs = item.workInputs ?? (recipe.inputs == null ? null : structuredClone(recipe.inputs.value));
       item.workModel = item.workModel ?? (recipe.model == null ? null : structuredClone(recipe.model.value));
       item.archetypeId = null;
@@ -284,31 +284,76 @@ export const Toolbar_WorkItemPopup: Component = () => {
       </Show>
     </div>;
 
-  // Answer shape --------------------------------------------------------------------------------------------------
+  // Answer ----------------------------------------------------------------------------------------------------------
 
-  // Unset all the way up, a work item answers in text.
-  const shape = (): WorkShape => (ownValue("shape") as WorkShape | null) ?? inheritedValue("shape") ?? { kind: "text" };
-  const setShape = (next: WorkShape) => change("work-item-shape", item => { item.workShape = next; });
-  const shapeSection = () =>
+  const ANSWER_TYPES: Array<[WorkAnswerType, string, string]> = [
+    ["note", "Note", "One paragraph"],
+    ["composite", "Composite", "Notes: headings, paragraphs, bullet points. For a list of things, or anything longer"],
+    ["table", "Table", "Rows, with a cell per column"],
+    ["rating", "Rating", "A whole number from 0 to 5: say in the instruction what the scale means"],
+  ];
+  // Unset all the way up, a work item answers with a note.
+  const answer = (): WorkAnswer =>
+    (ownValue("answer") as WorkAnswer | null) ?? inheritedValue("answer") ?? { type: "note" };
+  const setAnswer = (next: WorkAnswer) => change("work-item-answer", item => { item.workAnswer = next; });
+  const setAnswerType = (type: WorkAnswerType) => {
+    const { columns, ...rest } = answer();
+    setAnswer(type == "table" && columns != null ? { ...rest, type, columns } : { ...rest, type });
+  };
+
+  // Column names, one per line, as names are one line each. None: the model names them.
+  let columnsArea: HTMLTextAreaElement | undefined;
+  let columnsDirty = false;
+  const [columnsError, setColumnsError] = createSignal<string | null>(null);
+  const applyColumns = (reason: string) => {
+    if (!columnsDirty || columnsArea == null) { return; }
+    columnsDirty = false;
+    const names = columnsArea.value.split("\n").map(name => name.trim()).filter(name => name != "");
+    const repeated = names.find((name, index) => names.indexOf(name) != index);
+    if (repeated != null) {
+      setColumnsError(`“${repeated}” is given twice.`);
+      return;
+    }
+    setColumnsError(null);
+    const { columns: _, ...rest } = answer();
+    change(reason, item => { item.workAnswer = names.length == 0 ? rest : { ...rest, columns: names }; });
+  };
+  onCleanup(() => applyColumns("work-item-columns-close"));
+
+  const answerLabel = (value: WorkAnswer): string => {
+    const name = ANSWER_TYPES.find(([type]) => type == value.type)?.[1] ?? value.type;
+    const columns = value.columns == null ? "" : ` (${value.columns.join(", ")})`;
+    return name + columns + (value.allowIrrelevant ? ", or “not relevant”" : "");
+  };
+
+  const answerSection = () =>
     <div class={SECTION_CLASS}>
-      {heading("shape", "Answer")}
-      <Show when={inheritedFrom("shape") == null} fallback={
-        <div class={READ_ONLY_CLASS}>
-          {shape().kind == "list" ? "A list" : "Text"}{shape().allowIrrelevant ? ", or “not relevant”" : ""}
-        </div>
-      }>
-        <div class="flex items-center gap-2">
-          <button type="button" class={dialogButtonClass(shape().kind == "text")}
-            onClick={() => setShape({ ...shape(), kind: "text" })}>Text</button>
-          <button type="button" class={dialogButtonClass(shape().kind == "list")}
-            onClick={() => setShape({ ...shape(), kind: "list" })}>List</button>
+      {heading("answer", "Answer")}
+      <Show when={inheritedFrom("answer") == null} fallback={<div class={READ_ONLY_CLASS}>{answerLabel(answer())}</div>}>
+        <div class="flex flex-wrap items-center gap-2">
+          <For each={ANSWER_TYPES}>{([type, label, title]) =>
+            <button type="button" class={dialogButtonClass(answer().type == type)} title={title}
+              onClick={() => setAnswerType(type)}>{label}</button>
+          }</For>
           <label class={`ml-2 flex items-center gap-[6px] ${DIALOG_LABEL_CLASS}`}
             title="The model may say the question doesn't apply to these inputs, instead of answering">
-            <input type="checkbox" class="accent-neutral-700" checked={shape().allowIrrelevant == true}
-              onChange={ev => setShape({ ...shape(), allowIrrelevant: ev.currentTarget.checked })} />
+            <input type="checkbox" class="accent-neutral-700" checked={answer().allowIrrelevant == true}
+              onChange={ev => setAnswer({ ...answer(), allowIrrelevant: ev.currentTarget.checked })} />
             May answer “not relevant”
           </label>
         </div>
+        <Show when={answer().type == "table"}>
+          <div class={`mt-[8px] mb-[4px] ${DIALOG_LABEL_CLASS}`}>Columns</div>
+          <textarea ref={columnsArea} rows={3}
+            class={`w-full h-auto py-[4px] resize-y leading-[18px] ${DIALOG_INPUT_CLASS}`}
+            placeholder="One name per line, first column first. Leave empty to let the model name them."
+            value={(answer().columns ?? []).join("\n")}
+            onInput={() => { columnsDirty = true; }}
+            onChange={() => applyColumns("work-item-columns")} />
+          <Show when={columnsError()}>{message =>
+            <div class="mt-[4px] text-[11px] leading-[16px] text-red-700">{message()}</div>
+          }</Show>
+        </Show>
       </Show>
     </div>;
 
@@ -531,7 +576,7 @@ export const Toolbar_WorkItemPopup: Component = () => {
       {nameInput()}
       {archetypeSection()}
       {instructionSection()}
-      {shapeSection()}
+      {answerSection()}
       {inputsSection()}
       {modelSection()}
     </div>

@@ -17,8 +17,6 @@
 //! Work items: stored, re-runnable model requests, each with one result. This module resolves what a work item is (its
 //! recipe, read up its archetype chain) and what it reads (its inputs).
 
-// Not used by the runner yet: runs still give answers as fields.
-#[cfg_attr(not(test), allow(dead_code))]
 mod answer;
 mod detach;
 mod fill;
@@ -29,7 +27,7 @@ mod stale;
 
 use std::sync::Arc;
 
-use infusdk::item::work::{WorkInput, WorkModel, WorkShape};
+use infusdk::item::work::{WorkAnswer, WorkInput, WorkModel};
 use infusdk::item::{Item, ItemType, is_container_item_type};
 use infusdk::util::infu::InfuResult;
 use infusdk::util::uid::{Uid, is_uid};
@@ -50,6 +48,60 @@ pub(super) use runner::runner;
 use runner::{WorkRunner, input_token_budget};
 pub(crate) use runner::{start_work_item_runner, work_item_settings};
 pub(super) use stale::{StalenessWatch, is_stale};
+
+/// A work item's answer: its one child. None until a run gives one, and after a run finds nothing relevant.
+pub(super) fn work_answer<'a>(db: &'a Db, work_item: &Item) -> Option<&'a Item> {
+  if work_item.item_type != ItemType::Work {
+    return None;
+  }
+  db.item.get_children(&work_item.id).ok()?.into_iter().next()
+}
+
+/// The work item whose answer `item` is, or is in. Answers are read-only: only a run or Detach changes one, or anything
+/// in it. Decided by where the item is, not what it is, so every kind of answer, and every way to change one, is
+/// covered by this one check.
+pub(super) fn answer_holder<'a>(db: &'a Db, item: &Item) -> Option<&'a Item> {
+  let mut parent_id = item.parent_id.as_ref()?;
+  // Bounded, as a guard against a cycle the database shouldn't have.
+  for _ in 0..1000 {
+    let parent = db.item.get(parent_id).ok()?;
+    if parent.item_type == ItemType::Work {
+      return Some(parent);
+    }
+    parent_id = parent.parent_id.as_ref()?;
+  }
+  None
+}
+
+/// Why an item can't be changed by the user or a chat, if it is in a work item's answer.
+pub(super) fn answer_refusal(db: &Db, item: &Item) -> Option<String> {
+  answer_holder(db, item).map(|_| ANSWER_READ_ONLY.to_owned())
+}
+
+/// Why an add (no `old`) or an update can't be made, if it would change a work item's answer: anything in one,
+/// anything moved into one, or a link pointed inside one. A re-run replaces what is in an answer with new items, so
+/// such a link would soon point at nothing; a link to the answer itself is fine, since a re-run keeps its id.
+pub(super) fn answer_change_refusal(db: &Db, old: Option<&Item>, new: &Item) -> Option<String> {
+  if let Some(refusal) = old.and_then(|old| answer_refusal(db, old)).or_else(|| answer_refusal(db, new)) {
+    return Some(refusal);
+  }
+  if old.is_some_and(|old| old.link_to == new.link_to) {
+    return None;
+  }
+  let target = db.item.get(new.link_to.as_ref()?).ok()?;
+  inside_answer(db, target).then(|| LINK_INTO_ANSWER.to_owned())
+}
+
+/// Whether `item` is inside a work item's answer, below the answer's own item: where no link may point.
+pub(super) fn inside_answer(db: &Db, item: &Item) -> bool {
+  answer_holder(db, item).is_some_and(|holder| item.parent_id.as_ref() != Some(&holder.id))
+}
+
+pub(super) const ANSWER_READ_ONLY: &str =
+  "This is a work item's answer, which only a run changes: rerun it, or replace the work item with its answer.";
+
+pub(super) const LINK_INTO_ANSWER: &str = "This is inside a work item's answer, which a re-run replaces: link to the work item, \
+  or to its answer as a whole.";
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -73,7 +125,7 @@ fn sourced_json<T: Clone + Serialize>(sourced: &Option<Sourced<T>>) -> Option<So
 #[serde(rename_all = "camelCase")]
 struct RecipeJson {
   instruction: Option<SourcedJson<String>>,
-  shape: Option<SourcedJson<WorkShape>>,
+  answer: Option<SourcedJson<WorkAnswer>>,
   inputs: Option<SourcedJson<Vec<Value>>>,
   model: Option<SourcedJson<WorkModel>>,
 }
@@ -180,7 +232,7 @@ pub(super) async fn handle_work_item_info(
   let response = WorkItemInfoResponse {
     recipe: RecipeJson {
       instruction: sourced_json(&recipe.instruction),
-      shape: sourced_json(&recipe.shape),
+      answer: sourced_json(&recipe.answer),
       inputs: recipe.inputs.as_ref().map(|inputs| SourcedJson {
         value: inputs.value.iter().map(WorkInput::to_json).collect(),
         from: inputs.from.clone(),
@@ -384,5 +436,7 @@ mod fill_tests;
 mod run_tests;
 #[cfg(test)]
 mod stale_tests;
+#[cfg(test)]
+pub(super) mod test_answers;
 #[cfg(test)]
 mod tests;

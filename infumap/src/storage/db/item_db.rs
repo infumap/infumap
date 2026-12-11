@@ -18,8 +18,8 @@ use infusdk::db::kv_store::JsonLogSerializable;
 use infusdk::db::kv_store::KVStore;
 use infusdk::db::kv_store::LogReplayObserver;
 use infusdk::item::TableColumn;
+use infusdk::item::holds_children_item_type;
 use infusdk::item::is_attachments_item_type;
-use infusdk::item::is_container_item_type;
 use infusdk::item::is_positionable_type;
 use infusdk::item::{Item, ItemType, RelationshipToParent};
 use infusdk::util::geometry::GRID_SIZE;
@@ -42,7 +42,7 @@ use crate::util::mime::{mime_type_from_title_extension, normalized_mime_type};
 
 use super::user::User;
 
-pub const CURRENT_ITEM_LOG_VERSION: i64 = 42;
+pub const CURRENT_ITEM_LOG_VERSION: i64 = 43;
 
 /// Replay a staged log without adding its items to the live database's indexes.
 pub(crate) async fn validate_item_log(path: &str) -> InfuResult<()> {
@@ -485,7 +485,7 @@ async fn write_compacted_items(
   // Preserve the loaded versions, including records for deleted containers. Live containers without
   // a recorded version need an explicit zero so entry replay cannot invent new versions after compaction.
   let mut expected_versions = container_versions.clone();
-  for (_, item) in store.get_iter().filter(|(_, item)| is_container_item_type(item.item_type)) {
+  for (_, item) in store.get_iter().filter(|(_, item)| holds_children_item_type(item.item_type)) {
     expected_versions.entry(item.id.clone()).or_insert(0);
   }
   let mut version_ids: Vec<&Uid> = expected_versions.keys().collect();
@@ -930,7 +930,9 @@ impl ItemDb {
     ))?;
     match item.relationship_to_parent {
       RelationshipToParent::Child => {
-        if !is_container_item_type(parent_item.item_type) {
+        // A work item holds its answer. That nothing else goes in it is for the command handlers to check: the
+        // runner and Detach write here directly.
+        if !holds_children_item_type(parent_item.item_type) {
           return Err(format!("Request was made to update the parent of item '{}' to '{}' (relationship to parent 'child'), but it is not a container item.", item.id, parent_id).into());
         }
       }
@@ -988,9 +990,11 @@ impl ItemDb {
         | (ItemType::Table, ItemType::Page)
         | (ItemType::Page, ItemType::Composite)
         | (ItemType::Composite, ItemType::Page)
-        // A work item replaced by its answer (detach result).
+        // A work item replaced by its answer (Detach), which takes its place and id.
         | (ItemType::Work, ItemType::Note)
         | (ItemType::Work, ItemType::Composite)
+        | (ItemType::Work, ItemType::Table)
+        | (ItemType::Work, ItemType::Rating)
     ) || old_item.owner_id != item.owner_id
       || old_item.parent_id != item.parent_id
       || old_item.relationship_to_parent != item.relationship_to_parent
@@ -2873,6 +2877,42 @@ pub fn migrate_record_v41_to_v42(kvs: &Map<String, Value>) -> InfuResult<Map<Str
   }
 }
 
+/// Work items' answers became items of their own: `workShape` ("text" or "list") became `workAnswer`, an item type
+/// ("note" or "composite"), and `workRun` lost its `result`. A run kept without its answer would claim one that isn't
+/// there, so runs are dropped, and work items show as never run until they run again.
+pub fn migrate_record_v42_to_v43(kvs: &Map<String, Value>) -> InfuResult<Map<String, Value>> {
+  match json::get_string_field(kvs, "__recordType")?.ok_or("'__recordType' field is missing from log record.")?.as_str()
+  {
+    "descriptor" => migrate_descriptor(kvs, 42),
+
+    "entry" | "replace" | "update" => {
+      let mut result = kvs.clone();
+      result.remove("workRun");
+      if let Some(shape) = result.remove("workShape") {
+        let answer = match shape {
+          Value::Null => Value::Null,
+          Value::Object(shape) => {
+            let answer_type = match shape.get("kind").and_then(Value::as_str) {
+              Some("text") => "note",
+              Some("list") => "composite",
+              other => return Err(format!("Unexpected work shape kind {:?}.", other).into()),
+            };
+            let allow_irrelevant = shape.get("allowIrrelevant").and_then(Value::as_bool).unwrap_or(false);
+            serde_json::json!({ "type": answer_type, "allowIrrelevant": allow_irrelevant })
+          }
+          other => return Err(format!("Unexpected work shape {}.", other).into()),
+        };
+        result.insert(String::from("workAnswer"), answer);
+      }
+      Ok(result)
+    }
+
+    "delete" | "containerVersion" => Ok(kvs.clone()),
+
+    unexpected_record_type => Err(format!("Unknown log record type '{}'.", unexpected_record_type).into()),
+  }
+}
+
 fn is_legacy_text_file_entry(kvs: &Map<String, Value>) -> InfuResult<bool> {
   let item_type = json::get_string_field(kvs, "itemType")?.ok_or("Entry record does not have 'itemType' field.")?;
   if item_type != "file" {
@@ -2950,6 +2990,30 @@ mod tests {
     retitled.insert(String::from("__recordType"), Value::String(String::from("update")));
     retitled.insert(String::from("title"), Value::String(String::from("x")));
     assert!(!migrate_record_v40_to_v41(&retitled).unwrap().contains_key("orderChildrenBy"));
+  }
+
+  #[test]
+  fn v42_to_v43_turns_work_shapes_into_answer_types_and_drops_runs() {
+    let migrated = |record: Value| migrate_record_v42_to_v43(record.as_object().unwrap()).unwrap();
+    let entry = migrated(serde_json::json!({
+      "__recordType": "entry", "itemType": "work", "instruction": "List them.",
+      "workShape": { "kind": "list", "allowIrrelevant": true },
+      "workRun": { "status": "done", "result": ["a"], "ranAt": 5 }
+    }));
+    assert_eq!(entry["workAnswer"], serde_json::json!({ "type": "composite", "allowIrrelevant": true }));
+    assert!(!entry.contains_key("workShape") && !entry.contains_key("workRun"));
+    assert_eq!(entry["instruction"], serde_json::json!("List them."));
+
+    let update = migrated(serde_json::json!({ "__recordType": "update", "workShape": { "kind": "text" } }));
+    assert_eq!(update["workAnswer"], serde_json::json!({ "type": "note", "allowIrrelevant": false }));
+    let cleared = migrated(serde_json::json!({ "__recordType": "update", "workShape": null, "workRun": null }));
+    assert_eq!(cleared["workAnswer"], Value::Null);
+    assert!(!cleared.contains_key("workRun"));
+
+    let retitled = serde_json::json!({ "__recordType": "update", "title": "x" });
+    assert_eq!(migrate_record_v42_to_v43(retitled.as_object().unwrap()).unwrap(), *retitled.as_object().unwrap());
+    let odd = serde_json::json!({ "__recordType": "update", "workShape": { "kind": "table" } });
+    assert!(migrate_record_v42_to_v43(odd.as_object().unwrap()).is_err());
   }
 
   #[test]

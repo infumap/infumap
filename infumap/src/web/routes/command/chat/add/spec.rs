@@ -20,7 +20,7 @@
 //!
 //! The fields themselves are read as `fields` reads them, which `infumap_update` shares.
 
-use infusdk::item::work::{WorkInput, WorkShape, WorkShapeKind};
+use infusdk::item::work::{WorkAnswer, WorkAnswerType, WorkInput};
 use infusdk::item::{ArrangeAlgorithm, ItemType, NoteFlags, PinnedTo, RatingType};
 use infusdk::util::uid::{Uid, new_uid};
 use serde_json::Value;
@@ -185,7 +185,7 @@ pub struct WorkSpec {
   pub title: Option<String>,
   pub archetype: Option<Uid>,
   pub instruction: Option<String>,
-  pub shape: Option<WorkShape>,
+  pub answer: Option<WorkAnswer>,
   pub inputs: Option<Vec<WorkInput>>,
 }
 
@@ -401,7 +401,12 @@ const TYPES: &[(&str, &str)] = &[
   ("work", "a work item"),
 ];
 
-const ANSWERS: &[(&str, WorkShapeKind)] = &[("text", WorkShapeKind::Text), ("list", WorkShapeKind::List)];
+const ANSWERS: &[(&str, WorkAnswerType)] = &[
+  ("note", WorkAnswerType::Note),
+  ("composite", WorkAnswerType::Composite),
+  ("table", WorkAnswerType::Table),
+  ("rating", WorkAnswerType::Rating),
+];
 
 const PINS: &[(&str, Option<PinnedTo>)] =
   &[("top", Some(PinnedTo::Top)), ("bottom", Some(PinnedTo::Bottom)), ("none", None)];
@@ -787,7 +792,7 @@ impl Reader {
     }))
   }
 
-  /// A work item: an instruction, or an archetype to take one from, and optionally the shape of its answer and what it
+  /// A work item: an instruction, or an archetype to take one from, and optionally what its answer is and what it
   /// reads. Where its relative inputs ("attached", "parent") point is checked once its place is known.
   fn work(&mut self, fields: &mut Fields) -> Option<SpecKind> {
     let title = if fields.has("title") { title(fields, self) } else { None };
@@ -802,12 +807,39 @@ impl Reader {
         "A work item needs \"instruction\", or \"archetype\": the link of a work item whose recipe it uses.",
       );
     }
-    let answer = fields.choice("answer", ANSWERS, false, self);
+    let answer_type = fields.choice("answer", ANSWERS, false, self);
+    let columns = match fields.array("columns", false, self) {
+      None => None,
+      Some(values) => {
+        let path = fields.path("columns");
+        let names = values
+          .iter()
+          .enumerate()
+          .map(|(index, value)| match value {
+            Value::String(name) => Some(name.clone()),
+            other => {
+              self.problem(&format!("{path}[{index}]"), format!("A column's name is text, not {}.", describe(other)));
+              None
+            }
+          })
+          .collect::<Vec<_>>();
+        names.into_iter().collect::<Option<Vec<_>>>()
+      }
+    };
     let allow_irrelevant = fields.boolean("allowNotRelevant", self);
-    if allow_irrelevant.is_some() && !fields.has("answer") {
-      self.problem(&fields.path("allowNotRelevant"), "\"allowNotRelevant\" goes with \"answer\": give that too.");
+    for name in ["columns", "allowNotRelevant"] {
+      if fields.has(name) && !fields.has("answer") {
+        self.problem(&fields.path(name), format!("\"{name}\" goes with \"answer\": give that too."));
+      }
     }
-    let shape = answer.map(|kind| WorkShape { kind, allow_irrelevant: allow_irrelevant.unwrap_or(false) });
+    let answer = answer_type.map(|answer_type| WorkAnswer {
+      answer_type,
+      columns,
+      allow_irrelevant: allow_irrelevant.unwrap_or(false),
+    });
+    if let Some(Err(message)) = answer.as_ref().map(WorkAnswer::validate) {
+      self.problem(&fields.path("columns"), message);
+    }
     let inputs = match fields.array("inputs", false, self) {
       None => None,
       Some(values) => {
@@ -824,7 +856,7 @@ impl Reader {
       title,
       archetype,
       instruction: instruction.map(|text| text.trim().to_owned()),
-      shape,
+      answer,
       inputs,
     }))
   }

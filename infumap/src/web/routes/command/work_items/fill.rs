@@ -140,6 +140,13 @@ fn plan(db: &Db, user_id: &Uid, source: &Item, target: &Target) -> InfuResult<Pl
     item.owner_id = user_id.clone();
     item
   };
+  let into = match target {
+    Target::Column { table, .. } => table,
+    Target::Container(container) => container,
+  };
+  if let Some(refusal) = super::answer_refusal(db, into) {
+    return Err(refusal.into());
+  }
   let access = Access { user_id, scope: None, granted: None };
   let mut result = Plan { items: Vec::new(), replaced: Vec::new(), added: 0, skipped: 0 };
   match target {

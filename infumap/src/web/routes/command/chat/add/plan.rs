@@ -999,7 +999,7 @@ impl<'a> Planner<'a, '_> {
     ok.then(|| WorkFields {
       archetype_id,
       instruction: work.instruction.clone(),
-      shape: work.shape.clone(),
+      answer: work.answer.clone(),
       inputs: work.inputs.as_ref().map(|_| inputs),
       model: None,
       run: None,
@@ -1154,9 +1154,14 @@ impl<'a> Build for Planner<'a, '_> {
     let ordering = at.ordering.clone();
     let item = match &spec.kind {
       SpecKind::Link { target } => {
-        let Some((_, target)) = self.resolve(target, &format!("{}.target", spec.path), false) else {
+        let path = format!("{}.target", spec.path);
+        let Some((_, target)) = self.resolve(target, &path, false) else {
           return None;
         };
+        if super::super::super::work_items::inside_answer(self.db, target) {
+          self.invalid(&path, super::super::super::work_items::LINK_INTO_ANSWER);
+          return None;
+        }
         Item::new_link(
           parent_id,
           ordering,

@@ -23,9 +23,10 @@ use hyper::{Request, Response};
 use infusdk::item::{
   ArrangeAlgorithm, CompositeFlags, Item, ItemType, NoteFlags, PAGE_DISABLE_LINE_ITEM_EXPAND_FLAG,
   PAGE_HIDE_DOCUMENT_TITLE_FLAG, PAGE_TABLE_FLAG_PAIRS, PermissionFlags, PinnedTo, RelationshipToParent,
-  SavedPageSettings, SavedTableSettings, TableColumn, embedded_table_size_from_page, is_attachments_item_type,
-  is_composite_item, is_container_item_type, is_data_item_type, is_flags_item_type, is_image_item, is_link_item,
-  is_page_item, is_permission_flags_item_type, is_positionable_type, is_table_item, page_width_from_table,
+  SavedPageSettings, SavedTableSettings, TableColumn, embedded_table_size_from_page, holds_children_item_type,
+  is_attachments_item_type, is_composite_item, is_container_item_type, is_data_item_type, is_flags_item_type,
+  is_image_item, is_link_item, is_page_item, is_permission_flags_item_type, is_positionable_type, is_table_item,
+  page_width_from_table,
 };
 use infusdk::util::geometry::{Dimensions, GRID_SIZE, Vector};
 use infusdk::util::infu::InfuResult;
@@ -1163,7 +1164,8 @@ async fn handle_sync_containers(
 
   for subscription in db_subscriptions {
     let item = get_item_authorized(db, &subscription.id, &session_user_id_maybe)?.clone();
-    if !is_container_item_type(item.item_type) {
+    // A work item is synced as a container of its answer.
+    if !holds_children_item_type(item.item_type) {
       return Err(format!("Item '{}' is not a container and cannot be synced.", subscription.id).into());
     }
 
@@ -1379,7 +1381,7 @@ async fn handle_get_items(
   if matches!(
     mode,
     GetItemsMode::ChildrenAndTheirAttachmentsOnly | GetItemsMode::ItemAttachmentsChildrenAndTheirAttachments
-  ) && is_container_item_type(item.item_type)
+  ) && holds_children_item_type(item.item_type)
   {
     db.container_sync.mark_client_access(&item.owner_id, &item_id);
   }

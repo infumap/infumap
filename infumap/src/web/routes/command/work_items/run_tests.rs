@@ -19,7 +19,7 @@
 use std::sync::Mutex;
 use std::time::Duration;
 
-use infusdk::item::work::{WorkFields, WorkModel, WorkResult, WorkRun, WorkShape, WorkShapeKind, WorkStatus};
+use infusdk::item::work::{WorkAnswer, WorkAnswerType, WorkFields, WorkModel, WorkRun, WorkStatus};
 use infusdk::item::{Item, RelationshipToParent};
 use infusdk::util::geometry::{GRID_SIZE, Vector};
 use infusdk::util::uid::new_uid;
@@ -28,6 +28,7 @@ use serde_json::json;
 use super::super::chat::test_model_server::{FakeReply, fake_model_server_with};
 use super::super::scope::test_db::{TempDir, TestDb};
 use super::runner::last_run_log_path;
+use super::test_answers::{answer_text, give_answer, give_note};
 use super::*;
 
 struct Fixture {
@@ -67,21 +68,18 @@ fn model() -> Option<WorkModel> {
   Some(WorkModel { backend: "test".to_owned(), model: "default".to_owned(), reasoning_effort: None })
 }
 
-fn recipe(instruction: &str, kind: WorkShapeKind, inputs: Vec<WorkInput>) -> WorkFields {
+fn recipe(instruction: &str, answer_type: WorkAnswerType, inputs: Vec<WorkInput>) -> WorkFields {
   WorkFields {
     instruction: Some(instruction.to_owned()),
-    shape: Some(WorkShape { kind, allow_irrelevant: false }),
+    answer: Some(WorkAnswer { answer_type, ..WorkAnswer::default() }),
     inputs: Some(inputs),
     model: model(),
     ..WorkFields::default()
   }
 }
 
-fn with_run(fields: WorkFields, status: WorkStatus, result: Option<WorkResult>) -> WorkFields {
-  WorkFields {
-    run: Some(WorkRun { status, result, error: None, ran_at: Some(1), ran_with: None, recipe: None }),
-    ..fields
-  }
+fn with_run(fields: WorkFields, status: WorkStatus) -> WorkFields {
+  WorkFields { run: Some(WorkRun { status, error: None, ran_at: Some(1), ran_with: None, recipe: None }), ..fields }
 }
 
 async fn work(t: &mut TestDb, parent_id: &Uid, relationship: RelationshipToParent, fields: WorkFields) -> Uid {
@@ -109,6 +107,15 @@ impl Fixture {
 
   async fn work_run(&self, id: &Uid) -> WorkRun {
     self.db.lock().await.item.get(id).unwrap().work.clone().unwrap().run.unwrap()
+  }
+
+  async fn answer(&self, id: &Uid) -> Option<String> {
+    answer_text(&*self.db.lock().await, id)
+  }
+
+  async fn answer_id(&self, id: &Uid) -> Option<Uid> {
+    let db = self.db.lock().await;
+    work_answer(&db, db.item.get(id).unwrap()).map(|answer| answer.id.clone())
   }
 
   /// Waits until nothing is queued or running.
@@ -143,10 +150,11 @@ fn answer(arguments: Value) -> impl Fn(&Value, usize) -> FakeReply + Send + Sync
 
 #[tokio::test]
 async fn a_queued_work_item_runs_and_records_its_answer() {
-  let (f, (filing, cell)) = fixture("", answer(json!({ "answer": ["Why?", "How much?"] })), async |t| {
+  let notes = json!({ "notes": [{ "text": "Why?", "style": "bullet" }, { "text": "How much?", "style": "bullet" }] });
+  let (f, (filing, cell)) = fixture("", answer(notes), async |t| {
     let home = t.home_id.clone();
     let filing = t.note(&home, "Revenue grew 12%.", RelationshipToParent::Child).await;
-    let fields = recipe("Ask questions about the filing.", WorkShapeKind::List, vec![WorkInput::Attached]);
+    let fields = recipe("Ask questions about the filing.", WorkAnswerType::Composite, vec![WorkInput::Attached]);
     let cell = work(t, &filing, RelationshipToParent::Attachment, fields).await;
     (filing, cell)
   })
@@ -157,7 +165,7 @@ async fn a_queued_work_item_runs_and_records_its_answer() {
 
   let run = f.work_run(&cell).await;
   assert_eq!(run.status, WorkStatus::Done, "{:?}", run.error);
-  assert_eq!(run.result, Some(WorkResult::List(vec!["Why?".to_owned(), "How much?".to_owned()])));
+  assert_eq!(f.answer(&cell).await.as_deref(), Some("Why?\nHow much?"));
   let ran_with = run.ran_with.unwrap();
   assert_eq!(ran_with.iter().map(|read| &read.id).collect::<Vec<_>>(), vec![&filing]);
   assert!(ran_with[0].stamp.is_some() && run.recipe.is_some());
@@ -171,7 +179,7 @@ async fn a_queued_work_item_runs_and_records_its_answer() {
   assert_eq!(bodies.len(), 1);
   assert_eq!(bodies[0]["tool_choice"], "required");
   assert_eq!(bodies[0]["tools"][0]["function"]["name"], "answer");
-  assert_eq!(bodies[0]["tools"][0]["function"]["parameters"]["properties"]["answer"]["type"], "array");
+  assert_eq!(bodies[0]["tools"][0]["function"]["parameters"]["properties"]["notes"]["type"], "array");
   assert_eq!(bodies[0]["messages"][0]["role"], "system");
   assert!(bodies[0]["messages"][0]["content"].as_str().unwrap().starts_with("Ask questions about the filing."));
   assert!(bodies[0]["messages"][1]["content"].as_str().unwrap().contains("Revenue grew 12%."));
@@ -179,44 +187,136 @@ async fn a_queued_work_item_runs_and_records_its_answer() {
   let log = std::fs::read_to_string(last_run_log_path(&f.data_dir, &f.user_id, &cell).unwrap()).unwrap();
   let log: Value = serde_json::from_str(&log).unwrap();
   assert_eq!(log["outcome"], "done");
-  assert_eq!(log["request"]["tool_choice"], "required");
-  assert!(log["reply"]["tool_calls"].is_array());
+  assert_eq!(log["exchanges"].as_array().unwrap().len(), 1);
+  assert_eq!(log["exchanges"][0]["request"]["tool_choice"], "required");
+  assert!(log["exchanges"][0]["reply"]["tool_calls"].is_array());
 
-  // Run again: it's queued afresh, and the answer shown stays while it waits.
+  // Run again: the answer keeps its id, and what is in it is made afresh.
+  let answer_id = f.answer_id(&cell).await.unwrap();
+  let note_ids =
+    |db: &Db| db.item.get_children(&answer_id).unwrap().iter().map(|note| note.id.clone()).collect::<Vec<_>>();
+  let before = note_ids(&*f.db.lock().await);
   assert_eq!(f.run(json!({ "ids": [cell] })).await, 1);
   f.settle().await;
   assert_eq!(f.bodies().len(), 2);
+  assert_eq!(f.answer_id(&cell).await, Some(answer_id.clone()));
+  let after = note_ids(&*f.db.lock().await);
+  assert_eq!(after.len(), 2);
+  assert!(after.iter().all(|id| !before.contains(id)));
+  {
+    let db = f.db.lock().await;
+    assert!(before.iter().all(|id| db.item.get(id).is_err()));
+  }
+  assert_eq!(f.answer(&cell).await.as_deref(), Some("Why?\nHow much?"));
 }
 
 #[tokio::test]
-async fn plain_text_answers_a_text_shape_and_fails_any_other() {
-  let (f, (text, list)) = fixture(
+async fn plain_text_is_read_where_the_type_allows_and_asked_again_where_not() {
+  let (f, (note, table)) = fixture(
     "",
     |_, _| FakeReply::text("<think>hm</think> It grew."),
     async |t| {
       let home = t.home_id.clone();
       // No model: the account's default, here the first provider's first model.
-      let fields = WorkFields { model: None, ..recipe("Say.", WorkShapeKind::Text, vec![]) };
-      let text = work(t, &home, RelationshipToParent::Child, fields).await;
-      let earlier = Some(WorkResult::List(vec!["earlier".to_owned()]));
-      let fields = with_run(recipe("List.", WorkShapeKind::List, vec![]), WorkStatus::Done, earlier);
-      let list = work(t, &home, RelationshipToParent::Child, fields).await;
-      (text, list)
+      let fields = WorkFields { model: None, ..recipe("Say.", WorkAnswerType::Note, vec![]) };
+      let note = work(t, &home, RelationshipToParent::Child, fields).await;
+      let fields = with_run(recipe("Tabulate.", WorkAnswerType::Table, vec![]), WorkStatus::Done);
+      let table = work(t, &home, RelationshipToParent::Child, fields).await;
+      let earlier = json!({ "columns": ["A"], "rows": [["earlier"]] });
+      give_answer(&mut t.db, &table, WorkAnswerType::Table, earlier).await;
+      (note, table)
     },
   )
   .await;
   f.runner.spawn_loop();
-  assert_eq!(f.run(json!({ "ids": [text, list] })).await, 2);
+  assert_eq!(f.run(json!({ "ids": [note, table] })).await, 2);
   f.settle().await;
 
-  let run = f.work_run(&text).await;
-  assert_eq!((run.status, run.result), (WorkStatus::Done, Some(WorkResult::Text("It grew.".to_owned()))));
-  let run = f.work_run(&list).await;
+  let run = f.work_run(&note).await;
+  assert_eq!(run.status, WorkStatus::Done);
+  assert_eq!(f.answer(&note).await.as_deref(), Some("It grew."));
+  let run = f.work_run(&table).await;
   assert_eq!(run.status, WorkStatus::Failed);
-  assert_eq!(run.error.as_deref(), Some("No structured answer: the model replied in plain text."));
-  assert_eq!(run.result, Some(WorkResult::List(vec!["earlier".to_owned()])), "the earlier answer stays");
+  assert_eq!(
+    run.error.as_deref(),
+    Some("The answer can't be used, even after asking again:\n- Give the answer by calling `answer`, not as text.")
+  );
+  assert_eq!(f.answer(&table).await.as_deref(), Some("earlier"), "the earlier answer stays");
   assert_eq!(run.ran_at, Some(1));
-  assert_eq!(f.bodies()[1]["messages"][1]["content"], "There are no inputs.");
+  let bodies = f.bodies();
+  assert_eq!(bodies.len(), 3);
+  assert_eq!(bodies[1]["messages"][1]["content"], "There are no inputs.");
+  // Asked again with its reply and what was wrong with it, as a user message, since it made no call.
+  let retry = bodies[2]["messages"].as_array().unwrap();
+  assert_eq!(retry.len(), 4);
+  assert_eq!((&retry[2]["role"], &retry[2]["content"]), (&json!("assistant"), &json!("<think>hm</think> It grew.")));
+  assert_eq!(retry[3]["role"], "user");
+  assert!(retry[3]["content"].as_str().unwrap().contains("- Give the answer by calling `answer`, not as text."));
+  let log = std::fs::read_to_string(last_run_log_path(&f.data_dir, &f.user_id, &table).unwrap()).unwrap();
+  let log: Value = serde_json::from_str(&log).unwrap();
+  assert_eq!(log["exchanges"].as_array().unwrap().len(), 2);
+}
+
+#[tokio::test]
+async fn a_refused_answer_is_sent_back_once_with_its_problems() {
+  let respond = |_: &Value, before: usize| match before {
+    0 => FakeReply::tool_call("answer", &json!({ "text": "- Carrot\n- Leek" })),
+    _ => FakeReply::tool_call("answer", &json!({ "text": "Carrot and leek." })),
+  };
+  let (f, id) = fixture("", respond, async |t| {
+    let home = t.home_id.clone();
+    work(t, &home, RelationshipToParent::Child, recipe("Name two vegetables.", WorkAnswerType::Note, vec![])).await
+  })
+  .await;
+  f.runner.spawn_loop();
+  f.run(json!({ "ids": [id] })).await;
+  f.settle().await;
+  assert_eq!(f.work_run(&id).await.status, WorkStatus::Done);
+  assert_eq!(f.answer(&id).await.as_deref(), Some("Carrot and leek."));
+  let bodies = f.bodies();
+  assert_eq!(bodies.len(), 2);
+  // The problems go back as the call's result, after the call.
+  let retry = bodies[1]["messages"].as_array().unwrap();
+  assert_eq!(retry[2]["tool_calls"][0]["id"], "call-1");
+  assert_eq!((&retry[3]["role"], &retry[3]["tool_call_id"]), (&json!("tool"), &json!("call-1")));
+  assert!(retry[3]["content"].as_str().unwrap().starts_with("The answer can't be used:\n- text: "));
+}
+
+#[tokio::test]
+async fn not_relevant_removes_the_answer_and_another_type_replaces_it() {
+  let respond = |_: &Value, before: usize| match before {
+    0 => FakeReply::tool_call("answer", &json!({ "irrelevant": true, "text": "" })),
+    _ => FakeReply::tool_call("answer", &json!({ "rating": 4 })),
+  };
+  let (f, id) = fixture("", respond, async |t| {
+    let home = t.home_id.clone();
+    let mut fields = recipe("Find the date.", WorkAnswerType::Note, vec![]);
+    fields.answer.as_mut().unwrap().allow_irrelevant = true;
+    let id = work(t, &home, RelationshipToParent::Child, with_run(fields, WorkStatus::Done)).await;
+    give_note(&mut t.db, &id, "earlier").await;
+    id
+  })
+  .await;
+  f.runner.spawn_loop();
+  f.run(json!({ "ids": [id] })).await;
+  f.settle().await;
+  assert_eq!(f.work_run(&id).await.status, WorkStatus::Irrelevant);
+  assert_eq!(f.answer(&id).await, None);
+
+  let earlier = {
+    let mut db = f.db.lock().await;
+    let mut item = db.item.get(&id).unwrap().clone();
+    item.work.as_mut().unwrap().answer =
+      Some(WorkAnswer { answer_type: WorkAnswerType::Rating, ..WorkAnswer::default() });
+    db.item.update(&item).await.unwrap();
+    drop(db);
+    give_note(&mut *f.db.lock().await, &id, "earlier").await
+  };
+  f.run(json!({ "ids": [id] })).await;
+  f.settle().await;
+  assert_eq!(f.answer(&id).await.as_deref(), Some("rating 4"));
+  assert_ne!(f.answer_id(&id).await.as_ref(), Some(&earlier));
+  assert!(f.db.lock().await.item.get(&earlier).is_err());
 }
 
 #[tokio::test]
@@ -225,13 +325,13 @@ async fn a_work_item_waits_for_the_work_items_it_reads() {
     let system = body["messages"][0]["content"].as_str().unwrap();
     let answer = if system.starts_with("Summarize") { "summary" } else { "the answer" };
     assert!(before < 2);
-    FakeReply::tool_call("answer", &json!({ "answer": answer }))
+    FakeReply::tool_call("answer", &json!({ "text": answer }))
   };
   let (f, (question, summary)) = fixture("", respond, async |t| {
     let home = t.home_id.clone();
-    let question = work(t, &home, RelationshipToParent::Child, recipe("Answer.", WorkShapeKind::Text, vec![])).await;
+    let question = work(t, &home, RelationshipToParent::Child, recipe("Answer.", WorkAnswerType::Note, vec![])).await;
     let inputs = vec![WorkInput::Item(question.clone())];
-    let summary = work(t, &home, RelationshipToParent::Child, recipe("Summarize.", WorkShapeKind::Text, inputs)).await;
+    let summary = work(t, &home, RelationshipToParent::Child, recipe("Summarize.", WorkAnswerType::Note, inputs)).await;
     (question, summary)
   })
   .await;
@@ -243,7 +343,7 @@ async fn a_work_item_waits_for_the_work_items_it_reads() {
   let bodies = f.bodies();
   assert!(bodies[0]["messages"][0]["content"].as_str().unwrap().starts_with("Answer."));
   assert!(bodies[1]["messages"][1]["content"].as_str().unwrap().contains("the answer"));
-  assert_eq!(f.work_run(&summary).await.result, Some(WorkResult::Text("summary".to_owned())));
+  assert_eq!(f.answer(&summary).await.as_deref(), Some("summary"));
   // The answer it read is recorded as of after that answer was written.
   let db = f.db.lock().await;
   assert!(!is_stale(&db, db.item.get(&summary).unwrap()));
@@ -252,13 +352,13 @@ async fn a_work_item_waits_for_the_work_items_it_reads() {
 
 #[tokio::test]
 async fn two_work_items_reading_each_other_still_run() {
-  let (f, (a, b)) = fixture("", answer(json!({ "answer": "x" })), async |t| {
+  let (f, (a, b)) = fixture("", answer(json!({ "text": "x" })), async |t| {
     let home = t.home_id.clone();
-    let a = work(t, &home, RelationshipToParent::Child, recipe("A.", WorkShapeKind::Text, vec![])).await;
+    let a = work(t, &home, RelationshipToParent::Child, recipe("A.", WorkAnswerType::Note, vec![])).await;
     // B has an earlier answer, so A, which goes first to break the cycle, has something to read.
-    let fields = recipe("B.", WorkShapeKind::Text, vec![WorkInput::Item(a.clone())]);
-    let earlier = Some(WorkResult::Text("earlier".to_owned()));
-    let b = work(t, &home, RelationshipToParent::Child, with_run(fields, WorkStatus::Done, earlier)).await;
+    let fields = recipe("B.", WorkAnswerType::Note, vec![WorkInput::Item(a.clone())]);
+    let b = work(t, &home, RelationshipToParent::Child, with_run(fields, WorkStatus::Done)).await;
+    give_note(&mut t.db, &b, "earlier").await;
     (a, b)
   })
   .await;
@@ -283,9 +383,10 @@ async fn cancelling_a_running_work_item_keeps_its_earlier_answer() {
   let respond = |_: &Value, _: usize| FakeReply { delay: Duration::from_secs(30), ..FakeReply::text("late") };
   let (f, id) = fixture("", respond, async |t| {
     let home = t.home_id.clone();
-    let earlier = Some(WorkResult::Text("earlier".to_owned()));
-    let fields = with_run(recipe("Say.", WorkShapeKind::Text, vec![]), WorkStatus::Done, earlier);
-    work(t, &home, RelationshipToParent::Child, fields).await
+    let fields = with_run(recipe("Say.", WorkAnswerType::Note, vec![]), WorkStatus::Done);
+    let id = work(t, &home, RelationshipToParent::Child, fields).await;
+    give_note(&mut t.db, &id, "earlier").await;
+    id
   })
   .await;
   f.runner.spawn_loop();
@@ -302,19 +403,19 @@ async fn cancelling_a_running_work_item_keeps_its_earlier_answer() {
   let run = f.work_run(&id).await;
   assert_eq!(run.status, WorkStatus::Failed);
   assert_eq!(run.error.as_deref(), Some("Cancelled."));
-  assert_eq!(run.result, Some(WorkResult::Text("earlier".to_owned())));
+  assert_eq!(f.answer(&id).await.as_deref(), Some("earlier"));
   assert!(!last_run_log_path(&f.data_dir, &f.user_id, &id).unwrap().exists());
 }
 
 #[tokio::test]
 async fn a_restart_queues_what_was_running() {
-  let (f, (running, queued, done)) = fixture("", answer(json!({ "answer": "x" })), async |t| {
+  let (f, (running, queued, done)) = fixture("", answer(json!({ "text": "x" })), async |t| {
     let home = t.home_id.clone();
-    let fields = || recipe("Say.", WorkShapeKind::Text, vec![]);
-    let running = work(t, &home, RelationshipToParent::Child, with_run(fields(), WorkStatus::Running, None)).await;
-    let queued = work(t, &home, RelationshipToParent::Child, with_run(fields(), WorkStatus::Queued, None)).await;
-    let done = Some(WorkResult::Text("old".to_owned()));
-    let done = work(t, &home, RelationshipToParent::Child, with_run(fields(), WorkStatus::Done, done)).await;
+    let fields = || recipe("Say.", WorkAnswerType::Note, vec![]);
+    let running = work(t, &home, RelationshipToParent::Child, with_run(fields(), WorkStatus::Running)).await;
+    let queued = work(t, &home, RelationshipToParent::Child, with_run(fields(), WorkStatus::Queued)).await;
+    let done = work(t, &home, RelationshipToParent::Child, with_run(fields(), WorkStatus::Done)).await;
+    give_note(&mut t.db, &done, "old").await;
     (running, queued, done)
   })
   .await;
@@ -324,23 +425,23 @@ async fn a_restart_queues_what_was_running() {
   f.settle().await;
   assert_eq!(f.work_run(&running).await.status, WorkStatus::Done);
   assert_eq!(f.work_run(&queued).await.status, WorkStatus::Done);
-  assert_eq!(f.work_run(&done).await.result, Some(WorkResult::Text("old".to_owned())));
+  assert_eq!(f.answer(&done).await.as_deref(), Some("old"));
   assert_eq!(f.bodies().len(), 2);
 }
 
 #[tokio::test]
 async fn failures_before_the_request_say_why_and_send_nothing() {
   let (f, (too_large, broken, no_instruction, left_out)) =
-    fixture("work_item_input_tokens = 5", answer(json!({ "answer": "x" })), async |t| {
+    fixture("work_item_input_tokens = 5", answer(json!({ "text": "x" })), async |t| {
       let home = t.home_id.clone();
       let note = t.note(&home, "A note much longer than twenty characters.", RelationshipToParent::Child).await;
-      let fields = recipe("Say.", WorkShapeKind::Text, vec![WorkInput::Item(note)]);
+      let fields = recipe("Say.", WorkAnswerType::Note, vec![WorkInput::Item(note)]);
       let too_large = work(t, &home, RelationshipToParent::Child, fields).await;
       let missing = WorkFields { archetype_id: Some(new_uid()), ..WorkFields::default() };
       let broken = work(t, &home, RelationshipToParent::Child, missing).await;
       let no_instruction = work(t, &home, RelationshipToParent::Child, WorkFields::default()).await;
       let unrun = work(t, &home, RelationshipToParent::Child, WorkFields::default()).await;
-      let fields = recipe("Sum.", WorkShapeKind::Text, vec![WorkInput::Item(unrun)]);
+      let fields = recipe("Sum.", WorkAnswerType::Note, vec![WorkInput::Item(unrun)]);
       let left_out = work(t, &home, RelationshipToParent::Child, fields).await;
       (too_large, broken, no_instruction, left_out)
     })
@@ -360,12 +461,11 @@ async fn failures_before_the_request_say_why_and_send_nothing() {
 
 #[tokio::test]
 async fn running_a_container_queues_the_unrun_work_items_under_it() {
-  let (f, (page, done, cell, nested)) = fixture("", answer(json!({ "answer": "x" })), async |t| {
+  let (f, (page, done, cell, nested)) = fixture("", answer(json!({ "text": "x" })), async |t| {
     let home = t.home_id.clone();
     let page = t.page(&home, "Filings").await;
-    let fields = || recipe("Say.", WorkShapeKind::Text, vec![]);
-    let done = Some(WorkResult::Text("old".to_owned()));
-    let done = work(t, &page, RelationshipToParent::Child, with_run(fields(), WorkStatus::Done, done)).await;
+    let fields = || recipe("Say.", WorkAnswerType::Note, vec![]);
+    let done = work(t, &page, RelationshipToParent::Child, with_run(fields(), WorkStatus::Done)).await;
     let filing = t.note(&page, "Filing", RelationshipToParent::Child).await;
     let cell = work(t, &filing, RelationshipToParent::Attachment, fields()).await;
     let inner = t.page(&page, "2024").await;
@@ -392,15 +492,15 @@ async fn running_a_container_queues_the_unrun_work_items_under_it() {
 
 #[tokio::test]
 async fn running_stale_under_a_container_queues_only_the_stale_ones() {
-  let (f, (page, filing, edited, untouched)) = fixture("", answer(json!({ "answer": "x" })), async |t| {
+  let (f, (page, filing, edited, untouched)) = fixture("", answer(json!({ "text": "x" })), async |t| {
     let home = t.home_id.clone();
     let page = t.page(&home, "Filings").await;
     let filing = t.note(&page, "Revenue grew 12%.", RelationshipToParent::Child).await;
     let other = t.note(&page, "Costs fell.", RelationshipToParent::Child).await;
-    let fields = || recipe("Ask.", WorkShapeKind::Text, vec![WorkInput::Attached]);
+    let fields = || recipe("Ask.", WorkAnswerType::Note, vec![WorkInput::Attached]);
     let edited = work(t, &filing, RelationshipToParent::Attachment, fields()).await;
     let untouched = work(t, &other, RelationshipToParent::Attachment, fields()).await;
-    work(t, &page, RelationshipToParent::Child, recipe("Say.", WorkShapeKind::Text, vec![])).await;
+    work(t, &page, RelationshipToParent::Child, recipe("Say.", WorkAnswerType::Note, vec![])).await;
     (page, filing, edited, untouched)
   })
   .await;
@@ -427,9 +527,9 @@ async fn running_stale_under_a_container_queues_only_the_stale_ones() {
 
 #[tokio::test]
 async fn deleting_a_work_item_removes_its_last_run_log() {
-  let (f, id) = fixture("", answer(json!({ "answer": "x" })), async |t| {
+  let (f, id) = fixture("", answer(json!({ "text": "x" })), async |t| {
     let home = t.home_id.clone();
-    work(t, &home, RelationshipToParent::Child, recipe("Say.", WorkShapeKind::Text, vec![])).await
+    work(t, &home, RelationshipToParent::Child, recipe("Say.", WorkAnswerType::Note, vec![])).await
   })
   .await;
   f.runner.spawn_loop();

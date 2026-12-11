@@ -14,9 +14,9 @@
 // You should have received a copy of the GNU Affero General Public License
 // along with this program.  If not, see <https://www.gnu.org/licenses/>.
 
-//! The fields of a work item: a stored, re-runnable model request with one result.
+//! The fields of a work item: a stored, re-runnable model request with one answer.
 //!
-//! The recipe fields (archetype, instruction, shape, inputs, model) are each optional: an unset one is read from the
+//! The recipe fields (archetype, instruction, answer, inputs, model) are each optional: an unset one is read from the
 //! archetype, another work item, and so on up the chain. A field set to null in an update goes back to being
 //! inherited, which is why every recipe field can be cleared.
 //!
@@ -35,19 +35,19 @@ use crate::util::uid::{Uid, is_uid};
 
 pub const ARCHETYPE_ID_FIELD: &str = "archetypeId";
 pub const INSTRUCTION_FIELD: &str = "instruction";
-pub const WORK_SHAPE_FIELD: &str = "workShape";
+pub const WORK_ANSWER_FIELD: &str = "workAnswer";
 pub const WORK_INPUTS_FIELD: &str = "workInputs";
 pub const WORK_MODEL_FIELD: &str = "workModel";
 pub const WORK_RUN_FIELD: &str = "workRun";
 
 pub const WORK_JSON_FIELDS: [&str; 6] =
-  [ARCHETYPE_ID_FIELD, INSTRUCTION_FIELD, WORK_SHAPE_FIELD, WORK_INPUTS_FIELD, WORK_MODEL_FIELD, WORK_RUN_FIELD];
+  [ARCHETYPE_ID_FIELD, INSTRUCTION_FIELD, WORK_ANSWER_FIELD, WORK_INPUTS_FIELD, WORK_MODEL_FIELD, WORK_RUN_FIELD];
 
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct WorkFields {
   pub archetype_id: Option<Uid>,
   pub instruction: Option<String>,
-  pub shape: Option<WorkShape>,
+  pub answer: Option<WorkAnswer>,
   pub inputs: Option<Vec<WorkInput>>,
   pub model: Option<WorkModel>,
   pub run: Option<WorkRun>,
@@ -63,22 +63,6 @@ pub struct WorkModel {
   pub model: String,
   #[serde(default, skip_serializing_if = "Option::is_none")]
   pub reasoning_effort: Option<String>,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "lowercase")]
-pub enum WorkShapeKind {
-  Text,
-  List,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub struct WorkShape {
-  pub kind: WorkShapeKind,
-  /// The answer may be "not relevant", which leaves the result empty, rather than an answer of the shape's kind.
-  #[serde(default)]
-  pub allow_irrelevant: bool,
 }
 
 /// The item type a work item's answer is. Each is a type the user knows; the form the model gives it in is the
@@ -116,6 +100,41 @@ pub struct WorkAnswer {
   /// The answer may be "not relevant", which leaves no answer, rather than an answer of the type.
   #[serde(default)]
   pub allow_irrelevant: bool,
+}
+
+/// A work item that sets no answer, and inherits none, answers with a note.
+impl Default for WorkAnswer {
+  fn default() -> Self {
+    WorkAnswer { answer_type: WorkAnswerType::Note, columns: None, allow_irrelevant: false }
+  }
+}
+
+impl WorkAnswer {
+  /// Why the setting can't be used, if it can't: `columns` only for a table, each named, once, on one line. Rows of a
+  /// table answer are objects keyed by column name, so a name can't repeat.
+  pub fn validate(&self) -> Result<(), String> {
+    let Some(columns) = &self.columns else {
+      return Ok(());
+    };
+    if self.answer_type != WorkAnswerType::Table {
+      return Err("\"columns\" is only for a table answer.".to_owned());
+    }
+    if columns.is_empty() {
+      return Err("A table answer's \"columns\" needs at least one column.".to_owned());
+    }
+    for (index, name) in columns.iter().enumerate() {
+      if name.trim().is_empty() || name.trim() != name {
+        return Err("Each column has a name, with no space around it.".to_owned());
+      }
+      if name.contains(['\n', '\r']) {
+        return Err("A column's name is one line.".to_owned());
+      }
+      if columns[..index].contains(name) {
+        return Err(format!("The column name {} is given twice.", Value::String(name.clone())));
+      }
+    }
+    Ok(())
+  }
 }
 
 /// A reference to what a work item reads. Relative references resolve from where the work item is, so a copy of it
@@ -228,13 +247,6 @@ impl WorkStatus {
   }
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(untagged)]
-pub enum WorkResult {
-  Text(String),
-  List(Vec<String>),
-}
-
 /// An input a run read, as it was then. A work item is stale once one of these reads differently, or is gone.
 ///
 /// The stamp is a hash of what the item's text is made of, not its lastModifiedDate: a client edit doesn't change
@@ -249,15 +261,13 @@ pub struct WorkRead {
   pub stamp: Option<String>,
 }
 
-/// What the server records about running a work item. No `workRun` means it has never been queued.
+/// What the server records about running a work item. No `workRun` means it has never been queued. The answer itself
+/// is an item, the work item's only child: none until a run gives one, none after a run finds nothing relevant, and
+/// kept while a re-run is queued or running, or after one fails, so the work item doesn't go blank.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct WorkRun {
   pub status: WorkStatus,
-  /// The answer shown: required when done, absent when irrelevant. While a re-run is queued or running, or after it
-  /// fails, the previous answer stays, so the work item doesn't go blank.
-  #[serde(default, skip_serializing_if = "Option::is_none")]
-  pub result: Option<WorkResult>,
   /// Why the last run failed. Only when failed.
   #[serde(default, skip_serializing_if = "Option::is_none")]
   pub error: Option<String>,
@@ -267,7 +277,7 @@ pub struct WorkRun {
   /// The inputs the run that produced the answer shown read, in the order read.
   #[serde(default, skip_serializing_if = "Option::is_none")]
   pub ran_with: Option<Vec<WorkRead>>,
-  /// A hash of the effective recipe that run used: instruction, shape, inputs and model, wherever in the archetype
+  /// A hash of the effective recipe that run used: instruction, answer, inputs and model, wherever in the archetype
   /// chain each came from. Comparing it, rather than the archetypes' dates, means an archetype getting a new answer
   /// of its own doesn't make every work item that inherits from it stale, and an edit to a field a work item
   /// overrides doesn't either.
@@ -280,11 +290,6 @@ impl WorkRun {
     let invalid = |reason: &str| -> InfuResult<()> {
       Err(format!("'{}' of work item '{}' is invalid: {}.", WORK_RUN_FIELD, item_id, reason).into())
     };
-    match self.status {
-      WorkStatus::Done if self.result.is_none() => invalid("a done run needs a result")?,
-      WorkStatus::Irrelevant if self.result.is_some() => invalid("an irrelevant run has no result")?,
-      _ => {}
-    }
     if self.error.is_some() && self.status != WorkStatus::Failed {
       invalid("only a failed run has an error")?;
     }
@@ -338,9 +343,11 @@ fn run_from_value(value: &Value, item_id: &str) -> InfuResult<WorkRun> {
   Ok(run)
 }
 
-fn shape_from_value(value: &Value, item_id: &str) -> InfuResult<WorkShape> {
-  serde_json::from_value(value.clone())
-    .map_err(|e| format!("'{}' of work item '{}' is invalid: {}.", WORK_SHAPE_FIELD, item_id, e).into())
+fn answer_from_value(value: &Value, item_id: &str) -> InfuResult<WorkAnswer> {
+  let invalid = |e: String| format!("'{}' of work item '{}' is invalid: {}", WORK_ANSWER_FIELD, item_id, e);
+  let answer: WorkAnswer = serde_json::from_value(value.clone()).map_err(|e| invalid(format!("{e}.")))?;
+  answer.validate().map_err(invalid)?;
+  Ok(answer)
 }
 
 /// Sets one field from its JSON value, null clearing it.
@@ -353,8 +360,8 @@ fn set_field(fields: &mut WorkFields, field: &str, value: &Value, item_id: &str)
     INSTRUCTION_FIELD => {
       fields.instruction = if null { None } else { Some(string_from_value(value, INSTRUCTION_FIELD, item_id)?) };
     }
-    WORK_SHAPE_FIELD => {
-      fields.shape = if null { None } else { Some(shape_from_value(value, item_id)?) };
+    WORK_ANSWER_FIELD => {
+      fields.answer = if null { None } else { Some(answer_from_value(value, item_id)?) };
     }
     WORK_INPUTS_FIELD => {
       fields.inputs = if null { None } else { Some(inputs_from_value(value, item_id)?) };
@@ -413,7 +420,7 @@ fn work_field_values(fields: &WorkFields) -> InfuResult<[(&'static str, Value); 
   Ok([
     (ARCHETYPE_ID_FIELD, fields.archetype_id.clone().map(Value::String).unwrap_or(Value::Null)),
     (INSTRUCTION_FIELD, fields.instruction.clone().map(Value::String).unwrap_or(Value::Null)),
-    (WORK_SHAPE_FIELD, fields.shape.as_ref().map(serde_json::to_value).transpose()?.unwrap_or(Value::Null)),
+    (WORK_ANSWER_FIELD, fields.answer.as_ref().map(serde_json::to_value).transpose()?.unwrap_or(Value::Null)),
     (
       WORK_INPUTS_FIELD,
       fields
@@ -520,19 +527,41 @@ mod tests {
   #[test]
   fn run_rules() {
     let id = new_uid();
-    let done_without_result = json!({"status": "done"});
-    assert!(run_from_value(&done_without_result, &id).is_err());
-    let irrelevant_with_result = json!({"status": "irrelevant", "result": "x"});
-    assert!(run_from_value(&irrelevant_with_result, &id).is_err());
-    let error_when_done = json!({"status": "done", "result": "x", "error": "boom"});
+    let error_when_done = json!({"status": "done", "error": "boom"});
     assert!(run_from_value(&error_when_done, &id).is_err());
     let unknown_status = json!({"status": "paused"});
     assert!(run_from_value(&unknown_status, &id).is_err());
+    // The answer is an item now: a run recorded with one in it is refused.
+    let with_result = json!({"status": "done", "result": "x"});
+    assert!(run_from_value(&with_result, &id).is_err());
 
-    let failed_keeping_answer = json!({"status": "failed", "result": ["a", "b"], "error": "timeout", "ranAt": 5});
-    let run = run_from_value(&failed_keeping_answer, &id).unwrap();
-    assert_eq!(run.result, Some(WorkResult::List(vec!["a".to_owned(), "b".to_owned()])));
-    assert_eq!(serde_json::to_value(&run).unwrap(), failed_keeping_answer);
+    let failed = json!({"status": "failed", "error": "timeout", "ranAt": 5});
+    let run = run_from_value(&failed, &id).unwrap();
+    assert_eq!(serde_json::to_value(&run).unwrap(), failed);
+  }
+
+  #[test]
+  fn answer_rules() {
+    let id = new_uid();
+    let table = json!({"type": "table", "columns": ["Company", "Date"], "allowIrrelevant": true});
+    let answer = answer_from_value(&table, &id).unwrap();
+    assert_eq!(answer.answer_type, WorkAnswerType::Table);
+    assert_eq!(serde_json::to_value(&answer).unwrap(), table);
+    assert_eq!(
+      serde_json::to_value(answer_from_value(&json!({"type": "note"}), &id).unwrap()).unwrap(),
+      json!({"type": "note", "allowIrrelevant": false})
+    );
+    for bad in [
+      json!({"type": "list"}),
+      json!({"kind": "text"}),
+      json!({"type": "note", "columns": ["A"]}),
+      json!({"type": "table", "columns": []}),
+      json!({"type": "table", "columns": ["A", "A"]}),
+      json!({"type": "table", "columns": [" A"]}),
+      json!({"type": "table", "columns": ["A\nB"]}),
+    ] {
+      assert!(answer_from_value(&bad, &id).is_err(), "accepted {}", bad);
+    }
   }
 
   #[test]

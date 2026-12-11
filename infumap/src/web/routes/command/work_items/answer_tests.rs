@@ -15,7 +15,7 @@
 // along with this program.  If not, see <https://www.gnu.org/licenses/>.
 
 use infusdk::item::work::WorkFields;
-use infusdk::item::{NoteFlags, TableFlags};
+use infusdk::item::{ItemType, NoteFlags, TableFlags};
 use infusdk::util::uid::new_uid;
 
 use super::*;
@@ -299,14 +299,6 @@ fn a_rating_answer_is_a_whole_number_from_0_to_5() {
   let rating = answer(WorkAnswerType::Rating);
   let items = built(&rating, json!({ "rating": 4 }));
   assert_eq!((items[0].item_type, items[0].rating), (ItemType::Rating, Some(4)));
-  for (answer_type, item_type) in [
-    (WorkAnswerType::Note, ItemType::Note),
-    (WorkAnswerType::Composite, ItemType::Composite),
-    (WorkAnswerType::Table, ItemType::Table),
-    (WorkAnswerType::Rating, ItemType::Rating),
-  ] {
-    assert_eq!(answer_item_type(answer_type), item_type);
-  }
   assert_eq!(built(&rating, json!({ "rating": "2" }))[0].rating, Some(2));
   assert_eq!(one_problem(&rating, json!({ "rating": 7 })).1, "\"rating\" is a whole number from 0 to 5.");
   assert_eq!(one_problem(&rating, json!({ "rating": 3.5 })).1, "\"rating\" is a whole number.");
@@ -377,18 +369,6 @@ fn problems_read_as_lines() {
     problems.iter().map(|(path, message)| format!("- {path}: {message}")).collect::<Vec<_>>().join("\n")
   );
   assert_eq!(problems.len(), 2);
-}
-
-#[test]
-fn answer_settings_are_checked() {
-  assert!(check_answer(&table(&["A", "B"])).is_ok());
-  assert!(check_answer(&answer(WorkAnswerType::Table)).is_ok());
-  assert_eq!(check_answer(&table(&["A", "A"])).unwrap_err(), "The column name \"A\" is given twice.");
-  assert_eq!(check_answer(&table(&[])).unwrap_err(), "A table answer's \"columns\" needs at least one column.");
-  assert_eq!(check_answer(&table(&[" A"])).unwrap_err(), "Each column has a name, with no space around it.");
-  let mut note = table(&["A"]);
-  note.answer_type = WorkAnswerType::Note;
-  assert_eq!(check_answer(&note).unwrap_err(), "\"columns\" is only for a table answer.");
 }
 
 /// Calls local models made, through an OpenAI-compatible server that took the schemas without holding the models to

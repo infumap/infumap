@@ -28,7 +28,7 @@
 
 use std::collections::{HashMap, HashSet};
 
-use infusdk::item::work::{WorkRead, WorkRun, WorkShape, WorkShapeKind, WorkStatus};
+use infusdk::item::work::{WorkRead, WorkRun, WorkStatus};
 use infusdk::item::{Item, ItemType, RelationshipToParent, is_container_item_type};
 use infusdk::util::hash::hash_string_to_uid;
 use infusdk::util::infu::InfuResult;
@@ -45,6 +45,7 @@ use super::super::{
 };
 use super::inputs::{ResolvedReference, resolve_references};
 use super::recipe::{Recipe, effective_recipe, inheritors};
+use super::work_answer;
 use crate::storage::db::Db;
 use crate::storage::db::container_sync::ContainerSyncDelta;
 
@@ -59,25 +60,36 @@ fn hash(text: &str) -> String {
 /// A stamp of what a run is told to do: each recipe field, wherever in the chain it came from, as the run uses it.
 pub fn recipe_stamp(recipe: &Recipe) -> String {
   let instruction = recipe.instruction.as_ref().map(|instruction| instruction.value.trim().to_owned());
-  let shape = recipe
-    .shape
-    .as_ref()
-    .map(|shape| shape.value.clone())
-    .unwrap_or(WorkShape { kind: WorkShapeKind::Text, allow_irrelevant: false });
+  let answer = recipe.answer.as_ref().map(|answer| answer.value.clone()).unwrap_or_default();
   let inputs = recipe
     .inputs
     .as_ref()
     .map(|inputs| inputs.value.iter().map(|input| input.to_json()).collect::<Vec<_>>())
     .unwrap_or_default();
   let model = recipe.model.as_ref().map(|model| serde_json::to_value(&model.value).unwrap_or(Value::Null));
-  let shape = serde_json::to_value(&shape).unwrap_or(Value::Null);
-  hash(&json!([instruction, shape, inputs, model]).to_string())
+  let answer = serde_json::to_value(&answer).unwrap_or(Value::Null);
+  hash(&json!([instruction, answer, inputs, model]).to_string())
 }
 
 /// The fields of an item its text is made of. Position, size and dates are left out, so moving an input or resizing it
-/// leaves work items that read it as they were. A work item's answer is part of its text, unless `with_result` is
+/// leaves work items that read it as they were. A work item's answer is part of its text, unless `with_answer` is
 /// false: see container_fields.
-fn own_fields(item: &Item, with_result: bool) -> Value {
+fn own_fields(db: &Db, item: &Item, with_answer: bool) -> Value {
+  let mut fields = item_fields(item);
+  if with_answer && item.item_type == ItemType::Work {
+    let answer = work_answer(db, item).map(|answer| {
+      let mut answer_fields = Vec::new();
+      subtree_fields(db, answer, &mut answer_fields);
+      Value::Array(answer_fields)
+    });
+    if let Value::Object(fields) = &mut fields {
+      fields.insert("answer".to_owned(), answer.unwrap_or(Value::Null));
+    }
+  }
+  fields
+}
+
+fn item_fields(item: &Item) -> Value {
   const FIELDS: [&str; 10] =
     ["itemType", "id", "title", "url", "urls", "mimeType", "fileSizeBytes", "text", "flags", "arrangeAlgorithm"];
   let Ok(map) = item.to_api_json() else { return Value::Null };
@@ -86,10 +98,27 @@ fn own_fields(item: &Item, with_result: bool) -> Value {
   if let Some(columns) = &item.table_columns {
     fields.insert("columns".to_owned(), json!(columns.iter().map(|column| column.name.clone()).collect::<Vec<_>>()));
   }
-  if with_result && let Some(run) = item.work.as_ref().and_then(|work| work.run.as_ref()) {
-    fields.insert("result".to_owned(), json!([run.status.as_str(), run.result]));
+  if item.item_type == ItemType::Rating {
+    fields.insert("rating".to_owned(), json!(item.rating));
   }
   Value::Object(fields)
+}
+
+/// The fields of an answer and everything in it, in order, without ids: a re-run gives what is in an answer new ids,
+/// and one that gives the same answer shouldn't make the work items that read it stale.
+fn subtree_fields(db: &Db, item: &Item, out: &mut Vec<Value>) {
+  let mut fields = item_fields(item);
+  if let Value::Object(map) = &mut fields {
+    map.remove("id");
+  }
+  out.push(fields);
+  for items in [db.item.get_attachments(&item.id), db.item.get_children(&item.id)] {
+    let mut items = items.unwrap_or_default();
+    items.sort_by(|a, b| a.ordering.cmp(&b.ordering).then_with(|| a.id.cmp(&b.id)));
+    for item in items {
+      subtree_fields(db, item, out);
+    }
+  }
 }
 
 /// The fields of the items in a container as its text lists them. Work items in it count without their answers: work
@@ -107,7 +136,7 @@ fn container_fields(db: &Db, access: &Access, reader_id: &Uid, container: &Item,
       continue;
     }
     let Some(content) = access.content(db, child) else { continue };
-    out.push(own_fields(content, false));
+    out.push(own_fields(db, content, false));
     let mut attachments = db.item.get_attachments(&child.id).unwrap_or_default();
     attachments.sort_by(|a, b| a.ordering.cmp(&b.ordering).then_with(|| a.id.cmp(&b.id)));
     for attachment in attachments {
@@ -115,7 +144,7 @@ fn container_fields(db: &Db, access: &Access, reader_id: &Uid, container: &Item,
         continue;
       }
       if let Some(content) = access.content(db, attachment) {
-        out.push(own_fields(content, false));
+        out.push(own_fields(db, content, false));
       }
     }
     if is_container_item_type(content.item_type) {
@@ -129,7 +158,7 @@ fn container_fields(db: &Db, access: &Access, reader_id: &Uid, container: &Item,
 pub fn read_stamp(db: &Db, access: &Access, reader_id: &Uid, id: &Uid) -> Option<String> {
   let item = db.item.get(id).ok()?;
   let content = access.content(db, item)?;
-  let mut fields = vec![own_fields(content, true)];
+  let mut fields = vec![own_fields(db, content, true)];
   if is_container_item_type(content.item_type) {
     container_fields(db, access, reader_id, content, CONTAINER_DEPTH, &mut fields);
   }
