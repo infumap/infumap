@@ -580,7 +580,7 @@ export const Note_Desktop: Component<VisualElementProps> = (props: VisualElement
         (!(noteItem().flags & NoteFlags.HideBorder) || store.perVe.getMouseIsOver(vePath())) &&
         !(isPopup() && (props.visualElement.actualLinkItemMaybe == null)) &&
         showTriangleDetail()}>
-        <InfuLinkTriangle />
+        <InfuLinkTriangle visualElement={props.visualElement} />
       </Show>
       <Show when={!isInCompositeOrDocument() &&
         showTriangleDetail() &&

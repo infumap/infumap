@@ -18,7 +18,8 @@
 
 import { GRID_SIZE, ITEM_BORDER_WIDTH_PX, NATURAL_BLOCK_SIZE_PX } from "../../constants";
 import { ItemFns } from "../../items/base/item-polymorphism";
-import { LinkFns, LinkItem, asLinkItem } from "../../items/link-item";
+import { LinkFns, LinkItem, asLinkItem, StandInItem } from "../../items/link-item";
+import { standInMaybe } from "./util";
 import { ArrangeAlgorithm, PageFns, PageItem, asPageItem, isPage } from "../../items/page-item";
 import { StoreContextModel } from "../../store/StoreProvider";
 import { itemState } from "../../store/ItemState";
@@ -47,7 +48,7 @@ export interface PopupGeometryResult {
   geometry: ItemGeometry;
   renderAsFixed: boolean;
   linkItem: LinkItem;
-  actualLinkItemMaybe: LinkItem | null;
+  actualLinkItemMaybe: StandInItem | null;
   wasAutoAdjusted: boolean;
   widthGr?: number;
   heightGr?: number;
@@ -63,7 +64,8 @@ function createPopupLinkItem(currentPage: PageItem, popupVeid: { itemId: string,
   li.id = POPUP_LINK_UID;
 
   if (popupVeid.linkIdMaybe) {
-    const linkItem = asLinkItem(itemState.get(popupVeid.linkIdMaybe)!);
+    // A link, or a work item drawn as its answer: what it shows takes its size.
+    const linkItem = itemState.get(popupVeid.linkIdMaybe)! as StandInItem;
     li.spatialWidthGr = linkItem.spatialWidthGr;
     li.spatialHeightGr = linkItem.spatialHeightGr;
   } else {
@@ -87,7 +89,7 @@ function createPopupLinkItem(currentPage: PageItem, popupVeid: { itemId: string,
  * emitted depends on the arrange path taken. Make it consistent: present iff the popup was opened via an
  * actual link item, which the triangle then focuses for editing.
  */
-function withPopupLinkTriangleHitbox(geometry: ItemGeometry, actualLinkItemMaybe: LinkItem | null): ItemGeometry {
+function withPopupLinkTriangleHitbox(geometry: ItemGeometry, actualLinkItemMaybe: StandInItem | null): ItemGeometry {
   const hitboxes = geometry.hitboxes.filter(hitbox => !(hitbox.type & HitboxFlags.TriangleLinkSettings));
   if (linkHasTriangle(actualLinkItemMaybe)) {
     hitboxes.push(linkTriangleHitbox());
@@ -275,7 +277,7 @@ function calcCellPopupGeometry(
   popupVeid: { itemId: string, linkIdMaybe: string | null }
 ): PopupGeometryResult {
   const li = createPopupLinkItem(currentPage, popupVeid);
-  const actualLinkItemMaybe = popupVeid.linkIdMaybe == null ? null : asLinkItem(itemState.get(popupVeid.linkIdMaybe)!);
+  const actualLinkItemMaybe = popupVeid.linkIdMaybe == null ? null : standInMaybe(itemState.get(popupVeid.linkIdMaybe)!);
   const desktopBoundsPx = store.desktopMainAreaBoundsPx();
   const desktopLocalBoundsPx = zeroBoundingBoxTopLeft(desktopBoundsPx);
 
@@ -504,7 +506,7 @@ export function calcSpatialPopupGeometry(
   viewportBoundsPx: BoundingBox | null = null,
 ): PopupGeometryResult {
   const li = createPopupLinkItem(currentPage, popupVeid);
-  const actualLinkItemMaybe = popupVeid.linkIdMaybe == null ? null : asLinkItem(itemState.get(popupVeid.linkIdMaybe)!);
+  const actualLinkItemMaybe = popupVeid.linkIdMaybe == null ? null : standInMaybe(itemState.get(popupVeid.linkIdMaybe)!);
   const desktopLocalBoundsPx = zeroBoundingBoxTopLeft(store.desktopMainAreaBoundsPx());
 
   const popupItem = itemState.get(popupVeid.itemId)!;

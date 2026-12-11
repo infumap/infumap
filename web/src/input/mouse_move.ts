@@ -32,7 +32,7 @@ import { panic } from "../util/lang";
 import { VisualElement, VisualElementFlags, VeFns, veFlagIsRoot, isVeTranslucentPage, pageScrollVeid, type VisualElementPath } from "../layout/visual-element";
 import { HitInfoFns } from "./hit";
 import { asPositionalItem, isPositionalItem, PositionalItem } from "../items/base/positional-item";
-import { asLinkItem, isLink } from "../items/link-item";
+import { asLinkItem, isLink, isStandInType, StandInItem } from "../items/link-item";
 import { isText } from "../items/text-item";
 import { isVirtualTextDocumentPage } from "../items/text-document";
 import { VesCache } from "../layout/ves-cache";
@@ -702,8 +702,8 @@ function changeMouseActionStateMaybe(
 
       if (isYSizableItem(activeItem)) {
         MouseActionState.setStartHeightBl(asYSizableItem(activeItem).spatialHeightGr / GRID_SIZE);
-      } else if (isLink(activeItem) && (isYSizableItem(activeVisualElement.displayItem) || isNote(activeVisualElement.displayItem))) {
-        MouseActionState.setStartHeightBl(asLinkItem(activeItem).spatialHeightGr / GRID_SIZE);
+      } else if (isStandInType(activeItem) && (isYSizableItem(activeVisualElement.displayItem) || isNote(activeVisualElement.displayItem))) {
+        MouseActionState.setStartHeightBl((activeItem as StandInItem).spatialHeightGr / GRID_SIZE);
       } else if (isNote(activeItem) && (asNoteItem(activeItem).flags & NoteFlags.ExplicitHeight)) {
         MouseActionState.setStartHeightBl(asNoteItem(activeItem).spatialHeightGr / GRID_SIZE);
       } else {
@@ -1183,16 +1183,16 @@ function mouseAction_resizing(deltaPx: Vector, store: StoreContextModel) {
       requireArrange = true;
     }
   }
-  else if (isYSizableItem(activeItem) || (isLink(activeItem) && (isYSizableItem(activeVisualElement.displayItem) || isNote(activeVisualElement.displayItem)))) {
+  else if (isYSizableItem(activeItem) || (isStandInType(activeItem) && (isYSizableItem(activeVisualElement.displayItem) || isNote(activeVisualElement.displayItem)))) {
     let newHeightBl = MouseActionState.getStartHeightBl()! + deltaBl.y;
     newHeightBl = Math.round(newHeightBl);
     const minHeightBl = isTable(activeVisualElement.displayItem) ? tableMinHeightBl(asTableItem(activeVisualElement.displayItem)) : 1.0;
     if (newHeightBl < minHeightBl) { newHeightBl = minHeightBl; }
 
     const newHeightGr = newHeightBl * GRID_SIZE;
-    if (isLink(activeItem) && (isYSizableItem(activeVisualElement.displayItem) || isNote(activeVisualElement.displayItem))) {
-      if (newHeightGr != asLinkItem(activeItem).spatialHeightGr) {
-        asLinkItem(activeItem).spatialHeightGr = newHeightGr;
+    if (isStandInType(activeItem) && (isYSizableItem(activeVisualElement.displayItem) || isNote(activeVisualElement.displayItem))) {
+      if (newHeightGr != (activeItem as StandInItem).spatialHeightGr) {
+        (activeItem as StandInItem).spatialHeightGr = newHeightGr;
         requireArrange = true;
       }
     } else {
@@ -1317,7 +1317,7 @@ function mouseAction_resizingPopup(deltaPx: Vector, store: StoreContextModel) {
 
   if (isXSizableItem(popupDisplayItem)) {
     if (activeVeid.linkIdMaybe) {
-      asLinkItem(itemState.get(activeVeid.linkIdMaybe)!).spatialWidthGr = newWidthGr;
+      (itemState.get(activeVeid.linkIdMaybe)! as StandInItem).spatialWidthGr = newWidthGr;
     } else {
       asXSizableItem(popupDisplayItem).spatialWidthGr = newWidthGr;
     }
@@ -1332,7 +1332,7 @@ function mouseAction_resizingPopup(deltaPx: Vector, store: StoreContextModel) {
     if (newHeightBl < 1) { newHeightBl = 1.0; }
     const newHeightGr = newHeightBl * GRID_SIZE;
     if (activeVeid.linkIdMaybe) {
-      asLinkItem(itemState.get(activeVeid.linkIdMaybe)!).spatialHeightGr = newHeightGr;
+      (itemState.get(activeVeid.linkIdMaybe)! as StandInItem).spatialHeightGr = newHeightGr;
     } else {
       asNoteItem(popupDisplayItem).spatialHeightGr = newHeightGr;
     }
@@ -1350,7 +1350,7 @@ function mouseAction_resizingPopup(deltaPx: Vector, store: StoreContextModel) {
     if (newHeightBl < minHeightBl) { newHeightBl = minHeightBl; }
     const newHeightGr = newHeightBl * GRID_SIZE;
     if (activeVeid.linkIdMaybe) {
-      asLinkItem(itemState.get(activeVeid.linkIdMaybe)!).spatialHeightGr = newHeightGr;
+      (itemState.get(activeVeid.linkIdMaybe)! as StandInItem).spatialHeightGr = newHeightGr;
     } else {
       asYSizableItem(popupDisplayItem).spatialHeightGr = newHeightGr;
     }

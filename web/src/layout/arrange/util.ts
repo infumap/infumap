@@ -19,7 +19,8 @@
 import { Item } from "../../items/base/item";
 import { asXSizableItem, isXSizableItem } from "../../items/base/x-sizeable-item";
 import { MouseAction, MouseActionState } from "../../input/state";
-import { LinkFns, LinkItem, asLinkItem, isLink } from "../../items/link-item";
+import { LinkFns, LinkItem, asLinkItem, isLink, StandInItem } from "../../items/link-item";
+import { asWorkItem, isWork, workAnswerMaybe } from "../../items/work-item";
 import { StoreContextModel } from "../../store/StoreProvider";
 import { itemState } from "../../store/ItemState";
 import { EMPTY_UID } from "../../util/uid";
@@ -59,31 +60,52 @@ export function previewTextIsDetailed(fontSizePx: number, scale: number): boolea
 
 export interface VePropertiesForItem {
   displayItem: Item,
-  linkItemMaybe: LinkItem | null,
+  linkItemMaybe: StandInItem | null,
   spatialWidthGr: number,
 };
 
 
 /**
  * Given an item, calculate the visual element display item (what is visually depicted), linkItemMaybe and spatialWidthGr.
+ *
+ * A work item with an answer is drawn as its answer, as a link is drawn as its target: the answer is the display item,
+ * and the work item is the visual element's linkItemMaybe, its stand-in. Why the work item itself, and not a link made
+ * for it on the client (as search results have):
+ * - What the user moves, resizes, selects, deletes, focuses (and gets the toolbar of) and navigates by keyboard is the
+ *   visual element's tree item, which is linkItemMaybe. Those must act on the work item, and a client-only link would
+ *   have its own id, place and size, to be mapped back to the work item at every one of them, or written to nowhere.
+ * - Opening one opens the answer (a popup, or navigating into a page answer, later) as for a link's target, through the
+ *   same veid, {answer, work item}, and the triangle leads back to the work item, by its own id.
+ * - Links' size fields are what a table answer needs, so a work item has them too (spatialHeightGr), and code that
+ *   reads a stand-in's place and size reads the work item's. What only a link has (its target, its settings) is
+ *   behind isLink, so StandInItem leaves it out and the compiler finds each use.
+ * A link to a work item is drawn as the answer too, through the link, which is then the stand-in.
  */
 export function getVePropertiesForItem(store: StoreContextModel, item: Item): VePropertiesForItem {
   let displayItem = item;
-  let linkItemMaybe: LinkItem | null = null;
+  let linkItemMaybe: StandInItem | null = null;
   let spatialWidthGr = isXSizableItem(displayItem)
     ? asXSizableItem(displayItem).spatialWidthGr
     : 0;
+  if (isWork(item)) {
+    const answer = workAnswerMaybe(asWorkItem(item));
+    if (answer == null) { return { displayItem, linkItemMaybe, spatialWidthGr }; }
+    return { displayItem: answer, linkItemMaybe: asWorkItem(item), spatialWidthGr };
+  }
   if (!isLink(item)) {
     return { displayItem, linkItemMaybe, spatialWidthGr };
   }
 
-  linkItemMaybe = asLinkItem(item);
-  const linkToId = LinkFns.getLinkToId(linkItemMaybe);
+  const link: LinkItem = asLinkItem(item);
+  linkItemMaybe = link;
+  const linkToId = LinkFns.getLinkToId(link);
   const activeLinkIdMaybe = MouseActionState.getActiveLinkIdMaybe();
   const activeLinkedDisplayItemMaybe = MouseActionState.getActiveLinkedDisplayItemMaybe();
   const displayItemMaybe = itemState.get(linkToId)!;
   if (displayItemMaybe != null) {
     displayItem = displayItemMaybe!;
+    // A link to a work item is drawn as the work item is: as its answer, if it has one.
+    if (isWork(displayItem)) { displayItem = workAnswerMaybe(asWorkItem(displayItem)) ?? displayItem; }
     if (isXSizableItem(displayItem)) {
       spatialWidthGr = linkItemMaybe.spatialWidthGr;
     }
@@ -93,18 +115,18 @@ export function getVePropertiesForItem(store: StoreContextModel, item: Item): Ve
       spatialWidthGr = linkItemMaybe.spatialWidthGr;
     }
   } else {
-    if (linkItemMaybe.linkTo != EMPTY_UID && linkItemMaybe.linkTo != '') {
-      if (!linkItemMaybe.linkTo.startsWith("http")) {
+    if (link.linkTo != EMPTY_UID && link.linkTo != '') {
+      if (!link.linkTo.startsWith("http")) {
         const parentIdToSort = item.parentId;
-        initiateLoadItemMaybe(store, linkItemMaybe.linkTo, parentIdToSort);
+        initiateLoadItemMaybe(store, link.linkTo, parentIdToSort);
       } else {
-        const lastIdx = linkItemMaybe.linkTo.lastIndexOf('/');
+        const lastIdx = link.linkTo.lastIndexOf('/');
         if (lastIdx != -1) {
-          const baseUrl = linkItemMaybe.linkTo.substring(0, lastIdx);
+          const baseUrl = link.linkTo.substring(0, lastIdx);
           // baseUrl may not be the base URL of the infumap instance because identifiers
           // in the form {user}/{id} are allowed. however, the server responds to all
           // urls that end in /command (restricted to the user, if specified, else not).
-          const id = linkItemMaybe.linkTo.substring(lastIdx + 1);
+          const id = link.linkTo.substring(lastIdx + 1);
           const parentIdToSort = item.parentId;
           const remoteInfo = linkIdToRemoteInfo[linkItemMaybe.id];
           if (remoteInfo) {
@@ -139,6 +161,16 @@ export function getVePropertiesForItem(store: StoreContextModel, item: Item): Ve
   }
 
   return { displayItem, linkItemMaybe, spatialWidthGr };
+}
+
+/**
+ * The item `item` is drawn through, when it is drawn as another: a link, or a work item with an answer (see
+ * getVePropertiesForItem). For an arrangement's actualLinkItemMaybe.
+ */
+export function standInMaybe(item: Item): StandInItem | null {
+  if (isLink(item)) { return asLinkItem(item); }
+  if (isWork(item) && workAnswerMaybe(asWorkItem(item)) != null) { return asWorkItem(item); }
+  return null;
 }
 
 export function getMovingTreeItemInParentMaybe(parentId: string): Item | null {
@@ -349,7 +381,7 @@ export function addContiguousStackedRowMarginHitboxes(
  * Adds the link triangle hitbox to the geometry of an item rendered via a link in a cell based arrangement.
  * Search result links are not real items, so their triangle is not interactive.
  */
-export function addLinkTriangleHitboxMaybe(geometry: ItemGeometry, actualLinkItemMaybe: LinkItem | null): void {
+export function addLinkTriangleHitboxMaybe(geometry: ItemGeometry, actualLinkItemMaybe: StandInItem | null): void {
   if (actualLinkItemMaybe == null || isQuerySearchResultLink(actualLinkItemMaybe)) { return; }
   geometry.hitboxes.push(HitboxFns.create(HitboxFlags.TriangleLinkSettings, {
     x: 0, y: 0, w: LINK_TRIANGLE_SIZE_PX + 2, h: LINK_TRIANGLE_SIZE_PX + 2,

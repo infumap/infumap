@@ -18,11 +18,15 @@
 
 import { itemState } from "../store/ItemState";
 import { EMPTY_UID, Uid } from "../util/uid";
-import type { LinkItem } from "./link-item";
+import { ItemType } from "./base/item";
+import type { StandInItem } from "./link-item";
 
-/** Follow ownership, never linkTo: only an item's parent chain determines whether it is in Trash. */
-export function isLinkInTrash(link: LinkItem | null, trashPageId: Uid | null | undefined): boolean {
-  if (link == null || !trashPageId) { return false; }
+/**
+ * Follow ownership, never linkTo: only an item's parent chain determines whether it is in Trash. Only for a link: a
+ * work item drawn as its answer has its answer with it, in the Trash too.
+ */
+export function isLinkInTrash(link: StandInItem | null, trashPageId: Uid | null | undefined): boolean {
+  if (link == null || link.itemType != ItemType.Link || !trashPageId) { return false; }
 
   const visited = new Set<Uid>();
   let parentId = link.parentId;

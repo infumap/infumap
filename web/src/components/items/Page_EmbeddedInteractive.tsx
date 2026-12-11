@@ -245,7 +245,7 @@ export const Page_EmbeddedInteractive: Component<PageVisualElementProps> = (prop
 
   const renderIsLinkMaybe = () =>
     <Show when={linkHasTriangle(props.visualElement.linkItemMaybe) && pageFns().showTriangleDetail()}>
-      <InfuLinkTriangle />
+      <InfuLinkTriangle visualElement={props.visualElement} />
     </Show>;
 
   const renderResizeTriangleMaybe = () =>

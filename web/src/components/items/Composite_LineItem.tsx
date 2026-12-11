@@ -127,7 +127,7 @@ export const Composite_LineItem: Component<VisualElementProps> = (props: VisualE
           style={`left: ${boundsPx().x}px; top: ${boundsPx().y}px; ` +
                  `width: ${oneBlockWidthPx() / scale()}px; height: ${boundsPx().h/scale()}px; `+
                  `transform: scale(${scale()}); transform-origin: top left;`}>
-        <InfuLinkTriangle />
+        <InfuLinkTriangle visualElement={props.visualElement} />
       </div>
     </Show>
 

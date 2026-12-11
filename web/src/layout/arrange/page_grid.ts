@@ -20,7 +20,7 @@ import { LINE_HEIGHT_PX } from "../../constants";
 import { orderedGroupMoveItems } from "../../input/move_group";
 import { PageFlags } from "../../items/base/flags-item";
 import { ItemFns } from "../../items/base/item-polymorphism";
-import { LinkItem, asLinkItem, isLink } from "../../items/link-item";
+import { LinkItem, asLinkItem, isLink, StandInItem } from "../../items/link-item";
 import { ArrangeAlgorithm, PageItem, asPageItem, isPage, pageUsesEmbeddedInteractiveMode } from "../../items/page-item";
 import { itemState } from "../../store/ItemState";
 import { StoreContextModel } from "../../store/StoreProvider";
@@ -34,7 +34,7 @@ import { catalogResultControlsTopInsetPx, catalogResultFooterHeightPx, hasCatalo
 import { calcJustifiedPagePaddingPx } from "./justified_metrics";
 import { arrangeMovingPile } from "./moving";
 import { arrangeCellPopupPath, arrangeSourceAnchoredPopupPath, shouldArrangeSourceAnchoredPopup } from "./popup";
-import { childIdsSizingPageDuringMove, getMovingTreeItemInParentMaybe, withMoveSourceGaps } from "./util";
+import { childIdsSizingPageDuringMove, getMovingTreeItemInParentMaybe, withMoveSourceGaps, standInMaybe } from "./util";
 import { addLinkTriangleHitboxMaybe } from "../link-triangle";
 import { addAttachCompositeHitboxMaybe, setNaturalAttachmentBlockSizePx } from "./attachments";
 
@@ -43,8 +43,8 @@ export function arrange_grid_page(
   store: StoreContextModel,
   parentPath: VisualElementPath,
   displayItem_pageWithChildren: PageItem,
-  linkItemMaybe_pageWithChildren: LinkItem | null,
-  actualLinkItemMaybe_pageWithChildren: LinkItem | null,
+  linkItemMaybe_pageWithChildren: StandInItem | null,
+  actualLinkItemMaybe_pageWithChildren: StandInItem | null,
   geometry: ItemGeometry,
   flags: ArrangeItemFlags): { spec: VisualElementSpec, relationships: VisualElementRelationships } {
 
@@ -139,7 +139,7 @@ export function arrange_grid_page(
       continue;
     }
     const childItem = itemState.get(childId)!;
-    const actualLinkItemMaybe = isLink(childItem) ? asLinkItem(childItem) : null;
+    const actualLinkItemMaybe = standInMaybe(childItem);
 
     const childItemIsEmbeddedInteractive = isPage(childItem) && pageUsesEmbeddedInteractiveMode(asPageItem(childItem));
     const renderChildrenAsFull = !(flags & ArrangeItemFlags.IsPreview) &&

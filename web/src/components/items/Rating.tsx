@@ -116,7 +116,7 @@ export const Rating_Desktop: Component<VisualElementProps> = (props: VisualEleme
       <Show when={linkHasTriangle(props.visualElement.linkItemMaybe) &&
                   !!(props.visualElement.flags & VisualElementFlags.Detailed) &&
                   showTriangleDetail()}>
-        <InfuLinkTriangle />
+        <InfuLinkTriangle visualElement={props.visualElement} />
       </Show>
       <Show when={store.perVe.getAutoMovedIntoView(vePath())}>
         <div class="absolute pointer-events-none rounded-item"

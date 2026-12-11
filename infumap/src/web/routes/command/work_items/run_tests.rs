@@ -541,3 +541,38 @@ async fn deleting_a_work_item_removes_its_last_run_log() {
   delete_last_run_log(&f.data_dir, &f.user_id, &item).await;
   assert!(!path.exists());
 }
+
+#[tokio::test]
+async fn a_new_table_answer_gives_the_work_item_its_height_and_a_rerun_leaves_it() {
+  let respond = |_: &Value, before: usize| match before {
+    0 => FakeReply::tool_call("answer", &json!({ "columns": ["Vegetable"], "rows": [["Carrot"], ["Leek"]] })),
+    _ => FakeReply::tool_call("answer", &json!({ "columns": ["Vegetable"], "rows": [["Carrot"], ["Leek"], ["Kale"]] })),
+  };
+  let (f, id) = fixture("", respond, async |t| {
+    let home = t.home_id.clone();
+    work(t, &home, RelationshipToParent::Child, recipe("List vegetables.", WorkAnswerType::Table, vec![])).await
+  })
+  .await;
+  f.runner.spawn_loop();
+  let height = async || f.db.lock().await.item.get(&id).unwrap().spatial_height_gr;
+  assert_eq!(height().await, None);
+
+  f.run(json!({ "ids": [id] })).await;
+  f.settle().await;
+  let answer_id = f.answer_id(&id).await.unwrap();
+  let answer_height = f.db.lock().await.item.get(&answer_id).unwrap().spatial_height_gr;
+  assert_eq!(answer_height, Some(4 * GRID_SIZE), "the title line, the header and two rows");
+  assert_eq!(height().await, answer_height);
+
+  // Resized, then run again: the answer is kept, and so is the height it was given.
+  {
+    let mut db = f.db.lock().await;
+    let mut item = db.item.get(&id).unwrap().clone();
+    item.spatial_height_gr = Some(8 * GRID_SIZE);
+    db.item.update(&item).await.unwrap();
+  }
+  f.run(json!({ "ids": [id] })).await;
+  f.settle().await;
+  assert_eq!(f.answer_id(&id).await, Some(answer_id));
+  assert_eq!(height().await, Some(8 * GRID_SIZE));
+}

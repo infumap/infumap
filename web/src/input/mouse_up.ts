@@ -35,7 +35,7 @@ import { continuePersistedChat } from "../items/query";
 import { clearQueryChat } from "../items/chat";
 import { CHAT_TRANSCRIPT_MIME_TYPE, RESEARCH_RUN_MIME_TYPE, clientTextCopyData, isChatTextItem } from "../items/text-document";
 import { openQueryChatTurnMarkdownPopup } from "../items/chat-turn-markdown";
-import { LinkFns, asLinkItem, isLink } from "../items/link-item";
+import { LinkFns, asLinkItem, isLink, isStandInType } from "../items/link-item";
 import { attachItemsToChatPanel, chatPanelContainsClientPoint } from "../items/chat-panel";
 import { insertionIndexFromSlotIndex, moveSourceSlotIndices } from "../layout/arrange/util";
 import { ArrangeAlgorithm, PageFns, asPageItem, documentPageChildClickIsInsideVisibleBounds, editLastDocumentRowFromBelowClickMaybe, handleDocumentRowSideClickMaybe, isPage } from "../items/page-item";
@@ -314,8 +314,8 @@ function navigateToSearchResultClickMaybe(
     const parentVe = MouseActionState.readVisualElement(current.parentPath);
     if (parentVe == null) { return false; }
     if (isPage(parentVe.displayItem) && isQuerySearchResultsPage(parentVe.displayItem)) {
-      if (current.actualLinkItemMaybe == null) { return false; }
-      void navigateToContainingPageOfItemAndFocus(store, LinkFns.getLinkToId(current.actualLinkItemMaybe));
+      if (current.actualLinkItemMaybe == null || !isLink(current.actualLinkItemMaybe)) { return false; }
+      void navigateToContainingPageOfItemAndFocus(store, LinkFns.getLinkToId(asLinkItem(current.actualLinkItemMaybe)));
       return true;
     }
     current = parentVe;
@@ -1488,7 +1488,7 @@ export function mouseUpHandler(store: StoreContextModel): MouseEventActionFlags 
         : MouseActionState.getStartWidthBl()! * GRID_SIZE != asXSizableItem(resizeActiveItem).spatialWidthGr;
       const ysized = isYSizableItem(resizeActiveItem) && MouseActionState.getStartHeightBl()! * GRID_SIZE != asYSizableItem(resizeActiveItem).spatialHeightGr;
       const noteExplicitHeightSized = isNote(resizeActiveItem) && (asNoteItem(resizeActiveItem).flags & NoteFlags.ExplicitHeight) && MouseActionState.getStartHeightBl()! * GRID_SIZE != asNoteItem(resizeActiveItem).spatialHeightGr;
-      const linkDisplayHeightPersistCase = isLink(resizeActiveItem) && (isYSizableItem(activeVisualElement.displayItem) || isNote(activeVisualElement.displayItem));
+      const linkDisplayHeightPersistCase = isStandInType(resizeActiveItem) && (isYSizableItem(activeVisualElement.displayItem) || isNote(activeVisualElement.displayItem));
       if (xsized || ysized || noteExplicitHeightSized || linkDisplayHeightPersistCase) {
         serverOrRemote.updateItem(itemState.get(resizeActiveItem.id)!);
       }

@@ -452,6 +452,15 @@ impl WorkRunner {
       }
     };
     item.work.as_mut()?.run = Some(new_run);
+    // The answer is drawn at the work item's size, as a link's target is at the link's. A new table answer brings its
+    // height, as a new link takes its target's. A re-run that keeps the answer leaves the work item's height alone: it
+    // may have been resized.
+    if let Ok(Some(items)) = &built
+      && let Some(root) = items.first().filter(|root| existing.as_ref().map(|e| &e.id) != Some(&root.id))
+      && root.spatial_height_gr.is_some()
+    {
+      item.spatial_height_gr = root.spatial_height_gr;
+    }
 
     // A new answer makes stale the work items near it that read it.
     let staleness = StalenessWatch::before(&db, &old_item, &item);

@@ -20,7 +20,8 @@ import { BoundingBox, vectorAdd, getBoundingBoxTopLeft, Vector, Dimensions, clon
 import { Hitbox } from "./hitbox";
 import { Item, EMPTY_ITEM, ItemType } from "../items/base/item";
 import { VisualElementSignal } from "../util/signals";
-import { LinkItem, asLinkItem, isLink, LinkFns } from "../items/link-item";
+import { LinkItem, asLinkItem, isLink, LinkFns, StandInItem } from "../items/link-item";
+import { shownAnswerIdMaybe } from "../items/work-item";
 import { StoreContextModel } from "../store/StoreProvider";
 import { EMPTY_UID, UMBRELLA_PAGE_UID, Uid } from "../util/uid";
 import { assert, panic } from "../util/lang";
@@ -302,12 +303,12 @@ export interface VisualElement {
    * or selected item in a list page, this will be the popup or selection link item (not the actually selected
    * user link item, if there is one).
    */
-  linkItemMaybe: LinkItem | null,
+  linkItemMaybe: StandInItem | null,
 
   /**
    * The actual link item (if there is one), never the popup or selected link.
    */
-  actualLinkItemMaybe: LinkItem | null,
+  actualLinkItemMaybe: StandInItem | null,
 
   /**
    * Various flags that indicate how the visual element should be rendered.
@@ -572,8 +573,8 @@ export const NONE_VISUAL_ELEMENT: VisualElement = {
 export interface VisualElementSpec {
   displayItem: Item,
   displayItemFingerprint?: string,
-  linkItemMaybe?: LinkItem | null,
-  actualLinkItemMaybe?: LinkItem | null,
+  linkItemMaybe?: StandInItem | null,
+  actualLinkItemMaybe?: StandInItem | null,
   flags?: VisualElementFlags,
   _arrangeFlags_useForPartialRearrangeOnly?: ArrangeItemFlags,
   boundsPx: BoundingBox,
@@ -746,7 +747,7 @@ export const VeFns = {
     return ve;
   },
 
-  veidFromItems: (item: Item, linkMaybe: LinkItem | null) => {
+  veidFromItems: (item: Item, linkMaybe: { id: Uid } | null) => {
     return ({ itemId: item.id, linkIdMaybe: linkMaybe ? linkMaybe.id : null });
   },
 
@@ -920,8 +921,10 @@ export const VeFns = {
     if (isLink(item)) {
       const linkItem = asLinkItem(item);
       const linkToId = LinkFns.getLinkToId(linkItem);
-      return ({ itemId: linkToId, linkIdMaybe: linkItem.id });
+      return ({ itemId: shownAnswerIdMaybe(itemState.get(linkToId)) ?? linkToId, linkIdMaybe: linkItem.id });
     }
+    const answerId = shownAnswerIdMaybe(item);
+    if (answerId != null) { return ({ itemId: answerId, linkIdMaybe: id }); }
     return ({ itemId: id, linkIdMaybe: null });
   },
 

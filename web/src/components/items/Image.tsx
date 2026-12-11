@@ -597,7 +597,7 @@ export const Image_Desktop: Component<VisualElementProps> = (props: VisualElemen
             showTriangleDetail() &&
             !((props.visualElement.flags & VisualElementFlags.Popup) && (props.visualElement.actualLinkItemMaybe == null)) &&
             (!(imageItem().flags & ImageFlags.HideBorder) || store.perVe.getMouseIsOver(vePath()))}>
-            <InfuLinkTriangle />
+            <InfuLinkTriangle visualElement={props.visualElement} />
           </Show>
           <Show when={showTriangleDetail() &&
             (!(imageItem().flags & ImageFlags.HideBorder) || store.perVe.getMouseIsOver(vePath()))}>

@@ -389,7 +389,7 @@ export const File: Component<VisualElementProps> = (props: VisualElementProps) =
       <Show when={linkHasTriangle(props.visualElement.linkItemMaybe) &&
         !(isPopup() && (props.visualElement.actualLinkItemMaybe == null)) &&
         showTriangleDetail()}>
-        <InfuLinkTriangle />
+        <InfuLinkTriangle visualElement={props.visualElement} />
       </Show>
       <Show when={!isInCompositeOrDocument() && showTriangleDetail()}>
         <InfuResizeTriangle />

@@ -751,7 +751,7 @@ fn item_to_api_json_map_with_capabilities(
   item: &Item,
 ) -> InfuResult<serde_json::Map<String, serde_json::Value>> {
   let mut item_json = item_to_api_json_map(item)?;
-  insert_work_stale(db, item, &mut item_json);
+  insert_work_fields(db, item, &mut item_json);
   if is_queries_page_item(db, item) {
     item_json.insert(String::from("arrangeAlgorithm"), Value::String(ArrangeAlgorithm::List.as_str().to_owned()));
   }
@@ -781,11 +781,29 @@ fn virtual_search_status_item_to_api_json_map(item: &Item) -> InfuResult<serde_j
   Ok(item_json)
 }
 
-/// Response-only, like capabilities: whether a work item's answer is out of date. Worked out on each send from the
-/// items it depends on, so it is never stored and can't go out of step with them.
-fn insert_work_stale(db: &Db, item: &Item, item_json: &mut serde_json::Map<String, serde_json::Value>) {
-  if item.item_type == ItemType::Work && work_items::is_stale(db, item) {
+/// Response-only fields of a work item, like capabilities, never stored or sent back:
+/// - `workStale`: whether its answer is out of date, worked out on each send from the items it depends on, so it can't
+///   go out of step with them.
+/// - `answer`: its answer item, which the client draws in its place. It goes wherever the work item goes (get-items,
+///   container snapshots and deltas, attachments), so a page of work items is drawn with one request, not one more for
+///   each work item's only child. What's inside a composite or table answer loads as any container's children do,
+///   when it's drawn. A re-run that keeps the answer's id sends the work item again (its run changed), with the
+///   answer's new fields, and a snapshot of the answer's children. No `answer` means none: unrun, failed before a
+///   first answer, or not relevant.
+fn insert_work_fields(db: &Db, item: &Item, item_json: &mut serde_json::Map<String, serde_json::Value>) {
+  if item.item_type != ItemType::Work {
+    return;
+  }
+  if work_items::is_stale(db, item) {
     item_json.insert(String::from("workStale"), Value::Bool(true));
+  }
+  if let Some(answer) = work_items::work_answer(db, item) {
+    match answer.to_api_json() {
+      Ok(answer_json) => {
+        item_json.insert(String::from("answer"), Value::Object(answer_json));
+      }
+      Err(e) => warn!("Work item '{}': its answer '{}' can't be sent: {}", item.id, answer.id, e),
+    }
   }
 }
 
@@ -794,7 +812,7 @@ fn attachments_to_api_json(db: &Db, items: Vec<&Item>) -> InfuResult<Vec<serde_j
     .iter()
     .map(|item| {
       let mut item_json = item.to_api_json().ok()?;
-      insert_work_stale(db, item, &mut item_json);
+      insert_work_fields(db, item, &mut item_json);
       Some(item_json)
     })
     .collect::<Option<Vec<_>>>()

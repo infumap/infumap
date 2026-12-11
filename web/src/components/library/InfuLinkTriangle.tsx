@@ -17,11 +17,25 @@
 */
 
 import { LINK_TRIANGLE_SIZE_PX } from "../../constants";
-import { LINK_TRIANGLE_COLOR } from "../../style";
+import { ItemType } from "../../items/base/item";
+import { VisualElement } from "../../layout/visual-element";
+import { LINK_TRIANGLE_COLOR, WORK_TRIANGLE_COLOR } from "../../style";
 
 
-export const InfuLinkTriangle = () =>
-  <div class="absolute"
-       style={"width: 0px; height: 0px; top: 0px; left: 0px; " +
-              `border-bottom-width: ${LINK_TRIANGLE_SIZE_PX}px; border-bottom-style: solid; border-bottom-color: transparent; ` +
-              `border-left-width: ${LINK_TRIANGLE_SIZE_PX}px; border-left-style: solid; border-left-color: ${LINK_TRIANGLE_COLOR};`} />;
+/**
+ * The corner triangle of an item drawn through another: red for a link, blue for a work item drawn as its answer. A
+ * popup's own link is synthetic, so the item it was opened through (actualLinkItemMaybe) decides.
+ */
+export const InfuLinkTriangle = (props: { visualElement: VisualElement }) => {
+  const color = () => {
+    const ve = props.visualElement;
+    const standIn = ve.actualLinkItemMaybe ?? ve.linkItemMaybe;
+    return standIn?.itemType == ItemType.Work ? WORK_TRIANGLE_COLOR : LINK_TRIANGLE_COLOR;
+  };
+  return (
+    <div class="absolute"
+         style={"width: 0px; height: 0px; top: 0px; left: 0px; " +
+                `border-bottom-width: ${LINK_TRIANGLE_SIZE_PX}px; border-bottom-style: solid; border-bottom-color: transparent; ` +
+                `border-left-width: ${LINK_TRIANGLE_SIZE_PX}px; border-left-style: solid; border-left-color: ${color()};`} />
+  );
+};

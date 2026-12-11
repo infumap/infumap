@@ -47,6 +47,20 @@ export interface LinkItem extends LinkMeasurable, Item, AttachmentsMixin {
   aspectOverride?: number | null,
 }
 
+/**
+ * An item a visual element is drawn through, in place of its display item, and which is the item the visual element
+ * stands for in the tree (moved, resized, selected, deleted): a link, drawn as its target, or a work item with an
+ * answer, drawn as its answer (see getVePropertiesForItem). What they share is their place and size. A link's own
+ * settings are optional here, as a work item has none: code that needs a link's (its target, say) checks isLink.
+ */
+export interface StandInItem extends Item, PositionalMixin, XSizableMixin, YSizableMixin {
+  overrideArrangeAlgorithm?: string | null,
+  filterDate?: { year: number; month: number; day: number } | null,
+  overrideTitle?: string | null,
+  linkRequiresRemoteLogin?: string | null,
+  aspectOverride?: number | null,
+}
+
 export interface LinkMeasurable extends ItemTypeMixin, PositionalMixin, XSizableMixin, YSizableMixin {
   linkTo: string,
   linkToResolvedId: Uid | null,
@@ -427,6 +441,15 @@ function constructLinkToMeasurable(link: LinkItem): Measurable | null {
   return linkedToMeasurableFields
 }
 
+
+/**
+ * Whether the item may be drawn as another, through its place and size: a link, or a work item, which is drawn as its
+ * answer when it has one. Whether it is, is whether the visual element's display item is another item.
+ */
+export function isStandInType(item: ItemTypeMixin | null): boolean {
+  if (item == null) { return false; }
+  return item.itemType == ItemType.Link || item.itemType == ItemType.Work;
+}
 
 export function isLink(item: ItemTypeMixin | null): boolean {
   if (item == null) { return false; }

@@ -20,7 +20,7 @@ import { LINE_HEIGHT_PX, MIN_NON_ROOT_LIST_PAGE_SCALE, TABLE_COL_HEADER_HEIGHT_B
 import { PageFlags } from "../../items/base/flags-item";
 import { Item } from "../../items/base/item";
 import { ItemFns } from "../../items/base/item-polymorphism";
-import { LinkItem, asLinkItem, isLink } from "../../items/link-item";
+import { LinkItem, asLinkItem, isLink, StandInItem } from "../../items/link-item";
 import { ArrangeAlgorithm, PageItem } from "../../items/page-item";
 import { StoreContextModel } from "../../store/StoreProvider";
 import { BoundingBox, Dimensions, cloneBoundingBox, zeroBoundingBoxTopLeft } from "../../util/geometry";
@@ -33,7 +33,7 @@ import { ArrangeItemFlags, arrangeItem, arrangedItemIsInOverlaySelection, getCom
 import { arrangeCellPopupPath, arrangeSourceAnchoredPopupPath, shouldArrangeSourceAnchoredPopup, viewportBoundsRelativeToPagePx } from "./popup";
 import { movingItemCellBoundsInPagePx } from "./moving";
 import { arrangeTabularChildren } from "./table";
-import { getMovingTreeItemInParentMaybe } from "./util";
+import { getMovingTreeItemInParentMaybe, standInMaybe } from "./util";
 import { MOVING_STACK_GAP_PX } from "./page_list";
 import { groupMoveStackWindow, orderedGroupMoveItems } from "../../input/move_group";
 
@@ -41,8 +41,8 @@ export function arrange_table_page(
   store: StoreContextModel,
   parentPath: VisualElementPath,
   page: PageItem,
-  linkItemMaybe: LinkItem | null,
-  actualLinkItemMaybe: LinkItem | null,
+  linkItemMaybe: StandInItem | null,
+  actualLinkItemMaybe: StandInItem | null,
   geometry: ItemGeometry,
   flags: ArrangeItemFlags,
 ): { spec: VisualElementSpec; relationships: VisualElementRelationships; renderRows: Array<number> } {
@@ -201,7 +201,7 @@ function arrangeMovingStack(
       pagePath,
       ArrangeAlgorithm.Grid,
       item,
-      isLink(item) ? asLinkItem(item) : null,
+      standInMaybe(item),
       cellGeometry,
       ArrangeItemFlags.RenderChildrenAsFull | (parentIsPopup ? ArrangeItemFlags.ParentIsPopup : ArrangeItemFlags.None),
     ));

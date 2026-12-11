@@ -251,12 +251,18 @@ export const CompositeFns = {
     ];
   },
 
-  calcGeometry_InComposite: (_measurable: CompositeMeasurable, blockSizePx: Dimensions, compositeWidthBl: number, leftMarginBl: number, topPx: number): ItemGeometry => {
-    const sizeBl = { w: compositeWidthBl, h: 1 };
+  /**
+   * Only a work item's answer puts a composite in a composite: one dropped on a composite merges into it. Measured at
+   * the composite's width, as calcSpatialDimensionsBl measures a composite's children, and drawn inset, as a table is.
+   */
+  calcGeometry_InComposite: (measurable: CompositeMeasurable, blockSizePx: Dimensions, compositeWidthBl: number, leftMarginBl: number, topPx: number): ItemGeometry => {
+    const cloned = CompositeFns.asCompositeMeasurable(ItemFns.cloneMeasurableFields(measurable));
+    cloned.spatialWidthGr = compositeWidthBl * GRID_SIZE;
+    const sizeBl = CompositeFns.calcSpatialDimensionsBl(cloned);
     const boundsPx = {
-      x: leftMarginBl * blockSizePx.w,
+      x: leftMarginBl * blockSizePx.w + CONTAINER_IN_COMPOSITE_PADDING_PX,
       y: topPx,
-      w: compositeWidthBl * blockSizePx.w,
+      w: compositeWidthBl * blockSizePx.w - (CONTAINER_IN_COMPOSITE_PADDING_PX * 2) - 2,
       h: sizeBl.h * blockSizePx.h
     };
     const innerBoundsPx = zeroBoundingBoxTopLeft(boundsPx);

@@ -566,6 +566,13 @@ pub fn is_y_sizeable_item_type(item_type: ItemType) -> bool {
   item_type == ItemType::Table || item_type == ItemType::Divider
 }
 
+/// Types whose height is stored only sometimes. A note's, when it has an explicit height. A work item's, as a link's
+/// is, for the answer it shows in its place: a table answer is drawn at the work item's height. Unset, the answer's
+/// own height is used.
+pub fn optional_height_item_type(item_type: ItemType) -> bool {
+  item_type == ItemType::Note || item_type == ItemType::Work
+}
+
 pub fn is_titled_item_type(item_type: ItemType) -> bool {
   item_type == ItemType::File
     || item_type == ItemType::Text
@@ -1228,7 +1235,7 @@ impl JsonLogSerializable<Item> for Item {
         Some(o) => o != new_spatial_height_gr,
         None => true,
       } {
-        if !is_y_sizeable_item_type(old.item_type) && !is_link_item(old) && old.item_type != ItemType::Note {
+        if !is_y_sizeable_item_type(old.item_type) && !optional_height_item_type(old.item_type) && !is_link_item(old) {
           cannot_modify_err("spatialHeightGr", &old.id)?;
         }
         result.insert(String::from("spatialHeightGr"), Value::Number(new_spatial_height_gr.into()));
@@ -1903,7 +1910,7 @@ impl JsonLogSerializable<Item> for Item {
 
     // y-sizable
     if let Some(v) = json::get_integer_field(map, "spatialHeightGr")? {
-      if !is_y_sizeable_item_type(self.item_type) && !is_link_item(self) && self.item_type != ItemType::Note {
+      if !is_y_sizeable_item_type(self.item_type) && !optional_height_item_type(self.item_type) && !is_link_item(self) {
         not_applicable_err("spatialHeightGr", self.item_type, &self.id)?;
       }
       self.spatial_height_gr = Some(v);
@@ -2301,7 +2308,7 @@ fn to_json(item: &Item) -> InfuResult<serde_json::Map<String, serde_json::Value>
 
   // y-sizable
   if let Some(spatial_height_gr) = item.spatial_height_gr {
-    if !is_y_sizeable_item_type(item.item_type) && !is_link_item(item) && item.item_type != ItemType::Note {
+    if !is_y_sizeable_item_type(item.item_type) && !optional_height_item_type(item.item_type) && !is_link_item(item) {
       unexpected_field_err("spatialHeightGr", &item.id, item.item_type)?
     }
     result.insert(String::from("spatialHeightGr"), Value::Number(spatial_height_gr.into()));
@@ -2784,14 +2791,14 @@ fn from_json(map: &serde_json::Map<String, serde_json::Value>) -> InfuResult<Ite
     // y-sizable
     spatial_height_gr: match json::get_integer_field(map, "spatialHeightGr")? {
       Some(v) => {
-        if is_y_sizeable_item_type(item_type) || item_type == ItemType::Link || item_type == ItemType::Note {
+        if is_y_sizeable_item_type(item_type) || item_type == ItemType::Link || optional_height_item_type(item_type) {
           Ok(Some(v))
         } else {
           Err(not_applicable_err("spatialHeightGr", item_type, &id))
         }
       }
       None => {
-        if item_type == ItemType::Note {
+        if optional_height_item_type(item_type) {
           Ok(None)
         } else if is_y_sizeable_item_type(item_type) || item_type == ItemType::Link {
           Err(expected_for_err("spatialHeightGr", item_type, &id))

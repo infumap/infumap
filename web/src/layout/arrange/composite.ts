@@ -20,8 +20,8 @@ import { CHILD_ITEMS_VISIBLE_WIDTH_BL, COMPOSITE_ITEM_GAP_BL, GRID_SIZE, LINK_TR
 import { asAttachmentsItem, isAttachmentsItem, setGeometryAttachmentBlockSizePx } from "../../items/base/attachments-item";
 import { Item } from "../../items/base/item";
 import { ItemFns } from "../../items/base/item-polymorphism";
-import { CompositeFns, CompositeItem } from "../../items/composite-item";
-import { LinkItem } from "../../items/link-item";
+import { asCompositeItem, CompositeFns, CompositeItem, isComposite } from "../../items/composite-item";
+import { LinkItem, StandInItem } from "../../items/link-item";
 import { isNote, NoteFns } from "../../items/note-item";
 import { asPageItem, documentRowSideClickIsInert, isPage } from "../../items/page-item";
 import { asTableItem, isTable } from "../../items/table-item";
@@ -55,8 +55,8 @@ export const arrangeComposite = (
   store: StoreContextModel,
   parentPath: VisualElementPath,
   displayItem_Composite: CompositeItem,
-  linkItemMaybe_Composite: LinkItem | null,
-  actualLinkItemMaybe_Composite: LinkItem | null,
+  linkItemMaybe_Composite: StandInItem | null,
+  actualLinkItemMaybe_Composite: StandInItem | null,
   compositeGeometry: ItemGeometry,
   flags: ArrangeItemFlags,
   widthBlOverride?: number,
@@ -144,7 +144,7 @@ export const arrangeComposite = (
   let compositeChildPaths: Array<VisualElementPath> = [];
   const compositeChildArrangeData: Array<{
     displayItem_childItem: Item,
-    linkItemMaybe_childItem: LinkItem | null,
+    linkItemMaybe_childItem: StandInItem | null,
     geometry: ItemGeometry,
   }> = [];
   let topPx = CompositeFns.showTitle(displayItem_Composite)
@@ -290,7 +290,7 @@ function arrangeCompositeChildItemPath(
   store: StoreContextModel,
   parentPath: VisualElementPath,
   displayItem_childItem: Item,
-  linkItemMaybe_childItem: LinkItem | null,
+  linkItemMaybe_childItem: StandInItem | null,
   geometry: ItemGeometry,
   blockSizePx: Dimensions,
   compositeWidthBl: number,
@@ -307,6 +307,16 @@ function arrangeCompositeChildItemPath(
     return VeFns.veToPath(arrangeTable(
       store, parentPath,
       asTableItem(displayItem_childItem), linkItemMaybe_childItem,
+      linkItemMaybe_childItem, geometry, ArrangeItemFlags.InsideCompositeOrDoc,
+      compositeWidthBl).get());
+  }
+
+  // Only an answer is a composite in a composite (see CompositeFns.calcGeometry_InComposite).
+  if (isComposite(displayItem_childItem)) {
+    initiateLoadChildItemsMaybe(store, VeFns.veidFromItems(displayItem_childItem, linkItemMaybe_childItem));
+    return VeFns.veToPath(arrangeComposite(
+      store, parentPath,
+      asCompositeItem(displayItem_childItem), linkItemMaybe_childItem,
       linkItemMaybe_childItem, geometry, ArrangeItemFlags.InsideCompositeOrDoc,
       compositeWidthBl).get());
   }

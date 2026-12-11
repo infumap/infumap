@@ -30,8 +30,12 @@ import { BoundingBox, cloneBoundingBox, Dimensions, zeroBoundingBoxTopLeft } fro
 import { currentUnixTimeSeconds, panic } from '../util/lang';
 import { normalizeItemCapabilities } from './base/capabilities-item';
 import { calcGeometryOfAttachmentItemImpl } from './base/attachments-item';
-import { ItemType, ItemTypeMixin } from './base/item';
-import { XSizableItem, XSizableMixin } from './base/x-sizeable-item';
+import { Item, ItemType, ItemTypeMixin, Measurable } from './base/item';
+import { asXSizableItem, isXSizableItem, XSizableItem, XSizableMixin } from './base/x-sizeable-item';
+import { asYSizableItem, isYSizableItem } from './base/y-sizeable-item';
+import { asPositionalItem, isPositionalItem } from './base/positional-item';
+import { NoteFlags } from './base/flags-item';
+import { asNoteItem, isNote } from './note-item';
 import { TitledItem, TitledMixin } from './base/titled-item';
 import { ItemGeometry } from '../layout/item-geometry';
 import { PositionalMixin } from './base/positional-item';
@@ -84,8 +88,18 @@ export interface WorkItem extends WorkMeasurable, XSizableItem, TitledItem {
   workModel: WorkModel | null,
 }
 
-/** What its size depends on: the width, and the text shown. */
+/** What its size depends on: the width, the text shown, and once it has one, its answer at its height. */
 export interface WorkMeasurable extends ItemTypeMixin, PositionalMixin, XSizableMixin, TitledMixin {
+  /**
+   * The height its answer is drawn at, where the answer's type has one (a table), as a link's is for its target. The
+   * server sets it from a new answer; after that it's the user's.
+   */
+  spatialHeightGr: number,
+  /**
+   * The id of its answer, its only child, which the server sends with it (as `answer`) and which is drawn in its place.
+   * Client only: kept in step with what the server last sent by ItemState.
+   */
+  computed_answerId: Uid | null,
   instruction: string | null,
   workRun: WorkRun | null,
   /**
@@ -97,6 +111,62 @@ export interface WorkMeasurable extends ItemTypeMixin, PositionalMixin, XSizable
   archetypeId: Uid | null,
 }
 
+
+/** A work item's answer, if it has one and it's loaded: the item drawn in its place. */
+export function workAnswerMaybe(work: WorkMeasurable): Item | null {
+  if (work.computed_answerId == null) { return null; }
+  return itemState.get(work.computed_answerId);
+}
+
+/**
+ * The id of the item `item` is drawn as, when that's its answer (getVePropertiesForItem): a work item's loaded answer.
+ * Code that makes a veid from a tree item, rather than from its visual element, uses it to name the same visual element.
+ */
+export function shownAnswerIdMaybe(item: Item | null | undefined): Uid | null {
+  return item != null && isWork(item) ? workAnswerMaybe(asWorkItem(item))?.id ?? null : null;
+}
+
+/** The work item `item` is the answer of, if it's one. */
+export function answerHolderMaybe(item: Item | null): WorkItem | null {
+  if (item == null) { return null; }
+  const parent = itemState.get(item.parentId);
+  return parent != null && isWork(parent) && asWorkItem(parent).computed_answerId == item.id ? asWorkItem(parent) : null;
+}
+
+/**
+ * Whether `item` is a work item's answer, or is in one. Answers are read-only: only a run (or replacing the work item
+ * with its answer) changes one or anything in it. Decided by where the item is, not what it is, as on the server, so
+ * every kind of answer, and every way to change one, is covered by this one check.
+ */
+export function isAnswerOrInAnswer(item: Item | null): boolean {
+  let current = item;
+  // Bounded, as a guard against a cycle.
+  for (let depth = 0; current != null && depth < 1000; depth++) {
+    const parent = itemState.get(current.parentId);
+    if (parent == null) { return false; }
+    if (isWork(parent)) { return true; }
+    current = parent;
+  }
+  return false;
+}
+
+/**
+ * The measurable fields of a work item's answer at the work item's position and size, or null if it has no answer
+ * loaded. A work item with an answer is measured and laid out as its answer, as a link is as its target (see
+ * constructLinkToMeasurable): an answer has no place of its own, being only ever drawn in the work item's.
+ */
+export function workAnswerMeasurableMaybe(work: WorkMeasurable): Measurable | null {
+  const answer = workAnswerMaybe(work);
+  if (answer == null) { return null; }
+  const measurable = ItemFns.cloneMeasurableFields(answer);
+  if (isPositionalItem(measurable)) { asPositionalItem(measurable).spatialPositionGr = work.spatialPositionGr; }
+  if (isXSizableItem(measurable)) { asXSizableItem(measurable).spatialWidthGr = work.spatialWidthGr; }
+  if (isYSizableItem(measurable)) { asYSizableItem(measurable).spatialHeightGr = work.spatialHeightGr; }
+  if (isNote(measurable) && (asNoteItem(measurable).flags & NoteFlags.ExplicitHeight)) {
+    asNoteItem(measurable).spatialHeightGr = work.spatialHeightGr;
+  }
+  return measurable;
+}
 
 /**
  * What a work item shows, dimmed, until its answer is drawn in its place: what it would do. An answer is an item of its
@@ -183,6 +253,8 @@ export const WorkFns = {
       spatialPositionGr: { x: 0.0, y: 0.0 },
 
       spatialWidthGr: 8.0 * GRID_SIZE,
+      spatialHeightGr: 4.0 * GRID_SIZE,
+      computed_answerId: null,
 
       archetypeId: null,
       instruction: null,
@@ -214,6 +286,8 @@ export const WorkFns = {
       spatialPositionGr: o.spatialPositionGr,
 
       spatialWidthGr: o.spatialWidthGr,
+      spatialHeightGr: o.spatialHeightGr ?? o.answer?.spatialHeightGr ?? 4.0 * GRID_SIZE,
+      computed_answerId: typeof o.answer?.id == "string" ? o.answer.id : null,
 
       archetypeId: o.archetypeId ?? null,
       instruction: o.instruction ?? null,
@@ -247,6 +321,7 @@ export const WorkFns = {
       spatialPositionGr: w.spatialPositionGr,
 
       spatialWidthGr: w.spatialWidthGr,
+      spatialHeightGr: w.spatialHeightGr,
     };
     if (w.archetypeId != null) { result.archetypeId = w.archetypeId; }
     if (w.instruction != null) { result.instruction = w.instruction; }
@@ -394,6 +469,8 @@ export const WorkFns = {
       itemType: work.itemType,
       spatialPositionGr: work.spatialPositionGr,
       spatialWidthGr: work.spatialWidthGr,
+      spatialHeightGr: work.spatialHeightGr,
+      computed_answerId: work.computed_answerId,
       title: work.title,
       instruction: work.instruction,
       workRun: work.workRun,

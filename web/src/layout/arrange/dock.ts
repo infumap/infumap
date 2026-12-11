@@ -34,7 +34,7 @@ import { initiateLoadChildItemsMaybe, initiateLoadItemMaybe } from "../load";
 import { VesCache } from "../ves-cache";
 import { VeFns, VisualElement, VisualElementFlags, VisualElementPath, VisualElementRelationships, VisualElementSpec } from "../visual-element";
 import { ArrangeItemFlags, arrangeItem } from "./item";
-import { getMovingTreeItemInParentMaybe, getVePropertiesForItem } from "./util";
+import { getMovingTreeItemInParentMaybe, getVePropertiesForItem, standInMaybe } from "./util";
 
 
 export function getDockScrollYPx(store: StoreContextModel, dockVe: VisualElement): number {
@@ -101,7 +101,7 @@ export const renderDockMaybe = (
     const childId = dockPage.computed_children[i];
     const childItem = itemState.get(childId)!;
     const { displayItem, linkItemMaybe } = getVePropertiesForItem(store, childItem);
-    const actualLinkItemMaybe = isLink(childItem) ? asLinkItem(childItem) : null;
+    const actualLinkItemMaybe = standInMaybe(childItem);
     const childPath = VeFns.addVeidToPath(VeFns.veidFromItems(displayItem, linkItemMaybe), dockPath);
 
     if (movingIds.has(childItem.id)) {
@@ -166,7 +166,7 @@ export const renderDockMaybe = (
     for (let i = 0; i < stack.items.length; ++i) {
       const movingItem = stack.items[i];
       const { displayItem, linkItemMaybe } = getVePropertiesForItem(store, movingItem);
-      const actualLinkItemMaybe = isLink(movingItem) ? asLinkItem(movingItem) : null;
+      const actualLinkItemMaybe = standInMaybe(movingItem);
       const movingPath = VeFns.addVeidToPath(VeFns.veidFromItems(displayItem, linkItemMaybe), dockPath);
       const cellGeometry = ItemFns.calcGeometry_Natural(movingItem, { x: mouseDockChildAreaPosPx.x, y: movingYPx });
       movingYPx += cellGeometry.boundsPx.h + DOCK_GAP_PX;

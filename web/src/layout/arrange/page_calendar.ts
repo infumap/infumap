@@ -16,7 +16,7 @@
   along with this program.  If not, see <https://www.gnu.org/licenses/>.
 */
 
-import { LinkFns, LinkItem, isLink, asLinkItem } from "../../items/link-item";
+import { LinkFns, LinkItem, isLink, asLinkItem, StandInItem } from "../../items/link-item";
 import { isRating } from "../../items/rating-item";
 import { ArrangeAlgorithm, PageItem, asPageItem, isPage } from "../../items/page-item";
 import { ItemFns } from "../../items/base/item-polymorphism";
@@ -103,7 +103,7 @@ function openPopupHitboxes(
 
 function calendarItemHitboxes(
   displayItem: Item,
-  linkItemMaybe: LinkItem | null,
+  linkItemMaybe: StandInItem | null,
   innerBoundsPx: { x: number, y: number, w: number, h: number },
   clickAreaBoundsPx: { x: number, y: number, w: number, h: number },
   popupClickAreaBoundsPx: { x: number, y: number, w: number, h: number },
@@ -335,7 +335,7 @@ function calendarRangeValues(
 function arrangeMiniCalendarPage(
   store: StoreContextModel,
   displayItem_pageWithChildren: PageItem,
-  linkItemMaybe_pageWithChildren: LinkItem | null,
+  linkItemMaybe_pageWithChildren: StandInItem | null,
   pageWithChildrenVePath: VisualElementPath,
   geometry: ItemGeometry,
   flags: ArrangeItemFlags,
@@ -627,8 +627,8 @@ export function arrange_calendar_page(
   store: StoreContextModel,
   parentPath: VisualElementPath,
   displayItem_pageWithChildren: PageItem,
-  linkItemMaybe_pageWithChildren: LinkItem | null,
-  actualLinkItemMaybe_pageWithChildren: LinkItem | null,
+  linkItemMaybe_pageWithChildren: StandInItem | null,
+  actualLinkItemMaybe_pageWithChildren: StandInItem | null,
   geometry: ItemGeometry,
   flags: ArrangeItemFlags): { spec: VisualElementSpec, relationships: VisualElementRelationships } {
 

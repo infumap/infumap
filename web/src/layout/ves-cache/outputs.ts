@@ -17,13 +17,16 @@
 */
 
 import { asContainerItem, isContainer } from "../../items/base/container-item";
+import { answerHolderMaybe } from "../../items/work-item";
 import { Uid } from "../../util/uid";
 import { VisualElementFlags, VisualElementPath, VisualElementSpec } from "../visual-element";
 import { SceneOutputs } from "./state";
 
 export function maybeTrackLoadedContainer(outputs: SceneOutputs, spec: VisualElementSpec) {
+  // A composite isn't drawn with ShowChildren, but an answer's is synced: a re-run that keeps the answer rewrites what
+  // is in it, and nothing else brings that to a client that has it open.
   if (isContainer(spec.displayItem) &&
-    ((spec.flags ?? VisualElementFlags.None) & VisualElementFlags.ShowChildren) &&
+    (((spec.flags ?? VisualElementFlags.None) & VisualElementFlags.ShowChildren) || answerHolderMaybe(spec.displayItem) != null) &&
     asContainerItem(spec.displayItem).childrenLoaded) {
     addSceneWatchContainerUid(outputs, spec.displayItem.id, spec.displayItem.origin);
   }

@@ -26,7 +26,7 @@ import { isImage } from "../../items/image-item";
 import { asQueryItem, isQueryItem } from "../../items/query-item";
 import { VisualElementFlags, VisualElementPath, VisualElementRelationships, VisualElementSpec, VeFns, Veid } from "../visual-element";
 import { VisualElementSignal } from "../../util/signals";
-import { LinkItem, isLink } from "../../items/link-item";
+import { LinkItem, isLink, StandInItem } from "../../items/link-item";
 import { panic } from "../../util/lang";
 import { initiateLoadChildItemsMaybe } from "../load";
 import { VesCache } from "../ves-cache";
@@ -120,7 +120,7 @@ export function pageContentScale(
 export function arrangedItemIsInOverlaySelection(
   store: StoreContextModel,
   veid: Veid,
-  linkItemMaybe: LinkItem | null,
+  linkItemMaybe: StandInItem | null,
 ): boolean {
   if (linkItemMaybe?.id == LIST_PAGE_MAIN_ITEM_LINK_ITEM) { return false; }
   return store.overlay.selectedVeids.get().some(selectedVeid => VeFns.compareVeids(selectedVeid, veid) == 0);
@@ -156,7 +156,7 @@ export const arrangeItem = (
   parentPath: VisualElementPath,
   parentArrangeAlgorithm: string,
   itemWhichMightBeLink: Item,
-  actualLinkItemMaybe: LinkItem | null,
+  actualLinkItemMaybe: StandInItem | null,
   itemGeometry: ItemGeometry,
   flags: ArrangeItemFlags): VisualElementSignal => {
 
@@ -243,8 +243,8 @@ export function arrangePreviewChildPath(
   store: StoreContextModel,
   parentPath: VisualElementPath,
   displayItem: Item,
-  linkItemMaybe: LinkItem | null,
-  actualLinkItemMaybe: LinkItem | null,
+  linkItemMaybe: StandInItem | null,
+  actualLinkItemMaybe: StandInItem | null,
   geometry: ItemGeometry,
   scale: number,
   flags: ArrangeItemFlags): VisualElementPath {
@@ -279,7 +279,7 @@ export const arrangeItemPath = (
   parentPath: VisualElementPath,
   parentArrangeAlgorithm: string,
   itemWhichMightBeLink: Item,
-  actualLinkItemMaybe: LinkItem | null,
+  actualLinkItemMaybe: StandInItem | null,
   itemGeometry: ItemGeometry,
   flags: ArrangeItemFlags): VisualElementPath => {
 
@@ -298,8 +298,8 @@ export const arrangeItemNoChildren = (
   store: StoreContextModel,
   parentVePath: VisualElementPath,
   displayItem: Item,
-  linkItemMaybe: LinkItem | null,
-  actualLinkItemMaybe: LinkItem | null,
+  linkItemMaybe: StandInItem | null,
+  actualLinkItemMaybe: StandInItem | null,
   itemGeometry: ItemGeometry,
   flags: ArrangeItemFlags): VisualElementSignal => {
   const currentVePath = VeFns.addVeidToPath(VeFns.veidFromItems(displayItem, linkItemMaybe), parentVePath);
@@ -369,8 +369,8 @@ export const arrangeItemNoChildrenPath = (
   store: StoreContextModel,
   parentVePath: VisualElementPath,
   displayItem: Item,
-  linkItemMaybe: LinkItem | null,
-  actualLinkItemMaybe: LinkItem | null,
+  linkItemMaybe: StandInItem | null,
+  actualLinkItemMaybe: StandInItem | null,
   itemGeometry: ItemGeometry,
   flags: ArrangeItemFlags): VisualElementPath => {
 

@@ -87,15 +87,20 @@ async fn an_edit_to_an_input_makes_the_answer_stale_and_a_move_does_not() {
   edit(&mut t.db, &filing, |item| item.title = Some("Revenue grew 15%.".to_owned())).await;
   assert!(stale(&t.db, &cell), "edited");
 
-  // Sent to clients, with attachments too.
+  // Sent to clients, with attachments too, and with the answer, which the client draws in the work item's place.
+  let answer_id = work_answer(&t.db, t.db.item.get(&cell).unwrap()).unwrap().id.clone();
   let db = tokio::sync::Mutex::new(t.db);
   let db = db.lock().await;
   let json = item_to_api_json_map_with_capabilities(&db, db.item.get(&cell).unwrap()).unwrap();
   assert_eq!(json.get("workStale"), Some(&Value::Bool(true)));
+  assert_eq!(json["answer"]["id"], Value::String(answer_id.clone()));
+  assert_eq!(json["answer"]["parentId"], Value::String(cell.clone()));
   let json = item_to_api_json_map_with_capabilities(&db, db.item.get(&filing).unwrap()).unwrap();
   assert_eq!(json.get("workStale"), None);
+  assert_eq!(json.get("answer"), None);
   let attachments = super::super::attachments_to_api_json(&db, db.item.get_attachments(&filing).unwrap()).unwrap();
   assert_eq!(attachments[0].get("workStale"), Some(&Value::Bool(true)));
+  assert_eq!(attachments[0]["answer"]["id"], Value::String(answer_id));
 }
 
 #[tokio::test]

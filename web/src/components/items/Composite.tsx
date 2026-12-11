@@ -349,7 +349,7 @@ export const Composite_Desktop: Component<VisualElementProps> = (props: VisualEl
         <Show when={linkHasTriangle(props.visualElement.linkItemMaybe) &&
           !(isPopup() && (props.visualElement.actualLinkItemMaybe == null)) &&
           showTriangleDetail()}>
-          <InfuLinkTriangle />
+          <InfuLinkTriangle visualElement={props.visualElement} />
         </Show>
       </div>
       {renderFocusRingMaybe()}

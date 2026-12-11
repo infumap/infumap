@@ -25,7 +25,7 @@ import { itemCanExpandInLineItem } from "../../items/base/flags-item";
 import { Item, uniqueEmptyItem } from "../../items/base/item";
 import { ItemFns } from "../../items/base/item-polymorphism";
 import { isComposite } from "../../items/composite-item";
-import { LinkItem } from "../../items/link-item";
+import { LinkItem, StandInItem } from "../../items/link-item";
 import { isNote } from "../../items/note-item";
 import { isPlaceholder } from "../../items/placeholder-item";
 import { TableItem, asTableItem, tableHeaderHeightBl } from "../../items/table-item";
@@ -51,8 +51,8 @@ export const arrangeTable = (
   store: StoreContextModel,
   parentPath: VisualElementPath,
   displayItem_Table: TableItem,
-  linkItemMaybe_Table: LinkItem | null,
-  actualLinkItemMaybe_Table: LinkItem | null,
+  linkItemMaybe_Table: StandInItem | null,
+  actualLinkItemMaybe_Table: StandInItem | null,
   tableGeometry: ItemGeometry,
   flags: ArrangeItemFlags,
   widthBlOverride?: number): VisualElementSignal => {
@@ -126,7 +126,7 @@ export const arrangeTable = (
 export function arrangeTabularChildren(
   store: StoreContextModel,
   displayItem_table: TabularContainerItem,
-  linkItemMaybe_table: LinkItem | null,
+  linkItemMaybe_table: StandInItem | null,
   tableGeometry: ItemGeometry,
   tableVePath: VisualElementPath,
   flags: ArrangeItemFlags,

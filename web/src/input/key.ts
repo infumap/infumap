@@ -16,6 +16,7 @@
   along with this program.  If not, see <https://www.gnu.org/licenses/>.
 */
 
+import { isAnswerOrInAnswer } from "../items/work-item";
 import { collectionModeActive, exitCollectionMode } from "../items/collection-mode";
 import { itemCanEdit } from "../items/base/capabilities-item";
 import { ArrangeAlgorithm, PageFns, asPageItem, isPage, pageUsesEmbeddedInteractiveMode } from "../items/page-item";
@@ -1118,6 +1119,8 @@ function focusParentMaybe(store: StoreContextModel): boolean {
 
 function focusFirstChildMaybe(store: StoreContextModel, focusPath: string, focusVe: VisualElement): boolean {
   const focusItem = focusVe.displayItem;
+  // An answer is focused as a whole, as its work item: what's in it is read-only, and not stepped into.
+  if (isAnswerOrInAnswer(focusItem)) { return false; }
 
   if (isPage(focusItem)) {
     const pageItem = asPageItem(focusItem);
@@ -1333,6 +1336,8 @@ function openPopupForFocusedItemMaybe(store: StoreContextModel, focusVe: VisualE
 }
 
 function editFocusedItemMaybe(store: StoreContextModel, focusVe: VisualElement): boolean {
+  // Answers are read-only.
+  if (isAnswerOrInAnswer(focusVe.displayItem)) { return false; }
   if (isPage(focusVe.displayItem)) {
     PageFns.handleEditTitleClick(focusVe, store);
     return true;

@@ -226,7 +226,7 @@ fn a_table_answer_with_fixed_columns_has_a_field_per_column() {
   let names = table_item.table_columns.as_ref().unwrap().iter().map(|column| column.name.clone()).collect::<Vec<_>>();
   assert_eq!(names, ["Company", "Date", "Note"]);
   assert_eq!(table_item.flags, Some((TableFlags::ShowColHeader | TableFlags::WrapRows).bits()));
-  assert_eq!(table_item.spatial_height_gr, Some(4 * GRID_SIZE));
+  assert_eq!(table_item.spatial_height_gr, Some(5 * GRID_SIZE));
   let rows = children(&items, table_item);
   assert_eq!(rows.iter().map(|row| row.title.clone().unwrap()).collect::<Vec<_>>(), ["Acme", "Globex", "Initech"]);
   let cells = |row: &Item| {

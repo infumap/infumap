@@ -328,7 +328,7 @@ export const Table_Desktop: Component<VisualElementProps> = (props: VisualElemen
         <Show when={linkHasTriangle(props.visualElement.linkItemMaybe) &&
           !(isPopup() && (props.visualElement.actualLinkItemMaybe == null)) &&
           showTriangleDetail()}>
-          <InfuLinkTriangle />
+          <InfuLinkTriangle visualElement={props.visualElement} />
         </Show>
         <Show when={showTriangleDetail()}>
           <InfuResizeTriangle />

@@ -21,7 +21,7 @@ import { CursorEventState, MouseActionState } from "../../input/state";
 import { PageFlags } from "../../items/base/flags-item";
 import { ItemType } from "../../items/base/item";
 import { ItemFns } from "../../items/base/item-polymorphism";
-import { asLinkItem, isLink, LinkItem } from "../../items/link-item";
+import { asLinkItem, isLink, LinkItem, StandInItem } from "../../items/link-item";
 import { ArrangeAlgorithm, asPageItem, isPage, PageItem, pageUsesEmbeddedInteractiveMode } from "../../items/page-item";
 import { itemState } from "../../store/ItemState";
 import { StoreContextModel } from "../../store/StoreProvider";
@@ -33,7 +33,7 @@ import { VesCache } from "../ves-cache";
 import { VeFns, VisualElementFlags, VisualElementPath, VisualElementRelationships, VisualElementSpec } from "../visual-element";
 import { arrangeFlagIsRoot, arrangeItemPath, ArrangeItemFlags, getCommonVisualElementFlags, pageContentScale } from "./item";
 import { arrangeCellPopupPath, arrangeSourceAnchoredPopupPath, shouldArrangeSourceAnchoredPopup } from "./popup";
-import { getMovingTreeItemInParentMaybe } from "./util";
+import { getMovingTreeItemInParentMaybe, standInMaybe } from "./util";
 
 const SOLO_ITEM_SMALL_DISPLAY_SHORT_SIDE_PX = 420;
 const SOLO_ITEM_NORMAL_DISPLAY_SHORT_SIDE_PX = 640;
@@ -72,8 +72,8 @@ export function arrange_single_cell_page(
   store: StoreContextModel,
   parentPath: VisualElementPath,
   displayItem_pageWithChildren: PageItem,
-  linkItemMaybe_pageWithChildren: LinkItem | null,
-  actualLinkItemMaybe_pageWithChildren: LinkItem | null,
+  linkItemMaybe_pageWithChildren: StandInItem | null,
+  actualLinkItemMaybe_pageWithChildren: StandInItem | null,
   geometry: ItemGeometry,
   flags: ArrangeItemFlags): { spec: VisualElementSpec, relationships: VisualElementRelationships } {
 
@@ -141,7 +141,7 @@ export function arrange_single_cell_page(
   const childrenPaths: Array<VisualElementPath> = [];
   for (let i = 0; i < pageItem.computed_children.length; ++i) {
     const childItem = itemState.get(pageItem.computed_children[i])!;
-    const actualLinkItemMaybe = isLink(childItem) ? asLinkItem(childItem) : null;
+    const actualLinkItemMaybe = standInMaybe(childItem);
     if (movingItemInThisPage && childItem.id == movingItemInThisPage!.id) {
       continue;
     }
@@ -159,7 +159,7 @@ export function arrange_single_cell_page(
   }
 
   if (movingItemInThisPage) {
-    const actualMovingItemLinkItemMaybe = isLink(movingItemInThisPage) ? asLinkItem(movingItemInThisPage) : null;
+    const actualMovingItemLinkItemMaybe = standInMaybe(movingItemInThisPage);
 
     let scrollPropY;
     let scrollPropX;

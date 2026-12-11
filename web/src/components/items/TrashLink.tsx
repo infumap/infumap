@@ -57,7 +57,7 @@ export const TrashLink_Desktop: Component<VisualElementProps> = (props) => {
       aria-label={`Link to ${trashLinkTitle(props)}. ${HELP_TEXT}`}
       style={`left: ${bounds().x}px; top: ${bounds().y}px; width: ${bounds().w}px; height: ${bounds().h}px; ` +
         `background: ${STRIPES}; background-color: white; ${desktopStackRootStyle(props.visualElement)}`}>
-      <InfuLinkTriangle />
+      <InfuLinkTriangle visualElement={props.visualElement} />
       <Show when={showTitle()}>
         <div class="absolute flex items-center justify-center text-center text-neutral-800 font-medium pointer-events-none"
           style={`left: 10px; top: 0px; ` +
@@ -101,7 +101,7 @@ export const TrashLink_LineItem: Component<VisualElementProps> = (props) => {
       style={`left: ${bounds().x}px; top: ${bounds().y}px; width: ${bounds().w}px; height: ${bounds().h}px; ` +
         `background: ${STRIPES}; background-color: ${selected() ? (props.visualElement.flags & VisualElementFlags.FocusPageSelected ? SELECTED_DARK : SELECTED_LIGHT) : "white"}; ` +
         `font-size: ${Math.min(16, Math.max(8, bounds().h * 0.7))}px;`}>
-      <InfuLinkTriangle />
+      <InfuLinkTriangle visualElement={props.visualElement} />
       <Show when={bounds().w >= 120 && bounds().h >= 16}>
         <span class="shrink-0 mr-2 rounded-xs bg-white/85 px-1 text-neutral-700 pointer-events-none"
           style="font-size: 10px; line-height: 14px;">Link</span>

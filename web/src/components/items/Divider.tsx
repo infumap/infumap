@@ -111,7 +111,7 @@ export const Divider_Desktop: Component<VisualElementProps> = (props: VisualElem
       <Show when={linkHasTriangle(props.visualElement.linkItemMaybe) &&
         !!(props.visualElement.flags & VisualElementFlags.Detailed) &&
         showTriangleDetail()}>
-        <InfuLinkTriangle />
+        <InfuLinkTriangle visualElement={props.visualElement} />
       </Show>
       <Show when={canEdit() && showTriangleDetail() && hasResizeHitbox() && store.perVe.getMouseIsOver(vePath())}>
         <InfuResizeTriangle />

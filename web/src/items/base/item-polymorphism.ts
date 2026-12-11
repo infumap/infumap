@@ -36,9 +36,10 @@ import { asPasswordItem, isPassword, PasswordFns } from '../password-item';
 import { asCompositeItem, isComposite, CompositeFns } from '../composite-item';
 import { asQueryItem, chatPersistPreview, isQueryItem, QueryFns } from '../query-item';
 import { asDividerItem, isDivider, DividerFns } from '../divider-item';
-import { asWorkItem, isWork, WorkFns } from '../work-item';
+import { answerHolderMaybe, asWorkItem, isWork, WorkFns, workAnswerMeasurableMaybe } from '../work-item';
 import { calcGeometryOfEmptyItem_ListItem, isInsidePopupHierarchy } from './item-common-fns';
 import { HitboxFlags, HitboxMeta } from '../../layout/hitbox';
+import { linkTriangleHitbox } from '../../layout/link-triangle';
 import { LINE_HEIGHT_PX } from '../../constants';
 import { arrangeNow, requestArrange } from '../../layout/arrange';
 import { navigateToContainingPageOfItem, switchToItem, switchToPage } from '../../layout/navigation';
@@ -60,9 +61,27 @@ function withoutHitboxes(geometry: ItemGeometry): ItemGeometry {
   return { ...geometry, hitboxes: [] };
 }
 
+/**
+ * What a work item with an answer is measured and laid out as: its answer, at the work item's place and size, as a link
+ * is laid out as its target. The work item's own geometry is only for a work item without one.
+ */
+function answerStandInMaybe(measurable: Measurable): Measurable | null {
+  return isWork(measurable) ? workAnswerMeasurableMaybe(WorkFns.asWorkMeasurable(measurable)) : null;
+}
+
+/** The corner triangle on an item drawn in another's place, before a trailing resize hitbox, as for a link. */
+function withStandInTriangle(geometry: ItemGeometry): ItemGeometry {
+  let insertPos = geometry.hitboxes.length;
+  if (insertPos > 0 && geometry.hitboxes[insertPos - 1].type == HitboxFlags.Resize) { insertPos -= 1; }
+  geometry.hitboxes.splice(insertPos, 0, linkTriangleHitbox());
+  return geometry;
+}
+
 export const ItemFns = {
 
   calcSpatialDimensionsBl: (measurable: Measurable, adjustBl?: Dimensions): Dimensions => {
+    const answer = answerStandInMaybe(measurable);
+    if (answer != null) { return ItemFns.calcSpatialDimensionsBl(answer, adjustBl); }
     if (isPage(measurable)) { return PageFns.calcSpatialDimensionsBl(PageFns.asPageMeasurable(measurable), adjustBl); }
     if (isLink(measurable)) { return LinkFns.calcSpatialDimensionsBl(asLinkItem(measurable), adjustBl); }
     assert(!adjustBl, "spatial dimensions adjustment only expected for page item types");
@@ -98,6 +117,10 @@ export const ItemFns = {
     smallScreenMode: boolean,
     collapsedComposite: boolean = false,
   ): ItemGeometry => {
+    const answer = answerStandInMaybe(measurable);
+    if (answer != null) {
+      return withStandInTriangle(ItemFns.calcGeometry_Spatial(answer, containerBoundsPx, containerInnerSizeBl, parentIsPopup, emitHitboxes, isPopup, hasChildChanges, hasDefaultChanges, editing, smallScreenMode, collapsedComposite));
+    }
     if (isPage(measurable)) { return PageFns.calcGeometry_Spatial(PageFns.asPageMeasurable(measurable), containerBoundsPx, containerInnerSizeBl, parentIsPopup, emitHitboxes, isPopup, hasChildChanges, hasDefaultChanges, smallScreenMode); }
     if (isTable(measurable)) { return TableFns.calcGeometry_Spatial(TableFns.asTableMeasurable(measurable), containerBoundsPx, containerInnerSizeBl, parentIsPopup, emitHitboxes); }
     if (isComposite(measurable)) { return CompositeFns.calcGeometry_Spatial(CompositeFns.asCompositeMeasurable(measurable), containerBoundsPx, containerInnerSizeBl, parentIsPopup, emitHitboxes, collapsedComposite); }
@@ -125,6 +148,8 @@ export const ItemFns = {
     parentSizeBl: Dimensions,
     index: number,
     isSelected: boolean): ItemGeometry => {
+    const answer = answerStandInMaybe(measurable);
+    if (answer != null) { return ItemFns.calcGeometry_Attachment(answer, parentBoundsPx, parentSizeBl, index, isSelected); }
     if (isPage(measurable)) { return PageFns.calcGeometry_Attachment(PageFns.asPageMeasurable(measurable), parentBoundsPx, parentSizeBl, index, isSelected); }
     if (isTable(measurable)) { return TableFns.calcGeometry_Attachment(TableFns.asTableMeasurable(measurable), parentBoundsPx, parentSizeBl, index, isSelected); }
     if (isComposite(measurable)) { return CompositeFns.calcGeometry_Attachment(CompositeFns.asCompositeMeasurable(measurable), parentBoundsPx, parentSizeBl, index, isSelected); }
@@ -153,6 +178,13 @@ export const ItemFns = {
     expandable: boolean,
     inTable: boolean,
     isTableAttachment: boolean = false): ItemGeometry => {
+    const answer = answerStandInMaybe(measurable);
+    if (answer != null) {
+      // Appended, as for a link: a list item's hitboxes are tried in order, and the triangle's is not the last.
+      const geometry = ItemFns.calcGeometry_ListItem(answer, blockSizePx, row, col, widthBl, parentIsPopup, padTop, expandable, inTable, isTableAttachment);
+      geometry.hitboxes.push(linkTriangleHitbox());
+      return geometry;
+    }
     if (measurable == EMPTY_ITEM()) { return calcGeometryOfEmptyItem_ListItem(measurable, blockSizePx, row, col, widthBl, padTop, expandable); }
     if (isPage(measurable)) { return PageFns.calcGeometry_ListItem(PageFns.asPageMeasurable(measurable), blockSizePx, row, col, widthBl, parentIsPopup, padTop, expandable, inTable); }
     if (isTable(measurable)) { return TableFns.calcGeometry_ListItem(TableFns.asTableMeasurable(measurable), blockSizePx, row, col, widthBl, padTop, expandable); }
@@ -186,6 +218,10 @@ export const ItemFns = {
     maximize: boolean,
     ignoreCellHeight: boolean,
     smallScreenMode: boolean): ItemGeometry => {
+    const answer = answerStandInMaybe(measurable);
+    if (answer != null) {
+      return ItemFns.calcGeometry_InCell(answer, cellBoundsPx, expandable, parentIsPopup, parentIsDock, isPopup, hasChildChanges, hasDefaultChanges, maximize, ignoreCellHeight, smallScreenMode);
+    }
     if (isPage(measurable)) { return PageFns.calcGeometry_InCell(PageFns.asPageMeasurable(measurable), cellBoundsPx, expandable, parentIsPopup, parentIsDock, isPopup, hasChildChanges, hasDefaultChanges, ignoreCellHeight, smallScreenMode); }
     if (isTable(measurable)) { return TableFns.calcGeometry_InCell(TableFns.asTableMeasurable(measurable), cellBoundsPx, maximize); }
     if (isComposite(measurable)) { return CompositeFns.calcGeometry_InCell(CompositeFns.asCompositeMeasurable(measurable), cellBoundsPx, maximize); }
@@ -234,6 +270,10 @@ export const ItemFns = {
     leftMarginBl: number,
     topPx: number,
     smallScreenMode: boolean): ItemGeometry => {
+    const answer = answerStandInMaybe(measurable);
+    if (answer != null) {
+      return withStandInTriangle(ItemFns.calcGeometry_InComposite(answer, blockSizePx, compositeWidthBl, leftMarginBl, topPx, smallScreenMode));
+    }
     if (isPage(measurable)) { return PageFns.calcGeometry_InComposite(PageFns.asPageMeasurable(measurable), blockSizePx, compositeWidthBl, leftMarginBl, topPx, smallScreenMode); }
     if (isTable(measurable)) { return TableFns.calcGeometry_InComposite(TableFns.asTableMeasurable(measurable), blockSizePx, compositeWidthBl, leftMarginBl, topPx); }
     if (isComposite(measurable)) { return CompositeFns.calcGeometry_InComposite(CompositeFns.asCompositeMeasurable(measurable), blockSizePx, compositeWidthBl, leftMarginBl, topPx); }
@@ -321,6 +361,12 @@ export const ItemFns = {
     if (hitboxMeta?.inert) { return; }
     const visualElement = visualElementSignal.get();
     const item = visualElement.displayItem;
+    // An answer stands for its work item and is read-only: a click focuses it, with the work item's toolbar, rather
+    // than editing it (or, for a rating, changing it). What's in an answer is hit as the answer (answerHitAsAWhole).
+    if (answerHolderMaybe(item) != null) {
+      WorkFns.handleClick(visualElement, store);
+      return;
+    }
     if (hitboxMeta?.openActualItem) {
       if (isQueryItem(item)) {
         // A query shows its chat or search only as the selected item of the Queries page; on its own it is drawn as

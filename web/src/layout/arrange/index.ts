@@ -30,7 +30,7 @@ import { renderDockMaybe } from "./dock";
 import { ArrangeItemFlags, arrangeItem } from "./item";
 import { ItemGeometry } from "../item-geometry";
 import { NATURAL_BLOCK_SIZE_PX } from "../../constants";
-import { asLinkItem } from "../../items/link-item";
+import { standInMaybe } from "./util";
 import { createVisualElementSignal } from "../../util/signals";
 
 let arrangeRequestPending = false;
@@ -143,7 +143,7 @@ export function fullArrange(store: StoreContextModel, virtualPageVeid?: Veid): v
 
   const currentPage = itemState.get(currentPageVeid.itemId)!;
   const actualLinkItemMaybe = currentPageVeid.linkIdMaybe
-    ? asLinkItem(itemState.get(currentPageVeid.linkIdMaybe!)!)
+    ? standInMaybe(itemState.get(currentPageVeid.linkIdMaybe!)!)
     : null;
   const umbrellaPageItem = PageFns.umbrellaPage();
   const umbrellaPath = umbrellaPageItem.id;

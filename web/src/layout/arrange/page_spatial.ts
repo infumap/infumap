@@ -21,7 +21,7 @@ import { PageFlags } from "../../items/base/flags-item";
 import { Item, ItemType } from "../../items/base/item";
 import { ItemFns } from "../../items/base/item-polymorphism";
 import { isComposite } from "../../items/composite-item";
-import { LinkItem, asLinkItem, isLink } from "../../items/link-item";
+import { LinkItem, asLinkItem, isLink, StandInItem } from "../../items/link-item";
 import { ArrangeAlgorithm, PageFns, PageItem, asPageItem, isPage, pageUsesEmbeddedInteractiveMode } from "../../items/page-item";
 import { itemState } from "../../store/ItemState";
 import { StoreContextModel } from "../../store/StoreProvider";
@@ -32,7 +32,7 @@ import { VesCache } from "../ves-cache";
 import { VeFns, VisualElementFlags, VisualElementPath, VisualElementRelationships, VisualElementSpec, MoveSourceOutline } from "../visual-element";
 import { ArrangeItemFlags, arrangeFlagIsRoot, arrangeItem, arrangeItemPath, arrangePreviewChildPath, arrangedItemIsInOverlaySelection, getCommonVisualElementFlags } from "./item";
 import { arrangeCellPopupPath, calcSpatialPopupGeometry } from "./popup";
-import { getVePropertiesForItem, moveSourceGapIds } from "./util";
+import { getVePropertiesForItem, moveSourceGapIds, standInMaybe } from "./util";
 import { MouseActionState } from "../../input/state";
 
 
@@ -47,8 +47,8 @@ export function arrange_spatial_page(
   store: StoreContextModel,
   parentPath: VisualElementPath,
   displayItem_pageWithChildren: PageItem,
-  linkItemMaybe_pageWithChildren: LinkItem | null,
-  actualLinkItemMaybe_pageWithChildren: LinkItem | null,
+  linkItemMaybe_pageWithChildren: StandInItem | null,
+  actualLinkItemMaybe_pageWithChildren: StandInItem | null,
   geometry: ItemGeometry,
   flags: ArrangeItemFlags): { spec: VisualElementSpec, relationships: VisualElementRelationships } {
 
@@ -170,7 +170,7 @@ export function arrange_spatial_page(
   for (let i = 0; i < displayItem_pageWithChildren.computed_children.length; ++i) {
     const childId = displayItem_pageWithChildren.computed_children[i];
     const childItem = itemState.get(childId)!;
-    const actualLinkItemMaybe = isLink(childItem) ? asLinkItem(childItem) : null;
+    const actualLinkItemMaybe = standInMaybe(childItem);
     const { displayItem, linkItemMaybe } = getVePropertiesForItem(store, childItem);
     const emitHitboxes = true;
     const childItemIsPopup = false; // never the case.

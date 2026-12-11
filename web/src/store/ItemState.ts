@@ -29,7 +29,7 @@ import { asLinkItem, isLink, LinkFns } from "../items/link-item";
 import { ArrangeAlgorithm, asPageItem, isPage, PageFns } from "../items/page-item";
 import { isPlaceholder } from "../items/placeholder-item";
 import { asRatingItem, isRating } from "../items/rating-item";
-import { isWork } from "../items/work-item";
+import { asWorkItem, isWork } from "../items/work-item";
 import { RelationshipToParent } from "../layout/relationship-to-parent";
 import { panic } from "../util/lang";
 import { compareOrderings, newOrderingAtBeginning, newOrderingAtEnd, newOrderingBetween, newOrderingDirectlyAfter } from "../util/ordering";
@@ -103,8 +103,55 @@ function removeRelationshipSubtreeIfCurrent(
       removeRelationshipSubtreeIfCurrent(attachmentId, item.id, RelationshipToParent.Attachment);
     }
   }
+  const answerId = answerIdOf(item);
+  if (answerId != null) {
+    removeRelationshipSubtreeIfCurrent(answerId, item.id, RelationshipToParent.Child);
+  }
 
   items.delete(id);
+}
+
+/**
+ * Keeps the answer of `item`, if it's a work item, in step with `itemObject`, the work item as the server sent it, with
+ * its answer (as `answer`), if it has one.
+ *
+ * The answer is the work item's only child on the server, but a work item isn't a container here: nothing else may be
+ * put in it, and it's drawn as its answer, not as a holder of it. So the work item keeps the answer's id
+ * (computed_answerId), and the answer comes and goes with the work item, wherever that arrives from the server. A
+ * re-run that keeps the answer's id brings its new fields; what's in it arrives as any container's children do. An
+ * answer of another type, or none ("not relevant"), takes the place of the last, which goes with what's in it.
+ */
+function applyWorkAnswer(item: Item, itemObject: object, previousAnswerId: Uid | null, origin: string | null): void {
+  if (!isWork(item)) { return; }
+  const work = asWorkItem(item);
+  if (previousAnswerId != null && previousAnswerId != work.computed_answerId) {
+    removeRelationshipSubtreeIfCurrent(previousAnswerId, work.id, RelationshipToParent.Child);
+    replacedAnswers.push({ workId: work.id, oldAnswerId: previousAnswerId, newAnswerId: work.computed_answerId });
+  }
+  const answerObject = (itemObject as { answer?: object }).answer;
+  if (answerObject == null) { return; }
+  const answer = ItemFns.fromObject(answerObject, origin);
+  const existing = items.get(answer.id);
+  if (existing) { preserveComputedRelationshipFields(existing, answer); }
+  items.set(answer.id, answer);
+  TabularFns.validateNumberOfVisibleColumnsMaybe(answer.id);
+}
+
+/**
+ * Answers replaced by another (of another type) or by none since last taken. A work item is shown, focused and selected
+ * through its answer's id (its veid is {answer, work item}), so those are moved onto the new one (see server.ts).
+ */
+export interface ReplacedAnswer { workId: Uid, oldAnswerId: Uid, newAnswerId: Uid | null }
+let replacedAnswers: Array<ReplacedAnswer> = [];
+
+export function takeReplacedAnswers(): Array<ReplacedAnswer> {
+  const result = replacedAnswers;
+  replacedAnswers = [];
+  return result;
+}
+
+function answerIdOf(item: Item | undefined): Uid | null {
+  return item != null && isWork(item) ? asWorkItem(item).computed_answerId : null;
 }
 
 export function wouldCreateRelationshipCycle(itemId: Uid, moveToParentId: Uid): boolean {
@@ -185,9 +232,12 @@ function sortCell(row: Item, col: number): Item | null {
 function itemSortValue(item: Item | null): SortValue {
   if (item == null) { return null; }
   if (isRating(item)) { return { number: asRatingItem(item).rating, text: "" }; }
-  // The server sorts a work item as its answer, as a link as its target. Answers aren't loaded here yet, so a work
-  // item has no value: its title names it as an archetype, which isn't what it shows.
-  if (isWork(item)) { return null; }
+  // A work item sorts as its answer, as the server sorts it, and as a link sorts as its target. Without one it has no
+  // value: its title names it as an archetype, which isn't what it shows.
+  if (isWork(item)) {
+    const answerId = asWorkItem(item).computed_answerId;
+    return answerId == null ? null : itemSortValue(items.get(answerId) ?? null);
+  }
   if (isTitledItem(item)) { return textSortValue(asTitledItem(item).title); }
   return null;
 }
@@ -256,6 +306,9 @@ export const itemState = {
     } else {
       panic("delete: unexpected relationshipToParent.");
     }
+    // A work item's answer goes with it, as on the server.
+    const answerId = answerIdOf(item);
+    if (answerId != null) { removeRelationshipSubtreeIfCurrent(answerId, id, RelationshipToParent.Child); }
     items.delete(id);
     if (item.relationshipToParent == RelationshipToParent.Attachment) { sortRowContainerIfSortedByColumn(parentItem.id); }
   },
@@ -263,6 +316,11 @@ export const itemState = {
   /** Remove server-deleted items and any loaded parent references to them. */
   removeDeletedItems: (ids: Array<Uid>): void => {
     const deletedIds = new Set(ids);
+    // A work item's answer goes with it, as on the server.
+    for (const id of ids) {
+      const answerId = answerIdOf(items.get(id));
+      if (answerId != null) { removeRelationshipSubtreeIfCurrent(answerId, id, RelationshipToParent.Child); }
+    }
     for (const item of items.values()) {
       if (isContainer(item)) {
         const container = asContainerItem(item);
@@ -294,6 +352,7 @@ export const itemState = {
     }
     preserveUnsavedTextFields(newItem);
     items.set(newItem.id, newItem);
+    applyWorkAnswer(newItem, itemObject, answerIdOf(existingItem), origin);
     // A changed pin moves the item between the bands of a sorted list page.
     if (existingItem && existingItem.pinnedTo != newItem.pinnedTo &&
       newItem.relationshipToParent == RelationshipToParent.Child && items.get(newItem.parentId) != null) {
@@ -457,10 +516,11 @@ export const itemState = {
    */
   setChildItemsFromServerObjects: (parentId: Uid, childItemObjects: Array<object>, origin: string | null): void => {
     let childItems = childItemObjects.map(cio => ItemFns.fromObject(cio, origin));
-    childItems.forEach(childItem => {
+    childItems.forEach((childItem, i) => {
       if (!items.has(childItem.id)) {
         // item may have already been loaded (including children, and will be flagged as such).
         items.set(childItem.id, childItem);
+        applyWorkAnswer(childItem, childItemObjects[i], null, origin);
         TabularFns.validateNumberOfVisibleColumnsMaybe(childItem.id);
       }
     });
@@ -491,12 +551,13 @@ export const itemState = {
     }
     const parent = itemState.getAsAttachmentsItem(parentId)!;
     let attachments: Array<Uid> = [];
-    attachmentItems.forEach(attachmentItem => {
+    attachmentItems.forEach((attachmentItem, i) => {
       const existingItem = items.get(attachmentItem.id);
       if (existingItem) {
         preservePendingPopupFields(existingItem, attachmentItem);
       }
       items.set(attachmentItem.id, attachmentItem);
+      applyWorkAnswer(attachmentItem, attachmentItemObject[i], answerIdOf(existingItem), origin);
       if (attachmentItem.parentId != parentId) {
         throw new Error(`Attachment item had parent '${attachmentItem.parentId}', but '${parentId}' was expected.`);
       }

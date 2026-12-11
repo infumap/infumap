@@ -223,7 +223,7 @@ export const Page_Popup: Component<PageVisualElementProps> = (props: PageVisualE
         style={`left: ${POPUP_BORDER_WIDTH_PX}px; top: ${POPUP_BORDER_WIDTH_PX}px; ` +
           `width: ${LINK_TRIANGLE_SIZE_PX}px; height: ${LINK_TRIANGLE_SIZE_PX}px; ` +
           `overflow: hidden; border-top-left-radius: ${POPUP_CORNER_RADIUS_PX - POPUP_BORDER_WIDTH_PX}px;`}>
-        <InfuLinkTriangle />
+        <InfuLinkTriangle visualElement={props.visualElement} />
       </div>
     </Show>;
   const popupWasAutoAdjusted = () => store.perVe.getAutoMovedIntoView(VeFns.veToPath(props.visualElement));

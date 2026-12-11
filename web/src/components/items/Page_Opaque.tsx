@@ -128,7 +128,7 @@ export const Page_Opaque: Component<PageVisualElementProps> = (props: PageVisual
 
   const renderIsLinkMaybe = () =>
     <Show when={linkHasTriangle(props.visualElement.linkItemMaybe) && pageFns().showTriangleDetail()}>
-      <InfuLinkTriangle />
+      <InfuLinkTriangle visualElement={props.visualElement} />
     </Show>;
 
   const vePath = () => VeFns.veToPath(props.visualElement);

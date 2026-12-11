@@ -24,6 +24,7 @@ import { PositionalItem, asPositionalItem, isPositionalItem } from "../items/bas
 import { asCompositeItem, isComposite } from "../items/composite-item";
 import { LinkFns, asLinkItem, isLink } from "../items/link-item";
 import { PageFns, PageItem, asPageItem, isPage } from "../items/page-item";
+import { asWorkItem, isWork } from "../items/work-item";
 import { RelationshipToParent } from "../layout/relationship-to-parent";
 import { VeFns, Veid, VisualElement } from "../layout/visual-element";
 import { Item } from "../items/base/item";
@@ -60,12 +61,19 @@ export function movingHitIgnoreIds(
       ignoreIds.push(id);
     }
   };
+  // An item is hit as what it shows: a link as its target, a work item as its answer (and a link to one as both).
+  const addShownIgnoreIds = (item: Item | null | undefined) => {
+    if (item != null && isWork(item)) { addIgnoreId(asWorkItem(item).computed_answerId); }
+  };
   const addItemAndLinkedTargetIgnoreIds = (itemId: string | null | undefined) => {
     addIgnoreId(itemId);
     if (itemId == null) { return; }
     const item = itemState.get(itemId);
+    addShownIgnoreIds(item);
     if (item != null && isLink(item)) {
-      addIgnoreId(LinkFns.getLinkToId(asLinkItem(item)));
+      const targetId = LinkFns.getLinkToId(asLinkItem(item));
+      addIgnoreId(targetId);
+      addShownIgnoreIds(itemState.get(targetId));
     }
   };
   const addAttachmentIgnoreIds = (itemId: string | null | undefined) => {

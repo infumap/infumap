@@ -47,6 +47,7 @@ import { serverOrRemote } from '../server';
 import { ItemFns } from './base/item-polymorphism';
 import { isTable } from './table-item';
 import { isImage } from './image-item';
+import { shownAnswerIdMaybe } from './work-item';
 import { isRating } from './rating-item';
 import { RelationshipToParent } from '../layout/relationship-to-parent';
 import { compareOrderings, newOrdering } from '../util/ordering';
@@ -189,9 +190,14 @@ function getListPageChildVeidMaybe(childId: Uid | null | undefined): Veid | null
     const linkToId = LinkFns.getLinkToId(linkItem);
     const linkedItem = itemState.get(linkToId);
     return {
-      itemId: linkedItem ? linkedItem.id : linkItem.id,
+      itemId: linkedItem ? shownAnswerIdMaybe(linkedItem) ?? linkedItem.id : linkItem.id,
       linkIdMaybe: linkItem.id,
     };
+  }
+
+  const answerId = shownAnswerIdMaybe(childItem);
+  if (answerId != null) {
+    return { itemId: answerId, linkIdMaybe: childItem.id };
   }
 
   return {

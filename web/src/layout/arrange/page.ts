@@ -19,7 +19,7 @@
 import { LINE_HEIGHT_PX } from "../../constants";
 import { calcSpatialAttachmentHitboxBoundsPx } from "../../items/base/attachments-item";
 import { ItemFns } from "../../items/base/item-polymorphism";
-import { LinkItem } from "../../items/link-item";
+import { LinkItem, StandInItem } from "../../items/link-item";
 import { ArrangeAlgorithm, PageItem } from "../../items/page-item";
 import { StoreContextModel } from "../../store/StoreProvider";
 import { panic } from "../../util/lang";
@@ -45,8 +45,8 @@ export const arrangePageWithChildren = (
   store: StoreContextModel,
   parentPath: VisualElementPath,
   displayItem_pageWithChildren: PageItem,
-  linkItemMaybe_pageWithChildren: LinkItem | null,
-  actualLinkItemMaybe_pageWithChildren: LinkItem | null,
+  linkItemMaybe_pageWithChildren: StandInItem | null,
+  actualLinkItemMaybe_pageWithChildren: StandInItem | null,
   geometry: ItemGeometry,
   flags: ArrangeItemFlags): VisualElementSignal => {
 

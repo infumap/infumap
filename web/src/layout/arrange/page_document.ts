@@ -24,7 +24,7 @@ import { ItemFns } from "../../items/base/item-polymorphism";
 import { CompositeFns, asCompositeItem, isComposite } from "../../items/composite-item";
 import { DividerFns, isDivider } from "../../items/divider-item";
 import { isImage } from "../../items/image-item";
-import { LinkItem, asLinkItem, isLink } from "../../items/link-item";
+import { LinkItem, asLinkItem, isLink, StandInItem } from "../../items/link-item";
 import { NoteFns, asNoteItem, isNote } from "../../items/note-item";
 import { ArrangeAlgorithm, PageFns, PageItem, asPageItem, documentRowSideClickIsInert, isPage, pageUsesEmbeddedInteractiveMode } from "../../items/page-item";
 import { asTableItem, isTable } from "../../items/table-item";
@@ -45,7 +45,7 @@ import { arrangeCellPopupPath, arrangeSourceAnchoredPopupPath, shouldArrangeSour
 import { arrangeTable } from "./table";
 import { arrangeComposite } from "./composite";
 import { setNaturalAttachmentBlockSizePx } from "./attachments";
-import { addContiguousStackedGapHitboxes, addContiguousStackedRowMarginHitboxes, getMovingTreeItemInParentMaybe, getVePropertiesForItem, moveSourceGapIds, previewChildIsDetailed, withMoveSourceGaps } from "./util";
+import { addContiguousStackedGapHitboxes, addContiguousStackedRowMarginHitboxes, getMovingTreeItemInParentMaybe, getVePropertiesForItem, moveSourceGapIds, previewChildIsDetailed, withMoveSourceGaps, standInMaybe } from "./util";
 import { queryChatCompositeActivityLayoutPx } from "../../items/query-chat-activity-ui";
 import { isLinkInTrash } from "../../items/trash-link";
 
@@ -54,8 +54,8 @@ export function arrange_document_page(
   store: StoreContextModel,
   parentPath: VisualElementPath,
   displayItem_pageWithChildren: PageItem,
-  linkItemMaybe_pageWithChildren: LinkItem | null,
-  actualLinkItemMaybe_pageWithChildren: LinkItem | null,
+  linkItemMaybe_pageWithChildren: StandInItem | null,
+  actualLinkItemMaybe_pageWithChildren: StandInItem | null,
   geometry: ItemGeometry,
   flags: ArrangeItemFlags): { spec: VisualElementSpec, relationships: VisualElementRelationships } {
 
@@ -101,7 +101,7 @@ export function arrange_document_page(
   const childArrangeData: Array<{
     childItem: Item,
     displayItem: Item,
-    actualLinkItemMaybe: LinkItem | null,
+    actualLinkItemMaybe: StandInItem | null,
     geometry: ItemGeometry,
     displayWidthBl: number,
     childItemIsEmbeddedInteractive: boolean,
@@ -109,8 +109,8 @@ export function arrange_document_page(
   const documentChildren: Array<{
     childItem: Item,
     displayItem: Item,
-    linkItemMaybe: LinkItem | null,
-    actualLinkItemMaybe: LinkItem | null,
+    linkItemMaybe: StandInItem | null,
+    actualLinkItemMaybe: StandInItem | null,
     displayWidthBl: number,
     childItemIsEmbeddedInteractive: boolean,
     // Where an item being moved was, kept empty: see withMoveSourceGaps.
@@ -125,7 +125,7 @@ export function arrange_document_page(
   for (const slot of slots) {
     const childItem = itemState.get(slot.item ?? slot.gapId!);
     if (childItem == null) { continue; }
-    const actualLinkItemMaybe = isLink(childItem) ? asLinkItem(childItem) : null;
+    const actualLinkItemMaybe = standInMaybe(childItem);
 
     const { displayItem: displayItem_childItem, linkItemMaybe: linkItemMaybe_childItem } = getVePropertiesForItem(store, childItem);
 
@@ -310,7 +310,7 @@ export function arrange_document_page(
 
 function documentChildDisplayWidthBl(
   displayItem: Item,
-  linkItemMaybe: LinkItem | null,
+  linkItemMaybe: StandInItem | null,
   documentContentWidthBl: number,
 ): number {
   if (!isTable(displayItem)) {
@@ -323,12 +323,12 @@ function documentChildDisplayWidthBl(
 
 function documentChildMeasurableForGeometry(
   displayItem: Item,
-  linkItemMaybe: LinkItem | null,
+  linkItemMaybe: StandInItem | null,
   displayWidthBl: number,
 ): Measurable {
   if (isDivider(displayItem)) {
     if (linkItemMaybe != null) {
-      const clonedLink: LinkItem = {
+      const clonedLink: StandInItem = {
         ...linkItemMaybe,
         spatialHeightGr: GRID_SIZE,
       };
@@ -350,7 +350,7 @@ function documentChildMeasurableForGeometry(
 
   const spatialWidthGr = displayWidthBl * GRID_SIZE;
   if (linkItemMaybe != null) {
-    const clonedLink: LinkItem = {
+    const clonedLink: StandInItem = {
       ...linkItemMaybe,
       spatialWidthGr,
     };
@@ -366,7 +366,7 @@ function calcDocumentChildGeometry(
   store: StoreContextModel,
   page: PageItem,
   displayItem: Item,
-  linkItemMaybe: LinkItem | null,
+  linkItemMaybe: StandInItem | null,
   displayWidthBl: number,
   blockSizePx: Dimensions,
   leftMarginBl: number,
@@ -401,7 +401,7 @@ function calcDocumentChildGeometry(
     smallScreenMode);
 }
 
-function calcDocumentChildSizeBl(store: StoreContextModel, displayItem: Item, linkItemMaybe: LinkItem | null, displayWidthBl: number, blockSizePx: Dimensions): Dimensions {
+function calcDocumentChildSizeBl(store: StoreContextModel, displayItem: Item, linkItemMaybe: StandInItem | null, displayWidthBl: number, blockSizePx: Dimensions): Dimensions {
   if (isNote(displayItem)) {
     const cloned = NoteFns.asNoteMeasurable(ItemFns.cloneMeasurableFields(displayItem));
     cloned.spatialWidthGr = displayWidthBl * GRID_SIZE;
@@ -459,7 +459,7 @@ function arrangeDocumentChildItemPath(
   store: StoreContextModel,
   parentPath: VisualElementPath,
   childItem: Item,
-  actualLinkItemMaybe: LinkItem | null,
+  actualLinkItemMaybe: StandInItem | null,
   geometry: ItemGeometry,
   displayWidthBl: number,
   contentRightPx: number,
@@ -519,7 +519,7 @@ function arrangeDocumentPreviewChildPath(
   store: StoreContextModel,
   parentPath: VisualElementPath,
   childItem: Item,
-  actualLinkItemMaybe: LinkItem | null,
+  actualLinkItemMaybe: StandInItem | null,
   geometry: ItemGeometry,
   displayWidthBl: number,
   scale: number,

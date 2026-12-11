@@ -16,6 +16,7 @@
   along with this program.  If not, see <https://www.gnu.org/licenses/>.
 */
 
+import { isAnswerOrInAnswer } from "../items/work-item";
 import { itemCanEdit, itemCanEditChildren, itemCanMove } from "../items/base/capabilities-item";
 import { asContainerItem, isContainer } from "../items/base/container-item";
 import { itemCanAcceptManualChildren } from "../items/base/flags-item";
@@ -29,9 +30,10 @@ import { itemState } from "../store/ItemState";
 import type { StoreContextModel } from "../store/StoreProvider";
 
 /** Owned by the signed in user, saved on this server, and editable: the server accepts new children and changes. */
+/** Whether this client may change the item: its own, stored here, editable, and not an answer or in one (read-only). */
 export function locallyEditable(store: StoreContextModel, item: Item | null, allowsEdit = itemCanEdit): item is Item {
   return item != null && item.origin == null && item.clientOnly !== true &&
-    item.ownerId == store.user.getUserMaybe()?.userId && allowsEdit(item);
+    item.ownerId == store.user.getUserMaybe()?.userId && allowsEdit(item) && !isAnswerOrInAnswer(item);
 }
 
 export function structuralTextContainerIsEditable(store: StoreContextModel, containerVe: VisualElement): boolean {

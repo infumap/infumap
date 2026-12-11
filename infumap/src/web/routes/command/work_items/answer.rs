@@ -635,8 +635,9 @@ pub fn build_answer(
   // The answer takes the work item's width, so it shows at the size the work item had, and keeps it once detached.
   spec.w = work_item.spatial_width_gr.map(|width| (width as f64 / GRID_SIZE as f64).clamp(1.0, MAX_SIZE_BL));
   if let SpecKind::Table(table) = &spec.kind {
-    // A row and the header a block each: rows that wrap are taller, but this is where the table starts.
-    spec.h = Some(((table.items.len() + 1) as f64).clamp(2.0, MAX_SIZE_BL));
+    // A row, the header and the title line a block each: rows that wrap are taller, but this is where the table
+    // starts. A table's height includes its title line even when the title is empty, as an answer's is.
+    spec.h = Some(((table.items.len() + 2) as f64).clamp(2.0, MAX_SIZE_BL));
   }
   let mut builder = AnswerBuilder { owner_id: owner_id.clone(), items: Vec::new(), problems: Vec::new() };
   builder.build(

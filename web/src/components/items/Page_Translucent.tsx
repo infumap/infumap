@@ -508,7 +508,7 @@ export const Page_Translucent: Component<PageVisualElementProps> = (props: PageV
 
   const renderIsLinkMaybe = () =>
     <Show when={linkHasTriangle(props.visualElement.linkItemMaybe) && pageFns().showTriangleDetail()}>
-      <InfuLinkTriangle />
+      <InfuLinkTriangle visualElement={props.visualElement} />
     </Show>;
 
   // A translucent page shown as a list page's panel.

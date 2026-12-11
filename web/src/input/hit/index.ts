@@ -31,7 +31,8 @@ import { assert, panic } from "../../util/lang";
 import { VisualElementSignal } from "../../util/signals";
 import { Uid } from "../../util/uid";
 import { HitboxScanOptions, HitInfo, RootInfo } from "./types";
-import { HitBuilder } from "./builder";
+import { HitBuilder, finalize } from "./builder";
+import { answerHolderMaybe, isAnswerOrInAnswer } from "../../items/work-item";
 import { HitHandlers } from "./handlers";
 import { findAttachmentHit, findTableRowAttachmentHit, isIgnored, isInsideBoundsOrAllowedHitbox, scanHitboxes, toChildBoundsLocalFromViewport, toInnerAttachmentLocalInComposite } from "./utils";
 
@@ -47,47 +48,15 @@ export const HitInfoFns = {
     return hitInfo.rootVes;
   },
   getOverContainerVe: (hitInfo: HitInfo, ignoreItems: Array<Uid> | Set<Uid> = []): VisualElement => {
-    const ignoredSet: Set<Uid> = Array.isArray(ignoreItems) ? new Set(ignoreItems) : ignoreItems;
-    if (hitInfo.overVes) {
-      // Prefer the nearest container ancestor of the directly-over element
-      // so drops target containers instead of leaf items (important in dock).
-      let candidate = hitInfo.overVes.get();
-      while (candidate && (!isContainer(candidate.displayItem) || (candidate.flags & VisualElementFlags.LineItem))) {
-        if (!candidate.parentPath) { break; }
-        const parent = VesCache.current.readNode(candidate.parentPath)!;
-        candidate = parent;
-      }
-      if (candidate && !isIgnored(candidate.displayItem.id, ignoredSet)) { return candidate; }
-      if (isTable(hitInfo.subRootVe?.displayItem as any)) {
-        if (hitInfo.hitboxType & HitboxFlags.Click) {
-          if (!isIgnored(hitInfo.subRootVe!.displayItem.id, ignoredSet)) { return hitInfo.subRootVe!; }
-        }
-      }
-      if (!isIgnored(hitInfo.overVes!.get().displayItem.id, ignoredSet)) { return hitInfo.overVes.get(); }
-    }
-    if (hitInfo.subSubRootVe && !isIgnored(hitInfo.subSubRootVe!.displayItem.id, ignoredSet)) { return hitInfo.subSubRootVe; }
-    if (hitInfo.subRootVe && !isIgnored(hitInfo.subRootVe!.displayItem.id, ignoredSet)) { return hitInfo.subRootVe; }
-    if (!isIgnored(hitInfo.rootVes.get().displayItem.id, ignoredSet)) { return hitInfo.rootVes.get(); }
-    return hitInfo.rootVes.get();
+    return overContainerVe(hitInfo, ignoreItems);
   },
   getContainerImmediatelyUnderOverVe: (hitInfo: HitInfo): VisualElement => {
-    if (hitInfo.subSubRootVe) { return hitInfo.subSubRootVe; }
-    if (hitInfo.subRootVe) { return hitInfo.subRootVe; }
-    return hitInfo.rootVes.get();
+    if (hitInfo.subSubRootVe) { return outsideAnswers(hitInfo.subSubRootVe); }
+    if (hitInfo.subRootVe) { return outsideAnswers(hitInfo.subRootVe); }
+    return outsideAnswers(hitInfo.rootVes.get());
   },
-  getCompositeContainerVe: (hitInfo: HitInfo): VisualElement | null => {
-    if (hitInfo.overVes && isComposite(hitInfo.overVes.get().displayItem)) { return hitInfo.overVes.get(); }
-    if (hitInfo.subSubRootVe && isComposite(hitInfo.subSubRootVe.displayItem)) { return hitInfo.subSubRootVe; }
-    if (hitInfo.subRootVe && isComposite(hitInfo.subRootVe.displayItem)) { return hitInfo.subRootVe; }
-    return null;
-  },
-  getTableContainerVe: (hitInfo: HitInfo): VisualElement | null => {
-    if (hitInfo.overVes && isTableView(hitInfo.overVes.get())) { return hitInfo.overVes.get(); }
-    if (hitInfo.subSubRootVe && isTableView(hitInfo.subSubRootVe)) { return hitInfo.subSubRootVe; }
-    if (hitInfo.subRootVe && isTableView(hitInfo.subRootVe)) { return hitInfo.subRootVe; }
-    if (isTableView(hitInfo.rootVes.get())) { return hitInfo.rootVes.get(); }
-    return null;
-  },
+  getCompositeContainerVe: (hitInfo: HitInfo): VisualElement | null => compositeContainerVe(hitInfo),
+  getTableContainerVe: (hitInfo: HitInfo): VisualElement | null => tableContainerVe(hitInfo),
   isOverTableInComposite: (hitInfo: HitInfo): boolean => {
     return (HitInfoFns.getTableContainerVe(hitInfo) != null) && (HitInfoFns.getCompositeContainerVe(hitInfo) != null);
   },
@@ -130,6 +99,113 @@ export const HitInfoFns = {
     return hitTopTitledPageAttachmentMaybe(store, posOnDesktopPx, new Set<Uid>(), {}) != null;
   },
 };
+
+/**
+ * Each candidate is taken out of any answer it's in (see outsideAnswers) before it's checked against ignoreItems, so
+ * a hit on an answer inside an item being moved isn't the moved item itself as the drop target.
+ */
+function overContainerVe(hitInfo: HitInfo, ignoreItems: Array<Uid> | Set<Uid>): VisualElement {
+  const ignoredSet: Set<Uid> = Array.isArray(ignoreItems) ? new Set(ignoreItems) : ignoreItems;
+  const usable = (ve: VisualElement | null | undefined): VisualElement | null => {
+    if (ve == null) { return null; }
+    const outside = outsideAnswers(ve);
+    return isIgnored(outside.displayItem.id, ignoredSet) ? null : outside;
+  };
+  if (hitInfo.overVes) {
+    // Prefer the nearest container ancestor of the directly-over element
+    // so drops target containers instead of leaf items (important in dock).
+    let candidate = outsideAnswers(hitInfo.overVes.get());
+    while (candidate && (!isContainer(candidate.displayItem) || (candidate.flags & VisualElementFlags.LineItem))) {
+      if (!candidate.parentPath) { break; }
+      const parent = VesCache.current.readNode(candidate.parentPath)!;
+      candidate = parent;
+    }
+    const found = usable(candidate);
+    if (found) { return found; }
+    if (isTable(hitInfo.subRootVe?.displayItem as any)) {
+      if (hitInfo.hitboxType & HitboxFlags.Click) {
+        const table = usable(hitInfo.subRootVe);
+        if (table) { return table; }
+      }
+    }
+    const over = usable(hitInfo.overVes.get());
+    if (over) { return over; }
+  }
+  return usable(hitInfo.subSubRootVe) ?? usable(hitInfo.subRootVe) ?? outsideAnswers(hitInfo.rootVes.get());
+}
+
+/** The candidates for the composite or table a hit is in, nearest first, leaving out answers, which take nothing in. */
+function containerCandidates(hitInfo: HitInfo, includeRoot: boolean): Array<VisualElement> {
+  const candidates = [hitInfo.overVes?.get(), hitInfo.subSubRootVe, hitInfo.subRootVe, includeRoot ? hitInfo.rootVes.get() : null];
+  return candidates.filter((ve): ve is VisualElement => ve != null && !isAnswerOrInAnswer(ve.displayItem));
+}
+
+function compositeContainerVe(hitInfo: HitInfo): VisualElement | null {
+  return containerCandidates(hitInfo, false).find(ve => isComposite(ve.displayItem)) ?? null;
+}
+
+function tableContainerVe(hitInfo: HitInfo): VisualElement | null {
+  return containerCandidates(hitInfo, true).find(ve => isTableView(ve)) ?? null;
+}
+
+/**
+ * The nearest of ve and the visual elements it's in that isn't an answer or in one. Nothing is put into an answer, so
+ * one is never a container to drop or create into: what's over one goes where its work item is.
+ */
+function outsideAnswers(ve: VisualElement): VisualElement {
+  let current = ve;
+  while (isAnswerOrInAnswer(current.displayItem) && current.parentPath) {
+    const parent = VesCache.current.readNode(current.parentPath);
+    if (parent == null) { break; }
+    current = parent;
+  }
+  return current;
+}
+
+/** What hitboxes on an answer do: act on its work item, which it stands for, or only view it. */
+const ANSWER_HITBOX_FLAGS =
+  HitboxFlags.Click | HitboxFlags.Move | HitboxFlags.Resize | HitboxFlags.WidthResize | HitboxFlags.VerticalResize |
+  HitboxFlags.OpenPopup | HitboxFlags.Expand | HitboxFlags.TriangleLinkSettings | HitboxFlags.ShowPointer;
+
+/**
+ * An answer is read-only (see isAnswerOrInAnswer) and drawn in its work item's place, so it's hit as a whole, as the
+ * work item: a click selects the work item, a drag moves it, and nothing in the answer can be edited, dragged out or
+ * added to. This is the one place that decides it, for every gesture that starts from a hit (mouse, and the keyboard
+ * and paste handling, which act on what a click focused), rather than each item component and gesture.
+ * - A hit on the answer keeps only the hitboxes that act on the work item or view the answer.
+ * - A hit on anything in it is a hit on the answer where nothing is drawn in it: a click, and the move that the
+ *   answer's own hitboxes give there (all of it on a spatial page, only the grip in a document or composite), with
+ *   the hitbox of the composite it's in, if it is, as for any item in one (so a drag there moves the composite).
+ */
+function answerHitAsAWhole(store: StoreContextModel, posOnDesktopPx: Vector, hit: HitInfo): HitInfo {
+  if (hit.overVes == null) { return hit; }
+  const overVe = hit.overVes.get();
+  if (!isAnswerOrInAnswer(overVe.displayItem)) { return hit; }
+  if (answerHolderMaybe(overVe.displayItem) != null) {
+    return { ...hit, hitboxType: hit.hitboxType & ANSWER_HITBOX_FLAGS, overElementMeta: hit.overElementMeta?.compositeMoveOut ? hit.overElementMeta : null };
+  }
+  let answerVes = hit.overVes;
+  while (answerHolderMaybe(answerVes.get().displayItem) == null) {
+    const parentPath = answerVes.get().parentPath;
+    const parentVes = parentPath ? VesCache.current.getNode(parentPath) : undefined;
+    // Not drawn as an answer here (shouldn't happen): hit as nothing, rather than as what's in it.
+    if (parentVes == null) { return { ...hit, hitboxType: HitboxFlags.None, overElementMeta: null }; }
+    answerVes = parentVes;
+  }
+  const answerVe = answerVes.get();
+  const hitboxesAt = (ve: VisualElement) => {
+    const boundsPx = VeFns.veBoundsRelativeToDesktopPx(store, ve);
+    return scanHitboxes(ve, { x: posOnDesktopPx.x - boundsPx.x, y: posOnDesktopPx.y - boundsPx.y });
+  };
+  const own = hitboxesAt(answerVe);
+  const answerParentVe = answerVe.parentPath ? VesCache.current.readNode(answerVe.parentPath) : null;
+  const compositeHitboxType = answerParentVe != null && isComposite(answerParentVe.displayItem)
+    ? hitboxesAt(answerParentVe).flags
+    : HitboxFlags.None;
+  return finalize(
+    HitboxFlags.Click | (own.flags & HitboxFlags.Move), compositeHitboxType, hit.parentRootVe, hit.rootVes, answerVes,
+    own.meta?.compositeMoveOut ? own.meta : null, { x: 0, y: 0 }, false, "answer-as-a-whole (" + hit.debugCreatedAt + ")");
+}
 
 function parentVe(ve: VisualElement): VisualElement {
   return VesCache.current.readNode(ve.parentPath!)!;
@@ -374,6 +450,22 @@ export function getHitInfo(
   allowCopyMove: boolean = false,
   includeDropTargets: boolean = false,
   excludeCompositeMoveOut: boolean = false,
+): HitInfo {
+  return answerHitAsAWhole(store, posOnDesktopPx, getHitInfoInAnswers(
+    store, posOnDesktopPx, ignoreItems, canHitEmbeddedInteractive, allowOutsideBoundsHitboxes, allowCopyMove,
+    includeDropTargets, excludeCompositeMoveOut));
+}
+
+/** The hit, as if answers were like any other item. */
+function getHitInfoInAnswers(
+  store: StoreContextModel,
+  posOnDesktopPx: Vector,
+  ignoreItems: Set<Uid>,
+  canHitEmbeddedInteractive: boolean,
+  allowOutsideBoundsHitboxes: boolean,
+  allowCopyMove: boolean,
+  includeDropTargets: boolean,
+  excludeCompositeMoveOut: boolean,
 ): HitInfo {
   const hitboxOptions: HitboxScanOptions = { allowCopyMove, includeDropTargets, excludeCompositeMoveOut };
   const umbrellaVe: VisualElement = store.umbrellaVisualElement.get();

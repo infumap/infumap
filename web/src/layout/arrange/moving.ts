@@ -16,12 +16,13 @@
   along with this program.  If not, see <https://www.gnu.org/licenses/>.
 */
 
+import { standInMaybe } from "./util";
 import { LINE_HEIGHT_PX } from "../../constants";
 import { groupMoveStackWindow } from "../../input/move_group";
 import { CursorEventState, MouseActionState } from "../../input/state";
 import { Item } from "../../items/base/item";
 import { ItemFns } from "../../items/base/item-polymorphism";
-import { LinkItem, asLinkItem, isLink } from "../../items/link-item";
+import { LinkItem, asLinkItem, isLink, StandInItem } from "../../items/link-item";
 import { ArrangeAlgorithm, PageItem } from "../../items/page-item";
 import { StoreContextModel } from "../../store/StoreProvider";
 import { BoundingBox, Dimensions } from "../../util/geometry";
@@ -108,7 +109,7 @@ export function arrangeMovingPile(
   store: StoreContextModel,
   pagePath: VisualElementPath,
   page: PageItem,
-  pageLinkItemMaybe: LinkItem | null,
+  pageLinkItemMaybe: StandInItem | null,
   geometry: ItemGeometry,
   childAreaBoundsPx: BoundingBox,
   orderedItems: Array<Item>,
@@ -140,7 +141,7 @@ export function arrangeMovingPile(
       false, false, false, false, false, false, store.smallScreenMode());
     setNaturalAttachmentBlockSizePx(store, item, cellGeometry, attachmentBlockSizePx, false);
     return arrangeItemPath(
-      store, pagePath, ArrangeAlgorithm.Grid, item, isLink(item) ? asLinkItem(item) : null, cellGeometry,
+      store, pagePath, ArrangeAlgorithm.Grid, item, standInMaybe(item), cellGeometry,
       ArrangeItemFlags.RenderChildrenAsFull |
       (flags & ArrangeItemFlags.IsPopupRoot ? ArrangeItemFlags.ParentIsPopup : ArrangeItemFlags.None));
   });

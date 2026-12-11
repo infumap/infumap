@@ -149,7 +149,7 @@ export const WorkItem_Desktop: Component<VisualElementProps> = (props: VisualEle
       <Show when={linkHasTriangle(props.visualElement.linkItemMaybe) &&
         !(isPopup() && (props.visualElement.actualLinkItemMaybe == null)) &&
         showTriangleDetail()}>
-        <InfuLinkTriangle />
+        <InfuLinkTriangle visualElement={props.visualElement} />
       </Show>
       <Show when={!isInCompositeOrDocument() && showTriangleDetail()}>
         <InfuResizeTriangle />

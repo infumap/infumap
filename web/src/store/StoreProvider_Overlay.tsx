@@ -19,6 +19,7 @@
 import { HitInfo } from "../input/hit";
 import { VeFns, Veid, VisualElementPath } from "../layout/visual-element";
 import { itemState } from "./ItemState";
+import { isAnswerOrInAnswer } from "../items/work-item";
 import { BoundingBox, Vector } from "../util/geometry";
 import { Uid } from "../util/uid";
 import { InfuSignal, createInfuSignal } from "../util/signals";
@@ -236,6 +237,16 @@ export function makeOverlayStore(onTextEditChange: (info: TextEditInfo | null) =
   const textEditInfo = (): TextEditInfo | null => textEditInfo_.get();
 
   const setTextEditInfo = (historyStore: HistoryStoreContextModel, info: TextEditInfo | null, preserveFocus?: boolean) => {
+    // An answer is read-only (isAnswerOrInAnswer). Hits on one already lose their edit hitboxes, but some gestures start
+    // an edit from the item under the pointer or the focused item, not from a hitbox (a press on a document note, for
+    // one), and there are many of them: every one ends here, so the answer is focused instead of edited.
+    if (info != null && isAnswerOrInAnswer(itemState.get(VeFns.itemIdFromPath(info.itemPath)))) {
+      onTextEditChange(null);
+      historyStore.setFocus(info.itemPath);
+      noteTextSelectionInfo.set(null);
+      textEditInfo_.set(null);
+      return;
+    }
     // Flush the previous editor while its DOM and item path are still available.
     onTextEditChange(info);
     if (info == null) {

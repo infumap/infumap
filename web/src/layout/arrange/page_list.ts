@@ -28,7 +28,8 @@ import { isContainer } from "../../items/base/container-item";
 import { asXSizableItem, isXSizableItem } from "../../items/base/x-sizeable-item";
 import { asYSizableItem, isYSizableItem } from "../../items/base/y-sizeable-item";
 import { isComposite } from "../../items/composite-item";
-import { LinkFns, LinkItem, asLinkItem, isLink } from "../../items/link-item";
+import { LinkFns, LinkItem, asLinkItem, isLink, StandInItem } from "../../items/link-item";
+import { isWork } from "../../items/work-item";
 import { ArrangeAlgorithm, PageFns, PageItem, isPage, type ListPageVisibleRow } from "../../items/page-item";
 import { isQueryItem } from "../../items/query-item";
 import { asTextItem, isText } from "../../items/text-item";
@@ -47,7 +48,7 @@ import { VesCache } from "../ves-cache";
 import { isEmptyVeid, VeFns, Veid, VisualElementFlags, VisualElementPath, VisualElementRelationships, VisualElementSpec, type ListPageRowBand, type MoveSourceOutline } from "../visual-element";
 import { ArrangeItemFlags, arrangeFlagIsRoot, arrangeItem, arrangeItemNoChildren, arrangeItemPath, arrangedItemIsInOverlaySelection, getCommonVisualElementFlags, pageIsPreview } from "./item";
 import { arrangeCellPopupPath, arrangeSourceAnchoredPopupPath, shouldArrangeSourceAnchoredPopup } from "./popup";
-import { getMovingTreeItemInParentMaybe, getVePropertiesForItem, previewChildIsDetailed, scaleGeometry, withMoveSourceGaps } from "./util";
+import { getMovingTreeItemInParentMaybe, getVePropertiesForItem, previewChildIsDetailed, scaleGeometry, withMoveSourceGaps, standInMaybe } from "./util";
 import { isImage } from "../../items/image-item";
 import { isRating, RatingFns } from "../../items/rating-item";
 import { DividerFns, isDivider } from "../../items/divider-item";
@@ -63,7 +64,7 @@ interface ListPageArrangedRow {
   displayRowIdx: number;
   childPath: VisualElementPath;
   displayItem: Item;
-  linkItemMaybe: LinkItem | null;
+  linkItemMaybe: StandInItem | null;
   childVeid: Veid;
   indentBl: number;
   rowWidthBl: number;
@@ -94,8 +95,8 @@ export function arrange_list_page(
   store: StoreContextModel,
   parentPath: VisualElementPath,
   displayItem_pageWithChildren: PageItem,
-  linkItemMaybe_pageWithChildren: LinkItem | null,
-  actualLinkItemMaybe_pageWithChildren: LinkItem | null,
+  linkItemMaybe_pageWithChildren: StandInItem | null,
+  actualLinkItemMaybe_pageWithChildren: StandInItem | null,
   geometry: ItemGeometry,
   flags: ArrangeItemFlags): { spec: VisualElementSpec, relationships: VisualElementRelationships } {
 
@@ -581,7 +582,7 @@ function arrangeMovingStack(
     yPx += sizesPx[i].h + gapPx;
     const cellGeometry = ItemFns.calcGeometry_InCell(item, cellBoundsPx, false, insidePopup, false, false, false, false, false, false, store.smallScreenMode());
     paths.push(arrangeItemPath(
-      store, pagePath, ArrangeAlgorithm.Grid, item, isLink(item) ? asLinkItem(item) : null, cellGeometry, flags));
+      store, pagePath, ArrangeAlgorithm.Grid, item, standInMaybe(item), cellGeometry, flags));
   }
   return paths;
 }
@@ -625,7 +626,8 @@ export function arrangeSelectedListItem(
     return null;
   }
   const actualLinkItemMaybe = veid.linkIdMaybe == null ? null : itemState.get(veid.linkIdMaybe);
-  if (veid.linkIdMaybe != null && (!actualLinkItemMaybe || !isLink(actualLinkItemMaybe))) {
+  // Selected through a link, or a work item drawn as its answer (veid.itemId), which the main item link then shows.
+  if (veid.linkIdMaybe != null && (!actualLinkItemMaybe || !(isLink(actualLinkItemMaybe) || isWork(actualLinkItemMaybe)))) {
     return null;
   }
   const treeItem = VeFns.treeItemFromVeid(veid);
@@ -656,11 +658,12 @@ export function arrangeSelectedListItem(
   li.lastModifiedDate = 0;
   li.dateTime = 0;
   if (actualLinkItemMaybe != null) {
-    // A link may be sized differently to the item it links to, and the link's size takes precedence.
-    const actualLink = asLinkItem(actualLinkItemMaybe);
+    // A link, or a work item drawn as its answer, may be sized differently to the item it shows, and its size takes
+    // precedence.
+    const actualLink = actualLinkItemMaybe as StandInItem;
     li.spatialWidthGr = actualLink.spatialWidthGr;
     li.spatialHeightGr = actualLink.spatialHeightGr;
-    li.aspectOverride = actualLink.aspectOverride;
+    li.aspectOverride = actualLink.aspectOverride ?? null;
   } else {
     if (isXSizableItem(item)) { li.spatialWidthGr = asXSizableItem(item).spatialWidthGr; }
     if (isYSizableItem(item)) { li.spatialHeightGr = asYSizableItem(item).spatialHeightGr; }
@@ -764,8 +767,8 @@ export function arrange_dock_list_page(
   store: StoreContextModel,
   parentPath: VisualElementPath,
   displayItem_pageWithChildren: PageItem,
-  linkItemMaybe_pageWithChildren: LinkItem | null,
-  actualLinkItemMaybe_pageWithChildren: LinkItem | null,
+  linkItemMaybe_pageWithChildren: StandInItem | null,
+  actualLinkItemMaybe_pageWithChildren: StandInItem | null,
   geometry: ItemGeometry,
   flags: ArrangeItemFlags): { spec: VisualElementSpec, relationships: VisualElementRelationships } {
 

@@ -31,7 +31,7 @@ import { VesCache } from "./layout/ves-cache";
 import { asContainerItem, isContainer } from "./items/base/container-item";
 import { asAttachmentsItem, isAttachmentsItem } from "./items/base/attachments-item";
 import { requestArrange } from "./layout/arrange";
-import { itemState, wouldCreateRelationshipCycle } from "./store/ItemState";
+import { ReplacedAnswer, itemState, takeReplacedAnswers, wouldCreateRelationshipCycle } from "./store/ItemState";
 import { TransientMessageType } from "./store/StoreProvider_Overlay";
 import { MouseActionState } from "./input/state";
 import { appendRemoteSessionHeader, applyRotatedRemoteSessionHeader } from "./util/remoteSession";
@@ -1371,6 +1371,31 @@ function applyContainerSyncDelta(update: SyncContainerUpdate): boolean {
   return true;
 }
 
+/**
+ * A work item is focused and selected through its answer's id, which a re-run keeps unless the answer's type changed
+ * (or it became not relevant). Then the focus and selection move onto the new answer (or the bare work item), so the
+ * work item stays focused and selected. Nothing inside an answer can be focused or selected (see answerHitAsAWhole), so
+ * a re-run that replaces what's in one leaves nothing to move. An open popup of the answer is closed by the repair
+ * below, since it was of the answer, not the work item.
+ */
+function moveOntoReplacedAnswers(store: StoreContextModel, replaced: Array<ReplacedAnswer>): void {
+  if (replaced.length == 0) { return; }
+  const moved = (veid: Veid): Veid => {
+    const r = replaced.find(r => r.oldAnswerId == veid.itemId && r.workId == veid.linkIdMaybe);
+    if (r == null) { return veid; }
+    return r.newAnswerId == null ? { itemId: r.workId, linkIdMaybe: null } : { itemId: r.newAnswerId, linkIdMaybe: r.workId };
+  };
+  const focusPath = store.history.getFocusPathMaybe();
+  if (focusPath != null) {
+    const parts = focusPath.split("-");
+    const movedParts = parts.map(part => part == UMBRELLA_PAGE_UID ? part : VeFns.addVeidToPath(moved(VeFns.veidFromPath(part)), ""));
+    if (movedParts.some((part, i) => part != parts[i])) { store.history.setFocus(movedParts.join("-")); }
+  }
+  const selected = store.overlay.selectedVeids.get();
+  const movedSelected = selected.map(moved);
+  if (movedSelected.some((veid, i) => veid != selected[i])) { store.overlay.selectedVeids.set(movedSelected); }
+}
+
 function applyContainerSyncUpdate(update: SyncContainerUpdate): boolean {
   if (update.item) {
     itemState.upsertItemFromServerObject(update.item, null);
@@ -2342,6 +2367,7 @@ async function performContainerSync(store: StoreContextModel): Promise<void> {
       }
     }
     if (didChange) { notifyItemsChanged(); }
+    moveOntoReplacedAnswers(store, takeReplacedAnswers());
 
     // A sync deletion can remove the currently focused item, including the selected panel of a list page.
     const focusPath = store.history.getFocusPathMaybe();

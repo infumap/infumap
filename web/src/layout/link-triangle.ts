@@ -17,7 +17,7 @@
 */
 
 import { LINK_TRIANGLE_SIZE_PX } from "../constants";
-import type { LinkItem } from "../items/link-item";
+import type { LinkItem, StandInItem } from "../items/link-item";
 import { isQuerySearchResultLink } from "../items/search-item";
 import { LIST_PAGE_MAIN_ITEM_LINK_ITEM } from "./arrange/page_list";
 import { Hitbox, HitboxFlags, HitboxFns } from "./hitbox";
@@ -28,7 +28,7 @@ import { ItemGeometry } from "./item-geometry";
  * Whether an item rendered via the given link shows the link triangle (which opens the link item when clicked).
  * Synthetic links (the list page main item link, search result links) are not user items, so do not.
  */
-export function linkHasTriangle(linkItemMaybe: LinkItem | null): linkItemMaybe is LinkItem {
+export function linkHasTriangle(linkItemMaybe: StandInItem | null): linkItemMaybe is LinkItem {
   return linkItemMaybe != null &&
     linkItemMaybe.id != LIST_PAGE_MAIN_ITEM_LINK_ITEM &&
     !isQuerySearchResultLink(linkItemMaybe);
@@ -40,7 +40,7 @@ export function linkTriangleHitbox(): Hitbox {
   });
 }
 
-export function addLinkTriangleHitboxMaybe(geometry: ItemGeometry, linkItemMaybe: LinkItem | null): void {
+export function addLinkTriangleHitboxMaybe(geometry: ItemGeometry, linkItemMaybe: StandInItem | null): void {
   if (!linkHasTriangle(linkItemMaybe)) { return; }
   geometry.hitboxes.push(linkTriangleHitbox());
 }

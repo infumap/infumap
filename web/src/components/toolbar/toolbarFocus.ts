@@ -24,6 +24,7 @@ import { VesCache } from "../../layout/ves-cache";
 import { itemState } from "../../store/ItemState";
 import { StoreContextModel } from "../../store/StoreProvider";
 import { SOLO_ITEM_HOLDER_PAGE_UID } from "../../util/uid";
+import { answerHolderMaybe } from "../../items/work-item";
 
 
 function soloItemHolderPageFromFocus(store: StoreContextModel): PageItem | null {
@@ -53,7 +54,12 @@ export function getToolbarFocusItem(store: StoreContextModel): Item {
   store.touchToolbarDependency();
 
   const pageItem = soloItemHolderPageFromFocus(store);
-  if (pageItem == null) { return store.history.getFocusItem(); }
+  if (pageItem == null) {
+    // A work item drawn as its answer is focused as its answer is drawn, and has the work item's toolbar: the answer
+    // is read-only, and Run, its state and its recipe are the work item's.
+    const focusItem = store.history.getFocusItem();
+    return answerHolderMaybe(focusItem) ?? focusItem;
+  }
 
   const childVe = soloItemHolderChildVeMaybe(store);
   if (childVe != null) { return childVe.displayItem; }
@@ -83,7 +89,9 @@ export function getToolbarFocusTreeItemMaybe(store: StoreContextModel): Item | n
   const focusPath = getToolbarFocusPathMaybe(store);
   if (focusPath == null) { return null; }
   // the solo item holder falls back to a path that isn't the focus item's.
-  if (VeFns.veidFromPath(focusPath).itemId != getToolbarFocusItem(store).id) { return null; }
+  const focusItem = getToolbarFocusItem(store);
+  const shownId = VeFns.veidFromPath(focusPath).itemId;
+  if (shownId != focusItem.id && answerHolderMaybe(itemState.get(shownId))?.id != focusItem.id) { return null; }
   return VeFns.treeItemFromPath(focusPath);
 }
 

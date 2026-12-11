@@ -190,6 +190,9 @@ export let SELECTED_LIGHT = "#f3f3f3";
 
 export let LINK_TRIANGLE_COLOR = "#b143";
 
+/** The corner triangle of a work item drawn as its answer, which leads back to the work item. */
+export let WORK_TRIANGLE_COLOR = "#26d7";
+
 export const FIND_HIGHLIGHT_COLOR = 'rgba(255, 255, 0, 0.4)';
 export const SELECTION_HIGHLIGHT_COLOR = '#4a90e24d';
 export const SELECTION_MARQUEE_BORDER_COLOR = '#4a90e2';

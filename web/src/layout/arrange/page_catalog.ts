@@ -19,7 +19,7 @@
 import { orderedGroupMoveItems } from "../../input/move_group";
 import { Item } from "../../items/base/item";
 import { ItemFns } from "../../items/base/item-polymorphism";
-import { LinkItem, asLinkItem, isLink } from "../../items/link-item";
+import { LinkItem, asLinkItem, isLink, StandInItem } from "../../items/link-item";
 import { ArrangeAlgorithm, PageItem, asPageItem, isPage, pageUsesEmbeddedInteractiveMode } from "../../items/page-item";
 import { PageFlags } from "../../items/base/flags-item";
 import { itemState } from "../../store/ItemState";
@@ -27,7 +27,7 @@ import { StoreContextModel } from "../../store/StoreProvider";
 import { cloneBoundingBox, zeroBoundingBoxTopLeft } from "../../util/geometry";
 import { ItemGeometry } from "../item-geometry";
 import { HitboxFlags, HitboxFns } from "../hitbox";
-import { addContiguousStackedGapHitboxes, addContiguousStackedRowMarginHitboxes, childIdsSizingPageDuringMove, getMovingTreeItemInParentMaybe, getVePropertiesForItem, scaleGeometry, withMoveSourceGaps } from "./util";
+import { addContiguousStackedGapHitboxes, addContiguousStackedRowMarginHitboxes, childIdsSizingPageDuringMove, getMovingTreeItemInParentMaybe, getVePropertiesForItem, scaleGeometry, withMoveSourceGaps, standInMaybe } from "./util";
 import { addLinkTriangleHitboxMaybe } from "../link-triangle";
 import { VesCache } from "../ves-cache";
 import { MoveSourceOutline, VeFns, VisualElementFlags, VisualElementPath, VisualElementRelationships, VisualElementSpec } from "../visual-element";
@@ -44,8 +44,8 @@ export function arrange_catalog_page(
   store: StoreContextModel,
   parentPath: VisualElementPath,
   displayItem_pageWithChildren: PageItem,
-  linkItemMaybe_pageWithChildren: LinkItem | null,
-  actualLinkItemMaybe_pageWithChildren: LinkItem | null,
+  linkItemMaybe_pageWithChildren: StandInItem | null,
+  actualLinkItemMaybe_pageWithChildren: StandInItem | null,
   geometry: ItemGeometry,
   flags: ArrangeItemFlags): { spec: VisualElementSpec, relationships: VisualElementRelationships } {
 
@@ -123,7 +123,7 @@ export function arrange_catalog_page(
 
   const pageRelationships: VisualElementRelationships = {};
 
-  const childGeometries: Array<{ childItem: Item, actualLinkItemMaybe: LinkItem | null, geometry: ItemGeometry }> = [];
+  const childGeometries: Array<{ childItem: Item, actualLinkItemMaybe: StandInItem | null, geometry: ItemGeometry }> = [];
   const moveSourceOutlines: Array<MoveSourceOutline> = [];
   for (let slotIdx = 0; slotIdx < slots.length; ++slotIdx) {
     const cellBoundsPx = {
@@ -143,7 +143,7 @@ export function arrange_catalog_page(
       continue;
     }
     const childItem = itemState.get(childId)!;
-    const actualLinkItemMaybe = isLink(childItem) ? asLinkItem(childItem) : null;
+    const actualLinkItemMaybe = standInMaybe(childItem);
 
     // Items are laid out in their cell at full size, then scaled with the page.
     const fullSizeCellBoundsPx = {
