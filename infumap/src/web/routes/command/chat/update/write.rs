@@ -83,6 +83,14 @@ pub async fn execute(
     Ok(plan) => plan,
     Err(problems) => return Ok(Err(problems)),
   };
+  Ok(Ok(write_plan(db, grant, plan).await?))
+}
+
+pub(in crate::web::routes::command::chat) async fn write_plan(
+  db: &mut MutexGuard<'_, Db>,
+  grant: &Grant<'_>,
+  plan: UpdatePlan,
+) -> InfuResult<Done> {
   // Made first, so items moved into a new composite or onto a new placeholder's slot find it; deleted last, once
   // what they held has moved out.
   for item in &plan.created {
@@ -162,5 +170,5 @@ pub async fn execute(
   // A command returns the ack so the client that sent it knows it already has these versions. Here no client sent the
   // write: the chat's client asks for a container sync when the tool finishes, and gets the deltas like any other view.
   let _ = flush_container_sync_changes(db, &grant.user_id.to_owned(), deltas, Default::default());
-  Ok(Ok(Done { plan, user_id: grant.user_id.to_owned(), follow_ups, indexed }))
+  Ok(Done { plan, user_id: grant.user_id.to_owned(), follow_ups, indexed })
 }

@@ -18,7 +18,7 @@
 //! is given: nothing else is taken from the scope, a page or the surrounding tree, which would gradually rebuild the
 //! large context work items exist to avoid.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 use infusdk::item::work::WorkInput;
@@ -90,7 +90,71 @@ fn column_name(container: &Item, column: usize) -> Option<String> {
     .filter(|name| !name.is_empty())
 }
 
-fn resolve_one(db: &Db, access: &Access, work_item: &Item, reference: &WorkInput) -> Result<Vec<InputItem>, String> {
+/// An add may supply a table, its rows and their cells together, in any column order. Look up the
+/// proposed siblings as well as stored cells without writing anything during preview or validation.
+#[derive(Default)]
+struct Placement<'a> {
+  added: HashMap<&'a Uid, &'a Item>,
+  attachments: HashMap<&'a Uid, Vec<&'a Item>>,
+  replaced: HashSet<&'a Uid>,
+}
+
+impl Placement<'_> {
+  fn cell(&self, db: &Db, access: &Access, work: &Item, name: &str) -> Result<InputItem, String> {
+    let parent = |item: &Item| {
+      let id = item.parent_id.as_ref()?;
+      self.added.get(id).copied().or_else(|| db.item.get(id).ok())
+    };
+    let misplaced = "A cell input needs a work item attached to a table row.";
+    let row = parent(work)
+      .filter(|row| {
+        work.relationship_to_parent == RelationshipToParent::Attachment
+          && row.relationship_to_parent == RelationshipToParent::Child
+      })
+      .ok_or(misplaced)?;
+    let table = parent(row).filter(|table| super::fill::is_tabular(table)).ok_or(misplaced)?;
+    if !access.can_read(db, row) || !access.can_read_contents(db, table) {
+      return Err("The table row is not readable.".to_owned());
+    }
+    let columns = table.table_columns.as_deref().unwrap_or_default();
+    let mut matches = columns.iter().enumerate().filter(|(_, column)| column.name.trim().eq_ignore_ascii_case(name));
+    let (index, column) = matches.next().ok_or_else(|| format!("This table has no column named \"{name}\"."))?;
+    if matches.next().is_some() {
+      return Err(format!("More than one column is named \"{name}\". Give the columns distinct names."));
+    }
+    if index == 0 {
+      return Ok(item(&row.id));
+    }
+    let mut cells = db.item.get_attachments(&row.id).unwrap_or_default();
+    cells.retain(|cell| !self.replaced.contains(&cell.id));
+    cells.extend(self.attachments.get(&row.id).into_iter().flatten().copied());
+    cells.sort_by(|a, b| a.ordering.cmp(&b.ordering).then_with(|| a.id.cmp(&b.id)));
+    let cell = cells
+      .get(index - 1)
+      .filter(|cell| cell.item_type != ItemType::Placeholder && access.can_read(db, cell))
+      .and_then(|cell| access.content(db, cell))
+      .ok_or_else(|| format!("Column \"{name}\" has no readable cell in row infumap://{}.", row.id))?;
+    if super::is_recipe(cell) {
+      return Err(format!("Column \"{name}\" contains a recipe, which never has an answer."));
+    }
+    if cell.id == work.id {
+      return Err(format!("Column \"{name}\" is this work item's own cell. Choose another column."));
+    }
+    Ok(InputItem {
+      id: cell.id.clone(),
+      attached_to: Some(row.id.clone()),
+      column: Some(column.name.trim().to_owned()),
+    })
+  }
+}
+
+fn resolve_one(
+  db: &Db,
+  access: &Access,
+  work_item: &Item,
+  reference: &WorkInput,
+  placement: &Placement,
+) -> Result<Vec<InputItem>, String> {
   let parent_id = work_item.parent_id.as_ref();
   match reference {
     WorkInput::Attached => match (&work_item.relationship_to_parent, parent_id) {
@@ -101,6 +165,7 @@ fn resolve_one(db: &Db, access: &Access, work_item: &Item, reference: &WorkInput
       (RelationshipToParent::Child, Some(parent_id)) => Ok(vec![item(parent_id)]),
       _ => Err("This work item isn't in a container.".to_owned()),
     },
+    WorkInput::Cell(name) => placement.cell(db, access, work_item, name).map(|cell| vec![cell]),
     WorkInput::Item(id) => {
       db.item.get(id).ok().filter(|found| access.can_read(db, found)).ok_or(format!("Item '{}' was not found.", id))?;
       Ok(vec![item(id)])
@@ -155,10 +220,11 @@ pub fn resolve_references(
   work_item: &Item,
   references: &[WorkInput],
 ) -> Vec<ResolvedReference> {
+  let placement = Placement::default();
   let mut seen = HashSet::from([work_item.id.clone()]);
   references
     .iter()
-    .map(|reference| match resolve_one(db, access, work_item, reference) {
+    .map(|reference| match resolve_one(db, access, work_item, reference, &placement) {
       Ok(items) => ResolvedReference {
         reference: reference.clone(),
         items: items.into_iter().filter(|item| seen.insert(item.id.clone())).collect(),
@@ -167,6 +233,109 @@ pub fn resolve_references(
       Err(error) => ResolvedReference { reference: reference.clone(), items: Vec::new(), error: Some(error) },
     })
     .collect()
+}
+
+/// A recipe describes future placements. Only its absolute references can be checked on the recipe itself.
+/// Cache those across the batch so a whole-column input doesn't read the table once per row.
+fn check_inputs(
+  db: &Db,
+  work: &Item,
+  inputs: &[WorkInput],
+  placement: &Placement,
+  checked: &mut HashMap<WorkInput, Result<(), String>>,
+) -> Result<(), String> {
+  let access = Access { user_id: &work.owner_id, scope: None, granted: None };
+  for input in inputs {
+    let relative = matches!(input, WorkInput::Attached | WorkInput::Parent | WorkInput::Cell(_));
+    if relative && super::is_recipe(work) {
+      continue;
+    }
+    let check = || {
+      if let WorkInput::Column { table_id, index } = input {
+        let table = container(db, &access, table_id)?;
+        if !super::fill::is_tabular(table)
+          || table.table_columns.as_ref().and_then(|cols| cols.get(*index as usize)).is_none()
+        {
+          return Err(format!("There is no column {index} in this table."));
+        }
+      }
+      resolve_one(db, &access, work, input, placement).map(|_| ())
+    };
+    let result = if relative { check() } else { checked.entry(input.clone()).or_insert_with(check).clone() };
+    result.map_err(|why| {
+      let hint = if matches!(input, WorkInput::Parent)
+        && work.relationship_to_parent == RelationshipToParent::Attachment
+      {
+        " Use {\"attached\":true} for the attached item or {\"cell\":\"column name\"} for another cell in the same row."
+      } else {
+        ""
+      };
+      format!("Input {}: {why}{hint}", input.to_json())
+    })?;
+  }
+  Ok(())
+}
+
+/// An edit changes the recipe and only the instances that inherit its inputs.
+pub(in crate::web::routes::command) fn validate_inputs(
+  db: &Db,
+  recipe: &Item,
+  instances: &[&Item],
+  inputs: &[WorkInput],
+) -> Result<(), String> {
+  let placement = Placement::default();
+  let mut checked = HashMap::new();
+  check_inputs(db, recipe, inputs, &placement, &mut checked)?;
+  for item in instances {
+    check_inputs(db, item, inputs, &placement, &mut checked)?;
+  }
+  Ok(())
+}
+
+pub(in crate::web::routes::command) fn validate_placements(
+  db: &Db,
+  items: &[Item],
+  replaced: &[Uid],
+) -> Result<(), String> {
+  if !items.iter().any(|item| item.item_type == ItemType::Work) {
+    return Ok(());
+  }
+  let mut placement = Placement::default();
+  placement.replaced.extend(replaced);
+  for item in items {
+    placement.added.insert(&item.id, item);
+    if item.relationship_to_parent == RelationshipToParent::Attachment
+      && let Some(parent) = &item.parent_id
+    {
+      placement.attachments.entry(parent).or_default().push(item);
+    }
+  }
+  let mut checked = HashMap::new();
+  let mut failed = 0;
+  let mut first = None;
+  for work in items.iter().filter(|item| item.item_type == ItemType::Work) {
+    let recipe = super::effective_recipe(db, work);
+    let result = match recipe.broken {
+      Some(broken) => Err(broken.message()),
+      None => check_inputs(
+        db,
+        work,
+        recipe.inputs.as_ref().map_or(&[], |inputs| inputs.value.as_slice()),
+        &placement,
+        &mut checked,
+      ),
+    };
+    if let Err(message) = result {
+      failed += 1;
+      first.get_or_insert(message);
+    }
+  }
+  match first {
+    Some(message) => {
+      Err(format!("Nothing added. Inputs failed for {failed} target{}: {message}", if failed == 1 { "" } else { "s" }))
+    }
+    None => Ok(()),
+  }
 }
 
 /// An item as it goes into the request, or why it was left out.

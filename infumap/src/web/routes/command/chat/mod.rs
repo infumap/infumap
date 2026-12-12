@@ -465,12 +465,40 @@ struct InfumapData {
   granted: Mutex<HashSet<Uid>>,
   /// The pages each write call of the running round made, by tool call id, until its result is recorded with them.
   made: Mutex<HashMap<String, Vec<Uid>>>,
+  /// Only server-recorded creations in this chat, independent of the pages granted by the user.
+  created_work: Mutex<HashSet<Uid>>,
+  made_work: Mutex<HashMap<String, Vec<Uid>>>,
   /// Where a writing run stores the text of the text items it adds. Given once the run is prepared.
   object_store: Option<Arc<object::ObjectStore>>,
   /// The download service text items' "fromUrl" goes through (`web_download_url`), for a writing run, if set up.
   downloader: Option<add::Downloader>,
   /// The model this run talks to, as sent: given to the work items it makes that inherit from nothing.
   work_model: Option<infusdk::item::work::WorkModel>,
+}
+
+/// Server-side context for a write that can create work items. A bare grant has no chat history
+/// and can never authorize removal.
+struct WriteContext<'a> {
+  granted: &'a HashSet<Uid>,
+  chat: Option<(&'a InfumapData, &'a str)>,
+}
+
+impl<'a> From<&'a HashSet<Uid>> for WriteContext<'a> {
+  fn from(granted: &'a HashSet<Uid>) -> Self {
+    Self { granted, chat: None }
+  }
+}
+
+impl WriteContext<'_> {
+  fn record_work(&self, ids: Vec<Uid>) {
+    if let Some((data, id)) = self.chat {
+      data.record_work(id, ids);
+    }
+  }
+
+  fn created_work(&self) -> HashSet<Uid> {
+    self.chat.map(|(data, _)| data.created_work()).unwrap_or_default()
+  }
 }
 
 impl InfumapData {
@@ -491,6 +519,22 @@ impl InfumapData {
     }
     self.granted.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).extend(pages.iter().cloned());
     self.made.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).insert(call_id.to_owned(), pages);
+  }
+
+  fn record_work(&self, call_id: &str, ids: Vec<Uid>) {
+    if ids.is_empty() {
+      return;
+    }
+    self.created_work.lock().unwrap_or_else(|e| e.into_inner()).extend(ids.iter().cloned());
+    self.made_work.lock().unwrap_or_else(|e| e.into_inner()).entry(call_id.to_owned()).or_default().extend(ids);
+  }
+
+  fn created_work(&self) -> HashSet<Uid> {
+    self.created_work.lock().unwrap_or_else(|e| e.into_inner()).clone()
+  }
+
+  fn take_made_work(&self, call_id: Option<&str>) -> Option<Vec<Uid>> {
+    self.made_work.lock().unwrap_or_else(|e| e.into_inner()).remove(call_id?)
   }
 
   /// The pages the call with this id made, to record with its result.
@@ -1293,6 +1337,7 @@ pub async fn serve_chat_stream_route(
     && let Some(transcript) = turn.transcript.transcript()
   {
     data.granted = Mutex::new(transcript.granted_ids());
+    data.created_work = Mutex::new(transcript.made_work_ids());
   }
   // Attachments remain in model context on subsequent turns, without a user changing any setting.
   // Derive their presence from the locked transcript; do not infer it from model-authored text.
@@ -1664,12 +1709,15 @@ impl LiveChatTurn {
   /// Records a message the turn added that isn't a model reply: a tool result, or a system message from the server.
   /// `made` is the pages a write call made, which the chat may fill in later turns.
   async fn record_message(&mut self, message: &OpenAiChatMessage, made: Vec<Uid>) -> InfuResult<()> {
-    let record = transcript::MessageRecord {
+    self.transcript.append_message(self.message_record(message, made)).await
+  }
+
+  fn message_record(&self, message: &OpenAiChatMessage, made: Vec<Uid>) -> transcript::MessageRecord {
+    transcript::MessageRecord {
       request_id: self.request_id.clone(),
       message: ChatHistoryMessage::from_wire(message),
       made,
-    };
-    self.transcript.append_message(record).await
+    }
   }
 
   /// Ends the turn, keeping what had arrived of a reply it stopped or failed during (see `partial_response`).
@@ -4002,9 +4050,13 @@ async fn execute_chat_tool_call_with_progress(
       (update::TOOL_NAME, Some(data)) => {
         Some(update::preview(&*db.lock().await, &session.user_id, data.scope(), &data.granted(), &arguments))
       }
-      (work::TOOL_NAME, Some(data)) => {
-        Some(work::preview(&*db.lock().await, &session.user_id, data.scope(), &data.granted(), &arguments))
-      }
+      (work::TOOL_NAME, Some(data)) => Some(work::preview(
+        &*db.lock().await,
+        &session.user_id,
+        data.scope(),
+        WriteContext { granted: &data.granted(), chat: Some((data, &tool_call.id)) },
+        &arguments,
+      )),
       _ => None,
     };
     let decision = register_tool_approval(&progress.request_id, &tool_call.id, &session.user_id);
@@ -4194,7 +4246,13 @@ async fn run_chat_stage_with_tools(
     if let Some(turn) = turn.as_deref_mut() {
       for message in &added {
         let made = infumap_data.map_or_else(Vec::new, |data| data.take_made(message.tool_call_id.as_deref()));
-        turn.record_message(message, made).await?;
+        let work = infumap_data.and_then(|data| data.take_made_work(message.tool_call_id.as_deref()));
+        if let Some(work) = work {
+          let record = turn.message_record(message, made);
+          turn.transcript.append_work_message(record, work).await?;
+        } else {
+          turn.record_message(message, made).await?;
+        }
       }
     }
     messages.extend(added);
@@ -4479,7 +4537,7 @@ async fn execute_chat_tool_call(
         downloader,
         &session.user_id,
         infumap_data.scope(),
-        &granted,
+        WriteContext { granted: &granted, chat: Some((infumap_data, &tool_call.id)) },
         &arguments,
         work_model,
       )
@@ -4513,7 +4571,17 @@ async fn execute_chat_tool_call(
         Ok(runner.enqueue(&ids).await)
       };
       let granted = infumap_data.granted();
-      Ok(work::run(db, &session.user_id, infumap_data.scope(), &granted, &arguments, enqueue).await)
+      Ok(
+        work::run(
+          db,
+          &session.user_id,
+          infumap_data.scope(),
+          WriteContext { granted: &granted, chat: Some((infumap_data, &tool_call.id)) },
+          &arguments,
+          enqueue,
+        )
+        .await,
+      )
     }
     name => Ok(tool_error_json(&format!("Unknown tool '{name}'."))),
   }

@@ -44,7 +44,7 @@ pub use crate::web::routes::command::chat::grant::Grant;
 use crate::web::routes::command::chat::grant::ancestry;
 use crate::web::routes::command::chat::scope_name;
 use crate::web::routes::command::scope::{readable, resolve_content};
-use crate::web::routes::command::work_items::validate_archetype;
+use crate::web::routes::command::work_items::{validate_archetype, validate_placements};
 
 #[derive(Debug)]
 pub struct AddPlan {
@@ -173,6 +173,9 @@ pub fn plan(db: &Db, grant: &Grant, call: &AddCall) -> Result<AddPlan, Vec<Probl
   }
   if !planner.problems.is_empty() {
     return Err(planner.problems);
+  }
+  if let Err(message) = validate_placements(db, &planner.items, &planner.replaced) {
+    return Err(vec![problem(ProblemCode::InvalidInput, "additions", message)]);
   }
   planner.place_on_spatial_pages();
   let mut summary = planner.summary();
@@ -995,11 +998,12 @@ impl<'a> Planner<'a, '_> {
         WorkInput::Parent if relationship != &RelationshipToParent::Child => {
           self.invalid(
             &path,
-            "{\"parent\": true} reads the container a work item is in, and this one is attached to an item.",
+            "{\"parent\": true} reads the container a work item is in, and this one is attached to an item. \
+             Use {\"attached\": true} for that item or {\"cell\": \"column name\"} for another cell in the same row.",
           );
           None
         }
-        WorkInput::Attached | WorkInput::Parent => Some(input.clone()),
+        WorkInput::Attached | WorkInput::Parent | WorkInput::Cell(_) => Some(input.clone()),
         WorkInput::Item(id) => {
           self.resolve(id, &format!("{path}.item"), false).map(|(_, content)| WorkInput::Item(content.id.clone()))
         }

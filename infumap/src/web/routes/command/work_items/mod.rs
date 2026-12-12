@@ -42,7 +42,7 @@ use crate::storage::db::session::Session;
 use crate::storage::object;
 
 pub(super) use bulk::{
-  detach_each, detach_refusal, handle_detach_recipe, handle_detach_work_items, instances, left_summary,
+  detach_each, detach_refusal, handle_detach_recipe, handle_detach_work_items, instances, left_summary, resend,
 };
 pub(super) use columns::{handle_remap_column_inputs, remap_column_inputs};
 pub(super) use detach::handle_detach_work_item_result;
@@ -50,7 +50,7 @@ pub(super) use fill::{
   ApplyTo, Preview as MakePreview, fill_like, handle_apply_recipe, handle_fill_like, make_instances, preview_apply,
   preview_fill_like,
 };
-pub(super) use inputs::{input_text, resolve_references};
+pub(super) use inputs::{input_text, resolve_references, validate_inputs, validate_placements};
 pub(super) use recipe::{Sourced, effective_recipe, inheritors, validate_archetype};
 use runner::WorkRunner;
 pub(super) use runner::delete_last_run_log;

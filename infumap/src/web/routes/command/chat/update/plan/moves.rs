@@ -195,7 +195,8 @@ impl Planner<'_, '_> {
         }
       }
     }
-    if left_parent && old_parent.item_type == ItemType::Composite {
+    // Work cleanup is confined to the named work items, even when only one composite member remains.
+    if left_parent && old_parent.item_type == ItemType::Composite && old.item_type != ItemType::Work {
       back = self.dissolve(&old_parent, old, back, path);
     }
     let trashed = matches!(target, Target::Trash);

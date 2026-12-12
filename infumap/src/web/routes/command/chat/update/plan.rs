@@ -118,6 +118,38 @@ impl UpdatePlan {
 }
 
 pub fn plan(db: &Db, grant: &Grant, call: &UpdateCall) -> Result<UpdatePlan, Vec<Problem>> {
+  plan_with(db, grant, |planner| {
+    for change in &call.changes {
+      planner.change(change);
+    }
+  })
+}
+
+/// Only infumap_work can authorize these items. Reuse the trash move so removing a cell
+/// leaves the remaining columns in place, without opening work items to arbitrary updates.
+pub(in crate::web::routes::command::chat) fn plan_work_trash(
+  db: &Db,
+  grant: &Grant,
+  items: &[&Item],
+) -> Result<UpdatePlan, String> {
+  plan_with(db, grant, |planner| {
+    for (i, item) in items.iter().enumerate() {
+      if item.item_type != ItemType::Work
+        || !grant.writable(db, item)
+        || ancestry(db, item).iter().any(|a| a.id == planner.queries_page_id)
+      {
+        planner.invalid("items", "This work item cannot be removed.");
+        return;
+      }
+      if planner.move_item(&format!("items[{i}]"), item, Target::Trash).is_some() {
+        planner.trashed += 1;
+      }
+    }
+  })
+  .map_err(|problems| problems[0].message.clone())
+}
+
+fn plan_with(db: &Db, grant: &Grant, apply: impl FnOnce(&mut Planner)) -> Result<UpdatePlan, Vec<Problem>> {
   let Some(user) = db.user.get(&grant.user_id.to_owned()) else {
     return Err(vec![Problem {
       code: ProblemCode::NotFound,
@@ -148,9 +180,7 @@ pub fn plan(db: &Db, grant: &Grant, call: &UpdateCall) -> Result<UpdatePlan, Vec
     moved: Vec::new(),
     trashed: 0,
   };
-  for change in &call.changes {
-    planner.change(change);
-  }
+  apply(&mut planner);
   if !planner.problems.is_empty() {
     return Err(planner.problems);
   }
@@ -396,7 +426,7 @@ impl<'a> Planner<'a, '_> {
         format!(
           "{} is a work item, which infumap_update can't change, move or trash. Use infumap_work: \"run\" for a new \
            answer, or \"detach\" to replace it with its answer, an ordinary item that can then be changed, moved or \
-           trashed. Anything else about a work item is for the user to change.",
+           trashed. Use \"edit\" for a recipe or \"remove\" for work items this chat made.",
           item_link(item)
         ),
       );

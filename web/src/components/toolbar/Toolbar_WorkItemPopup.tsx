@@ -35,7 +35,7 @@ const BOTTOM_MARGIN_PX = 16;
 type RecipeField = "instruction" | "answer" | "inputs" | "model";
 
 type InputReference =
-  { attached: true } | { parent: true } | { item: Uid } | { children: Uid } | { column: Uid, index: number } |
+  { attached: true } | { parent: true } | { cell: string } | { item: Uid } | { children: Uid } | { column: Uid, index: number } |
   { column: Uid, index: number, deleted: string };
 
 type TargetKind = "item" | "children" | "column";
@@ -138,7 +138,8 @@ export const Toolbar_WorkItemPopup: Component = () => {
   const [saveError, setSaveError] = createSignal<string | null>(null);
   const [archetypeError, setArchetypeError] = createSignal<string | null>(null);
   const [changingArchetype, setChangingArchetype] = createSignal(false);
-  const [addingKind, setAddingKind] = createSignal<TargetKind | null>(null);
+  const [addingKind, setAddingKind] = createSignal<TargetKind | "cell" | null>(null);
+  const [cellName, setCellName] = createSignal("");
   // Titles of items picked in this dialog, before the server's answer names them.
   const pickedTitles = new Map<Uid, string>();
 
@@ -585,6 +586,7 @@ export const Toolbar_WorkItemPopup: Component = () => {
   };
   const describe = (reference: InputReference): string => {
     if ("attached" in reference) { return "What it's attached to (a table cell's row)"; }
+    if ("cell" in reference) { return `“${reference.cell}” in the same row`; }
     if ("parent" in reference) { return "The container it's in"; }
     if ("item" in reference) { return titleOf(reference.item); }
     if ("children" in reference) { return `Everything in ${titleOf(reference.children)}`; }
@@ -621,8 +623,17 @@ export const Toolbar_WorkItemPopup: Component = () => {
     if (title != null) { pickedTitles.set(id, title); }
     addReference(kind == "item" ? { item: id } : kind == "children" ? { children: id } : { column: id, index: 1 });
   };
+  const cellColumns = (): string[] => {
+    const work = workItem();
+    const row = work.relationshipToParent == RelationshipToParent.Attachment ? itemState.get(work.parentId) : null;
+    const table = work.workRecipe ? applyHolder()?.item : row == null ? null : itemState.get(row.parentId);
+    if (table == null || !isTabularContainer(table)) { return []; }
+    const names = asTabularItem(table).tableColumns.slice(1).map(column => column.name.trim());
+    return names.filter(name => name != "" && names.indexOf(name) == names.lastIndexOf(name));
+  };
   const chooseAdd = (value: string) => {
     if (value == "attached") { addReference({ attached: true }); }
+    else if (value == "cell") { setCellName(""); setAddingKind("cell"); }
     else if (value == "parent") { addReference({ parent: true }); }
     else if (value == "item" || value == "children" || value == "column") { setAddingKind(value); }
   };
@@ -670,6 +681,7 @@ export const Toolbar_WorkItemPopup: Component = () => {
               onChange={ev => { chooseAdd(ev.currentTarget.value); ev.currentTarget.value = ""; }}>
               <option value="" selected>Add an input…</option>
               <option value="attached">What it's attached to</option>
+              <option value="cell">A cell in the same row</option>
               <option value="parent">The container it's in</option>
               <option value="item">An item</option>
               <option value="children">Everything in a container</option>
@@ -678,13 +690,27 @@ export const Toolbar_WorkItemPopup: Component = () => {
           }>{kind =>
             <div class="flex items-center gap-2">
               <div class="min-w-0 grow">
-                <ItemPicker autofocus
-                  placeholder={kind() == "item" ? "Find an item by title, or paste its id"
-                    : kind() == "children" ? "Find a page or table by title, or paste its id"
-                      : "Find a table by title, or paste its id"}
-                  itemType={kind() == "column" ? "table" : undefined}
-                  onPick={(id, title) => pickTarget(kind(), id, title)}
-                  onCancel={() => setAddingKind(null)} />
+                <Show when={kind() != "cell"} fallback={
+                  <form class="flex gap-2" onSubmit={ev => {
+                    ev.preventDefault();
+                    if (cellName().trim()) { addReference({ cell: cellName().trim() }); }
+                  }}>
+                    <input class={DIALOG_INPUT_CLASS} autofocus aria-label="Column name" placeholder="Column name"
+                      list="work-cell-columns" value={cellName()} onInput={ev => setCellName(ev.currentTarget.value)} />
+                    <datalist id="work-cell-columns">
+                      <For each={cellColumns()}>{name => <option value={name} />}</For>
+                    </datalist>
+                    <button type="submit" class={dialogButtonClass()} disabled={!cellName().trim()}>Add</button>
+                  </form>
+                }>
+                  <ItemPicker autofocus
+                    placeholder={kind() == "item" ? "Find an item by title, or paste its id"
+                      : kind() == "children" ? "Find a page or table by title, or paste its id"
+                        : "Find a table by title, or paste its id"}
+                    itemType={kind() == "column" ? "table" : undefined}
+                    onPick={(id, title) => pickTarget(kind() as TargetKind, id, title)}
+                    onCancel={() => setAddingKind(null)} />
+                </Show>
               </div>
               <button type="button" class={dialogButtonClass()} onClick={() => setAddingKind(null)}>Cancel</button>
             </div>

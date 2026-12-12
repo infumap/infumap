@@ -39,8 +39,10 @@ use super::preview::{Entry, preview_json, problems_preview, value};
 use super::{OpenAiToolFunctionSpec, OpenAiToolSpec};
 use crate::storage::db::Db;
 use crate::web::routes::command::scope::ResolvedScope;
+pub(super) use plan::{UpdatePlan, plan_work_trash};
 use spec::parse_call;
 use write::execute;
+pub(super) use write::{Done, write_plan};
 
 /// An item's fields as a change, `{"item": …, "set": {…}}`, for a read with `"fields": true`; None for an item no change
 /// can be made to.

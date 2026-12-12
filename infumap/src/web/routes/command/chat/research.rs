@@ -249,7 +249,7 @@ pub(super) fn parse_run(bytes: &[u8]) -> InfuResult<Option<SavedRun>> {
       RunRecord::Stage(stage) => run.stages.push(stage),
       RunRecord::Request(request) => run.turn.entries.push(TurnEntry::Request(request)),
       RunRecord::Response(response) => run.turn.entries.push(TurnEntry::Response(response)),
-      RunRecord::Message(message) => run.turn.entries.push(TurnEntry::Message(message)),
+      RunRecord::Message(message) => run.turn.entries.push(TurnEntry::Message(message, vec![])),
       RunRecord::End(end) => run.turn.end = Some(end),
     }
   }

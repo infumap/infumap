@@ -84,7 +84,7 @@ pub(super) fn add_item_delta(
 }
 
 /// Sends `id` to the views it's in again, if it's still there: a recipe whose count of work items changed.
-pub(super) fn resend(db: &mut MutexGuard<'_, Db>, user_id: &Uid, id: &Uid) -> InfuResult<()> {
+pub(in crate::web::routes::command) fn resend(db: &mut MutexGuard<'_, Db>, user_id: &Uid, id: &Uid) -> InfuResult<()> {
   let mut deltas = HashMap::new();
   if let Ok(item) = db.item.get(id) {
     add_item_delta(db, &mut deltas, &item.clone())?;

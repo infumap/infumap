@@ -15,16 +15,19 @@ Add a work item with infumap_add, type "work":
 - "allowNotRelevant"?: true lets it answer that its inputs have nothing the instruction asks for, rather than force an answer. Goes with "answer".
 - "inputs"?: what it reads, in order. Each is one of:
   - {"attached": true}: the item it is attached to. In a table cell, that is the row's item.
-  - {"parent": true}: the page, table or composite it is in, with what is in it.
+  - {"cell": "Evidence"} reads the Evidence cell in this row. Use a unique column name. The cell must contain another item.
+  - {"parent": true} reads the container a work item is a direct child of. A table cell is an attachment and cannot use "parent".
   - {"item": link}: one item.
   - {"children": link}: everything in a container, each with its attachments.
   - {"column": link of a table, "index": n}: column n of every row, counting the row items themselves as 0, the table's first attachment column as 1.
 - "archetype"?: the link of a recipe whose fields it uses. Fields it leaves out are taken from the recipe, so one recipe can be changed for all that inherit from it. Only a recipe can be an archetype.
-- "recipe"?: true makes it a recipe: a work item that never runs and has no answer, which other work items name as their "archetype". Its relative inputs ({"attached": true}, {"parent": true}) describe the work items that inherit from it, not itself. Attach a recipe to the table or page whose items it is for: {"attachTo": the table's or page's link}. A listing of a table or page names its recipes.
+- "recipe"?: true makes it a recipe: a work item that never runs and has no answer, which other work items name as their "archetype". Its relative inputs ("attached", "cell", "parent") describe the work items that inherit from it, not itself. Attach a recipe to the table or page whose items it is for: {"attachTo": the table's or page's link}. A listing of a table or page names its recipes.
+
+For a summary of a row item and its Evidence cell, use "inputs": [{"attached": true}, {"cell": "Evidence"}]. "column" reads every row. Add, apply and fill check inputs at each new location before writing. If any fail, the whole call is refused.
 
 A work item doesn't run when it is made. One you make with no "archetype", a recipe included, runs on the model of this chat, which is recorded on it; one with an "archetype" uses the recipe's. Its answer is an item inside it, which only a run changes: nothing in an answer can be changed, moved, added to or linked to, though a link may show the whole answer.
 
-#### Applying, filling, running, detaching and status
+#### Applying, filling, running and repairing work items
 
 infumap_work:
 
@@ -35,6 +38,8 @@ infumap_work:
   A cell holding anything (a work item, an answer it was replaced with, any item) is skipped, and so is an item that has a work item using the recipe attached.
 - {"action": "fill", "item": link}: copies of a work item, with its recipe and what it sets itself, in the empty places beside it: one in a table cell fills its column; one attached to an item on a page fills every item on that page. It needs a work item still there: once a column holds only answers, apply the recipe instead.
 - With apply and fill, "run": true runs the work items made, once made. Without it they are made and not run.
+- {"action": "edit", "recipe": link, "instruction": text, "inputs": [...]} changes either field or both. Omit a field to keep it. Give the complete replacement list of inputs. Instances inherit changes unless they override the field. Existing answers stay until you run again. To retry failures after a fix, use {"action": "run", "item": recipe link, "which": "failed"}.
+- {"action": "remove", "item": link} or {"action": "remove", "items": [links]} moves the named work items and their answers to Trash, including failed or unanswered work items. Only work items recorded as created in this chat can be removed. Use status to find their links. Wait for queued or running items to finish. Naming a recipe removes the recipe itself, so first remove or detach its instances.
 - {"action": "run", "item" or "items" or "container"}: queues work items to run. A recipe as "item" means the work items using it, wherever they are. With "container" or a recipe, "which" picks among them: "unrun" (the default), "stale" (out of date: their recipe or inputs changed since they ran), "failed" or "all". It returns at once, with the number queued; the answers come later.
 - {"action": "detach", "item" or "items" or "container"}: replaces each work item with its answer, in the same place and under the same link: the answer becomes an ordinary item that can be read, changed, moved and trashed, and the work item, with its recipe, is gone. A recipe as "item" means the work items using it; the recipe itself stays. Those with no answer yet, or queued or running, are left, and the result says why. It reads no answers, so there's no need to read them first. It can't be undone.
 - {"action": "status", "item" or "items" or "container"}: how they stand: not run, queued, running, done, failed with why, or out of date. A recipe as "item" means the work items using it.

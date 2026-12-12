@@ -333,6 +333,20 @@ pub fn parse_call(arguments: &Value) -> Result<AddCall, Vec<Problem>> {
   }
 }
 
+pub(in crate::web::routes::command::chat) fn parse_work_inputs(value: &Value) -> Result<Vec<WorkInput>, String> {
+  let values = value.as_array().ok_or("\"inputs\" must be a list of work inputs.")?;
+  let mut reader = Reader::default();
+  let inputs = values
+    .iter()
+    .enumerate()
+    .filter_map(|(index, value)| reader.work_input(value, &format!("inputs[{index}]")))
+    .collect();
+  match reader.problems.first() {
+    Some(problem) => Err(format!("{}: {}", problem.path, problem.message)),
+    None => Ok(inputs),
+  }
+}
+
 /// A destination: where an addition's items go, or where `infumap_update` moves an item.
 pub fn destination(value: &Value, path: &str, reader: &mut dyn Report) -> Option<Destination> {
   let mut fields = Fields::of(value, path, "A destination", reader)?;
@@ -889,7 +903,7 @@ impl Reader {
   }
 
   /// A work item: an instruction, or an archetype to take one from, and optionally what its answer is and what it
-  /// reads. Where its relative inputs ("attached", "parent") point is checked once its place is known.
+  /// reads. Where its relative inputs ("attached", "parent", "cell") point is checked once its place is known.
   fn work(&mut self, fields: &mut Fields) -> Option<SpecKind> {
     let title = if fields.has("title") { title(fields, self) } else { None };
     let archetype = fields.link("archetype", false, self);
@@ -960,16 +974,16 @@ impl Reader {
     }))
   }
 
-  /// One input: {"attached": true}, {"parent": true}, {"item": link}, {"children": link} or {"column": link, "index":
+  /// One input: {"cell": name}, {"attached": true}, {"parent": true}, {"item": link}, {"children": link} or {"column": link, "index":
   /// n}.
   fn work_input(&mut self, value: &Value, path: &str) -> Option<WorkInput> {
     let mut fields = Fields::of(value, path, "An input", self)?;
-    const KINDS: [&str; 5] = ["attached", "parent", "item", "children", "column"];
+    const KINDS: [&str; 6] = ["cell", "attached", "parent", "item", "children", "column"];
     let given = KINDS.iter().filter(|kind| fields.has(kind)).copied().collect::<Vec<_>>();
     if given.len() != 1 {
       self.problem(
         path,
-        "An input is one of {\"attached\": true}, {\"parent\": true}, {\"item\": link}, {\"children\": link} or \
+        "An input is one of {\"cell\": name}, {\"attached\": true}, {\"parent\": true}, {\"item\": link}, {\"children\": link} or \
          {\"column\": link, \"index\": n}.",
       );
       for kind in KINDS {
@@ -991,6 +1005,14 @@ impl Reader {
           None => None,
         }
       }
+      "cell" => fields.string("cell", true, self).and_then(|name| {
+        if name.trim().is_empty() {
+          self.problem(&fields.path("cell"), "Give the name of a column in this row.");
+          None
+        } else {
+          Some(WorkInput::Cell(name.trim().to_owned()))
+        }
+      }),
       "item" => fields.link("item", true, self).map(WorkInput::Item),
       "children" => fields.link("children", true, self).map(WorkInput::Children),
       _ => {

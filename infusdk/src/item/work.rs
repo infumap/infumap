@@ -152,12 +152,14 @@ impl WorkAnswer {
 
 /// A reference to what a work item reads. Relative references resolve from where the work item is, so a copy of it
 /// in another row reads that row: this is what makes fill and duplication work.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub enum WorkInput {
   /// The item this work item is attached to: for a table cell, the row item.
   Attached,
   /// The container this work item is a child of.
   Parent,
+  /// The named column of the row this work item is attached to.
+  Cell(String),
   Item(Uid),
   /// The container's children, in order, each with its attachments.
   Children(Uid),
@@ -186,6 +188,9 @@ impl WorkInput {
       }
       WorkInput::Parent => {
         map.insert("parent".to_owned(), Value::Bool(true));
+      }
+      WorkInput::Cell(name) => {
+        map.insert("cell".to_owned(), Value::String(name.clone()));
       }
       WorkInput::Item(id) => {
         map.insert("item".to_owned(), Value::String(id.clone()));
@@ -232,6 +237,14 @@ impl WorkInput {
         return Err("Work input 'parent' must be true.".into());
       }
       Ok(WorkInput::Parent)
+    } else if map.contains_key("cell") {
+      expect_keys(&["cell"])?;
+      let name = map["cell"]
+        .as_str()
+        .map(str::trim)
+        .filter(|name| !name.is_empty())
+        .ok_or("Work input 'cell' must name a column.")?;
+      Ok(WorkInput::Cell(name.to_owned()))
     } else if map.contains_key("item") {
       expect_keys(&["item"])?;
       Ok(WorkInput::Item(uid("item")?))

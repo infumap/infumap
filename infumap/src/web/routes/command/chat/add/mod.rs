@@ -45,7 +45,7 @@ pub(in crate::web::routes::command) use build::{At, Build, Holder};
 pub(super) use download::Downloader;
 pub(crate) use download::web_download_url_from_config;
 pub(super) use plan::{Grant, problems_json, visible_columns};
-pub(super) use spec::{Destination, Place, destination, parse_call};
+pub(super) use spec::{Destination, Place, destination, parse_call, parse_work_inputs};
 pub(in crate::web::routes::command) use spec::{NoteSpec, Spec, SpecKind, TableSpec, note_spec};
 use write::{Failed, write};
 
@@ -107,13 +107,13 @@ pub(super) fn tool_spec(downloads: bool) -> OpenAiToolSpec {
 /// Runs a call: the result for the model, or its problems, as JSON, and the pages it made, which the chat may then
 /// fill (see `Grant`). `work_model`, the chat's model, is given to the work items it makes that inherit from nothing.
 #[allow(clippy::too_many_arguments)]
-pub(super) async fn run(
+pub(super) async fn run<'a>(
   db: &Arc<tokio::sync::Mutex<Db>>,
   object_store: Option<&Arc<ObjectStore>>,
   downloader: Option<&Downloader>,
   user_id: &Uid,
   scope: Option<&ResolvedScope>,
-  granted: &HashSet<Uid>,
+  context: impl Into<super::WriteContext<'a>>,
   arguments: &Value,
   work_model: Option<&WorkModel>,
 ) -> (String, Vec<Uid>) {
@@ -124,9 +124,13 @@ pub(super) async fn run(
   if let Some(model) = work_model {
     call.give_work_model(model);
   }
-  let grant = Grant { user_id, scope, granted };
+  let context = context.into();
+  let grant = Grant { user_id, scope, granted: context.granted };
   let result = match write(db, object_store, downloader, &grant, &mut call).await {
     Ok(mut done) => {
+      context.record_work(
+        done.plan.items.iter().filter(|item| item.item_type == ItemType::Work).map(|item| item.id.clone()).collect(),
+      );
       done.finish().await;
       let pages = done.plan.items.iter().filter(|item| item.item_type == ItemType::Page).map(|item| item.id.clone());
       return (done.plan.result_json().to_string(), pages.collect());

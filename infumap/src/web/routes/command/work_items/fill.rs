@@ -182,7 +182,7 @@ fn slots(db: &Db, item: &Item) -> Vec<Slot> {
 }
 
 /// A table, or a page laid out as one: its children are rows, and their attachments its cells.
-fn is_tabular(item: &Item) -> bool {
+pub(super) fn is_tabular(item: &Item) -> bool {
   item.item_type == ItemType::Table
     || (item.item_type == ItemType::Page && item.arrange_algorithm == Some(ArrangeAlgorithm::Table))
 }
@@ -291,6 +291,7 @@ fn plan(db: &Db, user_id: &Uid, making: &Making, target: &Target) -> InfuResult<
       }
     }
   }
+  super::inputs::validate_placements(db, &result.items, &result.replaced)?;
   Ok(result)
 }
 

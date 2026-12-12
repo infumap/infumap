@@ -17,16 +17,19 @@
 //! The `infumap_work` chat tool: a model applies a recipe, fills like a work item, runs work items, replaces them with
 //! their answers (detach), and asks how they stand. Work items and recipes are made with `infumap_add`, and their answers read with the read tools.
 //!
-//! Apply, fill, run and detach are writes, under the same grant as `infumap_add` and `infumap_update`: apply and fill
+//! Apply, fill, edit, remove, run and detach are writes, under the same grant as `infumap_add` and `infumap_update`: apply and fill
 //! add work items to places the chat may change, a run writes the answers of work items on one, and detach replaces
-//! work items there with their answers. Making work items and
+//! work items there with their answers. An edit checks the inheriting work items too. Removal also requires
+//! the chat's own record of creating the work item. Making work items and
 //! running them are separate steps, which apply and fill do one after the other when asked to. Running never waits: the
 //! runner works through the queue in the background, and "status" says how far it has got.
+
+mod repair;
 
 use std::collections::HashSet;
 use std::sync::Arc;
 
-use infusdk::item::work::WorkStatus;
+use infusdk::item::work::{WorkInput, WorkStatus};
 use infusdk::item::{ArrangeAlgorithm, Item, ItemType, RelationshipToParent, is_container_item_type};
 use infusdk::util::uid::Uid;
 use serde_json::{Value, json};
@@ -58,15 +61,20 @@ pub(super) fn tool_spec() -> OpenAiToolSpec {
     tool_type: "function".to_owned(),
     function: OpenAiToolFunctionSpec {
       name: TOOL_NAME.to_owned(),
-      description: "Apply a recipe, fill like a work item, run work items, replace work items with their answers \
+      description:
+        "Edit or apply a recipe, remove work items this chat made, fill, run, replace work items with their answers \
         (detach), or see how they stand. How is in the system prompt's \"Work items\". Running never waits for \
         answers: check with \"status\" later."
-        .to_owned(),
+          .to_owned(),
       parameters: json!({
         "type": "object",
         "properties": {
-          "action": { "type": "string", "enum": ["apply", "fill", "run", "detach", "status"] },
-          "recipe": { "type": "string", "description": "For apply: the recipe's infumap:// link." },
+          "action": { "type": "string", "enum": ["apply", "fill", "edit", "remove", "run", "detach", "status"] },
+          "recipe": { "type": "string", "description": "For apply or edit: the recipe's infumap:// link." },
+          "instruction": { "type": "string", "description": "For edit: the new instruction." },
+          "inputs": { "type": "array", "items": { "type": "object" },
+            "description": "For edit: replacement inputs, as for infumap_add. A table cell can read its row \
+              with {\"attached\":true} and another cell with {\"cell\":\"column name\"}." },
           "table": { "type": "string", "description": "For apply: the table whose column gets the work items." },
           "column": {
             "type": ["integer", "string"],
@@ -80,13 +88,15 @@ pub(super) fn tool_spec() -> OpenAiToolSpec {
           },
           "item": {
             "type": "string",
-            "description": "For fill: the work item to copy. For run, detach and status: a work item, or a recipe \
+            "description": "For remove: one work item this chat made. For fill: the work item to copy. For run, \
+              detach and status: a work item, or a recipe \
               for the work items using it."
           },
           "items": {
             "type": "array",
             "items": { "type": "string" },
-            "description": "For apply: the items to attach one to each. For run, detach and status: work items."
+            "description": "For remove: work items this chat made. For apply: attach one to each item. \
+              For run, detach and status: work items."
           },
           "container": {
             "type": "string",
@@ -141,6 +151,8 @@ enum Place {
 enum Call {
   Apply { recipe: Uid, place: Place, run: bool },
   Fill { item: Uid, run: bool },
+  Edit { recipe: Uid, instruction: Option<String>, inputs: Option<Vec<WorkInput>> },
+  Remove { items: Vec<Uid> },
   Run { target: Target, which: Option<Which> },
   Detach { target: Target },
   Status { target: Target },
@@ -162,8 +174,20 @@ fn links(value: &Value, field: &str) -> Result<Vec<Uid>, String> {
 
 fn parse(arguments: &Value) -> Result<Call, String> {
   let Some(fields) = arguments.as_object() else { return Err("The arguments are an object.".to_owned()) };
-  const KNOWN: [&str; 10] =
-    ["action", "recipe", "table", "column", "rows", "item", "items", "container", "which", "run"];
+  const KNOWN: [&str; 12] = [
+    "action",
+    "recipe",
+    "table",
+    "column",
+    "rows",
+    "item",
+    "items",
+    "container",
+    "which",
+    "run",
+    "instruction",
+    "inputs",
+  ];
   if let Some(unknown) = fields.keys().find(|key| !KNOWN.contains(&key.as_str())) {
     return Err(format!(
       "There is no field \"{unknown}\". The fields are {}.",
@@ -175,9 +199,15 @@ fn parse(arguments: &Value) -> Result<Call, String> {
   let allowed: &[&str] = match action {
     Some("apply") => &["recipe", "table", "column", "rows", "items", "container", "run"],
     Some("fill") => &["item", "run"],
+    Some("edit") => &["recipe", "instruction", "inputs"],
+    Some("remove") => &["item", "items"],
     Some("run") => &["item", "items", "container", "which"],
     Some("detach") | Some("status") => &["item", "items", "container"],
-    _ => return Err("\"action\" is \"apply\", \"fill\", \"run\", \"detach\" or \"status\".".to_owned()),
+    _ => {
+      return Err(
+        "\"action\" is \"apply\", \"fill\", \"edit\", \"remove\", \"run\", \"detach\" or \"status\".".to_owned(),
+      );
+    }
   };
   let action = action.unwrap_or_default();
   if let Some(field) = fields.keys().find(|key| *key != "action" && !allowed.contains(&key.as_str())) {
@@ -209,6 +239,30 @@ fn parse(arguments: &Value) -> Result<Call, String> {
     _ => Err("Name the work items with one of \"item\", \"items\" or \"container\".".to_owned()),
   };
   match action {
+    "edit" => {
+      let recipe = one("recipe")?.ok_or("Edit needs the recipe's link in \"recipe\".")?;
+      let instruction = fields
+        .get("instruction")
+        .map(|value| {
+          value
+            .as_str()
+            .map(str::trim)
+            .filter(|text| !text.is_empty())
+            .map(str::to_owned)
+            .ok_or("\"instruction\" must be nonempty text.")
+        })
+        .transpose()?;
+      let inputs = fields.get("inputs").map(super::add::parse_work_inputs).transpose()?;
+      if instruction.is_none() && inputs.is_none() {
+        return Err("Give a new \"instruction\", \"inputs\", or both.".to_owned());
+      }
+      Ok(Call::Edit { recipe, instruction, inputs })
+    }
+    "remove" => match (one("item")?, many("items")?) {
+      (Some(item), None) => Ok(Call::Remove { items: vec![item] }),
+      (None, Some(items)) => Ok(Call::Remove { items }),
+      _ => Err("Remove needs \"item\" or \"items\" naming the work items to trash.".to_owned()),
+    },
     "apply" => {
       let recipe = one("recipe")?.ok_or("Apply needs \"recipe\": the recipe's link.")?;
       let column = match fields.get("column") {
@@ -530,17 +584,26 @@ fn detach_summary(from: &str, replaced: usize, left: &[&str], unwritable: usize)
 }
 
 /// What a call would do, for the user to approve: planned as it would run, without writing anything.
-pub(super) fn preview(
+pub(super) fn preview<'a>(
   db: &Db,
   user_id: &Uid,
   scope: Option<&ResolvedScope>,
-  granted: &HashSet<Uid>,
+  context: impl Into<super::WriteContext<'a>>,
   arguments: &Value,
 ) -> Value {
-  let grant = Grant { user_id, scope, granted };
+  let context = context.into();
+  let grant = Grant { user_id, scope, granted: context.granted };
   let refused = |message: String| json!({ "problems": [labels(&message)] });
   match parse(arguments) {
     Err(message) => refused(message),
+    Ok(Call::Edit { recipe, instruction, inputs }) => match repair::edit(db, &grant, &recipe, instruction, inputs) {
+      Ok(edit) => edit.preview(),
+      Err(message) => refused(message),
+    },
+    Ok(Call::Remove { items }) => match repair::remove(db, &grant, &context.created_work(), &items) {
+      Ok(plan) => repair::remove_preview(db, &plan),
+      Err(message) => refused(message),
+    },
     Ok(Call::Apply { recipe, place, run }) => match plan_apply(db, &grant, &recipe, &place) {
       Err(message) => refused(message),
       Ok(planned) => {
@@ -748,11 +811,11 @@ fn made_lines(planned: &Planned, run: bool) -> Vec<String> {
 
 /// Runs a call: the result for the model. `enqueue` queues work items with the server's runner, returning how many it
 /// queued, or why it can't.
-pub(super) async fn run(
+pub(super) async fn run<'a>(
   db: &Arc<tokio::sync::Mutex<Db>>,
   user_id: &Uid,
   scope: Option<&ResolvedScope>,
-  granted: &HashSet<Uid>,
+  context: impl Into<super::WriteContext<'a>>,
   arguments: &Value,
   enqueue: impl AsyncFnOnce(Vec<Uid>) -> Result<usize, String>,
 ) -> String {
@@ -761,8 +824,38 @@ pub(super) async fn run(
     Ok(call) => call,
     Err(message) => return error(message),
   };
-  let grant = Grant { user_id, scope, granted };
+  let context = context.into();
+  let grant = Grant { user_id, scope, granted: context.granted };
   match call {
+    Call::Edit { recipe, instruction, inputs } => {
+      let mut db = db.lock().await;
+      let edit = match repair::edit(&db, &grant, &recipe, instruction, inputs) {
+        Ok(edit) => edit,
+        Err(message) => return error(message),
+      };
+      let (summary, follow_up) = match edit.write(&mut db).await {
+        Ok(result) => result,
+        Err(e) => return error(e.message().to_owned()),
+      };
+      drop(db);
+      follow_up.queue();
+      json!({ "summary": summary }).to_string()
+    }
+    Call::Remove { items } => {
+      let mut db = db.lock().await;
+      let plan = match repair::remove(&db, &grant, &context.created_work(), &items) {
+        Ok(plan) => plan,
+        Err(message) => return error(message),
+      };
+      let count = plan.items.len();
+      let done = match repair::write_removal(&mut db, &grant, plan).await {
+        Ok(done) => done,
+        Err(e) => return error(e.message().to_owned()),
+      };
+      drop(db);
+      done.finish();
+      json!({ "summary": format!("Moved {} to Trash.", plural(count, "work item")), "removed": count }).to_string()
+    }
     Call::Apply { .. } | Call::Fill { .. } => {
       let run = matches!(call, Call::Apply { run: true, .. } | Call::Fill { run: true, .. });
       let (summary, made) = {
@@ -787,6 +880,7 @@ pub(super) async fn run(
       };
       // The lock is released first: queueing writes each work item's status, under the lock itself. The work items are
       // made already, so a runner that can't take them leaves them unrun, which the result says.
+      context.record_work(made.ids.clone());
       let queued = match run && !made.ids.is_empty() {
         true => enqueue(made.ids.clone()).await,
         false => Ok(0),

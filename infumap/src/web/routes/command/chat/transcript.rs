@@ -77,7 +77,12 @@ enum TranscriptRecord {
   User(UserRecord),
   Request(RequestRecord),
   Response(ResponseRecord),
-  Message(MessageRecord),
+  Message {
+    #[serde(flatten)]
+    record: MessageRecord,
+    #[serde(rename = "madeWork", default, skip_serializing_if = "Vec::is_empty")]
+    made_work: Vec<Uid>,
+  },
   End(EndRecord),
 }
 
@@ -500,7 +505,8 @@ pub(super) struct Transcript {
 pub(super) enum TurnEntry {
   Request(RequestRecord),
   Response(ResponseRecord),
-  Message(MessageRecord),
+  /// Work creation proves provenance for removal. Unlike a created page it grants no access.
+  Message(MessageRecord, Vec<Uid>),
 }
 
 pub(super) struct TranscriptTurn {
@@ -522,7 +528,7 @@ impl TranscriptTurn {
       .iter()
       .filter_map(|entry| match entry {
         TurnEntry::Response(response) if !response.partial => response.message.clone(),
-        TurnEntry::Message(message) => Some(message.message.clone()),
+        TurnEntry::Message(message, _) => Some(message.message.clone()),
         _ => None,
       })
       .collect()
@@ -583,7 +589,7 @@ impl TranscriptTurn {
             })
             .collect();
         }
-        TurnEntry::Message(_) => {}
+        TurnEntry::Message(..) => {}
       }
     }
     rounds
@@ -594,7 +600,7 @@ impl TranscriptTurn {
     records.extend(self.entries.iter().cloned().map(|entry| match entry {
       TurnEntry::Request(request) => TranscriptRecord::Request(request),
       TurnEntry::Response(response) => TranscriptRecord::Response(response),
-      TurnEntry::Message(message) => TranscriptRecord::Message(message),
+      TurnEntry::Message(record, made_work) => TranscriptRecord::Message { record, made_work },
     }));
     records.extend(self.end.clone().map(TranscriptRecord::End));
     records
@@ -717,12 +723,26 @@ impl Transcript {
       let attached = turn.user.attachments.iter().filter(|attachment| attachment.attached_by_user);
       granted.extend(attached.filter_map(|attachment| attachment.item_id.clone()));
       for entry in &turn.entries {
-        if let TurnEntry::Message(message) = entry {
+        if let TurnEntry::Message(message, _) = entry {
           granted.extend(message.made.iter().cloned());
         }
       }
     }
     granted
+  }
+
+  pub(super) fn made_work_ids(&self) -> HashSet<Uid> {
+    self
+      .turns
+      .iter()
+      .flat_map(|turn| &turn.entries)
+      .filter_map(|entry| match entry {
+        TurnEntry::Message(_, ids) => Some(ids),
+        _ => None,
+      })
+      .flatten()
+      .cloned()
+      .collect()
   }
 
   /// Whether an attachment with this id is in any turn.
@@ -740,7 +760,7 @@ impl Transcript {
       TranscriptRecord::User(_) => Ok(()),
       TranscriptRecord::Request(record) => open_turn(&record.request_id),
       TranscriptRecord::Response(record) => open_turn(&record.request_id),
-      TranscriptRecord::Message(record) => open_turn(&record.request_id),
+      TranscriptRecord::Message { record, .. } => open_turn(&record.request_id),
       TranscriptRecord::End(record) => open_turn(&record.request_id),
     }
   }
@@ -754,7 +774,9 @@ impl Transcript {
       TranscriptRecord::Response(response) => {
         self.turns.last_mut().unwrap().entries.push(TurnEntry::Response(response))
       }
-      TranscriptRecord::Message(message) => self.turns.last_mut().unwrap().entries.push(TurnEntry::Message(message)),
+      TranscriptRecord::Message { record, made_work } => {
+        self.turns.last_mut().unwrap().entries.push(TurnEntry::Message(record, made_work))
+      }
       TranscriptRecord::End(end) => self.turns.last_mut().unwrap().end = Some(end),
     }
     Ok(())
@@ -963,7 +985,11 @@ impl LockedTranscript {
   }
 
   pub(super) async fn append_message(&mut self, message: MessageRecord) -> InfuResult<()> {
-    self.append(TranscriptRecord::Message(message)).await
+    self.append_work_message(message, vec![]).await
+  }
+
+  pub(super) async fn append_work_message(&mut self, record: MessageRecord, made_work: Vec<Uid>) -> InfuResult<()> {
+    self.append(TranscriptRecord::Message { record, made_work }).await
   }
 
   /// Ends the last turn, which must have the same request id and must not have ended.
