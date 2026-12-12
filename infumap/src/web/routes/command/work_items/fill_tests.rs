@@ -18,8 +18,10 @@ use infusdk::item::work::WorkFields;
 use infusdk::item::{Item, ItemType, RelationshipToParent, TableColumn, TableFlags};
 use infusdk::util::geometry::{GRID_SIZE, Vector};
 
-use super::super::scope::test_db::TestDb;
-use super::fill::{FillResponse, fill};
+use super::super::scope::test_db::{TempDir, TestDb};
+use serde_json::json;
+
+use super::fill::{ApplyTo, Made, fill_like, handle_apply_recipe, handle_fill_like, make_instances, preview_apply};
 use super::*;
 
 async fn work(t: &mut TestDb, parent_id: &Uid, relationship: RelationshipToParent, fields: WorkFields) -> Uid {
@@ -77,23 +79,33 @@ fn cells(db: &Db, row: &Uid) -> Vec<(ItemType, Option<Uid>, Option<String>)> {
 fn asking(text: &str) -> (ItemType, Option<Uid>, Option<String>) {
   (ItemType::Work, None, Some(text.to_owned()))
 }
+fn recipe_fields(text: &str) -> WorkFields {
+  WorkFields { recipe: true, ..asks(text) }
+}
 
-async fn run(
-  t: TestDb,
-  source: &Uid,
-  container: Option<&Uid>,
-) -> (Arc<tokio::sync::Mutex<Db>>, InfuResult<FillResponse>) {
+fn using(recipe: &Uid) -> (ItemType, Option<Uid>, Option<String>) {
+  (ItemType::Work, Some(recipe.clone()), None)
+}
+
+/// The database behind a lock, as the commands hold it, the user, and its directory, removed when dropped.
+fn locked(t: TestDb) -> (Arc<tokio::sync::Mutex<Db>>, Uid, TempDir) {
   let user_id = t.user_id.clone();
-  let db = Arc::new(tokio::sync::Mutex::new(t.db));
-  let result = {
-    let mut guard = db.lock().await;
-    fill(&mut guard, &user_id, source, container).await
-  };
-  (db, result)
+  (Arc::new(tokio::sync::Mutex::new(t.db)), user_id, t.dir)
+}
+
+async fn fill_from(t: TestDb, source: &Uid) -> (Arc<tokio::sync::Mutex<Db>>, InfuResult<Made>, TempDir) {
+  let (db, user_id, dir) = locked(t);
+  let result = fill_like(&mut db.lock().await, &user_id, source).await;
+  (db, result, dir)
+}
+
+fn counts(made: InfuResult<Made>) -> (usize, usize) {
+  let made = made.unwrap_or_else(|e| panic!("{}", e.message()));
+  (made.ids.len(), made.skipped)
 }
 
 #[tokio::test]
-async fn a_cell_fills_the_empty_cells_of_its_column() {
+async fn a_cell_fills_like_itself_into_the_empty_cells_of_its_column() {
   let mut t = TestDb::new().await;
   let table = table(&mut t).await;
   let has_source = t.note(&table, "Filing A", RelationshipToParent::Child).await;
@@ -104,11 +116,11 @@ async fn a_cell_fills_the_empty_cells_of_its_column() {
   let replaced = placeholder(&mut t, &with_placeholder).await;
   t.note(&occupied, "Already answered", RelationshipToParent::Attachment).await;
 
-  let (db, result) = run(t, &source, None).await;
+  let (db, result, _dir) = fill_from(t, &source).await;
   // The source's own cell isn't counted as skipped: it is where the fill comes from.
-  assert_eq!(result.unwrap(), FillResponse { count: 2, skipped: 1 });
+  assert_eq!(counts(result), (2, 1));
   let db = db.lock().await;
-  // Only a recipe can be inherited from: a source with its own recipe gives copies of it, and stays as it was.
+  // The source is never made an archetype: its copies get what it sets, and it stays as it was.
   assert_eq!(cells(&db, &empty), vec![asking("Ask.")]);
   assert_eq!(cells(&db, &with_placeholder), vec![asking("Ask.")]);
   assert!(db.item.get(&replaced).is_err());
@@ -118,27 +130,29 @@ async fn a_cell_fills_the_empty_cells_of_its_column() {
 }
 
 #[tokio::test]
-async fn a_later_column_gets_placeholders_before_it_and_inherits_from_the_source_archetype() {
+async fn copies_of_an_instance_use_its_recipe_with_its_overrides_past_placeholders() {
   let mut t = TestDb::new().await;
   let table = table(&mut t).await;
   let home = t.home_id.clone();
-  let archetype = work(&mut t, &home, RelationshipToParent::Child, WorkFields { recipe: true, ..asks("Ask.") }).await;
+  let recipe = work(&mut t, &home, RelationshipToParent::Child, recipe_fields("Ask.")).await;
   let has_source = t.note(&table, "Filing A", RelationshipToParent::Child).await;
   let empty = t.note(&table, "Filing B", RelationshipToParent::Child).await;
   placeholder(&mut t, &has_source).await;
-  // What the source sets itself is particular to its cell, and isn't copied.
   let source = work(
     &mut t,
     &has_source,
     RelationshipToParent::Attachment,
-    WorkFields { instruction: Some("Own.".to_owned()), ..inherits(&archetype) },
+    WorkFields { instruction: Some("Own.".to_owned()), ..inherits(&recipe) },
   )
   .await;
 
-  let (db, result) = run(t, &source, None).await;
-  assert_eq!(result.unwrap(), FillResponse { count: 1, skipped: 0 });
+  let (db, result, _dir) = fill_from(t, &source).await;
+  assert_eq!(counts(result), (1, 0));
   let db = db.lock().await;
-  assert_eq!(cells(&db, &empty), vec![(ItemType::Placeholder, None, None), (ItemType::Work, Some(archetype), None)]);
+  assert_eq!(
+    cells(&db, &empty),
+    vec![(ItemType::Placeholder, None, None), (ItemType::Work, Some(recipe), Some("Own.".to_owned()))]
+  );
 }
 
 #[tokio::test]
@@ -155,9 +169,9 @@ async fn an_attached_work_item_fills_every_item_in_its_container_once() {
   let source = work(&mut t, &first, RelationshipToParent::Attachment, asks("Ask.")).await;
   work(&mut t, &third, RelationshipToParent::Attachment, asks("Ask.")).await;
 
-  let (db, result) = run(t, &source, None).await;
+  let (db, result, _dir) = fill_from(t, &source).await;
   // The first has the source, which isn't counted, and the third a copy already; the work item and the link get none.
-  assert_eq!(result.unwrap(), FillResponse { count: 1, skipped: 1 });
+  assert_eq!(counts(result), (1, 1));
   {
     let db = db.lock().await;
     assert_eq!(cells(&db, &second), vec![(ItemType::Note, None, None), asking("Ask.")]);
@@ -165,43 +179,209 @@ async fn an_attached_work_item_fills_every_item_in_its_container_once() {
   }
   // A second fill finds everything filled.
   let user_id = db.lock().await.item.get(&source).unwrap().owner_id.clone();
-  let again = fill(&mut db.lock().await, &user_id, &source, None).await.unwrap();
-  assert_eq!(again, FillResponse { count: 0, skipped: 2 });
+  assert_eq!(counts(fill_like(&mut db.lock().await, &user_id, &source).await), (0, 2));
 }
 
 #[tokio::test]
-async fn a_named_container_is_filled_from_a_work_item_anywhere_but_a_table_needs_a_cell() {
+async fn a_page_laid_out_as_a_table_fills_a_column_too() {
+  let mut t = TestDb::new().await;
+  let home = t.home_id.clone();
+  let page = t.page(&home, "Filings").await;
+  {
+    let mut item = t.db.item.get(&page).unwrap().clone();
+    item.arrange_algorithm = Some(infusdk::item::ArrangeAlgorithm::Table);
+    item.table_columns = Some(
+      ["Filing", "Notes", "Questions"]
+        .iter()
+        .map(|name| TableColumn { width_gr: 240, name: (*name).to_owned(), align: None })
+        .collect(),
+    );
+    t.db.item.update(&item).await.unwrap();
+  }
+  let has_source = t.note(&page, "Filing A", RelationshipToParent::Child).await;
+  let other = t.note(&page, "Filing B", RelationshipToParent::Child).await;
+  placeholder(&mut t, &has_source).await;
+  let source = work(&mut t, &has_source, RelationshipToParent::Attachment, asks("Ask.")).await;
+
+  let (db, result, _dir) = fill_from(t, &source).await;
+  assert_eq!(counts(result), (1, 0));
+  // In the Questions column, not after the row's last attachment.
+  assert_eq!(cells(&*db.lock().await, &other), vec![(ItemType::Placeholder, None, None), asking("Ask.")]);
+}
+
+#[tokio::test]
+async fn fill_needs_a_placed_work_item_and_not_a_recipe() {
+  let mut t = TestDb::new().await;
+  let home = t.home_id.clone();
+  let table = table(&mut t).await;
+  let filing = t.note(&table, "Row", RelationshipToParent::Child).await;
+  let source = work(&mut t, &home, RelationshipToParent::Child, asks("Ask.")).await;
+  let recipe = work(&mut t, &table, RelationshipToParent::Attachment, recipe_fields("Ask.")).await;
+  let (db, user_id, _dir) = locked(t);
+  let mut guard = db.lock().await;
+
+  let error = fill_like(&mut guard, &user_id, &source).await.unwrap_err();
+  assert!(error.message().contains("Attach the work item"), "{}", error.message());
+  let error = fill_like(&mut guard, &user_id, &filing).await.unwrap_err();
+  assert!(error.message().contains("not found"), "{}", error.message());
+  let error = fill_like(&mut guard, &user_id, &recipe).await.unwrap_err();
+  assert!(error.message().contains("is a recipe"), "{}", error.message());
+}
+
+/// A table with a recipe attached, and rows: one empty, one with a placeholder in Questions, one with a result there,
+/// one with a note there, and one whose Questions cell is past its end.
+struct Applied {
+  table: Uid,
+  recipe: Uid,
+  rows: Vec<Uid>,
+}
+
+async fn recipe_on_a_table(t: &mut TestDb) -> Applied {
+  let table = table(t).await;
+  let recipe = work(
+    t,
+    &table,
+    RelationshipToParent::Attachment,
+    WorkFields { inputs: Some(vec![infusdk::item::work::WorkInput::Attached]), ..recipe_fields("Ask.") },
+  )
+  .await;
+  let mut rows = Vec::new();
+  for name in ["Empty", "Placeholder", "Result", "Note", "Short"] {
+    rows.push(t.note(&table, name, RelationshipToParent::Child).await);
+  }
+  for row in &rows[1..4] {
+    t.note(row, "Filing", RelationshipToParent::Attachment).await;
+  }
+  placeholder(t, &rows[1]).await;
+  t.note(&rows[2], "A detached answer", RelationshipToParent::Attachment).await;
+  t.note(&rows[3], "Something else", RelationshipToParent::Attachment).await;
+  Applied { table, recipe, rows }
+}
+
+#[tokio::test]
+async fn a_recipe_applied_to_a_column_fills_its_empty_cells_and_extends_short_rows() {
+  let mut t = TestDb::new().await;
+  let Applied { table, recipe, rows } = recipe_on_a_table(&mut t).await;
+  let (db, user_id, _dir) = locked(t);
+  let to = ApplyTo::Column { table: table.clone(), column: 2, rows: None };
+
+  let preview = preview_apply(&*db.lock().await, &user_id, &recipe, &to).unwrap();
+  assert_eq!((preview.added, preview.skipped, preview.column.as_deref()), (3, 2, Some("Answer")));
+  let made = make_instances(&mut db.lock().await, &user_id, &recipe, &to).await.unwrap();
+  assert_eq!((made.ids.len(), made.skipped), (3, 2));
+
+  let db = db.lock().await;
+  let filing = (ItemType::Note, None, None);
+  let gap = (ItemType::Placeholder, None, None);
+  assert_eq!(cells(&db, &rows[0]), vec![gap.clone(), using(&recipe)]);
+  assert_eq!(cells(&db, &rows[1]), vec![filing.clone(), using(&recipe)]);
+  assert_eq!(cells(&db, &rows[2]), vec![filing.clone(), filing.clone()]);
+  assert_eq!(cells(&db, &rows[3]), vec![filing.clone(), filing.clone()]);
+  assert_eq!(cells(&db, &rows[4]), vec![gap, using(&recipe)]);
+  // Made, not run: running is a separate step.
+  assert!(made.ids.iter().all(|id| db.item.get(id).unwrap().work.as_ref().unwrap().run.is_none()));
+
+  // The recipe's own {"attached": true} is for the work items using it: each reads its row, and the recipe, attached
+  // to the table, reads nothing and is never out of date.
+  let access = Access { user_id: &user_id, scope: None, granted: None };
+  let instance = db.item.get(&made.ids[0]).unwrap();
+  let inputs = effective_recipe(&db, instance).inputs.unwrap().value;
+  let resolved = resolve_references(&db, &access, instance, &inputs);
+  assert_eq!(resolved[0].items.iter().map(|item| item.id.clone()).collect::<Vec<_>>(), vec![rows[0].clone()]);
+  assert!(!is_stale(&db, db.item.get(&recipe).unwrap()));
+}
+
+#[tokio::test]
+async fn a_recipe_applied_to_rows_fills_only_their_cells() {
+  let mut t = TestDb::new().await;
+  let Applied { table, recipe, rows } = recipe_on_a_table(&mut t).await;
+  let elsewhere = t.note(&t.home_id.clone(), "Not a row", RelationshipToParent::Child).await;
+  let (db, user_id, _dir) = locked(t);
+  let mut db = db.lock().await;
+
+  let to = |rows: Vec<Uid>| ApplyTo::Column { table: table.clone(), column: 2, rows: Some(rows) };
+  let made = make_instances(&mut db, &user_id, &recipe, &to(vec![rows[1].clone(), rows[2].clone()])).await.unwrap();
+  assert_eq!((made.ids.len(), made.skipped), (1, 1));
+  assert_eq!(cells(&db, &rows[0]), vec![]);
+  assert_eq!(cells(&db, &rows[1]).last(), Some(&using(&recipe)));
+
+  let error = make_instances(&mut db, &user_id, &recipe, &to(vec![elsewhere])).await.unwrap_err();
+  assert!(error.message().ends_with("is not a row of the table."), "{}", error.message());
+  for (column, says) in [(0, "the rows' own items"), (3, "There is no column 3")] {
+    let to = ApplyTo::Column { table: table.clone(), column, rows: None };
+    let error = make_instances(&mut db, &user_id, &recipe, &to).await.unwrap_err();
+    assert!(error.message().contains(says), "{}", error.message());
+  }
+  let error = make_instances(&mut db, &user_id, &recipe, &ApplyTo::Container(table.clone())).await.unwrap_err();
+  assert!(error.message().contains("apply to one of its columns"), "{}", error.message());
+  let error = make_instances(&mut db, &user_id, &rows[0], &to(vec![])).await.unwrap_err();
+  assert!(error.message().contains("is not a recipe"), "{}", error.message());
+}
+
+#[tokio::test]
+async fn a_recipe_applied_to_a_container_or_items_attaches_one_to_each_without_one() {
   let mut t = TestDb::new().await;
   let home = t.home_id.clone();
   let filings = t.page(&home, "Filings").await;
-  let filing = t.note(&filings, "Filing A", RelationshipToParent::Child).await;
-  let table = table(&mut t).await;
-  t.note(&table, "Row", RelationshipToParent::Child).await;
-  let source = work(&mut t, &home, RelationshipToParent::Child, asks("Ask.")).await;
-  let user_id = t.user_id.clone();
-  let db = Arc::new(tokio::sync::Mutex::new(t.db));
-  let mut guard = db.lock().await;
-
-  let error = fill(&mut guard, &user_id, &source, None).await.unwrap_err();
-  assert!(error.message().contains("Attach the work item"));
-  let error = fill(&mut guard, &user_id, &source, Some(&table)).await.unwrap_err();
-  assert!(error.message().contains("put the work item in a cell"));
-  assert_eq!(fill(&mut guard, &user_id, &source, Some(&filings)).await.unwrap(), FillResponse { count: 1, skipped: 0 });
-  assert_eq!(cells(&guard, &filing), vec![asking("Ask.")]);
-  let error = fill(&mut guard, &user_id, &filing, None).await.unwrap_err();
-  assert!(error.message().contains("not found"));
-
-  let recipe = Item::new_work(
-    &table,
-    vec![],
-    Vector { x: 0, y: 0 },
-    GRID_SIZE,
+  let recipe = work(&mut t, &filings, RelationshipToParent::Attachment, recipe_fields("Ask.")).await;
+  let standalone = work(&mut t, &home, RelationshipToParent::Child, asks("Ask.")).await;
+  let first = t.note(&filings, "Filing A", RelationshipToParent::Child).await;
+  let second = t.note(&filings, "Filing B", RelationshipToParent::Child).await;
+  let third = t.note(&filings, "Filing C", RelationshipToParent::Child).await;
+  // One using the recipe already, with an override: it still counts as one.
+  work(
+    &mut t,
+    &third,
     RelationshipToParent::Attachment,
-    WorkFields { recipe: true, ..asks("Ask.") },
-  );
-  let recipe = Item { owner_id: user_id.clone(), ..recipe };
-  let recipe_id = recipe.id.clone();
-  guard.item.add(recipe).await.unwrap();
-  let error = fill(&mut guard, &user_id, &recipe_id, None).await.unwrap_err();
-  assert!(error.message().contains("is a recipe"), "{}", error.message());
+    WorkFields { instruction: Some("Own.".to_owned()), ..inherits(&recipe) },
+  )
+  .await;
+  let loose = work(&mut t, &filings, RelationshipToParent::Child, inherits(&recipe)).await;
+  t.link(&filings, &first).await;
+  let (db, user_id, _dir) = locked(t);
+  let mut db = db.lock().await;
+
+  let made =
+    make_instances(&mut db, &user_id, &recipe, &ApplyTo::Items(vec![second.clone(), second.clone()])).await.unwrap();
+  assert_eq!((made.ids.len(), made.skipped), (1, 0));
+  let made = make_instances(&mut db, &user_id, &recipe, &ApplyTo::Container(filings.clone())).await.unwrap();
+  assert_eq!((made.ids.len(), made.skipped), (1, 2));
+  assert_eq!(cells(&db, &first), vec![using(&recipe)]);
+  assert_eq!(cells(&db, &second), vec![using(&recipe)]);
+  assert!(db.item.get_attachments(&loose).unwrap().is_empty());
+
+  let error = make_instances(&mut db, &user_id, &recipe, &ApplyTo::Items(vec![loose.clone()])).await.unwrap_err();
+  assert!(error.message().contains("is a work item"), "{}", error.message());
+  let error = make_instances(&mut db, &user_id, &standalone, &ApplyTo::Items(vec![first])).await.unwrap_err();
+  assert!(error.message().contains("is not a recipe"), "{}", error.message());
+}
+
+/// The commands: making and queueing are separate, and nothing is queued unless asked.
+#[tokio::test]
+async fn the_commands_queue_nothing_unless_asked() {
+  let mut t = TestDb::new().await;
+  let Applied { table, recipe, rows } = recipe_on_a_table(&mut t).await;
+  let session = Some(Session {
+    id: infusdk::util::uid::new_uid(),
+    user_id: t.user_id.clone(),
+    expires: i64::MAX,
+    issued_at: 0,
+    username: "test".to_owned(),
+    successor_id: None,
+    predecessor_id: None,
+  });
+  let (db, _, _dir) = locked(t);
+
+  let request = json!({"recipeId": recipe, "target": {"tableId": table, "column": 2}}).to_string();
+  let response = handle_apply_recipe(&db, &request, &session).await.unwrap().unwrap();
+  assert_eq!(response, r#"{"count":3,"skipped":2,"queued":0}"#);
+  let source = db.lock().await.item.get_attachments(&rows[0]).unwrap().last().unwrap().id.clone();
+  let response = handle_fill_like(&db, &json!({"id": source}).to_string(), &session).await.unwrap().unwrap();
+  assert_eq!(response, r#"{"count":0,"skipped":4,"queued":0}"#);
+  // Asked to run with no runner, nothing is made.
+  let request = json!({"recipeId": recipe, "target": {"containerId": table}, "run": true}).to_string();
+  let error = handle_apply_recipe(&db, &request, &session).await.unwrap_err();
+  assert!(error.message().contains("runner"), "{}", error.message());
+  let request = json!({"recipeId": recipe, "target": {"tableId": table}}).to_string();
+  assert!(handle_apply_recipe(&db, &request, &session).await.is_err());
 }

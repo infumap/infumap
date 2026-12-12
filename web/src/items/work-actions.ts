@@ -7,6 +7,7 @@ import { StoreContextModel } from "../store/StoreProvider";
 import { TransientMessageType } from "../store/StoreProvider_Overlay";
 import { isContainer } from "./base/container-item";
 import { isTable } from "./table-item";
+import { ArrangeAlgorithm, asPageItem, isPage } from "./page-item";
 import { WorkItem, workItemIsPending } from "./work-item";
 import { ItemFns } from "./base/item-polymorphism";
 import { asContainerItem } from "./base/container-item";
@@ -17,9 +18,9 @@ import { Uid } from "../util/uid";
 
 
 /**
- * What filling from a work item would fill, as a menu names it, or null where it can't fill from. The server decides
- * the same way (`fill-work-item`): a table cell fills its column; an attachment of anything else fills every item in
- * the container that thing is in.
+ * What filling like a work item would fill, as a menu names it, or null where it can't fill from. The server decides
+ * the same way (`fill-like`): a table cell, or a cell of a page laid out as a table, fills its column; an attachment of
+ * anything else fills every item in the container that thing is in.
  */
 export function workItemFillLabel(work: WorkItem): string | null {
   if (work.relationshipToParent != RelationshipToParent.Attachment) { return null; }
@@ -27,7 +28,8 @@ export function workItemFillLabel(work: WorkItem): string | null {
   if (holder == null || holder.relationshipToParent != RelationshipToParent.Child) { return null; }
   const container = itemState.get(holder.parentId);
   if (container == null || !isContainer(container)) { return null; }
-  return isTable(container) ? "Fill this column" : "Fill every item here";
+  const tabular = isTable(container) || (isPage(container) && asPageItem(container).arrangeAlgorithm == ArrangeAlgorithm.Table);
+  return tabular ? "Fill this column" : "Fill every item here";
 }
 
 const MESSAGE_MS = 3000;

@@ -14,18 +14,19 @@
 // You should have received a copy of the GNU Affero General Public License
 // along with this program.  If not, see <https://www.gnu.org/licenses/>.
 
-//! The `infumap_work` chat tool: a model fills from a work item, runs work items, and asks how they stand. Work items
-//! are made with `infumap_add`, and their answers read with the read tools.
+//! The `infumap_work` chat tool: a model applies a recipe, fills like a work item, runs work items, and asks how they
+//! stand. Work items and recipes are made with `infumap_add`, and their answers read with the read tools.
 //!
-//! Fill and run are writes, under the same grant as `infumap_add` and `infumap_update`: a fill adds work items to a
-//! container the chat may change, and a run writes the answers of work items on one. Running never waits: the runner
-//! works through the queue in the background, and "status" says how far it has got.
+//! Apply, fill and run are writes, under the same grant as `infumap_add` and `infumap_update`: apply and fill add work
+//! items to places the chat may change, and a run writes the answers of work items on one. Making work items and
+//! running them are separate steps, which apply and fill do one after the other when asked to. Running never waits: the
+//! runner works through the queue in the background, and "status" says how far it has got.
 
 use std::collections::HashSet;
 use std::sync::Arc;
 
 use infusdk::item::work::WorkStatus;
-use infusdk::item::{Item, ItemType, RelationshipToParent, is_container_item_type};
+use infusdk::item::{ArrangeAlgorithm, Item, ItemType, RelationshipToParent, is_container_item_type};
 use infusdk::util::uid::Uid;
 use serde_json::{Value, json};
 
@@ -36,7 +37,10 @@ use super::{OpenAiToolFunctionSpec, OpenAiToolSpec, item_id_argument, scope_name
 use crate::ai::search_eligibility::is_in_trash;
 use crate::storage::db::Db;
 use crate::web::routes::command::scope::{ResolvedScope, readable, resolve_content};
-use crate::web::routes::command::work_items::{fill, is_stale, preview_fill, work_items_under};
+use crate::web::routes::command::work_items::{
+  ApplyTo, MakePreview, fill_like, inheritors, is_recipe, is_stale, make_instances, preview_apply, preview_fill_like,
+  work_items_under,
+};
 
 pub(super) const TOOL_NAME: &str = "infumap_work";
 
@@ -53,25 +57,47 @@ pub(super) fn tool_spec() -> OpenAiToolSpec {
     tool_type: "function".to_owned(),
     function: OpenAiToolFunctionSpec {
       name: TOOL_NAME.to_owned(),
-      description: "Fill from a work item, run work items, or see how they stand. How is in the system prompt's \
-        \"Work items\". Running never waits for answers: check with \"status\" later."
+      description: "Apply a recipe, fill like a work item, run work items, or see how they stand. How is in the \
+        system prompt's \"Work items\". Running never waits for answers: check with \"status\" later."
         .to_owned(),
       parameters: json!({
         "type": "object",
         "properties": {
-          "action": { "type": "string", "enum": ["fill", "run", "status"] },
-          "item": { "type": "string", "description": "A work item's infumap:// link." },
-          "items": { "type": "array", "items": { "type": "string" }, "description": "Work items' infumap:// links." },
+          "action": { "type": "string", "enum": ["apply", "fill", "run", "status"] },
+          "recipe": { "type": "string", "description": "For apply: the recipe's infumap:// link." },
+          "table": { "type": "string", "description": "For apply: the table whose column gets the work items." },
+          "column": {
+            "type": ["integer", "string"],
+            "description": "For apply, with \"table\": the column, by name or number (the row items are 0, the \
+              first attachment column 1)."
+          },
+          "rows": {
+            "type": "array",
+            "items": { "type": "string" },
+            "description": "For apply, with \"table\": only these rows' cells, by their items' infumap:// links."
+          },
+          "item": {
+            "type": "string",
+            "description": "For fill: the work item to copy. For run and status: a work item, or a recipe for the \
+              work items using it."
+          },
+          "items": {
+            "type": "array",
+            "items": { "type": "string" },
+            "description": "For apply: the items to attach one to each. For run and status: work items."
+          },
           "container": {
             "type": "string",
-            "description": "A page, table or composite's infumap:// link: for fill, what to fill; for run and status, \
-              the work items under it."
+            "description": "For apply: a page or composite whose items each get one. For run and status: the work \
+              items under it."
           },
           "which": {
             "type": "string",
             "enum": ["unrun", "stale", "failed", "all"],
-            "description": "With run and \"container\": which work items under it to run. The default is \"unrun\"."
-          }
+            "description": "For run, with \"container\" or a recipe: which of their work items to run. The default \
+              is \"unrun\"."
+          },
+          "run": { "type": "boolean", "description": "For apply and fill: run the work items made, once made." }
         },
         "required": ["action"],
         "additionalProperties": false
@@ -94,10 +120,26 @@ enum Target {
   Container(Uid),
 }
 
+/// A table's column as a call names it.
+#[derive(Debug, PartialEq)]
+enum Column {
+  Number(usize),
+  Name(String),
+}
+
+/// Where a recipe is applied, as a call names it.
+#[derive(Debug, PartialEq)]
+enum Place {
+  Column { table: Uid, column: Column, rows: Option<Vec<Uid>> },
+  Container(Uid),
+  Items(Vec<Uid>),
+}
+
 #[derive(Debug, PartialEq)]
 enum Call {
-  Fill { item: Uid, container: Option<Uid> },
-  Run { target: Target, which: Which },
+  Apply { recipe: Uid, place: Place, run: bool },
+  Fill { item: Uid, run: bool },
+  Run { target: Target, which: Option<Which> },
   Status { target: Target },
 }
 
@@ -108,23 +150,45 @@ fn link(value: &Value, field: &str) -> Result<Uid, String> {
     .ok_or(format!("\"{field}\" is an item's infumap:// link, from a read or an earlier result."))
 }
 
+fn links(value: &Value, field: &str) -> Result<Vec<Uid>, String> {
+  match value {
+    Value::Array(values) if !values.is_empty() => values.iter().map(|value| link(value, field)).collect(),
+    _ => Err(format!("\"{field}\" is a list of infumap:// links.")),
+  }
+}
+
 fn parse(arguments: &Value) -> Result<Call, String> {
   let Some(fields) = arguments.as_object() else { return Err("The arguments are an object.".to_owned()) };
-  const KNOWN: [&str; 5] = ["action", "item", "items", "container", "which"];
+  const KNOWN: [&str; 10] =
+    ["action", "recipe", "table", "column", "rows", "item", "items", "container", "which", "run"];
   if let Some(unknown) = fields.keys().find(|key| !KNOWN.contains(&key.as_str())) {
     return Err(format!(
       "There is no field \"{unknown}\". The fields are {}.",
       KNOWN.map(|k| format!("\"{k}\"")).join(", ")
     ));
   }
-  let item = fields.get("item").map(|value| link(value, "item")).transpose()?;
-  let container = fields.get("container").map(|value| link(value, "container")).transpose()?;
-  let items = match fields.get("items") {
-    None => None,
-    Some(Value::Array(values)) if !values.is_empty() => {
-      Some(values.iter().map(|value| link(value, "items")).collect::<Result<Vec<_>, _>>()?)
-    }
-    Some(_) => return Err("\"items\" is a list of work items' infumap:// links.".to_owned()),
+  let action = fields.get("action").and_then(Value::as_str);
+  // Each action takes only its own fields, so a call that means something else is refused rather than half done.
+  let allowed: &[&str] = match action {
+    Some("apply") => &["recipe", "table", "column", "rows", "items", "container", "run"],
+    Some("fill") => &["item", "run"],
+    Some("run") => &["item", "items", "container", "which"],
+    Some("status") => &["item", "items", "container"],
+    _ => return Err("\"action\" is \"apply\", \"fill\", \"run\" or \"status\".".to_owned()),
+  };
+  let action = action.unwrap_or_default();
+  if let Some(field) = fields.keys().find(|key| *key != "action" && !allowed.contains(&key.as_str())) {
+    return Err(format!(
+      "{action} takes {}, not \"{field}\".",
+      allowed.iter().map(|k| format!("\"{k}\"")).collect::<Vec<_>>().join(", ")
+    ));
+  }
+  let one = |field: &str| fields.get(field).map(|value| link(value, field)).transpose();
+  let many = |field: &str| fields.get(field).map(|value| links(value, field)).transpose();
+  let run = match fields.get("run") {
+    None => false,
+    Some(Value::Bool(run)) => *run,
+    Some(_) => return Err("\"run\" is true or false.".to_owned()),
   };
   let which = match fields.get("which").map(|value| value.as_str()) {
     None => None,
@@ -134,35 +198,44 @@ fn parse(arguments: &Value) -> Result<Call, String> {
     Some(Some("all")) => Some(Which::All),
     Some(_) => return Err("\"which\" is \"unrun\", \"stale\", \"failed\" or \"all\".".to_owned()),
   };
-  // A run or status names its work items one way: one, several, or what is under a container.
-  let target = |item: Option<Uid>, items: Option<Vec<Uid>>, container: Option<Uid>| match (item, items, container) {
+  // A run or status names its work items one way: one (or a recipe), several, or what is under a container.
+  let target = || match (one("item")?, many("items")?, one("container")?) {
     (Some(item), None, None) => Ok(Target::Items(vec![item])),
     (None, Some(items), None) => Ok(Target::Items(items)),
     (None, None, Some(container)) => Ok(Target::Container(container)),
     _ => Err("Name the work items with one of \"item\", \"items\" or \"container\".".to_owned()),
   };
-  match fields.get("action").and_then(Value::as_str) {
-    Some("fill") => {
-      if items.is_some() || which.is_some() {
-        return Err("A fill takes \"item\", the work item to fill from, and optionally \"container\".".to_owned());
-      }
-      let item = item.ok_or("A fill needs \"item\": the work item to fill from.")?;
-      Ok(Call::Fill { item, container })
+  match action {
+    "apply" => {
+      let recipe = one("recipe")?.ok_or("Apply needs \"recipe\": the recipe's link.")?;
+      let column = match fields.get("column") {
+        None => None,
+        Some(Value::String(name)) if !name.trim().is_empty() => Some(Column::Name(name.trim().to_owned())),
+        Some(value) => Some(Column::Number(value.as_u64().ok_or("\"column\" is a column's name or number.")? as usize)),
+      };
+      let place = match (one("table")?, column, many("rows")?, one("container")?, many("items")?) {
+        (Some(table), Some(column), rows, None, None) => Place::Column { table, column, rows },
+        (Some(_), None, _, None, None) => return Err("With \"table\", name the \"column\" too.".to_owned()),
+        (None, None, None, Some(container), None) => Place::Container(container),
+        (None, None, None, None, Some(items)) => Place::Items(items),
+        _ => {
+          return Err(
+            "Apply to one of: a \"table\" and its \"column\" (and optionally \"rows\"), a \"container\", or \"items\"."
+              .to_owned(),
+          );
+        }
+      };
+      Ok(Call::Apply { recipe, place, run })
     }
-    Some("run") => {
-      let target = target(item, items, container)?;
-      if which.is_some() && !matches!(target, Target::Container(_)) {
-        return Err("\"which\" picks from the work items under a \"container\".".to_owned());
+    "fill" => Ok(Call::Fill { item: one("item")?.ok_or("A fill needs \"item\": the work item to copy.")?, run }),
+    "run" => {
+      let target = target()?;
+      if which.is_some() && matches!(&target, Target::Items(items) if items.len() > 1) {
+        return Err("\"which\" picks from the work items under a \"container\", or using a recipe.".to_owned());
       }
-      Ok(Call::Run { target, which: which.unwrap_or(Which::Unrun) })
+      Ok(Call::Run { target, which })
     }
-    Some("status") => {
-      if which.is_some() {
-        return Err("\"which\" is for run.".to_owned());
-      }
-      Ok(Call::Status { target: target(item, items, container)? })
-    }
-    _ => Err("\"action\" is \"fill\", \"run\" or \"status\".".to_owned()),
+    _ => Ok(Call::Status { target: target()? }),
   }
 }
 
@@ -202,20 +275,66 @@ fn find_container<'a>(db: &'a Db, grant: &Grant, id: &Uid) -> Result<&'a Item, S
   Ok(item)
 }
 
-/// The work items a run or status names that the chat may see, in order.
-fn targets<'a>(db: &'a Db, grant: &Grant, target: &Target) -> Result<(Vec<&'a Item>, Option<&'a Item>), String> {
+/// Where the work items a run or status names come from.
+enum Source<'a> {
+  /// Named one by one.
+  Named,
+  /// Under a container.
+  Container(&'a Item),
+  /// Using a recipe, wherever they are.
+  Recipe(&'a Item),
+}
+
+impl Source<'_> {
+  /// " under [Filings]", " using [Questions]", or nothing.
+  fn phrase(&self) -> String {
+    match self {
+      Source::Named => String::new(),
+      Source::Container(container) => format!(" under {}", item_link(container)),
+      Source::Recipe(recipe) => format!(" using {}", item_link(recipe)),
+    }
+  }
+
+  fn picks(&self) -> bool {
+    !matches!(self, Source::Named)
+  }
+}
+
+/// The work items a run or status names that the chat may see, in order. A recipe named alone stands for the work items
+/// using it, through recipes that inherit from it, as far as the chat can see them.
+fn targets<'a>(db: &'a Db, grant: &Grant, target: &Target) -> Result<(Vec<&'a Item>, Source<'a>), String> {
   match target {
     Target::Items(ids) => {
       let mut seen = HashSet::new();
       let items = ids.iter().map(|id| find_work_item(db, grant, id)).collect::<Result<Vec<_>, _>>()?;
-      Ok((items.into_iter().filter(|item| seen.insert(item.id.clone())).collect(), None))
+      if let [recipe] = items[..]
+        && is_recipe(recipe)
+      {
+        let mut instances = inheritors(db, &recipe.owner_id, &recipe.id)
+          .into_iter()
+          .filter(|item| {
+            !is_recipe(item) && readable(item, grant.user_id) && grant.visible(db, item) && !is_in_trash(db, item)
+          })
+          .collect::<Vec<_>>();
+        // Inheritors come in no particular order; by id, a status lists them the same way each time.
+        instances.sort_by(|a, b| a.id.cmp(&b.id));
+        return Ok((instances, Source::Recipe(recipe)));
+      }
+      // Among others, a recipe is a mistake rather than a way of naming its work items.
+      if let Some(recipe) = items.iter().find(|item| is_recipe(item)) {
+        return Err(format!(
+          "{} is a recipe, which never runs. Name it alone for the work items using it.",
+          item_link(recipe)
+        ));
+      }
+      Ok((items.into_iter().filter(|item| seen.insert(item.id.clone())).collect(), Source::Named))
     }
     Target::Container(id) => {
       let container = find_container(db, grant, id)?;
       let access = Access { user_id: grant.user_id, scope: grant.scope, granted: Some(grant.granted) };
       let mut found = Vec::new();
       work_items_under(db, &access, container, &mut found).map_err(|e| e.message().to_owned())?;
-      Ok((found, Some(container)))
+      Ok((found, Source::Container(container)))
     }
   }
 }
@@ -248,25 +367,23 @@ fn plural(count: usize, one: &str) -> String {
 struct RunPlan<'a> {
   queue: Vec<&'a Item>,
   pending: usize,
-  container: Option<&'a Item>,
+  /// Picked, but where the chat may not write: left alone.
+  unwritable: usize,
+  source: Source<'a>,
 }
 
-fn plan_run<'a>(db: &'a Db, grant: &Grant, target: &Target, which: Which) -> Result<RunPlan<'a>, String> {
-  let (items, container) = targets(db, grant, target)?;
-  if let Some(container) = container
+fn plan_run<'a>(db: &'a Db, grant: &Grant, target: &Target, which: Option<Which>) -> Result<RunPlan<'a>, String> {
+  let (items, source) = targets(db, grant, target)?;
+  if let Source::Container(container) = source
     && !grant.writable(db, container)
   {
     return Err(grant.unwritable_message(db, container, "run"));
   }
-  let mut queue = Vec::new();
-  let mut already = 0;
-  // Named one by one; a container's work items leave recipes out already.
-  if let Some(recipe) = items.iter().find(|item| super::super::work_items::is_recipe(item)) {
-    return Err(format!(
-      "{} is a recipe, which never runs. Run the work items that inherit from it.",
-      item_link(recipe)
-    ));
+  if which.is_some() && !source.picks() {
+    return Err("\"which\" picks from the work items under a \"container\", or using a recipe.".to_owned());
   }
+  let which = which.unwrap_or(Which::Unrun);
+  let mut plan = RunPlan { queue: Vec::new(), pending: 0, unwritable: 0, source };
   for item in items {
     let picked = match which {
       Which::Unrun => status(item).is_none(),
@@ -274,61 +391,72 @@ fn plan_run<'a>(db: &'a Db, grant: &Grant, target: &Target, which: Which) -> Res
       Which::Failed => status(item) == Some(WorkStatus::Failed),
       Which::All => true,
     };
-    // Named one by one, each must be changeable; under a container, those in pages inside it are left alone, as the
-    // chat may change only what is directly on a granted page.
-    if !grant.writable(db, item) {
-      if container.is_none() {
-        return Err(grant.unwritable_message(db, item, "run"));
-      }
+    if plan.source.picks() && !picked {
       continue;
     }
-    if !picked && container.is_some() {
+    // Named one by one, each must be changeable. Under a container, those in pages inside it are left alone, as the
+    // chat may change only what is directly on a granted page; so are a recipe's work items on pages not granted.
+    if !grant.writable(db, item) {
+      if !plan.source.picks() {
+        return Err(grant.unwritable_message(db, item, "run"));
+      }
+      plan.unwritable += 1;
       continue;
     }
     if pending(item) {
-      already += 1;
+      plan.pending += 1;
     } else {
-      queue.push(item);
+      plan.queue.push(item);
     }
   }
-  Ok(RunPlan { queue, pending: already, container })
+  Ok(plan)
 }
 
 /// What a run's summary says, taken from its plan under the lock, so it can be written once the queueing is done.
 struct RunFacts {
-  container: Option<String>,
+  /// " under [Filings]", " using [Questions]", or empty for work items named one by one.
+  from: String,
   names: Vec<String>,
   pending: usize,
+  unwritable: usize,
 }
 
 impl RunPlan<'_> {
   fn facts(&self, db: &Db) -> RunFacts {
     RunFacts {
-      container: self.container.map(item_link),
+      from: self.source.phrase(),
       names: self.queue.iter().map(|item| named(db, item)).collect(),
       pending: self.pending,
+      unwritable: self.unwritable,
     }
   }
 }
 
-fn run_summary(facts: &RunFacts, which: Which, queued: usize) -> String {
-  let mut summary = match &facts.container {
-    Some(container) => {
-      let kind = match which {
-        Which::Unrun => "never run ",
-        Which::Stale => "out-of-date ",
-        Which::Failed => "failed ",
-        Which::All => "",
-      };
-      let work_items = if queued == 1 { "work item" } else { "work items" };
-      format!("Queued {queued} {kind}{work_items} under {container}.")
-    }
-    None if facts.names.is_empty() => "Queued nothing.".to_owned(),
-    None => format!("Queued {}: {}.", plural(queued, "work item"), facts.names.join(", ")),
+fn run_summary(facts: &RunFacts, which: Option<Which>, queued: usize) -> String {
+  let mut summary = if !facts.from.is_empty() {
+    let kind = match which.unwrap_or(Which::Unrun) {
+      Which::Unrun => "never run ",
+      Which::Stale => "out-of-date ",
+      Which::Failed => "failed ",
+      Which::All => "",
+    };
+    let work_items = if queued == 1 { "work item" } else { "work items" };
+    format!("Queued {queued} {kind}{work_items}{}.", facts.from)
+  } else if facts.names.is_empty() {
+    "Queued nothing.".to_owned()
+  } else {
+    format!("Queued {}: {}.", plural(queued, "work item"), facts.names.join(", "))
   };
   if facts.pending > 0 {
     let were = if facts.pending == 1 { "1 was".to_owned() } else { format!("{} were", facts.pending) };
     summary.push_str(&format!(" {were} already queued or running, and left as they are."));
+  }
+  if facts.unwritable > 0 {
+    summary.push_str(&format!(
+      " {} on pages this chat can't change {} left alone.",
+      plural(facts.unwritable, "work item"),
+      if facts.unwritable == 1 { "was" } else { "were" }
+    ));
   }
   if queued > 0 {
     summary.push_str(" They run in the background; check with \"status\" before reading their answers.");
@@ -348,12 +476,18 @@ pub(super) fn preview(
   let refused = |message: String| json!({ "problems": [labels(&message)] });
   match parse(arguments) {
     Err(message) => refused(message),
-    Ok(Call::Fill { item, container }) => match plan_fill(db, &grant, &item, container.as_ref()) {
+    Ok(Call::Apply { recipe, place, run }) => match plan_apply(db, &grant, &recipe, &place) {
       Err(message) => refused(message),
-      Ok((source, preview)) => {
-        let summary = fill_summary(db, source, &preview);
-        let line = format!("{} added, each like this one", plural(preview.added, "work item"));
-        preview_json(&summary, vec![Entry { label: item_label(source), lines: vec![line] }], &[])
+      Ok(planned) => {
+        let summary = made_summary(db, &planned, run);
+        preview_json(&summary, vec![Entry { label: item_label(planned.from), lines: made_lines(&planned, run) }], &[])
+      }
+    },
+    Ok(Call::Fill { item, run }) => match plan_fill(db, &grant, &item) {
+      Err(message) => refused(message),
+      Ok(planned) => {
+        let summary = made_summary(db, &planned, run);
+        preview_json(&summary, vec![Entry { label: item_label(planned.from), lines: made_lines(&planned, run) }], &[])
       }
     },
     Ok(Call::Run { target, which }) => match plan_run(db, &grant, &target, which) {
@@ -375,43 +509,152 @@ pub(super) fn preview(
   }
 }
 
-/// Where a fill goes, checked as the chat may write there.
-fn plan_fill<'a>(
-  db: &'a Db,
-  grant: &Grant,
-  item: &Uid,
-  container: Option<&Uid>,
-) -> Result<(&'a Item, crate::web::routes::command::work_items::FillPreview), String> {
-  let source = find_work_item(db, grant, item)?;
-  let container = container.map(|id| find_container(db, grant, id)).transpose()?;
-  let preview = preview_fill(db, &grant.user_id.to_owned(), &source.id, container.map(|c| &c.id))
-    .map_err(|e| e.message().to_owned())?;
-  let target = db.item.get(&preview.container_id).map_err(|e| e.message().to_owned())?;
-  if !grant.writable(db, target) {
-    return Err(grant.unwritable_message(db, target, "filled"));
-  }
-  Ok((source, preview))
+/// Work items to make, checked as the chat may write there: what they come from (the recipe, or the work item copied),
+/// whether they are a recipe's, and what making them would do.
+struct Planned<'a> {
+  from: &'a Item,
+  applying: bool,
+  /// The ids the server takes: for apply, the place; for fill, the work item.
+  to: Option<ApplyTo>,
+  preview: MakePreview,
+  /// For items picked one by one: how many.
+  items: usize,
 }
 
-fn fill_summary(db: &Db, source: &Item, preview: &crate::web::routes::command::work_items::FillPreview) -> String {
-  let into = db.item.get(&preview.container_id).map(item_link).unwrap_or_default();
-  let place = match &preview.column {
-    Some(column) => format!("column \"{column}\" of {into}"),
-    None => format!("the items of {into}"),
-  };
-  let recipe = source.work.as_ref().and_then(|work| work.archetype_id.as_ref()).and_then(|id| db.item.get(id).ok());
-  let made_as = match recipe {
-    Some(recipe) => format!("each using the recipe {}", item_link(recipe)),
-    None => format!("each a copy of {}", item_link(source)),
-  };
-  let mut summary = format!("Added {} to {place}, {made_as}.", plural(preview.added, "work item"));
-  if preview.skipped > 0 {
-    summary.push_str(&format!(" {} already had one.", plural(preview.skipped, "place")));
+fn plan_apply<'a>(db: &'a Db, grant: &Grant, recipe: &Uid, place: &Place) -> Result<Planned<'a>, String> {
+  let recipe = find_work_item(db, grant, recipe)?;
+  if !is_recipe(recipe) {
+    return Err(format!(
+      "{} is not a recipe. To copy it into the places beside it, use \"fill\"; to make a recipe, add a work item with \
+       \"recipe\": true.",
+      item_link(recipe)
+    ));
   }
-  if preview.added > 0 {
-    summary.push_str(" They haven't run: run them with \"run\".");
+  let writable = |item: &Item| match grant.writable(db, item) {
+    true => Ok(()),
+    false => Err(grant.unwritable_message(db, item, "added to")),
+  };
+  let (to, items) = match place {
+    Place::Column { table, column, rows } => {
+      let table = find(db, grant, table)?;
+      let tabular = table.item_type == ItemType::Table
+        || (table.item_type == ItemType::Page && table.arrange_algorithm == Some(ArrangeAlgorithm::Table));
+      if !tabular {
+        return Err(format!("{} is not a table.", item_link(table)));
+      }
+      writable(table)?;
+      let names = table.table_columns.iter().flatten().map(|column| column.name.trim()).collect::<Vec<_>>();
+      let column = match column {
+        Column::Number(number) => *number,
+        Column::Name(name) => names
+          .iter()
+          .position(|candidate| candidate == name)
+          .or_else(|| names.iter().position(|candidate| candidate.eq_ignore_ascii_case(name)))
+          .ok_or_else(|| {
+            format!(
+              "{} has no column \"{name}\". Its columns are {}.",
+              item_link(table),
+              names.iter().enumerate().map(|(i, name)| format!("{i} \"{name}\"")).collect::<Vec<_>>().join(", ")
+            )
+          })?,
+      };
+      let rows = match rows {
+        None => None,
+        Some(rows) => {
+          Some(rows.iter().map(|row| find(db, grant, row).map(|row| row.id.clone())).collect::<Result<_, _>>()?)
+        }
+      };
+      (ApplyTo::Column { table: table.id.clone(), column, rows }, 0)
+    }
+    Place::Container(container) => {
+      let container = find_container(db, grant, container)?;
+      writable(container)?;
+      (ApplyTo::Container(container.id.clone()), 0)
+    }
+    Place::Items(items) => {
+      let mut ids = Vec::new();
+      for item in items {
+        let item = find(db, grant, item)?;
+        writable(item)?;
+        ids.push(item.id.clone());
+      }
+      let count = ids.iter().collect::<HashSet<_>>().len();
+      (ApplyTo::Items(ids), count)
+    }
+  };
+  let preview = preview_apply(db, &grant.user_id.to_owned(), &recipe.id, &to).map_err(|e| e.message().to_owned())?;
+  Ok(Planned { from: recipe, applying: true, to: Some(to), preview, items })
+}
+
+/// Where a fill goes, checked as the chat may write there.
+fn plan_fill<'a>(db: &'a Db, grant: &Grant, item: &Uid) -> Result<Planned<'a>, String> {
+  let source = find_work_item(db, grant, item)?;
+  if is_recipe(source) {
+    return Err(format!(
+      "{} is a recipe: apply it, to a table's column, a container or items, rather than fill like it.",
+      item_link(source)
+    ));
+  }
+  let preview = preview_fill_like(db, &grant.user_id.to_owned(), &source.id).map_err(|e| e.message().to_owned())?;
+  if let Some(container_id) = &preview.container_id {
+    let target = db.item.get(container_id).map_err(|e| e.message().to_owned())?;
+    if !grant.writable(db, target) {
+      return Err(grant.unwritable_message(db, target, "filled"));
+    }
+  }
+  Ok(Planned { from: source, applying: false, to: None, preview, items: 0 })
+}
+
+/// Where the work items went: "column \"Questions\" of [Filings]", "the items of [Research]", "3 items".
+fn made_place(db: &Db, planned: &Planned) -> String {
+  let into = planned.preview.container_id.as_ref().and_then(|id| db.item.get(id).ok()).map(item_link);
+  match (&planned.preview.column, into) {
+    (Some(column), Some(into)) => format!("column \"{column}\" of {into}"),
+    (None, Some(into)) => format!("the items of {into}"),
+    _ => plural(planned.items, "item"),
+  }
+}
+
+fn made_summary(db: &Db, planned: &Planned, run: bool) -> String {
+  let added = planned.preview.added;
+  let made_as = match (planned.applying, planned.from.work.as_ref().and_then(|work| work.archetype_id.as_ref())) {
+    (true, _) => format!("each using the recipe {}", item_link(planned.from)),
+    (false, Some(recipe)) => match db.item.get(recipe) {
+      Ok(recipe) => format!("each like {}, using the recipe {}", item_link(planned.from), item_link(recipe)),
+      Err(_) => format!("each like {}", item_link(planned.from)),
+    },
+    (false, None) => format!("each like {}", item_link(planned.from)),
+  };
+  let mut summary = format!("Added {} to {}, {made_as}.", plural(added, "work item"), made_place(db, planned));
+  let skipped = planned.preview.skipped;
+  if skipped > 0 {
+    summary.push_str(&match planned.preview.column {
+      Some(_) => format!(" Skipped {} already holding something.", plural(skipped, "cell")),
+      None => format!(" Skipped {} that already had one.", plural(skipped, "item")),
+    });
+  }
+  if added > 0 {
+    summary.push_str(match run {
+      true => " They are queued to run; check with \"status\" before reading their answers.",
+      false => " They haven't run: run them with \"run\".",
+    });
   }
   summary
+}
+
+fn made_lines(planned: &Planned, run: bool) -> Vec<String> {
+  let mut line = format!("{} added", plural(planned.preview.added, "work item"));
+  if !planned.applying {
+    line.push_str(", each like this one");
+  }
+  if planned.preview.skipped > 0 {
+    line.push_str(&format!(", {} skipped", plural(planned.preview.skipped, "place")));
+  }
+  let mut lines = vec![line];
+  if run && planned.preview.added > 0 {
+    lines.push("and run".to_owned());
+  }
+  lines
 }
 
 /// Runs a call: the result for the model. `enqueue` queues work items with the server's runner, returning how many it
@@ -431,15 +674,41 @@ pub(super) async fn run(
   };
   let grant = Grant { user_id, scope, granted };
   match call {
-    Call::Fill { item, container } => {
-      let mut db = db.lock().await;
-      let (summary, source_id) = match plan_fill(&db, &grant, &item, container.as_ref()) {
-        Ok((source, preview)) => (fill_summary(&db, source, &preview), source.id.clone()),
-        Err(message) => return error(message),
+    Call::Apply { .. } | Call::Fill { .. } => {
+      let run = matches!(call, Call::Apply { run: true, .. } | Call::Fill { run: true, .. });
+      let (summary, made) = {
+        let mut db = db.lock().await;
+        let planned = match &call {
+          Call::Apply { recipe, place, .. } => plan_apply(&db, &grant, recipe, place),
+          Call::Fill { item, .. } => plan_fill(&db, &grant, item),
+          _ => unreachable!(),
+        };
+        let (summary, from, to) = match planned {
+          Ok(planned) => (made_summary(&db, &planned, run), planned.from.id.clone(), planned.to),
+          Err(message) => return error(message),
+        };
+        let made = match to {
+          Some(to) => make_instances(&mut db, &user_id.to_owned(), &from, &to).await,
+          None => fill_like(&mut db, &user_id.to_owned(), &from).await,
+        };
+        match made {
+          Ok(made) => (summary, made),
+          Err(e) => return error(e.message().to_owned()),
+        }
       };
-      match fill(&mut db, &user_id.to_owned(), &source_id, container.as_ref()).await {
-        Ok(response) => json!({ "summary": summary, "added": response.count, "skipped": response.skipped }).to_string(),
-        Err(e) => error(e.message().to_owned()),
+      // The lock is released first: queueing writes each work item's status, under the lock itself. The work items are
+      // made already, so a runner that can't take them leaves them unrun, which the result says.
+      let queued = match run && !made.ids.is_empty() {
+        true => enqueue(made.ids.clone()).await,
+        false => Ok(0),
+      };
+      match queued {
+        Ok(queued) => {
+          json!({ "summary": summary, "added": made.ids.len(), "skipped": made.skipped, "queued": queued }).to_string()
+        }
+        Err(message) => {
+          error(format!("Added {}, but couldn't run them: {message}", plural(made.ids.len(), "work item")))
+        }
       }
     }
     Call::Run { target, which } => {
@@ -460,7 +729,7 @@ pub(super) async fn run(
     Call::Status { target } => {
       let db = db.lock().await;
       match targets(&db, &grant, &target) {
-        Ok((items, container)) => status_text(&db, &items, container),
+        Ok((items, source)) => status_text(&db, &items, &source),
         Err(message) => error(message),
       }
     }
@@ -468,11 +737,12 @@ pub(super) async fn run(
 }
 
 /// How the work items stand: a count of each state, then a line each, those needing attention first.
-fn status_text(db: &Db, items: &[&Item], container: Option<&Item>) -> String {
+fn status_text(db: &Db, items: &[&Item], source: &Source) -> String {
   if items.is_empty() {
-    return match container {
-      Some(container) => format!("There are no work items under {}.", item_link(container)),
-      None => "There are no work items.".to_owned(),
+    return match source {
+      Source::Named => "There are no work items.".to_owned(),
+      Source::Container(container) => format!("There are no work items under {}.", item_link(container)),
+      Source::Recipe(recipe) => format!("No work items use {}.", item_link(recipe)),
     };
   }
   let mut counts: Vec<(&str, usize)> = Vec::new();
@@ -499,7 +769,7 @@ fn status_text(db: &Db, items: &[&Item], container: Option<&Item>) -> String {
   }
   // Stable, so each group keeps the order the items are in.
   lines.sort_by_key(|(settled, _)| *settled);
-  let under = container.map(|container| format!(" under {}", item_link(container))).unwrap_or_default();
+  let under = source.phrase();
   let counts = counts.iter().map(|(state, n)| format!("{n} {state}")).collect::<Vec<_>>().join(", ");
   let mut text = format!("{}{under}: {counts}.\n", plural(items.len(), "work item"));
   for (_, line) in lines.iter().take(MAX_STATUS_LINES) {
@@ -593,17 +863,46 @@ mod tests {
     let call = |value: Value| parse(&value);
     assert_eq!(
       call(json!({"action": "fill", "item": link(&id.to_owned())})),
-      Ok(Call::Fill { item: id.to_owned(), container: None })
+      Ok(Call::Fill { item: id.to_owned(), run: false })
     );
     assert_eq!(
       call(json!({"action": "run", "container": id, "which": "stale"})),
-      Ok(Call::Run { target: Target::Container(id.to_owned()), which: Which::Stale })
+      Ok(Call::Run { target: Target::Container(id.to_owned()), which: Some(Which::Stale) })
     );
     assert_eq!(
       call(json!({"action": "status", "items": [id]})),
       Ok(Call::Status { target: Target::Items(vec![id.to_owned()]) })
     );
-    assert!(call(json!({"action": "run", "item": id, "which": "stale"})).unwrap_err().contains("\"which\""));
+    // One item may be a recipe, which stands for its work items: whether it is one is checked when planned.
+    assert_eq!(
+      call(json!({"action": "run", "item": id, "which": "stale"})),
+      Ok(Call::Run { target: Target::Items(vec![id.to_owned()]), which: Some(Which::Stale) })
+    );
+    assert!(call(json!({"action": "run", "items": [id, id], "which": "stale"})).unwrap_err().contains("\"which\""));
+    assert_eq!(
+      call(json!({"action": "apply", "recipe": id, "table": id, "column": "Questions", "rows": [id], "run": true})),
+      Ok(Call::Apply {
+        recipe: id.to_owned(),
+        place: Place::Column {
+          table: id.to_owned(),
+          column: Column::Name("Questions".to_owned()),
+          rows: Some(vec![id.to_owned()])
+        },
+        run: true
+      })
+    );
+    assert_eq!(
+      call(json!({"action": "apply", "recipe": id, "items": [id]})),
+      Ok(Call::Apply { recipe: id.to_owned(), place: Place::Items(vec![id.to_owned()]), run: false })
+    );
+    assert!(call(json!({"action": "apply", "recipe": id, "table": id})).unwrap_err().contains("\"column\""));
+    assert!(
+      call(json!({"action": "apply", "recipe": id, "container": id, "items": [id]})).unwrap_err().contains("one of")
+    );
+    assert!(call(json!({"action": "apply", "table": id, "column": 1})).unwrap_err().contains("\"recipe\""));
+    assert!(call(json!({"action": "fill", "item": id, "container": id})).unwrap_err().contains("not \"container\""));
+    assert!(call(json!({"action": "status", "item": id, "run": true})).unwrap_err().contains("not \"run\""));
+    assert!(call(json!({"action": "fill", "item": id, "run": "yes"})).unwrap_err().contains("true or false"));
     assert!(call(json!({"action": "run", "item": id, "container": id})).unwrap_err().contains("one of"));
     assert!(call(json!({"action": "fill"})).unwrap_err().contains("\"item\""));
     assert!(call(json!({"action": "go"})).unwrap_err().contains("\"action\""));
@@ -643,7 +942,7 @@ mod tests {
     let shown = preview(&*db.lock().await, &user_id, None, &granted, &fill);
     assert_eq!(
       shown["summary"],
-      "Added 1 work item to column \"Questions\" of Filings, each a copy of Questions. They haven't run: run them with \"run\".",
+      "Added 1 work item to column \"Questions\" of Filings, each like Questions. They haven't run: run them with \"run\".",
       "{shown}"
     );
     let filled: Value =
@@ -765,12 +1064,134 @@ mod tests {
       vec!["Instruction: List the questions.\n\nA recipe: it never runs, and work items inherit from it. It is used by 1 work item: 1 not run.".to_owned()]
     );
 
+    // A recipe named alone stands for the work items using it; among others, it is a mistake.
     let call = json!({"action": "run", "item": link(&recipe)});
-    let result = run(&db, &user_id, None, &granted, &call, async |_| Ok(1)).await;
-    assert!(result.contains("is a recipe, which never runs"), "{result}");
+    let result = run(&db, &user_id, None, &granted, &call, async |ids: Vec<Uid>| Ok(ids.len())).await;
+    assert!(result.contains("Queued 1 never run work item using [List the questions.]"), "{result}");
+    let call = json!({"action": "run", "items": [link(&recipe), link(&standalone)]});
+    let result = run(&db, &user_id, None, &granted, &call, async |_| Ok(0)).await;
+    assert!(result.contains("is a recipe, which never runs. Name it alone"), "{result}");
+    let call = json!({"action": "run", "item": link(&standalone), "which": "all"});
+    let result = run(&db, &user_id, None, &granted, &call, async |_| Ok(0)).await;
+    assert!(result.contains("picks from the work items under"), "{result}");
     let call = json!({"action": "run", "container": link(&table), "which": "all"});
     let shown = preview(&*db.lock().await, &user_id, None, &granted, &call);
     assert_eq!(shown["entries"][0]["label"], "Run 2 work items", "the recipe isn't among them: {shown}");
+  }
+
+  /// The usual way with a recipe: tried on one row, then applied to the column and run, made and queued in one call.
+  #[tokio::test]
+  async fn a_chat_tries_a_recipe_on_one_row_then_applies_it_to_the_column_and_runs_it() {
+    let mut t = TestDb::new().await;
+    let home = t.home_id.clone();
+    let page = t.page(&home, "Research").await;
+    let (table, first, second) = filings(&mut t, &page).await;
+    let third = t.note(&table, "2025 annual report", RelationshipToParent::Child).await;
+    let recipe = WorkFields {
+      recipe: true,
+      instruction: Some("List the questions.".to_owned()),
+      inputs: Some(vec![WorkInput::Attached]),
+      ..Default::default()
+    };
+    let recipe = t
+      .add(Item::new_work(
+        &table,
+        vec![],
+        Vector { x: 0, y: 0 },
+        6 * GRID_SIZE,
+        RelationshipToParent::Attachment,
+        recipe,
+      ))
+      .await;
+    let user_id = t.user_id.clone();
+    let db = Arc::new(tokio::sync::Mutex::new(t.db));
+    let granted = HashSet::from([page.clone()]);
+    let queued = Arc::new(Mutex::new(Vec::new()));
+    let enqueue = || {
+      let queued = queued.clone();
+      async move |ids: Vec<Uid>| -> Result<usize, String> {
+        queued.lock().unwrap().extend(ids.clone());
+        Ok(ids.len())
+      }
+    };
+    let call = |extra: Value| {
+      let mut call = json!({"action": "apply", "recipe": link(&recipe), "table": link(&table), "column": "Questions"});
+      call.as_object_mut().unwrap().extend(extra.as_object().unwrap().clone());
+      call
+    };
+
+    let one_row = call(json!({"rows": [link(&first)], "run": true}));
+    let shown = preview(&*db.lock().await, &user_id, None, &granted, &one_row);
+    assert_eq!(shown["entries"][0]["lines"], json!(["1 work item added", "and run"]), "{shown}");
+    let result: Value = serde_json::from_str(&run(&db, &user_id, None, &granted, &one_row, enqueue()).await).unwrap();
+    assert_eq!((result["added"].as_u64(), result["queued"].as_u64()), (Some(1), Some(1)), "{result}");
+    assert!(
+      result["summary"].as_str().unwrap().starts_with("Added 1 work item to column \"Questions\" of [Filings]"),
+      "{result}"
+    );
+
+    // The rest of the column; the row tried is skipped, as its cell now holds something.
+    let column = call(json!({"run": true}));
+    let shown = preview(&*db.lock().await, &user_id, None, &granted, &column);
+    assert!(
+      shown["summary"]
+        .as_str()
+        .unwrap()
+        .contains("each using the recipe List the questions.. Skipped 1 cell already holding something."),
+      "{shown}"
+    );
+    let result: Value = serde_json::from_str(&run(&db, &user_id, None, &granted, &column, enqueue()).await).unwrap();
+    assert_eq!(
+      (result["added"].as_u64(), result["skipped"].as_u64(), result["queued"].as_u64()),
+      (Some(2), Some(1), Some(2))
+    );
+    assert_eq!(queued.lock().unwrap().len(), 3);
+    {
+      let db = db.lock().await;
+      for row in [&first, &second, &third] {
+        let cells = db.item.get_attachments(row).unwrap();
+        assert_eq!(cells.len(), 1);
+        assert_eq!(cells[0].work.as_ref().unwrap().archetype_id.as_ref(), Some(&recipe));
+      }
+    }
+
+    // Status on the recipe counts the work items using it, wherever they are.
+    let status =
+      run(&db, &user_id, None, &granted, &json!({"action": "status", "item": link(&recipe)}), async |_| Ok(0)).await;
+    assert!(status.starts_with("3 work items using [List the questions.]"), "{status}");
+
+    // Unnamed columns go by number, and the row items' own column is refused.
+    let refused = run(&db, &user_id, None, &granted, &call(json!({"column": 0})), async |_| Ok(0)).await;
+    assert!(refused.contains("Column 0 is the rows' own items"), "{refused}");
+    let refused = run(&db, &user_id, None, &granted, &call(json!({"column": "Due"})), async |_| Ok(0)).await;
+    assert!(
+      refused.contains("has no column \\\"Due\\\". Its columns are 0 \\\"Filing\\\", 1 \\\"Questions\\\""),
+      "{refused}"
+    );
+    // Where the chat may not write, nothing is made.
+    let refused = run(&db, &user_id, None, &HashSet::new(), &call(json!({})), async |_| Ok(0)).await;
+    assert!(refused.contains("This chat can change only"), "{refused}");
+    // A runner that can't take them leaves them made, and says so.
+    let fourth = {
+      let mut db = db.lock().await;
+      let note = Item::new_note(
+        &table,
+        vec![255],
+        Vector { x: 0, y: 0 },
+        GRID_SIZE,
+        RelationshipToParent::Child,
+        "2026",
+        infusdk::item::NoteFlags::None,
+        None,
+      );
+      let note = Item { owner_id: user_id.clone(), ..note };
+      let id = note.id.clone();
+      db.item.add(note).await.unwrap();
+      id
+    };
+    let failing = run(&db, &user_id, None, &granted, &column, async |_| Err("No runner.".to_owned())).await;
+    assert!(failing.contains("Added 1 work item, but couldn't run them: No runner."), "{failing}");
+    assert_eq!(db.lock().await.item.get_attachments(&fourth).unwrap().len(), 1);
   }
 
   #[tokio::test]

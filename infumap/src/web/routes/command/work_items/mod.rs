@@ -40,7 +40,10 @@ use crate::storage::db::session::Session;
 use crate::storage::object;
 
 pub(super) use detach::handle_detach_work_item_result;
-pub(super) use fill::{FillPreview, fill, handle_fill_work_item, preview_fill};
+pub(super) use fill::{
+  ApplyTo, Preview as MakePreview, fill_like, handle_apply_recipe, handle_fill_like, make_instances, preview_apply,
+  preview_fill_like,
+};
 pub(super) use inputs::{input_text, resolve_references};
 pub(super) use recipe::{Sourced, effective_recipe, inheritors, validate_archetype};
 use runner::WorkRunner;

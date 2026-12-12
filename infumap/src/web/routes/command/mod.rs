@@ -281,7 +281,8 @@ pub async fn serve_command_route(
     "detach-work-item-result" => {
       work_items::handle_detach_work_item_result(db, &request.json_data, &session_maybe).await
     }
-    "fill-work-item" => work_items::handle_fill_work_item(db, &request.json_data, &session_maybe).await,
+    "apply-recipe" => work_items::handle_apply_recipe(db, &request.json_data, &session_maybe).await,
+    "fill-like" | "fill-work-item" => work_items::handle_fill_like(db, &request.json_data, &session_maybe).await,
     "check-work-item-archetype" => {
       work_items::handle_check_work_item_archetype(db, &request.json_data, &session_maybe).await
     }

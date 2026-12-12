@@ -1637,7 +1637,7 @@ export const server = {
    * Adds a work item inheriting from this one's archetype (or this one) to every empty cell of its table column, or to
    * every item in its container (or the container named) that has none. They arrive through container sync.
    */
-  fillWorkItem: async (request: { id: Uid, containerId?: Uid }): Promise<{ count: number, skipped: number }> => {
+  fillWorkItem: async (request: { id: Uid }): Promise<{ count: number, skipped: number }> => {
     return constructCommandPromise(null, COMMAND_FILL_WORK_ITEM, request, null);
   },
 
