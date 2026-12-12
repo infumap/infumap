@@ -32,7 +32,7 @@ use log::{debug, info, warn};
 use serde::Serialize;
 use serde::ser::SerializeStruct;
 use serde_json::{Map, Number, Value};
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use tokio::fs::{File, OpenOptions};
 use tokio::io::{AsyncWriteExt, BufWriter};
@@ -42,7 +42,7 @@ use crate::util::mime::{mime_type_from_title_extension, normalized_mime_type};
 
 use super::user::User;
 
-pub const CURRENT_ITEM_LOG_VERSION: i64 = 43;
+pub const CURRENT_ITEM_LOG_VERSION: i64 = 44;
 
 /// Replay a staged log without adding its items to the live database's indexes.
 pub(crate) async fn validate_item_log(path: &str) -> InfuResult<()> {
@@ -2913,6 +2913,154 @@ pub fn migrate_record_v42_to_v43(kvs: &Map<String, Value>) -> InfuResult<Map<Str
   }
 }
 
+/// v43 -> v44: only a recipe (`workRecipe`) may be an archetype now, and a recipe never runs. Every work item used as
+/// an archetype is split in two: a new recipe with its recipe fields and title, attached to the table or page it is
+/// in (where recipes go by convention), and the work item itself, now an instance of that recipe that keeps its run
+/// and its answer. Its inheritors point at the recipe. Their effective recipes, and so their staleness, are unchanged.
+///
+/// The records are replayed as items to find archetypes and where they are, and the changes appended: an entry for
+/// each recipe, then an update for each archetype and inheritor.
+pub fn migrate_records_v43_to_v44(
+  updated_descriptor: &Map<String, Value>,
+  records: &[Map<String, Value>],
+) -> InfuResult<(Map<String, Value>, Vec<Map<String, Value>>)> {
+  use infusdk::db::kv_store::JsonLogSerializable;
+  use infusdk::item::ArrangeAlgorithm;
+  use infusdk::item::work::WorkFields;
+
+  let mut items = HashMap::<String, Item>::new();
+  for kvs in records {
+    let id = || -> InfuResult<String> {
+      Ok(json::get_string_field(kvs, "id")?.ok_or("Log record does not have an 'id' field.")?)
+    };
+    match json::get_string_field(kvs, "__recordType")?
+      .ok_or("'__recordType' field is missing from log record.")?
+      .as_str()
+    {
+      "entry" | "replace" => {
+        let item = Item::from_json(kvs)?;
+        items.insert(item.id.clone(), item);
+      }
+      "update" => {
+        let id = id()?;
+        items
+          .get_mut(&id)
+          .ok_or(format!("Update record has id '{}', but this is unknown.", id))?
+          .apply_json_update(kvs)?;
+      }
+      "delete" => {
+        items.remove(&id()?);
+      }
+      "containerVersion" => {}
+      unexpected_record_type => return Err(format!("Unknown log record type '{}'.", unexpected_record_type).into()),
+    }
+  }
+
+  let archetype_of = |item: &Item| item.work.as_ref().and_then(|work| work.archetype_id.clone());
+  let mut inheritors_by_archetype = BTreeMap::<String, Vec<String>>::new();
+  for item in items.values() {
+    if let Some(archetype_id) = archetype_of(item).filter(|id| items.get(id).is_some_and(|a| a.work.is_some())) {
+      inheritors_by_archetype.entry(archetype_id).or_default().push(item.id.clone());
+    }
+  }
+  if inheritors_by_archetype.is_empty() {
+    return Ok((updated_descriptor.clone(), records.to_vec()));
+  }
+
+  // A row of a table, or of a page with the table layout: its attachments are that table's cells, not its own.
+  let is_row = |item: &Item| {
+    item.relationship_to_parent == RelationshipToParent::Child
+      && item.parent_id.as_ref().and_then(|id| items.get(id)).is_some_and(|parent| {
+        parent.item_type == ItemType::Table
+          || (parent.item_type == ItemType::Page && parent.arrange_algorithm == Some(ArrangeAlgorithm::Table))
+      })
+  };
+  // Where a recipe goes: the table or page the archetype's place is in. An archetype attached to an item is about that
+  // item, so the search starts from the container the item is in, not the item; composites are passed through.
+  let holder = |archetype: &Item| -> Option<String> {
+    let mut current = items.get(archetype.parent_id.as_ref()?)?;
+    if archetype.relationship_to_parent == RelationshipToParent::Attachment {
+      current = items.get(current.parent_id.as_ref()?)?;
+    }
+    for _ in 0..1000 {
+      if matches!(current.item_type, ItemType::Page | ItemType::Table) && !is_row(current) {
+        return Some(current.id.clone());
+      }
+      current = items.get(current.parent_id.as_ref()?)?;
+    }
+    None
+  };
+  let root_page = items
+    .values()
+    .filter(|item| item.parent_id.is_none() && item.item_type == ItemType::Page)
+    .map(|item| item.id.clone())
+    .min();
+
+  let mut attachment_orderings = HashMap::<String, Vec<Vec<u8>>>::new();
+  for item in items.values().filter(|item| item.relationship_to_parent == RelationshipToParent::Attachment) {
+    if let Some(parent_id) = &item.parent_id {
+      attachment_orderings.entry(parent_id.clone()).or_default().push(item.ordering.clone());
+    }
+  }
+
+  let mut recipe_ids = HashMap::<String, String>::new();
+  let mut recipes = Vec::new();
+  for archetype_id in inheritors_by_archetype.keys() {
+    let archetype = &items[archetype_id];
+    let Some(holder_id) = holder(archetype).or_else(|| root_page.clone()) else {
+      return Err(format!("Archetype '{}' has nowhere for its recipe to go.", archetype_id).into());
+    };
+    let orderings = attachment_orderings.entry(holder_id.clone()).or_default();
+    let ordering = crate::util::ordering::new_ordering_at_end(orderings.clone());
+    orderings.push(ordering.clone());
+    let work = archetype.work.as_ref().unwrap();
+    let mut recipe = Item::new_work(
+      &holder_id,
+      ordering,
+      Vector { x: 0, y: 0 },
+      archetype.spatial_width_gr.unwrap_or(8 * GRID_SIZE),
+      RelationshipToParent::Attachment,
+      WorkFields { run: None, recipe: true, ..work.clone() },
+    );
+    recipe.owner_id = archetype.owner_id.clone();
+    // An archetype's title names the recipe, which is what's picked as an archetype now.
+    recipe.title = archetype.title.clone();
+    recipe_ids.insert(archetype_id.clone(), recipe.id.clone());
+    recipes.push(recipe);
+  }
+  // A recipe takes its archetype's archetype as its own, which is a recipe now too.
+  for recipe in &mut recipes {
+    let work = recipe.work.as_mut().unwrap();
+    if let Some(mapped) = work.archetype_id.as_ref().and_then(|id| recipe_ids.get(id)) {
+      work.archetype_id = Some(mapped.clone());
+    }
+  }
+
+  let mut migrated = records.to_vec();
+  for recipe in &recipes {
+    migrated.push(recipe.to_json()?);
+  }
+  let mut ids = inheritors_by_archetype.keys().cloned().collect::<BTreeSet<_>>();
+  ids.extend(inheritors_by_archetype.values().flatten().cloned());
+  for id in ids {
+    let old = &items[&id];
+    let mut new = old.clone();
+    let work = new.work.as_mut().unwrap();
+    if let Some(recipe_id) = recipe_ids.get(&id) {
+      // The archetype: its recipe moved to the new recipe, which it now uses. What it inherited from comes with it.
+      *work = WorkFields { archetype_id: Some(recipe_id.clone()), run: work.run.clone(), ..WorkFields::default() };
+      new.title = Some(String::new());
+    } else if let Some(recipe_id) = archetype_of(old).and_then(|archetype_id| recipe_ids.get(&archetype_id)) {
+      work.archetype_id = Some(recipe_id.clone());
+    }
+    let update = Item::create_json_update(old, &new)?;
+    if update.keys().any(|key| key != "__recordType" && key != "id") {
+      migrated.push(update);
+    }
+  }
+  Ok((updated_descriptor.clone(), migrated))
+}
+
 fn is_legacy_text_file_entry(kvs: &Map<String, Value>) -> InfuResult<bool> {
   let item_type = json::get_string_field(kvs, "itemType")?.ok_or("Entry record does not have 'itemType' field.")?;
   if item_type != "file" {
@@ -3046,6 +3194,165 @@ mod tests {
   use crate::web::routes::default_home_page;
   use infusdk::item::{NoteFlags, NoteUrl};
   use infusdk::util::uid::{EMPTY_UID, new_uid};
+
+  #[test]
+  fn v43_to_v44_puts_each_archetype_s_recipe_on_its_table_or_page() {
+    use infusdk::db::kv_store::JsonLogSerializable;
+    use infusdk::item::TableFlags;
+    use infusdk::item::work::{WorkFields, WorkInput, WorkRun, WorkStatus};
+    let owner = new_uid();
+    let owned = |mut item: Item| {
+      item.owner_id = owner.clone();
+      item
+    };
+    let at = Vector { x: 0, y: 0 };
+    let home = default_home_page(&owner, "Home", new_uid(), 60, 2.0);
+    let table = owned(Item::new_table(
+      &home.id,
+      vec![128],
+      at.clone(),
+      600,
+      300,
+      RelationshipToParent::Child,
+      "Releases",
+      TableFlags::None,
+      vec![TableColumn { width_gr: 480, name: "Title".to_owned(), align: None }],
+      2,
+      "",
+    ));
+    let row = |ordering: u8| {
+      owned(Item::new_note(
+        &table.id,
+        vec![ordering],
+        at.clone(),
+        240,
+        RelationshipToParent::Child,
+        "r",
+        NoteFlags::None,
+        None,
+      ))
+    };
+    let (row1, row2, row3) = (row(128), row(129), row(130));
+    let cell = |row: &Item, work: WorkFields| {
+      owned(Item::new_work(&row.id, vec![128], at.clone(), 240, RelationshipToParent::Attachment, work))
+    };
+    let ran =
+      WorkRun { status: WorkStatus::Done, error: None, ran_at: Some(5), ran_with: None, recipe: Some("x".into()) };
+    let mut archetype = cell(
+      &row1,
+      WorkFields {
+        instruction: Some("Summarize.".into()),
+        inputs: Some(vec![WorkInput::Attached]),
+        run: Some(ran.clone()),
+        ..WorkFields::default()
+      },
+    );
+    archetype.title = Some("Summary".into());
+    let inherits = |id: &Uid| WorkFields { archetype_id: Some(id.clone()), ..WorkFields::default() };
+    let plain = cell(&row2, inherits(&archetype.id));
+    let overriding = cell(&row3, WorkFields { instruction: Some("Own.".into()), ..inherits(&archetype.id) });
+    // Attached to a note on a page, its recipe goes on the page, not the note.
+    let note = owned(Item::new_note(
+      &home.id,
+      vec![129],
+      at.clone(),
+      240,
+      RelationshipToParent::Child,
+      "n",
+      NoteFlags::None,
+      None,
+    ));
+    let on_page = cell(&note, WorkFields { instruction: Some("Tag.".into()), ..WorkFields::default() });
+    let other_note = owned(Item::new_note(
+      &home.id,
+      vec![130],
+      at.clone(),
+      240,
+      RelationshipToParent::Child,
+      "m",
+      NoteFlags::None,
+      None,
+    ));
+    let page_inheritor = cell(&other_note, inherits(&on_page.id));
+    // A standalone work item no one inherits from is left as it is.
+    let standalone = owned(Item::new_work(
+      &home.id,
+      vec![131],
+      at.clone(),
+      240,
+      RelationshipToParent::Child,
+      WorkFields { instruction: Some("Alone.".into()), ..WorkFields::default() },
+    ));
+
+    let items = [
+      &home,
+      &table,
+      &row1,
+      &row2,
+      &row3,
+      &archetype,
+      &plain,
+      &overriding,
+      &note,
+      &on_page,
+      &other_note,
+      &page_inheritor,
+      &standalone,
+    ];
+    let mut records = items.iter().map(|item| item.to_json().unwrap()).collect::<Vec<_>>();
+    // Replayed, not read from the entries: the instruction set by an update is the one the recipe takes.
+    let mut edited = archetype.clone();
+    edited.work.as_mut().unwrap().instruction = Some("Summarize briefly.".into());
+    records.push(Item::create_json_update(&archetype, &edited).unwrap());
+
+    let descriptor = serde_json::json!({ "__recordType": "descriptor", "version": 44, "valueType": "item" });
+    let (_, migrated) = migrate_records_v43_to_v44(descriptor.as_object().unwrap(), &records).unwrap();
+    assert_eq!(migrated[..records.len()], records[..], "the existing records are kept as they are");
+
+    let mut state = HashMap::<String, Item>::new();
+    for record in &migrated {
+      match record["__recordType"].as_str().unwrap() {
+        "entry" => {
+          let item = Item::from_json(record).unwrap();
+          state.insert(item.id.clone(), item);
+        }
+        "update" => state.get_mut(record["id"].as_str().unwrap()).unwrap().apply_json_update(record).unwrap(),
+        other => panic!("unexpected {other}"),
+      }
+    }
+    let work = |id: &Uid| state[id].work.clone().unwrap();
+    let recipe_of = |id: &Uid| work(id).archetype_id.unwrap();
+
+    let recipe = &state[&recipe_of(&archetype.id)];
+    assert_eq!(recipe.parent_id.as_ref(), Some(&table.id));
+    assert_eq!(recipe.relationship_to_parent, RelationshipToParent::Attachment);
+    assert_eq!(recipe.title.as_deref(), Some("Summary"));
+    assert_eq!(recipe.owner_id, owner);
+    let recipe_work = recipe.work.clone().unwrap();
+    assert!(recipe_work.recipe && recipe_work.run.is_none());
+    assert_eq!(recipe_work.instruction.as_deref(), Some("Summarize briefly."));
+    assert_eq!(recipe_work.inputs, Some(vec![WorkInput::Attached]));
+
+    // The archetype is an instance now: nothing of its own, its run kept, its title gone to the recipe.
+    assert_eq!(
+      work(&archetype.id),
+      WorkFields { archetype_id: Some(recipe.id.clone()), run: Some(ran), ..WorkFields::default() }
+    );
+    assert_eq!(state[&archetype.id].title.as_deref(), Some(""));
+    assert_eq!(recipe_of(&plain.id), recipe.id);
+    assert_eq!(work(&overriding.id).instruction.as_deref(), Some("Own."));
+    assert_eq!(recipe_of(&overriding.id), recipe.id);
+
+    let page_recipe = &state[&recipe_of(&on_page.id)];
+    assert_eq!(page_recipe.parent_id.as_ref(), Some(&home.id));
+    assert_eq!(recipe_of(&page_inheritor.id), page_recipe.id);
+    assert_eq!(work(&standalone.id), standalone.work.clone().unwrap());
+    assert_eq!(migrated.len(), records.len() + 2 + 5, "two recipes, then five work items changed");
+
+    // A log without archetypes is left alone.
+    let (_, untouched) = migrate_records_v43_to_v44(descriptor.as_object().unwrap(), &records[..1]).unwrap();
+    assert_eq!(untouched, records[..1]);
+  }
 
   fn v39_record(record: Value) -> Map<String, Value> {
     record.as_object().unwrap().clone()

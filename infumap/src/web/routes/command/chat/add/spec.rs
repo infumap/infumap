@@ -221,6 +221,8 @@ pub struct WorkSpec {
   pub instruction: Option<String>,
   pub answer: Option<WorkAnswer>,
   pub inputs: Option<Vec<WorkInput>>,
+  /// A recipe: never runs, and is what other work items inherit from.
+  pub recipe: bool,
 }
 
 /// A text item's content is an object in the object store, written before the item is, so its id is chosen here,
@@ -900,6 +902,7 @@ impl Reader {
       }
     };
     let allow_irrelevant = fields.boolean("allowNotRelevant", self);
+    let recipe = fields.boolean("recipe", self).unwrap_or(false);
     for name in ["columns", "allowNotRelevant"] {
       if fields.has(name) && !fields.has("answer") {
         self.problem(&fields.path(name), format!("\"{name}\" goes with \"answer\": give that too."));
@@ -931,6 +934,7 @@ impl Reader {
       instruction: instruction.map(|text| text.trim().to_owned()),
       answer,
       inputs,
+      recipe,
     }))
   }
 

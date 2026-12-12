@@ -260,6 +260,13 @@ fn plan_run<'a>(db: &'a Db, grant: &Grant, target: &Target, which: Which) -> Res
   }
   let mut queue = Vec::new();
   let mut already = 0;
+  // Named one by one; a container's work items leave recipes out already.
+  if let Some(recipe) = items.iter().find(|item| super::super::work_items::is_recipe(item)) {
+    return Err(format!(
+      "{} is a recipe, which never runs. Run the work items that inherit from it.",
+      item_link(recipe)
+    ));
+  }
   for item in items {
     let picked = match which {
       Which::Unrun => status(item).is_none(),
@@ -345,7 +352,7 @@ pub(super) fn preview(
       Err(message) => refused(message),
       Ok((source, preview)) => {
         let summary = fill_summary(db, source, &preview);
-        let line = format!("{} added, each inheriting this recipe", plural(preview.added, "work item"));
+        let line = format!("{} added, each like this one", plural(preview.added, "work item"));
         preview_json(&summary, vec![Entry { label: item_label(source), lines: vec![line] }], &[])
       }
     },
@@ -392,8 +399,12 @@ fn fill_summary(db: &Db, source: &Item, preview: &crate::web::routes::command::w
     Some(column) => format!("column \"{column}\" of {into}"),
     None => format!("the items of {into}"),
   };
-  let mut summary =
-    format!("Added {} to {place}, inheriting from {}.", plural(preview.added, "work item"), item_link(source));
+  let recipe = source.work.as_ref().and_then(|work| work.archetype_id.as_ref()).and_then(|id| db.item.get(id).ok());
+  let made_as = match recipe {
+    Some(recipe) => format!("each using the recipe {}", item_link(recipe)),
+    None => format!("each a copy of {}", item_link(source)),
+  };
+  let mut summary = format!("Added {} to {place}, {made_as}.", plural(preview.added, "work item"));
   if preview.skipped > 0 {
     summary.push_str(&format!(" {} already had one.", plural(preview.skipped, "place")));
   }
@@ -632,7 +643,7 @@ mod tests {
     let shown = preview(&*db.lock().await, &user_id, None, &granted, &fill);
     assert_eq!(
       shown["summary"],
-      "Added 1 work item to column \"Questions\" of Filings, inheriting from Questions. They haven't run: run them with \"run\".",
+      "Added 1 work item to column \"Questions\" of Filings, each a copy of Questions. They haven't run: run them with \"run\".",
       "{shown}"
     );
     let filled: Value =
@@ -641,7 +652,9 @@ mod tests {
     let inheritor = {
       let db = db.lock().await;
       let attachments = db.item.get_attachments(&second).unwrap();
-      assert_eq!(attachments[0].work.as_ref().unwrap().archetype_id.as_ref(), Some(&cell));
+      let copy = attachments[0].work.as_ref().unwrap();
+      assert_eq!(copy.archetype_id, None);
+      assert_eq!(copy.instruction.as_deref(), Some("List the questions an investor would ask."));
       attachments[0].id.clone()
     };
 
@@ -671,6 +684,93 @@ mod tests {
     assert!(status.starts_with("2 work items under [Filings]"), "{status}");
     assert!(status.contains(": 2 not run."), "{status}");
     assert!(status.contains("[Questions](infumap://") && status.contains(" on [2024 annual report]"), "{status}");
+  }
+
+  /// A recipe on its table: made by a chat, inherited from, named in the table's listing, and never run.
+  #[tokio::test]
+  async fn a_chat_makes_a_recipe_on_a_table_and_work_items_that_use_it() {
+    let mut t = TestDb::new().await;
+    let home = t.home_id.clone();
+    let page = t.page(&home, "Research").await;
+    let (table, first, second) = filings(&mut t, &page).await;
+    let user_id = t.user_id.clone();
+    let db = Arc::new(tokio::sync::Mutex::new(t.db));
+    let granted = HashSet::from([page.clone()]);
+    let created = |result: &Value, index: usize| {
+      result["created"][index]["link"]
+        .as_str()
+        .unwrap_or_else(|| panic!("{result}"))
+        .trim_start_matches("infumap://")
+        .to_owned()
+    };
+
+    // {"attached": true} is for the work items using it: the recipe is attached to the table, not to a row.
+    let made = add_call(
+      &db,
+      &user_id,
+      &granted,
+      json!({"additions": [{"at": {"attachTo": link(&table)}, "items": [
+      {"type": "work", "recipe": true, "instruction": "List the questions.", "inputs": [{"attached": true}]}]}]}),
+    )
+    .await;
+    let recipe = created(&made, 0);
+    assert!(db.lock().await.item.get(&recipe).unwrap().work.as_ref().unwrap().recipe);
+
+    let made = add_call(
+      &db,
+      &user_id,
+      &granted,
+      json!({"additions": [{"at": {"attachTo": link(&first), "index": 0}, "items": [
+      {"type": "work", "instruction": "Standalone."}]}]}),
+    )
+    .await;
+    let standalone = created(&made, 0);
+    let refused = add_call(
+      &db,
+      &user_id,
+      &granted,
+      json!({"additions": [{"at": {"attachTo": link(&second), "index": 0}, "items": [
+      {"type": "work", "archetype": link(&standalone)}]}]}),
+    )
+    .await;
+    assert!(
+      problems(&refused).iter().any(|problem| problem.contains("Only a recipe can be inherited from")),
+      "{refused}"
+    );
+    let made = add_call(
+      &db,
+      &user_id,
+      &granted,
+      json!({"additions": [{"at": {"attachTo": link(&second), "index": 0}, "items": [
+      {"type": "work", "archetype": link(&recipe)}]}]}),
+    )
+    .await;
+    created(&made, 0);
+
+    let access = Access { user_id: &user_id, scope: None, granted: Some(&granted) };
+    let listing = container_fragments(&db, &access, &table, false).await.unwrap();
+    let text = &listing.fragments[0].text;
+    assert!(
+      text.contains(&format!(
+        "\nRecipes: [List the questions.](infumap://{recipe}) (recipe, used by 1 work item: 1 not run)\nColumns: "
+      )),
+      "{text}"
+    );
+    let fragments = {
+      let db = db.lock().await;
+      work_fragments(&db, db.item.get(&recipe).unwrap())
+    };
+    assert_eq!(
+      fragments,
+      vec!["Instruction: List the questions.\n\nA recipe: it never runs, and work items inherit from it. It is used by 1 work item: 1 not run.".to_owned()]
+    );
+
+    let call = json!({"action": "run", "item": link(&recipe)});
+    let result = run(&db, &user_id, None, &granted, &call, async |_| Ok(1)).await;
+    assert!(result.contains("is a recipe, which never runs"), "{result}");
+    let call = json!({"action": "run", "container": link(&table), "which": "all"});
+    let shown = preview(&*db.lock().await, &user_id, None, &granted, &call);
+    assert_eq!(shown["entries"][0]["label"], "Run 2 work items", "the recipe isn't among them: {shown}");
   }
 
   #[tokio::test]
@@ -802,7 +902,7 @@ mod tests {
     let text = "Why did margins fall, and what is the debt?";
     crate::web::routes::command::work_items::test_answers::give_note(&mut t.db, &cell, text).await;
     let failed = WorkFields {
-      archetype_id: Some(cell.clone()),
+      instruction: Some("List the questions.".to_owned()),
       run: Some(WorkRun {
         status: WorkStatus::Failed,
         error: Some("The model timed out.".to_owned()),

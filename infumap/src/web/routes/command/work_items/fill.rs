@@ -104,13 +104,26 @@ fn target_of<'a>(db: &'a Db, source: &Item) -> InfuResult<Target<'a>> {
   Ok(Target::Container(container))
 }
 
-/// Whether `item` already has a work item with this recipe attached: the archetype itself, or one inheriting from it.
-fn has_work_item_of(db: &Db, item: &Item, archetype_id: &Uid) -> bool {
+/// Whether `item` already has a work item like the ones a fill makes attached: one defined as `definition` is.
+fn has_work_item_like(db: &Db, item: &Item, definition: &WorkFields) -> bool {
   db.item.get_attachments(&item.id).unwrap_or_default().iter().any(|attachment| {
     attachment.item_type == ItemType::Work
-      && (&attachment.id == archetype_id
-        || attachment.work.as_ref().and_then(|work| work.archetype_id.as_ref()) == Some(archetype_id))
+      && attachment.work.as_ref().is_some_and(|work| &WorkFields { run: None, ..work.clone() } == definition)
   })
+}
+
+/// What each work item a fill makes is defined as. Only a recipe can be inherited from, so the source never becomes an
+/// archetype: a source that uses a recipe gives work items that use the same one, and a source with its own recipe
+/// gives copies of what it sets itself. What a source using a recipe sets itself (an override of the inputs for its
+/// own cell, say) is usually particular to it, so it isn't carried over, as the client's copies don't carry it.
+fn definition(source: &Item) -> WorkFields {
+  match source.work.as_ref() {
+    Some(work) if work.archetype_id.is_some() => {
+      WorkFields { archetype_id: work.archetype_id.clone(), ..WorkFields::default() }
+    }
+    Some(work) => WorkFields { run: None, recipe: false, ..work.clone() },
+    None => WorkFields::default(),
+  }
 }
 
 /// The items to add (placeholders first where a cell needs gaps filled before it), the placeholders the new work items
@@ -123,10 +136,7 @@ struct Plan {
 }
 
 fn plan(db: &Db, user_id: &Uid, source: &Item, target: &Target) -> InfuResult<Plan> {
-  // A fill points at the source's archetype if it has one, and at the source if not, so filled work items never form
-  // chains through each other.
-  let archetype_id =
-    source.work.as_ref().and_then(|work| work.archetype_id.clone()).unwrap_or_else(|| source.id.clone());
+  let definition = definition(source);
   let width_gr = source.spatial_width_gr.unwrap_or(8 * infusdk::util::geometry::GRID_SIZE);
   let new_work = |holder: &Item, ordering: Vec<u8>| {
     let mut item = Item::new_work(
@@ -135,7 +145,7 @@ fn plan(db: &Db, user_id: &Uid, source: &Item, target: &Target) -> InfuResult<Pl
       Vector { x: 0, y: 0 },
       width_gr,
       RelationshipToParent::Attachment,
-      WorkFields { archetype_id: Some(archetype_id.clone()), ..WorkFields::default() },
+      definition.clone(),
     );
     item.owner_id = user_id.clone();
     item
@@ -191,7 +201,7 @@ fn plan(db: &Db, user_id: &Uid, source: &Item, target: &Target) -> InfuResult<Pl
         {
           continue;
         }
-        if has_work_item_of(db, child, &archetype_id) {
+        if has_work_item_like(db, child, &definition) {
           result.skipped += 1;
           continue;
         }
@@ -266,6 +276,9 @@ fn resolve<'a>(
   if is_in_trash(db, source) {
     return Err("The work item is in the trash.".into());
   }
+  if super::is_recipe(source) {
+    return Err("This is a recipe, which never runs: fill from a work item that uses it.".into());
+  }
   let target = match container_id {
     None => target_of(db, source)?,
     Some(container_id) => {
@@ -293,7 +306,7 @@ pub(in crate::web::routes::command) async fn fill(
 ) -> InfuResult<FillResponse> {
   let (source, target) = resolve(db, user_id, source_id, container_id)?;
   let plan = plan(db, user_id, source, &target)?;
-  // Every new work item has the same archetype and nothing inheriting from it, so checking one checks them all.
+  // Every new work item has the same definition and nothing inheriting from it, so checking one checks them all.
   if let Some(first) = plan.items.iter().find(|item| item.item_type == ItemType::Work) {
     validate_archetype(db, first)?;
   }

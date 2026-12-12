@@ -61,14 +61,21 @@ async fn table(t: &mut TestDb) -> Uid {
   t.add(item).await
 }
 
-/// A row's attachments in order, as (type, archetype).
-fn cells(db: &Db, row: &Uid) -> Vec<(ItemType, Option<Uid>)> {
+/// A row's attachments in order, as (type, archetype, own instruction).
+fn cells(db: &Db, row: &Uid) -> Vec<(ItemType, Option<Uid>, Option<String>)> {
   let mut attachments = db.item.get_attachments(row).unwrap();
   attachments.sort_by(|a, b| a.ordering.cmp(&b.ordering));
   attachments
     .iter()
-    .map(|item| (item.item_type, item.work.as_ref().and_then(|work| work.archetype_id.clone())))
+    .map(|item| {
+      let work = item.work.as_ref();
+      (item.item_type, work.and_then(|work| work.archetype_id.clone()), work.and_then(|work| work.instruction.clone()))
+    })
     .collect()
+}
+
+fn asking(text: &str) -> (ItemType, Option<Uid>, Option<String>) {
+  (ItemType::Work, None, Some(text.to_owned()))
 }
 
 async fn run(
@@ -101,11 +108,13 @@ async fn a_cell_fills_the_empty_cells_of_its_column() {
   // The source's own cell isn't counted as skipped: it is where the fill comes from.
   assert_eq!(result.unwrap(), FillResponse { count: 2, skipped: 1 });
   let db = db.lock().await;
-  assert_eq!(cells(&db, &empty), vec![(ItemType::Work, Some(source.clone()))]);
-  assert_eq!(cells(&db, &with_placeholder), vec![(ItemType::Work, Some(source.clone()))]);
+  // Only a recipe can be inherited from: a source with its own recipe gives copies of it, and stays as it was.
+  assert_eq!(cells(&db, &empty), vec![asking("Ask.")]);
+  assert_eq!(cells(&db, &with_placeholder), vec![asking("Ask.")]);
   assert!(db.item.get(&replaced).is_err());
-  assert_eq!(cells(&db, &occupied), vec![(ItemType::Note, None)]);
-  assert_eq!(cells(&db, &has_source), vec![(ItemType::Work, None)]);
+  assert_eq!(cells(&db, &occupied), vec![(ItemType::Note, None, None)]);
+  assert_eq!(cells(&db, &has_source), vec![asking("Ask.")]);
+  assert!(!db.item.get(&source).unwrap().work.as_ref().unwrap().recipe);
 }
 
 #[tokio::test]
@@ -113,16 +122,23 @@ async fn a_later_column_gets_placeholders_before_it_and_inherits_from_the_source
   let mut t = TestDb::new().await;
   let table = table(&mut t).await;
   let home = t.home_id.clone();
-  let archetype = work(&mut t, &home, RelationshipToParent::Child, asks("Ask.")).await;
+  let archetype = work(&mut t, &home, RelationshipToParent::Child, WorkFields { recipe: true, ..asks("Ask.") }).await;
   let has_source = t.note(&table, "Filing A", RelationshipToParent::Child).await;
   let empty = t.note(&table, "Filing B", RelationshipToParent::Child).await;
   placeholder(&mut t, &has_source).await;
-  let source = work(&mut t, &has_source, RelationshipToParent::Attachment, inherits(&archetype)).await;
+  // What the source sets itself is particular to its cell, and isn't copied.
+  let source = work(
+    &mut t,
+    &has_source,
+    RelationshipToParent::Attachment,
+    WorkFields { instruction: Some("Own.".to_owned()), ..inherits(&archetype) },
+  )
+  .await;
 
   let (db, result) = run(t, &source, None).await;
   assert_eq!(result.unwrap(), FillResponse { count: 1, skipped: 0 });
   let db = db.lock().await;
-  assert_eq!(cells(&db, &empty), vec![(ItemType::Placeholder, None), (ItemType::Work, Some(archetype))]);
+  assert_eq!(cells(&db, &empty), vec![(ItemType::Placeholder, None, None), (ItemType::Work, Some(archetype), None)]);
 }
 
 #[tokio::test]
@@ -137,15 +153,14 @@ async fn an_attached_work_item_fills_every_item_in_its_container_once() {
   let loose = work(&mut t, &filings, RelationshipToParent::Child, asks("Unrelated.")).await;
   t.link(&filings, &first).await;
   let source = work(&mut t, &first, RelationshipToParent::Attachment, asks("Ask.")).await;
-  work(&mut t, &third, RelationshipToParent::Attachment, inherits(&source)).await;
+  work(&mut t, &third, RelationshipToParent::Attachment, asks("Ask.")).await;
 
   let (db, result) = run(t, &source, None).await;
-  // The first has the source, which isn't counted, and the third an inheritor already; the work item and the link get
-  // none.
+  // The first has the source, which isn't counted, and the third a copy already; the work item and the link get none.
   assert_eq!(result.unwrap(), FillResponse { count: 1, skipped: 1 });
   {
     let db = db.lock().await;
-    assert_eq!(cells(&db, &second), vec![(ItemType::Note, None), (ItemType::Work, Some(source.clone()))]);
+    assert_eq!(cells(&db, &second), vec![(ItemType::Note, None, None), asking("Ask.")]);
     assert!(db.item.get_attachments(&loose).unwrap().is_empty());
   }
   // A second fill finds everything filled.
@@ -172,7 +187,21 @@ async fn a_named_container_is_filled_from_a_work_item_anywhere_but_a_table_needs
   let error = fill(&mut guard, &user_id, &source, Some(&table)).await.unwrap_err();
   assert!(error.message().contains("put the work item in a cell"));
   assert_eq!(fill(&mut guard, &user_id, &source, Some(&filings)).await.unwrap(), FillResponse { count: 1, skipped: 0 });
-  assert_eq!(cells(&guard, &filing), vec![(ItemType::Work, Some(source.clone()))]);
+  assert_eq!(cells(&guard, &filing), vec![asking("Ask.")]);
   let error = fill(&mut guard, &user_id, &filing, None).await.unwrap_err();
   assert!(error.message().contains("not found"));
+
+  let recipe = Item::new_work(
+    &table,
+    vec![],
+    Vector { x: 0, y: 0 },
+    GRID_SIZE,
+    RelationshipToParent::Attachment,
+    WorkFields { recipe: true, ..asks("Ask.") },
+  );
+  let recipe = Item { owner_id: user_id.clone(), ..recipe };
+  let recipe_id = recipe.id.clone();
+  guard.item.add(recipe).await.unwrap();
+  let error = fill(&mut guard, &user_id, &recipe_id, None).await.unwrap_err();
+  assert!(error.message().contains("is a recipe"), "{}", error.message());
 }

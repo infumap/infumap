@@ -27,6 +27,10 @@ use infusdk::util::uid::Uid;
 use crate::ai::search_eligibility::is_in_trash;
 use crate::storage::db::Db;
 
+/// Why a work item can't inherit from one that isn't a recipe.
+pub const NOT_A_RECIPE: &str = "Only a recipe can be inherited from, and that work item isn't one. Make it a recipe \
+  first, or copy what it asks into this work item.";
+
 /// The most archetypes above a work item. Chains this long are already hard to follow; the limit is there so a
 /// mistake can't build one hundreds deep, as filling from a filled cell would if fill pointed at its source.
 pub const MAX_ARCHETYPE_DEPTH: usize = 8;
@@ -45,6 +49,9 @@ pub enum ChainBreak {
   Missing(Uid),
   InTrash(Uid),
   NotWorkItem(Uid),
+  /// Only a recipe may be inherited from. Writes refuse anything else, so this is an archetype that stopped being a
+  /// recipe while only trashed work items inherited from it, one of which was then restored.
+  NotRecipe(Uid),
   /// Writes refuse cycles, so only an archetype changed by something that skipped the check gets here.
   Cycle(Uid),
   TooDeep,
@@ -56,6 +63,7 @@ impl ChainBreak {
       ChainBreak::Missing(id) => format!("Archetype '{}' is missing.", id),
       ChainBreak::InTrash(id) => format!("Archetype '{}' is in the trash.", id),
       ChainBreak::NotWorkItem(id) => format!("Archetype '{}' is not a work item.", id),
+      ChainBreak::NotRecipe(id) => format!("Archetype '{}' is not a recipe.", id),
       ChainBreak::Cycle(id) => format!("Archetype '{}' inherits from itself.", id),
       ChainBreak::TooDeep => format!("There are more than {} archetypes above this work item.", MAX_ARCHETYPE_DEPTH),
     }
@@ -81,6 +89,9 @@ fn archetype<'a>(db: &'a Db, owner_id: &Uid, id: &Uid) -> Result<&'a Item, Chain
   }
   if is_in_trash(db, item) {
     return Err(ChainBreak::InTrash(id.clone()));
+  }
+  if !item.work.as_ref().is_some_and(|work| work.recipe) {
+    return Err(ChainBreak::NotRecipe(id.clone()));
   }
   Ok(item)
 }
@@ -172,14 +183,17 @@ fn depth_below(direct: &HashMap<&Uid, Vec<&Item>>, id: &Uid, seen: &mut HashSet<
   depth
 }
 
-/// Checks a work item's archetype as it is written: it must be one of the owner's work items, out of the trash, and
-/// not make a cycle or a chain deeper than the limit, counting the work items that inherit from this one. A missing
+/// Checks a work item's archetype as it is written: it must be one of the owner's recipes, out of the trash, and not
+/// make a cycle or a chain deeper than the limit, counting the work items that inherit from this one. A missing
 /// archetype is allowed once set, but not set to.
 pub fn validate_archetype(db: &Db, work_item: &Item) -> InfuResult<()> {
   let Some(archetype_id) = work_item.work.as_ref().and_then(|work| work.archetype_id.as_ref()) else {
     return Ok(());
   };
-  let first = archetype(db, &work_item.owner_id, archetype_id).map_err(|chain_break| chain_break.message())?;
+  let first = archetype(db, &work_item.owner_id, archetype_id).map_err(|chain_break| match chain_break {
+    ChainBreak::NotRecipe(_) => NOT_A_RECIPE.to_owned(),
+    chain_break => chain_break.message(),
+  })?;
   let (above, broken) = chain(db, first);
   if above.iter().any(|item| item.id == work_item.id) || broken == Some(ChainBreak::Cycle(work_item.id.clone())) {
     return Err("A work item can't inherit from itself, directly or through others.".into());

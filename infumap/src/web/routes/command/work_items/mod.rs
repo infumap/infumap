@@ -27,7 +27,7 @@ mod stale;
 
 use std::sync::Arc;
 
-use infusdk::item::work::{WorkAnswer, WorkInput, WorkModel};
+use infusdk::item::work::{WorkAnswer, WorkInput, WorkModel, WorkStatus};
 use infusdk::item::{Item, ItemType, is_container_item_type};
 use infusdk::util::infu::InfuResult;
 use infusdk::util::uid::{Uid, is_uid};
@@ -95,6 +95,104 @@ pub(super) fn answer_change_refusal(db: &Db, old: Option<&Item>, new: &Item) -> 
 /// Whether `item` is inside a work item's answer, below the answer's own item: where no link may point.
 pub(super) fn inside_answer(db: &Db, item: &Item) -> bool {
   answer_holder(db, item).is_some_and(|holder| item.parent_id.as_ref() != Some(&holder.id))
+}
+
+/// Whether `item` is a recipe: a work item that others inherit from, and that never runs or has an answer.
+pub(super) fn is_recipe(item: &Item) -> bool {
+  item.item_type == ItemType::Work && item.work.as_ref().is_some_and(|work| work.recipe)
+}
+
+/// Why an add (no `old`) or an update can't be made, if it would make a recipe of a work item that has an answer or is
+/// running, or stop a recipe being one while work items inherit from it. A work item that ran without leaving an
+/// answer (it failed, or found nothing relevant) may become one: the caller drops its run.
+pub(super) fn recipe_change_refusal(db: &Db, old: Option<&Item>, new: &Item) -> Option<String> {
+  let (was, is) = (old.is_some_and(is_recipe), is_recipe(new));
+  if is
+    && !was
+    && let Some(old) = old
+  {
+    // A recipe never has an answer: one made from a work item with an answer would have to lose it.
+    if work_answer(db, old).is_some() {
+      return Some(
+        "A work item with an answer can't become a recipe. Replace it with its answer, and make a new \
+        recipe."
+          .to_owned(),
+      );
+    }
+    let status = old.work.as_ref().and_then(|work| work.run.as_ref()).map(|run| run.status);
+    if matches!(status, Some(WorkStatus::Queued | WorkStatus::Running)) {
+      return Some("It's running. Stop it, or let it finish, before making it a recipe.".to_owned());
+    }
+  }
+  if was && !is {
+    let used_by = inheritors(db, &new.owner_id, &new.id).len();
+    if used_by > 0 {
+      return Some(format!(
+        "{} inherit{} from this recipe, and only a recipe can be inherited from. Detach their recipes first.",
+        plural(used_by, "work item"),
+        if used_by == 1 { "s" } else { "" }
+      ));
+    }
+  }
+  None
+}
+
+fn plural(count: usize, one: &str) -> String {
+  format!("{count} {one}{}", if count == 1 { "" } else { "s" })
+}
+
+/// How the work items that use a recipe stand. Recipes inheriting from it aren't counted: they never run.
+#[derive(Clone, Debug, Default, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(super) struct RecipeCounts {
+  pub instances: usize,
+  pub answered: usize,
+  pub unrun: usize,
+  /// Queued or running.
+  pub pending: usize,
+  pub failed: usize,
+  pub stale: usize,
+}
+
+pub(super) fn recipe_counts(db: &Db, recipe: &Item) -> RecipeCounts {
+  let mut counts = RecipeCounts::default();
+  for item in inheritors(db, &recipe.owner_id, &recipe.id).into_iter().filter(|item| !is_recipe(item)) {
+    counts.instances += 1;
+    match item.work.as_ref().and_then(|work| work.run.as_ref()).map(|run| run.status) {
+      None => counts.unrun += 1,
+      Some(WorkStatus::Queued | WorkStatus::Running) => counts.pending += 1,
+      Some(WorkStatus::Failed) => counts.failed += 1,
+      Some(WorkStatus::Done | WorkStatus::Irrelevant) => {}
+    }
+    if work_answer(db, item).is_some() {
+      counts.answered += 1;
+    }
+    if is_stale(db, item) {
+      counts.stale += 1;
+    }
+  }
+  counts
+}
+
+impl RecipeCounts {
+  /// "used by 28 work items: 25 answered, 3 not run".
+  pub fn describe(&self) -> String {
+    if self.instances == 0 {
+      return "used by no work items".to_owned();
+    }
+    let parts = [
+      (self.answered, "answered"),
+      (self.unrun, "not run"),
+      (self.pending, "queued or running"),
+      (self.failed, "failed"),
+      (self.stale, "out of date"),
+    ]
+    .into_iter()
+    .filter(|(count, _)| *count > 0)
+    .map(|(count, what)| format!("{count} {what}"))
+    .collect::<Vec<_>>();
+    format!("used by {}: {}", plural(self.instances, "work item"), parts.join(", "))
+  }
 }
 
 pub(super) const ANSWER_READ_ONLY: &str =
@@ -170,6 +268,9 @@ struct WorkItemInfoResponse {
   broken: Option<String>,
   /// How many work items inherit from this one, directly or through others: what an edit to it changes.
   used_by: usize,
+  /// For a recipe, how the work items that use it stand.
+  #[serde(skip_serializing_if = "Option::is_none")]
+  recipe_counts: Option<RecipeCounts>,
   inputs: Vec<InputJson>,
   estimated_input_tokens: usize,
 }
@@ -187,7 +288,7 @@ pub(super) async fn handle_work_item_info(
   if !is_uid(&request.id) {
     return Err("Invalid work item id.".into());
   }
-  let (recipe, chain, used_by, resolved) = {
+  let (recipe, chain, used_by, recipe_counts, resolved) = {
     let db = db.lock().await;
     let work_item = db
       .item
@@ -202,10 +303,15 @@ pub(super) async fn handle_work_item_info(
       .map(|id| ChainEntryJson { id: id.clone(), title: db.item.get(id).map(work_item_name).unwrap_or_default() })
       .collect::<Vec<_>>();
     let used_by = inheritors(&db, &session.user_id, &work_item.id).len();
+    let recipe_counts = is_recipe(work_item).then(|| recipe_counts(&db, work_item));
     let access = Access { user_id: &session.user_id, scope: None, granted: None };
-    let references = recipe.inputs.as_ref().map(|inputs| inputs.value.clone()).unwrap_or_default();
+    // A recipe's relative inputs describe the work items that use it, so it reads nothing itself.
+    let references = match is_recipe(work_item) {
+      true => Vec::new(),
+      false => recipe.inputs.as_ref().map(|inputs| inputs.value.clone()).unwrap_or_default(),
+    };
     let resolved = resolve_references(&db, &access, work_item, &references);
-    (recipe, chain, used_by, resolved)
+    (recipe, chain, used_by, recipe_counts, resolved)
   };
   let text = input_text(db, object_store, &session.user_id, &resolved).await;
   let mut sections = text.sections.iter();
@@ -241,6 +347,7 @@ pub(super) async fn handle_work_item_info(
     chain,
     broken: recipe.broken.as_ref().map(|broken| broken.message()),
     used_by,
+    recipe_counts,
     inputs,
     estimated_input_tokens: text.estimated_tokens,
   };
@@ -347,12 +454,15 @@ pub(super) fn work_items_under<'a>(
   found: &mut Vec<&'a Item>,
 ) -> InfuResult<()> {
   for child in readable_children_in_display_order(db, access, container).map_err(|e| e.message().to_owned())? {
-    if child.item_type == ItemType::Work {
+    // Recipes never run, so they aren't among the work items to run, stop or report on.
+    if child.item_type == ItemType::Work && !is_recipe(child) {
       found.push(child);
     }
     let mut attachments = db.item.get_attachments(&child.id).unwrap_or_default();
     attachments.sort_by(|a, b| a.ordering.cmp(&b.ordering).then_with(|| a.id.cmp(&b.id)));
-    found.extend(attachments.into_iter().filter(|attachment| attachment.item_type == ItemType::Work));
+    found.extend(
+      attachments.into_iter().filter(|attachment| attachment.item_type == ItemType::Work && !is_recipe(attachment)),
+    );
     if is_container_item_type(child.item_type) {
       work_items_under(db, access, child, found)?;
     }
@@ -377,8 +487,12 @@ async fn requested_work_items(
   match (request.ids, request.container_id) {
     (Some(ids), None) => {
       for id in &ids {
-        if !is_uid(id) || !own(id).is_some_and(|item| item.item_type == ItemType::Work) {
-          return Err(format!("Work item '{}' was not found.", id).into());
+        match own(id).filter(|item| is_uid(id) && item.item_type == ItemType::Work) {
+          None => return Err(format!("Work item '{}' was not found.", id).into()),
+          Some(item) if is_recipe(item) => {
+            return Err(format!("Work item '{}' is a recipe, which never runs.", id).into());
+          }
+          Some(_) => {}
         }
       }
       Ok(ids)

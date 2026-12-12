@@ -620,7 +620,28 @@ pub(super) fn container_outline(db: &Db, access: &Access, container_id: &Uid) ->
   let entries = entries(renderer.children(container)?);
   let units = renderer.layout_units(Layout::of(container), entries)?;
   let (heading, location) = heading(db, access, container, &ancestors);
-  Ok(renderer.outline(heading, location, container, units))
+  let mut outline = renderer.outline(heading, location, container, units);
+  if let Some(recipes) = recipes_line(db, access, container) {
+    outline.preamble = Some(match outline.preamble.take() {
+      Some(preamble) => format!("{recipes}\n{preamble}"),
+      None => recipes,
+    });
+  }
+  Ok(outline)
+}
+
+/// The recipes attached to a container, where they go by convention: the work items that the work items in it, its
+/// table cells say, inherit from. A listing names them so a chat finds a column's recipe without opening anything,
+/// even once every work item using it has been replaced by its answer.
+fn recipes_line(db: &Db, access: &Access, container: &Item) -> Option<String> {
+  let mut recipes = db.item.get_attachments(&container.id).ok()?;
+  recipes.retain(|item| super::super::work_items::is_recipe(item) && access.can_read(db, item));
+  recipes.sort_by(|a, b| a.ordering.cmp(&b.ordering).then_with(|| a.id.cmp(&b.id)));
+  if recipes.is_empty() {
+    return None;
+  }
+  let recipes = recipes.iter().map(|recipe| format!("{} ({})", item_link(recipe), work_state(db, recipe)));
+  Some(format!("Recipes: {}", recipes.collect::<Vec<_>>().join("; ")))
 }
 
 /// The document's Markdown body, without its title, location or fragment metadata. Also renders a composite's members.
@@ -852,6 +873,9 @@ fn sorted_as<'a>(db: &'a Db, item: &'a Item) -> &'a Item {
 /// answer kept from an earlier run is said to be, so a failed re-run isn't taken for no answer.
 pub(in crate::web::routes::command) fn work_state(db: &Db, item: &Item) -> String {
   use infusdk::item::work::WorkStatus;
+  if super::super::work_items::is_recipe(item) {
+    return format!("recipe, {}", super::super::work_items::recipe_counts(db, item).describe());
+  }
   let Some(run) = item.work.as_ref().and_then(|work| work.run.as_ref()) else { return "not run".to_owned() };
   let earlier = if answer(db, item).is_some() { ", showing an earlier answer" } else { "" };
   let mut state = match run.status {
@@ -875,6 +899,12 @@ pub(in crate::web::routes::command) fn work_state(db: &Db, item: &Item) -> Strin
 pub(super) fn work_fragments(db: &Db, item: &Item) -> Vec<String> {
   let recipe = super::super::work_items::effective_recipe(db, item);
   let instruction = recipe.instruction.map(|instruction| instruction.value.trim().to_owned()).unwrap_or_default();
+  if super::super::work_items::is_recipe(item) {
+    let counts = super::super::work_items::recipe_counts(db, item).describe();
+    let text =
+      format!("Instruction: {instruction}\n\nA recipe: it never runs, and work items inherit from it. It is {counts}.");
+    return split_text(&text, FRAGMENT_MAX_CHARS);
+  }
   let answer = match answer(db, item) {
     Some(answer) if answer.item_type == ItemType::Note => format!("Answer:\n{}", note_text(answer)),
     Some(answer) if answer.item_type == ItemType::Rating => format!("Answer: rating {}", answer.rating.unwrap_or(0)),

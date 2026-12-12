@@ -644,7 +644,7 @@ pub fn is_popup_positionable_item_type(item_type: ItemType) -> bool {
   item_type == ItemType::Page || item_type == ItemType::Image
 }
 
-const ALL_JSON_FIELDS: [&'static str; 65] = [
+const ALL_JSON_FIELDS: [&'static str; 66] = [
   "__recordType",
   "itemType",
   "ownerId",
@@ -710,6 +710,7 @@ const ALL_JSON_FIELDS: [&'static str; 65] = [
   work::WORK_INPUTS_FIELD,
   work::WORK_MODEL_FIELD,
   work::WORK_RUN_FIELD,
+  work::WORK_RECIPE_FIELD,
 ];
 
 /// All-encompassing Item type and corresponding serialization / validation logic.
@@ -4410,6 +4411,7 @@ mod tests {
         ran_with: Some(vec![WorkRead { id: new_uid(), stamp: Some("0123456789abcdef".to_owned()) }]),
         recipe: Some("fedcba9876543210".to_owned()),
       }),
+      recipe: false,
     });
     let map = to_json(&item).unwrap();
     assert_eq!(

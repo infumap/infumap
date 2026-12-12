@@ -379,6 +379,9 @@ pub(super) async fn add_item_for_user_with_mime_type(
     validate_composite_parent_for_item(&db, &item)?;
     validate_link_target_for_item(&db, &item)?;
     super::work_items::validate_archetype(&db, &item)?;
+    if let Some(refusal) = super::work_items::recipe_change_refusal(&db, None, &item) {
+      return Err(refusal.into());
+    }
 
     if is_empty_uid(&item.id) {
       return Err(format!("Attempt was made by user '{}' to add an item with an empty id.", &session_user_id).into());
@@ -716,6 +719,11 @@ async fn update_item(
     // ignored, not refused: refusing would fail every edit made while a run is in progress.
     work.run = old_work.run.clone();
   }
+  // A recipe never runs. A work item made one has had no answer and isn't running (recipe_change_refusal, below), so
+  // what's dropped is only the record of a run that left nothing.
+  if let Some(work) = item.work.as_mut().filter(|work| work.recipe) {
+    work.run = None;
+  }
 
   if &old_item.owner_id != &session.user_id {
     return Err(
@@ -770,6 +778,9 @@ async fn update_item(
     return Err(format!("{} page '{}' cannot be modified.", name, item.id).into());
   }
   if let Some(refusal) = super::work_items::answer_change_refusal(&db, Some(&old_item), &item) {
+    return Err(refusal.into());
+  }
+  if let Some(refusal) = super::work_items::recipe_change_refusal(&db, Some(&old_item), &item) {
     return Err(refusal.into());
   }
   validate_group_id_for_item(&db, &item)?;

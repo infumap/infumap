@@ -194,7 +194,8 @@ impl WorkRunner {
       let changed = self
         .write_item(id, |item| {
           let work = item.work.as_ref()?;
-          if is_pending(item) {
+          // A recipe never runs; callers refuse one, and this is the last guard.
+          if is_pending(item) || work.recipe {
             return None;
           }
           let run = match &work.run {

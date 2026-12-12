@@ -982,6 +982,8 @@ impl<'a> Planner<'a, '_> {
         Some(content.id.clone())
       };
       let resolved = match input {
+        // A recipe's relative inputs describe the work items that use it, wherever they are, not the recipe itself.
+        WorkInput::Attached | WorkInput::Parent if work.recipe => Some(input.clone()),
         WorkInput::Attached if relationship != &RelationshipToParent::Attachment => {
           self.invalid(
             &path,
@@ -1018,6 +1020,7 @@ impl<'a> Planner<'a, '_> {
       inputs: work.inputs.as_ref().map(|_| inputs),
       model: None,
       run: None,
+      recipe: work.recipe,
     })
   }
 

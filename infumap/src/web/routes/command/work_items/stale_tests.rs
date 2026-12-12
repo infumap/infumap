@@ -104,28 +104,26 @@ async fn an_edit_to_an_input_makes_the_answer_stale_and_a_move_does_not() {
 }
 
 #[tokio::test]
-async fn an_archetype_answer_leaves_inheritors_as_they_are_and_its_recipe_does_not() {
+async fn an_edit_to_a_recipe_makes_the_work_items_using_it_stale_unless_they_set_the_field() {
   let mut t = TestDb::new().await;
   let home = t.home_id.clone();
-  let first = t.note(&home, "First filing.", RelationshipToParent::Child).await;
   let second = t.note(&home, "Second filing.", RelationshipToParent::Child).await;
   let third = t.note(&home, "Third filing.", RelationshipToParent::Child).await;
-  let archetype = work(&mut t, &first, RelationshipToParent::Attachment, asks("Ask.", vec![WorkInput::Attached])).await;
-  let inherits = WorkFields { archetype_id: Some(archetype.clone()), ..WorkFields::default() };
+  let recipe = WorkFields { recipe: true, ..asks("Ask.", vec![WorkInput::Attached]) };
+  let recipe = work(&mut t, &home, RelationshipToParent::Attachment, recipe).await;
+  let inherits = WorkFields { archetype_id: Some(recipe.clone()), ..WorkFields::default() };
   let inheritor = work(&mut t, &second, RelationshipToParent::Attachment, inherits.clone()).await;
   let overrides = WorkFields { instruction: Some("Summarize.".to_owned()), ..inherits };
   let overrider = work(&mut t, &third, RelationshipToParent::Attachment, overrides).await;
-  for id in [&archetype, &inheritor, &overrider] {
+  for id in [&inheritor, &overrider] {
     answer(&mut t.db, id, "an answer").await;
   }
+  assert!(!stale(&t.db, &recipe), "a recipe never runs, so it is never out of date");
 
-  answer(&mut t.db, &archetype, "a new answer").await;
-  assert!(!stale(&t.db, &inheritor), "the archetype's own answer isn't part of the recipe");
-
-  edit(&mut t.db, &archetype, |item| item.work.as_mut().unwrap().instruction = Some("Ask more.".to_owned())).await;
-  assert!(stale(&t.db, &archetype));
+  edit(&mut t.db, &recipe, |item| item.work.as_mut().unwrap().instruction = Some("Ask more.".to_owned())).await;
   assert!(stale(&t.db, &inheritor), "inherits the instruction");
   assert!(!stale(&t.db, &overrider), "sets its own instruction");
+  assert!(!stale(&t.db, &recipe));
 
   edit(&mut t.db, &overrider, |item| item.work.as_mut().unwrap().instruction = Some("Summarize briefly.".to_owned()))
     .await;

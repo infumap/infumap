@@ -39,9 +39,17 @@ pub const WORK_ANSWER_FIELD: &str = "workAnswer";
 pub const WORK_INPUTS_FIELD: &str = "workInputs";
 pub const WORK_MODEL_FIELD: &str = "workModel";
 pub const WORK_RUN_FIELD: &str = "workRun";
+pub const WORK_RECIPE_FIELD: &str = "workRecipe";
 
-pub const WORK_JSON_FIELDS: [&str; 6] =
-  [ARCHETYPE_ID_FIELD, INSTRUCTION_FIELD, WORK_ANSWER_FIELD, WORK_INPUTS_FIELD, WORK_MODEL_FIELD, WORK_RUN_FIELD];
+pub const WORK_JSON_FIELDS: [&str; 7] = [
+  ARCHETYPE_ID_FIELD,
+  INSTRUCTION_FIELD,
+  WORK_ANSWER_FIELD,
+  WORK_INPUTS_FIELD,
+  WORK_MODEL_FIELD,
+  WORK_RUN_FIELD,
+  WORK_RECIPE_FIELD,
+];
 
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct WorkFields {
@@ -51,6 +59,11 @@ pub struct WorkFields {
   pub inputs: Option<Vec<WorkInput>>,
   pub model: Option<WorkModel>,
   pub run: Option<WorkRun>,
+  /// A recipe: a work item that others inherit from, and that never runs or has an answer itself. Its relative inputs
+  /// describe the work items that inherit from it, not itself. Only a recipe may be an archetype. It is a stored mark,
+  /// not inferred from having inheritors: otherwise a work item that has run would stop being runnable, and lose its
+  /// answer, because something elsewhere pointed at it. Not part of the recipe a work item inherits, and not inherited.
+  pub recipe: bool,
 }
 
 /// The model that runs a work item, as the chat model picker selects one: a provider, one of its models, and
@@ -372,6 +385,14 @@ fn set_field(fields: &mut WorkFields, field: &str, value: &Value, item_id: &str)
     WORK_RUN_FIELD => {
       fields.run = if null { None } else { Some(run_from_value(value, item_id)?) };
     }
+    // Stored as true or absent; false is read as absent, as null is.
+    WORK_RECIPE_FIELD => {
+      fields.recipe = match value {
+        Value::Null => false,
+        Value::Bool(recipe) => *recipe,
+        _ => return Err(format!("'{}' of work item '{}' must be true or false.", WORK_RECIPE_FIELD, item_id).into()),
+      };
+    }
     _ => return Err(format!("'{}' is not a work item field.", field).into()),
   }
   Ok(())
@@ -416,7 +437,7 @@ pub fn work_fields_to_json(fields: &WorkFields, result: &mut Map<String, Value>)
 }
 
 /// Each field's JSON value, null when unset.
-fn work_field_values(fields: &WorkFields) -> InfuResult<[(&'static str, Value); 6]> {
+fn work_field_values(fields: &WorkFields) -> InfuResult<[(&'static str, Value); 7]> {
   Ok([
     (ARCHETYPE_ID_FIELD, fields.archetype_id.clone().map(Value::String).unwrap_or(Value::Null)),
     (INSTRUCTION_FIELD, fields.instruction.clone().map(Value::String).unwrap_or(Value::Null)),
@@ -431,6 +452,7 @@ fn work_field_values(fields: &WorkFields) -> InfuResult<[(&'static str, Value); 
     ),
     (WORK_MODEL_FIELD, fields.model.as_ref().map(serde_json::to_value).transpose()?.unwrap_or(Value::Null)),
     (WORK_RUN_FIELD, fields.run.as_ref().map(serde_json::to_value).transpose()?.unwrap_or(Value::Null)),
+    (WORK_RECIPE_FIELD, if fields.recipe { Value::Bool(true) } else { Value::Null }),
   ])
 }
 
@@ -573,6 +595,27 @@ mod tests {
     for bad in [json!("openrouter/qwen"), json!({"backend": "x", "model": " "}), json!({"backend": "x"})] {
       assert!(model_from_value(&bad, &id).is_err(), "accepted {}", bad);
     }
+  }
+
+  #[test]
+  fn recipe_mark_is_true_or_absent() {
+    let id = new_uid();
+    let mut fields = WorkFields::default();
+    set_field(&mut fields, WORK_RECIPE_FIELD, &Value::Bool(true), &id).unwrap();
+    assert!(fields.recipe);
+    let mut map = Map::new();
+    work_fields_to_json(&fields, &mut map).unwrap();
+    assert_eq!(map.get(WORK_RECIPE_FIELD), Some(&Value::Bool(true)));
+
+    let mut update = Map::new();
+    insert_work_fields_update(&Some(fields.clone()), &Some(WorkFields::default()), &mut update).unwrap();
+    assert_eq!(update.get(WORK_RECIPE_FIELD), Some(&Value::Null));
+    let mut cleared = Some(fields);
+    apply_work_fields_update(&mut cleared, &update, true, "work", &id).unwrap();
+    assert!(!cleared.unwrap().recipe);
+
+    set_field(&mut WorkFields::default(), WORK_RECIPE_FIELD, &Value::Bool(false), &id).unwrap();
+    assert!(set_field(&mut WorkFields::default(), WORK_RECIPE_FIELD, &json!("yes"), &id).is_err());
   }
 
   #[test]

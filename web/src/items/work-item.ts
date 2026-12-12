@@ -82,6 +82,10 @@ export interface WorkRun {
 
 export interface WorkItem extends WorkMeasurable, XSizableItem, TitledItem {
   archetypeId: Uid | null,
+  /**
+   * A recipe: what other work items inherit from. It never runs and has no answer. Only a recipe can be an archetype.
+   */
+  workRecipe: boolean,
   workAnswer: WorkAnswer | null,
   /** Input references, edited in the work item dialog; kept as the server sends them. */
   workInputs: Array<object> | null,
@@ -275,6 +279,7 @@ export const WorkFns = {
       workModel: null,
       workRun: null,
       workStale: false,
+      workRecipe: false,
     };
   },
 
@@ -308,6 +313,7 @@ export const WorkFns = {
       workModel: o.workModel ?? null,
       workRun: o.workRun ?? null,
       workStale: o.workStale === true,
+      workRecipe: o.workRecipe === true,
     });
   },
 
@@ -340,6 +346,7 @@ export const WorkFns = {
     if (w.workAnswer != null) { result.workAnswer = w.workAnswer; }
     if (w.workInputs != null) { result.workInputs = w.workInputs; }
     if (w.workModel != null) { result.workModel = w.workModel; }
+    if (w.workRecipe) { result.workRecipe = true; }
     return result;
   },
 
@@ -505,18 +512,22 @@ export const WorkFns = {
 
 
 /**
- * Makes `copy`, a copy of the work item `source`, a new instance of its recipe: it inherits from the source's
- * archetype, or from the source if it has none, with nothing of its own and no answer. Pointing at the archetype
- * keeps copies of copies from forming long chains. What the source sets itself (an override of the archetype's
- * inputs for its own cell, say) is usually particular to it, so it isn't carried over. The title is cleared too: it
- * names an archetype, and two with one name can't be told apart where they're picked.
+ * Makes `copy`, a copy of the work item `source`, what a copy of a work item is: an unrun work item defined as the
+ * source is. Only a recipe can be inherited from, so the source never becomes an archetype here:
+ * - a source that inherits from a recipe gives a copy inheriting from the same recipe, with nothing of its own. What
+ *   the source sets itself (an override of the recipe's inputs for its own cell, say) is usually particular to it, so
+ *   it isn't carried over;
+ * - a source with its own recipe, or a recipe, gives a copy of what it sets, a recipe for a recipe.
+ * The title is cleared too: it names a recipe, and two with one name can't be told apart where they're picked.
  */
-export function makeInheritingCopy(copy: WorkItem, source: WorkItem): void {
-  copy.archetypeId = source.archetypeId ?? source.id;
-  copy.instruction = null;
-  copy.workAnswer = null;
-  copy.workInputs = null;
-  copy.workModel = null;
+export function makeWorkItemCopy(copy: WorkItem, source: WorkItem): void {
+  if (source.archetypeId != null && !source.workRecipe) {
+    copy.archetypeId = source.archetypeId;
+    copy.instruction = null;
+    copy.workAnswer = null;
+    copy.workInputs = null;
+    copy.workModel = null;
+  }
   copy.workRun = null;
   copy.workStale = false;
   copy.title = "";
