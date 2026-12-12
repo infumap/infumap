@@ -661,6 +661,7 @@ const COMMAND_GET_BACKLINKS = "get-backlinks";
 const COMMAND_WORK_ITEM_INFO = "work-item-info";
 const COMMAND_CHECK_WORK_ITEM_ARCHETYPE = "check-work-item-archetype";
 const COMMAND_FILL_WORK_ITEM = "fill-work-item";
+const COMMAND_REMAP_COLUMN_INPUTS = "remap-column-inputs";
 const COMMAND_DETACH_WORK_ITEM_RESULT = "detach-work-item-result";
 const COMMAND_RUN_WORK_ITEMS = "run-work-items";
 const COMMAND_CANCEL_WORK_ITEMS = "cancel-work-items";
@@ -1639,6 +1640,14 @@ export const server = {
    */
   fillWorkItem: async (request: { id: Uid }): Promise<{ count: number, skipped: number }> => {
     return constructCommandPromise(null, COMMAND_FILL_WORK_ITEM, request, null);
+  },
+
+  /**
+   * After a table's cells moved with an inserted or deleted column: remaps the work items reading its columns, wherever
+   * they are, so each reads the same cells. They arrive through container sync.
+   */
+  remapColumnInputs: async (request: { tableId: Uid, inserted?: number, deleted?: number, deletedName?: string }): Promise<{ count: number }> => {
+    return constructCommandPromise(null, COMMAND_REMAP_COLUMN_INPUTS, request, null);
   },
 
   /**

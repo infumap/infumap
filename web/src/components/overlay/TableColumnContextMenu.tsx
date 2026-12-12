@@ -34,6 +34,7 @@ import { serverOrRemote } from "../../server";
 import { TransientMessageType } from "../../store/StoreProvider_Overlay";
 import { answerVeMaybe, offerDetach, replacementPathMaybe } from "../../input/answer_detach";
 import { answerHolderMaybe } from "../../items/work-item";
+import { remapColumnInputs } from "../../items/work-actions";
 import { InfuIconButton } from "../library/InfuIconButton";
 import { MENU_SEPARATOR_CLASS, MENU_SURFACE_CLASS, menuItemClass } from "../library/dialogStyle";
 
@@ -120,6 +121,7 @@ export const TableColumnContextMenu: Component = () => {
     item.numberOfVisibleColumns += 1;
     // The cells right of the new column moved. Inserting or deleting a header only moves headers, not cells.
     remapSortColumn(asContainerItem(item), col => col > column ? col + 1 : col);
+    if (item.origin == null) { remapColumnInputs(store, item.id, { inserted: column + 1 }); }
     finishChange("table-column-insert-right", item);
   });
 
@@ -138,9 +140,11 @@ export const TableColumnContextMenu: Component = () => {
     const column = t.colNum;
     store.overlay.tableColumnContextMenuInfo.set(null);
     if (!await TableFns.removeColItemsAt(item.id, column - 1, store)) { rejectCellChange(); return; }
+    const deletedName = item.tableColumns[column]?.name ?? "";
     item.tableColumns.splice(column, 1);
     item.numberOfVisibleColumns -= 1;
     remapSortColumn(asContainerItem(item), col => col == column ? null : col > column ? col - 1 : col);
+    if (item.origin == null) { remapColumnInputs(store, item.id, { deleted: column, deletedName }); }
     finishChange("table-column-delete", item);
   });
 

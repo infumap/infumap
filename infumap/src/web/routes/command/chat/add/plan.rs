@@ -1007,6 +1007,8 @@ impl<'a> Planner<'a, '_> {
         WorkInput::Column { table_id, index } => {
           container(self, table_id, "column").map(|table_id| WorkInput::Column { table_id, index: *index })
         }
+        // A call never gives one: only deleting a column makes it.
+        WorkInput::DeletedColumn { .. } => Some(input.clone()),
       };
       match resolved {
         Some(input) => inputs.push(input),

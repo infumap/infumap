@@ -266,6 +266,9 @@ export const itemState = {
     items = new Map<Uid, Item>();
   },
 
+  /** Every item loaded. */
+  all: (): IterableIterator<Item> => items.values(),
+
   get: (id: Uid): Item | null => {
     const v = items.get(id);
     if (v) { return v; }

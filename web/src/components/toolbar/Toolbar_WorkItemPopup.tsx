@@ -27,7 +27,8 @@ const BOTTOM_MARGIN_PX = 16;
 type RecipeField = "instruction" | "answer" | "inputs" | "model";
 
 type InputReference =
-  { attached: true } | { parent: true } | { item: Uid } | { children: Uid } | { column: Uid, index: number };
+  { attached: true } | { parent: true } | { item: Uid } | { children: Uid } | { column: Uid, index: number } |
+  { column: Uid, index: number, deleted: string };
 
 type TargetKind = "item" | "children" | "column";
 
@@ -408,6 +409,11 @@ export const Toolbar_WorkItemPopup: Component = () => {
     if ("parent" in reference) { return "The container it's in"; }
     if ("item" in reference) { return titleOf(reference.item); }
     if ("children" in reference) { return `Everything in ${titleOf(reference.children)}`; }
+    // A deleted column's input keeps the name it had; choosing a column with the stepper makes it an ordinary one.
+    if ("deleted" in reference) {
+      const name = reference.deleted.trim() == "" ? `${reference.index + 1}` : `“${reference.deleted.trim()}”`;
+      return `Column ${name} of ${titleOf(reference.column)}, deleted`;
+    }
     return `Column ${columnName(reference.column, reference.index)} of ${titleOf(reference.column)}`;
   };
   const resolution = (index: number, reference: InputReference) => {

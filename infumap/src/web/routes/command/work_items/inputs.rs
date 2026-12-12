@@ -121,6 +121,12 @@ fn resolve_one(db: &Db, access: &Access, work_item: &Item, reference: &WorkInput
       }
       Ok(items)
     }
+    WorkInput::DeletedColumn { index, name, .. } => Err(match name.trim() {
+      "" => format!("Column {index} of the table was deleted. Choose another column, or remove this input."),
+      name => {
+        format!("Column {index}, \"{name}\", of the table was deleted. Choose another column, or remove this input.")
+      }
+    }),
     WorkInput::Column { table_id, index } => {
       let container = container(db, access, table_id)?;
       let column = *index as usize;

@@ -8,7 +8,7 @@ import { TransientMessageType } from "../store/StoreProvider_Overlay";
 import { isContainer } from "./base/container-item";
 import { isTable } from "./table-item";
 import { ArrangeAlgorithm, asPageItem, isPage } from "./page-item";
-import { WorkItem, workItemIsPending } from "./work-item";
+import { asWorkItem, isWork, WorkItem, workItemIsPending } from "./work-item";
 import { ItemFns } from "./base/item-polymorphism";
 import { asContainerItem } from "./base/container-item";
 import { markChildrenLoadAsInitiatedOrComplete } from "../layout/load";
@@ -54,6 +54,45 @@ export async function fillFromWorkItem(store: StoreContextModel, work: WorkItem)
     console.error("Could not fill from work item:", e);
     showWorkItemMessage(store, "Could not fill from this work item.", TransientMessageType.Error);
   }
+}
+
+/** A change to a table's columns that moved its cells, counted as column inputs count (the row items are 0). */
+export type ColumnChange = { inserted: number } | { deleted: number, deletedName: string };
+
+/**
+ * After Insert column or Delete column moved a table's cells, the work items reading its columns follow them. The
+ * server remaps every one, loaded here or not, and carries their runs' stamps over, so an answer that read the same
+ * cells stays up to date; a deleted column's readers say it was deleted rather than read a neighbour. The loaded ones
+ * are remapped here as well, without saving, so a change made to one before the server's arrives doesn't send its old
+ * inputs back.
+ */
+export function remapColumnInputs(store: StoreContextModel, tableId: Uid, change: ColumnChange): void {
+  const map = (column: number): number | null => "inserted" in change
+    ? (column >= change.inserted ? column + 1 : column)
+    : (column == change.deleted ? null : column > change.deleted ? column - 1 : column);
+  for (const item of itemState.all()) {
+    if (!isWork(item)) { continue; }
+    const work = asWorkItem(item);
+    if (work.workInputs == null) { continue; }
+    let changed = false;
+    const next = work.workInputs.map((input: any) => {
+      if (input.column != tableId || "deleted" in input) { return input; }
+      const now = map(input.index);
+      if (now == input.index) { return input; }
+      changed = true;
+      // Keys in the order the server writes them (sorted), as the work item dialog compares references by their JSON.
+      return now == null
+        ? { column: tableId, deleted: "deletedName" in change ? change.deletedName.trim() : "", index: input.index }
+        : { column: tableId, index: now };
+    });
+    if (changed) { work.workInputs = next; }
+  }
+  server.remapColumnInputs({ tableId, ...change })
+    .then(({ count }) => { if (count > 0) { requestContainerSyncSoon(store); } })
+    .catch(e => {
+      console.error("Could not remap the work items reading a table's columns:", e);
+      showWorkItemMessage(store, "Work items reading this table's columns could not be updated.", TransientMessageType.Error);
+    });
 }
 
 /**

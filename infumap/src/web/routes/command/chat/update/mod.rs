@@ -1423,6 +1423,67 @@ mod tests {
     assert_eq!(stored(&f.item(&table).await), before);
   }
 
+  /// Work items reading the table's columns follow their cells, wherever they are; the undo moves them back, but a
+  /// reader of a column left out still says it was deleted, which a warning tells.
+  #[tokio::test]
+  async fn work_items_reading_a_column_follow_it() {
+    use infusdk::item::work::{WorkFields, WorkInput};
+    let (mut table, mut site, mut rating, mut notes, mut other) = Default::default();
+    let f = Fixture::new(async |t| {
+      table = hotels(t).await;
+      let row = t.note(&table, "Kyoto Inn", RelationshipToParent::Child).await;
+      t.note(&row, "4", RelationshipToParent::Attachment).await;
+      t.note(&row, "kyoto.example", RelationshipToParent::Attachment).await;
+      t.note(&row, "Quiet", RelationshipToParent::Attachment).await;
+      let home = t.home_id.clone();
+      let mut reader = async |inputs: Vec<WorkInput>| {
+        let fields = WorkFields { instruction: Some("Ask.".to_owned()), inputs: Some(inputs), ..Default::default() };
+        t.add(Item::new_work(&home, vec![], Vector { x: 0, y: 0 }, 6 * GRID_SIZE, RelationshipToParent::Child, fields))
+          .await
+      };
+      let column = |index| WorkInput::Column { table_id: table.clone(), index };
+      site = reader(vec![column(2)]).await;
+      rating = reader(vec![WorkInput::Attached, column(1)]).await;
+      notes = reader(vec![column(3)]).await;
+      other = reader(vec![WorkInput::Column { table_id: home.clone(), index: 2 }]).await;
+    })
+    .await;
+    let inputs = async |id: &Uid| f.item(id).await.work.unwrap().inputs.unwrap();
+    let column = |index| WorkInput::Column { table_id: table.clone(), index };
+
+    // Website second, a new column, Rating last, Notes left out.
+    let result = f
+      .call(json!({"changes": [{"item": link(&table), "set": {"columns": [
+        {"from": 0}, {"from": 2}, {"name": "Booked"}, {"from": 1}]}}]}))
+      .await;
+    assert!(result.get("error").is_none(), "{result}");
+    assert_eq!(inputs(&site).await, vec![column(1)]);
+    assert_eq!(inputs(&rating).await, vec![WorkInput::Attached, column(3)]);
+    let deleted = WorkInput::DeletedColumn { table_id: table.clone(), index: 3, name: "Notes".to_owned() };
+    assert_eq!(inputs(&notes).await, vec![deleted.clone()]);
+    assert_eq!(
+      inputs(&other).await,
+      vec![WorkInput::Column { table_id: f.item(&other).await.parent_id.unwrap(), index: 2 }]
+    );
+    let warning = result["warnings"][0].as_str().unwrap();
+    assert!(warning.contains("1 work item read a column left out, and now says it was deleted: [Ask.]"), "{result}");
+    // Only the table's change and the trashed cell have undos: the readers follow the table's undo.
+    assert_eq!(result["changed"].as_array().unwrap().len(), 2, "{result}");
+
+    let undone = f.undo(&result).await;
+    assert!(undone.get("error").is_none(), "{undone}");
+    assert_eq!(inputs(&site).await, vec![column(2)]);
+    assert_eq!(inputs(&rating).await, vec![WorkInput::Attached, column(1)]);
+    assert_eq!(inputs(&notes).await, vec![deleted]);
+
+    // Headings alone move no cells, so nothing reading them changes.
+    let result = f
+      .call(json!({"changes": [{"item": link(&table), "set": {"headersOnly": true, "columns": [{"from": 0}, {"from": 2}]}}]}))
+      .await;
+    assert!(result.get("error").is_none(), "{result}");
+    assert_eq!(inputs(&site).await, vec![column(2)]);
+  }
+
   #[tokio::test]
   async fn a_column_list_starts_with_the_row_item_and_names_each_column_once() {
     let (mut table, mut page, mut elsewhere, mut home) = Default::default();

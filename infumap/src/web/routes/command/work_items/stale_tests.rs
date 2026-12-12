@@ -38,7 +38,7 @@ fn asks(text: &str, inputs: Vec<WorkInput>) -> WorkFields {
 }
 
 /// Gives the work item a note answer in place of any it had, recording what it read as a run would.
-async fn answer(db: &mut Db, id: &Uid, text: &str) {
+pub(super) async fn answer(db: &mut Db, id: &Uid, text: &str) {
   if let Some(old) = work_answer(db, db.item.get(id).unwrap()).map(|answer| answer.id.clone()) {
     db.item.remove(&old).await.unwrap();
   }

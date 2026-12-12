@@ -18,6 +18,7 @@
 //! recipe, read up its archetype chain) and what it reads (its inputs).
 
 mod answer;
+mod columns;
 mod detach;
 mod fill;
 mod inputs;
@@ -39,6 +40,7 @@ use crate::storage::db::Db;
 use crate::storage::db::session::Session;
 use crate::storage::object;
 
+pub(super) use columns::{handle_remap_column_inputs, remap_column_inputs};
 pub(super) use detach::handle_detach_work_item_result;
 pub(super) use fill::{
   ApplyTo, Preview as MakePreview, fill_like, handle_apply_recipe, handle_fill_like, make_instances, preview_apply,
@@ -543,6 +545,8 @@ pub(super) async fn handle_cancel_work_items(
   Ok(Some(serde_json::to_string(&CountResponse { count })?))
 }
 
+#[cfg(test)]
+mod columns_tests;
 #[cfg(test)]
 mod detach_tests;
 #[cfg(test)]

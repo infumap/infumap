@@ -166,6 +166,15 @@ pub enum WorkInput {
     table_id: Uid,
     index: i64,
   },
+  /// A column input whose column was deleted with its cells: `index` is where it was, and `name` what it was called
+  /// ("" if unnamed). It reads nothing, and a run fails saying which column went. A deleted column isn't remapped onto
+  /// a neighbour, which would make the work item read something else without saying so; choosing a column again
+  /// makes it an ordinary column input.
+  DeletedColumn {
+    table_id: Uid,
+    index: i64,
+    name: String,
+  },
 }
 
 impl WorkInput {
@@ -187,6 +196,11 @@ impl WorkInput {
       WorkInput::Column { table_id, index } => {
         map.insert("column".to_owned(), Value::String(table_id.clone()));
         map.insert("index".to_owned(), Value::Number((*index).into()));
+      }
+      WorkInput::DeletedColumn { table_id, index, name } => {
+        map.insert("column".to_owned(), Value::String(table_id.clone()));
+        map.insert("index".to_owned(), Value::Number((*index).into()));
+        map.insert("deleted".to_owned(), Value::String(name.clone()));
       }
     }
     Value::Object(map)
@@ -225,13 +239,20 @@ impl WorkInput {
       expect_keys(&["children"])?;
       Ok(WorkInput::Children(uid("children")?))
     } else if map.contains_key("column") {
-      expect_keys(&["column", "index"])?;
+      let deleted = map.contains_key("deleted");
+      expect_keys(if deleted { &["column", "index", "deleted"] } else { &["column", "index"] })?;
       let index = map
         .get("index")
         .and_then(Value::as_i64)
         .filter(|index| *index >= 0)
         .ok_or("Work input 'index' must be a column number, 0 or more.")?;
-      Ok(WorkInput::Column { table_id: uid("column")?, index })
+      let table_id = uid("column")?;
+      if deleted {
+        let name =
+          map.get("deleted").and_then(Value::as_str).ok_or("Work input 'deleted' must be the column's name.")?;
+        return Ok(WorkInput::DeletedColumn { table_id, index, name: name.to_owned() });
+      }
+      Ok(WorkInput::Column { table_id, index })
     } else {
       Err(format!("Unknown work input: {}.", value).into())
     }
@@ -518,6 +539,7 @@ mod tests {
       WorkInput::Item(new_uid()),
       WorkInput::Children(new_uid()),
       WorkInput::Column { table_id: table.clone(), index: 2 },
+      WorkInput::DeletedColumn { table_id: table.clone(), index: 2, name: "Questions".to_owned() },
     ];
     for input in inputs {
       assert_eq!(WorkInput::from_json(&input.to_json()).unwrap(), input);
