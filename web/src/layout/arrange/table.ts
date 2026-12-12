@@ -37,7 +37,7 @@ import { HitboxFlags } from "../hitbox";
 import { ItemGeometry } from "../item-geometry";
 import { initiateLoadChildItemsMaybe } from "../load";
 import { RelationshipToParent } from "../relationship-to-parent";
-import { TabularContainerItem, TabularRowsExtent, tabularColumnAlign, tabularColumnLayouts, tabularMoveSourceOutlines, walkTabularRows } from "../tabular";
+import { TabularContainerItem, TabularRowsExtent, hiddenAttachmentsWidthBl, tabularColumnAlign, tabularColumnLayouts, tabularMoveSourceOutlines, walkTabularRows } from "../tabular";
 
 import { VesCache } from "../ves-cache";
 import { VeFns, Veid, VisualElement, VisualElementFlags, VisualElementPath, VisualElementRelationships, VisualElementSpec, isTableView } from "../visual-element";
@@ -731,9 +731,12 @@ function buildTableRowRenderPlan(
 
   if (isAttachmentsItem(displayItem_childItem)) {
     const mapping = tabularRow(di_Table, childItem, asAttachmentsItem(displayItem_childItem), columns.length);
-    if (mapping.leftovers.some(id => itemState.get(id) != null)) {
+    tableChildVeSpec.hiddenAttachmentCount = mapping.leftovers.filter(id => itemState.get(id) != null).length;
+    if (tableChildVeSpec.hiddenAttachmentCount > 0) {
       tableChildVeSpec.flags! |= VisualElementFlags.HasHiddenAttachments;
     }
+    const markerPx = hiddenAttachmentsWidthBl(tableChildVeSpec.hiddenAttachmentCount) * blockSizePx.w;
+    if (firstColumn?.isLast) { tableChildVeSpec.lineItemTextRightPaddingPx = markerPx; }
     for (const cell of columns.slice(1)) {
       const placement = mapping.cells[cell.index];
       // Placeholders still need a visual element for hit testing and replacement.
@@ -773,9 +776,11 @@ function buildTableRowRenderPlan(
         parentPath: tableChildVePath,
         blockSizePx
       };
-      const cellAttachments = planCellAttachments(store, displayItem_attachment, geometry.boundsPx, blockSizePx, tableChildAttachmentVePath);
+      const reservedPx = cell.isLast ? markerPx : 0;
+      const cellBounds = { ...geometry.boundsPx, w: Math.max(0, geometry.boundsPx.w - reservedPx) };
+      const cellAttachments = planCellAttachments(store, displayItem_attachment, cellBounds, blockSizePx, tableChildAttachmentVePath);
       tableChildAttachmentVeSpec.attachmentsOverflowMarkerPx = cellAttachments.overflowMarkerPx;
-      tableChildAttachmentVeSpec.lineItemTextRightPaddingPx = cellAttachments.textRightPaddingPx;
+      tableChildAttachmentVeSpec.lineItemTextRightPaddingPx = cellAttachments.textRightPaddingPx + reservedPx;
       const tableChildAttachmentRelationships: VisualElementRelationships = {
         attachmentsPaths: cellAttachments.attachments.map(attachment => attachment.path),
       };

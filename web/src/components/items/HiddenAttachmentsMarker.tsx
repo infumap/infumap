@@ -17,49 +17,76 @@
 */
 
 import { Component, Show } from "solid-js";
-import { LINE_HEIGHT_PX } from "../../constants";
-import { VisualElement, VisualElementFlags } from "../../layout/visual-element";
+import { Z_INDEX_LOCAL_HIGHLIGHT } from "../../constants";
+import { openAttachments } from "../../input/attachments";
+import { hiddenAttachmentsWidthBl } from "../../layout/tabular";
+import { RelationshipToParent } from "../../layout/relationship-to-parent";
+import { VeFns, VisualElement } from "../../layout/visual-element";
+import { TableFns } from "../../items/table-item";
+import { isPlaceholder } from "../../items/placeholder-item";
+import { useStore } from "../../store/StoreProvider";
 
+const markerClass = "absolute print:hidden pointer-events-auto rounded-control cursor-pointer text-neutral-700 " +
+  "bg-white/90 hover:bg-control-hover focus-visible:outline-2 focus-visible:outline-focus";
 
-const MARKER_WIDTH_PX = 4;
-const MARKER_HEIGHT_PX = 8;
-const MARKER_RIGHT_MARGIN_PX = 4;
-
-/**
- * A small right pointing triangle at the right edge of a table row, indicating the row has attachments
- * beyond the visible columns.
- */
-export const HiddenAttachmentsMarker: Component<{ rowVe: VisualElement, rowWidthPx: number }> = props => {
-  const scale = () => props.rowVe.boundsPx.h / LINE_HEIGHT_PX;
-  const wPx = () => MARKER_WIDTH_PX * scale();
-  const hPx = () => MARKER_HEIGHT_PX * scale();
-
+/** A wrapped row can be many lines tall. Size the control by one line and center it in the row. */
+export const HiddenAttachmentsMarker: Component<{ tableVe: VisualElement, rowVe: VisualElement, rowWidthPx: number }> = props => {
+  const store = useStore();
+  const count = () => props.rowVe.hiddenAttachmentCount;
+  const height = () => Math.min(24, props.rowVe.boundsPx.h, props.rowVe.blockSizePx?.h ?? 24);
+  const block = () => Math.min(24, props.rowVe.blockSizePx?.w ?? height());
+  const label = () => `Show ${count()} more attachment${count() == 1 ? "" : "s"} in this row`;
   return (
-    <Show when={props.rowVe.flags & VisualElementFlags.HasHiddenAttachments}>
-      <div class="absolute pointer-events-none"
-        style={`left: ${props.rowWidthPx - wPx() - MARKER_RIGHT_MARGIN_PX * scale()}px; ` +
-          `top: ${props.rowVe.boundsPx.y + (props.rowVe.boundsPx.h - hPx()) / 2}px; width: 0px; height: 0px; ` +
-          `border-top: ${hPx() / 2}px solid transparent; border-bottom: ${hPx() / 2}px solid transparent; ` +
-          `border-left: ${wPx()}px solid var(--color-item-border);`} />
+    <Show when={count() > 0}>
+      <button type="button" class={`${markerClass} font-medium`} title={label()} aria-label={label()} aria-haspopup="dialog"
+        style={`left:${props.rowWidthPx}px; width:${hiddenAttachmentsWidthBl(count()) * block()}px; transform:translateX(-100%); z-index:${Z_INDEX_LOCAL_HIGHLIGHT};
+          top:${props.rowVe.boundsPx.y + (props.rowVe.boundsPx.h - height()) / 2}px;
+          line-height:${height()}px; font-size:${Math.min(13, height() * 0.8, block() * 0.58)}px;`}
+        on:mousedown={ev => ev.stopPropagation()} on:mouseup={ev => ev.stopPropagation()}
+        on:keydown={ev => ev.stopPropagation()}
+        onClick={() => openAttachments(store, {
+          holderId: props.rowVe.displayItem.id,
+          view: { tableId: props.tableVe.displayItem.id, visibleColumns: TableFns.visibleColumnCount(props.tableVe) },
+        })}>▸{count()}</button>
     </Show>
   );
-}
+};
 
-/**
- * A small left pointing triangle to the left of the attachments along the top of an item, indicating there are
- * more attachments than fit in the width of the item. Must be rendered in the same container as the attachments.
- */
+/** Keep the strip's left-facing marker in the space already reserved by layout. */
 export const AttachmentsOverflowMarker: Component<{ visualElement: VisualElement }> = props => {
+  const store = useStore();
   const marker = () => props.visualElement.attachmentsOverflowMarkerPx;
-  const wPx = () => marker()!.blockSizePx * MARKER_WIDTH_PX / LINE_HEIGHT_PX;
-  const hPx = () => marker()!.blockSizePx * MARKER_HEIGHT_PX / LINE_HEIGHT_PX;
-
   return (
-    <Show when={marker() != null}>
-      <div class="absolute pointer-events-none"
-        style={`left: ${marker()!.rightX - wPx()}px; top: ${marker()!.centerY - hPx() / 2}px; width: 0px; height: 0px; ` +
-          `border-top: ${hPx() / 2}px solid transparent; border-bottom: ${hPx() / 2}px solid transparent; ` +
-          `border-right: ${wPx()}px solid var(--color-item-border);`} />
+    <Show when={marker()}>{m =>
+      <button type="button" class={markerClass} title="Show all attachments" aria-label="Show all attachments" aria-haspopup="dialog"
+        style={`left:${m().rightX}px; top:${m().centerY}px; transform:translate(-100%,-50%); z-index:${Z_INDEX_LOCAL_HIGHLIGHT};
+          width:${Math.max(14, m().blockSizePx * 0.32)}px; line-height:${Math.max(18, m().blockSizePx)}px;`}
+        on:mousedown={ev => ev.stopPropagation()} on:mouseup={ev => ev.stopPropagation()}
+        on:keydown={ev => ev.stopPropagation()}
+        onClick={() => openAttachments(store, { holderId: props.visualElement.displayItem.id })}>◂</button>
+    }</Show>
+  );
+};
+
+/** A corner mark leaves the rating or running work visible. A link owns its name, as does a work item showing an answer. */
+export const AttachmentFieldButton: Component<{ visualElement: VisualElement }> = props => {
+  const store = useStore();
+  const item = () => VeFns.treeItem(props.visualElement);
+  const hovered = () => store.perVe.getMouseIsOver(VeFns.veToPath(props.visualElement));
+  const bounds = () => props.visualElement.boundsPx;
+  return (
+    <Show when={item().relationshipToParent == RelationshipToParent.Attachment && !isPlaceholder(item())}>
+      <button type="button" class={`${markerClass} group text-[10px] leading-[12px]`}
+        classList={{ "opacity-0 focus-visible:opacity-100": !hovered() && !item().field }}
+        style={`left:${bounds().x}px; top:${bounds().y}px; z-index:${Z_INDEX_LOCAL_HIGHLIGHT};`}
+        aria-label={item().field ? `Attachment field ${item().field}` : "Show attachments"} aria-haspopup="dialog"
+        on:mousedown={ev => ev.stopPropagation()} on:mouseup={ev => ev.stopPropagation()}
+        on:keydown={ev => ev.stopPropagation()}
+        onClick={() => openAttachments(store, { holderId: item().parentId, focusId: item().id })}>
+        <i class="bi-tag" />
+        <span class="pointer-events-none group-hover:block group-focus-visible:block absolute left-0 top-full bg-white shadow-popover rounded-control px-1 text-[12px] leading-5 max-w-[200px] truncate"
+          classList={{ hidden: !hovered() || !item().field }}>{item().field || "Attachments"}</span>
+      </button>
     </Show>
   );
-}
+};

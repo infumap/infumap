@@ -39,6 +39,8 @@ import { Toolbar_Page } from './item/Toolbar_Page';
 import { Toolbar_Table } from './item/Toolbar_Table';
 import { requestArrange } from '../../layout/arrange';
 import { GRID_SIZE, LINE_HEIGHT_PX, NATURAL_BLOCK_SIZE_PX, Z_INDEX_GLOBAL_TOOLBAR_OVERLAY, Z_INDEX_GLOBAL_TOOLBAR_TRIGGER } from '../../constants';
+import { isAttachmentsItem } from '../../items/base/attachments-item';
+import { openAttachments } from '../../input/attachments';
 import { isNote } from '../../items/note-item';
 import { isTable } from '../../items/table-item';
 import { isRating } from '../../items/rating-item';
@@ -360,6 +362,15 @@ export const Toolbar: Component = () => {
         topBorderColor={rightMostTitleSpec().borderColor} />
 
       <Show when={store.umbrellaVisualElement.get().displayItem.itemType != NONE_VISUAL_ELEMENT.displayItem.itemType}>
+        <Show when={isAttachmentsItem(toolbarFocusItem()) && !toolbarFocusItem().clientOnly}>
+          <button type="button" title="Attachments" aria-label="Attachments" aria-haspopup="dialog"
+            class="rounded-control w-[21px] h-[21px] ml-[3px] cursor-pointer text-[15px] hover:bg-control-hover focus-visible:outline-focus"
+            on:mousedown={ev => ev.stopPropagation()} on:mouseup={ev => ev.stopPropagation()}
+            on:keydown={ev => ev.stopPropagation()}
+            onClick={() => openAttachments(store, { holderId: toolbarFocusItem().id })}>
+            <i class="bi-paperclip" />
+          </button>
+        </Show>
         <Switch fallback={<div id="toolbarItemOptionsDiv">[no context]</div>}>
           <Match when={isPage(toolbarFocusItem())}>
             <Show when={asPageItem(toolbarFocusItem()).arrangeAlgorithm != ArrangeAlgorithm.SingleCell}>

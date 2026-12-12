@@ -374,6 +374,7 @@ export interface VisualElement {
   /**
    * The default alignment of the table column the element is in, if it's a cell inside a table. Null means left.
    */
+  hiddenAttachmentCount: number,
   tableColumnAlign: TableColumnAlign | null,
 
   /**
@@ -530,6 +531,7 @@ export const NONE_VISUAL_ELEMENT: VisualElement = {
   tableRowBlockSizePx: null,
   tableDimensionsPx: null,
   indentBl: null,
+  hiddenAttachmentCount: 0,
   tableColumnAlign: null,
   tableWidthBl: null,
   viewportBoundsPx: null,
@@ -591,6 +593,7 @@ export interface VisualElementSpec {
   listPagePinnedBottomContentHeightPx?: number,
   tableDimensionsPx?: Dimensions,
   indentBl?: number,
+  hiddenAttachmentCount?: number,
   tableColumnAlign?: TableColumnAlign | null,
   tableWidthBl?: number | null,
   blockSizePx?: Dimensions,
@@ -664,6 +667,7 @@ export const VeFns = {
       listPagePinnedTopContentHeightPx: 0,
       listPagePinnedBottomContentHeightPx: 0,
       indentBl: null,
+      hiddenAttachmentCount: 0,
       tableColumnAlign: null,
       tableWidthBl: null,
       blockSizePx: null,
@@ -719,6 +723,7 @@ export const VeFns = {
     ve.listPagePinnedBottomContentHeightPx = 0;
     ve.tableDimensionsPx = null;
     ve.indentBl = null;
+    ve.hiddenAttachmentCount = 0;
     ve.tableColumnAlign = null;
     ve.tableWidthBl = null;
     ve.blockSizePx = null;
@@ -1372,6 +1377,7 @@ function overrideVeFields(result: VisualElement, override: VisualElementSpec) {
   if (typeof (override.listPagePinnedBottomContentHeightPx) != 'undefined') { result.listPagePinnedBottomContentHeightPx = override.listPagePinnedBottomContentHeightPx; }
   if (typeof (override.tableDimensionsPx) != 'undefined') { result.tableDimensionsPx = override.tableDimensionsPx; }
   if (typeof (override.indentBl) != 'undefined') { result.indentBl = override.indentBl; }
+  if (override.hiddenAttachmentCount !== undefined) { result.hiddenAttachmentCount = override.hiddenAttachmentCount; }
   if (typeof (override.tableColumnAlign) != 'undefined') { result.tableColumnAlign = override.tableColumnAlign; }
   if (typeof (override.tableWidthBl) != 'undefined') { result.tableWidthBl = override.tableWidthBl; }
   if (typeof (override.blockSizePx) != 'undefined') { result.blockSizePx = override.blockSizePx; }

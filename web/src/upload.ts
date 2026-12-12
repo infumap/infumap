@@ -521,6 +521,24 @@ function resolveExternalUploadTarget(
     : null;
 }
 
+/** An attachment dragged out of its popup shares the desktop's insertion geometry. Only
+ * inspect the target here. Preparing a file upload can already create or delete placeholders. */
+export function attachmentDropTarget(store: StoreContextModel, desktopPx: Vector) {
+  const target = resolveExternalUploadTarget(store, desktopPx, false);
+  if (!target || !uploadTargetAcceptsManualChildAdd(target)) { return null; }
+  // Column placement needs a choice about the destination field. Never interpret it as a strip index.
+  if (target.kind == "table-cell-attachment") { return null; }
+  const parent = itemState.get(uploadTargetParentId(target));
+  if (!parent || parent.id == store.user.getUserMaybe()?.trashPageId) { return null; }
+  return {
+    parent,
+    attachment: target.kind == "attach-hitbox",
+    index: target.kind == "attach-hitbox" ? target.insertPosition
+      : target.kind == "page-position" ? null : target.insertIndex,
+    posGr: target.kind == "page-position" ? target.posGr : { x: 0, y: 0 },
+  };
+}
+
 function resolveTableUploadTarget(
   store: StoreContextModel,
   hitInfo: HitInfo,

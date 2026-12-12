@@ -3,6 +3,7 @@
 // A single dynamic import keeps these optional features together without assigning their shared
 // application dependencies to a manual chunk, which could pull the group back into startup loading.
 export { default as QRCode } from "qrcode";
+export { AttachmentsPopup } from "./overlay/AttachmentsPopup";
 export { EditUserSettings } from "./overlay/UserSettings";
 export { Toolbar_PageSizePopup } from "./toolbar/Toolbar_PageSizePopup";
 export { Toolbar_PageGridLayoutPopup } from "./toolbar/Toolbar_PageGridLayoutPopup";

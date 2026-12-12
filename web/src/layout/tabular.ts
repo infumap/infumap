@@ -87,8 +87,9 @@ function createTabularRowHeightFn(
   widthBl: number,
 ): (item: Item, displayItem: Item, indentBl: number) => number {
   if (!tabularWrapsRows(container)) { return () => 1; }
+  const visible = tabularColumnLayouts(container, widthBl).length;
   return (item, displayItem, indentBl) => {
-    const mapping = isAttachmentsItem(displayItem) ? tabularRow(container, item, asAttachmentsItem(displayItem)) : null;
+    const mapping = isAttachmentsItem(displayItem) ? tabularRow(container, item, asAttachmentsItem(displayItem), visible) : null;
     return wrappedRowHeightBl(container, widthBl, item, displayItem, indentBl, mapping, id => {
       const attachment = itemState.get(id);
       return attachment == null ? null : getVePropertiesForItem(store, attachment).displayItem;
@@ -107,15 +108,21 @@ export function tabularRowsHeightBlForItems(
 ): number {
   if (!tabularWrapsRows(container)) { return rows.length; }
   let heightBl = 0;
+  const visible = tabularColumnLayouts(container, widthBl).length;
   for (const row of rows) {
     const byId = new Map(row.attachments.map(item => [item.id, item]));
     const mapping = resolveTableRow(
-      row.item.id, row.item.id, container.tableColumns.map(column => column.field ?? null), container.numberOfVisibleColumns,
+      row.item.id, row.item.id, container.tableColumns.map(column => column.field ?? null), visible,
       row.attachments.map(item => ({ id: item.id, field: item.field, placeholder: item.itemType == ItemType.Placeholder })),
     );
     heightBl += wrappedRowHeightBl(container, widthBl, row.item, row.item, 0, mapping, id => byId.get(id) ?? null);
   }
   return heightBl;
+}
+
+/** Reserve the same space for the count when measuring wrapped text and arranging the last cell. */
+export function hiddenAttachmentsWidthBl(count: number): number {
+  return count == 0 ? 0 : 0.8 + String(count).length * 0.4;
 }
 
 function wrappedRowHeightBl(
@@ -129,10 +136,11 @@ function wrappedRowHeightBl(
 ): number {
   let heightBl = 1;
   const columns = tabularColumnLayouts(container, widthBl);
+  const marker = hiddenAttachmentsWidthBl(mapping?.leftovers.length ?? 0);
   if (isNote(displayItem)) {
     const firstColumnWidthBl = columns.length == 0 ? widthBl : columns[0].endBl - columns[0].startBl;
     const hasLinkMarking = isLink(item) && linkHasTriangle(asLinkItem(item));
-    heightBl = NoteFns.calcTableCellHeightBl(asNoteItem(displayItem), firstColumnWidthBl - indentBl, false, hasLinkMarking);
+    heightBl = NoteFns.calcTableCellHeightBl(asNoteItem(displayItem), Math.max(0, firstColumnWidthBl - indentBl - (columns.length == 1 ? marker : 0)), false, hasLinkMarking);
   }
   for (const cell of columns.slice(1)) {
     const placement = mapping?.cells[cell.index];
@@ -140,7 +148,7 @@ function wrappedRowHeightBl(
     const attachmentDisplayItem = attachmentDisplayItemAt(placement.id);
     if (attachmentDisplayItem == null || !isNote(attachmentDisplayItem)) { continue; }
     // The text stops short of the attachments of the cell's item, drawn along its top right.
-    const cellWidthBl = cell.endBl - cell.startBl;
+    const cellWidthBl = Math.max(0, cell.endBl - cell.startBl - (cell.isLast ? marker : 0));
     const textWidthBl = cellWidthBl - attachmentsStripWidthBl(asAttachmentsItem(attachmentDisplayItem).computed_attachments, cellWidthBl);
     heightBl = Math.max(heightBl, NoteFns.calcTableCellHeightBl(asNoteItem(attachmentDisplayItem), textWidthBl, true, false));
   }

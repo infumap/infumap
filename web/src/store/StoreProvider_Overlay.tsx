@@ -51,6 +51,13 @@ export enum ToolbarPopupType {
   WorkItem = "workitem",
 }
 
+export interface AttachmentsPopupInfo {
+  holderId: Uid,
+  /** A row may be displayed through a link, using this view's particular bindings and width. */
+  view?: { tableId: Uid, visibleColumns: number },
+  focusId?: Uid,
+}
+
 export interface ToolbarPopupInfo {
   type: ToolbarPopupType,
   topLeftPx: Vector
@@ -170,6 +177,7 @@ export interface OverlayStoreContextModel {
   highlightedGroup: InfuSignal<GroupInspection | null>,
 
   // Main overlays
+  attachmentsPopup: InfuSignal<AttachmentsPopupInfo | null>,
   toolbarPopupInfoMaybe: InfuSignal<ToolbarPopupInfo | null>,
   toolbarTransientMessage: InfuSignal<TransientMessage | null>,
   networkOverlayVisible: InfuSignal<boolean>,
@@ -215,6 +223,7 @@ export function makeOverlayStore(onTextEditChange: (info: TextEditInfo | null) =
   const focusedGroup = createInfuSignal<GroupInspection | null>(null);
   const highlightedGroup = createInfuSignal<GroupInspection | null>(null);
 
+  const attachmentsPopup = createInfuSignal<AttachmentsPopupInfo | null>(null);
   const toolbarPopupInfoMaybe = createInfuSignal<ToolbarPopupInfo | null>(null);
   const toolbarTransientMessage = createInfuSignal<TransientMessage | null>(null);
   const autoFocusSearchInput = createInfuSignal<boolean>(false);
@@ -233,6 +242,7 @@ export function makeOverlayStore(onTextEditChange: (info: TextEditInfo | null) =
     onTextEditChange(null);
     textEditInfo_.set(null);
     noteTextSelectionInfo.set(null);
+    attachmentsPopup.set(null);
     toolbarPopupInfoMaybe.set(null);
     toolbarTransientMessage.set(null);
     editUserSettingsInfo.set(null);
@@ -270,6 +280,7 @@ export function makeOverlayStore(onTextEditChange: (info: TextEditInfo | null) =
       editUserSettingsInfo.get() != null ||
       contextMenuInfo.get() != null ||
       tableColumnContextMenuInfo.get() != null ||
+      attachmentsPopup.get() != null ||
       toolbarPopupInfoMaybe.get() != null ||
       // networkOverlayVisible.get() ||  // Allow keyboard navigation when network status is visible
       uploadOverlayInfo.get() != null ||
@@ -332,6 +343,7 @@ export function makeOverlayStore(onTextEditChange: (info: TextEditInfo | null) =
 
     isPanicked: createInfuSignal<boolean>(false),
 
+    attachmentsPopup,
     toolbarPopupInfoMaybe,
     toolbarTransientMessage,
     autoFocusSearchInput,

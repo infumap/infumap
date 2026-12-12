@@ -71,6 +71,7 @@ import { Toolbar_NetworkStatus_Overlay } from "./toolbar/Toolbar_NetworkStatus";
 import { isPage } from "../items/page-item";
 import { enterPrintMode, exitPrintMode, printCurrentPage } from "../print";
 import { isContainer } from "../items/base/container-item";
+import { deferredComponent } from "./deferred";
 import { isAttachmentsItem } from "../items/base/attachments-item";
 import { asTextItem, isText } from "../items/text-item";
 import { openTextDocumentProjection } from "../items/text-document";
@@ -128,6 +129,19 @@ async function preloadDockForInitialArrange(store: ReturnType<typeof useStore>):
 
   await initiateLoadChildItemsMaybe(store, { itemId: userMaybe.dockPageId, linkIdMaybe: null });
 }
+
+const AttachmentsPopup = deferredComponent("AttachmentsPopup", status => {
+  const store = useStore();
+  return (
+    <div class="fixed inset-0 z-50 flex items-center justify-center bg-black/20"
+      on:mousedown={ev => ev.stopPropagation()} on:mouseup={ev => ev.stopPropagation()}>
+      <div class="bg-white rounded-control shadow-popup flex items-center px-3">
+        {status}
+        <button type="button" class="text-xs cursor-pointer" onClick={() => store.overlay.attachmentsPopup.set(null)}>Close</button>
+      </div>
+    </div>
+  );
+});
 
 export const Main: Component = () => {
   const store = useStore();
@@ -383,6 +397,7 @@ export const Main: Component = () => {
   };
 
   const captureKeyDownListener = (ev: KeyboardEvent) => {
+    if (store.overlay.attachmentsPopup.get()) { return; }
     pasteKeyDownListener(ev);
     if (edit_structuralKeyDownGuard(store, ev) || ev.defaultPrevented) { return; }
     const user = store.user.getUserMaybe();
@@ -834,6 +849,7 @@ export const Main: Component = () => {
 
       {/* global overlays */}
       <div class="contents print:hidden">
+        <Show when={store.overlay.attachmentsPopup.get()} keyed><AttachmentsPopup /></Show>
         <Show when={store.overlay.toolbarPopupInfoMaybe.get() != null}>
           <Toolbar_Popup />
         </Show>

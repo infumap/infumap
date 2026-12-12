@@ -163,11 +163,11 @@ export function compareDimensions(a: Dimensions | null, b: Dimensions | null): n
   return 0;
 }
 
-function clientPxFromMouseEvent(ev: TouchOrMouseEvent): Vector {
+function clientPxFromMouseEvent(ev: Pick<TouchOrMouseEvent, "clientX" | "clientY">): Vector {
   return { x: ev.clientX, y: ev.clientY };
 }
 
-export function desktopPxFromMouseEvent(ev: TouchOrMouseEvent, store: StoreContextModel): Vector {
+export function desktopPxFromMouseEvent(ev: Pick<TouchOrMouseEvent, "clientX" | "clientY">, store: StoreContextModel): Vector {
   return vectorSubtract(
     clientPxFromMouseEvent(ev),
     { x: 0, y: store.topToolbarHeightPx() }

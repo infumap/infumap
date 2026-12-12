@@ -581,7 +581,7 @@ const TableChildArea: Component<VisualElementProps> = (props: VisualElementProps
             <TableCellAttachments cellVe={attachment.get()} />
           </>
         }</For>
-        <HiddenAttachmentsMarker rowVe={childVes.get()} rowWidthPx={viewportBoundsLocalPx().w} />
+        <HiddenAttachmentsMarker tableVe={props.visualElement} rowVe={childVes.get()} rowWidthPx={viewportBoundsLocalPx().w} />
       </>
     }</For>;
 

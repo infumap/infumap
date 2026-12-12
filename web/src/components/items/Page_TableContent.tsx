@@ -232,7 +232,7 @@ export const Page_TableContent: Component<PageTableContentProps> = props => {
                   <TableCellAttachments cellVe={attachment.get()} />
                 </>
               }</For>
-              <HiddenAttachmentsMarker rowVe={childVe.get()} rowWidthPx={bodyViewport().w} />
+              <HiddenAttachmentsMarker tableVe={props.visualElement} rowVe={childVe.get()} rowWidthPx={bodyViewport().w} />
             </>
           }</For>
         </div>

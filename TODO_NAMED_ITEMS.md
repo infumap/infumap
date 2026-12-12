@@ -1,8 +1,9 @@
 # Named attachments and records
 
-Design and implementation plan, revised 2026-12-12. Steps 1–4 are implemented. Tables and
+Design and implementation plan, revised 2026-12-13. Steps 1–5 are implemented. Tables and
 table pages read named attachments through optional column bindings. Existing unnamed data remains
-positional. Creation of names and bindings through the UI and chat is still disabled.
+positional. The attachments popup can create and edit field names. Column binding controls and
+chat creation of named fields are still pending.
 
 **Build named attachments first.** Keep the current item, child and attachment relationships. A cell is
 a place in a table where an item appears. It needs no stored identity of its own. Defer records and
@@ -302,12 +303,20 @@ the two rollout decisions. Resolve each decision before implementing the affecte
    now include readable values shown through linked rows. This can change the next result. Reading a
    link grants no new access. Restricted runs fail if a selected input is inaccessible. Reading a view
    never assigns names or changes attachment order.
-5. **Make fields visible and editable outside tables.** Build the attachments popup, toolbar entry,
-   accessible overflow controls and filtered `▸N` view. Start with
-   [attachments](web/src/layout/arrange/attachments.ts) and
-   [the hidden attachments marker](web/src/components/items/HiddenAttachmentsMarker.tsx).
-   **Outcome** — Every accessible value is reachable, an item with no fields can acquire its first
-   one, and a page of ratings remains scannable.
+5. **Make fields visible and editable outside tables.** Implemented 2026-12-13.
+   The toolbar paperclip opens the [attachments popup](web/src/components/overlay/AttachmentsPopup.tsx)
+   even on an empty holder. The strip keeps the individual tiles and shows field names on hover or
+   keyboard focus. A row's [▸N](web/src/components/items/HiddenAttachmentsMarker.tsx) opens the
+   same popup filtered to the values outside that view's visible columns. **Show all** includes
+   both named and unnamed attachments in stored order. Placeholders stay out of both lists.
+
+   The popup uses the existing line renderer. Select a field to name, rename or clear it, or add
+   a note. [Changes](web/src/input/attachments.ts) check for name conflicts and preview the effect
+   on loaded tables. Naming or moving an unnamed value leaves a gap when needed to keep later
+   values in place. Creating that gap and updating the attachment are separate server calls.
+   The arrows reorder attachments. Drag the handle onto a page to move the item out, clearing its
+   name, or onto another attachment strip to keep its name. Direct drops into table cells belong
+   to step 6.
 6. **Implement placement and column editing.** Cover direct typing, paste, drag, duplicate, rename,
    clear, moves between parents, undo where supported, sort remapping and layout conversion. Separate
    edit caption, bind field and rename value. Coordinate the

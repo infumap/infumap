@@ -44,7 +44,7 @@ export interface TableRow {
 }
 
 // Match Rust str::trim and to_ascii_lowercase. JavaScript trim differs on U+0085 and U+FEFF.
-function fieldName(field: string | null): string {
+export function fieldName(field: string | null): string {
   return field?.replace(/^\p{White_Space}+|\p{White_Space}+$/gu, "") ?? "";
 }
 
