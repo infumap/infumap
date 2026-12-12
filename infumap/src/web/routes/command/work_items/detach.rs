@@ -21,7 +21,7 @@ use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 use infusdk::item::work::WorkStatus;
-use infusdk::item::{Item, ItemType, RelationshipToParent, is_composite_item};
+use infusdk::item::{Item, ItemType, RelationshipToParent, is_composite_item, is_x_sizeable_item_type};
 use infusdk::util::infu::InfuResult;
 use infusdk::util::time::unix_now_secs_i64;
 use infusdk::util::uid::{Uid, is_uid};
@@ -49,7 +49,7 @@ struct DetachRequest {
 }
 
 /// `item`, a copy of the answer or of a note in it, made into what takes the work item's place: its id, parent,
-/// position and width, so what links to the work item, or reads it as an input, still finds the answer.
+/// position and, for resizable answers, width. Links and inputs still find the answer at the work item's id.
 fn in_place(item: &Item, work_item: &Item, now: i64) -> Item {
   let mut item = item.clone();
   item.id = work_item.id.clone();
@@ -59,7 +59,9 @@ fn in_place(item: &Item, work_item: &Item, now: i64) -> Item {
   item.group_id = work_item.group_id.clone();
   item.pinned_to = work_item.pinned_to.clone();
   item.spatial_position_gr = work_item.spatial_position_gr.clone();
-  item.spatial_width_gr = work_item.spatial_width_gr.or(item.spatial_width_gr);
+  if is_x_sizeable_item_type(item.item_type) {
+    item.spatial_width_gr = work_item.spatial_width_gr.or(item.spatial_width_gr);
+  }
   item.creation_date = work_item.creation_date;
   item.last_modified_date = now.max(work_item.last_modified_date.saturating_add(1));
   item
@@ -201,6 +203,10 @@ pub(super) async fn detach(
     return Ok(refused(EMPTY_ANSWER));
   };
 
+  // The API and item log share the same field checks. Catch invalid fields (such as a width on a rating)
+  // before moving or removing any part of the answer.
+  let replacement_json = item_to_api_json_map_with_capabilities(db, &detached.replacement)?;
+
   // What was in the answer moves out first, so the answer's own item can be removed, then the work item becomes it.
   for item in detached.children.iter().chain(detached.siblings.iter()) {
     db.item.update(item).await?;
@@ -246,7 +252,7 @@ pub(super) async fn detach(
     ))
   };
   let mut response = serde_json::Map::new();
-  response.insert("item".to_owned(), Value::Object(item_to_api_json_map_with_capabilities(db, &detached.replacement)?));
+  response.insert("item".to_owned(), Value::Object(replacement_json));
   response.insert("children".to_owned(), to_json(&detached.children)?);
   response.insert("siblings".to_owned(), to_json(&detached.siblings)?);
   // A table's rows come with their cells, so the client can show the table without asking for them.
