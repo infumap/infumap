@@ -16,13 +16,12 @@
   along with this program.  If not, see <https://www.gnu.org/licenses/>.
 */
 
-import { asAttachmentsItem, isAttachmentsItem } from "../items/base/attachments-item";
 import { noteIndentLevelFromFlags } from "../items/base/flags-item";
 import { asNoteItem, isNote } from "../items/note-item";
-import { asTableItem, isTable } from "../items/table-item";
+import { asTableItem, isTable, TableFns } from "../items/table-item";
 import { noteHasBullet, noteHasNumbered } from "../layout/text";
 import { VesCache } from "../layout/ves-cache";
-import { VisualElementFlags } from "../layout/visual-element";
+import { VeFns, VisualElementFlags } from "../layout/visual-element";
 
 
 /**
@@ -71,16 +70,12 @@ export function readOnlyDocumentCopyText(selection: Selection | null): string | 
       const rowPath = isCell ? ve.parentPath : path;
       const rowVe = rowPath == null ? null : VesCache.current.readNode(rowPath);
       if (rowPath == null || rowVe == null || rowVe.parentPath == null) { continue; }
-      const column = isCell
-        ? (isAttachmentsItem(rowVe.displayItem)
-          ? asAttachmentsItem(rowVe.displayItem).computed_attachments.indexOf(ve.displayItem.id) + 1
-          : 0)
-        : 0;
-      if (column < 0) { continue; }
+      const column = isCell ? ve.col : 0;
+      if (column == null || column < 0) { continue; }
       let rowBlock = rowBlocks.get(rowPath);
       if (rowBlock == null) {
         const tablePath = rowVe.parentPath;
-        const headerMaybe = headerRowIfSelectionStartsBeforeTable(range, title, tablePath, rowVe.displayItem.id);
+        const headerMaybe = headerRowIfSelectionStartsBeforeTable(range, title, tablePath, VeFns.treeItem(rowVe).id);
         if (headerMaybe != null) { blocks.push(headerMaybe); }
         rowBlock = { kind: "row", tablePath, cells: [] };
         rowBlocks.set(rowPath, rowBlock);
@@ -158,5 +153,5 @@ function headerRowIfSelectionStartsBeforeTable(
   rowStart.selectNodeContents(firstRowTitle);
   rowStart.collapse(true);
   if (range.compareBoundaryPoints(Range.START_TO_START, rowStart) >= 0) { return null; }
-  return { kind: "row", tablePath, cells: table.tableColumns.map(column => column.name) };
+  return { kind: "row", tablePath, cells: table.tableColumns.slice(0, TableFns.visibleColumnCount(tableVe)).map(column => column.name) };
 }

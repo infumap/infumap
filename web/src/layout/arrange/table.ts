@@ -23,6 +23,7 @@ import { asAttachmentsItem, isAttachmentsItem } from "../../items/base/attachmen
 import { isContainer } from "../../items/base/container-item";
 import { itemCanExpandInLineItem } from "../../items/base/flags-item";
 import { Item, uniqueEmptyItem } from "../../items/base/item";
+import { tabularRow } from "../../items/base/tabular-item";
 import { ItemFns } from "../../items/base/item-polymorphism";
 import { isComposite } from "../../items/composite-item";
 import { LinkItem, StandInItem } from "../../items/link-item";
@@ -36,7 +37,7 @@ import { HitboxFlags } from "../hitbox";
 import { ItemGeometry } from "../item-geometry";
 import { initiateLoadChildItemsMaybe } from "../load";
 import { RelationshipToParent } from "../relationship-to-parent";
-import { TabularContainerItem, TabularRowsExtent, tabularColumnAlign, tabularColumnLayouts, tabularMoveSourceOutlines, tabularRow, walkTabularRows } from "../tabular";
+import { TabularContainerItem, TabularRowsExtent, tabularColumnAlign, tabularColumnLayouts, tabularMoveSourceOutlines, walkTabularRows } from "../tabular";
 
 import { VesCache } from "../ves-cache";
 import { VeFns, Veid, VisualElement, VisualElementFlags, VisualElementPath, VisualElementRelationships, VisualElementSpec, isTableView } from "../visual-element";

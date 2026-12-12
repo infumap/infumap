@@ -78,6 +78,33 @@ impl<'a> TableRow<'a> {
     )
   }
 
+  /// Listings and work inputs can read hidden columns too. In that case only values
+  /// without any column belong after the row, still in the holder's attachment order.
+  fn outside_columns(&self) -> impl Iterator<Item = &'a Uid> + '_ {
+    let mut assigned = HashSet::new();
+    if !self.leftovers.is_empty() {
+      for cell in &self.cells {
+        if let RowCell::Attachment(id) = cell {
+          assigned.insert(*id);
+        }
+      }
+    }
+    self.leftovers.iter().copied().filter(move |id| !assigned.contains(*id))
+  }
+
+  /// All values once, in column order followed by attachments without a column.
+  pub fn ordered_attachments(&self) -> impl Iterator<Item = (Option<usize>, &'a Uid)> + '_ {
+    self
+      .cells
+      .iter()
+      .enumerate()
+      .filter_map(|(index, cell)| match cell {
+        RowCell::Attachment(id) => Some((Some(index), *id)),
+        _ => None,
+      })
+      .chain(self.outside_columns().map(|id| (None, id)))
+  }
+
   pub fn attachment_id(&self, column: usize) -> Option<&'a Uid> {
     match self.cells.get(column) {
       Some(RowCell::Attachment(id)) => Some(id),

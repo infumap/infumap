@@ -27,7 +27,9 @@ use infusdk::item::{ArrangeAlgorithm, Item, ItemType, RelationshipToParent, is_c
 use infusdk::util::uid::Uid;
 
 use super::super::chat::column::named_index;
-use super::super::chat::{Access, item_full_text, item_label, item_link, readable_children_in_display_order};
+use super::super::chat::{
+  Access, item_full_text, item_label, item_link, mapped_row, readable_children_in_display_order,
+};
 use crate::storage::db::Db;
 use crate::storage::object;
 
@@ -70,14 +72,6 @@ fn container<'a>(db: &'a Db, access: &Access, id: &Uid) -> Result<&'a Item, Stri
     return Err(format!("'{}' is not a page, table or composite.", id));
   }
   Ok(container)
-}
-
-/// The cells of a row, in column order: attachment n is column n + 1. Empty cells are placeholders, which keep the
-/// columns of the cells after them; their slot is None.
-fn row_cells<'a>(db: &'a Db, row: &Item) -> Vec<Option<&'a Item>> {
-  let mut attachments = db.item.get_attachments(&row.id).unwrap_or_default();
-  attachments.sort_by(|a, b| a.ordering.cmp(&b.ordering).then_with(|| a.id.cmp(&b.id)));
-  attachments.into_iter().map(|cell| (cell.item_type != ItemType::Placeholder).then_some(cell)).collect()
 }
 
 fn column_name(container: &Item, column: usize) -> Option<String> {
@@ -128,25 +122,26 @@ impl Placement<'_> {
     cells.extend(self.attachments.get(&row.id).into_iter().flatten().copied());
     cells.sort_by(|a, b| a.ordering.cmp(&b.ordering).then_with(|| a.id.cmp(&b.id)));
     let mapping = TableRow::from_items(table, row, row, &cells, 0)?;
-    let cell = mapping
+    let missing = || format!("Column \"{name}\" has no readable cell in row infumap://{}.", row.id);
+    let placement = mapping
       .attachment_id(index)
       .and_then(|id| self.added.get(id).copied().or_else(|| db.item.get(id).ok()))
       .filter(|cell| self.added.contains_key(&cell.id) || access.can_read(db, cell))
-      .and_then(|cell| {
-        if self.added.contains_key(&cell.id) && cell.item_type != ItemType::Link {
-          Some(cell)
-        } else {
-          access.content(db, cell)
-        }
-      })
-      .ok_or_else(|| format!("Column \"{name}\" has no readable cell in row infumap://{}.", row.id))?;
+      .ok_or_else(missing)?;
+    let cell = if self.added.contains_key(&placement.id) && placement.item_type != ItemType::Link {
+      placement
+    } else {
+      access.content(db, placement).ok_or_else(missing)?
+    };
     if super::is_recipe(cell) {
       return Err(format!("Column \"{name}\" contains a recipe, which never has an answer."));
     }
     if cell.id == work.id {
       return Err(format!("Column \"{name}\" is this work item's own cell. Choose another column."));
     }
-    Ok(InputItem { id: cell.id.clone(), attached_to: Some(row.id.clone()), column: column_name(table, index) })
+    // The link placement owns the field, even though its target supplies the text.
+    let id = if placement.field.is_some() || cell.field.is_some() { &placement.id } else { &cell.id };
+    Ok(InputItem { id: id.clone(), attached_to: Some(row.id.clone()), column: column_name(table, index) })
   }
 }
 
@@ -280,7 +275,7 @@ fn expand(
   let parent_id = work_item.parent_id.as_ref();
   // For chat runs, keep every selected cell until resolve_one checks its placement and target.
   // An owner preview retains its usual filtering of non-readable item types.
-  let selected = |cell: &&Item| access.restricted() || access.can_read(db, cell);
+  let selected = |cell: &Item| access.restricted() || access.can_read(db, cell);
   match reference {
     WorkInput::Attached => match (&work_item.relationship_to_parent, parent_id) {
       (RelationshipToParent::Attachment, Some(parent_id)) => Ok(vec![item(parent_id)]),
@@ -300,15 +295,23 @@ fn expand(
       let mut items = Vec::new();
       for child in input_rows(db, access, container)? {
         items.push(item(&child.id));
-        for (index, cell) in row_cells(db, child).into_iter().enumerate() {
-          let Some(cell) = cell.filter(selected) else {
-            continue;
-          };
-          items.push(InputItem {
-            id: cell.id.clone(),
-            attached_to: Some(child.id.clone()),
-            column: column_name(container, index + 1),
-          });
+        let mut add = |cell: &Item, column| {
+          if cell.item_type != ItemType::Placeholder && selected(cell) {
+            items.push(InputItem { id: cell.id.clone(), attached_to: Some(child.id.clone()), column });
+          }
+        };
+        if super::fill::is_tabular(container) {
+          let Some(holder) = access.content(db, child) else { continue };
+          let mapping = mapped_row(db, container, child, holder, 0).map_err(|e| e.message().to_owned())?;
+          for (column, id) in mapping.ordered_attachments() {
+            add(db.item.get(id).map_err(|_| ACCESS_DENIED)?, column.and_then(|index| column_name(container, index)));
+          }
+        } else {
+          let mut attachments = db.item.get_attachments(&child.id).unwrap_or_default();
+          attachments.sort_by(|a, b| a.ordering.cmp(&b.ordering).then_with(|| a.id.cmp(&b.id)));
+          for cell in attachments {
+            add(cell, None);
+          }
         }
       }
       Ok(items)
@@ -329,8 +332,11 @@ fn expand(
           items.push(InputItem { id: row.id.clone(), attached_to: None, column: name.clone() });
           continue;
         }
-        let cell = row_cells(db, row).into_iter().nth(column - 1).flatten();
-        if let Some(cell) = cell.filter(selected) {
+        let Some(holder) = access.content(db, row) else { continue };
+        let mapping = mapped_row(db, container, row, holder, column).map_err(|e| e.message().to_owned())?;
+        let Some(id) = mapping.attachment_id(column) else { continue };
+        let cell = db.item.get(id).map_err(|_| ACCESS_DENIED)?;
+        if selected(cell) {
           items.push(InputItem { id: cell.id.clone(), attached_to: Some(row.id.clone()), column: name.clone() });
         }
       }
@@ -354,7 +360,16 @@ pub fn resolve_references(
     .map(|reference| match resolve_one(db, access, work_item, reference, &placement) {
       Ok(items) => ResolvedReference {
         reference: reference.clone(),
-        items: items.into_iter().filter(|item| seen.insert(item.id.clone())).collect(),
+        items: items
+          .into_iter()
+          .filter(|item| {
+            // A linked row or cell can also point back at this work item.
+            seen.insert(item.id.clone())
+              && !db.item.get(&item.id).is_ok_and(|placement| {
+                placement.item_type == ItemType::Link && placement.link_to.as_ref() == Some(&work_item.id)
+              })
+          })
+          .collect(),
         error: None,
       },
       Err(error) => ResolvedReference { reference: reference.clone(), items: Vec::new(), error: Some(error) },
@@ -512,11 +527,18 @@ pub(super) async fn input_text_with_access(
   for input in resolved.iter().flat_map(|reference| reference.items.iter()) {
     let context = {
       let db = db.lock().await;
-      let label = |id: &Uid| db.item.get(id).ok().filter(|row| access.can_read(&db, row)).map(item_link);
+      let label = |id: &Uid| {
+        db.item
+          .get(id)
+          .ok()
+          .filter(|row| access.can_read(&db, row))
+          .and_then(|row| access.content(&db, row))
+          .map(item_link)
+      };
       match (&input.column, input.attached_to.as_ref().and_then(label)) {
-        (Some(column), Some(row)) => format!(" (column \"{}\" of {})", column, row),
+        (Some(column), Some(row)) => format!(" (column {} of {})", serde_json::Value::from(column.as_str()), row),
         (None, Some(row)) => format!(" (attached to {})", row),
-        (Some(column), None) => format!(" (column \"{}\")", column),
+        (Some(column), None) => format!(" (column {})", serde_json::Value::from(column.as_str())),
         (None, None) => String::new(),
       }
     };
@@ -533,7 +555,7 @@ pub(super) async fn input_text_with_access(
         };
         sections.push(InputSection {
           item: input.clone(),
-          markdown: format!("## {}{}\n\n{}", heading, context, text.text.trim()),
+          markdown: format!("## {}{}{}\n\n{}", text.field_label, heading, context, text.text.trim()),
           title: text.title,
           left_out: None,
         })

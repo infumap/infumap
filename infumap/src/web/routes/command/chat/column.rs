@@ -108,6 +108,12 @@ pub fn destination(table: &Item, index: usize) -> String {
 
 /// Include the number even for named columns so two identical headings are distinguishable in a preview.
 pub fn label(table: &Item, index: usize) -> String {
-  let name = table.table_columns.as_ref().and_then(|cols| cols.get(index)).map(|col| col.name.trim()).unwrap_or("");
-  if name.is_empty() { format!("column {index}") } else { format!("column {} ({index})", Value::from(name)) }
+  let column = table.table_columns.as_ref().and_then(|cols| cols.get(index));
+  let name = column.map(|col| col.name.trim()).unwrap_or("");
+  let mut label =
+    if name.is_empty() { format!("column {index}") } else { format!("column {} ({index})", Value::from(name)) };
+  if let Some(field) = column.and_then(|col| col.field.as_deref()) {
+    label.push_str(&format!(" (field {})", Value::from(field)));
+  }
+  label
 }

@@ -62,6 +62,7 @@ pub(in crate::web::routes::command) struct ItemFullText {
   /// The item read: a link's target when given a link, and a work item, not its answer, when given one.
   pub item_id: Uid,
   pub title: String,
+  pub field_label: String,
   pub mime_type: String,
   pub text: String,
 }
@@ -74,17 +75,18 @@ pub(in crate::web::routes::command) async fn item_full_text(
   access: &Access<'_>,
   item_id: &Uid,
 ) -> Result<ItemFullText, String> {
-  let (item, item_id, title, data_dir, encryption_key) = {
+  let (item, item_id, title, field_label, data_dir, encryption_key) = {
     let db = db.lock().await;
-    let item = db
+    let placement = db
       .item
       .get(item_id)
       .ok()
       .filter(|item| access.can_read(&db, item))
-      .and_then(|item| access.content(&db, item))
       .ok_or("No readable item matches that link or ID.")?;
+    let field_label = placement.field.as_deref().map(container_fragments::field_label).unwrap_or_default();
+    let item = access.content(&db, placement).ok_or("No readable item matches that link or ID.")?;
     let user = db.user.get(&access.user_id.to_owned()).ok_or("Could not read the item.")?;
-    let title = container_fragments::item_label(item).replace(char::is_control, " ");
+    let title = format!("{field_label}{}", container_fragments::item_label(item).replace(char::is_control, " "));
     // A work item reads as its answer, as a link reads as its target, but stays the item read: it is what was named,
     // and its answer is replaced by each run. One without an answer, never run or not relevant, has no text.
     let item_id = item.id.clone();
@@ -92,7 +94,7 @@ pub(in crate::web::routes::command) async fn item_full_text(
       ItemType::Work => super::super::work_items::work_answer(&db, item).ok_or(format!("{title} has no answer."))?,
       _ => item,
     };
-    (item.clone(), item_id, title, db.item.data_dir().to_owned(), user.object_encryption_key.clone())
+    (item.clone(), item_id, title, field_label, db.item.data_dir().to_owned(), user.object_encryption_key.clone())
   };
   let unreadable = || format!("Could not read the text of {title}.");
   let no_text = || format!("{title} has no readable text to attach.");
@@ -155,7 +157,7 @@ pub(in crate::web::routes::command) async fn item_full_text(
   if text.trim().is_empty() || text.contains('\0') {
     return Err(no_text());
   }
-  Ok(ItemFullText { item_id, title, mime_type: mime_type.to_owned(), text })
+  Ok(ItemFullText { item_id, title, field_label, mime_type: mime_type.to_owned(), text })
 }
 
 /// Attachments for the items in `item_ids` that are still readable, in order.

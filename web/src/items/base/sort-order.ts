@@ -5,8 +5,8 @@
  * Otherwise `<key>[@<col>][<ASC|DESC>]`, e.g. "value[ASC]", "type[DESC]", "value@2[DESC]":
  *  - key "value": what the child shows, as a SortValue: the title of a titled item, the number of a rating.
  *  - key "type": the child's type (its format, for data items), then its value within a type.
- *  - col: the cell of a table row the key applies to. 0, which is not written, is the row's item. n is its nth
- *    attachment.
+ *  - col: the cell of a table row the key applies to. 0, which is not written, is the row's item.
+ *    Other columns select attachments through the table's field bindings and unnamed slots.
  * Anything else means manual order. The server mirrors this (infusdk::item::sort_order), keep the two in step.
  */
 export type SortKey = "value" | "type";

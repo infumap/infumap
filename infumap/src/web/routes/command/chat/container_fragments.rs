@@ -239,6 +239,9 @@ pub(super) async fn hit_listings(
       let Ok(item) = db.item.get(item_id) else {
         continue;
       };
+      if !access.can_read(&db, item) {
+        continue;
+      }
       // A cell is part of its row, so a hit on a cell shows the row. Any other attachment is its own result, after
       // the item it is attached to, so its snippet sits beside it.
       let parent = (item.relationship_to_parent == RelationshipToParent::Attachment)
@@ -268,6 +271,9 @@ pub(super) async fn hit_listings(
       chain.push(subject);
       let ancestor_marks = attachment_marks(&chain);
       let mut label = label;
+      if let Some(name) = &subject.field {
+        label.0.insert(0, Piece::Text(field_label(name)));
+      }
       if let Some(mark) = ancestor_marks.get(&subject.id).filter(|mark| !mark.prefix.is_empty()) {
         label.0.insert(0, Piece::Text(mark.prefix.to_owned()));
       }
@@ -623,7 +629,7 @@ pub(super) fn container_outline(db: &Db, access: &Access, container_id: &Uid) ->
   let mut renderer = Renderer::new(db, access);
   renderer.active.insert(container.id.clone());
   let entries = entries(renderer.children(container)?);
-  let units = renderer.layout_units(Layout::of(container), entries)?;
+  let units = renderer.layout_units(container, entries)?;
   let (heading, location) = heading(db, access, container, &ancestors);
   let mut outline = renderer.outline(heading, location, container, units);
   if let Some(recipes) = recipes_line(db, access, container) {
@@ -660,7 +666,7 @@ pub(in crate::web::routes::command) fn document_body_markdown(
   let mut renderer = Renderer::new(db, access);
   renderer.document_byte_limit = Some((max_bytes, too_large_error));
   renderer.block_links = false;
-  renderer.link_item_links = false;
+  renderer.for_model = false;
   renderer.document_body(page)
 }
 
@@ -679,7 +685,7 @@ pub(in crate::web::routes::command) fn page_export_markdown(
   renderer.document_byte_limit = Some((max_bytes, too_large_error));
   renderer.export = Some(ExportFiles::default());
   renderer.block_links = false;
-  renderer.link_item_links = false;
+  renderer.for_model = false;
   let body = renderer.document_body(page)?;
   Ok((body, renderer.export.map(|export| export.ids).unwrap_or_default()))
 }
@@ -711,7 +717,7 @@ pub(in crate::web::routes::command) fn item_markdown(
       let mut renderer = Renderer::new(db, access);
       renderer.document_byte_limit = Some((max_bytes, too_large_error));
       renderer.block_links = false;
-      renderer.link_item_links = false;
+      renderer.for_model = false;
       let mut pieces = Pieces::default();
       renderer.document_table_markdown(item, item, false, &mut pieces)?;
       Ok(pieces.render(&HashMap::new()))
@@ -739,7 +745,7 @@ fn group_outline(db: &Db, access: &Access, group_id: &Uid) -> InfuResult<Contain
   members.retain(|member| member.group_id.as_ref() == Some(group_id));
   let heading = format!("{} (group, {})", group_link(group_id), count_label(members.len(), "item"));
   let location = location(db, access, &path, None);
-  let units = renderer.layout_units(Layout::of(page), members.into_iter().map(Entry::Item).collect())?;
+  let units = renderer.layout_units(page, members.into_iter().map(Entry::Item).collect())?;
   Ok(renderer.outline(heading, location, page, units))
 }
 
@@ -1127,7 +1133,12 @@ fn column_slots(container: &Item) -> Vec<String> {
     .enumerate()
     .map(|(index, column)| {
       let role = if index == 0 { " (row item)" } else { "" };
-      format!("{}{role}", super::column::address(index, &column.name))
+      let binding =
+        column.field.as_ref().map(|name| format!(" (field {})", Value::from(name.clone()))).unwrap_or_default();
+      let hidden = container.number_of_visible_columns.is_some_and(|count| index >= count.max(0) as usize);
+      let visibility = if hidden { " (hidden)" } else { "" };
+      // Preserve copyable JSON strings even when a heading contains the column separator.
+      format!("{}{role}{binding}{visibility}", super::column::address(index, &column.name)).replace('|', "\\u007c")
     })
     .collect()
 }
@@ -1418,6 +1429,10 @@ fn clamp_label(text: &str, max_chars: usize) -> String {
 
 fn escape_label(text: &str) -> String {
   text.replace('[', "\\[").replace(']', "\\]")
+}
+
+pub(super) fn field_label(name: &str) -> String {
+  format!("field {} — ", Value::from(name)).replace('|', "\\u007c")
 }
 
 fn escape_cell(text: &str) -> String {
@@ -1766,21 +1781,40 @@ fn type_sort_key(item: &Item) -> String {
   }
 }
 
-/// The item in column col of a table row, as the client's sortCell: the row's item for column 0, its attachment
-/// col - 1 after that. None where the cell is empty or can't be read.
-fn sort_cell<'a>(db: &'a Db, access: &Access, row: &'a Item, col: usize) -> InfuResult<Option<&'a Item>> {
+/// Resolve placements in this view, including unreadable ones so later cells cannot shift.
+pub(in crate::web::routes::command) fn mapped_row<'a>(
+  db: &'a Db,
+  table: &'a Item,
+  row: &'a Item,
+  holder: &'a Item,
+  requested_column: usize,
+) -> InfuResult<TableRow<'a>> {
+  let mut attachments = db.item.get_attachments(&holder.id)?;
+  attachments.sort_by(|a, b| a.ordering.cmp(&b.ordering).then_with(|| a.id.cmp(&b.id)));
+  // Old numeric addresses can extend past the headings. Never allocate to an unchecked index.
+  let configured = table.table_columns.as_ref().map_or(0, Vec::len);
+  let min_columns = requested_column.saturating_add(1).min(configured.max(1) + attachments.len());
+  Ok(TableRow::from_items(table, row, holder, &attachments, min_columns)?)
+}
+
+fn sort_cell<'a>(
+  db: &'a Db,
+  access: &Access,
+  table: &Item,
+  placement: &Item,
+  row: &'a Item,
+  col: usize,
+) -> InfuResult<Option<&'a Item>> {
   if col == 0 {
     return Ok(Some(row));
   }
-  let mut attachments = db.item.get_attachments(&row.id)?;
-  attachments.sort_by(|a, b| a.ordering.cmp(&b.ordering).then_with(|| a.id.cmp(&b.id)));
-  Ok(
-    attachments
-      .get(col - 1)
-      .filter(|cell| access.can_read(db, cell))
-      .and_then(|cell| access.content(db, cell))
-      .filter(|cell| cell.item_type != ItemType::Placeholder),
-  )
+  let mapping = mapped_row(db, table, placement, row, col)?;
+  let Some(id) = mapping.attachment_id(col) else { return Ok(None) };
+  let cell = db.item.get(id)?;
+  if !access.can_read(db, cell) {
+    return Ok(None);
+  }
+  Ok(access.content(db, cell).filter(|cell| cell.item_type != ItemType::Placeholder))
 }
 
 /// Readable children in the order the container displays them.
@@ -1814,7 +1848,7 @@ pub(in crate::web::routes::command) fn readable_children_in_display_order<'a>(
         for item in items {
           let row = access.content(db, item);
           let cell = match row {
-            Some(row) => sort_cell(db, access, row, order.col)?,
+            Some(row) => sort_cell(db, access, container, item, row, order.col)?,
             None => None,
           };
           keyed.push(Keyed {
@@ -1879,7 +1913,7 @@ struct Renderer<'a, 'b> {
   document_list: DocumentListColumns,
   /// Pages and tables whose fragment counts the labels need.
   container_item_ids: HashSet<Uid>,
-  /// A search's stemmed words: a result's attachments are shown only when their titles hold one.
+  /// A search result shows attachments matching a search word in the title or field name.
   query_terms: Vec<String>,
   placements: usize,
   unit_item_ids: Vec<Uid>,
@@ -1889,10 +1923,11 @@ struct Renderer<'a, 'b> {
   /// Whether document blocks carry their links, for fragments to show on request. Off for Markdown and exports, which
   /// never show them, so their byte limit is checked on whole lines of text.
   block_links: bool,
-  /// Whether a link item's own link follows what its target shows. Always for a model: a read gives the target's link,
+  /// Model reads include bindings in document table headings.
+  /// A link item's own link follows what its target shows. A read gives the target's link,
   /// so without its own the link item couldn't be named, and moving or trashing the target's link would move or trash
   /// the target itself. Off for Markdown and exports, which are for people.
-  link_item_links: bool,
+  for_model: bool,
 }
 
 /// The images and files a page export refers to, in the order first referred to.
@@ -1920,14 +1955,14 @@ impl<'a, 'b> Renderer<'a, 'b> {
       rows: Vec::new(),
       export: None,
       block_links: true,
-      link_item_links: true,
+      for_model: true,
     }
   }
 
   /// A block's own link, at `place`, given only on request. A link item's is given always instead, as `[↗ link]`
-  /// (see `link_item_links`): one link per block either way.
+  /// (see `for_model`): one link per block either way.
   fn block_link(&self, pieces: &mut Pieces, placement: &Item, kind: Option<&'static str>, place: LinkPlace) {
-    if placement.item_type == ItemType::Link && self.link_item_links {
+    if placement.item_type == ItemType::Link && self.for_model {
       pieces.text(&BlockLink { item_id: placement.id.clone(), kind: Some("link"), place }.text());
     } else if self.block_links {
       pieces.0.push(Piece::BlockLink(BlockLink { item_id: placement.id.clone(), kind, place }));
@@ -1936,7 +1971,7 @@ impl<'a, 'b> Renderer<'a, 'b> {
 
   /// A link item's own link, after what its target shows on the line: ` [↗ link](infumap://…)`.
   fn link_item_link(&self, pieces: &mut Pieces, placement: &Item) {
-    if placement.item_type == ItemType::Link && self.link_item_links {
+    if placement.item_type == ItemType::Link && self.for_model {
       pieces.text(&BlockLink { item_id: placement.id.clone(), kind: Some("link"), place: LinkPlace::EndOfLine }.text());
     }
   }
@@ -2022,7 +2057,8 @@ impl<'a, 'b> Renderer<'a, 'b> {
   }
 
   /// One unit per entry. A group is a line linking it, then its members beneath it.
-  fn layout_units(&mut self, layout: Layout, entries: Vec<Entry<'a>>) -> InfuResult<Vec<Unit>> {
+  fn layout_units(&mut self, container: &Item, entries: Vec<Entry<'a>>) -> InfuResult<Vec<Unit>> {
+    let layout = Layout::of(container);
     let mut units = Vec::new();
     let mut next_item = 0;
     for entry in entries {
@@ -2032,7 +2068,7 @@ impl<'a, 'b> Renderer<'a, 'b> {
       match entry {
         Entry::Item(child) => {
           next_item += 1;
-          self.entry_item(layout, child, 0, &mut pieces)?
+          self.entry_item(container, child, 0, &mut pieces)?
         }
         Entry::Group(group_id, members) => {
           next_item += members.len();
@@ -2041,7 +2077,7 @@ impl<'a, 'b> Renderer<'a, 'b> {
           pieces.text(&format!("{bullet}{} (group, {})", group_link(&group_id), count_label(members.len(), "item")));
           for member in members {
             pieces.text(if layout == Layout::Document { "\n\n" } else { "\n" });
-            self.entry_item(layout, member, 1, &mut pieces)?;
+            self.entry_item(container, member, 1, &mut pieces)?;
           }
         }
       }
@@ -2052,11 +2088,11 @@ impl<'a, 'b> Renderer<'a, 'b> {
     Ok(units)
   }
 
-  fn entry_item(&mut self, layout: Layout, child: &'a Item, depth: usize, pieces: &mut Pieces) -> InfuResult<()> {
-    match layout {
+  fn entry_item(&mut self, container: &Item, child: &'a Item, depth: usize, pieces: &mut Pieces) -> InfuResult<()> {
+    match Layout::of(container) {
       Layout::Table => {
         pieces.text(&"  ".repeat(depth));
-        self.table_row(child, pieces)
+        self.table_row(container, child, pieces)
       }
       // Document pages have no indentation to show grouping with; members follow the group line.
       Layout::Document => self.document_block(child, 0, pieces),
@@ -2075,7 +2111,7 @@ impl<'a, 'b> Renderer<'a, 'b> {
   }
 
   /// A row and its cells on one line, also kept whole for search results.
-  fn table_row(&mut self, row: &'a Item, pieces: &mut Pieces) -> InfuResult<()> {
+  fn table_row(&mut self, table: &Item, row: &'a Item, pieces: &mut Pieces) -> InfuResult<()> {
     let first_item = self.unit_item_ids.len();
     let mut row_pieces = Pieces::default();
     let content = self.access.content(self.db, row);
@@ -2100,15 +2136,21 @@ impl<'a, 'b> Renderer<'a, 'b> {
           self.label(content, &mut row_pieces)?;
         }
         self.link_item_link(&mut row_pieces, row);
-        let mut cells = Vec::new();
-        for attachment in self.attachments(content)? {
-          cells.push(self.cell(attachment)?);
-        }
-        while cells.last().is_some_and(Pieces::is_empty) {
-          cells.pop();
-        }
-        for cell in cells {
-          row_pieces.text(" | ");
+        let mapping = mapped_row(self.db, table, row, content, 0)?;
+        let mut last = 0;
+        let mut first_extra = true;
+        for (column, id) in mapping.ordered_attachments() {
+          let cell = self.cell(self.db.item.get(id)?)?;
+          if cell.is_empty() {
+            continue;
+          }
+          if let Some(index) = column {
+            row_pieces.text(&" | ".repeat(index - last));
+            last = index;
+          } else {
+            row_pieces.text(if first_extra { " · attached: " } else { "; " });
+            first_extra = false;
+          }
           row_pieces.append(cell);
         }
       }
@@ -2124,6 +2166,9 @@ impl<'a, 'b> Renderer<'a, 'b> {
     let mut pieces = Pieces::default();
     if !self.access.can_read(self.db, attachment) || attachment.item_type == ItemType::Placeholder {
       return Ok(pieces);
+    }
+    if let Some(name) = &attachment.field {
+      pieces.text(&field_label(name));
     }
     let content = self.access.content(self.db, attachment);
     self.visit(attachment)?;
@@ -2336,10 +2381,22 @@ impl<'a, 'b> Renderer<'a, 'b> {
         self.block_link(pieces, placement, None, LinkPlace::EndOfLine);
       }
     }
-    // An export carries what the page shows, and attachments show on their items. A table's are not here: its rows'
-    // attachments are its cells.
-    if self.export.is_some() && content.item_type != ItemType::Table {
-      for attachment in self.attachments(content)? {
+    if self.export.is_some() {
+      // A table page is exported as document blocks. Keep all its attachments, in that view's order.
+      let table_page = placement
+        .parent_id
+        .as_ref()
+        .and_then(|id| self.db.item.get(id).ok())
+        .filter(|parent| depth == 0 && is_tabular(parent) && self.access.can_read_contents(self.db, parent));
+      let attachments = match table_page {
+        Some(table) => mapped_row(self.db, table, placement, content, 0)?
+          .ordered_attachments()
+          .map(|(_, id)| self.db.item.get(id))
+          .collect::<InfuResult<Vec<_>>>()?,
+        None if content.item_type == ItemType::Table => Vec::new(),
+        None => self.attachments(content)?,
+      };
+      for attachment in attachments {
         if attachment.item_type == ItemType::Placeholder || !self.access.can_read(self.db, attachment) {
           continue;
         }
@@ -2347,6 +2404,9 @@ impl<'a, 'b> Renderer<'a, 'b> {
         self.document_block(attachment, depth + 1, &mut attached)?;
         if !attached.render(&HashMap::new()).trim().is_empty() {
           pieces.text("\n\n");
+          if let Some(name) = &attachment.field {
+            pieces.text(&format!("Field {}\n\n", Value::from(name.clone())));
+          }
           pieces.append(attached);
         }
       }
@@ -2384,7 +2444,20 @@ impl<'a, 'b> Renderer<'a, 'b> {
     let markdown_row = |cells: Vec<String>| format!("| {} |", cells.join(" | "));
     let header = format!(
       "{}\n{}",
-      markdown_row(columns.iter().map(|column| escape_cell(&single_line(&column.name))).collect()),
+      markdown_row(
+        columns
+          .iter()
+          .map(|column| {
+            let mut heading = single_line(&column.name);
+            if self.for_model
+              && let Some(name) = &column.field
+            {
+              heading.push_str(&format!(" (field {})", Value::from(name.clone())));
+            }
+            escape_cell(&heading)
+          })
+          .collect()
+      ),
       markdown_row(
         columns
           .iter()
@@ -2404,13 +2477,17 @@ impl<'a, 'b> Renderer<'a, 'b> {
       pieces.text(&format!("\n| {}", self.document_table_cell(row)));
       self.block_link(pieces, row, None, LinkPlace::EndOfLine);
       if let Some(content) = self.access.content(self.db, row) {
-        let mapping = TableRow::from_items(table, row, content, &self.attachments(content)?, 0)?;
+        let mapping = mapped_row(self.db, table, row, content, 0)?;
         for destination in &mapping.cells[1..columns.len()] {
           let (RowCell::Attachment(id) | RowCell::Replace(id)) = destination else {
             pieces.text(" | ");
             continue;
           };
           let cell = self.db.item.get(id)?;
+          if !self.access.can_read(self.db, cell) {
+            pieces.text(" | ");
+            continue;
+          }
           self.visit(cell)?;
           let text = self.document_table_cell(cell);
           pieces.text(&format!(" | {text}"));
@@ -2469,10 +2546,14 @@ impl<'a, 'b> Renderer<'a, 'b> {
       let title = self.access.content(self.db, item).and_then(|content| content.title.as_deref());
       item.item_type != ItemType::Placeholder
         && self.access.can_read(self.db, item)
-        && title.is_some_and(|title| sentence_matches_query_terms(title, &self.query_terms))
+        && (title.is_some_and(|title| sentence_matches_query_terms(title, &self.query_terms))
+          || item.field.as_deref().is_some_and(|field| sentence_matches_query_terms(field, &self.query_terms)))
     });
     for (index, attachment) in attachments.iter().take(HIT_ATTACHMENTS_MAX).enumerate() {
       pieces.text(if index == 0 { " · attached: " } else { "; " });
+      if let Some(name) = &attachment.field {
+        pieces.text(&field_label(name));
+      }
       match self.access.content(self.db, attachment) {
         None => pieces.text("(unavailable link)"),
         Some(content) => pieces.append(self.hit_label(content, NOTE_LABEL_MAX_CHARS, false)?),

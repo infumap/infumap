@@ -1361,12 +1361,15 @@ function applyContainerSyncDelta(update: SyncContainerUpdate): boolean {
   }
 
   const childDeleteIds = new Set(update.childDeletes ?? []);
+  const changed = new Set(childDeleteIds);
+  changed.add(update.id);
   // A local move or delete can remove an item while an older sync response is still in flight.
   const nextChildIds = containerItem.computed_children.filter(childId =>
     !childDeleteIds.has(childId) && itemState.get(childId) != null);
 
   for (const childObject of update.children ?? []) {
     const childItem = itemState.upsertItemFromServerObject(childObject, null);
+    changed.add(childItem.id);
     if (!nextChildIds.includes(childItem.id)) {
       nextChildIds.push(childItem.id);
     }
@@ -1384,11 +1387,12 @@ function applyContainerSyncDelta(update: SyncContainerUpdate): boolean {
     for (const [parentId, attachmentObjects] of attachmentUpserts) {
       const parent = itemState.get(parentId);
       if (parent?.relationshipToParent != relationship || !isAttachmentsItem(parent)) { continue; }
-      itemState.applyAttachmentItemsSnapshotFromServerObjects(parentId, attachmentObjects, null);
+      itemState.applyAttachmentItemsSnapshotFromServerObjects(parentId, attachmentObjects, null, changed);
     }
   }
   // After the attachments: they are the cells of a table sorted by a column.
   itemState.sortChildren(update.id);
+  itemState.sortLinkedContainers(changed, update.id);
 
   containerItem.childrenLoaded = true;
   return true;

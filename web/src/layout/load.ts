@@ -321,6 +321,8 @@ export const initiateLoadItemMaybe = (store: StoreContextModel, id: string, cont
         itemState.setItemFromServerObject(result.item, null);
         if (isAttachmentsItem(itemState.get(id)!)) {
           itemState.applyAttachmentItemsSnapshotFromServerObjects(id, result.attachments[id] ?? [], null);
+        } else {
+          itemState.sortLinkedContainers(new Set([id]));
         }
         if (containerToSortId) {
           const parentForSort = itemState.get(containerToSortId);
@@ -404,6 +406,8 @@ export const initiateLoadItemFromRemoteMaybe = (store: StoreContextModel, itemId
         }
         if (isAttachmentsItem(itemState.get(itemId)!)) {
           itemState.applyAttachmentItemsSnapshotFromServerObjects(itemId, result.attachments[itemId] ?? [], baseUrl);
+        } else {
+          itemState.sortLinkedContainers(new Set([itemId]));
         }
         if (containerToSortId) {
           const parentForSort = itemState.get(containerToSortId);

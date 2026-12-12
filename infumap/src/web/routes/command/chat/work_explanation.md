@@ -21,7 +21,7 @@ Add a work item with infumap_add, type "work":
   - {"parent": true} reads the container a work item is a direct child of. A table cell is an attachment and cannot use "parent".
   - {"item": link}: one item.
   - {"children": link}: everything in a container, each with its attachments.
-  - {"table": "infumap://<table>", "column": "Evidence"} reads the Evidence column across all rows. Copy the heading or its number from a table read. Column 0 reads the row items themselves.
+  - {"table": "infumap://<table>", "column": "Evidence"} reads the Evidence column across all rows. Copy the heading or its number from a table read. Column 0 reads the row items themselves. The other columns include readable values displayed through linked rows. Use the heading or number even when the column shows a field with a different name.
 - "archetype"?: the link of a recipe whose fields it uses. Fields it leaves out are taken from the recipe, so one recipe can be changed for all that inherit from it. Only a recipe can be an archetype.
 - "recipe"?: true makes it a recipe: a work item that never runs and has no answer, which other work items name as their "archetype". Its relative inputs ("attached", "cell", "parent") describe the work items that inherit from it, not itself. Attach a recipe to the table or page whose items it is for: {"attachTo": the table's or page's link}. A listing of a table or page names its recipes.
 

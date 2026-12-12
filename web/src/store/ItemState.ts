@@ -21,7 +21,7 @@ import { ContainerItem, asContainerItem, isContainer } from "../items/base/conta
 import { asDataItem, isDataItem } from "../items/base/data-item";
 import { Item, PinnedTo } from "../items/base/item";
 import { ItemFns } from "../items/base/item-polymorphism";
-import { TabularFns } from "../items/base/tabular-item";
+import { TabularFns, asTabularItem, bindingFingerprint, isTabularItem, tabularRow } from "../items/base/tabular-item";
 import { asTitledItem, isTitledItem } from "../items/base/titled-item";
 import { SortValue, compareSortValues, parseSortOrder, textSortValue } from "../items/base/sort-order";
 import { asImageItem, isImage } from "../items/image-item";
@@ -36,6 +36,25 @@ import { compareOrderings, newOrderingAtBeginning, newOrderingAtEnd, newOrdering
 import { EMPTY_UID, Uid } from "../util/uid";
 
 let items = new Map<Uid, Item>();
+// Each sorted view can choose a different cell on the same linked row. Track only the targets
+// used for its keys, including links still loading, and refresh once per batch of changed items.
+const sortTargets = new Map<Uid, Set<Uid>>();
+
+function sortLinkedContainers(changed: Set<Uid>, skip?: Uid): void {
+  const affected: Uid[] = [];
+  for (const [id, targets] of sortTargets) {
+    if (id == skip) { continue; }
+    const [smaller, larger] = changed.size < targets.size ? [changed, targets] : [targets, changed];
+    for (const target of smaller) {
+      if (larger.has(target)) { affected.push(id); break; }
+    }
+  }
+  for (const id of affected) {
+    if (isContainer(items.get(id) ?? null)) { itemState.sortChildren(id); }
+    else { sortTargets.delete(id); }
+  }
+}
+
 let sortPositionHold: { itemId: Uid, afterId: Uid | null } | null = null;
 let preserveUnsavedTextFields: (item: Item) => void = () => {};
 
@@ -109,6 +128,7 @@ function removeRelationshipSubtreeIfCurrent(
   }
 
   items.delete(id);
+  sortTargets.delete(id);
 }
 
 /**
@@ -202,12 +222,9 @@ function sortAttachmentsOnly(parentId: Uid): void {
   });
 }
 
-/**
- * Re-sort the container of a row whose attachments (its cells) changed, if it's sorted by a column. Unlike a change of
- * value (sortParentChildrenIfSorted), links to the row elsewhere aren't re-sorted: finding them means searching every
- * item, and this runs for every attachment added, moved or removed.
- */
+/** Refresh every view that sorts by an attachment of this row. */
 function sortRowContainerIfSortedByColumn(rowId: Uid): void {
+  sortLinkedContainers(new Set([rowId]));
   const row = items.get(rowId);
   if (row == null || row.relationshipToParent != RelationshipToParent.Child) { return; }
   const container = items.get(row.parentId);
@@ -217,23 +234,23 @@ function sortRowContainerIfSortedByColumn(rowId: Uid): void {
 }
 
 /** What item is sorted as: itself, or the target of a link. null for a link whose target isn't loaded. */
-function resolveForSort(item: Item | null): Item | null {
+function resolveForSort(item: Item | null, targets: Set<Uid>): Item | null {
   if (item == null || !isLink(item)) { return item; }
   const targetId = LinkFns.getLinkToId(asLinkItem(item));
-  return targetId == EMPTY_UID ? null : itemState.get(targetId) ?? null;
+  if (targetId == EMPTY_UID) { return null; }
+  targets.add(targetId);
+  return itemState.get(targetId) ?? null;
 }
 
-/**
- * The item in column col of a table row: the row's item for column 0, its attachment col - 1 after that, as a table
- * shows them. null where the cell is empty.
- */
-function sortCell(row: Item, col: number): Item | null {
+/** Resolve the placement against this view's bindings before sorting by the displayed content. */
+function sortCell(container: ContainerItem, placement: Item, row: Item, col: number, targets: Set<Uid>): Item | null {
   if (col == 0) { return row; }
   if (!isAttachmentsItem(row)) { return null; }
-  const attachmentIds = asAttachmentsItem(row).computed_attachments;
-  if (col > attachmentIds.length) { return null; }
-  const cell = resolveForSort(itemState.get(attachmentIds[col - 1]));
-  return cell == null || isPlaceholder(cell) ? null : cell;
+  const table = isTabularItem(container) ? asTabularItem(container) : null;
+  const cell = tabularRow(table, placement, asAttachmentsItem(row), undefined, col).cells[col];
+  if (cell?.kind != "attachment") { return null; }
+  const content = resolveForSort(itemState.get(cell.id), targets);
+  return isPlaceholder(content) ? null : content;
 }
 
 /**
@@ -270,6 +287,7 @@ export const itemState = {
    */
   clear: (): void => {
     items = new Map<Uid, Item>();
+    sortTargets.clear();
   },
 
   /** Every item loaded. */
@@ -324,6 +342,8 @@ export const itemState = {
     const answerId = answerIdOf(item);
     if (answerId != null) { removeRelationshipSubtreeIfCurrent(answerId, id, RelationshipToParent.Child); }
     items.delete(id);
+    sortTargets.delete(id);
+    sortLinkedContainers(new Set([id]));
     if (item.relationshipToParent == RelationshipToParent.Attachment) { sortRowContainerIfSortedByColumn(parentItem.id); }
   },
 
@@ -347,7 +367,9 @@ export const itemState = {
     }
     for (const id of deletedIds) {
       items.delete(id);
+      sortTargets.delete(id);
     }
+    sortLinkedContainers(deletedIds);
   },
 
   setItemFromServerObject: (itemObject: object, origin: string | null): void => {
@@ -367,6 +389,10 @@ export const itemState = {
     preserveUnsavedTextFields(newItem);
     items.set(newItem.id, newItem);
     applyWorkAnswer(newItem, itemObject, answerIdOf(existingItem), origin);
+    if (existingItem && isTabularItem(existingItem) && isTabularItem(newItem) &&
+      bindingFingerprint(asTabularItem(existingItem)) != bindingFingerprint(asTabularItem(newItem))) {
+      itemState.sortChildren(newItem.id);
+    }
     // A changed pin moves the item between the bands of a sorted list page.
     if (existingItem && existingItem.pinnedTo != newItem.pinnedTo &&
       newItem.relationshipToParent == RelationshipToParent.Child && items.get(newItem.parentId) != null) {
@@ -403,7 +429,10 @@ export const itemState = {
     return arrangeAlgorithm == ArrangeAlgorithm.Document || arrangeAlgorithm == ArrangeAlgorithm.SpatialStretch;
   },
 
+  sortLinkedContainers,
+
   sortChildren: (parentId: Uid): void => {
+    sortTargets.delete(parentId);
     const container = asContainerItem(itemState.get(parentId)!);
     if (itemState.childrenAreInOrderingOrder(parentId)) {
       container.computed_children.sort((a, b) => {
@@ -419,10 +448,11 @@ export const itemState = {
       const pinsApply = isPage(container) && asPageItem(container).arrangeAlgorithm == ArrangeAlgorithm.List;
       const bandRank = (item: Item): number =>
         !pinsApply || item.pinnedTo == null ? 1 : item.pinnedTo == PinnedTo.Top ? 0 : 2;
+      const targets = new Set<Uid>();
       const keys = new Map(container.computed_children.map(id => {
         const child = itemState.get(id)!;
-        const row = resolveForSort(child);
-        const cell = row == null ? null : sortCell(row, order.col);
+        const row = resolveForSort(child, targets);
+        const cell = row == null ? null : sortCell(container, child, row, order.col, targets);
         return [id, {
           band: bandRank(child),
           ordering: child.ordering,
@@ -434,6 +464,7 @@ export const itemState = {
           rowValue: order.col > 0 ? itemSortValue(row) : null,
         }];
       }));
+      if (targets.size > 0) { sortTargets.set(parentId, targets); }
       container.computed_children.sort((a, b) => {
         const aKey = keys.get(a)!;
         const bKey = keys.get(b)!;
@@ -497,22 +528,11 @@ export const itemState = {
       if (row != null) { itemState.sortParentChildrenIfSorted(row); }
     }
 
-    const sortIfSorted = (child: Item) => {
-      if (child.relationshipToParent != RelationshipToParent.Child) { return; }
-      const parentItem = itemState.get(child.parentId);
-      if (!parentItem || !isContainer(parentItem)) { return; }
-      const parentContainer = asContainerItem(parentItem);
-      if (isSortedOrder(parentContainer.orderChildrenBy)) {
-        itemState.sortChildren(parentContainer.id);
-      }
-    };
-
-    sortIfSorted(item);
-    if (isLink(item)) { return; }
-    for (const candidate of items.values()) {
-      if (isLink(candidate) && LinkFns.getLinkToId(asLinkItem(candidate)) == item.id) {
-        sortIfSorted(candidate);
-      }
+    sortLinkedContainers(new Set([item.id]));
+    if (item.relationshipToParent != RelationshipToParent.Child) { return; }
+    const parent = itemState.get(item.parentId);
+    if (parent && isContainer(parent) && isSortedOrder(asContainerItem(parent).orderChildrenBy)) {
+      itemState.sortChildren(parent.id);
     }
   },
 
@@ -586,7 +606,9 @@ export const itemState = {
     sortAttachmentsOnly(parentId);
   },
 
-  applyAttachmentItemsSnapshotFromServerObjects: (parentId: Uid, attachmentItemObjects: Array<object>, origin: string | null): void => {
+  applyAttachmentItemsSnapshotFromServerObjects: (
+    parentId: Uid, attachmentItemObjects: Array<object>, origin: string | null, batch?: Set<Uid>,
+  ): void => {
     if (!isAttachmentsItem(itemState.get(parentId)!)) {
       throw new Error(`Cannot attach ${attachmentItemObjects.length} items to parent '${parentId}' because it has type '${itemState.get(parentId)!.itemType}' which does not allow attachments.`);
     }
@@ -607,6 +629,10 @@ export const itemState = {
       existingAttachmentIds.delete(attachmentItem.id);
     }
 
+    const changed = batch ?? new Set<Uid>();
+    changed.add(parentId);
+    for (const id of existingAttachmentIds) { changed.add(id); }
+    for (const id of nextAttachmentIds) { changed.add(id); }
     parent.computed_attachments = nextAttachmentIds;
     // A load sorts the container of the rows once all their attachments are in, not once for each row.
     sortAttachmentsOnly(parentId);
@@ -614,6 +640,7 @@ export const itemState = {
     for (const removedAttachmentId of existingAttachmentIds) {
       removeRelationshipSubtreeIfCurrent(removedAttachmentId, parentId, RelationshipToParent.Attachment);
     }
+    if (!batch) { sortLinkedContainers(changed); }
   },
 
   applyContainerSnapshotFromServerObjects: (
@@ -628,6 +655,8 @@ export const itemState = {
 
     const parent = itemState.getAsContainerItem(parentId)!;
     const existingChildIds = new Set(parent.computed_children);
+    const changed = new Set(existingChildIds);
+    changed.add(parentId);
     const nextChildIds: Array<Uid> = [];
 
     for (const childItemObject of childItemObjects) {
@@ -641,24 +670,24 @@ export const itemState = {
       if (childItem.relationshipToParent != RelationshipToParent.Child) {
         throw new Error(`Unexpected relationship to parent ${childItem.relationshipToParent}`);
       }
+      changed.add(childItem.id);
       nextChildIds.push(childItem.id);
       existingChildIds.delete(childItem.id);
 
       if (isAttachmentsItem(childItem)) {
-        itemState.applyAttachmentItemsSnapshotFromServerObjects(childItem.id, attachmentItemsByParentId[childItem.id] ?? [], origin);
+        itemState.applyAttachmentItemsSnapshotFromServerObjects(childItem.id, attachmentItemsByParentId[childItem.id] ?? [], origin, changed);
         // Attachments of attachments (shown on the attachment cells of table rows). Only where the snapshot has them,
         // which may not be so for every source of one.
         for (const attachmentId of asAttachmentsItem(childItem).computed_attachments) {
           const nestedAttachmentObjects = attachmentItemsByParentId[attachmentId];
           if (nestedAttachmentObjects != null && isAttachmentsItem(itemState.get(attachmentId)!)) {
-            itemState.applyAttachmentItemsSnapshotFromServerObjects(attachmentId, nestedAttachmentObjects, origin);
+            itemState.applyAttachmentItemsSnapshotFromServerObjects(attachmentId, nestedAttachmentObjects, origin, changed);
           }
         }
       }
     }
 
     parent.computed_children = nextChildIds;
-    itemState.sortChildren(parentId);
 
     for (const removedChildId of existingChildIds) {
       const removedChild = itemState.get(removedChildId);
@@ -674,6 +703,7 @@ export const itemState = {
     }
 
     itemState.sortChildren(parentId);
+    sortLinkedContainers(changed, parentId);
 
     TabularFns.validateNumberOfVisibleColumnsMaybe(parentId);
   },

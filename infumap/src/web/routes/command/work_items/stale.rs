@@ -74,8 +74,17 @@ pub fn recipe_stamp(recipe: &Recipe) -> String {
 /// The fields of an item its text is made of. Position, size and dates are left out, so moving an input or resizing it
 /// leaves work items that read it as they were. A work item's answer is part of its text, unless `with_answer` is
 /// false: see container_fields.
-fn own_fields(db: &Db, item: &Item, with_answer: bool) -> Value {
+fn own_fields(db: &Db, placement: &Item, item: &Item, with_answer: bool) -> Value {
   let mut fields = item_fields(item);
+  // The link's name belongs to this view. The target's name belongs to its own parent.
+  if placement.id != item.id
+    && let Value::Object(map) = &mut fields
+  {
+    map.remove("field");
+    if let Some(name) = &placement.field {
+      map.insert("field".to_owned(), json!(name));
+    }
+  }
   if with_answer && item.item_type == ItemType::Work {
     let answer = work_answer(db, item).map(|answer| {
       let mut answer_fields = Vec::new();
@@ -90,12 +99,26 @@ fn own_fields(db: &Db, item: &Item, with_answer: bool) -> Value {
 }
 
 fn item_fields(item: &Item) -> Value {
-  const FIELDS: [&str; 10] =
-    ["itemType", "id", "title", "url", "urls", "mimeType", "fileSizeBytes", "text", "flags", "arrangeAlgorithm"];
+  const FIELDS: [&str; 11] = [
+    "itemType",
+    "id",
+    "field",
+    "title",
+    "url",
+    "urls",
+    "mimeType",
+    "fileSizeBytes",
+    "text",
+    "flags",
+    "arrangeAlgorithm",
+  ];
   let Ok(map) = item.to_api_json() else { return Value::Null };
   let mut fields =
     FIELDS.iter().filter_map(|key| Some((key.to_string(), map.get(*key)?.clone()))).collect::<Map<_, _>>();
   if let Some(columns) = &item.table_columns {
+    if columns.iter().any(|col| col.field.is_some()) {
+      fields.insert("bindings".to_owned(), json!(columns.iter().map(|col| &col.field).collect::<Vec<_>>()));
+    }
     fields.insert("columns".to_owned(), json!(columns.iter().map(|column| column.name.clone()).collect::<Vec<_>>()));
   }
   if item.item_type == ItemType::Rating {
@@ -136,15 +159,15 @@ fn container_fields(db: &Db, access: &Access, reader_id: &Uid, container: &Item,
       continue;
     }
     let Some(content) = access.content(db, child) else { continue };
-    out.push(own_fields(db, content, false));
-    let mut attachments = db.item.get_attachments(&child.id).unwrap_or_default();
+    out.push(own_fields(db, child, content, false));
+    let mut attachments = db.item.get_attachments(&content.id).unwrap_or_default();
     attachments.sort_by(|a, b| a.ordering.cmp(&b.ordering).then_with(|| a.id.cmp(&b.id)));
     for attachment in attachments {
       if &attachment.id == reader_id || !access.can_read(db, attachment) {
         continue;
       }
       if let Some(content) = access.content(db, attachment) {
-        out.push(own_fields(db, content, false));
+        out.push(own_fields(db, attachment, content, false));
       }
     }
     if is_container_item_type(content.item_type) && access.can_read_contents(db, content) {
@@ -158,7 +181,7 @@ fn container_fields(db: &Db, access: &Access, reader_id: &Uid, container: &Item,
 pub fn read_stamp(db: &Db, access: &Access, reader_id: &Uid, id: &Uid) -> Option<String> {
   let item = db.item.get(id).ok()?;
   let content = access.content(db, item)?;
-  let mut fields = vec![own_fields(db, content, true)];
+  let mut fields = vec![own_fields(db, item, content, true)];
   if is_container_item_type(content.item_type) {
     container_fields(db, access, reader_id, content, CONTAINER_DEPTH, &mut fields);
   }

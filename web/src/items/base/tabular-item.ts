@@ -19,7 +19,9 @@
 import { itemState } from "../../store/ItemState";
 import { panic } from "../../util/lang";
 import { Uid } from "../../util/uid";
-import { Item, ItemTypeMixin, ItemType} from "./item";
+import { Item, ItemTypeMixin, ItemType } from "./item";
+import type { AttachmentsItem } from "./attachments-item";
+import { resolveTableRow, RowAttachment, TableRow } from "./table-row";
 
 
 const ITEM_TYPES = [ItemType.Table, ItemType.Page];
@@ -58,6 +60,28 @@ export function bindingFingerprint(item: TabularMixin): string {
   return item.tableColumns.some(column => column.field != null)
     ? JSON.stringify(item.tableColumns.map(column => column.field ?? null))
     : "";
+}
+
+export function rowAttachments(holder: AttachmentsItem): RowAttachment[] {
+  return holder.computed_attachments.map(id => {
+    const item = itemState.get(id);
+    return { id, field: item?.field ?? null, placeholder: item?.itemType == ItemType.Placeholder };
+  });
+}
+
+/** Resolve the placement before following a cell's link or substituting a work answer.
+ * A saved sort can point beyond the configured columns. Extend only as far as the row could reach. */
+export function tabularRow(
+  table: TabularMixin | null,
+  row: Item,
+  holder: AttachmentsItem,
+  visibleColumns = table?.numberOfVisibleColumns ?? 0,
+  sortColumn = 0,
+): TableRow {
+  const bindings = table?.tableColumns.map(column => column.field ?? null) ?? [];
+  const minColumns = Math.min(sortColumn + 1, Math.max(1, bindings.length) + holder.computed_attachments.length);
+  while (bindings.length < minColumns) { bindings.push(null); }
+  return resolveTableRow(row.id, holder.id, bindings, visibleColumns, rowAttachments(holder));
 }
 
 export const TabularFns = {

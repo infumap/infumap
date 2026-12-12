@@ -60,7 +60,7 @@ Prefer the layouts the user already uses around the destination. Use document fo
 
 ### Tables
 
-A table displays each child as a row. Column 0 is the row item itself. Subsequent columns show its attachments in order. A page with the table layout works the same way.
+A table displays each child as a row. Column 0 is the row item itself. A page with the table layout works the same way. A column marked (field "Summary") shows the attachment named "Summary", even if the heading is different. A missing field leaves a blank. Other columns after 0 take unnamed attachments in order. A linked row shows the linked item's attachments. Use the column heading or number in calls.
 
 A read of the table by its link gives a line like this.
 

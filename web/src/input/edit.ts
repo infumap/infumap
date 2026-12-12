@@ -54,8 +54,7 @@ import { closestCaretPositionToClientPx, EditElementType, type EditPathInfo, edi
 import { asCompositeItem, CompositeFns, isComposite } from "../items/composite-item";
 import { itemState } from "../store/ItemState";
 import { asAttachmentsItem, isAttachmentsItem } from "../items/base/attachments-item";
-import { asTabularItem } from "../items/base/tabular-item";
-import { tabularRow } from "../layout/tabular";
+import { asTabularItem, tabularRow } from "../items/base/tabular-item";
 import { createNoteInTableCellAndEdit } from "./create";
 import { isTableView, VeFns, VisualElement, VisualElementFlags } from "../layout/visual-element";
 import { asTitledItem, isTitledItem } from "../items/base/titled-item";

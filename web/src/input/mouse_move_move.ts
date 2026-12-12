@@ -24,6 +24,7 @@ import type { Item } from "../items/base/item";
 import { ItemFns } from "../items/base/item-polymorphism";
 import { GroupFns } from "../items/base/group-item";
 import { PositionalItem, asPositionalItem, isPositionalItem } from "../items/base/positional-item";
+import { rowAttachments } from "../items/base/tabular-item";
 import { asXSizableItem, isXSizableItem } from "../items/base/x-sizeable-item";
 import { asYSizableItem, isYSizableItem } from "../items/base/y-sizeable-item";
 import { asCompositeItem, isComposite } from "../items/composite-item";
@@ -1337,7 +1338,7 @@ function moving_activeItemToPage(store: StoreContextModel, moveToVe: VisualEleme
       const oldActiveItemOrdering = treeActiveItem.ordering;
       const parent = asAttachmentsItem(itemState.get(treeActiveItem.parentId)!);
       const isLast = parent.computed_attachments[asAttachmentsItem(parent).computed_attachments.length - 1] == treeActiveItem.id;
-      MouseActionState.setMoveSourceAttachment({ parentId: parent.id, index: parent.computed_attachments.indexOf(treeActiveItem.id) });
+      MouseActionState.setMoveSourceAttachment({ parentId: parent.id, id: treeActiveItem.id, attachments: rowAttachments(parent) });
       if (!isLast && treeActiveItem.field == null) {
         const placeholderItem = PlaceholderFns.create(treeActiveItem.ownerId, parent.id, RelationshipToParent.Attachment, oldActiveItemOrdering);
         itemState.add(placeholderItem);

@@ -253,8 +253,8 @@ use backend::{ChatAdapter, ChatEndpoint, ChatReasoning, OPENROUTER_APP_TITLE, ch
 pub(crate) use backend::{chat_providers_from_config, validate_chat_backend_config};
 use configuration::TurnSettings;
 pub(super) use container_fragments::{
-  Access, document_body_markdown, document_note_markdown, item_label, item_link, item_markdown, page_export_markdown,
-  readable_children_in_display_order,
+  Access, document_body_markdown, document_note_markdown, item_label, item_link, item_markdown, mapped_row,
+  page_export_markdown, readable_children_in_display_order,
 };
 pub(super) use fields::{
   ColumnSpec, Fields, MAX_SIZE_BL, NoteStyle, Problem, ProblemCode, Report, STYLES, block_markdown, describe,
@@ -4708,14 +4708,15 @@ async fn execute_get_fragment_tool_call(
       None => tool_error_json("This item has no fields a change can set."),
     });
   }
-  let (content_id, item_heading, data_dir, source) = {
+  let (content_id, item_heading, data_dir, source, field) = {
     let db = db.lock().await;
     // A group is not an item; its id reads as its members.
     if db.item.get(&item_id).is_err() && container_fragments::group_members(&db, &access, &item_id).is_some() {
-      (item_id.clone(), None, db.item.data_dir().to_owned(), Source::Group)
+      (item_id.clone(), None, db.item.data_dir().to_owned(), Source::Group, None)
     } else {
       // A link reads as its target.
-      let Some(content) = db.item.get(&item_id).ok().and_then(|item| access.content(&db, item)) else {
+      let placement = db.item.get(&item_id).ok().filter(|item| access.can_read(&db, item));
+      let Some(content) = placement.and_then(|item| access.content(&db, item)) else {
         return Ok(unreadable_item_error(&db, &session.user_id, scope, &item_id));
       };
       // So does a work item whose answer is a composite or a table. One whose answer is a note or a rating is read
@@ -4738,7 +4739,13 @@ async fn execute_get_fragment_tool_call(
       };
       let item_heading =
         (!matches!(source, Source::Container)).then(|| container_fragments::item_heading(&db, &access, content));
-      (content.id.clone(), item_heading, db.item.data_dir().to_owned(), source)
+      (
+        content.id.clone(),
+        item_heading,
+        db.item.data_dir().to_owned(),
+        source,
+        placement.and_then(|item| item.field.clone()),
+      )
     }
   };
 
@@ -4810,6 +4817,10 @@ async fn execute_get_fragment_tool_call(
     }
     text
   };
+
+  if let Some(field) = field {
+    text.insert_str(0, &container_fragments::field_label(&field));
+  }
 
   // An item read on its own shows its attachments as its listing does, after the header, so a note holding a page is
   // seen to hold it.

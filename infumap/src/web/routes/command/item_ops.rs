@@ -932,6 +932,7 @@ impl UpdateFollowUp {
     // fragments also use the title and parent context; document fragments use
     // only their local text and kind.
     let title_inputs_changed = old_item.title != item.title
+      || old_item.field != item.field
       || old_item.item_type != item.item_type
       || old_item.parent_id != item.parent_id
       || old_item.relationship_to_parent != item.relationship_to_parent;

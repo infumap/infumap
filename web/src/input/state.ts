@@ -17,6 +17,7 @@
 */
 
 import { AttachmentsItem } from "../items/base/attachments-item";
+import type { RowAttachment } from "../items/base/table-row";
 import { PinnedTo } from "../items/base/item";
 import { CompositeItem } from "../items/composite-item";
 import { PlaceholderItem } from "../items/placeholder-item";
@@ -90,6 +91,12 @@ export interface MoveSourceSlots {
   listRows: Array<ListPageVisibleRow> | null,
   /** For a table or table page, the size of each row, in the order of ids. */
   tabularRows: Array<{ heightBl: number, indentBl: number }> | null,
+}
+
+interface MoveSourceAttachment {
+  parentId: string;
+  id: string;
+  attachments: RowAttachment[];
 }
 
 export interface TextDocumentMaterializeMoveState {
@@ -170,11 +177,8 @@ export interface MouseActionStateType {
 
   moveSourceSlots?: MoveSourceSlots | null,
 
-  /**
-   * When an attachment is dragged out of the item it is attached to: that item, and the attachment's index. In a table,
-   * its cell is outlined until the drop. Its place is kept by a placeholder (see newPlaceholderItem), or is the end.
-   */
-  moveSourceAttachment?: { parentId: string, index: number } | null,
+  /** Each view needs the original row to locate the dragged attachment after it leaves its holder. */
+  moveSourceAttachment?: MoveSourceAttachment | null,
 
   groupResizeItems?: Array<GroupResizeItem>,
 
@@ -685,11 +689,11 @@ export let MouseActionState = {
     mouseActionState.moveSourceSlots = moveSourceSlots;
   },
 
-  getMoveSourceAttachment: (): { parentId: string, index: number } | null => {
+  getMoveSourceAttachment: (): MoveSourceAttachment | null => {
     return mouseActionState?.moveSourceAttachment ?? null;
   },
 
-  setMoveSourceAttachment: (moveSourceAttachment: { parentId: string, index: number } | null): void => {
+  setMoveSourceAttachment: (moveSourceAttachment: MoveSourceAttachment | null): void => {
     if (mouseActionState == null) { return; }
     mouseActionState.moveSourceAttachment = moveSourceAttachment;
   },

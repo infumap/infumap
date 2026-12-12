@@ -1,8 +1,8 @@
 # Named attachments and records
 
-Design and implementation plan, revised 2026-12-12. Steps 1–3 are implemented. Storage supports
-optional names and bindings. Existing data remains positional. Creation through the UI and chat
-is still disabled.
+Design and implementation plan, revised 2026-12-12. Steps 1–4 are implemented. Tables and
+table pages read named attachments through optional column bindings. Existing unnamed data remains
+positional. Creation of names and bindings through the UI and chat is still disabled.
 
 **Build named attachments first.** Keep the current item, child and attachment relationships. A cell is
 a place in a table where an item appears. It needs no stored identity of its own. Defer records and
@@ -290,12 +290,18 @@ the two rollout decisions. Resolve each decision before implementing the affecte
    [Client items](web/src/items/base/item.ts) and [columns](web/src/items/base/tabular-item.ts)
    carry it through copy, sync and page ↔ table conversion. Moving an attachment to a child clears
    its name. Detach transfers the work item's field to its replacement.
-4. **Use the mapping in every read path.** Replace positional lookups in
-   [table layout](web/src/layout/arrange/table.ts), [table pages](web/src/layout/arrange/page_table.ts),
-   [client sorting](web/src/store/ItemState.ts), server sorting, fragments, search labels, exports and
-   work input rendering. Label individual attachments even when the row is read without its table.
-   **Outcome** — Two views with different column orders, their sorted order and the chat's description
-   agree. Opening any view performs no write.
+4. **Use the mapping in every read path.** Implemented 2026-12-12.
+   [Tables](web/src/layout/arrange/table.ts) and [table pages](web/src/layout/arrange/page_table.ts)
+   use the mapping for layout, wrapped heights, navigation and copying. [Client sorting](web/src/store/ItemState.ts)
+   and [server sorting, listings, search labels and Markdown](infumap/src/web/routes/command/chat/container_fragments.rs)
+   resolve attachments in each view before following cell links or displaying work answers. Chat
+   distinguishes the heading from the binding and labels fields outside their tables. Table Markdown
+   uses the visible columns. Full listings include hidden columns and list unmatched values separately.
+
+   **Saved recipes** — [Whole-column and table-children inputs](infumap/src/web/routes/command/work_items/inputs.rs)
+   now include readable values shown through linked rows. This can change the next result. Reading a
+   link grants no new access. Restricted runs fail if a selected input is inaccessible. Reading a view
+   never assigns names or changes attachment order.
 5. **Make fields visible and editable outside tables.** Build the attachments popup, toolbar entry,
    accessible overflow controls and filtered `▸N` view. Start with
    [attachments](web/src/layout/arrange/attachments.ts) and

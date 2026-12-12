@@ -23,7 +23,8 @@ import { itemCanEdit } from "../items/base/capabilities-item";
 import { ArrangeAlgorithm, PageFns, asPageItem, isPage, pageUsesEmbeddedInteractiveMode } from "../items/page-item";
 import { ImageFns, isImage } from "../items/image-item";
 import { TableFns, isTable } from "../items/table-item";
-import { asAttachmentsItem, isAttachmentsItem } from "../items/base/attachments-item";
+import { asTabularItem } from "../items/base/tabular-item";
+import { tabularAttachmentAt } from "../layout/tabular";
 import { RelationshipToParent } from "../layout/relationship-to-parent";
 import { arrangeNow, arrangeVirtual } from "../layout/arrange";
 import { InitiateLoadResult, initiateLoadChildItemsMaybe, initiateLoadItemMaybe } from "../layout/load";
@@ -1689,14 +1690,10 @@ function switchToTableRootVerticalNeighborMaybe(
   if (!tableVe || !isTableView(tableVe)) { return false; }
 
   const rows = TableFns.tableVisibleRows(store, tableVe);
-  const attachmentColPos = currentVe.col - 1;
+  const table = asTabularItem(tableVe.displayItem);
   const delta = direction == FindDirection.Up ? -1 : 1;
   for (let rowIdx = currentVe.row + delta; rowIdx >= 0 && rowIdx < rows.length; rowIdx += delta) {
-    const childItem = rows[rowIdx].item;
-    if (!childItem || !isAttachmentsItem(childItem)) { continue; }
-    const attachments = asAttachmentsItem(childItem).computed_attachments;
-    if (attachmentColPos >= attachments.length) { continue; }
-    const attachmentItem = itemState.get(attachments[attachmentColPos]);
+    const attachmentItem = tabularAttachmentAt(table, rows[rowIdx], currentVe.col);
     if (!attachmentItem) { continue; }
     const { displayItem, linkItemMaybe } = getVePropertiesForItem(store, attachmentItem);
     // Only a page can become the root, so skip past other attachments rather than stopping at them.
@@ -2067,18 +2064,11 @@ function handleVirtualizedTableVerticalNavigationMaybe(
     targetPath = rows[targetRow].path;
   } else {
     if (focusVe.col == null || focusVe.col < 1) { return false; }
-    const attachmentColPos = focusVe.col - 1;
+    const table = asTabularItem(tableVe.displayItem);
 
     for (let rowIdx = focusVe.row + delta; rowIdx >= 0 && rowIdx < rows.length; rowIdx += delta) {
-      const childItem = rows[rowIdx].item;
-      if (!childItem || !isAttachmentsItem(childItem)) { continue; }
-
-      const attachments = asAttachmentsItem(childItem).computed_attachments;
-      if (attachmentColPos >= attachments.length) { continue; }
-
       const rowTargetPath = rows[rowIdx].path;
-
-      const attachmentItem = itemState.get(attachments[attachmentColPos]);
+      const attachmentItem = tabularAttachmentAt(table, rows[rowIdx], focusVe.col);
       if (!attachmentItem) { continue; }
 
       const { displayItem, linkItemMaybe } = getVePropertiesForItem(store, attachmentItem);

@@ -724,7 +724,10 @@ fn waits_on_pending_input(db: &Db, id: &Uid) -> bool {
   let Ok(work_item) = db.item.get(id) else { return false };
   let Ok(access) = RunAccess::pending(db, work_item) else { return false };
   let Ok((_, resolved)) = run_inputs(db, &access.view(), work_item) else { return false };
-  resolved.iter().flat_map(|reference| reference.items.iter()).any(|input| db.item.get(&input.id).is_ok_and(is_pending))
+  resolved
+    .iter()
+    .flat_map(|reference| reference.items.iter())
+    .any(|input| db.item.get(&input.id).ok().and_then(|item| access.view().content(db, item)).is_some_and(is_pending))
 }
 
 /// Everything a run takes from the item store, read in one go.
