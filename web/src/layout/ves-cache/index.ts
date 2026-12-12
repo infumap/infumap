@@ -110,6 +110,10 @@ export let VesCache = {
       scene.addSceneWatchContainerUid(vesCacheState.currentSceneOutputs, uid, origin);
     },
 
+    removeContainerUid: (uid: Uid, origin: string | null): void => {
+      scene.removeSceneWatchContainerUid(vesCacheState.currentSceneOutputs, uid, origin);
+    },
+
     getContainerUidsByOrigin: (): Map<string | null, Set<Uid>> => {
       return vesCacheState.currentSceneOutputs.watchContainerUidsByOrigin;
     },

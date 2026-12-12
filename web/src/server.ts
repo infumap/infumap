@@ -24,7 +24,7 @@ import {
   NetworkFailureReason, NetworkProblemReport, NetworkRequestInfo, NetworkRequestKind, SessionEnded, networkProblemKey,
 } from "./store/StoreProvider_General";
 import type { QueryChatActivityModelRound } from "./store/StoreProvider_PerItem";
-import type { WorkAnswer, WorkModel } from "./items/work-item";
+import { answerHolderMaybe, type WorkAnswer, type WorkModel } from "./items/work-item";
 import { EMPTY_UID, SOLO_ITEM_HOLDER_PAGE_UID, UMBRELLA_PAGE_UID, Uid } from "./util/uid";
 import { StoreContextModel } from "./store/StoreProvider";
 import { VesCache } from "./layout/ves-cache";
@@ -41,7 +41,7 @@ import {
 import { RelationshipToParent } from "./layout/relationship-to-parent";
 import { VeFns, Veid } from "./layout/visual-element";
 import { navigateToLocalRoot, returnToPreviousPageMaybe, switchToItem, switchToPage } from "./layout/navigation";
-import { childrenLoadedBySync, initiateLoadChildItemsMaybe } from "./layout/load";
+import { childrenLoadedBySync, forgetContainerLoad, initiateLoadChildItemsMaybe } from "./layout/load";
 
 interface NetworkRequestTracker {
   setInProgressNetworkRequests: (requests: NetworkRequestInfo[]) => void,
@@ -593,6 +593,11 @@ export interface SyncContainerUpdate {
   attachmentUpserts?: { [id: string]: Array<object> },
   attachmentDeletes?: { [id: string]: Array<Uid> },
   snapshot?: SyncContainerSnapshot,
+}
+
+interface SyncContainersResponse {
+  updates: Array<SyncContainerUpdate>,
+  unavailable?: Array<Uid>,
 }
 
 interface ContainerSyncAckEntry {
@@ -1292,6 +1297,13 @@ export function clearLocalSyncState(): void {
   containersToResnapshot.clear();
 }
 
+function forgetLocalContainer(id: Uid): void {
+  VesCache.watch.removeContainerUid(id, null);
+  localContainerSyncVersions.delete(id);
+  containersToResnapshot.delete(id);
+  forgetContainerLoad(id);
+}
+
 function applySyncAck(syncAck: ContainerSyncAck | null | undefined): void {
   if (!syncAck) {
     return;
@@ -1304,12 +1316,7 @@ function applySyncAck(syncAck: ContainerSyncAck | null | undefined): void {
   requestContainerSyncSoon();
 }
 
-function maybeTrackFetchedContainerSyncVersion(requestId: string, response: any, mode: string): void {
-  if (mode !== GET_ITEMS_MODE__CHILDREN_AND_THEIR_ATTACHMENTS_ONLY &&
-    mode !== GET_ITEMS_MODE__ITEM_ATTACHMENTS_CHILDREN_AND_THEIR_ATTACHMENTS) {
-    return;
-  }
-  const containerId = (response.item?.id ?? requestId) as Uid;
+export function recordLoadedContainerVersion(containerId: Uid, response: ItemsAndTheirAttachments): void {
   setLocalContainerSyncVersion(
     containerId, response.syncEpoch ?? null, response.syncVersion ?? null, isQueriesContainer(containerId));
 }
@@ -1320,8 +1327,10 @@ function normalizeFetchedItemsResponse(
   response: any,
   trackSyncVersion: boolean = true,
 ): ItemsAndTheirAttachments {
-  if (trackSyncVersion) {
-    maybeTrackFetchedContainerSyncVersion(requestId, response, mode);
+  // Children-only loads record their version when applied. A response for a
+  // removed answer can arrive after sync has already dropped its subscription.
+  if (trackSyncVersion && mode === GET_ITEMS_MODE__ITEM_ATTACHMENTS_CHILDREN_AND_THEIR_ATTACHMENTS) {
+    recordLoadedContainerVersion(response.item?.id ?? requestId, response);
   }
 
   // Server side, itemId is optional and the root page does not have this set (== null in the response).
@@ -1395,6 +1404,7 @@ function applyContainerSyncDelta(update: SyncContainerUpdate): boolean {
  */
 function moveOntoReplacedAnswers(store: StoreContextModel, replaced: Array<ReplacedAnswer>): void {
   if (replaced.length == 0) { return; }
+  for (const { oldAnswerId } of replaced) { forgetLocalContainer(oldAnswerId); }
   const moved = (veid: Veid): Veid => {
     // A detached work item's answer may be shown through a link ({answer, link}): the replacement is then {work item,
     // link}.
@@ -1828,9 +1838,8 @@ export const server = {
 
   syncContainers: async (
     subscriptions: Array<SyncContainerSubscription>,
-  ): Promise<Array<SyncContainerUpdate>> => {
-    return constructCommandPromise(null, COMMAND_SYNC_CONTAINERS, { subscriptions }, null)
-      .then((response: { updates?: Array<SyncContainerUpdate> }) => response.updates ?? []);
+  ): Promise<SyncContainersResponse> => {
+    return constructCommandPromise(null, COMMAND_SYNC_CONTAINERS, { subscriptions }, null);
   }
 }
 
@@ -2217,29 +2226,36 @@ async function reconcileFailedItems(store: StoreContextModel): Promise<boolean> 
     }
   });
 
-  if (goneIds.size > 0) {
-    if (currentPageWithin(store, goneIds)) {
-      // Clear, unlike other navigation: earlier entries may be inside the deleted subtree too.
-      void navigateToLocalRoot(store, "clear");
-    }
-    if (currentPageWithin(store, goneIds)) {
-      // The home page is being loaded. Remove them once it is shown.
-      goneIds.forEach(id => itemsToReconcile.add(id));
-    } else {
-      if (veidWithin(store.history.currentPopupSpecVeid(), goneIds)) {
-        store.history.popAllPopups();
-      }
-      goneIds.forEach(removeReconciledItem);
-      const focusPath = store.history.getFocusPathMaybe();
-      if (focusPath != null && itemState.get(VeFns.veidFromPath(focusPath).itemId) == null) {
-        store.history.setFocus(store.history.currentPagePath()!);
-      }
-    }
-  }
-
+  moveOntoReplacedAnswers(store, takeReplacedAnswers());
+  if (goneIds.size > 0) { removeUnavailableItems(store, goneIds); }
   requestArrange(store, "reconcile-failed-mutations");
   store.touchToolbar();
   return true;
+}
+
+function removeUnavailableItems(store: StoreContextModel, goneIds: Set<Uid>): void {
+  if (currentPageWithin(store, goneIds)) {
+    // Earlier history entries may be inside the same subtree.
+    void navigateToLocalRoot(store, "clear");
+  }
+  if (currentPageWithin(store, goneIds)) {
+    // Keep the current view intact until the home page has loaded.
+    goneIds.forEach(id => itemsToReconcile.add(id));
+    return;
+  }
+  if (veidWithin(store.history.currentPopupSpecVeid(), goneIds)) {
+    store.history.popAllPopups();
+  }
+  const selected = store.overlay.selectedVeids.get();
+  const remaining = selected.filter(veid => !veidWithin(veid, goneIds));
+  if (remaining.length != selected.length) { store.overlay.selectedVeids.set(remaining); }
+  goneIds.forEach(removeReconciledItem);
+  goneIds.forEach(forgetLocalContainer);
+  const focusPath = store.history.getFocusPathMaybe();
+  const pagePath = store.history.currentPagePath();
+  if (focusPath != null && pagePath != null && itemState.get(VeFns.veidFromPath(focusPath).itemId) == null) {
+    store.history.setFocus(pagePath);
+  }
 }
 
 function reconcileItem(id: Uid, fetched: ItemsAndTheirAttachments): void {
@@ -2385,7 +2401,7 @@ async function performContainerSync(store: StoreContextModel): Promise<void> {
       return;
     }
 
-    const updates = await server.syncContainers(subscriptions);
+    const { updates, unavailable = [] } = await server.syncContainers(subscriptions);
     if (containerSyncPausedForTextEdit(store)) {
       return;
     }
@@ -2410,8 +2426,31 @@ async function performContainerSync(store: StoreContextModel): Promise<void> {
         didChange = true;
       }
     }
-    if (didChange) { notifyItemsChanged(); }
+    // Apply the parent update first. It can carry a replacement answer and move the
+    // selection off the missing one, or convert a container into an ordinary item.
     moveOntoReplacedAnswers(store, takeReplacedAnswers());
+    if (unavailable.length > 0) {
+      const goneIds = new Set<Uid>();
+      for (const id of unavailable) {
+        const item = itemState.get(id);
+        if (item?.clientOnly || item?.origin != null) { continue; }
+        if (item != null && !isContainer(item)) {
+          forgetLocalContainer(id);
+          continue;
+        }
+        // An answer shown through a link may be watched without the page holding its
+        // work item. Fetch that item too so its run status and answer are refreshed.
+        const holder = answerHolderMaybe(item);
+        if (holder != null) { itemsToReconcile.add(holder.id); }
+        goneIds.add(id);
+      }
+      if (goneIds.size > 0) {
+        removeUnavailableItems(store, goneIds);
+        shouldArrange = true;
+        didChange = true;
+      }
+    }
+    if (didChange) { notifyItemsChanged(); }
 
     // A sync deletion can remove the currently focused item, including the selected panel of a list page.
     const focusPath = store.history.getFocusPathMaybe();

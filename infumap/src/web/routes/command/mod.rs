@@ -531,14 +531,26 @@ fn item_auth_common(db: &MutexGuard<'_, Db>, item_id: &Uid, item_parent: &Item) 
   }
 }
 
-fn get_item_authorized<'a>(
+fn sync_container<'a>(
   db: &'a MutexGuard<'_, Db>,
   id: &Uid,
   session_user_id_maybe: &Option<String>,
-) -> InfuResult<&'a Item> {
-  let item = db.item.get(&id)?;
-  authorize_item(db, item, session_user_id_maybe, 0).map_err(|_| format!("Not authorized to access item '{}'.", id))?;
-  Ok(item)
+) -> Option<&'a Item> {
+  let item = db.item.get(id).ok()?;
+  if !holds_children_item_type(item.item_type) {
+    return None;
+  }
+  authorize_item(db, item, session_user_id_maybe, 0).ok()?;
+  // A private page can still be listed on a public parent. Check access as for
+  // a child before serving either a snapshot or a cached delta.
+  if session_user_id_maybe.as_ref() != Some(&item.owner_id) {
+    if is_composite_item(item) {
+      authorize_item(db, item, session_user_id_maybe, 1).ok()?;
+    } else {
+      item_auth_common(db, id, item).ok()?;
+    }
+  }
+  Some(item)
 }
 
 fn get_children_authorized<'a>(
@@ -628,6 +640,8 @@ pub struct SyncContainerUpdate {
 #[derive(Deserialize, Serialize)]
 pub struct SyncContainersResponse {
   pub updates: Vec<SyncContainerUpdate>,
+  #[serde(default, skip_serializing_if = "Vec::is_empty")]
+  pub unavailable: Vec<Uid>,
 }
 
 fn item_to_api_json_map(item: &Item) -> InfuResult<serde_json::Map<String, serde_json::Value>> {
@@ -1161,6 +1175,7 @@ async fn handle_sync_containers(
   }
 
   let mut updates = Vec::new();
+  let mut unavailable = Vec::new();
   let mut search_status_view_for_session = None;
   if let Some(session) = session_maybe {
     if !virtual_search_status_subscriptions.is_empty() {
@@ -1190,11 +1205,13 @@ async fn handle_sync_containers(
   let db = &mut db.lock().await;
 
   for subscription in db_subscriptions {
-    let item = get_item_authorized(db, &subscription.id, &session_user_id_maybe)?.clone();
-    // A work item is synced as a container of its answer.
-    if !holds_children_item_type(item.item_type) {
-      return Err(format!("Item '{}' is not a container and cannot be synced.", subscription.id).into());
-    }
+    // A rerun can delete a subscribed answer. Its parent's update is in this same batch
+    // and is what tells the client to stop displaying it. Don't reveal whether a missing
+    // subscription was deleted or is outside the caller's access.
+    let Some(item) = sync_container(db, &subscription.id, &session_user_id_maybe).cloned() else {
+      unavailable.push(subscription.id);
+      continue;
+    };
 
     let search_status_view_for_subscription = if let Some(session_user_id) = &session_user_id_maybe {
       match db.user.get(session_user_id) {
@@ -1317,7 +1334,7 @@ async fn handle_sync_containers(
     }
   }
 
-  Ok(Some(serde_json::to_string(&SyncContainersResponse { updates })?))
+  Ok(Some(serde_json::to_string(&SyncContainersResponse { updates, unavailable })?))
 }
 
 fn virtual_search_status_sync_update(

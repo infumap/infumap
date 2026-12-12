@@ -4,12 +4,6 @@
 - Large containers: load items progressively so containers with many items remain responsive without fetching
   and rendering all their contents at once.
 
-- Container sync with a deleted container: `handle_sync_containers` fails the whole request if any subscribed
-  container no longer exists or can't be accessed. So a client showing a page that was deleted elsewhere (e.g. its
-  trash was emptied on another device) gets no sync updates for any container until it navigates away. Report such
-  containers per subscription instead, and have the client remove them and leave any view of them, as reconciling a
-  failed mutation does ([mod.rs](infumap/src/web/routes/command/mod.rs), [server.ts](web/src/server.ts)).
-
 - Log-file locking: `KVStore` has no mechanism to prevent multiple processes opening the same log. Add exclusive
   locking so a second server or a local CLI command can't write concurrently to the same store
   ([kv_store.rs](infusdk/src/db/kv_store.rs); the server shutdown requirement is documented in [cli.md](docs/cli.md)).

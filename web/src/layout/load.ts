@@ -21,6 +21,7 @@ import {
   GET_ITEMS_MODE__ITEM_AND_ATTACHMENTS_ONLY,
   hasPendingLocalMutations,
   networkFailureReason,
+  recordLoadedContainerVersion,
   remote,
   server,
 } from "../server";
@@ -172,6 +173,19 @@ export function childrenLoadedBySync(containerId: Uid): void {
   setChildLoadSettledCount(c => c + 1);
 }
 
+/** A removed container must neither retry its old load nor count as loaded if it reappears. */
+export function forgetContainerLoad(id: Uid): void {
+  delete childrenLoadInitiatedOrComplete[id];
+  delete childLoadFailures[id];
+  window.clearTimeout(childLoadRetryTimeout[id]);
+  delete childLoadRetryTimeout[id];
+  window.clearTimeout(childLoadDeferredRetryTimeout[id]);
+  delete childLoadDeferredRetryTimeout[id];
+  delete itemLoadInitiatedOrComplete[id];
+  delete childLoadInFlight[id];
+  delete itemLoadInFlight[id];
+}
+
 /**
  * A failed load is retried by the arrange after the delay, so only containers that are still visible are retried.
  * Until then, initiateLoadChildItemsMaybe does nothing for it.
@@ -227,9 +241,9 @@ export const initiateLoadChildItemsMaybe = (store: StoreContextModel, containerV
     ? server.fetchItems(`${containerVeid.itemId}`, GET_ITEMS_MODE__CHILDREN_AND_THEIR_ATTACHMENTS_ONLY)
     : remote.fetchItems(origin, `${containerVeid.itemId}`, GET_ITEMS_MODE__CHILDREN_AND_THEIR_ATTACHMENTS_ONLY);
 
-  const loadPromise = fetchPromise
+  const loadPromise: Promise<void> = fetchPromise
     .then(result => {
-      if (!childrenLoadInitiatedOrComplete[containerVeid.itemId]) { return; };
+      if (childLoadInFlight[containerVeid.itemId] !== loadPromise) { return; }
 
       if (result != null) {
         if (shouldDeferAuthoritativeChildLoad(store)) {
@@ -239,6 +253,7 @@ export const initiateLoadChildItemsMaybe = (store: StoreContextModel, containerV
         }
         try {
           itemState.applyContainerSnapshotFromServerObjects(containerVeid.itemId, result.children, result.attachments, origin);
+          if (origin == null) { recordLoadedContainerVersion(containerVeid.itemId, result); }
         } catch (e: any) {
           throw new Error(`itemState.applyContainerSnapshotFromServerObjects failed: ${e}`);
         }
@@ -253,12 +268,12 @@ export const initiateLoadChildItemsMaybe = (store: StoreContextModel, containerV
       }
     })
     .catch((e: any) => {
-      if (childrenLoadInitiatedOrComplete[containerVeid.itemId]) {
-        recordChildLoadFailure(store, containerVeid.itemId, networkFailureReason(e));
-      }
+      if (childLoadInFlight[containerVeid.itemId] !== loadPromise) { return; }
+      recordChildLoadFailure(store, containerVeid.itemId, networkFailureReason(e));
       console.error(`Error occurred fetching items for '${containerVeid.itemId}': ${e.message}.`);
     })
     .finally(() => {
+      if (childLoadInFlight[containerVeid.itemId] !== loadPromise) { return; }
       delete childLoadInFlight[containerVeid.itemId];
       setChildLoadSettledCount(c => c + 1);
     });
@@ -289,9 +304,9 @@ export const initiateLoadItemMaybe = (store: StoreContextModel, id: string, cont
   if (itemState.get(id) != null) { return Promise.resolve(InitiateLoadResult.InitiatedOrComplete); }
   itemLoadInitiatedOrComplete[id] = true;
 
-  const loadPromise = server.fetchItems(id, GET_ITEMS_MODE__ITEM_AND_ATTACHMENTS_ONLY)
+  const loadPromise: Promise<InitiateLoadResult> = server.fetchItems(id, GET_ITEMS_MODE__ITEM_AND_ATTACHMENTS_ONLY)
     .then(result => {
-      if (!itemLoadInitiatedOrComplete[id]) { return InitiateLoadResult.Failed; };
+      if (itemLoadInFlight[id] !== loadPromise) { return InitiateLoadResult.Failed; }
 
       if (result != null && result.groupId != null) {
         // A group is not an item: the server sent its page. Groups change as members move, so this is not cached.
@@ -325,7 +340,7 @@ export const initiateLoadItemMaybe = (store: StoreContextModel, id: string, cont
       return InitiateLoadResult.Failed;
     })
     .finally(() => {
-      delete itemLoadInFlight[id];
+      if (itemLoadInFlight[id] === loadPromise) { delete itemLoadInFlight[id]; }
     });
 
   itemLoadInFlight[id] = loadPromise;
