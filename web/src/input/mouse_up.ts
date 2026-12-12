@@ -59,7 +59,8 @@ import { itemState, wouldCreateRelationshipCycle } from "../store/ItemState";
 import { panic } from "../util/lang";
 import { isUid } from "../util/uid";
 import { HitInfoFns } from "./hit";
-import { isWork } from "../items/work-item";
+import { asWorkItem, isWork } from "../items/work-item";
+import { detachAllOfRecipe, detachRecipeFromInstances } from "../items/work-actions";
 import { answerVeMaybe, offerDetach } from "./answer_detach";
 import { mouseAction_moving } from "./mouse_move_move";
 import { openWorkItemEditor } from "../components/toolbar/workItemPopupSize";
@@ -1885,6 +1886,89 @@ function offerDetachForDropMaybe(store: StoreContextModel): boolean {
 }
 
 /**
+ * Recipes that work items use, dropped into the trash (moved there, not copied or attached to something in it): the
+ * server allows it, and leaves those work items using a recipe they can't reach, so they fail when run. The drop
+ * waits, held where it was let go, while what to do about them first is offered. Detaching is done before the drop,
+ * while the recipes can still be read, then the drop is made again as for the Detach offer above. Declined, the
+ * recipes go back, as for a drop nowhere.
+ */
+function offerRecipeTrashForDropMaybe(store: StoreContextModel): boolean {
+  const user = store.user.getUserMaybe();
+  if (user == null) { return false; }
+  if (MouseActionState.readMoveOverAttachHitbox() != null || MouseActionState.readMoveOverAttachComposite() != null) {
+    return false;
+  }
+  if (MouseActionState.readMoveOverContainer()?.displayItem.id != user.trashPageId) { return false; }
+  // What's moved, as it was before the drag: a copy has none, and a link moved is not what it links to.
+  const recipes = (MouseActionState.getMoveRollback() ?? [])
+    .filter(entry => entry.parentId != user.trashPageId)
+    .map(entry => itemState.get(entry.id))
+    .filter((item): item is Item => item != null && isWork(item))
+    .map(item => asWorkItem(item))
+    .filter(work => work.workRecipe && work.workRecipeInstances > 0);
+  if (recipes.length == 0) { return false; }
+
+  const held = MouseActionState.get();
+  const dropClientPx = CursorEventState.getLatestClientPx();
+  MouseActionState.set(null);
+  const resume = () => {
+    MouseActionState.set(held);
+    CursorEventState.setFromClientPx(dropClientPx.x, dropClientPx.y);
+  };
+  const putBack = (reason: string) => {
+    resume();
+    rollbackInvalidMove(store);
+    MouseActionState.set(null);
+    arrangeNow(store, reason);
+  };
+  const drop = () => {
+    resume();
+    const desktopPx = CursorEventState.getLatestDesktopPx(store);
+    mouseAction_moving(vectorSubtract(desktopPx, MouseActionState.getStartPx()!), desktopPx, store);
+    const activeVe = MouseActionState.getActiveVisualElement();
+    if (activeVe == null) { putBack("mouse-up-recipe-trash-drop-lost"); return; }
+    // The counts drawn are only updated when the recipes are sent again, which may not have happened yet.
+    recipeTrashOffered = true;
+    try {
+      mouseUpHandler_moving_groupAware(store, asPositionalItem(VeFns.treeItem(activeVe)));
+    } finally {
+      recipeTrashOffered = false;
+    }
+    MouseActionState.set(null);
+  };
+
+  let settled = false;
+  const settle = (): boolean => {
+    if (settled) { return false; }
+    settled = true;
+    store.overlay.recipeTrashOfferInfo.set(null);
+    return true;
+  };
+  store.overlay.recipeTrashOfferInfo.set({
+    recipeIds: recipes.map(recipe => recipe.id),
+    instanceCount: recipes.reduce((sum, recipe) => sum + recipe.workRecipeInstances, 0),
+    atClientPx: dropClientPx,
+    choose: (choice) => {
+      if (!settle()) { return; }
+      void (async () => {
+        for (const recipe of recipes) {
+          // Detach all leaves those with no answer using the recipe: they're given a copy of it, as for Detach recipe.
+          const done = (choice != "detach-all" || await detachAllOfRecipe(store, recipe.id)) &&
+            (choice == "trash" || await detachRecipeFromInstances(store, recipe.id));
+          if (!done) { putBack("mouse-up-recipe-trash-detach-failed"); return; }
+        }
+        drop();
+      })();
+    },
+    cancel: () => { if (settle()) { putBack("mouse-up-recipe-trash-declined"); } },
+  });
+  return true;
+}
+
+/** Set while a drop the recipe trash offer held is made again, so it isn't offered twice. */
+let recipeTrashOffered = false;
+
+/**
  * The items a drag onto the chat panel attaches: the dragged item, or the selection dragged with it. A link created by
  * the drag attaches what it links to. Null for a copy, whose items the server does not have.
  */
@@ -1920,6 +2004,7 @@ function mouseUpHandler_moving_groupAware(store: StoreContextModel, activeItem: 
   }
 
   if (offerDetachForDropMaybe(store)) { return; }
+  if (!recipeTrashOffered && offerRecipeTrashForDropMaybe(store)) { return; }
 
   const dropRejectionMessage = currentDropTargetRejectionMessage(store);
   if (dropRejectionMessage != null) {

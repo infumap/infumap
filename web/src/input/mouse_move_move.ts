@@ -174,7 +174,7 @@ function prepareShiftDragClone(cloned: Item, source: Item): void {
   cloned.groupId = null;
   // Where the clone is dropped decides whether it is pinned.
   cloned.pinnedTo = null;
-  if (isWork(cloned) && isWork(source)) { makeWorkItemCopy(asWorkItem(cloned), asWorkItem(source)); }
+  if (isWork(cloned)) { makeWorkItemCopy(asWorkItem(cloned)); }
 }
 
 /**
@@ -252,7 +252,7 @@ function copyContentsForShiftDrag(source: Item, cloned: Item): Array<string> {
       copy.pinnedTo = null;
       copy.creationDate = now;
       copy.lastModifiedDate = now;
-      if (isWork(copy) && isWork(sourceItem)) { makeWorkItemCopy(asWorkItem(copy), asWorkItem(sourceItem)); }
+      if (isWork(copy)) { makeWorkItemCopy(asWorkItem(copy)); }
       itemState.add(copy);
       ids.push(copy.id);
       copyInto(sourceItem, copy);

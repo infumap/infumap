@@ -526,6 +526,39 @@ async fn running_stale_under_a_container_queues_only_the_stale_ones() {
 }
 
 #[tokio::test]
+async fn running_a_recipe_queues_its_work_items_outside_the_trash() {
+  let (f, (base, unrun, through, failed, done, trashed)) = fixture("", answer(json!({ "text": "x" })), async |t| {
+    let home = t.home_id.clone();
+    let trash = t.trash_id.clone();
+    let base = WorkFields { recipe: true, ..recipe("Say.", WorkAnswerType::Note, vec![]) };
+    let base = work(t, &home, RelationshipToParent::Child, base).await;
+    let inherits = || WorkFields { archetype_id: Some(base.clone()), ..WorkFields::default() };
+    let derived = work(t, &home, RelationshipToParent::Child, WorkFields { recipe: true, ..inherits() }).await;
+    let unrun = work(t, &home, RelationshipToParent::Child, inherits()).await;
+    let through =
+      work(t, &home, RelationshipToParent::Child, WorkFields { archetype_id: Some(derived), ..WorkFields::default() })
+        .await;
+    let failed = work(t, &home, RelationshipToParent::Child, with_run(inherits(), WorkStatus::Failed)).await;
+    let done = work(t, &home, RelationshipToParent::Child, with_run(inherits(), WorkStatus::Done)).await;
+    let trashed = work(t, &trash, RelationshipToParent::Child, inherits()).await;
+    (base, unrun, through, failed, done, trashed)
+  })
+  .await;
+  assert_eq!(f.run(json!({ "recipeId": base, "failed": true })).await, 1);
+  assert_eq!(f.work_run(&failed).await.status, WorkStatus::Queued);
+  assert_eq!(f.run(json!({ "recipeId": base })).await, 2);
+  assert_eq!(f.work_run(&unrun).await.status, WorkStatus::Queued);
+  assert_eq!(f.work_run(&through).await.status, WorkStatus::Queued);
+  assert_eq!(f.work_run(&done).await.status, WorkStatus::Done);
+  assert!(f.db.lock().await.item.get(&trashed).unwrap().work.as_ref().unwrap().run.is_none());
+
+  for request in [json!({ "recipeId": unrun }), json!({ "recipeId": base, "stale": true, "failed": true })] {
+    let json = request.to_string();
+    assert!(handle_run_work_items(&f.db, &f.runner, &json, &session(&f.user_id)).await.is_err());
+  }
+}
+
+#[tokio::test]
 async fn deleting_a_work_item_removes_its_last_run_log() {
   let (f, id) = fixture("", answer(json!({ "text": "x" })), async |t| {
     let home = t.home_id.clone();

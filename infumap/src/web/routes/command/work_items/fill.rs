@@ -496,7 +496,12 @@ pub(in crate::web::routes::command) async fn make_instances(
     let (recipe, target) = resolve_apply(db, user_id, recipe_id, to)?;
     plan(db, user_id, &applying(recipe), &target)?
   };
-  write(db, user_id, plan).await
+  let made = write(db, user_id, plan).await?;
+  // The recipe is drawn with how many work items use it.
+  if !made.ids.is_empty() {
+    super::bulk::resend(db, user_id, recipe_id)?;
+  }
+  Ok(made)
 }
 
 /// Fills like a work item: a copy of it in each empty place beside it. Nothing is queued.
@@ -505,11 +510,15 @@ pub(in crate::web::routes::command) async fn fill_like(
   user_id: &Uid,
   source_id: &Uid,
 ) -> InfuResult<Made> {
-  let plan = {
+  let (plan, recipe_id) = {
     let (making, target) = resolve_fill(db, user_id, source_id)?;
-    plan(db, user_id, &making, &target)?
+    (plan(db, user_id, &making, &target)?, making.definition.archetype_id.clone())
   };
-  write(db, user_id, plan).await
+  let made = write(db, user_id, plan).await?;
+  if let Some(recipe_id) = recipe_id.filter(|_| !made.ids.is_empty()) {
+    super::bulk::resend(db, user_id, &recipe_id)?;
+  }
+  Ok(made)
 }
 
 async fn write(db: &mut MutexGuard<'_, Db>, user_id: &Uid, plan: Plan) -> InfuResult<Made> {

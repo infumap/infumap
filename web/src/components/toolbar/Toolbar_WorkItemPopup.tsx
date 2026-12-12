@@ -2,8 +2,16 @@
 
 import { Component, For, JSX, Show, createMemo, createResource, createSignal, onCleanup, onMount } from "solid-js";
 import { useStore } from "../../store/StoreProvider";
-import { asWorkItem, WorkAnswer, WorkAnswerType, WorkItem, workItemIsPending, workItemStatusLabel, WorkModel } from "../../items/work-item";
-import { runStaleWorkItems, runWorkItem, stopWorkItem, workItemRunStaleLabel } from "../../items/work-actions";
+import { asWorkItem, WorkAnswer, WorkAnswerType, WorkItem, workItemIsPending, workItemStatusLabel, WorkModel, workRecipeUseLabel } from "../../items/work-item";
+import {
+  applyRecipe, detachAllOfRecipe, isTabularContainer, runRecipeInstances, runStaleWorkItems, runWorkItem, stopWorkItem,
+  workItemRunStaleLabel,
+} from "../../items/work-actions";
+import { RelationshipToParent } from "../../layout/relationship-to-parent";
+import { asContainerItem, isContainer } from "../../items/base/container-item";
+import { asTabularItem } from "../../items/base/tabular-item";
+import { Item } from "../../items/base/item";
+import { navigateToContainingPageOfItemAndFocus } from "../../layout/navigation";
 import { asTableItem, isTable } from "../../items/table-item";
 import { itemState } from "../../store/ItemState";
 import { asTitledItem, isTitledItem } from "../../items/base/titled-item";
@@ -48,14 +56,14 @@ const ItemPicker: Component<{
   placeholder: string,
   itemType?: string,
   autofocus?: boolean,
-  onPick: (id: Uid, title: string | null) => void,
+  onPick: (id: Uid, title: string | null, itemType: string | null) => void,
   onCancel?: () => void,
 }> = (props) => {
   let input: HTMLInputElement | undefined;
   const search = createItemCandidateSearch({
     anchor: () => input,
     itemType: props.itemType,
-    onPick: candidate => { input!.value = ""; props.onPick(candidate.id, candidate.title); },
+    onPick: candidate => { input!.value = ""; props.onPick(candidate.id, candidate.title, candidate.itemType); },
   });
   const keyDown = (ev: KeyboardEvent) => {
     if (search.keyDown(ev)) { return; }
@@ -64,7 +72,7 @@ const ItemPicker: Component<{
       if (isUid(text)) {
         ev.preventDefault();
         input!.value = "";
-        props.onPick(text, null);
+        props.onPick(text, null, null);
       }
     } else if (ev.key == "Escape" && props.onCancel != null) {
       ev.preventDefault();
@@ -207,6 +215,160 @@ export const Toolbar_WorkItemPopup: Component = () => {
       <Show when={error()}>{message =>
         <div class="mt-[4px] whitespace-pre-wrap break-words text-[11px] leading-[16px] text-red-700">{message()}</div>
       }</Show>
+      <Show when={canBecomeRecipe()}>
+        <button type="button" class={`mt-[4px] ${DIALOG_LINK_CLASS}`}
+          title="A recipe never runs: other work items use it, and a change to it changes what they do"
+          onClick={() => change("work-item-make-recipe", item => { item.workRecipe = true; item.workRun = null; })}>
+          Make this a recipe
+        </button>
+      </Show>
+    </div>;
+
+  /** Only a work item without an answer, and not running, can become a recipe, which never has one. */
+  const canBecomeRecipe = () => workItem().computed_answerId == null && !pending();
+
+  // Recipe --------------------------------------------------------------------------------------------------------
+
+  const counts = () => current()?.recipeCounts ?? null;
+  const refreshSoon = () => setTimeout(() => setInfoRevision(infoRevision() + 1), 1000);
+  const recipeSection = () =>
+    <div class="px-3 py-2">
+      <div class="text-[13px] text-neutral-800">{recipeCountsLabel()}</div>
+      <div class="mt-[6px] flex flex-wrap items-center gap-2">
+        <Show when={(counts()?.unrun ?? 0) > 0}>
+          <button type="button" class={dialogButtonClass()}
+            onClick={() => { void runRecipeInstances(store, workItem().id, "unrun").then(refreshSoon); }}>Run {counts()!.unrun} not run</button>
+        </Show>
+        <Show when={(counts()?.stale ?? 0) > 0}>
+          <button type="button" class={dialogButtonClass()}
+            onClick={() => { void runRecipeInstances(store, workItem().id, "stale").then(refreshSoon); }}>Run {counts()!.stale} out of date</button>
+        </Show>
+        <Show when={(counts()?.failed ?? 0) > 0}>
+          <button type="button" class={dialogButtonClass()}
+            onClick={() => { void runRecipeInstances(store, workItem().id, "failed").then(refreshSoon); }}>Run {counts()!.failed} failed</button>
+        </Show>
+        <Show when={(counts()?.answered ?? 0) > 0}>
+          <button type="button" class={dialogButtonClass()}
+            title="Replace each work item using this recipe with its answer, wherever it is. The recipe stays."
+            onClick={() => { void detachAllOfRecipe(store, workItem().id).then(refreshSoon); }}>Detach all</button>
+        </Show>
+        <Show when={counts() != null && counts()!.instances == 0}>
+          <button type="button" class={`ml-auto ${DIALOG_LINK_CLASS}`} title="Make it a work item that runs"
+            onClick={() => change("work-item-unmake-recipe", item => { item.workRecipe = false; })}>Stop being a recipe</button>
+        </Show>
+      </div>
+    </div>;
+
+  const recipeCountsLabel = (): string => {
+    const c = counts();
+    if (c == null) { return `Recipe, ${workRecipeUseLabel(workItem())}`; }
+    if (c.instances == 0) { return "Recipe, used by no work items yet. Apply it below."; }
+    const parts = ([[c.answered, "answered"], [c.unrun, "not run"], [c.pending, "queued or running"], [c.failed, "failed"], [c.stale, "out of date"]] as Array<[number, string]>)
+      .filter(([count]) => count > 0).map(([count, what]) => `${count} ${what}`);
+    return `Recipe, used by ${c.instances} work item${c.instances == 1 ? "" : "s"}: ${parts.join(", ")}`;
+  };
+
+  // Where it's applied: picked here, else the table or page it's attached to, as recipes usually are. A table's column
+  // is chosen, and optionally one row of it, which is how a recipe is tried before it's applied to every row.
+  const [pickedTarget, setPickedTarget] = createSignal<{ id: Uid, title: string, itemType: string | null } | null>(null);
+  const [pickingTarget, setPickingTarget] = createSignal(false);
+  const [applyColumn, setApplyColumn] = createSignal<number | null>(null);
+  const [applyRow, setApplyRow] = createSignal<Uid>("");
+  const titleOfItem = (item: Item | null, fallback: string): string =>
+    item != null && isTitledItem(item) && asTitledItem(item).title.trim() != "" ? asTitledItem(item).title.trim() : fallback;
+  const applyHolder = (): { id: Uid, title: string, tabular: boolean, item: Item | null } | null => {
+    const picked = pickedTarget();
+    if (picked != null) {
+      const item = itemState.get(picked.id);
+      return { id: picked.id, title: titleOfItem(item, picked.title), item, tabular: item != null ? isTabularContainer(item) : picked.itemType == "table" };
+    }
+    const w = workItem();
+    if (w.relationshipToParent != RelationshipToParent.Attachment) { return null; }
+    const holder = itemState.get(w.parentId);
+    if (holder == null || !isContainer(holder)) { return null; }
+    return { id: holder.id, title: titleOfItem(holder, "this"), item: holder, tabular: isTabularContainer(holder) };
+  };
+  const columnChoices = (): Array<[number, string]> | null => {
+    const holder = applyHolder();
+    if (holder?.item == null || !holder.tabular) { return null; }
+    const tabular = asTabularItem(holder.item);
+    return tabular.tableColumns.slice(1, tabular.numberOfVisibleColumns)
+      .map((column, index) => [index + 1, column.name.trim() || `Column ${index + 2}`]);
+  };
+  const rowChoices = (): Array<[Uid, string]> => {
+    const holder = applyHolder();
+    if (holder?.item == null || !holder.tabular) { return []; }
+    return asContainerItem(holder.item).computed_children.slice(0, 200)
+      .map(id => [id, titleOfItem(itemState.get(id), "Untitled row")]);
+  };
+  const apply = async (run: boolean) => {
+    const holder = applyHolder();
+    if (holder == null) { return; }
+    let target;
+    if (holder.tabular) {
+      const column = applyColumn();
+      if (column == null) { return; }
+      target = applyRow() == "" ? { tableId: holder.id, column } : { tableId: holder.id, column, rowIds: [applyRow()] };
+    } else {
+      target = { containerId: holder.id };
+    }
+    if (await applyRecipe(store, workItem().id, target, run)) { refreshSoon(); setInfoRevision(infoRevision() + 1); }
+  };
+
+  const applySection = () =>
+    <div class={SECTION_CLASS}>
+      <div class={`mb-[4px] ${DIALOG_LABEL_CLASS}`}>Apply</div>
+      <Show when={!pickingTarget() && applyHolder()} fallback={
+        <div class="flex items-center gap-2">
+          <div class="min-w-0 grow">
+            <ItemPicker placeholder="A table or page to apply it to: find it by name" autofocus={pickingTarget()}
+              onPick={(id, title, itemType) => { setPickedTarget({ id, title: title ?? id, itemType }); setPickingTarget(false); setApplyColumn(null); setApplyRow(""); }}
+              onCancel={applyHolder() == null ? undefined : () => setPickingTarget(false)} />
+          </div>
+          <Show when={pickingTarget()}>
+            <button type="button" class={dialogButtonClass()} onClick={() => setPickingTarget(false)}>Cancel</button>
+          </Show>
+        </div>
+      }>{holder => <>
+        <div class="flex items-baseline gap-2">
+          <div class="min-w-0 grow truncate text-[13px] text-neutral-800">
+            {holder().tabular ? `A column of ${holder().title}` : `Each item in ${holder().title}`}
+          </div>
+          <button type="button" class={`shrink-0 ${DIALOG_LINK_CLASS}`} onClick={() => setPickingTarget(true)}>Elsewhere…</button>
+        </div>
+        <Show when={holder().tabular}>
+          <div class="mt-[4px] flex items-center gap-2">
+            <Show when={columnChoices()} fallback={
+              <input class={`w-[90px] ${DIALOG_INPUT_CLASS}`} type="number" min="1" placeholder="Column"
+                aria-label="Column number, the row items' column being 0"
+                onChange={ev => { const n = parseInt(ev.currentTarget.value); setApplyColumn(Number.isFinite(n) && n > 0 ? n : null); }} />
+            }>{choices =>
+              <select class={`min-w-0 grow ${DIALOG_INPUT_CLASS}`} aria-label="Column"
+                onChange={ev => setApplyColumn(ev.currentTarget.value == "" ? null : parseInt(ev.currentTarget.value))}>
+                <option value="" selected={applyColumn() == null}>Choose a column…</option>
+                <For each={choices()}>{([index, name]) =>
+                  <option value={index} selected={applyColumn() == index}>{name}</option>
+                }</For>
+              </select>
+            }</Show>
+            <select class={`min-w-0 grow ${DIALOG_INPUT_CLASS}`} aria-label="Rows"
+              title="One row tries the recipe before it's applied to every row"
+              onChange={ev => setApplyRow(ev.currentTarget.value)}>
+              <option value="" selected={applyRow() == ""}>Every empty cell</option>
+              <For each={rowChoices()}>{([id, title]) =>
+                <option value={id} selected={applyRow() == id}>Only: {title}</option>
+              }</For>
+            </select>
+          </div>
+        </Show>
+        <div class="mt-[6px] flex items-center justify-end gap-2">
+          <button type="button" class={dialogButtonClass()} disabled={holder().tabular && applyColumn() == null}
+            title="Add a work item using this recipe to each empty place, without running them"
+            onClick={() => void apply(false)}>Apply</button>
+          <button type="button" class={dialogButtonClass(true)} disabled={holder().tabular && applyColumn() == null}
+            onClick={() => void apply(true)}>Apply and run</button>
+        </div>
+      </>}</Show>
     </div>;
 
   // Name ----------------------------------------------------------------------------------------------------------
@@ -215,7 +377,7 @@ export const Toolbar_WorkItemPopup: Component = () => {
     <div class={SECTION_CLASS}>
       <div class={`mb-[4px] ${DIALOG_LABEL_CLASS}`}>Name</div>
       <input class={`w-full ${DIALOG_INPUT_CLASS}`} type="text" value={workItem().title}
-        placeholder="Shown where other work items inherit from this one"
+        placeholder={workItem().workRecipe ? "Shown where it's applied, and where work items use it" : "A name for this work item"}
         onChange={ev => change("work-item-title", item => { item.title = ev.currentTarget.value.trim(); })} />
     </div>;
 
@@ -250,11 +412,11 @@ export const Toolbar_WorkItemPopup: Component = () => {
 
   const archetypeSection = () =>
     <div class={SECTION_CLASS}>
-      <div class={`mb-[4px] ${DIALOG_LABEL_CLASS}`}>Inherits from</div>
+      <div class={`mb-[4px] ${DIALOG_LABEL_CLASS}`}>{workItem().workRecipe ? "Inherits from" : "Recipe"}</div>
       <Show when={workItem().archetypeId != null && !changingArchetype()} fallback={
         <div class="flex items-center gap-2">
           <div class="min-w-0 grow">
-            <ItemPicker placeholder="Another work item: find it by name, or paste its id" itemType="work"
+            <ItemPicker placeholder="A recipe: find it by name, or paste its id" itemType="work"
               autofocus={changingArchetype()} onPick={id => void setArchetype(id)}
               onCancel={workItem().archetypeId == null ? undefined : () => { setChangingArchetype(false); setArchetypeError(null); }} />
           </div>
@@ -268,6 +430,8 @@ export const Toolbar_WorkItemPopup: Component = () => {
             title={current()?.chain.map(entry => entry.title).join(", then ")}>
             {current()?.chain.map(entry => entry.title).join(" ← ") || "…"}
           </div>
+          <button type="button" class={`shrink-0 ${DIALOG_LINK_CLASS}`} title="Go to the recipe"
+            onClick={() => { const id = workItem().archetypeId; store.overlay.toolbarPopupInfoMaybe.set(null); if (id != null) { void navigateToContainingPageOfItemAndFocus(store, id); } }}>Show</button>
           <button type="button" class={`shrink-0 ${DIALOG_LINK_CLASS}`} onClick={() => setChangingArchetype(true)}>Change</button>
           <button type="button" class={`shrink-0 ${DIALOG_LINK_CLASS}`} disabled={current() == null}
             title="Copy what it inherits into this work item, and stop inheriting" onClick={detach}>Detach recipe</button>
@@ -594,14 +758,17 @@ export const Toolbar_WorkItemPopup: Component = () => {
   return (
     <div ref={el => toolbarDialogContentRef(el)} class="flex shrink-0 flex-col overflow-y-auto"
       style={`max-height: ${maxHeightPx()}px;`}>
-      <DialogHeader title="Work item"
+      <DialogHeader title={workItem().workRecipe ? "Recipe" : "Work item"}
         description={usedBy() > 0
           ? usedBy() == 1 ? "Used by 1 work item: a change here changes what it does too."
             : `Used by ${usedBy()} work items: a change here changes what they do too.`
           : undefined}>
         <Show when={saveError()}>{message => <div class="mt-[2px] text-[11px] text-red-700">{message()}</div>}</Show>
       </DialogHeader>
-      {runSection()}
+      <Show when={workItem().workRecipe} fallback={runSection()}>
+        {recipeSection()}
+        {applySection()}
+      </Show>
       {nameInput()}
       {archetypeSection()}
       {instructionSection()}

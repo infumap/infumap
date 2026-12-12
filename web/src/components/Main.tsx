@@ -49,6 +49,7 @@ import { FindOverlay } from "./overlay/FindOverlay";
 import { UploadOverlay } from "./overlay/UploadOverlay";
 import { EmptyTrashOverlay } from "./overlay/EmptyTrashOverlay";
 import { DetachOffer } from "./overlay/DetachOffer";
+import { RecipeTrashOffer } from "./overlay/RecipeTrashOffer";
 import { Toolbar_Popup } from "./toolbar/Toolbar_Popup";
 import { mouseUpHandler } from "../input/mouse_up";
 import { mouseMoveHandler, clearMouseOverState, mouseMove_handleNoButtonDown } from "../input/mouse_move";
@@ -851,6 +852,9 @@ export const Main: Component = () => {
         <EmptyTrashOverlay />
         <Show when={store.overlay.detachOfferInfo.get() != null}>
           <DetachOffer />
+        </Show>
+        <Show when={store.overlay.recipeTrashOfferInfo.get() != null}>
+          <RecipeTrashOffer />
         </Show>
         <Show when={store.overlay.helpOverlayVisible.get()}>
           <HelpOverlay />

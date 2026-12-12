@@ -281,6 +281,8 @@ pub async fn serve_command_route(
     "detach-work-item-result" => {
       work_items::handle_detach_work_item_result(db, &request.json_data, &session_maybe).await
     }
+    "detach-work-items" => work_items::handle_detach_work_items(db, &request.json_data, &session_maybe).await,
+    "detach-recipe" => work_items::handle_detach_recipe(db, &request.json_data, &session_maybe).await,
     "remap-column-inputs" => work_items::handle_remap_column_inputs(db, &request.json_data, &session_maybe).await,
     "apply-recipe" => work_items::handle_apply_recipe(db, &request.json_data, &session_maybe).await,
     "fill-like" | "fill-work-item" => work_items::handle_fill_like(db, &request.json_data, &session_maybe).await,
@@ -786,6 +788,8 @@ fn virtual_search_status_item_to_api_json_map(item: &Item) -> InfuResult<serde_j
 /// Response-only fields of a work item, like capabilities, never stored or sent back:
 /// - `workStale`: whether its answer is out of date, worked out on each send from the items it depends on, so it can't
 ///   go out of step with them.
+/// - `workRecipeInstances`: for a recipe, how many work items use it, which it's drawn with. Sent again when an apply,
+///   fill or bulk detach changes it; other changes (an instance trashed, or detached alone) show when it's next sent.
 /// - `answer`: its answer item, which the client draws in its place. It goes wherever the work item goes (get-items,
 ///   container snapshots and deltas, attachments), so a page of work items is drawn with one request, not one more for
 ///   each work item's only child. What's inside a composite or table answer loads as any container's children do,
@@ -798,6 +802,9 @@ fn insert_work_fields(db: &Db, item: &Item, item_json: &mut serde_json::Map<Stri
   }
   if work_items::is_stale(db, item) {
     item_json.insert(String::from("workStale"), Value::Bool(true));
+  }
+  if work_items::is_recipe(item) {
+    item_json.insert(String::from("workRecipeInstances"), Value::from(work_items::instances(db, item).len()));
   }
   if let Some(answer) = work_items::work_answer(db, item) {
     match answer.to_api_json() {

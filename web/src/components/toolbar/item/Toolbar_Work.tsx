@@ -62,6 +62,8 @@ export const Toolbar_Work: Component = () => {
           <div ref={editDiv} id={WORK_ITEM_EDIT_BUTTON_ID} class="inline-block ml-[10px] align-middle" onMouseDown={handleEditDown}>
             <InfuIconButton icon="bi-sliders" highlighted={editorOpen()} clickHandler={handleEditClick} title="Edit" />
           </div>
+          {/* A recipe never runs and has no answer: what it does to its work items is in its dialog. */}
+          <Show when={!workItem().workRecipe}>
           <div class="inline-block ml-[4px] mr-[4px] align-middle">
             <Show when={pending()} fallback={
               <InfuIconButton icon="bi-play-fill" highlighted={false} clickHandler={run} title="Run" />
@@ -82,6 +84,7 @@ export const Toolbar_Work: Component = () => {
                 clickHandler={() => void detachWorkItemResult(store, workItem())}
                 title="Replace with its answer" />
             </div>
+          </Show>
           </Show>
         </Show>
         <div class="inline-block align-middle ml-[4px] mr-[8px] text-sm text-neutral-600 max-w-[360px] truncate"

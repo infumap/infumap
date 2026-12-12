@@ -117,6 +117,23 @@ export interface DetachOfferInfo {
   cancel: () => void,
 }
 
+/** What's done first about the work items using a recipe that's dropped into the trash. */
+export type RecipeTrashChoice = "detach-all" | "detach-recipe" | "trash";
+
+/**
+ * Recipes that work items use were dropped into the trash, where those work items can't use them: the drop is held
+ * while what to do about them is offered (input/mouse_up.ts). Exactly one of choose and cancel is called, once.
+ */
+export interface RecipeTrashOfferInfo {
+  recipeIds: Array<Uid>,
+  /** How many work items use them, as last sent. */
+  instanceCount: number,
+  /** Where the drop was let go, in the window. */
+  atClientPx: { x: number, y: number },
+  choose: (choice: RecipeTrashChoice) => void,
+  cancel: () => void,
+}
+
 export enum TransientMessageType {
   Error = "error",
   Info = "info"
@@ -169,6 +186,7 @@ export interface OverlayStoreContextModel {
   remoteLoginInfo: InfuSignal<RemoteLoginInfo | null>,
   emptyTrashInProgress: InfuSignal<boolean>,
   detachOfferInfo: InfuSignal<DetachOfferInfo | null>,
+  recipeTrashOfferInfo: InfuSignal<RecipeTrashOfferInfo | null>,
 
   textEditInfo: () => TextEditInfo | null,
   setTextEditInfo: (historyStore: HistoryStoreContextModel, info: TextEditInfo | null, preserveFocus?: boolean) => void,
@@ -209,6 +227,7 @@ export function makeOverlayStore(onTextEditChange: (info: TextEditInfo | null) =
   const remoteLoginInfo = createInfuSignal<RemoteLoginInfo | null>(null);
   const emptyTrashInProgress = createInfuSignal<boolean>(false);
   const detachOfferInfo = createInfuSignal<DetachOfferInfo | null>(null);
+  const recipeTrashOfferInfo = createInfuSignal<RecipeTrashOfferInfo | null>(null);
 
   function clear() {
     onTextEditChange(null);
@@ -238,6 +257,9 @@ export function makeOverlayStore(onTextEditChange: (info: TextEditInfo | null) =
     const detachOffer = detachOfferInfo.get();
     detachOfferInfo.set(null);
     detachOffer?.cancel();
+    const recipeTrashOffer = recipeTrashOfferInfo.get();
+    recipeTrashOfferInfo.set(null);
+    recipeTrashOffer?.cancel();
   }
 
   function anOverlayIsVisible(): boolean {
@@ -253,7 +275,8 @@ export function makeOverlayStore(onTextEditChange: (info: TextEditInfo | null) =
       uploadOverlayInfo.get() != null ||
       remoteLoginInfo.get() != null ||
       emptyTrashInProgress.get() ||
-      detachOfferInfo.get() != null
+      detachOfferInfo.get() != null ||
+      recipeTrashOfferInfo.get() != null
     );
   }
 
@@ -321,6 +344,7 @@ export function makeOverlayStore(onTextEditChange: (info: TextEditInfo | null) =
     remoteLoginInfo,
     emptyTrashInProgress,
     detachOfferInfo,
+    recipeTrashOfferInfo,
 
     clear,
     anOverlayIsVisible,

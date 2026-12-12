@@ -282,8 +282,24 @@ export interface WorkItemInfoInputItem {
   leftOut?: string,
 }
 
+/** Where a recipe is applied: columns are counted as column inputs count, the row items 0. */
+export type ApplyRecipeTarget = { tableId: Uid, column: number, rowIds?: Array<Uid> } | { containerId: Uid } | { itemIds: Array<Uid> };
+
+/** How the work items using a recipe stand. */
+export interface RecipeCounts {
+  instances: number,
+  answered: number,
+  unrun: number,
+  /** Queued or running. */
+  pending: number,
+  failed: number,
+  stale: number,
+}
+
 /** What a work item is and what it would read, as its editor shows it. */
 export interface WorkItemInfo {
+  /** For a recipe. */
+  recipeCounts?: RecipeCounts,
   recipe: {
     instruction: WorkSourced<string> | null,
     answer: WorkSourced<WorkAnswer> | null,
@@ -660,7 +676,10 @@ const COMMAND_ENSURE_QUERY_ENTRY = "ensure-query-entry";
 const COMMAND_GET_BACKLINKS = "get-backlinks";
 const COMMAND_WORK_ITEM_INFO = "work-item-info";
 const COMMAND_CHECK_WORK_ITEM_ARCHETYPE = "check-work-item-archetype";
-const COMMAND_FILL_WORK_ITEM = "fill-work-item";
+const COMMAND_FILL_LIKE = "fill-like";
+const COMMAND_APPLY_RECIPE = "apply-recipe";
+const COMMAND_DETACH_WORK_ITEMS = "detach-work-items";
+const COMMAND_DETACH_RECIPE = "detach-recipe";
 const COMMAND_REMAP_COLUMN_INPUTS = "remap-column-inputs";
 const COMMAND_DETACH_WORK_ITEM_RESULT = "detach-work-item-result";
 const COMMAND_RUN_WORK_ITEMS = "run-work-items";
@@ -1635,11 +1654,29 @@ export const server = {
   },
 
   /**
-   * Adds a work item inheriting from this one's archetype (or this one) to every empty cell of its table column, or to
-   * every item in its container (or the container named) that has none. They arrive through container sync.
+   * Adds a copy of this work item (its recipe, and what it sets itself) to every empty cell of its table column, or to
+   * every item in its container that has none. They arrive through container sync.
    */
-  fillWorkItem: async (request: { id: Uid }): Promise<{ count: number, skipped: number }> => {
-    return constructCommandPromise(null, COMMAND_FILL_WORK_ITEM, request, null);
+  fillLike: async (request: { id: Uid, run?: boolean }): Promise<{ count: number, skipped: number, queued: number }> => {
+    return constructCommandPromise(null, COMMAND_FILL_LIKE, request, null);
+  },
+
+  /**
+   * Adds a work item using the recipe to each empty place of the target: a column's empty cells (of every row, or of
+   * those given), or each item of a container, or each item given, that has none. They arrive through container sync.
+   */
+  applyRecipe: async (request: { recipeId: Uid, target: ApplyRecipeTarget, run?: boolean }): Promise<{ count: number, skipped: number, queued: number }> => {
+    return constructCommandPromise(null, COMMAND_APPLY_RECIPE, request, null);
+  },
+
+  /** Replaces each work item named, or each using a recipe, with its answer. Those it can't are listed with why. */
+  detachWorkItems: async (request: { ids: Array<Uid> } | { recipeId: Uid }): Promise<{ detached: number, skipped: Array<{ id: Uid, why: string }>, summary: string }> => {
+    return constructCommandPromise(null, COMMAND_DETACH_WORK_ITEMS, request, null);
+  },
+
+  /** Gives each work item inheriting from the recipe what it takes from it, and stops it inheriting. */
+  detachRecipe: async (recipeId: Uid): Promise<{ count: number }> => {
+    return constructCommandPromise(null, COMMAND_DETACH_RECIPE, { recipeId }, null);
   },
 
   /**
@@ -1667,7 +1704,7 @@ export const server = {
    * it whose answer is out of date. The server leaves one already queued or running as it is. Progress arrives through
    * container sync. Returns how many were queued.
    */
-  runWorkItems: async (request: { ids: Array<Uid> } | { containerId: Uid, stale?: boolean }): Promise<{ count: number }> => {
+  runWorkItems: async (request: { ids: Array<Uid> } | { containerId: Uid, stale?: boolean } | { recipeId: Uid, stale?: boolean, failed?: boolean }): Promise<{ count: number }> => {
     return constructCommandPromise(null, COMMAND_RUN_WORK_ITEMS, request, null);
   },
 

@@ -8,6 +8,9 @@ import { TransientMessageType } from "../store/StoreProvider_Overlay";
 import { isContainer } from "./base/container-item";
 import { isTable } from "./table-item";
 import { ArrangeAlgorithm, asPageItem, isPage } from "./page-item";
+import { Item } from "./base/item";
+import { asAttachmentsItem, isAttachmentsItem } from "./base/attachments-item";
+import { ApplyRecipeTarget } from "../server";
 import { asWorkItem, isWork, WorkItem, workItemIsPending } from "./work-item";
 import { ItemFns } from "./base/item-polymorphism";
 import { asContainerItem } from "./base/container-item";
@@ -18,18 +21,21 @@ import { Uid } from "../util/uid";
 
 
 /**
- * What filling like a work item would fill, as a menu names it, or null where it can't fill from. The server decides
- * the same way (`fill-like`): a table cell, or a cell of a page laid out as a table, fills its column; an attachment of
- * anything else fills every item in the container that thing is in.
+ * Whether "Fill like this one" is offered for a work item: one attached to an item in a container, as the server
+ * requires (`fill-like`), and not a recipe, which is applied rather than copied. A table cell, or a cell of a page laid
+ * out as a table, fills its column; an attachment of anything else fills every item in the container that thing is in.
  */
-export function workItemFillLabel(work: WorkItem): string | null {
-  if (work.relationshipToParent != RelationshipToParent.Attachment) { return null; }
+export function workItemCanFillLike(work: WorkItem): boolean {
+  if (work.workRecipe || work.relationshipToParent != RelationshipToParent.Attachment) { return false; }
   const holder = itemState.get(work.parentId);
-  if (holder == null || holder.relationshipToParent != RelationshipToParent.Child) { return null; }
+  if (holder == null || holder.relationshipToParent != RelationshipToParent.Child) { return false; }
   const container = itemState.get(holder.parentId);
-  if (container == null || !isContainer(container)) { return null; }
-  const tabular = isTable(container) || (isPage(container) && asPageItem(container).arrangeAlgorithm == ArrangeAlgorithm.Table);
-  return tabular ? "Fill this column" : "Fill every item here";
+  return container != null && isContainer(container);
+}
+
+/** Whether `item` lays out its children as rows, with their attachments as cells: a table, or a table-layout page. */
+export function isTabularContainer(item: Item | null): boolean {
+  return item != null && (isTable(item) || (isPage(item) && asPageItem(item).arrangeAlgorithm == ArrangeAlgorithm.Table));
 }
 
 const MESSAGE_MS = 3000;
@@ -41,19 +47,105 @@ export function showWorkItemMessage(store: StoreContextModel, text: string, type
   }, MESSAGE_MS);
 }
 
-/** Fills from a work item, and says how many were added. They arrive through container sync, asked for at once. */
-export async function fillFromWorkItem(store: StoreContextModel, work: WorkItem): Promise<void> {
+function madeMessage(count: number, skipped: number, queued: number, column: boolean): string {
+  const already = skipped == 0 ? ""
+    : column ? ` Skipped ${skipped} cell${skipped == 1 ? "" : "s"} already holding something.`
+      : ` Skipped ${skipped} that already had one.`;
+  if (count == 0) { return `Nothing to add.${already}`; }
+  const ran = queued > 0 ? ", and queued them" : "";
+  return `Added ${count} work item${count == 1 ? "" : "s"}${ran}.${already}`;
+}
+
+/** Fills like a work item, and says how many were added. They arrive through container sync, asked for at once. */
+export async function fillLikeWorkItem(store: StoreContextModel, work: WorkItem, run: boolean = false): Promise<void> {
   try {
-    const { count, skipped } = await server.fillWorkItem({ id: work.id });
+    const { count, skipped, queued } = await server.fillLike({ id: work.id, run });
     requestContainerSyncSoon(store);
-    const already = skipped == 0 ? "" : ` ${skipped} already had one.`;
-    showWorkItemMessage(store,
-      count == 0 ? `Nothing to fill.${already}` : `Added ${count} work item${count == 1 ? "" : "s"}.${already}`,
+    const holder = itemState.get(work.parentId);
+    const column = holder != null && isTabularContainer(itemState.get(holder.parentId));
+    showWorkItemMessage(store, madeMessage(count, skipped, queued, column), TransientMessageType.Info);
+  } catch (e) {
+    console.error("Could not fill like a work item:", e);
+    showWorkItemMessage(store, "Could not fill like this work item.", TransientMessageType.Error);
+  }
+}
+
+/**
+ * Applies a recipe to a target, running what it made if asked, and says how many were added. Making and running are
+ * separate steps on the server; `run` asks for both. Whether it worked.
+ */
+export async function applyRecipe(store: StoreContextModel, recipeId: Uid, target: ApplyRecipeTarget, run: boolean): Promise<boolean> {
+  try {
+    const { count, skipped, queued } = await server.applyRecipe({ recipeId, target, run });
+    requestContainerSyncSoon(store);
+    showWorkItemMessage(store, madeMessage(count, skipped, queued, "tableId" in target), TransientMessageType.Info);
+    return true;
+  } catch (e: any) {
+    console.error("Could not apply a recipe:", e);
+    showWorkItemMessage(store, `Could not apply the recipe${e?.message ? `: ${e.message}` : "."}`, TransientMessageType.Error);
+    return false;
+  }
+}
+
+/** Queues a recipe's work items: those never run, out of date, or failed. */
+export async function runRecipeInstances(store: StoreContextModel, recipeId: Uid, which: "unrun" | "stale" | "failed"): Promise<void> {
+  try {
+    const { count } = await server.runWorkItems({ recipeId, stale: which == "stale", failed: which == "failed" });
+    requestContainerSyncSoon(store);
+    showWorkItemMessage(store, count == 0 ? "Nothing to run." : `Queued ${count} work item${count == 1 ? "" : "s"}.`,
       TransientMessageType.Info);
   } catch (e) {
-    console.error("Could not fill from work item:", e);
-    showWorkItemMessage(store, "Could not fill from this work item.", TransientMessageType.Error);
+    console.error("Could not run a recipe's work items:", e);
+    showWorkItemMessage(store, "Could not run the recipe's work items.", TransientMessageType.Error);
   }
+}
+
+/**
+ * Replaces each work item using a recipe with its answer, wherever it is: "Detach all". Those without an answer, or
+ * running, are left, and the message says how many. Whether it was done.
+ */
+export async function detachAllOfRecipe(store: StoreContextModel, recipeId: Uid): Promise<boolean> {
+  try {
+    const { summary } = await server.detachWorkItems({ recipeId });
+    requestContainerSyncSoon(store);
+    showWorkItemMessage(store, summary, TransientMessageType.Info);
+    return true;
+  } catch (e) {
+    console.error("Could not detach a recipe's work items:", e);
+    showWorkItemMessage(store, "Could not replace the recipe's work items with their answers.", TransientMessageType.Error);
+    return false;
+  }
+}
+
+/**
+ * Gives each work item inheriting from a recipe a copy of what it takes from it, so it no longer needs it: "Detach
+ * recipes". Whether it was done.
+ */
+export async function detachRecipeFromInstances(store: StoreContextModel, recipeId: Uid): Promise<boolean> {
+  try {
+    await server.detachRecipe(recipeId);
+    requestContainerSyncSoon(store);
+    return true;
+  } catch (e) {
+    console.error("Could not detach a recipe's work items from it:", e);
+    showWorkItemMessage(store, "Could not copy the recipe into its work items.", TransientMessageType.Error);
+    return false;
+  }
+}
+
+/** The recipes attached to an item, in order: those a table's or page's work is usually applied from. */
+export function attachedRecipes(item: Item | null): Array<WorkItem> {
+  if (item == null || !isAttachmentsItem(item)) { return []; }
+  return asAttachmentsItem(item).computed_attachments
+    .map(id => itemState.get(id))
+    .filter((attachment): attachment is Item => attachment != null && isWork(attachment) && asWorkItem(attachment).workRecipe)
+    .map(attachment => asWorkItem(attachment));
+}
+
+/** A recipe's name as menus and messages give it. */
+export function recipeName(recipe: WorkItem): string {
+  const name = recipe.title.trim() || recipe.instruction?.trim() || "Recipe";
+  return name.length > 40 ? `${name.slice(0, 39)}…` : name;
 }
 
 /** A change to a table's columns that moved its cells, counted as column inputs count (the row items are 0). */

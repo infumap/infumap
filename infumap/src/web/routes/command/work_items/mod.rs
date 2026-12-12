@@ -18,6 +18,7 @@
 //! recipe, read up its archetype chain) and what it reads (its inputs).
 
 mod answer;
+mod bulk;
 mod columns;
 mod detach;
 mod fill;
@@ -40,6 +41,7 @@ use crate::storage::db::Db;
 use crate::storage::db::session::Session;
 use crate::storage::object;
 
+pub(super) use bulk::{handle_detach_recipe, handle_detach_work_items, instances};
 pub(super) use columns::{handle_remap_column_inputs, remap_column_inputs};
 pub(super) use detach::handle_detach_work_item_result;
 pub(super) use fill::{
@@ -142,7 +144,7 @@ pub(super) fn recipe_change_refusal(db: &Db, old: Option<&Item>, new: &Item) -> 
   None
 }
 
-fn plural(count: usize, one: &str) -> String {
+pub(super) fn plural(count: usize, one: &str) -> String {
   format!("{count} {one}{}", if count == 1 { "" } else { "s" })
 }
 
@@ -440,9 +442,22 @@ pub(super) async fn handle_check_work_item_archetype(
 struct WorkItemsRequest {
   ids: Option<Vec<Uid>>,
   container_id: Option<Uid>,
-  /// With `containerId`, for run-work-items: the stale work items under it, in place of those never run.
+  /// The work items using this recipe, wherever they are, picked as those under a container are.
+  recipe_id: Option<Uid>,
+  /// With `containerId` or `recipeId`, for run-work-items: the stale work items, in place of those never run.
   #[serde(default)]
   stale: bool,
+  /// With `containerId` or `recipeId`, for run-work-items: the failed work items, in place of those never run.
+  #[serde(default)]
+  failed: bool,
+}
+
+/// Which of the work items under a container, or using a recipe, a request picks.
+#[derive(Clone, Copy)]
+pub(super) enum Picking {
+  Unrun,
+  Stale,
+  Failed,
 }
 
 #[derive(Serialize)]
@@ -475,22 +490,31 @@ pub(super) fn work_items_under<'a>(
   Ok(())
 }
 
-/// The ids a request names: each of `ids`, which must be the user's work items, or each work item under
-/// `containerId` that `under` picks, given whether the request asks for stale ones.
+/// The ids a request names: each of `ids`, which must be the user's work items; each work item under `containerId`, or
+/// using `recipeId`, that `under` picks, given what the request asks for.
 async fn requested_work_items(
   db: &Arc<tokio::sync::Mutex<Db>>,
   user_id: &Uid,
   json_data: &str,
-  under: impl Fn(&Db, &Item, bool) -> bool,
+  under: impl Fn(&Db, &Item, Picking) -> bool,
 ) -> InfuResult<Vec<Uid>> {
   let request: WorkItemsRequest = serde_json::from_str(json_data)?;
-  if request.stale && request.container_id.is_none() {
-    return Err("'stale' picks from the work items under a 'containerId'.".into());
+  let picking = match (request.stale, request.failed) {
+    (false, false) => Picking::Unrun,
+    (true, false) => Picking::Stale,
+    (false, true) => Picking::Failed,
+    (true, true) => return Err("Give 'stale' or 'failed', not both.".into()),
+  };
+  if !matches!(picking, Picking::Unrun) && request.container_id.is_none() && request.recipe_id.is_none() {
+    return Err("'stale' and 'failed' pick from the work items under a 'containerId' or using a 'recipeId'.".into());
   }
   let db = db.lock().await;
   let own = |id: &Uid| db.item.get(id).ok().filter(|item| &item.owner_id == user_id);
-  match (request.ids, request.container_id) {
-    (Some(ids), None) => {
+  let picked = |found: Vec<&Item>| {
+    found.into_iter().filter(|item| under(&db, item, picking)).map(|item| item.id.clone()).collect()
+  };
+  match (request.ids, request.container_id, request.recipe_id) {
+    (Some(ids), None, None) => {
       for id in &ids {
         match own(id).filter(|item| is_uid(id) && item.item_type == ItemType::Work) {
           None => return Err(format!("Work item '{}' was not found.", id).into()),
@@ -502,21 +526,33 @@ async fn requested_work_items(
       }
       Ok(ids)
     }
-    (None, Some(container_id)) => {
+    (None, Some(container_id), None) => {
       let container = own(&container_id)
         .filter(|item| is_container_item_type(item.item_type))
         .ok_or(format!("Container '{}' was not found.", container_id))?;
       let access = Access { user_id, scope: None, granted: None };
       let mut found = Vec::new();
       work_items_under(&db, &access, container, &mut found)?;
-      Ok(found.into_iter().filter(|item| under(&db, item, request.stale)).map(|item| item.id.clone()).collect())
+      Ok(picked(found))
     }
-    _ => Err("Name the work items with either 'ids' or 'containerId'.".into()),
+    (None, None, Some(recipe_id)) => {
+      let recipe =
+        own(&recipe_id).filter(|item| is_recipe(item)).ok_or(format!("Recipe '{}' was not found.", recipe_id))?;
+      // A work item in the trash isn't one the user is looking at, as under a container.
+      Ok(picked(
+        instances(&db, recipe)
+          .into_iter()
+          .filter(|item| !crate::ai::search_eligibility::is_in_trash(&db, item))
+          .collect(),
+      ))
+    }
+    _ => Err("Name the work items with one of 'ids', 'containerId' or 'recipeId'.".into()),
   }
 }
 
-/// Queues work items: those named, or every work item under a container that has never run, or with `stale`, every one
-/// under it whose answer is out of date. One already queued or running is left as it is. Returns how many were queued.
+/// Queues work items: those named, or every work item under a container or using a recipe that has never run, or with
+/// `stale` every one whose answer is out of date, or with `failed` every one whose last run failed. One already queued
+/// or running is left as it is. Returns how many were queued.
 pub(super) async fn handle_run_work_items(
   db: &Arc<tokio::sync::Mutex<Db>>,
   runner: &WorkRunner,
@@ -524,8 +560,13 @@ pub(super) async fn handle_run_work_items(
   session_maybe: &Option<Session>,
 ) -> InfuResult<Option<String>> {
   let session = session_maybe.as_ref().ok_or("Session is required to run work items.")?;
-  let picked = |db: &Db, item: &Item, stale: bool| {
-    if stale { is_stale(db, item) } else { item.work.as_ref().is_some_and(|work| work.run.is_none()) }
+  let picked = |db: &Db, item: &Item, picking: Picking| {
+    let status = item.work.as_ref().and_then(|work| work.run.as_ref()).map(|run| run.status);
+    match picking {
+      Picking::Unrun => item.work.is_some() && status.is_none(),
+      Picking::Stale => is_stale(db, item),
+      Picking::Failed => status == Some(WorkStatus::Failed),
+    }
   };
   let ids = requested_work_items(db, &session.user_id, json_data, picked).await?;
   let count = runner.enqueue(&ids).await;
@@ -545,6 +586,8 @@ pub(super) async fn handle_cancel_work_items(
   Ok(Some(serde_json::to_string(&CountResponse { count })?))
 }
 
+#[cfg(test)]
+mod bulk_tests;
 #[cfg(test)]
 mod columns_tests;
 #[cfg(test)]

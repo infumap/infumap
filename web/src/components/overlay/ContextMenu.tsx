@@ -22,12 +22,12 @@ import { Vector } from "../../util/geometry";
 import { HitInfo } from "../../input/hit";
 import { MOUSE_LEFT } from "../../input/mouse_down";
 import { Z_INDEX_GLOBAL_APP_OVERLAY } from "../../constants";
-import { newItemInContext } from "../../input/create";
+import { newItemInContext, newRecipeInContext } from "../../input/create";
 import { CREATE_KEYS, Key } from "../HelpContent";
 import { MENU_ITEM_DISABLED_CLASS, MENU_SEPARATOR_CLASS, MENU_SURFACE_CLASS, menuItemClass } from "../library/dialogStyle";
 import { asWorkItem, isWork } from "../../items/work-item";
 import { itemCanEdit } from "../../items/base/capabilities-item";
-import { fillFromWorkItem, workItemFillLabel } from "../../items/work-actions";
+import { fillLikeWorkItem, workItemCanFillLike } from "../../items/work-actions";
 
 
 type ContextMenuProps = {
@@ -62,30 +62,30 @@ const createKeyFor = (type: string | null): string | null =>
 export const AddItem: Component<ContextMenuProps> = (props: ContextMenuProps) => {
   const store = useStore();
 
-  // Opened over a work item, the menu also offers to fill from it: what's under the cursor is what it acts on, as
+  // Opened over a work item, the menu also offers to fill like it: what's under the cursor is what it acts on, as
   // where an item is added is where the menu was opened.
   const work = () => {
     const item = props.hitInfo.overVes?.get().displayItem ?? null;
     return item != null && isWork(item) && itemCanEdit(item) ? asWorkItem(item) : null;
   };
-  const fillLabel = () => { const w = work(); return w == null ? null : workItemFillLabel(w); };
+  const canFill = () => { const w = work(); return w != null && workItemCanFillLike(w); };
   const fill = () => {
     const w = work();
     store.overlay.contextMenuInfo.set(null);
-    if (w != null) { void fillFromWorkItem(store, w); }
+    if (w != null) { void fillLikeWorkItem(store, w); }
   };
 
   return (
     <div class={`w-[160px] ${MENU_SURFACE_CLASS}`}>
-      <Show when={fillLabel()}>{label => <>
+      <Show when={canFill()}>
         <div class={`flex items-center ${menuItemClass()}`}
-             title="Add a work item with the same recipe to each place that has none"
+             title="Add a copy of this work item to each empty cell of its column, or each item beside it without one"
              onClick={fill}>
           <div class="inline-block text-center w-[18px] mr-[6px]"><i class="fa fa-clone" /></div>
-          <span class="flex-1">{label()}</span>
+          <span class="flex-1">Fill like this one</span>
         </div>
         <div class={MENU_SEPARATOR_CLASS} />
-      </>}</Show>
+      </Show>
       <For each={MENU_ENTRIES}>{entry => <>
         <Show when={entry.separatorBefore}>
           <div class={MENU_SEPARATOR_CLASS} />
@@ -97,6 +97,14 @@ export const AddItem: Component<ContextMenuProps> = (props: ContextMenuProps) =>
           <span class="flex-1">{entry.label}</span>
           <Show when={createKeyFor(entry.type)}>{k => <Key>{k()}</Key>}</Show>
         </div>
+        <Show when={entry.type == "work"}>
+          <div class={`flex items-center ${menuItemClass()}`}
+               title="A recipe for work items, attached to the table here, or to this page"
+               onClick={() => newRecipeInContext(store, props.hitInfo)}>
+            <div class="inline-block text-center w-[18px] mr-[6px]"><i class="fa fa-scroll" /></div>
+            <span class="flex-1">Recipe</span>
+          </div>
+        </Show>
       </>}</For>
     </div>
   );

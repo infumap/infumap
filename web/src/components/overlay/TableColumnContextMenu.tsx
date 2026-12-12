@@ -16,7 +16,7 @@
   along with this program.  If not, see <https://www.gnu.org/licenses/>.
 */
 
-import { Component, Show } from "solid-js";
+import { Component, For, Show } from "solid-js";
 import { useStore } from "../../store/StoreProvider";
 import { MOUSE_LEFT } from "../../input/mouse_down";
 import { Z_INDEX_GLOBAL_APP_OVERLAY } from "../../constants";
@@ -34,7 +34,8 @@ import { serverOrRemote } from "../../server";
 import { TransientMessageType } from "../../store/StoreProvider_Overlay";
 import { answerVeMaybe, offerDetach, replacementPathMaybe } from "../../input/answer_detach";
 import { answerHolderMaybe } from "../../items/work-item";
-import { remapColumnInputs } from "../../items/work-actions";
+import { applyRecipe, attachedRecipes, recipeName, remapColumnInputs } from "../../items/work-actions";
+import { newRecipeAttachedTo } from "../../input/create";
 import { InfuIconButton } from "../library/InfuIconButton";
 import { MENU_SEPARATOR_CLASS, MENU_SURFACE_CLASS, menuItemClass } from "../library/dialogStyle";
 
@@ -104,7 +105,7 @@ export const TableColumnContextMenu: Component = () => {
 
   // The menu is MENU_WIDTH_PX wide, and its height is 26px per row, 7px per separator and 8px of padding and border.
   const MENU_WIDTH_PX = 210;
-  const menuHeightPx = () => 8 + 7 + 26 * (colNum() == 0 ? 4 : 6);
+  const menuHeightPx = () => 8 + 7 + 26 * (colNum() == 0 ? 4 : 6) + (colNum() == 0 ? 0 : 7 + 26 * (recipes().length + 1));
   const menuPosPx = () => ({
     x: Math.max(0, Math.min(posPx().x + 10, store.desktopBoundsPx().w - MENU_WIDTH_PX - 10)),
     y: Math.max(0, Math.min(posPx().y - 12, store.desktopBoundsPx().h - menuHeightPx() - 10)),
@@ -146,6 +147,21 @@ export const TableColumnContextMenu: Component = () => {
     remapSortColumn(asContainerItem(item), col => col == column ? null : col > column ? col - 1 : col);
     if (item.origin == null) { remapColumnInputs(store, item.id, { deleted: column, deletedName }); }
     finishChange("table-column-delete", item);
+  });
+
+  // Recipes ---------------------------------------------------------------------------------------------------------
+
+  // The table's attached recipes, where recipes for its columns are kept by convention. Applying one fills this
+  // column's empty cells; the recipe's own dialog applies it elsewhere, or to one row.
+  const recipes = () => colNum() == 0 ? [] : attachedRecipes(tableItemShown());
+  const applyHere = (recipeId: string, run: boolean) => entry(t => {
+    store.overlay.tableColumnContextMenuInfo.set(null);
+    void applyRecipe(store, recipeId, { tableId: tableItemOf(t).id, column: t.colNum }, run);
+  })();
+  const newRecipe = entry(t => {
+    store.overlay.tableColumnContextMenuInfo.set(null);
+    const tableVe = VesCache.current.readNode(t.tablePath);
+    if (tableVe != null) { newRecipeAttachedTo(store, tableVe); }
   });
 
   const columnSort = () => columnSortDirection(asContainerItem(tableItemShown()).orderChildrenBy, colNum());
@@ -206,6 +222,22 @@ export const TableColumnContextMenu: Component = () => {
           Insert heading right
         </div>
         <Show when={colNum() > 0}>
+          <div class={MENU_SEPARATOR_CLASS} />
+          <For each={recipes()}>{recipe =>
+            <div class={`flex h-[26px] items-center ${menuItemClass()}`}>
+              {/* Only the label applies: the button is inside the row, and its press would reach the row too. */}
+              <span class="mr-auto min-w-0 grow truncate self-stretch flex items-center"
+                    title="Add a work item using this recipe to each empty cell of this column"
+                    onClick={() => applyHere(recipe.id, false)}>Apply “{recipeName(recipe)}”</span>
+              <InfuIconButton icon="bi-play-fill" highlighted={false} title="Apply and run"
+                clickHandler={() => applyHere(recipe.id, true)} />
+            </div>
+          }</For>
+          <div class={`block ${menuItemClass()}`} title="A recipe attached to this table, for work items in its cells"
+               onClick={newRecipe}>New recipe…</div>
+        </Show>
+        <Show when={colNum() > 0}>
+          <div class={MENU_SEPARATOR_CLASS} />
           <div class={`block ${menuItemClass()}`} onClick={deleteColumn}>Delete column</div>
           <div class={`block ${menuItemClass()}`} title="Remove the heading without moving any cells" onClick={deleteColumnHeaderOnly}>
             Delete heading only

@@ -82,10 +82,6 @@ export interface WorkRun {
 
 export interface WorkItem extends WorkMeasurable, XSizableItem, TitledItem {
   archetypeId: Uid | null,
-  /**
-   * A recipe: what other work items inherit from. It never runs and has no answer. Only a recipe can be an archetype.
-   */
-  workRecipe: boolean,
   workAnswer: WorkAnswer | null,
   /** Input references, edited in the work item dialog; kept as the server sends them. */
   workInputs: Array<object> | null,
@@ -113,6 +109,15 @@ export interface WorkMeasurable extends ItemTypeMixin, PositionalMixin, XSizable
   workStale: boolean,
   /** Unrun, an inheriting work item shows what its archetype would do. */
   archetypeId: Uid | null,
+  /**
+   * A recipe: what other work items inherit from. It never runs and has no answer. Only a recipe can be an archetype.
+   */
+  workRecipe: boolean,
+  /**
+   * For a recipe, how many work items use it, which it's drawn with. Sent by the server like workStale, never sent
+   * back; it may lag a change made elsewhere until the recipe is sent again. The dialog reads the counts afresh.
+   */
+  workRecipeInstances: number,
 }
 
 
@@ -177,6 +182,11 @@ export function workAnswerMeasurableMaybe(work: WorkMeasurable): Measurable | nu
  * own, the work item's child, which this doesn't draw.
  */
 export function workItemText(work: WorkMeasurable): { text: string, dimmed: boolean } {
+  // A recipe is drawn by its name and how many use it, not as something waiting to run: it never runs.
+  if (work.workRecipe) {
+    const name = work.title.trim() || work.instruction?.trim() || inheritedDescription(work) || "Recipe";
+    return { text: `${name} · ${workRecipeUseLabel(work)}`, dimmed: false };
+  }
   if (work.workRun?.status == "irrelevant") { return { text: "Not relevant", dimmed: true }; }
   return { text: work.instruction?.trim() || work.title.trim() || inheritedDescription(work) || "Work item", dimmed: true };
 }
@@ -201,8 +211,15 @@ function inheritedDescription(work: WorkMeasurable): string | null {
   return name;
 }
 
+/** "used by 3 work items", or "used by none". */
+export function workRecipeUseLabel(work: WorkMeasurable): string {
+  const count = work.workRecipeInstances;
+  return count == 0 ? "used by none" : `used by ${count} work item${count == 1 ? "" : "s"}`;
+}
+
 /** The marker's icon: what state the work item is in. */
 export function workItemMarkerClass(work: WorkMeasurable): string {
+  if (work.workRecipe) { return "fa fa-scroll text-neutral-600"; }
   if (work.workStale && work.workRun?.status == "done") { return "fa fa-gear text-amber-600"; }
   if (work.workStale && work.workRun?.status == "irrelevant") { return "fa fa-minus text-amber-600"; }
   switch (work.workRun?.status) {
@@ -216,6 +233,7 @@ export function workItemMarkerClass(work: WorkMeasurable): string {
 }
 
 export function workItemStatusLabel(work: WorkMeasurable): string {
+  if (work.workRecipe) { return `Recipe, ${workRecipeUseLabel(work)}`; }
   if (work.workStale && work.workRun?.status == "done") { return "Out of date"; }
   if (work.workStale && work.workRun?.status == "irrelevant") { return "Not relevant, out of date"; }
   switch (work.workRun?.status) {
@@ -280,6 +298,7 @@ export const WorkFns = {
       workRun: null,
       workStale: false,
       workRecipe: false,
+      workRecipeInstances: 0,
     };
   },
 
@@ -314,6 +333,7 @@ export const WorkFns = {
       workRun: o.workRun ?? null,
       workStale: o.workStale === true,
       workRecipe: o.workRecipe === true,
+      workRecipeInstances: typeof o.workRecipeInstances == "number" ? o.workRecipeInstances : 0,
     });
   },
 
@@ -497,6 +517,8 @@ export const WorkFns = {
       workRun: work.workRun,
       workStale: work.workStale,
       archetypeId: work.archetypeId,
+      workRecipe: work.workRecipe,
+      workRecipeInstances: work.workRecipeInstances,
     });
   },
 
@@ -506,30 +528,22 @@ export const WorkFns = {
 
   getFingerprint: (work: WorkItem): string => {
     // The text shown, rather than the archetype id: an edit to the archetype's instruction changes what's shown here.
-    return JSON.stringify([work.title, workItemText(work).text, work.workRun, work.workStale]);
+    return JSON.stringify([work.title, workItemText(work).text, work.workRun, work.workStale, work.workRecipe]);
   },
 };
 
 
 /**
  * Makes `copy`, a copy of the work item `source`, what a copy of a work item is: an unrun work item defined as the
- * source is. Only a recipe can be inherited from, so the source never becomes an archetype here:
- * - a source that inherits from a recipe gives a copy inheriting from the same recipe, with nothing of its own. What
- *   the source sets itself (an override of the recipe's inputs for its own cell, say) is usually particular to it, so
- *   it isn't carried over;
- * - a source with its own recipe, or a recipe, gives a copy of what it sets, a recipe for a recipe.
- * The title is cleared too: it names a recipe, and two with one name can't be told apart where they're picked.
+ * source is, as the server's "fill like this one" defines its copies. Only a recipe can be inherited from, so the
+ * source never becomes an archetype here: a copy of a work item using a recipe uses the same recipe, with what the
+ * source overrides; a copy of a standalone work item has its fields; a copy of a recipe is a recipe. The title is
+ * cleared: it names a recipe, and two with one name can't be told apart where they're picked.
  */
-export function makeWorkItemCopy(copy: WorkItem, source: WorkItem): void {
-  if (source.archetypeId != null && !source.workRecipe) {
-    copy.archetypeId = source.archetypeId;
-    copy.instruction = null;
-    copy.workAnswer = null;
-    copy.workInputs = null;
-    copy.workModel = null;
-  }
+export function makeWorkItemCopy(copy: WorkItem): void {
   copy.workRun = null;
   copy.workStale = false;
+  copy.workRecipeInstances = 0;
   copy.title = "";
 }
 
