@@ -1,358 +1,320 @@
-# Named items and records
-
-Design direction from discussion, not yet implemented. Two steps, each useful on its own: named attachments, then
-records built on templates.
-
-## Problem
-
-Table columns give attachments their meaning by position: an attachment is "the second attachment", and only the
-table knows slot 2 is called "H". A row is a tuple that means something only inside its table.
-
-- Moving a row out of a table (e.g. a blood pressure reading: date, H, L, pulse) leaves attachments with no label.
-- Moving a row into a table whose columns are in a different order silently relabels its values. This is the
-  worse case, because the result looks valid.
-
-## Value and scope
-
-Named attachments is the part with lasting value. Templates are for people and have to justify themselves on use.
-
-Verdict on what is known: a moderate win, probably worth doing, not a big one. It fixes a real correctness bug,
-it's coherent, and it's opt-in, so trying it is low risk. Its value mostly depends on whether names get used outside
-tables, which the contacts test (below) is the cheapest way to find out.
-
-For:
-
-- **Silent relabelling is a correctness bug,** and only stored names fix it for good. The cheaper alternative,
-  matching headers at drop time when a row is dragged from table A to table B, only covers direct table-to-table
-  drags, not a row that passes through a spatial page on the way.
-- **Structure for chat, outside tables.** Same reasoning as grouping, which was added to help LLMs: a 125b model
-  doesn't need it, a 35b model does, and it makes things simpler for both. But chat already gets column headers for
-  tables (`column_names` in [container_fragments.rs](infumap/src/web/routes/command/chat/container_fragments.rs)), so
-  inside a table the model already sees "H, L, pulse" next to positional values. Names only add something for values
-  seen without their table: rows moved out, records on spatial pages, and search hits that land on a single
-  attachment, where "Expiry" explains the value without loading the parent table. Not checked how search results
-  present attachments.
-- **Answers that cover everything.** Inference about one item ("this review relates to that hotel booking") gets
-  better as models improve. Questions over everything ("every document expiring this year", "all readings over 140")
-  don't: the model has to inspect each candidate, at a cost per item, and errors add up over hundreds of items, which
-  matters on a local model. Named fields make those questions cheap and complete, to the extent the values are seen
-  outside their tables (see above).
-- **Visible to people.** Names show in column headers and the attachments table, so their value doesn't depend on
-  models being weak. Structure that only helps the LLM loses value as models improve.
-- **Foundation for records,** if they happen.
-
-Against:
-
-- No felt pull. Contacts is the only definite use, and a modest one.
-- Many rules, and placement depends on names that mostly can't be seen. A row dropped into a table landing entirely
-  in "+N" will confuse.
-- No undo for drags, so wrong names stick.
-- A lot of work: name field, matching, stamping, migration, server-side rename, marker, attachments table, clickable
-  "+N", toolbar entry, chat fragments.
-
-Templates (field items, layout, rendering a value in a field's slot) give the LLM almost nothing beyond what named
-fields give, at most a list of expected fields to notice missing ones. So the LLM case justifies step 1, not steps 2
-and 3.
-
-Use cases. Records beat tables for things looked at one at a time, that mix images or files with short fields, and
-that live outside tables. Tables beat records for comparing many items.
-
-- Definite: contacts (headshot plus a few fields).
-- Candidates: household documents (number, expiry, scan), purchases and warranties (date, price, serial, warranty
-  end, receipt file), papers (authors, year, PDF, notes page), accounts (URL, username, email, and a field whose
-  value is the existing password item).
-- Not: company research. Compared across rows; a table with a research page per row already works.
-
-Test before building templates: keep contacts as items with named attachments for a while, read through the
-attachments table as a "label: value" list. If a laid-out form isn't missed, skip steps 2 and 3.
-
-Where to stop. Records pull toward a relational database (relations, reverse lookups, rollups, enforced types,
-saved views). Stop at:
-
-- no computed values
-- no enforced schema (already: field types guide input, they don't constrain values)
-- no relation integrity: deleting a company doesn't touch the people linking to it
-- no saved views beyond tables
-
-Leave querying (by field, reverse relations such as "who works at X") and computation to chat over named fields,
-rather than building a query language or evaluator. Unproven: chat is slower, isn't kept up to date the way a formula
-column is, and isn't exact for arithmetic over many rows. If a self-updating column is wanted, the expressions
-question comes back.
-
-A grid type would pull toward spreadsheets the same way, and further from the item model: spreadsheets are built on
-cells, not items, and expressions need an evaluator, cell references and recalculation. Expressions were removed once
-already to cut scope. Out of scope here.
-
-## Named attachments
-
-An item has an optional field name (a string), read in the context of its parent. An empty name is no name, stored
-as null. The name is stored on the value item itself, not only in a schema, so it goes with the item when it moves
-to another parent as an attachment. An item that becomes a child loses its name (see below).
-
-Two rules prevent most edge cases:
-
-- **Displaying an item never changes it.** A table puts named attachments in the columns with the same name, and
-  unnamed attachments in the unnamed columns, in order. Tables can mix named and unnamed columns, though usually a
-  table will be one or the other. Attachments left over (named with no matching column, or unnamed with no unnamed
-  column left) show as a "+N" indicator at the end of the row, never hidden. This is needed anyway for items a table
-  shows but doesn't own (query results, links).
-- **Moving an item can.** Dropping an item into a table names its unnamed attachments. Attachments that already
-  have a name keep it. The unnamed ones go, in order, to the columns not taken by name: one landing in a named
-  column gets that column's name, one landing in an unnamed column stays unnamed. Extras stay unnamed in "+N". So
-  dropping in still fills columns as it does today, and the data stays named after the row moves out.
-
-Cost of stamping: a wrong name persists (an image dropped into a blood pressure table becomes "H"). Accepted: it is
-visible and fixed by renaming. Rejected alternative: never naming automatically leaves most data in named tables
-unnamed, and stops attachments showing in named columns on drop.
-
-### Column names
-
-Columns have no name by default. An unnamed column is filled by position from the row's unnamed attachments, so a
-table whose columns are all unnamed behaves as tables do today. Naming is opt-in per column, and naming a column is
-when protection against silent relabelling starts for it.
-
-Why not name every column (the earlier direction): the mixed rule below is needed anyway, because unnamed
-attachments reach tables regardless (dropped onto rows, from spatial pages, extras in "+N"). So per-column naming
-adds no new matching mechanism. Default names (`col N`, [Toolbar_Popup.tsx](web/src/components/toolbar/Toolbar_Popup.tsx))
-would be junk, and names now decide where attachments show outside tables: a row moved out of a table with default
-headers would show its values as "col 2", "col 3" in the attachments table instead of in the strip. With unnamed
-defaults, a name always means someone chose it.
-
-Cost: tables nobody names get no protection from silent relabelling. No worse than today.
-
-Column 1 takes no part in matching or stamping: it always shows the title, and its header is only a caption (see
-"The title (column 1)"). Everything here is about columns 2 onwards.
-
-- Unnamed column headers show their position in grey, so "positional" is distinguishable from "empty".
-- Naming an unnamed column stamps that name on the attachment each owned row currently shows in it.
-- Renaming a column renames the field on every row in the table (see below).
-- Clearing a column name clears the field on every owned row. Those values become unnamed and fill the remaining
-  unnamed columns in order, so in a mixed table they can land in a different column. Allowed: the user did it and
-  can see the result.
-
-### The title (column 1)
-
-Column 1 always shows the row item's title, so its header labels the title the way the other headers label
-attachments. Decided: the title gets no field name. Two models are coherent, and one halfway position isn't:
-
-- **(a) The title is the item's identity, not a field (chosen).** Every name then means one thing: the role a value
-  plays in its parent. Column 1's header is the table's caption for its rows' identity, part of the table's schema,
-  not stored on rows (as Notion and Airtable keep the primary field's name in the schema, not on the record).
-- **(b) The title is a field.** The item stores a name for its title. It describes the item, not its relationship to
-  a parent, so it would survive every move, including becoming a child. Columns become bindings to names, one of
-  which resolves to the title, and column 1 stops being special: the title shows in the matching column or goes to
-  "+N". Uniform inside tables, but names become two concepts (an attachment's is lost when the relationship ends, a
-  title's is kept for good), and the title cell is currently the row's handle for opening and dragging, which a
-  table without a title column would need some other way.
-- **Halfway (rejected):** a title name stored on the item but column 1 still pinned to the title. It can't route, so
-  it is only a label outside tables and a mismatch marker inside them. Half a concept.
-
-Why (a): the title is already identity everywhere else (search, links, list views, chat fragment headings), so
-making it a field goes against the rest of the model, and (b)'s uniformity only exists inside tables. The asymmetry
-remains, but it can be explained in one sentence: attachments are values that need labels; the title is the thing
-being labelled. Titles also usually describe themselves (a date, a person's name, a company name); bare numbers and
-short strings in attachments are what lose their meaning. If records end up wanting titles to behave like any other
-field, (b) is the design to revisit at records gotcha 2, not before.
-
-It can't be the attachment name field reused on the row item anyway: that would mean "my title is the value called
-Date" rather than "I am the value called H", and since rows are children of the table, the rule that becoming a
-child clears the name would wipe it on every drop.
-
-Worked example, the blood pressure table:
-
-- Row: a note titled with the date and time, e.g. "2026-10-30 08:15". That is the reading's identity, as a diary
-  entry is identified by its date.
-- Attachments: notes named H, L, Pulse, values "128", "82", "64".
-- Table: column 1 header "Date", the caption for row identity, not stored on rows. Columns 2 to 4 named H, L, Pulse
-  by the user, so values dropped or typed in get those names.
-- Moved out onto a page: the note "2026-10-30 08:15" with the marker; the attachments table shows H 128, L 82,
-  Pulse 64. "Date" isn't shown, but a timestamp needs no label.
-- Dropped into another table: H, L, Pulse go to the matching columns or "+N". The title goes in column 1 whatever its
-  header. Under "Name" a timestamp looks wrong straight away, so that relabelling isn't silent; the dangerous case was
-  128 moving from H to L, where both look valid.
-
-What (a) asks of the user: put the identity in column 1. In a log, that is the time. The alternatives are worse: title
-"BP reading" with the date as a "Date" attachment gives every row the same title and a meaningless column 1 (records
-gotcha 2); column 1 bound to a "Date" attachment with the title hidden is (b).
-
-Weak spots:
-
-- The date is text. Sorting works with ISO format; questions like "readings over 140 in October" depend on chat
-  parsing the title. True of every value here, since field types don't constrain, so not specific to titles.
-- Two readings on one day need the time in the title to stay distinct. A convention, not enforced.
-- A table whose column 1 isn't identity (a weight log with "Weight" first) works against (a). The answer is to
-  reorder the columns, not change the model.
-
-### Behaviour
-
-- Typing into a cell creates an attachment named after the column (unnamed if the column is unnamed).
-- Dragging an attachment from "+N" into a cell gives it that column's name. Into an unnamed cell, it is made unnamed
-  and its order set so it lands in that column.
-- Named and unnamed mixed: named attachments match by name; unnamed ones fill the unnamed columns in order.
-- Order of named columns is display only. Unnamed columns are filled in column order, so reordering them changes
-  which value shows in which, as today.
-- Names don't match after moving between tables: the names are kept and the values show in "+N". A named
-  attachment with no matching column never falls back to an unnamed column; that would make names positional again.
-  Cost: rows dropped into a table with different column names put all their values in "+N" and leave the columns
-  empty. Fine for one row, tedious for many; the fix is renaming the columns to match. A per-column "take values
-  named X" action (a batch rename over the table's rows, like a column rename) is deferred.
-- Moving an attachment to another item, as an attachment, keeps its name. Clearing it would make the value fill the
-  next free unnamed column, which is the silent relabelling this design exists to prevent.
-- Moving an attachment so it becomes a child (e.g. dragged onto a page) clears its name. A child note storing a name
-  it doesn't show means nothing, and the name would come back without warning if the note were attached somewhere
-  later. Clear it in `moveToNewParent` ([ItemState.ts](web/src/store/ItemState.ts)), where `groupId` is already
-  reset when the relationship changes.
-- Order still exists. It orders the attachment strip and the rows of the attachments table.
-- Duplicate names on one item: the table shows the first, the rest go in "+N".
-
-### Outside tables: attachment strip, marker, attachments table
-
-Attachment tiles are too small to render text, so a name on a tile can't be seen. Names are shown in a popup
-instead.
-
-- **Strip:** shows unnamed attachments only, as today.
-- **Marker:** shown only when the item has at least one named attachment, so items without named attachments carry
-  nothing new. It takes the rightmost slot, where the first attachment goes today. Attachments are laid out right to
-  left from the anchor, so that slot is placed first and the marker never overflows; unnamed attachments shift one
-  slot left and overflow into the existing overflow marker as now
-  ([attachments.ts](web/src/layout/arrange/attachments.ts)). It is pinned: not draggable, not reorderable, skipped
-  by drop-position logic. Clicking it opens the attachments table. What it looks like at tile size is undecided:
-  try it.
-- **Attachments table** (popup): one row per attachment, all of them, named and unnamed, in attachment order. Column
-  1 is the field name, column 2 is the item drawn as a line item. Editing column 1 names, renames or clears the name;
-  the row stays in the table either way, and the strip updates. Typing in an empty last row adds a note attachment.
-  Dragging a row out moves the item. Reordering rows reorders attachments.
-- **Opening it:** from the marker, from the toolbar for the focused item (always available, and the way to add the
-  first named attachment to an item that has none), and from "+N" in a table row (see below).
-- **Dropping:** a drop in the usual attachment place on an item creates an unnamed attachment, as today, to the left
-  of the marker. A named attachment can only be made by dropping into the open attachments table: the drop adds a
-  row with an empty name and focuses its name cell.
-- Dragging an unnamed row from the attachments table onto its own item's strip is a reorder, not a move.
-
-"+N" in a table row: today this is [HiddenAttachmentsMarker](web/src/components/items/HiddenAttachmentsMarker.tsx), a
-4px triangle with `pointer-events-none`, so the attachments it stands for can't be reached. Make it clickable, with a
-hit area big enough to click ("+N" text or a larger target, not the triangle). It opens the attachments table showing
-only the leftovers, since the other attachments are already visible in their columns. Same component, same
-interactions, rows filtered:
-
-- The name column shows the name for named leftovers and is blank for unnamed ones.
-- Moving out works as anywhere: into a cell (takes the column's name, or becomes unnamed with its order set if the
-  column is unnamed), onto another item (keeps its name), onto a page (becomes a child, loses its name).
-- Typing a column's name into a name cell moves the value into that column, so it leaves the list. That is the
-  visible effect of the edit.
-
-Rejected alternative: show all attachments with a "shown in column" column. More general, but busier, and the only
-case where the table's content would depend on where it was opened from.
-
-Unnamed attachments appear twice, in the strip and in the attachments table. Accepted: two views of the same items,
-as a page shown spatially and as a list.
-
-In practice an item will mostly have either all named attachments (rows moved out of named tables, records) or all
-unnamed ones, so with the marker in the rightmost slot, only the rare mixed case looks different from a plain strip.
-Mixed still has to work (an unnamed image dropped onto a record, rows of a table with named and unnamed columns).
-
-Rendering: reuse the table's rendering and interaction (row layout, hit testing, drag in and out, cell editing) with
-a different column mapping: rows are the parent's attachments rather than the container's children, and column 1 is
-the field name rather than the title. It is a virtual container. Query workspaces show items they don't own, which
-may be a precedent; not checked whether the table code assumes rows are its own children.
-
-### Renaming, migration
-
-Renaming a column renames the field on every row in the table. Do it as one server-side command: items are in
-memory with `children_of` / `attachments_of` indexes ([item_db.rs](infumap/src/storage/db/item_db.rs)), so it is
-one request and N log appends. Undo is one inverse command. Rows owned by others keep the old name. Rows that left
-the table before the rename keep the old name, which is correct.
-
-Names stay plain strings, not field ids: tables created separately with the same column names match each other
-without a shared schema. Ids would only pay off for renaming across a record type's records spread around the
-system. That is a scan, or an index added later.
-
-Migration: headers that still match a default become unnamed: `col N` for added columns, and "Title" for column 1
-([table-item.ts](web/src/items/table-item.ts), [page-item.ts](web/src/items/page-item.ts)). Column 1's header is a
-caption only (see "The title"), so this just keeps it consistent with new tables. Stamp names on existing table rows
-from the remaining (user-chosen) headers, once: the drop rule applied to every row. Wrong only if someone
-deliberately named a column "col N". Inserted columns are named `col ${insertHeaderIdx}`
-([TableColumnContextMenu.tsx](web/src/components/overlay/TableColumnContextMenu.tsx)), so default names can repeat;
-harmless once defaults count as unnamed, another reason not to stamp them.
-
-Open:
-
-- Should page ↔ table conversion stamp names too? Probably, since it is a move in all but name. Not checked what
-  [page-table-conversion.ts](web/src/items/page-table-conversion.ts) does with attachments.
-- How attachments are stored, rendered on spatial pages, and loaded with containers hasn't been checked.
-- There is no undo for drag moves (the only undo history is [editor_history.ts](web/src/input/editor_history.ts),
-  which covers page-local edits). A drop that stamps names, or a move that clears one, can't be undone; the fix is
-  renaming by hand. Decide whether that is acceptable or drop undo is part of this work.
-- The strip overflow marker on items (`AttachmentsOverflowMarker`, the left-pointing triangle) can't be clicked
-  either, so attachments past it can't be reached. It could open the full attachments table. An existing gap, separate
-  from naming; not decided whether to fix it here.
-
-## Records
-
-Records are built on templates:
-
-- A **template** is a page (e.g. spatial) containing **field** items, a new item type. A field has a name, a type,
-  and a position.
-- A **record** references its template. Its **values** are named attachments. Opening a record renders the
-  template's layout, with each attachment drawn where the field of the same name is.
-- Field types: note (click and type), image or file (drop onto it).
-
-Why attachments rather than named children: attachments are attributes and children are content. Tables then work
-unchanged: a record is a row, its fields are columns, and expanding the row shows its content. Named children would
-leave or duplicate their expanded rows once named. They would also need an extra container load per row to fill
-columns.
-
-What separating field from value gives:
-
-- The template owns layout and definitions, so template changes reach all records (no copy vs live-link
-  problem). A missing value is an empty field.
-- A value is an ordinary item. Dragged to another record or row it keeps its name; dragged onto a page it becomes
-  a plain child and loses the name. It keeps its type either way.
-- Relations: a value can be a link item (e.g. "Employer" pointing at a company record).
-- Attachments that match no field go in "+N", the same rule as tables.
-
-Gotchas, roughly by expected pain:
-
-1. **Template not visible**: shared without template access, template in trash, other user's space. Design a fallback
-   rendering first: a plain item with a "label: value" list. The attachments table (marker plus popup) is that
-   fallback. This is also how records show wherever the full template rendering doesn't fit.
-2. **Record title vs a "Name" field**: tables use the row item's title as the first column. Let a field bind to the
-   record's title instead of an attachment, or every table of records has a meaningless first column. The binding
-   lives in the template (schema side), consistent with model (a) in "The title (column 1)". Revisit (b) here only if
-   records need titles to behave like other fields.
-3. **Records with their own children**: template layout plus the record's own positioned content collide on one
-   canvas. In the first version, records have no children. Content is a field whose value is a page.
-4. **Showing a value in a field's slot is a new rendering path**: an image filling the field's bounds, a note
-   editable in place. Each item type allowed as a value needs it.
-5. **Field types guide input; they don't constrain values**: renames and moves will put a note where an image field is.
-   Render it anyway, perhaps with a mismatch marker.
-6. **Editing a record vs editing the template**: field items are locked when viewing a record. Template edits happen
-   on the template page, with a clear "affects N records" signal.
-7. **Renaming a field**: batch rename as for columns, but records can be anywhere, so an index from template to
-   records is needed. Block duplicate field names within a template.
-8. **Records shown small**: scaled template miniatures could be slow and unreadable. Probably a compact form
-   (title plus one or two fields).
-9. **Tables of a record type**: deriving columns from fields ties renames in both directions. Keep them separate at
-   first; columns match by name, with an "add columns from type" action.
-
-Values with both attribute and content character (a person's headshot): stays an attachment; image fields must
-render well. Test the design against this case first.
-
-## Order
-
-1. Named attachments, in two parts, using 1a before building 1b:
-   - 1a: field name on items, unnamed-by-default columns, tables matching columns by name, stamping on drop,
-     migration, server-side column rename, clickable "+N" opening the attachments table (filtered), field names in
-     chat fragments. This fixes the blood pressure case once its columns are named. Migration and rename can't wait:
-     under the matching rule a named column gets no unnamed values, so existing tables with user-chosen headers show
-     everything in "+N" until migration stamps them. Chat fragments are part of this step, not deferred: names the
-     model can't see give none of the chat benefit.
-   - 1b: the marker on items, the unfiltered attachments table, toolbar access. The split saves less than it might
-     look: 1a already builds the attachments table for "+N".
-2. Only if the contacts test (see "Value and scope") shows a laid-out form is missed: field item type (name and
-   type; note and image only), on spatial pages.
-3. A record item referencing a template: rendering, typing and dropping into fields (the first input creates the
-   attachment, as client-only creation does in [text_clipboard_create.ts](web/src/input/text_clipboard_create.ts)),
-   and fallback rendering. This shows whether editing in place and the template vs record split feel right.
-4. Deferred: miniatures, tables bound to types, propagating renames across records, title binding, search by field
-   ("people where City = X"; chat first), a per-column "take values named X" action.
+# Named attachments and records
+
+Design and implementation plan, revised 2026-12-12. No implementation yet.
+
+**Build named attachments first.** Keep the current item, child and attachment relationships. A cell is
+a place in a table where an item appears. It needs no stored identity of its own. Defer records and
+templates until experience with named attachments gives us a reason to build them.
+
+**Two decisions remain open.** How should existing tables adopt field names? What should happen to
+the values when a field's column is removed? See
+[Decisions before rollout](#decisions-before-rollout). The design below is a proposal. The steps say
+which work can proceed independently.
+
+## Why this is worth doing now
+
+An attachment's position currently tells a table both where to draw it and what it means. A reading
+with values `128`, `82` and `64` makes sense under the headings H, L and Pulse. Move the row onto a
+spatial page and those labels disappear. Drop it into a table with the last two headings swapped and
+the reading looks plausible but says something different. Matching headers at drop time would miss a
+row that passed through a spatial page.
+
+Work items give us three more reasons to keep the meaning with the attachment.
+
+- **Portable recipes.** A recipe reading Evidence from the same row currently needs a table with that
+  heading. A recipe reading the Evidence field of its holder could also run on a PDF on a spatial page.
+- **Durable results.** After detaching a generated rating, the name Financial strength still explains
+  the stars. Today [applying a recipe outside a table](infumap/src/web/routes/command/work_items/fill.rs#L190)
+  looks for an existing work item. A detached answer can be duplicated because it has become an ordinary
+  item. Applying to an explicitly named field can skip any existing value, including a hand-edited one.
+- **Combining answers.** A summary can read one field across a container's children without requiring a
+  table, counting columns or reading every attachment into the chat.
+
+For smaller models, eliminate the calculation between attachment 0, column 1 and the second visible
+column. The model should be able to copy the field name it just read into the next operation. We can
+improve column addressing in today's tables independently of storing field names.
+
+Names alone don't make queries such as “every document expiring this year” complete. Finding every
+candidate, interpreting dates and reporting missing values are separate problems. Leave typed fields,
+formulas, relation integrity, a query language and additional saved views out of this work.
+
+## How it should look
+
+One report belongs to a page. Its three attachments are ordinary items.
+
+```text
+Annual report.pdf
+  Published           2025-03-15                         note
+  Summary             Revenue increased by 12%.          work item showing a note
+  Financial strength  ★★★★                               rating
+```
+
+A table of links to the reports might show just two of those fields.
+
+| Document | Strength | Summary | |
+|---|---|---|---:|
+| Annual report.pdf | ★★★★ | Revenue increased by 12%. | ▸1 |
+
+Here Strength is the heading for Financial strength. Clicking `▸1` opens the attachments popup
+showing only Published. Another table can show Published in the second column, immediately after
+the PDF. Detaching the summary keeps its name, location, work item's link and visible text. The user
+can now edit that note. Applying a recipe to the empty Summary fields leaves it alone.
+
+The same rule covers the reading above. A note titled `2026-10-30 08:15` has attachments H = 128,
+L = 82 and Pulse = 64. In a table headed Date, H, Pulse, L it reads `2026-10-30 08:15 | 128 | 64 | 82`.
+Outside the table all three labels remain visible in the attachments popup.
+
+## Proposed rules
+
+### Field names and identity
+
+- Store an optional string on an attachment describing its role on its parent. Keep the item's own
+  title, type, ID and ordering. A link used as an attachment owns its field name. Its target is unchanged.
+- The first column shows the row item itself. The row item has no field name. Its column heading is
+  a caption. Only subsequent columns can bind to attachment fields.
+- Use plain strings so independently created items and tables can agree on a name. Trim whitespace,
+  preserve the entered spelling for display, and treat an empty name as unnamed. Proposed initial matching
+  follows [same-row inputs](infumap/src/web/routes/command/work_items/inputs.rs#L100), which ignore ASCII
+  case. Specify whitespace and non-ASCII examples once for both languages.
+- Allow many unnamed attachments and at most one value per normalized field name on a parent. Reject a
+  conflicting add, rename, copy or move before changing either parent. Suggest choosing another name or
+  putting several values in a composite or page. Never silently pick a winner on a collision.
+- A missing field has no item. A blank note, an unrun work item, a failed work item or a work item that
+  found nothing relevant still occupies its field. Positional placeholders reserve gaps only among
+  unnamed attachments.
+- The field name belongs to the attachment relationship. Moving the holder keeps all its field names.
+  Moving a value to another holder as an attachment keeps its name unless the user explicitly chooses
+  another field. Moving the value out as a child clears its name. Show the effect before a drag clears or
+  replaces a name, since drag moves have no general undo.
+
+### Tables and other views
+
+A column has a heading and an optional field binding. In the usual creation flow the user supplies one
+name and the heading displays that name. Let the user choose a different caption when needed. A heading alone
+cannot tell us whether an existing column is bound. Old defaults like `col 2` can repeat.
+
+1. Show the row item in the first column.
+2. Resolve each bound column by its field name. A missing field leaves that position empty. Reject two
+   columns binding to the same field in one table.
+3. Fill positional columns from unnamed attachments in order, retaining placeholder gaps. Count hidden
+   columns when determining positions so hiding one cannot shift values into a different heading.
+4. At the right edge of each row, keep the existing right-pointing triangle, add a count and make
+   the whole indicator clickable. For example, `▸3` means three more attachments are available in
+   this view. Count accessible named and unnamed attachments outside the visible columns, excluding
+   placeholders. Hide the indicator when the count is zero. A named value never falls back to a
+   positional column.
+
+Displaying, sorting, linking or changing the layout never writes names onto items. Use the same mapping for
+table items, pages with the table layout, linked rows, chat and work inputs. A link can show its target's
+fields without granting permission to change the target. Do not let bulk operations write through linked
+rows implicitly.
+
+| Action | Proposed result |
+|---|---|
+| Type in an empty bound cell, or drop a value directly there | Create or move the attachment into that field. Refuse an occupied destination. |
+| Drop an entire row into a table | Keep its names and unnamed values. Show unmatched attachments through `▸N`. |
+| Assign names from columns | Preview the mapping and conflicts, then explicitly label selected positional values. |
+| Reorder bound columns or change a caption | Change only the view. A recipe continues reading the same field. |
+| Change a column's binding | Show a different field. Leave values under their existing names. |
+| Rename a field on an item | Change the stored name. Show affected bindings and recipe inputs where known. |
+| Remove a bound column | Open decision below. |
+
+In a mixed table, naming a positional value can shift every unnamed value after it. Preserve the vacated
+slot with a placeholder where necessary. When clearing a name, show where the newly unnamed value will
+land. Include these transitions in the mapping examples before implementing drag and paste.
+
+Separate caption edits from field renames in the toolbar and chat. A recipe can serve many tables, so
+renaming one item's field must never silently rewrite the shared recipe. Surface unresolved inputs.
+Defer bulk field rename until its scope, conflict handling and recovery are defined.
+
+### Attachment strip and popup
+
+Keep the attachment strip useful at a glance. A rating, generated answer or running indicator should
+remain visible wherever it fits. The earlier proposal hid all named values behind one marker. That
+would make a page of generated ratings hard to scan. Try a small affordance for inspecting names
+without displacing the most useful tiles. Show a value's name on focus or hover as well.
+
+Use one attachments popup with two entry points.
+
+- The toolbar or strip opens all attachments in order, including unnamed ones. This must work even on
+  an item with no attachments. Show the name and the usual line-item rendering side by side. Let the
+  user name, rename or clear a field, add a note, reorder values and drag a value out.
+- A row's `▸N` opens the same popup in attachment order, initially filtered to values outside its
+  visible columns. The same editing and dragging controls apply. **Show all** reveals every accessible
+  attachment. Naming a value after an empty bound column makes it appear in that column.
+
+Reuse the table's interaction and rendering where practical. The popup is a view of actual attachments.
+Opening it must never reparent them or create a stored table.
+
+## Chat and work items
+
+These are proposed model-facing examples. Settle wire names during implementation. The ordinary workflow
+should use the same words on a page, in a table and in a recipe.
+
+| Intent | Example |
+|---|---|
+| Attach a value to a particular item | `{"at":{"attachTo":"infumap://<report>","field":"Published"},"items":[{"type":"note","text":"2025-03-15"}]}` inside `additions` |
+| Read the work item's holder | `{"attached":true}` |
+| Read a sibling field on that holder | `{"field":"Evidence"}` |
+| Read one field across the direct children of a container | `{"children":"infumap://<reports>","field":"Summary"}` |
+| Apply a recipe to one item first | `{"action":"apply","recipe":"infumap://<recipe>","items":["infumap://<report>"],"field":"Summary","run":true}` |
+| Fill missing values across the container | `{"action":"apply","recipe":"infumap://<recipe>","container":"infumap://<reports>","field":"Summary","run":true}` |
+
+- Return the actual field names in reads of a row, search hits and tables. If a caption differs, show
+  both, for example `Strength (field "Financial strength")`. A visible empty cell, an occupied field
+  without an answer and an inaccessible value need distinct handling without revealing protected data.
+- A field input is relative to the holder of the work item. A recipe attached to a table describes the
+  inputs of its instances. The recipe's own title and where it is attached do not determine the output
+  field. The caller specifies the destination field explicitly.
+- Apply only to eligible holders with an empty destination. Report created, occupied and skipped counts
+  with reasons and usable links for follow-up. Preserve existing access checks for recipes, sources,
+  links and destinations. A chat must never use an aggregate to bypass source access.
+- Keep the field on the work item through reruns and transfer it to the ordinary replacement on detach.
+  The generated answer inside the work item has no independent field on the holder. Re-evaluate dependent
+  work when a field appears, disappears, changes name or changes value. A caption edit alone should not
+  invalidate a field input.
+- For aggregation, identify source items and report coverage, including missing fields, irrelevant
+  results and previous answers retained after failed runs. A required sibling field that is missing or
+  refers to the work item itself should fail with a useful error. An inaccessible required input must
+  still fail the run.
+- Keep positional column selection available for operations that genuinely concern the table view.
+  Today's `cell` looks up a heading, including the row item's heading, and `column` follows a specific
+  table's cells through structural edits. Neither is equivalent to a field on a holder. Decide how
+  existing stored references and saved chat tool definitions are handled before changing their meaning.
+
+### Short explanation for the model
+
+> A container holds child items. An item can also have attachments. A named attachment is a field on
+> that item, such as Published, Summary or Rating.
+>
+> A table shows each child as a row. The first column shows the row item. A column bound to Summary
+> shows the row item's Summary attachment. Other views can show different fields of the same item.
+> A positional column shows an unnamed attachment in order.
+>
+> To add a row, add a child. To fill a named field, attach a value to the row item using the field name
+> from the read. A work item can occupy a field and display its answer there. Detaching keeps that
+> value in the field as an ordinary editable item.
+
+Give this explanation to read-only chats too, omitting write instructions where appropriate. Keep a
+worked example of creating a recipe, trying one report, reading the answer and filling the remaining
+empty fields in the writing guidance.
+
+## Decisions before rollout
+
+Adding a field to the item format leaves both choices open. Decide each before implementing the
+corresponding change to existing data.
+
+1. **Existing tables.** Should tables retain positional behaviour until explicit conversion, or should
+   unambiguous headings be migrated automatically? Compare duplicate headings, blanks, repeated defaults
+   such as `col 2`, deliberately chosen default-looking names, hidden columns, placeholders, linked
+   rows, mixed ownership and existing recipes. Show how the same rows look before and after. Include
+   what happens when a named item enters an unconverted table. Decide whether an old client can safely
+   edit a named item without dropping its name.
+2. **Removing a bound column.** Should removing it leave the field on each holder, accessible through
+   `▸N`, with trash as a separate action? Or should deletion trash the owned values as today's column
+   deletion does? Specify the UI, chat `columns` replacement, approval preview, undo, linked rows and
+   downstream work input behaviour together. Distinguish removal from reducing the visible column count.
+
+## Implementation steps
+
+Each step has an observable outcome. Keep creation of persistent named data disabled for ordinary use
+until every reader and writer that can touch it is ready. Steps 1–3 can be designed independently of
+the two rollout decisions. Resolve each decision before implementing the affected behaviour.
+
+1. **Make today's table addresses unambiguous.** Centralize column lookup for chat add, move, apply,
+   sort and work inputs. Accept unique headings for table destinations and whole-column reads, give
+   explicit fallback addresses for unnamed columns, and reject ambiguous names. Show the resolved
+   destination in previews. Start with [chat work](infumap/src/web/routes/command/chat/work.rs),
+   [add planning](infumap/src/web/routes/command/chat/add/plan.rs) and
+   [fragments](infumap/src/web/routes/command/chat/container_fragments.rs).
+   **Outcome** — A model can copy a heading from a table read to fill or read a column without
+   subtracting one. This improvement can ship separately.
+2. **Define the row mapping once.** Specify cases with named and positional columns, gaps, hidden
+   columns, leftovers, links and collisions. Implement one resolver in Rust and one in TypeScript
+   using the same examples. Return the attachment ID or empty destination for each column, plus
+   leftovers. Use it for reading and locating a write. Keep placement distinct from the answer or
+   link target drawn there. **Outcome** — Both sides agree on the ID behind every displayed value,
+   including rows displayed in multiple tables.
+3. **Carry names and bindings through storage.** Update [SDK items](infusdk/src/item/mod.rs),
+   [column JSON](infusdk/src/util/json.rs), [client items](web/src/items/base/item.ts) and
+   [tabular items](web/src/items/base/tabular-item.ts). Cover add, update, explicit clearing, log
+   replay, compaction, copy, sync and page ↔ table conversion. Enforce uniqueness on the server under
+   the write lock, including several additions to one parent in a single call. **Outcome** — Names
+   survive reload and synchronization. A conflict leaves both values where they were.
+4. **Use the mapping in every read path.** Replace positional lookups in
+   [table layout](web/src/layout/arrange/table.ts), [table pages](web/src/layout/arrange/page_table.ts),
+   [client sorting](web/src/store/ItemState.ts), server sorting, fragments, search labels, exports and
+   work input rendering. Label individual attachments even when the row is read without its table.
+   **Outcome** — Two views with different column orders, their sorted order and the chat's description
+   agree. Opening any view performs no write.
+5. **Make fields visible and editable outside tables.** Build the attachments popup, toolbar entry,
+   accessible overflow controls and filtered `▸N` view. Start with
+   [attachments](web/src/layout/arrange/attachments.ts) and
+   [the hidden attachments marker](web/src/components/items/HiddenAttachmentsMarker.tsx).
+   **Outcome** — Every accessible value is reachable, an item with no fields can acquire its first
+   one, and a page of ratings remains scannable.
+6. **Implement placement and column editing.** Cover direct typing, paste, drag, duplicate, rename,
+   clear, moves between parents, undo where supported, sort remapping and layout conversion. Separate
+   edit caption, bind field and rename value. Coordinate the
+   [column menu](web/src/components/overlay/TableColumnContextMenu.tsx) with
+   [chat column edits](infumap/src/web/routes/command/chat/update/plan/columns.rs). Resolve the removal
+   decision before enabling column deletion. **Outcome** — Moving a reading through a spatial page
+   into a differently ordered table preserves the meaning of every named value.
+7. **Integrate work items.** Add field references in [the SDK](infusdk/src/item/work.rs), resolve them
+   in [inputs](infumap/src/web/routes/command/work_items/inputs.rs), and update
+   [fill](infumap/src/web/routes/command/work_items/fill.rs),
+   [detach](infumap/src/web/routes/command/work_items/detach.rs),
+   [staleness](infumap/src/web/routes/command/work_items/stale.rs) and the
+   [work dialog](web/src/components/toolbar/Toolbar_WorkItemPopup.tsx). Account for existing
+   [column remapping](infumap/src/web/routes/command/work_items/columns.rs) and both single and bulk
+   detach. **Outcome** — A recipe reads Evidence on a page and in a table. Detach, edit the result
+   and reapply. Only missing Summary fields receive new work.
+8. **Expose the same operations to chat.** Implement named destinations and inputs in add, update
+   and work, including validation, grants, previews, error messages and results. Update
+   [the object model explanation](infumap/src/web/routes/command/chat/write_explanation.md),
+   [work guidance](infumap/src/web/routes/command/chat/work_explanation.md) and the prompt assembly.
+   **Outcome** — A small model can use a field it read, inspect the new work by link, and combine
+   results without counting columns or mistaking a caption for a field.
+9. **Roll out the agreed compatibility behaviour.** Resolve the existing-table decision first. For
+   any conversion, show assignments and conflicts before writing, leave linked and unauthorized
+   targets untouched, and make interrupted work resumable without duplicating or relabelling values.
+   Coordinate readers, writers and older clients. **Outcome** — Account for every original value and
+   every affected recipe after conversion, restart and a second view syncing.
+10. **Use it before extending it.** Start with the reading moved between tables, a page of reports
+    processed by one recipe, and contacts with a photo and several fields. Check what a small model
+    actually reads and writes, especially when headings differ from fields. Keep contacts this way
+    for a while. Only revisit templates if a custom layout is genuinely missed.
+
+## Records and templates (deferred)
+
+Contacts are the first candidate. Others include household documents with scans and expiry dates,
+purchases with receipts and warranty information, and papers with authors, year and PDF. Tables
+already work well for comparing companies across many rows. Records would earn their keep when people
+want to open one item and see a particular arrangement of images, files and short fields.
+
+If the contacts trial warrants it, proceed in three steps.
+
+1. **Template.** Use a spatial page containing field items. Each defines a name, preferred type and
+   position. Start with notes and images. Keep field names unique within a template.
+2. **Record.** Reference the template and store values as named attachments. Draw each attachment in
+   the matching field's bounds. A missing value leaves an empty field. Show unmatched values through `▸N`.
+   A link can hold a relationship such as Employer pointing to a company. When the template is missing,
+   trashed, inaccessible or too large to display, fall back to the attachments popup.
+3. **Editing.** Typing or dropping into an empty field creates the attachment. Moving a value to another
+   record preserves the field name unless a different destination is chosen. Separate editing the
+   template from editing a record, and show how many records a template change affects.
+
+Keep the first version small.
+
+- Attachments hold attributes and children hold content. A record can appear as an ordinary table row.
+  Avoid combining a template layout and a second canvas of children. A page held in a field can contain
+  additional material.
+- Start with a contact's headshot. The template needs to render the image well, allow replacement and
+  handle an unexpected item type after a move. Field types guide creation. Render an existing value
+  even when its type differs.
+- Keep the record title as its identity. Revisit binding a template field to the title if contacts
+  duplicate the person's name in a field.
+- Keep tables independent of templates. A caption change is local. Renaming a stored field across
+  records in many places would need a way to find every affected record and handle conflicts.
+- Defer miniatures, tables derived from templates, propagation of renames across records and title
+  binding until a record can be edited in place and read without its template.
