@@ -651,13 +651,17 @@ impl ItemDb {
         }
       }
     }
-    for target_id in referenced_item_ids(item) {
-      self.linked_from.entry(target_id).or_default().push(item.id.clone());
-    }
+    self.index_references(item);
     if let Some(group_id) = item.group_id.as_ref() {
       self.group_members.entry(group_id.clone()).or_default().push(item.id.clone());
     }
     Ok(())
+  }
+
+  fn index_references(&mut self, item: &Item) {
+    for target_id in referenced_item_ids(item) {
+      self.linked_from.entry(target_id).or_default().push(item.id.clone());
+    }
   }
 
   fn remove_from_indexes(&mut self, item: &Item) -> InfuResult<()> {
@@ -974,7 +978,7 @@ impl ItemDb {
     Ok(())
   }
 
-  /// Replace an item's stored type while retaining the index-defining fields.
+  /// Replace an item's stored type while retaining its placement.
   /// The underlying store writes the entire new item as a single log record.
   pub async fn replace_type(&mut self, item: &Item) -> InfuResult<()> {
     let old_item = self
@@ -1009,6 +1013,9 @@ impl ItemDb {
       .ok_or(format!("Item store has not been loaded for user '{}'.", item.owner_id))?
       .replace(item.clone())
       .await?;
+    // None of the allowed source types have outgoing references. A detached note can
+    // have its own hyperlinks, which were removed from the index with the old answer.
+    self.index_references(item);
     self.dirty_user_ids.insert(item.owner_id.clone());
     self.record_loaded_container_versions_for_item_update(&old_item, item)
   }
@@ -3105,7 +3112,7 @@ fn referenced_item_ids(item: &Item) -> Vec<Uid> {
 }
 
 /// The item id in an "infumap://<uid>" url, read the same way as the client's itemIdFromInfumapUrl.
-fn item_id_from_infumap_url(url: &str) -> Option<Uid> {
+pub(crate) fn item_id_from_infumap_url(url: &str) -> Option<Uid> {
   const SCHEME: &str = "infumap://";
   let url = url.trim();
   if !url.get(..SCHEME.len())?.eq_ignore_ascii_case(SCHEME) {

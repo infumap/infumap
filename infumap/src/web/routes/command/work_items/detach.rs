@@ -20,6 +20,7 @@
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
+use infusdk::db::kv_store::JsonLogSerializable;
 use infusdk::item::work::WorkStatus;
 use infusdk::item::{Item, ItemType, RelationshipToParent, is_composite_item, is_x_sizeable_item_type};
 use infusdk::util::infu::InfuResult;
@@ -39,6 +40,7 @@ use super::{delete_last_run_log, inheritors, work_answer};
 use crate::ai::fragment_indexing::enqueue_item_search_index_removal;
 use crate::ai::title_indexing::enqueue_item_title_index_update;
 use crate::storage::db::Db;
+use crate::storage::db::item_db::item_id_from_infumap_url;
 use crate::storage::db::session::Session;
 use crate::util::ordering::new_ordering_within;
 
@@ -78,9 +80,62 @@ struct Detached {
   removed: Vec<Uid>,
 }
 
+/// A note appears only once in the backlink index, even when several text ranges link
+/// to the same item. Keep the ranges, inline formatting and unrelated URLs intact.
+fn retarget(item: &mut Item, removed: &[Uid], replacement_id: &Uid) {
+  match item.item_type {
+    ItemType::Link if item.link_to.as_ref().is_some_and(|target| removed.contains(target)) => {
+      item.link_to = Some(replacement_id.clone());
+    }
+    ItemType::Note => {
+      for url in item.urls.iter_mut().flatten() {
+        if item_id_from_infumap_url(&url.url).is_some_and(|target| removed.contains(&target)) {
+          url.url = format!("infumap://{replacement_id}");
+        }
+      }
+    }
+    _ => {}
+  }
+}
+
+/// Check every update before removing the answer. When a composite is flattened, both
+/// the answer and its first note give up their ids to the same replacement.
+fn plan_backlinks(db: &Db, user_id: &Uid, detached: &mut Detached) -> InfuResult<Vec<(Item, Item)>> {
+  let mut sources: HashSet<_> = detached.removed.iter().flat_map(|id| db.item.get_linked_from_ids(id)).collect();
+  let replacement_id = detached.replacement.id.clone();
+  retarget(&mut detached.replacement, &detached.removed, &replacement_id);
+  // Fold these edits into the moves. Writing a second copy from the index would put
+  // a moved note back under its deleted parent.
+  for moved in detached.children.iter_mut().chain(&mut detached.siblings) {
+    if sources.remove(&moved.id) {
+      retarget(moved, &detached.removed, &replacement_id);
+    }
+    Item::create_json_update(db.item.get(&moved.id)?, moved)?;
+  }
+  let mut changes = Vec::new();
+  for id in sources {
+    if detached.removed.contains(&id) {
+      continue;
+    }
+    let old = db.item.get(&id)?;
+    // The backlink index spans all loaded accounts.
+    if &old.owner_id != user_id {
+      continue;
+    }
+    let mut new = old.clone();
+    retarget(&mut new, &detached.removed, &replacement_id);
+    Item::create_json_update(old, &new)?;
+    changes.push((old.clone(), new));
+  }
+  Ok(changes)
+}
+
 fn detached(db: &Db, work_item: &Item, answer: &Item, now: i64) -> InfuResult<Option<Detached>> {
   let parent_id = work_item.parent_id.as_ref().ok_or("The work item has no parent.")?;
   let mut contents = db.item.get_children(&answer.id)?.into_iter().cloned().collect::<Vec<_>>();
+  if answer.owner_id != work_item.owner_id || contents.iter().any(|item| item.owner_id != work_item.owner_id) {
+    return Err("Cannot detach an answer containing items from another account.".into());
+  }
   contents.sort_by(|a, b| a.ordering.cmp(&b.ordering));
   let in_composite = work_item.relationship_to_parent == RelationshipToParent::Child
     && db.item.get(parent_id).is_ok_and(is_composite_item);
@@ -199,10 +254,11 @@ pub(super) async fn detach(
     return Ok(refused(NO_ANSWER));
   };
   let now = unix_now_secs_i64()?;
-  let Some(detached) = detached(db, &work_item, &answer, now)? else {
+  let Some(mut detached) = detached(db, &work_item, &answer, now)? else {
     return Ok(refused(EMPTY_ANSWER));
   };
 
+  let backlinks = plan_backlinks(db, user_id, &mut detached)?;
   // The API and item log share the same field checks. Catch invalid fields (such as a width on a rating)
   // before moving or removing any part of the answer.
   let replacement_json = item_to_api_json_map_with_capabilities(db, &detached.replacement)?;
@@ -216,13 +272,12 @@ pub(super) async fn detach(
   }
   db.item.replace_type(&detached.replacement).await?;
 
-  let mut deltas = HashMap::new();
+  let mut backlink_deltas = HashMap::new();
   let mut follow_ups = Vec::new();
-  for link_id in db.item.get_linked_from_ids(&answer.id) {
-    let old_link = db.item.get(&link_id)?.clone();
-    let link = Item { link_to: Some(work_item.id.clone()), ..old_link.clone() };
-    follow_ups.push(write_item_update(db, &old_link, &link, &mut deltas).await?);
+  for (old, new) in backlinks {
+    follow_ups.push(write_item_update(db, &old, &new, &mut backlink_deltas).await?);
   }
+  let mut deltas = HashMap::new();
   let parent_id = work_item.parent_id.clone().unwrap();
   match work_item.relationship_to_parent {
     RelationshipToParent::Attachment => {
@@ -242,6 +297,9 @@ pub(super) async fn detach(
   // loaded as a container gets it whole.
   let snapshots = HashSet::from([work_item.id.clone()]);
   let sync_ack = flush_container_sync_changes(db, user_id, deltas, snapshots);
+  // The detach response contains the replacement and moved items only. Publish backlink
+  // edits after its acknowledgement so the initiating client also fetches them.
+  flush_container_sync_changes(db, user_id, backlink_deltas, HashSet::new());
 
   let to_json = |items: &[Item]| -> InfuResult<Value> {
     Ok(Value::Array(

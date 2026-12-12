@@ -14,6 +14,16 @@
   locking so a second server or a local CLI command can't write concurrently to the same store
   ([kv_store.rs](infusdk/src/db/kv_store.rs); the server shutdown requirement is documented in [cli.md](docs/cli.md)).
 
+- Defer `ItemDb` log transactions. Work item reruns currently delete the old answer's contents before writing
+  the replacement. A crash or write failure can leave a partial answer and the run marked as running. Eventually
+  commit the entire answer replacement and final run status together so recovery preserves either the complete
+  previous answer or the complete new one ([item_db.rs](infumap/src/storage/db/item_db.rs),
+  [runner.rs](infumap/src/web/routes/command/work_items/runner.rs)).
+
+- Keep the work item answer limits hardcoded for now. `MAX_ANSWER_ITEMS` is 1,000, including the root, rows,
+  cells and stored placeholders. `MAX_ANSWER_DEPTH` is 3, enough for a table, its rows and their cells
+  ([answer.rs](infumap/src/web/routes/command/work_items/answer.rs)).
+
 - Runtime validation of item responses: many item `fromObject` functions accept `any` and copy fields without
   checking their types. Validate incoming fields, including flags, and report malformed responses before they
   reach layout or editing code ([note-item.ts](web/src/items/note-item.ts),
