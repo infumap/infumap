@@ -75,6 +75,10 @@ pub(in crate::web::routes::command) struct Access<'a> {
 }
 
 impl Access<'_> {
+  pub fn restricted(&self) -> bool {
+    self.scope.is_some() || self.granted.is_some()
+  }
+
   /// Whether `item` may be read, or listed where it is. A page directly on something granted is listed, but its
   /// contents are not readable unless it is granted too (`can_read_contents`): the grant reaches as far as writes do.
   pub fn can_read(&self, db: &Db, item: &Item) -> bool {
@@ -640,7 +644,7 @@ fn recipes_line(db: &Db, access: &Access, container: &Item) -> Option<String> {
   if recipes.is_empty() {
     return None;
   }
-  let recipes = recipes.iter().map(|recipe| format!("{} ({})", item_link(recipe), work_state(db, recipe)));
+  let recipes = recipes.iter().map(|recipe| format!("{} ({})", item_link(recipe), work_state(db, access, recipe)));
   Some(format!("Recipes: {}", recipes.collect::<Vec<_>>().join("; ")))
 }
 
@@ -834,7 +838,7 @@ pub(super) fn item_heading(db: &Db, access: &Access, content: &Item) -> (String,
         Some((label, _)) => format!("[{}]({}) (note)", escape_label(&label), link_url(content)),
         None => format!("{} (note)", item_link(content)),
       },
-      ItemType::Work => format!("{} (work item, {})", item_link(content), work_state(db, content)),
+      ItemType::Work => format!("{} (work item, {})", item_link(content), work_state(db, access, content)),
       ItemType::File => match content.mime_type.as_deref().filter(|mime_type| !mime_type.is_empty()) {
         Some(mime_type) => format!("{} (file, {mime_type})", item_link(content)),
         None => format!("{} (file)", item_link(content)),
@@ -871,10 +875,10 @@ fn sorted_as<'a>(db: &'a Db, item: &'a Item) -> &'a Item {
 
 /// A work item's state as a model is told it: whether it has run and how, and whether its answer is out of date. An
 /// answer kept from an earlier run is said to be, so a failed re-run isn't taken for no answer.
-pub(in crate::web::routes::command) fn work_state(db: &Db, item: &Item) -> String {
+pub(in crate::web::routes::command) fn work_state(db: &Db, access: &Access, item: &Item) -> String {
   use infusdk::item::work::WorkStatus;
   if super::super::work_items::is_recipe(item) {
-    return format!("recipe, {}", super::super::work_items::recipe_counts(db, item).describe());
+    return format!("recipe, {}", super::super::work_items::recipe_counts_for(db, item, access).describe());
   }
   let Some(run) = item.work.as_ref().and_then(|work| work.run.as_ref()) else { return "not run".to_owned() };
   let earlier = if answer(db, item).is_some() { ", showing an earlier answer" } else { "" };
@@ -883,11 +887,13 @@ pub(in crate::web::routes::command) fn work_state(db: &Db, item: &Item) -> Strin
     WorkStatus::Running => format!("running{earlier}"),
     WorkStatus::Done => "done".to_owned(),
     WorkStatus::Irrelevant => "found nothing relevant".to_owned(),
+    // A previous run may have had broader access. Its provider errors can quote any input.
+    WorkStatus::Failed if access.restricted() => format!("failed{earlier}"),
     WorkStatus::Failed => {
       format!("failed: {}{earlier}", run.error.as_deref().unwrap_or("").trim_end_matches('.'))
     }
   };
-  if super::super::work_items::is_stale(db, item) {
+  if super::super::work_items::is_stale_for(db, access, item) {
     state.push_str(", out of date");
   }
   state
@@ -896,11 +902,19 @@ pub(in crate::web::routes::command) fn work_state(db: &Db, item: &Item) -> Strin
 /// A work item read on its own, when its answer is a note or a rating or it has none: its instruction, as inherited,
 /// then its answer, split into fragments. One whose answer is a composite or table reads as that answer instead (see
 /// work_reads_as_answer).
+#[cfg(test)]
 pub(super) fn work_fragments(db: &Db, item: &Item) -> Vec<String> {
-  let recipe = super::super::work_items::effective_recipe(db, item);
-  let instruction = recipe.instruction.map(|instruction| instruction.value.trim().to_owned()).unwrap_or_default();
+  work_fragments_with_access(db, &Access { user_id: &item.owner_id, scope: None, granted: None }, item)
+}
+
+pub(super) fn work_fragments_with_access(db: &Db, access: &Access, item: &Item) -> Vec<String> {
+  let instruction = super::super::work_items::readable_recipe(db, access, item)
+    .ok()
+    .and_then(|recipe| recipe.instruction)
+    .map(|instruction| instruction.value.trim().to_owned())
+    .unwrap_or_default();
   if super::super::work_items::is_recipe(item) {
-    let counts = super::super::work_items::recipe_counts(db, item).describe();
+    let counts = super::super::work_items::recipe_counts_for(db, item, access).describe();
     let text =
       format!("Instruction: {instruction}\n\nA recipe: it never runs, and work items inherit from it. It is {counts}.");
     return split_text(&text, FRAGMENT_MAX_CHARS);
@@ -909,7 +923,7 @@ pub(super) fn work_fragments(db: &Db, item: &Item) -> Vec<String> {
     Some(answer) if answer.item_type == ItemType::Note => format!("Answer:\n{}", note_text(answer)),
     Some(answer) if answer.item_type == ItemType::Rating => format!("Answer: rating {}", answer.rating.unwrap_or(0)),
     Some(answer) => format!("Answer: {} ({})", item_link(answer), answer.item_type.as_str()),
-    None => format!("No answer: {}.", work_state(db, item)),
+    None => format!("No answer: {}.", work_state(db, access, item)),
   };
   split_text(&format!("Instruction: {instruction}\n\n{answer}"), FRAGMENT_MAX_CHARS)
 }
@@ -1769,6 +1783,7 @@ fn sort_cell<'a>(db: &'a Db, access: &Access, row: &'a Item, col: usize) -> Infu
   Ok(
     attachments
       .get(col - 1)
+      .filter(|cell| access.can_read(db, cell))
       .and_then(|cell| access.content(db, cell))
       .filter(|cell| cell.item_type != ItemType::Placeholder),
   )
@@ -2143,7 +2158,7 @@ impl<'a, 'b> Renderer<'a, 'b> {
       // A cell of a grid of work items is its answer, read as that item's cell is, with the state when it isn't
       // simply done.
       Some(content) if content.item_type == ItemType::Work => {
-        let state = work_state(self.db, content);
+        let state = work_state(self.db, self.access, content);
         match answer(self.db, content) {
           Some(answer) => {
             match answer.item_type {
@@ -2316,7 +2331,7 @@ impl<'a, 'b> Renderer<'a, 'b> {
       ItemType::Work if answer(self.db, content).is_some() => {
         let answer = answer(self.db, content).expect("checked above");
         if self.export.is_none() {
-          pieces.text(&format!("{} (work item, {}):", item_link(content), work_state(self.db, content)));
+          pieces.text(&format!("{} (work item, {}):", item_link(content), work_state(self.db, self.access, content)));
           self.block_link(pieces, placement, None, LinkPlace::EndOfLine);
           pieces.text("\n\n");
         }
@@ -2432,7 +2447,7 @@ impl<'a, 'b> Renderer<'a, 'b> {
           _ if self.export.is_some() => self.export_label(answer),
           _ => item_link(answer),
         });
-        let state = work_state(self.db, item);
+        let state = work_state(self.db, self.access, item);
         match answer {
           _ if self.export.is_some() => answer.unwrap_or_default(),
           Some(answer) if state == "done" => answer,
@@ -2657,13 +2672,13 @@ impl<'a, 'b> Renderer<'a, 'b> {
       // A work item is its answer, as a note is its text, with its state: an answer can be out of date, or an
       // earlier one kept after a failed run.
       ItemType::Work => {
-        pieces.text(&format!("{} (work item, {})", item_link(content), work_state(self.db, content)));
+        pieces.text(&format!("{} (work item, {})", item_link(content), work_state(self.db, self.access, content)));
         match answer(self.db, content) {
           Some(answer) if answer.item_type == ItemType::Note => {
             let (body, truncated) = excerpt(&note_text(answer), NOTE_INLINE_MAX_CHARS);
             pieces.text(&format!(": {body}"));
             if truncated {
-              let count = work_fragments(self.db, content).len();
+              let count = work_fragments_with_access(self.db, self.access, content).len();
               pieces
                 .text(&format!("… (truncated; full text in {count} fragment{})", if count == 1 { "" } else { "s" }));
             }

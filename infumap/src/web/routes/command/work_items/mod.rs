@@ -50,13 +50,15 @@ pub(super) use fill::{
   ApplyTo, Preview as MakePreview, fill_like, handle_apply_recipe, handle_fill_like, make_instances, preview_apply,
   preview_fill_like,
 };
-pub(super) use inputs::{input_text, resolve_references, validate_inputs, validate_placements};
+pub(super) use inputs::{
+  ACCESS_DENIED, input_text, readable_recipe, resolve_references, run_inputs, validate_inputs, validate_placements,
+};
 pub(super) use recipe::{Sourced, effective_recipe, inheritors, validate_archetype};
 use runner::WorkRunner;
 pub(super) use runner::delete_last_run_log;
 pub(super) use runner::runner;
 pub(crate) use runner::{start_work_item_runner, work_item_concurrency};
-pub(super) use stale::{StalenessWatch, is_stale};
+pub(super) use stale::{StalenessWatch, is_stale, is_stale_for};
 
 /// A work item's answer: its one child. None until a run gives one, and after a run finds nothing relevant.
 pub(super) fn work_answer<'a>(db: &'a Db, work_item: &Item) -> Option<&'a Item> {
@@ -164,8 +166,15 @@ pub(super) struct RecipeCounts {
 }
 
 pub(super) fn recipe_counts(db: &Db, recipe: &Item) -> RecipeCounts {
+  recipe_counts_for(db, recipe, &Access { user_id: &recipe.owner_id, scope: None, granted: None })
+}
+
+pub(super) fn recipe_counts_for(db: &Db, recipe: &Item, access: &Access) -> RecipeCounts {
   let mut counts = RecipeCounts::default();
   for item in inheritors(db, &recipe.owner_id, &recipe.id).into_iter().filter(|item| !is_recipe(item)) {
+    if !access.can_read(db, item) {
+      continue;
+    }
     counts.instances += 1;
     match item.work.as_ref().and_then(|work| work.run.as_ref()).map(|run| run.status) {
       None => counts.unrun += 1,
@@ -176,7 +185,7 @@ pub(super) fn recipe_counts(db: &Db, recipe: &Item) -> RecipeCounts {
     if work_answer(db, item).is_some() {
       counts.answered += 1;
     }
-    if is_stale(db, item) {
+    if is_stale_for(db, access, item) {
       counts.stale += 1;
     }
   }
@@ -482,10 +491,10 @@ pub(super) fn work_items_under<'a>(
     }
     let mut attachments = db.item.get_attachments(&child.id).unwrap_or_default();
     attachments.sort_by(|a, b| a.ordering.cmp(&b.ordering).then_with(|| a.id.cmp(&b.id)));
-    found.extend(
-      attachments.into_iter().filter(|attachment| attachment.item_type == ItemType::Work && !is_recipe(attachment)),
-    );
-    if is_container_item_type(child.item_type) {
+    found.extend(attachments.into_iter().filter(|attachment| {
+      attachment.item_type == ItemType::Work && !is_recipe(attachment) && access.can_read(db, attachment)
+    }));
+    if is_container_item_type(child.item_type) && access.can_read_contents(db, child) {
       work_items_under(db, access, child, found)?;
     }
   }

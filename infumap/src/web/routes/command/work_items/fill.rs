@@ -34,7 +34,7 @@ use infusdk::util::uid::{Uid, is_uid};
 use serde::{Deserialize, Serialize};
 use tokio::sync::MutexGuard;
 
-use super::super::chat::{Access, readable_children_in_display_order};
+use super::super::chat::{Access, Grant, readable_children_in_display_order};
 use super::super::item_ops::item_added;
 use super::super::{
   add_attachment_snapshot_delta_for_parent, flush_container_sync_changes, maybe_container_id_for_attachment_parent,
@@ -127,6 +127,7 @@ struct MadeResponse {
 pub(in crate::web::routes::command) struct Made {
   pub ids: Vec<Uid>,
   pub skipped: usize,
+  pub unwritable: usize,
 }
 
 /// Where work items are made.
@@ -194,9 +195,27 @@ fn has_one(db: &Db, item: &Item, making: &Making) -> bool {
   })
 }
 
+pub(in crate::web::routes::command) struct PlacementAccess<'a> {
+  user_id: Uid,
+  grant: Option<&'a Grant<'a>>,
+}
+
+impl From<&Uid> for PlacementAccess<'_> {
+  fn from(user_id: &Uid) -> Self {
+    Self { user_id: user_id.clone(), grant: None }
+  }
+}
+
+impl<'a> From<&'a Grant<'a>> for PlacementAccess<'a> {
+  fn from(grant: &'a Grant<'a>) -> Self {
+    Self { user_id: grant.user_id.to_owned(), grant: Some(grant) }
+  }
+}
+
 /// The items to add (placeholders first where a cell needs gaps filled before it), the placeholders the new work items
 /// take the place of, and how many places were skipped.
 struct Plan {
+  unwritable: usize,
   items: Vec<Item>,
   replaced: Vec<Uid>,
   skipped: usize,
@@ -208,7 +227,10 @@ impl Plan {
   }
 }
 
-fn plan(db: &Db, user_id: &Uid, making: &Making, target: &Target) -> InfuResult<Plan> {
+fn plan(db: &Db, actor: &PlacementAccess, making: &Making, target: &Target) -> InfuResult<Plan> {
+  let user_id = &actor.user_id;
+  let writable = |item: &Item| actor.grant.is_none_or(|grant| grant.writable(db, item));
+  let denied = "This chat cannot change the requested destination. Attach it or send a message from its page.";
   let new_work = |holder: &Item, ordering: Vec<u8>| {
     let mut item = Item::new_work(
       &holder.id,
@@ -223,10 +245,13 @@ fn plan(db: &Db, user_id: &Uid, making: &Making, target: &Target) -> InfuResult<
   };
   let at_end = |holder: &Item| new_ordering_within(slots(db, holder).last().map(|slot| &slot.ordering), None);
   let refused = |item: &Item| super::answer_refusal(db, item).map(|refusal| refusal.into());
-  let access = Access { user_id, scope: None, granted: None };
-  let mut result = Plan { items: Vec::new(), replaced: Vec::new(), skipped: 0 };
+  let access = actor.grant.map(Grant::access).unwrap_or(Access { user_id, scope: None, granted: None });
+  let mut result = Plan { unwritable: 0, items: Vec::new(), replaced: Vec::new(), skipped: 0 };
   match target {
     Target::Column { table, slot, rows } => {
+      if !writable(table) || rows.as_ref().is_some_and(|rows| rows.iter().any(|row| !writable(row))) {
+        return Err(denied.into());
+      }
       if let Some(refusal) = refused(table) {
         return Err(refusal);
       }
@@ -237,6 +262,10 @@ fn plan(db: &Db, user_id: &Uid, making: &Making, target: &Target) -> InfuResult<
       for row in rows {
         // A link standing in for an item has no cells of its own.
         if !is_attachments_item_type(row.item_type) || making.is_source_holder(row) {
+          continue;
+        }
+        if !writable(row) {
+          result.unwritable += 1;
           continue;
         }
         let mut row_slots = slots(db, row);
@@ -263,12 +292,19 @@ fn plan(db: &Db, user_id: &Uid, making: &Making, target: &Target) -> InfuResult<
       }
     }
     Target::Container(container) => {
+      if !writable(container) {
+        return Err(denied.into());
+      }
       if let Some(refusal) = refused(container) {
         return Err(refusal);
       }
       for child in readable_children_in_display_order(db, &access, container).map_err(|e| e.message().to_owned())? {
         // A work item answers about something; another work item, or a link standing in for an item, isn't that.
         if !is_attachments_item_type(child.item_type) || making.is_source_holder(child) {
+          continue;
+        }
+        if !writable(child) {
+          result.unwritable += 1;
           continue;
         }
         if has_one(db, child, making) {
@@ -280,6 +316,9 @@ fn plan(db: &Db, user_id: &Uid, making: &Making, target: &Target) -> InfuResult<
     }
     Target::Items(items) => {
       for item in items {
+        if !writable(item) {
+          return Err(denied.into());
+        }
         if let Some(refusal) = refused(item) {
           return Err(refusal);
         }
@@ -291,7 +330,7 @@ fn plan(db: &Db, user_id: &Uid, making: &Making, target: &Target) -> InfuResult<
       }
     }
   }
-  super::inputs::validate_placements(db, &result.items, &result.replaced)?;
+  super::inputs::validate_placements(db, &access, &result.items, &result.replaced)?;
   Ok(result)
 }
 
@@ -445,11 +484,12 @@ pub(in crate::web::routes::command) struct Preview {
   /// For a column: its name, or its number counted as a column input counts when unnamed.
   pub column: Option<String>,
   pub added: usize,
+  pub unwritable: usize,
   pub skipped: usize,
 }
 
-fn preview(db: &Db, user_id: &Uid, making: &Making, target: &Target) -> InfuResult<Preview> {
-  let plan = plan(db, user_id, making, target)?;
+fn preview(db: &Db, actor: &PlacementAccess, making: &Making, target: &Target) -> InfuResult<Preview> {
+  let plan = plan(db, actor, making, target)?;
   let (container_id, column) = match target {
     Target::Column { table, slot, .. } => {
       let name = table
@@ -464,38 +504,44 @@ fn preview(db: &Db, user_id: &Uid, making: &Making, target: &Target) -> InfuResu
     Target::Container(container) => (Some(container.id.clone()), None),
     Target::Items(_) => (None, None),
   };
-  Ok(Preview { container_id, column, added: plan.added(), skipped: plan.skipped })
+  Ok(Preview { container_id, column, unwritable: plan.unwritable, added: plan.added(), skipped: plan.skipped })
 }
 
-pub(in crate::web::routes::command) fn preview_apply(
+pub(in crate::web::routes::command) fn preview_apply<'a>(
   db: &Db,
-  user_id: &Uid,
+  actor: impl Into<PlacementAccess<'a>>,
   recipe_id: &Uid,
   to: &ApplyTo,
 ) -> InfuResult<Preview> {
+  let actor = actor.into();
+  let user_id = &actor.user_id;
   let (recipe, target) = resolve_apply(db, user_id, recipe_id, to)?;
-  preview(db, user_id, &applying(recipe), &target)
+  preview(db, &actor, &applying(recipe), &target)
 }
 
-pub(in crate::web::routes::command) fn preview_fill_like(
+pub(in crate::web::routes::command) fn preview_fill_like<'a>(
   db: &Db,
-  user_id: &Uid,
+  actor: impl Into<PlacementAccess<'a>>,
   source_id: &Uid,
 ) -> InfuResult<Preview> {
+  let actor = actor.into();
+  let user_id = &actor.user_id;
   let (making, target) = resolve_fill(db, user_id, source_id)?;
-  preview(db, user_id, &making, &target)
+  preview(db, &actor, &making, &target)
 }
 
 /// Applies a recipe: a work item using it in each empty place of the target. Nothing is queued.
-pub(in crate::web::routes::command) async fn make_instances(
+pub(in crate::web::routes::command) async fn make_instances<'a>(
   db: &mut MutexGuard<'_, Db>,
-  user_id: &Uid,
+  actor: impl Into<PlacementAccess<'a>>,
   recipe_id: &Uid,
   to: &ApplyTo,
 ) -> InfuResult<Made> {
+  let actor = actor.into();
+  let user_id = &actor.user_id;
   let plan = {
     let (recipe, target) = resolve_apply(db, user_id, recipe_id, to)?;
-    plan(db, user_id, &applying(recipe), &target)?
+    plan(db, &actor, &applying(recipe), &target)?
   };
   let made = write(db, user_id, plan).await?;
   // The recipe is drawn with how many work items use it.
@@ -506,14 +552,16 @@ pub(in crate::web::routes::command) async fn make_instances(
 }
 
 /// Fills like a work item: a copy of it in each empty place beside it. Nothing is queued.
-pub(in crate::web::routes::command) async fn fill_like(
+pub(in crate::web::routes::command) async fn fill_like<'a>(
   db: &mut MutexGuard<'_, Db>,
-  user_id: &Uid,
+  actor: impl Into<PlacementAccess<'a>>,
   source_id: &Uid,
 ) -> InfuResult<Made> {
+  let actor = actor.into();
+  let user_id = &actor.user_id;
   let (plan, recipe_id) = {
     let (making, target) = resolve_fill(db, user_id, source_id)?;
-    (plan(db, user_id, &making, &target)?, making.definition.archetype_id.clone())
+    (plan(db, &actor, &making, &target)?, making.definition.archetype_id.clone())
   };
   let made = write(db, user_id, plan).await?;
   if let Some(recipe_id) = recipe_id.filter(|_| !made.ids.is_empty()) {
@@ -551,7 +599,11 @@ async fn write(db: &mut MutexGuard<'_, Db>, user_id: &Uid, plan: Plan) -> InfuRe
   for item in &work_items {
     item_added(&data_dir, item, None, false).await;
   }
-  Ok(Made { ids: work_items.into_iter().map(|item| item.id).collect(), skipped: plan.skipped })
+  Ok(Made {
+    unwritable: plan.unwritable,
+    ids: work_items.into_iter().map(|item| item.id).collect(),
+    skipped: plan.skipped,
+  })
 }
 
 /// Makes work items with `make`, under the lock, then queues the new ones if `run` is set. Queueing writes each work

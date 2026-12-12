@@ -39,6 +39,7 @@ pub const WORK_ANSWER_FIELD: &str = "workAnswer";
 pub const WORK_INPUTS_FIELD: &str = "workInputs";
 pub const WORK_MODEL_FIELD: &str = "workModel";
 pub const WORK_RUN_FIELD: &str = "workRun";
+pub const WORK_EXECUTION_FIELD: &str = "workExecution";
 pub const WORK_RECIPE_FIELD: &str = "workRecipe";
 
 pub const WORK_JSON_FIELDS: [&str; 7] = [
@@ -50,6 +51,24 @@ pub const WORK_JSON_FIELDS: [&str; 7] = [
   WORK_RUN_FIELD,
   WORK_RECIPE_FIELD,
 ];
+
+/// Server-only authority for one pending run. Stored in the same log record as the queue transition.
+/// Absence on a pending item means the run predates access tracking and cannot safely resume.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "camelCase", deny_unknown_fields)]
+pub enum WorkExecution {
+  Owner,
+  Chat { user_id: Uid, scope: WorkScope, granted: Vec<Uid>, excluded: Vec<Uid> },
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "camelCase", deny_unknown_fields)]
+pub enum WorkScope {
+  Everything,
+  Items { ids: Vec<Uid> },
+  Collection { id: Uid, roots: Vec<Uid> },
+  EverythingExcept { id: Uid },
+}
 
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct WorkFields {

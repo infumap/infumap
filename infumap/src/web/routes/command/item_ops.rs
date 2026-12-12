@@ -714,6 +714,10 @@ async fn update_item(
   }
   let old_item = db.item.get(&item.id)?.clone();
   let mut item = item;
+  // API JSON deliberately omits the pending run's access. An edit must leave it intact.
+  if item.item_type == ItemType::Work {
+    item.work_execution = old_item.work_execution.clone();
+  }
   if client_request && let (Some(old_work), Some(work)) = (&old_item.work, item.work.as_mut()) {
     // Only the runner writes run fields. A client's copy lags behind a running work item, so what it sends back is
     // ignored, not refused: refusing would fail every edit made while a run is in progress.

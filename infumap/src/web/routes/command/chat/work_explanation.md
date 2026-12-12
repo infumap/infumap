@@ -2,6 +2,8 @@
 
 A work item is a stored instruction that a model runs on the inputs it names, in the background, outside this chat. It has one answer, shown where the work item is, and it can be run again when its inputs change. Work items are how the same question is asked of many items: each runs with only its own inputs, so none needs this chat's context.
 
+This chat can start work only where it can write and only when it can read the full recipe and every input, including linked targets. If access is missing, ask the user to attach the required items or run the work directly. Reading an existing answer does not require access to its sources. Bulk operations skip places outside write access. Explicitly named places must all be writable.
+
 When a request would mean reading many items, or long documents, into this chat to answer the same thing about each (questions about each filing, a fact from every row, a summary per document), propose work items instead: a recipe, tried on a single item, then applied to the rest, run, and combined. Say what they would ask and where they would go, and make them once the user agrees. Read items into this chat when there are only a few, or when the question is about them together rather than each.
 
 #### Making one
@@ -42,7 +44,7 @@ infumap_work:
 - {"action": "remove", "item": link} or {"action": "remove", "items": [links]} moves the named work items and their answers to Trash, including failed or unanswered work items. Only work items recorded as created in this chat can be removed. Use status to find their links. Wait for queued or running items to finish. Naming a recipe removes the recipe itself, so first remove or detach its instances.
 - {"action": "run", "item" or "items" or "container"}: queues work items to run. A recipe as "item" means the work items using it, wherever they are. With "container" or a recipe, "which" picks among them: "unrun" (the default), "stale" (out of date: their recipe or inputs changed since they ran), "failed" or "all". It returns at once, with the number queued; the answers come later.
 - {"action": "detach", "item" or "items" or "container"}: replaces each work item with its answer, in the same place and under the same link: the answer becomes an ordinary item that can be read, changed, moved and trashed, and the work item, with its recipe, is gone. A recipe as "item" means the work items using it; the recipe itself stays. Those with no answer yet, or queued or running, are left, and the result says why. It reads no answers, so there's no need to read them first. It can't be undone.
-- {"action": "status", "item" or "items" or "container"}: how they stand: not run, queued, running, done, failed with why, or out of date. A recipe as "item" means the work items using it.
+- {"action": "status", "item" or "items" or "container"}: how they stand: not run, queued, running, done, failed, or out of date. A recipe as "item" means the work items using it.
 
 The usual way: add a recipe, with {"attached": true} among its inputs, attached to the table or page; apply it to one row ("rows") or one item ("items") with "run": true; read that answer; adjust the recipe if the answer isn't what the user wants, and run that one again; then apply it to the column or container with "run": true. To combine the answers, add a work item that reads the column or the container's children, and run it once the others are done: a work item reading another waits for it to finish.
 

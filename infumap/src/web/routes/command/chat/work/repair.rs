@@ -35,7 +35,7 @@ use crate::storage::db::Db;
 use crate::web::routes::command::flush_container_sync_changes;
 use crate::web::routes::command::item_ops::{UpdateFollowUp, write_item_update};
 use crate::web::routes::command::work_items::{
-  StalenessWatch, effective_recipe, inheritors, is_recipe, resend, validate_inputs,
+  StalenessWatch, effective_recipe, inheritors, is_recipe, readable_recipe, resend, validate_inputs,
 };
 
 pub(super) struct Edit {
@@ -136,6 +136,7 @@ pub(super) fn edit(
     if !grant.writable(db, item) || ancestry(db, item).iter().any(|ancestor| ancestor.id == user.queries_page_id) {
       return Err("This edit would change work items outside this chat's write access.".to_owned());
     }
+    readable_recipe(db, &grant.access(), item)?;
     if pending(item) {
       return Err(
         "A work item using this recipe is queued or running. Wait for it to finish before editing.".to_owned(),
@@ -146,12 +147,14 @@ pub(super) fn edit(
     }
     if inherits_inputs {
       placements.push(item);
+    } else if inherits_instruction {
+      // Editing the prompt must not let a chat repurpose an input it cannot itself read.
+      super::run_inputs(db, &grant.access(), item)?;
     }
     affected += 1;
   }
-  if changes_inputs {
-    validate_inputs(db, old, &placements, work.inputs.as_deref().unwrap_or_default())?;
-  }
+  let inputs = readable_recipe(db, &grant.access(), &new)?.inputs;
+  validate_inputs(db, &grant.access(), &new, &placements, inputs.as_ref().map_or(&[], |inputs| &inputs.value[..]))?;
   new.last_modified_date = unix_now_secs_i64().map_err(|e| e.message().to_owned())?;
   Ok(Edit { old: old.clone(), new, affected })
 }
@@ -188,11 +191,14 @@ pub(super) fn remove(db: &Db, grant: &Grant, created: &HashSet<Uid>, ids: &[Uid]
   update::plan_work_trash(db, grant, &items)
 }
 
-pub(super) fn remove_preview(db: &Db, plan: &UpdatePlan) -> Value {
+pub(super) fn remove_preview(db: &Db, grant: &Grant, plan: &UpdatePlan) -> Value {
   let entries = plan
     .items
     .iter()
-    .map(|(old, _)| Entry { label: labels(&named(db, old)), lines: vec!["Move to Trash with any answer".to_owned()] })
+    .map(|(old, _)| Entry {
+      label: labels(&named(db, &grant.access(), old)),
+      lines: vec!["Move to Trash with any answer".to_owned()],
+    })
     .collect();
   preview_json(&format!("Move {} to Trash.", plural(plan.items.len(), "work item")), entries, &plan.warnings)
 }

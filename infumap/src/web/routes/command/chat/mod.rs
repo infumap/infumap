@@ -258,6 +258,7 @@ pub(super) use container_fragments::{
 pub(super) use fields::{
   ColumnSpec, Fields, MAX_SIZE_BL, NoteStyle, Problem, ProblemCode, Report, STYLES, block_markdown, describe,
 };
+pub(super) use grant::Grant;
 use markdown::chat_response_items_json;
 pub(super) use markdown::markdown_answer_notes;
 pub(crate) use mcp::chat_tool_servers_from_config;
@@ -479,13 +480,15 @@ struct InfumapData {
 /// Server-side context for a write that can create work items. A bare grant has no chat history
 /// and can never authorize removal.
 struct WriteContext<'a> {
+  /// The account default at approval time, for work items that don't select a model.
+  default_model: Option<crate::query_configuration::ChatModelSelection>,
   granted: &'a HashSet<Uid>,
   chat: Option<(&'a InfumapData, &'a str)>,
 }
 
 impl<'a> From<&'a HashSet<Uid>> for WriteContext<'a> {
   fn from(granted: &'a HashSet<Uid>) -> Self {
-    Self { granted, chat: None }
+    Self { granted, chat: None, default_model: None }
   }
 }
 
@@ -4050,13 +4053,21 @@ async fn execute_chat_tool_call_with_progress(
       (update::TOOL_NAME, Some(data)) => {
         Some(update::preview(&*db.lock().await, &session.user_id, data.scope(), &data.granted(), &arguments))
       }
-      (work::TOOL_NAME, Some(data)) => Some(work::preview(
-        &*db.lock().await,
-        &session.user_id,
-        data.scope(),
-        WriteContext { granted: &data.granted(), chat: Some((data, &tool_call.id)) },
-        &arguments,
-      )),
+      (work::TOOL_NAME, Some(data)) => {
+        let default_model = if arguments["action"] == "run" || arguments["run"] == true {
+          let profiles = db.lock().await.user.get(&session.user_id).and_then(|user| user.query_profiles.clone());
+          default_model_selection(config, profiles.as_ref()).await
+        } else {
+          None
+        };
+        Some(work::preview(
+          &*db.lock().await,
+          &session.user_id,
+          data.scope(),
+          WriteContext { default_model, granted: &data.granted(), chat: Some((data, &tool_call.id)) },
+          &arguments,
+        ))
+      }
       _ => None,
     };
     let decision = register_tool_approval(&progress.request_id, &tool_call.id, &session.user_id);
@@ -4537,7 +4548,7 @@ async fn execute_chat_tool_call(
         downloader,
         &session.user_id,
         infumap_data.scope(),
-        WriteContext { granted: &granted, chat: Some((infumap_data, &tool_call.id)) },
+        WriteContext { default_model: None, granted: &granted, chat: Some((infumap_data, &tool_call.id)) },
         &arguments,
         work_model,
       )
@@ -4566,17 +4577,17 @@ async fn execute_chat_tool_call(
         Ok(arguments) => arguments,
         Err(e) => return Ok(tool_error_json(&e.to_string())),
       };
+      let granted = infumap_data.granted();
       let enqueue = async |ids: Vec<Uid>| -> Result<usize, String> {
         let runner = super::work_items::runner().map_err(|e| e.message().to_owned())?;
-        Ok(runner.enqueue(&ids).await)
+        runner.enqueue_from_chat(&ids, &session.user_id, infumap_data.scope(), &granted).await
       };
-      let granted = infumap_data.granted();
       Ok(
         work::run(
           db,
           &session.user_id,
           infumap_data.scope(),
-          WriteContext { granted: &granted, chat: Some((infumap_data, &tool_call.id)) },
+          WriteContext { default_model: None, granted: &granted, chat: Some((infumap_data, &tool_call.id)) },
           &arguments,
           enqueue,
         )
@@ -4718,7 +4729,7 @@ async fn execute_get_fragment_tool_call(
       } else if content.item_type == ItemType::Note {
         Source::Note(container_fragments::note_fragments(content))
       } else if content.item_type == ItemType::Work {
-        Source::Note(container_fragments::work_fragments(&db, content))
+        Source::Note(container_fragments::work_fragments_with_access(&db, &access, content))
       } else if is_data_item_type(content.item_type) || content.item_type == ItemType::Search {
         Source::Stored
       } else {

@@ -26,7 +26,7 @@
 
 mod repair;
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 use infusdk::item::work::{WorkInput, WorkStatus};
@@ -37,13 +37,12 @@ use serde_json::{Value, json};
 use super::container_fragments::{Access, item_label, item_link, work_state};
 use super::grant::Grant;
 use super::preview::{Entry, labels, preview_json};
-use super::{OpenAiToolFunctionSpec, OpenAiToolSpec, item_id_argument, scope_name};
-use crate::ai::search_eligibility::is_in_trash;
+use super::{OpenAiToolFunctionSpec, OpenAiToolSpec, item_id_argument};
 use crate::storage::db::Db;
-use crate::web::routes::command::scope::{ResolvedScope, readable, resolve_content};
+use crate::web::routes::command::scope::ResolvedScope;
 use crate::web::routes::command::work_items::{
-  ApplyTo, MakePreview, detach_each, detach_refusal, fill_like, inheritors, is_recipe, is_stale, left_summary,
-  make_instances, preview_apply, preview_fill_like, work_items_under,
+  ApplyTo, MakePreview, detach_each, detach_refusal, fill_like, inheritors, is_recipe, is_stale_for, left_summary,
+  make_instances, preview_apply, preview_fill_like, readable_recipe, run_inputs, work_answer, work_items_under,
 };
 
 pub(super) const TOOL_NAME: &str = "infumap_work";
@@ -299,22 +298,13 @@ fn parse(arguments: &Value) -> Result<Call, String> {
 
 /// The item a link names, as the chat may see it: a link item stands for its target.
 fn find<'a>(db: &'a Db, grant: &Grant, id: &Uid) -> Result<&'a Item, String> {
-  let not_found = || "No item has this link. Use a link from a read or from an earlier result.".to_owned();
-  let item = db.item.get(id).ok().filter(|item| readable(item, grant.user_id)).ok_or_else(not_found)?;
-  let content = resolve_content(db, item, grant.user_id).ok_or_else(not_found)?;
-  if !grant.visible(db, content) {
-    return Err(match grant.scope.and_then(scope_name) {
-      Some(scope) => format!(
-        "This item is outside this chat's scope, {scope}. The user can attach it to a message, or send one from its \
-         page."
-      ),
-      None => not_found(),
-    });
-  }
-  if is_in_trash(db, content) {
-    return Err(format!("{} is in the trash.", item_link(content)));
-  }
-  Ok(content)
+  let access = grant.access();
+  db.item
+    .get(id)
+    .ok()
+    .filter(|item| access.can_read(db, item))
+    .and_then(|item| access.content(db, item))
+    .ok_or_else(|| "This chat cannot read that item. Attach it or send a message from its page.".to_owned())
 }
 
 fn find_work_item<'a>(db: &'a Db, grant: &Grant, id: &Uid) -> Result<&'a Item, String> {
@@ -327,6 +317,9 @@ fn find_work_item<'a>(db: &'a Db, grant: &Grant, id: &Uid) -> Result<&'a Item, S
 
 fn find_container<'a>(db: &'a Db, grant: &Grant, id: &Uid) -> Result<&'a Item, String> {
   let item = find(db, grant, id)?;
+  if !grant.access().can_read_contents(db, item) {
+    return Err("This chat cannot read inside that page. Attach it or send a message from it.".to_owned());
+  }
   if !is_container_item_type(item.item_type) {
     return Err(format!("{} is not a page, table or composite.", item_link(item)));
   }
@@ -370,9 +363,7 @@ fn targets<'a>(db: &'a Db, grant: &Grant, target: &Target) -> Result<(Vec<&'a It
       {
         let mut instances = inheritors(db, &recipe.owner_id, &recipe.id)
           .into_iter()
-          .filter(|item| {
-            !is_recipe(item) && readable(item, grant.user_id) && grant.visible(db, item) && !is_in_trash(db, item)
-          })
+          .filter(|item| !is_recipe(item) && grant.access().can_read(db, item))
           .collect::<Vec<_>>();
         // Inheritors come in no particular order; by id, a status lists them the same way each time.
         instances.sort_by(|a, b| a.id.cmp(&b.id));
@@ -389,7 +380,7 @@ fn targets<'a>(db: &'a Db, grant: &Grant, target: &Target) -> Result<(Vec<&'a It
     }
     Target::Container(id) => {
       let container = find_container(db, grant, id)?;
-      let access = Access { user_id: grant.user_id, scope: grant.scope, granted: Some(grant.granted) };
+      let access = grant.access();
       let mut found = Vec::new();
       work_items_under(db, &access, container, &mut found).map_err(|e| e.message().to_owned())?;
       Ok((found, Source::Container(container)))
@@ -407,10 +398,11 @@ fn pending(item: &Item) -> bool {
 
 /// A work item named with where it is: a table cell's row, or the item it is attached to. Cells filled from one work
 /// item all ask the same thing, so their own names don't tell them apart.
-fn named(db: &Db, item: &Item) -> String {
+fn named(db: &Db, access: &Access, item: &Item) -> String {
   let holder = (item.relationship_to_parent == RelationshipToParent::Attachment)
     .then(|| item.parent_id.as_ref().and_then(|id| db.item.get(id).ok()))
-    .flatten();
+    .flatten()
+    .filter(|holder| access.can_read(db, holder));
   match holder {
     Some(holder) => format!("{} on {}", item_link(item), item_link(holder)),
     None => item_link(item),
@@ -445,7 +437,7 @@ fn plan_run<'a>(db: &'a Db, grant: &Grant, target: &Target, which: Option<Which>
   for item in items {
     let picked = match which {
       Which::Unrun => status(item).is_none(),
-      Which::Stale => is_stale(db, item),
+      Which::Stale => is_stale_for(db, &grant.access(), item),
       Which::Failed => status(item) == Some(WorkStatus::Failed),
       Which::All => true,
     };
@@ -464,6 +456,7 @@ fn plan_run<'a>(db: &'a Db, grant: &Grant, target: &Target, which: Option<Which>
     if pending(item) {
       plan.pending += 1;
     } else {
+      run_inputs(db, &grant.access(), item)?;
       plan.queue.push(item);
     }
   }
@@ -480,10 +473,10 @@ struct RunFacts {
 }
 
 impl RunPlan<'_> {
-  fn facts(&self, db: &Db) -> RunFacts {
+  fn facts(&self, db: &Db, access: &Access) -> RunFacts {
     RunFacts {
       from: self.source.phrase(),
-      names: self.queue.iter().map(|item| named(db, item)).collect(),
+      names: self.queue.iter().map(|item| named(db, access, item)).collect(),
       pending: self.pending,
       unwritable: self.unwritable,
     }
@@ -583,6 +576,106 @@ fn detach_summary(from: &str, replaced: usize, left: &[&str], unwritable: usize)
   summary
 }
 
+/// A batch often has the same recipe in every row. Group by what will actually be sent,
+/// keeping overrides separate even when the work items inherit from the same recipe.
+fn run_preview(
+  db: &Db,
+  grant: &Grant,
+  context: &super::WriteContext,
+  summary: &str,
+  first: Entry,
+  sources: &[&Item],
+  replacing: usize,
+) -> Value {
+  let access = grant.access();
+  let chat = context.chat.and_then(|(data, _)| data.work_model.as_ref());
+  let mut entries = vec![first];
+  let mut warnings = Vec::new();
+  let mut groups = HashMap::new();
+  for source in sources {
+    let recipe = match readable_recipe(db, &access, source) {
+      Ok(recipe) => recipe,
+      Err(message) => return json!({ "problems": [message] }),
+    };
+    let label = |id: &Uid| {
+      db.item
+        .get(id)
+        .ok()
+        .filter(|item| access.can_read(db, item))
+        .and_then(|item| access.content(db, item))
+        .map(item_label)
+        .unwrap_or_else(|| "unavailable".to_owned())
+    };
+    let inputs = recipe
+      .inputs
+      .iter()
+      .flat_map(|inputs| &inputs.value)
+      .map(|input| match input {
+        WorkInput::Attached => "attached item in each placement".to_owned(),
+        WorkInput::Parent => "parent container".to_owned(),
+        WorkInput::Cell(name) => format!("cell “{name}” in the same row"),
+        WorkInput::Item(id) => label(id),
+        WorkInput::Children(id) => format!("children and attachments of {}", label(id)),
+        WorkInput::Column { table_id, index } => format!("column {index} of {}", label(table_id)),
+        WorkInput::DeletedColumn { .. } => "deleted column".to_owned(),
+      })
+      .collect::<Vec<_>>();
+    let selected =
+      recipe.model.as_ref().map(|model| (model.value.backend.as_str(), model.value.model.as_str())).or_else(|| {
+        context
+          .default_model
+          .as_ref()
+          .map(|model| (model.backend.as_str(), model.model.as_deref().unwrap_or("provider default")))
+      });
+    let model = match selected {
+      Some((backend, model)) => format!("{backend} / {model}"),
+      None => "no default model available".to_owned(),
+    };
+    let instruction = recipe.instruction.as_ref().map_or("", |instruction| instruction.value.trim());
+    let mut lines = vec![
+      format!("Instruction: {instruction}"),
+      format!("Inputs: {}", if inputs.is_empty() { "none".to_owned() } else { inputs.join(", ") }),
+      format!("Model: {model}{}", if recipe.model.is_none() { " (account default at run time)" } else { "" }),
+    ];
+    let recipe_id = if is_recipe(source) { Some(&source.id) } else { recipe.chain.first() };
+    if let Some(id) = recipe_id {
+      lines.insert(0, format!("Recipe: {}", label(id)));
+    }
+    if let Some((index, count)) = groups.get_mut(&lines) {
+      *count += 1;
+      let entry: &mut Entry = &mut entries[*index];
+      entry.label = format!("{count} work items");
+      continue;
+    }
+    if let Some(chat) = chat
+      && selected != Some((&chat.backend[..], &chat.model[..]))
+    {
+      let warning = format!("Work uses {model}. This chat uses {} / {}.", chat.backend, chat.model);
+      if !warnings.contains(&warning) {
+        warnings.push(warning);
+      }
+    }
+    groups.insert(lines.clone(), (entries.len(), 1usize));
+    entries.push(Entry { label: item_label(source), lines });
+  }
+  if replacing > 0 {
+    warnings.push(format!("This run can replace {}.", plural(replacing, "existing answer")));
+  } else if let Some(entry) = entries.get_mut(1) {
+    entry.lines.push("No existing answers will be replaced.".to_owned());
+  }
+  preview_json(summary, entries, &warnings)
+}
+
+fn made_preview(db: &Db, grant: &Grant, context: &super::WriteContext, planned: &Planned, run: bool) -> Value {
+  let summary = made_summary(db, planned, run);
+  let first = Entry { label: item_label(planned.from), lines: made_lines(planned, run) };
+  if run && planned.preview.added > 0 {
+    run_preview(db, grant, context, &summary, first, &[planned.from], 0)
+  } else {
+    preview_json(&summary, vec![first], &[])
+  }
+}
+
 /// What a call would do, for the user to approve: planned as it would run, without writing anything.
 pub(super) fn preview<'a>(
   db: &Db,
@@ -601,35 +694,34 @@ pub(super) fn preview<'a>(
       Err(message) => refused(message),
     },
     Ok(Call::Remove { items }) => match repair::remove(db, &grant, &context.created_work(), &items) {
-      Ok(plan) => repair::remove_preview(db, &plan),
+      Ok(plan) => repair::remove_preview(db, &grant, &plan),
       Err(message) => refused(message),
     },
     Ok(Call::Apply { recipe, place, run }) => match plan_apply(db, &grant, &recipe, &place) {
       Err(message) => refused(message),
-      Ok(planned) => {
-        let summary = made_summary(db, &planned, run);
-        preview_json(&summary, vec![Entry { label: item_label(planned.from), lines: made_lines(&planned, run) }], &[])
-      }
+      Ok(planned) => made_preview(db, &grant, &context, &planned, run),
     },
     Ok(Call::Fill { item, run }) => match plan_fill(db, &grant, &item) {
       Err(message) => refused(message),
-      Ok(planned) => {
-        let summary = made_summary(db, &planned, run);
-        preview_json(&summary, vec![Entry { label: item_label(planned.from), lines: made_lines(&planned, run) }], &[])
-      }
+      Ok(planned) => made_preview(db, &grant, &context, &planned, run),
     },
     Ok(Call::Run { target, which }) => match plan_run(db, &grant, &target, which) {
       Err(message) => refused(message),
       Ok(plan) => {
-        let summary = run_summary(&plan.facts(db), which, plan.queue.len());
-        let mut names =
-          plan.queue.iter().take(MAX_PREVIEW_LABELS).map(|item| labels(&named(db, item))).collect::<Vec<_>>();
+        let summary = run_summary(&plan.facts(db, &grant.access()), which, plan.queue.len());
+        let mut names = plan
+          .queue
+          .iter()
+          .take(MAX_PREVIEW_LABELS)
+          .map(|item| labels(&named(db, &grant.access(), item)))
+          .collect::<Vec<_>>();
         if plan.queue.len() > MAX_PREVIEW_LABELS {
           names.push(format!("and {} more", plan.queue.len() - MAX_PREVIEW_LABELS));
         }
         let label = format!("Run {}", plural(plan.queue.len(), "work item"));
         let lines = if names.is_empty() { vec!["nothing to run".to_owned()] } else { vec![names.join(", ")] };
-        preview_json(&summary, vec![Entry { label, lines }], &[])
+        let replacing = plan.queue.iter().filter(|item| work_answer(db, item).is_some()).count();
+        run_preview(db, &grant, &context, &summary, Entry { label, lines }, &plan.queue, replacing)
       }
     },
     Ok(Call::Detach { target }) => match plan_detach(db, &grant, &target) {
@@ -637,8 +729,12 @@ pub(super) fn preview<'a>(
       Ok(plan) => {
         let left = plan.left.iter().map(|(_, why)| why.as_str()).collect::<Vec<_>>();
         let summary = detach_summary(&plan.source.phrase(), plan.replace.len(), &left, plan.unwritable);
-        let mut names =
-          plan.replace.iter().take(MAX_PREVIEW_LABELS).map(|item| labels(&named(db, item))).collect::<Vec<_>>();
+        let mut names = plan
+          .replace
+          .iter()
+          .take(MAX_PREVIEW_LABELS)
+          .map(|item| labels(&named(db, &grant.access(), item)))
+          .collect::<Vec<_>>();
         if plan.replace.len() > MAX_PREVIEW_LABELS {
           names.push(format!("and {} more", plan.replace.len() - MAX_PREVIEW_LABELS));
         }
@@ -682,6 +778,7 @@ fn plan_apply<'a>(db: &'a Db, grant: &Grant, recipe: &Uid, place: &Place) -> Res
       item_link(recipe)
     ));
   }
+  readable_recipe(db, &grant.access(), recipe)?;
   let writable = |item: &Item| match grant.writable(db, item) {
     true => Ok(()),
     false => Err(grant.unwritable_message(db, item, "added to")),
@@ -734,7 +831,7 @@ fn plan_apply<'a>(db: &'a Db, grant: &Grant, recipe: &Uid, place: &Place) -> Res
       (ApplyTo::Items(ids), count)
     }
   };
-  let preview = preview_apply(db, &grant.user_id.to_owned(), &recipe.id, &to).map_err(|e| e.message().to_owned())?;
+  let preview = preview_apply(db, grant, &recipe.id, &to).map_err(|e| e.message().to_owned())?;
   Ok(Planned { from: recipe, applying: true, to: Some(to), preview, items })
 }
 
@@ -747,7 +844,8 @@ fn plan_fill<'a>(db: &'a Db, grant: &Grant, item: &Uid) -> Result<Planned<'a>, S
       item_link(source)
     ));
   }
-  let preview = preview_fill_like(db, &grant.user_id.to_owned(), &source.id).map_err(|e| e.message().to_owned())?;
+  readable_recipe(db, &grant.access(), source)?;
+  let preview = preview_fill_like(db, grant, &source.id).map_err(|e| e.message().to_owned())?;
   if let Some(container_id) = &preview.container_id {
     let target = db.item.get(container_id).map_err(|e| e.message().to_owned())?;
     if !grant.writable(db, target) {
@@ -785,6 +883,10 @@ fn made_summary(db: &Db, planned: &Planned, run: bool) -> String {
       None => format!(" Skipped {} that already had one.", plural(skipped, "item")),
     });
   }
+  if planned.preview.unwritable > 0 {
+    summary
+      .push_str(&format!(" Left {} outside this chat's write access.", plural(planned.preview.unwritable, "place")));
+  }
   if added > 0 {
     summary.push_str(match run {
       true => " They are queued to run; check with \"status\" before reading their answers.",
@@ -803,6 +905,9 @@ fn made_lines(planned: &Planned, run: bool) -> Vec<String> {
     line.push_str(&format!(", {} skipped", plural(planned.preview.skipped, "place")));
   }
   let mut lines = vec![line];
+  if planned.preview.unwritable > 0 {
+    lines.push(format!("{} outside this chat's write access", plural(planned.preview.unwritable, "place")));
+  }
   if run && planned.preview.added > 0 {
     lines.push("and run".to_owned());
   }
@@ -870,8 +975,8 @@ pub(super) async fn run<'a>(
           Err(message) => return error(message),
         };
         let made = match to {
-          Some(to) => make_instances(&mut db, &user_id.to_owned(), &from, &to).await,
-          None => fill_like(&mut db, &user_id.to_owned(), &from).await,
+          Some(to) => make_instances(&mut db, &grant, &from, &to).await,
+          None => fill_like(&mut db, &grant, &from).await,
         };
         match made {
           Ok(made) => (summary, made),
@@ -887,7 +992,7 @@ pub(super) async fn run<'a>(
       };
       match queued {
         Ok(queued) => {
-          json!({ "summary": summary, "added": made.ids.len(), "skipped": made.skipped, "queued": queued }).to_string()
+          json!({ "summary": summary, "added": made.ids.len(), "skipped": made.skipped, "unwritable": made.unwritable, "queued": queued }).to_string()
         }
         Err(message) => {
           error(format!("Added {}, but couldn't run them: {message}", plural(made.ids.len(), "work item")))
@@ -898,7 +1003,9 @@ pub(super) async fn run<'a>(
       let (ids, facts) = {
         let db = db.lock().await;
         match plan_run(&db, &grant, &target, which) {
-          Ok(plan) => (plan.queue.iter().map(|item| item.id.clone()).collect::<Vec<_>>(), plan.facts(&db)),
+          Ok(plan) => {
+            (plan.queue.iter().map(|item| item.id.clone()).collect::<Vec<_>>(), plan.facts(&db, &grant.access()))
+          }
           Err(message) => return error(message),
         }
       };
@@ -932,7 +1039,7 @@ pub(super) async fn run<'a>(
         .iter()
         .take(MAX_STATUS_LINES)
         .map(|(id, why)| match db.item.get(id) {
-          Ok(item) => json!({ "item": named(&db, item), "why": why }),
+          Ok(item) => json!({ "item": named(&db, &grant.access(), item), "why": why }),
           Err(_) => json!({ "item": format!("infumap://{id}"), "why": why }),
         })
         .collect::<Vec<_>>();
@@ -941,7 +1048,7 @@ pub(super) async fn run<'a>(
     Call::Status { target } => {
       let db = db.lock().await;
       match targets(&db, &grant, &target) {
-        Ok((items, source)) => status_text(&db, &items, &source),
+        Ok((items, source)) => status_text(&db, &grant.access(), &items, &source),
         Err(message) => error(message),
       }
     }
@@ -949,7 +1056,7 @@ pub(super) async fn run<'a>(
 }
 
 /// How the work items stand: a count of each state, then a line each, those needing attention first.
-fn status_text(db: &Db, items: &[&Item], source: &Source) -> String {
+fn status_text(db: &Db, access: &Access, items: &[&Item], source: &Source) -> String {
   if items.is_empty() {
     return match source {
       Source::Named => "There are no work items.".to_owned(),
@@ -964,7 +1071,7 @@ fn status_text(db: &Db, items: &[&Item], source: &Source) -> String {
   };
   let mut lines = Vec::new();
   for item in items {
-    let stale = is_stale(db, item);
+    let stale = is_stale_for(db, access, item);
     count(match status(item) {
       None => "not run",
       Some(WorkStatus::Queued) => "queued",
@@ -977,7 +1084,7 @@ fn status_text(db: &Db, items: &[&Item], source: &Source) -> String {
       count("out of date");
     }
     let settled = matches!(status(item), Some(WorkStatus::Done | WorkStatus::Irrelevant)) && !stale;
-    lines.push((settled, format!("- {}: {}", named(db, item), work_state(db, item))));
+    lines.push((settled, format!("- {}: {}", named(db, access, item), work_state(db, access, item))));
   }
   // Stable, so each group keeps the order the items are in.
   lines.sort_by_key(|(settled, _)| *settled);

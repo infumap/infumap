@@ -152,7 +152,7 @@ pub fn plan(db: &Db, grant: &Grant, call: &AddCall) -> Result<AddPlan, Vec<Probl
   let mut planner = Planner {
     db,
     grant,
-    access: Access { user_id: grant.user_id, scope: grant.scope, granted: Some(grant.granted) },
+    access: grant.access(),
     queries_page_id: user.queries_page_id.clone(),
     dock_page_id: user.dock_page_id.clone(),
     natural_aspect: Some(user.default_page_natural_aspect).filter(|aspect| *aspect > 0.0).unwrap_or(2.0),
@@ -174,7 +174,7 @@ pub fn plan(db: &Db, grant: &Grant, call: &AddCall) -> Result<AddPlan, Vec<Probl
   if !planner.problems.is_empty() {
     return Err(planner.problems);
   }
-  if let Err(message) = validate_placements(db, &planner.items, &planner.replaced) {
+  if let Err(message) = validate_placements(db, &planner.access, &planner.items, &planner.replaced) {
     return Err(vec![problem(ProblemCode::InvalidInput, "additions", message)]);
   }
   planner.place_on_spatial_pages();
@@ -952,6 +952,21 @@ impl<'a> Planner<'a, '_> {
     }
   }
 
+  fn work_source(&mut self, id: &Uid, path: &str) -> Option<&'a Item> {
+    let access = &self.access;
+    let item = self
+      .db
+      .item
+      .get(id)
+      .ok()
+      .filter(|item| access.can_read(self.db, item))
+      .and_then(|item| access.content(self.db, item));
+    if item.is_none() {
+      self.problem(ProblemCode::OutsideScope, path, crate::web::routes::command::work_items::ACCESS_DENIED);
+    }
+    item
+  }
+
   /// A work item's fields from its spec, with each link checked as one the chat may see and given as its target's id,
   /// so a link item stands for what it links to. None, with the problems reported, if anything is wrong.
   fn work_fields(&mut self, spec: &Spec, work: &WorkSpec, relationship: &RelationshipToParent) -> Option<WorkFields> {
@@ -960,9 +975,9 @@ impl<'a> Planner<'a, '_> {
       None => None,
       Some(id) => {
         let path = format!("{}.archetype", spec.path);
-        let found = match self.resolve(id, &path, false) {
-          Some((_, content)) if content.item_type == ItemType::Work => Some(content.id.clone()),
-          Some((_, content)) => {
+        let found = match self.work_source(id, &path) {
+          Some(content) if content.item_type == ItemType::Work => Some(content.id.clone()),
+          Some(content) => {
             self.invalid(&path, format!("{} is not a work item.", item_link(content)));
             None
           }
@@ -977,7 +992,7 @@ impl<'a> Planner<'a, '_> {
       let path = format!("{}.inputs[{index}]", spec.path);
       let container = |planner: &mut Self, id: &Uid, field: &str| -> Option<Uid> {
         let path = format!("{path}.{field}");
-        let (_, content) = planner.resolve(id, &path, false)?;
+        let content = planner.work_source(id, &path)?;
         if !is_container_item_type(content.item_type) {
           planner.invalid(&path, format!("{} is not a page, table or composite.", item_link(content)));
           return None;
@@ -1005,7 +1020,7 @@ impl<'a> Planner<'a, '_> {
         }
         WorkInput::Attached | WorkInput::Parent | WorkInput::Cell(_) => Some(input.clone()),
         WorkInput::Item(id) => {
-          self.resolve(id, &format!("{path}.item"), false).map(|(_, content)| WorkInput::Item(content.id.clone()))
+          self.work_source(id, &format!("{path}.item")).map(|content| WorkInput::Item(content.id.clone()))
         }
         WorkInput::Children(id) => container(self, id, "children").map(WorkInput::Children),
         WorkInput::Column { table_id, index } => {

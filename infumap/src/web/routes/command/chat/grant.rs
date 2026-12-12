@@ -44,6 +44,10 @@ pub struct Grant<'a> {
 }
 
 impl Grant<'_> {
+  pub fn access(&self) -> super::Access<'_> {
+    super::Access { user_id: self.user_id, scope: self.scope, granted: Some(self.granted) }
+  }
+
   pub fn in_scope(&self, db: &Db, item: &Item) -> bool {
     self.scope.is_none_or(|scope| scope.contains(db, item))
   }
@@ -74,7 +78,10 @@ impl Grant<'_> {
         item_link(work_item)
       );
     }
-    let page = reach(db, item).last().map_or_else(|| item_link(item), |page| item_link(page));
+    let page = reach(db, item)
+      .last()
+      .filter(|page| self.access().can_read(db, page))
+      .map_or_else(|| "The containing page".to_owned(), |page| item_link(page));
     let inside = if ancestry(db, item).iter().any(|ancestor| self.granted.contains(&ancestor.id)) {
       format!(
         "{} is inside a page this chat can change, but only what is directly on such a page can be {done}: its \

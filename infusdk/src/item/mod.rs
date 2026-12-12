@@ -644,7 +644,7 @@ pub fn is_popup_positionable_item_type(item_type: ItemType) -> bool {
   item_type == ItemType::Page || item_type == ItemType::Image
 }
 
-const ALL_JSON_FIELDS: [&'static str; 66] = [
+const ALL_JSON_FIELDS: [&'static str; 67] = [
   "__recordType",
   "itemType",
   "ownerId",
@@ -710,6 +710,7 @@ const ALL_JSON_FIELDS: [&'static str; 66] = [
   work::WORK_INPUTS_FIELD,
   work::WORK_MODEL_FIELD,
   work::WORK_RUN_FIELD,
+  work::WORK_EXECUTION_FIELD,
   work::WORK_RECIPE_FIELD,
 ];
 
@@ -832,6 +833,8 @@ pub struct Item {
 
   // work: `Some` exactly for a work item.
   pub work: Option<WorkFields>,
+  // Separate from WorkFields so copying a definition or serializing a work item for a client never copies grants.
+  pub work_execution: Option<Box<work::WorkExecution>>,
 }
 
 impl Clone for Item {
@@ -896,6 +899,7 @@ impl Clone for Item {
       link_to: self.link_to.clone(),
       text: self.text.clone(),
       work: self.work.clone(),
+      work_execution: self.work_execution.clone(),
     }
   }
 }
@@ -1079,6 +1083,9 @@ impl WebApiJsonSerializable<Item> for Item {
   }
 
   fn from_api_json(map: &Map<String, Value>) -> InfuResult<Item> {
+    if map.contains_key(work::WORK_EXECUTION_FIELD) {
+      return Err("Only the server may set work execution access.".into());
+    }
     from_json(map)
   }
 }
@@ -1094,6 +1101,9 @@ impl JsonLogSerializable<Item> for Item {
 
   fn to_json(&self) -> InfuResult<serde_json::Map<String, serde_json::Value>> {
     let mut result = to_json(self)?;
+    if let Some(execution) = &self.work_execution {
+      result.insert(work::WORK_EXECUTION_FIELD.to_owned(), serde_json::to_value(execution)?);
+    }
     result.insert(String::from("__recordType"), Value::String(String::from("entry")));
     Ok(result)
   }
@@ -1758,6 +1768,9 @@ impl JsonLogSerializable<Item> for Item {
 
     // work
     work::insert_work_fields_update(&old.work, &new.work, &mut result)?;
+    if old.work_execution != new.work_execution {
+      result.insert(work::WORK_EXECUTION_FIELD.to_owned(), serde_json::to_value(&new.work_execution)?);
+    }
     Ok(result)
   }
 
@@ -2222,6 +2235,9 @@ impl JsonLogSerializable<Item> for Item {
     // composite
 
     // work
+    if let Some(value) = map.get(work::WORK_EXECUTION_FIELD) {
+      self.work_execution = serde_json::from_value(value.clone())?;
+    }
     work::apply_work_fields_update(
       &mut self.work,
       map,
@@ -3442,6 +3458,10 @@ fn from_json(map: &serde_json::Map<String, serde_json::Value>) -> InfuResult<Ite
 
     // work
     work: work::work_fields_from_json(map, item_type == ItemType::Work, item_type.as_str(), &id)?,
+    work_execution: map
+      .get(work::WORK_EXECUTION_FIELD)
+      .map(|value| serde_json::from_value(value.clone()))
+      .transpose()?,
   };
 
   Ok(r)
@@ -3519,6 +3539,7 @@ impl Item {
       rating_type: None,
       divider_direction: None,
       work: None,
+      work_execution: None,
     }
   }
 
@@ -3591,6 +3612,7 @@ impl Item {
       rating_type: None,
       divider_direction: None,
       work: None,
+      work_execution: None,
     }
   }
 
@@ -3667,6 +3689,7 @@ impl Item {
       rating_type: None,
       divider_direction: None,
       work: None,
+      work_execution: None,
     }
   }
 
@@ -3731,6 +3754,7 @@ impl Item {
       rating_type: None,
       divider_direction: None,
       work: None,
+      work_execution: None,
     }
   }
 
@@ -3801,6 +3825,7 @@ impl Item {
       rating_type: None,
       divider_direction: None,
       work: None,
+      work_execution: None,
     }
   }
 
@@ -3969,6 +3994,7 @@ impl Item {
       rating_type: None,
       divider_direction: Some(divider_direction),
       work: None,
+      work_execution: None,
     }
   }
 
@@ -4063,6 +4089,7 @@ impl Item {
       rating_type: None,
       divider_direction: None,
       work: None,
+      work_execution: None,
     }
   }
 

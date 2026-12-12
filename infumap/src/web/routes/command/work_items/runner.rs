@@ -23,7 +23,7 @@ use std::sync::{Arc, Mutex, OnceLock};
 
 use config::Config;
 use infusdk::item::Item;
-use infusdk::item::work::{WorkAnswer, WorkAnswerType, WorkModel, WorkRead, WorkRun, WorkStatus};
+use infusdk::item::work::{WorkAnswer, WorkAnswerType, WorkExecution, WorkModel, WorkRead, WorkRun, WorkStatus};
 use infusdk::util::infu::InfuResult;
 use infusdk::util::time::unix_now_secs_i64;
 use infusdk::util::uid::Uid;
@@ -32,13 +32,13 @@ use serde_json::{Value, json};
 use tokio::sync::Notify;
 
 use super::super::chat::{
-  Access, OneShotReply, OneShotRequest, default_model_selection, markdown_answer_notes, one_shot, one_shot_retry,
+  Access, Grant, OneShotReply, OneShotRequest, default_model_selection, markdown_answer_notes, one_shot, one_shot_retry,
 };
 use super::super::flush_container_sync_changes;
 use super::super::item_ops::{item_added, write_item_update};
+use super::super::scope::ResolvedScope;
 use super::answer::{ANSWER_TOOL, ReadAnswer, answer_tool, build_answer, problems_text, read_answer};
-use super::inputs::{ResolvedReference, input_text, resolve_references};
-use super::recipe::effective_recipe;
+use super::inputs::{ACCESS_DENIED, ResolvedReference, input_text_with_access, run_inputs};
 use super::stale::{StalenessWatch, ran_with, recipe_stamp};
 use super::work_answer;
 use crate::ai::fragment_indexing::enqueue_item_search_index_removal;
@@ -152,19 +152,21 @@ impl WorkRunner {
     self.queue.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
   }
 
-  /// Puts every queued work item in the queue, and back in it every one that was running when the server stopped: its
-  /// request died with the process. Returns how many are queued.
+  /// Restores pending runs with recorded access. An interrupted request starts again using the
+  /// access attached to its original queue entry. Returns how many are queued.
   pub async fn recover(&self) -> InfuResult<usize> {
     let pending = {
       let db = self.db.lock().await;
       let mut pending = Vec::new();
       for user_id in db.user.all_user_ids() {
-        pending.extend(
-          db.item
-            .user_items(&user_id)
-            .filter(|item| is_pending(item))
-            .map(|item| (item.last_modified_date, item.id.clone(), status(item) == Some(WorkStatus::Running))),
-        );
+        pending.extend(db.item.user_items(&user_id).filter(|item| is_pending(item)).map(|item| {
+          (
+            item.last_modified_date,
+            item.id.clone(),
+            status(item) == Some(WorkStatus::Running),
+            item.work_execution.is_some(),
+          )
+        }));
       }
       pending
     };
@@ -172,7 +174,23 @@ impl WorkRunner {
     let mut pending = pending;
     pending.sort();
     let mut ids = Vec::new();
-    for (_, id, running) in pending {
+    for (_, id, running, recorded) in pending {
+      // Older queues mixed direct runs and restricted chat runs. Nothing identifies which is which.
+      if !recorded {
+        if !self
+          .write_run(&id, |run| {
+            Some(WorkRun {
+              status: WorkStatus::Failed,
+              error: Some("This run predates access tracking. Run the work item again.".to_owned()),
+              ..run.clone()
+            })
+          })
+          .await
+        {
+          return Err("Could not mark a pending work item without execution access as failed.".into());
+        }
+        continue;
+      }
       if running {
         self
           .write_run(&id, |run| {
@@ -193,37 +211,67 @@ impl WorkRunner {
   pub async fn enqueue(&self, ids: &[Uid]) -> usize {
     let mut queued = Vec::new();
     for id in ids {
-      let changed = self
-        .write_item(id, |item| {
-          let work = item.work.as_ref()?;
-          // A recipe never runs; callers refuse one, and this is the last guard.
-          if is_pending(item) || work.recipe {
-            return None;
-          }
-          let run = match &work.run {
-            Some(run) => WorkRun { status: WorkStatus::Queued, error: None, ..run.clone() },
-            None => WorkRun {
-              status: WorkStatus::Queued,
-              error: None,
-              ran_at: None,
-              ran_with: None,
-              recipe: None,
-              model: None,
-            },
-          };
-          let mut item = item.clone();
-          item.work.as_mut()?.run = Some(run);
-          Some(item)
-        })
-        .await;
-      if changed {
+      let mut db = self.db.lock().await;
+      if Self::queue_item(&mut db, id, &WorkExecution::Owner).await {
         queued.push(id.clone());
       }
     }
+    self.wake_queued(queued)
+  }
+
+  pub async fn enqueue_from_chat(
+    &self,
+    ids: &[Uid],
+    user_id: &Uid,
+    scope: Option<&ResolvedScope>,
+    granted: &HashSet<Uid>,
+  ) -> Result<usize, String> {
+    let execution = ResolvedScope::work_execution(user_id, scope, granted).map_err(|_| ACCESS_DENIED)?;
+    let mut db = self.db.lock().await;
+    // The planner released the lock. Recheck the whole selection before changing the first
+    // status, so a move in between cannot turn a refused batch into a partial run.
+    let access = RunAccess::resolve(&db, user_id, &execution)?;
+    for id in ids {
+      let item = db.item.get(id).map_err(|_| ACCESS_DENIED)?;
+      access.check_destination(&db, item)?;
+      run_inputs(&db, &access.view(), item)?;
+    }
+    let mut queued = Vec::new();
+    for id in ids {
+      if Self::queue_item(&mut db, id, &execution).await {
+        queued.push(id.clone());
+      }
+    }
+    drop(db);
+    Ok(self.wake_queued(queued))
+  }
+
+  fn wake_queued(&self, queued: Vec<Uid>) -> usize {
     let count = queued.len();
     self.queue().waiting.extend(queued);
     self.wake.notify_one();
     count
+  }
+
+  async fn queue_item(db: &mut tokio::sync::MutexGuard<'_, Db>, id: &Uid, execution: &WorkExecution) -> bool {
+    Self::write_item(db, id, |item| {
+      let work = item.work.as_ref()?;
+      // A recipe never runs; callers refuse one, and this is the last guard.
+      if is_pending(item) || work.recipe {
+        return None;
+      }
+      let run = match &work.run {
+        Some(run) => WorkRun { status: WorkStatus::Queued, error: None, ..run.clone() },
+        None => {
+          WorkRun { status: WorkStatus::Queued, error: None, ran_at: None, ran_with: None, recipe: None, model: None }
+        }
+      };
+      let mut item = item.clone();
+      item.work.as_mut()?.run = Some(run);
+      item.work_execution = Some(Box::new(execution.clone()));
+      Some(item)
+    })
+    .await
   }
 
   /// Stops `ids` if queued or running. The answer each showed before stays, with the status failed and the error
@@ -290,11 +338,12 @@ impl WorkRunner {
       return None;
     }
     queue.waiting.retain(|id| db.item.get(id).is_ok_and(|item| status(item) == Some(WorkStatus::Queued)));
-    let index = match queue.waiting.iter().position(|id| !waits_on_pending_input(&db, id)) {
-      Some(index) => index,
-      None if queue.running.is_empty() && !queue.waiting.is_empty() => 0,
-      None => return None,
-    };
+    let index =
+      match queue.waiting.iter().position(|id| !queue.running.contains_key(id) && !waits_on_pending_input(&db, id)) {
+        Some(index) => index,
+        None if queue.running.is_empty() && !queue.waiting.is_empty() => 0,
+        None => return None,
+      };
     let id = queue.waiting.remove(index)?;
     let stop = Arc::new(Notify::new());
     queue.running.insert(id.clone(), stop.clone());
@@ -348,7 +397,8 @@ impl WorkRunner {
       Ok(prepared) => prepared,
       Err(error) => return Attempt::failed(error, Vec::new()),
     };
-    let text = input_text(&self.db, self.object_store.clone(), &prepared.owner_id, &prepared.resolved).await;
+    let text =
+      input_text_with_access(&self.db, self.object_store.clone(), &prepared.access.view(), &prepared.resolved).await;
     let ran_with = prepared.ran_with;
     let fail = |error: String| Attempt::failed(error, ran_with.clone());
     if !text.sections.is_empty() && text.sections.iter().all(|section| section.left_out.is_some()) {
@@ -377,6 +427,20 @@ impl WorkRunner {
     };
     let mut exchanges = Vec::new();
     let exchange = |request: &Option<Value>, reply: &Result<OneShotReply, String>| json!({ "request": request, "reply": reply.as_ref().map(|reply| reply.raw.clone()).unwrap_or(Value::Null) });
+    // Reading files and selecting a model release the database lock. A move, edit or scope
+    // change in that interval must not send a previously readable source to the provider.
+    let still_allowed = async || {
+      if prepared.access.chat.is_none() {
+        return true;
+      }
+      let db = self.db.lock().await;
+      prepare(&db, id).is_ok_and(|now| {
+        now.recipe_stamp == prepared.recipe_stamp && now.resolved == prepared.resolved && now.ran_with == ran_with
+      })
+    };
+    if !still_allowed().await {
+      return fail(ACCESS_DENIED.to_owned());
+    }
     let first = one_shot(&self.config, &selection, &request).await;
     exchanges.push(exchange(&first.request, &first.reply));
     // The model id as sent, not as selected: a selection may leave it to the provider's default, which can change.
@@ -396,6 +460,9 @@ impl WorkRunner {
         Ok(answer) => Ok(answer),
         Err(problems) => {
           let feedback = format!("The answer can't be used:\n{problems}\n\n{RETRY}");
+          if !still_allowed().await {
+            return fail(ACCESS_DENIED.to_owned());
+          }
           let second = one_shot_retry(&self.config, &selection, &request, &reply, &feedback).await;
           exchanges.push(exchange(&second.request, &second.reply));
           sent_to = second.model.clone();
@@ -429,6 +496,19 @@ impl WorkRunner {
     if run.status != WorkStatus::Running {
       return None;
     }
+    let answer = match old_item.work_execution.as_deref() {
+      Some(WorkExecution::Owner) => answer,
+      Some(WorkExecution::Chat { .. }) => answer.and_then(|value| {
+        // A move can replace a relative input with a different readable item. Rechecking
+        // just the new placement would publish a reply made from the old source.
+        let current = prepare(&db, id)?;
+        if Some(&current.recipe_stamp) != recipe.as_ref() || current.ran_with != ran_with {
+          return Err("The recipe or inputs changed during this run. Run the work item again.".to_owned());
+        }
+        Ok(value)
+      }),
+      None => Err(ACCESS_DENIED.to_owned()),
+    };
     let existing = work_answer(&db, &old_item).cloned();
     // Some(items) to replace the answer with: none for "not relevant", which leaves no answer.
     let built = answer.and_then(|answer| match answer {
@@ -453,6 +533,7 @@ impl WorkRunner {
       }
     };
     item.work.as_mut()?.run = Some(new_run);
+    item.work_execution = None;
     // The answer is drawn at the work item's size, as a link's target is at the link's. A new table answer brings its
     // height, as a new link takes its target's. A re-run that keeps the answer leaves the work item's height alone: it
     // may have been resized.
@@ -504,20 +585,26 @@ impl WorkRunner {
 
   /// Changes a work item's run fields through `change`, which returns None to leave them. Returns whether it wrote.
   async fn write_run(&self, id: &Uid, change: impl FnOnce(&WorkRun) -> Option<WorkRun>) -> bool {
-    self
-      .write_item(id, |item| {
-        let run = change(item.work.as_ref()?.run.as_ref()?)?;
-        let mut item = item.clone();
-        item.work.as_mut()?.run = Some(run);
-        Some(item)
-      })
-      .await
+    let mut db = self.db.lock().await;
+    Self::write_item(&mut db, id, |item| {
+      let run = change(item.work.as_ref()?.run.as_ref()?)?;
+      let mut item = item.clone();
+      item.work.as_mut()?.run = Some(run);
+      if !is_pending(&item) {
+        item.work_execution = None;
+      }
+      Some(item)
+    })
+    .await
   }
 
   /// Writes the item `change` makes of the current one, as a server update, so open views see it through container
   /// sync. Read and write happen under one lock, so an edit made in between can't be lost.
-  async fn write_item(&self, id: &Uid, change: impl FnOnce(&Item) -> Option<Item>) -> bool {
-    let mut db = self.db.lock().await;
+  async fn write_item(
+    db: &mut tokio::sync::MutexGuard<'_, Db>,
+    id: &Uid,
+    change: impl FnOnce(&Item) -> Option<Item>,
+  ) -> bool {
     let Ok(old_item) = db.item.get(id).cloned() else {
       return false;
     };
@@ -525,18 +612,17 @@ impl WorkRunner {
       return false;
     };
     // A new answer makes stale the work items near it that read it.
-    let staleness = StalenessWatch::before(&db, &old_item, &item);
+    let staleness = StalenessWatch::before(db, &old_item, &item);
     let mut deltas_by_container = HashMap::new();
-    let follow_up = match write_item_update(&mut db, &old_item, &item, &mut deltas_by_container).await {
+    let follow_up = match write_item_update(db, &old_item, &item, &mut deltas_by_container).await {
       Ok(follow_up) => follow_up,
       Err(e) => {
         warn!("Could not write the run of work item '{}': {}", id, e);
         return false;
       }
     };
-    flush_container_sync_changes(&mut db, &item.owner_id, deltas_by_container, HashSet::new());
-    staleness.send_changes(&mut db);
-    drop(db);
+    flush_container_sync_changes(db, &item.owner_id, deltas_by_container, HashSet::new());
+    staleness.send_changes(db);
     follow_up.queue();
     true
   }
@@ -584,21 +670,63 @@ pub async fn delete_last_run_log(data_dir: &str, user_id: &Uid, item: &Item) {
   }
 }
 
+/// Rebuild the initiating turn's read and write checks against current ownership and placement.
+struct RunAccess {
+  owner_id: Uid,
+  chat: Option<(ResolvedScope, HashSet<Uid>)>,
+}
+
+impl RunAccess {
+  fn pending(db: &Db, item: &Item) -> Result<Self, String> {
+    let access = Self::resolve(db, &item.owner_id, item.work_execution.as_deref().ok_or(ACCESS_DENIED)?)?;
+    access.check_destination(db, item)?;
+    Ok(access)
+  }
+
+  fn resolve(db: &Db, owner_id: &Uid, execution: &WorkExecution) -> Result<Self, String> {
+    let chat = match execution {
+      WorkExecution::Owner => None,
+      WorkExecution::Chat { user_id, scope, granted, excluded } => {
+        if user_id != owner_id {
+          return Err(ACCESS_DENIED.to_owned());
+        }
+        let scope = ResolvedScope::for_work(db, user_id, scope, excluded).map_err(|_| ACCESS_DENIED)?;
+        Some((scope, granted.iter().cloned().collect()))
+      }
+    };
+    Ok(Self { owner_id: owner_id.clone(), chat })
+  }
+
+  fn check_destination(&self, db: &Db, item: &Item) -> Result<(), String> {
+    if let Some((scope, granted)) = &self.chat {
+      let grant = Grant { user_id: &self.owner_id, scope: Some(scope), granted };
+      if !grant.writable(db, item) || !grant.access().can_read(db, item) || super::is_recipe(item) {
+        return Err("This chat can no longer change the work item.".to_owned());
+      }
+    }
+    Ok(())
+  }
+
+  fn view(&self) -> Access<'_> {
+    Access {
+      user_id: &self.owner_id,
+      scope: self.chat.as_ref().map(|(s, _)| s),
+      granted: self.chat.as_ref().map(|(_, g)| g),
+    }
+  }
+}
+
 /// Whether any item `id`'s inputs resolve to is a work item still queued or running.
 fn waits_on_pending_input(db: &Db, id: &Uid) -> bool {
   let Ok(work_item) = db.item.get(id) else { return false };
-  let recipe = effective_recipe(db, work_item);
-  let Some(inputs) = recipe.inputs else { return false };
-  let access = Access { user_id: &work_item.owner_id, scope: None, granted: None };
-  resolve_references(db, &access, work_item, &inputs.value)
-    .iter()
-    .flat_map(|reference| reference.items.iter())
-    .any(|input| db.item.get(&input.id).is_ok_and(is_pending))
+  let Ok(access) = RunAccess::pending(db, work_item) else { return false };
+  let Ok((_, resolved)) = run_inputs(db, &access.view(), work_item) else { return false };
+  resolved.iter().flat_map(|reference| reference.items.iter()).any(|input| db.item.get(&input.id).is_ok_and(is_pending))
 }
 
 /// Everything a run takes from the item store, read in one go.
 struct Prepared {
-  owner_id: Uid,
+  access: RunAccess,
   instruction: String,
   answer: WorkAnswer,
   model: Option<ChatModelSelection>,
@@ -613,10 +741,11 @@ fn prepare(db: &Db, id: &Uid) -> Result<Prepared, String> {
   if is_in_trash(db, work_item) {
     return Err("The work item is in the trash.".to_owned());
   }
-  let recipe = effective_recipe(db, work_item);
-  if let Some(broken) = &recipe.broken {
-    return Err(broken.message());
+  if status(work_item) != Some(WorkStatus::Running) {
+    return Err("Run cancelled.".to_owned());
   }
+  let access = RunAccess::pending(db, work_item)?;
+  let (recipe, resolved) = run_inputs(db, &access.view(), work_item)?;
   let recipe_stamp = recipe_stamp(&recipe);
   let instruction = recipe
     .instruction
@@ -629,17 +758,11 @@ fn prepare(db: &Db, id: &Uid) -> Result<Prepared, String> {
     model: Some(model.value.model),
     reasoning_effort: model.value.reasoning_effort,
   });
-  let access = Access { user_id: &work_item.owner_id, scope: None, granted: None };
-  let resolved =
-    resolve_references(db, &access, work_item, recipe.inputs.as_ref().map(|inputs| &inputs.value[..]).unwrap_or(&[]));
-  if let Some(reference) = resolved.iter().find(|reference| reference.error.is_some()) {
-    return Err(format!("Input {}: {}", reference.reference.to_json(), reference.error.as_deref().unwrap_or_default()));
-  }
   // As each input was when read. An edit made during the run makes the answer stale straight away. The archetypes
   // are covered by the recipe stamp, not listed here.
-  let ran_with = ran_with(db, &access, &work_item.id, &resolved);
+  let ran_with = ran_with(db, &access.view(), &work_item.id, &resolved);
   Ok(Prepared {
-    owner_id: work_item.owner_id.clone(),
+    access,
     instruction,
     answer,
     model,

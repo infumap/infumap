@@ -43,8 +43,8 @@ use super::super::{
   add_attachment_snapshot_delta_for_parent, build_child_upsert_delta, flush_container_sync_changes,
   maybe_container_id_for_attachment_parent, merge_container_delta,
 };
-use super::inputs::{ResolvedReference, resolve_references};
-use super::recipe::{Recipe, effective_recipe, inheritors};
+use super::inputs::{ResolvedReference, run_inputs};
+use super::recipe::{Recipe, inheritors};
 use super::work_answer;
 use crate::storage::db::Db;
 use crate::storage::db::container_sync::ContainerSyncDelta;
@@ -140,14 +140,14 @@ fn container_fields(db: &Db, access: &Access, reader_id: &Uid, container: &Item,
     let mut attachments = db.item.get_attachments(&child.id).unwrap_or_default();
     attachments.sort_by(|a, b| a.ordering.cmp(&b.ordering).then_with(|| a.id.cmp(&b.id)));
     for attachment in attachments {
-      if &attachment.id == reader_id {
+      if &attachment.id == reader_id || !access.can_read(db, attachment) {
         continue;
       }
       if let Some(content) = access.content(db, attachment) {
         out.push(own_fields(db, content, false));
       }
     }
-    if is_container_item_type(content.item_type) {
+    if is_container_item_type(content.item_type) && access.can_read_contents(db, content) {
       container_fields(db, access, reader_id, content, depth - 1, out);
     }
   }
@@ -177,22 +177,30 @@ pub fn ran_with(db: &Db, access: &Access, reader_id: &Uid, resolved: &[ResolvedR
 /// Whether the answer shown is out of date. Only an answered work item can be: one never run, or queued or running,
 /// isn't. A run recorded before stamps only counts as stale when something it read is gone.
 pub fn is_stale(db: &Db, work_item: &Item) -> bool {
+  is_stale_for(db, &Access { user_id: &work_item.owner_id, scope: None, granted: None }, work_item)
+}
+
+pub(in crate::web::routes::command) fn is_stale_for(db: &Db, access: &Access, work_item: &Item) -> bool {
   let Some(run) = work_item.work.as_ref().and_then(|work| work.run.as_ref()) else { return false };
   let WorkRun { status, ran_with: Some(ran_with), .. } = run else { return false };
   if matches!(status, WorkStatus::Queued | WorkStatus::Running) {
     return false;
   }
+  // A stale flag must not report changes to sources outside the reader's scope, including
+  // sources a previous owner run read that are no longer part of the current recipe.
+  if access.restricted()
+    && ran_with.iter().any(|read| !db.item.get(&read.id).is_ok_and(|item| access.can_read(db, item)))
+  {
+    return false;
+  }
   let Some(recorded_recipe) = &run.recipe else {
     return ran_with.iter().any(|read| db.item.get(&read.id).is_err());
   };
-  let recipe = effective_recipe(db, work_item);
-  if recipe.broken.is_some() || &recipe_stamp(&recipe) != recorded_recipe {
-    return true;
-  }
-  let access = Access { user_id: &work_item.owner_id, scope: None, granted: None };
-  let resolved =
-    resolve_references(db, &access, work_item, recipe.inputs.as_ref().map(|inputs| &inputs.value[..]).unwrap_or(&[]));
-  if resolved.iter().any(|reference| reference.error.is_some()) {
+  let Ok((recipe, resolved)) = run_inputs(db, access, work_item) else {
+    // Owners can see a broken input. A chat may simply lack permission to inspect it.
+    return !access.restricted();
+  };
+  if &recipe_stamp(&recipe) != recorded_recipe {
     return true;
   }
   let ids = resolved.iter().flat_map(|reference| reference.items.iter().map(|item| &item.id)).collect::<Vec<_>>();
@@ -200,7 +208,7 @@ pub fn is_stale(db: &Db, work_item: &Item) -> bool {
     return true;
   }
   ran_with.iter().any(|read| {
-    read.stamp.as_ref().is_some_and(|stamp| read_stamp(db, &access, &work_item.id, &read.id).as_ref() != Some(stamp))
+    read.stamp.as_ref().is_some_and(|stamp| read_stamp(db, access, &work_item.id, &read.id).as_ref() != Some(stamp))
   })
 }
 

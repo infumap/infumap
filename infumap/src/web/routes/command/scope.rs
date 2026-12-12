@@ -28,6 +28,7 @@ use super::*;
 use crate::ai::search_eligibility::is_in_trash;
 use crate::query_configuration::ScopeRef;
 use infusdk::item::PAGE_COLLECTION_FLAG;
+use infusdk::item::work::{WorkExecution, WorkScope};
 
 /// The most items a chat can be limited to.
 pub(super) const MAX_SCOPE_ITEMS: usize = 32;
@@ -72,6 +73,57 @@ pub(super) struct ResolvedScope {
 }
 
 impl ResolvedScope {
+  /// Capture the initiating turn, including the current chat and source chats excluded from retrieval.
+  /// Later turns may receive more grants, but cannot enlarge the authority of an already queued request.
+  pub(super) fn work_execution(
+    user_id: &Uid,
+    scope: Option<&Self>,
+    granted: &HashSet<Uid>,
+  ) -> InfuResult<WorkExecution> {
+    let excluded = scope.map(|s| s.exclude_roots.iter().cloned().collect()).unwrap_or_default();
+    let scope = match scope.map(|s| &s.source) {
+      None | Some(ScopeSource::All) => WorkScope::Everything,
+      Some(ScopeSource::Items(ids)) => WorkScope::Items { ids: ids.clone() },
+      Some(ScopeSource::Collection { id, .. }) => WorkScope::Collection {
+        id: id.clone(),
+        roots: scope.and_then(|s| s.include_roots.as_ref()).into_iter().flatten().cloned().collect(),
+      },
+      Some(ScopeSource::Except { id, .. }) => WorkScope::EverythingExcept { id: id.clone() },
+      Some(ScopeSource::Unavailable) => return Err("This chat's scope is unavailable.".into()),
+    };
+    Ok(WorkExecution::Chat { user_id: user_id.clone(), scope, granted: granted.iter().cloned().collect(), excluded })
+  }
+
+  pub(super) fn for_work(db: &Db, user_id: &Uid, scope: &WorkScope, excluded: &[Uid]) -> InfuResult<Self> {
+    let mut resolved = match scope {
+      WorkScope::Everything => resolve_scope_ref(db, user_id, &ScopeRef::Everything)?,
+      WorkScope::Items { ids } => {
+        // The captured ids are already link targets. Reusing an id for a link must not
+        // grant access to a different tree after the run has been queued.
+        let current = resolve_item_scope(db, user_id, ids)?;
+        if current.include_roots.as_ref().is_none_or(|roots| roots.iter().any(|id| !ids.contains(id))) {
+          return Err("The selected items changed.".into());
+        }
+        current
+      }
+      WorkScope::Collection { id, roots } => {
+        let mut current = resolve_scope_ref(db, user_id, &ScopeRef::Collection { id: id.clone() })?;
+        // Dropping a member revokes access. Adding one cannot expand an earlier run.
+        let original: HashSet<_> = roots.iter().collect();
+        current.include_roots.as_mut().ok_or("Missing collection scope.")?.retain(|id| original.contains(id));
+        current
+      }
+      WorkScope::EverythingExcept { id } => {
+        resolve_scope_ref(db, user_id, &ScopeRef::EverythingExcept { id: id.clone() })?
+      }
+    };
+    if resolved.source == ScopeSource::Unavailable {
+      return Err("This chat's scope is unavailable.".into());
+    }
+    resolved.exclude_roots.extend(excluded.iter().cloned());
+    Ok(resolved)
+  }
+
   /// Reuse the same scope checks for search, direct reads, resolved links and container listings.
   pub fn for_chat(db: &Db, user_id: &Uid, scope: Option<Self>, excluded: HashSet<Uid>) -> InfuResult<Self> {
     let mut scope = match scope {

@@ -22,7 +22,7 @@ use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 use infusdk::item::work::WorkInput;
-use infusdk::item::{Item, ItemType, RelationshipToParent, is_container_item_type};
+use infusdk::item::{ArrangeAlgorithm, Item, ItemType, RelationshipToParent, is_container_item_type};
 use infusdk::util::uid::Uid;
 
 use super::super::chat::{Access, item_full_text, item_label, item_link, readable_children_in_display_order};
@@ -61,12 +61,9 @@ fn item(id: &Uid) -> InputItem {
 
 /// The readable container `id` names.
 fn container<'a>(db: &'a Db, access: &Access, id: &Uid) -> Result<&'a Item, String> {
-  let container = db
-    .item
-    .get(id)
-    .ok()
-    .filter(|item| access.can_read_contents(db, item))
-    .ok_or(format!("Container '{}' was not found.", id))?;
+  let container = db.item.get(id).ok().filter(|item| access.can_read_contents(db, item)).ok_or_else(|| {
+    if access.restricted() { ACCESS_DENIED.to_owned() } else { format!("Container '{}' was not found.", id) }
+  })?;
   if !is_container_item_type(container.item_type) {
     return Err(format!("'{}' is not a page, table or composite.", id));
   }
@@ -113,7 +110,9 @@ impl Placement<'_> {
       })
       .ok_or(misplaced)?;
     let table = parent(row).filter(|table| super::fill::is_tabular(table)).ok_or(misplaced)?;
-    if !access.can_read(db, row) || !access.can_read_contents(db, table) {
+    if (!self.added.contains_key(&row.id) && !access.can_read(db, row))
+      || (!self.added.contains_key(&table.id) && !access.can_read_contents(db, table))
+    {
       return Err("The table row is not readable.".to_owned());
     }
     let columns = table.table_columns.as_deref().unwrap_or_default();
@@ -131,8 +130,16 @@ impl Placement<'_> {
     cells.sort_by(|a, b| a.ordering.cmp(&b.ordering).then_with(|| a.id.cmp(&b.id)));
     let cell = cells
       .get(index - 1)
-      .filter(|cell| cell.item_type != ItemType::Placeholder && access.can_read(db, cell))
-      .and_then(|cell| access.content(db, cell))
+      .filter(|cell| {
+        cell.item_type != ItemType::Placeholder && (self.added.contains_key(&cell.id) || access.can_read(db, cell))
+      })
+      .and_then(|cell| {
+        if self.added.contains_key(&cell.id) && cell.item_type != ItemType::Link {
+          Some(*cell)
+        } else {
+          access.content(db, cell)
+        }
+      })
       .ok_or_else(|| format!("Column \"{name}\" has no readable cell in row infumap://{}.", row.id))?;
     if super::is_recipe(cell) {
       return Err(format!("Column \"{name}\" contains a recipe, which never has an answer."));
@@ -148,7 +155,127 @@ impl Placement<'_> {
   }
 }
 
+pub(in crate::web::routes::command) const ACCESS_DENIED: &str =
+  "This chat cannot access the whole recipe or all its inputs. Attach the required items or run it directly.";
+
+pub(in crate::web::routes::command) fn readable_recipe(
+  db: &Db,
+  access: &Access,
+  work: &Item,
+) -> Result<super::recipe::Recipe, String> {
+  let recipe = super::effective_recipe(db, work);
+  if access.restricted()
+    && (recipe.broken.is_some()
+      || recipe.chain.iter().any(|id| !db.item.get(id).is_ok_and(|item| access.can_read(db, item))))
+  {
+    return Err(ACCESS_DENIED.to_owned());
+  }
+  if let Some(broken) = &recipe.broken {
+    return Err(broken.message());
+  }
+  Ok(recipe)
+}
+
+pub(in crate::web::routes::command) fn run_inputs(
+  db: &Db,
+  access: &Access,
+  work: &Item,
+) -> Result<(super::recipe::Recipe, Vec<ResolvedReference>), String> {
+  let recipe = readable_recipe(db, access, work)?;
+  let resolved = resolve_references(db, access, work, recipe.inputs.as_ref().map_or(&[], |inputs| &inputs.value[..]));
+  for reference in &resolved {
+    if let Some(error) = &reference.error {
+      return Err(if access.restricted() {
+        ACCESS_DENIED.to_owned()
+      } else {
+        format!("Input {}: {error}", reference.reference.to_json())
+      });
+    }
+  }
+  Ok((recipe, resolved))
+}
+
 fn resolve_one(
+  db: &Db,
+  access: &Access,
+  work: &Item,
+  reference: &WorkInput,
+  placement: &Placement,
+) -> Result<Vec<InputItem>, String> {
+  let items = expand(db, access, work, reference, placement)?;
+  if access.restricted() {
+    for input in &items {
+      if let Some(id) = &input.attached_to
+        && !placement.added.contains_key(id)
+        && !db.item.get(id).is_ok_and(|row| access.can_read(db, row))
+      {
+        return Err(ACCESS_DENIED.to_owned());
+      }
+      // New siblings are authorized by the add plan and aren't in the database yet.
+      let content = match placement.added.get(&input.id) {
+        Some(item) if item.item_type != ItemType::Link => Some(*item),
+        Some(link) => access.content(db, link),
+        None => {
+          db.item.get(&input.id).ok().filter(|item| access.can_read(db, item)).and_then(|item| access.content(db, item))
+        }
+      }
+      .ok_or(ACCESS_DENIED)?;
+      if !placement.added.contains_key(&content.id) {
+        check_content(db, access, content)?;
+      }
+    }
+  }
+  Ok(items)
+}
+
+// Validate the material a whole-item read expands. Nested pages in a listing are labels only.
+// A work item contributes its answer, so there is no reason to traverse its recipe or sources.
+fn check_content(db: &Db, access: &Access, content: &Item) -> Result<(), String> {
+  let mut pending = vec![super::work_answer(db, content).unwrap_or(content)];
+  let mut seen = HashSet::new();
+  while let Some(container) = pending.pop() {
+    if !is_container_item_type(container.item_type) || !seen.insert(&container.id) {
+      continue;
+    }
+    if !access.can_read_contents(db, container) {
+      return Err(ACCESS_DENIED.to_owned());
+    }
+    let document =
+      container.item_type == ItemType::Composite || container.arrange_algorithm == Some(ArrangeAlgorithm::Document);
+    for child in db.item.get_children(&container.id).map_err(|_| ACCESS_DENIED)? {
+      let child = readable_content(db, access, child)?;
+      if child.item_type == ItemType::Composite || (document && child.item_type == ItemType::Table) {
+        pending.push(child);
+      }
+      for cell in db.item.get_attachments(&child.id).unwrap_or_default() {
+        if cell.item_type != ItemType::Placeholder {
+          readable_content(db, access, cell)?;
+        }
+      }
+    }
+  }
+  Ok(())
+}
+
+fn readable_content<'a>(db: &'a Db, access: &Access, item: &'a Item) -> Result<&'a Item, String> {
+  if !access.can_read(db, item) {
+    return Err(ACCESS_DENIED.to_owned());
+  }
+  access.content(db, item).ok_or_else(|| ACCESS_DENIED.to_owned())
+}
+
+// The normal listing filters inaccessible rows. A column total or summary must fail instead
+// of silently using a subset. Sort with the chat's access so private sort keys stay private.
+fn input_rows<'a>(db: &'a Db, access: &Access, container: &Item) -> Result<Vec<&'a Item>, String> {
+  if access.restricted() {
+    for row in db.item.get_children(&container.id).map_err(|_| ACCESS_DENIED)? {
+      readable_content(db, access, row)?;
+    }
+  }
+  readable_children_in_display_order(db, access, container).map_err(|e| e.message().to_owned())
+}
+
+fn expand(
   db: &Db,
   access: &Access,
   work_item: &Item,
@@ -156,6 +283,9 @@ fn resolve_one(
   placement: &Placement,
 ) -> Result<Vec<InputItem>, String> {
   let parent_id = work_item.parent_id.as_ref();
+  // For chat runs, keep every selected cell until resolve_one checks its placement and target.
+  // An owner preview retains its usual filtering of non-readable item types.
+  let selected = |cell: &&Item| access.restricted() || access.can_read(db, cell);
   match reference {
     WorkInput::Attached => match (&work_item.relationship_to_parent, parent_id) {
       (RelationshipToParent::Attachment, Some(parent_id)) => Ok(vec![item(parent_id)]),
@@ -173,10 +303,12 @@ fn resolve_one(
     WorkInput::Children(id) => {
       let container = container(db, access, id)?;
       let mut items = Vec::new();
-      for child in readable_children_in_display_order(db, access, container).map_err(|e| e.message().to_owned())? {
+      for child in input_rows(db, access, container)? {
         items.push(item(&child.id));
         for (index, cell) in row_cells(db, child).into_iter().enumerate() {
-          let Some(cell) = cell.filter(|cell| access.can_read(db, cell)) else { continue };
+          let Some(cell) = cell.filter(selected) else {
+            continue;
+          };
           items.push(InputItem {
             id: cell.id.clone(),
             attached_to: Some(child.id.clone()),
@@ -197,13 +329,13 @@ fn resolve_one(
       let column = *index as usize;
       let name = column_name(container, column);
       let mut items = Vec::new();
-      for row in readable_children_in_display_order(db, access, container).map_err(|e| e.message().to_owned())? {
+      for row in input_rows(db, access, container)? {
         if column == 0 {
           items.push(InputItem { id: row.id.clone(), attached_to: None, column: name.clone() });
           continue;
         }
         let cell = row_cells(db, row).into_iter().nth(column - 1).flatten();
-        if let Some(cell) = cell.filter(|cell| access.can_read(db, cell)) {
+        if let Some(cell) = cell.filter(selected) {
           items.push(InputItem { id: cell.id.clone(), attached_to: Some(row.id.clone()), column: name.clone() });
         }
       }
@@ -239,12 +371,12 @@ pub fn resolve_references(
 /// Cache those across the batch so a whole-column input doesn't read the table once per row.
 fn check_inputs(
   db: &Db,
+  access: &Access,
   work: &Item,
   inputs: &[WorkInput],
   placement: &Placement,
   checked: &mut HashMap<WorkInput, Result<(), String>>,
 ) -> Result<(), String> {
-  let access = Access { user_id: &work.owner_id, scope: None, granted: None };
   for input in inputs {
     let relative = matches!(input, WorkInput::Attached | WorkInput::Parent | WorkInput::Cell(_));
     if relative && super::is_recipe(work) {
@@ -252,17 +384,22 @@ fn check_inputs(
     }
     let check = || {
       if let WorkInput::Column { table_id, index } = input {
-        let table = container(db, &access, table_id)?;
+        let table = container(db, access, table_id)?;
         if !super::fill::is_tabular(table)
           || table.table_columns.as_ref().and_then(|cols| cols.get(*index as usize)).is_none()
         {
           return Err(format!("There is no column {index} in this table."));
         }
       }
-      resolve_one(db, &access, work, input, placement).map(|_| ())
+      resolve_one(db, access, work, input, placement).map(|_| ())
     };
     let result = if relative { check() } else { checked.entry(input.clone()).or_insert_with(check).clone() };
     result.map_err(|why| {
+      if access.restricted()
+        && (why == ACCESS_DENIED || matches!(input, WorkInput::Item(_) | WorkInput::DeletedColumn { .. }))
+      {
+        return ACCESS_DENIED.to_owned();
+      }
       let hint = if matches!(input, WorkInput::Parent)
         && work.relationship_to_parent == RelationshipToParent::Attachment
       {
@@ -279,21 +416,23 @@ fn check_inputs(
 /// An edit changes the recipe and only the instances that inherit its inputs.
 pub(in crate::web::routes::command) fn validate_inputs(
   db: &Db,
+  access: &Access,
   recipe: &Item,
   instances: &[&Item],
   inputs: &[WorkInput],
 ) -> Result<(), String> {
   let placement = Placement::default();
   let mut checked = HashMap::new();
-  check_inputs(db, recipe, inputs, &placement, &mut checked)?;
+  check_inputs(db, access, recipe, inputs, &placement, &mut checked)?;
   for item in instances {
-    check_inputs(db, item, inputs, &placement, &mut checked)?;
+    check_inputs(db, access, item, inputs, &placement, &mut checked)?;
   }
   Ok(())
 }
 
 pub(in crate::web::routes::command) fn validate_placements(
   db: &Db,
+  access: &Access,
   items: &[Item],
   replaced: &[Uid],
 ) -> Result<(), String> {
@@ -314,11 +453,11 @@ pub(in crate::web::routes::command) fn validate_placements(
   let mut failed = 0;
   let mut first = None;
   for work in items.iter().filter(|item| item.item_type == ItemType::Work) {
-    let recipe = super::effective_recipe(db, work);
-    let result = match recipe.broken {
-      Some(broken) => Err(broken.message()),
-      None => check_inputs(
+    let result = match readable_recipe(db, access, work) {
+      Err(message) => Err(message),
+      Ok(recipe) => check_inputs(
         db,
+        access,
         work,
         recipe.inputs.as_ref().map_or(&[], |inputs| inputs.value.as_slice()),
         &placement,
@@ -365,11 +504,20 @@ pub async fn input_text(
   resolved: &[ResolvedReference],
 ) -> InputText {
   let access = Access { user_id: owner_id, scope: None, granted: None };
+  input_text_with_access(db, object_store, &access, resolved).await
+}
+
+pub(super) async fn input_text_with_access(
+  db: &Arc<tokio::sync::Mutex<Db>>,
+  object_store: Arc<object::ObjectStore>,
+  access: &Access<'_>,
+  resolved: &[ResolvedReference],
+) -> InputText {
   let mut sections = Vec::new();
   for input in resolved.iter().flat_map(|reference| reference.items.iter()) {
     let context = {
       let db = db.lock().await;
-      let label = |id: &Uid| db.item.get(id).ok().map(|row| item_link(row));
+      let label = |id: &Uid| db.item.get(id).ok().filter(|row| access.can_read(&db, row)).map(item_link);
       match (&input.column, input.attached_to.as_ref().and_then(label)) {
         (Some(column), Some(row)) => format!(" (column \"{}\" of {})", column, row),
         (None, Some(row)) => format!(" (attached to {})", row),
@@ -377,11 +525,16 @@ pub async fn input_text(
         (None, None) => String::new(),
       }
     };
-    match item_full_text(db, object_store.clone(), &access, &input.id).await {
+    match item_full_text(db, object_store.clone(), access, &input.id).await {
       Ok(text) => {
         let heading = {
           let db = db.lock().await;
-          db.item.get(&text.item_id).map(item_link).unwrap_or_else(|_| format!("infumap://{}", text.item_id))
+          db.item
+            .get(&text.item_id)
+            .ok()
+            .filter(|item| access.can_read(&db, item))
+            .map(item_link)
+            .unwrap_or_else(|| format!("infumap://{}", text.item_id))
         };
         sections.push(InputSection {
           item: input.clone(),
@@ -393,7 +546,12 @@ pub async fn input_text(
       Err(reason) => {
         let title = {
           let db = db.lock().await;
-          db.item.get(&input.id).map(item_label).unwrap_or_else(|_| input.id.clone())
+          db.item
+            .get(&input.id)
+            .ok()
+            .filter(|item| access.can_read(&db, item))
+            .map(item_label)
+            .unwrap_or_else(|| input.id.clone())
         };
         sections.push(InputSection { item: input.clone(), title, markdown: String::new(), left_out: Some(reason) });
       }
