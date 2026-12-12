@@ -1,6 +1,6 @@
 # Named attachments and records
 
-Design and implementation plan, revised 2026-12-12. Step 1 is implemented. Attachment storage is
+Design and implementation plan, revised 2026-12-12. Steps 1 and 2 are implemented. Attachment storage is
 still positional.
 
 **Build named attachments first.** Keep the current item, child and attachment relationships. A cell is
@@ -74,9 +74,8 @@ Outside the table all three labels remain visible in the attachments popup.
 - The first column shows the row item itself. The row item has no field name. Its column heading is
   a caption. Only subsequent columns can bind to attachment fields.
 - Use plain strings so independently created items and tables can agree on a name. Trim whitespace,
-  preserve the entered spelling for display, and treat an empty name as unnamed. Proposed initial matching
-  follows [same-row inputs](infumap/src/web/routes/command/work_items/inputs.rs#L100), which ignore ASCII
-  case. Specify whitespace and non-ASCII examples once for both languages.
+  preserve the entered spelling for display, and treat an empty name as unnamed. Matching ignores ASCII
+  case, as in [same-row inputs](infumap/src/web/routes/command/work_items/inputs.rs).
 - Allow many unnamed attachments and at most one value per normalized field name on a parent. Reject a
   conflicting add, rename, copy or move before changing either parent. Suggest choosing another name or
   putting several values in a composite or page. Never silently pick a winner on a collision.
@@ -122,11 +121,53 @@ rows implicitly.
 
 In a mixed table, naming a positional value can shift every unnamed value after it. Preserve the vacated
 slot with a placeholder where necessary. When clearing a name, show where the newly unnamed value will
-land. Include these transitions in the mapping examples before implementing drag and paste.
+land.
 
 Separate caption edits from field renames in the toolbar and chat. A recipe can serve many tables, so
 renaming one item's field must never silently rewrite the shared recipe. Surface unresolved inputs.
 Defer bulk field rename until its scope, conflict handling and recovery are defined.
+
+### Row mapping examples
+
+The [Rust](infusdk/src/item/table_row.rs) and [TypeScript](web/src/items/base/table-row.ts) resolvers
+use the same rules. Pass the row placement ID, the holder ID, all column bindings, the number of
+visible columns including column 0, and the holder's attachments sorted by `ordering` then ID.
+The visible columns form a prefix. A narrow view can show fewer columns than the table specifies.
+
+Suppose link **L** displays report **R**. R holds these attachments in order.
+
+| ID | Field | Item |
+|---|---|---|
+| A | unnamed | Note |
+| W | Summary | Work item displaying answer X |
+| P | unnamed | Placeholder |
+| D | Published | Link displaying target Y |
+| B | unnamed | Rating |
+| C | Source | Note |
+
+Below, `Row` marks the unbound first column and `–` means a positional attachment column. The first
+table shows R through L. The second shows R directly. Leftovers always follow attachment order.
+
+| Bindings | Visible count | Resolved columns, including hidden ones | Leftovers |
+|---|---:|---|---|
+| Row, Summary, –, –, Published, – | 4 | L, W, A, replace P, D, B | D, B, C |
+| Row, Published, Summary, Review, – | 5 | R, D, W, create Review, A | B, C |
+| Row, –, –, –, –, Summary, – | 6 | L, A, replace P, B, append with 0 gaps, W, append with 1 gap | D, C |
+| Row, – | 2 | L, A | W, D, B, C |
+
+- X and Y are display content. W and D occupy the columns, even if W has no answer or Y cannot
+  be opened. Keep inaccessible placements in the mapping so they reserve their positions. Check
+  access before showing values, IDs or counts. A mapping grants no permission to write through L.
+- Replacing P reuses its ordering. In the third view, writing column 6 first requires appending one
+  placeholder for column 4 before the new item. Creating Review requires no placeholders.
+- For an edit preview, start with unnamed A, B and columns Row, –, –, Summary. Naming A Summary
+  and leaving a placeholder in its old slot gives Row, empty, B, A. Clearing the name while keeping
+  that placeholder immediately before A gives Row, empty, A, empty with B in leftovers. Show that
+  shift before accepting it.
+- Trim Unicode `White_Space` at both ends. A blank name is unnamed. `" Summary "` and `"SUMMARY"`
+  match. `École` and `ÉCOLE` match, while `école` is distinct. U+0085 trims and U+FEFF stays.
+- Reject duplicate normalized bindings even in hidden columns, duplicate fields even if unbound,
+  a binding on column 0 and a named placeholder. Repeated captions alone are harmless.
 
 ### Attachment strip and popup
 
@@ -231,12 +272,11 @@ the two rollout decisions. Resolve each decision before implementing the affecte
    **Compatibility** — Numeric chat sorts now count from 0. Older chat prompts and undo instructions
    may still count from 1. Stored sorts are unchanged. Earlier attachment indices and whole-column
    calls with `column` as a link and `index` as a number remain accepted.
-2. **Define the row mapping once.** Specify cases with named and positional columns, gaps, hidden
-   columns, leftovers, links and collisions. Implement one resolver in Rust and one in TypeScript
-   using the same examples. Return the attachment ID or empty destination for each column, plus
-   leftovers. Use it for reading and locating a write. Keep placement distinct from the answer or
-   link target drawn there. **Outcome** — Both sides agree on the ID behind every displayed value,
-   including rows displayed in multiple tables.
+2. **Define the row mapping once.** Implemented 2026-12-12. See the shared
+   [row mapping examples](#row-mapping-examples). The client uses the mapping for row rendering,
+   the hidden attachments marker and Tab-to-create. The server uses it for document table Markdown,
+   same-row work inputs and recipe placement, including fill-like. Stored data supplies positional
+   columns only. Step 3 will supply names and bindings, and step 4 covers the remaining readers.
 3. **Carry names and bindings through storage.** Update [SDK items](infusdk/src/item/mod.rs),
    [column JSON](infusdk/src/util/json.rs), [client items](web/src/items/base/item.ts) and
    [tabular items](web/src/items/base/tabular-item.ts). Cover add, update, explicit clearing, log

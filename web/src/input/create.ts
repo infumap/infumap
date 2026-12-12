@@ -18,6 +18,7 @@
 
 import { GRID_SIZE } from "../constants";
 import { Item, ItemType } from "../items/base/item";
+import type { EmptyCell } from "../items/base/table-row";
 import { itemCanEditChildren } from "../items/base/capabilities-item";
 import { itemCanAcceptManualChildren } from "../items/base/flags-item";
 import { PositionalItem } from "../items/base/positional-item";
@@ -451,25 +452,23 @@ function focusNewItemTitleForEditing(el: HTMLElement): void {
   setCaretPosition(el, 0);
 }
 
-/**
- * Create an empty note in the attachment cell attachmentPos of the table row rowVe and edit it. The cell must be empty:
- * a placeholder there is replaced, and placeholders are added before it if the row has fewer attachments.
- */
-export function createNoteInTableCellAndEdit(store: StoreContextModel, rowVe: VisualElement, attachmentPos: number): boolean {
+/** Create a note at the empty destination resolved after committing the previous edit. */
+export function createNoteInTableCellAndEdit(store: StoreContextModel, rowVe: VisualElement, destination: EmptyCell): boolean {
+  // Until fields can be persisted, never turn a missing named value into an unnamed one.
+  if (destination.kind == "field") { return false; }
   if (!isAttachmentsItem(rowVe.displayItem)) { return false; }
   const row = asAttachmentsItem(rowVe.displayItem);
   if (!parentChainAllowsNewChild(row.id)) { return false; }
 
   let ordering: Uint8Array;
-  const existingId = row.computed_attachments[attachmentPos];
-  if (existingId != null) {
-    const existing = itemState.get(existingId);
-    if (existing == null || !isPlaceholder(existing)) { return false; }
+  if (destination.kind == "replace") {
+    const existing = itemState.get(destination.id);
+    if (existing == null || existing.parentId != row.id || !isPlaceholder(existing)) { return false; }
     ordering = existing.ordering;
     itemState.delete(existing.id);
     server.deleteItem(existing.id);
   } else {
-    for (let i = row.computed_attachments.length; i < attachmentPos; ++i) {
+    for (let i = 0; i < destination.gaps; ++i) {
       const placeholderItem = PlaceholderFns.create(row.ownerId, row.id, RelationshipToParent.Attachment, itemState.newOrderingAtEndOfAttachments(row.id));
       itemState.add(placeholderItem);
       server.addItem(placeholderItem, null);

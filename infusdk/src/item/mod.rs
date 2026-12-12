@@ -15,6 +15,7 @@
 // along with this program.  If not, see <https://www.gnu.org/licenses/>.
 
 pub mod sort_order;
+pub mod table_row;
 pub mod work;
 
 use crate::util::geometry::{Dimensions, GRID_SIZE, Vector};

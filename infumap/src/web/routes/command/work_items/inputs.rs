@@ -21,6 +21,7 @@
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
+use infusdk::item::table_row::TableRow;
 use infusdk::item::work::WorkInput;
 use infusdk::item::{ArrangeAlgorithm, Item, ItemType, RelationshipToParent, is_container_item_type};
 use infusdk::util::uid::Uid;
@@ -126,14 +127,14 @@ impl Placement<'_> {
     cells.retain(|cell| !self.replaced.contains(&cell.id));
     cells.extend(self.attachments.get(&row.id).into_iter().flatten().copied());
     cells.sort_by(|a, b| a.ordering.cmp(&b.ordering).then_with(|| a.id.cmp(&b.id)));
-    let cell = cells
-      .get(index - 1)
-      .filter(|cell| {
-        cell.item_type != ItemType::Placeholder && (self.added.contains_key(&cell.id) || access.can_read(db, cell))
-      })
+    let mapping = TableRow::from_items(table, row, row, &cells, 0)?;
+    let cell = mapping
+      .attachment_id(index)
+      .and_then(|id| self.added.get(id).copied().or_else(|| db.item.get(id).ok()))
+      .filter(|cell| self.added.contains_key(&cell.id) || access.can_read(db, cell))
       .and_then(|cell| {
         if self.added.contains_key(&cell.id) && cell.item_type != ItemType::Link {
-          Some(*cell)
+          Some(cell)
         } else {
           access.content(db, cell)
         }

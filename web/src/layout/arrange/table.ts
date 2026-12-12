@@ -27,7 +27,6 @@ import { ItemFns } from "../../items/base/item-polymorphism";
 import { isComposite } from "../../items/composite-item";
 import { LinkItem, StandInItem } from "../../items/link-item";
 import { isNote } from "../../items/note-item";
-import { isPlaceholder } from "../../items/placeholder-item";
 import { TableItem, asTableItem, tableHeaderHeightBl } from "../../items/table-item";
 import { itemState } from "../../store/ItemState";
 import { StoreContextModel } from "../../store/StoreProvider";
@@ -37,7 +36,7 @@ import { HitboxFlags } from "../hitbox";
 import { ItemGeometry } from "../item-geometry";
 import { initiateLoadChildItemsMaybe } from "../load";
 import { RelationshipToParent } from "../relationship-to-parent";
-import { TabularContainerItem, TabularRowsExtent, tabularAttachmentCellLayouts, tabularColumnAlign, tabularColumnLayouts, tabularMoveSourceOutlines, walkTabularRows } from "../tabular";
+import { TabularContainerItem, TabularRowsExtent, tabularColumnAlign, tabularColumnLayouts, tabularMoveSourceOutlines, tabularRow, walkTabularRows } from "../tabular";
 
 import { VesCache } from "../ves-cache";
 import { VeFns, Veid, VisualElement, VisualElementFlags, VisualElementPath, VisualElementRelationships, VisualElementSpec, isTableView } from "../visual-element";
@@ -689,7 +688,8 @@ function buildTableRowRenderPlan(
     initiateLoadChildItemsMaybe(store, childVeid);
   }
 
-  const firstColumn = tabularColumnLayouts(di_Table, sizeBl.w)[0];
+  const columns = tabularColumnLayouts(di_Table, sizeBl.w);
+  const firstColumn = columns[0];
   const widthBl = firstColumn == null ? sizeBl.w : firstColumn.endBl - firstColumn.startBl;
 
   const expandable = isContainer(displayItem_childItem) && itemCanExpandInLineItem(displayItem_childItem);
@@ -729,18 +729,16 @@ function buildTableRowRenderPlan(
   const attachmentPlans: Array<TableCellRenderPlan> = [];
 
   if (isAttachmentsItem(displayItem_childItem)) {
-    const attachmentsItem = asAttachmentsItem(displayItem_childItem);
-    const cells = tabularAttachmentCellLayouts(di_Table, sizeBl.w, attachmentsItem.computed_attachments.length);
-    const hasHiddenAttachments = attachmentsItem.computed_attachments.slice(cells.length).some(attachmentId => {
-      const attachment = itemState.get(attachmentId);
-      return attachment != null && !isPlaceholder(attachment);
-    });
-    if (hasHiddenAttachments) {
+    const mapping = tabularRow(di_Table, childItem, asAttachmentsItem(displayItem_childItem), columns.length);
+    if (mapping.leftovers.some(id => itemState.get(id) != null)) {
       tableChildVeSpec.flags! |= VisualElementFlags.HasHiddenAttachments;
     }
-    for (const cell of cells) {
-      const attachmentId = attachmentsItem.computed_attachments[cell.index - 1];
-      const attachmentItem = itemState.get(attachmentId)!;
+    for (const cell of columns.slice(1)) {
+      const placement = mapping.cells[cell.index];
+      // Placeholders still need a visual element for hit testing and replacement.
+      if (placement.kind != "attachment" && placement.kind != "replace") { continue; }
+      const attachmentItem = itemState.get(placement.id);
+      if (attachmentItem == null) { continue; }
       const { displayItem: displayItem_attachment, linkItemMaybe: linkItemMaybe_attachment } = getVePropertiesForItem(store, attachmentItem);
       const attachment_veid = VeFns.veidFromItems(displayItem_attachment, linkItemMaybe_attachment);
 

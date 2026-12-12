@@ -38,6 +38,7 @@ use crate::web::routes::command::scope::{ResolvedScope, readable, resolve_conten
 use crate::web::routes::command::search::{normalized_search_terms, sentence_matches_query_terms};
 use futures_util::{StreamExt, stream};
 use infusdk::item::sort_order::{SortKey, SortOrder, SortValue, compare_sort_values, item_sort_value};
+use infusdk::item::table_row::{RowCell, TableRow};
 use infusdk::item::{NoteFlags, NoteUrl, TableFlags};
 
 /// Body text per fragment, excluding its header. The same budget infumap_get_fragment applies to documents.
@@ -2402,9 +2403,14 @@ impl<'a, 'b> Renderer<'a, 'b> {
       // A row's link goes in its first cell, which is the row item.
       pieces.text(&format!("\n| {}", self.document_table_cell(row)));
       self.block_link(pieces, row, None, LinkPlace::EndOfLine);
-      let mut cell_count = 1;
       if let Some(content) = self.access.content(self.db, row) {
-        for cell in self.attachments(content)?.into_iter().take(columns.len() - 1) {
+        let mapping = TableRow::from_items(table, row, content, &self.attachments(content)?, 0)?;
+        for destination in &mapping.cells[1..columns.len()] {
+          let (RowCell::Attachment(id) | RowCell::Replace(id)) = destination else {
+            pieces.text(" | ");
+            continue;
+          };
+          let cell = self.db.item.get(id)?;
           self.visit(cell)?;
           let text = self.document_table_cell(cell);
           pieces.text(&format!(" | {text}"));
@@ -2414,10 +2420,10 @@ impl<'a, 'b> Renderer<'a, 'b> {
           if !text.is_empty() && (note || cell.item_type == ItemType::Link) {
             self.block_link(pieces, cell, None, LinkPlace::EndOfLine);
           }
-          cell_count += 1;
         }
+      } else {
+        pieces.text(&" | ".repeat(columns.len() - 1));
       }
-      pieces.text(&" | ".repeat(columns.len().saturating_sub(cell_count)));
       pieces.text(" |");
       if let Some(Piece::Text(text)) = pieces.0.last() {
         self.check_document_bytes(text.len())?;

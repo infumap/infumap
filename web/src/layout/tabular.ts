@@ -17,10 +17,11 @@
 */
 
 import { GRID_SIZE, RESIZE_BOX_SIZE_PX, TABLE_WRAPPED_ROW_MAX_HEIGHT_BL } from "../constants";
-import { asAttachmentsItem, isAttachmentsItem } from "../items/base/attachments-item";
+import { AttachmentsItem, asAttachmentsItem, isAttachmentsItem } from "../items/base/attachments-item";
 import { ContainerItem, asContainerItem, isContainer } from "../items/base/container-item";
 import { FlagsMixin, PageFlags, TableFlags, itemCanExpandInLineItem } from "../items/base/flags-item";
-import { Item } from "../items/base/item";
+import { Item, ItemType } from "../items/base/item";
+import { resolveTableRow, TableRow } from "../items/base/table-row";
 import { TableColumnAlign, TabularItem, TabularMixin } from "../items/base/tabular-item";
 import { asLinkItem, isLink } from "../items/link-item";
 import { NoteFns, asNoteItem, isNote } from "../items/note-item";
@@ -433,12 +434,24 @@ export function tabularColumnLayouts(tabular: TabularMixin, widthBl: number): Ar
   return columns;
 }
 
-export function tabularAttachmentCellLayouts(
+/** Stored columns have captions only. A linked row uses the display item's attachments. */
+export function tabularRow(
   tabular: TabularMixin,
-  widthBl: number,
-  attachmentCount: number,
-): Array<TabularColumnLayout> {
-  return tabularColumnLayouts(tabular, widthBl).slice(1, attachmentCount + 1);
+  row: Item,
+  holder: AttachmentsItem,
+  visibleColumns = tabular.numberOfVisibleColumns,
+): TableRow {
+  return resolveTableRow(
+    row.id,
+    holder.id,
+    tabular.tableColumns.map(() => null),
+    visibleColumns,
+    holder.computed_attachments.map(id => ({
+      id,
+      field: null,
+      placeholder: itemState.get(id)?.itemType == ItemType.Placeholder,
+    })),
+  );
 }
 
 export function tabularColumnWidthBl(tabular: TabularMixin, widthBl: number, index: number): number {

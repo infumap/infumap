@@ -54,7 +54,8 @@ import { closestCaretPositionToClientPx, EditElementType, type EditPathInfo, edi
 import { asCompositeItem, CompositeFns, isComposite } from "../items/composite-item";
 import { itemState } from "../store/ItemState";
 import { asAttachmentsItem, isAttachmentsItem } from "../items/base/attachments-item";
-import { isPlaceholder } from "../items/placeholder-item";
+import { asTabularItem } from "../items/base/tabular-item";
+import { tabularRow } from "../layout/tabular";
 import { createNoteInTableCellAndEdit } from "./create";
 import { isTableView, VeFns, VisualElement, VisualElementFlags } from "../layout/visual-element";
 import { asTitledItem, isTitledItem } from "../items/base/titled-item";
@@ -1527,11 +1528,13 @@ export function edit_tableTabKeyHandler(store: StoreContextModel, ev: KeyboardEv
   const arrangedRowVe = VesCache.current.readNode(rowPath!);
   if (arrangedRowVe == null) { return true; }
 
-  const attachmentPos = targetCol - 1;
-  const targetId = asAttachmentsItem(arrangedRowVe.displayItem).computed_attachments[attachmentPos];
-  const targetItem = targetId == null ? null : itemState.get(targetId);
-  if (targetItem == null || isPlaceholder(targetItem)) {
-    createNoteInTableCellAndEdit(store, arrangedRowVe, attachmentPos);
+  const mapping = tabularRow(
+    asTabularItem(tableVe.displayItem), VeFns.treeItem(arrangedRowVe), asAttachmentsItem(arrangedRowVe.displayItem),
+  );
+  const target = mapping.cells[targetCol];
+  if (target == null || target.kind == "row") { return true; }
+  if (target.kind != "attachment") {
+    createNoteInTableCellAndEdit(store, arrangedRowVe, target);
     return true;
   }
 

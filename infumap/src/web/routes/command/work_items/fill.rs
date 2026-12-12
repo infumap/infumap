@@ -24,6 +24,7 @@
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
+use infusdk::item::table_row::{RowCell, TableRow};
 use infusdk::item::work::WorkFields;
 use infusdk::item::{
   ArrangeAlgorithm, Item, ItemType, RelationshipToParent, is_attachments_item_type, is_container_item_type,
@@ -132,8 +133,8 @@ pub(in crate::web::routes::command) struct Made {
 
 /// Where work items are made.
 enum Target<'a> {
-  /// The cell `slot` (attachment `slot` of each row, column `slot + 1`) of every row of a table, or of those given.
-  Column { table: &'a Item, slot: usize, rows: Option<Vec<&'a Item>> },
+  /// A zero-based column in every row of a table, or only the rows given.
+  Column { table: &'a Item, column: usize, rows: Option<Vec<&'a Item>> },
   /// An attachment of each item in a container.
   Container(&'a Item),
   /// An attachment of each of these items.
@@ -164,22 +165,10 @@ impl Making<'_> {
   }
 }
 
-/// A row's attachment slots in order: the placeholder's id for an empty cell, else None.
-struct Slot {
-  ordering: Vec<u8>,
-  placeholder: Option<Uid>,
-}
-
-fn slots(db: &Db, item: &Item) -> Vec<Slot> {
-  let mut attachments = db.item.get_attachments(&item.id).unwrap_or_default();
+fn ordered_attachments<'a>(db: &'a Db, item: &Item) -> InfuResult<Vec<&'a Item>> {
+  let mut attachments = db.item.get_attachments(&item.id)?;
   attachments.sort_by(|a, b| a.ordering.cmp(&b.ordering).then_with(|| a.id.cmp(&b.id)));
-  attachments
-    .into_iter()
-    .map(|attachment| Slot {
-      ordering: attachment.ordering.clone(),
-      placeholder: (attachment.item_type == ItemType::Placeholder).then(|| attachment.id.clone()),
-    })
-    .collect()
+  Ok(attachments)
 }
 
 /// A table, or a page laid out as one: its children are rows, and their attachments its cells.
@@ -243,12 +232,14 @@ fn plan(db: &Db, actor: &PlacementAccess, making: &Making, target: &Target) -> I
     item.owner_id = user_id.clone();
     item
   };
-  let at_end = |holder: &Item| new_ordering_within(slots(db, holder).last().map(|slot| &slot.ordering), None);
+  let at_end = |holder: &Item| -> InfuResult<Vec<u8>> {
+    Ok(new_ordering_within(ordered_attachments(db, holder)?.last().map(|item| &item.ordering), None))
+  };
   let refused = |item: &Item| super::answer_refusal(db, item).map(|refusal| refusal.into());
   let access = actor.grant.map(Grant::access).unwrap_or(Access { user_id, scope: None, granted: None });
   let mut result = Plan { unwritable: 0, items: Vec::new(), replaced: Vec::new(), skipped: 0 };
   match target {
-    Target::Column { table, slot, rows } => {
+    Target::Column { table, column, rows } => {
       if !writable(table) || rows.as_ref().is_some_and(|rows| rows.iter().any(|row| !writable(row))) {
         return Err(denied.into());
       }
@@ -268,26 +259,25 @@ fn plan(db: &Db, actor: &PlacementAccess, making: &Making, target: &Target) -> I
           result.unwritable += 1;
           continue;
         }
-        let mut row_slots = slots(db, row);
-        match row_slots.get(*slot) {
-          Some(Slot { placeholder: Some(placeholder), ordering }) => {
-            result.replaced.push(placeholder.clone());
-            result.items.push(new_work(row, ordering.clone()));
+        let attachments = ordered_attachments(db, row)?;
+        let mapping = TableRow::from_items(table, row, row, &attachments, column + 1)?;
+        match mapping.cells[*column] {
+          RowCell::Replace(id) => {
+            result.replaced.push(id.clone());
+            result.items.push(new_work(row, db.item.get(id)?.ordering.clone()));
           }
-          // A cell holding anything (a work item, a result it was replaced with, a note) is left as it is.
-          Some(_) => result.skipped += 1,
-          None => {
-            // As a drop on a cell past a row's last attachment does, placeholders fill the cells before it.
-            while row_slots.len() < *slot {
-              let ordering = new_ordering_within(row_slots.last().map(|slot| &slot.ordering), None);
-              let mut placeholder = Item::new_placeholder(&row.id, ordering.clone());
+          RowCell::Attachment(_) | RowCell::Row(_) => result.skipped += 1,
+          RowCell::Append { gaps } => {
+            let mut ordering = new_ordering_within(attachments.last().map(|item| &item.ordering), None);
+            for _ in 0..gaps {
+              let mut placeholder = Item::new_placeholder(&row.id, ordering);
               placeholder.owner_id = user_id.clone();
-              row_slots.push(Slot { ordering, placeholder: Some(placeholder.id.clone()) });
+              ordering = new_ordering_within(Some(&placeholder.ordering), None);
               result.items.push(placeholder);
             }
-            let ordering = new_ordering_within(row_slots.last().map(|slot| &slot.ordering), None);
             result.items.push(new_work(row, ordering));
           }
+          RowCell::Field(_) => return Err("Creating named attachments is not supported yet.".into()),
         }
       }
     }
@@ -310,7 +300,7 @@ fn plan(db: &Db, actor: &PlacementAccess, making: &Making, target: &Target) -> I
         if has_one(db, child, making) {
           result.skipped += 1;
         } else {
-          result.items.push(new_work(child, at_end(child)));
+          result.items.push(new_work(child, at_end(child)?));
         }
       }
     }
@@ -325,7 +315,7 @@ fn plan(db: &Db, actor: &PlacementAccess, making: &Making, target: &Target) -> I
         if has_one(db, item, making) {
           result.skipped += 1;
         } else {
-          result.items.push(new_work(item, at_end(item)));
+          result.items.push(new_work(item, at_end(item)?));
         }
       }
     }
@@ -388,7 +378,7 @@ fn resolve_apply<'a>(db: &'a Db, user_id: &Uid, recipe_id: &Uid, to: &ApplyTo) -
           Some(found)
         }
       };
-      Target::Column { table, slot: column - 1, rows }
+      Target::Column { table, column: *column, rows }
     }
     ApplyTo::Container(id) => {
       let container = own(db, user_id, id, "Container")?;
@@ -450,8 +440,10 @@ fn fill_target<'a>(db: &'a Db, source: &Item) -> InfuResult<Target<'a>> {
   // A page laid out as a table has cells as a table does: filling its items one attachment past their last would put
   // the copies in different columns from row to row.
   if is_tabular(container) {
-    let slot = slots(db, holder).iter().position(|slot| slot.ordering == source.ordering).ok_or(not_placed)?;
-    return Ok(Target::Column { table: container, slot, rows: None });
+    let attachments = ordered_attachments(db, holder)?;
+    let mapping = TableRow::from_items(container, holder, holder, &attachments, attachments.len() + 1)?;
+    let column = mapping.cells.iter().position(|cell| *cell == RowCell::Attachment(&source.id)).ok_or(not_placed)?;
+    return Ok(Target::Column { table: container, column, rows: None });
   }
   Ok(Target::Container(container))
 }
@@ -491,8 +483,8 @@ pub(in crate::web::routes::command) struct Preview {
 fn preview(db: &Db, actor: &PlacementAccess, making: &Making, target: &Target) -> InfuResult<Preview> {
   let plan = plan(db, actor, making, target)?;
   let (container_id, column) = match target {
-    Target::Column { table, slot, .. } => {
-      (Some(table.id.clone()), Some(super::super::chat::column::label(table, slot + 1)))
+    Target::Column { table, column, .. } => {
+      (Some(table.id.clone()), Some(super::super::chat::column::label(table, *column)))
     }
     Target::Container(container) => (Some(container.id.clone()), None),
     Target::Items(_) => (None, None),
