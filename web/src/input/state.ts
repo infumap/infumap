@@ -71,6 +71,7 @@ export interface MoveRollbackSnapshotEntry {
   spatialPositionGr: Vector,
   dateTime: number,
   endDateTime: number | null,
+  field: string | null,
   groupId: string | null,
   pinnedTo: PinnedTo | null,
   rollbackFlags?: number | null,
@@ -97,6 +98,8 @@ export interface TextDocumentMaterializeMoveState {
 }
 
 export interface ItemCopyMoveState {
+  /** A copied attachment travels as a child until its drop destination is known. */
+  sourceField?: string | null,
   /**
    * The copies being dragged, none of which the server has until they are dropped: by id, each with the copies of its
    * descendants (children, and their children and attachments), parents first. More than one for a selection.

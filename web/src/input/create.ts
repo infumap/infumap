@@ -454,7 +454,7 @@ function focusNewItemTitleForEditing(el: HTMLElement): void {
 
 /** Create a note at the empty destination resolved after committing the previous edit. */
 export function createNoteInTableCellAndEdit(store: StoreContextModel, rowVe: VisualElement, destination: EmptyCell): boolean {
-  // Until fields can be persisted, never turn a missing named value into an unnamed one.
+  // Named placement is not enabled yet. Never fill a bound column with an unnamed note.
   if (destination.kind == "field") { return false; }
   if (!isAttachmentsItem(rowVe.displayItem)) { return false; }
   const row = asAttachmentsItem(rowVe.displayItem);

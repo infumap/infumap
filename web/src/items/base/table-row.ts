@@ -48,7 +48,7 @@ function fieldName(field: string | null): string {
   return field?.replace(/^\p{White_Space}+|\p{White_Space}+$/gu, "") ?? "";
 }
 
-function fieldKey(name: string): string {
+export function fieldKey(name: string): string {
   return name.replace(/[A-Z]/g, c => c.toLowerCase());
 }
 

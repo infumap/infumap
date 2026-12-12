@@ -18,6 +18,7 @@
 
 import { GRID_SIZE, MOUSE_MOVE_AMBIGUOUS_PX, NATURAL_BLOCK_SIZE_PX } from "../constants";
 import { AttachmentsItem, asAttachmentsItem, isAttachmentsItem } from "../items/base/attachments-item";
+import { fieldKey } from "../items/base/table-row";
 import { itemCanCopy, itemCanEdit, itemCanEditChildren, itemCanMove } from "../items/base/capabilities-item";
 import { closestCaretPositionToClientPx, setCaretPosition } from "../util/caret";
 import { ContainerItem, asContainerItem, isContainer } from "../items/base/container-item";
@@ -788,6 +789,7 @@ function rollbackMove(store: StoreContextModel, context: MoveRollbackContext, de
     } else {
       item.ordering = new Uint8Array(entry.ordering);
     }
+    item.field = entry.field;
     item.groupId = entry.groupId;
     item.pinnedTo = entry.pinnedTo;
   }
@@ -825,6 +827,7 @@ function restorePositionalItemSnapshot(snapshot: PositionalItem): void {
   } else {
     item.ordering = new Uint8Array(snapshot.ordering);
   }
+  item.field = snapshot.field;
   item.pinnedTo = snapshot.pinnedTo;
 
   if (snapshot.relationshipToParent == RelationshipToParent.Child) {
@@ -2465,6 +2468,28 @@ function attachGroupToComposite(store: StoreContextModel, movingItems: Array<Pos
 }
 
 
+/** A dragged attachment travels as a page child. Restore its field only on an attachment drop.
+ * Reject conflicts before changing any placeholders or rendering a row with duplicate fields.
+ * The server checks again at write time. */
+function prepareAttachmentDrop(store: StoreContextModel, item: Item, parent: AttachmentsItem): boolean {
+  const field = MouseActionState.getItemCopyMove()?.sourceField ??
+    MouseActionState.getMoveRollback()?.find(entry => entry.id == item.id)?.field;
+  if (field == null) { return true; }
+  const key = fieldKey(field);
+  for (const id of parent.computed_attachments) {
+    const sibling = itemState.get(id);
+    if (id != item.id && sibling?.field != null && fieldKey(sibling.field) == key) {
+      rollbackInvalidMove(store);
+      showMoveDropRejectedMessage(store, `An attachment already uses the field '${field}'.`);
+      MouseActionState.set(null);
+      arrangeNow(store, "mouse-up-duplicate-attachment-field");
+      return false;
+    }
+  }
+  item.field = field;
+  return true;
+}
+
 /**
  * Attach the items moving with activeItem to parent, in order, the first of them with ordering firstOrdering and the
  * rest directly after it.
@@ -2489,6 +2514,7 @@ function mouseUpHandler_moving_hitboxAttachTo(store: StoreContextModel, activeIt
   const attachToVisualElement = MouseActionState.readMoveOverAttachHitbox()!;
   const attachToPath = VeFns.veToPath(attachToVisualElement);
   const displayedParent = asAttachmentsItem(attachToVisualElement.displayItem);
+  if (!prepareAttachmentDrop(store, activeItem, displayedParent)) { return; }
   const ops: Array<MovePersistOperation> = [];
 
   if (displayedParent.id == activeItem.id) {
@@ -2765,6 +2791,7 @@ function moveGroupIntoComposite(
       snapshot.ordering = new Uint8Array(start.ordering);
       snapshot.spatialPositionGr = { ...start.spatialPositionGr };
       snapshot.groupId = start.groupId;
+      snapshot.field = start.field;
       snapshot.pinnedTo = start.pinnedTo;
     }
     return snapshot;
@@ -2884,6 +2911,7 @@ function mouseUpHandler_moving_toTable_attachmentCell(store: StoreContextModel, 
     arrangeNow(store, "mouse-up-table-attachment-target-missing");
     return;
   }
+  if (!prepareAttachmentDrop(store, activeItem, displayedChild)) { return; }
   const insertPosition = store.perVe.getMoveOverColAttachmentNumber(VeFns.veToPath(overContainerVe));
   const ops: Array<MovePersistOperation> = [];
 

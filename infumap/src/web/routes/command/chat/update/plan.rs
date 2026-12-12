@@ -201,8 +201,12 @@ fn plan_with(db: &Db, grant: &Grant, apply: impl FnOnce(&mut Planner)) -> Result
       }
       Some((stored, item))
     })
-    .collect();
-  let created = planner.created.iter().filter_map(|id| planner.working.get(id).cloned()).collect();
+    .collect::<Vec<_>>();
+  let created = planner.created.iter().filter_map(|id| planner.working.get(id).cloned()).collect::<Vec<_>>();
+  if let Err(error) = db.item.validate_field_writes(created.iter().chain(items.iter().map(|(_, item)| item))) {
+    planner.invalid("changes", error.to_string());
+    return Err(planner.problems);
+  }
   let deleted = planner.deleted.iter().filter_map(|id| db.item.get(id).ok().cloned()).collect();
   Ok(UpdatePlan {
     summary: planner.summary(),

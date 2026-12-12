@@ -2736,7 +2736,7 @@ mod tests {
   use infusdk::item::TableFlags;
 
   fn columns(names: &[&str]) -> Vec<TableColumn> {
-    names.iter().map(|name| TableColumn { width_gr: 4 * GRID_SIZE, name: (*name).to_owned(), align: None }).collect()
+    names.iter().map(|name| TableColumn { width_gr: 4 * GRID_SIZE, name: (*name).to_owned(), field: None, align: None }).collect()
   }
 
   fn page(arrange: ArrangeAlgorithm, order: &str, names: &[&str]) -> Item {
@@ -2844,7 +2844,7 @@ mod tests {
         36,
         7.0,
         1.0,
-        vec![TableColumn { width_gr: 480, name: "Title".to_owned(), align: None }],
+        vec![TableColumn { width_gr: 480, name: "Title".to_owned(), field: None, align: None }],
         1,
       );
       self.add(item).await
@@ -2853,7 +2853,7 @@ mod tests {
     async fn table(&mut self, parent_id: &Uid, title: &str, columns: &[&str]) -> Uid {
       let columns = columns
         .iter()
-        .map(|name| TableColumn { width_gr: 4 * GRID_SIZE, name: (*name).to_owned(), align: None })
+        .map(|name| TableColumn { width_gr: 4 * GRID_SIZE, name: (*name).to_owned(), field: None, align: None })
         .collect::<Vec<_>>();
       let count = columns.len() as i64;
       let item = Item::new_table(

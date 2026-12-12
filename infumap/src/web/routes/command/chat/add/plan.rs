@@ -213,6 +213,10 @@ pub fn plan(db: &Db, grant: &Grant, call: &AddCall) -> Result<AddPlan, Vec<Probl
   if !planner.problems.is_empty() {
     return Err(planner.problems);
   }
+  let writes = planner.items.iter().chain(planner.moved.iter().map(|(_, item)| item));
+  if let Err(error) = db.item.validate_field_writes(writes) {
+    return Err(vec![problem(ProblemCode::InvalidInput, "additions", error.to_string())]);
+  }
   if let Err(message) = validate_placements(db, &planner.access, &planner.items, &planner.replaced) {
     return Err(vec![problem(ProblemCode::InvalidInput, "additions", message)]);
   }
@@ -1404,7 +1408,7 @@ mod tests {
   async fn table(t: &mut TestDb, parent: &Uid, title: &str, columns: &[&str]) -> Uid {
     let columns = columns
       .iter()
-      .map(|name| TableColumn { width_gr: 4 * GRID_SIZE, name: (*name).to_owned(), align: None })
+      .map(|name| TableColumn { width_gr: 4 * GRID_SIZE, name: (*name).to_owned(), field: None, align: None })
       .collect::<Vec<_>>();
     let count = columns.len() as i64;
     let item = Item::new_table(

@@ -434,7 +434,7 @@ export function tabularColumnLayouts(tabular: TabularMixin, widthBl: number): Ar
   return columns;
 }
 
-/** Stored columns have captions only. A linked row uses the display item's attachments. */
+/** A linked row uses the display item's attachments. */
 export function tabularRow(
   tabular: TabularMixin,
   row: Item,
@@ -444,13 +444,12 @@ export function tabularRow(
   return resolveTableRow(
     row.id,
     holder.id,
-    tabular.tableColumns.map(() => null),
+    tabular.tableColumns.map(column => column.field ?? null),
     visibleColumns,
-    holder.computed_attachments.map(id => ({
-      id,
-      field: null,
-      placeholder: itemState.get(id)?.itemType == ItemType.Placeholder,
-    })),
+    holder.computed_attachments.map(id => {
+      const item = itemState.get(id);
+      return { id, field: item?.field ?? null, placeholder: item?.itemType == ItemType.Placeholder };
+    }),
   );
 }
 

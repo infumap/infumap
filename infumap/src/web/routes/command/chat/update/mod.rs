@@ -530,7 +530,7 @@ mod tests {
           RelationshipToParent::Child,
           "Inns",
           TableFlags::None,
-          vec![TableColumn { width_gr: 10 * GRID_SIZE, name: "Inn".to_owned(), align: None }],
+          vec![TableColumn { width_gr: 10 * GRID_SIZE, name: "Inn".to_owned(), field: None, align: None }],
           1,
           "",
         ))
@@ -837,8 +837,8 @@ mod tests {
         "Inns",
         TableFlags::ShowColHeader,
         vec![
-          TableColumn { width_gr: 5 * GRID_SIZE, name: "Inn".to_owned(), align: None },
-          TableColumn { width_gr: 5 * GRID_SIZE, name: "Price".to_owned(), align: None },
+          TableColumn { width_gr: 5 * GRID_SIZE, name: "Inn".to_owned(), field: None, align: None },
+          TableColumn { width_gr: 5 * GRID_SIZE, name: "Price".to_owned(), field: None, align: None },
         ],
         2,
         "",
@@ -1321,7 +1321,7 @@ mod tests {
   async fn hotels(t: &mut TestDb) -> Uid {
     let columns = ["Inn", "Rating", "Website", "Notes"]
       .iter()
-      .map(|name| TableColumn { width_gr: 4 * GRID_SIZE, name: (*name).to_owned(), align: None })
+      .map(|name| TableColumn { width_gr: 4 * GRID_SIZE, name: (*name).to_owned(), field: None, align: None })
       .collect::<Vec<_>>();
     t.add(Item::new_table(
       &t.home_id.clone(),

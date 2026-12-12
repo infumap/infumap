@@ -48,7 +48,33 @@ pub const CURRENT_ITEM_LOG_VERSION: i64 = 44;
 pub(crate) async fn validate_item_log(path: &str) -> InfuResult<()> {
   // Item logs include epochs and container-version records; plain KVStore::init cannot validate those.
   let mut container_version_state = ContainerVersionReplayState::new();
-  KVStore::<Item>::init_with_observer(path, CURRENT_ITEM_LOG_VERSION, &mut container_version_state).await?;
+  let store = KVStore::<Item>::init_with_observer(path, CURRENT_ITEM_LOG_VERSION, &mut container_version_state).await?;
+  validate_stored_fields(&store)
+}
+
+/// Reserve names against both stored siblings and other writes in the same operation. Rewriting
+/// the same item in place is allowed. A batch must not depend on overwriting another item's name
+/// partway through the write, since individual log records are committed separately.
+#[derive(Default)]
+struct FieldClaims<'a>(HashMap<(&'a Uid, String), &'a Uid>);
+
+impl<'a> FieldClaims<'a> {
+  fn claim(&mut self, item: &'a Item) -> InfuResult<()> {
+    if let (Some(parent), Some(field)) = (&item.parent_id, &item.field)
+      && let Some(previous) = self.0.insert((parent, field.to_ascii_lowercase()), &item.id)
+      && previous != &item.id
+    {
+      return Err(format!("An attachment already uses the field '{field}'. Choose a different name.").into());
+    }
+    Ok(())
+  }
+}
+
+fn validate_stored_fields(store: &KVStore<Item>) -> InfuResult<()> {
+  let mut claims = FieldClaims::default();
+  for (_, item) in store.get_iter() {
+    claims.claim(item)?;
+  }
   Ok(())
 }
 
@@ -382,6 +408,7 @@ pub(crate) async fn write_compacted_item_log(source: &Path, candidate: &Path, us
     &mut replay,
   )
   .await?;
+  validate_stored_fields(&store)?;
   let (epoch, versions) = replay.into_loaded_sync_state();
   info!(
     "Replayed item log '{}' for account '{}': {} live items, epoch {}, {} container versions; candidate '{}'.",
@@ -403,6 +430,7 @@ fn compacted_item_json(item: &Item, orphaned_ids: &HashSet<Uid>, home_id: &Uid) 
   let mut repaired = item.clone();
   repaired.parent_id = Some(home_id.clone());
   repaired.relationship_to_parent = RelationshipToParent::Child;
+  repaired.field = None;
   // Placeholder records forbid spatial coordinates; preserving that absence keeps orphan repair replayable.
   if is_positionable_type(repaired.item_type) {
     repaired.spatial_position_gr = Some(Vector { x: 0, y: 0 });
@@ -589,6 +617,7 @@ impl ItemDb {
     let mut container_version_state = ContainerVersionReplayState::new();
     let store: KVStore<Item> =
       KVStore::init_with_observer(log_path_str, CURRENT_ITEM_LOG_VERSION, &mut container_version_state).await?;
+    validate_stored_fields(&store)?;
     for (_id, item) in store.get_iter() {
       self.add_to_indexes(item)?;
     }
@@ -828,7 +857,34 @@ impl ItemDb {
     Ok(())
   }
 
+  /// Call before the first mutation of a multi-item plan while holding the write lock.
+  /// An attachment's holder may itself be added by the plan and have no index entry yet.
+  pub(crate) fn validate_field_writes<'a>(&'a self, items: impl IntoIterator<Item = &'a Item>) -> InfuResult<()> {
+    let mut claims = FieldClaims::default();
+    let mut checked = HashSet::new();
+    for item in items {
+      item.validate_fields()?;
+      if item.field.is_none() {
+        continue;
+      }
+      let parent = item.parent_id.as_ref().ok_or("A named attachment needs a parent.")?;
+      if checked.insert(parent)
+        && let Some(ids) = self.attachments_of.get(parent)
+      {
+        for id in ids {
+          claims.claim(self.get(id)?)?;
+        }
+      }
+      claims.claim(item)?;
+    }
+    Ok(())
+  }
+
   pub async fn add(&mut self, item: Item) -> InfuResult<()> {
+    if item.field.is_some() {
+      self.validate_new_parent(&item)?;
+      self.validate_field_writes([&item])?;
+    }
     self.dirty_user_ids.insert(item.owner_id.clone());
     self
       .store_by_user_id
@@ -902,6 +958,9 @@ impl ItemDb {
     // persisted but missing from the indexes.
     if old_item.parent_id != item.parent_id || old_item.relationship_to_parent != item.relationship_to_parent {
       self.validate_new_parent(item)?;
+    }
+    if item.field.is_some() && (old_item.field != item.field || old_item.parent_id != item.parent_id) {
+      self.validate_field_writes([item])?;
     }
 
     self.remove_from_indexes(&old_item)?;
@@ -1002,6 +1061,7 @@ impl ItemDb {
     ) || old_item.owner_id != item.owner_id
       || old_item.parent_id != item.parent_id
       || old_item.relationship_to_parent != item.relationship_to_parent
+      || old_item.field != item.field
     {
       return Err(
         format!("Replacement of item '{}' must change only its type and non-indexed fields.", item.id).into(),
@@ -1210,6 +1270,7 @@ pub fn migrate_record_v1_to_v2(kvs: &Map<String, Value>) -> InfuResult<Map<Strin
           json::table_columns_to_array(&vec![TableColumn {
             name: String::from("Title"),
             width_gr: 8 * GRID_SIZE,
+            field: None,
             align: None,
           }]),
         );
@@ -1961,7 +2022,7 @@ pub fn migrate_record_v19_to_v20(kvs: &Map<String, Value>) -> InfuResult<Map<Str
         if existing.is_some() {
           return Err("numberOfVisibleColumns field already exists.".into());
         }
-        let table_columns = vec![TableColumn { width_gr: 480, name: "Title".to_owned(), align: None }];
+        let table_columns = vec![TableColumn { width_gr: 480, name: "Title".to_owned(), field: None, align: None }];
         let existing = result.insert(String::from("tableColumns"), json::table_columns_to_array(&table_columns));
         if existing.is_some() {
           return Err("tableColumns field already exists.".into());
@@ -3223,7 +3284,7 @@ mod tests {
       RelationshipToParent::Child,
       "Releases",
       TableFlags::None,
-      vec![TableColumn { width_gr: 480, name: "Title".to_owned(), align: None }],
+      vec![TableColumn { width_gr: 480, name: "Title".to_owned(), field: None, align: None }],
       2,
       "",
     ));

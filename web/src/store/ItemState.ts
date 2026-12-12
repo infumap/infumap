@@ -782,6 +782,9 @@ export const itemState = {
 
     const prevParentId = item.parentId;
     const prevRelationshipToParent = item.relationshipToParent;
+    if (newRelationshipToParent != RelationshipToParent.Attachment) {
+      item.field = null;
+    }
     const groupIdCanBeKept = keepGroupId &&
       newRelationshipToParent == RelationshipToParent.Child &&
       isPage(itemState.get(moveToParentId));

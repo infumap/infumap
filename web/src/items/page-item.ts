@@ -53,7 +53,7 @@ import { RelationshipToParent } from '../layout/relationship-to-parent';
 import { compareOrderings, newOrdering } from '../util/ordering';
 import { closestCaretPositionToClientPx, setCaretPosition } from '../util/caret';
 import { CursorEventState, MouseActionState } from '../input/state';
-import { TabularItem, TabularMixin } from './base/tabular-item';
+import { TableColumn, TabularItem, TabularMixin, bindingFingerprint } from './base/tabular-item';
 import { ColorableMixin } from './base/colorable-item';
 import { AspectItem, AspectMixin } from './base/aspect-item';
 import { markChildrenLoadAsInitiatedOrComplete } from '../layout/load';
@@ -724,6 +724,7 @@ export const PageFns = {
       id,
       parentId,
       relationshipToParent,
+      field: null,
       groupId: null,
       pinnedTo: null,
       creationDate: currentUnixTimeSeconds(),
@@ -791,6 +792,7 @@ export const PageFns = {
       id: o.id,
       parentId: o.parentId ? o.parentId : null,
       relationshipToParent: o.relationshipToParent,
+      field: o.field ?? null,
       groupId: o.groupId ?? null,
       pinnedTo: o.pinnedTo ?? null,
       creationDate: o.creationDate,
@@ -825,7 +827,7 @@ export const PageFns = {
       flags: o.flags,
       permissionFlags: o.permissionFlags,
 
-      tableColumns: o.tableColumns,
+      tableColumns: o.tableColumns.map((column: TableColumn) => ({ ...column })),
       numberOfVisibleColumns: o.numberOfVisibleColumns,
       savedTableSettings: o.savedTableSettings ?? null,
 
@@ -853,6 +855,7 @@ export const PageFns = {
       id: p.id,
       parentId: p.parentId == EMPTY_UID ? null : p.parentId,
       relationshipToParent: p.relationshipToParent,
+      field: p.field,
       groupId: p.groupId,
       pinnedTo: p.pinnedTo,
       creationDate: p.creationDate,
@@ -885,7 +888,7 @@ export const PageFns = {
       permissionFlags: p.permissionFlags,
       flags: p.flags,
 
-      tableColumns: p.tableColumns,
+      tableColumns: p.tableColumns.map(column => ({ ...column })),
       numberOfVisibleColumns: p.numberOfVisibleColumns,
       savedTableSettings: p.savedTableSettings ?? undefined,
       popupPositionGr: p.popupPositionGr ?? undefined,
@@ -1898,7 +1901,7 @@ export const PageFns = {
   },
 
   getFingerprint: (pageItem: PageItem): string => {
-    return pageItem.backgroundColorIndex + "~~~!@#~~~" + pageItem.title + "~~!@#~~~" + pageItem.arrangeAlgorithm + "~~!@#~~~" + pageItem.flags + "~~!@#~~~" + pageItem.permissionFlags;
+    return pageItem.backgroundColorIndex + "~~~!@#~~~" + pageItem.title + "~~!@#~~~" + pageItem.arrangeAlgorithm + "~~!@#~~~" + pageItem.flags + "~~!@#~~~" + pageItem.permissionFlags + bindingFingerprint(pageItem);
   },
 
   resolveListPageSelectedItem: (

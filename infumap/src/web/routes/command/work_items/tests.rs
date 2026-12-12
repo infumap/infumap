@@ -227,7 +227,7 @@ async fn table(t: &mut TestDb) -> Uid {
   item.table_columns = Some(
     ["Filing", "Questions", "Answer"]
       .iter()
-      .map(|name| TableColumn { width_gr: 240, name: (*name).to_owned(), align: None })
+      .map(|name| TableColumn { width_gr: 240, name: (*name).to_owned(), field: None, align: None })
       .collect(),
   );
   t.db.item.update(&item).await.unwrap();

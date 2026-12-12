@@ -375,6 +375,10 @@ pub(super) async fn add_item_for_user_with_mime_type(
         return Err(format!("Attempt was made by user '{}' to add a root level page.", &session_user_id).into());
       }
     };
+    // Avoid uploading a file for a field that's already occupied.
+    if is_data_item_type(item.item_type) && item.field.is_some() {
+      db.item.validate_field_writes([&item])?;
+    }
     validate_group_id_for_item(&db, &item)?;
     validate_composite_parent_for_item(&db, &item)?;
     validate_link_target_for_item(&db, &item)?;
@@ -567,6 +571,18 @@ pub(super) async fn add_item_for_user_with_mime_type(
       );
     }
 
+    // The name may have been taken during the upload. Only discard an unreferenced
+    // object after the ID check above, before the first attempt to append a log record.
+    if is_data_item_type(item.item_type)
+      && item.field.is_some()
+      && let Err(conflict) = db.item.validate_field_writes([&item])
+    {
+      drop(db);
+      if let Err(error) = object::delete(object_store.clone(), &session_user_id, &item.id).await {
+        warn!("Could not discard unreferenced upload '{}': {error}", item.id);
+      }
+      return Err(conflict);
+    }
     let item_id = item.id.clone();
     let queued_item = item.clone();
     db.item.add(item).await?;
@@ -829,6 +845,7 @@ pub(crate) async fn write_item_update(
     let mut converted = item.clone();
     converted.parent_id = old_item.parent_id.clone();
     converted.relationship_to_parent = old_item.relationship_to_parent.clone();
+    converted.field = old_item.field.clone();
     db.item.replace_type(&converted).await?;
     if converted.parent_id != item.parent_id || converted.relationship_to_parent != item.relationship_to_parent {
       db.item.update(item).await?;
@@ -1227,7 +1244,8 @@ pub(crate) fn convert_composite_to_page(
   page.spatial_width_gr = Some(settings.spatial_width_gr);
   page.spatial_height_gr = None;
   page.flags = Some(flags);
-  page.table_columns = Some(vec![TableColumn { width_gr: 8 * GRID_SIZE, name: String::from("Title"), align: None }]);
+  page.table_columns =
+    Some(vec![TableColumn { width_gr: 8 * GRID_SIZE, name: String::from("Title"), field: None, align: None }]);
   page.number_of_visible_columns = Some(1);
   page.saved_page_settings = None;
   page.saved_table_settings = None;

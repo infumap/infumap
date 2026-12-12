@@ -513,8 +513,11 @@ impl WorkRunner {
     // Some(items) to replace the answer with: none for "not relevant", which leaves no answer.
     let built = answer.and_then(|answer| match answer {
       ReadAnswer::Answer(spec) => build_answer(spec, &old_item.owner_id, &old_item, existing.as_ref())
-        .map(Some)
-        .map_err(|problems| format!("The answer couldn't be built:\n{}", problems_text(&problems))),
+        .map_err(|problems| format!("The answer couldn't be built:\n{}", problems_text(&problems)))
+        .and_then(|items| {
+          db.item.validate_field_writes(&items).map_err(|error| error.to_string())?;
+          Ok(Some(items))
+        }),
       ReadAnswer::Irrelevant => Ok(None),
     });
     let mut item = old_item.clone();

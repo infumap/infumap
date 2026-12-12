@@ -168,6 +168,9 @@ impl Planner<'_, '_> {
       old.parent_id.as_ref() != Some(&landing.parent) || old.relationship_to_parent != landing.relationship;
     item.parent_id = Some(landing.parent.clone());
     item.relationship_to_parent = landing.relationship.clone();
+    if item.relationship_to_parent != RelationshipToParent::Attachment {
+      item.field = None;
+    }
     item.ordering = landing.ordering;
     match landing.position {
       Position::Keep => {}
@@ -726,6 +729,7 @@ impl Planner<'_, '_> {
         let position = anchor.spatial_position_gr.clone().unwrap_or(Vector { x: 0, y: 0 });
         let mut moved_anchor = anchor.clone();
         moved_anchor.relationship_to_parent = RelationshipToParent::Child;
+        moved_anchor.field = None;
         moved_anchor.spatial_position_gr = Some(Vector { x: 0, y: 0 });
         moved_anchor.pinned_to = None;
         moved_anchor.group_id = None;

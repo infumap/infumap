@@ -1,7 +1,8 @@
 # Named attachments and records
 
-Design and implementation plan, revised 2026-12-12. Steps 1 and 2 are implemented. Attachment storage is
-still positional.
+Design and implementation plan, revised 2026-12-12. Steps 1–3 are implemented. Storage supports
+optional names and bindings. Existing data remains positional. Creation through the UI and chat
+is still disabled.
 
 **Build named attachments first.** Keep the current item, child and attachment relationships. A cell is
 a place in a table where an item appears. It needs no stored identity of its own. Defer records and
@@ -250,8 +251,7 @@ corresponding change to existing data.
    unambiguous headings be migrated automatically? Compare duplicate headings, blanks, repeated defaults
    such as `col 2`, deliberately chosen default-looking names, hidden columns, placeholders, linked
    rows, mixed ownership and existing recipes. Show how the same rows look before and after. Include
-   what happens when a named item enters an unconverted table. Decide whether an old client can safely
-   edit a named item without dropping its name.
+   what happens when a named item enters an unconverted table. The client and server deploy together.
 2. **Removing a bound column.** Should removing it leave the field on each holder, accessible through
    `▸N`, with trash as a separate action? Or should deletion trash the owned values as today's column
    deletion does? Specify the UI, chat `columns` replacement, approval preview, undo, linked rows and
@@ -275,14 +275,21 @@ the two rollout decisions. Resolve each decision before implementing the affecte
 2. **Define the row mapping once.** Implemented 2026-12-12. See the shared
    [row mapping examples](#row-mapping-examples). The client uses the mapping for row rendering,
    the hidden attachments marker and Tab-to-create. The server uses it for document table Markdown,
-   same-row work inputs and recipe placement, including fill-like. Stored data supplies positional
-   columns only. Step 3 will supply names and bindings, and step 4 covers the remaining readers.
-3. **Carry names and bindings through storage.** Update [SDK items](infusdk/src/item/mod.rs),
-   [column JSON](infusdk/src/util/json.rs), [client items](web/src/items/base/item.ts) and
-   [tabular items](web/src/items/base/tabular-item.ts). Cover add, update, explicit clearing, log
-   replay, compaction, copy, sync and page ↔ table conversion. Enforce uniqueness on the server under
-   the write lock, including several additions to one parent in a single call. **Outcome** — Names
-   survive reload and synchronization. A conflict leaves both values where they were.
+   same-row work inputs and recipe placement, including fill-like. Step 4 covers the remaining readers.
+3. **Carry names and bindings through storage.** Implemented 2026-12-12. The optional JSON property
+   `field` names an [attachment](infusdk/src/item/mod.rs) or binds a [column](infusdk/src/util/json.rs).
+   For example, `{"name":"Strength","field":"Financial strength","widthGr":240}` displays an
+   attachment with `"field":"Financial strength"`. No heading is inferred as a binding. Full item
+   saves replace the supplied state. A missing, null or blank field means unnamed or positional.
+   An incremental log update omitting `field` leaves it unchanged. Clearing an attachment name writes
+   `"field":null`. Column changes replace the column array.
+
+   [ItemDb](infumap/src/storage/db/item_db.rs) checks names under the write lock, including planned
+   siblings before a batch starts. A batch cannot take a name another item still holds, even if
+   that item would give it up later in the batch. Replay and compaction retain the metadata.
+   [Client items](web/src/items/base/item.ts) and [columns](web/src/items/base/tabular-item.ts)
+   carry it through copy, sync and page ↔ table conversion. Moving an attachment to a child clears
+   its name. Detach transfers the work item's field to its replacement.
 4. **Use the mapping in every read path.** Replace positional lookups in
    [table layout](web/src/layout/arrange/table.ts), [table pages](web/src/layout/arrange/page_table.ts),
    [client sorting](web/src/store/ItemState.ts), server sorting, fragments, search labels, exports and

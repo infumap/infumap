@@ -1109,7 +1109,7 @@ mod tests {
   async fn filings(t: &mut TestDb, parent: &Uid) -> (Uid, Uid, Uid) {
     let columns = ["Filing", "Questions"]
       .iter()
-      .map(|name| TableColumn { width_gr: 6 * GRID_SIZE, name: (*name).to_owned(), align: None })
+      .map(|name| TableColumn { width_gr: 6 * GRID_SIZE, name: (*name).to_owned(), field: None, align: None })
       .collect();
     let table = Item::new_table(
       parent,

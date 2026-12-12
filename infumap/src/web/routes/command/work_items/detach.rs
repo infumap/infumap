@@ -58,6 +58,7 @@ fn in_place(item: &Item, work_item: &Item, now: i64) -> Item {
   item.parent_id = work_item.parent_id.clone();
   item.relationship_to_parent = work_item.relationship_to_parent.clone();
   item.ordering = work_item.ordering.clone();
+  item.field = work_item.field.clone();
   item.group_id = work_item.group_id.clone();
   item.pinned_to = work_item.pinned_to.clone();
   item.spatial_position_gr = work_item.spatial_position_gr.clone();
@@ -259,6 +260,7 @@ pub(super) async fn detach(
   };
 
   let backlinks = plan_backlinks(db, user_id, &mut detached)?;
+  db.item.validate_field_writes(detached.children.iter().chain(&detached.siblings).chain([&detached.replacement]))?;
   // The API and item log share the same field checks. Catch invalid fields (such as a width on a rating)
   // before moving or removing any part of the answer.
   let replacement_json = item_to_api_json_map_with_capabilities(db, &detached.replacement)?;

@@ -54,7 +54,7 @@ import { arrangeNow, requestArrange } from "../layout/arrange";
 import { closestCaretPositionToClientPx, setCaretPosition } from "../util/caret";
 import { CursorEventState } from "../input/state";
 import { asCompositeItem, isComposite } from "./composite-item";
-import { TabularItem, TabularMixin } from "./base/tabular-item";
+import { TableColumn, TabularItem, TabularMixin, bindingFingerprint } from "./base/tabular-item";
 import { newOrdering } from "../util/ordering";
 import { initiateLoadItemMaybe, markChildrenLoadAsInitiatedOrComplete } from "../layout/load";
 import { TabularContainerItem, TabularInsertionTarget, TabularVisibleRowInfo, tabularColumnAtBl, tabularColumnHitboxes, tabularColumnLayouts, tabularColumnWidthBl, tabularInsertionContainerRowsSpanBl, tabularInsertionLineOffsetBl, tabularInsertionTarget, tabularRowBoundaryNearestOffsetBl, tabularRowIndexAtOffsetBl, tabularRowSpanBl, tabularRowsHeightBl, tabularRowsHeightBlForItems, tabularVisibleRows } from "../layout/tabular";
@@ -202,6 +202,7 @@ export const TableFns = {
       id,
       parentId,
       relationshipToParent,
+      field: null,
       groupId: null,
       pinnedTo: null,
       creationDate: currentUnixTimeSeconds(),
@@ -246,6 +247,7 @@ export const TableFns = {
       id: o.id,
       parentId: o.parentId == EMPTY_UID ? null : o.parentId,
       relationshipToParent: o.relationshipToParent,
+      field: o.field ?? null,
       groupId: o.groupId ?? null,
       pinnedTo: o.pinnedTo ?? null,
       creationDate: o.creationDate,
@@ -259,7 +261,7 @@ export const TableFns = {
       spatialWidthGr: o.spatialWidthGr,
       spatialHeightGr: o.spatialHeightGr,
 
-      tableColumns: o.tableColumns,
+      tableColumns: o.tableColumns.map((column: TableColumn) => ({ ...column })),
       numberOfVisibleColumns: o.numberOfVisibleColumns,
       savedPageSettings: o.savedPageSettings ?? null,
 
@@ -281,6 +283,7 @@ export const TableFns = {
       id: t.id,
       parentId: t.parentId == EMPTY_UID ? null : t.parentId,
       relationshipToParent: t.relationshipToParent,
+      field: t.field,
       groupId: t.groupId,
       pinnedTo: t.pinnedTo,
       creationDate: t.creationDate,
@@ -294,7 +297,7 @@ export const TableFns = {
       spatialWidthGr: t.spatialWidthGr,
       spatialHeightGr: t.spatialHeightGr,
 
-      tableColumns: t.tableColumns,
+      tableColumns: t.tableColumns.map(column => ({ ...column })),
       numberOfVisibleColumns: t.numberOfVisibleColumns,
       savedPageSettings: t.savedPageSettings ?? undefined,
 
@@ -490,7 +493,7 @@ export const TableFns = {
   getFingerprint: (tableItem: TableItem): string => {
     let tableColText = "";
     for (let i = 0; i < tableItem.tableColumns.length; ++i) { tableColText += tableItem.tableColumns[i].name + "!$!!@"; }
-    return tableItem.title + "~~~!@#~~~" + tableItem.flags + "~~~%@#~~~" + tableColText + "~~~%^&~~~" + tableItem.numberOfVisibleColumns;
+    return tableItem.title + "~~~!@#~~~" + tableItem.flags + "~~~%@#~~~" + tableColText + "~~~%^&~~~" + tableItem.numberOfVisibleColumns + bindingFingerprint(tableItem);
   },
 
   /**

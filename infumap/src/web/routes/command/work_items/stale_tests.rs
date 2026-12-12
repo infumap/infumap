@@ -135,7 +135,7 @@ async fn an_edit_to_a_recipe_makes_the_work_items_using_it_stale_unless_they_set
 async fn a_row_added_to_a_column_input_makes_the_answer_stale() {
   let mut t = TestDb::new().await;
   let home = t.home_id.clone();
-  let columns = vec![TableColumn { width_gr: 240, name: "Filing".to_owned(), align: None }];
+  let columns = vec![TableColumn { width_gr: 240, name: "Filing".to_owned(), field: None, align: None }];
   let table = Item::new_table(
     &home,
     vec![],

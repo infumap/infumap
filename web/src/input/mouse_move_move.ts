@@ -99,6 +99,7 @@ function captureMoveRollbackSnapshot(store: StoreContextModel, activeVisualEleme
       spatialPositionGr: { ...item.spatialPositionGr },
       dateTime: item.dateTime,
       endDateTime: item.endDateTime,
+      field: item.field,
       groupId: item.groupId,
       pinnedTo: item.pinnedTo,
       rollbackFlags: isNote(item)
@@ -241,6 +242,7 @@ function copyContentsForShiftDrag(source: Item, cloned: Item): Array<string> {
       if (isContainer(sourceItem) || isDataItem(sourceItem)) {
         const link = LinkFns.createFromItem(
           sourceItem, clonedParent.id, sourceItem.relationshipToParent, new Uint8Array(sourceItem.ordering));
+        link.field = sourceItem.field;
         itemState.add(link);
         ids.push(link.id);
         continue;
@@ -267,9 +269,9 @@ function copyContentsForShiftDrag(source: Item, cloned: Item): Array<string> {
  * than now, so an abandoned drag leaves nothing to clean up there. With `copyOnly`, `source` can be copied but not
  * moved.
  */
-function addShiftDragClone(cloned: Item, source: Item, copyOnly: boolean): void {
+function addShiftDragClone(cloned: Item, source: Item, copyOnly: boolean, sourceField: string | null = null): void {
   const pendingDescendantIds = addPendingCopy(cloned, source, copyOnly);
-  MouseActionState.setItemCopyMove({ pendingDescendantIdsByItemId: new Map([[cloned.id, pendingDescendantIds]]) });
+  MouseActionState.setItemCopyMove({ pendingDescendantIdsByItemId: new Map([[cloned.id, pendingDescendantIds]]), sourceField });
 }
 
 /** Adds `cloned` and copies of what comes with `source` to the client only. Returns the copies' ids, parents first. */
@@ -1299,9 +1301,11 @@ function moving_activeItemToPage(store: StoreContextModel, moveToVe: VisualEleme
     cloned.ordering = itemState.newOrderingAtEndOfChildren(moveToPage.id);
     cloned.spatialPositionGr = newItemPosGr;
     cloned.parentId = moveToPage.id;
+    cloned.relationshipToParent = RelationshipToParent.Child;
+    cloned.field = null;
     prepareShiftDragClone(cloned, toClone);
     keepChatAttachmentSource(toClone, cloned);
-    addShiftDragClone(cloned, toClone, pendingCopy);
+    addShiftDragClone(cloned, toClone, pendingCopy, treeActiveItem.field);
 
     const clonedVeid = VeFns.veidFromId(cloned.id);
     MouseActionState.setActiveElementPath(VeFns.addVeidToPath(clonedVeid, moveToPath));
@@ -1334,7 +1338,7 @@ function moving_activeItemToPage(store: StoreContextModel, moveToVe: VisualEleme
       const parent = asAttachmentsItem(itemState.get(treeActiveItem.parentId)!);
       const isLast = parent.computed_attachments[asAttachmentsItem(parent).computed_attachments.length - 1] == treeActiveItem.id;
       MouseActionState.setMoveSourceAttachment({ parentId: parent.id, index: parent.computed_attachments.indexOf(treeActiveItem.id) });
-      if (!isLast) {
+      if (!isLast && treeActiveItem.field == null) {
         const placeholderItem = PlaceholderFns.create(treeActiveItem.ownerId, parent.id, RelationshipToParent.Attachment, oldActiveItemOrdering);
         itemState.add(placeholderItem);
         MouseActionState.setNewPlaceholderItem(placeholderItem);

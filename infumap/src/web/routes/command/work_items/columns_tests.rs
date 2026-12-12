@@ -96,6 +96,7 @@ async fn work_items_reading_a_column_follow_its_cells_and_stay_up_to_date() {
   let columns = ["Filing", "Notes", "Questions"].iter().map(|name| TableColumn {
     width_gr: 240,
     name: (*name).to_owned(),
+    field: None,
     align: None,
   });
   let table = Item::new_table(

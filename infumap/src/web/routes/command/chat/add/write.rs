@@ -338,7 +338,7 @@ mod tests {
     let home = t.home_id.clone();
     let columns = ["Name", "Rating", "Website"]
       .iter()
-      .map(|name| TableColumn { width_gr: 4 * GRID_SIZE, name: (*name).to_owned(), align: None })
+      .map(|name| TableColumn { width_gr: 4 * GRID_SIZE, name: (*name).to_owned(), field: None, align: None })
       .collect::<Vec<_>>();
     let table = t
       .add(Item::new_table(

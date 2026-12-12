@@ -78,7 +78,7 @@ impl Planner<'_, '_> {
       .map(|entry| {
         let mut column = match entry.from {
           Some(from) => old_columns[from].clone(),
-          None => TableColumn { width_gr: NEW_COLUMN_WIDTH_GR, name: String::new(), align: None },
+          None => TableColumn { width_gr: NEW_COLUMN_WIDTH_GR, name: String::new(), field: None, align: None },
         };
         if let Some(name) = &entry.name {
           column.name = name.clone();
@@ -326,6 +326,7 @@ impl Planner<'_, '_> {
       let mut trashed = cell.clone();
       trashed.parent_id = Some(trash);
       trashed.relationship_to_parent = RelationshipToParent::Child;
+      trashed.field = None;
       trashed.ordering = last.as_ref().map_or_else(new_ordering, new_ordering_after);
       trashed.spatial_position_gr = Some(Vector { x: 0, y: 0 });
       trashed.pinned_to = None;

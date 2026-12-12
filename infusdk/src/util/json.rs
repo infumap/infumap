@@ -109,6 +109,11 @@ pub fn get_dimensions_field(map: &Map<String, Value>, field: &str) -> InfuResult
   }))
 }
 
+pub(crate) fn get_field_name(map: &Map<String, Value>) -> InfuResult<Option<String>> {
+  let field = get_string_field(map, "field")?;
+  Ok(crate::item::table_row::field_name(field.as_deref()).map(str::to_owned))
+}
+
 pub fn get_table_columns_field(map: &Map<String, Value>, field: &str) -> InfuResult<Option<Vec<TableColumn>>> {
   let v = match map.get(field) {
     None => return Ok(None),
@@ -121,6 +126,7 @@ pub fn get_table_columns_field(map: &Map<String, Value>, field: &str) -> InfuRes
     result.push(TableColumn {
       width_gr: get_integer_field(o, "widthGr")?.ok_or("TableColumn field 'widthGr' was missing.")?,
       name: get_string_field(o, "name")?.ok_or("TableColumn field 'name' was missing.")?,
+      field: get_field_name(o)?,
       align: match get_string_field(o, "align")? {
         Some(s) => Some(TableColumnAlign::from_str(&s)?),
         None => None,
@@ -155,6 +161,9 @@ pub fn table_column_to_object(v: &TableColumn) -> Value {
   let mut result: Map<String, Value> = Map::new();
   result.insert(String::from("widthGr"), Value::Number(v.width_gr.into()));
   result.insert(String::from("name"), Value::String(String::from(&v.name)));
+  if let Some(field) = &v.field {
+    result.insert("field".to_owned(), Value::String(field.clone()));
+  }
   if let Some(align) = v.align {
     result.insert(String::from("align"), Value::String(String::from(align.as_str())));
   }
@@ -187,9 +196,9 @@ mod tests {
   #[test]
   fn table_column_align_round_trips() {
     let columns = vec![
-      TableColumn { width_gr: 480, name: String::from("a"), align: None },
-      TableColumn { width_gr: 240, name: String::from("b"), align: Some(TableColumnAlign::Right) },
-      TableColumn { width_gr: 240, name: String::from("c"), align: Some(TableColumnAlign::Center) },
+      TableColumn { width_gr: 480, name: String::from("a"), field: None, align: None },
+      TableColumn { width_gr: 240, name: String::from("b"), field: None, align: Some(TableColumnAlign::Right) },
+      TableColumn { width_gr: 240, name: String::from("c"), field: None, align: Some(TableColumnAlign::Center) },
     ];
     let serialized = table_columns_to_array(&columns);
     assert!(serialized[0].as_object().unwrap().get("align").is_none());

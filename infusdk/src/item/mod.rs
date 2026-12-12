@@ -286,6 +286,9 @@ pub struct TableColumn {
   #[serde(rename = "widthGr")]
   pub width_gr: i64,
   pub name: String,
+  /// Optional attachment field displayed under this caption.
+  #[serde(default, skip_serializing_if = "Option::is_none")]
+  pub field: Option<String>,
   #[serde(default, skip_serializing_if = "Option::is_none")]
   pub align: Option<TableColumnAlign>,
 }
@@ -645,13 +648,14 @@ pub fn is_popup_positionable_item_type(item_type: ItemType) -> bool {
   item_type == ItemType::Page || item_type == ItemType::Image
 }
 
-const ALL_JSON_FIELDS: [&'static str; 67] = [
+const ALL_JSON_FIELDS: [&'static str; 68] = [
   "__recordType",
   "itemType",
   "ownerId",
   "id",
   "parentId",
   "relationshipToParent",
+  "field",
   "groupId",
   "pinnedTo",
   "creationDate",
@@ -732,6 +736,8 @@ pub struct Item {
   pub id: Uid,
   pub parent_id: Option<Uid>,
   pub relationship_to_parent: RelationshipToParent,
+  /// Name on the attachment relationship, independent of the item's title.
+  pub field: Option<String>,
   pub group_id: Option<Uid>,
   pub pinned_to: Option<PinnedTo>,
   pub creation_date: i64,
@@ -846,6 +852,7 @@ impl Clone for Item {
       id: self.id.clone(),
       parent_id: self.parent_id.clone(),
       relationship_to_parent: self.relationship_to_parent.clone(),
+      field: self.field.clone(),
       group_id: self.group_id.clone(),
       pinned_to: self.pinned_to.clone(),
       creation_date: self.creation_date.clone(),
@@ -1139,6 +1146,7 @@ impl JsonLogSerializable<Item> for Item {
     if old.saved_table_settings != new.saved_table_settings {
       cannot_modify_err("savedTableSettings", &old.id)?;
     }
+    new.validate_fields()?;
     validate_datetime_range(new.item_type, new.datetime, new.end_datetime, &new.id)?;
 
     let mut result = Map::new();
@@ -1161,6 +1169,9 @@ impl JsonLogSerializable<Item> for Item {
     if old.relationship_to_parent != new.relationship_to_parent {
       result
         .insert(String::from("relationshipToParent"), Value::String(String::from(new.relationship_to_parent.as_str())));
+    }
+    if old.field != new.field {
+      result.insert("field".to_owned(), new.field.clone().map_or(Value::Null, Value::String));
     }
     match (&old.group_id, &new.group_id) {
       (Some(_), None) => {
@@ -1839,6 +1850,9 @@ impl JsonLogSerializable<Item> for Item {
     if let Some(u) = json::get_string_field(map, "relationshipToParent")? {
       self.relationship_to_parent = RelationshipToParent::from_str(&u)?;
     }
+    if map.contains_key("field") {
+      self.field = json::get_field_name(map)?;
+    }
     if map.contains_key("groupId") {
       let group_id_maybe = json::get_string_field(map, "groupId")?;
       if let Some(group_id) = &group_id_maybe {
@@ -2246,7 +2260,7 @@ impl JsonLogSerializable<Item> for Item {
       self.item_type.as_str(),
       &self.id,
     )?;
-    Ok(())
+    self.validate_fields()
   }
 }
 
@@ -2267,6 +2281,7 @@ fn to_json(item: &Item) -> InfuResult<serde_json::Map<String, serde_json::Value>
     Err(format!("'{}' field cannot be set for item '{}' of type {}.", field_name, item_id, item_type).into())
   }
 
+  item.validate_fields()?;
   validate_datetime_range(item.item_type, item.datetime, item.end_datetime, &item.id)?;
 
   let mut result = Map::new();
@@ -2283,6 +2298,9 @@ fn to_json(item: &Item) -> InfuResult<serde_json::Map<String, serde_json::Value>
   };
   result
     .insert(String::from("relationshipToParent"), Value::String(String::from(item.relationship_to_parent.as_str())));
+  if let Some(field) = &item.field {
+    result.insert("field".to_owned(), Value::String(field.clone()));
+  }
   if let Some(group_id) = &item.group_id {
     result.insert(String::from("groupId"), Value::String(group_id.clone()));
   }
@@ -2726,6 +2744,7 @@ fn from_json(map: &serde_json::Map<String, serde_json::Value>) -> InfuResult<Ite
     owner_id: json::get_string_field(map, "ownerId")?.ok_or("'owner_id' field was missing.")?,
     parent_id,
     relationship_to_parent,
+    field: json::get_field_name(map)?,
     group_id,
     pinned_to,
     creation_date: json::get_integer_field(map, "creationDate")?.ok_or("'creationDate' field was missing.")?,
@@ -3465,6 +3484,7 @@ fn from_json(map: &serde_json::Map<String, serde_json::Value>) -> InfuResult<Ite
       .transpose()?,
   };
 
+  r.validate_fields()?;
   Ok(r)
 }
 
@@ -3487,6 +3507,7 @@ impl Item {
       parent_id: Some(parent_id.to_owned()),
       relationship_to_parent: relationship,
       group_id: None,
+      field: None,
       pinned_to: None,
       creation_date: unix_now_secs_i64().unwrap(),
       last_modified_date: unix_now_secs_i64().unwrap(),
@@ -3560,6 +3581,7 @@ impl Item {
       parent_id: Some(parent_id.to_owned()),
       relationship_to_parent: relationship,
       group_id: None,
+      field: None,
       pinned_to: None,
       creation_date: unix_now_secs_i64().unwrap(),
       last_modified_date: unix_now_secs_i64().unwrap(),
@@ -3637,6 +3659,7 @@ impl Item {
       parent_id: Some(parent_id.to_owned()),
       relationship_to_parent: relationship,
       group_id: None,
+      field: None,
       pinned_to: None,
       creation_date: unix_now_secs_i64().unwrap(),
       last_modified_date: unix_now_secs_i64().unwrap(),
@@ -3702,6 +3725,7 @@ impl Item {
       parent_id: Some(parent_id.to_owned()),
       relationship_to_parent: RelationshipToParent::Attachment,
       group_id: None,
+      field: None,
       pinned_to: None,
       creation_date: unix_now_secs_i64().unwrap(),
       last_modified_date: unix_now_secs_i64().unwrap(),
@@ -3773,6 +3797,7 @@ impl Item {
       parent_id: Some(parent_id.to_owned()),
       relationship_to_parent: relationship,
       group_id: None,
+      field: None,
       pinned_to: None,
       creation_date: unix_now_secs_i64().unwrap(),
       last_modified_date: unix_now_secs_i64().unwrap(),
@@ -3942,6 +3967,7 @@ impl Item {
       parent_id: Some(parent_id.to_owned()),
       relationship_to_parent: relationship,
       group_id: None,
+      field: None,
       pinned_to: None,
       creation_date: unix_now_secs_i64().unwrap(),
       last_modified_date: unix_now_secs_i64().unwrap(),
@@ -4036,6 +4062,7 @@ impl Item {
       parent_id: parent_id.map(|id| id.to_owned()),
       relationship_to_parent: relationship,
       group_id: None,
+      field: None,
       pinned_to: None,
       creation_date: unix_now_secs_i64().unwrap(),
       last_modified_date: unix_now_secs_i64().unwrap(),
@@ -4108,6 +4135,9 @@ impl Item {
       hashes.push(hash_string_to_uid("00000000000000000000000000000000"));
     }
     hashes.push(hash_string_to_uid(self.relationship_to_parent.as_str()));
+    if let Some(field) = &self.field {
+      hashes.push(hash_string_to_uid(&format!("field:{field}")));
+    }
     if let Some(group_id) = &self.group_id {
       hashes.push(hash_string_to_uid(group_id));
     }
@@ -4193,6 +4223,11 @@ impl Item {
         let columns_str =
           table_columns.iter().map(|col| format!("{}:{}", col.width_gr, col.name)).collect::<Vec<_>>().join(";");
         hashes.push(hash_string_to_uid(&columns_str));
+        for (index, column) in table_columns.iter().enumerate() {
+          if let Some(field) = &column.field {
+            hashes.push(hash_string_to_uid(&format!("binding:{index}:{field}")));
+          }
+        }
       }
       if let Some(number_of_visible_columns) = self.number_of_visible_columns {
         hashes.push(hash_i64_to_uid(number_of_visible_columns));

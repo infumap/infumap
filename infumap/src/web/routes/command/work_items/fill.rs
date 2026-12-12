@@ -320,6 +320,7 @@ fn plan(db: &Db, actor: &PlacementAccess, making: &Making, target: &Target) -> I
       }
     }
   }
+  db.item.validate_field_writes(&result.items)?;
   super::inputs::validate_placements(db, &access, &result.items, &result.replaced)?;
   Ok(result)
 }

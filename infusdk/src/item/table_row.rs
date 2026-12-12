@@ -18,7 +18,8 @@
 
 use std::collections::{HashMap, HashSet};
 
-use super::{Item, ItemType};
+use super::{Item, ItemType, RelationshipToParent};
+use crate::util::infu::InfuResult;
 use crate::util::uid::Uid;
 
 pub struct RowAttachment<'a> {
@@ -51,8 +52,8 @@ pub struct TableRow<'a> {
 }
 
 impl<'a> TableRow<'a> {
-  /// Stored items currently have captions only. Fill-like also supports a source past the last
-  /// configured column, so callers can request additional positional columns for that operation.
+  /// Fill-like can start past the last configured column. Include extra positional
+  /// columns up to `min_columns` for that operation.
   pub fn from_items(
     table: &'a Item,
     row: &'a Item,
@@ -60,16 +61,18 @@ impl<'a> TableRow<'a> {
     ordered: &[&'a Item],
     min_columns: usize,
   ) -> Result<Self, String> {
-    let count = table.table_columns.as_ref().map_or(0, Vec::len);
+    let columns = table.table_columns.as_deref().unwrap_or_default();
+    let count = columns.len();
+    let extra = std::iter::repeat_n(None, min_columns.saturating_sub(count));
     let visible = table.number_of_visible_columns.map_or(count, |n| n.max(0) as usize);
     resolve_table_row(
       &row.id,
       &holder.id,
-      std::iter::repeat_n(None, count.max(min_columns)),
+      columns.iter().map(|column| column.field.as_deref()).chain(extra),
       visible.min(count),
       ordered.iter().map(|item| RowAttachment {
         id: &item.id,
-        field: None,
+        field: item.field.as_deref(),
         placeholder: item.item_type == ItemType::Placeholder,
       }),
     )
@@ -83,8 +86,48 @@ impl<'a> TableRow<'a> {
   }
 }
 
-fn field_name(field: Option<&str>) -> Option<&str> {
+pub(crate) fn field_name(field: Option<&str>) -> Option<&str> {
   field.map(str::trim).filter(|name| !name.is_empty())
+}
+
+fn bind_column(named: &mut HashMap<String, usize>, column: usize, name: &str) -> Result<(), String> {
+  if column == 0 {
+    return Err("The row column cannot have a field binding.".into());
+  }
+  if named.insert(name.to_ascii_lowercase(), column).is_some() {
+    return Err(format!("Duplicate column binding: {name}."));
+  }
+  Ok(())
+}
+
+impl Item {
+  /// JSON input is trimmed on read. Reject noncanonical values constructed in memory so the
+  /// item written into the live store and the one reconstructed by replay are identical.
+  pub fn validate_fields(&self) -> InfuResult<()> {
+    if let Some(name) = &self.field {
+      if self.relationship_to_parent != RelationshipToParent::Attachment || self.parent_id.is_none() {
+        return Err("Only attachments can have a field name.".into());
+      }
+      if self.item_type == ItemType::Placeholder {
+        return Err("A placeholder cannot have a field name.".into());
+      }
+      if name.is_empty() || name.trim() != name {
+        return Err("An attachment field name must be trimmed and nonempty.".into());
+      }
+    }
+    if let Some(columns) = &self.table_columns {
+      let mut named = HashMap::new();
+      for (index, column) in columns.iter().enumerate() {
+        if let Some(name) = &column.field {
+          if name.is_empty() || name.trim() != name {
+            return Err("A column binding must be trimmed and nonempty.".into());
+          }
+          bind_column(&mut named, index, name)?;
+        }
+      }
+    }
+    Ok(())
+  }
 }
 
 /// Bindings include column zero and hidden columns. Supply all placements in attachment order,
@@ -101,17 +144,10 @@ pub fn resolve_table_row<'a>(
   let mut named = HashMap::new();
   let mut positional = Vec::new();
   for (column, binding) in bindings.into_iter().enumerate() {
-    let field = field_name(binding);
-    if column == 0 {
-      if field.is_some() {
-        return Err("The row column cannot have a field binding.".into());
-      }
-    } else if let Some(name) = field {
-      if named.insert(name.to_ascii_lowercase(), column).is_some() {
-        return Err(format!("Duplicate column binding: {name}."));
-      }
+    if let Some(name) = field_name(binding) {
+      bind_column(&mut named, column, name)?;
       cells.push(RowCell::Field(name));
-    } else {
+    } else if column > 0 {
       positional.push(column);
       cells.push(RowCell::Append { gaps: 0 });
     }

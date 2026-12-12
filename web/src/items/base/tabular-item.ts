@@ -29,6 +29,8 @@ export type TableColumnAlign = "center" | "right";
 
 export interface TableColumn {
   name: string,
+  /** The caption above is independent of this optional attachment binding. */
+  field?: string | null,
   widthGr: number,
   align?: TableColumnAlign,
 }
@@ -49,6 +51,13 @@ export function isTabularItem(item: ItemTypeMixin | null): boolean {
 export function asTabularItem(item: ItemTypeMixin): TabularItem {
   if (isTabularItem(item)) { return item as TabularItem; }
   panic("not tabular item.");
+}
+
+/** A binding-only sync must replace the cached table even if all captions stayed the same. */
+export function bindingFingerprint(item: TabularMixin): string {
+  return item.tableColumns.some(column => column.field != null)
+    ? JSON.stringify(item.tableColumns.map(column => column.field ?? null))
+    : "";
 }
 
 export const TabularFns = {

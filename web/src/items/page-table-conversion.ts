@@ -89,6 +89,7 @@ export function pageTableConversionSharedState(source: PageTableConvertibleItem)
     id: source.id,
     parentId: source.parentId,
     relationshipToParent: source.relationshipToParent,
+    field: source.field,
     groupId: source.groupId,
     pinnedTo: source.pinnedTo,
     creationDate: source.creationDate,
