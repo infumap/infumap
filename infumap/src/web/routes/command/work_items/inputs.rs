@@ -25,6 +25,7 @@ use infusdk::item::work::WorkInput;
 use infusdk::item::{ArrangeAlgorithm, Item, ItemType, RelationshipToParent, is_container_item_type};
 use infusdk::util::uid::Uid;
 
+use super::super::chat::column::named_index;
 use super::super::chat::{Access, item_full_text, item_label, item_link, readable_children_in_display_order};
 use crate::storage::db::Db;
 use crate::storage::object;
@@ -116,11 +117,8 @@ impl Placement<'_> {
       return Err("The table row is not readable.".to_owned());
     }
     let columns = table.table_columns.as_deref().unwrap_or_default();
-    let mut matches = columns.iter().enumerate().filter(|(_, column)| column.name.trim().eq_ignore_ascii_case(name));
-    let (index, column) = matches.next().ok_or_else(|| format!("This table has no column named \"{name}\"."))?;
-    if matches.next().is_some() {
-      return Err(format!("More than one column is named \"{name}\". Give the columns distinct names."));
-    }
+    let index = named_index(name, columns.iter().map(|column| column.name.as_str()))
+      .map_err(|message| format!("{message} A same-row cell input needs a unique heading."))?;
     if index == 0 {
       return Ok(item(&row.id));
     }
@@ -147,11 +145,7 @@ impl Placement<'_> {
     if cell.id == work.id {
       return Err(format!("Column \"{name}\" is this work item's own cell. Choose another column."));
     }
-    Ok(InputItem {
-      id: cell.id.clone(),
-      attached_to: Some(row.id.clone()),
-      column: Some(column.name.trim().to_owned()),
-    })
+    Ok(InputItem { id: cell.id.clone(), attached_to: Some(row.id.clone()), column: column_name(table, index) })
   }
 }
 

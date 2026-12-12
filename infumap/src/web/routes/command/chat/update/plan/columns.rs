@@ -341,6 +341,7 @@ impl Planner<'_, '_> {
         })),
         geometry: None,
         moved_to: None,
+        column: None,
         trashed: true,
       });
     }

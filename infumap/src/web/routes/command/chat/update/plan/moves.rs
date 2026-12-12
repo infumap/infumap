@@ -31,6 +31,7 @@ use super::{Planner, current};
 use crate::ai::search_eligibility::is_in_trash;
 use crate::util::ordering::{compare_orderings, new_ordering, new_ordering_after, new_ordering_within};
 use crate::web::routes::command::chat::add::{Destination, Place, visible_columns};
+use crate::web::routes::command::chat::column::{self, Column};
 use crate::web::routes::command::chat::container_fragments::{children_order, is_tabular, item_link};
 use crate::web::routes::command::chat::fields::{ProblemCode, has_pinned_bands};
 use crate::web::routes::command::chat::scope_name;
@@ -56,6 +57,7 @@ pub struct Back {
 pub struct Moved {
   /// What the item is in or attached to now; for a composite merged into another, that composite.
   pub into: Uid,
+  pub column: Option<String>,
   /// How to put the item back. None for a composite merged into another, which no longer exists.
   pub back: Option<Back>,
   pub trashed: bool,
@@ -131,13 +133,23 @@ impl Planner<'_, '_> {
     self.working.insert(old.id.clone(), in_flight);
 
     let mut placed_in_order = false;
+    let mut resolved_column = None;
     let landing = match target {
       Target::Trash => Some(self.to_trash()),
       Target::To(Destination::Into { container, place }) => {
         placed_in_order = *place != Place::End;
         self.container_landing(old, container, place, &action_path)
       }
-      Target::To(Destination::AttachTo { item, index }) => self.attach(old, item, *index, &action_path),
+      Target::To(Destination::AttachTo { item, index }) => {
+        let (landing, label) = self.attach(old, item, *index, None, &action_path)?;
+        resolved_column = label;
+        Some(landing)
+      }
+      Target::To(Destination::TableCell { item, column }) => {
+        let (landing, label) = self.attach(old, item, None, Some(column), &action_path)?;
+        resolved_column = label;
+        Some(landing)
+      }
       Target::To(Destination::Below { item }) => match self.below(old, item, &action_path)? {
         Below::Landing(landing) => Some(landing),
         Below::Merged(into) => {
@@ -145,7 +157,7 @@ impl Planner<'_, '_> {
             "{path}: the composite's items joined the composite below the item, and it was deleted, so this change has \
              no undo."
           ));
-          let moved = Moved { into, back: None, trashed: false, placed_in_order: false, merged: true };
+          let moved = Moved { into, column: None, back: None, trashed: false, placed_in_order: false, merged: true };
           return Some((old.clone(), moved));
         }
       },
@@ -200,7 +212,17 @@ impl Planner<'_, '_> {
       back = self.dissolve(&old_parent, old, back, path);
     }
     let trashed = matches!(target, Target::Trash);
-    Some((item, Moved { into: landing.parent, back: Some(back), trashed, placed_in_order, merged: false }))
+    Some((
+      item,
+      Moved {
+        into: landing.parent,
+        column: resolved_column,
+        back: Some(back),
+        trashed,
+        placed_in_order,
+        merged: false,
+      },
+    ))
   }
 
   /// Where an item is, as a change that puts it back there once it has moved.
@@ -506,7 +528,14 @@ impl Planner<'_, '_> {
     );
   }
 
-  fn attach(&mut self, old: &Item, item_id: &Uid, index: Option<usize>, path: &str) -> Option<Landing> {
+  fn attach(
+    &mut self,
+    old: &Item,
+    item_id: &Uid,
+    index: Option<usize>,
+    column: Option<&Column>,
+    path: &str,
+  ) -> Option<(Landing, Option<String>)> {
     let attach_path = format!("{path}.attachTo");
     let given = self.current(item_id).cloned();
     let item = self.destination(item_id, &attach_path)?;
@@ -529,7 +558,20 @@ impl Planner<'_, '_> {
         .filter(is_tabular)
     });
     let slots = self.children(&item.id, true);
-    let index_path = format!("{path}.index");
+    let index_path = format!("{path}.{}", if column.is_some() { "column" } else { "index" });
+    let readable_table = table.as_ref().filter(|t| self.grant.access().can_read_contents(self.db, t));
+    let index = if let Some(column) = column {
+      match column.attachment_slot(readable_table) {
+        Ok(slot) => Some(slot),
+        Err(message) => {
+          self.invalid(&index_path, message);
+          return None;
+        }
+      }
+    } else {
+      index
+    };
+    let label = readable_table.zip(index).map(|(table, slot)| column::destination(table, slot + 1));
     let land = |ordering: Vec<u8>| Landing {
       parent: item.id.clone(),
       relationship: RelationshipToParent::Attachment,
@@ -543,8 +585,7 @@ impl Planner<'_, '_> {
         self.invalid(
           &index_path,
           format!(
-            "{} is a row of {}, where a row's attachments are its cells, so \"index\" is required: the column's \
-             attachment number, from the Columns line of a read of the table.",
+            "{} is a row of {}. Give \"column\" with the heading or number from a table read.",
             item_link(&item),
             item_link(table)
           ),
@@ -554,9 +595,10 @@ impl Planner<'_, '_> {
       (Some(table), Some(slot)) => {
         if slot >= visible_columns(table).saturating_sub(1) {
           self.warnings.push(format!(
-            "{path}: {} shows {} columns, so attachment {slot} of a row is hidden.",
+            "{path}: {} shows {} columns, so column {} is hidden.",
             item_link(table),
-            visible_columns(table)
+            visible_columns(table),
+            slot + 1
           ));
         }
         match slots.get(slot) {
@@ -569,10 +611,9 @@ impl Planner<'_, '_> {
               ProblemCode::OccupiedCell,
               &index_path,
               format!(
-                "Attachment {slot} of {} is a cell of {}, which isn't empty. A table cell can only be filled when it \
-                 is empty.",
+                "{} already has a value in {}. Only an empty cell can be filled.",
                 item_link(&item),
-                item_link(table)
+                label.unwrap_or_else(|| format!("column {}", slot + 1))
               ),
             );
             return None;
@@ -614,7 +655,7 @@ impl Planner<'_, '_> {
         new_ordering_within(slot.checked_sub(1).map(|index| &slots[index].ordering), Some(&slots[slot].ordering))
       }
     };
-    Some(land(ordering))
+    Some((land(ordering), label))
   }
 
   /// Directly below an item, in one composite: the item's, or a new one in the item's place (mouseUpHandler_moving_

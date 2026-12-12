@@ -20,12 +20,13 @@
 //!
 //! The fields themselves are read as `fields` reads them, which `infumap_update` shares.
 
-use infusdk::item::work::{WorkAnswer, WorkAnswerType, WorkInput, WorkModel};
+use infusdk::item::work::{WorkAnswer, WorkAnswerType, WorkModel};
 use infusdk::item::{ArrangeAlgorithm, ItemType, NoteFlags, PinnedTo, RatingType, is_attachments_item_type};
 use infusdk::util::uid::{Uid, new_uid};
 use serde_json::Value;
 use time::Date;
 
+use super::super::column::{Column, MAX_ATTACHMENT_INDEX};
 pub use super::super::fields::{ColumnSpec, NoteStyle, Problem, ProblemCode, Sort};
 use super::super::fields::{
   Fields, LAYOUTS, MAX_INDENT, MAX_SIZE_BL, NOTE_INDENT_SHIFT, RATING_DISPLAYS, Report, STYLES, Setting, SettingValue,
@@ -38,7 +39,6 @@ pub const MAX_CREATED_ITEMS: usize = 500;
 /// How deeply specs may nest: an item in a page in a table row is three deep.
 pub const MAX_DEPTH: usize = 8;
 const MAX_POSITION_BL: f64 = 1000.0;
-const MAX_ATTACHMENT_INDEX: i64 = 1000;
 /// The most text one text item may hold, and one call, in bytes of UTF-8.
 pub const MAX_TEXT_BYTES: usize = 256 * 1024;
 pub const MAX_CALL_TEXT_BYTES: usize = 2 * 1024 * 1024;
@@ -162,6 +162,10 @@ pub enum Destination {
     item: Uid,
     index: Option<usize>,
   },
+  TableCell {
+    item: Uid,
+    column: Column,
+  },
   /// Directly below an item, in one composite: the item's, or a new one in the item's place, as dropping onto an
   /// item's lower edge composes in the UI.
   Below {
@@ -239,7 +243,7 @@ pub struct WorkSpec {
   pub archetype: Option<Uid>,
   pub instruction: Option<String>,
   pub answer: Option<WorkAnswer>,
-  pub inputs: Option<Vec<WorkInput>>,
+  pub inputs: Option<Vec<InputSpec>>,
   /// A recipe: never runs, and is what other work items inherit from.
   pub recipe: bool,
   /// Never in a call: the chat's own model, given by `AddCall::give_work_model`.
@@ -333,7 +337,19 @@ pub fn parse_call(arguments: &Value) -> Result<AddCall, Vec<Problem>> {
   }
 }
 
-pub(in crate::web::routes::command::chat) fn parse_work_inputs(value: &Value) -> Result<Vec<WorkInput>, String> {
+/// The chat can name a column before the table is available. Resolve it under the same lock as
+/// the rest of the plan, so only the existing numeric reference ever reaches storage.
+#[derive(Clone, Debug, PartialEq)]
+pub enum InputSpec {
+  Attached,
+  Parent,
+  Cell(String),
+  Item(Uid),
+  Children(Uid),
+  Column { table_id: Uid, column: Column },
+}
+
+pub(in crate::web::routes::command::chat) fn parse_work_inputs(value: &Value) -> Result<Vec<InputSpec>, String> {
   let values = value.as_array().ok_or("\"inputs\" must be a list of work inputs.")?;
   let mut reader = Reader::default();
   let inputs = values
@@ -357,6 +373,10 @@ pub fn destination(value: &Value, path: &str, reader: &mut dyn Report) -> Option
   let after = fields.link("after", false, reader);
   let before = fields.link("before", false, reader);
   let index = fields.integer("index", false, reader);
+  let column = fields.value("column");
+  if column.is_some() && !fields.has("attachTo") {
+    reader.problem(&fields.path("column"), "Use \"column\" with \"attachTo\" and a table row.");
+  }
   fields.finish(reader);
   let given = |name: &str| fields.has(name);
   match (given("into"), given("attachTo"), given("below")) {
@@ -412,8 +432,21 @@ pub fn destination(value: &Value, path: &str, reader: &mut dyn Report) -> Option
           format!("\"{name}\" goes with \"into\". With \"attachTo\", \"index\" picks the attachment slot."),
         );
       }
+      if let Some(value) = column {
+        if given("index") {
+          reader.problem(path, "Give either a table \"column\" or an attachment \"index\", never both.");
+          return None;
+        }
+        return match Column::parse(value) {
+          Ok(column) => Some(Destination::TableCell { item: attach_to?, column }),
+          Err(message) => {
+            reader.problem(&fields.path("column"), message);
+            None
+          }
+        };
+      }
       let index = match index {
-        Some(index) if !(0..=MAX_ATTACHMENT_INDEX).contains(&index) => {
+        Some(index) if !(0..=MAX_ATTACHMENT_INDEX as i64).contains(&index) => {
           reader.problem(&fields.path("index"), "\"index\" counts attachment slots from 0.");
           None
         }
@@ -594,7 +627,7 @@ impl Reader {
       }
     };
     let parent = match at {
-      Some(Destination::AttachTo { .. }) => Parent::Attachment,
+      Some(Destination::AttachTo { .. } | Destination::TableCell { .. }) => Parent::Attachment,
       // Below an item is in a composite, whether the item is in one already or one is made.
       Some(Destination::Below { .. }) => Parent::Composite,
       _ => Parent::Destination,
@@ -974,19 +1007,19 @@ impl Reader {
     }))
   }
 
-  /// One input: {"cell": name}, {"attached": true}, {"parent": true}, {"item": link}, {"children": link} or {"column": link, "index":
-  /// n}.
-  fn work_input(&mut self, value: &Value, path: &str) -> Option<WorkInput> {
+  fn work_input(&mut self, value: &Value, path: &str) -> Option<InputSpec> {
     let mut fields = Fields::of(value, path, "An input", self)?;
-    const KINDS: [&str; 6] = ["cell", "attached", "parent", "item", "children", "column"];
-    let given = KINDS.iter().filter(|kind| fields.has(kind)).copied().collect::<Vec<_>>();
+    // Older calls use {"column": link, "index": n}. New calls use the same table/column pair as apply.
+    let source = if fields.has("table") { "table" } else { "column" };
+    let kinds = ["cell", "attached", "parent", "item", "children", source];
+    let given = kinds.iter().filter(|kind| fields.has(kind)).copied().collect::<Vec<_>>();
     if given.len() != 1 {
       self.problem(
         path,
         "An input is one of {\"cell\": name}, {\"attached\": true}, {\"parent\": true}, {\"item\": link}, {\"children\": link} or \
-         {\"column\": link, \"index\": n}.",
+         {\"table\": link, \"column\": heading or number}.",
       );
-      for kind in KINDS {
+      for kind in kinds {
         fields.value(kind);
       }
       fields.value("index");
@@ -996,8 +1029,8 @@ impl Reader {
       kind @ ("attached" | "parent") => {
         let name = if kind == "attached" { "attached" } else { "parent" };
         match fields.boolean(name, self) {
-          Some(true) if kind == "attached" => Some(WorkInput::Attached),
-          Some(true) => Some(WorkInput::Parent),
+          Some(true) if kind == "attached" => Some(InputSpec::Attached),
+          Some(true) => Some(InputSpec::Parent),
           Some(false) => {
             self.problem(&fields.path(name), format!("\"{name}\" is true, or left out."));
             None
@@ -1010,23 +1043,33 @@ impl Reader {
           self.problem(&fields.path("cell"), "Give the name of a column in this row.");
           None
         } else {
-          Some(WorkInput::Cell(name.trim().to_owned()))
+          Some(InputSpec::Cell(name.trim().to_owned()))
         }
       }),
-      "item" => fields.link("item", true, self).map(WorkInput::Item),
-      "children" => fields.link("children", true, self).map(WorkInput::Children),
+      "item" => fields.link("item", true, self).map(InputSpec::Item),
+      "children" => fields.link("children", true, self).map(InputSpec::Children),
+      "table" => {
+        let table_id = fields.link("table", true, self);
+        match fields.value("column").ok_or_else(|| "Give the column to read.".to_owned()).and_then(Column::parse) {
+          Ok(column) => Some(InputSpec::Column { table_id: table_id?, column }),
+          Err(message) => {
+            self.problem(&fields.path("column"), message);
+            None
+          }
+        }
+      }
       _ => {
         let table_id = fields.link("column", true, self);
-        let index = fields.integer("index", true, self);
-        if index.is_some_and(|index| index < 0) {
+        let index = fields.integer("index", true, self)?;
+        let Ok(index) = usize::try_from(index) else {
           self.problem(&fields.path("index"), "\"index\" counts the table's columns from 0, the rows themselves.");
           return None;
-        }
-        Some(WorkInput::Column { table_id: table_id?, index: index? })
+        };
+        Some(InputSpec::Column { table_id: table_id?, column: Column::Number(index) })
       }
     };
     if given[0] != "column" && fields.has("index") {
-      self.problem(&fields.path("index"), "\"index\" goes with \"column\".");
+      self.problem(&fields.path("index"), "Use {\"table\": link, \"column\": heading or number} for a whole column.");
       fields.value("index");
     }
     fields.finish(self);

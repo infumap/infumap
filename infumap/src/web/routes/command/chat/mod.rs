@@ -227,6 +227,7 @@ async fn add_empty_query_entry(
 mod activity;
 mod add;
 mod backend;
+pub(super) mod column;
 pub(crate) mod configuration;
 mod container_fragments;
 mod fields;

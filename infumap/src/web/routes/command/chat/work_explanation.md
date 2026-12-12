@@ -21,11 +21,11 @@ Add a work item with infumap_add, type "work":
   - {"parent": true} reads the container a work item is a direct child of. A table cell is an attachment and cannot use "parent".
   - {"item": link}: one item.
   - {"children": link}: everything in a container, each with its attachments.
-  - {"column": link of a table, "index": n}: column n of every row, counting the row items themselves as 0, the table's first attachment column as 1.
+  - {"table": "infumap://<table>", "column": "Evidence"} reads the Evidence column across all rows. Copy the heading or its number from a table read. Column 0 reads the row items themselves.
 - "archetype"?: the link of a recipe whose fields it uses. Fields it leaves out are taken from the recipe, so one recipe can be changed for all that inherit from it. Only a recipe can be an archetype.
 - "recipe"?: true makes it a recipe: a work item that never runs and has no answer, which other work items name as their "archetype". Its relative inputs ("attached", "cell", "parent") describe the work items that inherit from it, not itself. Attach a recipe to the table or page whose items it is for: {"attachTo": the table's or page's link}. A listing of a table or page names its recipes.
 
-For a summary of a row item and its Evidence cell, use "inputs": [{"attached": true}, {"cell": "Evidence"}]. "column" reads every row. Add, apply and fill check inputs at each new location before writing. If any fail, the whole call is refused.
+For a summary of a row item and its Evidence cell, use "inputs": [{"attached": true}, {"cell": "Evidence"}]. Use "table" with "column" to read across every row. Add, apply and fill check inputs at each new location before writing. If any fail, the whole call is refused.
 
 A work item doesn't run when it is made. One you make with no "archetype", a recipe included, runs on the model of this chat, which is recorded on it; one with an "archetype" uses the recipe's. Its answer is an item inside it, which only a run changes: nothing in an answer can be changed, moved, added to or linked to, though a link may show the whole answer.
 
@@ -34,7 +34,7 @@ A work item doesn't run when it is made. One you make with no "archetype", a rec
 infumap_work:
 
 - {"action": "apply", "recipe": link, ...}: makes a work item using the recipe in each place of a target, given as one of:
-  - "table" and "column" (its name, or its number: the row items are 0, the first attachment column 1): the empty cells of that column. With "rows", a list of row items' links, only theirs.
+  - "table" and "column" fill the empty cells of that column. Copy a unique heading or the column number from the table read. Column 0 is the row and cannot be filled. Give "rows" with row item links to restrict the operation, e.g. {"action":"apply","recipe":"infumap://<recipe>","table":"infumap://<table>","column":"Summary","rows":["infumap://<row>"]}.
   - "container": a page or composite: one attached to each item in it.
   - "items": one attached to each of these items.
   A cell holding anything (a work item, an answer it was replaced with, any item) is skipped, and so is an item that has a work item using the recipe attached.

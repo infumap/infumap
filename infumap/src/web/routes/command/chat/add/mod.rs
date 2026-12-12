@@ -30,12 +30,13 @@ mod write;
 use std::collections::HashSet;
 use std::sync::Arc;
 
-use infusdk::item::work::WorkModel;
+use infusdk::item::work::{WorkInput, WorkModel};
 use infusdk::item::{ItemType, RelationshipToParent};
 use infusdk::util::uid::Uid;
 use serde_json::{Value, json};
 
-use super::container_fragments::item_label;
+use super::column;
+use super::container_fragments::{children_order, is_tabular, item_label};
 use super::preview::{Entry, labels, preview_json, problems_preview};
 use super::{OpenAiToolFunctionSpec, OpenAiToolSpec};
 use crate::storage::db::Db;
@@ -45,7 +46,7 @@ pub(in crate::web::routes::command) use build::{At, Build, Holder};
 pub(super) use download::Downloader;
 pub(crate) use download::web_download_url_from_config;
 pub(super) use plan::{Grant, problems_json, visible_columns};
-pub(super) use spec::{Destination, Place, destination, parse_call, parse_work_inputs};
+pub(super) use spec::{Destination, InputSpec, Place, destination, parse_call, parse_work_inputs};
 pub(in crate::web::routes::command) use spec::{NoteSpec, Spec, SpecKind, TableSpec, note_spec};
 use write::{Failed, write};
 
@@ -88,7 +89,7 @@ pub(super) fn tool_spec(downloads: bool) -> OpenAiToolSpec {
               "properties": {
                 "at": {
                   "type": "object",
-                  "description": "Destination: into (with position, after or before), attachTo (with index) or below."
+                  "description": "Destination: into (with position, after or before), attachTo (with column for a row or index for other attachments) or below."
                 },
                 "items": { "type": "array", "minItems": 1, "items": { "type": "object" }, "description": "Item specs." }
               },
@@ -195,6 +196,9 @@ pub(super) fn preview(
       true => format!("new {}, attached to {destination}", created.item_type.as_str()),
       false => format!("new {} in {destination}", created.item_type.as_str()),
     };
+    if let Some(column) = &created.column {
+      line.push_str(&format!(", {column}"));
+    }
     if let Some(geometry) = &created.geometry {
       line.push_str(&format!(", {geometry}"));
     }
@@ -202,8 +206,21 @@ pub(super) fn preview(
     if let Some(source) = &created.source {
       line.push_str(&format!(", downloaded from {source}"));
     }
-    entries
-      .push(Entry { label: item.map_or_else(|| created.item_type.as_str().to_owned(), item_label), lines: vec![line] });
+    let mut lines = vec![line];
+    if let Some(item) = item {
+      if is_tabular(item)
+        && item.order_children_by.as_ref().is_some_and(|order| !order.is_empty())
+        && let Some(order) = children_order(item)
+      {
+        lines.push(order);
+      }
+      for input in item.work.iter().flat_map(|work| work.inputs.iter().flatten()) {
+        if let WorkInput::Column { table_id, index } = input {
+          lines.push(format!("Reads {}", column::input_label(db, &grant.access(), table_id, *index)));
+        }
+      }
+    }
+    entries.push(Entry { label: item.map_or_else(|| created.item_type.as_str().to_owned(), item_label), lines });
   }
   preview_json(&plan.summary, entries, &plan.warnings)
 }

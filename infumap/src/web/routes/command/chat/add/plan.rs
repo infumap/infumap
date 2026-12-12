@@ -29,9 +29,12 @@ use infusdk::util::geometry::{GRID_SIZE, Vector};
 use infusdk::util::uid::Uid;
 use serde_json::{Value, json};
 
+use super::super::column::{self, Column};
 use super::build::{At, Build, Holder, LINK_HEIGHT_BL, LINK_WIDTH_BL, TEXT_WIDTH_BL, WORK_WIDTH_BL, width_gr};
 use super::download::PDF_MIME_TYPE;
-use super::spec::{AddCall, Addition, Destination, Place, Problem, ProblemCode, Spec, SpecKind, TextSpec, WorkSpec};
+use super::spec::{
+  AddCall, Addition, Destination, InputSpec, Place, Problem, ProblemCode, Spec, SpecKind, TextSpec, WorkSpec,
+};
 use crate::ai::search_eligibility::is_in_trash;
 use crate::storage::db::Db;
 use crate::util::ordering::{compare_orderings, new_ordering, new_ordering_within};
@@ -44,7 +47,42 @@ pub use crate::web::routes::command::chat::grant::Grant;
 use crate::web::routes::command::chat::grant::ancestry;
 use crate::web::routes::command::chat::scope_name;
 use crate::web::routes::command::scope::{readable, resolve_content};
-use crate::web::routes::command::work_items::{validate_archetype, validate_placements};
+use crate::web::routes::command::work_items::{ACCESS_DENIED, validate_archetype, validate_placements};
+
+impl InputSpec {
+  /// Resolve headings only after checking access to the source, including the target of a link.
+  pub(in crate::web::routes::command::chat) fn resolve(&self, db: &Db, access: &Access) -> Result<WorkInput, String> {
+    let source = |id: &Uid| {
+      db.item
+        .get(id)
+        .ok()
+        .filter(|item| access.can_read(db, item))
+        .and_then(|item| access.content(db, item))
+        .ok_or_else(|| ACCESS_DENIED.to_owned())
+    };
+    Ok(match self {
+      Self::Attached => WorkInput::Attached,
+      Self::Parent => WorkInput::Parent,
+      Self::Cell(name) => WorkInput::Cell(name.clone()),
+      Self::Item(id) => WorkInput::Item(source(id)?.id.clone()),
+      Self::Children(id) => {
+        let item = source(id)?;
+        if !is_container_item_type(item.item_type) {
+          return Err(format!("{} is not a page, table or composite.", item_link(item)));
+        }
+        WorkInput::Children(item.id.clone())
+      }
+      Self::Column { table_id, column } => {
+        let table = source(table_id)?;
+        if !access.can_read_contents(db, table) {
+          return Err(ACCESS_DENIED.to_owned());
+        }
+        let index = column.in_table(table)?;
+        WorkInput::Column { table_id: table.id.clone(), index: index as i64 }
+      }
+    })
+  }
+}
 
 #[derive(Debug)]
 pub struct AddPlan {
@@ -83,6 +121,7 @@ pub struct Created {
   pub item_type: ItemType,
   /// What the item is in, or attached to.
   pub in_id: Uid,
+  pub column: Option<String>,
   /// "@x,y w×h", as reads give it, for an item on a spatial page.
   pub geometry: Option<String>,
   /// Where a downloaded item came from, after redirects if known.
@@ -301,7 +340,11 @@ impl<'a> Planner<'a, '_> {
         (container, Went::Into)
       }
       Destination::AttachTo { item, index } => {
-        self.attach_to(addition, item, *index);
+        self.attach_to(addition, item, *index, None);
+        (item, Went::Attached)
+      }
+      Destination::TableCell { item, column } => {
+        self.attach_to(addition, item, None, Some(column));
         (item, Went::Attached)
       }
       Destination::Below { item } => {
@@ -773,7 +816,7 @@ impl<'a> Planner<'a, '_> {
     }
   }
 
-  fn attach_to(&mut self, addition: &Addition, item_id: &Uid, index: Option<usize>) {
+  fn attach_to(&mut self, addition: &Addition, item_id: &Uid, index: Option<usize>, column: Option<&Column>) {
     let path = format!("{}.at.attachTo", addition.path);
     let Some((given, item)) = self.resolve(item_id, &path, true) else {
       return;
@@ -799,8 +842,24 @@ impl<'a> Planner<'a, '_> {
         .flatten()
         .filter(|parent| is_tabular(parent))
     });
+    let index_path = format!("{}.at.{}", addition.path, if column.is_some() { "column" } else { "index" });
+    let readable_table = table.filter(|t| self.access.can_read_contents(self.db, t));
+    let index = if let Some(column) = column {
+      if addition.items.len() != 1 {
+        self.invalid(&index_path, "A column selects one cell. Give one item per destination.");
+        return;
+      }
+      match column.attachment_slot(readable_table) {
+        Ok(slot) => Some(slot),
+        Err(message) => {
+          self.invalid(&index_path, message);
+          return;
+        }
+      }
+    } else {
+      index
+    };
     let mut slots = self.slots.remove(&item.id).unwrap_or_else(|| self.existing_slots(item));
-    let index_path = format!("{}.at.index", addition.path);
     // A row's slots are its columns, so a failed item leaves its column empty. Elsewhere attachments leave no gaps,
     // so the items after it take its place.
     let mut skipped = 0;
@@ -817,8 +876,7 @@ impl<'a> Planner<'a, '_> {
           self.invalid(
             &index_path,
             format!(
-              "{} is a row of {}, where a row's attachments are its cells, so \"index\" is required: the column's \
-               attachment number, from the Columns line of a read of the table.",
+              "{} is a row of {}. Give \"column\" with the heading or number from a table read.",
               item_link(item),
               item_link(table)
             ),
@@ -828,32 +886,22 @@ impl<'a> Planner<'a, '_> {
         (Some(table), Some(slot)) => {
           if slot >= visible_columns(table).saturating_sub(1) {
             self.warnings.push(format!(
-              "{}: {} shows {} columns, so attachment {slot} of a row is hidden.",
+              "{}: {} shows {} columns, so column {} is hidden.",
               spec.path,
               item_link(table),
-              visible_columns(table)
+              visible_columns(table),
+              slot + 1
             ));
           }
           match slots.get(slot) {
             Some(Slot { placeholder: Some(_), .. }) => self.fill(&mut slots, slot),
             Some(_) => {
-              let column = table
-                .table_columns
-                .iter()
-                .flatten()
-                .nth(slot + 1)
-                .map(|column| column.name.trim())
-                .filter(|name| !name.is_empty())
-                .map_or_else(|| format!("column {}", slot + 2), |name| format!("the {name} column"));
+              let label =
+                readable_table.map_or_else(|| format!("column {}", slot + 1), |table| column::label(table, slot + 1));
               self.problem(
                 ProblemCode::OccupiedCell,
                 &index_path,
-                format!(
-                  "Attachment {slot} of {} is {column} of {}, which isn't empty. A table cell can only be filled when \
-                   it is empty.",
-                  item_link(item),
-                  item_link(table)
-                ),
+                format!("{} already has a value in {label}. Only an empty cell can be filled.", item_link(item)),
               );
               continue;
             }
@@ -894,6 +942,7 @@ impl<'a> Planner<'a, '_> {
           ordering
         }
       };
+      let created = self.created.len();
       self.build(
         spec,
         At {
@@ -906,6 +955,9 @@ impl<'a> Planner<'a, '_> {
           pins: false,
         },
       );
+      if let (Some(table), Some(slot), Some(entry)) = (readable_table, slot, self.created.get_mut(created)) {
+        entry.column = Some(column::destination(table, slot + 1));
+      }
     }
     self.slots.insert(item.id.clone(), slots);
   }
@@ -990,19 +1042,8 @@ impl<'a> Planner<'a, '_> {
     let mut inputs = Vec::new();
     for (index, input) in work.inputs.iter().flatten().enumerate() {
       let path = format!("{}.inputs[{index}]", spec.path);
-      let container = |planner: &mut Self, id: &Uid, field: &str| -> Option<Uid> {
-        let path = format!("{path}.{field}");
-        let content = planner.work_source(id, &path)?;
-        if !is_container_item_type(content.item_type) {
-          planner.invalid(&path, format!("{} is not a page, table or composite.", item_link(content)));
-          return None;
-        }
-        Some(content.id.clone())
-      };
       let resolved = match input {
-        // A recipe's relative inputs describe the work items that use it, wherever they are, not the recipe itself.
-        WorkInput::Attached | WorkInput::Parent if work.recipe => Some(input.clone()),
-        WorkInput::Attached if relationship != &RelationshipToParent::Attachment => {
+        InputSpec::Attached if !work.recipe && relationship != &RelationshipToParent::Attachment => {
           self.invalid(
             &path,
             "{\"attached\": true} reads the item a work item is attached to, and this one isn't attached to one. \
@@ -1010,7 +1051,7 @@ impl<'a> Planner<'a, '_> {
           );
           None
         }
-        WorkInput::Parent if relationship != &RelationshipToParent::Child => {
+        InputSpec::Parent if !work.recipe && relationship != &RelationshipToParent::Child => {
           self.invalid(
             &path,
             "{\"parent\": true} reads the container a work item is in, and this one is attached to an item. \
@@ -1018,16 +1059,17 @@ impl<'a> Planner<'a, '_> {
           );
           None
         }
-        WorkInput::Attached | WorkInput::Parent | WorkInput::Cell(_) => Some(input.clone()),
-        WorkInput::Item(id) => {
-          self.work_source(id, &format!("{path}.item")).map(|content| WorkInput::Item(content.id.clone()))
-        }
-        WorkInput::Children(id) => container(self, id, "children").map(WorkInput::Children),
-        WorkInput::Column { table_id, index } => {
-          container(self, table_id, "column").map(|table_id| WorkInput::Column { table_id, index: *index })
-        }
-        // A call never gives one: only deleting a column makes it.
-        WorkInput::DeletedColumn { .. } => Some(input.clone()),
+        _ => match input.resolve(self.db, &self.access) {
+          Ok(input) => Some(input),
+          Err(message) => {
+            if message == ACCESS_DENIED {
+              self.problem(ProblemCode::OutsideScope, &path, message);
+            } else {
+              self.invalid(&path, message);
+            }
+            None
+          }
+        },
       };
       match resolved {
         Some(input) => inputs.push(input),
@@ -1178,6 +1220,7 @@ impl<'a> Build for Planner<'a, '_> {
       item_id: id,
       item_type: item.item_type,
       in_id: parent_id,
+      column: None,
       geometry: None,
       source,
       start,

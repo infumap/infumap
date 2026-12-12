@@ -14,7 +14,7 @@ infumap_update changes existing items: their fields, where they are, and whether
 
 Table columns:
 
-- "columns" replaces the columns of a table, or of a page with the table layout, as add gives them, with each existing column named by "from": its number now, counted from 0, the row item's column, so the column of attachment n is n + 1. A read with "fields": true gives the columns this way. {"from": 0} comes first: it can be renamed but not moved or left out. A column with "from" keeps its name, "w" and "align" unless given; a new column needs "name".
+- "columns" replaces the columns of a table, or of a page with the table layout, as add gives them, with each existing column named by "from": its current column number from the table read, starting at 0. A read with "fields": true gives the columns this way. {"from": 0} comes first: it can be renamed but not moved or left out. A column with "from" keeps its name, "w" and "align" unless given; a new column needs "name".
 - Cells move with their columns: every row's cells go where their column goes, a new column's cells are empty, and a column left out has its cells moved to the trash, each with its own undo, listed before the table's. A sort by a column follows it, or goes back to the first column if it is left out.
 - "headersOnly": true beside "columns" changes only the headings and moves no cells, for headings out of line with the cells under them.
 
@@ -24,7 +24,7 @@ makes column 2 the second column, renamed, adds an empty "Notes" column, and mov
 
 Moving and trashing:
 
-- "moveTo" moves an item, with what is in it, to a destination given as infumap_add's "at" is: {"into": container} with "position", "after" or "before" where the container is in manual order; {"attachTo": item} with "index"; or {"below": item}. The same rules apply: moving onto a spatial page needs "x" and "y" in "set", onto a calendar page "date". The item keeps its width, and leaving its container unpins it.
+- "moveTo" moves an item, with what is in it, to a destination given as infumap_add's "at" is: {"into": container} with "position", "after" or "before" where the container is in manual order; {"attachTo": row, "column": "Rating"} for an empty table cell, or {"attachTo": item} with optional "index" elsewhere; or {"below": item}. The same rules apply: moving onto a spatial page needs "x" and "y" in "set", onto a calendar page "date". The item keeps its width, and leaving its container unpins it.
 - An attachment taken out of its item leaves an empty slot, unless it was the last. A composite left with one item is replaced by it, and one left empty is deleted. Items in a group stay grouped only if the whole group moves to the same page in one call.
 - "trash": true moves an item, with what is in it, to the trash, and a change with it has nothing else. The home, trash and dock pages, and the Queries page and everything in it, can't be moved or trashed.
 - An item in the trash can't be changed, but a change with only "moveTo" restores it to where that says: that is what a trash's undo does.

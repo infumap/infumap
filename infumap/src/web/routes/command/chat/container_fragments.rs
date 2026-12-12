@@ -1116,20 +1116,17 @@ pub(super) fn is_tabular(container: &Item) -> bool {
     || (container.item_type == ItemType::Page && container.arrange_algorithm == Some(ArrangeAlgorithm::Table))
 }
 
-fn column_names(container: &Item) -> Vec<String> {
-  container.table_columns.iter().flatten().map(|column| single_line(&column.name)).collect()
-}
-
-/// The column names with where each column's cells are: the first column is each row's own item, and column n after
-/// it the row item's attachment n − 1. Given only on the Columns line of a table read on its own, where rows can be
-/// written to: the model is to use these numbers rather than count columns, which it gets wrong by one.
+/// Model-facing column addresses use the stored heading verbatim (JSON-escaped). Collapsing
+/// whitespace here could make a copied heading refer to a different column.
 fn column_slots(container: &Item) -> Vec<String> {
-  column_names(container)
-    .into_iter()
+  container
+    .table_columns
+    .iter()
+    .flatten()
     .enumerate()
-    .map(|(index, name)| {
-      let slot = if index == 0 { "row item".to_owned() } else { format!("attachment {}", index - 1) };
-      if name.is_empty() { format!("({slot})") } else { format!("{name} ({slot})") }
+    .map(|(index, column)| {
+      let role = if index == 0 { " (row item)" } else { "" };
+      format!("{}{role}", super::column::address(index, &column.name))
     })
     .collect()
 }
@@ -1186,11 +1183,7 @@ pub(super) fn children_order(container: &Item) -> Option<String> {
   Some(match order.key {
     SortKey::Type => format!("sorted by type{}", if order.descending { ", descending" } else { "" }),
     SortKey::Value if is_tabular(container) => {
-      let column = column_names(container)
-        .get(order.col)
-        .filter(|name| !name.is_empty())
-        .cloned()
-        .unwrap_or_else(|| format!("column {}", order.col + 1));
+      let column = super::column::label(container, order.col);
       format!("sorted by {column}, {}", if order.descending { "descending" } else { "ascending" })
     }
     SortKey::Value => format!("sorted by title {}", if order.descending { "Z→A" } else { "A→Z" }),
@@ -2620,7 +2613,11 @@ impl<'a, 'b> Renderer<'a, 'b> {
         self.container_item_ids.insert(content.id.clone());
         pieces.text(&format!("{} ({}", item_link(content), content.item_type.as_str()));
         pieces.fragment_count(&content.id);
-        let columns = if content.item_type == ItemType::Table { column_names(content) } else { Vec::new() };
+        let columns = if is_tabular(content) && self.access.can_read_contents(self.db, content) {
+          column_slots(content)
+        } else {
+          Vec::new()
+        };
         if !columns.is_empty() {
           pieces.text(&format!("; columns: {}", columns.join(" | ")));
         }
@@ -2637,7 +2634,7 @@ impl<'a, 'b> Renderer<'a, 'b> {
       ItemType::Table => {
         let count = self.readable_child_count(content)?;
         pieces.text(&format!("{} (table, {count} row{}", item_link(content), if count == 1 { "" } else { "s" }));
-        let columns = column_names(content);
+        let columns = column_slots(content);
         if !columns.is_empty() {
           pieces.text(&format!("; columns: {}", columns.join(" | ")));
         }

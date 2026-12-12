@@ -85,6 +85,7 @@ pub struct Changed {
   pub geometry: Option<String>,
   /// Where a moved item is now: what it is in or attached to.
   pub moved_to: Option<Uid>,
+  pub column: Option<String>,
   pub trashed: bool,
 }
 
@@ -489,6 +490,7 @@ impl<'a> Planner<'a, '_> {
           undo: None,
           geometry: None,
           moved_to: Some(info.into.clone()),
+          column: None,
           trashed: false,
         });
         return;
@@ -671,6 +673,7 @@ impl<'a> Planner<'a, '_> {
       undo: Some(undo.json(&old.id)),
       geometry: None,
       moved_to,
+      column: moved.and_then(|info| info.column),
       trashed,
     });
     self.put(item);

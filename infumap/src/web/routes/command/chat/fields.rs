@@ -33,6 +33,7 @@ use infusdk::util::uid::Uid;
 use serde_json::{Map, Value};
 use time::{Date, Month};
 
+use super::column::Column;
 use super::item_id_argument;
 
 /// The largest size, in blocks, a write may give.
@@ -192,7 +193,7 @@ impl Sort {
     }
   }
 
-  /// As a call gives it: a column by its number from 1.
+  /// As a call gives it: a column by its number from 0.
   pub fn to_json(self) -> Value {
     match self {
       Sort::Manual => Value::from("manual"),
@@ -200,7 +201,7 @@ impl Sort {
       Sort::Title { descending: true } => Value::from("title_desc"),
       Sort::Type => Value::from("type"),
       Sort::Column { index, descending } => {
-        let mut sort = serde_json::json!({ "column": index + 1 });
+        let mut sort = serde_json::json!({ "column": index });
         if descending {
           sort["descending"] = Value::Bool(true);
         }
@@ -301,7 +302,7 @@ pub fn columns(fields: &mut Fields, required: bool, reader: &mut dyn Report) -> 
   complete.then_some(columns)
 }
 
-/// The sort control's choices. A column is named, or numbered from 1 as reads number unnamed columns.
+/// The sort control's choices. A column is named or numbered from 0, just as in a read.
 pub fn sort(fields: &mut Fields, columns: &[ColumnSpec], reader: &mut dyn Report) -> Option<Sort> {
   let path = fields.path("sort");
   let value = fields.value("sort")?;
@@ -327,38 +328,14 @@ pub fn sort(fields: &mut Fields, columns: &[ColumnSpec], reader: &mut dyn Report
         reader.problem(&path, "Only a table, or a page with the table layout, sorts by a column.");
         return None;
       }
-      let index = match column {
-        Some(Value::String(name)) => columns
-          .iter()
-          .position(|column| column.name == *name)
-          .or_else(|| columns.iter().position(|column| column.name.eq_ignore_ascii_case(name))),
-        Some(Value::Number(number)) => {
-          number.as_u64().filter(|number| (1..=columns.len() as u64).contains(number)).map(|number| number as usize - 1)
-        }
-        _ => {
-          reader.problem(&format!("{path}.column"), "\"column\" is a column's name, or its number counted from 1.");
-          return None;
-        }
-      };
-      match index {
-        Some(index) => Some(Sort::Column { index, descending }),
-        None => {
-          reader.problem(
-            &format!("{path}.column"),
-            format!(
-              "There is no such column. The columns are {}.",
-              columns
-                .iter()
-                .enumerate()
-                .map(|(index, column)| if column.name.is_empty() {
-                  format!("{}", index + 1)
-                } else {
-                  format!("\"{}\"", column.name)
-                })
-                .collect::<Vec<_>>()
-                .join(", ")
-            ),
-          );
+      let result = column
+        .ok_or_else(|| "Give the column to sort by.".to_owned())
+        .and_then(Column::parse)
+        .and_then(|column| column.resolve(columns.iter().map(|c| c.name.as_str())));
+      match result {
+        Ok(index) => Some(Sort::Column { index, descending }),
+        Err(message) => {
+          reader.problem(&format!("{path}.column"), message);
           None
         }
       }

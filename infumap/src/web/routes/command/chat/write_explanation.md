@@ -16,7 +16,7 @@ Everything is an item, and an item is in one place. Pages, tables and composites
 - work item: an instruction a model runs on the items it names, outside this chat, giving one answer shown in its place. See Work items below.
 - text item: a file of Markdown or plain text. Where it sits, it shows as a small box with its title; the user opens it to read its text. Use one for a long piece of writing read as a whole, or wanted as a file: a draft, a report, a transcript. Its text is fixed once it is made, so for text the user will rework, or that belongs among other items, use notes, on a document page if it is linear.
 
-An attachment is an item fixed to another item and shown with it, as a small square in a row along the item's top edge, starting from its right corner: a rating on a page, a summary note on a PDF. Notes, pages, tables, files, images and text items can have attachments; composites, ratings, links, dividers and work items can't. Attachments are in order, numbered from 0. In a table, a row's attachments are its other columns.
+An attachment is an item fixed to another item and shown with it, as a small square in a row along the item's top edge, starting from its right corner: a rating on a page, a summary note on a PDF. Notes, pages, tables, files, images and text items can have attachments; composites, ratings, links, dividers and work items can't. A table shows a row's attachments in its other columns.
 
 ### Item fields
 
@@ -32,7 +32,7 @@ Every item has "type". The other fields, with ? for optional:
 - work item: "instruction", and the rest in Work items below.
 - text item: "title": its file name, ending in .md for Markdown or .txt for plain text; "text": all of its text, up to 256 KiB, any Markdown in a .md file. A call can add at most 2 MiB of text.
 
-Notes, pages, tables and text items also take "attachments"?: a list of items. "sort" is "manual", "title", "title_desc" or "type", or, for a table, {"column": a column's name or its number from 1, "descending"?: true}. Items also take "x", "y" and "w" on a spatial page, and "date" and "endDate" on a calendar page, as Where items go says.
+Notes, pages, tables and text items also take "attachments"?: a list of items. "sort" is "manual", "title", "title_desc" or "type", or, for a table, {"column": a unique heading or a column number from 0, "descending"?: true}. Items also take "x", "y" and "w" on a spatial page, and "date" and "endDate" on a calendar page, as Where items go says.
 
 Items also take the options their toolbar sets, all optional. Leave them out unless asked for, or the user's items around the destination use them:
 
@@ -60,16 +60,17 @@ Prefer the layouts the user already uses around the destination. Use document fo
 
 ### Tables
 
-A table's rows are its items: a row is one item, and the table shows it across the columns.
+A table displays each child as a row. Column 0 is the row item itself. Subsequent columns show its attachments in order. A page with the table layout works the same way.
 
-- The first column is the row item itself.
-- The other columns are the row item's attachments, in order: attachment 0 is the second column, attachment 1 the third, and so on. null in attachments leaves that cell empty.
-- A read gives each column's slot, for example:
-  Columns: Inn (row item) | Rating (attachment 0) | Website (attachment 1)
-  Use the attachment numbers it gives; don't count columns yourself.
+A read of the table by its link gives a line like this.
+
+    Columns: 0 "Inn" (row item) | 1 "Rating" | 2 "Website"
+
+Use the same "column" for adding, moving, sorting, applying a recipe or reading a whole column. Copy a unique heading, e.g. "column": "Website". For a blank or repeated heading, copy its number, e.g. "column": 2. A quoted number is a heading. Column 0 can be read or sorted, but only columns 1 onwards can be filled.
+
 - If a new row has anything beyond its first column, its first column must be a note, page, table or text item: of the items you can create, only those can have attachments. For an empty first column, use a note with empty text.
 - A cell holds one item: usually a note, but a rating, a link or a page works too, and a page in a cell can hold anything.
 
-To create a table with rows, give the table its rows as items, each with its attachments. To add a row to an existing table, add an item into the table. To fill an empty cell of an existing row, attach to the row's item at the column's attachment number: {"attachTo": "infumap://<row item>", "index": 1}. A cell that isn't empty can't be filled, and in a table row "index" is required.
+To create a table with rows, give the table its rows as items, each with its attachments. A null in "attachments" leaves that cell empty. To add a row, add an item into the table.
 
-A page with the table layout works the same way: its items are the rows.
+To fill an empty cell on an existing row, give one item at {"attachTo": "infumap://<row item>", "column": "Website"}. To change an occupied cell, read with "blockLinks": true and use its item's link.

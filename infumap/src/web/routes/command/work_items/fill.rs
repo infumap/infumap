@@ -481,7 +481,7 @@ fn resolve_fill<'a>(db: &'a Db, user_id: &Uid, source_id: &Uid) -> InfuResult<(M
 pub(in crate::web::routes::command) struct Preview {
   /// The table, for a column; the container; None for items picked one by one.
   pub container_id: Option<Uid>,
-  /// For a column: its name, or its number counted as a column input counts when unnamed.
+  /// Resolved column including its number for the chat preview.
   pub column: Option<String>,
   pub added: usize,
   pub unwritable: usize,
@@ -492,14 +492,7 @@ fn preview(db: &Db, actor: &PlacementAccess, making: &Making, target: &Target) -
   let plan = plan(db, actor, making, target)?;
   let (container_id, column) = match target {
     Target::Column { table, slot, .. } => {
-      let name = table
-        .table_columns
-        .as_ref()
-        .and_then(|columns| columns.get(slot + 1))
-        .map(|column| column.name.trim().to_owned())
-        .filter(|name| !name.is_empty())
-        .unwrap_or_else(|| format!("{}", slot + 1));
-      (Some(table.id.clone()), Some(name))
+      (Some(table.id.clone()), Some(super::super::chat::column::label(table, slot + 1)))
     }
     Target::Container(container) => (Some(container.id.clone()), None),
     Target::Items(_) => (None, None),

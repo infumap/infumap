@@ -30,7 +30,8 @@ use super::super::container_fragments::{item_label, item_link};
 use super::super::grant::{Grant, ancestry};
 use super::super::preview::{Entry, labels, preview_json};
 use super::super::update::{self, UpdatePlan};
-use super::{find, find_work_item, named, pending, plural};
+use super::super::{add::InputSpec, column};
+use super::{find_work_item, named, pending, plural};
 use crate::storage::db::Db;
 use crate::web::routes::command::flush_container_sync_changes;
 use crate::web::routes::command::item_ops::{UpdateFollowUp, write_item_update};
@@ -53,7 +54,7 @@ impl Edit {
     )
   }
 
-  pub(super) fn preview(&self) -> Value {
+  pub(super) fn preview(&self, db: &Db, grant: &Grant) -> Value {
     let old = self.old.work.as_ref().unwrap();
     let new = self.new.work.as_ref().unwrap();
     let mut lines = Vec::new();
@@ -61,7 +62,15 @@ impl Edit {
       lines.push(format!("Instruction: {}", new.instruction.as_deref().unwrap_or_default()));
     }
     if old.inputs != new.inputs {
-      let inputs = new.inputs.iter().flatten().map(|input| input.to_json().to_string()).collect::<Vec<_>>();
+      let inputs = new
+        .inputs
+        .iter()
+        .flatten()
+        .map(|input| match input {
+          WorkInput::Column { table_id, index } => column::input_label(db, &grant.access(), table_id, *index),
+          _ => input.to_json().to_string(),
+        })
+        .collect::<Vec<_>>();
       lines.push(format!("Inputs: [{}]", inputs.join(", ")));
     }
     let summary = format!("Edit {}. The change affects {}.", item_link(&self.old), plural(self.affected, "work item"));
@@ -83,7 +92,7 @@ pub(super) fn edit(
   grant: &Grant,
   id: &Uid,
   instruction: Option<String>,
-  inputs: Option<Vec<WorkInput>>,
+  inputs: Option<Vec<InputSpec>>,
 ) -> Result<Edit, String> {
   let old = find_work_item(db, grant, id)?;
   if !is_recipe(old) {
@@ -101,16 +110,14 @@ pub(super) fn edit(
   if let Some(instruction) = instruction {
     work.instruction = Some(instruction);
   }
-  if let Some(mut inputs) = inputs {
-    for input in inputs.iter_mut() {
-      match input {
-        WorkInput::Item(id) | WorkInput::Children(id) | WorkInput::Column { table_id: id, .. } => {
-          *id = find(db, grant, id)?.id.clone();
-        }
-        _ => {}
-      }
-    }
-    work.inputs = Some(inputs);
+  if let Some(inputs) = inputs {
+    work.inputs = Some(
+      inputs
+        .iter()
+        .enumerate()
+        .map(|(i, input)| input.resolve(db, &grant.access()).map_err(|message| format!("inputs[{i}]: {message}")))
+        .collect::<Result<_, _>>()?,
+    );
   }
 
   let previous = old.work.as_ref().unwrap();

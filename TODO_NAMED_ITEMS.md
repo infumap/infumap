@@ -1,6 +1,7 @@
 # Named attachments and records
 
-Design and implementation plan, revised 2026-12-12. No implementation yet.
+Design and implementation plan, revised 2026-12-12. Step 1 is implemented. Attachment storage is
+still positional.
 
 **Build named attachments first.** Keep the current item, child and attachment relationships. A cell is
 a place in a table where an item appears. It needs no stored identity of its own. Defer records and
@@ -221,14 +222,15 @@ Each step has an observable outcome. Keep creation of persistent named data disa
 until every reader and writer that can touch it is ready. Steps 1–3 can be designed independently of
 the two rollout decisions. Resolve each decision before implementing the affected behaviour.
 
-1. **Make today's table addresses unambiguous.** Centralize column lookup for chat add, move, apply,
-   sort and work inputs. Accept unique headings for table destinations and whole-column reads, give
-   explicit fallback addresses for unnamed columns, and reject ambiguous names. Show the resolved
-   destination in previews. Start with [chat work](infumap/src/web/routes/command/chat/work.rs),
-   [add planning](infumap/src/web/routes/command/chat/add/plan.rs) and
-   [fragments](infumap/src/web/routes/command/chat/container_fragments.rs).
-   **Outcome** — A model can copy a heading from a table read to fill or read a column without
-   subtracting one. This improvement can ship separately.
+1. **Make today's table addresses unambiguous.** Implemented 2026-12-12. Chat add, move, apply,
+   sort and whole-column work inputs share [column lookup](infumap/src/web/routes/command/chat/column.rs).
+   Copy a unique heading from a table read or use its zero-based column number. For example,
+   `{"attachTo":"infumap://<row>","column":"Summary"}` fills one empty cell and
+   `{"table":"infumap://<table>","column":"Summary"}` reads that column. Previews identify the
+   resolved column. Whole-column inputs still store the number and follow the existing remapping rules.
+   **Compatibility** — Numeric chat sorts now count from 0. Older chat prompts and undo instructions
+   may still count from 1. Stored sorts are unchanged. Earlier attachment indices and whole-column
+   calls with `column` as a link and `index` as a number remain accepted.
 2. **Define the row mapping once.** Specify cases with named and positional columns, gaps, hidden
    columns, leftovers, links and collisions. Implement one resolver in Rust and one in TypeScript
    using the same examples. Return the attachment ID or empty destination for each column, plus

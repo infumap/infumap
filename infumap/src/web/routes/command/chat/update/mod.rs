@@ -33,7 +33,7 @@ use infusdk::util::uid::Uid;
 use serde_json::{Value, json};
 
 use super::add::{problems_json, write_activity};
-use super::container_fragments::item_label;
+use super::container_fragments::{children_order, is_tabular, item_label};
 use super::grant::Grant;
 use super::preview::{Entry, preview_json, problems_preview, value};
 use super::{OpenAiToolFunctionSpec, OpenAiToolSpec};
@@ -85,7 +85,7 @@ pub(super) fn tool_spec() -> OpenAiToolSpec {
                 "clear": { "type": "array", "items": { "type": "string" }, "description": "Optional fields to remove." },
                 "moveTo": {
                   "type": "object",
-                  "description": "Where to move the item, as infumap_add's \"at\": into, attachTo or below."
+                  "description": "Where to move the item, as infumap_add's \"at\": into, attachTo (with column for a table row) or below."
                 },
                 "trash": { "type": "boolean", "description": "true to move the item to the trash." },
                 "convertTo": {
@@ -173,6 +173,9 @@ pub(super) fn preview(
         } else if old.ordering != item.ordering {
           lines.push(format!("moved to another place in {}", place(item.parent_id.as_ref())));
         }
+        if let Some(column) = &changed.column {
+          lines.push(format!("Destination: {column}"));
+        }
         let (was, now) = (fields(old), fields(item));
         let names = was.keys().chain(now.keys().filter(|name| !was.contains_key(*name))).collect::<Vec<_>>();
         for name in names {
@@ -181,7 +184,14 @@ pub(super) fn preview(
           if replaced || (converted && !both) || was.get(name) == now.get(name) {
             continue;
           }
-          lines.push(format!("{name}: {} → {}", value(was.get(name)), value(now.get(name))));
+          if name == "sort"
+            && is_tabular(item)
+            && let Some(order) = children_order(item)
+          {
+            lines.push(format!("sort: {} → {order}", children_order(old).unwrap_or_default()));
+          } else {
+            lines.push(format!("{name}: {} → {}", value(was.get(name)), value(now.get(name))));
+          }
         }
         if lines.is_empty() {
           lines.push("nothing that shows changes".to_owned());

@@ -30,10 +30,12 @@ use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 use infusdk::item::work::{WorkInput, WorkStatus};
-use infusdk::item::{ArrangeAlgorithm, Item, ItemType, RelationshipToParent, is_container_item_type};
+use infusdk::item::{Item, ItemType, RelationshipToParent, is_container_item_type};
 use infusdk::util::uid::Uid;
 use serde_json::{Value, json};
 
+use super::add::InputSpec;
+use super::column::{self, Column};
 use super::container_fragments::{Access, item_label, item_link, work_state};
 use super::grant::Grant;
 use super::preview::{Entry, labels, preview_json};
@@ -73,12 +75,11 @@ pub(super) fn tool_spec() -> OpenAiToolSpec {
           "instruction": { "type": "string", "description": "For edit: the new instruction." },
           "inputs": { "type": "array", "items": { "type": "object" },
             "description": "For edit: replacement inputs, as for infumap_add. A table cell can read its row \
-              with {\"attached\":true} and another cell with {\"cell\":\"column name\"}." },
+              with {\"attached\":true} and another cell with {\"cell\":\"heading\"}. Use {\"table\":link,\"column\":\"heading\"} for all rows." },
           "table": { "type": "string", "description": "For apply: the table whose column gets the work items." },
           "column": {
             "type": ["integer", "string"],
-            "description": "For apply, with \"table\": the column, by name or number (the row items are 0, the \
-              first attachment column 1)."
+            "description": "For apply, use a unique heading or copy a column number from the table read. Column 0 is the row itself and cannot be filled."
           },
           "rows": {
             "type": "array",
@@ -131,13 +132,6 @@ enum Target {
   Container(Uid),
 }
 
-/// A table's column as a call names it.
-#[derive(Debug, PartialEq)]
-enum Column {
-  Number(usize),
-  Name(String),
-}
-
 /// Where a recipe is applied, as a call names it.
 #[derive(Debug, PartialEq)]
 enum Place {
@@ -150,7 +144,7 @@ enum Place {
 enum Call {
   Apply { recipe: Uid, place: Place, run: bool },
   Fill { item: Uid, run: bool },
-  Edit { recipe: Uid, instruction: Option<String>, inputs: Option<Vec<WorkInput>> },
+  Edit { recipe: Uid, instruction: Option<String>, inputs: Option<Vec<InputSpec>> },
   Remove { items: Vec<Uid> },
   Run { target: Target, which: Option<Which> },
   Detach { target: Target },
@@ -264,11 +258,7 @@ fn parse(arguments: &Value) -> Result<Call, String> {
     },
     "apply" => {
       let recipe = one("recipe")?.ok_or("Apply needs \"recipe\": the recipe's link.")?;
-      let column = match fields.get("column") {
-        None => None,
-        Some(Value::String(name)) if !name.trim().is_empty() => Some(Column::Name(name.trim().to_owned())),
-        Some(value) => Some(Column::Number(value.as_u64().ok_or("\"column\" is a column's name or number.")? as usize)),
-      };
+      let column = fields.get("column").map(Column::parse).transpose()?;
       let place = match (one("table")?, column, many("rows")?, one("container")?, many("items")?) {
         (Some(table), Some(column), rows, None, None) => Place::Column { table, column, rows },
         (Some(_), None, _, None, None) => return Err("With \"table\", name the \"column\" too.".to_owned()),
@@ -616,7 +606,7 @@ fn run_preview(
         WorkInput::Cell(name) => format!("cell “{name}” in the same row"),
         WorkInput::Item(id) => label(id),
         WorkInput::Children(id) => format!("children and attachments of {}", label(id)),
-        WorkInput::Column { table_id, index } => format!("column {index} of {}", label(table_id)),
+        WorkInput::Column { table_id, index } => column::input_label(db, &access, table_id, *index),
         WorkInput::DeletedColumn { .. } => "deleted column".to_owned(),
       })
       .collect::<Vec<_>>();
@@ -690,7 +680,7 @@ pub(super) fn preview<'a>(
   match parse(arguments) {
     Err(message) => refused(message),
     Ok(Call::Edit { recipe, instruction, inputs }) => match repair::edit(db, &grant, &recipe, instruction, inputs) {
-      Ok(edit) => edit.preview(),
+      Ok(edit) => edit.preview(db, &grant),
       Err(message) => refused(message),
     },
     Ok(Call::Remove { items }) => match repair::remove(db, &grant, &context.created_work(), &items) {
@@ -785,28 +775,9 @@ fn plan_apply<'a>(db: &'a Db, grant: &Grant, recipe: &Uid, place: &Place) -> Res
   };
   let (to, items) = match place {
     Place::Column { table, column, rows } => {
-      let table = find(db, grant, table)?;
-      let tabular = table.item_type == ItemType::Table
-        || (table.item_type == ItemType::Page && table.arrange_algorithm == Some(ArrangeAlgorithm::Table));
-      if !tabular {
-        return Err(format!("{} is not a table.", item_link(table)));
-      }
+      let table = find_container(db, grant, table)?;
       writable(table)?;
-      let names = table.table_columns.iter().flatten().map(|column| column.name.trim()).collect::<Vec<_>>();
-      let column = match column {
-        Column::Number(number) => *number,
-        Column::Name(name) => names
-          .iter()
-          .position(|candidate| candidate == name)
-          .or_else(|| names.iter().position(|candidate| candidate.eq_ignore_ascii_case(name)))
-          .ok_or_else(|| {
-            format!(
-              "{} has no column \"{name}\". Its columns are {}.",
-              item_link(table),
-              names.iter().enumerate().map(|(i, name)| format!("{i} \"{name}\"")).collect::<Vec<_>>().join(", ")
-            )
-          })?,
-      };
+      let column = column.in_table(table)?;
       let rows = match rows {
         None => None,
         Some(rows) => {
@@ -859,7 +830,7 @@ fn plan_fill<'a>(db: &'a Db, grant: &Grant, item: &Uid) -> Result<Planned<'a>, S
 fn made_place(db: &Db, planned: &Planned) -> String {
   let into = planned.preview.container_id.as_ref().and_then(|id| db.item.get(id).ok()).map(item_link);
   match (&planned.preview.column, into) {
-    (Some(column), Some(into)) => format!("column \"{column}\" of {into}"),
+    (Some(column), Some(into)) => format!("{column} of {into}"),
     (None, Some(into)) => format!("the items of {into}"),
     _ => plural(planned.items, "item"),
   }
