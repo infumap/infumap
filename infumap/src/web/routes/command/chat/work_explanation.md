@@ -24,7 +24,7 @@ Add a work item with infumap_add, type "work":
 
 A work item doesn't run when it is made. Its model is the archetype's, or the user's default. Its answer is an item inside it, which only a run changes: nothing in an answer can be changed, moved, added to or linked to, though a link may show the whole answer.
 
-#### Applying, filling, running and status
+#### Applying, filling, running, detaching and status
 
 infumap_work:
 
@@ -36,9 +36,12 @@ infumap_work:
 - {"action": "fill", "item": link}: copies of a work item, with its recipe and what it sets itself, in the empty places beside it: one in a table cell fills its column; one attached to an item on a page fills every item on that page. It needs a work item still there: once a column holds only answers, apply the recipe instead.
 - With apply and fill, "run": true runs the work items made, once made. Without it they are made and not run.
 - {"action": "run", "item" or "items" or "container"}: queues work items to run. A recipe as "item" means the work items using it, wherever they are. With "container" or a recipe, "which" picks among them: "unrun" (the default), "stale" (out of date: their recipe or inputs changed since they ran), "failed" or "all". It returns at once, with the number queued; the answers come later.
+- {"action": "detach", "item" or "items" or "container"}: replaces each work item with its answer, in the same place and under the same link: the answer becomes an ordinary item that can be read, changed, moved and trashed, and the work item, with its recipe, is gone. A recipe as "item" means the work items using it; the recipe itself stays. Those with no answer yet, or queued or running, are left, and the result says why. It reads no answers, so there's no need to read them first. It can't be undone.
 - {"action": "status", "item" or "items" or "container"}: how they stand: not run, queued, running, done, failed with why, or out of date. A recipe as "item" means the work items using it.
 
 The usual way: add a recipe, with {"attached": true} among its inputs, attached to the table or page; apply it to one row ("rows") or one item ("items") with "run": true; read that answer; adjust the recipe if the answer isn't what the user wants, and run that one again; then apply it to the column or container with "run": true. To combine the answers, add a work item that reads the column or the container's children, and run it once the others are done: a work item reading another waits for it to finish.
+
+Detach is the usual end, once the user is happy with the answers and wants to edit them or keep them as they are: an answer can't be changed while it is a work item's. Detach when the user asks for it, or asks for something that needs it (changing an answer, say), not as a step of its own.
 
 To ask the same of new rows or items later, apply the recipe again: only the empty places get work items. Look for it first among the table's or page's attachments (a listing names its recipes), or use one the user names. If none can be found, don't make one up from the answers and apply it: an instruction inferred from answers is a different instruction. Propose the recipe you would make, say it was rebuilt from the answers, and wait for the user to confirm it.
 

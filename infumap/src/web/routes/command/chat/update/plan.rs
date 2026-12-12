@@ -385,6 +385,23 @@ impl<'a> Planner<'a, '_> {
       self.problem(ProblemCode::Protected, path, "The dock can't be changed.");
       return None;
     }
+    // Not even moved or trashed. Where a work item is decides what it reads (the item it's attached to, the cells of
+    // its row), so a move would silently change its next answer; trashing a recipe leaves the work items using it
+    // broken, where the UI first offers to detach them; and its fields follow rules (recipes, archetypes, read-only
+    // answers) that infumap_update doesn't check. What a chat needs to do to one is infumap_work's.
+    if item.item_type == ItemType::Work {
+      self.problem(
+        ProblemCode::Protected,
+        path,
+        format!(
+          "{} is a work item, which infumap_update can't change, move or trash. Use infumap_work: \"run\" for a new \
+           answer, or \"detach\" to replace it with its answer, an ordinary item that can then be changed, moved or \
+           trashed. Anything else about a work item is for the user to change.",
+          item_link(item)
+        ),
+      );
+      return None;
+    }
     if !changeable(item.item_type) {
       self.problem(ProblemCode::Protected, path, format!("{} can't be changed.", capitalized(article(item.item_type))));
       return None;

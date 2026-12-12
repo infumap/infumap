@@ -66,8 +66,13 @@ impl Grant<'_> {
   /// Why the chat may see `item` but not write to it, for a problem's message. `done` is what writing would do: "added
   /// to", "changed".
   pub fn unwritable_message(&self, db: &Db, item: &Item, done: &str) -> String {
-    if let Some(refusal) = super::super::work_items::answer_refusal(db, item) {
-      return refusal;
+    // Not the UI's wording, which points at its Detach: what the chat can do instead is a call, on the work item.
+    if let Some(work_item) = super::super::work_items::answer_holder(db, item) {
+      return format!(
+        "This is in the answer of the work item {}, which only a run changes. To change it, first replace the work \
+         item with its answer, with infumap_work \"detach\"; for a new answer, run it again with infumap_work \"run\".",
+        item_link(work_item)
+      );
     }
     let page = reach(db, item).last().map_or_else(|| item_link(item), |page| item_link(page));
     let inside = if ancestry(db, item).iter().any(|ancestor| self.granted.contains(&ancestor.id)) {

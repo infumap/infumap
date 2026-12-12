@@ -1,6 +1,6 @@
 ## Writing to Infumap
 
-You can add items to the user's Infumap workspace with infumap_add, and change the fields of existing items with infumap_update: titles, text, styles, places, sizes and the rest. You can't yet move or trash items, so place new ones carefully: a misplaced item stays where it is until the user moves it.
+You can add items to the user's Infumap workspace with infumap_add, and change existing items with infumap_update: their fields (titles, text, styles, places, sizes and the rest), where they are, and whether they are in the trash. Place new items where they belong from the start, rather than moving them afterwards.
 
 ### How Infumap is organized
 

@@ -1394,14 +1394,18 @@ function applyContainerSyncDelta(update: SyncContainerUpdate): boolean {
  * A work item is focused and selected through its answer's id, which a re-run keeps unless the answer's type changed
  * (or it became not relevant). Then the focus and selection move onto the new answer (or the bare work item), so the
  * work item stays focused and selected. Nothing inside an answer can be focused or selected (see answerHitAsAWhole), so
- * a re-run that replaces what's in one leaves nothing to move. An open popup of the answer is closed by the repair
- * below, since it was of the answer, not the work item.
+ * a re-run that replaces what's in one leaves nothing to move. A work item replaced by its answer (Detach) moves them
+ * onto the replacement, which has the work item's id. An open popup of the answer is closed by the repair below, since
+ * it was of the answer, not the work item.
  */
 function moveOntoReplacedAnswers(store: StoreContextModel, replaced: Array<ReplacedAnswer>): void {
   if (replaced.length == 0) { return; }
   const moved = (veid: Veid): Veid => {
-    const r = replaced.find(r => r.oldAnswerId == veid.itemId && r.workId == veid.linkIdMaybe);
+    // A detached work item's answer may be shown through a link ({answer, link}): the replacement is then {work item,
+    // link}.
+    const r = replaced.find(r => r.oldAnswerId == veid.itemId && (r.workId == veid.linkIdMaybe || r.detached));
     if (r == null) { return veid; }
+    if (r.detached) { return { itemId: r.workId, linkIdMaybe: veid.linkIdMaybe == r.workId ? null : veid.linkIdMaybe }; }
     return r.newAnswerId == null ? { itemId: r.workId, linkIdMaybe: null } : { itemId: r.newAnswerId, linkIdMaybe: r.workId };
   };
   const focusPath = store.history.getFocusPathMaybe();

@@ -14,11 +14,12 @@
 // You should have received a copy of the GNU Affero General Public License
 // along with this program.  If not, see <https://www.gnu.org/licenses/>.
 
-//! The `infumap_work` chat tool: a model applies a recipe, fills like a work item, runs work items, and asks how they
-//! stand. Work items and recipes are made with `infumap_add`, and their answers read with the read tools.
+//! The `infumap_work` chat tool: a model applies a recipe, fills like a work item, runs work items, replaces them with
+//! their answers (detach), and asks how they stand. Work items and recipes are made with `infumap_add`, and their answers read with the read tools.
 //!
-//! Apply, fill and run are writes, under the same grant as `infumap_add` and `infumap_update`: apply and fill add work
-//! items to places the chat may change, and a run writes the answers of work items on one. Making work items and
+//! Apply, fill, run and detach are writes, under the same grant as `infumap_add` and `infumap_update`: apply and fill
+//! add work items to places the chat may change, a run writes the answers of work items on one, and detach replaces
+//! work items there with their answers. Making work items and
 //! running them are separate steps, which apply and fill do one after the other when asked to. Running never waits: the
 //! runner works through the queue in the background, and "status" says how far it has got.
 
@@ -38,8 +39,8 @@ use crate::ai::search_eligibility::is_in_trash;
 use crate::storage::db::Db;
 use crate::web::routes::command::scope::{ResolvedScope, readable, resolve_content};
 use crate::web::routes::command::work_items::{
-  ApplyTo, MakePreview, fill_like, inheritors, is_recipe, is_stale, make_instances, preview_apply, preview_fill_like,
-  work_items_under,
+  ApplyTo, MakePreview, detach_each, detach_refusal, fill_like, inheritors, is_recipe, is_stale, left_summary,
+  make_instances, preview_apply, preview_fill_like, work_items_under,
 };
 
 pub(super) const TOOL_NAME: &str = "infumap_work";
@@ -57,13 +58,14 @@ pub(super) fn tool_spec() -> OpenAiToolSpec {
     tool_type: "function".to_owned(),
     function: OpenAiToolFunctionSpec {
       name: TOOL_NAME.to_owned(),
-      description: "Apply a recipe, fill like a work item, run work items, or see how they stand. How is in the \
-        system prompt's \"Work items\". Running never waits for answers: check with \"status\" later."
+      description: "Apply a recipe, fill like a work item, run work items, replace work items with their answers \
+        (detach), or see how they stand. How is in the system prompt's \"Work items\". Running never waits for \
+        answers: check with \"status\" later."
         .to_owned(),
       parameters: json!({
         "type": "object",
         "properties": {
-          "action": { "type": "string", "enum": ["apply", "fill", "run", "status"] },
+          "action": { "type": "string", "enum": ["apply", "fill", "run", "detach", "status"] },
           "recipe": { "type": "string", "description": "For apply: the recipe's infumap:// link." },
           "table": { "type": "string", "description": "For apply: the table whose column gets the work items." },
           "column": {
@@ -78,18 +80,18 @@ pub(super) fn tool_spec() -> OpenAiToolSpec {
           },
           "item": {
             "type": "string",
-            "description": "For fill: the work item to copy. For run and status: a work item, or a recipe for the \
-              work items using it."
+            "description": "For fill: the work item to copy. For run, detach and status: a work item, or a recipe \
+              for the work items using it."
           },
           "items": {
             "type": "array",
             "items": { "type": "string" },
-            "description": "For apply: the items to attach one to each. For run and status: work items."
+            "description": "For apply: the items to attach one to each. For run, detach and status: work items."
           },
           "container": {
             "type": "string",
-            "description": "For apply: a page or composite whose items each get one. For run and status: the work \
-              items under it."
+            "description": "For apply: a page or composite whose items each get one. For run, detach and status: \
+              the work items under it."
           },
           "which": {
             "type": "string",
@@ -140,6 +142,7 @@ enum Call {
   Apply { recipe: Uid, place: Place, run: bool },
   Fill { item: Uid, run: bool },
   Run { target: Target, which: Option<Which> },
+  Detach { target: Target },
   Status { target: Target },
 }
 
@@ -173,8 +176,8 @@ fn parse(arguments: &Value) -> Result<Call, String> {
     Some("apply") => &["recipe", "table", "column", "rows", "items", "container", "run"],
     Some("fill") => &["item", "run"],
     Some("run") => &["item", "items", "container", "which"],
-    Some("status") => &["item", "items", "container"],
-    _ => return Err("\"action\" is \"apply\", \"fill\", \"run\" or \"status\".".to_owned()),
+    Some("detach") | Some("status") => &["item", "items", "container"],
+    _ => return Err("\"action\" is \"apply\", \"fill\", \"run\", \"detach\" or \"status\".".to_owned()),
   };
   let action = action.unwrap_or_default();
   if let Some(field) = fields.keys().find(|key| *key != "action" && !allowed.contains(&key.as_str())) {
@@ -198,7 +201,7 @@ fn parse(arguments: &Value) -> Result<Call, String> {
     Some(Some("all")) => Some(Which::All),
     Some(_) => return Err("\"which\" is \"unrun\", \"stale\", \"failed\" or \"all\".".to_owned()),
   };
-  // A run or status names its work items one way: one (or a recipe), several, or what is under a container.
+  // A run, detach or status names its work items one way: one (or a recipe), several, or what is under a container.
   let target = || match (one("item")?, many("items")?, one("container")?) {
     (Some(item), None, None) => Ok(Target::Items(vec![item])),
     (None, Some(items), None) => Ok(Target::Items(items)),
@@ -235,6 +238,7 @@ fn parse(arguments: &Value) -> Result<Call, String> {
       }
       Ok(Call::Run { target, which })
     }
+    "detach" => Ok(Call::Detach { target: target()? }),
     _ => Ok(Call::Status { target: target()? }),
   }
 }
@@ -275,7 +279,7 @@ fn find_container<'a>(db: &'a Db, grant: &Grant, id: &Uid) -> Result<&'a Item, S
   Ok(item)
 }
 
-/// Where the work items a run or status names come from.
+/// Where the work items a run, detach or status names come from.
 enum Source<'a> {
   /// Named one by one.
   Named,
@@ -300,7 +304,7 @@ impl Source<'_> {
   }
 }
 
-/// The work items a run or status names that the chat may see, in order. A recipe named alone stands for the work items
+/// The work items a run, detach or status names that the chat may see, in order. A recipe named alone stands for the work items
 /// using it, through recipes that inherit from it, as far as the chat can see them.
 fn targets<'a>(db: &'a Db, grant: &Grant, target: &Target) -> Result<(Vec<&'a Item>, Source<'a>), String> {
   match target {
@@ -323,7 +327,7 @@ fn targets<'a>(db: &'a Db, grant: &Grant, target: &Target) -> Result<(Vec<&'a It
       // Among others, a recipe is a mistake rather than a way of naming its work items.
       if let Some(recipe) = items.iter().find(|item| is_recipe(item)) {
         return Err(format!(
-          "{} is a recipe, which never runs. Name it alone for the work items using it.",
+          "{} is a recipe, which never runs and has no answer. Name it alone for the work items using it.",
           item_link(recipe)
         ));
       }
@@ -464,6 +468,67 @@ fn run_summary(facts: &RunFacts, which: Option<Which>, queued: usize) -> String 
   summary
 }
 
+/// What a detach would do: of the work items it names that the chat may change, those it would replace with their
+/// answers, and those it would leave, with why.
+struct DetachPlan<'a> {
+  replace: Vec<&'a Item>,
+  left: Vec<(&'a Item, String)>,
+  /// Picked, but where the chat may not write: left alone.
+  unwritable: usize,
+  source: Source<'a>,
+}
+
+fn plan_detach<'a>(db: &'a Db, grant: &Grant, target: &Target) -> Result<DetachPlan<'a>, String> {
+  let (items, source) = targets(db, grant, target)?;
+  if let Source::Container(container) = source
+    && !grant.writable(db, container)
+  {
+    return Err(grant.unwritable_message(db, container, "changed"));
+  }
+  let mut plan = DetachPlan { replace: Vec::new(), left: Vec::new(), unwritable: 0, source };
+  for item in items {
+    // As for a run: named one by one, each must be changeable; picked, those the chat can't change are left alone.
+    if !grant.writable(db, item) {
+      if !plan.source.picks() {
+        return Err(grant.unwritable_message(db, item, "changed"));
+      }
+      plan.unwritable += 1;
+      continue;
+    }
+    match detach_refusal(db, item) {
+      Some(why) => plan.left.push((item, why)),
+      None => plan.replace.push(item),
+    }
+  }
+  Ok(plan)
+}
+
+/// What a detach did, or would do: `replaced` work items replaced, and why each of the rest was left.
+fn detach_summary(from: &str, replaced: usize, left: &[&str], unwritable: usize) -> String {
+  let mut summary = format!(
+    "Replaced {}{from} with {}.",
+    plural(replaced, "work item"),
+    if replaced == 1 { "its answer" } else { "their answers" }
+  );
+  if !left.is_empty() {
+    summary.push_str(&format!(" Left {}: {}", left.len(), left_summary(left)));
+  }
+  if unwritable > 0 {
+    summary.push_str(&format!(
+      " {} on pages this chat can't change {} left alone.",
+      plural(unwritable, "work item"),
+      if unwritable == 1 { "was" } else { "were" }
+    ));
+  }
+  if replaced > 0 {
+    summary.push_str(
+      " Each answer is now an ordinary item, under its work item's link, that can be read and changed; the work item \
+       and its recipe are gone.",
+    );
+  }
+  summary
+}
+
 /// What a call would do, for the user to approve: planned as it would run, without writing anything.
 pub(super) fn preview(
   db: &Db,
@@ -502,6 +567,30 @@ pub(super) fn preview(
         let label = format!("Run {}", plural(plan.queue.len(), "work item"));
         let lines = if names.is_empty() { vec!["nothing to run".to_owned()] } else { vec![names.join(", ")] };
         preview_json(&summary, vec![Entry { label, lines }], &[])
+      }
+    },
+    Ok(Call::Detach { target }) => match plan_detach(db, &grant, &target) {
+      Err(message) => refused(message),
+      Ok(plan) => {
+        let left = plan.left.iter().map(|(_, why)| why.as_str()).collect::<Vec<_>>();
+        let summary = detach_summary(&plan.source.phrase(), plan.replace.len(), &left, plan.unwritable);
+        let mut names =
+          plan.replace.iter().take(MAX_PREVIEW_LABELS).map(|item| labels(&named(db, item))).collect::<Vec<_>>();
+        if plan.replace.len() > MAX_PREVIEW_LABELS {
+          names.push(format!("and {} more", plan.replace.len() - MAX_PREVIEW_LABELS));
+        }
+        let with = if plan.replace.len() == 1 { "its answer" } else { "their answers" };
+        let label = format!("Replace {} with {with}", plural(plan.replace.len(), "work item"));
+        let mut lines = if names.is_empty() { vec!["nothing to replace".to_owned()] } else { vec![names.join(", ")] };
+        if !left.is_empty() {
+          lines.push(format!("{} left: {}", plural(left.len(), "work item"), left_summary(&left)));
+        }
+        // Detach writes no undo: what made the answer is gone, and a run can't make the same answer again anyway.
+        let warnings = match plan.replace.is_empty() {
+          true => vec![],
+          false => vec!["This can't be undone.".to_owned()],
+        };
+        preview_json(&summary, vec![Entry { label, lines }], &warnings)
       }
     },
     // Status only reads, so it is never asked about; this is here for completeness.
@@ -726,6 +815,35 @@ pub(super) async fn run(
         Err(message) => error(message),
       }
     }
+    Call::Detach { target } => {
+      let mut db = db.lock().await;
+      let (ids, mut left, unwritable, from) = match plan_detach(&db, &grant, &target) {
+        Ok(plan) => (
+          plan.replace.iter().map(|item| item.id.clone()).collect::<Vec<_>>(),
+          plan.left.iter().map(|(item, why)| (item.id.clone(), why.clone())).collect::<Vec<_>>(),
+          plan.unwritable,
+          plan.source.phrase(),
+        ),
+        Err(message) => return error(message),
+      };
+      let done = match detach_each(&mut db, &user_id.to_owned(), ids).await {
+        Ok(done) => done,
+        Err(e) => return error(e.message().to_owned()),
+      };
+      // Planned under the same hold of the lock, so detach leaves none the plan didn't: a guard.
+      left.extend(done.skipped.into_iter().map(|skipped| (skipped.id, skipped.why)));
+      let whys = left.iter().map(|(_, why)| why.as_str()).collect::<Vec<_>>();
+      let summary = detach_summary(&from, done.detached.len(), &whys, unwritable);
+      let left = left
+        .iter()
+        .take(MAX_STATUS_LINES)
+        .map(|(id, why)| match db.item.get(id) {
+          Ok(item) => json!({ "item": named(&db, item), "why": why }),
+          Err(_) => json!({ "item": format!("infumap://{id}"), "why": why }),
+        })
+        .collect::<Vec<_>>();
+      json!({ "summary": summary, "replaced": done.detached.len(), "left": left }).to_string()
+    }
     Call::Status { target } => {
       let db = db.lock().await;
       match targets(&db, &grant, &target) {
@@ -908,6 +1026,11 @@ mod tests {
     assert!(call(json!({"action": "go"})).unwrap_err().contains("\"action\""));
     assert!(call(json!({"action": "run", "item": "x"})).unwrap_err().contains("infumap://"));
     assert!(call(json!({"action": "run", "item": id, "wait": true})).unwrap_err().contains("\"wait\""));
+    assert_eq!(
+      call(json!({"action": "detach", "container": id})),
+      Ok(Call::Detach { target: Target::Container(id.to_owned()) })
+    );
+    assert!(call(json!({"action": "detach", "item": id, "which": "all"})).unwrap_err().contains("not \"which\""));
   }
 
   /// The pipeline a chat builds: a work item in one cell, filled down its column, then run.
@@ -1070,7 +1193,7 @@ mod tests {
     assert!(result.contains("Queued 1 never run work item using [List the questions.]"), "{result}");
     let call = json!({"action": "run", "items": [link(&recipe), link(&standalone)]});
     let result = run(&db, &user_id, None, &granted, &call, async |_| Ok(0)).await;
-    assert!(result.contains("is a recipe, which never runs. Name it alone"), "{result}");
+    assert!(result.contains("is a recipe, which never runs and has no answer. Name it alone"), "{result}");
     let call = json!({"action": "run", "item": link(&standalone), "which": "all"});
     let result = run(&db, &user_id, None, &granted, &call, async |_| Ok(0)).await;
     assert!(result.contains("picks from the work items under"), "{result}");
@@ -1365,5 +1488,110 @@ mod tests {
       "Instruction: List the questions.\n\nAnswer:\nWhy did margins fall, and what is the debt?"
     );
     let _ = other;
+  }
+
+  fn bullets(entries: &[&str]) -> Value {
+    json!({ "notes": entries.iter().map(|text| json!({ "text": text, "style": "bullet" })).collect::<Vec<_>>() })
+  }
+
+  /// "Detach all" from a chat: a recipe's work items replaced with their answers where the chat may write, the rest
+  /// left and said why; and the refusals that point a chat at it.
+  #[tokio::test]
+  async fn a_chat_replaces_a_recipes_work_items_with_their_answers_and_is_told_what_was_left() {
+    use crate::web::routes::command::chat::update;
+    use crate::web::routes::command::work_items::test_answers::give_answer;
+
+    let mut t = TestDb::new().await;
+    let home = t.home_id.clone();
+    let page = t.page(&home, "Research").await;
+    let (table, first, second) = filings(&mut t, &page).await;
+    let third = t.note(&table, "2025 annual report", RelationshipToParent::Child).await;
+    let work = async |t: &mut TestDb, parent: &Uid, relationship: RelationshipToParent, fields: WorkFields| {
+      t.add(Item::new_work(parent, vec![], Vector { x: 0, y: 0 }, 6 * GRID_SIZE, relationship, fields)).await
+    };
+    let recipe = WorkFields { instruction: Some("Ask.".to_owned()), recipe: true, ..WorkFields::default() };
+    let recipe = work(&mut t, &table, RelationshipToParent::Attachment, recipe).await;
+    {
+      let mut item = t.db.item.get(&recipe).unwrap().clone();
+      item.title = Some("Questions".to_owned());
+      t.db.item.update(&item).await.unwrap();
+    }
+    let inherits = || WorkFields { archetype_id: Some(recipe.clone()), ..WorkFields::default() };
+    let answered = work(&mut t, &first, RelationshipToParent::Attachment, inherits()).await;
+    let answer = give_answer(&mut t.db, &answered, WorkAnswerType::Composite, bullets(&["One?", "Two?"])).await;
+    let unanswered = work(&mut t, &second, RelationshipToParent::Attachment, inherits()).await;
+    // A composite cell, whose work item's composite answer becomes notes in it.
+    let cell = t
+      .add(Item::new_composite(&third, vec![], Vector { x: 0, y: 0 }, 6 * GRID_SIZE, RelationshipToParent::Attachment))
+      .await;
+    let in_composite = work(&mut t, &cell, RelationshipToParent::Child, inherits()).await;
+    give_answer(&mut t.db, &in_composite, WorkAnswerType::Composite, bullets(&["Kept?", "Also?"])).await;
+    let shown_through = t
+      .add(Item::new_link(
+        &page,
+        vec![],
+        Vector { x: 0, y: 0 },
+        GRID_SIZE,
+        GRID_SIZE,
+        RelationshipToParent::Child,
+        &answer,
+      ))
+      .await;
+    let elsewhere = t.page(&home, "Elsewhere").await;
+    let ungranted = work(&mut t, &elsewhere, RelationshipToParent::Child, inherits()).await;
+    give_answer(&mut t.db, &ungranted, WorkAnswerType::Composite, bullets(&["Not here."])).await;
+    let answer_note = t.db.item.get_children(&answer).unwrap()[0].id.clone();
+    let user_id = t.user_id.clone();
+    let db = Arc::new(tokio::sync::Mutex::new(t.db));
+    let granted = HashSet::from([page.clone()]);
+    let update_problems = async |call: Value| {
+      let (result, _) = update::run(&db, &user_id, None, &granted, &call).await;
+      problems(&serde_json::from_str(&result).unwrap())
+    };
+
+    // What a chat is told when it tries to change a work item or an answer, before it knows about detach.
+    let refused = update_problems(json!({"changes": [{"item": link(&unanswered), "set": {"title": "Asked"}}]})).await;
+    assert!(refused[0].contains("is a work item, which infumap_update can't change, move or trash"), "{refused:?}");
+    assert!(refused[0].contains("\"detach\""), "{refused:?}");
+    let refused = update_problems(json!({"changes": [{"item": link(&answer_note), "set": {"text": "Three?"}}]})).await;
+    assert!(refused[0].contains(&format!("the work item [untitled work item]({})", link(&answered))), "{refused:?}");
+    assert!(refused[0].contains("infumap_work \"detach\""), "{refused:?}");
+
+    let call = json!({"action": "detach", "item": link(&recipe)});
+    let shown = preview(&*db.lock().await, &user_id, None, &granted, &call);
+    let summary = shown["summary"].as_str().unwrap();
+    assert!(
+      summary.starts_with(
+        "Replaced 2 work items using Questions with their answers. Left 1: 1 had no answer to keep. 1 work item on \
+         pages this chat can't change was left alone."
+      ),
+      "{shown}"
+    );
+    assert_eq!(shown["entries"][0]["label"], "Replace 2 work items with their answers", "{shown}");
+    assert_eq!(shown["warnings"], json!(["This can't be undone."]), "{shown}");
+
+    let result: Value =
+      serde_json::from_str(&run(&db, &user_id, None, &granted, &call, async |_| Ok(0)).await).unwrap();
+    assert_eq!(result["replaced"], 2, "{result}");
+    assert_eq!(
+      result["left"],
+      json!([{ "item": format!("[untitled work item]({}) on [2024 annual report]({})", link(&unanswered), link(&second)),
+               "why": "There is no answer to keep." }]),
+      "{result}"
+    );
+    let db = db.lock().await;
+    let titles = |id: &Uid| {
+      let mut children = db.item.get_children(id).unwrap();
+      children.sort_by(|a, b| a.ordering.cmp(&b.ordering));
+      children.iter().map(|child| child.title.clone().unwrap_or_default()).collect::<Vec<_>>()
+    };
+    assert_eq!(db.item.get(&answered).unwrap().item_type, ItemType::Composite);
+    assert_eq!(titles(&answered), vec!["One?", "Two?"]);
+    assert_eq!(db.item.get(&shown_through).unwrap().link_to.as_ref(), Some(&answered));
+    assert_eq!(titles(&cell), vec!["Kept?", "Also?"]);
+    assert_eq!(db.item.get(&in_composite).unwrap().item_type, ItemType::Note);
+    assert_eq!(db.item.get(&unanswered).unwrap().item_type, ItemType::Work);
+    assert_eq!(db.item.get(&ungranted).unwrap().item_type, ItemType::Work);
+    assert!(is_recipe(db.item.get(&recipe).unwrap()));
   }
 }

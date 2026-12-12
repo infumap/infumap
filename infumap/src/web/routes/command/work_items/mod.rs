@@ -41,7 +41,9 @@ use crate::storage::db::Db;
 use crate::storage::db::session::Session;
 use crate::storage::object;
 
-pub(super) use bulk::{handle_detach_recipe, handle_detach_work_items, instances};
+pub(super) use bulk::{
+  detach_each, detach_refusal, handle_detach_recipe, handle_detach_work_items, instances, left_summary,
+};
 pub(super) use columns::{handle_remap_column_inputs, remap_column_inputs};
 pub(super) use detach::handle_detach_work_item_result;
 pub(super) use fill::{

@@ -28,6 +28,7 @@ Moving and trashing:
 - An attachment taken out of its item leaves an empty slot, unless it was the last. A composite left with one item is replaced by it, and one left empty is deleted. Items in a group stay grouped only if the whole group moves to the same page in one call.
 - "trash": true moves an item, with what is in it, to the trash, and a change with it has nothing else. The home, trash and dock pages, and the Queries page and everything in it, can't be moved or trashed.
 - An item in the trash can't be changed, but a change with only "moveTo" restores it to where that says: that is what a trash's undo does.
+- A work item can't be changed, moved or trashed here: see Work items for what infumap_work does with one. Moving or trashing an item a work item is attached to, or a table row, takes the work item with it.
 
 Changes apply in order, each to the state the ones before it leave. A call is checked whole: with any problem, nothing changes, and every problem is listed with its path, such as changes[2].set.title. At most 500 changes go in one call.
 

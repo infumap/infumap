@@ -116,6 +116,42 @@ fn detached(db: &Db, work_item: &Item, answer: &Item, now: i64) -> InfuResult<Op
   }))
 }
 
+pub(super) const NO_ANSWER: &str = "There is no answer to keep.";
+
+/// Why `work_item` can't be replaced with its answer, if it can't, as `detach` would refuse it, without writing: so a
+/// preview of a bulk detach counts what a run of it would skip.
+pub(super) fn refusal(db: &Db, work_item: &Item) -> Option<String> {
+  let run = work_item.work.as_ref().and_then(|work| work.run.as_ref());
+  // A run in progress would write its answer into an item that is no longer a work item.
+  if run.is_some_and(|run| matches!(run.status, WorkStatus::Queued | WorkStatus::Running)) {
+    return Some("It's running. Stop it, or let it finish, first.".to_owned());
+  }
+  let Some(answer) = work_answer(db, work_item) else { return Some(NO_ANSWER.to_owned()) };
+  // The recipe is what the work items inheriting from it run. Taking it away would break every one of them. Only a
+  // recipe can be inherited from, and a recipe has no answer, so this is a guard.
+  let used_by = inheritors(db, &work_item.owner_id, &work_item.id).len();
+  if used_by > 0 {
+    return Some(format!(
+      "{} work item{} inherit{} from this one. Detach their recipes first.",
+      used_by,
+      if used_by == 1 { "" } else { "s" },
+      if used_by == 1 { "s" } else { "" }
+    ));
+  }
+  // A composite answer inside a composite is replaced by its notes, so it needs one.
+  let in_composite = work_item.relationship_to_parent == RelationshipToParent::Child
+    && work_item.parent_id.as_ref().and_then(|id| db.item.get(id).ok()).is_some_and(is_composite_item);
+  if in_composite
+    && answer.item_type == ItemType::Composite
+    && db.item.get_children(&answer.id).map_or(true, |children| children.is_empty())
+  {
+    return Some(EMPTY_ANSWER.to_owned());
+  }
+  None
+}
+
+const EMPTY_ANSWER: &str = "The answer is empty.";
+
 /// A refusal the user can act on, sent as data rather than as a failed command, whose message the client never sees.
 fn refused(message: &str) -> serde_json::Map<String, Value> {
   let mut response = serde_json::Map::new();
@@ -154,27 +190,15 @@ pub(super) async fn detach(
     .filter(|item| is_uid(id) && &item.owner_id == user_id && item.item_type == ItemType::Work)
     .ok_or(format!("Work item '{}' was not found.", id))?
     .clone();
-  let run = work_item.work.as_ref().and_then(|work| work.run.as_ref());
-  // A run in progress would write its answer into an item that is no longer a work item.
-  if run.is_some_and(|run| matches!(run.status, WorkStatus::Queued | WorkStatus::Running)) {
-    return Ok(refused("It's running. Stop it, or let it finish, first."));
+  if let Some(why) = refusal(db, &work_item) {
+    return Ok(refused(&why));
   }
   let Some(answer) = work_answer(db, &work_item).cloned() else {
-    return Ok(refused("There is no answer to keep."));
+    return Ok(refused(NO_ANSWER));
   };
-  // The recipe is what the work items inheriting from it run. Taking it away would break every one of them.
-  let used_by = inheritors(db, user_id, id).len();
-  if used_by > 0 {
-    return Ok(refused(&format!(
-      "{} work item{} inherit{} from this one. Detach their recipes first.",
-      used_by,
-      if used_by == 1 { "" } else { "s" },
-      if used_by == 1 { "s" } else { "" }
-    )));
-  }
   let now = unix_now_secs_i64()?;
   let Some(detached) = detached(db, &work_item, &answer, now)? else {
-    return Ok(refused("The answer is empty."));
+    return Ok(refused(EMPTY_ANSWER));
   };
 
   // What was in the answer moves out first, so the answer's own item can be removed, then the work item becomes it.

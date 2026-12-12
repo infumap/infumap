@@ -125,7 +125,12 @@ function applyWorkAnswer(item: Item, itemObject: object, previousAnswerId: Uid |
   if (!isWork(item)) {
     // A work item replaced by its answer (Detach): the replacement has the work item's id, so the answer, and what's
     // in it, would otherwise stay behind as the replacement's orphans. What moved into the replacement comes with it.
-    if (previousAnswerId != null) { removeRelationshipSubtreeIfCurrent(previousAnswerId, item.id, RelationshipToParent.Child); }
+    // Focus and selection through the answer then move onto the replacement: Detach in bulk arrives only this way, with
+    // none of the client's own Detach path (work-actions.ts) to move them.
+    if (previousAnswerId != null) {
+      removeRelationshipSubtreeIfCurrent(previousAnswerId, item.id, RelationshipToParent.Child);
+      replacedAnswers.push({ workId: item.id, oldAnswerId: previousAnswerId, newAnswerId: null, detached: true });
+    }
     return;
   }
   const work = asWorkItem(item);
@@ -145,8 +150,9 @@ function applyWorkAnswer(item: Item, itemObject: object, previousAnswerId: Uid |
 /**
  * Answers replaced by another (of another type) or by none since last taken. A work item is shown, focused and selected
  * through its answer's id (its veid is {answer, work item}), so those are moved onto the new one (see server.ts).
+ * `detached`: the work item was replaced by its answer, which now has the work item's id.
  */
-export interface ReplacedAnswer { workId: Uid, oldAnswerId: Uid, newAnswerId: Uid | null }
+export interface ReplacedAnswer { workId: Uid, oldAnswerId: Uid, newAnswerId: Uid | null, detached?: boolean }
 let replacedAnswers: Array<ReplacedAnswer> = [];
 
 export function takeReplacedAnswers(): Array<ReplacedAnswer> {
