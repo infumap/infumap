@@ -16,6 +16,10 @@
   along with this program.  If not, see <https://www.gnu.org/licenses/>.
 */
 
+import { asTabularItem } from "../items/base/tabular-item";
+import { canChangeAttachments } from "./attachments";
+import { CursorEventState } from "./state";
+import { HitInfoFns } from "./hit";
 import { ContainerItem, asContainerItem } from "../items/base/container-item";
 import { itemCanEditChildren } from "../items/base/capabilities-item";
 import { NoteFns, NoteItem } from "../items/note-item";
@@ -115,6 +119,44 @@ export function pasteLinesTargetMaybe(store: StoreContextModel): PasteLinesTarge
   const parent = target.parentContainer;
   if (!locallyEditable(store, parent, itemCanEditChildren) || !parentChainAllowsNewChild(parent.id)) { return null; }
   return target;
+}
+
+/** One line aimed at a bound cell in the focused table is a field value. Leave
+ * multi-line and positional table pastes on the existing row insertion path. */
+export function pasteBoundCell(store: StoreContextModel, target: PasteLinesTarget, line: string): boolean {
+  const table = target.tableVe;
+  const point = CursorEventState.getLatestDesktopPx(store);
+  if (!TableFns.isInsideViewport(store, table, point)) { return false; }
+  const hit = HitInfoFns.getTableContainerVe(HitInfoFns.hit(store, point, [], false));
+  if (!hit || VeFns.veToPath(hit) != VeFns.veToPath(table)) { return false; }
+  const { insertRow, attachmentPos } = TableFns.tableModifiableColRow(store, table, point);
+  const column = attachmentPos + 1;
+  if (!asTabularItem(table.displayItem).tableColumns[column]?.field) { return false; }
+  const row = TableFns.tableVisibleRowAt(store, table, insertRow);
+  if (!row) { return false; }
+  const holder = TableFns.tableAttachmentTargetAtRow(store, table, insertRow);
+  if (!holder || !canChangeAttachments(store, holder) || !parentChainAllowsNewChild(holder.id)) {
+    showPasteMessage(store, "This row cannot receive attachments.");
+    return true;
+  }
+  const cell = TableFns.emptyCellAt(store, table, insertRow, column);
+  if (cell?.kind != "field") {
+    showPasteMessage(store, "Choose an empty cell or edit the existing value.");
+    return true;
+  }
+  store.textEdit.flushActive();
+  const note = NoteFns.create(holder.ownerId, holder.id, RelationshipToParent.Attachment, line,
+    itemState.newOrderingAtEndOfAttachments(holder.id));
+  note.field = cell.name;
+  NoteFns.ensureTitleUrl(note);
+  const token = store.editorHistory.begin([holder.id, note.id], "Paste field");
+  itemState.add(note);
+  store.editorHistory.track(server.addItem(note, null));
+  clearRowRangeSelectionMaybe(store);
+  store.history.setFocus(VeFns.addVeidToPath({ itemId: note.id, linkIdMaybe: null }, row.path));
+  arrangeNow(store, "paste-bound-cell");
+  store.editorHistory.commit(token);
+  return true;
 }
 
 /**

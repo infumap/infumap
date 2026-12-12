@@ -1,22 +1,17 @@
 # Named attachments and records
 
-Design and implementation plan, revised 2026-12-13. Steps 1–5 are implemented. Tables and
-table pages read named attachments through optional column bindings. Existing unnamed data remains
-positional. The attachments popup can create and edit field names. Column binding controls and
-chat creation of named fields are still pending.
+Design and implementation plan, revised 2026-12-13. Steps 1–6 are implemented. Tables and
+table pages can display and edit named attachments. Existing tables stay positional until the
+user explicitly names values or binds columns. Removing a bound column keeps its attachments.
+See [rollout decisions](#rollout-decisions).
 
 **Build named attachments first.** Keep the current item, child and attachment relationships. A cell is
 a place in a table where an item appears. It needs no stored identity of its own. Defer records and
 templates until experience with named attachments gives us a reason to build them.
 
-**Two decisions remain open.** How should existing tables adopt field names? What should happen to
-the values when a field's column is removed? See
-[Decisions before rollout](#decisions-before-rollout). The design below is a proposal. The steps say
-which work can proceed independently.
-
 ## Why this is worth doing now
 
-An attachment's position currently tells a table both where to draw it and what it means. A reading
+In a positional table an attachment’s position determines both where it appears and what it means. A reading
 with values `128`, `82` and `64` makes sense under the headings H, L and Pulse. Move the row onto a
 spatial page and those labels disappear. Drop it into a table with the last two headings swapped and
 the reading looks plausible but says something different. Matching headers at drop time would miss a
@@ -119,7 +114,7 @@ rows implicitly.
 | Reorder bound columns or change a caption | Change only the view. A recipe continues reading the same field. |
 | Change a column's binding | Show a different field. Leave values under their existing names. |
 | Rename a field on an item | Change the stored name. Show affected bindings and recipe inputs where known. |
-| Remove a bound column | Open decision below. |
+| Remove a bound column | Keep the values under `▸N` and mark whole-column inputs deleted. |
 
 In a mixed table, naming a positional value can shift every unnamed value after it. Preserve the vacated
 slot with a placeholder where necessary. When clearing a name, show where the newly unnamed value will
@@ -243,26 +238,17 @@ Give this explanation to read-only chats too, omitting write instructions where 
 worked example of creating a recipe, trying one report, reading the answer and filling the remaining
 empty fields in the writing guidance.
 
-## Decisions before rollout
+## Rollout decisions
 
-Adding a field to the item format leaves both choices open. Decide each before implementing the
-corresponding change to existing data.
-
-1. **Existing tables.** Should tables retain positional behaviour until explicit conversion, or should
-   unambiguous headings be migrated automatically? Compare duplicate headings, blanks, repeated defaults
-   such as `col 2`, deliberately chosen default-looking names, hidden columns, placeholders, linked
-   rows, mixed ownership and existing recipes. Show how the same rows look before and after. Include
-   what happens when a named item enters an unconverted table. The client and server deploy together.
-2. **Removing a bound column.** Should removing it leave the field on each holder, accessible through
-   `▸N`, with trash as a separate action? Or should deletion trash the owned values as today's column
-   deletion does? Specify the UI, chat `columns` replacement, approval preview, undo, linked rows and
-   downstream work input behaviour together. Distinguish removal from reducing the visible column count.
+1. **Existing tables stay positional.** Do not infer names from headings or migrate data. A named
+   attachment in an unbound table appears under `▸N`. Explicitly binding a column selects matching
+   names. Assigning names to existing values is a separate action.
+2. **Removing a bound column keeps all values.** The menu and chat remove only the column. The
+   values remain on their holders, including linked targets. Whole-column inputs become deleted
+   references. Chat undo restores the binding and caption. Users must reselect deleted inputs.
+   Reducing the visible count only hides columns and retains their bindings and inputs.
 
 ## Implementation steps
-
-Each step has an observable outcome. Keep creation of persistent named data disabled for ordinary use
-until every reader and writer that can touch it is ready. Steps 1–3 can be designed independently of
-the two rollout decisions. Resolve each decision before implementing the affected behaviour.
 
 1. **Make today's table addresses unambiguous.** Implemented 2026-12-12. Chat add, move, apply,
    sort and whole-column work inputs share [column lookup](infumap/src/web/routes/command/chat/column.rs).
@@ -315,15 +301,25 @@ the two rollout decisions. Resolve each decision before implementing the affecte
    on loaded tables. Naming or moving an unnamed value leaves a gap when needed to keep later
    values in place. Creating that gap and updating the attachment are separate server calls.
    The arrows reorder attachments. Drag the handle onto a page to move the item out, clearing its
-   name, or onto another attachment strip to keep its name. Direct drops into table cells belong
-   to step 6.
-6. **Implement placement and column editing.** Cover direct typing, paste, drag, duplicate, rename,
-   clear, moves between parents, undo where supported, sort remapping and layout conversion. Separate
-   edit caption, bind field and rename value. Coordinate the
-   [column menu](web/src/components/overlay/TableColumnContextMenu.tsx) with
-   [chat column edits](infumap/src/web/routes/command/chat/update/plan/columns.rs). Resolve the removal
-   decision before enabling column deletion. **Outcome** — Moving a reading through a spatial page
-   into a differently ordered table preserves the meaning of every named value.
+   name, or onto another attachment strip to keep its name.
+6. **Implement placement and column editing.** Implemented 2026-12-13.
+   The [column menu](web/src/components/overlay/TableColumnContextMenu.tsx) can insert a field,
+   bind or unbind an existing column, move a bound column and edit captions independently.
+   The toolbar tag edits the focused attachment’s own field. Renaming and clearing support editor
+   undo. Drag moves still have no general undo.
+
+   [Cell placement](web/src/input/table_cell.ts) uses the displayed column for typing, Tab,
+   file placement, moves and copies. An empty bound cell takes its binding. An empty positional
+   cell takes an unnamed value. Occupied cells refuse placement. A single line pasted over a bound
+   cell in the focused table fills it. Multi-line and positional table pastes still create rows.
+   A named blank note occupies its field. Moving a row through a spatial page or converting between
+   a page and table retains names. Drag hints announce field changes.
+
+   [Chat column edits](infumap/src/web/routes/command/chat/update/plan/columns.rs) and the menu
+   move only unnamed values for structural positional edits. They refuse bulk changes that would
+   rewrite linked targets. Sorts and whole-column inputs follow column moves. Caption and binding
+   edits leave the attachments alone. Chat add, move and undo resolve existing columns and can
+   target a named attachment. Applying a recipe by column can fill an empty bound cell.
 7. **Integrate work items.** Add field references in [the SDK](infusdk/src/item/work.rs), resolve them
    in [inputs](infumap/src/web/routes/command/work_items/inputs.rs), and update
    [fill](infumap/src/web/routes/command/work_items/fill.rs),
@@ -333,17 +329,16 @@ the two rollout decisions. Resolve each decision before implementing the affecte
    [column remapping](infumap/src/web/routes/command/work_items/columns.rs) and both single and bulk
    detach. **Outcome** — A recipe reads Evidence on a page and in a table. Detach, edit the result
    and reapply. Only missing Summary fields receive new work.
-8. **Expose the same operations to chat.** Implement named destinations and inputs in add, update
-   and work, including validation, grants, previews, error messages and results. Update
+8. **Complete the chat API.** Extend named placement to inline item and column creation, work
+   destinations, and named inputs. Cover validation, grants, previews, error messages and results. Update
    [the object model explanation](infumap/src/web/routes/command/chat/write_explanation.md),
    [work guidance](infumap/src/web/routes/command/chat/work_explanation.md) and the prompt assembly.
    **Outcome** — A small model can use a field it read, inspect the new work by link, and combine
    results without counting columns or mistaking a caption for a field.
-9. **Roll out the agreed compatibility behaviour.** Resolve the existing-table decision first. For
-   any conversion, show assignments and conflicts before writing, leave linked and unauthorized
-   targets untouched, and make interrupted work resumable without duplicating or relabelling values.
-   Coordinate readers, writers and older clients. **Outcome** — Account for every original value and
-   every affected recipe after conversion, restart and a second view syncing.
+9. **Roll out without automatic migration.** For an explicit “Assign names from columns” action,
+   preview assignments and conflicts, leave linked and unauthorized targets untouched and make
+   interrupted work resumable. **Outcome** — Account for every original value and every affected
+   recipe after conversion, restart and a second view syncing.
 10. **Use it before extending it.** Start with the reading moved between tables, a page of reports
     processed by one recipe, and contacts with a photo and several fields. Check what a small model
     actually reads and writes, especially when headings differ from fields. Keep contacts this way

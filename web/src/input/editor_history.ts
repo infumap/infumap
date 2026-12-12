@@ -17,6 +17,8 @@
 */
 
 import { createSignal } from "solid-js";
+import { fieldKey } from "../items/base/table-row";
+import { RelationshipToParent } from "../layout/relationship-to-parent";
 import { ItemFns } from "../items/base/item-polymorphism";
 import { ItemType, type Item } from "../items/base/item";
 import { itemCanEdit, itemCanEditChildren, itemCanMove } from "../items/base/capabilities-item";
@@ -202,7 +204,7 @@ export function makeEditorHistory(getStore: () => StoreContextModel) {
   };
 
   const structural = (entry: Entry) => entry.changes.some(c => !c.before || !c.after ||
-    c.fields.some(key => ["parentId", "relationshipToParent", "ordering", "pinnedTo"].includes(key)) || !equal(c.before.children, c.after.children));
+    c.fields.some(key => ["parentId", "relationshipToParent", "ordering", "pinnedTo", "field"].includes(key)) || !equal(c.before.children, c.after.children));
   const matches = (entry: Entry, forward: boolean): boolean => {
     const store = getStore();
     const isStructural = structural(entry);
@@ -227,6 +229,12 @@ export function makeEditorHistory(getStore: () => StoreContextModel) {
         if (!value || !RECREATABLE_ITEM_TYPES.includes(value.data.itemType) || value.origin != null ||
             value.data.ownerId !== store.user.getUserMaybe()?.userId ||
             (value.attachments ?? []).some(id => !entry.changes.some(other => other.id === id))) { return false; }
+      }
+      if (target?.data.field && (!expected || c.fields.includes("parentId") || c.fields.includes("field"))) {
+        const siblings = snapshot(target.data.parentId)?.attachments ?? [];
+        if (siblings.some(id => id != c.id && fieldKey(itemState.get(id)?.field ?? "") == fieldKey(target.data.field))) {
+          return false;
+        }
       }
       if (target && (!expected || c.fields.includes("parentId") || c.fields.includes("relationshipToParent"))) {
         const parentChange = entry.changes.find(other => other.id === target.data.parentId);
@@ -310,7 +318,10 @@ export function makeEditorHistory(getStore: () => StoreContextModel) {
         }
         for (const field of value.fields) { (item as any)[field] = (parsed as any)[field]; }
         itemState.sortParentChildrenIfSorted(item);
-        if (moved || value.fields.includes("ordering") || value.fields.includes("pinnedTo")) { itemState.sortChildren(item.parentId); }
+        if (moved || value.fields.some(field => ["ordering", "pinnedTo", "field"].includes(field))) {
+          if (item.relationshipToParent == RelationshipToParent.Attachment) { itemState.sortAttachments(item.parentId); }
+          else { itemState.sortChildren(item.parentId); }
+        }
         if (!isStructural) { store.textEdit.saveItem(item, true); }
       }
       for (const value of removals) { itemState.delete(value.data.id); }

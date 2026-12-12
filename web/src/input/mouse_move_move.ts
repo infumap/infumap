@@ -46,6 +46,7 @@ import { RelationshipToParent } from "../layout/relationship-to-parent";
 import { VesCache } from "../layout/ves-cache";
 import { VeFns, Veid, VisualElement, VisualElementFlags, VisualElementPath, isTableView } from "../layout/visual-element";
 import { server } from "../server";
+import { TransientMessage, TransientMessageType } from "../store/StoreProvider_Overlay";
 import { StoreContextModel } from "../store/StoreProvider";
 import { itemState } from "../store/ItemState";
 import { Vector, compareVector, getBoundingBoxTopLeft, vectorAdd, vectorSubtract } from "../util/geometry";
@@ -920,6 +921,25 @@ function pageCanHostLiveMovingItem(pageVe: VisualElement): boolean {
     pageVe.viewportBoundsPx != null;
 }
 
+let fieldHint: TransientMessage | null = null;
+
+export function clearFieldHint(store: StoreContextModel) {
+  if (fieldHint && store.overlay.toolbarTransientMessage.get() === fieldHint) {
+    store.overlay.toolbarTransientMessage.set(null);
+  }
+  fieldHint = null;
+}
+
+function showFieldHint(store: StoreContextModel, source: string | null, target: string | null, occupied = false) {
+  const text = occupied ? "Choose an empty cell." : source == target ? "" :
+    target ? (source ? `Change field “${source}” to “${target}”` : `Set field “${target}”`) : `Clear field “${source}”`;
+  if (!text) { clearFieldHint(store); return; }
+  if (fieldHint?.text == text) { return; }
+  const hint = { text, type: TransientMessageType.Info };
+  fieldHint = hint;
+  store.overlay.toolbarTransientMessage.set(hint);
+}
+
 export function mouseAction_moving(deltaPx: Vector, desktopPosPx: Vector, store: StoreContextModel) {
   MouseActionState.setMoveBlockedCursor(false);
   const activeVisualElementSignal = MouseActionState.getActiveVisualElementSignal();
@@ -990,6 +1010,7 @@ export function mouseAction_moving(deltaPx: Vector, desktopPosPx: Vector, store:
   let attachmentDropTargetIsActive = false;
 
   if (!hasValidMoveTarget) {
+    clearFieldHint(store);
     clearMoveOverTargetState(store);
   } else {
     // update move over element state.
@@ -1048,6 +1069,17 @@ export function mouseAction_moving(deltaPx: Vector, desktopPosPx: Vector, store:
       MouseActionState.getMoveOverAttachCompositePath() != null;
     if (attachmentDropTargetIsActive && moveTargetIsDocumentPage) {
       store.perVe.setMoveOverIndex(hitMoveTargetPath, -1);
+    }
+
+    const source = MouseActionState.getItemCopyMove()?.sourceField ??
+      MouseActionState.getMoveRollback()?.find(entry => entry.id == activeItem.id)?.field ?? null;
+    if (tableMoveTargetPath && tableContainerVeMaybe && !tableChildContainerDropTargetPath && !attachmentDropTargetIsActive) {
+      const { insertRow, attachmentPos } = TableFns.tableModifiableColRow(store, tableContainerVeMaybe, desktopPosPx);
+      const inCell = attachmentPos >= 0 && TableFns.tableAttachmentTargetAtRow(store, tableContainerVeMaybe, insertRow) != null;
+      const cell = inCell ? TableFns.emptyCellAt(store, tableContainerVeMaybe, insertRow, attachmentPos + 1) : null;
+      showFieldHint(store, source, cell?.kind == "field" ? cell.name : null, inCell && !cell);
+    } else {
+      showFieldHint(store, source, MouseActionState.getMoveOverAttachHitboxPath() ? source : null);
     }
 
     if (tableMoveTargetPath != null) {
@@ -1227,7 +1259,8 @@ function moving_handleOverTable(
   store.perVe.setMoveOverRowNumber(tablePath, insertRow);
   store.perVe.setMoveOverChildContainerPath(tablePath, childContainerDropTargetPath);
 
-  if (TableFns.tableAttachmentTargetAtRow(store, overContainerVe, insertRow) != null) {
+  // A row which cannot accept attachments must reject a cell drop, not turn it into a row insertion.
+  if (TableFns.tableVisibleRowAt(store, overContainerVe, insertRow) != null) {
     store.perVe.setMoveOverColAttachmentNumber(tablePath, attachmentPos);
   } else {
     store.perVe.setMoveOverColAttachmentNumber(tablePath, -1);
@@ -1337,7 +1370,8 @@ function moving_activeItemToPage(store: StoreContextModel, moveToVe: VisualEleme
     if (relationshipToParent == RelationshipToParent.Attachment) {
       const oldActiveItemOrdering = treeActiveItem.ordering;
       const parent = asAttachmentsItem(itemState.get(treeActiveItem.parentId)!);
-      const isLast = parent.computed_attachments[asAttachmentsItem(parent).computed_attachments.length - 1] == treeActiveItem.id;
+      const isLast = !parent.computed_attachments.slice(parent.computed_attachments.indexOf(treeActiveItem.id) + 1)
+        .some(id => !itemState.get(id)?.field);
       MouseActionState.setMoveSourceAttachment({ parentId: parent.id, id: treeActiveItem.id, attachments: rowAttachments(parent) });
       if (!isLast && treeActiveItem.field == null) {
         const placeholderItem = PlaceholderFns.create(treeActiveItem.ownerId, parent.id, RelationshipToParent.Attachment, oldActiveItemOrdering);

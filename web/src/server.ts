@@ -1696,7 +1696,7 @@ export const server = {
    * After a table's cells moved with an inserted or deleted column: remaps the work items reading its columns, wherever
    * they are, so each reads the same cells. They arrive through container sync.
    */
-  remapColumnInputs: async (request: { tableId: Uid, inserted?: number, deleted?: number, deletedName?: string }): Promise<{ count: number }> => {
+  remapColumnInputs: async (request: { tableId: Uid, inserted?: number, deleted?: number, deletedName?: string, permutation?: number[] }): Promise<{ count: number }> => {
     return constructCommandPromise(null, COMMAND_REMAP_COLUMN_INPUTS, request, null);
   },
 

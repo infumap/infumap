@@ -54,8 +54,7 @@ import { arrangeNow, requestArrange } from "../layout/arrange";
 import { closestCaretPositionToClientPx, setCaretPosition } from "../util/caret";
 import { CursorEventState } from "../input/state";
 import { asCompositeItem, isComposite } from "./composite-item";
-import { TableColumn, TabularItem, TabularMixin, bindingFingerprint } from "./base/tabular-item";
-import { newOrdering } from "../util/ordering";
+import { TableColumn, TabularItem, TabularMixin, asTabularItem, tabularRow, bindingFingerprint } from "./base/tabular-item";
 import { initiateLoadItemMaybe, markChildrenLoadAsInitiatedOrComplete } from "../layout/load";
 import { TabularContainerItem, TabularInsertionTarget, TabularVisibleRowInfo, tabularColumnAtBl, tabularColumnHitboxes, tabularColumnLayouts, tabularColumnWidthBl, tabularInsertionContainerRowsSpanBl, tabularInsertionLineOffsetBl, tabularInsertionTarget, tabularRowBoundaryNearestOffsetBl, tabularRowIndexAtOffsetBl, tabularRowSpanBl, tabularRowsHeightBl, tabularRowsHeightBlForItems, tabularVisibleRows } from "../layout/tabular";
 import { asPageItem, isPage } from "./page-item";
@@ -147,7 +146,16 @@ function tabularViewItem(ve: VisualElement): TabularContainerItem {
   panic("expected a table item or Table-arranged page");
 }
 
-/** Resolve and validate all affected rows before changing any cells. Shared targets are changed only once. */
+function positionalIndex(parent: AttachmentsItem, slot: number): number {
+  for (const [index, id] of parent.computed_attachments.entries()) {
+    if (itemState.get(id)?.field) { continue; }
+    if (slot == 0) { return index; }
+    --slot;
+  }
+  return -1;
+}
+
+/** Resolve and validate all affected rows before changing any cells. */
 async function columnAttachmentParents(
   table: TabularContainerItem,
   colPos: number,
@@ -169,7 +177,10 @@ async function columnAttachmentParents(
     }
     if (!isAttachmentsItem(displayedChild)) { continue; }
     const parent = asAttachmentsItem(displayedChild);
-    if (colPos >= parent.computed_attachments.length) { continue; }
+    if (parent.computed_attachments.some(id => !itemState.get(id))) { return null; }
+    if (positionalIndex(parent, colPos) < 0) { continue; }
+    // A bulk column edit must never implicitly rewrite a linked target.
+    if (isLink(child)) { return null; }
     // Column cell mutations use the local server, and must not modify read-only projections.
     if (parent.origin != null || parent.clientOnly === true || !itemCanEdit(parent) || !itemCanEdit(child)) {
       return null;
@@ -705,6 +716,13 @@ export const TableFns = {
     return spanBl == null ? { kind: "shade-table" } : { kind: "shade-rows", ...spanBl };
   },
 
+  emptyCellAt(store: StoreContextModel, tableVe: VisualElement, rowNumber: number, column: number) {
+    const row = TableFns.tableVisibleRowAt(store, tableVe, rowNumber);
+    if (!row || !isAttachmentsItem(row.displayItem)) { return null; }
+    const cell = tabularRow(asTabularItem(tableVe.displayItem), row.item, asAttachmentsItem(row.displayItem)).cells[column];
+    return !cell || cell.kind == "attachment" || cell.kind == "row" ? null : cell;
+  },
+
   tableAttachmentTargetAtRow: (store: StoreContextModel, tableVe: VisualElement, rowNumber: number): AttachmentsItem | null => {
     const row = TableFns.tableVisibleRowAt(store, tableVe, rowNumber);
     if (row == null || !isAttachmentsItem(row.displayItem)) {
@@ -729,14 +747,7 @@ export const TableFns = {
     const parents = await columnAttachmentParents(tableItem, colPos, store);
     if (parents == null) { return false; }
     for (const child of parents) {
-      if (colPos == -1) {
-        const ordering = newOrdering();
-        const placeholderItem = PlaceholderFns.create(child.ownerId, child.id, RelationshipToParent.Attachment, ordering);
-        itemState.add(placeholderItem);
-        server.addItem(placeholderItem, null);
-        continue;
-      }
-      const ordering = itemState.newOrderingAtAttachmentsPosition(child.id, colPos);
+      const ordering = itemState.newOrderingAtAttachmentsPosition(child.id, positionalIndex(child, colPos));
       const placeholderItem = PlaceholderFns.create(child.ownerId, child.id, RelationshipToParent.Attachment, ordering);
       itemState.add(placeholderItem);
       server.addItem(placeholderItem, null);
@@ -749,8 +760,7 @@ export const TableFns = {
     const parents = await columnAttachmentParents(tableItem, colPos, store);
     if (parents == null) { return false; }
     for (const child of parents) {
-      const attachments = child.computed_attachments;
-      const attachmentId = attachments[colPos];
+      const attachmentId = child.computed_attachments[positionalIndex(child, colPos)];
       itemState.delete(attachmentId);
       server.deleteItem(attachmentId);
     }

@@ -18,6 +18,8 @@
 
 import { GRID_SIZE } from "../constants";
 import { Item, ItemType } from "../items/base/item";
+import { canChangeAttachments } from "./attachments";
+import { cellPlacement, prepareNewCell } from "./table_cell";
 import type { EmptyCell } from "../items/base/table-row";
 import { itemCanEditChildren } from "../items/base/capabilities-item";
 import { itemCanAcceptManualChildren } from "../items/base/flags-item";
@@ -31,7 +33,7 @@ import { PasswordFns } from "../items/password-item";
 import { DividerFns } from "../items/divider-item";
 import { WorkFns } from "../items/work-item";
 import { calculateCalendarDateTime } from "../util/calendar-layout";
-import { PlaceholderFns, isPlaceholder } from "../items/placeholder-item";
+import { isPlaceholder } from "../items/placeholder-item";
 import { RatingFns } from "../items/rating-item";
 import { TableFns, isTable } from "../items/table-item";
 import { TextFns, isClipboardTextCreateItem } from "../items/text-item";
@@ -45,7 +47,7 @@ import { justifiedInsertionFromDesktopPx } from "../layout/justified-insertion";
 import { catalogInsertionIndexFromDesktopPx } from "../layout/catalog-display";
 import { server, serverOrRemote } from "../server";
 import { itemState } from "../store/ItemState";
-import { asAttachmentsItem, isAttachmentsItem } from "../items/base/attachments-item";
+import { AttachmentsItem, asAttachmentsItem, isAttachmentsItem } from "../items/base/attachments-item";
 import { StoreContextModel } from "../store/StoreProvider";
 import { setCaretPosition } from "../util/caret";
 import { BoundingBox, isInside, Vector } from "../util/geometry";
@@ -452,32 +454,22 @@ function focusNewItemTitleForEditing(el: HTMLElement): void {
   setCaretPosition(el, 0);
 }
 
+function createCellItem(store: StoreContextModel, type: string, row: AttachmentsItem, destination: EmptyCell) {
+  const placement = cellPlacement(row, destination);
+  const item = createNewItem(store, type, row.id, placement.ordering, RelationshipToParent.Attachment);
+  item.field = placement.field;
+  prepareNewCell(placement, isClipboardTextCreateItem(item) ? item : undefined);
+  addNewItemForCreation(store, item);
+  return item;
+}
+
 /** Create a note at the empty destination resolved after committing the previous edit. */
 export function createNoteInTableCellAndEdit(store: StoreContextModel, rowVe: VisualElement, destination: EmptyCell): boolean {
-  // Named placement is not enabled yet. Never fill a bound column with an unnamed note.
-  if (destination.kind == "field") { return false; }
   if (!isAttachmentsItem(rowVe.displayItem)) { return false; }
   const row = asAttachmentsItem(rowVe.displayItem);
-  if (!parentChainAllowsNewChild(row.id)) { return false; }
+  if (!canChangeAttachments(store, row) || !parentChainAllowsNewChild(row.id)) { return false; }
 
-  let ordering: Uint8Array;
-  if (destination.kind == "replace") {
-    const existing = itemState.get(destination.id);
-    if (existing == null || existing.parentId != row.id || !isPlaceholder(existing)) { return false; }
-    ordering = existing.ordering;
-    itemState.delete(existing.id);
-    server.deleteItem(existing.id);
-  } else {
-    for (let i = 0; i < destination.gaps; ++i) {
-      const placeholderItem = PlaceholderFns.create(row.ownerId, row.id, RelationshipToParent.Attachment, itemState.newOrderingAtEndOfAttachments(row.id));
-      itemState.add(placeholderItem);
-      server.addItem(placeholderItem, null);
-    }
-    ordering = itemState.newOrderingAtEndOfAttachments(row.id);
-  }
-
-  const newItem = createNewItem(store, ItemType.Note, row.id, ordering, RelationshipToParent.Attachment);
-  addNewItemForCreation(store, newItem);
+  const newItem = createCellItem(store, ItemType.Note, row, destination);
   arrangeNow(store, "create-in-table-cell");
   focusNewItemForEditing(store, ItemType.Note, newItem, VeFns.addVeidToPath({ itemId: newItem.id, linkIdMaybe: null }, VeFns.veToPath(rowVe)));
   return true;
@@ -662,7 +654,7 @@ export const newItemInContext = (store: StoreContextModel, type: string, hitInfo
 
   let overElementVe = findPlaceholderAtDesktopPos(store, hitInfo, desktopPosPx) ?? HitInfoFns.getHitVe(hitInfo);
   const tableViewVe = HitInfoFns.getTableContainerVe(hitInfo);
-  if (!isPlaceholder(overElementVe.displayItem) && tableViewVe != null &&
+  if (tableViewVe != null &&
     TableFns.isInsideViewport(store, tableViewVe, desktopPosPx)) {
     overElementVe = tableViewVe;
   }
@@ -731,6 +723,10 @@ export const newItemInContext = (store: StoreContextModel, type: string, hitInfo
       const rowInfo = TableFns.tableVisibleRowAt(store, overElementVe, insertRow);
       const displayedChild = TableFns.tableAttachmentTargetAtRow(store, overElementVe, insertRow);
 
+      if (attachmentPos >= 0 && rowInfo && !displayedChild) {
+        store.overlay.contextMenuInfo.set(null);
+        return;
+      }
       if (attachmentPos == -1 || displayedChild == null) {
         const insertionTarget = TableFns.tableInsertionTarget(store, overElementVe, insertRow);
         if (!parentChainAllowsNewChild(insertionTarget.parentContainer.id)) {
@@ -746,30 +742,15 @@ export const newItemInContext = (store: StoreContextModel, type: string, hitInfo
         newItemPath = VeFns.addVeidToPath({ itemId: newItem.id, linkIdMaybe: null}, VeFns.veToPath(overElementVe));
 
       } else {
-        if (!parentChainAllowsNewChild(displayedChild.id)) {
+        if (!canChangeAttachments(store, displayedChild) || !parentChainAllowsNewChild(displayedChild.id)) {
           store.overlay.contextMenuInfo.set(null);
           return;
         }
 
-        const numPlaceholdersToCreate = type == ItemType.Text
-          ? 0
-          : attachmentPos > displayedChild.computed_attachments.length ? attachmentPos - displayedChild.computed_attachments.length : 0;
-        for (let i=0; i<numPlaceholdersToCreate; ++i) {
-          const placeholderItem = PlaceholderFns.create(displayedChild.ownerId, displayedChild.id, RelationshipToParent.Attachment, itemState.newOrderingAtEndOfAttachments(displayedChild.id));
-          itemState.add(placeholderItem);
-          server.addItem(placeholderItem, null);
-        }
-
-        newItem = createNewItem(
-          store,
-          type,
-          displayedChild.id,
-          itemState.newOrderingAtEndOfAttachments(displayedChild.id),
-          RelationshipToParent.Attachment);
-
-        addNewItemForCreation(store, newItem);
-
+        const cell = TableFns.emptyCellAt(store, overElementVe, insertRow, attachmentPos + 1);
         store.overlay.contextMenuInfo.set(null);
+        if (!cell) { return; }
+        newItem = createCellItem(store, type, displayedChild, cell);
         arrangeNow(store, "create-in-table-attachment");
 
         newItemPath = VeFns.addVeidToPath({ itemId: newItem.id, linkIdMaybe: null}, rowInfo?.path ?? VeFns.veToPath(overElementVe));

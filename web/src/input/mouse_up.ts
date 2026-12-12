@@ -18,6 +18,8 @@
 
 import { GRID_SIZE, MOUSE_MOVE_AMBIGUOUS_PX, NATURAL_BLOCK_SIZE_PX } from "../constants";
 import { AttachmentsItem, asAttachmentsItem, isAttachmentsItem } from "../items/base/attachments-item";
+import { canChangeAttachments } from "./attachments";
+import { cellPlacement } from "./table_cell";
 import { fieldKey } from "../items/base/table-row";
 import { itemCanCopy, itemCanEdit, itemCanEditChildren, itemCanMove } from "../items/base/capabilities-item";
 import { closestCaretPositionToClientPx, setCaretPosition } from "../util/caret";
@@ -63,7 +65,7 @@ import { HitInfoFns } from "./hit";
 import { asWorkItem, isWork } from "../items/work-item";
 import { detachAllOfRecipe, detachRecipeFromInstances } from "../items/work-actions";
 import { answerVeMaybe, offerDetach } from "./answer_detach";
-import { mouseAction_moving } from "./mouse_move_move";
+import { clearFieldHint, mouseAction_moving } from "./mouse_move_move";
 import { openWorkItemEditor } from "../components/toolbar/workItemPopupSize";
 import { DoubleClickState, MouseAction, MouseActionState, UserSettingsMoveState, ClickState, CursorEventState, MoveRollbackSnapshotEntry, itemCopyMovePendingIds } from "./state";
 import { applyCollectionClick, applySelectionClick } from "./click_selection";
@@ -916,6 +918,7 @@ function buildCleanupPersistedPlaceholderOperations(
     const attachmentId = placeholderParent.computed_attachments[i];
     const attachment = itemState.get(attachmentId);
     if (attachment == null) { panic("buildCleanupPersistedPlaceholderOperations: no attachment."); }
+    if (attachment.field) { continue; }
     if (!isPlaceholder(attachment)) {
       break;
     }
@@ -1418,6 +1421,7 @@ function openReadOnlyDocumentLinkMaybe(store: StoreContextModel, linkPress: Read
 
 
 export function mouseUpHandler(store: StoreContextModel): MouseEventActionFlags {
+  clearFieldHint(store);
   MouseActionState.setMoveBlockedCursor(false);
   const readOnlyDocumentLinkPress = NativeTextSelectionState.readOnlyDocumentLinkPress();
   NativeTextSelectionState.clear();
@@ -1991,6 +1995,7 @@ function chatPanelDropItemIds(activeItem: PositionalItem): Array<string> | null 
 }
 
 function mouseUpHandler_moving_groupAware(store: StoreContextModel, activeItem: PositionalItem) {
+  clearFieldHint(store);
   // A drop on the chat panel attaches instead of moving: the panel floats over the page, so the page under it must
   // not get the item too. The move is undone first, as for a drop nowhere.
   if (chatPanelContainsClientPoint(CursorEventState.getLatestClientPx())) {
@@ -2529,6 +2534,14 @@ function mouseUpHandler_moving_hitboxAttachTo(store: StoreContextModel, activeIt
   store.perVe.setMoveOverAttachmentIndex(attachToPath, -1);
   MouseActionState.setMoveOverAttachHitboxPath(null);
 
+  // Named values never consume a positional gap.
+  if (activeItem.field) {
+    const index = insertPosition < 0 ? displayedParent.computed_attachments.length : insertPosition;
+    attachMovingItems(ops, store, activeItem, displayedParent, itemState.newOrderingAtAttachmentsPosition(displayedParent.id, index));
+    scheduleMoveCommit(store, ops, "mouse-up-attach-named");
+    return;
+  }
+
   // Handle case when no specific position or position is at/past end
   if (insertPosition < 0 || insertPosition >= displayedParent.computed_attachments.length) {
     // Check if there's a placeholder at the previous position (insertPosition - 1)
@@ -2904,85 +2917,45 @@ function scrollTableToIncludeDroppedItem(store: StoreContextModel, tablePath: st
 function mouseUpHandler_moving_toTable_attachmentCell(store: StoreContextModel, activeItem: PositionalItem, overContainerVe: VisualElement) {
   const rowNumber = store.perVe.getMoveOverRowNumber(VeFns.veToPath(overContainerVe));
   const displayedChild = TableFns.tableAttachmentTargetAtRow(store, overContainerVe, rowNumber);
-  if (displayedChild == null) {
+  if (displayedChild == null || !canChangeAttachments(store, displayedChild)) {
     rollbackInvalidMove(store);
     showMoveDropRejectedMessage(store, CANT_DROP_HERE_MESSAGE);
     MouseActionState.set(null);
     arrangeNow(store, "mouse-up-table-attachment-target-missing");
     return;
   }
-  if (!prepareAttachmentDrop(store, activeItem, displayedChild)) { return; }
-  const insertPosition = store.perVe.getMoveOverColAttachmentNumber(VeFns.veToPath(overContainerVe));
+  const column = store.perVe.getMoveOverColAttachmentNumber(VeFns.veToPath(overContainerVe)) + 1;
+  const cell = TableFns.emptyCellAt(store, overContainerVe, rowNumber, column);
+  if (!cell) {
+    rollbackInvalidMove(store);
+    showMoveDropRejectedMessage(store, "Choose an empty cell.");
+    MouseActionState.set(null);
+    arrangeNow(store, "mouse-up-occupied-cell");
+    return;
+  }
+  const { field, ordering, replaced, gaps } = cellPlacement(displayedChild, cell);
   const ops: Array<MovePersistOperation> = [];
-
-  const startAttachmentsItem = MouseActionState.getStartAttachmentsItem();
-  const isDroppingBack = startAttachmentsItem != null && startAttachmentsItem.id == displayedChild.id;
-
-  if (isDroppingBack && insertPosition < displayedChild.computed_attachments.length) {
-    const overAttachmentId = displayedChild.computed_attachments[insertPosition];
-    const placeholderToReplaceMaybe = itemState.get(overAttachmentId)!;
-    if (isPlaceholder(placeholderToReplaceMaybe)) {
-      const newPlaceholderItem = MouseActionState.getNewPlaceholderItem();
-      const placeholderRollback =
-        newPlaceholderItem != null && newPlaceholderItem.id == placeholderToReplaceMaybe.id
-          ? null
-          : cloneItemSnapshot(placeholderToReplaceMaybe);
-      let newOrdering: Uint8Array;
-      if (newPlaceholderItem != null && newPlaceholderItem.id == placeholderToReplaceMaybe.id) {
-        newOrdering = placeholderToReplaceMaybe.ordering;
-        itemState.delete(placeholderToReplaceMaybe.id);
-        MouseActionState.setNewPlaceholderItem(null);
-      } else {
-        newOrdering = placeholderToReplaceMaybe.ordering;
-        itemState.delete(placeholderToReplaceMaybe.id);
-        enqueueDeleteItem(ops, store, placeholderToReplaceMaybe.id, placeholderRollback);
-      }
-      itemState.moveToNewParent(activeItem, displayedChild.id, RelationshipToParent.Attachment, newOrdering);
-      enqueueUpdateItem(ops, store, itemState.get(activeItem.id)!);
-      scheduleMoveCommit(store, ops, "mouse-up-move-to-table-attachment-placeholder", {
-        rollbackExtras: placeholderRollback == null
-          ? null
-          : () => { restoreDeletedItemSnapshot(placeholderRollback); },
-      });
-      return;
-    }
-  }
-
-  const createdPlaceholderIds: Array<string> = [];
-  const numPlaceholdersToCreate = insertPosition > displayedChild.computed_attachments.length ? insertPosition - displayedChild.computed_attachments.length : 0;
-  for (let i = 0; i < numPlaceholdersToCreate; ++i) {
-    const placeholderItem = PlaceholderFns.create(activeItem.ownerId, displayedChild.id, RelationshipToParent.Attachment, itemState.newOrderingAtEndOfAttachments(displayedChild.id));
-    itemState.add(placeholderItem);
-    createdPlaceholderIds.push(placeholderItem.id);
-    enqueueAddItem(ops, store, placeholderItem);
-  }
-  let newOrdering: Uint8Array | undefined;
-  let deletedPlaceholderSnapshot: Item | null = null;
-  if (insertPosition < displayedChild.computed_attachments.length) {
-    const overAttachmentId = displayedChild.computed_attachments[insertPosition];
-    const placeholderToReplaceMaybe = itemState.get(overAttachmentId)!;
-    if (isPlaceholder(placeholderToReplaceMaybe)) {
-      deletedPlaceholderSnapshot = placeholderRollbackSnapshotMaybe(placeholderToReplaceMaybe);
-      newOrdering = placeholderToReplaceMaybe.ordering;
-      itemState.delete(placeholderToReplaceMaybe.id);
-      if (deletedPlaceholderSnapshot != null) {
-        enqueueDeleteItem(ops, store, placeholderToReplaceMaybe.id, deletedPlaceholderSnapshot);
-      }
+  const deletedPlaceholderSnapshot = replaced && placeholderRollbackSnapshotMaybe(replaced);
+  if (replaced) {
+    itemState.delete(replaced.id);
+    if (deletedPlaceholderSnapshot) {
+      enqueueDeleteItem(ops, store, replaced.id, deletedPlaceholderSnapshot);
     } else {
-      // TODO (MEDIUM): probably want to forbid rather than insert in this case.
-      newOrdering = itemState.newOrderingAtAttachmentsPosition(displayedChild.id, insertPosition);
+      MouseActionState.setNewPlaceholderItem(null);
     }
-  } else {
-    newOrdering = itemState.newOrderingAtAttachmentsPosition(displayedChild.id, insertPosition);
   }
-
-  itemState.moveToNewParent(activeItem, displayedChild.id, RelationshipToParent.Attachment, newOrdering);
+  for (const gap of gaps) {
+    itemState.add(gap);
+    enqueueAddItem(ops, store, gap);
+  }
+  activeItem.field = field;
+  itemState.moveToNewParent(activeItem, displayedChild.id, RelationshipToParent.Attachment, ordering);
   enqueueUpdateItem(ops, store, itemState.get(activeItem.id)!);
 
   scheduleMoveCommit(store, ops, "mouse-up-move-to-table-attachment", {
     rollbackExtras: () => {
-      for (const placeholderId of createdPlaceholderIds) {
-        deleteCreatedItemIfPresent(placeholderId);
+      for (const gap of gaps) {
+        deleteCreatedItemIfPresent(gap.id);
       }
       if (deletedPlaceholderSnapshot != null) {
         restoreDeletedItemSnapshot(deletedPlaceholderSnapshot);
@@ -3066,12 +3039,10 @@ function cleanupAndPersistPlaceholders(store: StoreContextModel) {
 
   const placeholderParent = MouseActionState.getStartAttachmentsItem()!;
 
-  while (true) {
-    const attachments = placeholderParent.computed_attachments;
-    if (attachments.length == 0) { break; }
-    const attachmentId = placeholderParent.computed_attachments[placeholderParent.computed_attachments.length - 1];
+  for (const attachmentId of [...placeholderParent.computed_attachments].reverse()) {
     const attachment = itemState.get(attachmentId)!;
     if (attachment == null) { panic("cleanupAndPersistPlaceholders: no attachment."); }
+    if (attachment.field) { continue; }
     if (!isPlaceholder(attachment)) {
       break;
     }

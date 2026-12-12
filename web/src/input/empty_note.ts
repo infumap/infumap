@@ -95,7 +95,7 @@ export function deleteEmptyNoteMaybe(store: StoreContextModel, ve: VisualElement
 
   const note = item;
   const iconContext = NoteFns.iconRenderContextFromVisualElement(ve);
-  if (!isBlankNote(note, iconContext)) { return false; }
+  if (note.field || !isBlankNote(note, iconContext)) { return false; }
 
   const parent = itemState.get(note.parentId);
   if (parent == null || parent.origin != null || parent.clientOnly || !itemCanEditChildren(parent)) { return false; }
@@ -111,7 +111,7 @@ export function deleteEmptyNoteMaybe(store: StoreContextModel, ve: VisualElement
     const index = attachments.indexOf(note.id);
     if (index < 0) { return false; }
     // Removing an interior cell outright would move every following attachment into the previous column.
-    if (index < attachments.length - 1) {
+    if (attachments.slice(index + 1).some(id => !itemState.get(id)?.field)) {
       placeholder = PlaceholderFns.create(note.ownerId, note.parentId, RelationshipToParent.Attachment, note.ordering);
     }
   } else if (note.relationshipToParent != RelationshipToParent.Child) {

@@ -35,7 +35,10 @@ import { ItemType } from "./items/base/item";
 import { ItemFns } from "./items/base/item-polymorphism";
 import { parseSortOrder } from "./items/base/sort-order";
 import { ArrangeAlgorithm, PageFns, PageItem, asPageItem, isPage } from "./items/page-item";
-import { PlaceholderFns, isPlaceholder } from "./items/placeholder-item";
+import { asTabularItem, isTabularItem, tabularRow } from "./items/base/tabular-item";
+import { cellPlacement, prepareNewCell } from "./input/table_cell";
+import type { EmptyCell } from "./items/base/table-row";
+import { isPlaceholder } from "./items/placeholder-item";
 import { isTable, TableFns } from "./items/table-item";
 import { requestArrange } from "./layout/arrange";
 import { calcJustifiedPagePaddingPx } from "./layout/arrange/justified_metrics";
@@ -96,10 +99,11 @@ type UploadTarget =
   | { kind: "page-position", parent: PageItem, posGr: Vector }
   | { kind: "page-ordered", parent: PageItem, insertIndex: number }
   | { kind: "container-row", parentId: string, insertIndex: number }
-  | { kind: "table-cell-attachment", parent: AttachmentsItem, insertPosition: number }
+  | { kind: "table-cell-attachment", parent: AttachmentsItem, tableId: string, column: number, cell: EmptyCell | null }
   | { kind: "attach-hitbox", parent: AttachmentsItem, insertPosition: number };
 
 type UploadPlacement = {
+  field?: string | null,
   parentId: string,
   relationshipToParent: string,
   ordering?: Uint8Array,
@@ -231,6 +235,7 @@ function uploadTargetAcceptsManualChildAdd(target: UploadTarget): boolean {
     case "container-row":
       return parentChainAcceptsManualChildAdd(target.parentId);
     case "table-cell-attachment":
+      return itemCanEditChildren(target.parent) && parentChainAcceptsManualChildAdd(target.parent.id);
     case "attach-hitbox":
       return parentChainAcceptsManualChildAdd(target.parent.id);
   }
@@ -253,6 +258,7 @@ function uploadTargetRefusalMessage(
   if (target == null) {
     return noTargetMessage;
   }
+  if (target.kind == "table-cell-attachment" && !target.cell) { return "Choose an empty cell"; }
   const parentId = uploadTargetParentId(target);
   // Uploads go to this server, so can't be added to an item that is shown from another.
   if (itemState.get(parentId)?.origin != null) {
@@ -526,15 +532,14 @@ function resolveExternalUploadTarget(
 export function attachmentDropTarget(store: StoreContextModel, desktopPx: Vector) {
   const target = resolveExternalUploadTarget(store, desktopPx, false);
   if (!target || !uploadTargetAcceptsManualChildAdd(target)) { return null; }
-  // Column placement needs a choice about the destination field. Never interpret it as a strip index.
-  if (target.kind == "table-cell-attachment") { return null; }
   const parent = itemState.get(uploadTargetParentId(target));
   if (!parent || parent.id == store.user.getUserMaybe()?.trashPageId) { return null; }
   return {
     parent,
-    attachment: target.kind == "attach-hitbox",
+    cell: target.kind == "table-cell-attachment" ? target.cell : undefined,
+    attachment: isAttachmentTarget(target),
     index: target.kind == "attach-hitbox" ? target.insertPosition
-      : target.kind == "page-position" ? null : target.insertIndex,
+      : target.kind == "page-position" || target.kind == "table-cell-attachment" ? null : target.insertIndex,
     posGr: target.kind == "page-position" ? target.posGr : { x: 0, y: 0 },
   };
 }
@@ -545,7 +550,7 @@ function resolveTableUploadTarget(
   tableContainerVe: VisualElement,
   desktopPx: Vector,
   syncHoverState: boolean,
-): UploadTarget {
+): UploadTarget | null {
   const normalizedTableMoveDesktopPx = TableFns.normalizeMoveOverDesktopPx(store, tableContainerVe, desktopPx);
   const isOverTableRootAttach =
     !!(hitInfo.hitboxType & HitboxFlags.Attach) &&
@@ -597,9 +602,12 @@ function resolveTableUploadTarget(
       target = {
         kind: "table-cell-attachment",
         parent: tableCellAttachmentTarget,
-        insertPosition: attachmentPos,
+        tableId: tableContainerVe.displayItem.id,
+        column: attachmentPos + 1,
+        cell: TableFns.emptyCellAt(store, tableContainerVe, insertRow, attachmentPos + 1),
       };
     } else {
+      if (attachmentPos >= 0 && TableFns.tableVisibleRowAt(store, tableContainerVe, insertRow)) { return null; }
       const insertionTarget = TableFns.tableInsertionTarget(store, tableContainerVe, insertRow);
       target = {
         kind: "container-row",
@@ -660,39 +668,6 @@ function cascadedUploadPositionGr(page: PageItem, baseGr: Vector, fileIndex: num
     x: Math.min(baseGr.x + (step + run * CASCADE_RUN_OFFSET_BL) * GRID_SIZE, maxXGr),
     y: baseGr.y + step * GRID_SIZE,
   };
-}
-
-function createAttachmentPlaceholder(parent: AttachmentsItem, store: StoreContextModel): void {
-  const placeholderItem = PlaceholderFns.create(
-    parent.ownerId,
-    parent.id,
-    RelationshipToParent.Attachment,
-    itemState.newOrderingAtEndOfAttachments(parent.id),
-  );
-  itemState.add(placeholderItem);
-  server.addItem(placeholderItem, null);
-}
-
-function prepareTableCellAttachmentOrdering(parent: AttachmentsItem, store: StoreContextModel, insertPosition: number): Uint8Array {
-  const numPlaceholdersToCreate = insertPosition > parent.computed_attachments.length
-    ? insertPosition - parent.computed_attachments.length
-    : 0;
-  for (let i = 0; i < numPlaceholdersToCreate; ++i) {
-    createAttachmentPlaceholder(parent, store);
-  }
-
-  if (insertPosition < parent.computed_attachments.length) {
-    const overAttachmentId = parent.computed_attachments[insertPosition];
-    const placeholderToReplaceMaybe = itemState.get(overAttachmentId)!;
-    if (isPlaceholder(placeholderToReplaceMaybe)) {
-      const ordering = placeholderToReplaceMaybe.ordering;
-      itemState.delete(placeholderToReplaceMaybe.id);
-      server.deleteItem(placeholderToReplaceMaybe.id);
-      return ordering;
-    }
-  }
-
-  return itemState.newOrderingAtAttachmentsPosition(parent.id, insertPosition);
 }
 
 function prepareAttachHitboxOrdering(parent: AttachmentsItem, store: StoreContextModel, insertPosition: number): Uint8Array {
@@ -768,14 +743,28 @@ function placementForUploadTarget(
         posGr: { x: 0, y: 0 },
       };
 
-    case "table-cell-attachment":
+    case "table-cell-attachment": {
+      if (!target.cell) { throw new Error("Choose an empty cell"); }
+      // Reading a file is asynchronous. Refuse a stale drop if this column was rebound or filled.
+      const table = itemState.get(target.tableId);
+      const holder = itemState.getAsAttachmentsItem(target.parent.id);
+      if (!table || !isTabularItem(table) || !holder) { throw new Error("This row is unavailable."); }
+      const cell = tabularRow(asTabularItem(table), holder, holder).cells[target.column];
+      if (!cell || cell.kind == "attachment" || cell.kind == "row" ||
+        (cell.kind == "field" ? cell.name : null) != (target.cell.kind == "field" ? target.cell.name : null)) {
+        throw new Error("The destination cell changed.");
+      }
+      const placement = cellPlacement(holder, cell);
+      prepareNewCell(placement);
+      const { field, ordering } = placement;
       return {
         parentId: target.parent.id,
         relationshipToParent: RelationshipToParent.Attachment,
-        ordering: prepareTableCellAttachmentOrdering(target.parent, store, target.insertPosition),
+        ordering, field,
         spatialPageParentMaybe: null,
         posGr: { x: 0, y: 0 },
       };
+    }
 
     case "attach-hitbox":
       return {
@@ -814,6 +803,7 @@ function makeUploadPartialObject(
   return {
     itemType,
     parentId: placement.parentId,
+    field: placement.field ?? undefined,
     relationshipToParent: placement.relationshipToParent,
     ordering: placement.ordering != null ? Array.from(placement.ordering) : undefined,
     title: file.name,

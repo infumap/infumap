@@ -155,8 +155,10 @@ export const AttachmentsPopup: Component = () => {
   function dragMove(ev: PointerEvent, item: Item) {
     if (drag()?.id != item.id) { return; }
     const target = dropAt(ev);
-    const hint = dropProblem(store, item, target) ?? (target!.attachment ? `Attach to ${label(target!.parent)}` :
-      `Move into ${label(target!.parent)}${item.field ? ` · clears “${item.field}”` : ""}`);
+    const field = target?.cell ? target.cell.kind == "field" ? target.cell.name : null : target?.attachment ? item.field : null;
+    const effect = field == item.field ? "" : field ? ` · sets “${field}”` : ` · clears “${item.field}”`;
+    const hint = dropProblem(store, item, target) ??
+      `${target!.attachment ? "Attach to" : "Move into"} ${label(target!.parent)}${effect}`;
     setDrag({ id: item.id, x: ev.clientX, y: ev.clientY, hint });
   }
   function drop(ev: PointerEvent, item: Item) {
@@ -241,7 +243,7 @@ export const AttachmentsPopup: Component = () => {
                       <button type="button" class={dialogIconButtonClass()} disabled={disabled() || index() == ids().length - 1}
                         title="Move down" aria-label={`Move ${label(item())} down`} onClick={() => reorder(1)}><i class="bi-chevron-down" /></button>
                       <button type="button" class={`${dialogIconButtonClass()} touch-none enabled:cursor-grab`} disabled={disabled()}
-                        title="Drag out onto a page or attachment strip" aria-label={`Drag ${label(item())} out`}
+                        title="Drag onto a page, attachment strip or empty table cell" aria-label={`Drag ${label(item())} out`}
                         on:pointerdown={ev => {
                           if (ev.button != 0 || drag()) { return; }
                           ev.currentTarget.setPointerCapture(ev.pointerId);

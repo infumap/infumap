@@ -22,7 +22,7 @@ import { edit_replaceNoteSelection, edit_structuralClipboardGuard } from "./edit
 import { normalizeLineBreaks, singleLineTextForPaste } from "../util/editable_text";
 import { ItemType } from "../items/base/item";
 import { textEditElementId } from "./text_edit_session";
-import { parsePastedLines, pasteLinesIntoContainer, pasteLinesTargetMaybe, showPasteMessage } from "./paste_lines";
+import { parsePastedLines, pasteBoundCell, pasteLinesIntoContainer, pasteLinesTargetMaybe, showPasteMessage } from "./paste_lines";
 import { pasteBlocksIntoNote, pasteCopiedPiecesIntoNote, pasteParagraphsIntoNote } from "./paste_markdown";
 import { copiedPiecesFromClipboard } from "./note_clipboard";
 import { parsePastedHtmlBlocks } from "./paste_html";
@@ -104,7 +104,7 @@ export function pasteHandler(store: StoreContextModel, ev: ClipboardEvent) {
 }
 
 /**
- * Outside a text editor, plain text pasted into a focused table becomes one row per line. Anything else, including
+ * Outside a text editor, a line can fill a bound cell. Other table pastes create one row per line. Anything else, including
  * clipboard contents with no plain text, is left alone and the event is not prevented.
  */
 function pasteLinesMaybe(store: StoreContextModel, ev: ClipboardEvent): void {
@@ -115,5 +115,6 @@ function pasteLinesMaybe(store: StoreContextModel, ev: ClipboardEvent): void {
   const lines = parsePastedLines(clipboardData.getData("text/plain"));
   if (lines.length == 0) { return; }
   ev.preventDefault();
+  if (lines.length == 1 && pasteBoundCell(store, target, lines[0])) { return; }
   pasteLinesIntoContainer(store, target, lines);
 }

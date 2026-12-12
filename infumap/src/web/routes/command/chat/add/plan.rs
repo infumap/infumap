@@ -274,6 +274,7 @@ enum Went {
 /// An attachment slot of an existing item, as the call leaves it so far.
 #[derive(Clone)]
 struct Slot {
+  field: Option<String>,
   ordering: Vec<u8>,
   /// The placeholder an empty slot holds.
   placeholder: Option<Uid>,
@@ -344,11 +345,15 @@ impl<'a> Planner<'a, '_> {
         (container, Went::Into)
       }
       Destination::AttachTo { item, index } => {
-        self.attach_to(addition, item, *index, None);
+        self.attach_to(addition, item, *index, None, None);
+        (item, Went::Attached)
+      }
+      Destination::AttachmentField { item, field, index } => {
+        self.attach_to(addition, item, *index, None, Some(field));
         (item, Went::Attached)
       }
       Destination::TableCell { item, column } => {
-        self.attach_to(addition, item, None, Some(column));
+        self.attach_to(addition, item, None, Some(column), None);
         (item, Went::Attached)
       }
       Destination::Below { item } => {
@@ -820,7 +825,14 @@ impl<'a> Planner<'a, '_> {
     }
   }
 
-  fn attach_to(&mut self, addition: &Addition, item_id: &Uid, index: Option<usize>, column: Option<&Column>) {
+  fn attach_to(
+    &mut self,
+    addition: &Addition,
+    item_id: &Uid,
+    index: Option<usize>,
+    column: Option<&Column>,
+    field: Option<&str>,
+  ) {
     let path = format!("{}.at.attachTo", addition.path);
     let Some((given, item)) = self.resolve(item_id, &path, true) else {
       return;
@@ -863,6 +875,14 @@ impl<'a> Planner<'a, '_> {
     } else {
       index
     };
+    if table.is_some() && readable_table.is_none() && field.is_none() {
+      self.problem(ProblemCode::OutsideScope, &path, "This chat cannot read the destination table.");
+      return;
+    }
+    if field.is_some() && (addition.items.len() != 1 || field == Some("") || index.is_some()) {
+      self.invalid(&path, "Give one item and a nonempty attachment field without an index.");
+      return;
+    }
     let mut slots = self.slots.remove(&item.id).unwrap_or_else(|| self.existing_slots(item));
     // A row's slots are its columns, so a failed item leaves its column empty. Elsewhere attachments leave no gaps,
     // so the items after it take its place.
@@ -875,7 +895,15 @@ impl<'a> Planner<'a, '_> {
         continue;
       }
       let slot = index.map(|index| index + offset - skipped);
+      let mut name = field.map(str::to_owned);
       let ordering = match (table, slot) {
+        _ if field.is_some() => {
+          if slots.iter().any(|s| s.field.as_ref().zip(field).is_some_and(|(a, b)| a.eq_ignore_ascii_case(b))) {
+            self.problem(ProblemCode::OccupiedCell, &path, "This field already has a value.");
+            break;
+          }
+          self.append(&mut slots, name.clone())
+        }
         (Some(table), None) => {
           self.invalid(
             &index_path,
@@ -897,9 +925,41 @@ impl<'a> Planner<'a, '_> {
               slot + 1
             ));
           }
-          match slots.get(slot) {
-            Some(Slot { placeholder: Some(_), .. }) => self.fill(&mut slots, slot),
-            Some(_) => {
+          use infusdk::item::table_row::{RowAttachment, RowCell, resolve_table_row};
+          let columns = table.table_columns.as_deref().unwrap_or_default();
+          // Add plans reserve slots before building the items. Only placeholders need
+          // their real ID here. A populated slot is always refused regardless of ID.
+          let mapping = resolve_table_row(
+            &item.id,
+            &item.id,
+            columns
+              .iter()
+              .map(|c| c.field.as_deref())
+              .chain(std::iter::repeat_n(None, (slot + 2).saturating_sub(columns.len()))),
+            visible_columns(table),
+            slots.iter().map(|s| RowAttachment {
+              id: s.placeholder.as_ref().unwrap_or(&item.id),
+              field: s.field.as_deref(),
+              placeholder: s.placeholder.is_some(),
+            }),
+          );
+          let cell = match mapping {
+            Ok(mapping) => mapping.cells[slot + 1],
+            Err(error) => {
+              self.invalid(&index_path, error);
+              break;
+            }
+          };
+          match cell {
+            RowCell::Replace(id) => {
+              let position = slots.iter().position(|s| s.placeholder.as_ref() == Some(id)).expect("mapped placeholder");
+              self.fill(&mut slots, position)
+            }
+            RowCell::Field(field) => {
+              name = Some(field.to_owned());
+              self.append(&mut slots, name.clone())
+            }
+            RowCell::Attachment(_) | RowCell::Row(_) => {
               let label =
                 readable_table.map_or_else(|| format!("column {}", slot + 1), |table| column::label(table, slot + 1));
               self.problem(
@@ -909,20 +969,19 @@ impl<'a> Planner<'a, '_> {
               );
               continue;
             }
-            None => {
-              // As a drop on a cell past a row's last attachment, placeholders fill the slots up to it.
-              while slots.len() < slot {
+            RowCell::Append { gaps } => {
+              for _ in 0..gaps {
                 let ordering = new_ordering_within(slots.last().map(|slot| &slot.ordering), None);
                 let mut placeholder = Item::new_placeholder(&item.id, ordering.clone());
                 placeholder.owner_id = self.grant.user_id.to_owned();
-                slots.push(Slot { ordering, placeholder: Some(placeholder.id.clone()) });
+                slots.push(Slot { field: None, ordering, placeholder: Some(placeholder.id.clone()) });
                 self.items.push(placeholder);
               }
-              self.append(&mut slots)
+              self.append(&mut slots, None)
             }
           }
         }
-        (None, None) => self.append(&mut slots),
+        (None, None) => self.append(&mut slots, None),
         (None, Some(slot)) if slot > slots.len() => {
           self.invalid(
             &index_path,
@@ -935,18 +994,19 @@ impl<'a> Planner<'a, '_> {
           );
           break;
         }
-        (None, Some(slot)) if slot == slots.len() => self.append(&mut slots),
+        (None, Some(slot)) if slot == slots.len() => self.append(&mut slots, None),
         (None, Some(slot)) if slots[slot].placeholder.is_some() => self.fill(&mut slots, slot),
         // An occupied slot: the item goes in before it, moving the later attachments along, as a drop does.
         (None, Some(slot)) => {
           let before = slots.get(slot).map(|slot| slot.ordering.clone());
           let after = slot.checked_sub(1).map(|index| slots[index].ordering.clone());
           let ordering = new_ordering_within(after.as_ref(), before.as_ref());
-          slots.insert(slot, Slot { ordering: ordering.clone(), placeholder: None });
+          slots.insert(slot, Slot { field: None, ordering: ordering.clone(), placeholder: None });
           ordering
         }
       };
       let created = self.created.len();
+      let root = self.items.len();
       self.build(
         spec,
         At {
@@ -959,8 +1019,13 @@ impl<'a> Planner<'a, '_> {
           pins: false,
         },
       );
-      if let (Some(table), Some(slot), Some(entry)) = (readable_table, slot, self.created.get_mut(created)) {
-        entry.column = Some(column::destination(table, slot + 1));
+      if let Some(added) = self.items.get_mut(root) {
+        added.field = name;
+      }
+      if let Some(entry) = self.created.get_mut(created) {
+        entry.column = field
+          .map(|name| format!("field {name:?}"))
+          .or_else(|| readable_table.zip(slot).map(|(table, slot)| column::destination(table, slot + 1)));
       }
     }
     self.slots.insert(item.id.clone(), slots);
@@ -972,15 +1037,16 @@ impl<'a> Planner<'a, '_> {
     attachments
       .into_iter()
       .map(|attachment| Slot {
+        field: attachment.field.clone(),
         ordering: attachment.ordering.clone(),
         placeholder: (attachment.item_type == ItemType::Placeholder).then(|| attachment.id.clone()),
       })
       .collect()
   }
 
-  fn append(&mut self, slots: &mut Vec<Slot>) -> Vec<u8> {
+  fn append(&mut self, slots: &mut Vec<Slot>, field: Option<String>) -> Vec<u8> {
     let ordering = new_ordering_within(slots.last().map(|slot| &slot.ordering), None);
-    slots.push(Slot { ordering: ordering.clone(), placeholder: None });
+    slots.push(Slot { field, ordering: ordering.clone(), placeholder: None });
     ordering
   }
 
@@ -998,12 +1064,12 @@ impl<'a> Planner<'a, '_> {
   /// A row with more attachments than its table shows columns has the extras hidden. Natively allowed, so a warning.
   fn warn_hidden_cells(&mut self, rows: &[Spec], table: &Item) {
     let visible = visible_columns(table);
-    for row in rows.iter().filter(|row| row.attachments.len() + 1 > visible) {
+    let slots = table.table_columns.iter().flatten().take(visible).skip(1).filter(|c| c.field.is_none()).count();
+    for row in rows.iter().filter(|row| row.attachments.len() > slots) {
       self.warnings.push(format!(
-        "{}: {} shows {visible} columns, so this row's attachments after the first {} are hidden.",
+        "{}: {} has {slots} visible positional columns. Extra unnamed attachments are available under ▸N.",
         row.path,
-        item_link(table),
-        visible.saturating_sub(1)
+        item_link(table)
       ));
     }
   }

@@ -162,6 +162,11 @@ pub enum Destination {
     item: Uid,
     index: Option<usize>,
   },
+  AttachmentField {
+    item: Uid,
+    field: String,
+    index: Option<usize>,
+  },
   TableCell {
     item: Uid,
     column: Column,
@@ -373,7 +378,11 @@ pub fn destination(value: &Value, path: &str, reader: &mut dyn Report) -> Option
   let after = fields.link("after", false, reader);
   let before = fields.link("before", false, reader);
   let index = fields.integer("index", false, reader);
+  let field = fields.string("field", false, reader);
   let column = fields.value("column");
+  if field.is_some() && (!fields.has("attachTo") || column.is_some()) {
+    reader.problem(&fields.path("field"), "Use field with attachTo. A column already selects the field.");
+  }
   if column.is_some() && !fields.has("attachTo") {
     reader.problem(&fields.path("column"), "Use \"column\" with \"attachTo\" and a table row.");
   }
@@ -452,6 +461,9 @@ pub fn destination(value: &Value, path: &str, reader: &mut dyn Report) -> Option
         }
         index => Some(index.map(|index| index as usize)),
       };
+      if let Some(field) = field {
+        return Some(Destination::AttachmentField { item: attach_to?, field: field.trim().to_owned(), index: index? });
+      }
       Some(Destination::AttachTo { item: attach_to?, index: index? })
     }
   }
@@ -627,7 +639,9 @@ impl Reader {
       }
     };
     let parent = match at {
-      Some(Destination::AttachTo { .. } | Destination::TableCell { .. }) => Parent::Attachment,
+      Some(Destination::AttachTo { .. } | Destination::TableCell { .. } | Destination::AttachmentField { .. }) => {
+        Parent::Attachment
+      }
       // Below an item is in a composite, whether the item is in one already or one is made.
       Some(Destination::Below { .. }) => Parent::Composite,
       _ => Parent::Destination,

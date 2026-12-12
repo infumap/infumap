@@ -149,7 +149,7 @@ export function recipeName(recipe: WorkItem): string {
 }
 
 /** A change to a table's columns that moved its cells, counted as column inputs count (the row items are 0). */
-export type ColumnChange = { inserted: number } | { deleted: number, deletedName: string };
+export type ColumnChange = { permutation: number[] } | { inserted: number } | { deleted: number, deletedName: string };
 
 /**
  * After Insert column or Delete column moved a table's cells, the work items reading its columns follow them. The
@@ -159,7 +159,8 @@ export type ColumnChange = { inserted: number } | { deleted: number, deletedName
  * inputs back.
  */
 export function remapColumnInputs(store: StoreContextModel, tableId: Uid, change: ColumnChange): void {
-  const map = (column: number): number | null => "inserted" in change
+  const map = (column: number): number | null => "permutation" in change ? change.permutation[column] ?? column
+    : "inserted" in change
     ? (column >= change.inserted ? column + 1 : column)
     : (column == change.deleted ? null : column > change.deleted ? column - 1 : column);
   for (const item of itemState.all()) {

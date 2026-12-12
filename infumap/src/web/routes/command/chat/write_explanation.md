@@ -71,6 +71,6 @@ Use the same "column" for adding, moving, sorting, applying a recipe or reading 
 - If a new row has anything beyond its first column, its first column must be a note, page, table or text item: of the items you can create, only those can have attachments. For an empty first column, use a note with empty text.
 - A cell holds one item: usually a note, but a rating, a link or a page works too, and a page in a cell can hold anything.
 
-To create a table with rows, give the table its rows as items, each with its attachments. A null in "attachments" leaves that cell empty. To add a row, add an item into the table.
+To create a table with rows, give the table its rows as items, each with its attachments. The "attachments" list fills only positional columns. A null leaves a positional gap. To add a row, add an item into the table. Fill bound columns on the new row using its returned link.
 
 To fill an empty cell on an existing row, give one item at {"attachTo": "infumap://<row item>", "column": "Website"}. To change an occupied cell, read with "blockLinks": true and use its item's link.

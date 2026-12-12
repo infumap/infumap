@@ -277,7 +277,11 @@ fn plan(db: &Db, actor: &PlacementAccess, making: &Making, target: &Target) -> I
             }
             result.items.push(new_work(row, ordering));
           }
-          RowCell::Field(_) => return Err("Creating named attachments is not supported yet.".into()),
+          RowCell::Field(name) => {
+            let mut work = new_work(row, new_ordering_within(attachments.last().map(|item| &item.ordering), None));
+            work.field = Some(name.to_owned());
+            result.items.push(work);
+          }
         }
       }
     }

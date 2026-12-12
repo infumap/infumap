@@ -6,6 +6,7 @@ Each addition has a destination "at":
 
 - {"into": container} adds at the end. Where the container is in manual order, add "position": "start", or "after"/"before" with an item already in it, to put it elsewhere.
 - {"attachTo": row, "column": "Rating"} fills one empty cell of a table row. Copy the heading or number from the table read.
+- {"attachTo": item, "field": "Summary"} adds one named attachment to that item. Omit "column" and "index". An occupied field cannot be filled again.
 - Outside tables, {"attachTo": item} adds attachments after the last one or at "index" (from 0). Existing files and images can take attachments too.
 - {"below": item} stacks items directly below an item, in a composite: the item's own, if it is in one, or a new one made in the item's place, with the item first in it. The item must be on a spatial, document or other ordered page, or in a composite.
 

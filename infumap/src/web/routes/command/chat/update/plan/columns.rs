@@ -15,16 +15,15 @@
 // along with this program.  If not, see <https://www.gnu.org/licenses/>.
 
 //! `columns` on a table or a table-layout page: the column list replaced, with each existing column named by `from`,
-//! and every row's cells moved with their columns, as the UI's Insert column and Delete column move them. A column
-//! left out has its cells trashed rather than deleted, as the UI does, so each can be restored by its own undo.
+//! and positional cells moved with their columns. Removing a binding leaves the values on their holders.
 
 use std::collections::HashSet;
 
 use infusdk::item::is_attachments_item_type;
+use infusdk::item::table_row::TableRow;
 use infusdk::item::work::WorkInput;
 use infusdk::item::{ArrangeAlgorithm, Item, ItemType, RelationshipToParent, TableColumn, TableColumnAlign};
 use infusdk::util::geometry::Vector;
-use infusdk::util::uid::Uid;
 use serde_json::{Value, json};
 
 use super::{Changed, Planner, Undo, current};
@@ -45,6 +44,7 @@ struct Entry {
   /// The column it was, by its number from 0, the row item's column; None for a new column.
   from: Option<usize>,
   name: Option<String>,
+  field: Option<String>,
   w: Option<f64>,
   /// Given, and which: None is left.
   align: Option<Option<TableColumnAlign>>,
@@ -83,6 +83,9 @@ impl Planner<'_, '_> {
         if let Some(name) = &entry.name {
           column.name = name.clone();
         }
+        if let Some(field) = &entry.field {
+          column.field = (!field.is_empty()).then(|| field.clone());
+        }
         if let Some(w) = entry.w {
           column.width_gr = gr(w);
         }
@@ -93,9 +96,34 @@ impl Planner<'_, '_> {
       })
       .collect::<Vec<_>>();
     columns.extend(old_columns.iter().skip(shown).cloned());
+    let before = self.hidden_rows(item);
     item.table_columns = Some(columns);
     item.number_of_visible_columns = Some(entries.len() as i64);
 
+    if let Err(error) = item.validate_fields() {
+      self.invalid(&path, error.to_string());
+      return;
+    }
+    let columns = item.table_columns.as_deref().unwrap_or_default();
+    // A binding edit changes what the view selects. It cannot implicitly delete the old
+    // positional values. Require separate edits when the positional structure also changes.
+    let rebound = entries
+      .iter()
+      .enumerate()
+      .any(|(i, entry)| entry.from.is_some_and(|from| old_columns[from].field.is_some() != columns[i].field.is_some()));
+    if rebound
+      && !headers_only
+      && (shown != entries.len() || entries.iter().enumerate().any(|(i, entry)| entry.from != Some(i)))
+    {
+      self.invalid(&path, "Change bindings separately from moving, inserting or deleting columns.");
+      return;
+    }
+
+    if rebound {
+      self.warnings.push(format!(
+        "{path}: Changing bindings may shift unnamed values to different columns. No attachments are renamed."
+      ));
+    }
     // The undo gives the old headings back; without headersOnly, each still here by where it is now, so its cells
     // move back with it, and each gone as a new column, whose cells come back by their own undo.
     let restored = old_columns
@@ -109,6 +137,9 @@ impl Planner<'_, '_> {
           false => column_json(now, column),
         };
         // A column given by "from" keeps its alignment unless one is given, so left, which reads leave out, is said.
+        if column.field.is_none() && now.is_some_and(|i| columns[i].field.is_some()) {
+          entry["field"] = Value::from("");
+        }
         if entry.get("align").is_none() {
           entry["align"] = Value::from("left");
         }
@@ -116,13 +147,39 @@ impl Planner<'_, '_> {
       })
       .collect::<Vec<_>>();
     undo.set.insert("columns".to_owned(), Value::Array(restored));
-    let before = self.hidden_rows(item, shown);
     if headers_only {
       undo.set.insert("headersOnly".to_owned(), Value::Bool(true));
-      if self.hidden_rows(item, entries.len()) > before {
-        self.warn_hidden(&path, item, entries.len());
+    }
+    // Heading-only edits can move a binding past unnamed values. Match bindings by
+    // name and positional columns by rank, including hidden columns and overflow.
+    let positional = |cols: &[TableColumn]| {
+      cols.iter().enumerate().skip(1).filter_map(|(i, col)| col.field.is_none().then_some(i)).collect::<Vec<_>>()
+    };
+    let old_slots = positional(&old_columns);
+    let new_slots = positional(columns);
+    let map = |index: usize| {
+      if index == 0 {
+        return Some(0);
       }
-      return;
+      if !headers_only {
+        return if index < shown {
+          entries.iter().position(|e| e.from == Some(index))
+        } else {
+          Some(index - shown + entries.len())
+        };
+      }
+      if let Some(name) = old_columns.get(index).and_then(|c| c.field.as_ref()) {
+        return columns.iter().position(|c| c.field.as_ref().is_some_and(|f| f.eq_ignore_ascii_case(name)));
+      }
+      let rank = old_slots.partition_point(|&i| i < index) + index.saturating_sub(old_columns.len());
+      Some(new_slots.get(rank).copied().unwrap_or_else(|| columns.len() + rank - new_slots.len()))
+    };
+    for (index, column) in old_columns.iter().take(shown).enumerate() {
+      if let Some(field) = &column.field
+        && map(index).is_none()
+      {
+        self.warnings.push(format!("{path}: Removing the column for {field:?} keeps its attachments under ▸N, including on linked rows. Undo restores the column."));
+      }
     }
 
     // A sort by a column follows it, or falls back to the first column when it goes (remapSortColumn).
@@ -130,10 +187,7 @@ impl Planner<'_, '_> {
     if let Some(Sort::Column { index, descending }) = Sort::of(&order)
       && index > 0
     {
-      let now = match index < shown {
-        true => entries.iter().position(|entry| entry.from == Some(index)).unwrap_or(0),
-        false => index - shown + entries.len(),
-      };
+      let now = map(index).unwrap_or(0);
       let new = Sort::Column { index: now, descending }.order_children_by();
       if new != order {
         if !fields.has("sort") {
@@ -143,13 +197,24 @@ impl Planner<'_, '_> {
       }
     }
 
-    for row in self.rows(&item.id, &path) {
-      self.move_cells(&row, &entries, shown, &path);
+    if !headers_only && !rebound {
+      let previous = old_slots.iter().copied().take_while(|&i| i < shown).collect::<Vec<_>>();
+      let sources = new_slots
+        .iter()
+        .copied()
+        .take_while(|&i| i < entries.len())
+        .map(|i| entries[i].from.and_then(|from| previous.iter().position(|&j| j == from)))
+        .collect::<Vec<_>>();
+      if !sources.iter().copied().eq((0..previous.len()).map(Some)) {
+        for child in self.children(&item.id, false) {
+          self.move_cells(&child, &sources, &previous, &path);
+        }
+      }
     }
-    self.remap_readers(item, &old_columns, &entries, shown, &path);
-    let after = self.hidden_rows(item, entries.len());
+    self.remap_readers(item, &old_columns, map, &path);
+    let after = self.hidden_rows(item);
     if after > before {
-      self.warn_hidden(&path, item, entries.len());
+      self.warn_hidden(&path, item, entries.len(), after);
     }
   }
 
@@ -160,11 +225,13 @@ impl Planner<'_, '_> {
   /// They get no undo entries of their own: this change's undo is itself a column change, which remaps them back. A
   /// reader of a column left out is the exception: undo brings the column back as a new one, and the reader still
   /// says its column was deleted, which a warning tells.
-  fn remap_readers(&mut self, item: &Item, old_columns: &[TableColumn], entries: &[Entry], shown: usize, path: &str) {
-    let map = |column: usize| match column < shown {
-      true => entries.iter().position(|entry| entry.from == Some(column)),
-      false => Some(column - shown + entries.len()),
-    };
+  fn remap_readers(
+    &mut self,
+    item: &Item,
+    old_columns: &[TableColumn],
+    map: impl Fn(usize) -> Option<usize>,
+    path: &str,
+  ) {
     let name = |column: usize| old_columns.get(column).map(|column| column.name.trim().to_owned()).unwrap_or_default();
     let changed = remap_column_inputs(self.db, &item.owner_id, &item.id, map, name);
     let broken = changed
@@ -205,6 +272,7 @@ impl Planner<'_, '_> {
       let Some(mut column) = Fields::of(value, &entry_path, "A column", self) else { continue };
       let from = column.integer("from", false, self);
       let name = column.string("name", false, self);
+      let field = column.string("field", false, self).map(|s| s.trim().to_owned());
       let w = column.number("w", self);
       let align = column.choice("align", ALIGNS, false, self);
       column.finish(self);
@@ -248,58 +316,34 @@ impl Planner<'_, '_> {
       if name.as_ref().is_some_and(|name| name.contains('\n')) {
         self.invalid(&column.path("name"), "A column's name is one line.");
       }
-      entries.push(Entry { from, name: name.map(|name| name.trim().to_owned()), w, align });
+      entries.push(Entry { from, field, name: name.map(|name| name.trim().to_owned()), w, align });
     }
     (self.problems.len() == problems).then_some(entries)
   }
 
-  /// The items whose attachments are a container's cells: its rows, or for a row shown by a link, the link's target,
-  /// whose attachments the row shows. A row the chat can't change is a problem, as the UI refuses a column change
-  /// with a row it can't edit.
-  fn rows(&mut self, container_id: &Uid, path: &str) -> Vec<Item> {
-    let mut rows = Vec::<Item>::new();
-    for child in self.children(container_id, false) {
-      let row = match child.item_type {
-        ItemType::Link => match child.link_to.as_ref().and_then(|id| self.current(id)).cloned() {
-          Some(target) => target,
-          None => continue,
-        },
-        _ => child,
+  /// Only unnamed values occupy positional slots. Named values retain their original ordering keys.
+  fn move_cells(&mut self, child: &Item, sources: &[Option<usize>], previous: &[usize], path: &str) {
+    let linked = child.item_type == ItemType::Link;
+    let row = if linked {
+      let Some(target) = child.link_to.as_ref().and_then(|id| self.current(id)).cloned() else {
+        self.invalid(path, "A linked row is unavailable. Change only the headings instead.");
+        return;
       };
-      let skipped = !is_attachments_item_type(row.item_type) || is_in_trash(self.db, &row);
-      if skipped || rows.iter().any(|known| known.id == row.id) {
-        continue;
+      if !self.grant.access().can_read(self.db, &target) {
+        self.problem(ProblemCode::OutsideScope, path, "A linked row is unavailable. Change only the headings instead.");
+        return;
       }
-      if self.children(&row.id, true).is_empty() {
-        continue;
-      }
-      let stored = self.db.item.get(&row.id).ok().unwrap_or(&row);
-      if !self.grant.writable(self.db, stored) {
-        self.problem(
-          ProblemCode::OutsideScope,
-          path,
-          format!(
-            "A row shows {} through a link, and this chat can't change it, so its cells can't move with their \
-             columns. Use \"headersOnly\": true to change only the headings, or ask the user to attach its page.",
-            item_link(&row)
-          ),
-        );
-        continue;
-      }
-      rows.push(row);
+      target
+    } else {
+      child.clone()
+    };
+    if !is_attachments_item_type(row.item_type) || is_in_trash(self.db, &row) {
+      return;
     }
-    rows
-  }
-
-  /// One row's cells, in their new columns. Cells of columns left out go to the trash, with an undo each that puts
-  /// them back in their slot once the table's undo has brought their column back; empty cells are deleted.
-  fn move_cells(&mut self, row: &Item, entries: &[Entry], shown: usize, path: &str) {
-    let cells = self.children(&row.id, true);
-    // Cell n is column n + 1; cells beyond the shown columns stay after them, as the UI's insert and delete move
-    // them along.
-    let mut slots =
-      entries.iter().skip(1).map(|entry| entry.from.and_then(|from| cells.get(from - 1)).cloned()).collect::<Vec<_>>();
-    slots.extend(cells.iter().skip(shown.saturating_sub(1)).cloned().map(Some));
+    let attachments = self.children(&row.id, true);
+    let cells = attachments.iter().filter(|cell| cell.field.is_none()).cloned().collect::<Vec<_>>();
+    let mut slots = sources.iter().map(|source| source.and_then(|i| cells.get(i)).cloned()).collect::<Vec<_>>();
+    slots.extend(cells.iter().skip(previous.len()).cloned().map(Some));
     let empty = |slot: &Option<Item>| slot.as_ref().is_none_or(|cell| cell.item_type == ItemType::Placeholder);
     while slots.last().is_some_and(empty) {
       slots.pop();
@@ -311,6 +355,14 @@ impl Planner<'_, '_> {
     }
     let same = |a: &Option<Item>, b: &Option<Item>| a.as_ref().map(|a| &a.id) == b.as_ref().map(|b| &b.id);
     if slots.len() == ends.len() && slots.iter().zip(&ends).all(|(a, b)| same(a, b)) {
+      return;
+    }
+    if linked || !self.grant.writable(self.db, self.db.item.get(&row.id).ok().unwrap_or(&row)) {
+      self.problem(
+        ProblemCode::OutsideScope,
+        path,
+        "This would edit a linked or read-only row. Use headersOnly to change only the headings.",
+      );
       return;
     }
     let kept = slots.iter().flatten().map(|cell| cell.id.clone()).collect::<HashSet<_>>();
@@ -338,7 +390,7 @@ impl Planner<'_, '_> {
         item_id: cell.id.clone(),
         undo: Some(json!({
           "item": format!("infumap://{}", cell.id),
-          "moveTo": { "attachTo": format!("infumap://{}", row.id), "index": index },
+          "moveTo": { "attachTo": format!("infumap://{}", row.id), "index": previous[index] - 1 },
         })),
         geometry: None,
         moved_to: None,
@@ -347,46 +399,59 @@ impl Planner<'_, '_> {
       });
     }
 
-    let mut ordering: Option<Vec<u8>> = None;
-    for slot in slots {
-      let next = ordering.as_ref().map_or_else(new_ordering, new_ordering_after);
+    let mut ordering = attachments.last().map(|item| item.ordering.clone());
+    for (index, slot) in slots.into_iter().enumerate() {
+      let next = if let Some(old) = cells.get(index) {
+        old.ordering.clone()
+      } else {
+        let next = ordering.as_ref().map_or_else(new_ordering, new_ordering_after);
+        ordering = Some(next.clone());
+        next
+      };
       match slot {
         Some(mut cell) => {
-          cell.ordering = next.clone();
-          self.put(cell);
+          if cell.ordering != next {
+            cell.ordering = next;
+            self.put(cell);
+          }
         }
         None => {
-          let mut placeholder = Item::new_placeholder(&row.id, next.clone());
+          let mut placeholder = Item::new_placeholder(&row.id, next);
           placeholder.owner_id = row.owner_id.clone();
           self.create(placeholder);
         }
       }
-      ordering = Some(next);
     }
   }
 
   /// How many rows have cells, not empty ones, beyond the columns shown.
-  fn hidden_rows(&self, container: &Item, shown: usize) -> usize {
+  fn hidden_rows(&self, container: &Item) -> usize {
+    let access = self.grant.access();
     let mut count = 0;
     for child in self.children(&container.id, false) {
+      if !access.can_read(self.db, &child) {
+        continue;
+      }
       let row = match child.item_type {
-        ItemType::Link => child.link_to.as_ref().and_then(|id| self.current(id)).cloned(),
-        _ => Some(child),
+        ItemType::Link => child.link_to.as_ref().and_then(|id| self.current(id)),
+        _ => Some(&child),
       };
-      let Some(row) = row else { continue };
+      let Some(row) = row.filter(|r| access.can_read(self.db, r)) else { continue };
       let cells = self.children(&row.id, true);
-      if cells.iter().skip(shown.saturating_sub(1)).any(|cell| cell.item_type != ItemType::Placeholder) {
+      let ordered = cells.iter().collect::<Vec<_>>();
+      if let Ok(mapping) = TableRow::from_items(container, &child, row, &ordered, 0)
+        && cells.iter().any(|c| mapping.leftovers.contains(&&c.id) && access.can_read(self.db, c))
+      {
         count += 1;
       }
     }
     count
   }
 
-  fn warn_hidden(&mut self, path: &str, container: &Item, shown: usize) {
-    let rows = self.hidden_rows(container, shown);
+  fn warn_hidden(&mut self, path: &str, container: &Item, shown: usize, rows: usize) {
     if rows > 0 {
       self.warnings.push(format!(
-        "{path}: {rows} row{} of {} {} cells beyond its {shown} columns, which don't show.",
+        "{path}: {rows} row{} of {} {} attachments outside the {shown} visible columns. Open ▸N to see them.",
         if rows == 1 { "" } else { "s" },
         item_link(container),
         if rows == 1 { "has" } else { "have" },

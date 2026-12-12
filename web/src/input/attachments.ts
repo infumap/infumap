@@ -20,6 +20,7 @@ import { CommandFailedError, GET_ITEMS_MODE__ITEM_AND_ATTACHMENTS_ONLY, remote, 
 import { itemState, wouldCreateRelationshipCycle } from "../store/ItemState";
 import { StoreContextModel } from "../store/StoreProvider";
 import { AttachmentsPopupInfo } from "../store/StoreProvider_Overlay";
+import { cellPlacement } from "./table_cell";
 import { attachmentDropTarget } from "../upload";
 import { commitActiveTextEdit } from "./edit";
 import { commitActiveToolbarTitleEdit } from "./toolbar_title";
@@ -156,9 +157,14 @@ export async function addAttachmentNote(store: StoreContextModel, holder: Attach
 /** Keep later unnamed values in their columns. The server has separate add/update calls, so
  * compensate a rejected update and never publish a speculative field or move to the scene. */
 async function saveChange(store: StoreContextModel, holder: AttachmentsItem, item: Item, next: Item, keepSlot: boolean) {
-  const gap = keepSlot && needsGap(rowAttachments(holder), item.id) && attachmentTables(holder, store.overlay.attachmentsPopup.get()?.view).length
+  const movingWithinRow = next.parentId == holder.id && !item.field && !next.field;
+  const gap = keepSlot && (movingWithinRow || (needsGap(rowAttachments(holder), item.id) &&
+    attachmentTables(holder, store.overlay.attachmentsPopup.get()?.view).length))
     ? PlaceholderFns.create(holder.ownerId, holder.id, RelationshipToParent.Attachment,
       itemState.newOrderingAtAttachmentsPosition(holder.id, holder.computed_attachments.indexOf(item.id)))
+    : null;
+  const history = next.parentId == holder.id && next.ordering == item.ordering && next.field != item.field
+    ? store.editorHistory.begin([holder.id, item.id, ...(gap ? [gap.id] : [])], next.field ? "Name attachment" : "Clear attachment field")
     : null;
   if (gap) { await server.addItem(gap, null); }
   try {
@@ -185,6 +191,7 @@ async function saveChange(store: StoreContextModel, holder: AttachmentsItem, ite
   const current = itemState.get(item.id);
   if (current && current.parentId == holder.id && attachmentHolder(holder.id)) {
     if (next.parentId != holder.id) {
+      current.field = next.field;
       asPositionalItem(current).spatialPositionGr = asPositionalItem(next).spatialPositionGr;
       itemState.moveToNewParent(current, next.parentId, next.relationshipToParent, next.ordering);
     } else {
@@ -195,6 +202,7 @@ async function saveChange(store: StoreContextModel, holder: AttachmentsItem, ite
   }
   if (gap && attachmentHolder(holder.id) && !itemState.get(gap.id)) { itemState.add(gap); }
   refresh(store);
+  store.editorHistory.commit(history);
 }
 
 export async function renameAttachment(store: StoreContextModel, holder: AttachmentsItem, item: Item, name: string) {
@@ -216,11 +224,13 @@ export async function reorderAttachment(store: StoreContextModel, holder: Attach
 export type AttachmentDrop = NonNullable<ReturnType<typeof attachmentDropTarget>>;
 
 export function dropProblem(store: StoreContextModel, item: Item, drop: AttachmentDrop | null): string | null {
-  if (!drop || drop.parent.id == item.parentId || !canChangeAttachments(store, drop.parent) ||
+  if (!drop || (drop.parent.id == item.parentId && !drop.cell) || !canChangeAttachments(store, drop.parent) ||
     wouldCreateRelationshipCycle(item.id, drop.parent.id)) { return "Drop on a writable page or another attachment strip."; }
   if (drop.attachment) {
     if (!isAttachmentsItem(drop.parent)) { return "This item cannot hold attachments."; }
-    return fieldConflict(asAttachmentsItem(drop.parent), item.field);
+    if (drop.cell === null) { return "Choose an empty cell."; }
+    const field = drop.cell ? drop.cell.kind == "field" ? drop.cell.name : null : item.field;
+    return fieldConflict(asAttachmentsItem(drop.parent), field, item.id);
   }
   return isContainer(drop.parent) ? null : "Choose a container.";
 }
@@ -230,13 +240,37 @@ export async function moveAttachment(store: StoreContextModel, holder: Attachmen
   const problem = dropProblem(store, item, drop);
   if (problem) { throw new Error(problem); }
   const parentId = drop.parent.id;
+  const placement = drop.cell ? cellPlacement(asAttachmentsItem(drop.parent), drop.cell) : null;
   const next = { ...item, parentId, groupId: null, pinnedTo: null,
-    field: drop.attachment ? item.field : null,
+    field: placement ? placement.field : drop.attachment ? item.field : null,
     relationshipToParent: drop.attachment ? RelationshipToParent.Attachment : RelationshipToParent.Child,
-    ordering: drop.attachment ? itemState.newOrderingAtAttachmentsPosition(parentId, drop.index!)
+    ordering: placement ? placement.ordering : drop.attachment ? itemState.newOrderingAtAttachmentsPosition(parentId, drop.index!)
       : drop.index == null ? itemState.newOrderingAtEndOfChildren(parentId)
         : itemState.newOrderingAtChildrenPosition(parentId, drop.index, null),
     spatialPositionGr: drop.posGr,
   };
-  await saveChange(store, holder, item, next, true);
+  const added = [];
+  let removed = false;
+  try {
+    for (const gap of placement?.gaps ?? []) {
+      await server.addItem(gap, null);
+      added.push(gap);
+    }
+    if (placement?.replaced) {
+      await server.deleteItem(placement.replaced.id);
+      removed = true;
+    }
+    await saveChange(store, holder, item, next, true);
+  } catch (error) {
+    if (error instanceof CommandFailedError) {
+      if (removed && placement?.replaced) { await server.addItem(placement.replaced, null); }
+      for (const gap of added.reverse()) { await server.deleteItem(gap.id); }
+    }
+    throw error;
+  }
+  if (placement?.replaced && itemState.get(placement.replaced.id)) { itemState.delete(placement.replaced.id); }
+  for (const gap of added) {
+    if (!itemState.get(gap.id)) { itemState.add(gap); }
+  }
+  if (placement) { refresh(store); }
 }

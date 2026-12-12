@@ -273,6 +273,9 @@ pub fn note_parts(note: &Item) -> (String, Option<String>, bool) {
 /// A column as reads and `set` give it: by its number `from`, unless it is to be a new one.
 pub fn column_json(from: Option<usize>, column: &TableColumn) -> Value {
   let mut entry = json!({ "name": column.name, "w": column.width_gr as f64 / GRID_SIZE as f64 });
+  if let Some(field) = &column.field {
+    entry["field"] = Value::from(field.clone());
+  }
   if let Some(from) = from {
     entry["from"] = Value::from(from);
   }

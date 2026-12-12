@@ -37,6 +37,7 @@ use crate::web::routes::command::chat::fields::{ProblemCode, has_pinned_bands};
 use crate::web::routes::command::chat::scope_name;
 use crate::web::routes::command::chat::update::current::Holder;
 use crate::web::routes::command::scope::readable;
+use infusdk::item::table_row::{RowCell, TableRow};
 
 /// Where a change sends an item.
 #[derive(Clone, Copy)]
@@ -123,7 +124,15 @@ impl Planner<'_, '_> {
     // Out of its place while the destination is worked out, so it isn't among the items there. Taken out of a slot
     // that isn't the last, it leaves a placeholder, so the later attachments, a row's later cells, keep their slots.
     let was_attachment = old.relationship_to_parent == RelationshipToParent::Attachment;
-    if was_attachment && self.children(&old_parent.id, true).last().is_some_and(|last| last.id != old.id) {
+    if was_attachment
+      && old.field.is_none()
+      && self
+        .children(&old_parent.id, true)
+        .iter()
+        .rev()
+        .find(|cell| cell.field.is_none())
+        .is_some_and(|last| last.id != old.id)
+    {
       let mut placeholder = Item::new_placeholder(&old_parent.id, old.ordering.clone());
       placeholder.owner_id = old.owner_id.clone();
       self.create(placeholder);
@@ -134,6 +143,7 @@ impl Planner<'_, '_> {
 
     let mut placed_in_order = false;
     let mut resolved_column = None;
+    let mut field = None;
     let landing = match target {
       Target::Trash => Some(self.to_trash()),
       Target::To(Destination::Into { container, place }) => {
@@ -141,13 +151,21 @@ impl Planner<'_, '_> {
         self.container_landing(old, container, place, &action_path)
       }
       Target::To(Destination::AttachTo { item, index }) => {
-        let (landing, label) = self.attach(old, item, *index, None, &action_path)?;
+        let (landing, label, name) = self.attach(old, item, *index, None, None, &action_path)?;
         resolved_column = label;
+        field = name;
+        Some(landing)
+      }
+      Target::To(Destination::AttachmentField { item, field: name, index }) => {
+        let (landing, label, name) = self.attach(old, item, *index, None, Some(name), &action_path)?;
+        resolved_column = label;
+        field = name;
         Some(landing)
       }
       Target::To(Destination::TableCell { item, column }) => {
-        let (landing, label) = self.attach(old, item, None, Some(column), &action_path)?;
+        let (landing, label, name) = self.attach(old, item, None, Some(column), None, &action_path)?;
         resolved_column = label;
+        field = name;
         Some(landing)
       }
       Target::To(Destination::Below { item }) => match self.below(old, item, &action_path)? {
@@ -168,9 +186,13 @@ impl Planner<'_, '_> {
       old.parent_id.as_ref() != Some(&landing.parent) || old.relationship_to_parent != landing.relationship;
     item.parent_id = Some(landing.parent.clone());
     item.relationship_to_parent = landing.relationship.clone();
-    if item.relationship_to_parent != RelationshipToParent::Attachment {
-      item.field = None;
+    if let Some(previous) = &old.field
+      && old.field != field
+    {
+      let effect = field.as_ref().map_or_else(|| "cleared".to_owned(), |f| format!("changed to {f:?}"));
+      self.warnings.push(format!("{path}: The attachment field {previous:?} will be {effect}."));
     }
+    item.field = field;
     item.ordering = landing.ordering;
     match landing.position {
       Position::Keep => {}
@@ -202,7 +224,11 @@ impl Planner<'_, '_> {
         let row = old_parent.parent_id.as_ref().and_then(|id| self.current(id)).is_some_and(is_tabular)
           && old_parent.relationship_to_parent == RelationshipToParent::Child;
         let count = self.children(&old_parent.id, true).len() as u64;
-        if !row && index > count {
+        if !row && old.field.is_none() && item.field.is_some() {
+          // Restoring an unnamed attachment outside a table must undo a field assigned at the destination.
+          to.insert("field".to_owned(), Value::from(""));
+        }
+        if (!row || to.contains_key("field")) && index > count {
           to.insert("index".to_owned(), Value::from(count));
           self.warnings.push(format!(
             "{path}: the empty slots before this item's slot were removed, so the undo puts it last, at {count}."
@@ -235,8 +261,27 @@ impl Planner<'_, '_> {
       return Back { action: ("trash", Value::Bool(true)), set };
     }
     if item.relationship_to_parent == RelationshipToParent::Attachment {
-      let slot = self.children(&parent.id, true).iter().position(|slot| slot.id == item.id).unwrap_or(0);
-      return Back { action: ("moveTo", json!({ "attachTo": link(&parent.id), "index": slot })), set };
+      let siblings = self.children(&parent.id, true);
+      let mut slot = siblings.iter().position(|slot| slot.id == item.id).unwrap_or(0);
+      let mut to = json!({ "attachTo": link(&parent.id) });
+      if let Some(field) = &item.field {
+        to["field"] = Value::from(field.clone());
+      } else if let Some(table) = parent
+        .parent_id
+        .as_ref()
+        .and_then(|id| self.current(id))
+        .filter(|table| parent.relationship_to_parent == RelationshipToParent::Child && is_tabular(table))
+      {
+        let columns = table.table_columns.as_ref().map_or(1, Vec::len);
+        let ordered = siblings.iter().collect::<Vec<_>>();
+        if let Ok(mapping) = TableRow::from_items(table, parent, parent, &ordered, columns + siblings.len())
+          && let Some(column) = mapping.cells.iter().position(|cell| *cell == RowCell::Attachment(&item.id))
+        {
+          slot = column - 1;
+        }
+      }
+      to["index"] = Value::from(slot);
+      return Back { action: ("moveTo", to), set };
     }
     let mut to = json!({ "into": link(&parent.id) });
     match Holder::of(item, Some(parent)) {
@@ -537,8 +582,9 @@ impl Planner<'_, '_> {
     item_id: &Uid,
     index: Option<usize>,
     column: Option<&Column>,
+    explicit: Option<&str>,
     path: &str,
-  ) -> Option<(Landing, Option<String>)> {
+  ) -> Option<(Landing, Option<String>, Option<String>)> {
     let attach_path = format!("{path}.attachTo");
     let given = self.current(item_id).cloned();
     let item = self.destination(item_id, &attach_path)?;
@@ -583,6 +629,34 @@ impl Planner<'_, '_> {
       pinned: Some(None),
     };
     let after_last = |slots: &[Item]| new_ordering_within(slots.last().map(|slot| &slot.ordering), None);
+    if table.is_some() && readable_table.is_none() && explicit.is_none() {
+      self.problem(ProblemCode::OutsideScope, path, "This chat cannot read the destination table.");
+      return None;
+    }
+    let mut field = old.field.clone();
+    if let Some(name) = explicit {
+      field = (!name.is_empty()).then(|| name.to_owned());
+    }
+    // Undo of a named placement records the physical index as well as the field.
+    // Named values never replace a positional placeholder, including outside tables.
+    if (table.is_none() || explicit.is_some())
+      && let Some(name) = field.as_deref()
+    {
+      if slots.iter().any(|s| s.field.as_ref().is_some_and(|f| f.eq_ignore_ascii_case(name))) {
+        self.problem(ProblemCode::OccupiedCell, &attach_path, "This field already has a value.");
+        return None;
+      }
+      let position = index.unwrap_or(slots.len());
+      if position > slots.len() {
+        self.invalid(&index_path, "This attachment index is out of range.");
+        return None;
+      }
+      let ordering = new_ordering_within(
+        position.checked_sub(1).map(|i| &slots[i].ordering),
+        slots.get(position).map(|s| &s.ordering),
+      );
+      return Some((land(ordering), Some(format!("field {name:?}")), field));
+    }
     let ordering = match (&table, index) {
       (Some(table), None) => {
         self.invalid(
@@ -604,12 +678,26 @@ impl Planner<'_, '_> {
             slot + 1
           ));
         }
-        match slots.get(slot) {
-          Some(placeholder) if placeholder.item_type == ItemType::Placeholder => {
-            self.delete(&placeholder.id);
+        let ordered = slots.iter().collect::<Vec<_>>();
+        let mapping = match TableRow::from_items(table, &item, &item, &ordered, slot + 2) {
+          Ok(mapping) => mapping,
+          Err(error) => {
+            self.invalid(&index_path, error);
+            return None;
+          }
+        };
+        field = None;
+        match mapping.cells[slot + 1] {
+          RowCell::Replace(id) => {
+            let placeholder = slots.iter().find(|s| s.id == *id).expect("mapped placeholder");
+            self.delete(id);
             placeholder.ordering.clone()
           }
-          Some(_) => {
+          RowCell::Field(name) => {
+            field = Some(name.to_owned());
+            after_last(&slots)
+          }
+          RowCell::Attachment(_) | RowCell::Row(_) => {
             self.problem(
               ProblemCode::OccupiedCell,
               &index_path,
@@ -621,10 +709,10 @@ impl Planner<'_, '_> {
             );
             return None;
           }
-          None => {
+          RowCell::Append { gaps } => {
             // As a drop on a cell past a row's last attachment, placeholders fill the slots up to it.
             let mut last = slots.last().map(|slot| slot.ordering.clone());
-            for _ in slots.len()..slot {
+            for _ in 0..gaps {
               let ordering = new_ordering_within(last.as_ref(), None);
               let mut placeholder = Item::new_placeholder(&item.id, ordering.clone());
               placeholder.owner_id = old.owner_id.clone();
@@ -658,7 +746,7 @@ impl Planner<'_, '_> {
         new_ordering_within(slot.checked_sub(1).map(|index| &slots[index].ordering), Some(&slots[slot].ordering))
       }
     };
-    Some((land(ordering), label))
+    Some((land(ordering), label, field))
   }
 
   /// Directly below an item, in one composite: the item's, or a new one in the item's place (mouseUpHandler_moving_
@@ -792,7 +880,7 @@ impl Planner<'_, '_> {
 
   /// Placeholders at the end of an item's attachments are deleted, so attachments never end in empty slots.
   fn trim_placeholders(&mut self, parent_id: &Uid) {
-    while let Some(last) = self.children(parent_id, true).pop() {
+    while let Some(last) = self.children(parent_id, true).into_iter().rev().find(|s| s.field.is_none()) {
       if last.item_type != ItemType::Placeholder {
         break;
       }

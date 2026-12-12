@@ -136,6 +136,7 @@ pub(in crate::web::routes::command) enum ColumnChange {
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct RemapRequest {
   table_id: Uid,
+  permutation: Option<Vec<usize>>,
   inserted: Option<usize>,
   deleted: Option<usize>,
   /// The deleted column's name, as it was: the table may already be saved without it.
@@ -151,10 +152,19 @@ pub(in crate::web::routes::command) async fn handle_remap_column_inputs(
 ) -> InfuResult<Option<String>> {
   let session = session_maybe.as_ref().ok_or("Session is required to remap column inputs.")?;
   let request: RemapRequest = serde_json::from_str(json_data)?;
-  let change = match (request.inserted, request.deleted) {
-    (Some(at), None) if at > 0 => ColumnChange::Inserted(at),
-    (None, Some(at)) if at > 0 => ColumnChange::Deleted(at),
-    _ => return Err("Give 'inserted' or 'deleted': a column's number, 1 or more.".into()),
+  let change = match (request.inserted, request.deleted, &request.permutation) {
+    (Some(at), None, None) if at > 0 => Some(ColumnChange::Inserted(at)),
+    (None, Some(at), None) if at > 0 => Some(ColumnChange::Deleted(at)),
+    (None, None, Some(map))
+      if map.first() == Some(&0)
+        && map.iter().all(|&i| i < map.len())
+        && map.iter().collect::<HashSet<_>>().len() == map.len() =>
+    {
+      None
+    }
+    _ => {
+      return Err("Give a column to insert or delete after column 0, or a permutation keeping column 0 first.".into());
+    }
   };
   let mut db = db.lock().await;
   let table = db
@@ -166,7 +176,12 @@ pub(in crate::web::routes::command) async fn handle_remap_column_inputs(
   let names = table.table_columns.iter().flatten().map(|column| column.name.trim().to_owned()).collect::<Vec<_>>();
   let deleted_name = request.deleted_name.map(|name| name.trim().to_owned());
   let name = |column: usize| deleted_name.clone().or_else(|| names.get(column).cloned()).unwrap_or_default();
-  let changed = remap_column_inputs(&db, &session.user_id, &request.table_id, column_map(&change), name);
+  let shift = change.as_ref().map(column_map);
+  let map = |index| match &shift {
+    Some(shift) => shift(index),
+    None => Some(request.permutation.as_ref().and_then(|map| map.get(index)).copied().unwrap_or(index)),
+  };
+  let changed = remap_column_inputs(&db, &session.user_id, &request.table_id, map, name);
   let count = changed.len();
   let mut deltas = HashMap::new();
   let mut follow_ups = Vec::new();
