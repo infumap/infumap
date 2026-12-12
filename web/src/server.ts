@@ -1368,18 +1368,13 @@ function applyContainerSyncDelta(update: SyncContainerUpdate): boolean {
     itemState.pruneRelationshipSubtreeIfCurrent(childId, update.id, RelationshipToParent.Child);
   }
 
-  // Attachments of attachments are keyed by an attachment, which may itself only arrive in another entry, so apply
-  // those whose parent is not known yet after the rest.
-  const deferredAttachmentUpserts: Array<[string, Array<object>]> = [];
-  for (const [parentId, attachmentObjects] of Object.entries(update.attachmentUpserts ?? {})) {
-    if (itemState.getAsAttachmentsItem(parentId) != null) {
-      itemState.applyAttachmentItemsSnapshotFromServerObjects(parentId, attachmentObjects, null);
-    } else {
-      deferredAttachmentUpserts.push([parentId, attachmentObjects]);
-    }
-  }
-  for (const [parentId, attachmentObjects] of deferredAttachmentUpserts) {
-    if (itemState.getAsAttachmentsItem(parentId) != null) {
+  // Apply rows before their cells, regardless of ID order. Detach replaces a work item with a note
+  // under the same ID, so even a known cell's type must be read again after its row is updated.
+  const attachmentUpserts = Object.entries(update.attachmentUpserts ?? {});
+  for (const relationship of [RelationshipToParent.Child, RelationshipToParent.Attachment]) {
+    for (const [parentId, attachmentObjects] of attachmentUpserts) {
+      const parent = itemState.get(parentId);
+      if (parent?.relationshipToParent != relationship || !isAttachmentsItem(parent)) { continue; }
       itemState.applyAttachmentItemsSnapshotFromServerObjects(parentId, attachmentObjects, null);
     }
   }
