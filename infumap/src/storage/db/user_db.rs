@@ -28,7 +28,7 @@ use std::path::PathBuf;
 use super::user::User;
 use crate::util::fs::expand_tilde;
 
-pub const CURRENT_USER_LOG_VERSION: i64 = 10;
+pub const CURRENT_USER_LOG_VERSION: i64 = 11;
 
 /// Usernames are case insensitive: they are indexed and looked up by this key.
 pub fn username_key(username: &str) -> String {
@@ -359,6 +359,26 @@ pub fn migrate_record_v9_to_v10(kvs: &Map<String, Value>) -> InfuResult<Map<Stri
   }
 }
 
+/// Version 11 removes the separately chosen default profile. The UI had stopped offering it, and new queries start
+/// with the first profile, but the server still read it to choose work items' model, so a value nobody could see or
+/// change decided which model they ran on.
+pub fn migrate_record_v10_to_v11(kvs: &Map<String, Value>) -> InfuResult<Map<String, Value>> {
+  match json::get_string_field(kvs, "__recordType")?.ok_or("'__recordType' field is missing from log record.")?.as_str()
+  {
+    "entry" | "update" => {
+      let mut result = kvs.clone();
+      if let Some(collection) = result.get_mut("queryProfiles").filter(|collection| !collection.is_null()) {
+        let preferences =
+          collection.get_mut("preferences").and_then(Value::as_object_mut).ok_or("Invalid query profiles.")?;
+        preferences.remove("defaultProfileId");
+      }
+      Ok(result)
+    }
+    "delete" => Ok(kvs.clone()),
+    unexpected_record_type => Err(format!("Unknown log record type '{}'.", unexpected_record_type).into()),
+  }
+}
+
 #[cfg(test)]
 mod tests {
   use super::*;
@@ -400,11 +420,7 @@ mod tests {
           tool_approval: crate::query_configuration::ToolApproval::Automatic,
         },
       }],
-      preferences: QueryProfilePreferences {
-        default_profile_id: Some(id.clone()),
-        pinned_profile_ids: vec![id],
-        model_favorites: vec![],
-      },
+      preferences: QueryProfilePreferences { pinned_profile_ids: vec![id], model_favorites: vec![] },
     }
   }
 
@@ -487,6 +503,29 @@ mod tests {
     let mut delete = Map::new();
     delete.insert("__recordType".to_owned(), Value::String("delete".to_owned()));
     assert_eq!(migrate_record_v9_to_v10(&delete).unwrap(), delete);
+  }
+
+  #[test]
+  fn v10_profiles_lose_their_default() {
+    let mut with = user();
+    with.query_profiles = Some(profiles());
+    let mut entry = with.to_json().unwrap();
+    let id = entry["queryProfiles"]["profiles"][0]["id"].clone();
+    entry["queryProfiles"]["preferences"].as_object_mut().unwrap().insert("defaultProfileId".to_owned(), id.clone());
+    assert!(User::from_json(&entry).is_err(), "a current reader rejects the old field");
+    let migrated = migrate_record_v10_to_v11(&entry).unwrap();
+    assert_eq!(User::from_json(&migrated).unwrap().query_profiles, with.query_profiles);
+
+    let without = User { query_profiles: None, ..with.clone() };
+    let update = User::create_json_update(&without, &with).unwrap();
+    let mut old_update = update.clone();
+    old_update["queryProfiles"]["preferences"].as_object_mut().unwrap().insert("defaultProfileId".to_owned(), id);
+    assert_eq!(migrate_record_v10_to_v11(&old_update).unwrap(), update);
+    assert_eq!(migrate_record_v10_to_v11(&update).unwrap(), update, "current records are unchanged");
+    let mut cleared = User::create_json_update(&with, &without).unwrap();
+    assert_eq!(migrate_record_v10_to_v11(&cleared).unwrap(), cleared, "profiles set to null are left");
+    cleared.insert("__recordType".to_owned(), Value::String("delete".to_owned()));
+    assert_eq!(migrate_record_v10_to_v11(&cleared).unwrap(), cleared);
   }
 
   struct TempDir(PathBuf);

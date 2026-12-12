@@ -1020,7 +1020,7 @@ impl<'a> Planner<'a, '_> {
       instruction: work.instruction.clone(),
       answer: work.answer.clone(),
       inputs: work.inputs.as_ref().map(|_| inputs),
-      model: None,
+      model: work.model.clone(),
       run: None,
       recipe: work.recipe,
     })

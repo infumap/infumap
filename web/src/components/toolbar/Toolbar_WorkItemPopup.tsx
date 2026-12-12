@@ -212,6 +212,9 @@ export const Toolbar_WorkItemPopup: Component = () => {
           <button type="button" class={dialogButtonClass()} onClick={() => void stopWorkItem(store, workItem())}>Stop</button>
         </Show>
       </div>
+      <Show when={ranOnLabel()}>{label =>
+        <div class="mt-[2px] text-[11px] leading-[16px] text-neutral-500">{label()}</div>
+      }</Show>
       <Show when={error()}>{message =>
         <div class="mt-[4px] whitespace-pre-wrap break-words text-[11px] leading-[16px] text-red-700">{message()}</div>
       }</Show>
@@ -223,6 +226,18 @@ export const Toolbar_WorkItemPopup: Component = () => {
         </button>
       </Show>
     </div>;
+
+  /**
+   * Which model gave the answer shown, and when: "Answer from Qwen3 32B (llama-server), 12 Dec 2026, 14:03". Not for runs
+   * recorded before the model was.
+   */
+  const ranOnLabel = (): string | null => {
+    const run = workItem().workRun;
+    if (run?.model == null) { return null; }
+    const when = run.ranAt == null ? "" : `, ${new Date(run.ranAt * 1000).toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" })}`;
+    const what = workItem().computed_answerId == null ? "Ran on" : "Answer from";
+    return `${what} ${modelLabel(run.model)}${when}`;
+  };
 
   /** Only a work item without an answer, and not running, can become a recipe, which never has one. */
   const canBecomeRecipe = () => workItem().computed_answerId == null && !pending();

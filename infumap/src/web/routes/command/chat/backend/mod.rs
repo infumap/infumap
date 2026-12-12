@@ -272,23 +272,21 @@ pub async fn chat_backends(config: &Config) -> ChatBackendsResponse {
   }
 }
 
-/// The model a new chat starts with for an account: its default profile's model, or else the first model of the
-/// first available provider.
+/// The model a new chat starts with for an account: its first profile's model, or else the first model of the first
+/// available provider.
 pub async fn default_model_selection(
   config: &Config,
   profiles: Option<&crate::query_configuration::QueryProfileCollection>,
 ) -> Option<ChatModelSelection> {
-  let from_profile = profiles.and_then(|profiles| {
-    let id = profiles.preferences.default_profile_id.as_ref()?;
-    profiles.profiles.iter().find(|profile| &profile.id == id)?.configuration.model.clone()
-  });
+  // The first profile, as new queries start with it in the client (StoreProvider_QueryProfiles).
+  let from_profile = profiles.and_then(|profiles| profiles.profiles.first()?.configuration.model.clone());
   match from_profile {
     Some(selection) => Some(selection),
     None => chat_backends(config).await.default_configuration.model,
   }
 }
 
-/// What a new query starts with when the account has no default profile: the first model of the first available
+/// What a new query starts with when the account has no profile: the first model of the first available
 /// provider, and the tool sources enabled by default, in configuration/catalog order. It is derived from the catalog on
 /// every request and never saved. Saving it as a profile when an account was created froze whatever was discoverable
 /// then, which on a new server is usually no provider at all, and later configuration never reached it.
@@ -347,6 +345,35 @@ model_name = "qwen"
     assert_eq!(configuration.model, Some(selection("a", Some("default"))));
     assert_eq!(configuration.capabilities, ["infumap_data"]);
     assert_eq!(chat_backends(&config("")).await.default_configuration.model, None);
+  }
+
+  /// As new queries start in the client: the first profile's model, whatever the profiles' other preferences.
+  #[tokio::test]
+  async fn the_default_model_is_the_first_profiles() {
+    use crate::query_configuration::{
+      QueryConfiguration, QueryProfile, QueryProfileCollection, QueryProfilePreferences, ScopeRef, ToolApproval,
+    };
+    let profile = |name: &str, model: Option<ChatModelSelection>| QueryProfile {
+      id: infusdk::util::uid::new_uid(),
+      name: name.to_owned(),
+      configuration: QueryConfiguration {
+        scope: ScopeRef::Everything,
+        model,
+        capabilities: vec![],
+        tool_approval: ToolApproval::Automatic,
+      },
+    };
+    let mut profiles = QueryProfileCollection {
+      revision: 1,
+      profiles: vec![profile("q6", Some(selection("b", Some("q6")))), profile("q4", Some(selection("b", Some("q4"))))],
+      preferences: QueryProfilePreferences { pinned_profile_ids: vec![], model_favorites: vec![] },
+    };
+    let config = config(TWO_PROVIDERS);
+    assert_eq!(default_model_selection(&config, Some(&profiles)).await, Some(selection("b", Some("q6"))));
+    // A first profile with no model leaves it to the server's catalog, as having no profiles does.
+    profiles.profiles[0].configuration.model = None;
+    assert_eq!(default_model_selection(&config, Some(&profiles)).await, Some(selection("a", Some("default"))));
+    assert_eq!(default_model_selection(&config, None).await, Some(selection("a", Some("default"))));
   }
 
   #[test]

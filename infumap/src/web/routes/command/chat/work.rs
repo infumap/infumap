@@ -959,7 +959,7 @@ mod tests {
   }
 
   async fn add_call(db: &Arc<tokio::sync::Mutex<Db>>, user_id: &Uid, granted: &HashSet<Uid>, call: Value) -> Value {
-    let (result, _) = add::run(db, None, None, user_id, None, granted, &call).await;
+    let (result, _) = add::run(db, None, None, user_id, None, granted, &call, None).await;
     serde_json::from_str(&result).unwrap()
   }
 
@@ -1332,7 +1332,7 @@ mod tests {
     let granted = HashSet::from([page.clone()]);
     let into = |item: Value| json!({"additions": [{"at": {"into": link(&page)}, "items": [item]}]});
     let found = async |call: Value| {
-      let (result, _) = add::run(&db, None, None, &user_id, Some(&scope), &granted, &call).await;
+      let (result, _) = add::run(&db, None, None, &user_id, Some(&scope), &granted, &call, None).await;
       problems(&serde_json::from_str(&result).unwrap())
     };
 
@@ -1430,7 +1430,14 @@ mod tests {
     let (table, first, second) = filings(&mut t, &page).await;
     let answered = WorkFields {
       instruction: Some("List the questions.".to_owned()),
-      run: Some(WorkRun { status: WorkStatus::Done, error: None, ran_at: Some(1), ran_with: None, recipe: None }),
+      run: Some(WorkRun {
+        status: WorkStatus::Done,
+        error: None,
+        ran_at: Some(1),
+        ran_with: None,
+        recipe: None,
+        model: None,
+      }),
       ..Default::default()
     };
     let cell = t
@@ -1453,6 +1460,7 @@ mod tests {
         ran_at: None,
         ran_with: None,
         recipe: None,
+        model: None,
       }),
       ..Default::default()
     };
@@ -1593,5 +1601,52 @@ mod tests {
     assert_eq!(db.item.get(&unanswered).unwrap().item_type, ItemType::Work);
     assert_eq!(db.item.get(&ungranted).unwrap().item_type, ItemType::Work);
     assert!(is_recipe(db.item.get(&recipe).unwrap()));
+  }
+
+  /// A work item a chat makes runs on the chat's model, not on whatever the user's default is when it runs; one using
+  /// a recipe takes the recipe's.
+  #[tokio::test]
+  async fn work_items_a_chat_makes_get_its_model_unless_they_use_a_recipe() {
+    use infusdk::item::work::WorkModel;
+
+    let mut t = TestDb::new().await;
+    let home = t.home_id.clone();
+    let page = t.page(&home, "Research").await;
+    let (table, first, second) = filings(&mut t, &page).await;
+    let user_id = t.user_id.clone();
+    let db = Arc::new(tokio::sync::Mutex::new(t.db));
+    let granted = HashSet::from([page.clone()]);
+    let chat_model = WorkModel { backend: "mbp".to_owned(), model: "q6".to_owned(), reasoning_effort: None };
+    let add = async |call: Value| -> Value {
+      let (result, _) = add::run(&db, None, None, &user_id, None, &granted, &call, Some(&chat_model)).await;
+      serde_json::from_str(&result).unwrap()
+    };
+    let created = |result: &Value| {
+      result["created"][0]["link"]
+        .as_str()
+        .unwrap_or_else(|| panic!("{result}"))
+        .trim_start_matches("infumap://")
+        .to_owned()
+    };
+    let model_of = async |id: &Uid| db.lock().await.item.get(id).unwrap().work.as_ref().unwrap().model.clone();
+
+    let recipe = created(
+      &add(json!({"additions": [{"at": {"attachTo": link(&table)}, "items": [
+      {"type": "work", "recipe": true, "instruction": "Ask.", "inputs": [{"attached": true}]}]}]}))
+      .await,
+    );
+    assert_eq!(model_of(&recipe).await, Some(chat_model.clone()));
+    let standalone = created(
+      &add(json!({"additions": [{"at": {"attachTo": link(&first), "index": 0}, "items": [
+      {"type": "work", "instruction": "Alone."}]}]}))
+      .await,
+    );
+    assert_eq!(model_of(&standalone).await, Some(chat_model.clone()));
+    let using = created(
+      &add(json!({"additions": [{"at": {"attachTo": link(&second), "index": 0}, "items": [
+      {"type": "work", "archetype": link(&recipe)}]}]}))
+      .await,
+    );
+    assert_eq!(model_of(&using).await, None, "it takes the recipe's");
   }
 }

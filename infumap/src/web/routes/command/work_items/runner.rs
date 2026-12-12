@@ -23,7 +23,7 @@ use std::sync::{Arc, Mutex, OnceLock};
 
 use config::Config;
 use infusdk::item::Item;
-use infusdk::item::work::{WorkAnswer, WorkAnswerType, WorkRead, WorkRun, WorkStatus};
+use infusdk::item::work::{WorkAnswer, WorkAnswerType, WorkModel, WorkRead, WorkRun, WorkStatus};
 use infusdk::util::infu::InfuResult;
 use infusdk::util::time::unix_now_secs_i64;
 use infusdk::util::uid::Uid;
@@ -116,13 +116,15 @@ struct Attempt {
   ran_with: Vec<WorkRead>,
   recipe: Option<String>,
   model: Option<ChatModelSelection>,
+  /// The model the answer came from, as recorded on the work item.
+  ran_on: Option<WorkModel>,
   /// Each request sent and its reply: the first, and the retry if the first answer couldn't be used.
   exchanges: Vec<Value>,
 }
 
 impl Attempt {
   fn failed(error: String, ran_with: Vec<WorkRead>) -> Self {
-    Attempt { answer: Err(error), ran_with, recipe: None, model: None, exchanges: Vec::new() }
+    Attempt { answer: Err(error), ran_with, recipe: None, model: None, ran_on: None, exchanges: Vec::new() }
   }
 }
 
@@ -200,7 +202,14 @@ impl WorkRunner {
           }
           let run = match &work.run {
             Some(run) => WorkRun { status: WorkStatus::Queued, error: None, ..run.clone() },
-            None => WorkRun { status: WorkStatus::Queued, error: None, ran_at: None, ran_with: None, recipe: None },
+            None => WorkRun {
+              status: WorkStatus::Queued,
+              error: None,
+              ran_at: None,
+              ran_with: None,
+              recipe: None,
+              model: None,
+            },
           };
           let mut item = item.clone();
           item.work.as_mut()?.run = Some(run);
@@ -312,7 +321,8 @@ impl WorkRunner {
       }
     };
     let finished_at = unix_now_secs_i64().unwrap_or_default();
-    let Some(outcome) = self.write_outcome(id, attempt.answer, finished_at, attempt.ran_with, attempt.recipe).await
+    let Some(outcome) =
+      self.write_outcome(id, attempt.answer, finished_at, attempt.ran_with, attempt.recipe, attempt.ran_on).await
     else {
       return;
     };
@@ -369,6 +379,15 @@ impl WorkRunner {
     let exchange = |request: &Option<Value>, reply: &Result<OneShotReply, String>| json!({ "request": request, "reply": reply.as_ref().map(|reply| reply.raw.clone()).unwrap_or(Value::Null) });
     let first = one_shot(&self.config, &selection, &request).await;
     exchanges.push(exchange(&first.request, &first.reply));
+    // The model id as sent, not as selected: a selection may leave it to the provider's default, which can change.
+    let ran_on = |sent: Option<String>| {
+      sent.map(|model| WorkModel {
+        backend: selection.backend.clone(),
+        model,
+        reasoning_effort: selection.reasoning_effort.clone(),
+      })
+    };
+    let mut sent_to = first.model.clone();
     // A reply that can't be used is sent back once with what is wrong with it: models with no provider holding them to
     // the schema get it wrong often enough (a note with line breaks, a rating of 9), and nearly always fix it when told.
     let answer = match first.reply {
@@ -379,6 +398,7 @@ impl WorkRunner {
           let feedback = format!("The answer can't be used:\n{problems}\n\n{RETRY}");
           let second = one_shot_retry(&self.config, &selection, &request, &reply, &feedback).await;
           exchanges.push(exchange(&second.request, &second.reply));
+          sent_to = second.model.clone();
           second.reply.and_then(|reply| {
             read_reply(&prepared.answer, &reply.text, &reply.tool_calls)
               .map_err(|problems| format!("The answer can't be used, even after asking again:\n{problems}"))
@@ -386,7 +406,8 @@ impl WorkRunner {
         }
       },
     };
-    Attempt { answer, ran_with, recipe: Some(prepared.recipe_stamp), model: Some(selection), exchanges }
+    let ran_on = ran_on(sent_to);
+    Attempt { answer, ran_with, recipe: Some(prepared.recipe_stamp), model: Some(selection), ran_on, exchanges }
   }
 
   /// Writes the outcome of a run: the answer's items in place of the last, and the work item's run fields. All under
@@ -399,6 +420,7 @@ impl WorkRunner {
     finished_at: i64,
     ran_with: Vec<WorkRead>,
     recipe: Option<String>,
+    ran_on: Option<WorkModel>,
   ) -> Option<String> {
     let mut db = self.db.lock().await;
     let old_item = db.item.get(id).ok()?.clone();
@@ -421,7 +443,8 @@ impl WorkRunner {
         // A new answer is a change to the item's content, so it counts as an edit to anything that reads it.
         item.last_modified_date = finished_at.max(item.last_modified_date);
         let status = if items.is_some() { WorkStatus::Done } else { WorkStatus::Irrelevant };
-        let new_run = WorkRun { status, error: None, ran_at: Some(finished_at), ran_with: Some(ran_with), recipe };
+        let new_run =
+          WorkRun { status, error: None, ran_at: Some(finished_at), ran_with: Some(ran_with), recipe, model: ran_on };
         (new_run, status.as_str().to_owned())
       }
       // The answer shown, and what it ran with, are still the last good run's.

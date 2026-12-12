@@ -79,7 +79,10 @@ fn recipe(instruction: &str, answer_type: WorkAnswerType, inputs: Vec<WorkInput>
 }
 
 fn with_run(fields: WorkFields, status: WorkStatus) -> WorkFields {
-  WorkFields { run: Some(WorkRun { status, error: None, ran_at: Some(1), ran_with: None, recipe: None }), ..fields }
+  WorkFields {
+    run: Some(WorkRun { status, error: None, ran_at: Some(1), ran_with: None, recipe: None, model: None }),
+    ..fields
+  }
 }
 
 async fn work(t: &mut TestDb, parent_id: &Uid, relationship: RelationshipToParent, fields: WorkFields) -> Uid {
@@ -170,6 +173,7 @@ async fn a_queued_work_item_runs_and_records_its_answer() {
   assert_eq!(ran_with.iter().map(|read| &read.id).collect::<Vec<_>>(), vec![&filing]);
   assert!(ran_with[0].stamp.is_some() && run.recipe.is_some());
   assert!(run.ran_at.is_some());
+  assert_eq!(run.model, model());
   {
     let db = f.db.lock().await;
     assert!(!is_stale(&db, db.item.get(&cell).unwrap()));
@@ -235,6 +239,8 @@ async fn plain_text_is_read_where_the_type_allows_and_asked_again_where_not() {
   let run = f.work_run(&note).await;
   assert_eq!(run.status, WorkStatus::Done);
   assert_eq!(f.answer(&note).await.as_deref(), Some("It grew."));
+  // The default it ran on is recorded, though the work item names no model.
+  assert_eq!(run.model, model());
   let run = f.work_run(&table).await;
   assert_eq!(run.status, WorkStatus::Failed);
   assert_eq!(
@@ -243,6 +249,7 @@ async fn plain_text_is_read_where_the_type_allows_and_asked_again_where_not() {
   );
   assert_eq!(f.answer(&table).await.as_deref(), Some("earlier"), "the earlier answer stays");
   assert_eq!(run.ran_at, Some(1));
+  assert_eq!(run.model, None, "the earlier answer's model stays: it wasn't recorded");
   let bodies = f.bodies();
   assert_eq!(bodies.len(), 3);
   assert_eq!(bodies[1]["messages"][1]["content"], "There are no inputs.");

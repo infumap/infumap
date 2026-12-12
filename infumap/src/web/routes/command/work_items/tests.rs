@@ -44,7 +44,14 @@ fn recipe(fields: WorkFields) -> WorkFields {
 
 fn answered() -> WorkFields {
   WorkFields {
-    run: Some(WorkRun { status: WorkStatus::Done, error: None, ran_at: Some(1), ran_with: None, recipe: None }),
+    run: Some(WorkRun {
+      status: WorkStatus::Done,
+      error: None,
+      ran_at: Some(1),
+      ran_with: None,
+      recipe: None,
+      model: None,
+    }),
     ..WorkFields::default()
   }
 }
@@ -470,6 +477,7 @@ async fn only_a_work_item_without_an_answer_becomes_a_recipe_and_a_used_recipe_s
       ran_at: None,
       ran_with: None,
       recipe: None,
+      model: None,
     }),
     ..instruction("Ask.")
   };
@@ -511,7 +519,7 @@ async fn a_recipe_is_never_run_and_counts_the_work_items_using_it() {
   super::test_answers::give_note(&mut t.db, &done, "An answer.").await;
   let mut item = t.db.item.get(&done).unwrap().clone();
   item.work.as_mut().unwrap().run =
-    Some(WorkRun { status: WorkStatus::Done, error: None, ran_at: Some(1), ran_with: None, recipe: None });
+    Some(WorkRun { status: WorkStatus::Done, error: None, ran_at: Some(1), ran_with: None, recipe: None, model: None });
   t.db.item.update(&item).await.unwrap();
   let unrun = work(&mut t, &second, RelationshipToParent::Attachment, inherit(&recipe_id)).await;
   // A recipe inheriting from it isn't one of the work items using it.

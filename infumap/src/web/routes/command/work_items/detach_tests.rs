@@ -27,7 +27,7 @@ use super::*;
 fn ran(status: WorkStatus) -> WorkFields {
   WorkFields {
     instruction: Some("Ask.".to_owned()),
-    run: Some(WorkRun { status, error: None, ran_at: Some(1), ran_with: None, recipe: None }),
+    run: Some(WorkRun { status, error: None, ran_at: Some(1), ran_with: None, recipe: None, model: None }),
     ..WorkFields::default()
   }
 }

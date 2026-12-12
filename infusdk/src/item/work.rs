@@ -317,6 +317,11 @@ pub struct WorkRun {
   /// overrides doesn't either.
   #[serde(default, skip_serializing_if = "Option::is_none")]
   pub recipe: Option<String>,
+  /// The model the run that produced the answer shown was sent to: the provider, the model id as sent (a default
+  /// already resolved to one), and the reasoning effort asked for. Not part of `recipe` when it came from the user's
+  /// default rather than the work item or its recipe.
+  #[serde(default, skip_serializing_if = "Option::is_none")]
+  pub model: Option<WorkModel>,
 }
 
 impl WorkRun {

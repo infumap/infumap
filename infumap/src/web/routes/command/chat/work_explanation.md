@@ -22,7 +22,7 @@ Add a work item with infumap_add, type "work":
 - "archetype"?: the link of a recipe whose fields it uses. Fields it leaves out are taken from the recipe, so one recipe can be changed for all that inherit from it. Only a recipe can be an archetype.
 - "recipe"?: true makes it a recipe: a work item that never runs and has no answer, which other work items name as their "archetype". Its relative inputs ({"attached": true}, {"parent": true}) describe the work items that inherit from it, not itself. Attach a recipe to the table or page whose items it is for: {"attachTo": the table's or page's link}. A listing of a table or page names its recipes.
 
-A work item doesn't run when it is made. Its model is the archetype's, or the user's default. Its answer is an item inside it, which only a run changes: nothing in an answer can be changed, moved, added to or linked to, though a link may show the whole answer.
+A work item doesn't run when it is made. One you make with no "archetype", a recipe included, runs on the model of this chat, which is recorded on it; one with an "archetype" uses the recipe's. Its answer is an item inside it, which only a run changes: nothing in an answer can be changed, moved, added to or linked to, though a link may show the whole answer.
 
 #### Applying, filling, running, detaching and status
 

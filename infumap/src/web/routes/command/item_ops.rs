@@ -1784,7 +1784,7 @@ mod tests {
   }
 
   fn done(ran_at: i64) -> WorkRun {
-    WorkRun { status: WorkStatus::Done, error: None, ran_at: Some(ran_at), ran_with: None, recipe: None }
+    WorkRun { status: WorkStatus::Done, error: None, ran_at: Some(ran_at), ran_with: None, recipe: None, model: None }
   }
 
   #[tokio::test]

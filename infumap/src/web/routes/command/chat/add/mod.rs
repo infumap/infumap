@@ -30,6 +30,7 @@ mod write;
 use std::collections::HashSet;
 use std::sync::Arc;
 
+use infusdk::item::work::WorkModel;
 use infusdk::item::{ItemType, RelationshipToParent};
 use infusdk::util::uid::Uid;
 use serde_json::{Value, json};
@@ -104,7 +105,8 @@ pub(super) fn tool_spec(downloads: bool) -> OpenAiToolSpec {
 }
 
 /// Runs a call: the result for the model, or its problems, as JSON, and the pages it made, which the chat may then
-/// fill (see `Grant`).
+/// fill (see `Grant`). `work_model`, the chat's model, is given to the work items it makes that inherit from nothing.
+#[allow(clippy::too_many_arguments)]
 pub(super) async fn run(
   db: &Arc<tokio::sync::Mutex<Db>>,
   object_store: Option<&Arc<ObjectStore>>,
@@ -113,11 +115,15 @@ pub(super) async fn run(
   scope: Option<&ResolvedScope>,
   granted: &HashSet<Uid>,
   arguments: &Value,
+  work_model: Option<&WorkModel>,
 ) -> (String, Vec<Uid>) {
   let mut call = match parse_call(arguments) {
     Ok(call) => call,
     Err(problems) => return (problems_json(&problems).to_string(), vec![]),
   };
+  if let Some(model) = work_model {
+    call.give_work_model(model);
+  }
   let grant = Grant { user_id, scope, granted };
   let result = match write(db, object_store, downloader, &grant, &mut call).await {
     Ok(mut done) => {
@@ -244,14 +250,14 @@ mod tests {
     let call = json!({"additions": [{"at": {"into": format!("infumap://{trip}")}, "items": [
       {"type": "page", "title": "Day 1", "layout": "list", "items": [{"type": "page", "title": "Morning", "layout": "list"}]},
       {"type": "note", "text": "Packing list"}]}]});
-    let (result, pages) = run(&db, None, None, &user_id, None, &HashSet::from([trip.clone()]), &call).await;
+    let (result, pages) = run(&db, None, None, &user_id, None, &HashSet::from([trip.clone()]), &call, None).await;
     let parsed: Value = serde_json::from_str(&result).unwrap();
     let created = parsed["created"].as_array().unwrap_or_else(|| panic!("{result}"));
     let id = |index: usize| created[index]["link"].as_str().unwrap().strip_prefix("infumap://").unwrap().to_owned();
     let made = (0..created.len()).filter(|&index| created[index]["type"] == "page").map(id).collect::<Vec<_>>();
     assert_eq!(made.len(), 2, "{result}");
     assert_eq!(pages.iter().collect::<HashSet<_>>(), made.iter().collect::<HashSet<_>>());
-    let (refused, pages) = run(&db, None, None, &user_id, None, &HashSet::new(), &call).await;
+    let (refused, pages) = run(&db, None, None, &user_id, None, &HashSet::new(), &call, None).await;
     assert!(refused.contains("\"problems\"") && pages.is_empty(), "{refused}");
   }
 

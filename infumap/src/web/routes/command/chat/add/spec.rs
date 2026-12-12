@@ -20,7 +20,7 @@
 //!
 //! The fields themselves are read as `fields` reads them, which `infumap_update` shares.
 
-use infusdk::item::work::{WorkAnswer, WorkAnswerType, WorkInput};
+use infusdk::item::work::{WorkAnswer, WorkAnswerType, WorkInput, WorkModel};
 use infusdk::item::{ArrangeAlgorithm, ItemType, NoteFlags, PinnedTo, RatingType, is_attachments_item_type};
 use infusdk::util::uid::{Uid, new_uid};
 use serde_json::Value;
@@ -114,6 +114,25 @@ impl AddCall {
     let mut files = Vec::new();
     collect(self.additions.iter_mut().flat_map(|addition| addition.items.iter_mut()), &mut texts, &mut files);
     (texts, files)
+  }
+
+  /// Gives `model`, the chat's, to each work item in the call that inherits from nothing. Left to the user's default,
+  /// it would run on whatever that is when it runs, often not the model the user was working with, which the server
+  /// may then load for it. One with an archetype keeps the recipe's model, so a recipe decides for all that use it.
+  pub fn give_work_model(&mut self, model: &WorkModel) {
+    fn give<'a>(specs: impl IntoIterator<Item = &'a mut Spec>, model: &WorkModel) {
+      for spec in specs {
+        match &mut spec.kind {
+          SpecKind::Work(work) if work.archetype.is_none() => work.model = Some(model.clone()),
+          SpecKind::Page(PageSpec { items, .. })
+          | SpecKind::Table(TableSpec { items, .. })
+          | SpecKind::Composite { items, .. } => give(items.iter_mut(), model),
+          _ => {}
+        }
+        give(spec.attachments.iter_mut().flatten(), model);
+      }
+    }
+    give(self.additions.iter_mut().flat_map(|addition| addition.items.iter_mut()), model);
   }
 
   /// Every item that requests a download, including nested items and attachments.
@@ -223,6 +242,8 @@ pub struct WorkSpec {
   pub inputs: Option<Vec<WorkInput>>,
   /// A recipe: never runs, and is what other work items inherit from.
   pub recipe: bool,
+  /// Never in a call: the chat's own model, given by `AddCall::give_work_model`.
+  pub model: Option<WorkModel>,
 }
 
 /// A text item's content is an object in the object store, written before the item is, so its id is chosen here,
@@ -935,6 +956,7 @@ impl Reader {
       answer,
       inputs,
       recipe,
+      model: None,
     }))
   }
 

@@ -138,8 +138,8 @@ impl QueryConfiguration {
   }
 }
 
-/// A named setup, also recorded in transcripts as the applied snapshot. Pinning, ordering and the
-/// default profile are account preferences, so they are not part of the profile.
+/// A named setup, also recorded in transcripts as the applied snapshot. Pinning and ordering are account preferences,
+/// so they are not part of the profile.
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct QueryProfile {
@@ -172,8 +172,6 @@ pub struct QueryModelFavorite {
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct QueryProfilePreferences {
-  /// None starts new queries from the server's current catalog instead of a saved profile.
-  pub default_profile_id: Option<Uid>,
   /// Profiles shown as one-click shortcuts, kept in profile order.
   pub pinned_profile_ids: Vec<Uid>,
   pub model_favorites: Vec<QueryModelFavorite>,

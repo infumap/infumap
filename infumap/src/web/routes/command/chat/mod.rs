@@ -469,6 +469,8 @@ struct InfumapData {
   object_store: Option<Arc<object::ObjectStore>>,
   /// The download service text items' "fromUrl" goes through (`web_download_url`), for a writing run, if set up.
   downloader: Option<add::Downloader>,
+  /// The model this run talks to, as sent: given to the work items it makes that inherit from nothing.
+  work_model: Option<infusdk::item::work::WorkModel>,
 }
 
 impl InfumapData {
@@ -4276,7 +4278,12 @@ async fn prepare_chat_resources(
       }),
       false => None,
     };
-    Some(InfumapData { scope, collection_listing, write, downloader, ..Default::default() })
+    let work_model = Some(infusdk::item::work::WorkModel {
+      backend: selection.backend.clone(),
+      model: endpoint.model.clone(),
+      reasoning_effort: selection.reasoning_effort.clone(),
+    });
+    Some(InfumapData { scope, collection_listing, write, downloader, work_model, ..Default::default() })
   } else {
     None
   };
@@ -4465,8 +4472,18 @@ async fn execute_chat_tool_call(
       let object_store = infumap_data.object_store.as_ref();
       let granted = infumap_data.granted();
       let downloader = infumap_data.downloader.as_ref();
-      let (result, pages) =
-        add::run(db, object_store, downloader, &session.user_id, infumap_data.scope(), &granted, &arguments).await;
+      let work_model = infumap_data.work_model.as_ref();
+      let (result, pages) = add::run(
+        db,
+        object_store,
+        downloader,
+        &session.user_id,
+        infumap_data.scope(),
+        &granted,
+        &arguments,
+        work_model,
+      )
+      .await;
       infumap_data.made_pages(&tool_call.id, pages);
       Ok(result)
     }

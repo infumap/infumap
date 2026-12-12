@@ -3236,8 +3236,14 @@ mod tests {
     let cell = |row: &Item, work: WorkFields| {
       owned(Item::new_work(&row.id, vec![128], at.clone(), 240, RelationshipToParent::Attachment, work))
     };
-    let ran =
-      WorkRun { status: WorkStatus::Done, error: None, ran_at: Some(5), ran_with: None, recipe: Some("x".into()) };
+    let ran = WorkRun {
+      status: WorkStatus::Done,
+      error: None,
+      ran_at: Some(5),
+      ran_with: None,
+      recipe: Some("x".into()),
+      model: None,
+    };
     let mut archetype = cell(
       &row1,
       WorkFields {

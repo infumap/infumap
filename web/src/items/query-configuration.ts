@@ -83,7 +83,6 @@ export interface QueryProfileCollection {
      * No longer read or set: new queries start with the first profile. It stays because it is part of the saved
      * preferences.
      */
-    defaultProfileId: Uid | null,
     /**
      * Profiles once shown as one-click chips above the query input. The chips were replaced by a single profile
      * picker, so nothing reads or sets this now; it stays because it is part of the saved preferences.
@@ -103,7 +102,6 @@ export type QueryProfileOperation =
   | { operation: "delete", id: Uid }
   | { operation: "move", id: Uid, toIndex: number }
   | { operation: "setPinned", id: Uid, pinned: boolean }
-  | { operation: "setDefault", id: Uid | null }
   | { operation: "setModelFavorite", backend: ChatBackendId, model: string | null, favorite: boolean };
 
 export interface QueryProfilesResponse {
@@ -126,7 +124,6 @@ export function cloneQueryProfileCollection(collection: QueryProfileCollection):
     revision: collection.revision,
     profiles: collection.profiles.map(snapshotQueryProfile),
     preferences: {
-      defaultProfileId: collection.preferences.defaultProfileId,
       pinnedProfileIds: [...collection.preferences.pinnedProfileIds],
       modelFavorites: collection.preferences.modelFavorites.map(favorite => ({ ...favorite })),
     },

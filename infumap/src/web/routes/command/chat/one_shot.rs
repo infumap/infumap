@@ -51,6 +51,8 @@ pub struct OneShotOutcome {
   /// The request body as sent, for a log: none if it failed before it was built.
   pub request: Option<Value>,
   pub reply: Result<OneShotReply, String>,
+  /// The model id the request was sent to, a selection's default resolved: none if it failed before that.
+  pub model: Option<String>,
 }
 
 pub async fn one_shot(config: &Config, selection: &ChatModelSelection, request: &OneShotRequest) -> OneShotOutcome {
@@ -83,7 +85,7 @@ async fn send(
 ) -> OneShotOutcome {
   let endpoint = match resolve_chat_endpoint(config, selection).await {
     Ok(endpoint) => endpoint,
-    Err(e) => return OneShotOutcome { request: None, reply: Err(e.to_string()) },
+    Err(e) => return OneShotOutcome { request: None, reply: Err(e.to_string()), model: None },
   };
   let mut messages = vec![
     OpenAiChatMessage::text("system", request.system.clone()),
@@ -124,5 +126,5 @@ async fn send(
     Ok(OneShotReply { text, tool_calls, raw, assistant_message, tool_call_ids })
   }
   .await;
-  OneShotOutcome { request: logged_request, reply }
+  OneShotOutcome { request: logged_request, reply, model: Some(endpoint.model.clone()) }
 }

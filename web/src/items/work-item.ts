@@ -78,6 +78,8 @@ export interface WorkRun {
   ranWith?: Array<{ id: Uid, stamp?: string }>,
   /** A stamp of the recipe the run used. */
   recipe?: string,
+  /** The model the answer shown came from, as sent: a default is recorded as the model it resolved to. */
+  model?: WorkModel,
 }
 
 export interface WorkItem extends WorkMeasurable, XSizableItem, TitledItem {

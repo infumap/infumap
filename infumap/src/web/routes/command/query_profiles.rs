@@ -34,7 +34,6 @@ enum ProfileOperation {
   Delete { id: Uid },
   Move { id: Uid, to_index: usize },
   SetPinned { id: Uid, pinned: bool },
-  SetDefault { id: Option<Uid> },
   SetModelFavorite { backend: String, model: Option<String>, favorite: bool },
 }
 
@@ -68,9 +67,6 @@ fn validate_collection(collection: &mut QueryProfileCollection) -> InfuResult<()
     }
   }
   let preferences = &mut collection.preferences;
-  if preferences.default_profile_id.as_ref().is_some_and(|id| !ids.contains(id)) {
-    return Err("The default profile must be one of the saved profiles.".into());
-  }
   let pinned: HashSet<_> = preferences.pinned_profile_ids.iter().cloned().collect();
   if pinned.iter().any(|id| !ids.contains(id)) {
     return Err("Pinned profiles must be saved profiles.".into());
@@ -151,10 +147,6 @@ fn apply(candidate: &mut QueryProfileCollection, operation: ProfileOperation) ->
       let index = profile_index(candidate, &id)?;
       candidate.profiles.remove(index);
       candidate.preferences.pinned_profile_ids.retain(|pinned| pinned != &id);
-      // Promoting another profile would silently change what new queries start with.
-      if candidate.preferences.default_profile_id.as_ref() == Some(&id) {
-        candidate.preferences.default_profile_id = None;
-      }
       Ok(None)
     }
     ProfileOperation::Move { id, to_index } => {
@@ -175,13 +167,6 @@ fn apply(candidate: &mut QueryProfileCollection, operation: ProfileOperation) ->
       }
       Ok(Some(id))
     }
-    ProfileOperation::SetDefault { id } => {
-      if let Some(id) = &id {
-        profile_index(candidate, id)?;
-      }
-      candidate.preferences.default_profile_id = id.clone();
-      Ok(id)
-    }
     ProfileOperation::SetModelFavorite { backend, model, favorite } => {
       let favorites = &mut candidate.preferences.model_favorites;
       favorites.retain(|existing| existing.backend != backend || existing.model != model);
@@ -197,11 +182,7 @@ fn empty_collection() -> QueryProfileCollection {
   QueryProfileCollection {
     revision: 0,
     profiles: vec![],
-    preferences: QueryProfilePreferences {
-      default_profile_id: None,
-      pinned_profile_ids: vec![],
-      model_favorites: vec![],
-    },
+    preferences: QueryProfilePreferences { pinned_profile_ids: vec![], model_favorites: vec![] },
   }
 }
 
@@ -256,7 +237,7 @@ mod tests {
     }
   }
 
-  /// Profiles "A", "B", "C" in that order; A is the default, A and C are pinned.
+  /// Profiles "A", "B", "C" in that order; A and C are pinned.
   fn collection() -> QueryProfileCollection {
     let profiles: Vec<QueryProfile> = ["A", "B", "C"]
       .iter()
@@ -265,7 +246,6 @@ mod tests {
     QueryProfileCollection {
       revision: 0,
       preferences: QueryProfilePreferences {
-        default_profile_id: Some(profiles[0].id.clone()),
         pinned_profile_ids: vec![profiles[2].id.clone(), profiles[0].id.clone()],
         model_favorites: vec![],
       },
@@ -302,32 +282,17 @@ mod tests {
   }
 
   #[test]
-  fn deleting_the_default_leaves_no_default() {
+  fn deleting_a_profile_unpins_it() {
     let c = collection();
     let deleted = run(&c, ProfileOperation::Delete { id: c.profiles[0].id.clone() }).unwrap();
     assert_eq!(order(&deleted), ["B", "C"]);
-    assert_eq!(deleted.preferences.default_profile_id, None);
     assert_eq!(names(&deleted, &deleted.preferences.pinned_profile_ids), ["C"]);
-
-    let other = run(&c, ProfileOperation::Delete { id: c.profiles[1].id.clone() }).unwrap();
-    assert_eq!(other.preferences.default_profile_id, Some(c.profiles[0].id.clone()));
 
     let mut last = collection();
     last.profiles.truncate(1);
     last.preferences.pinned_profile_ids.clear();
     let empty = run(&last, ProfileOperation::Delete { id: last.profiles[0].id.clone() }).unwrap();
-    assert!(empty.profiles.is_empty() && empty.preferences.default_profile_id.is_none());
-  }
-
-  #[test]
-  fn the_default_can_be_set_and_cleared() {
-    let c = collection();
-    let b = c.profiles[1].id.clone();
-    let set = run(&c, ProfileOperation::SetDefault { id: Some(b.clone()) }).unwrap();
-    assert_eq!(set.preferences.default_profile_id, Some(b));
-    let cleared = run(&set, ProfileOperation::SetDefault { id: None }).unwrap();
-    assert_eq!(cleared.preferences.default_profile_id, None);
-    assert!(run(&c, ProfileOperation::SetDefault { id: Some(new_uid()) }).is_err());
+    assert!(empty.profiles.is_empty());
   }
 
   #[test]
@@ -336,7 +301,6 @@ mod tests {
       run(&empty_collection(), ProfileOperation::Create { name: "A".to_owned(), configuration: configuration() })
         .unwrap();
     assert_eq!(order(&created), ["A"]);
-    assert_eq!(created.preferences.default_profile_id, None);
   }
 
   #[test]
@@ -384,11 +348,7 @@ mod tests {
     full.profiles = (0..MAX_PROFILES)
       .map(|n| QueryProfile { id: new_uid(), name: format!("P{n}"), configuration: configuration() })
       .collect();
-    full.preferences = QueryProfilePreferences {
-      default_profile_id: Some(full.profiles[0].id.clone()),
-      pinned_profile_ids: vec![],
-      model_favorites: vec![],
-    };
+    full.preferences = QueryProfilePreferences { pinned_profile_ids: vec![], model_favorites: vec![] };
     assert!(
       run(&full, ProfileOperation::Create { name: "One more".to_owned(), configuration: configuration() }).is_err()
     );
@@ -412,6 +372,7 @@ mod tests {
     let user = new_uid();
     let parse = |json: serde_json::Value| serde_json::from_value::<ProfileRequest>(json);
     assert!(parse(serde_json::json!({ "expectedUserId": user, "operation": "delete", "id": new_uid() })).is_ok());
+    assert!(parse(serde_json::json!({ "expectedUserId": user, "operation": "setDefault", "id": new_uid() })).is_err());
     assert!(
       parse(serde_json::json!({ "expectedUserId": user, "operation": "delete", "id": new_uid(), "replacementDefaultProfileId": new_uid() }))
         .is_err()

@@ -54,6 +54,7 @@ pub(super) async fn answer(db: &mut Db, id: &Uid, text: &str) {
     ran_at: Some(1),
     ran_with: Some(read),
     recipe: Some(recipe_stamp(&recipe)),
+    model: None,
   });
   // As the runner does on a new answer.
   item.last_modified_date += 1;
@@ -220,6 +221,7 @@ async fn a_run_recorded_before_stamps_is_stale_only_once_something_it_read_is_go
     ran_at: Some(1),
     ran_with: Some(vec![WorkRead { id: note.clone(), stamp: None }]),
     recipe: None,
+    model: None,
   });
   let summary = work(&mut t, &home, RelationshipToParent::Child, fields).await;
   edit(&mut t.db, &note, |item| item.title = Some("Revenue grew 15%.".to_owned())).await;

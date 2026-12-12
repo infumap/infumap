@@ -4410,6 +4410,7 @@ mod tests {
         ran_at: Some(1_700_000_000),
         ran_with: Some(vec![WorkRead { id: new_uid(), stamp: Some("0123456789abcdef".to_owned()) }]),
         recipe: Some("fedcba9876543210".to_owned()),
+        model: None,
       }),
       recipe: false,
     });
@@ -4464,7 +4465,7 @@ mod tests {
     let old = work_item();
     let mut new = old.clone();
     new.work.as_mut().unwrap().run =
-      Some(WorkRun { status: WorkStatus::Queued, error: None, ran_at: None, ran_with: None, recipe: None });
+      Some(WorkRun { status: WorkStatus::Queued, error: None, ran_at: None, ran_with: None, recipe: None, model: None });
     assert_ne!(old.hash(), new.hash());
   }
 
