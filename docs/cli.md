@@ -38,7 +38,7 @@ This build can preview v44 item logs but cannot yet convert them to v45.
 
 Options:
 - **-p --log-path:** The path to the user or item log file to migrate to the next version.
-- **--preview** reads a v44 item log and prints the old table layout and proposed field names
+- **--preview** reads a v44 item log and prints the old table layout and account-wide conversion plan
   as JSON to standard output. It leaves the log unchanged and creates no backup or temporary file.
 
 ```sh
@@ -48,9 +48,19 @@ infumap migrate --preview --log-path /path/to/items.json
 The `columns` and `cells` arrays use the same indices, starting with the row item at 0.
 A `gap` identifies an old placeholder. Hidden values appear in both their original cells and
 `leftovers`. Pages with `active: false` retain table settings but contribute no rows.
-The preview shows each table's proposals independently, so two tables can still suggest
-different names for the same attachment. The output includes item IDs, headings, field names
-and work input references. Keep it private.
+The original proposals show what each table suggests independently. The `resolution` object
+shows how those proposals fit together across the account.
+
+- `columns` lists the planned columns by table ID, including retained settings for inactive layouts.
+- `assignments` maps only newly named attachment IDs to field names. Existing fields keep their names.
+  The holder's own table takes priority. Conflicting linked views alone leave the value unnamed.
+- `review` flags headings to check, retained attachment columns, unavailable rows and conflicts.
+- `placements` lists rows with changed cells or values outside visible columns. Each change gives
+  the column index and the attachment IDs before and after, with `null` for an empty cell.
+  `inline` lists unnamed attachments beside the row item. `overflow` lists named attachments
+  without a visible column. Both lists follow attachment order.
+
+The output includes item IDs, headings, field names and work input references. Keep it private.
 
 
 ### reconcile

@@ -17,6 +17,8 @@ use serde_json::{Map, Value};
 
 use super::{ContainerVersionReplayState, FieldClaims};
 
+mod resolve;
+
 /// Only the side map contains the actual old columns. The projected items must
 /// never be serialized as the converted account.
 pub(super) struct LegacyLog {
@@ -294,7 +296,16 @@ pub(crate) fn preview(
   records: impl Iterator<Item = InfuResult<Map<String, Value>>>,
   writer: impl std::io::Write,
 ) -> InfuResult<()> {
+  #[derive(Serialize)]
+  struct Preview<'a> {
+    #[serde(flatten)]
+    original: Snapshot<'a>,
+    resolution: resolve::Resolution<'a>,
+  }
+
   let log = LegacyLog::replay_v44(descriptor, records)?;
-  serde_json::to_writer_pretty(writer, &log.snapshot()?)?;
+  let original = log.snapshot()?;
+  let resolution = log.resolve_names(&original)?;
+  serde_json::to_writer_pretty(writer, &Preview { original, resolution })?;
   Ok(())
 }

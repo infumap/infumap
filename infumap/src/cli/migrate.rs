@@ -27,7 +27,7 @@ pub fn make_clap_subcommand() -> Command {
     .about("Migrates a single user or item log file to the next version, if it is not already at the latest. The existing log is retained with a postfix .vX where X is the existing version number. Account logs and pending_users.json are migrated automatically through all supported versions on web server startup.")
     .arg(Arg::new("preview")
       .long("preview")
-      .help("Print the reconstructed v44 table cells and preliminary field names as JSON without changing the log.")
+      .help("Print v44 table cells, planned field assignments and conflicts as JSON without changing the log.")
       .action(clap::ArgAction::SetTrue))
     .arg(Arg::new("log_path")
       .short('p')

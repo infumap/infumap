@@ -47,9 +47,9 @@ selects the field. Use column 0 to address the row.
 ### 2. Reconstruct the old cells before changing any data
 
 Implemented 2026-12-13. The [v44 snapshot](infumap/src/storage/db/item_db/legacy_tables.rs)
-is available through [`infumap migrate --preview`](docs/cli.md#migrate). Proposals are local
-to each table. Step 3 resolves conflicts across tables. The preview makes no changes and the
-v44 → v45 installation remains disabled.
+is available through [`infumap migrate --preview`](docs/cli.md#migrate). The snapshot keeps
+each table's original proposals alongside the account-wide resolution from step 3.
+The preview makes no changes and the v44 → v45 installation remains disabled.
 
 Build a whole-account conversion in [item_db.rs](infumap/src/storage/db/item_db.rs). Use the same
 planner for a read-only preview and the actual migration. A single log record cannot tell us
@@ -78,6 +78,11 @@ considering only visible columns would corrupt this row.
 
 ### 3. Resolve names across the account
 
+Implemented 2026-12-13. The [planner](infumap/src/storage/db/item_db/legacy_tables/resolve.rs)
+adds resolved columns, new field assignments, review findings and placement changes to the
+preview. When agreeing links differ only in ASCII case and no direct proposal exists, the
+lowest table ID supplies the spelling.
+
 Apply these rules to the snapshot, before writing any changes. Processing tables in a different
 order must produce the same result.
 
@@ -102,9 +107,9 @@ order must produce the same result.
    including a field newly shown in another table. Keep every displaced value accessible
    inline or through the popup. Never duplicate an item to satisfy two views.
 
-For pages currently using another layout, the proposed rule is to convert retained column
-settings and flag them for review without inferring names from those settings alone. The
-current children may have arrived after the layout changed.
+For pages currently using another layout, convert retained attachment columns and flag
+them for review. Never infer names from those settings alone. The current children may
+have arrived after the layout changed.
 
 ### 4. Identify broken recipes and old calls
 
