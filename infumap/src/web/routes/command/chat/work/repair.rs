@@ -19,18 +19,17 @@
 use std::collections::{HashMap, HashSet};
 
 use infusdk::item::Item;
-use infusdk::item::work::WorkInput;
 use infusdk::util::infu::InfuResult;
 use infusdk::util::time::unix_now_secs_i64;
 use infusdk::util::uid::Uid;
 use serde_json::Value;
 use tokio::sync::MutexGuard;
 
+use super::super::add::InputSpec;
 use super::super::container_fragments::{item_label, item_link};
 use super::super::grant::{Grant, ancestry};
 use super::super::preview::{Entry, labels, preview_json};
 use super::super::update::{self, UpdatePlan};
-use super::super::{add::InputSpec, column};
 use super::{find_work_item, named, pending, plural};
 use crate::storage::db::Db;
 use crate::web::routes::command::flush_container_sync_changes;
@@ -62,15 +61,8 @@ impl Edit {
       lines.push(format!("Instruction: {}", new.instruction.as_deref().unwrap_or_default()));
     }
     if old.inputs != new.inputs {
-      let inputs = new
-        .inputs
-        .iter()
-        .flatten()
-        .map(|input| match input {
-          WorkInput::Column { table_id, index } => column::input_label(db, &grant.access(), table_id, *index),
-          _ => input.to_json().to_string(),
-        })
-        .collect::<Vec<_>>();
+      let inputs =
+        new.inputs.iter().flatten().map(|input| super::input_label(db, &grant.access(), input)).collect::<Vec<_>>();
       lines.push(format!("Inputs: [{}]", inputs.join(", ")));
     }
     let summary = format!("Edit {}. The change affects {}.", item_link(&self.old), plural(self.affected, "work item"));

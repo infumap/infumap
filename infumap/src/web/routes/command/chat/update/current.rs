@@ -291,7 +291,12 @@ pub fn column_specs(item: &Item) -> Vec<ColumnSpec> {
     .table_columns
     .iter()
     .flatten()
-    .map(|column| ColumnSpec { name: column.name.clone(), align: column.align.clone(), w: None })
+    .map(|column| ColumnSpec {
+      name: column.name.clone(),
+      field: column.field.clone(),
+      align: column.align.clone(),
+      w: None,
+    })
     .collect()
 }
 

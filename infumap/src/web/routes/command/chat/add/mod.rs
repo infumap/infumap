@@ -30,7 +30,7 @@ mod write;
 use std::collections::HashSet;
 use std::sync::Arc;
 
-use infusdk::item::work::{WorkInput, WorkModel};
+use infusdk::item::work::WorkModel;
 use infusdk::item::{ItemType, RelationshipToParent};
 use infusdk::util::uid::Uid;
 use serde_json::{Value, json};
@@ -89,9 +89,9 @@ pub(super) fn tool_spec(downloads: bool) -> OpenAiToolSpec {
               "properties": {
                 "at": {
                   "type": "object",
-                  "description": "Destination: into (with position, after or before), attachTo (with column for a row or index for other attachments) or below."
+                  "description": "Use into (with optional position, after or before), attachTo (with field for a named attachment, column for a row or index elsewhere), or below."
                 },
-                "items": { "type": "array", "minItems": 1, "items": { "type": "object" }, "description": "Item specs." }
+                "items": { "type": "array", "minItems": 1, "items": { "type": "object" }, "description": "Item specs. In attachments, field names a value. In columns, name is the heading and field selects a named attachment. Column 0 shows the row item." }
               },
               "required": ["at", "items"],
               "additionalProperties": false
@@ -198,6 +198,8 @@ pub(super) fn preview(
     };
     if let Some(column) = &created.column {
       line.push_str(&format!(", {column}"));
+    } else if let Some(field) = &created.field {
+      line.push_str(&format!(", field {field:?}"));
     }
     if let Some(geometry) = &created.geometry {
       line.push_str(&format!(", {geometry}"));
@@ -214,10 +216,13 @@ pub(super) fn preview(
       {
         lines.push(order);
       }
-      for input in item.work.iter().flat_map(|work| work.inputs.iter().flatten()) {
-        if let WorkInput::Column { table_id, index } = input {
-          lines.push(format!("Reads {}", column::input_label(db, &grant.access(), table_id, *index)));
+      for (index, binding) in item.table_columns.iter().flatten().enumerate() {
+        if binding.field.is_some() {
+          lines.push(column::label(item, index));
         }
+      }
+      for input in item.work.iter().flat_map(|work| work.inputs.iter().flatten()) {
+        lines.push(format!("Reads {}", super::work::input_label(db, &grant.access(), input)));
       }
     }
     entries.push(Entry { label: item.map_or_else(|| created.item_type.as_str().to_owned(), item_label), lines });

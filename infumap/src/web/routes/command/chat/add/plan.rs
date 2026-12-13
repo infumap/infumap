@@ -20,6 +20,7 @@
 
 use std::collections::HashMap;
 
+use infusdk::item::table_row::TableRow;
 use infusdk::item::work::{WorkFields, WorkInput};
 use infusdk::item::{
   ArrangeAlgorithm, Item, ItemType, PinnedTo, RelationshipToParent, is_attachments_item_type, is_container_item_type,
@@ -64,13 +65,21 @@ impl InputSpec {
       Self::Attached => WorkInput::Attached,
       Self::Parent => WorkInput::Parent,
       Self::Cell(name) => WorkInput::Cell(name.clone()),
+      Self::Field(name) => WorkInput::Field(name.clone()),
       Self::Item(id) => WorkInput::Item(source(id)?.id.clone()),
-      Self::Children(id) => {
+      Self::Children(id) | Self::ChildrenField { container_id: id, .. } => {
         let item = source(id)?;
         if !is_container_item_type(item.item_type) {
           return Err(format!("{} is not a page, table or composite.", item_link(item)));
         }
-        WorkInput::Children(item.id.clone())
+        if let Self::ChildrenField { field, .. } = self {
+          if !access.can_read_contents(db, item) {
+            return Err(ACCESS_DENIED.to_owned());
+          }
+          WorkInput::ChildrenField { container_id: item.id.clone(), field: field.clone() }
+        } else {
+          WorkInput::Children(item.id.clone())
+        }
       }
       Self::Column { table_id, column } => {
         let table = source(table_id)?;
@@ -122,6 +131,7 @@ pub struct Created {
   /// What the item is in, or attached to.
   pub in_id: Uid,
   pub column: Option<String>,
+  pub field: Option<String>,
   /// "@x,y w×h", as reads give it, for an item on a spatial page.
   pub geometry: Option<String>,
   /// Where a downloaded item came from, after redirects if known.
@@ -142,6 +152,9 @@ impl AddPlan {
           "type": created.item_type.as_str(),
           "in": format!("infumap://{}", created.in_id),
         });
+        if let Some(field) = &created.field {
+          entry["field"] = Value::String(field.clone());
+        }
         if let Some(geometry) = &created.geometry {
           entry["geometry"] = Value::String(geometry.clone());
         }
@@ -220,6 +233,7 @@ pub fn plan(db: &Db, grant: &Grant, call: &AddCall) -> Result<AddPlan, Vec<Probl
   if let Err(message) = validate_placements(db, &planner.access, &planner.items, &planner.replaced) {
     return Err(vec![problem(ProblemCode::InvalidInput, "additions", message)]);
   }
+  planner.describe_rows();
   planner.place_on_spatial_pages();
   let mut summary = planner.summary();
   if !planner.not_added.is_empty() {
@@ -522,9 +536,6 @@ impl<'a> Planner<'a, '_> {
           pins,
         },
       );
-    }
-    if holder == Holder::TableRows {
-      self.warn_hidden_cells(&addition.items, container);
     }
   }
 
@@ -897,9 +908,16 @@ impl<'a> Planner<'a, '_> {
       let slot = index.map(|index| index + offset - skipped);
       let mut name = field.map(str::to_owned);
       let ordering = match (table, slot) {
-        _ if field.is_some() => {
-          if slots.iter().any(|s| s.field.as_ref().zip(field).is_some_and(|(a, b)| a.eq_ignore_ascii_case(b))) {
-            self.problem(ProblemCode::OccupiedCell, &path, "This field already has a value.");
+        _ if let Some(requested) = field => {
+          if slots.iter().any(|s| s.field.as_ref().is_some_and(|name| name.eq_ignore_ascii_case(requested))) {
+            self.problem(
+              ProblemCode::OccupiedCell,
+              &format!("{}.at.field", addition.path),
+              format!(
+                "{} already has field {requested:?}. Read the holder with blockLinks to inspect it.",
+                item_link(item)
+              ),
+            );
             break;
           }
           self.append(&mut slots, name.clone())
@@ -908,7 +926,7 @@ impl<'a> Planner<'a, '_> {
           self.invalid(
             &index_path,
             format!(
-              "{} is a row of {}. Give \"column\" with the heading or number from a table read.",
+              "{} is a row of {}. Give \"field\" with an attachment name or \"column\" with a heading or number from a table read.",
               item_link(item),
               item_link(table)
             ),
@@ -1020,12 +1038,29 @@ impl<'a> Planner<'a, '_> {
         },
       );
       if let Some(added) = self.items.get_mut(root) {
-        added.field = name;
+        added.field = name.clone();
       }
       if let Some(entry) = self.created.get_mut(created) {
-        entry.column = field
-          .map(|name| format!("field {name:?}"))
-          .or_else(|| readable_table.zip(slot).map(|(table, slot)| column::destination(table, slot + 1)));
+        entry.field = name;
+        if let Some(table) = readable_table {
+          if let Some(slot) = slot {
+            entry.column = Some(column::destination(table, slot + 1));
+          } else if let Some(name) = field {
+            let visible = table
+              .table_columns
+              .iter()
+              .flatten()
+              .take(visible_columns(table))
+              .position(|column| column.field.as_ref().is_some_and(|binding| binding.eq_ignore_ascii_case(name)));
+            if let Some(index) = visible {
+              entry.column = Some(column::destination(table, index));
+            } else {
+              self
+                .warnings
+                .push(format!("{}: field {name:?} is outside the visible columns. See ▸N on this row.", spec.path));
+            }
+          }
+        }
       }
     }
     self.slots.insert(item.id.clone(), slots);
@@ -1061,16 +1096,44 @@ impl<'a> Planner<'a, '_> {
     slots[slot].ordering.clone()
   }
 
-  /// A row with more attachments than its table shows columns has the extras hidden. Natively allowed, so a warning.
-  fn warn_hidden_cells(&mut self, rows: &[Spec], table: &Item) {
-    let visible = visible_columns(table);
-    let slots = table.table_columns.iter().flatten().take(visible).skip(1).filter(|c| c.field.is_none()).count();
-    for row in rows.iter().filter(|row| row.attachments.len() > slots) {
-      self.warnings.push(format!(
-        "{}: {} has {slots} visible positional columns. Extra unnamed attachments are available under ▸N.",
-        row.path,
-        item_link(table)
-      ));
+  /// Describe the actual placements after failed downloads and gaps have been resolved.
+  /// A named attachment can be outside the columns even on a row with only one value.
+  fn describe_rows(&mut self) {
+    let items = self.items.iter().map(|item| (&item.id, item)).collect::<HashMap<_, _>>();
+    let mut attachments = HashMap::<_, Vec<&Item>>::new();
+    for item in &self.items {
+      if item.relationship_to_parent == RelationshipToParent::Attachment
+        && let Some(parent) = &item.parent_id
+      {
+        attachments.entry(parent).or_default().push(item);
+      }
+    }
+    for created in &self.created {
+      let Some(row) = items.get(&created.item_id) else { continue };
+      if row.relationship_to_parent != RelationshipToParent::Child {
+        continue;
+      }
+      let Some(values) = attachments.get(&row.id) else { continue };
+      let Some(table) = items
+        .get(&created.in_id)
+        .copied()
+        .or_else(|| self.db.item.get(&created.in_id).ok())
+        .filter(|table| is_tabular(table))
+      else {
+        continue;
+      };
+      // Inline attachments were built in order. Only the newly created row's values are included.
+      if let Ok(mapping) = TableRow::from_items(table, row, row, values, 0)
+        && !mapping.leftovers.is_empty()
+      {
+        let count = mapping.leftovers.len();
+        let noun = if count == 1 { "attachment" } else { "attachments" };
+        self.warnings.push(format!(
+          "{}: {} has {count} {noun} outside the visible columns on this row. See ▸N.",
+          created.path,
+          item_link(table)
+        ));
+      }
     }
   }
 
@@ -1113,6 +1176,10 @@ impl<'a> Planner<'a, '_> {
     for (index, input) in work.inputs.iter().flatten().enumerate() {
       let path = format!("{}.inputs[{index}]", spec.path);
       let resolved = match input {
+        InputSpec::Field(_) if !work.recipe && relationship != &RelationshipToParent::Attachment => {
+          self.invalid(&path, "A sibling field needs an attached work item. Use attachTo, or use children with field to read across a container.");
+          None
+        }
         InputSpec::Attached if !work.recipe && relationship != &RelationshipToParent::Attachment => {
           self.invalid(
             &path,
@@ -1291,6 +1358,7 @@ impl<'a> Build for Planner<'a, '_> {
       item_type: item.item_type,
       in_id: parent_id,
       column: None,
+      field: item.field.clone(),
       geometry: None,
       source,
       start,
@@ -1299,10 +1367,6 @@ impl<'a> Build for Planner<'a, '_> {
 
   fn report_invalid(&mut self, path: &str, message: &str) {
     self.invalid(path, message);
-  }
-
-  fn push_warning(&mut self, message: String) {
-    self.warnings.push(message);
   }
 
   fn skip(&mut self, spec: &Spec) -> bool {

@@ -369,6 +369,7 @@ fn describe(value: &Value) -> &'static str {
 fn spec(path: String, kind: SpecKind) -> Spec {
   Spec {
     path,
+    field: None,
     kind,
     x: None,
     y: None,
@@ -501,7 +502,7 @@ fn read_table(answer: &WorkAnswer, fields: &mut Fields, reader: &mut AnswerReade
     }
     row_specs.push(row_spec);
   }
-  let columns = columns.into_iter().map(|name| ColumnSpec { name, align: None, w: None }).collect();
+  let columns = columns.into_iter().map(|name| ColumnSpec { name, field: None, align: None, w: None }).collect();
   complete.then(|| {
     spec(String::new(), SpecKind::Table(TableSpec { title: String::new(), columns, items: row_specs, sort: None }))
   })
@@ -694,7 +695,6 @@ impl Build for AnswerBuilder {
   }
 
   /// The answer reader leaves no cells beyond the columns, which is what the add code warns of.
-  fn push_warning(&mut self, _message: String) {}
 
   fn chat_item(&mut self, spec: &Spec, _at: &BuildAt, _position: Vector<i64>) -> Option<Item> {
     self.report_invalid(&spec.path, "An answer can't hold links, text items or work items.");

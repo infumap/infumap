@@ -74,8 +74,9 @@ pub(super) fn tool_spec() -> OpenAiToolSpec {
           "recipe": { "type": "string", "description": "For apply or edit: the recipe's infumap:// link." },
           "instruction": { "type": "string", "description": "For edit: the new instruction." },
           "inputs": { "type": "array", "items": { "type": "object" },
-            "description": "For edit: replacement inputs, as for infumap_add. A table cell can read its row \
-              with {\"attached\":true} and another cell with {\"cell\":\"heading\"}. Use {\"table\":link,\"column\":\"heading\"} for all rows." },
+            "description": "For edit, replace inputs. Use {\"attached\":true} for the holder, {\"field\":\"Evidence\"} for a sibling, \
+              or {\"children\":link,\"field\":\"Summary\"} across children. A cell uses a heading. A whole column uses table and column." },
+          "field": { "type": "string", "description": "For apply with items or container, create work only where this named attachment is missing. Omit table, column and rows." },
           "table": { "type": "string", "description": "For apply: the table whose column gets the work items." },
           "column": {
             "type": ["integer", "string"],
@@ -100,7 +101,7 @@ pub(super) fn tool_spec() -> OpenAiToolSpec {
           },
           "container": {
             "type": "string",
-            "description": "For apply: a page or composite whose items each get one. For run, detach and status: \
+            "description": "For apply, target direct children of a page, composite or table. Use field for tables. For run, detach and status: \
               the work items under it."
           },
           "which": {
@@ -138,6 +139,8 @@ enum Place {
   Column { table: Uid, column: Column, rows: Option<Vec<Uid>> },
   Container(Uid),
   Items(Vec<Uid>),
+  ContainerField { container: Uid, field: String },
+  ItemsField { items: Vec<Uid>, field: String },
 }
 
 #[derive(Debug, PartialEq)]
@@ -167,11 +170,12 @@ fn links(value: &Value, field: &str) -> Result<Vec<Uid>, String> {
 
 fn parse(arguments: &Value) -> Result<Call, String> {
   let Some(fields) = arguments.as_object() else { return Err("The arguments are an object.".to_owned()) };
-  const KNOWN: [&str; 12] = [
+  const KNOWN: [&str; 13] = [
     "action",
     "recipe",
     "table",
     "column",
+    "field",
     "rows",
     "item",
     "items",
@@ -190,7 +194,7 @@ fn parse(arguments: &Value) -> Result<Call, String> {
   let action = fields.get("action").and_then(Value::as_str);
   // Each action takes only its own fields, so a call that means something else is refused rather than half done.
   let allowed: &[&str] = match action {
-    Some("apply") => &["recipe", "table", "column", "rows", "items", "container", "run"],
+    Some("apply") => &["recipe", "table", "column", "rows", "items", "container", "field", "run"],
     Some("fill") => &["item", "run"],
     Some("edit") => &["recipe", "instruction", "inputs"],
     Some("remove") => &["item", "items"],
@@ -258,6 +262,26 @@ fn parse(arguments: &Value) -> Result<Call, String> {
     },
     "apply" => {
       let recipe = one("recipe")?.ok_or("Apply needs \"recipe\": the recipe's link.")?;
+      if let Some(value) = fields.get("field") {
+        let field = value
+          .as_str()
+          .map(str::trim)
+          .filter(|s| !s.is_empty())
+          .ok_or("Give a nonempty output field name, such as \"Summary\".")?
+          .to_owned();
+        if ["table", "column", "rows"].iter().any(|key| fields.contains_key(*key)) {
+          return Err(
+            "For a field, use container with the table link or items with row links. Omit table, column and rows."
+              .to_owned(),
+          );
+        }
+        let place = match (one("container")?, many("items")?) {
+          (Some(container), None) => Place::ContainerField { container, field },
+          (None, Some(items)) => Place::ItemsField { items, field },
+          _ => return Err("Apply a field to either items (a list of links) or container (one link).".to_owned()),
+        };
+        return Ok(Call::Apply { recipe, place, run });
+      }
       let column = fields.get("column").map(Column::parse).transpose()?;
       let place = match (one("table")?, column, many("rows")?, one("container")?, many("items")?) {
         (Some(table), Some(column), rows, None, None) => Place::Column { table, column, rows },
@@ -393,10 +417,14 @@ fn named(db: &Db, access: &Access, item: &Item) -> String {
     .then(|| item.parent_id.as_ref().and_then(|id| db.item.get(id).ok()))
     .flatten()
     .filter(|holder| access.can_read(db, holder));
-  match holder {
-    Some(holder) => format!("{} on {}", item_link(item), item_link(holder)),
-    None => item_link(item),
+  let mut name = item_link(item);
+  if let Some(field) = &item.field {
+    name.push_str(&format!(" (field {})", Value::from(field.clone())));
   }
+  if let Some(holder) = holder {
+    name.push_str(&format!(" on {}", item_link(holder)));
+  }
+  name
 }
 
 fn plural(count: usize, one: &str) -> String {
@@ -566,6 +594,34 @@ fn detach_summary(from: &str, replaced: usize, left: &[&str], unwritable: usize)
   summary
 }
 
+fn source_label(db: &Db, access: &Access, id: &Uid) -> String {
+  db.item
+    .get(id)
+    .ok()
+    .filter(|item| access.can_read(db, item))
+    .and_then(|item| access.content(db, item))
+    .map(item_label)
+    .unwrap_or_else(|| "unavailable".to_owned())
+}
+
+/// Add, edit and run approvals describe the same input in the same terms.
+pub(super) fn input_label(db: &Db, access: &Access, input: &WorkInput) -> String {
+  let label = |id: &Uid| source_label(db, access, id);
+  match input {
+    WorkInput::Attached => "attached item in each placement".to_owned(),
+    WorkInput::Parent => "parent container".to_owned(),
+    WorkInput::Cell(name) => format!("cell “{name}” in the same row"),
+    WorkInput::Field(field) => format!("field {field:?} on the same item"),
+    WorkInput::ChildrenField { container_id, field } => {
+      format!("field {field:?} on each child of {}", label(container_id))
+    }
+    WorkInput::Item(id) => label(id),
+    WorkInput::Children(id) => format!("children and attachments of {}", label(id)),
+    WorkInput::Column { table_id, index } => column::input_label(db, access, table_id, *index),
+    WorkInput::DeletedColumn { .. } => "deleted column".to_owned(),
+  }
+}
+
 /// A batch often has the same recipe in every row. Group by what will actually be sent,
 /// keeping overrides separate even when the work items inherit from the same recipe.
 fn run_preview(
@@ -587,32 +643,11 @@ fn run_preview(
       Ok(recipe) => recipe,
       Err(message) => return json!({ "problems": [message] }),
     };
-    let label = |id: &Uid| {
-      db.item
-        .get(id)
-        .ok()
-        .filter(|item| access.can_read(db, item))
-        .and_then(|item| access.content(db, item))
-        .map(item_label)
-        .unwrap_or_else(|| "unavailable".to_owned())
-    };
     let inputs = recipe
       .inputs
       .iter()
       .flat_map(|inputs| &inputs.value)
-      .map(|input| match input {
-        WorkInput::Attached => "attached item in each placement".to_owned(),
-        WorkInput::Parent => "parent container".to_owned(),
-        WorkInput::Cell(name) => format!("cell “{name}” in the same row"),
-        WorkInput::Field(field) => format!("field “{field}” on the same item"),
-        WorkInput::ChildrenField { container_id, field } => {
-          format!("field “{field}” on each child of {}", label(container_id))
-        }
-        WorkInput::Item(id) => label(id),
-        WorkInput::Children(id) => format!("children and attachments of {}", label(id)),
-        WorkInput::Column { table_id, index } => column::input_label(db, &access, table_id, *index),
-        WorkInput::DeletedColumn { .. } => "deleted column".to_owned(),
-      })
+      .map(|input| input_label(db, &access, input))
       .collect::<Vec<_>>();
     let selected =
       recipe.model.as_ref().map(|model| (model.value.backend.as_str(), model.value.model.as_str())).or_else(|| {
@@ -633,7 +668,7 @@ fn run_preview(
     ];
     let recipe_id = if is_recipe(source) { Some(&source.id) } else { recipe.chain.first() };
     if let Some(id) = recipe_id {
-      lines.insert(0, format!("Recipe: {}", label(id)));
+      lines.insert(0, format!("Recipe: {}", source_label(db, &access, id)));
     }
     if let Some((index, count)) = groups.get_mut(&lines) {
       *count += 1;
@@ -661,7 +696,10 @@ fn run_preview(
 }
 
 fn made_preview(db: &Db, grant: &Grant, context: &super::WriteContext, planned: &Planned, run: bool) -> Value {
-  let summary = made_summary(db, planned, run);
+  let mut summary = made_summary(db, planned);
+  if planned.preview.added > 0 {
+    summary.push_str(if run { " These will be queued to run." } else { " They haven't run: run them with \"run\"." });
+  }
   let first = Entry { label: item_label(planned.from), lines: made_lines(planned, run) };
   if run && planned.preview.added > 0 {
     run_preview(db, grant, context, &summary, first, &[planned.from], 0)
@@ -790,20 +828,32 @@ fn plan_apply<'a>(db: &'a Db, grant: &Grant, recipe: &Uid, place: &Place) -> Res
       };
       (ApplyTo::Column { table: table.id.clone(), column, rows }, 0)
     }
-    Place::Container(container) => {
+    Place::Container(container) | Place::ContainerField { container, .. } => {
       let container = find_container(db, grant, container)?;
       writable(container)?;
-      (ApplyTo::Container(container.id.clone()), 0)
+      let id = container.id.clone();
+      let target = match place {
+        Place::ContainerField { field, .. } => ApplyTo::ContainerField { container: id, field: field.clone() },
+        _ => ApplyTo::Container(id),
+      };
+      (target, 0)
     }
-    Place::Items(items) => {
+    Place::Items(items) | Place::ItemsField { items, .. } => {
       let mut ids = Vec::new();
-      for item in items {
-        let item = find(db, grant, item)?;
+      for id in items {
+        let item = find(db, grant, id)?;
+        if matches!(place, Place::ItemsField { .. }) && &item.id != id {
+          return Err("A link has no fields of its own. Give the original item's link in items.".to_owned());
+        }
         writable(item)?;
         ids.push(item.id.clone());
       }
       let count = ids.iter().collect::<HashSet<_>>().len();
-      (ApplyTo::Items(ids), count)
+      let target = match place {
+        Place::ItemsField { field, .. } => ApplyTo::ItemsField { items: ids, field: field.clone() },
+        _ => ApplyTo::Items(ids),
+      };
+      (target, count)
     }
   };
   let preview = preview_apply(db, grant, &recipe.id, &to).map_err(|e| e.message().to_owned())?;
@@ -834,8 +884,21 @@ fn plan_fill<'a>(db: &'a Db, grant: &Grant, item: &Uid) -> Result<Planned<'a>, S
 fn made_place(db: &Db, planned: &Planned) -> String {
   let into = planned.preview.container_id.as_ref().and_then(|id| db.item.get(id).ok()).map(item_link);
   if let Some(field) = &planned.preview.field {
-    let targets = into.map(|link| format!("each item in {link}")).unwrap_or_else(|| plural(planned.items, "item"));
-    return format!("field “{field}” on {targets}");
+    let targets = match (&planned.to, into) {
+      (_, Some(link)) => format!("children of {link}"),
+      (Some(ApplyTo::ItemsField { items, .. }), _) if planned.items <= MAX_PREVIEW_LABELS => {
+        let mut seen = HashSet::new();
+        items
+          .iter()
+          .filter(|id| seen.insert(*id))
+          .filter_map(|id| db.item.get(id).ok())
+          .map(item_link)
+          .collect::<Vec<_>>()
+          .join(", ")
+      }
+      _ => plural(planned.items, "item"),
+    };
+    return format!("field {field:?} on {targets}");
   }
   match (&planned.preview.column, into) {
     (Some(column), Some(into)) => format!("{column} of {into}"),
@@ -844,7 +907,7 @@ fn made_place(db: &Db, planned: &Planned) -> String {
   }
 }
 
-fn made_summary(db: &Db, planned: &Planned, run: bool) -> String {
+fn made_summary(db: &Db, planned: &Planned) -> String {
   let added = planned.preview.added;
   let made_as = match (planned.applying, planned.from.work.as_ref().and_then(|work| work.archetype_id.as_ref())) {
     (true, _) => format!("each using the recipe {}", item_link(planned.from)),
@@ -872,12 +935,6 @@ fn made_summary(db: &Db, planned: &Planned, run: bool) -> String {
   if planned.preview.unwritable > 0 {
     summary
       .push_str(&format!(" Left {} outside this chat's write access.", plural(planned.preview.unwritable, "place")));
-  }
-  if added > 0 {
-    summary.push_str(match run {
-      true => " They are queued to run; check with \"status\" before reading their answers.",
-      false => " They haven't run: run them with \"run\".",
-    });
   }
   summary
 }
@@ -952,15 +1009,16 @@ pub(super) async fn run<'a>(
     }
     Call::Apply { .. } | Call::Fill { .. } => {
       let run = matches!(call, Call::Apply { run: true, .. } | Call::Fill { run: true, .. });
-      let (summary, made) = {
+      let (mut summary, made, field) = {
         let mut db = db.lock().await;
         let planned = match &call {
           Call::Apply { recipe, place, .. } => plan_apply(&db, &grant, recipe, place),
           Call::Fill { item, .. } => plan_fill(&db, &grant, item),
           _ => unreachable!(),
         };
-        let (summary, from, to) = match planned {
-          Ok(planned) => (made_summary(&db, &planned, run), planned.from.id.clone(), planned.to),
+        let (summary, from, to, field) = match planned {
+          // Say what was written first. Queueing can fail after the work items exist.
+          Ok(planned) => (made_summary(&db, &planned), planned.from.id.clone(), planned.to, planned.preview.field),
           Err(message) => return error(message),
         };
         let made = match to {
@@ -968,7 +1026,7 @@ pub(super) async fn run<'a>(
           None => fill_like(&mut db, &grant, &from).await,
         };
         match made {
-          Ok(made) => (summary, made),
+          Ok(made) => (summary, made, field),
           Err(e) => return error(e.message().to_owned()),
         }
       };
@@ -979,17 +1037,32 @@ pub(super) async fn run<'a>(
         true => enqueue(made.ids.clone()).await,
         false => Ok(0),
       };
+      if !run && !made.ids.is_empty() {
+        summary.push_str(" They haven't run: run them with \"run\".");
+      }
+      let links = made.ids.iter().take(MAX_PREVIEW_LABELS).map(|id| format!("infumap://{id}")).collect::<Vec<_>>();
+      let mut result = json!({ "summary": summary, "added": made.ids.len(), "items": links,
+        "skipped": made.skipped, "ineligible": made.ineligible, "unwritable": made.unwritable, "queued": 0 });
+      if let Some(field) = field {
+        result["field"] = Value::String(field);
+      }
+      if made.ids.len() > links.len() {
+        result["more"] = json!(made.ids.len() - links.len());
+      }
       match queued {
-        Ok(queued) => {
-          let links = made.ids.iter().take(MAX_PREVIEW_LABELS).map(|id| format!("infumap://{id}")).collect::<Vec<_>>();
-          json!({ "summary": summary, "added": made.ids.len(), "items": links, "skipped": made.skipped,
-            "ineligible": made.ineligible, "unwritable": made.unwritable, "queued": queued })
-          .to_string()
+        Ok(count) => {
+          result["queued"] = json!(count);
+          if run && !made.ids.is_empty() {
+            result["summary"] =
+              Value::String(format!("{summary} Queued {count}. Check status before reading the answers."));
+          }
         }
         Err(message) => {
-          error(format!("Added {}, but couldn't run them: {message}", plural(made.ids.len(), "work item")))
+          result["error"] =
+            Value::String(format!("Added {}, but couldn't run them: {message}", plural(made.ids.len(), "work item")));
         }
       }
+      result.to_string()
     }
     Call::Run { target, which } => {
       let (ids, facts) = {

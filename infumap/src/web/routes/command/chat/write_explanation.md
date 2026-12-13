@@ -4,7 +4,7 @@ You can add items to the user's Infumap workspace with infumap_add, and change e
 
 ### How Infumap is organized
 
-Everything is an item, and an item is in one place. Pages, tables and composites hold other items. A link is an item that shows another item somewhere else; adding a link never moves or copies the original.
+Each item lives in one place. Adding a link leaves the original there.
 
 - note: one block of text. A paragraph, a heading, one list item or one code block. A note is not a document: a section is a heading note followed by paragraph and bullet notes, each its own note, in order. Inside a note you can write **bold**, *italic* and [text](https://...) links; no other Markdown. A note with "url" is a link to a website.
 - page: a titled container. Where it sits, it shows as a small box with its title; the user opens it to see its contents. Use a page for anything the user would open on its own: a topic, a project, a document.
@@ -16,7 +16,9 @@ Everything is an item, and an item is in one place. Pages, tables and composites
 - work item: an instruction a model runs on the items it names, outside this chat, giving one answer shown in its place. See Work items below.
 - text item: a file of Markdown or plain text. Where it sits, it shows as a small box with its title; the user opens it to read its text. Use one for a long piece of writing read as a whole, or wanted as a file: a draft, a report, a transcript. Its text is fixed once it is made, so for text the user will rework, or that belongs among other items, use notes, on a document page if it is linear.
 
-An attachment is an item fixed to another item and shown with it, as a small square in a row along the item's top edge, starting from its right corner: a rating on a page, a summary note on a PDF. Notes, pages, tables, files, images and text items can have attachments; composites, ratings, links, dividers and work items can't. A table shows a row's attachments in its other columns.
+Attachments appear along the holder's top edge or in table columns. Notes, pages, tables, files, images and text items can hold them. Composites, ratings, links, dividers and work items can't.
+
+To add a named attachment to an existing item, put "field" in "at" beside "attachTo". To create the holder and its values together, put "field" on each named item inside "attachments". Copy the field name from the read. The "fields":true read option lists editable properties. It is separate from the "field" name of an attachment. Names ignore surrounding spaces and ASCII case. Each holder can have only one attachment per field. Omit "field" for an unnamed attachment.
 
 ### Item fields
 
@@ -25,7 +27,7 @@ Every item has "type". The other fields, with ? for optional:
 - note: "text"; "style"?: "paragraph" (the default), "heading1" to "heading4", "bullet", "numbered" or "code"; "indent"?: 0 to 3, nesting a bullet or numbered note; "url"?: an https:// address the whole note links to.
 - page: "title"; "layout": one of the layouts below; "items"?; "sort"?; and "columns" for the table layout, as for a table.
 - composite: "items"; "title"?, shown in a bar above its items when "showTitle" is true.
-- table: "title"; "columns": [{"name": …, "align"?: "left", "center" or "right", "w"?: width in blocks}]; "items"?: its rows; "h"?: its height in blocks on a spatial page; "sort"?.
+- table: "title"; "columns": [{"name": …, "field"?: attachment name, "align"?: "left", "center" or "right", "w"?: width in blocks}]; "items"?: its rows; "h"?: its height in blocks on a spatial page; "sort"?.
 - rating: "value": 0 to 5; "display"?: "stars" (the default), "number", "horizontal_bar" or "vertical_bar".
 - link: "target": an infumap:// link.
 - divider: nothing more.
@@ -60,17 +62,11 @@ Prefer the layouts the user already uses around the destination. Use document fo
 
 ### Tables
 
-A table displays each child as a row. Column 0 is the row item itself. A page with the table layout works the same way. A column marked (field "Summary") shows the attachment named "Summary", even if the heading is different. A missing field leaves a blank. Other columns after 0 take unnamed attachments in order. A linked row shows the linked item's attachments. Use the column heading or number in calls.
+A read might show these columns.
 
-A read of the table by its link gives a line like this.
+    Columns: 0 "Report" (row item) | 1 "Brief" (field "Summary") | 2 "Website"
 
-    Columns: 0 "Inn" (row item) | 1 "Rating" | 2 "Website"
-
-Use the same "column" for adding, moving, sorting, applying a recipe or reading a whole column. Copy a unique heading, e.g. "column": "Website". For a blank or repeated heading, copy its number, e.g. "column": 2. A quoted number is a heading. Column 0 can be read or sorted, but only columns 1 onwards can be filled.
-
-- If a new row has anything beyond its first column, its first column must be a note, page, table or text item: of the items you can create, only those can have attachments. For an empty first column, use a note with empty text.
-- A cell holds one item: usually a note, but a rating, a link or a page works too, and a page in a cell can hold anything.
-
-To create a table with rows, give the table its rows as items, each with its attachments. The "attachments" list fills only positional columns. A null leaves a positional gap. To add a row, add an item into the table. Fill bound columns on the new row using its returned link.
-
-To fill an empty cell on an existing row, give one item at {"attachTo": "infumap://<row item>", "column": "Website"}. To change an occupied cell, read with "blockLinks": true and use its item's link.
+- To add a row, add one child to the table. Give that item the row's attachments. For an empty first column use a note with empty text.
+- To fill Summary on an existing report, use {"attachTo":"infumap://<report>","field":"Summary"}. This works on a spatial page too. A blank note, a work item without an answer and a detached answer all occupy their fields. Read with "blockLinks":true to get the value's link.
+- To address a column of this view, use "column":"Brief" or "column":1. Use this for sorting and whole-column operations. For a blank or repeated heading, copy its number. A quoted number is a heading. Column 0 can be read or sorted. Only columns after 0 can be filled.
+- When creating columns, "name" sets the caption and "field" binds the column. Leave "field" off column 0. Bind each field at most once. An unbound column takes the next unnamed attachment. Use null for a gap among unnamed attachments. Named attachments never need gaps or a particular order.

@@ -155,6 +155,7 @@ pub const MAX_INDENT: i64 = 3;
 #[derive(Debug)]
 pub struct ColumnSpec {
   pub name: String,
+  pub field: Option<String>,
   /// None is left, as stored.
   pub align: Option<TableColumnAlign>,
   pub w: Option<f64>,
@@ -276,6 +277,7 @@ pub fn columns(fields: &mut Fields, required: bool, reader: &mut dyn Report) -> 
     return None;
   }
   let mut columns = Vec::new();
+  let mut bindings = std::collections::HashSet::new();
   let mut complete = true;
   for (index, value) in values.iter().enumerate() {
     let Some(mut column) = Fields::of(value, &format!("{path}[{index}]"), "A column", reader) else {
@@ -283,6 +285,14 @@ pub fn columns(fields: &mut Fields, required: bool, reader: &mut dyn Report) -> 
       continue;
     };
     let name = column.string("name", true, reader);
+    let field = column.field_name(reader);
+    if let Some(name) = &field {
+      if index == 0 {
+        reader.problem(&column.path("field"), "Column 0 shows the row item itself. Omit its field.");
+      } else if !bindings.insert(name.to_ascii_lowercase()) {
+        reader.problem(&column.path("field"), format!("Another column already shows field {name:?}."));
+      }
+    }
     let align = column.choice("align", ALIGNS, false, reader).flatten();
     let w = column.number("w", reader);
     if let Some(w) = w
@@ -295,7 +305,7 @@ pub fn columns(fields: &mut Fields, required: bool, reader: &mut dyn Report) -> 
     }
     column.finish(reader);
     match name {
-      Some(name) => columns.push(ColumnSpec { name: name.trim().to_owned(), align, w }),
+      Some(name) => columns.push(ColumnSpec { name: name.trim().to_owned(), field, align, w }),
       None => complete = false,
     }
   }
@@ -518,6 +528,18 @@ impl<'v> Fields<'v> {
 
   fn missing(&self, name: &str, reader: &mut dyn Report) {
     reader.problem(&self.path(name), format!("{} needs \"{name}\".", capitalized(self.kind)));
+  }
+
+  /// An omitted field means positional placement. Never silently turn a malformed
+  /// named destination or input into a positional one.
+  pub fn field_name(&mut self, reader: &mut dyn Report) -> Option<String> {
+    let name = self.string("field", false, reader)?;
+    let name = name.trim();
+    if name.is_empty() {
+      reader.problem(&self.path("field"), "Give a nonempty field name or omit field.");
+      return None;
+    }
+    Some(name.to_owned())
   }
 
   pub fn string(&mut self, name: &'static str, required: bool, reader: &mut dyn Report) -> Option<String> {

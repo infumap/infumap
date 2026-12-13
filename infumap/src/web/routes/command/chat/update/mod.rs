@@ -85,7 +85,7 @@ pub(super) fn tool_spec() -> OpenAiToolSpec {
                 "clear": { "type": "array", "items": { "type": "string" }, "description": "Optional fields to remove." },
                 "moveTo": {
                   "type": "object",
-                  "description": "Where to move the item, as infumap_add's \"at\": into, attachTo (with column for a table row) or below."
+                  "description": "Where to move the item, as infumap_add's \"at\": into, attachTo (with field for a named attachment or column for a table row) or below."
                 },
                 "trash": { "type": "boolean", "description": "true to move the item to the trash." },
                 "convertTo": {

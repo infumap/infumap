@@ -1,6 +1,6 @@
 # Named attachments and records
 
-Design and implementation plan, revised 2026-12-13. Steps 1–7 are implemented. Tables and
+Design and implementation plan, revised 2026-12-13. Steps 1–8 are implemented. Tables and
 table pages can display and edit named attachments. Existing tables stay positional until the
 user explicitly names values or binds columns. Removing a bound column keeps its attachments.
 See [rollout decisions](#rollout-decisions).
@@ -187,8 +187,7 @@ Opening it must never reparent them or create a stored table.
 
 ## Chat and work items
 
-These are proposed model-facing examples. Settle wire names during implementation. The ordinary workflow
-should use the same words on a page, in a table and in a recipe.
+These model-facing examples use the same field names on a page, in a table and in a recipe.
 
 | Intent | Example |
 |---|---|
@@ -218,8 +217,8 @@ should use the same words on a page, in a table and in a recipe.
   still fail the run.
 - Keep positional column selection available for operations that genuinely concern the table view.
   Today's `cell` looks up a heading, including the row item's heading, and `column` follows a specific
-  table's cells through structural edits. Neither is equivalent to a field on a holder. Decide how
-  existing stored references and saved chat tool definitions are handled before changing their meaning.
+  table's cells through structural edits. Field inputs are separate. Existing calls and saved references
+  retain their meanings.
 
 ### Short explanation for the model
 
@@ -342,13 +341,23 @@ empty fields in the writing guidance.
    [Staleness](infumap/src/web/routes/command/work_items/stale.rs) tracks field values and coverage
    independently of captions. Live notifications retain the existing limit of 200 work items per edit.
    The attachment editor warns about sibling inputs it can resolve from loaded recipes. A rename
-   leaves the recipe unchanged. Chat syntax for creating field inputs and choosing outputs follows in step 8.
-8. **Complete the chat API.** Extend named placement to inline item and column creation, work
-   destinations, and named inputs. Cover validation, grants, previews, error messages and results. Update
-   [the object model explanation](infumap/src/web/routes/command/chat/write_explanation.md),
-   [work guidance](infumap/src/web/routes/command/chat/work_explanation.md) and the prompt assembly.
-   **Outcome** — A small model can use a field it read, inspect the new work by link, and combine
-   results without counting columns or mistaking a caption for a field.
+   leaves the recipe unchanged.
+8. **Complete the chat API.** Implemented 2026-12-13.
+   [Add](infumap/src/web/routes/command/chat/add/spec.rs) accepts `field` inside `attachments`
+   and on columns after column 0. For an existing holder use `at.attachTo` with `at.field`.
+   Only unnamed values and null gaps advance through positional columns. Previews show bindings
+   and inputs. Results identify each named value by its field and link.
+
+   [Work](infumap/src/web/routes/command/chat/work.rs) accepts sibling and aggregate field inputs
+   when adding work or editing a recipe. Apply takes `field` with `items` or `container`, including a
+   table. Explicit targets require write access. Use the original holder's link for a linked row.
+   Apply and fill report skipped counts, up to ten new work links and the remaining count. If queueing
+   fails after creation, the result still identifies the new work.
+
+   [Prompt assembly](infumap/src/web/routes/command/chat/mod.rs) explains rows and fields to read-only
+   and writing chats. The [writing guidance](infumap/src/web/routes/command/chat/write_explanation.md)
+   distinguishes captions and fields. The [worked example](infumap/src/web/routes/command/chat/work_explanation.md)
+   creates a recipe, tries one report, reads the new work by link, fills missing summaries and combines them.
 9. **Roll out without automatic migration.** For an explicit “Assign names from columns” action,
    preview assignments and conflicts, leave linked and unauthorized targets untouched and make
    interrupted work resumable. **Outcome** — Account for every original value and every affected

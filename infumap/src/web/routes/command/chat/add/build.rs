@@ -23,7 +23,6 @@ use infusdk::item::{
 };
 use infusdk::util::geometry::{GRID_SIZE, Vector};
 use infusdk::util::uid::Uid;
-use serde_json::Value;
 
 use super::spec::{ColumnSpec, Spec, SpecKind};
 use crate::util::ordering::new_ordering_within;
@@ -111,7 +110,6 @@ pub(in crate::web::routes::command) trait Build {
   /// Called for each item built from a spec (not for placeholders), before it is pushed.
   fn record_created(&mut self, _spec: &Spec, _item: &Item) {}
   fn report_invalid(&mut self, path: &str, message: &str);
-  fn push_warning(&mut self, message: String);
   /// Whether to leave a spec out, with everything in it and attached to it.
   fn skip(&mut self, _spec: &Spec) -> bool {
     false
@@ -252,6 +250,7 @@ pub(in crate::web::routes::command) trait Build {
       item.flags = Some(item.flags.unwrap_or(0) | NoteFlags::ExplicitHeight.bits());
       item.spatial_height_gr = Some(gr(h));
     }
+    item.field = spec.field.clone();
     item.owner_id = self.owner_id();
     item.pinned_to = at.pinned_to;
     if let Some(pinned) = spec.pinned {
@@ -285,16 +284,12 @@ pub(in crate::web::routes::command) trait Build {
           None,
           page.layout == ArrangeAlgorithm::List,
         );
-        if let Some(columns) = &page.columns {
-          self.warn_hidden_new_cells(&page.items, columns.len(), &page.title);
-        }
       }
       SpecKind::Composite { items, .. } => {
         self.build_children(items, &id, Holder::Composite, composite_width_gr, false)
       }
       SpecKind::Table(table) => {
         self.build_children(&table.items, &id, Holder::TableRows, None, false);
-        self.warn_hidden_new_cells(&table.items, table.columns.len(), &table.title);
       }
       _ => {}
     }
@@ -306,10 +301,11 @@ pub(in crate::web::routes::command) trait Build {
         // A failed cell of a row is left empty, so the cells after it stay in their columns. With none after it,
         // there is nothing to keep in place, and an empty cell at the end would only show as a hatched box.
         Some(attachment) if row && self.skip(attachment) => {
-          let later = spec.attachments[index + 1..]
+          // Named values never consume a positional slot, even when a download fails.
+          let later_positional = spec.attachments[index + 1..]
             .iter()
-            .any(|later| later.as_ref().is_none_or(|later| later.failed_download().is_none()));
-          if later {
+            .any(|later| later.as_ref().is_none_or(|value| value.field.is_none() && value.failed_download().is_none()));
+          if attachment.field.is_none() && later_positional {
             let mut placeholder = Item::new_placeholder(&id, next);
             placeholder.owner_id = self.owner_id();
             self.push_item(placeholder);
@@ -362,17 +358,6 @@ pub(in crate::web::routes::command) trait Build {
       );
     }
   }
-
-  fn warn_hidden_new_cells(&mut self, rows: &[Spec], columns: usize, title: &str) {
-    for row in rows.iter().filter(|row| row.attachments.len() + 1 > columns) {
-      self.push_warning(format!(
-        "{}: {} has {columns} columns, so this row's attachments after the first {} are hidden.",
-        row.path,
-        Value::String(title.to_owned()),
-        columns.saturating_sub(1)
-      ));
-    }
-  }
 }
 
 /// Columns as stored. Widths not given share what the given ones leave of `total_gr`, a table's width, or are a new
@@ -389,7 +374,7 @@ pub(super) fn table_columns(columns: &[ColumnSpec], total_gr: Option<i64>) -> Ve
     .map(|column| TableColumn {
       width_gr: column.w.map_or(shared, gr),
       name: column.name.clone(),
-      field: None,
+      field: column.field.clone(),
       align: column.align,
     })
     .collect()

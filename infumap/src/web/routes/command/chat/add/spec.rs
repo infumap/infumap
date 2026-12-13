@@ -188,6 +188,8 @@ pub enum Place {
 
 #[derive(Debug)]
 pub struct Spec {
+  /// Only inside an attachments list. For a top-level addition the destination owns the name.
+  pub field: Option<String>,
   pub path: String,
   pub kind: SpecKind,
   /// In blocks, on a spatial page.
@@ -199,7 +201,7 @@ pub struct Spec {
   /// On a calendar page. `end_date` is inclusive and not before `date`.
   pub date: Option<Date>,
   pub end_date: Option<Date>,
-  /// In slot order. None is an empty slot, a table row's empty cell.
+  /// In attachment order. None leaves a gap among unnamed values in a table row.
   pub attachments: Vec<Option<Spec>>,
   /// The item toolbar's options, as `fields::SETTINGS` has them.
   pub settings: Vec<(&'static Setting, SettingValue)>,
@@ -343,12 +345,14 @@ pub fn parse_call(arguments: &Value) -> Result<AddCall, Vec<Problem>> {
 }
 
 /// The chat can name a column before the table is available. Resolve it under the same lock as
-/// the rest of the plan, so only the existing numeric reference ever reaches storage.
+/// the rest of the plan. Only column references need conversion to a numeric address.
 #[derive(Clone, Debug, PartialEq)]
 pub enum InputSpec {
   Attached,
   Parent,
   Cell(String),
+  Field(String),
+  ChildrenField { container_id: Uid, field: String },
   Item(Uid),
   Children(Uid),
   Column { table_id: Uid, column: Column },
@@ -496,7 +500,9 @@ impl Parent {
   /// Why x, y, w and h don't apply here.
   fn no_position(self) -> &'static str {
     match self {
-      Parent::Attachment => "An attachment has no position: its place is its slot among the item's attachments.",
+      Parent::Attachment => {
+        "Attachments use a field name or a slot on their holder. Omit position and size coordinates."
+      }
       Parent::Composite => "An item in a composite has no position: the composite stacks its items in order.",
       Parent::TableRows => "A table row has no position: rows show in the table's order.",
       Parent::Calendar => "A calendar page places items by \"date\", not by position.",
@@ -731,6 +737,13 @@ impl Reader {
       _ => Some(SpecKind::Divider),
     };
 
+    let field = fields.field_name(self);
+    if field.is_some() && (depth == 1 || parent != Parent::Attachment) {
+      self.problem(
+        &fields.path("field"),
+        "Put field on an item inside attachments, or beside attachTo in at for an existing holder. A row itself has no field.",
+      );
+    }
     let attachments = match fields.value("attachments") {
       None => Vec::new(),
       Some(_) if !is_attachments_item_type(item_type) => {
@@ -759,7 +772,8 @@ impl Reader {
       self.problem(&fields.path("pinned"), "\"pinned\" is for items in a list page: its top or bottom band.");
     }
     fields.finish(self);
-    let spec = Spec { path: path.to_owned(), kind: kind?, x, y, w, h, date, end_date, attachments, settings, pinned };
+    let spec =
+      Spec { path: path.to_owned(), field, kind: kind?, x, y, w, h, date, end_date, attachments, settings, pinned };
     if matches!(spec.kind, SpecKind::Divider) {
       self.check_divider(&spec, parent);
     }
@@ -784,10 +798,11 @@ impl Reader {
     }
   }
 
-  /// A null leaves a slot empty, which only a table row has: there a slot is a column. Rows added to an existing
+  /// A null leaves a positional gap among the unnamed attachments of a table row. Rows added to an existing
   /// container may be in a table too; that is checked once the container is known.
   fn attachments(&mut self, values: &[Value], path: &str, parent: Parent, depth: usize) -> Vec<Option<Spec>> {
     let mut attachments = Vec::new();
+    let mut names = std::collections::HashSet::new();
     for (index, value) in values.iter().enumerate() {
       let path = format!("{path}[{index}]");
       if value.is_null() {
@@ -796,6 +811,14 @@ impl Reader {
         }
         attachments.push(None);
       } else if let Some(spec) = self.spec(value, &path, Parent::Attachment, depth + 1) {
+        if let Some(name) = &spec.field
+          && !names.insert(name.to_ascii_lowercase())
+        {
+          self.problem(
+            &format!("{path}.field"),
+            format!("This item already has a {name:?} attachment. Choose another field name."),
+          );
+        }
         attachments.push(Some(spec));
       }
     }
@@ -950,7 +973,7 @@ impl Reader {
   }
 
   /// A work item: an instruction, or an archetype to take one from, and optionally what its answer is and what it
-  /// reads. Where its relative inputs ("attached", "parent", "cell") point is checked once its place is known.
+  /// reads. Relative inputs ("attached", "parent", "field", "cell") are checked once the placement is known.
   fn work(&mut self, fields: &mut Fields) -> Option<SpecKind> {
     let title = if fields.has("title") { title(fields, self) } else { None };
     let archetype = fields.link("archetype", false, self);
@@ -1023,6 +1046,16 @@ impl Reader {
 
   fn work_input(&mut self, value: &Value, path: &str) -> Option<InputSpec> {
     let mut fields = Fields::of(value, path, "An input", self)?;
+    if fields.has("field") {
+      let field = fields.field_name(self)?;
+      let input = if fields.has("children") {
+        InputSpec::ChildrenField { container_id: fields.link("children", true, self)?, field }
+      } else {
+        InputSpec::Field(field)
+      };
+      fields.finish(self);
+      return Some(input);
+    }
     // Older calls use {"column": link, "index": n}. New calls use the same table/column pair as apply.
     let source = if fields.has("table") { "table" } else { "column" };
     let kinds = ["cell", "attached", "parent", "item", "children", source];
@@ -1030,7 +1063,7 @@ impl Reader {
     if given.len() != 1 {
       self.problem(
         path,
-        "An input is one of {\"cell\": name}, {\"attached\": true}, {\"parent\": true}, {\"item\": link}, {\"children\": link} or \
+        "An input is one of {\"field\": name}, {\"children\": link, \"field\": name}, {\"cell\": name}, {\"attached\": true}, {\"parent\": true}, {\"item\": link}, {\"children\": link} or \
          {\"table\": link, \"column\": heading or number}.",
       );
       for kind in kinds {

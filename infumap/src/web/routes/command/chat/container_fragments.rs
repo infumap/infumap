@@ -915,15 +915,24 @@ pub(super) fn work_fragments(db: &Db, item: &Item) -> Vec<String> {
 }
 
 pub(super) fn work_fragments_with_access(db: &Db, access: &Access, item: &Item) -> Vec<String> {
-  let instruction = super::super::work_items::readable_recipe(db, access, item)
-    .ok()
-    .and_then(|recipe| recipe.instruction)
-    .map(|instruction| instruction.value.trim().to_owned())
+  let recipe = super::super::work_items::readable_recipe(db, access, item).ok();
+  let instruction = recipe
+    .as_ref()
+    .and_then(|recipe| recipe.instruction.as_ref())
+    .map(|instruction| instruction.value.trim())
     .unwrap_or_default();
   if super::super::work_items::is_recipe(item) {
     let counts = super::super::work_items::recipe_counts_for(db, item, access).describe();
-    let text =
-      format!("Instruction: {instruction}\n\nA recipe: it never runs, and work items inherit from it. It is {counts}.");
+    let mut text = format!("Instruction: {instruction}");
+    // A recipe can be reused on a different page. Show the inputs an instance
+    // needs without disclosing raw source ids outside this chat's access.
+    if let Some(inputs) = recipe.and_then(|recipe| recipe.inputs) {
+      let labels = inputs.value.iter().map(|input| super::work::input_label(db, access, input)).collect::<Vec<_>>();
+      if !labels.is_empty() {
+        text.push_str(&format!("\nInputs: {}", labels.join(", ")));
+      }
+    }
+    text.push_str(&format!("\n\nA recipe: it never runs, and work items inherit from it. It is {counts}."));
     return split_text(&text, FRAGMENT_MAX_CHARS);
   }
   let answer = match answer(db, item) {
@@ -2180,7 +2189,11 @@ impl<'a, 'b> Renderer<'a, 'b> {
       Some(content) if content.item_type == ItemType::Note => {
         let text = note_markdown(content.title.as_deref().unwrap_or(""), note_urls(content));
         let (text, truncated) = excerpt(&single_line(&text), CELL_MAX_CHARS);
-        pieces.text(&escape_cell(&text));
+        if attachment.field.is_some() && text.is_empty() {
+          pieces.text("(blank note)");
+        } else {
+          pieces.text(&escape_cell(&text));
+        }
         if truncated {
           self.untold(content);
           pieces.text(&format!("… [more]({})", link_url(content)));
