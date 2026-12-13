@@ -22,7 +22,7 @@ import { Vector } from "../../util/geometry";
 import { HitInfo } from "../../input/hit";
 import { MOUSE_LEFT } from "../../input/mouse_down";
 import { Z_INDEX_GLOBAL_APP_OVERLAY } from "../../constants";
-import { newItemInContext, newRecipeInContext } from "../../input/create";
+import { newItemInContext } from "../../input/create";
 import { CREATE_KEYS, Key } from "../HelpContent";
 import { MENU_ITEM_DISABLED_CLASS, MENU_SEPARATOR_CLASS, MENU_SURFACE_CLASS, menuItemClass } from "../library/dialogStyle";
 import { asWorkItem, isWork } from "../../items/work-item";
@@ -97,14 +97,6 @@ export const AddItem: Component<ContextMenuProps> = (props: ContextMenuProps) =>
           <span class="flex-1">{entry.label}</span>
           <Show when={createKeyFor(entry.type)}>{k => <Key>{k()}</Key>}</Show>
         </div>
-        <Show when={entry.type == "work"}>
-          <div class={`flex items-center ${menuItemClass()}`}
-               title="A recipe for work items, attached to the table here, or to this page"
-               onClick={() => newRecipeInContext(store, props.hitInfo)}>
-            <div class="inline-block text-center w-[18px] mr-[6px]"><i class="fa fa-scroll" /></div>
-            <span class="flex-1">Recipe</span>
-          </div>
-        </Show>
       </>}</For>
     </div>
   );

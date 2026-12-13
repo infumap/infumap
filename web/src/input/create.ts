@@ -874,11 +874,3 @@ export function newRecipeAttachedTo(store: StoreContextModel, holderVe: VisualEl
   arrangeNow(store, "create-recipe-focus");
   setTimeout(() => openWorkItemEditor(store), 0);
 }
-
-/** A new recipe from the context menu: on the table under the cursor, or else on the page the menu was opened on. */
-export function newRecipeInContext(store: StoreContextModel, hitInfo: HitInfo): void {
-  store.overlay.contextMenuInfo.set(null);
-  if (!canCreateItemsOnCurrentPage(store)) { return; }
-  const holderVe = HitInfoFns.getTableContainerVe(hitInfo) ?? resolvePageCreateContext(store, hitInfo);
-  if (holderVe != null) { newRecipeAttachedTo(store, holderVe); }
-}
