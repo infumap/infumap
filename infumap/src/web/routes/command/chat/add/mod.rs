@@ -52,27 +52,16 @@ use write::{Failed, write};
 
 pub(super) const TOOL_NAME: &str = "infumap_add";
 
-/// This tool's part of the write section of the system prompt, after the part it shares with update. The section is
-/// fixed with the rest of the prompt when a chat starts. The tool's description is short and points here: the
-/// explanation of how Infumap places items is what lets a model use the tool well.
-pub(super) const SYSTEM_PROMPT: &str = include_str!("explanation.md");
-/// Added to `SYSTEM_PROMPT` when a download service is set up (`web_download_url`), so a model is only told of
-/// "fromUrl" where it works.
-pub(super) const DOWNLOAD_SYSTEM_PROMPT: &str = include_str!("download_explanation.md");
-pub(super) const FILE_DOWNLOAD_SYSTEM_PROMPT: &str = include_str!("file_download_explanation.md");
-
 /// Loose on purpose: the call is checked strictly when it runs, and every problem is reported at its path. Deep
 /// recursive schemas are where providers and llama-server's grammar support differ. `downloads` is whether an item
 /// can use "fromUrl", the one thing that can fail for an item on its own.
 pub(super) fn tool_spec(downloads: bool) -> OpenAiToolSpec {
   let mut description =
     "Add items and attachments, including reusable recipes (type recipe) and single tasks (type work). \
-    See Writing to Infumap in the system prompt. The whole call is validated before writing."
+    Use infumap_help for item properties, placement or recipe examples."
       .to_owned();
   if downloads {
-    description.push_str(
-      " Only a download (\"fromUrl\") can fail on its own: that item isn't added, and the result's notAdded says why.",
-    );
+    description.push_str(" For fromUrl use the downloads help topic. Check notAdded for individual failures.");
   }
   OpenAiToolSpec {
     tool_type: "function".to_owned(),
@@ -90,7 +79,7 @@ pub(super) fn tool_spec(downloads: bool) -> OpenAiToolSpec {
               "type": "object",
               "properties": {
                 "at": super::fields::destination_schema(false),
-                "items": { "type": "array", "minItems": 1, "items": { "type": "object" }, "description": "Use columns like [\"Company\",\"Country\",\"Summary\",\"Rating\"]. A column can also be {name,w,align}. Each later heading selects a field on the row. Name values in attachments with field and omit missing values." }
+                "items": { "type": "array", "minItems": 1, "items": { "type": "object" }, "description": "Each item needs type. Nest children in items. Put field on each named item in attachments. See tables help for rows and columns." }
               },
               "required": ["at", "items"],
               "additionalProperties": false

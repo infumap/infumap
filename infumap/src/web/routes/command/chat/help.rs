@@ -1,0 +1,86 @@
+// Copyright (C) The Infumap Authors. SPDX-License-Identifier: AGPL-3.0-or-later
+
+//! Static references for writing chats. A topic enters the conversation only when the model asks for it.
+
+use serde_json::{Value, json};
+
+use super::{OpenAiToolFunctionSpec, OpenAiToolSpec, tool_error_json};
+
+pub(super) const TOOL_NAME: &str = "infumap_help";
+
+struct Topic {
+  name: &'static str,
+  covers: &'static str,
+  text: &'static str,
+}
+
+// Use the same catalogue for discovery and lookup, including when downloads are unavailable.
+fn topics(downloads: bool) -> impl Iterator<Item = Topic> {
+  [
+    Topic {
+      name: "items",
+      covers: "creating items, notes, files and attachments",
+      text: include_str!("add/explanation.md"),
+    },
+    Topic {
+      name: "placement",
+      covers: "layouts, coordinates, dates and ordering",
+      text: include_str!("help/placement.md"),
+    },
+    Topic { name: "appearance", covers: "toolbar settings and sizes", text: include_str!("help/appearance.md") },
+    Topic { name: "tables", covers: "rows, fields, columns, rename and sort", text: include_str!("help/tables.md") },
+    Topic {
+      name: "update",
+      covers: "edit, move, convert, trash and undo",
+      text: include_str!("update/explanation.md"),
+    },
+    Topic {
+      name: "recipes",
+      covers: "create work or recipes, choose inputs, try one and apply",
+      text: include_str!("work_explanation.md"),
+    },
+    Topic {
+      name: "work",
+      covers: "manage existing work, edit recipes, overrides and fill",
+      text: include_str!("help/work.md"),
+    },
+  ]
+  .into_iter()
+  .chain(downloads.then_some(Topic {
+    name: "downloads",
+    covers: "save web pages and PDFs from URLs",
+    text: concat!(include_str!("add/download_explanation.md"), "\n", include_str!("add/file_download_explanation.md")),
+  }))
+}
+
+pub(super) fn tool_spec(downloads: bool) -> OpenAiToolSpec {
+  let names = topics(downloads).map(|topic| topic.name).collect::<Vec<_>>();
+  let guide =
+    topics(downloads).map(|topic| format!("{} ({})", topic.name, topic.covers)).collect::<Vec<_>>().join(", ");
+  OpenAiToolSpec {
+    tool_type: "function".to_owned(),
+    function: OpenAiToolFunctionSpec {
+      name: TOOL_NAME.to_owned(),
+      description: "Look up Infumap write syntax and examples for one topic. Reads only built-in documentation."
+        .to_owned(),
+      parameters: json!({
+        "type": "object",
+        "properties": { "topic": { "type": "string", "enum": names, "description": guide } },
+        "required": ["topic"],
+        "additionalProperties": false
+      }),
+    },
+  }
+}
+
+pub(super) fn run(arguments: &Value, downloads: bool) -> String {
+  if let Some(args) = arguments.as_object()
+    && args.len() == 1
+    && let Some(name) = arguments["topic"].as_str()
+    && let Some(topic) = topics(downloads).find(|topic| topic.name == name)
+  {
+    return topic.text.trim().to_owned();
+  }
+  let names = topics(downloads).map(|topic| topic.name).collect::<Vec<_>>().join(", ");
+  tool_error_json(&format!(r#"Give one topic, e.g. {{"topic":"tables"}}. Available topics are {names}."#))
+}

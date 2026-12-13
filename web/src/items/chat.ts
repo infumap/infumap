@@ -287,6 +287,9 @@ function chatStatusTextFromEvent(event: ChatStreamEvent): string {
       if (event.name == "infumap_get_fragment") {
         return "Reading Infumap item";
       }
+      if (event.name == "infumap_help") {
+        return "Reading Infumap help";
+      }
       if (event.name == "infumap_add") {
         return "Adding to Infumap";
       }

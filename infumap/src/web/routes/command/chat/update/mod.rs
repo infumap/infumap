@@ -57,20 +57,15 @@ pub(super) fn item_fields(db: &Db, item: &Item) -> Option<Value> {
 
 pub(super) const TOOL_NAME: &str = "infumap_update";
 
-/// This tool's part of the write section of the system prompt, after the part it shares with add.
-pub(super) const SYSTEM_PROMPT: &str = include_str!("explanation.md");
-
 /// Loose, as add's is: the call is checked strictly when it runs, with every problem at its path.
 pub(super) fn tool_spec() -> OpenAiToolSpec {
   OpenAiToolSpec {
     tool_type: "function".to_owned(),
     function: OpenAiToolFunctionSpec {
       name: TOOL_NAME.to_owned(),
-      description:
-        "Change existing Infumap items: titles, text, styles, places, sizes and the rest; move them to other \
-        containers, or to the trash; convert pages to tables or composites and back. How is in the system prompt's \"Changing items\". A call is checked whole: \
-        with any problem, nothing changes. Reversible changes include an undo."
-          .to_owned(),
+      description: "Edit, move, convert or trash items. Use infumap_help for update or tables examples. \
+        Validation errors prevent the whole call. Reversible changes include an undo."
+        .to_owned(),
       parameters: json!({
         "type": "object",
         "properties": {

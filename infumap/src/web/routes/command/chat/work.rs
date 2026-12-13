@@ -50,9 +50,6 @@ use crate::web::routes::command::work_items::{
 pub(super) const TOOL_NAME: &str = "infumap_work";
 pub(super) const APPLY_TOOL_NAME: &str = "infumap_apply";
 
-/// This tool's part of the write section of the system prompt, with when to use work items at all.
-pub(super) const SYSTEM_PROMPT: &str = include_str!("work_explanation.md");
-
 /// The most work items a status lists one by one; the rest are counted.
 const MAX_STATUS_LINES: usize = 50;
 /// The most work items a run's approval names.
@@ -93,7 +90,7 @@ pub(super) fn tool_spec() -> OpenAiToolSpec {
       name: TOOL_NAME.to_owned(),
       description: "Manage existing work. Run, check status, edit recipes or remove work this chat created. \
         The detach action permanently replaces work items with their editable answers. Shared recipes stay unchanged. \
-        Runs are asynchronous. See Work items in the system prompt."
+        Runs are asynchronous. For examples use infumap_help with topic work."
         .to_owned(),
       parameters: json!({
         "type": "object",
@@ -103,8 +100,7 @@ pub(super) fn tool_spec() -> OpenAiToolSpec {
           "recipe": { "type": "string", "description": "For edit: the recipe's infumap:// link." },
           "instruction": { "type": "string", "description": "For edit: the new instruction." },
           "inputs": { "type": "array", "items": { "type": "object" },
-            "description": "For edit, replace inputs. Use {\"attached\":true} for the holder, {\"field\":\"Evidence\"} for a sibling, \
-              or {\"children\":link,\"field\":\"Summary\"} across children." },
+            "description": "Edit replaces the entire input list. Inspect first. Never replace inputs containing unavailable (null) entries. See recipes help for syntax." },
           "items": {
             "type": "array", "minItems": 1, "items": { "type": "string" },
             "description": "Exact links, even for one item. Fill from one work item. Run, status and detach \

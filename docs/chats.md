@@ -93,6 +93,10 @@ While a response runs, the view includes only records saved so far. See [Data](d
 In the model activity, expand a web search's **Result** to see each result's title, URL and snippet when
 the search provider supplies one. Snippet availability and content vary by provider and result.
 
+In a chat with writing enabled, **Read Infumap help** means the model looked up a built-in guide,
+such as how to place items on a canvas or apply a recipe. The activity shows the topic. This lookup
+reads no workspace data, makes no changes and sends no external request.
+
 ## Query profiles
 
 A profile saves **Scope**, **Model** (with its reasoning effort), **Tools** and **Tool approvals** under a

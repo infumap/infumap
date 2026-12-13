@@ -49,6 +49,8 @@ function queryChatToolDisplayName(name: string): string {
       return "Search source text";
     case "infumap_get_fragment":
       return "Read Infumap item";
+    case "infumap_help":
+      return "Read Infumap help";
     case "infumap_add":
       return "Add to Infumap";
     case "infumap_update":
@@ -141,6 +143,10 @@ function queryChatToolCallSignature(name: string, args: unknown): string | null 
       parts.push(`count ${count}`);
     }
     return parts.length == 0 ? `${name}()` : `${name}(${parts.join(", ")})`;
+  }
+  if (name == "infumap_help") {
+    const topic = queryChatJsonString(record?.topic);
+    return topic == null ? `${name}()` : `${name}(${JSON.stringify(topic)})`;
   }
   if (name == "infumap_add") {
     const additions = Array.isArray(record?.additions) ? record.additions : null;

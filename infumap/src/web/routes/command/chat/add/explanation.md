@@ -1,36 +1,32 @@
-### Adding items
+## Creating items with infumap_add
 
-#### Where items go
+Group items by destination. Each addition has "at" and a list of "items". Each new item has a "type". Use "into" for a container or "attachTo" for an existing holder. See help topic "placement" for ordered, spatial and calendar destinations.
 
-Each addition has a destination "at":
+Create a document page with editable blocks.
 
-- {"into": container} adds at the end. Where the container is in manual order, add "position": "start", or "after"/"before" with an item already in it, to put it elsewhere.
-- {"attachTo":"infumap://<toyota>","field":"Summary"} adds one value to an existing item. Read with "blockLinks":true to inspect an occupied field before editing the value.
-- To give a new row its values, put "field" on the items in "attachments". Leave absent fields out. A note with "text":"" is a real value.
-- {"attachTo": item} appends unnamed attachments. On a row these appear beside the row title. Files and images can take attachments too.
-- {"below": item} stacks items directly below an item, in a composite: the item's own, if it is in one, or a new one made in the item's place, with the item first in it. The item must be on a spatial, document or other ordered page, or in a composite.
+{"version":2,"additions":[{"at":{"into":"infumap://<container>"},"items":[
+  {"type":"page","title":"Notes","layout":"document","items":[
+    {"type":"note","text":"Decisions","style":"heading2"},
+    {"type":"note","text":"Review the **draft**.","style":"bullet"}]}]}]}
 
-How a container orders its items decides how you say where an item goes. A read tells you which applies.
+### Item properties
 
-- Spatial page: give each item "x" and "y", and "w" if the default width doesn't suit, in blocks. There is no "after" on a canvas. A note's height comes from its text: about one block per line, at about three characters per block of width. Leave a block of space between groups. A new spatial page's area is 60 blocks wide.
-- Document page, and anything in manual order: the end, or "position", "after" or "before". Blocks on a document page have no links in a plain read: read the page with "blockLinks": true to get them. To add to a table on a document page, read the table by its link.
-- Sorted page or table: the sort decides where an item shows. Give no position.
-- Calendar page: give each item "date": "YYYY-MM-DD", and "endDate" for something lasting several days.
+- A "note" needs "text". Use one note per block. Inline Markdown supports **bold**, *italic* and [text](https://example.com). Set "style" to "paragraph" (default), "heading1" through "heading4", "bullet", "numbered" or "code". Use "indent" from 0 to 3 for list nesting. An optional "url" links the entire note to a website.
+- A "page" needs "title" and "layout". It can contain "items". Use a page for something the user opens on its own.
+- A "composite" stacks its "items" into one movable card. Use "title" and "showTitle":true for a heading bar. Composites cannot nest.
+- A "table" needs "title" and "columns", with rows in "items". See topic "tables" for an example.
+- A "rating" needs "value" from 0 to 5. Its "display" can be "stars" (default), "number", "horizontal_bar" or "vertical_bar".
+- A "divider" draws a horizontal line by default.
+- A "link" needs "target", the existing item's infumap:// link.
+- A "text" item is a file. Give "title" ending in .md or .txt and "text" containing the full Markdown or plain text. Limits are 256 KiB per file and 2 MiB per call. Contents are fixed once created. Choose notes for later editing.
+- A "work" item or "recipe" takes an "instruction" and optional "inputs", "answer" and "title". See topic "recipes".
 
-A new page sorts its items by title, as one made by the user does. For a list, grid, catalog, justified or table page whose items you put in a meaningful order, set "sort": "manual".
+### Attachments
 
-#### Links and results
+Notes, pages, tables, files, images and text items can hold attachments. When creating a holder, give it an "attachments" list. Put "field" on each named attachment.
 
-Use the infumap:// links from reads and earlier results. A result lists every item created with its path in your call, such as additions[0].items[1].items[0].attachments[1], and its new link. Check the result before going on. Validation problems prevent the entire addition. If a write fails partway, read the destinations before retrying.
+{"type":"note","text":"Toyota","attachments":[{"type":"note","field":"Country","text":"Japan"}]}
 
-#### Example
+For an existing holder, use "at":{"attachTo":"infumap://<toyota>","field":"Country"} and give one item. Omit "field" for unnamed attachments. Field names ignore surrounding spaces and ASCII case. Each holder can have only one value per field.
 
-Add Companies to a document page. Toyota has no Summary yet.
-
-{"version":2,"additions":[{"at":{"into":"infumap://<page>"},"items":[
-  {"type":"table","title":"Companies",
-   "columns":["Company","Country","Summary","Rating"],
-   "items":[
-     {"type":"note","text":"Toyota","attachments":[
-       {"field":"Country","type":"note","text":"Japan"},
-       {"field":"Rating","type":"rating","value":4}]}]}]}]}
+Check "created" for each item's path and link. Validation problems prevent the entire addition.

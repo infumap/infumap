@@ -250,6 +250,7 @@ pub fn reserved_openai_names(uses_infumap_data: bool, uses_infumap_write: bool) 
   }
   if uses_infumap_write {
     names.extend(crate::ai::write_contract::TOOLS);
+    names.push(super::help::TOOL_NAME);
   }
   names
 }
