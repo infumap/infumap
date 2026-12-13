@@ -17,7 +17,7 @@ pub fn obsolete(arguments: &Value) -> Option<(String, &'static str)> {
     let example = if arguments.get("changes").is_some() {
       r#"Review the original change and undo data. Use {"version":2,"changes":[{"item":"infumap://<item>","set":{"title":"New title"}}]}."#
     } else if arguments.get("action").is_some() {
-      r#"Review the original selectors. Use {"version":2,"action":"apply","recipe":"infumap://<recipe>","container":"infumap://<table>","field":"Summary"}."#
+      r#"Review the original selectors. Use {"version":2,"action":"apply","recipe":"infumap://<recipe>","children":"infumap://<table>","field":"Summary"}."#
     } else {
       r#"Review unnamed attachments first. They now appear inline. Use {"version":2,"additions":[{"at":{"attachTo":"infumap://<row>","field":"Summary"},"items":[{"type":"note","text":"Example"}]}]}."#
     };
@@ -28,12 +28,34 @@ pub fn obsolete(arguments: &Value) -> Option<(String, &'static str)> {
 
 fn check(value: &Value, path: &str) -> Option<(String, &'static str)> {
   let map = value.as_object()?;
-  if map.get("action").and_then(Value::as_str) == Some("apply") {
-    let retired = ["column", "table", "rows"].into_iter().find(|key| map.contains_key(*key));
+  let action = map.get("action").and_then(Value::as_str);
+  // Only top-level work selectors changed. A recipe input can still read a single "item".
+  if path.is_empty() {
+    match action {
+      Some("run" | "detach" | "status") if map.contains_key("container") => {
+        return Some((
+          "container".into(),
+          r#"Use "children" for direct children only. Select each nested container separately. Add "field" or "instancesOf" to narrow the selection."#,
+        ));
+      }
+      Some("run" | "detach" | "status") if map.contains_key("item") => {
+        return Some((
+          "item".into(),
+          r#"Use "items":["infumap://<work>"] for exact work links. Use "instancesOf":"infumap://<recipe>" for a recipe's instances, with "children" to limit the location."#,
+        ));
+      }
+      Some("fill" | "remove") if map.contains_key("item") => {
+        return Some(("item".into(), r#"Use "items":["infumap://<work>"]. Fill takes exactly one source."#));
+      }
+      _ => {}
+    }
+  }
+  if action == Some("apply") {
+    let retired = ["column", "table", "rows", "container"].into_iter().find(|key| map.contains_key(*key));
     if retired.is_some() || map.get("field").and_then(Value::as_str).is_none_or(|s| s.trim().is_empty()) {
       return Some((
         retired.unwrap_or("field").into(),
-        r#"Choose an output field and either a container or specific items. Use {"version":2,"action":"apply","recipe":"infumap://<recipe>","container":"infumap://<companies>","field":"Summary"}."#,
+        r#"Choose an output field and either "children" or "items". Use {"version":2,"action":"apply","recipe":"infumap://<recipe>","children":"infumap://<companies>","field":"Summary"}."#,
       ));
     }
   }

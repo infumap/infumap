@@ -42,8 +42,9 @@ use super::{OpenAiToolFunctionSpec, OpenAiToolSpec, item_id_argument};
 use crate::storage::db::Db;
 use crate::web::routes::command::scope::ResolvedScope;
 use crate::web::routes::command::work_items::{
-  ApplyTo, MakePreview, detach_each, detach_refusal, fill_like, inheritors, is_recipe, is_stale_for, left_summary,
-  make_instances, preview_apply, preview_fill_like, readable_recipe, run_inputs, work_answer, work_items_under,
+  ApplyTo, MakePreview, collect_work_items, detach_each, detach_refusal, effective_recipe, fill_like, instances,
+  is_recipe, is_stale_for, left_summary, make_instances, preview_apply, preview_fill_like, readable_recipe, run_inputs,
+  work_answer,
 };
 
 pub(super) const TOOL_NAME: &str = "infumap_work";
@@ -76,28 +77,29 @@ pub(super) fn tool_spec() -> OpenAiToolSpec {
           "inputs": { "type": "array", "items": { "type": "object" },
             "description": "For edit, replace inputs. Use {\"attached\":true} for the holder, {\"field\":\"Evidence\"} for a sibling, \
               or {\"children\":link,\"field\":\"Summary\"} across children." },
-          "field": { "type": "string", "minLength": 1, "description": "Output field, e.g. Summary. Required for apply and for filling from unnamed work. Occupied fields are skipped." },
-          "item": {
-            "type": "string",
-            "description": "For remove: one work item this chat made. For fill: the work item to copy. For run, \
-              detach and status: one work item, or a recipe to select its instances across locations."
-          },
           "items": {
-            "type": "array",
-            "items": { "type": "string" },
-            "description": "For remove: work items this chat made. For apply: attach one to each item. \
-              For run, detach and status: work items. A recipe alone selects its instances across locations."
+            "type": "array", "minItems": 1, "items": { "type": "string" },
+            "description": "Exact links, even for one item. Apply to holders. Fill from one work item. Run, status and detach \
+              take work links only. Remove takes work or recipes this chat created."
           },
-          "container": {
+          "children": {
             "type": "string",
-            "description": "For apply, target direct children of a page, composite or table. Skip links. Give the output field. For run, detach and status: \
-              work items under it, including nested containers. Links are skipped."
+            "description": "A page, table or composite link. Apply to direct children. Run, status and detach select direct child \
+              work items and work attached to direct children. Skips links and nested contents."
+          },
+          "field": {
+            "type": "string", "minLength": 1,
+            "description": "Output field for apply (required) or fill. Filters existing work with children or instancesOf."
+          },
+          "instancesOf": {
+            "type": "string",
+            "description": "Recipe link for run, status or detach. Includes indirect instances. Use with children for one \
+              container. Without children it covers all accessible locations."
           },
           "which": {
             "type": "string",
             "enum": ["unrun", "stale", "failed", "all"],
-            "description": "For run, with \"container\" or a recipe: which of their work items to run. The default \
-              is \"unrun\"."
+            "description": "For run with children or instancesOf. Defaults to unrun."
           },
           "run": { "type": "boolean", "description": "For apply and fill: run the work items made, once made." }
         },
@@ -119,7 +121,8 @@ enum Which {
 #[derive(Debug, PartialEq)]
 enum Target {
   Items(Vec<Uid>),
-  Container(Uid),
+  Children { container: Uid, field: Option<String>, instances_of: Option<Uid> },
+  Instances { recipe: Uid, field: Option<String> },
 }
 
 #[derive(Debug, PartialEq)]
@@ -143,7 +146,7 @@ fn link(value: &Value, field: &str) -> Result<Uid, String> {
 fn links(value: &Value, field: &str) -> Result<Vec<Uid>, String> {
   match value {
     Value::Array(values) if !values.is_empty() => values.iter().map(|value| link(value, field)).collect(),
-    _ => Err(format!("\"{field}\" is a list of infumap:// links.")),
+    _ => Err(format!("\"{field}\" is a nonempty list of infumap:// links.")),
   }
 }
 
@@ -152,23 +155,15 @@ fn parse(arguments: &Value) -> Result<Call, String> {
   if let Some((path, example)) = crate::ai::write_contract::obsolete(arguments) {
     return Err(format!("{path} is incompatible with the current write tools. {example}"));
   }
-  const KNOWN: [&str; 11] =
-    ["version", "action", "recipe", "field", "item", "items", "container", "which", "run", "instruction", "inputs"];
-  if let Some(unknown) = fields.keys().find(|key| !KNOWN.contains(&key.as_str())) {
-    return Err(format!(
-      "Unknown argument \"{unknown}\". The available arguments are {}.",
-      KNOWN.map(|k| format!("\"{k}\"")).join(", ")
-    ));
-  }
   let action = fields.get("action").and_then(Value::as_str);
   // Each action takes only its own fields, so a call that means something else is refused rather than half done.
   let allowed: &[&str] = match action {
-    Some("apply") => &["recipe", "items", "container", "field", "run"],
-    Some("fill") => &["item", "field", "run"],
+    Some("apply") => &["recipe", "items", "children", "field", "run"],
+    Some("fill") => &["items", "field", "run"],
     Some("edit") => &["recipe", "instruction", "inputs"],
-    Some("remove") => &["item", "items"],
-    Some("run") => &["item", "items", "container", "which"],
-    Some("detach") | Some("status") => &["item", "items", "container"],
+    Some("remove") => &["items"],
+    Some("run") => &["items", "children", "field", "instancesOf", "which"],
+    Some("detach") | Some("status") => &["items", "children", "field", "instancesOf"],
     _ => {
       return Err(
         "\"action\" is \"apply\", \"fill\", \"edit\", \"remove\", \"run\", \"detach\" or \"status\".".to_owned(),
@@ -185,8 +180,8 @@ fn parse(arguments: &Value) -> Result<Call, String> {
     ));
   }
   let one = |field: &str| fields.get(field).map(|value| link(value, field)).transpose();
-  let many = |field: &str| fields.get(field).map(|value| links(value, field)).transpose();
-  let output = fields
+  let items = || fields.get("items").map(|value| links(value, "items")).transpose();
+  let field = fields
     .get("field")
     .map(|value| {
       value
@@ -194,7 +189,7 @@ fn parse(arguments: &Value) -> Result<Call, String> {
         .map(str::trim)
         .filter(|s| !s.is_empty())
         .map(str::to_owned)
-        .ok_or("Give a nonempty output field name, such as Summary.")
+        .ok_or("Give a nonempty field name, such as Summary.")
     })
     .transpose()?;
   let run = match fields.get("run") {
@@ -210,12 +205,11 @@ fn parse(arguments: &Value) -> Result<Call, String> {
     Some(Some("all")) => Some(Which::All),
     Some(_) => return Err("\"which\" is \"unrun\", \"stale\", \"failed\" or \"all\".".to_owned()),
   };
-  // A run, detach or status names its work items one way: one (or a recipe), several, or what is under a container.
-  let target = || match (one("item")?, many("items")?, one("container")?) {
-    (Some(item), None, None) => Ok(Target::Items(vec![item])),
-    (None, Some(items), None) => Ok(Target::Items(items)),
-    (None, None, Some(container)) => Ok(Target::Container(container)),
-    _ => Err("Name the work items with one of \"item\", \"items\" or \"container\".".to_owned()),
+  let target = || match (items()?, one("children")?, one("instancesOf")?) {
+    (Some(ids), None, None) if field.is_none() => Ok(Target::Items(ids)),
+    (None, Some(container), instances_of) => Ok(Target::Children { container, field: field.clone(), instances_of }),
+    (None, None, Some(recipe)) => Ok(Target::Instances { recipe, field: field.clone() }),
+    _ => Err(r#"Give "items" alone, or "children" and/or "instancesOf" with an optional "field"."#.to_owned()),
   };
   match action {
     "edit" => {
@@ -237,28 +231,30 @@ fn parse(arguments: &Value) -> Result<Call, String> {
       }
       Ok(Call::Edit { recipe, instruction, inputs })
     }
-    "remove" => match (one("item")?, many("items")?) {
-      (Some(item), None) => Ok(Call::Remove { items: vec![item] }),
-      (None, Some(items)) => Ok(Call::Remove { items }),
-      _ => Err("Remove needs \"item\" or \"items\" naming the work items to trash.".to_owned()),
-    },
+    "remove" => Ok(Call::Remove { items: items()?.ok_or("Give the work or recipe links to remove in \"items\".")? }),
     "apply" => {
       let recipe = one("recipe")?.ok_or("Apply needs \"recipe\": the recipe's link.")?;
-      let field = output.ok_or("Apply needs an output field.")?;
-      let place = match (one("container")?, many("items")?) {
+      let field = field.ok_or("Apply needs an output field.")?;
+      let place = match (one("children")?, items()?) {
         (Some(container_id), None) => ApplyTo::ContainerField { container_id, field },
         (None, Some(item_ids)) => ApplyTo::ItemsField { item_ids, field },
-        _ => return Err("Give either container for its direct children or items for specific holders.".to_owned()),
+        _ => return Err("Give either \"children\" for direct children or \"items\" for specific holders.".to_owned()),
       };
       Ok(Call::Apply { recipe, place, run })
     }
     "fill" => {
-      Ok(Call::Fill { item: one("item")?.ok_or("Fill needs the work item to copy in \"item\".")?, field: output, run })
+      let sources = items()?;
+      let Some([item]) = sources.as_deref() else {
+        return Err("Fill needs exactly one work item to copy in \"items\".".to_owned());
+      };
+      Ok(Call::Fill { item: item.clone(), field, run })
     }
     "run" => {
       let target = target()?;
-      if which.is_some() && matches!(&target, Target::Items(items) if items.len() > 1) {
-        return Err("\"which\" picks from the work items under a \"container\", or using a recipe.".to_owned());
+      if which.is_some() && matches!(target, Target::Items(_)) {
+        return Err(
+          "Use \"which\" only with \"children\" or \"instancesOf\". Exact work links run as requested.".to_owned(),
+        );
       }
       Ok(Call::Run { target, which })
     }
@@ -297,23 +293,18 @@ fn find_container<'a>(db: &'a Db, grant: &Grant, id: &Uid) -> Result<&'a Item, S
   Ok(item)
 }
 
-/// Where the work items a run, detach or status names come from.
+/// Preserve the exact scope for approvals and results. Explicitly named work must all be
+/// writable, whereas a selection skips work outside the chat's write access.
 enum Source<'a> {
-  /// Named one by one.
   Named,
-  /// Under a container.
-  Container(&'a Item),
-  /// Using a recipe, wherever they are.
-  Recipe(&'a Item),
+  Selection { container: Option<&'a Item>, description: String },
 }
 
 impl Source<'_> {
-  /// " under [Filings]", " using [Questions]", or nothing.
-  fn phrase(&self) -> String {
+  fn phrase(&self) -> &str {
     match self {
-      Source::Named => String::new(),
-      Source::Container(container) => format!(" under {}", item_link(container)),
-      Source::Recipe(recipe) => format!(" using {}", item_link(recipe)),
+      Source::Named => "",
+      Source::Selection { description, .. } => description,
     }
   }
 
@@ -322,41 +313,63 @@ impl Source<'_> {
   }
 }
 
-/// The work items a run, detach or status names that the chat may see, in order. A recipe named alone stands for the work items
-/// using it, through recipes that inherit from it, as far as the chat can see them.
+fn find_recipe<'a>(db: &'a Db, grant: &Grant, id: &Uid) -> Result<&'a Item, String> {
+  let recipe = find_work_item(db, grant, id)?;
+  if !is_recipe(recipe) {
+    return Err(format!("{} is a work item. Give a recipe link in \"instancesOf\".", item_link(recipe)));
+  }
+  Ok(recipe)
+}
+
+/// Run, detach and status share the same selection, including its order and visibility checks.
 fn targets<'a>(db: &'a Db, grant: &Grant, target: &Target) -> Result<(Vec<&'a Item>, Source<'a>), String> {
-  match target {
+  let access = grant.access();
+  let (mut found, container, field, recipe) = match target {
     Target::Items(ids) => {
       let mut seen = HashSet::new();
       let items = ids.iter().map(|id| find_work_item(db, grant, id)).collect::<Result<Vec<_>, _>>()?;
-      if let [recipe] = items[..]
-        && is_recipe(recipe)
-      {
-        let mut instances = inheritors(db, &recipe.owner_id, &recipe.id)
-          .into_iter()
-          .filter(|item| !is_recipe(item) && grant.access().can_read(db, item))
-          .collect::<Vec<_>>();
-        // Inheritors come in no particular order; by id, a status lists them the same way each time.
-        instances.sort_by(|a, b| a.id.cmp(&b.id));
-        return Ok((instances, Source::Recipe(recipe)));
-      }
-      // Among others, a recipe is a mistake rather than a way of naming its work items.
       if let Some(recipe) = items.iter().find(|item| is_recipe(item)) {
         return Err(format!(
-          "{} is a recipe, which never runs and has no answer. Name it alone for the work items using it.",
+          "{} is a recipe. To select its work items, use \"instancesOf\" with its link.",
           item_link(recipe)
         ));
       }
-      Ok((items.into_iter().filter(|item| seen.insert(item.id.clone())).collect(), Source::Named))
+      return Ok((items.into_iter().filter(|item| seen.insert(item.id.clone())).collect(), Source::Named));
     }
-    Target::Container(id) => {
-      let container = find_container(db, grant, id)?;
-      let access = grant.access();
+    Target::Children { container, field, instances_of } => {
+      let container = find_container(db, grant, container)?;
+      let recipe = instances_of.as_ref().map(|id| find_recipe(db, grant, id)).transpose()?;
       let mut found = Vec::new();
-      work_items_under(db, &access, container, &mut found).map_err(|e| e.message().to_owned())?;
-      Ok((found, Source::Container(container)))
+      collect_work_items(db, &access, container, false, &mut found).map_err(|e| e.message().to_owned())?;
+      if let Some(recipe) = recipe {
+        // Follow each candidate's short chain instead of scanning the entire account for a table operation.
+        found.retain(|item| effective_recipe(db, item).chain.contains(&recipe.id));
+      }
+      (found, Some(container), field, recipe)
+    }
+    Target::Instances { recipe, field } => {
+      let recipe = find_recipe(db, grant, recipe)?;
+      let mut found = instances(db, recipe);
+      found.retain(|item| access.can_read(db, item));
+      found.sort_by(|a, b| a.id.cmp(&b.id));
+      (found, None, field, Some(recipe))
+    }
+  };
+  let mut description = String::new();
+  if let Some(field) = field {
+    found.retain(|item| item.field.as_ref().is_some_and(|name| name.eq_ignore_ascii_case(field)));
+    description.push_str(&format!(" in field {}", json!(field)));
+  }
+  if let Some(container) = container {
+    description.push_str(&format!(" on direct children of {}", item_link(container)));
+  }
+  if let Some(recipe) = recipe {
+    description.push_str(&format!(" using {}", item_link(recipe)));
+    if container.is_none() {
+      description.push_str(" across locations");
     }
   }
+  Ok((found, Source::Selection { container, description }))
 }
 
 fn status(item: &Item) -> Option<WorkStatus> {
@@ -399,13 +412,10 @@ struct RunPlan<'a> {
 
 fn plan_run<'a>(db: &'a Db, grant: &Grant, target: &Target, which: Option<Which>) -> Result<RunPlan<'a>, String> {
   let (items, source) = targets(db, grant, target)?;
-  if let Source::Container(container) = source
+  if let Source::Selection { container: Some(container), .. } = source
     && !grant.writable(db, container)
   {
     return Err(grant.unwritable_message(db, container, "run"));
-  }
-  if which.is_some() && !source.picks() {
-    return Err("\"which\" picks from the work items under a \"container\", or using a recipe.".to_owned());
   }
   let which = which.unwrap_or(Which::Unrun);
   let mut plan = RunPlan { queue: Vec::new(), pending: 0, unwritable: 0, source };
@@ -419,8 +429,6 @@ fn plan_run<'a>(db: &'a Db, grant: &Grant, target: &Target, which: Option<Which>
     if plan.source.picks() && !picked {
       continue;
     }
-    // Named one by one, each must be changeable. Under a container, those in pages inside it are left alone, as the
-    // chat may change only what is directly on a granted page; so are a recipe's work items on pages not granted.
     if !grant.writable(db, item) {
       if !plan.source.picks() {
         return Err(grant.unwritable_message(db, item, "run"));
@@ -440,7 +448,7 @@ fn plan_run<'a>(db: &'a Db, grant: &Grant, target: &Target, which: Option<Which>
 
 /// What a run's summary says, taken from its plan under the lock, so it can be written once the queueing is done.
 struct RunFacts {
-  /// " under [Filings]", " using [Questions]", or empty for work items named one by one.
+  /// The selected scope, or empty for work items named one by one.
   from: String,
   names: Vec<String>,
   pending: usize,
@@ -450,8 +458,12 @@ struct RunFacts {
 impl RunPlan<'_> {
   fn facts(&self, db: &Db, access: &Access) -> RunFacts {
     RunFacts {
-      from: self.source.phrase(),
-      names: self.queue.iter().map(|item| named(db, access, item)).collect(),
+      from: self.source.phrase().to_owned(),
+      names: if self.source.picks() {
+        Vec::new()
+      } else {
+        self.queue.iter().map(|item| named(db, access, item)).collect()
+      },
       pending: self.pending,
       unwritable: self.unwritable,
     }
@@ -502,7 +514,7 @@ struct DetachPlan<'a> {
 
 fn plan_detach<'a>(db: &'a Db, grant: &Grant, target: &Target) -> Result<DetachPlan<'a>, String> {
   let (items, source) = targets(db, grant, target)?;
-  if let Source::Container(container) = source
+  if let Source::Selection { container: Some(container), .. } = source
     && !grant.writable(db, container)
   {
     return Err(grant.unwritable_message(db, container, "changed"));
@@ -713,7 +725,7 @@ pub(super) fn preview<'a>(
       Err(message) => refused(message),
       Ok(plan) => {
         let left = plan.left.iter().map(|(_, why)| why.as_str()).collect::<Vec<_>>();
-        let summary = detach_summary("Replace", &plan.source.phrase(), plan.replace.len(), &left, plan.unwritable);
+        let summary = detach_summary("Replace", plan.source.phrase(), plan.replace.len(), &left, plan.unwritable);
         let mut names = plan
           .replace
           .iter()
@@ -800,7 +812,7 @@ fn plan_fill<'a>(db: &'a Db, grant: &Grant, item: &Uid, field: Option<&str>) -> 
   let source = find_work_item(db, grant, item)?;
   if is_recipe(source) {
     return Err(format!(
-      "{} is a recipe. Apply it with an output field and either container or items.",
+      "{} is a recipe. Apply it with an output field and either children or items.",
       item_link(source)
     ));
   }
@@ -1019,7 +1031,7 @@ pub(super) async fn run<'a>(
           plan.replace.iter().map(|item| item.id.clone()).collect::<Vec<_>>(),
           plan.left.iter().map(|(item, why)| (item.id.clone(), why.clone())).collect::<Vec<_>>(),
           plan.unwritable,
-          plan.source.phrase(),
+          plan.source.phrase().to_owned(),
         ),
         Err(message) => return error(message),
       };
@@ -1054,11 +1066,7 @@ pub(super) async fn run<'a>(
 /// How the work items stand: a count of each state, then a line each, those needing attention first.
 fn status_text(db: &Db, access: &Access, items: &[&Item], source: &Source) -> String {
   if items.is_empty() {
-    return match source {
-      Source::Named => "There are no work items.".to_owned(),
-      Source::Container(container) => format!("There are no work items under {}.", item_link(container)),
-      Source::Recipe(recipe) => format!("No work items use {}.", item_link(recipe)),
-    };
+    return format!("There are no work items{}.", source.phrase());
   }
   let mut counts: Vec<(&str, usize)> = Vec::new();
   let mut count = |state: &'static str| match counts.iter_mut().find(|(name, _)| *name == state) {

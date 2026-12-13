@@ -513,12 +513,22 @@ struct CountResponse {
   count: usize,
 }
 
-/// The work items under a container: its children, their attachments (table cells), and so on down through the
-/// containers among its children. Links are not followed.
+/// The UI's recursive operation includes nested containers. Chat's "children" stops at the
+/// first level, just as applying a recipe does. Both include work attached to a row and skip links.
 pub(super) fn work_items_under<'a>(
   db: &'a Db,
   access: &Access,
   container: &'a Item,
+  found: &mut Vec<&'a Item>,
+) -> InfuResult<()> {
+  collect_work_items(db, access, container, true, found)
+}
+
+pub(super) fn collect_work_items<'a>(
+  db: &'a Db,
+  access: &Access,
+  container: &'a Item,
+  recursive: bool,
   found: &mut Vec<&'a Item>,
 ) -> InfuResult<()> {
   for child in readable_children_in_display_order(db, access, container).map_err(|e| e.message().to_owned())? {
@@ -531,7 +541,7 @@ pub(super) fn work_items_under<'a>(
     found.extend(attachments.into_iter().filter(|attachment| {
       attachment.item_type == ItemType::Work && !is_recipe(attachment) && access.can_read(db, attachment)
     }));
-    if is_container_item_type(child.item_type) && access.can_read_contents(db, child) {
+    if recursive && is_container_item_type(child.item_type) && access.can_read_contents(db, child) {
       work_items_under(db, access, child, found)?;
     }
   }

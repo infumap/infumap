@@ -195,6 +195,12 @@ when a field has no visible column. The counts include readable linked rows. You
 which recipe, model and inputs a summary uses, or how it differs from the recipe. Inspecting
 the settings leaves the answer unchanged.
 
+To limit a batch, ask for “retry failed Summary work in Companies” or “check this recipe’s
+progress in Companies”. Chat can narrow a selection by both field and recipe. A batch on a page
+or table includes work on direct children and their attachments. It skips links and stops before
+nested contents. Asking for a recipe’s instances across locations also includes work that
+inherits through another recipe.
+
 - Applying a recipe skips linked rows and occupied fields. A blank note or work waiting for an answer
   already occupies a field.
 - **Replace with answer** makes the result editable and keeps the work item's link and field name.

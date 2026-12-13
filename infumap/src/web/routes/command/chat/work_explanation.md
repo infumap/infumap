@@ -35,19 +35,25 @@ Use real links from reads and results in place of the examples. Suppose each row
 3. Copy a work link from the result's "items" list. If queueing failed, the work was still created. Use run on that link after fixing the problem. If nothing was added, check skipped counts. Runs are asynchronous. Tell the user where they started and avoid repeated polling. Once finished, read the trial with infumap_get_fragment.
    {"link":"infumap://<work>"}
 4. If the trial is satisfactory, use infumap_work on the page or table. This skips the trial and all other occupied Summary fields.
-   {"version":2,"action":"apply","recipe":"infumap://<recipe>","container":"infumap://<companies>","field":"Summary","run":true}
-5. To combine the answers, add a separate work item with infumap_add, then use infumap_work with {"version":2,"action":"run","item":"infumap://<new-work>"}.
+   {"version":2,"action":"apply","recipe":"infumap://<recipe>","children":"infumap://<companies>","field":"Summary","run":true}
+5. To combine the answers, add a separate work item with infumap_add, then use infumap_work with {"version":2,"action":"run","items":["infumap://<new-work>"]}.
    {"version":2,"additions":[{"at":{"attachTo":"infumap://<companies>","field":"Overview"},"items":[{"type":"work","instruction":"Compare the summaries and state coverage.","inputs":[{"children":"infumap://<companies>","field":"Summary"}]}]}]}
 
-#### infumap_work rules and other actions
+#### Select work with infumap_work
 
-Apply requires an output "field" and takes either "items" (holder links) or "container" (direct children). Use the original holder's link for a linked row. Bulk writes skip links and read-only places. Explicit targets must all be writable. This chat must be able to read the full recipe and every input, including linked targets. If access is missing, ask the user to attach the sources or run directly. Validation checks all proposed placements before writing. A work item reading another waits for pending work. You can read an existing answer even if some sources are outside this chat's access.
+Use "items" for exact links, even one. Use "children" for direct children of a page, table or composite. It skips linked rows and never descends into nested containers. Use the original holder's link to apply to a linked row.
 
-- Applying fills missing fields only. Any existing value occupies its field, including a blank note or unanswered work. A field outside the visible columns appears under ▸N. Mention this in the proposal.
-- {"version":2,"action":"fill","item":"infumap://<work>"} copies an instance and its overrides to peers missing the same field. For unnamed work, ask where the copies belong and include that name, for example {"version":2,"action":"fill","item":"infumap://<work>","field":"Summary"}. The original stays unnamed.
-- Apply and fill queue only the new work when "run":true. Results include up to ten new links. Status gives totals and lists up to 50 work items, including existing work in the selection.
-- {"version":2,"action":"edit","recipe":"infumap://<recipe>","inputs":[{"attached":true},{"field":"Evidence"}]} changes the inputs. You may also change "instruction" alone or with the inputs. Supply the complete list when changing inputs. Existing answers remain until rerun.
-- {"version":2,"action":"status","item":"infumap://<work>"} shows progress. Status, run and detach take "item", "items" or "container". A container includes nested work. A recipe given alone, even in "items", selects its instances across locations.
-- {"version":2,"action":"run","item":"infumap://<recipe>","which":"failed"} retries failures. With a recipe or container choose "unrun" (default), "stale", "failed" or "all".
-- {"version":2,"action":"detach","item":"infumap://<work>"} means Replace with answer. The answer becomes editable and keeps the work item's link and field. The work item can no longer run. Any shared recipe stays unchanged. Pending or unanswered items stay in place. Replacement is irreversible. Use it only when requested or needed to edit an answer. Make independent in the UI keeps the work item runnable.
+- Apply takes a recipe, an output "field" and either "items" (holders) or "children". It fills missing fields only. A blank note or unanswered work occupies its field. Mention when the field will appear under ▸N outside the visible columns.
+- Status, run and detach take "items" (work links), "children" (direct child work items and work attached to direct children), or "instancesOf" (a recipe link). Combine "children" and "instancesOf" to stay in one container. Without "children", "instancesOf" covers all accessible locations, including indirect instances. Add "field" to either selection to limit it to that field.
+- {"version":2,"action":"status","children":"infumap://<companies>","field":"Summary"} gives totals and up to 50 work links. Use the same selection for run or detach.
+- {"version":2,"action":"run","children":"infumap://<companies>","instancesOf":"infumap://<recipe>","which":"failed"} retries failures here. With "children" or "instancesOf", choose "unrun" (default), "stale", "failed" or "all". Exact "items" run again unless already pending.
+- {"version":2,"action":"detach","items":["infumap://<work>"]} permanently replaces work with its editable answer, keeping its link and field. It can no longer run. Shared recipes stay unchanged. Pending or unanswered work stays in place. Use only when requested or needed to edit an answer. Make independent in the UI keeps the work runnable.
+
+#### Fill, edit and remove
+
+- {"version":2,"action":"fill","items":["infumap://<work>"]} copies one instance and its overrides to peers missing the same field. For unnamed work, ask where the copies belong and include that "field". The original stays unnamed.
+- Apply and fill queue only the new work when "run":true. Results include up to ten new links.
+- {"version":2,"action":"edit","recipe":"infumap://<recipe>","inputs":[{"attached":true},{"field":"Evidence"}]} replaces the inputs. You may also change "instruction" alone or with the inputs. Existing answers remain until rerun.
 - {"version":2,"action":"remove","items":["infumap://<work>"]} moves work and answers to Trash. Only work recorded as created in this chat can be removed. Wait for pending runs. Remove or detach instances before removing the recipe itself by its link.
+
+Bulk writes skip read-only places. Explicit targets must all be writable. The chat must be able to read the full recipe and every input, including linked targets, to run work. If access is missing, ask the user to attach the sources or run directly. Validation checks all proposed placements before writing. A work item reading another waits for pending work. Existing answers can be read even when sources are outside this chat's access.
