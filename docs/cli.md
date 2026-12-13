@@ -33,11 +33,24 @@ A (unique) backup encryption key is generated when a new `settings.toml` file is
 
 Migrate an existing user or item log file to the next version. This manual command migrates one version at a
 time and retains its source with a `.vN` suffix. A log several versions behind needs one run per version.
-Note: Web server startup now automatically migrates account `user.json` and `items.json` - you will generally
-never need to use this command.
+Web server startup automatically migrates account logs when it supports the entire upgrade.
+This build can preview v44 item logs but cannot yet convert them to v45.
 
 Options:
 - **-p --log-path:** The path to the user or item log file to migrate to the next version.
+- **--preview** reads a v44 item log and prints the old table layout and proposed field names
+  as JSON to standard output. It leaves the log unchanged and creates no backup or temporary file.
+
+```sh
+infumap migrate --preview --log-path /path/to/items.json
+```
+
+The `columns` and `cells` arrays use the same indices, starting with the row item at 0.
+A `gap` identifies an old placeholder. Hidden values appear in both their original cells and
+`leftovers`. Pages with `active: false` retain table settings but contribute no rows.
+The preview shows each table's proposals independently, so two tables can still suggest
+different names for the same attachment. The output includes item IDs, headings, field names
+and work input references. Keep it private.
 
 
 ### reconcile

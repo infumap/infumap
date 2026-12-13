@@ -15,21 +15,18 @@ infumap_update changes existing items: their fields, where they are, and whether
 Table columns:
 
 - "columns" replaces all visible columns. Hidden columns stay. Start with {"from": 0} for the row itself. Give each retained column by its current number in "from". A read with "fields": true gives these numbers. Give a new column a "name".
-- "name" edits the caption. "field" selects an attachment by name. For example, {"from": 2, "name": "When", "field": "Published"} shows Published under When. Omit "field" to keep the current binding or use "" for positional values. Column 0 takes no field. Each field can appear only once, including hidden columns.
-- Binding a positional column or clearing its binding can shift unnamed values. Do this separately from inserting, moving or removing columns. It never renames attachments.
-- Reordering or removing bound columns leaves all values on their holders. Open ▸N to see unmatched attachments. Omitting a positional column moves its values to the trash with individual undo actions. Bulk edits cannot move values through linked rows.
+- "name" sets the row heading on column 0. On later columns it selects a field. Each field can appear only once, including hidden columns. For example, {"from": 2, "name": "Published"} shows the Published attachment in that column.
+- Selecting a different field, reordering columns or removing a column leaves the attachments on their holders. Open ▸N to see unmatched attachments.
 - Sorts and whole-column work inputs follow moved columns. Removing a column resets its sort to column 0 and marks its inputs deleted. Undo restores the column. Deleted inputs still need a new selection.
-- Use "headersOnly": true beside "columns" to change headings without moving or trashing positional attachments. Bound columns still select their fields.
-
 
 {"item": "infumap://<table>", "set": {"columns": [{"from": 0}, {"from": 2, "name": "Website"}, {"name": "Notes"}, {"from": 1}]}}
 
-makes column 2 the second column, renamed, adds an empty "Notes" column, and moves column 1 to the end, with every row's cells.
+moves column 2 after the row heading, changes it to show Website, adds Notes and moves column 1 to the end.
 
 Moving and trashing:
 
 - "moveTo" moves an item, with what is in it, to a destination given as infumap_add's "at" is: {"into": container} with "position", "after" or "before" where the container is in manual order; {"attachTo": row, "column": "Rating"} for an empty table cell, or {"attachTo": item} with optional "index" elsewhere; or {"below": item}. The same rules apply: moving onto a spatial page needs "x" and "y" in "set", onto a calendar page "date". The item keeps its width, and leaving its container unpins it.
-- Moving a holder keeps its named values. Moving one value to a child position clears its field. Moving to another attachment strip keeps its field. A specific "column" uses that column’s binding. Use {"attachTo": item, "field": "Summary"} to move into an empty named field directly. A vacated unnamed slot stays empty if later unnamed values need it. A composite left with one item is replaced by it, and one left empty is deleted. Items in a group stay grouped only if the whole group moves to the same page in one call.
+- Moving a holder keeps its named values. Moving one value to a child position clears its field. Moving to another attachment strip keeps its field. A specific "column" uses that column’s field name. Use {"attachTo": item, "field": "Summary"} to move into an empty named field directly. A vacated unnamed slot stays empty if later unnamed values need it. A composite left with one item is replaced by it, and one left empty is deleted. Items in a group stay grouped only if the whole group moves to the same page in one call.
 - "trash": true moves an item, with what is in it, to the trash, and a change with it has nothing else. The home, trash and dock pages, and the Queries page and everything in it, can't be moved or trashed.
 - An item in the trash can't be changed, but a change with only "moveTo" restores it to where that says: that is what a trash's undo does.
 - A work item can't be changed, moved or trashed here: see Work items for what infumap_work does with one. Moving or trashing an item a work item is attached to, or a table row, takes the work item with it.

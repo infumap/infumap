@@ -303,7 +303,7 @@ const CHAT_ITEM_MODEL: &str = r#"## Reading Infumap
 
 Pages, tables and composites contain child items. An item can also have attachments. A named attachment is a field on its holder, such as Evidence on a report. A link shows an item in another place.
 
-A table or table-layout page shows one child per row. Column 0 shows the child itself. In a heading like 1 "Brief" (field "Summary"), Brief is the caption and Summary is the attachment name. Other tables can show the same field under different captions. Columns after 0 without a field show unnamed attachments in order. Other attachments may appear under ▸N. A linked row shows the original item's attachments.
+A table or table-layout page shows one child per row. Column 0 shows the child itself. Each later column shows the attachment whose field matches its heading. A missing field leaves an empty cell. Other attachments may appear under ▸N. A linked row shows the original item's attachments.
 
 A work item can occupy a field. Its answer appears there. A pending, failed or irrelevant work item still occupies the field. A blank in a listing alone doesn't establish that a field is missing. Read the row by its link for attachments and use blockLinks to get links for individual values."#;
 

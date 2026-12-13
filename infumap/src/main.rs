@@ -85,7 +85,9 @@ async fn main() {
   match command_result {
     Ok(_) => {}
     Err(e) => {
-      if arg_matches.subcommand_name() == Some("tool") {
+      if arg_matches.subcommand_name() == Some("tool")
+        || arg_matches.subcommand_matches("migrate").is_some_and(|args| args.get_flag("preview"))
+      {
         eprintln!("{}", e);
         std::process::exit(1);
       }

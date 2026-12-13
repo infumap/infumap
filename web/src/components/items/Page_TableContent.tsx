@@ -191,7 +191,6 @@ export const Page_TableContent: Component<PageTableContentProps> = props => {
           <Show when={!headerIsOutline()} fallback={renderOutlineHeaderLabels()}>
           <For each={columns()}>{column =>
             <div id={`${pagePath()}:col${column.index}`}
-              title={page().tableColumns[column.index]?.field ? `Field “${page().tableColumns[column.index].field}”` : undefined}
               class="absolute whitespace-nowrap overflow-hidden"
               style={`left: ${column.startBl * blockSize().w + PADDING_PROP * blockSize().w}px; top: 0px; ` +
                 `width: ${Math.max(0, (column.endBl - column.startBl) * blockSize().w - PADDING_PROP * blockSize().w) / scale()}px; ` +

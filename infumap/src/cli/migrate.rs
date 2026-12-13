@@ -14,7 +14,9 @@
 // You should have received a copy of the GNU Affero General Public License
 // along with this program.  If not, see <https://www.gnu.org/licenses/>.
 
-use crate::storage::maintenance::{create_log_temporary, install_log_candidate, migrate_log_step, read_log_descriptor};
+use crate::storage::maintenance::{
+  create_log_temporary, install_log_candidate, migrate_log_step, preview_table_migration, read_log_descriptor,
+};
 use crate::util::fs::expand_tilde;
 use clap::{Arg, ArgMatches, Command};
 use infusdk::util::infu::InfuResult;
@@ -23,6 +25,10 @@ use log::warn;
 pub fn make_clap_subcommand() -> Command {
   Command::new("migrate")
     .about("Migrates a single user or item log file to the next version, if it is not already at the latest. The existing log is retained with a postfix .vX where X is the existing version number. Account logs and pending_users.json are migrated automatically through all supported versions on web server startup.")
+    .arg(Arg::new("preview")
+      .long("preview")
+      .help("Print the reconstructed v44 table cells and preliminary field names as JSON without changing the log.")
+      .action(clap::ArgAction::SetTrue))
     .arg(Arg::new("log_path")
       .short('p')
       .long("log-path")
@@ -33,7 +39,11 @@ pub fn make_clap_subcommand() -> Command {
 
 pub async fn execute(sub_matches: &ArgMatches) -> InfuResult<()> {
   let log_path = sub_matches.get_one::<String>("log_path").unwrap();
-  migrate_log(&log_path).await
+  if sub_matches.get_flag("preview") {
+    let path = expand_tilde(log_path).ok_or("Could not interpret log path.")?;
+    return preview_table_migration(&path, std::io::BufWriter::new(std::io::stdout().lock()));
+  }
+  migrate_log(log_path).await
 }
 
 async fn migrate_log(log_path: &str) -> InfuResult<()> {

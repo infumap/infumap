@@ -1,9 +1,268 @@
 # Named attachments and records
 
-Design and implementation plan, revised 2026-12-13. Steps 1–8 are implemented. Tables and
-table pages can display and edit named attachments. Existing tables stay positional until the
-user explicitly names values or binds columns. Removing a bound column keeps its attachments.
-See [rollout decisions](#rollout-decisions).
+## Simplify tables
+
+Plan for 2026-12-13. The [first eight steps](#implementation-steps) introduced mixed tables.
+This plan replaces the earlier decision to leave old tables positional. **Convert
+existing tables and the attachments that currently fill their cells.** Do this once during
+migration. Opening a table or moving a row into it must never infer names again.
+
+An item has attachments. A named attachment is a field. A table chooses which fields to show.
+
+```text
+Company                 Country     Rating
+Toyota         [PDF]    Japan       ★★★★       ▸1
+```
+
+The PDF is unnamed. Toyota also has a Summary field. Adding a Summary column reveals the
+existing value and removes `▸1`. Removing that column brings the indicator back. Neither action
+writes to Toyota, including when Toyota is shown through a link.
+
+| Part of the row | What it shows |
+|---|---|
+| First column | The row item with its own editable heading. Unnamed attachments sit at the right of this cell in calendar order. |
+| Every subsequent column | The field named by its heading. A missing field leaves an empty cell. |
+| `▸N` at the row's right edge | Accessible named values without a visible column, including values hidden by the current width. |
+
+### 1. Define one name per column
+
+Implemented 2026-12-13. Fresh item logs use v45. This intermediate build refuses older item
+logs until steps 2–5 supply the conversion. The [legacy decoder and row mapping](infusdk/src/item/legacy_table.rs)
+retain the old semantics for migration. If a heading matches both the row and a field, the name
+selects the field. Use column 0 to address the row.
+
+- In the [SDK](infusdk/src/item/mod.rs) and [web client](web/src/items/base/tabular-item.ts),
+  use a single column `name` with width and alignment. Column 0 names the row heading. Each
+  later name selects an attachment. Keep `field` on the attachment. Remove the independent
+  caption and optional binding from the live column model.
+- Trim field names, preserve spelling and match ignoring ASCII case as today. Require a nonempty
+  unique field name across all attachment columns, including hidden ones. Column 0 does not
+  reserve a field. Address it explicitly when its heading also names a field. Keep the existing
+  one-value-per-field rule on each holder.
+- Keep the old column decoder and [row mapping](#row-mapping-examples) available to log
+  migration before changing [JSON decoding](infusdk/src/util/json.rs). Older migrations,
+  including v43 → v44, must still read the old meaning of a column without `field`.
+  Coordinate the storage, server and client changes in one release.
+
+### 2. Reconstruct the old cells before changing any data
+
+Implemented 2026-12-13. The [v44 snapshot](infumap/src/storage/db/item_db/legacy_tables.rs)
+is available through [`infumap migrate --preview`](docs/cli.md#migrate). Proposals are local
+to each table. Step 3 resolves conflicts across tables. The preview makes no changes and the
+v44 → v45 installation remains disabled.
+
+Build a whole-account conversion in [item_db.rs](infumap/src/storage/db/item_db.rs). Use the same
+planner for a read-only preview and the actual migration. A single log record cannot tell us
+which value belonged to which column.
+
+1. Replay the old log to its final state. Index tables, pages with table settings, direct rows,
+   linked rows, holders, attachments and work inputs. Include restorable tables in trash and
+   tables inside work answers. Distinguish a page currently in table layout from a page that
+   only retains column settings from an earlier layout.
+2. For every active table layout, resolve **all configured columns**, even hidden ones, against
+   the original attachments ordered by `ordering` then ID. Use the old resolver for each
+   row placement. Record the table, column index, old caption, binding, row, holder and
+   occupying attachment ID or empty slot. Keep links and work items as cell placements. Their
+   targets and answers do not own the field.
+3. Keep existing field names. A column captioned Strength bound to Financial strength becomes
+   Financial strength. For a positional column propose its trimmed heading. Only propose a
+   field for the real attachment occupying that slot. Old placeholders consume a slot but
+   never become values. Extras contribute no name proposal from this table. Never infer
+   from a row's title.
+
+For example, the old columns are Company, Country, Stars (bound to Rating), Website and
+Summary (hidden). The stored order is `Japan, Rating=★★★★, gap, Profitable, PDF`. The new
+fields are Country=Japan, Rating=★★★★ and Summary=Profitable. Website stays empty, Summary
+appears under `▸1` and the PDF appears beside the company. Assigning names by array index or
+considering only visible columns would corrupt this row.
+
+### 3. Resolve names across the account
+
+Apply these rules to the snapshot, before writing any changes. Processing tables in a different
+order must produce the same result.
+
+1. **Reserve existing bindings first.** Keep meaningful positional headings where possible.
+   Keep defaults such as `col 2` and report them for review. Give blanks a name based on their
+   column number. Resolve collisions in column order with suffixes such as `Cost (2)`,
+   `Cost (3)`. Reserve actual headings before generating names so a later real `Cost (2)`
+   survives. Report blank, repeated and adjusted names with their old and new spelling.
+2. **Check the entire column.** If a holder already has a named Cost outside a positional Cost
+   column, using Cost would either displace the old cell or fill an old gap with unrelated data.
+   Keep the existing field. Choose a free name for that positional column across the table and
+   report the collision. Never generate a different heading for each row.
+3. **Prefer the holder's own table.** For each unnamed attachment, use its direct table's
+   proposal first. Where it supplies none, use a name only if the same owner's linked views
+   proposing a name agree. Deduplicate repeated links. If linked views disagree with the direct
+   table, keep the direct assignment and report the other views. If they disagree with one
+   another and there is no direct assignment, leave the value unnamed and report it. Never
+   write through a foreign, remote or unresolved link.
+4. **Check both directions.** One attachment can receive only one name and one holder can have
+   only one value per normalized name. Reject conflicting inferences together at equal priority.
+   Re-resolve every view, including previously empty cells. Report any changed placements,
+   including a field newly shown in another table. Keep every displaced value accessible
+   inline or through the popup. Never duplicate an item to satisfy two views.
+
+For pages currently using another layout, the proposed rule is to convert retained column
+settings and flag them for review without inferring names from those settings alone. The
+current children may have arrived after the layout changed.
+
+### 4. Identify broken recipes and old calls
+
+Make a clean break in the chat and recipe interfaces. Provide a repair list instead of
+interpreting old instructions against new names.
+
+- Inspect [saved work inputs](infusdk/src/item/work.rs), inherited recipes, overrides, pending
+  runs and fixed table-answer schemas. Identify uses of the old `cell` and `column`
+  selectors, renamed captions, conflicting columns and changed source placements. Preserve
+  valid field inputs. Include the recipe that owns an affected input and the instances using it.
+- Preserve the original selector, work ID, last answer and run history. Mark affected inputs
+  as needing repair, surface them in the work dialog and block dependent runs until repaired.
+  Suggest `attached` for the row itself, `field` for a sibling and `children` with `field` for
+  an aggregate where appropriate. Following a view and reading a field can yield different
+  sources. Never silently rewrite shared recipes or mark a changed answer current.
+- Flag identifiable old calls in stored chat instructions, queued writes and undo data. Keep
+  transcripts readable. Reject obsolete requests before any write, with the offending path
+  and a new example. A call outside the stored data can only be diagnosed when submitted.
+  Distinguish old and new request versions wherever identical JSON would change meaning,
+  especially unnamed attachments supplied on a row. Require stale clients to reload.
+
+### 5. Build the migration and recovery path
+
+Develop against copies until the new readers, writers and client are ready in steps 6–10.
+
+- Add the next item-log migration (currently v44 → v45) to the existing
+  [migration dispatch](infumap/src/storage/maintenance/migration.rs) used by server startup
+  and the CLI. Expose the preview before upgrade. Report account totals and provide an
+  owner-scoped list of table, row, column, holder, attachment and recipe IDs needing review,
+  with reasons and suggested repairs. Keep private cell contents out of server logs.
+- Write a separate candidate from the resolved snapshot. Ensure every record replayed by the
+  new decoder is valid, including historical column updates. Simply appending final updates
+  to records the new decoder cannot read would break replay. Preserve IDs, relationships,
+  ordering, widths, alignment, visibility, sorts, links, runs and container versions. Advance
+  the sync epoch so cached rows are refreshed. Retire obsolete table gaps only after mapping
+  them and checking for references. Leave unrelated placeholder uses alone.
+- Replay the candidate before installation. Compare old and new occupying IDs by row and
+  column, including empty and hidden cells. Account for every real attachment, compare
+  references and require an explanation in the report for each change in placement. Stop
+  installation on unexplained differences, duplicate fields or missing items.
+- Use the [existing backup and replacement process](infumap/src/storage/maintenance/mod.rs).
+  Retain the original log and report. A retry must skip a completed conversion. Restore the
+  original log with the matching server version if rollback is needed.
+
+### 6. Simplify row resolution and all table readers
+
+- Replace the live [Rust](infusdk/src/item/table_row.rs) and
+  [TypeScript](web/src/items/base/table-row.ts) positional branches with the same three
+  outputs. Resolve named cells for all configured fields, collect ordered unnamed attachments
+  and collect named values outside the visible columns. Empty cells need only a field name.
+  Remove gap counts, placeholder replacement and synthetic columns beyond the table.
+- Use this mapping for table items and table pages, including linked rows, sorting, wrapping,
+  selection, copying, search, Markdown, chat and work inputs. Resolve the placement before
+  following a cell link or displaying a work answer. Preserve access checks. Full listings
+  include each value once, even when they explicitly include hidden columns.
+- Update column serialization, hashes, sync invalidation, copy and page ↔ table conversion
+  together. Keep layout changes local to the view. Moving a row between tables preserves
+  named and unnamed attachments without reinterpreting their order.
+
+### 7. Draw the unnamed attachments in the first cell
+
+- Reuse the [calendar strip](web/src/layout/arrange/page_calendar.ts) in the
+  [shared table layout](web/src/layout/arrange/table.ts), filtered to unnamed row attachments.
+  Lay tiles out from the right, sized to one line even on wrapped rows. Reserve space for
+  the row icon, indentation and readable title text before allocating tiles. Use the same
+  available width for wrapping, editing, selection and hit testing.
+- Keep the strip's `◂` for unnamed items that do not fit. Keep the row's
+  [`▸N`](web/src/components/items/HiddenAttachmentsMarker.tsx) exclusively for named values
+  outside visible columns. Reserve room for both in a one-column table. Both open the
+  [attachments popup](web/src/components/overlay/AttachmentsPopup.tsx) with the corresponding
+  filter and **Show all**. The toolbar paperclip always opens all accessible values.
+- Support opening, dragging, reordering and dropping on the strip. An unnamed drop there
+  stays unnamed. Preview any change that clears or replaces a name. Keep attachments of a
+  cell's own item distinct from attachments of the row. Other layouts keep their existing
+  attachment presentation.
+
+### 8. Simplify editing and every table creator
+
+- Replace **Bind**, **Unbind** and **Edit caption** after column 0 in the
+  [column menu](web/src/components/overlay/TableColumnContextMenu.tsx) with **Add field**
+  and **Change field**. Offer existing names from the rows and allow typing a new one.
+  Make the [column stepper](web/src/components/toolbar/Toolbar_TableColumnsPopup.tsx)
+  reveal hidden columns first and request a name for each genuinely new column.
+- **Change field** selects another field for this view. Preview how many values will disappear
+  from the column and how many will appear. Moving, hiding or removing a column changes no
+  attachments. Remap the sort when columns move. Keep column 0 fixed and its heading editable.
+- **Rename field** changes data. Keep single-item rename and clear in the popup. For a table-wide
+  rename, show the proposed scope, conflicts, links, other affected views and recipe references.
+  Preflight every holder on the server, deduplicate targets and require explicit scope for linked
+  targets. Rename the selected column with its values, leave other views unchanged and
+  provide recovery for partial writes before exposing bulk rename. Never silently change
+  a shared recipe. Clearing a name returns the value to the strip without creating a gap.
+- Route typing, Tab, paste, drops, file placement, copies and undo through
+  [field placement](web/src/input/table_cell.ts). An empty field takes the column name.
+  Refuse overwrites. A blank note or unanswered work still occupies its field. Remove the
+  old logic that inserts gaps or shifts later values.
+- Update [Markdown import and virtual tables](web/src/items/text-document.ts),
+  [generated table answers](infumap/src/web/routes/command/work_items/answer.rs), clipboard
+  creation and chat builders. Map each supplied cell to its header before omitting gaps.
+  Preserve the difference between an absent cell and an intentionally created blank item.
+  Use the same name rules for generated and imported headings.
+
+### 9. Make fields the ordinary chat and work interface
+
+```json
+{
+  "type": "table",
+  "title": "Companies",
+  "columns": ["Company", "Country", "Summary", "Rating"],
+  "items": [
+    {
+      "type": "note",
+      "text": "Toyota",
+      "attachments": [
+        {"field": "Country", "type": "note", "text": "Japan"},
+        {"field": "Rating", "type": "rating", "value": 4}
+      ]
+    }
+  ]
+}
+```
+
+- Accept column strings in [add](infumap/src/web/routes/command/chat/fields.rs). Allow an
+  object with one name for width or alignment. Keep column order and identity explicit in
+  [updates](infumap/src/web/routes/command/chat/update/plan/columns.rs) and undo. Remove
+  caption-only updates, positional cell movement, null gaps and index-based cell insertion.
+- Use `field` for add, move, apply and [Fill like](infumap/src/web/routes/command/work_items/fill.rs).
+  Ordinary attachments can still be unnamed. Require an output field for recipe application.
+  For unnamed work, ask for a destination field before filling. Allow a field absent from
+  the view and make that consequence clear in the preview. Skip occupied values and linked
+  rows in bulk. Preserve names on detach.
+- Update the work dialog, input resolution, coverage and staleness together. Prefer
+  `{"field":"Evidence"}` and `{"children":"infumap://<reports>","field":"Summary"}`.
+  Retire `cell` and `column` inputs and their automatic remapping once the repair flow is
+  available. Keep field reads independent of column visibility, order and removal.
+- Update read-only and writing prompts, tool schemas, examples, previews, error messages and
+  user documentation. Use the same Companies example throughout. Remove obsolete live code
+  once all callers use fields. Keep the old resolver isolated to migration.
+
+### 10. Review the result before rollout
+
+Compare the preview and installed report on a copy of real data. Inspect the flagged tables
+and recipes, then follow a reading through two differently ordered tables and a spatial page.
+Check a narrow one-column table, a linked report shown in several views, a sparse imported
+table and a generated table after detach. Confirm that removing and restoring a column reveals
+the same item IDs, and that an old call cannot silently write to a different destination.
+Enable the startup migration with the matching server and client release. Make the review
+report and the repair actions available to the owner after upgrade.
+Revisit records and templates only after using the simpler model for contacts and reports.
+
+## Earlier implementation and rationale
+
+The following sections describe the mixed model implemented in steps 1–8. Keep its mapping
+examples as the specification for reading old data. The [simplification plan](#simplify-tables)
+supersedes the earlier proposals wherever they differ.
+
+<details>
+<summary>Original design, rollout decisions and completed steps 1–8</summary>
 
 **Build named attachments first.** Keep the current item, child and attachment relationships. A cell is
 a place in a table where an item appears. It needs no stored identity of its own. Defer records and
@@ -238,10 +497,9 @@ empty fields in the writing guidance.
 
 ## Rollout decisions
 
-1. **Existing tables stay positional.** Column headings can be blank, repeated or specific to a
-   view. Do not infer field names from them or offer bulk conversion. Users can name individual
-   attachments. A named attachment in an unbound table appears under `▸N`. Binding a column
-   displays matching attachments and leaves existing values unchanged.
+1. **Existing tables stayed positional in the original rollout.** This decision is superseded
+   by the [conversion plan](#simplify-tables). Users could name individual attachments and
+   bind columns without changing existing values.
 2. **Removing a bound column keeps all values.** The menu and chat remove only the column. The
    values remain on their holders, including linked targets. Whole-column inputs become deleted
    references. Chat undo restores the binding and caption. Users must reselect deleted inputs.
@@ -356,10 +614,8 @@ empty fields in the writing guidance.
    and writing chats. The [writing guidance](infumap/src/web/routes/command/chat/write_explanation.md)
    distinguishes captions and fields. The [worked example](infumap/src/web/routes/command/chat/work_explanation.md)
    creates a recipe, tries one report, reads the new work by link, fills missing summaries and combines them.
-9. **Use it before extending it.** Start with the reading moved between tables, a page of reports
-   processed by one recipe, and contacts with a photo and several fields. Check what a small model
-   actually reads and writes, especially when headings differ from fields. Keep contacts this way
-   for a while. Only revisit templates if a custom layout is genuinely missed.
+
+</details>
 
 ## Records and templates (deferred)
 
@@ -390,7 +646,7 @@ Keep the first version small.
   even when its type differs.
 - Keep the record title as its identity. Revisit binding a template field to the title if contacts
   duplicate the person's name in a field.
-- Keep tables independent of templates. A caption change is local. Renaming a stored field across
+- Keep tables independent of templates. Changing which field a column displays is local. Renaming a stored field across
   records in many places would need a way to find every affected record and handle conflicts.
 - Defer miniatures, tables derived from templates, propagation of renames across records and title
   binding until a record can be edited in place and read without its template.

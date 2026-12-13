@@ -2,6 +2,7 @@
 
 import { Component, createSignal } from "solid-js";
 import { StoreContextModel, useStore } from "../../store/StoreProvider";
+import { columnNameProblem } from "../../items/base/tabular-item";
 import { PageItem } from "../../items/page-item";
 import { TableItem, asTableItem } from "../../items/table-item";
 import { remapSortColumn } from "../../input/sort_order";
@@ -26,7 +27,9 @@ export function applyVisibleTableColumns(store: StoreContextModel, item: TableIt
   item.numberOfVisibleColumns = value;
   remapSortColumn(item, col => col >= value ? null : col);
   while (item.tableColumns.length < value) {
-    item.tableColumns.push({ name: `col ${item.tableColumns.length}`, widthGr: NEW_COLUMN_WIDTH_GR });
+    let number = item.tableColumns.length;
+    while (columnNameProblem(item.tableColumns, "col " + number)) { ++number; }
+    item.tableColumns.push({ name: "col " + number, widthGr: NEW_COLUMN_WIDTH_GR });
   }
   toolbarDialogItemChanged(store, item, "toolbar-table-columns");
   return value;

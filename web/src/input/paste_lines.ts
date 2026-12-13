@@ -122,7 +122,7 @@ export function pasteLinesTargetMaybe(store: StoreContextModel): PasteLinesTarge
 }
 
 /** One line aimed at a bound cell in the focused table is a field value. Leave
- * multi-line and positional table pastes on the existing row insertion path. */
+ * multi-line and first-column pastes on the existing row insertion path. */
 export function pasteBoundCell(store: StoreContextModel, target: PasteLinesTarget, line: string): boolean {
   const table = target.tableVe;
   const point = CursorEventState.getLatestDesktopPx(store);
@@ -131,7 +131,7 @@ export function pasteBoundCell(store: StoreContextModel, target: PasteLinesTarge
   if (!hit || VeFns.veToPath(hit) != VeFns.veToPath(table)) { return false; }
   const { insertRow, attachmentPos } = TableFns.tableModifiableColRow(store, table, point);
   const column = attachmentPos + 1;
-  if (!asTabularItem(table.displayItem).tableColumns[column]?.field) { return false; }
+  if (column < 1 || !asTabularItem(table.displayItem).tableColumns[column]) { return false; }
   const row = TableFns.tableVisibleRowAt(store, table, insertRow);
   if (!row) { return false; }
   const holder = TableFns.tableAttachmentTargetAtRow(store, table, insertRow);

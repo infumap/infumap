@@ -27,7 +27,7 @@ Every item has "type". The other fields, with ? for optional:
 - note: "text"; "style"?: "paragraph" (the default), "heading1" to "heading4", "bullet", "numbered" or "code"; "indent"?: 0 to 3, nesting a bullet or numbered note; "url"?: an https:// address the whole note links to.
 - page: "title"; "layout": one of the layouts below; "items"?; "sort"?; and "columns" for the table layout, as for a table.
 - composite: "items"; "title"?, shown in a bar above its items when "showTitle" is true.
-- table: "title"; "columns": [{"name": …, "field"?: attachment name, "align"?: "left", "center" or "right", "w"?: width in blocks}]; "items"?: its rows; "h"?: its height in blocks on a spatial page; "sort"?.
+- table: "title"; "columns": [{"name": …, "align"?: "left", "center" or "right", "w"?: width in blocks}]; "items"?: its rows; "h"?: its height in blocks on a spatial page; "sort"?.
 - rating: "value": 0 to 5; "display"?: "stars" (the default), "number", "horizontal_bar" or "vertical_bar".
 - link: "target": an infumap:// link.
 - divider: nothing more.
@@ -64,9 +64,9 @@ Prefer the layouts the user already uses around the destination. Use document fo
 
 A read might show these columns.
 
-    Columns: 0 "Report" (row item) | 1 "Brief" (field "Summary") | 2 "Website"
+    Columns: 0 "Report" (row item) | 1 "Summary" | 2 "Website"
 
 - To add a row, add one child to the table. Give that item the row's attachments. For an empty first column use a note with empty text.
 - To fill Summary on an existing report, use {"attachTo":"infumap://<report>","field":"Summary"}. This works on a spatial page too. A blank note, a work item without an answer and a detached answer all occupy their fields. Read with "blockLinks":true to get the value's link.
-- To address a column of this view, use "column":"Brief" or "column":1. Use this for sorting and whole-column operations. For a blank or repeated heading, copy its number. A quoted number is a heading. Column 0 can be read or sorted. Only columns after 0 can be filled.
-- When creating columns, "name" sets the caption and "field" binds the column. Leave "field" off column 0. Bind each field at most once. An unbound column takes the next unnamed attachment. Use null for a gap among unnamed attachments. Named attachments never need gaps or a particular order.
+- To address a column of this view, use "column":"Summary" or "column":1. Use this for sorting and whole-column operations. If a field matches the row heading, the name selects the field. Use 0 for the row itself. A quoted number is a heading. Column 0 can be read or sorted. Only columns after 0 can be filled.
+- The first column names the row heading. Each later "name" is a unique, nonempty attachment field name. Use "field" on the attachment itself. Omit missing values. Attachment order does not affect the columns.

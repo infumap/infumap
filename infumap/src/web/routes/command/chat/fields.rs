@@ -155,7 +155,6 @@ pub const MAX_INDENT: i64 = 3;
 #[derive(Debug)]
 pub struct ColumnSpec {
   pub name: String,
-  pub field: Option<String>,
   /// None is left, as stored.
   pub align: Option<TableColumnAlign>,
   pub w: Option<f64>,
@@ -285,12 +284,11 @@ pub fn columns(fields: &mut Fields, required: bool, reader: &mut dyn Report) -> 
       continue;
     };
     let name = column.string("name", true, reader);
-    let field = column.field_name(reader);
-    if let Some(name) = &field {
-      if index == 0 {
-        reader.problem(&column.path("field"), "Column 0 shows the row item itself. Omit its field.");
+    if index > 0 && let Some(name) = name.as_deref().map(str::trim) {
+      if name.is_empty() {
+        reader.problem(&column.path("name"), "Give a nonempty field name.");
       } else if !bindings.insert(name.to_ascii_lowercase()) {
-        reader.problem(&column.path("field"), format!("Another column already shows field {name:?}."));
+        reader.problem(&column.path("name"), format!("Another column already shows field {name:?}."));
       }
     }
     let align = column.choice("align", ALIGNS, false, reader).flatten();
@@ -305,7 +303,7 @@ pub fn columns(fields: &mut Fields, required: bool, reader: &mut dyn Report) -> 
     }
     column.finish(reader);
     match name {
-      Some(name) => columns.push(ColumnSpec { name: name.trim().to_owned(), field, align, w }),
+      Some(name) => columns.push(ColumnSpec { name: name.trim().to_owned(), align, w }),
       None => complete = false,
     }
   }

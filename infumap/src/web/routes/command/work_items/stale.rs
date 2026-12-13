@@ -115,9 +115,6 @@ fn item_fields(item: &Item) -> Value {
   let mut fields =
     FIELDS.iter().filter_map(|key| Some((key.to_string(), map.get(*key)?.clone()))).collect::<Map<_, _>>();
   if let Some(columns) = &item.table_columns {
-    if columns.iter().any(|col| col.field.is_some()) {
-      fields.insert("bindings".to_owned(), json!(columns.iter().map(|col| &col.field).collect::<Vec<_>>()));
-    }
     fields.insert("columns".to_owned(), json!(columns.iter().map(|column| column.name.clone()).collect::<Vec<_>>()));
   }
   if item.item_type == ItemType::Rating {

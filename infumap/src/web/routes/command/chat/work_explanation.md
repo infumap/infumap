@@ -18,7 +18,7 @@ Choose each input by what the instruction needs.
 - {"field":"Evidence"} reads the Evidence attachment on that same holder, in any view. It must exist and cannot be the output itself.
 - {"children":"infumap://<reports>","field":"Summary"} reads only Summary across direct children, including readable linked rows. It identifies sources, missing and irrelevant results, and earlier answers kept after failures.
 - {"item":"infumap://<item>"} reads one item. {"children":"infumap://<container>"} reads the children with their attachments. {"parent":true} reads the container of a direct child.
-- For a table view, {"cell":"Brief"} reads the value under a unique heading in the same row. {"table":"infumap://<table>","column":"Brief"} reads that column across rows. A column number also works for whole columns. If Brief displays Summary, use {"field":"Summary"} to follow the field through caption changes.
+- For a table view, {"cell":"Summary"} reads the value under a unique heading in the same row. {"table":"infumap://<table>","column":"Summary"} reads that column across rows. A column number also works for whole columns. Use {"field":"Summary"} to read the field even after the column is removed.
 
 #### Try one report, then fill missing summaries
 
@@ -39,7 +39,7 @@ Use real links from reads and results in place of the examples. Suppose each rep
 
 Apply with "field" takes either "items" (holder links) or "container" (direct children). Use the original holder's link for a linked row. Bulk writes skip links and read-only places. Explicit targets must all be writable. This chat must be able to read the full recipe and every input, including linked targets. If access is missing, ask the user to attach the sources or run directly. Validation checks all proposed placements before writing. A work item reading another waits for pending work. You can read an existing answer even if some sources are outside this chat's access.
 
-- To fill a table column, use {"action":"apply","recipe":"infumap://<recipe>","table":"infumap://<table>","column":"Brief"}. Optional "rows" limits it to specific row links. Omit "field". Without a column or field, apply to "items" or a non-table "container" adds unnamed work where that recipe is absent.
+- To fill a table column, use {"action":"apply","recipe":"infumap://<recipe>","table":"infumap://<table>","column":"Summary"}. Optional "rows" limits it to specific row links. Omit "field". Without a column or field, apply to "items" or a non-table "container" adds unnamed work where that recipe is absent.
 - {"action":"fill","item":"infumap://<work>"} copies an instance and its overrides to missing fields beside it. Unnamed work follows its column or the other items in its container. Both apply and fill queue only the new work when "run":true. Results include up to ten new links. Use status for more.
 - {"action":"edit","recipe":"infumap://<recipe>","inputs":[{"attached":true},{"field":"Evidence"}]} changes the inputs. You may also change "instruction" alone or with the inputs. Supply the complete list when changing inputs. Existing answers remain until rerun.
 - {"action":"status","item":"infumap://<work>"} shows progress. Status, run and detach take "item", "items" or "container". A single recipe link selects its instances.

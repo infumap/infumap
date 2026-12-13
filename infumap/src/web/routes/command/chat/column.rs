@@ -27,13 +27,16 @@ use crate::storage::db::Db;
 /// A column can require a large number of placeholders. Keep the same bound for column and slot writes.
 pub const MAX_ATTACHMENT_INDEX: usize = 1000;
 
-/// Relative recipe inputs require a heading on every row's table, so their errors must not
-/// suggest a numeric fallback that such inputs can't store.
-pub fn named_index<'a>(name: &str, names: impl Iterator<Item = &'a str>) -> Result<usize, String> {
-  let mut found = names.enumerate().filter(|(_, candidate)| candidate.trim().eq_ignore_ascii_case(name.trim()));
-  match (found.next(), found.next()) {
-    (Some((index, _)), None) => Ok(index),
+/// The first heading can also name a field. In that case use 0 (or an attached
+/// input for a recipe) to request the row itself.
+pub fn named_index<'a>(name: &str, mut names: impl Iterator<Item = &'a str>) -> Result<usize, String> {
+  let matches = |candidate: &str| candidate.trim().eq_ignore_ascii_case(name.trim());
+  let row = names.next().is_some_and(matches);
+  let mut fields = names.enumerate().filter(|(_, candidate)| matches(candidate));
+  match (fields.next(), fields.next()) {
+    (Some((index, _)), None) => Ok(index + 1),
     (Some(_), Some(_)) => Err(format!("More than one column is named \"{name}\".")),
+    _ if row => Ok(0),
     _ => Err(format!("This table has no column \"{name}\".")),
   }
 }
@@ -110,10 +113,5 @@ pub fn destination(table: &Item, index: usize) -> String {
 pub fn label(table: &Item, index: usize) -> String {
   let column = table.table_columns.as_ref().and_then(|cols| cols.get(index));
   let name = column.map(|col| col.name.trim()).unwrap_or("");
-  let mut label =
-    if name.is_empty() { format!("column {index}") } else { format!("column {} ({index})", Value::from(name)) };
-  if let Some(field) = column.and_then(|col| col.field.as_deref()) {
-    label.push_str(&format!(" (field {})", Value::from(field)));
-  }
-  label
+  if name.is_empty() { format!("column {index}") } else { format!("column {} ({index})", Value::from(name)) }
 }

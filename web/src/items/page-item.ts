@@ -53,7 +53,7 @@ import { RelationshipToParent } from '../layout/relationship-to-parent';
 import { compareOrderings, newOrdering } from '../util/ordering';
 import { closestCaretPositionToClientPx, setCaretPosition } from '../util/caret';
 import { CursorEventState, MouseActionState } from '../input/state';
-import { TableColumn, TabularItem, TabularMixin, bindingFingerprint } from './base/tabular-item';
+import { readTableColumns, TabularItem, TabularMixin, columnFingerprint } from './base/tabular-item';
 import { ColorableMixin } from './base/colorable-item';
 import { AspectItem, AspectMixin } from './base/aspect-item';
 import { markChildrenLoadAsInitiatedOrComplete } from '../layout/load';
@@ -827,7 +827,7 @@ export const PageFns = {
       flags: o.flags,
       permissionFlags: o.permissionFlags,
 
-      tableColumns: o.tableColumns.map((column: TableColumn) => ({ ...column })),
+      tableColumns: readTableColumns(o.tableColumns),
       numberOfVisibleColumns: o.numberOfVisibleColumns,
       savedTableSettings: o.savedTableSettings ?? null,
 
@@ -1901,7 +1901,7 @@ export const PageFns = {
   },
 
   getFingerprint: (pageItem: PageItem): string => {
-    return pageItem.backgroundColorIndex + "~~~!@#~~~" + pageItem.title + "~~!@#~~~" + pageItem.arrangeAlgorithm + "~~!@#~~~" + pageItem.flags + "~~!@#~~~" + pageItem.permissionFlags + bindingFingerprint(pageItem);
+    return pageItem.backgroundColorIndex + "~~~!@#~~~" + pageItem.title + "~~!@#~~~" + pageItem.arrangeAlgorithm + "~~!@#~~~" + pageItem.flags + "~~!@#~~~" + pageItem.permissionFlags + columnFingerprint(pageItem);
   },
 
   resolveListPageSelectedItem: (

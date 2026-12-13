@@ -18,10 +18,11 @@
 
 use std::collections::{HashMap, HashSet};
 
-use super::{Item, ItemType, RelationshipToParent};
+use super::{Item, ItemType, RelationshipToParent, TableColumn};
 use crate::util::infu::InfuResult;
 use crate::util::uid::Uid;
 
+#[derive(Clone, Copy, serde::Serialize)]
 pub struct RowAttachment<'a> {
   pub id: &'a Uid,
   pub field: Option<&'a str>,
@@ -68,7 +69,7 @@ impl<'a> TableRow<'a> {
     resolve_table_row(
       &row.id,
       &holder.id,
-      columns.iter().map(|column| column.field.as_deref()).chain(extra),
+      column_fields(columns).chain(extra),
       visible.min(count),
       ordered.iter().map(|item| RowAttachment {
         id: &item.id,
@@ -127,6 +128,29 @@ fn bind_column(named: &mut HashMap<String, usize>, column: usize, name: &str) ->
   Ok(())
 }
 
+/// The row heading never takes part in field lookup, even if it matches a later name.
+pub fn column_fields(columns: &[TableColumn]) -> impl Iterator<Item = Option<&str>> {
+  columns.iter().enumerate().map(|(index, column)| (index != 0).then_some(column.name.as_str()))
+}
+
+pub fn validate_columns(columns: &[TableColumn]) -> InfuResult<()> {
+  validate_column_names(columns.iter().map(|c| c.name.as_str()))
+}
+
+/// Include the first column in the input so it is consistently exempt from field uniqueness.
+pub fn validate_column_names<'a>(headings: impl Iterator<Item = &'a str>) -> InfuResult<()> {
+  let mut names = HashSet::new();
+  for name in headings.skip(1) {
+    if name.is_empty() || name.trim() != name {
+      return Err("A column field name must be trimmed and nonempty.".into());
+    }
+    if !names.insert(name.to_ascii_lowercase()) {
+      return Err(format!("Duplicate column field: {name}.").into());
+    }
+  }
+  Ok(())
+}
+
 impl Item {
   /// JSON input is trimmed on read. Reject noncanonical values constructed in memory so the
   /// item written into the live store and the one reconstructed by replay are identical.
@@ -143,15 +167,7 @@ impl Item {
       }
     }
     if let Some(columns) = &self.table_columns {
-      let mut named = HashMap::new();
-      for (index, column) in columns.iter().enumerate() {
-        if let Some(name) = &column.field {
-          if name.is_empty() || name.trim() != name {
-            return Err("A column binding must be trimmed and nonempty.".into());
-          }
-          bind_column(&mut named, index, name)?;
-        }
-      }
+      validate_columns(columns)?;
     }
     Ok(())
   }

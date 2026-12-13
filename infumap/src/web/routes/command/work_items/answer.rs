@@ -477,6 +477,10 @@ fn read_table(answer: &WorkAnswer, fields: &mut Fields, reader: &mut AnswerReade
   let path = fields.path("rows");
   let rows = fields.array("rows", true, reader);
   let (columns, rows) = (columns?, rows?);
+  if let Err(error) = infusdk::item::table_row::validate_column_names(columns.iter().map(String::as_str)) {
+    reader.problem(&fields.path("columns"), error.to_string());
+    return None;
+  }
   let mut row_specs = Vec::new();
   let mut complete = true;
   for (index, row) in rows.iter().enumerate() {
@@ -494,15 +498,16 @@ fn read_table(answer: &WorkAnswer, fields: &mut Fields, reader: &mut AnswerReade
       continue;
     };
     let mut row_spec = paragraph_note(first_path, first);
-    row_spec.attachments =
-      cells.map(|(cell_path, text)| (!text.is_empty()).then(|| paragraph_note(cell_path, text))).collect::<Vec<_>>();
-    // An empty cell at the end would only show as a hatched box: there are no cells after it to keep in place.
-    while row_spec.attachments.last().is_some_and(Option::is_none) {
-      row_spec.attachments.pop();
+    for ((cell_path, text), name) in cells.zip(columns.iter().skip(1)) {
+      if !text.is_empty() {
+        let mut cell = paragraph_note(cell_path, text);
+        cell.field = Some(name.clone());
+        row_spec.attachments.push(Some(cell));
+      }
     }
     row_specs.push(row_spec);
   }
-  let columns = columns.into_iter().map(|name| ColumnSpec { name, field: None, align: None, w: None }).collect();
+  let columns = columns.into_iter().map(|name| ColumnSpec { name, align: None, w: None }).collect();
   complete.then(|| {
     spec(String::new(), SpecKind::Table(TableSpec { title: String::new(), columns, items: row_specs, sort: None }))
   })

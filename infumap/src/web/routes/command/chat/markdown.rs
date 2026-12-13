@@ -267,8 +267,26 @@ fn chat_response_table_json(
   parent_id: &Uid,
   now: u64,
   ordering: Vec<u8>,
-  table: ChatMarkdownTable,
+  mut table: ChatMarkdownTable,
 ) -> Vec<Value> {
+  // Markdown headings need not be unique. Allocate names once for the entire table,
+  // reserving the actual headings before synthesizing names for blanks and duplicates.
+  let mut reserved: std::collections::HashSet<_> =
+    table.columns.iter().skip(1).map(|s| s.trim().to_ascii_lowercase()).collect();
+  let mut seen = std::collections::HashSet::new();
+  for (index, name) in table.columns.iter_mut().enumerate().skip(1) {
+    *name = name.trim().to_owned();
+    if !name.is_empty() && seen.insert(name.to_ascii_lowercase()) {
+      continue;
+    }
+    let base = if name.is_empty() { format!("col {index}") } else { name.clone() };
+    *name = base.clone();
+    let mut suffix = 2;
+    while !reserved.insert(name.to_ascii_lowercase()) {
+      *name = format!("{base} ({suffix})");
+      suffix += 1;
+    }
+  }
   let table_id = new_uid();
   let column_widths_gr = chat_response_table_column_widths_gr(CHAT_RESPONSE_ITEM_WIDTH_GR, &table);
   let row_count = table.rows.len() as i64;
@@ -326,24 +344,23 @@ fn chat_response_table_json(
     ));
 
     let mut attachment_orderings: Vec<Vec<u8>> = Vec::new();
-    let last_cell_index = last_non_empty_chat_table_attachment_cell_index(&row);
-    for cell_index in 1..=last_cell_index {
-      let attachment_ordering = new_ordering_at_end(attachment_orderings.clone());
-      attachment_orderings.push(attachment_ordering.clone());
-      let cell = row.cells.get(cell_index).cloned().unwrap_or_else(empty_chat_markdown_inline_text);
+    for (cell, name) in row.cells.into_iter().zip(&table.columns).skip(1) {
       if cell.title.trim().is_empty() {
-        items.push(chat_response_placeholder_json(owner_id, &row_id, now, attachment_ordering));
-      } else {
-        items.push(chat_response_note_json(
-          owner_id,
-          &row_id,
-          "attachment",
-          now,
-          attachment_ordering,
-          new_uid(),
-          ChatMarkdownNote { title: cell.title, flags: 0, inline_marks: cell.inline_marks, urls: cell.urls },
-        ));
+        continue;
       }
+      let ordering = new_ordering_at_end(attachment_orderings.clone());
+      attachment_orderings.push(ordering.clone());
+      let mut note = chat_response_note_json(
+        owner_id,
+        &row_id,
+        "attachment",
+        now,
+        ordering,
+        new_uid(),
+        ChatMarkdownNote { title: cell.title, flags: 0, inline_marks: cell.inline_marks, urls: cell.urls },
+      );
+      note["field"] = Value::from(name.clone());
+      items.push(note);
     }
   }
 
@@ -358,32 +375,8 @@ fn chat_table_column_align(alignments: &[ChatMarkdownTableAlignment], column_ind
   }
 }
 
-fn chat_response_placeholder_json(owner_id: &Uid, parent_id: &Uid, now: u64, ordering: Vec<u8>) -> Value {
-  serde_json::json!({
-      "itemType": "placeholder",
-      "ownerId": owner_id,
-      "id": new_uid(),
-      "parentId": parent_id,
-      "relationshipToParent": "attachment",
-      "groupId": null,
-      "creationDate": now,
-      "lastModifiedDate": now,
-      "dateTime": now,
-      "ordering": ordering,
-  })
-}
-
 fn empty_chat_markdown_inline_text() -> ChatMarkdownInlineText {
   ChatMarkdownInlineText { title: "".to_owned(), inline_marks: Vec::new(), urls: Vec::new() }
-}
-
-fn last_non_empty_chat_table_attachment_cell_index(row: &ChatMarkdownTableRow) -> usize {
-  for index in (1..row.cells.len()).rev() {
-    if !row.cells[index].title.trim().is_empty() {
-      return index;
-    }
-  }
-  0
 }
 
 fn integer_column_widths_gr(total_width_gr: i64, column_count: usize) -> Vec<i64> {

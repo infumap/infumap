@@ -1020,6 +1020,10 @@ impl Reader {
     });
     if let Some(Err(message)) = answer.as_ref().map(WorkAnswer::validate) {
       self.problem(&fields.path("columns"), message);
+    } else if let Some(names) = answer.as_ref().and_then(|a| a.columns.as_ref())
+      && let Err(error) = infusdk::item::table_row::validate_column_names(names.iter().map(String::as_str))
+    {
+      self.problem(&fields.path("columns"), error.to_string());
     }
     let inputs = match fields.array("inputs", false, self) {
       None => None,

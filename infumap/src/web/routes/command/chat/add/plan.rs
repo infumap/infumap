@@ -950,9 +950,7 @@ impl<'a> Planner<'a, '_> {
           let mapping = resolve_table_row(
             &item.id,
             &item.id,
-            columns
-              .iter()
-              .map(|c| c.field.as_deref())
+            infusdk::item::table_row::column_fields(columns)
               .chain(std::iter::repeat_n(None, (slot + 2).saturating_sub(columns.len()))),
             visible_columns(table),
             slots.iter().map(|s| RowAttachment {
@@ -1051,7 +1049,8 @@ impl<'a> Planner<'a, '_> {
               .iter()
               .flatten()
               .take(visible_columns(table))
-              .position(|column| column.field.as_ref().is_some_and(|binding| binding.eq_ignore_ascii_case(name)));
+              .enumerate()
+              .position(|(index, column)| index > 0 && column.name.eq_ignore_ascii_case(name));
             if let Some(index) = visible {
               entry.column = Some(column::destination(table, index));
             } else {

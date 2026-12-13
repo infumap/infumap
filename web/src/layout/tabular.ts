@@ -22,7 +22,7 @@ import { ContainerItem, asContainerItem, isContainer } from "../items/base/conta
 import { FlagsMixin, PageFlags, TableFlags, itemCanExpandInLineItem } from "../items/base/flags-item";
 import { Item, ItemType } from "../items/base/item";
 import { resolveTableRow, TableRow } from "../items/base/table-row";
-import { TableColumnAlign, TabularItem, TabularMixin, tabularRow } from "../items/base/tabular-item";
+import { columnField, TableColumnAlign, TabularItem, TabularMixin, tabularRow } from "../items/base/tabular-item";
 import { asLinkItem, isLink } from "../items/link-item";
 import { NoteFns, asNoteItem, isNote } from "../items/note-item";
 import { isPage } from "../items/page-item";
@@ -112,7 +112,7 @@ export function tabularRowsHeightBlForItems(
   for (const row of rows) {
     const byId = new Map(row.attachments.map(item => [item.id, item]));
     const mapping = resolveTableRow(
-      row.item.id, row.item.id, container.tableColumns.map(column => column.field ?? null), visible,
+      row.item.id, row.item.id, container.tableColumns.map(columnField), visible,
       row.attachments.map(item => ({ id: item.id, field: item.field, placeholder: item.itemType == ItemType.Placeholder })),
     );
     heightBl += wrappedRowHeightBl(container, widthBl, row.item, row.item, 0, mapping, id => byId.get(id) ?? null);
@@ -210,7 +210,7 @@ export function walkTabularRows(
   const sourceAttachmentCell = sourceAttachment == null ? null : (() => {
     const columns = tabularColumnLayouts(container, widthBl);
     const mapping = resolveTableRow(
-      sourceAttachment.parentId, sourceAttachment.parentId, container.tableColumns.map(column => column.field ?? null),
+      sourceAttachment.parentId, sourceAttachment.parentId, container.tableColumns.map(columnField),
       columns.length, sourceAttachment.attachments,
     );
     const index = mapping.cells.findIndex(cell => cell.kind == "attachment" && cell.id == sourceAttachment.id);

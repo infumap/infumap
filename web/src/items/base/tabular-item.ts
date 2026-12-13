@@ -21,7 +21,7 @@ import { panic } from "../../util/lang";
 import { Uid } from "../../util/uid";
 import { Item, ItemTypeMixin, ItemType } from "./item";
 import type { AttachmentsItem } from "./attachments-item";
-import { resolveTableRow, RowAttachment, TableRow } from "./table-row";
+import { fieldKey, fieldName, resolveTableRow, RowAttachment, TableRow } from "./table-row";
 
 
 const ITEM_TYPES = [ItemType.Table, ItemType.Page];
@@ -30,9 +30,8 @@ const ITEM_TYPES = [ItemType.Table, ItemType.Page];
 export type TableColumnAlign = "center" | "right";
 
 export interface TableColumn {
+  /** Row heading at index zero, attachment field name everywhere else. */
   name: string,
-  /** The caption above is independent of this optional attachment binding. */
-  field?: string | null,
   widthGr: number,
   align?: TableColumnAlign,
 }
@@ -55,11 +54,55 @@ export function asTabularItem(item: ItemTypeMixin): TabularItem {
   panic("not tabular item.");
 }
 
-/** A binding-only sync must replace the cached table even if all captions stayed the same. */
-export function bindingFingerprint(item: TabularMixin): string {
-  return item.tableColumns.some(column => column.field != null)
-    ? JSON.stringify(item.tableColumns.map(column => column.field ?? null))
-    : "";
+export function columnFingerprint(item: TabularMixin): string {
+  return JSON.stringify([item.numberOfVisibleColumns, item.tableColumns]);
+}
+
+export function columnField(column: TableColumn, index: number): string | null {
+  return index == 0 ? null : column.name;
+}
+
+/** Check all columns, including hidden fields. Omit index for an insertion. */
+export function columnNameProblem(columns: readonly TableColumn[], name: string, index?: number): string {
+  if (index == 0) { return ""; }
+  const trimmed = fieldName(name);
+  if (!trimmed) { return "Enter a field name."; }
+  const key = fieldKey(trimmed);
+  const other = columns.findIndex((c, i) => i > 0 && i != index && fieldKey(c.name) == key);
+  return other < 0 ? "" : 'Column ' + other + ' already shows “' + columns[other].name + '”.';
+}
+
+export function readTableColumns(columns: readonly TableColumn[]): TableColumn[] {
+  const seen = new Set<string>();
+  return columns.map((c, index) => {
+    if ("field" in c) { throw new Error("A column cannot have a separate field binding."); }
+    const name = index == 0 ? c.name : fieldName(c.name);
+    if (index > 0) {
+      if (!name || seen.has(fieldKey(name))) { throw new Error("Expected unique, nonempty column field names."); }
+      seen.add(fieldKey(name));
+    }
+    return { ...c, name };
+  });
+}
+
+/** Reserve explicit headings before allocating names for duplicate or blank Markdown columns. */
+export function generatedColumnNames(headings: readonly string[]): string[] {
+  const reserved = new Set(headings.slice(1).map(name => fieldKey(fieldName(name))));
+  const seen = new Set<string>();
+  return headings.map((heading, index) => {
+    if (index == 0) { return heading; }
+    const name = fieldName(heading);
+    if (name && !seen.has(fieldKey(name))) {
+      seen.add(fieldKey(name));
+      return name;
+    }
+    const base = name || 'col ' + index;
+    let next = base;
+    let suffix = 2;
+    while (reserved.has(fieldKey(next))) { next = base + ' (' + suffix++ + ')'; }
+    reserved.add(fieldKey(next));
+    return next;
+  });
 }
 
 export function rowAttachments(holder: AttachmentsItem): RowAttachment[] {
@@ -78,7 +121,7 @@ export function tabularRow(
   visibleColumns = table?.numberOfVisibleColumns ?? 0,
   sortColumn = 0,
 ): TableRow {
-  const bindings = table?.tableColumns.map(column => column.field ?? null) ?? [];
+  const bindings = table?.tableColumns.map(columnField) ?? [];
   const minColumns = Math.min(sortColumn + 1, Math.max(1, bindings.length) + holder.computed_attachments.length);
   while (bindings.length < minColumns) { bindings.push(null); }
   return resolveTableRow(row.id, holder.id, bindings, visibleColumns, rowAttachments(holder));

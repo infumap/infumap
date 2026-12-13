@@ -166,7 +166,7 @@ export const AttachmentsPopup: Component = () => {
               <input ref={nameInput} id="attachment-name" class={`${DIALOG_INPUT_CLASS} grow min-w-0`} disabled={busy()}
                 placeholder="Unnamed" list="attachment-fields" value={name()} onInput={ev => setName(ev.currentTarget.value)} />
               <datalist id="attachment-fields">
-                <For each={[...new Set(tables().flatMap(t => t.tableColumns.flatMap(c => c.field ? [c.field] : [])))]}>
+                <For each={[...new Set(tables().flatMap(t => t.tableColumns.slice(1).map(c => c.name)))]}>
                   {field => <option value={field} />}
                 </For>
               </datalist>

@@ -324,8 +324,7 @@ export const Toolbar_WorkItemPopup: Component = () => {
     if (holder?.item == null || !holder.tabular) { return null; }
     const tabular = asTabularItem(holder.item);
     return tabular.tableColumns.slice(1, tabular.numberOfVisibleColumns)
-      .map((column, index) => [index + 1, (column.name.trim() || `Column ${index + 2}`) +
-        (column.field ? ` · field “${column.field}”` : "")]);
+      .map((column, index) => [index + 1, column.name]);
   };
   const rowChoices = (): Array<[Uid, string]> => {
     const holder = applyHolder();
@@ -576,7 +575,9 @@ export const Toolbar_WorkItemPopup: Component = () => {
     if (!columnsDirty || columnsArea == null) { return; }
     columnsDirty = false;
     const names = columnsArea.value.split("\n").map(name => name.trim()).filter(name => name != "");
-    const repeated = names.find((name, index) => names.indexOf(name) != index);
+    // Fixed answer rows are keyed by heading. The row key must be distinct too.
+    const repeated = names.find((name, index) =>
+      names.indexOf(name) != index || names.slice(1, index).some(other => fieldKey(other) == fieldKey(name)));
     if (repeated != null) {
       setColumnsError(`“${repeated}” is given twice.`);
       return;
@@ -724,7 +725,7 @@ export const Toolbar_WorkItemPopup: Component = () => {
     };
     if (children && isContainer(item)) {
       for (const id of asContainerItem(item).computed_children) { collect(itemState.get(id)); }
-      if (isTabularContainer(item)) { asTabularItem(item).tableColumns.forEach(c => include(c.field)); }
+      if (isTabularContainer(item)) { asTabularItem(item).tableColumns.slice(1).forEach(c => include(c.name)); }
     } else { collect(item); }
     return [...names.values()];
   }
@@ -740,8 +741,7 @@ export const Toolbar_WorkItemPopup: Component = () => {
     const row = work.relationshipToParent == RelationshipToParent.Attachment ? itemState.get(work.parentId) : null;
     const table = work.workRecipe ? applyHolder()?.item : row == null ? null : itemState.get(row.parentId);
     if (table == null || !isTabularContainer(table)) { return []; }
-    const names = asTabularItem(table).tableColumns.slice(1).map(column => column.name.trim());
-    return names.filter(name => name != "" && names.indexOf(name) == names.lastIndexOf(name));
+    return asTabularItem(table).tableColumns.slice(1).map(column => column.name);
   };
   const chooseAdd = (value: string) => {
     setFieldContainer(null);

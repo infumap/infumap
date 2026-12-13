@@ -41,7 +41,6 @@ const FIELDS: &[&str] = &[
   "layout",
   "sort",
   "columns",
-  "headersOnly",
   "value",
   "display",
   "target",

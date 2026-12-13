@@ -120,20 +120,28 @@ pub fn get_table_columns_field(map: &Map<String, Value>, field: &str) -> InfuRes
     Some(s) => s,
   };
   let a = v.as_array().ok_or(format!("'{}' field was not of type 'array'.", field))?;
-  let mut result = vec![];
-  for tc in a {
+  let mut result = Vec::with_capacity(a.len());
+  for (index, tc) in a.iter().enumerate() {
     let o = tc.as_object().ok_or("item in table column array was not of type 'object'.")?;
-    result.push(TableColumn {
-      width_gr: get_integer_field(o, "widthGr")?.ok_or("TableColumn field 'widthGr' was missing.")?,
-      name: get_string_field(o, "name")?.ok_or("TableColumn field 'name' was missing.")?,
-      field: get_field_name(o)?,
-      align: match get_string_field(o, "align")? {
-        Some(s) => Some(TableColumnAlign::from_str(&s)?),
-        None => None,
-      },
-    });
+    if o.contains_key("field") {
+      return Err("A column uses its name as its field. Remove the separate 'field' property.".into());
+    }
+    let mut column = read_column(o)?;
+    if index > 0 {
+      column.name = column.name.trim().to_owned();
+    }
+    result.push(column);
   }
+  crate::item::table_row::validate_columns(&result)?;
   Ok(Some(result))
+}
+
+pub(crate) fn read_column(o: &Map<String, Value>) -> InfuResult<TableColumn> {
+  Ok(TableColumn {
+    width_gr: get_integer_field(o, "widthGr")?.ok_or("TableColumn field 'widthGr' was missing.")?,
+    name: get_string_field(o, "name")?.ok_or("TableColumn field 'name' was missing.")?,
+    align: get_string_field(o, "align")?.as_deref().map(TableColumnAlign::from_str).transpose()?,
+  })
 }
 
 pub fn vector_to_object(v: &Vector<i64>) -> Value {
@@ -161,9 +169,6 @@ pub fn table_column_to_object(v: &TableColumn) -> Value {
   let mut result: Map<String, Value> = Map::new();
   result.insert(String::from("widthGr"), Value::Number(v.width_gr.into()));
   result.insert(String::from("name"), Value::String(String::from(&v.name)));
-  if let Some(field) = &v.field {
-    result.insert("field".to_owned(), Value::String(field.clone()));
-  }
   if let Some(align) = v.align {
     result.insert(String::from("align"), Value::String(String::from(align.as_str())));
   }

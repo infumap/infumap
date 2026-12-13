@@ -29,7 +29,7 @@ import { queryChatOutcomeText } from "./chat";
 import { markChildrenLoadAsInitiatedOrComplete } from "../layout/load";
 import { Item, ItemType } from "./base/item";
 import { ItemFns } from "./base/item-polymorphism";
-import { PlaceholderFns, isPlaceholder } from "./placeholder-item";
+import { isPlaceholder } from "./placeholder-item";
 import { ItemIconMode, NoteFns, NoteItem } from "./note-item";
 import {
   parseTextDocumentBlocks,
@@ -44,7 +44,7 @@ import {
 import { DividerFns } from "./divider-item";
 import { ArrangeAlgorithm, DEFAULT_DOCUMENT_WIDTH_BL, PageFns, PageItem, asPageItem, isPage } from "./page-item";
 import { TableFns, TableItem } from "./table-item";
-import { TableColumn } from "./base/tabular-item";
+import { generatedColumnNames, TableColumn } from "./base/tabular-item";
 import { asTextItem, isText, type ChatAttachmentSource, type TextItem } from "./text-item";
 import { createChatAttachmentItem } from "./chat-attachment";
 import { base64ArrayBuffer } from "../util/base64ArrayBuffer";
@@ -302,8 +302,8 @@ function createNoteForBlock(
   return note;
 }
 
-function tableColumnForBlock(block: TextDocumentTableBlock, index: number, widthGr: number): TableColumn {
-  const column: TableColumn = { name: block.columns[index], widthGr };
+function tableColumnForBlock(block: TextDocumentTableBlock, index: number, name: string, widthGr: number): TableColumn {
+  const column: TableColumn = { name, widthGr };
   const alignment = block.alignments[index];
   if (alignment == "center" || alignment == "right") { column.align = alignment; }
   return column;
@@ -371,31 +371,6 @@ function createDividerForBlock(
   return divider;
 }
 
-function createPlaceholderForTableCell(
-  virtualSource: TextItem | null,
-  ownerId: Uid,
-  rowId: Uid,
-  block: TextDocumentTableBlock,
-  row: TextDocumentTableRow,
-  cellIndex: number,
-  ordering: Uint8Array,
-): Item {
-  const placeholder = PlaceholderFns.create(ownerId, rowId, RelationshipToParent.Attachment, ordering);
-  if (virtualSource != null) {
-    markClientOnly(placeholder);
-    placeholder.id = stableUid(`text-document-table-cell-placeholder:${virtualSource.id}:${block.start}:${row.start}:${row.end}:${row.ordinal}:${cellIndex}`);
-    placeholder.capabilities = readonlyCapabilities;
-  }
-  return placeholder;
-}
-
-function lastNonEmptyAttachmentCellIndex(row: TextDocumentTableRow): number {
-  for (let i = row.cells.length - 1; i >= 1; --i) {
-    if (row.cells[i].title.trim() != "") { return i; }
-  }
-  return 0;
-}
-
 function generatedTableWidthGr(documentWidthBl: number): number {
   const widthBl = Number.isFinite(documentWidthBl)
     ? Math.max(1, documentWidthBl)
@@ -453,7 +428,7 @@ function createTableForBlock(
     table.capabilities = readonlyCopyableCapabilities;
   }
   const columnWidthsGr = generatedTableColumnWidthsGr(tableWidthGr, block);
-  table.tableColumns = block.columns.map((_, i) => tableColumnForBlock(block, i, columnWidthsGr[i]));
+  table.tableColumns = generatedColumnNames(block.columns).map((name, i) => tableColumnForBlock(block, i, name, columnWidthsGr[i]));
   table.numberOfVisibleColumns = table.tableColumns.length;
   table.flags |= TableFlags.ShowColHeader | TableFlags.HideTitle | TableFlags.WrapRows;
   table.spatialWidthGr = tableWidthGr;
@@ -481,14 +456,14 @@ function createTableItemsForBlock(
 
     const attachments: Array<Item> = [];
     const attachmentOrderings: Array<Uint8Array> = [];
-    const lastCellIndex = lastNonEmptyAttachmentCellIndex(row);
-    for (let cellIndex = 1; cellIndex <= lastCellIndex; ++cellIndex) {
-      const attachmentOrdering = newOrderingAtEnd(attachmentOrderings);
-      attachmentOrderings.push(attachmentOrdering);
-      const cell = row.cells[cellIndex] ?? { title: "", inlineMarks: [], urls: [], linkIconHints: [] };
-      attachments.push(cell.title.trim() == ""
-        ? createPlaceholderForTableCell(virtualSource, ownerId, rowNote.id, block, row, cellIndex, attachmentOrdering)
-        : createNoteForTableCell(virtualSource, ownerId, rowNote.id, block, row, cellIndex, cell, attachmentOrdering));
+    for (let i = 1; i < table.tableColumns.length; ++i) {
+      const cell = row.cells[i];
+      if (!cell || !cell.title.trim()) { continue; }
+      const ordering = newOrderingAtEnd(attachmentOrderings);
+      attachmentOrderings.push(ordering);
+      const note = createNoteForTableCell(virtualSource, ownerId, rowNote.id, block, row, i, cell, ordering);
+      note.field = table.tableColumns[i].name;
+      attachments.push(note);
     }
     rows.push({ item: rowNote, attachments });
   }

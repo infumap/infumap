@@ -1248,7 +1248,7 @@ pub(crate) fn convert_composite_to_page(
   page.spatial_height_gr = None;
   page.flags = Some(flags);
   page.table_columns =
-    Some(vec![TableColumn { width_gr: 8 * GRID_SIZE, name: String::from("Title"), field: None, align: None }]);
+    Some(vec![TableColumn { width_gr: 8 * GRID_SIZE, name: String::from("Title"), align: None }]);
   page.number_of_visible_columns = Some(1);
   page.saved_page_settings = None;
   page.saved_table_settings = None;

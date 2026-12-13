@@ -43,7 +43,9 @@ use crate::util::mime::{mime_type_from_title_extension, normalized_mime_type};
 
 use super::user::User;
 
-pub const CURRENT_ITEM_LOG_VERSION: i64 = 44;
+pub(crate) mod legacy_tables;
+
+pub const CURRENT_ITEM_LOG_VERSION: i64 = 45;
 
 /// Replay a staged log without adding its items to the live database's indexes.
 pub(crate) async fn validate_item_log(path: &str) -> InfuResult<()> {
@@ -1301,7 +1303,6 @@ pub fn migrate_record_v1_to_v2(kvs: &Map<String, Value>) -> InfuResult<Map<Strin
           json::table_columns_to_array(&vec![TableColumn {
             name: String::from("Title"),
             width_gr: 8 * GRID_SIZE,
-            field: None,
             align: None,
           }]),
         );
@@ -2053,7 +2054,7 @@ pub fn migrate_record_v19_to_v20(kvs: &Map<String, Value>) -> InfuResult<Map<Str
         if existing.is_some() {
           return Err("numberOfVisibleColumns field already exists.".into());
         }
-        let table_columns = vec![TableColumn { width_gr: 480, name: "Title".to_owned(), field: None, align: None }];
+        let table_columns = vec![TableColumn { width_gr: 480, name: "Title".to_owned(), align: None }];
         let existing = result.insert(String::from("tableColumns"), json::table_columns_to_array(&table_columns));
         if existing.is_some() {
           return Err("tableColumns field already exists.".into());
@@ -3027,33 +3028,13 @@ pub fn migrate_records_v43_to_v44(
   use infusdk::item::ArrangeAlgorithm;
   use infusdk::item::work::WorkFields;
 
-  let mut items = HashMap::<String, Item>::new();
-  for kvs in records {
-    let id = || -> InfuResult<String> {
-      Ok(json::get_string_field(kvs, "id")?.ok_or("Log record does not have an 'id' field.")?)
-    };
-    match json::get_string_field(kvs, "__recordType")?
-      .ok_or("'__recordType' field is missing from log record.")?
-      .as_str()
-    {
-      "entry" | "replace" => {
-        let item = Item::from_json(kvs)?;
-        items.insert(item.id.clone(), item);
-      }
-      "update" => {
-        let id = id()?;
-        items
-          .get_mut(&id)
-          .ok_or(format!("Update record has id '{}', but this is unknown.", id))?
-          .apply_json_update(kvs)?;
-      }
-      "delete" => {
-        items.remove(&id()?);
-      }
-      "containerVersion" => {}
-      unexpected_record_type => return Err(format!("Unknown log record type '{}'.", unexpected_record_type).into()),
-    }
+  // The recipe migration uses the final relationships, and copies the original
+  // records verbatim so the next migration can still reconstruct every column.
+  let mut log = legacy_tables::LegacyLog::new();
+  for record in records {
+    log.apply(record)?;
   }
+  let items = log.items;
 
   let archetype_of = |item: &Item| item.work.as_ref().and_then(|work| work.archetype_id.clone());
   let mut inheritors_by_archetype = BTreeMap::<String, Vec<String>>::new();

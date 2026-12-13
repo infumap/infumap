@@ -1142,12 +1142,10 @@ fn column_slots(container: &Item) -> Vec<String> {
     .enumerate()
     .map(|(index, column)| {
       let role = if index == 0 { " (row item)" } else { "" };
-      let binding =
-        column.field.as_ref().map(|name| format!(" (field {})", Value::from(name.clone()))).unwrap_or_default();
       let hidden = container.number_of_visible_columns.is_some_and(|count| index >= count.max(0) as usize);
       let visibility = if hidden { " (hidden)" } else { "" };
       // Preserve copyable JSON strings even when a heading contains the column separator.
-      format!("{}{role}{binding}{visibility}", super::column::address(index, &column.name)).replace('|', "\\u007c")
+      format!("{}{role}{visibility}", super::column::address(index, &column.name)).replace('|', "\\u007c")
     })
     .collect()
 }
@@ -2457,20 +2455,7 @@ impl<'a, 'b> Renderer<'a, 'b> {
     let markdown_row = |cells: Vec<String>| format!("| {} |", cells.join(" | "));
     let header = format!(
       "{}\n{}",
-      markdown_row(
-        columns
-          .iter()
-          .map(|column| {
-            let mut heading = single_line(&column.name);
-            if self.for_model
-              && let Some(name) = &column.field
-            {
-              heading.push_str(&format!(" (field {})", Value::from(name.clone())));
-            }
-            escape_cell(&heading)
-          })
-          .collect()
-      ),
+      markdown_row(columns.iter().map(|column| escape_cell(&single_line(&column.name))).collect()),
       markdown_row(
         columns
           .iter()

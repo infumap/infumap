@@ -340,7 +340,6 @@ export const Table_Desktop: Component<VisualElementProps> = (props: VisualElemen
             `width: ${viewportBoundsLocalPx().w}px; height: ${colHeaderHeightPx()}px; z-index: 2;`}>
           <For each={columnSpecs()}>{spec =>
             <div id={VeFns.veToPath(props.visualElement) + ":col" + spec.idx}
-              title={tableItem().tableColumns[spec.idx]?.field ? `Field “${tableItem().tableColumns[spec.idx].field}”` : undefined}
               class={`absolute whitespace-nowrap overflow-hidden`}
               style={`left: ${spec.startPosPx + PADDING_PROP * blockSizePx().w}px; top: 0px; ` +
                 `width: ${(spec.endPosPx - spec.startPosPx - PADDING_PROP * blockSizePx().w) / scale()}px; height: ${colHeaderHeightPx() / scale()}px; ` +

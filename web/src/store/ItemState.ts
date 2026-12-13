@@ -21,7 +21,7 @@ import { ContainerItem, asContainerItem, isContainer } from "../items/base/conta
 import { asDataItem, isDataItem } from "../items/base/data-item";
 import { Item, PinnedTo } from "../items/base/item";
 import { ItemFns } from "../items/base/item-polymorphism";
-import { TabularFns, asTabularItem, bindingFingerprint, isTabularItem, tabularRow } from "../items/base/tabular-item";
+import { TabularFns, asTabularItem, columnFingerprint, isTabularItem, tabularRow } from "../items/base/tabular-item";
 import { asTitledItem, isTitledItem } from "../items/base/titled-item";
 import { SortValue, compareSortValues, parseSortOrder, textSortValue } from "../items/base/sort-order";
 import { asImageItem, isImage } from "../items/image-item";
@@ -242,7 +242,7 @@ function resolveForSort(item: Item | null, targets: Set<Uid>): Item | null {
   return itemState.get(targetId) ?? null;
 }
 
-/** Resolve the placement against this view's bindings before sorting by the displayed content. */
+/** Resolve the placement against this view's column names before sorting by the displayed content. */
 function sortCell(container: ContainerItem, placement: Item, row: Item, col: number, targets: Set<Uid>): Item | null {
   if (col == 0) { return row; }
   if (!isAttachmentsItem(row)) { return null; }
@@ -390,7 +390,7 @@ export const itemState = {
     items.set(newItem.id, newItem);
     applyWorkAnswer(newItem, itemObject, answerIdOf(existingItem), origin);
     if (existingItem && isTabularItem(existingItem) && isTabularItem(newItem) &&
-      bindingFingerprint(asTabularItem(existingItem)) != bindingFingerprint(asTabularItem(newItem))) {
+      columnFingerprint(asTabularItem(existingItem)) != columnFingerprint(asTabularItem(newItem))) {
       itemState.sortChildren(newItem.id);
     }
     // A changed pin moves the item between the bands of a sorted list page.

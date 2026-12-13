@@ -216,10 +216,8 @@ pub(super) fn preview(
       {
         lines.push(order);
       }
-      for (index, binding) in item.table_columns.iter().flatten().enumerate() {
-        if binding.field.is_some() {
-          lines.push(column::label(item, index));
-        }
+      for (index, _) in item.table_columns.iter().flatten().enumerate().skip(1) {
+        lines.push(column::label(item, index));
       }
       for input in item.work.iter().flat_map(|work| work.inputs.iter().flatten()) {
         lines.push(format!("Reads {}", super::work::input_label(db, &grant.access(), input)));

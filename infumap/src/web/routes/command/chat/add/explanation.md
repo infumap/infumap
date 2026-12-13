@@ -5,7 +5,7 @@
 Each addition has a destination "at":
 
 - {"into": container} adds at the end. Where the container is in manual order, add "position": "start", or "after"/"before" with an item already in it, to put it elsewhere.
-- {"attachTo": row, "column": "Stars"} fills one empty cell by its heading. In the example below, this stores the attachment in the Rating field.
+- {"attachTo": row, "column": "Rating"} fills one empty cell by its heading. In the example below, this stores the attachment in the Rating field.
 - {"attachTo": item, "field": "Summary"} adds one named attachment to that item. Omit "column" and "index". An occupied field cannot be filled again.
 - A new row or other child has no field of its own. To give it values, use "attachments" as in the example below.
 - Outside table rows, {"attachTo": item} appends unnamed attachments. Use "index" (from 0) to insert one. Existing files and images can take attachments too.
@@ -33,9 +33,9 @@ Add a section and a comparison table beside an existing note on a spatial page:
     {"type": "note", "text": "Kyoto options", "style": "heading2"},
     {"type": "note", "text": "Two inns near the station, both with breakfast."}]},
   {"type": "table", "title": "Inns", "x": 24, "y": 7, "w": 14, "h": 4,
-    "columns": [{"name": "Inn"}, {"name": "Stars", "field": "Rating"}, {"name": "Website"}],
+    "columns": [{"name": "Inn"}, {"name": "Rating"}, {"name": "Website"}],
     "items": [
       {"type": "note", "text": "Kyoto Inn", "attachments": [
-        {"type": "note", "text": "kyotoinn.example", "url": "https://kyotoinn.example"},
+        {"type": "note", "field": "Website", "text": "kyotoinn.example", "url": "https://kyotoinn.example"},
         {"type": "rating", "field": "Rating", "value": 4}]},
       {"type": "note", "text": "Gion House"}]}]}]}

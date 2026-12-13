@@ -16,13 +16,12 @@
   along with this program.  If not, see <https://www.gnu.org/licenses/>.
 */
 
-import { fieldKey, fieldName } from "../../items/base/table-row";
+import { fieldName } from "../../items/base/table-row";
 import { Component, createSignal, For, Show } from "solid-js";
 import { useStore } from "../../store/StoreProvider";
 import { MOUSE_LEFT } from "../../input/mouse_down";
 import { Z_INDEX_GLOBAL_APP_OVERLAY } from "../../constants";
-import { TableFns } from "../../items/table-item";
-import { asTabularItem, isTabularItem, TableColumnAlign, TabularItem } from "../../items/base/tabular-item";
+import { columnNameProblem, asTabularItem, isTabularItem, TableColumnAlign, TabularItem } from "../../items/base/tabular-item";
 import { itemCanEdit } from "../../items/base/capabilities-item";
 import { asContainerItem } from "../../items/base/container-item";
 import { columnSortDirection, formatSortOrder } from "../../items/base/sort-order";
@@ -32,7 +31,6 @@ import { VeFns, isTableView } from "../../layout/visual-element";
 import { VesCache } from "../../layout/ves-cache";
 import { itemState } from "../../store/ItemState";
 import { serverOrRemote } from "../../server";
-import { TransientMessageType } from "../../store/StoreProvider_Overlay";
 import { answerVeMaybe, offerDetach, replacementPathMaybe } from "../../input/answer_detach";
 import { answerHolderMaybe } from "../../items/work-item";
 import { applyRecipe, attachedRecipes, recipeName, remapColumnInputs } from "../../items/work-actions";
@@ -79,16 +77,6 @@ export const TableColumnContextMenu: Component = () => {
     store.touchToolbar();
   };
 
-  const rejectCellChange = () => {
-    const message = { text: "A row is linked or unavailable for editing. Change only the heading or insert a field instead.", type: TransientMessageType.Error };
-    store.overlay.toolbarTransientMessage.set(message);
-    setTimeout(() => {
-      if (store.overlay.toolbarTransientMessage.get() === message) {
-        store.overlay.toolbarTransientMessage.set(null);
-      }
-    }, 5000);
-  };
-
   /** An entry: on a table answer, offered Detach first, then done to what replaced it. */
   const entry = (action: (t: Target) => void | Promise<void>) => () => {
     const info = store.overlay.tableColumnContextMenuInfo.get();
@@ -107,30 +95,19 @@ export const TableColumnContextMenu: Component = () => {
 
   // The menu is MENU_WIDTH_PX wide, and its height is 26px per row, 7px per separator and 8px of padding and border.
   const MENU_WIDTH_PX = 226;
-  const binding = () => tableItemShown().tableColumns[colNum()]?.field;
-  const [editing, setEditing] = createSignal<"caption" | "bind" | "insert" | null>(null);
+  const [editing, setEditing] = createSignal<"change" | "insert" | null>(null);
   const [draft, setDraft] = createSignal("");
   const beginEdit = (mode: NonNullable<ReturnType<typeof editing>>) => {
-    setDraft(mode == "caption" ? tableItemShown().tableColumns[colNum()].name : mode == "bind" ? binding() ?? "" : "");
+    setDraft(mode == "change" ? tableItemShown().tableColumns[colNum()].name : "");
     setEditing(mode);
   };
-  const conflict = () => {
-    if (editing() == "caption") { return ""; }
-    const name = fieldName(draft());
-    if (!name) { return editing() == "insert" ? "Enter a field name." : ""; }
-    const other = tableItemShown().tableColumns.findIndex((c, i) =>
-      (editing() == "insert" || i != colNum()) && fieldKey(c.field ?? "") == fieldKey(name));
-    return other < 0 ? "" : `Already bound to column ${other} (${tableItemShown().tableColumns[other].name}).`;
-  };
+  const conflict = () => columnNameProblem(tableItemShown().tableColumns, draft(), editing() == "insert" ? undefined : colNum());
   const menuHeightPx = () => editing() ? 200 :
-    8 + 7 + 26 * (colNum() == 0 ? 6 : 9) + (colNum() == 0 ? 0 : 14 + 26 * (recipes().length + 1));
+    8 + 7 + 26 * (colNum() == 0 ? 4 : 6) + (colNum() == 0 ? 0 : 14 + 26 * (recipes().length + 1));
   const menuPosPx = () => ({
     x: Math.max(0, Math.min(posPx().x + 10, store.desktopBoundsPx().w - MENU_WIDTH_PX - 10)),
     y: Math.max(0, Math.min(posPx().y - 12, store.desktopBoundsPx().h - menuHeightPx() - 10)),
   });
-
-  const unnamedBefore = (item: TabularItem, index: number) =>
-    item.tableColumns.slice(1, index).filter(c => !c.field).length;
 
   const inserted = (item: TabularItem, index: number) => {
     item.numberOfVisibleColumns++;
@@ -147,75 +124,33 @@ export const TableColumnContextMenu: Component = () => {
       if (!canChangeColumns(t)) { store.overlay.tableColumnContextMenuInfo.set(null); return; }
       const item = tableItemOf(t);
       if (mode == "insert") {
-        item.tableColumns.splice(t.colNum + 1, 0, { name, field: name, widthGr: 120 });
+        item.tableColumns.splice(t.colNum + 1, 0, { name, widthGr: 120 });
         inserted(item, t.colNum + 1);
         return;
       }
-      const column = item.tableColumns[t.colNum];
-      if (mode == "caption") { column.name = name; }
-      if (mode == "bind" && t.colNum > 0) { column.field = name || null; }
+      item.tableColumns[t.colNum].name = name;
       finishChange("table-column-edit", item);
     })();
-  };
-
-  // A heading-only edit keeps positional values in order. In a mixed table their
-  // visual indices can still change as bound columns move past them.
-  const editHeadings = (item: TabularItem, edit: () => void) => {
-    const before = item.tableColumns.slice();
-    edit();
-    const after = item.tableColumns;
-    const count = Math.max(before.length, after.length);
-    const slots = Array.from({ length: count }, (_, i) => i).filter(i => !after[i]?.field);
-    let slot = 0;
-    const permutation = Array.from({ length: count }, (_, i) =>
-      before[i]?.field ? after.indexOf(before[i]) : slots[slot++]);
-    if (permutation.some((to, from) => to != from)) {
-      remapSortColumn(asContainerItem(item), col => permutation[col] ?? col);
-      if (item.origin == null) { remapColumnInputs(store, item.id, { permutation }); }
-    }
-    finishChange("table-edit-headings", item);
   };
 
   const moveField = (delta: number) => entry(t => {
     if (!canChangeColumns(t)) { store.overlay.tableColumnContextMenuInfo.set(null); return; }
     const item = tableItemOf(t);
     const to = t.colNum + delta;
-    if (to < 1 || to >= item.numberOfVisibleColumns || !item.tableColumns[t.colNum].field) { return; }
-    editHeadings(item, () => item.tableColumns.splice(to, 0, ...item.tableColumns.splice(t.colNum, 1)));
+    if (t.colNum < 1 || to < 1 || to >= item.numberOfVisibleColumns) { return; }
+    const permutation = item.tableColumns.map((_, i) => i == to ? t.colNum : i == t.colNum ? to : i);
+    item.tableColumns.splice(to, 0, ...item.tableColumns.splice(t.colNum, 1));
+    remapSortColumn(asContainerItem(item), col => permutation[col] ?? col);
+    if (item.origin == null) { remapColumnInputs(store, item.id, { permutation }); }
+    finishChange("table-move-field", item);
   })();
 
-  const newColToRight = entry(async t => {
-    if (!canChangeColumns(t)) { store.overlay.tableColumnContextMenuInfo.set(null); return; }
-    const item = tableItemOf(t);
-    const column = t.colNum;
-    store.overlay.tableColumnContextMenuInfo.set(null);
-    if (!await TableFns.insertEmptyColAt(item.id, unnamedBefore(item, column + 1), store)) { rejectCellChange(); return; }
-    const insertHeaderIdx = Math.min(column + 1, item.tableColumns.length);
-    item.tableColumns.splice(insertHeaderIdx, 0, { name: `col ${insertHeaderIdx}` , widthGr: 120 });
-    inserted(item, insertHeaderIdx);
-  });
-
-  const newHeaderOnlyToRight = entry(t => {
-    if (!canChangeColumns(t)) { store.overlay.tableColumnContextMenuInfo.set(null); return; }
-    const item = tableItemOf(t);
-    const insertHeaderIdx = Math.min(t.colNum + 1, item.tableColumns.length);
-    editHeadings(item, () => {
-      item.tableColumns.splice(insertHeaderIdx, 0, { name: `col ${insertHeaderIdx}`, widthGr: 120 });
-      item.numberOfVisibleColumns++;
-    });
-  });
-
-  const deleteColumn = entry(async t => {
+  const deleteColumn = entry(t => {
     if (!canChangeColumns(t) || t.colNum == 0) { store.overlay.tableColumnContextMenuInfo.set(null); return; }
     const item = tableItemOf(t);
     const column = t.colNum;
     store.overlay.tableColumnContextMenuInfo.set(null);
-    if (item.tableColumns[column].field) {
-      if (!window.confirm("Remove this column? Its values stay in ▸N. Work inputs reading the whole column will be marked deleted.")) { return; }
-    } else if (!await TableFns.removeColItemsAt(item.id, unnamedBefore(item, column), store)) {
-      rejectCellChange();
-      return;
-    }
+    if (!window.confirm("Remove this column? Its values stay in ▸N. Work inputs reading the whole column will be marked deleted.")) { return; }
     const deletedName = item.tableColumns[column]?.name ?? "";
     item.tableColumns.splice(column, 1);
     item.numberOfVisibleColumns -= 1;
@@ -264,16 +199,6 @@ export const TableColumnContextMenu: Component = () => {
     finishChange("table-column-align", item);
   })();
 
-  const deleteColumnHeaderOnly = entry(t => {
-    if (!canChangeColumns(t) || t.colNum == 0) { store.overlay.tableColumnContextMenuInfo.set(null); return; }
-    const item = tableItemOf(t);
-    if (item.tableColumns[t.colNum].field) { return; }
-    editHeadings(item, () => {
-      item.tableColumns.splice(t.colNum, 1);
-      item.numberOfVisibleColumns--;
-    });
-  });
-
   return (
     <div class="absolute"
          style={`left: ${menuPosPx().x}px; top: ${menuPosPx().y}px; ` +
@@ -283,12 +208,12 @@ export const TableColumnContextMenu: Component = () => {
         <Show when={editing()}>
           <form class="p-2 text-[13px]" onSubmit={ev => { ev.preventDefault(); saveEdit(); }}
             on:keydown={ev => { ev.stopPropagation(); if (ev.key == "Escape") { setEditing(null); } }}>
-            <label>{editing() == "caption" ? "Column caption" : "Attachment field"}
+            <label>{editing() == "change" && colNum() == 0 ? "Row heading" : "Attachment field"}
               <input ref={el => queueMicrotask(() => el.select())} class="block border rounded-control px-1 my-1 w-full"
                 value={draft()} onInput={ev => setDraft(ev.currentTarget.value)} />
             </label>
-            <p class="text-neutral-600">{editing() == "bind" ? "Leave blank for positional values. This may shift unnamed values. No attachments are renamed."
-              : editing() == "insert" ? "Shows existing values with this name. You can edit the caption separately." : "Changes only the heading."}</p>
+            <p class="text-neutral-600">{editing() == "change" && colNum() == 0
+              ? "Changes only the row heading." : "Shows attachments with this name. Existing values keep their names."}</p>
             <p class="text-red-700" role="alert">{conflict()}</p>
             <div class="flex justify-end gap-3 mt-2">
               <button type="button" onClick={() => setEditing(null)}>Cancel</button>
@@ -311,17 +236,10 @@ export const TableColumnContextMenu: Component = () => {
             <InfuIconButton icon="bi-text-right" highlighted={columnAlign() == "right"} clickHandler={() => setColumnAlign("right")} title="Align column right" />
           </div>
           <div class={MENU_SEPARATOR_CLASS} />
-          <div class={menuItemClass()} onClick={() => beginEdit("caption")}>Edit caption…</div>
-          <Show when={colNum() > 0}>
-            <div class={`truncate ${menuItemClass()}`} title={binding() ?? "Positional"} onClick={() => beginEdit("bind")}>
-              {binding() ? `Change field “${binding()}”…` : "Bind field…"}
-            </div>
-          </Show>
-          <div class={menuItemClass()} onClick={() => beginEdit("insert")}>Insert field right…</div>
-          <div class={`block ${menuItemClass()}`} onClick={newColToRight}>Insert column right</div>
-          <div class={`block ${menuItemClass()}`} title="Add a heading without moving any cells" onClick={newHeaderOnlyToRight}>
-            Insert heading right
+          <div class={menuItemClass()} onClick={() => beginEdit("change")}>
+            {colNum() == 0 ? "Edit row heading…" : "Change field…"}
           </div>
+          <div class={menuItemClass()} onClick={() => beginEdit("insert")}>Insert field right…</div>
           <Show when={colNum() > 0}>
             <div class={MENU_SEPARATOR_CLASS} />
             <For each={recipes()}>{recipe =>
@@ -339,19 +257,12 @@ export const TableColumnContextMenu: Component = () => {
           </Show>
           <Show when={colNum() > 0}>
             <div class={MENU_SEPARATOR_CLASS} />
-            <Show when={binding()} fallback={
-              <>
-                <div class={menuItemClass()} onClick={deleteColumn}>Delete column</div>
-                <div class={menuItemClass()} title="Remove the heading without moving any cells" onClick={deleteColumnHeaderOnly}>Delete heading only</div>
-              </>
-            }>
-              <div class="flex h-[26px] items-center px-[3px] text-[13px] text-neutral-600">
-                <span class="mr-auto">Move field</span>
-                <Show when={colNum() > 1}><InfuIconButton icon="bi-arrow-left" highlighted={false} clickHandler={() => moveField(-1)} title="Move field left" /></Show>
-                <Show when={colNum() + 1 < tableItemShown().numberOfVisibleColumns}><InfuIconButton icon="bi-arrow-right" highlighted={false} clickHandler={() => moveField(1)} title="Move field right" /></Show>
-              </div>
-              <div class={menuItemClass()} onClick={deleteColumn}>Remove column, keep values</div>
-            </Show>
+            <div class="flex h-[26px] items-center px-[3px] text-[13px] text-neutral-600">
+              <span class="mr-auto">Move field</span>
+              <Show when={colNum() > 1}><InfuIconButton icon="bi-arrow-left" highlighted={false} clickHandler={() => moveField(-1)} title="Move field left" /></Show>
+              <Show when={colNum() + 1 < tableItemShown().numberOfVisibleColumns}><InfuIconButton icon="bi-arrow-right" highlighted={false} clickHandler={() => moveField(1)} title="Move field right" /></Show>
+            </div>
+            <div class={menuItemClass()} onClick={deleteColumn}>Remove column, keep values</div>
           </Show>
         </Show>
       </div>

@@ -164,7 +164,6 @@ pub(in crate::web::routes::command) trait Build {
             vec![TableColumn {
               width_gr: PAGE_COLUMN_WIDTH_BL * GRID_SIZE,
               name: "Title".to_owned(),
-              field: None,
               align: None,
             }]
           }
@@ -374,7 +373,6 @@ pub(super) fn table_columns(columns: &[ColumnSpec], total_gr: Option<i64>) -> Ve
     .map(|column| TableColumn {
       width_gr: column.w.map_or(shared, gr),
       name: column.name.clone(),
-      field: column.field.clone(),
       align: column.align,
     })
     .collect()

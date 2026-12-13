@@ -38,6 +38,7 @@ use crate::util::fs::expand_tilde;
 pub mod compaction;
 mod migration;
 mod replacement;
+pub(crate) use migration::preview_table_migration;
 pub use migration::{migrate_log_step, prepare_log_migration};
 use replacement::{SnapshotPurpose, prune_snapshot_copies, snapshot_path};
 pub use replacement::{create_log_temporary, discard_log_temporaries, install_log_candidate};

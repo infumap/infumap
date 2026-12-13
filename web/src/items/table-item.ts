@@ -21,7 +21,7 @@ import { HitboxFlags, HitboxFns, HitboxMeta } from "../layout/hitbox";
 import { compositeMoveOutHitboxBoundsPx } from "../layout/composite-move-out";
 import { BoundingBox, cloneBoundingBox, zeroBoundingBoxTopLeft, Dimensions, Vector, isInside } from "../util/geometry";
 import { currentUnixTimeSeconds, panic } from "../util/lang";
-import { EMPTY_UID, isUid, newUid, Uid } from "../util/uid";
+import { EMPTY_UID, newUid, Uid } from "../util/uid";
 import {
   AttachmentsItem,
   AttachmentsMixin,
@@ -31,9 +31,8 @@ import {
   calcSpatialAttachmentStripWidthPx,
   isAttachmentsItem
 } from "./base/attachments-item";
-import { itemCanEdit, itemCanEditChildren, normalizeItemCapabilities } from "./base/capabilities-item";
+import { itemCanEdit, normalizeItemCapabilities } from "./base/capabilities-item";
 import { ContainerItem } from "./base/container-item";
-import { itemCanAcceptManualChildren } from "./base/flags-item";
 import { Item, ItemTypeMixin, ItemType } from "./base/item";
 import { TitledItem } from "./base/titled-item";
 import { XSizableItem, XSizableMixin } from "./base/x-sizeable-item";
@@ -45,21 +44,17 @@ import { VeFns, VisualElement, VisualElementFlags, VisualElementPath, isTableVie
 import { StoreContextModel } from "../store/StoreProvider";
 import { calcBoundsInCell, calcBoundsInCellFromSizeBl, handleListPageLineItemClickMaybe, isInsideDocumentPageClickContext, isInsidePopupHierarchy, isInsideReadOnlyDocumentPage } from "./base/item-common-fns";
 import { itemState } from "../store/ItemState";
-import { PlaceholderFns } from "./placeholder-item";
-import { RelationshipToParent } from "../layout/relationship-to-parent";
-import { server } from "../server";
 import { ItemFns } from "./base/item-polymorphism";
 import { VesCache } from "../layout/ves-cache";
 import { arrangeNow, requestArrange } from "../layout/arrange";
 import { closestCaretPositionToClientPx, setCaretPosition } from "../util/caret";
 import { CursorEventState } from "../input/state";
 import { asCompositeItem, isComposite } from "./composite-item";
-import { TableColumn, TabularItem, TabularMixin, asTabularItem, tabularRow, bindingFingerprint } from "./base/tabular-item";
-import { initiateLoadItemMaybe, markChildrenLoadAsInitiatedOrComplete } from "../layout/load";
+import { readTableColumns, TabularItem, TabularMixin, asTabularItem, tabularRow, columnFingerprint } from "./base/tabular-item";
+import { markChildrenLoadAsInitiatedOrComplete } from "../layout/load";
 import { TabularContainerItem, TabularInsertionTarget, TabularVisibleRowInfo, tabularColumnAtBl, tabularColumnHitboxes, tabularColumnLayouts, tabularColumnWidthBl, tabularInsertionContainerRowsSpanBl, tabularInsertionLineOffsetBl, tabularInsertionTarget, tabularRowBoundaryNearestOffsetBl, tabularRowIndexAtOffsetBl, tabularRowSpanBl, tabularRowsHeightBl, tabularRowsHeightBlForItems, tabularVisibleRows } from "../layout/tabular";
 import { asPageItem, isPage } from "./page-item";
 import { SavedPageSettings } from "./base/conversion-settings";
-import { asLinkItem, isLink, LinkFns } from "./link-item";
 
 
 export interface TableItem extends TableMeasurable, TabularItem, XSizableItem, YSizableItem, ContainerItem, AttachmentsItem, TitledItem {
@@ -146,61 +141,6 @@ function tabularViewItem(ve: VisualElement): TabularContainerItem {
   panic("expected a table item or Table-arranged page");
 }
 
-function positionalIndex(parent: AttachmentsItem, slot: number): number {
-  for (const [index, id] of parent.computed_attachments.entries()) {
-    if (itemState.get(id)?.field) { continue; }
-    if (slot == 0) { return index; }
-    --slot;
-  }
-  return -1;
-}
-
-/** Resolve and validate all affected rows before changing any cells. */
-async function columnAttachmentParents(
-  table: TabularContainerItem,
-  colPos: number,
-  store: StoreContextModel,
-): Promise<Array<AttachmentsItem> | null> {
-  const parents = new Map<Uid, AttachmentsItem>();
-  for (const childId of [...table.computed_children]) {
-    const child = itemState.get(childId);
-    if (child == null) { return null; }
-    let displayedChild = child;
-    if (isLink(child)) {
-      const targetId = LinkFns.getLinkToId(asLinkItem(child));
-      if (itemState.get(targetId) == null && isUid(targetId) && targetId != EMPTY_UID) {
-        await initiateLoadItemMaybe(store, targetId);
-      }
-      const target = itemState.get(targetId);
-      if (target == null || isLink(target)) { return null; }
-      displayedChild = target;
-    }
-    if (!isAttachmentsItem(displayedChild)) { continue; }
-    const parent = asAttachmentsItem(displayedChild);
-    if (parent.computed_attachments.some(id => !itemState.get(id))) { return null; }
-    if (positionalIndex(parent, colPos) < 0) { continue; }
-    // A bulk column edit must never implicitly rewrite a linked target.
-    if (isLink(child)) { return null; }
-    // Column cell mutations use the local server, and must not modify read-only projections.
-    if (parent.origin != null || parent.clientOnly === true || !itemCanEdit(parent) || !itemCanEdit(child)) {
-      return null;
-    }
-    let ancestor: Item | null = parent;
-    while (ancestor != null) {
-      if (isPage(ancestor)) {
-        if (ancestor.clientOnly === true || !itemCanEditChildren(ancestor) || !itemCanAcceptManualChildren(ancestor)) {
-          return null;
-        }
-        break;
-      }
-      ancestor = ancestor.parentId != null ? itemState.get(ancestor.parentId) : null;
-    }
-    parents.set(parent.id, parent);
-  }
-  return [...parents.values()];
-}
-
-
 export const TableFns = {
   create: (ownerId: Uid, parentId: Uid, relationshipToParent: string, title: string, ordering: Uint8Array): TableItem => {
     if (parentId == EMPTY_UID) { panic("TableFns.create: parent is empty."); }
@@ -272,7 +212,7 @@ export const TableFns = {
       spatialWidthGr: o.spatialWidthGr,
       spatialHeightGr: o.spatialHeightGr,
 
-      tableColumns: o.tableColumns.map((column: TableColumn) => ({ ...column })),
+      tableColumns: readTableColumns(o.tableColumns),
       numberOfVisibleColumns: o.numberOfVisibleColumns,
       savedPageSettings: o.savedPageSettings ?? null,
 
@@ -502,9 +442,7 @@ export const TableFns = {
   // with the column menu chevrons). If a heading ever shows it, add it here and in PageFns.getFingerprint, or the
   // heading won't re-render when the sort changes.
   getFingerprint: (tableItem: TableItem): string => {
-    let tableColText = "";
-    for (let i = 0; i < tableItem.tableColumns.length; ++i) { tableColText += tableItem.tableColumns[i].name + "!$!!@"; }
-    return tableItem.title + "~~~!@#~~~" + tableItem.flags + "~~~%@#~~~" + tableColText + "~~~%^&~~~" + tableItem.numberOfVisibleColumns + bindingFingerprint(tableItem);
+    return tableItem.title + "~~~!@#~~~" + tableItem.flags + "~~~%@#~~~" + columnFingerprint(tableItem);
   },
 
   /**
@@ -729,42 +667,6 @@ export const TableFns = {
       return null;
     }
     return asAttachmentsItem(row.displayItem);
-  },
-
-  async insertEmptyColAt(tableId: Uid, colPos: number, store: StoreContextModel): Promise<boolean> {
-    const tableItem = itemState.get(tableId)! as TabularContainerItem;
-    let ancestor: Item | null = tableItem;
-    while (ancestor != null) {
-      if (ancestor.itemType == ItemType.Page) {
-        if (ancestor.clientOnly === true || !itemCanEditChildren(ancestor) || !itemCanAcceptManualChildren(ancestor)) {
-          return false;
-        }
-        break;
-      }
-      ancestor = ancestor.parentId != null ? itemState.get(ancestor.parentId) : null;
-    }
-
-    const parents = await columnAttachmentParents(tableItem, colPos, store);
-    if (parents == null) { return false; }
-    for (const child of parents) {
-      const ordering = itemState.newOrderingAtAttachmentsPosition(child.id, positionalIndex(child, colPos));
-      const placeholderItem = PlaceholderFns.create(child.ownerId, child.id, RelationshipToParent.Attachment, ordering);
-      itemState.add(placeholderItem);
-      server.addItem(placeholderItem, null);
-    }
-    return true;
-  },
-
-  async removeColItemsAt(tableId: Uid, colPos: number, store: StoreContextModel): Promise<boolean> {
-    const tableItem = itemState.get(tableId)! as TabularContainerItem;
-    const parents = await columnAttachmentParents(tableItem, colPos, store);
-    if (parents == null) { return false; }
-    for (const child of parents) {
-      const attachmentId = child.computed_attachments[positionalIndex(child, colPos)];
-      itemState.delete(attachmentId);
-      server.deleteItem(attachmentId);
-    }
-    return true;
   },
 
 };

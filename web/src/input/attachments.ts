@@ -4,7 +4,7 @@ import { AttachmentsItem, asAttachmentsItem, isAttachmentsItem } from "../items/
 import { itemCanEdit, itemCanEditChildren } from "../items/base/capabilities-item";
 import { Item } from "../items/base/item";
 import { fieldKey, fieldName, resolveTableRow, RowAttachment } from "../items/base/table-row";
-import { asTabularItem, isTabularItem, rowAttachments, TabularItem } from "../items/base/tabular-item";
+import { columnField, asTabularItem, isTabularItem, rowAttachments, TabularItem } from "../items/base/tabular-item";
 import { asTitledItem } from "../items/base/titled-item";
 import { asLinkItem, isLink, LinkFns } from "../items/link-item";
 import { ArrangeAlgorithm, asPageItem, isPage } from "../items/page-item";
@@ -65,7 +65,7 @@ export function attachmentIds(holder: AttachmentsItem, view?: AttachmentsPopupIn
   const table = view && itemState.get(view.tableId);
   const values = rowAttachments(holder);
   const ids = table && view && isTabularItem(table)
-    ? resolveTableRow(holder.id, holder.id, asTabularItem(table).tableColumns.map(c => c.field ?? null),
+    ? resolveTableRow(holder.id, holder.id, asTabularItem(table).tableColumns.map(columnField),
       view.visibleColumns, values).leftovers
     : values.filter(value => !value.placeholder).map(value => value.id);
   return ids.filter(id => itemState.get(id)?.parentId == holder.id);
@@ -135,7 +135,7 @@ export function fieldPreview(holder: AttachmentsItem, tables: TabularItem[], id:
   return messages.concat(tables.map(table => {
     const columns = table.tableColumns;
     const map = (values: RowAttachment[]) => resolveTableRow(holder.id, holder.id,
-      columns.map(c => c.field ?? null), table.numberOfVisibleColumns, values).cells;
+      columns.map(columnField), table.numberOfVisibleColumns, values).cells;
     const was = map(before);
     const now = map(after);
     const column = now.findIndex(cell => cell.kind == "attachment" && cell.id == id);

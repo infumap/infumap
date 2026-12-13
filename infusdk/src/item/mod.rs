@@ -14,6 +14,7 @@
 // You should have received a copy of the GNU Affero General Public License
 // along with this program.  If not, see <https://www.gnu.org/licenses/>.
 
+pub mod legacy_table;
 pub mod sort_order;
 pub mod table_row;
 pub mod work;
@@ -282,13 +283,12 @@ impl TableColumnAlign {
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+#[serde(deny_unknown_fields)]
 pub struct TableColumn {
   #[serde(rename = "widthGr")]
   pub width_gr: i64,
+  /// The row heading at index zero, otherwise the attachment's field name.
   pub name: String,
-  /// Optional attachment field displayed under this caption.
-  #[serde(default, skip_serializing_if = "Option::is_none")]
-  pub field: Option<String>,
   #[serde(default, skip_serializing_if = "Option::is_none")]
   pub align: Option<TableColumnAlign>,
 }
@@ -4227,14 +4227,7 @@ impl Item {
     // Tabular properties
     if is_tabular_item_type(self.item_type) {
       if let Some(table_columns) = &self.table_columns {
-        let columns_str =
-          table_columns.iter().map(|col| format!("{}:{}", col.width_gr, col.name)).collect::<Vec<_>>().join(";");
-        hashes.push(hash_string_to_uid(&columns_str));
-        for (index, column) in table_columns.iter().enumerate() {
-          if let Some(field) = &column.field {
-            hashes.push(hash_string_to_uid(&format!("binding:{index}:{field}")));
-          }
-        }
+        hashes.push(hash_string_to_uid(&json::table_columns_to_array(table_columns).to_string()));
       }
       if let Some(number_of_visible_columns) = self.number_of_visible_columns {
         hashes.push(hash_i64_to_uid(number_of_visible_columns));
