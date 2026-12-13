@@ -383,7 +383,7 @@ pub(super) async fn add_item_for_user_with_mime_type(
     validate_group_id_for_item(&db, &item)?;
     validate_composite_parent_for_item(&db, &item)?;
     validate_link_target_for_item(&db, &item)?;
-    super::work_items::validate_archetype(&db, &item)?;
+    super::work_items::validate_recipe_reference(&db, &item)?;
     if let Some(refusal) = super::work_items::recipe_change_refusal(&db, None, &item) {
       return Err(refusal.into());
     }
@@ -815,12 +815,6 @@ async fn update_item(
   if old_item.link_to != item.link_to {
     validate_link_target_for_item(&db, &item)?;
   }
-  // Only on change, as for links: a work item whose archetype broke later can still be moved and edited.
-  let archetype_id = |item: &Item| item.work.as_ref().and_then(|work| work.archetype_id.clone());
-  if archetype_id(&old_item) != archetype_id(&item) {
-    super::work_items::validate_archetype(&db, &item)?;
-  }
-
   let staleness = super::work_items::StalenessWatch::before(&db, &old_item, &item);
   let mut deltas_by_container = HashMap::new();
   let follow_up = write_item_update(&mut db, &old_item, &item, &mut deltas_by_container).await?;

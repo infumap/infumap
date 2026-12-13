@@ -17,17 +17,16 @@
 //! Whether a work item's answer is out of date: its recipe or an input reads differently from when it ran.
 //!
 //! Worked out from stamps, hashes of what went into the run, rather than lastModifiedDate. A client edit doesn't move
-//! that date, so an edited note would look unchanged; and the runner moves an archetype's date whenever it gets a new
-//! answer, which would make everything inheriting from it look stale.
+//! that date, so an edited note would look unchanged.
 //!
 //! Computed whenever an item is sent to a client, never stored, so it can't go out of step with the items it depends
 //! on. A client doesn't fetch the changes its own edits caused, because the edit's response acknowledges them, so a
 //! work item that an edit makes stale is sent again separately: see StalenessWatch. Field aggregates watch
-//! source containers across pages. A distant reader by id or whole column updates when its view is next loaded.
+//! source containers across pages. A distant reader by id updates when its view is next loaded.
 
 use std::collections::{HashMap, HashSet};
 
-use infusdk::item::work::{WorkRead, WorkStatus};
+use infusdk::item::work::{WorkFields, WorkRead, WorkStatus};
 use infusdk::item::{Item, ItemType, RelationshipToParent, is_container_item_type};
 use infusdk::util::hash::hash_string_to_uid;
 use infusdk::util::infu::InfuResult;
@@ -43,7 +42,7 @@ use super::super::{
   maybe_container_id_for_attachment_parent, merge_container_delta,
 };
 use super::inputs::{InputItem, ResolvedReference, run_inputs};
-use super::recipe::{Recipe, inheritors, inheritors_of};
+use super::recipe::{instances, instances_of};
 use super::work_answer;
 use crate::storage::db::Db;
 use crate::storage::db::container_sync::ContainerSyncDelta;
@@ -56,16 +55,16 @@ fn hash(text: &str) -> String {
   hash_string_to_uid(text)[..16].to_owned()
 }
 
-/// A stamp of what a run is told to do: each recipe field, wherever in the chain it came from, as the run uses it.
-pub fn recipe_stamp(recipe: &Recipe) -> String {
-  let instruction = recipe.instruction.as_ref().map(|instruction| instruction.value.trim().to_owned());
-  let answer = recipe.answer.as_ref().map(|answer| answer.value.clone()).unwrap_or_default();
+/// A stamp of what a run is told to do: the definition as the run uses it.
+pub fn recipe_stamp(recipe: &WorkFields) -> String {
+  let instruction = recipe.instruction.as_ref().map(|instruction| instruction.trim().to_owned());
+  let answer = recipe.answer.clone().unwrap_or_default();
   let inputs = recipe
     .inputs
     .as_ref()
-    .map(|inputs| inputs.value.iter().map(|input| input.to_json()).collect::<Vec<_>>())
+    .map(|inputs| inputs.iter().map(|input| input.to_json()).collect::<Vec<_>>())
     .unwrap_or_default();
-  let model = recipe.model.as_ref().map(|model| serde_json::to_value(&model.value).unwrap_or(Value::Null));
+  let model = recipe.model.as_ref().map(|model| serde_json::to_value(model).unwrap_or(Value::Null));
   let answer = serde_json::to_value(&answer).unwrap_or(Value::Null);
   hash(&json!([instruction, answer, inputs, model]).to_string())
 }
@@ -218,8 +217,7 @@ pub(in crate::web::routes::command) fn is_stale_for(db: &Db, access: &Access, wo
   }
   if !access.restricted()
     && (work_item.work.as_ref().is_some_and(|w| w.sources_changed)
-      || (run.recipe.is_none() || run.ran_with.is_none())
-        && super::effective_recipe(db, work_item).repair_hint().is_some())
+      || (run.recipe.is_none() || run.ran_with.is_none()) && super::repair_hint(db, work_item).is_some())
   {
     return true;
   }
@@ -238,7 +236,7 @@ pub(in crate::web::routes::command) fn is_stale_for(db: &Db, access: &Access, wo
     // Owners can see a broken input. A chat may simply lack permission to inspect it.
     return !access.restricted();
   };
-  if work_item.work.as_ref().is_some_and(|w| w.sources_changed) || &recipe_stamp(&recipe) != recorded_recipe {
+  if work_item.work.as_ref().is_some_and(|w| w.sources_changed) || &recipe_stamp(recipe) != recorded_recipe {
     return true;
   }
   let inputs = resolved.iter().flat_map(|reference| &reference.items);
@@ -254,7 +252,7 @@ pub(in crate::web::routes::command) fn is_stale_for(db: &Db, access: &Access, wo
 /// The staleness of the work items an edit to an item may change, taken before the edit, to send those that changed
 /// once it is written. Near means: the item itself and the work items attached to it, those attached to the item it is
 /// attached to, those in the container it is in and attached to that container's children, and, for a work item, the
-/// work items that inherit from it. Of those, only the ones whose recipe or last run involves the item, the item it is
+/// work items that use it. Of those, only the ones whose recipe or last run involves the item, the item it is
 /// attached to, or its container: so editing a row of a filled column looks at that row's work item, not the column.
 pub struct StalenessWatch {
   owner_id: Uid,
@@ -284,7 +282,7 @@ fn watched_work_items<'a>(db: &'a Db, items: &[&'a Item]) -> Vec<&'a Item> {
       .filter(|item| item.item_type == ItemType::Work)
       .collect()
   };
-  let mut inheriting = HashSet::new();
+  let mut affected_instances = HashSet::new();
   for item in items {
     involved.insert(item.id.clone());
     near.push(item);
@@ -302,10 +300,10 @@ fn watched_work_items<'a>(db: &'a Db, items: &[&'a Item]) -> Vec<&'a Item> {
         near.extend(attached_work(&child.id));
       }
     }
-    if item.item_type == ItemType::Work {
-      for inheritor in inheritors(db, &item.owner_id, &item.id) {
-        inheriting.insert(inheritor.id.clone());
-        near.push(inheritor);
+    if super::is_recipe(item) {
+      for instance in instances(db, item) {
+        affected_instances.insert(instance.id.clone());
+        near.push(instance);
       }
     }
   }
@@ -321,7 +319,7 @@ fn watched_work_items<'a>(db: &'a Db, items: &[&'a Item]) -> Vec<&'a Item> {
   near
     .into_iter()
     .filter(|work| work.item_type == ItemType::Work && seen.insert(work.id.clone()))
-    .filter(|work| involved.contains(&work.id) || inheriting.contains(&work.id) || reads_involved(work))
+    .filter(|work| involved.contains(&work.id) || affected_instances.contains(&work.id) || reads_involved(work))
     .take(WATCH_LIMIT)
     .collect()
 }
@@ -391,7 +389,7 @@ impl StalenessWatch {
       .collect::<Vec<_>>();
     let recipes = readers.iter().filter(|item| super::is_recipe(item)).map(|item| &item.id).collect::<Vec<_>>();
     if !recipes.is_empty() {
-      candidates.extend(inheritors_of(db, owner_id, recipes));
+      candidates.extend(instances_of(db, owner_id, recipes));
     }
     candidates.extend(readers);
     let mut seen = HashSet::new();

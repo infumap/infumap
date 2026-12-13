@@ -15,7 +15,7 @@
 // along with this program.  If not, see <https://www.gnu.org/licenses/>.
 
 //! Work items: stored, re-runnable model requests, each with one result. This module resolves what a work item is (its
-//! recipe, read up its archetype chain) and what it reads (its inputs).
+//! own or shared definition) and what it reads (its inputs).
 
 mod answer;
 mod bulk;
@@ -43,7 +43,7 @@ use crate::storage::db::session::Session;
 use crate::storage::object;
 
 pub(super) use bulk::{
-  detach_each, detach_refusal, handle_detach_recipe, handle_detach_work_items, instances, left_summary, resend,
+  detach_each, detach_refusal, handle_detach_recipe, handle_detach_work_items, left_summary, resend,
 };
 pub(super) use detach::handle_detach_work_item_result;
 pub(super) use fill::{
@@ -53,7 +53,8 @@ pub(super) use fill::{
 pub(super) use inputs::{
   ACCESS_DENIED, input_text, readable_recipe, resolve_references, run_inputs, validate_inputs, validate_placements,
 };
-pub(super) use recipe::{Sourced, effective_recipe, inheritors, validate_archetype};
+use recipe::{definition_item, repair_hint};
+pub(super) use recipe::{instances, validate_recipe_reference};
 use runner::WorkRunner;
 pub(super) use runner::delete_last_run_log;
 pub(super) use runner::runner;
@@ -108,25 +109,29 @@ pub(super) fn inside_answer(db: &Db, item: &Item) -> bool {
   answer_holder(db, item).is_some_and(|holder| item.parent_id.as_ref() != Some(&holder.id))
 }
 
-/// Whether `item` is a recipe: a work item that others inherit from, and that never runs or has an answer.
+/// Whether `item` is a recipe: a shared definition that never runs or has an answer.
 pub(super) fn is_recipe(item: &Item) -> bool {
   item.item_type == ItemType::Work && item.work.as_ref().is_some_and(|work| work.recipe)
 }
 
 /// Why an add (no `old`) or an update can't be made, if it would make a recipe of a work item that has an answer or is
-/// running, or stop a recipe being one while work items inherit from it. A work item that ran without leaving an
+/// running, or stop a recipe being one while work items use it. A work item that ran without leaving an
 /// answer (it failed, or found nothing relevant) may become one: the caller drops its run.
 pub(super) fn recipe_change_refusal(db: &Db, old: Option<&Item>, new: &Item) -> Option<String> {
   if let Some(work) = &new.work {
     let previous = old.and_then(|item| item.work.as_ref());
-    // Full-item saves may retain outstanding repairs. Allow removing them
-    // one at a time without accepting new or modified obsolete selectors.
-    // An explicit override may start as a copy of the inherited definition.
-    let inherited =
-      old.filter(|_| previous.is_some_and(|w| w.archetype_id.is_some())).map(|item| effective_recipe(db, item));
+    if let Err(error) = work.validate_definition() {
+      return Some(error.message().to_owned());
+    }
+    if let Some(previous) = previous
+      && work.archetype_id != previous.archetype_id
+    {
+      return Some("Apply a recipe to create an instance, or choose Make independent to copy its settings.".to_owned());
+    }
+    // Full-item saves can keep outstanding repairs while the user removes
+    // obsolete selectors one at a time.
     let mut retained = previous
       .and_then(|w| w.inputs.as_ref())
-      .or_else(|| inherited.as_ref()?.inputs.as_ref().map(|inputs| &inputs.value))
       .into_iter()
       .flatten()
       .filter(|input| input.repair_hint().is_some())
@@ -140,10 +145,7 @@ pub(super) fn recipe_change_refusal(db: &Db, old: Option<&Item>, new: &Item) -> 
       }
     }
     if let Some(answer) = &work.answer
-      && previous
-        .and_then(|w| w.answer.as_ref())
-        .or_else(|| inherited.as_ref()?.answer.as_ref().map(|answer| &answer.value))
-        != Some(answer)
+      && previous.and_then(|w| w.answer.as_ref()) != Some(answer)
       && let Some(hint) = answer.repair_hint()
     {
       return Some(hint);
@@ -168,10 +170,10 @@ pub(super) fn recipe_change_refusal(db: &Db, old: Option<&Item>, new: &Item) -> 
     }
   }
   if was && !is {
-    let used_by = inheritors(db, &new.owner_id, &new.id).len();
+    let used_by = instances(db, new).len();
     if used_by > 0 {
       return Some(format!(
-        "{} inherit{} from this recipe. Choose Make independent on each before changing the recipe into a work item.",
+        "{} use{} this recipe. Choose Make independent on each before changing the recipe into a work item.",
         plural(used_by, "work item"),
         if used_by == 1 { "s" } else { "" }
       ));
@@ -184,7 +186,7 @@ pub(super) fn plural(count: usize, one: &str) -> String {
   format!("{count} {one}{}", if count == 1 { "" } else { "s" })
 }
 
-/// How the work items that use a recipe stand. Recipes inheriting from it aren't counted: they never run.
+/// How the work items that use a recipe stand.
 #[derive(Clone, Debug, Default, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub(super) struct RecipeCounts {
@@ -203,7 +205,7 @@ pub(super) fn recipe_counts(db: &Db, recipe: &Item) -> RecipeCounts {
 
 pub(super) fn recipe_counts_for(db: &Db, recipe: &Item, access: &Access) -> RecipeCounts {
   let mut counts = RecipeCounts::default();
-  for item in inheritors(db, &recipe.owner_id, &recipe.id).into_iter().filter(|item| !is_recipe(item)) {
+  for item in instances(db, recipe) {
     if !access.can_read(db, item) {
       continue;
     }
@@ -259,30 +261,12 @@ struct WorkItemInfoRequest {
 
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
-struct SourcedJson<T: Serialize> {
-  value: T,
-  /// The work item the value was read from: this one, or an archetype.
-  from: Uid,
-}
-
-fn sourced_json<T: Clone + Serialize>(sourced: &Option<Sourced<T>>) -> Option<SourcedJson<T>> {
-  sourced.as_ref().map(|sourced| SourcedJson { value: sourced.value.clone(), from: sourced.from.clone() })
-}
-
-#[derive(Serialize)]
-#[serde(rename_all = "camelCase")]
 struct RecipeJson {
-  instruction: Option<SourcedJson<String>>,
-  answer: Option<SourcedJson<WorkAnswer>>,
-  inputs: Option<SourcedJson<Vec<Value>>>,
-  model: Option<SourcedJson<WorkModel>>,
-}
-
-#[derive(Serialize)]
-#[serde(rename_all = "camelCase")]
-struct ChainEntryJson {
-  id: Uid,
   title: String,
+  instruction: Option<String>,
+  answer: Option<WorkAnswer>,
+  inputs: Option<Vec<Value>>,
+  model: Option<WorkModel>,
 }
 
 #[derive(Serialize)]
@@ -314,13 +298,8 @@ struct InputJson {
 #[serde(rename_all = "camelCase")]
 struct WorkItemInfoResponse {
   sources_changed: bool,
-  recipe: RecipeJson,
-  /// The archetypes, nearest first.
-  chain: Vec<ChainEntryJson>,
-  /// Why the archetype chain stops short: a run would fail with this.
+  recipe: Option<RecipeJson>,
   broken: Option<String>,
-  /// How many work items inherit from this one, directly or through others: what an edit to it changes.
-  used_by: usize,
   /// For a recipe, how the work items that use it stand.
   #[serde(skip_serializing_if = "Option::is_none")]
   recipe_counts: Option<RecipeCounts>,
@@ -328,8 +307,7 @@ struct WorkItemInfoResponse {
   estimated_input_tokens: usize,
 }
 
-/// What a work item is and what it would read, for its editor: each recipe field with where it came from, the work
-/// items an edit to it would change, and its inputs with their sizes.
+/// Show one definition alongside the inputs resolved at this placement.
 pub(super) async fn handle_work_item_info(
   db: &Arc<tokio::sync::Mutex<Db>>,
   object_store: Arc<object::ObjectStore>,
@@ -341,7 +319,7 @@ pub(super) async fn handle_work_item_info(
   if !is_uid(&request.id) {
     return Err("Invalid work item id.".into());
   }
-  let (recipe, chain, used_by, recipe_counts, resolved, sources_changed) = {
+  let (recipe, broken, recipe_counts, resolved, sources_changed) = {
     let db = db.lock().await;
     let work_item = db
       .item
@@ -349,22 +327,27 @@ pub(super) async fn handle_work_item_info(
       .ok()
       .filter(|item| item.owner_id == session.user_id && item.item_type == ItemType::Work)
       .ok_or("Work item was not found.")?;
-    let recipe = effective_recipe(&db, work_item);
-    let chain = recipe
-      .chain
-      .iter()
-      .map(|id| ChainEntryJson { id: id.clone(), title: db.item.get(id).map(work_item_name).unwrap_or_default() })
-      .collect::<Vec<_>>();
-    let used_by = inheritors(&db, &session.user_id, &work_item.id).len();
     let recipe_counts = is_recipe(work_item).then(|| recipe_counts(&db, work_item));
     let access = Access { user_id: &session.user_id, scope: None, granted: None };
-    // A recipe's relative inputs describe the work items that use it, so it reads nothing itself.
-    let references = match is_recipe(work_item) {
-      true => Vec::new(),
-      false => recipe.inputs.as_ref().map(|inputs| inputs.value.clone()).unwrap_or_default(),
-    };
-    let resolved = resolve_references(&db, &access, work_item, &references);
-    (recipe, chain, used_by, recipe_counts, resolved, work_item.work.as_ref().is_some_and(|work| work.sources_changed))
+    let source = definition_item(&db, work_item);
+    let references = source
+      .as_ref()
+      .ok()
+      .filter(|_| !is_recipe(work_item))
+      .and_then(|item| item.work.as_ref()?.inputs.as_deref())
+      .unwrap_or_default();
+    let resolved = resolve_references(&db, &access, work_item, references);
+    let recipe = source.as_ref().ok().map(|item| {
+      let work = item.work.as_ref().unwrap();
+      RecipeJson {
+        title: item_label(item),
+        instruction: work.instruction.clone(),
+        answer: work.answer.clone(),
+        inputs: work.inputs.as_ref().map(|inputs| inputs.iter().map(WorkInput::to_json).collect()),
+        model: work.model.clone(),
+      }
+    });
+    (recipe, source.err(), recipe_counts, resolved, work_item.work.as_ref().is_some_and(|work| work.sources_changed))
   };
   let text = input_text(db, object_store, &session.user_id, &resolved).await;
   let mut sections = text.sections.iter();
@@ -390,100 +373,13 @@ pub(super) async fn handle_work_item_info(
     .collect();
   let response = WorkItemInfoResponse {
     sources_changed,
-    recipe: RecipeJson {
-      instruction: sourced_json(&recipe.instruction),
-      answer: sourced_json(&recipe.answer),
-      inputs: recipe.inputs.as_ref().map(|inputs| SourcedJson {
-        value: inputs.value.iter().map(WorkInput::to_json).collect(),
-        from: inputs.from.clone(),
-      }),
-      model: sourced_json(&recipe.model),
-    },
-    chain,
-    broken: recipe.broken.as_ref().map(|broken| broken.message()),
-    used_by,
+    recipe,
+    broken,
     recipe_counts,
     inputs,
     estimated_input_tokens: text.estimated_tokens,
   };
   Ok(Some(serde_json::to_string(&response)?))
-}
-
-/// Use the same name as on the page when identifying a recipe in the editor.
-fn work_item_name(item: &Item) -> String {
-  let title = item.title.as_deref().unwrap_or("").trim();
-  if !title.is_empty() || item.item_type != ItemType::Work {
-    return item_label(item);
-  }
-  if is_recipe(item) {
-    return "[unnamed]".to_owned();
-  }
-  let instruction = item.work.as_ref().and_then(|work| work.instruction.as_deref()).unwrap_or("").trim();
-  if instruction.is_empty() {
-    return "untitled work item".to_owned();
-  }
-  let first_line = instruction.lines().next().unwrap_or("");
-  const MAX_CHARS: usize = 48;
-  if first_line.chars().count() <= MAX_CHARS && first_line.len() == instruction.len() {
-    return first_line.to_owned();
-  }
-  let start = first_line.chars().take(MAX_CHARS).collect::<String>();
-  // Stop at the last whole word, unless that loses most of it.
-  let cut = match start.rfind(' ') {
-    Some(space) if first_line.chars().count() > MAX_CHARS && space > MAX_CHARS / 2 => &start[..space],
-    _ => &start,
-  };
-  format!("{}…", cut.trim_end())
-}
-
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-struct CheckArchetypeRequest {
-  id: Uid,
-  archetype_id: Uid,
-}
-
-#[derive(Serialize)]
-#[serde(rename_all = "camelCase")]
-struct CheckArchetypeResponse {
-  /// Why the work item can't inherit from it; absent when it can.
-  #[serde(skip_serializing_if = "Option::is_none")]
-  error: Option<String>,
-  /// The archetype's name, when it is a work item.
-  #[serde(skip_serializing_if = "Option::is_none")]
-  name: Option<String>,
-}
-
-/// Whether a work item could inherit from another, as a save of the change would check it. The editor asks first,
-/// because a refused update leaves the client's copy of the item ahead of the server's, with nothing said about why.
-pub(super) async fn handle_check_work_item_archetype(
-  db: &Arc<tokio::sync::Mutex<Db>>,
-  json_data: &str,
-  session_maybe: &Option<Session>,
-) -> InfuResult<Option<String>> {
-  let session = session_maybe.as_ref().ok_or("Session is required to check a recipe.")?;
-  let request: CheckArchetypeRequest = serde_json::from_str(json_data)?;
-  let db = db.lock().await;
-  let work_item = db
-    .item
-    .get(&request.id)
-    .ok()
-    .filter(|item| item.owner_id == session.user_id && item.item_type == ItemType::Work)
-    .ok_or("Work item was not found.")?;
-  let name = db
-    .item
-    .get(&request.archetype_id)
-    .ok()
-    .filter(|item| item.owner_id == session.user_id && item.item_type == ItemType::Work)
-    .map(work_item_name);
-  let mut candidate = work_item.clone();
-  candidate.work.get_or_insert_with(Default::default).archetype_id = Some(request.archetype_id.clone());
-  let error = if !is_uid(&request.archetype_id) {
-    Some("That isn't an item id.".to_owned())
-  } else {
-    validate_archetype(&db, &candidate).err().map(|e| e.message().to_owned())
-  };
-  Ok(Some(serde_json::to_string(&CheckArchetypeResponse { error, name })?))
 }
 
 /// Names work items: by id, or as everything under a container.
@@ -598,13 +494,7 @@ async fn requested_work_items(
     (None, None, Some(recipe_id)) => {
       let recipe =
         own(&recipe_id).filter(|item| is_recipe(item)).ok_or(format!("Recipe '{}' was not found.", recipe_id))?;
-      // A work item in the trash isn't one the user is looking at, as under a container.
-      Ok(picked(
-        instances(&db, recipe)
-          .into_iter()
-          .filter(|item| !crate::ai::search_eligibility::is_in_trash(&db, item))
-          .collect(),
-      ))
+      Ok(picked(instances(&db, recipe)))
     }
     _ => Err("Name the work items with one of 'ids', 'containerId' or 'recipeId'.".into()),
   }
@@ -632,7 +522,7 @@ pub(super) async fn handle_run_work_items(
   {
     let db = db.lock().await;
     for id in &ids {
-      if let Some(hint) = effective_recipe(&db, db.item.get(id)?).repair_hint() {
+      if let Some(hint) = repair_hint(&db, db.item.get(id)?) {
         return Err(format!("Work item '{id}' cannot run. {hint}").into());
       }
     }

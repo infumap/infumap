@@ -94,7 +94,7 @@ pub(super) fn tool_spec(downloads: bool) -> OpenAiToolSpec {
 }
 
 /// Runs a call: the result for the model, or its problems, as JSON, and the pages it made, which the chat may then
-/// fill (see `Grant`). `work_model`, the chat's model, is given to the work items it makes that inherit from nothing.
+/// fill (see `Grant`). `work_model`, the chat's model, is given to new recipes and standalone work.
 #[allow(clippy::too_many_arguments)]
 pub(super) async fn run<'a>(
   db: &Arc<tokio::sync::Mutex<Db>>,

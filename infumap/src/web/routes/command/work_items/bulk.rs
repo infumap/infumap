@@ -22,7 +22,6 @@ use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 use infusdk::item::Item;
-use infusdk::item::work::WorkFields;
 use infusdk::util::infu::InfuResult;
 use infusdk::util::uid::{Uid, is_uid};
 use serde::{Deserialize, Serialize};
@@ -31,21 +30,16 @@ use tokio::sync::MutexGuard;
 use super::super::item_ops::write_item_update;
 use super::super::{
   add_attachment_snapshot_delta_for_parent, build_child_upsert_delta, flush_container_sync_changes, insert_sync_ack,
-  maybe_container_id_for_attachment_parent, merge_container_delta,
+  item_to_api_json_map_with_capabilities, maybe_container_id_for_attachment_parent, merge_container_delta,
 };
 use super::detach::{NO_ANSWER, detach, refusal};
-use super::recipe::{effective_recipe, inheritors};
+use super::recipe::instances;
 use super::{is_recipe, plural};
 use crate::ai::search_eligibility::is_in_trash;
 use crate::storage::db::Db;
 use crate::storage::db::container_sync::ContainerSyncDelta;
 use crate::storage::db::session::Session;
 use infusdk::item::RelationshipToParent;
-
-/// The work items using a recipe, wherever they are, through recipes inheriting from it: what its counts count.
-pub(in crate::web::routes::command) fn instances<'a>(db: &'a Db, recipe: &Item) -> Vec<&'a Item> {
-  inheritors(db, &recipe.owner_id, &recipe.id).into_iter().filter(|item| !is_recipe(item)).collect()
-}
 
 /// The user's recipe `id`, not in the trash.
 fn own_recipe<'a>(db: &'a Db, user_id: &Uid, id: &Uid) -> InfuResult<&'a Item> {
@@ -86,8 +80,11 @@ pub(super) fn add_item_delta(
 /// Sends `id` to the views it's in again, if it's still there: a recipe whose count of work items changed.
 pub(in crate::web::routes::command) fn resend(db: &mut MutexGuard<'_, Db>, user_id: &Uid, id: &Uid) -> InfuResult<()> {
   let mut deltas = HashMap::new();
-  if let Ok(item) = db.item.get(id) {
-    add_item_delta(db, &mut deltas, &item.clone())?;
+  if let Ok(item) = db.item.get(id)
+    && &item.owner_id == user_id
+    && is_recipe(item)
+  {
+    add_item_delta(db, &mut deltas, item)?;
   }
   flush_container_sync_changes(db, user_id, deltas, HashSet::new());
   Ok(())
@@ -126,20 +123,19 @@ pub(in crate::web::routes::command) async fn detach_each(
 ) -> InfuResult<Detaching> {
   let staleness = super::StalenessWatch::before_fields(db, user_id, ids.iter().filter_map(|id| db.item.get(id).ok()));
   let mut done = Detaching { detached: Vec::new(), skipped: Vec::new() };
-  // The recipes whose counts change: each detached work item's archetypes, all the way up, as each counts it.
-  let mut recipes = Vec::new();
+  let mut recipes = HashSet::new();
   for id in ids {
     if db.item.get(&id).is_ok_and(is_recipe) {
       done.skipped.push(Skipped { id, why: A_RECIPE.to_owned() });
       continue;
     }
-    let archetypes = archetypes(db, &id);
+    let recipe = db.item.get(&id).ok().and_then(|item| item.work.as_ref()?.archetype_id.clone());
     let result = detach(db, user_id, &id).await?;
     match result.get("refused").and_then(|why| why.as_str()) {
       Some(why) => done.skipped.push(Skipped { id, why: why.to_owned() }),
       None => {
         done.detached.push(id);
-        recipes.extend(archetypes.into_iter().filter(|recipe| !recipes.contains(recipe)).collect::<Vec<_>>());
+        recipes.extend(recipe);
       }
     }
   }
@@ -148,17 +144,6 @@ pub(in crate::web::routes::command) async fn detach_each(
   }
   staleness.send_changes(db);
   Ok(done)
-}
-
-/// The archetype of work item `id`, its archetype, and so on, as far as they exist, without repeats.
-fn archetypes(db: &Db, id: &Uid) -> Vec<Uid> {
-  let mut found: Vec<Uid> = Vec::new();
-  let mut next = db.item.get(id).ok().and_then(|item| item.work.as_ref()?.archetype_id.clone());
-  while let Some(archetype) = next.filter(|archetype| !found.contains(archetype)) {
-    next = db.item.get(&archetype).ok().and_then(|item| item.work.as_ref()?.archetype_id.clone());
-    found.push(archetype);
-  }
-  found
 }
 
 /// "3 had no answer to keep; 1 was queued or running.", for those a bulk detach left, or nothing.
@@ -247,13 +232,12 @@ pub(in crate::web::routes::command) async fn handle_detach_work_items(
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct DetachRecipeRequest {
-  recipe_id: Uid,
+  recipe_id: Option<Uid>,
+  item_id: Option<Uid>,
 }
 
-/// Gives each work item inheriting from a recipe directly (instances, and recipes made from it) what it takes from the
-/// recipe, through the recipe's own archetypes, and stops it inheriting: as the work item dialog's "Detach recipe"
-/// does for one. Each then asks the same as before, so a run that was up to date stays so. Afterwards the recipe is
-/// used by nothing, and can be trashed or changed without changing them.
+/// Copy the current definition under the same lock as the write. An editor may
+/// have been open since before the last shared edit. A bulk copy includes trash.
 pub(in crate::web::routes::command) async fn handle_detach_recipe(
   db: &Arc<tokio::sync::Mutex<Db>>,
   json_data: &str,
@@ -262,20 +246,34 @@ pub(in crate::web::routes::command) async fn handle_detach_recipe(
   let session = session_maybe.as_ref().ok_or("Session is required to detach a recipe.")?;
   let request: DetachRecipeRequest = serde_json::from_str(json_data)?;
   let mut db = db.lock().await;
-  let recipe = own_recipe(&db, &session.user_id, &request.recipe_id)?.clone();
-  let given = effective_recipe(&db, &recipe);
-  let changed = db
-    .item
-    .user_items(&session.user_id)
-    .filter(|item| item.work.as_ref().is_some_and(|work| work.archetype_id.as_ref() == Some(&recipe.id)))
+  let (recipe_id, targets) = match (&request.item_id, &request.recipe_id) {
+    (Some(id), None) => {
+      let item =
+        db.item.get(id).ok().filter(|item| item.owner_id == session.user_id).ok_or("Work item was not found.")?;
+      let recipe_id =
+        item.work.as_ref().and_then(|work| work.archetype_id.clone()).ok_or("Expected a recipe instance.")?;
+      (recipe_id, vec![item])
+    }
+    (None, Some(id)) => {
+      let items = db
+        .item
+        .user_items(&session.user_id)
+        .filter(|item| item.work.as_ref().and_then(|work| work.archetype_id.as_ref()) == Some(id))
+        .collect();
+      (id.clone(), items)
+    }
+    _ => return Err("Specify one itemId or a recipeId for all its instances.".into()),
+  };
+  let given = own_recipe(&db, &session.user_id, &recipe_id)?.work.as_ref().unwrap();
+  let changed = targets
+    .into_iter()
     .map(|item| {
       let mut new = item.clone();
-      let work = new.work.get_or_insert_with(WorkFields::default);
-      work.instruction =
-        work.instruction.take().or_else(|| given.instruction.as_ref().map(|field| field.value.clone()));
-      work.answer = work.answer.take().or_else(|| given.answer.as_ref().map(|field| field.value.clone()));
-      work.inputs = work.inputs.take().or_else(|| given.inputs.as_ref().map(|field| field.value.clone()));
-      work.model = work.model.take().or_else(|| given.model.as_ref().map(|field| field.value.clone()));
+      let work = new.work.as_mut().unwrap();
+      work.instruction = given.instruction.clone();
+      work.answer = given.answer.clone();
+      work.inputs = given.inputs.clone();
+      work.model = given.model.clone();
       work.archetype_id = None;
       new
     })
@@ -287,14 +285,20 @@ pub(in crate::web::routes::command) async fn handle_detach_recipe(
     let old = db.item.get(&item.id)?.clone();
     follow_ups.push(write_item_update(&mut db, &old, &item, &mut deltas).await?);
   }
-  add_item_delta(&db, &mut deltas, &recipe)?;
+  let mut json = serde_json::Map::new();
+  json.insert("count".to_owned(), count.into());
+  if let Some(id) = request.item_id {
+    json.insert(
+      "item".into(),
+      serde_json::Value::Object(item_to_api_json_map_with_capabilities(&db, db.item.get(&id)?)?),
+    );
+  }
   let sync_ack = flush_container_sync_changes(&mut db, &session.user_id, deltas, HashSet::new());
+  resend(&mut db, &session.user_id, &recipe_id)?;
   drop(db);
   for follow_up in follow_ups {
     follow_up.queue();
   }
-  let mut json = serde_json::Map::new();
-  json.insert("count".to_owned(), count.into());
   insert_sync_ack(&mut json, sync_ack)?;
   Ok(Some(serde_json::to_string(&json)?))
 }

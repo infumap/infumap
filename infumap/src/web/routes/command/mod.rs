@@ -299,9 +299,6 @@ pub async fn serve_command_route(
     "remap-column-inputs" => Err("Reload Infumap. Saved column selectors require manual repair.".into()),
     "apply-recipe" => work_items::handle_apply_recipe(db, &request.json_data, &session_maybe).await,
     "fill-like" => work_items::handle_fill_like(db, &request.json_data, &session_maybe).await,
-    "check-work-item-archetype" => {
-      work_items::handle_check_work_item_archetype(db, &request.json_data, &session_maybe).await
-    }
     "run-work-items" => match work_items::runner() {
       Ok(runner) => work_items::handle_run_work_items(db, &runner, &request.json_data, &session_maybe).await,
       Err(e) => Err(e),
@@ -827,7 +824,7 @@ fn virtual_search_status_item_to_api_json_map(item: &Item) -> InfuResult<serde_j
 /// - `workStale`: whether its answer is out of date, worked out on each send from the items it depends on, so it can't
 ///   go out of step with them.
 /// - `workRecipeInstances`: the count of work items shown in the recipe toolbar. Sent again when an apply,
-///   fill or bulk detach changes it; other changes (an instance trashed, or detached alone) show when it's next sent.
+///   fill or detach changes it. Other changes, such as trashing an instance, show when it's next sent.
 /// - `answer`: its answer item, which the client draws in its place. It goes wherever the work item goes (get-items,
 ///   container snapshots and deltas, attachments), so a page of work items is drawn with one request, not one more for
 ///   each work item's only child. What's inside a composite or table answer loads as any container's children do,

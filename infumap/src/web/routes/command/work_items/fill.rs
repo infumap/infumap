@@ -34,7 +34,7 @@ use super::super::{
   add_attachment_snapshot_delta_for_parent, flush_container_sync_changes, maybe_container_id_for_attachment_parent,
   merge_container_delta,
 };
-use super::{is_recipe, runner, validate_archetype};
+use super::{is_recipe, runner};
 use crate::ai::search_eligibility::is_in_trash;
 use crate::storage::db::Db;
 use crate::storage::db::session::Session;
@@ -322,9 +322,7 @@ fn fill_target<'a>(db: &'a Db, source: &Item, requested: Option<&str>) -> InfuRe
   Ok(Target::Container(container, field))
 }
 
-/// The work item to fill like, what its copies are, and where they go. A copy is the source's own definition: the same
-/// recipe, if it uses one, and everything it sets itself, overrides included, without its run or answer. The source is
-/// never made an archetype, so it stays a work item like the others.
+/// Copies share the recipe or copy the standalone settings. They start unrun.
 fn resolve_fill<'a>(
   db: &'a Db,
   user_id: &Uid,
@@ -456,11 +454,6 @@ pub(in crate::web::routes::command) async fn fill_like<'a>(
 }
 
 async fn write(db: &mut MutexGuard<'_, Db>, user_id: &Uid, plan: Plan) -> InfuResult<Made> {
-  // Every new work item has the same definition and nothing inheriting from it, so checking one checks them all.
-  if let Some(first) = plan.items.first() {
-    validate_archetype(db, first)?;
-  }
-
   let staleness = super::StalenessWatch::before_fields(db, user_id, &plan.items);
   for item in &plan.items {
     db.item.add(item.clone()).await?;

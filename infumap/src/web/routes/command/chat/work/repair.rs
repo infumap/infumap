@@ -35,7 +35,7 @@ use crate::storage::db::Db;
 use crate::web::routes::command::flush_container_sync_changes;
 use crate::web::routes::command::item_ops::{UpdateFollowUp, write_item_update};
 use crate::web::routes::command::work_items::{
-  StalenessWatch, effective_recipe, inheritors, is_recipe, readable_recipe, resend, validate_inputs,
+  StalenessWatch, instances, is_recipe, readable_recipe, resend, validate_inputs,
 };
 
 pub(super) struct Edit {
@@ -118,20 +118,9 @@ pub(super) fn edit(
   if !changes_instruction && !changes_inputs {
     return Err("This recipe already has those settings.".to_owned());
   }
-  // A descendant may override either field, including on an intermediate recipe. Check the
-  // source of each changed field before counting the edit or validating it at that placement.
   let mut affected = 0;
   let mut placements = Vec::new();
-  for item in inheritors(db, &old.owner_id, &old.id) {
-    let recipe = effective_recipe(db, item);
-    let follows = |source: Option<&Uid>| {
-      source != Some(&item.id) && recipe.chain.iter().take_while(|id| *id != &old.id).all(|id| Some(id) != source)
-    };
-    let inherits_inputs = changes_inputs && follows(recipe.inputs.as_ref().map(|field| &field.from));
-    let inherits_instruction = changes_instruction && follows(recipe.instruction.as_ref().map(|field| &field.from));
-    if !inherits_inputs && !inherits_instruction {
-      continue;
-    }
+  for item in instances(db, old) {
     if !grant.writable(db, item) || ancestry(db, item).iter().any(|ancestor| ancestor.id == user.queries_page_id) {
       return Err("This edit would change work items outside this chat's write access.".to_owned());
     }
@@ -141,19 +130,16 @@ pub(super) fn edit(
         "A work item using this recipe is queued or running. Wait for it to finish before editing.".to_owned(),
       );
     }
-    if is_recipe(item) {
-      continue;
-    }
-    if inherits_inputs {
+    if changes_inputs {
       placements.push(item);
-    } else if inherits_instruction {
+    } else {
       // Editing the prompt must not let a chat repurpose an input it cannot itself read.
       super::run_inputs(db, &grant.access(), item)?;
     }
     affected += 1;
   }
-  let inputs = readable_recipe(db, &grant.access(), &new)?.inputs;
-  validate_inputs(db, &grant.access(), &new, &placements, inputs.as_ref().map_or(&[], |inputs| &inputs.value[..]))?;
+  let inputs = &readable_recipe(db, &grant.access(), &new)?.inputs;
+  validate_inputs(db, &grant.access(), &new, &placements, inputs.as_deref().unwrap_or_default())?;
   new.last_modified_date = unix_now_secs_i64().map_err(|e| e.message().to_owned())?;
   Ok(Edit { old: old.clone(), new, affected })
 }
@@ -183,7 +169,7 @@ pub(super) fn remove(db: &Db, grant: &Grant, created: &HashSet<Uid>, ids: &[Uid]
     }
   }
   for recipe in items.iter().filter(|item| is_recipe(item)) {
-    if inheritors(db, &recipe.owner_id, &recipe.id).iter().any(|item| !seen.contains(&item.id)) {
+    if instances(db, recipe).iter().any(|item| !seen.contains(&item.id)) {
       return Err(format!("{} still has work items using it. Remove or detach those first.", item_link(recipe)));
     }
   }
@@ -207,7 +193,8 @@ pub(super) async fn write_removal(
   grant: &Grant<'_>,
   plan: UpdatePlan,
 ) -> InfuResult<update::Done> {
-  let recipes = plan.items.iter().flat_map(|(old, _)| effective_recipe(db, old).chain).collect::<HashSet<_>>();
+  let recipes =
+    plan.items.iter().filter_map(|(old, _)| old.work.as_ref()?.archetype_id.clone()).collect::<HashSet<_>>();
   let done = update::write_plan(db, grant, plan).await?;
   let user_id = grant.user_id.to_owned();
   for recipe in recipes {

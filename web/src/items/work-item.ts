@@ -17,9 +17,8 @@
 */
 
 /**
- * A work item: a stored, re-runnable model request with one answer, an item it holds as its only child. Its recipe
- * fields are its
- * own only: an unset one is inherited from its archetype, which only the server reads (the `work-item-info` command).
+ * A work item holds its answer as its only child. It stores either a direct recipe reference
+ * or its own settings. The server resolves shared settings for the editor.
  * The run fields (`workRun`) are written only by the server, and never sent back.
  */
 
@@ -109,10 +108,10 @@ export interface WorkMeasurable extends ItemTypeMixin, PositionalMixin, XSizable
    * server whenever it sends the item, like capabilities, and never sent back.
    */
   workStale: boolean,
-  /** Unrun, an inheriting work item shows what its archetype would do. */
+  /** The shared recipe ID, when this is an instance. */
   archetypeId: Uid | null,
   /**
-   * A recipe: what other work items inherit from. It never runs and has no answer. Only a recipe can be an archetype.
+   * A shared recipe never runs and has no answer.
    */
   workRecipe: boolean,
   /**
@@ -187,27 +186,15 @@ export function recipeDisplayName(recipe: WorkMeasurable): string {
 export function workItemText(work: WorkMeasurable): { text: string, dimmed: boolean } {
   if (work.workRecipe) { return { text: recipeDisplayName(work), dimmed: false }; }
   if (work.workRun?.status == "irrelevant") { return { text: "Not relevant", dimmed: true }; }
-  return { text: work.instruction?.trim() || work.title.trim() || inheritedDescription(work) || "Work item", dimmed: true };
+  return { text: work.instruction?.trim() || work.title.trim() || recipeDescription(work) || "Work item", dimmed: true };
 }
 
-/**
- * What an inheriting work item would do, read up its archetypes as far as they are loaded here: the nearest
- * instruction, else the nearest name. A filled column of unrun work items then says what each will ask, not just
- * "Work item". The server's reading (`work-item-info`) is the authority; this is only for display, and an archetype
- * on a page that isn't loaded is simply not found.
- */
-function inheritedDescription(work: WorkMeasurable): string | null {
-  let name: string | null = null;
-  let id = work.archetypeId;
-  for (let depth = 0; id != null && depth < 8; depth++) {
-    const archetype = itemState.get(id);
-    if (archetype == null || !isWork(archetype)) { break; }
-    const w = asWorkItem(archetype);
-    if (w.instruction?.trim()) { return w.instruction.trim(); }
-    name = name ?? (w.title.trim() || null);
-    id = w.archetypeId;
-  }
-  return name;
+// A recipe on another page may not be loaded. The editor reads it from the server.
+function recipeDescription(work: WorkMeasurable): string | null {
+  const source = work.archetypeId && itemState.get(work.archetypeId);
+  if (!source || !isWork(source)) { return null; }
+  const recipe = asWorkItem(source);
+  return recipe.workRecipe ? recipe.instruction?.trim() || recipe.title.trim() || null : null;
 }
 
 /** "used by 3 work items", or "used by none". */
@@ -349,10 +336,7 @@ export const WorkFns = {
     });
   },
 
-  /**
-   * Every recipe field the item sets, since an update replaces the item whole: one left out goes back to being
-   * inherited. The run fields are the server's, and left out.
-   */
+  /** Run state belongs to the server. Instances send only their recipe reference. */
   toObject: (w: WorkItem): object => {
     const result: any = {
       itemType: w.itemType,
@@ -374,7 +358,7 @@ export const WorkFns = {
       spatialWidthGr: w.spatialWidthGr,
       spatialHeightGr: w.spatialHeightGr,
     };
-    if (w.archetypeId != null) { result.archetypeId = w.archetypeId; }
+    if (w.archetypeId != null) { return { ...result, archetypeId: w.archetypeId }; }
     if (w.instruction != null) { result.instruction = w.instruction; }
     if (w.workAnswer != null) { result.workAnswer = w.workAnswer; }
     if (w.workInputs != null) { result.workInputs = w.workInputs; }
@@ -543,19 +527,13 @@ export const WorkFns = {
   },
 
   getFingerprint: (work: WorkItem): string => {
-    // The text shown, rather than the archetype id: an edit to the archetype's instruction changes what's shown here.
+    // The text shown, rather than the recipe ID: an edit to the recipe's instruction changes what's shown here.
     return JSON.stringify([work.title, workItemText(work).text, work.workRun, work.workStale, work.workRecipe, work.workRecipeInstances]);
   },
 };
 
 
-/**
- * Makes `copy`, a copy of the work item `source`, what a copy of a work item is: an unrun work item defined as the
- * source is, as the server's "fill like this one" defines its copies. Only a recipe can be inherited from, so the
- * source never becomes an archetype here: a copy of a work item using a recipe uses the same recipe, with what the
- * source overrides; a copy of a standalone work item has its fields; a copy of a recipe is a recipe. The title is
- * cleared: it names a recipe, and two with one name can't be told apart where they're picked.
- */
+/** A copy starts unrun and keeps the same shared recipe or standalone definition. */
 export function makeWorkItemCopy(copy: WorkItem): void {
   copy.workRun = null;
   copy.workStale = false;

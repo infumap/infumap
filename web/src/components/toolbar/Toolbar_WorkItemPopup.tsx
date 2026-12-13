@@ -4,8 +4,8 @@ import { Component, For, JSX, Show, createMemo, createResource, createSignal, on
 import { useStore } from "../../store/StoreProvider";
 import { asWorkItem, WorkAnswer, WorkAnswerType, WorkItem, workItemIsPending, workItemStatusLabel, WorkModel, workRecipeUseLabel } from "../../items/work-item";
 import {
-  applyRecipe, detachAllOfRecipe, isTabularContainer, runRecipeInstances, runStaleWorkItems, runWorkItem, stopWorkItem,
-  workItemRunStaleLabel,
+  applyRecipe, detachAllOfRecipe, detachWorkItemResult, isTabularContainer, runRecipeInstances, runStaleWorkItems,
+  runWorkItem, stopWorkItem, workItemCanDetachResult, workItemRunStaleLabel,
 } from "../../items/work-actions";
 import { RelationshipToParent } from "../../layout/relationship-to-parent";
 import { asContainerItem, isContainer } from "../../items/base/container-item";
@@ -20,6 +20,7 @@ import { requestArrange } from "../../layout/arrange";
 import { ApplyRecipeTarget, server, serverOrRemote, WorkItemInfo } from "../../server";
 import { isUid, Uid } from "../../util/uid";
 import { Z_INDEX_GLOBAL_TOOLBAR_OVERLAY } from "../../constants";
+import { openWorkItemEditor } from "./workItemPopupSize";
 import { getToolbarFocusItem } from "./toolbarFocus";
 import { toolbarDialogContentRef } from "./toolbarDialog";
 import { TOOLBAR_POPUP_CLASS } from "./toolbarPopupStyle";
@@ -32,8 +33,6 @@ import {
 
 /** Room kept below the dialog: it scrolls rather than run off the bottom of the window. */
 const BOTTOM_MARGIN_PX = 16;
-
-type RecipeField = "instruction" | "answer" | "inputs" | "model";
 
 type InputReference =
   { field: string, children?: Uid } | { attached: true } | { parent: true } | { cell: string } | { item: Uid } | { children: Uid } | { column: Uid, index: number } |
@@ -55,7 +54,6 @@ function formatTokens(tokens: number): string {
 /** A box to find an item by its title, or take a pasted id. */
 const ItemPicker: Component<{
   placeholder: string,
-  itemType?: string,
   autofocus?: boolean,
   onPick: (id: Uid, title: string | null, itemType: string | null) => void,
   onCancel?: () => void,
@@ -63,7 +61,6 @@ const ItemPicker: Component<{
   let input: HTMLInputElement | undefined;
   const search = createItemCandidateSearch({
     anchor: () => input,
-    itemType: props.itemType,
     onPick: candidate => { input!.value = ""; props.onPick(candidate.id, candidate.title, candidate.itemType); },
   });
   const keyDown = (ev: KeyboardEvent) => {
@@ -96,34 +93,7 @@ const ItemPicker: Component<{
   );
 };
 
-/** A field's label, and where its value comes from: this work item (with a way back to the inherited one) or an archetype. */
-const FieldHeading: Component<{
-  label: string,
-  own: boolean,
-  inheritedFrom: string | null,
-  canRevert: boolean,
-  onOverride: () => void,
-  onRevert: () => void,
-}> = (props) => (
-  <div class="mb-[4px] flex items-baseline gap-2">
-    <div class={DIALOG_LABEL_CLASS}>{props.label}</div>
-    <Show when={!props.own && props.inheritedFrom != null}>
-      <div class={`truncate ${DIALOG_NOTE_CLASS}`}>from {props.inheritedFrom}</div>
-      <button type="button" class={`ml-auto shrink-0 ${DIALOG_LINK_CLASS}`} onClick={props.onOverride}>Override</button>
-    </Show>
-    <Show when={props.own && props.canRevert}>
-      <button type="button" class={`ml-auto shrink-0 ${DIALOG_LINK_CLASS}`} onClick={props.onRevert}>Revert to inherited</button>
-    </Show>
-  </div>
-);
-
-
-/**
- * Edits the focused work item's recipe. A field it doesn't set is inherited from its archetype and shown read-only,
- * with where it comes from; Override copies it here to change it, and Revert clears it so it's inherited again. What
- * an archetype gives, and what the inputs resolve to, come from the server (`work-item-info`), read again after each
- * change is saved.
- */
+/** Standalone work and recipes edit their definition. Instances show the shared definition and local inputs. */
 export const Toolbar_WorkItemPopup: Component = () => {
   const store = useStore();
 
@@ -137,8 +107,6 @@ export const Toolbar_WorkItemPopup: Component = () => {
     ({ id }) => server.workItemInfo(id));
   const current = (): WorkItemInfo | undefined => info.latest;
   const [saveError, setSaveError] = createSignal<string | null>(null);
-  const [archetypeError, setArchetypeError] = createSignal<string | null>(null);
-  const [changingArchetype, setChangingArchetype] = createSignal(false);
   const [addingKind, setAddingKind] = createSignal<TargetKind | "field" | null>(null);
   const [inputFieldDraft, setInputFieldDraft] = createSignal("");
   const [fieldContainer, setFieldContainer] = createSignal<Uid | null>(null);
@@ -167,33 +135,8 @@ export const Toolbar_WorkItemPopup: Component = () => {
     void save(reason);
   };
 
-  const ownValue = (field: RecipeField): unknown => {
-    const item = workItem();
-    return field == "instruction" ? item.instruction
-      : field == "answer" ? item.workAnswer
-        : field == "inputs" ? item.workInputs
-          : item.workModel;
-  };
-  const setOwnValue = (item: WorkItem, field: RecipeField, value: any) => {
-    if (field == "instruction") { item.instruction = value; }
-    else if (field == "answer") { item.workAnswer = value; }
-    else if (field == "inputs") { item.workInputs = value; }
-    else { item.workModel = value; }
-  };
-  const nameOf = (id: Uid): string => current()?.chain.find(entry => entry.id == id)?.title ?? "a recipe";
-  /** Where an inherited value comes from, when the field isn't set here and an archetype sets it. */
-  const inheritedFrom = (field: RecipeField): string | null => {
-    if (ownValue(field) != null) { return null; }
-    const sourced = current()?.recipe[field];
-    if (sourced == null || sourced.from == workItem().id) { return null; }
-    return nameOf(sourced.from);
-  };
-  const inheritedValue = (field: RecipeField): any => inheritedFrom(field) == null ? null : current()!.recipe[field]!.value;
-  const heading = (field: RecipeField, label: string): JSX.Element =>
-    <FieldHeading label={label} own={ownValue(field) != null} inheritedFrom={inheritedFrom(field)}
-      canRevert={workItem().archetypeId != null}
-      onOverride={() => change("work-item-override", item => setOwnValue(item, field, structuredClone(current()!.recipe[field]!.value)))}
-      onRevert={() => change("work-item-revert", item => setOwnValue(item, field, null))} />;
+  const isInstance = () => workItem().archetypeId != null;
+  const heading = (label: string) => <div class={`mb-[4px] ${DIALOG_LABEL_CLASS}`}>{label}</div>;
 
   // Run -----------------------------------------------------------------------------------------------------------
 
@@ -202,16 +145,17 @@ export const Toolbar_WorkItemPopup: Component = () => {
   const error = () => workItem().workRun?.status == "failed" ? workItem().workRun?.error ?? null : null;
   const runStaleLabel = () => workItem().workStale && !pending() ? workItemRunStaleLabel(workItem()) : null;
   const needsRepair = () => references().some(input => "column" in input || "cell" in input) || answerConflict();
+  const cannotRun = () => needsRepair() || (isInstance() && current()?.recipe == null);
   const runSection = () =>
     <div class="px-3 py-2">
       <div class="flex items-center gap-2">
         <div class="min-w-0 grow text-[13px] text-neutral-800">{needsRepair() ? "Needs repair" : workItemStatusLabel(workItem())}</div>
         <Show when={runStaleLabel()}>{label =>
-          <button type="button" class={dialogButtonClass()} title={label()} disabled={needsRepair()}
+          <button type="button" class={dialogButtonClass()} title={label()} disabled={cannotRun()}
             onClick={() => void runStaleWorkItems(store, workItem())}>Run all out of date</button>
         }</Show>
         <Show when={pending()} fallback={
-          <button type="button" class={dialogButtonClass()} disabled={needsRepair()} onClick={() => void runWorkItem(store, workItem())}>Run</button>
+          <button type="button" class={dialogButtonClass()} disabled={cannotRun()} onClick={() => void runWorkItem(store, workItem())}>Run</button>
         }>
           <button type="button" class={dialogButtonClass()} onClick={() => void stopWorkItem(store, workItem())}>Stop</button>
         </Show>
@@ -244,7 +188,7 @@ export const Toolbar_WorkItemPopup: Component = () => {
   };
 
   /** Only a work item without an answer, and not running, can become a recipe, which never has one. */
-  const canBecomeRecipe = () => workItem().computed_answerId == null && !pending();
+  const canBecomeRecipe = () => !isInstance() && workItem().computed_answerId == null && !pending();
 
   // Recipe --------------------------------------------------------------------------------------------------------
 
@@ -255,15 +199,15 @@ export const Toolbar_WorkItemPopup: Component = () => {
       <div class="text-[13px] text-neutral-800">{recipeCountsLabel()}</div>
       <div class="mt-[6px] flex flex-wrap items-center gap-2">
         <Show when={(counts()?.unrun ?? 0) > 0}>
-          <button type="button" class={dialogButtonClass()} disabled={needsRepair()}
+          <button type="button" class={dialogButtonClass()} disabled={cannotRun()}
             onClick={() => { void runRecipeInstances(store, workItem().id, "unrun").then(refreshSoon); }}>Run {counts()!.unrun} not run</button>
         </Show>
         <Show when={(counts()?.stale ?? 0) > 0}>
-          <button type="button" class={dialogButtonClass()} disabled={needsRepair()}
+          <button type="button" class={dialogButtonClass()} disabled={cannotRun()}
             onClick={() => { void runRecipeInstances(store, workItem().id, "stale").then(refreshSoon); }}>Run {counts()!.stale} out of date</button>
         </Show>
         <Show when={(counts()?.failed ?? 0) > 0}>
-          <button type="button" class={dialogButtonClass()} disabled={needsRepair()}
+          <button type="button" class={dialogButtonClass()} disabled={cannotRun()}
             onClick={() => { void runRecipeInstances(store, workItem().id, "failed").then(refreshSoon); }}>Run {counts()!.failed} failed</button>
         </Show>
         <Show when={(counts()?.answered ?? 0) > 0}>
@@ -411,66 +355,64 @@ export const Toolbar_WorkItemPopup: Component = () => {
         onChange={ev => change("work-item-title", item => { item.title = ev.currentTarget.value.trim(); })} />
     </div>;
 
-  // Archetype -----------------------------------------------------------------------------------------------------
-
-  const setArchetype = async (id: Uid) => {
-    setArchetypeError(null);
-    const item = asWorkItem(getToolbarFocusItem(store));
+  const [makingIndependent, setMakingIndependent] = createSignal(false);
+  const makeIndependent = async () => {
+    if (makingIndependent() || !isInstance()) { return; }
+    setMakingIndependent(true);
     try {
-      const check = await server.checkWorkItemArchetype(item.id, id);
-      if (check.error != null) { setArchetypeError(check.error); return; }
-    } catch (e) {
-      setArchetypeError("Could not check that work item.");
-      return;
+      const { item } = await server.makeWorkIndependent(workItem().id);
+      itemState.upsertItemFromServerObject(item, null);
+      setSaveError(null);
+      setRevision(revision() + 1);
+      setInfoRevision(infoRevision() + 1);
+      store.touchToolbar();
+      requestArrange(store, "work-item-independent");
+    } catch {
+      setSaveError("Could not make this work item independent. Check that the recipe is still available.");
+    } finally {
+      setMakingIndependent(false);
     }
-    setChangingArchetype(false);
-    change("work-item-archetype", item => { item.archetypeId = id; });
   };
 
-  /** Copies the effective recipe here and stops inheriting. */
-  const detach = () => {
-    const recipe = current()?.recipe;
-    if (recipe == null) { return; }
-    change("work-item-detach", item => {
-      item.instruction = item.instruction ?? recipe.instruction?.value ?? null;
-      item.workAnswer = item.workAnswer ?? (recipe.answer == null ? null : structuredClone(recipe.answer.value));
-      item.workInputs = item.workInputs ?? (recipe.inputs == null ? null : structuredClone(recipe.inputs.value));
-      item.workModel = item.workModel ?? (recipe.model == null ? null : structuredClone(recipe.model.value));
-      item.archetypeId = null;
-    });
+  const editRecipe = async () => {
+    const id = workItem().archetypeId;
+    if (!id) { return; }
+    store.overlay.toolbarPopupInfoMaybe.set(null);
+    if (await navigateToContainingPageOfItemAndFocus(store, id) && getToolbarFocusItem(store).id == id) {
+      openWorkItemEditor(store);
+    }
   };
 
-  const archetypeSection = () =>
-    <div class={SECTION_CLASS}>
-      <div class={`mb-[4px] ${DIALOG_LABEL_CLASS}`}>{workItem().workRecipe ? "Inherits from" : "Recipe"}</div>
-      <Show when={workItem().archetypeId != null && !changingArchetype()} fallback={
-        <div class="flex items-center gap-2">
-          <div class="min-w-0 grow">
-            <ItemPicker placeholder="A recipe: find it by name, or paste its id" itemType="work"
-              autofocus={changingArchetype()} onPick={id => void setArchetype(id)}
-              onCancel={workItem().archetypeId == null ? undefined : () => { setChangingArchetype(false); setArchetypeError(null); }} />
-          </div>
-          <Show when={changingArchetype()}>
-            <button type="button" class={dialogButtonClass()} onClick={() => { setChangingArchetype(false); setArchetypeError(null); }}>Cancel</button>
-          </Show>
-        </div>
-      }>
-        <div class="flex items-baseline gap-2">
-          <div class="min-w-0 grow truncate text-[13px] text-neutral-800"
-            title={current()?.chain.map(entry => entry.title).join(", then ")}>
-            {current()?.chain.map(entry => entry.title).join(" ← ") || "…"}
-          </div>
-          <button type="button" class={`shrink-0 ${DIALOG_LINK_CLASS}`} title="Go to the recipe"
-            onClick={() => { const id = workItem().archetypeId; store.overlay.toolbarPopupInfoMaybe.set(null); if (id != null) { void navigateToContainingPageOfItemAndFocus(store, id); } }}>Show</button>
-          <button type="button" class={`shrink-0 ${DIALOG_LINK_CLASS}`} onClick={() => setChangingArchetype(true)}>Change</button>
-          <button type="button" class={`shrink-0 ${DIALOG_LINK_CLASS}`} disabled={current() == null}
-            title="Copy the inherited settings here. Future changes to the recipe will no longer apply." onClick={detach}>Make independent</button>
-        </div>
-      </Show>
-      <Show when={archetypeError() ?? current()?.broken}>{message =>
-        <div class="mt-[4px] text-[11px] leading-[16px] text-red-700">{message()}</div>
-      }</Show>
-    </div>;
+  const instanceSection = () =>
+    <Show when={isInstance()}>
+      <div class={SECTION_CLASS}>
+        {heading("Recipe")}
+        <Show when={current()?.broken}>{message =>
+          <div role="alert" class="text-[13px] text-red-700">{message()}</div>
+        }</Show>
+        <Show when={info.loading && !current()}><div class={DIALOG_NOTE_CLASS}>Loading recipe…</div></Show>
+        <Show when={current()?.recipe}>{recipe =>
+          <>
+            <div class="truncate text-[13px] text-neutral-800" title={recipe().title}>{recipe().title}</div>
+            <div class="mt-1 flex flex-wrap gap-3">
+              <button type="button" class={DIALOG_LINK_CLASS} title="Change the shared settings for every instance" onClick={() => void editRecipe()}>Edit recipe</button>
+              <button type="button" class={DIALOG_LINK_CLASS}
+                title="Copy the settings here and stop following changes to the recipe."
+                disabled={makingIndependent()} onClick={() => void makeIndependent()}>Make independent</button>
+            </div>
+          </>
+        }</Show>
+        <Show when={workItemCanDetachResult(workItem())}>
+          <button type="button" class={`mt-1 ${DIALOG_LINK_CLASS}`}
+            title="Keep the editable answer. This work item can no longer run."
+            onClick={() => {
+              const work = workItem();
+              store.overlay.toolbarPopupInfoMaybe.set(null);
+              void detachWorkItemResult(store, work);
+            }}>Replace with answer</button>
+        </Show>
+      </div>
+    </Show>;
 
   // Instruction ---------------------------------------------------------------------------------------------------
 
@@ -487,9 +429,9 @@ export const Toolbar_WorkItemPopup: Component = () => {
 
   const instructionSection = () =>
     <div class={SECTION_CLASS}>
-      {heading("instruction", "Instruction")}
-      <Show when={inheritedFrom("instruction") == null} fallback={
-        <div class={`whitespace-pre-wrap max-h-[120px] overflow-y-auto ${READ_ONLY_CLASS}`}>{inheritedValue("instruction")}</div>
+      {heading("Instruction")}
+      <Show when={!isInstance()} fallback={
+        <div class={`whitespace-pre-wrap max-h-[120px] overflow-y-auto ${READ_ONLY_CLASS}`}>{current()?.recipe?.instruction ?? "No instruction"}</div>
       }>
         <textarea ref={instructionArea} rows={4}
           class={`w-full h-auto py-[4px] resize-y leading-[18px] ${DIALOG_INPUT_CLASS}`}
@@ -513,9 +455,8 @@ export const Toolbar_WorkItemPopup: Component = () => {
     ["table", "Table", "Rows, with a cell per column"],
     ["rating", "Rating", "A whole number from 0 to 5: say in the instruction what the scale means"],
   ];
-  // Unset all the way up, a work item answers with a note.
   const answer = (): WorkAnswer =>
-    (ownValue("answer") as WorkAnswer | null) ?? inheritedValue("answer") ?? { type: "note" };
+    (isInstance() ? current()?.recipe?.answer : workItem().workAnswer) ?? { type: "note" };
   const setAnswer = (next: WorkAnswer) => change("work-item-answer", item => { item.workAnswer = next; });
   const setAnswerType = (type: WorkAnswerType) => {
     const { columns, ...rest } = answer();
@@ -555,11 +496,11 @@ export const Toolbar_WorkItemPopup: Component = () => {
   };
   const answerSection = () =>
     <div class={SECTION_CLASS}>
-      {heading("answer", "Answer")}
+      {heading("Answer")}
       <Show when={answerConflict()}>
         <div class="text-[12px] text-red-700">Repair the table answer. Give each field a distinct name, ignoring ASCII case.</div>
       </Show>
-      <Show when={inheritedFrom("answer") == null} fallback={<div class={READ_ONLY_CLASS}>{answerLabel(answer())}</div>}>
+      <Show when={!isInstance()} fallback={<div class={READ_ONLY_CLASS}>{answerLabel(answer())}</div>}>
         <div class="flex flex-wrap items-center gap-2">
           <For each={ANSWER_TYPES}>{([type, label, title]) =>
             <button type="button" class={dialogButtonClass(answer().type == type)} title={title}
@@ -590,10 +531,9 @@ export const Toolbar_WorkItemPopup: Component = () => {
   // Inputs --------------------------------------------------------------------------------------------------------
 
   const references = (): Array<InputReference> =>
-    ((ownValue("inputs") as Array<object> | null) ?? inheritedValue("inputs") ?? []) as Array<InputReference>;
-  const inputsEditable = () => inheritedFrom("inputs") == null;
+    ((isInstance() ? current()?.recipe?.inputs : workItem().workInputs) ?? []) as Array<InputReference>;
   const setReferences = (next: Array<InputReference>) =>
-    change("work-item-inputs", item => { item.workInputs = next.length == 0 && item.archetypeId == null ? null : next; });
+    change("work-item-inputs", item => { item.workInputs = next.length == 0 ? null : next; });
 
   const titleOf = (id: Uid): string => {
     const loaded = itemState.get(id);
@@ -710,13 +650,13 @@ export const Toolbar_WorkItemPopup: Component = () => {
 
   const inputsSection = () =>
     <div class={SECTION_CLASS}>
-      {heading("inputs", "Inputs")}
+      {heading("Inputs")}
       <div class="flex flex-col gap-[6px]">
         <For each={references()}>{(reference, index) =>
-          <div class={inputsEditable() ? "" : READ_ONLY_CLASS}>
+          <div class={!isInstance() ? "" : READ_ONLY_CLASS}>
             <div class="flex items-center gap-2">
               <div class="min-w-0 grow truncate text-[13px] text-neutral-800" title={describe(reference)}>{describe(reference)}</div>
-              <Show when={inputsEditable()}>
+              <Show when={!isInstance()}>
                 <button type="button" class={dialogIconButtonClass()} aria-label="Remove input" title="Remove input"
                   onClick={() => setReferences(references().filter((_, i) => i != index()))}><i class="bi-x" /></button>
               </Show>
@@ -727,7 +667,7 @@ export const Toolbar_WorkItemPopup: Component = () => {
         <Show when={references().length == 0}>
           <div class={DIALOG_NOTE_CLASS}>None: the model sees only the instruction.</div>
         </Show>
-        <Show when={inputsEditable()}>
+        <Show when={!isInstance()}>
           <Show when={addingKind()} fallback={
             <select class={`w-[180px] ${DIALOG_INPUT_CLASS}`} aria-label="Add an input"
               onChange={ev => { chooseAdd(ev.currentTarget.value); ev.currentTarget.value = ""; }}>
@@ -786,7 +726,7 @@ export const Toolbar_WorkItemPopup: Component = () => {
 
   const backends = () => store.general.chatBackends()?.backends ?? [];
   const modelKey = (model: { backend: string, model: string }) => `${model.backend}\u0000${model.model}`;
-  const model = (): WorkModel | null => (ownValue("model") as WorkModel | null) ?? inheritedValue("model");
+  const model = (): WorkModel | null => isInstance() ? current()?.recipe?.model ?? null : workItem().workModel;
   const modelInfo = (selection: WorkModel | null) =>
     selection == null ? null : backends().find(b => b.id == selection.backend)?.models.find(m => m.id == selection.model) ?? null;
   const modelLabel = (selection: WorkModel | null): string => {
@@ -816,8 +756,8 @@ export const Toolbar_WorkItemPopup: Component = () => {
 
   const modelSection = () =>
     <div class={SECTION_CLASS}>
-      {heading("model", "Model")}
-      <Show when={inheritedFrom("model") == null} fallback={<div class={READ_ONLY_CLASS}>{modelLabel(model())}</div>}>
+      {heading("Model")}
+      <Show when={!isInstance()} fallback={<div class={READ_ONLY_CLASS}>{modelLabel(model())}</div>}>
         <div class="flex items-center gap-2">
           <select class={`min-w-0 grow ${DIALOG_INPUT_CLASS}`} aria-label="Model"
             value={model() == null ? "" : modelKey(model()!)}
@@ -853,7 +793,7 @@ export const Toolbar_WorkItemPopup: Component = () => {
 
   // ---------------------------------------------------------------------------------------------------------------
 
-  const usedBy = () => current()?.usedBy ?? 0;
+  const usedBy = () => counts()?.instances ?? 0;
   const maxHeightPx = () => Math.max(160, window.innerHeight - (store.topToolbarHeightPx() + 5) - BOTTOM_MARGIN_PX);
 
   return (
@@ -861,8 +801,8 @@ export const Toolbar_WorkItemPopup: Component = () => {
       style={`max-height: ${maxHeightPx()}px;`}>
       <DialogHeader title={workItem().workRecipe ? "Recipe" : "Work item"}
         description={usedBy() > 0
-          ? usedBy() == 1 ? "Used by 1 work item: a change here changes what it does too."
-            : `Used by ${usedBy()} work items: a change here changes what they do too.`
+          ? usedBy() == 1 ? "Changes apply to the work item using this recipe."
+            : `Changes apply to all ${usedBy()} work items using this recipe.`
           : undefined}>
         <Show when={saveError()}>{message => <div class="mt-[2px] text-[11px] text-red-700">{message()}</div>}</Show>
       </DialogHeader>
@@ -873,7 +813,7 @@ export const Toolbar_WorkItemPopup: Component = () => {
       </Show>
       <Show when={needsRepair()}>
         <div role="alert" class="px-3 py-2 text-[13px] text-red-700">
-          Repair the marked settings before running. For inherited settings, edit the source recipe or override them here.
+          Repair the marked settings before running. {isInstance() ? "Edit the recipe or make this work item independent." : ""}
           The previous answer stays available.
         </div>
       </Show>
@@ -885,11 +825,13 @@ export const Toolbar_WorkItemPopup: Component = () => {
         <div class={`${SECTION_CLASS} ${DIALOG_NOTE_CLASS}`}>Output field “{field()}”</div>
       }</Show>
       {nameInput()}
-      {archetypeSection()}
-      {instructionSection()}
-      {answerSection()}
-      {inputsSection()}
-      {modelSection()}
+      {instanceSection()}
+      <Show when={!isInstance() || current()?.recipe}>
+        {instructionSection()}
+        {answerSection()}
+        {inputsSection()}
+        {modelSection()}
+      </Show>
     </div>
   );
 }

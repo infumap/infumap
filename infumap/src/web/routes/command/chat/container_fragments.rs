@@ -644,9 +644,7 @@ pub(super) fn container_outline(db: &Db, access: &Access, container_id: &Uid) ->
   Ok(outline)
 }
 
-/// The recipes attached to a container, where they go by convention: the work items that the work items in it, its
-/// table cells say, inherit from. A listing names them so a chat finds a column's recipe without opening anything,
-/// even once every work item using it has been replaced by its answer.
+/// List attached recipes even after all instances have been replaced with answers.
 pub(super) fn attached_recipes<'a>(db: &'a Db, access: &Access, container: &Item) -> InfuResult<Vec<&'a Item>> {
   let mut recipes = db.item.get_attachments(&container.id)?;
   recipes.retain(|item| super::super::work_items::is_recipe(item) && access.can_read(db, item));
@@ -931,20 +929,20 @@ pub(super) fn work_fragments_with_access(db: &Db, access: &Access, item: &Item) 
   let instruction = recipe
     .as_ref()
     .and_then(|recipe| recipe.instruction.as_ref())
-    .map(|instruction| instruction.value.trim())
+    .map(|instruction| instruction.trim())
     .unwrap_or_default();
   if super::super::work_items::is_recipe(item) {
     let counts = super::super::work_items::recipe_counts_for(db, item, access).describe();
     let mut text = format!("Instruction: {instruction}");
     // A recipe can be reused on a different page. Show the inputs an instance
     // needs without disclosing raw source ids outside this chat's access.
-    if let Some(inputs) = recipe.and_then(|recipe| recipe.inputs) {
-      let labels = inputs.value.iter().map(|input| super::work::input_label(db, access, input)).collect::<Vec<_>>();
+    if let Some(inputs) = recipe.and_then(|recipe| recipe.inputs.as_ref()) {
+      let labels = inputs.iter().map(|input| super::work::input_label(db, access, input)).collect::<Vec<_>>();
       if !labels.is_empty() {
         text.push_str(&format!("\nInputs: {}", labels.join(", ")));
       }
     }
-    text.push_str(&format!("\n\nA recipe: it never runs, and work items inherit from it. It is {counts}."));
+    text.push_str(&format!("\n\nA shared recipe never runs. It is {counts}."));
     return split_text(&text, FRAGMENT_MAX_CHARS);
   }
   let answer = match answer(db, item) {
@@ -1314,8 +1312,7 @@ pub(in crate::web::routes::command) fn item_label(item: &Item) -> String {
   let title = plain_label(item.title.as_deref().unwrap_or("")).0;
   match item.item_type {
     ItemType::Composite => "composite".to_owned(),
-    // An untitled work item is named by what it asks, as the UI shows it. One that inherits its instruction asks
-    // nothing of its own, and stays untitled here.
+    // A local label can use the item's own instruction. Instances have only a recipe ID here.
     ItemType::Work if title.is_empty() => {
       let instruction = plain_label(item.work.as_ref().and_then(|work| work.instruction.as_deref()).unwrap_or("")).0;
       if instruction.is_empty() { "untitled work item".to_owned() } else { clamp_label(&instruction, LABEL_MAX_CHARS) }

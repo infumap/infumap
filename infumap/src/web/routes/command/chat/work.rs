@@ -19,7 +19,7 @@
 //!
 //! Apply, fill, edit, remove, run and detach are writes, under the same grant as `infumap_add` and `infumap_update`: apply and fill
 //! add work items to places the chat may change, a run writes the answers of work items on one, and detach replaces
-//! work items there with their answers. An edit checks the inheriting work items too. Removal also requires
+//! work items there with their answers. An edit checks all instances too. Removal also requires
 //! the chat's own record of creating the work item. Making work items and
 //! running them are separate steps, which apply and fill do one after the other when asked to. Running never waits: the
 //! runner works through the queue in the background, and "status" says how far it has got.
@@ -42,9 +42,8 @@ use super::{OpenAiToolFunctionSpec, OpenAiToolSpec, item_id_argument};
 use crate::storage::db::Db;
 use crate::web::routes::command::scope::ResolvedScope;
 use crate::web::routes::command::work_items::{
-  ApplyTo, MakePreview, collect_work_items, detach_each, detach_refusal, effective_recipe, fill_like, instances,
-  is_recipe, is_stale_for, left_summary, make_instances, preview_apply, preview_fill_like, readable_recipe, run_inputs,
-  work_answer,
+  ApplyTo, MakePreview, collect_work_items, detach_each, detach_refusal, fill_like, instances, is_recipe, is_stale_for,
+  left_summary, make_instances, preview_apply, preview_fill_like, readable_recipe, run_inputs, work_answer,
 };
 
 pub(super) const TOOL_NAME: &str = "infumap_work";
@@ -117,7 +116,7 @@ pub(super) fn tool_spec() -> OpenAiToolSpec {
           },
           "instancesOf": {
             "type": "string",
-            "description": "Recipe link for run, status or detach. Includes indirect instances. Use with children for one \
+            "description": "Recipe link for run, status or detach. Use with children for one \
               container. Without children it covers all accessible locations."
           },
           "which": {
@@ -370,8 +369,8 @@ fn targets<'a>(db: &'a Db, grant: &Grant, target: &Target) -> Result<(Vec<&'a It
       let mut found = Vec::new();
       collect_work_items(db, &access, container, false, &mut found).map_err(|e| e.message().to_owned())?;
       if let Some(recipe) = recipe {
-        // Follow each candidate's short chain instead of scanning the entire account for a table operation.
-        found.retain(|item| effective_recipe(db, item).chain.contains(&recipe.id));
+        // Filter the local placements without scanning the entire account.
+        found.retain(|item| item.work.as_ref().and_then(|work| work.archetype_id.as_ref()) == Some(&recipe.id));
       }
       (found, Some(container), field, recipe)
     }
@@ -615,8 +614,7 @@ pub(super) fn input_label(db: &Db, access: &Access, input: &WorkInput) -> String
   }
 }
 
-/// A batch often has the same recipe in every row. Group by what will actually be sent,
-/// keeping overrides separate even when the work items inherit from the same recipe.
+/// Group the batch by the definition sent to the worker.
 fn run_preview(
   db: &Db,
   grant: &Grant,
@@ -636,30 +634,25 @@ fn run_preview(
       Ok(recipe) => recipe,
       Err(message) => return json!({ "problems": [message] }),
     };
-    let inputs = recipe
-      .inputs
-      .iter()
-      .flat_map(|inputs| &inputs.value)
-      .map(|input| input_label(db, &access, input))
-      .collect::<Vec<_>>();
-    let selected =
-      recipe.model.as_ref().map(|model| (model.value.backend.as_str(), model.value.model.as_str())).or_else(|| {
-        context
-          .default_model
-          .as_ref()
-          .map(|model| (model.backend.as_str(), model.model.as_deref().unwrap_or("provider default")))
-      });
+    let inputs = recipe.inputs.iter().flatten().map(|input| input_label(db, &access, input)).collect::<Vec<_>>();
+    let selected = recipe.model.as_ref().map(|model| (model.backend.as_str(), model.model.as_str())).or_else(|| {
+      context
+        .default_model
+        .as_ref()
+        .map(|model| (model.backend.as_str(), model.model.as_deref().unwrap_or("provider default")))
+    });
     let model = match selected {
       Some((backend, model)) => format!("{backend} / {model}"),
       None => "no default model available".to_owned(),
     };
-    let instruction = recipe.instruction.as_ref().map_or("", |instruction| instruction.value.trim());
+    let instruction = recipe.instruction.as_ref().map_or("", |instruction| instruction.trim());
     let mut lines = vec![
       format!("Instruction: {instruction}"),
       format!("Inputs: {}", if inputs.is_empty() { "none".to_owned() } else { inputs.join(", ") }),
       format!("Model: {model}{}", if recipe.model.is_none() { " (account default at run time)" } else { "" }),
     ];
-    let recipe_id = if is_recipe(source) { Some(&source.id) } else { recipe.chain.first() };
+    let recipe_id =
+      if is_recipe(source) { Some(&source.id) } else { source.work.as_ref().and_then(|w| w.archetype_id.as_ref()) };
     if let Some(id) = recipe_id {
       lines.insert(0, format!("Recipe: {}", source_label(db, &access, id)));
     }

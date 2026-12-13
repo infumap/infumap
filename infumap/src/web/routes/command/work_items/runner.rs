@@ -162,7 +162,7 @@ impl WorkRunner {
         pending.extend(db.item.user_items(&user_id).filter(|item| is_pending(item)).map(|item| {
           (
             item.last_modified_date,
-            super::effective_recipe(&db, item).repair_hint(),
+            super::repair_hint(&db, item),
             item.id.clone(),
             status(item) == Some(WorkStatus::Running),
             item.work_execution.is_some(),
@@ -264,7 +264,7 @@ impl WorkRunner {
   }
 
   async fn queue_item(db: &mut tokio::sync::MutexGuard<'_, Db>, id: &Uid, execution: &WorkExecution) -> bool {
-    if db.item.get(id).is_ok_and(|item| super::effective_recipe(db, item).repair_hint().is_some()) {
+    if db.item.get(id).is_ok_and(|item| super::repair_hint(db, item).is_some()) {
       return false;
     }
     Self::write_item(db, id, |item| {
@@ -783,20 +783,20 @@ fn prepare(db: &Db, id: &Uid) -> Result<Prepared, String> {
   }
   let access = RunAccess::pending(db, work_item)?;
   let (recipe, resolved) = run_inputs(db, &access.view(), work_item)?;
-  let recipe_stamp = recipe_stamp(&recipe);
+  let recipe_stamp = recipe_stamp(recipe);
   let instruction = recipe
     .instruction
-    .map(|instruction| instruction.value.trim().to_owned())
+    .as_ref()
+    .map(|instruction| instruction.trim().to_owned())
     .filter(|instruction| !instruction.is_empty())
     .ok_or("There is no instruction.")?;
-  let answer = recipe.answer.map(|answer| answer.value).unwrap_or_default();
-  let model = recipe.model.map(|model| ChatModelSelection {
-    backend: model.value.backend,
-    model: Some(model.value.model),
-    reasoning_effort: model.value.reasoning_effort,
+  let answer = recipe.answer.clone().unwrap_or_default();
+  let model = recipe.model.clone().map(|model| ChatModelSelection {
+    backend: model.backend,
+    model: Some(model.model),
+    reasoning_effort: model.reasoning_effort,
   });
-  // As each input was when read. An edit made during the run makes the answer stale straight away. The archetypes
-  // are covered by the recipe stamp, not listed here.
+  // As each input was when read. An edit made during the run makes the answer stale straight away.
   let ran_with = ran_with(db, &access.view(), &work_item.id, &resolved);
   Ok(Prepared {
     access,

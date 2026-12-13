@@ -135,10 +135,9 @@ fn work_info(db: &Db, access: &Access, item: &Item) -> Value {
     return info;
   };
 
-  // Keep effective settings in the vocabulary accepted by infumap_add. Provenance and
-  // run metadata stay outside the definition so they cannot accidentally become overrides.
-  let answer = recipe.answer.as_ref().map(|s| s.value.clone()).unwrap_or_default();
-  let inputs = recipe.inputs.as_ref().map_or(&[][..], |s| s.value.as_slice());
+  // The definition can be reused as standalone work. Keep any recipe link separate.
+  let answer = recipe.answer.clone().unwrap_or_default();
+  let inputs = recipe.inputs.as_deref().unwrap_or_default();
   let specs: Vec<_> = inputs.iter().map(|input| input_spec(db, access, input)).collect();
   let mut problems = Vec::new();
   if specs.iter().any(Value::is_null) {
@@ -156,8 +155,8 @@ fn work_info(db: &Db, access: &Access, item: &Item) -> Value {
   if let Some(title) = item.title.as_deref().filter(|title| !title.trim().is_empty()) {
     definition["title"] = json!(title);
   }
-  if let Some(instruction) = recipe.instruction.as_ref().filter(|s| !s.value.trim().is_empty()) {
-    definition["instruction"] = json!(instruction.value);
+  if let Some(instruction) = recipe.instruction.as_ref().filter(|s| !s.trim().is_empty()) {
+    definition["instruction"] = json!(instruction);
   } else {
     problems.push("Missing instruction.".to_owned());
   }
@@ -165,27 +164,9 @@ fn work_info(db: &Db, access: &Access, item: &Item) -> Value {
     definition["columns"] = json!(columns);
   }
   info["definition"] = definition;
-  info["model"] = recipe.model.as_ref().map_or_else(|| json!("account default at run time"), |s| json!(s.value));
-  if let Some(parent) = recipe.chain.first() {
-    info["recipe"] = json!(link(parent));
-    let mut inherited = json!({});
-    let mut overrides = Vec::new();
-    for (key, source) in [
-      ("instruction", recipe.instruction.as_ref().map(|s| &s.from)),
-      ("inputs", recipe.inputs.as_ref().map(|s| &s.from)),
-      ("answer", recipe.answer.as_ref().map(|s| &s.from)),
-      ("model", recipe.model.as_ref().map(|s| &s.from)),
-    ] {
-      if let Some(id) = source {
-        if id == &item.id {
-          overrides.push(key);
-        } else {
-          inherited[key] = json!(link(id));
-        }
-      }
-    }
-    info["inheritedFrom"] = inherited;
-    info["overrides"] = json!(overrides);
+  info["model"] = recipe.model.as_ref().map_or_else(|| json!("account default at run time"), |s| json!(s));
+  if let Some(id) = item.work.as_ref().and_then(|w| w.archetype_id.as_ref()) {
+    info["recipe"] = json!(link(id));
   }
   if !problems.is_empty() {
     info["problems"] = json!(problems);

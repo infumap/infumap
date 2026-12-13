@@ -261,7 +261,7 @@ function itemSortValue(item: Item | null): SortValue {
   if (item == null) { return null; }
   if (isRating(item)) { return { number: asRatingItem(item).rating, text: "" }; }
   // A work item sorts as its answer, as the server sorts it, and as a link sorts as its target. Without one it has no
-  // value: its title names it as an archetype, which isn't what it shows.
+  // value: its title names the work item, which isn't what it shows.
   if (isWork(item)) {
     const answerId = asWorkItem(item).computed_answerId;
     return answerId == null ? null : itemSortValue(items.get(answerId) ?? null);

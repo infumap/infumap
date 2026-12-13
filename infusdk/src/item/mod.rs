@@ -1101,7 +1101,11 @@ impl WebApiJsonSerializable<Item> for Item {
     if map.contains_key(work::WORK_EXECUTION_FIELD) {
       return Err("Only the server may set work execution access.".into());
     }
-    from_json(map)
+    let item = from_json(map)?;
+    if let Some(work) = &item.work {
+      work.validate_definition()?;
+    }
+    Ok(item)
   }
 }
 

@@ -61,7 +61,7 @@ fn check(value: &Value, path: &str) -> Option<(String, &'static str)> {
     if map.contains_key("archetype") {
       return Some((
         format!("{path}.archetype"),
-        r#"Use "recipe":"infumap://<recipe>" to inherit settings. For a reusable recipe use "type":"recipe"."#,
+        r#"Use {"type":"work","recipe":"infumap://<recipe>"} for an instance. A reusable recipe defines its own settings."#,
       ));
     }
     if map.get("recipe").is_some_and(|v| v.is_boolean() || matches!(v.as_str(), Some("true" | "false"))) {
@@ -69,6 +69,19 @@ fn check(value: &Value, path: &str) -> Option<(String, &'static str)> {
         format!("{path}.recipe"),
         r#"Use "type":"recipe" for a reusable recipe or "type":"work" for runnable work. Omit the boolean. "recipe" takes an existing recipe's link."#,
       ));
+    }
+    if map.contains_key("recipe") {
+      if map.get("type").and_then(Value::as_str) == Some("recipe") {
+        return Some((format!("{path}.recipe"), "A recipe must define its own settings. Omit the recipe link."));
+      }
+      for key in ["instruction", "inputs", "answer", "columns", "allowNotRelevant", "model"] {
+        if map.contains_key(key) {
+          return Some((
+            format!("{path}.{key}"),
+            r#"Use {"type":"work","recipe":"infumap://<recipe>"} for an instance or omit the recipe link and provide a standalone definition."#,
+          ));
+        }
+      }
     }
   }
   if path.is_empty() && action.is_none() && map.contains_key("recipe") && !map.contains_key("type") {

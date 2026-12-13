@@ -141,10 +141,7 @@ export async function detachAllOfRecipe(store: StoreContextModel, recipeId: Uid)
   }
 }
 
-/**
- * Gives each work item inheriting from a recipe a copy of what it takes from it, so it no longer needs it: "Detach
- * recipes". Whether it was done.
- */
+/** Make every instance independent while keeping each answer. */
 export async function detachRecipeFromInstances(store: StoreContextModel, recipeId: Uid): Promise<boolean> {
   try {
     await server.detachRecipe(recipeId);
@@ -213,8 +210,7 @@ export async function runStaleWorkItems(store: StoreContextModel, work: WorkItem
 
 /**
  * Whether a work item's answer can replace it, as far as the client knows: a run gave one, and it isn't being run. A
- * failed re-run keeps the answer before it. The server refuses one with no answer, and an archetype others inherit
- * from, and says so.
+ * failed re-run keeps the previous answer.
  */
 export function workItemCanDetachResult(work: WorkItem): boolean {
   const run = work.workRun;

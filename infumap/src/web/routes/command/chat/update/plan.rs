@@ -429,7 +429,7 @@ impl<'a> Planner<'a, '_> {
     }
     // Not even moved or trashed. Where a work item is decides what it reads (the item it's attached to, the cells of
     // its row), so a move would silently change its next answer; trashing a recipe leaves the work items using it
-    // broken, where the UI first offers to detach them; and its fields follow rules (recipes, archetypes, read-only
+    // broken, where the UI first offers to detach them; and its fields follow rules (shared definitions, read-only
     // answers) that infumap_update doesn't check. What a chat needs to do to one is infumap_work's.
     if item.item_type == ItemType::Work {
       self.problem(

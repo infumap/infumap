@@ -22,7 +22,7 @@ use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
-use infusdk::item::work::{WorkInput, WorkStatus};
+use infusdk::item::work::{WorkFields, WorkInput, WorkStatus};
 use infusdk::item::{ArrangeAlgorithm, Item, ItemType, RelationshipToParent, is_container_item_type};
 use infusdk::util::uid::Uid;
 
@@ -174,34 +174,28 @@ impl Placement<'_> {
 pub(in crate::web::routes::command) const ACCESS_DENIED: &str =
   "This chat cannot access the whole recipe or all its inputs. Attach the required items or run it directly.";
 
-pub(in crate::web::routes::command) fn readable_recipe(
-  db: &Db,
+pub(in crate::web::routes::command) fn readable_recipe<'a>(
+  db: &'a Db,
   access: &Access,
-  work: &Item,
-) -> Result<super::recipe::Recipe, String> {
-  let recipe = super::effective_recipe(db, work);
-  if access.restricted()
-    && (recipe.broken.is_some()
-      || recipe.chain.iter().any(|id| !db.item.get(id).is_ok_and(|item| access.can_read(db, item))))
-  {
+  work: &'a Item,
+) -> Result<&'a WorkFields, String> {
+  let source = super::definition_item(db, work);
+  if access.restricted() && !source.as_ref().is_ok_and(|item| item.id == work.id || access.can_read(db, item)) {
     return Err(ACCESS_DENIED.to_owned());
   }
-  if let Some(broken) = &recipe.broken {
-    return Err(broken.message());
-  }
-  Ok(recipe)
+  Ok(source?.work.as_ref().unwrap())
 }
 
-pub(in crate::web::routes::command) fn run_inputs(
-  db: &Db,
+pub(in crate::web::routes::command) fn run_inputs<'a>(
+  db: &'a Db,
   access: &Access,
-  work: &Item,
-) -> Result<(super::recipe::Recipe, Vec<ResolvedReference>), String> {
+  work: &'a Item,
+) -> Result<(&'a WorkFields, Vec<ResolvedReference>), String> {
   let recipe = readable_recipe(db, access, work)?;
   if let Some(hint) = recipe.repair_hint() {
     return Err(hint);
   }
-  let resolved = resolve_references(db, access, work, recipe.inputs.as_ref().map_or(&[], |inputs| &inputs.value[..]));
+  let resolved = resolve_references(db, access, work, recipe.inputs.as_deref().unwrap_or_default());
   for reference in &resolved {
     if let Some(error) = &reference.error {
       return Err(if access.restricted() {
@@ -218,7 +212,7 @@ pub(in crate::web::routes::command) fn run_inputs(
       }
       if let Some(content) = db.item.get(&source.id).ok().and_then(|item| access.content(db, item))
         && content.work.is_some()
-        && super::effective_recipe(db, content).repair_hint().is_some()
+        && super::repair_hint(db, content).is_some()
       {
         if access.restricted() {
           return Err(ACCESS_DENIED.to_owned());
@@ -454,7 +448,7 @@ fn check_inputs(
   Ok(())
 }
 
-/// An edit changes the recipe and only the instances that inherit its inputs.
+/// Check changed inputs at every instance of the recipe.
 pub(in crate::web::routes::command) fn validate_inputs(
   db: &Db,
   access: &Access,
@@ -496,14 +490,7 @@ pub(in crate::web::routes::command) fn validate_placements(
       if let Some(hint) = recipe.repair_hint() {
         return Err(hint);
       }
-      check_inputs(
-        db,
-        access,
-        work,
-        recipe.inputs.as_ref().map_or(&[], |inputs| inputs.value.as_slice()),
-        &placement,
-        &mut checked,
-      )
+      check_inputs(db, access, work, recipe.inputs.as_deref().unwrap_or_default(), &placement, &mut checked)
     });
     if let Err(message) = result {
       failed += 1;

@@ -56,10 +56,17 @@ The directory also contains two files to keep private.
 - `items.v45.review.json` holds the plan in the same format as the preview. It includes
   IDs, field names and work settings. The report can exist before installation finishes.
 
-If interrupted, repeat the migration on the same copy. A v45 log is skipped. A v44 retry
+The next step upgrades v45 to v46. Run the same migration command again or start the matching
+server on the copy. Nested recipes become independent recipes with their previous settings.
+Instances with any local settings become standalone work. Other instances keep their direct
+recipe link. The upgrade preserves answers and run history and advances the sync epoch.
+If a definition needs settings from a missing recipe, conversion stops and identifies the items.
+Restore the missing recipe from a backup before retrying.
+
+If interrupted, check the current log version before retrying. A v44 retry
 requires any existing report and backup to match the newly generated plan and source
 respectively. Preserve differing files separately before retrying. To roll back, stop
-the server, save the v45 files separately and copy `items.v44` back to `items.json`.
+the server, save the converted files separately and copy `items.v44` back to `items.json`.
 Use the server version that wrote the v44 log. Changes made after conversion will be
 absent from the restored log.
 
@@ -100,7 +107,7 @@ Two additional sections help you review existing automation.
 Reload open tabs after upgrading and use matching CLI and browser extension versions.
 Write tools now require `"version":2` on the call. Review unnamed row attachments before
 reusing older calls. Replace attachment indices and cell destinations with `attachTo` and `field`.
-Recipe application needs an output `field` and either `container` or `items`. Review old `cell` and
+Recipe application needs an output `field` and either `children` or `items`. Review old `cell` and
 `column` inputs against the original data before choosing a sibling field or a field across children.
 See [Tables and work items](chats.md#tables-and-work-items) for an example. A saved chat with older write tools remains readable. Start a new chat
 to write with the current tools.

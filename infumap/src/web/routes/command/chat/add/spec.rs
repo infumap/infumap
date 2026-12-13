@@ -115,9 +115,9 @@ impl AddCall {
     (texts, files)
   }
 
-  /// Gives `model`, the chat's, to each work item in the call that inherits from nothing. Left to the user's default,
+  /// Gives `model`, the chat's, to each standalone task and recipe in the call. Left to the user's default,
   /// it would run on whatever that is when it runs, often not the model the user was working with, which the server
-  /// may then load for it. One with an archetype keeps the recipe's model, so a recipe decides for all that use it.
+  /// may then load for it. Instances use the model set by their recipe.
   pub fn give_work_model(&mut self, model: &WorkModel) {
     fn give<'a>(specs: impl IntoIterator<Item = &'a mut Spec>, model: &WorkModel) {
       for spec in specs {
@@ -233,8 +233,7 @@ pub enum SpecKind {
   Work(WorkSpec),
 }
 
-/// Both chat types use the same stored work fields. A recipe link supplies omitted settings
-/// independently of whether this new item is itself a reusable recipe.
+/// A recipe link supplies the entire definition of an instance.
 #[derive(Debug)]
 pub struct WorkSpec {
   pub title: Option<String>,
@@ -242,7 +241,7 @@ pub struct WorkSpec {
   pub instruction: Option<String>,
   pub answer: Option<WorkAnswer>,
   pub inputs: Option<Vec<InputSpec>>,
-  /// A recipe: never runs, and is what other work items inherit from.
+  /// A shared definition never runs.
   pub is_recipe: bool,
   /// Never in a call: the chat's own model, given by `AddCall::give_work_model`.
   pub model: Option<WorkModel>,
@@ -937,6 +936,19 @@ impl Reader {
   fn work(&mut self, fields: &mut Fields, is_recipe: bool) -> Option<SpecKind> {
     let title = if fields.has("title") { title(fields, self) } else { None };
     let recipe_id = fields.link("recipe", false, self);
+    if fields.has("recipe") {
+      if is_recipe {
+        self.problem(&fields.path("recipe"), "A recipe cannot use another recipe.");
+      }
+      for key in ["instruction", "inputs", "answer", "columns", "allowNotRelevant"] {
+        if fields.has(key) {
+          self.problem(
+            &fields.path(key),
+            "A recipe instance uses the entire recipe. Omit this setting or create standalone work.",
+          );
+        }
+      }
+    }
     let instruction = fields.string("instruction", !fields.has("recipe"), self);
     if instruction.as_ref().is_some_and(|instruction| instruction.trim().is_empty()) {
       self.problem(&fields.path("instruction"), "\"instruction\" is empty.");

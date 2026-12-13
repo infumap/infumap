@@ -41,7 +41,7 @@ fn topics(downloads: bool) -> impl Iterator<Item = Topic> {
     },
     Topic {
       name: "work",
-      covers: "manage existing work, edit recipes, overrides and fill",
+      covers: "manage work, edit shared recipes and fill missing fields",
       text: include_str!("help/work.md"),
     },
   ]

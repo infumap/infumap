@@ -484,7 +484,7 @@ struct InfumapData {
   object_store: Option<Arc<object::ObjectStore>>,
   /// The download service text items' "fromUrl" goes through (`web_download_url`), for a writing run, if set up.
   downloader: Option<add::Downloader>,
-  /// The model this run talks to, as sent: given to the work items it makes that inherit from nothing.
+  /// The model this run talks to, as sent: given to new recipes and standalone work.
   work_model: Option<infusdk::item::work::WorkModel>,
 }
 
@@ -3907,7 +3907,7 @@ fn get_fragment_tool_spec() -> OpenAiToolSpec {
           },
           "inspect": {
             "type": "boolean",
-            "description": "On a recipe or work item, show its effective definition, model and inheritance. A work item \
+            "description": "On a recipe or work item, show its definition, model and shared recipe. A work item \
               also shows run status and up to ten sources per input. On a page, table or composite, list field counts \
               across direct children and attached recipes. Omits answers and row contents."
           },

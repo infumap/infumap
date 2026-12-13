@@ -44,15 +44,21 @@ use crate::util::mime::{mime_type_from_title_extension, normalized_mime_type};
 use super::user::User;
 
 pub(crate) mod legacy_tables;
+pub(crate) mod legacy_work;
 
-pub const CURRENT_ITEM_LOG_VERSION: i64 = 45;
+pub const CURRENT_ITEM_LOG_VERSION: i64 = 46;
 
 /// Replay a staged log without adding its items to the live database's indexes.
 pub(crate) async fn validate_item_log(path: &str) -> InfuResult<()> {
-  // Item logs include epochs and container-version records; plain KVStore::init cannot validate those.
-  let mut container_version_state = ContainerVersionReplayState::new();
-  let store = KVStore::<Item>::init_with_observer(path, CURRENT_ITEM_LOG_VERSION, &mut container_version_state).await?;
-  validate_stored_fields(&store)
+  validate_item_log_version(path, CURRENT_ITEM_LOG_VERSION).await
+}
+
+/// The single-step CLI must also replay the intermediate v45 log. It may
+/// contain definitions that are only flattened in the following step.
+pub(crate) async fn validate_item_log_version(path: &str, version: i64) -> InfuResult<()> {
+  let mut replay = ContainerVersionReplayState::new();
+  let store = KVStore::<Item>::init_with_observer(path, version, &mut replay).await?;
+  validate_stored_fields(&store, version)
 }
 
 /// Reserve names against both stored siblings and other writes in the same operation. Rewriting
@@ -73,9 +79,19 @@ impl<'a> FieldClaims<'a> {
   }
 }
 
-fn validate_stored_fields(store: &KVStore<Item>) -> InfuResult<()> {
+fn validate_work_definition(item: &Item) -> InfuResult<()> {
+  if let Some(work) = &item.work {
+    work.validate_definition().map_err(|e| format!("Work item '{}': {e}", item.id))?;
+  }
+  Ok(())
+}
+
+fn validate_stored_fields(store: &KVStore<Item>, version: i64) -> InfuResult<()> {
   let mut claims = FieldClaims::default();
   for (_, item) in store.get_iter() {
+    if version >= 46 {
+      validate_work_definition(item)?;
+    }
     claims.claim(item)?;
   }
   Ok(())
@@ -413,7 +429,7 @@ pub(crate) async fn write_compacted_item_log(source: &Path, candidate: &Path, us
     &mut replay,
   )
   .await?;
-  validate_stored_fields(&store)?;
+  validate_stored_fields(&store, CURRENT_ITEM_LOG_VERSION)?;
   let (epoch, versions) = replay.into_loaded_sync_state();
   info!(
     "Replayed item log '{}' for account '{}': {} live items, epoch {}, {} container versions; candidate '{}'.",
@@ -623,7 +639,7 @@ impl ItemDb {
     let mut container_version_state = ContainerVersionReplayState::new();
     let store: KVStore<Item> =
       KVStore::init_with_observer(log_path_str, CURRENT_ITEM_LOG_VERSION, &mut container_version_state).await?;
-    validate_stored_fields(&store)?;
+    validate_stored_fields(&store, CURRENT_ITEM_LOG_VERSION)?;
     for (_id, item) in store.get_iter() {
       self.add_to_indexes(item)?;
     }
@@ -905,6 +921,7 @@ impl ItemDb {
   }
 
   pub async fn add(&mut self, item: Item) -> InfuResult<()> {
+    validate_work_definition(&item)?;
     if item.field.is_some() {
       self.validate_new_parent(&item)?;
       self.validate_field_writes([&item])?;
@@ -962,6 +979,7 @@ impl ItemDb {
   }
 
   pub async fn update(&mut self, item: &Item) -> InfuResult<()> {
+    validate_work_definition(item)?;
     let old_item = self
       .store_by_user_id
       .get(&item.owner_id)
@@ -1095,6 +1113,7 @@ impl ItemDb {
   /// Replace an item's stored type while retaining its placement.
   /// The underlying store writes the entire new item as a single log record.
   pub async fn replace_type(&mut self, item: &Item) -> InfuResult<()> {
+    validate_work_definition(item)?;
     let old_item = self
       .store_by_user_id
       .get(&item.owner_id)

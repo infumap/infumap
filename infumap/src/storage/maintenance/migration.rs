@@ -318,6 +318,29 @@ fn migration_for(descriptor: LogDescriptor) -> InfuResult<Migration> {
         write_log(output, &descriptor, &migrated)
       },
       44 => return Ok(Migration::NamedTables),
+      45 => |output, descriptor, records| {
+        let mut descriptor = descriptor.clone();
+        let epoch = descriptor
+          .get("epoch")
+          .and_then(Value::as_i64)
+          .filter(|v| *v >= 0)
+          .and_then(|v| v.checked_add(1))
+          .ok_or("Cannot advance the item log epoch.")?;
+        descriptor.insert("epoch".into(), epoch.into());
+        let mut writer = BufWriter::new(File::create(output)?);
+        write_record(&mut writer, &descriptor)?;
+        let mut work = item_db::legacy_work::WorkMigration::default();
+        for record in records {
+          let record = object_record(record?)?;
+          work.observe(&record)?;
+          write_record(&mut writer, &record)?;
+        }
+        for update in work.updates()? {
+          write_record(&mut writer, &update)?;
+        }
+        writer.flush()?;
+        Ok(())
+      },
       _ => return Err(format!("Unsupported item log migration from version {}.", descriptor.version).into()),
     },
     LogKind::User => match descriptor.version {

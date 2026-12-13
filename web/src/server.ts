@@ -280,12 +280,6 @@ export interface LinkTargetCandidatesResponse {
   candidates: Array<LinkTargetCandidate>,
 }
 
-/** A recipe field's value, and the work item it was read from: this one, or an archetype. */
-export interface WorkSourced<T> {
-  value: T,
-  from: Uid,
-}
-
 export interface WorkItemInfoInputItem {
   id: Uid,
   title: string,
@@ -334,17 +328,13 @@ export interface WorkItemInfo {
   /** For a recipe. */
   recipeCounts?: RecipeCounts,
   recipe: {
-    instruction: WorkSourced<string> | null,
-    answer: WorkSourced<WorkAnswer> | null,
-    inputs: WorkSourced<Array<object>> | null,
-    model: WorkSourced<WorkModel> | null,
-  },
-  /** The archetypes, nearest first. */
-  chain: Array<{ id: Uid, title: string }>,
-  /** Why the archetype chain stops short: a run would fail with this. */
+    title: string,
+    instruction: string | null,
+    answer: WorkAnswer | null,
+    inputs: Array<object> | null,
+    model: WorkModel | null,
+  } | null,
   broken: string | null,
-  /** How many work items inherit from this one, directly or through others. */
-  usedBy: number,
   /** One for each input reference, in order. */
   inputs: Array<{ reference: object, error?: string, items: Array<WorkItemInfoInputItem> }>,
   estimatedInputTokens: number,
@@ -714,7 +704,6 @@ const COMMAND_ENSURE_QUERY_ENTRY = "ensure-query-entry";
 const COMMAND_RENAME_TABLE_FIELD = "rename-table-field";
 const COMMAND_GET_BACKLINKS = "get-backlinks";
 const COMMAND_WORK_ITEM_INFO = "work-item-info";
-const COMMAND_CHECK_WORK_ITEM_ARCHETYPE = "check-work-item-archetype";
 const COMMAND_FILL_LIKE = "fill-like";
 const COMMAND_APPLY_RECIPE = "apply-recipe";
 const COMMAND_DETACH_WORK_ITEMS = "detach-work-items";
@@ -1714,11 +1703,6 @@ export const server = {
     return constructCommandPromise(null, COMMAND_WORK_ITEM_INFO, { id }, null);
   },
 
-  /** Whether a work item could inherit from another, as saving it would check. Writes nothing. */
-  checkWorkItemArchetype: async (id: Uid, archetypeId: string): Promise<{ error?: string, name?: string }> => {
-    return constructCommandPromise(null, COMMAND_CHECK_WORK_ITEM_ARCHETYPE, { id, archetypeId }, null);
-  },
-
   previewFillLike: async (id: Uid, field: string): Promise<WorkPlacementPreview> =>
     constructCommandPromise(null, COMMAND_FILL_LIKE, { id, field, preview: true }, null),
 
@@ -1738,7 +1722,11 @@ export const server = {
     return constructCommandPromise(null, COMMAND_DETACH_WORK_ITEMS, request, null);
   },
 
-  /** Gives each work item inheriting from the recipe what it takes from it, and stops it inheriting. */
+  makeWorkIndependent: async (itemId: Uid): Promise<{ item: object }> => {
+    return constructCommandPromise(null, COMMAND_DETACH_RECIPE, { itemId }, null);
+  },
+
+  /** Make all instances of this recipe independent. */
   detachRecipe: async (recipeId: Uid): Promise<{ count: number }> => {
     return constructCommandPromise(null, COMMAND_DETACH_RECIPE, { recipeId }, null);
   },

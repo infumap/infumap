@@ -201,22 +201,25 @@ The work dialog also lets you select a single item or all children and enter the
 
 You can ask the chat which fields appear on the companies and how many rows use each one, even
 when a field has no visible column. The counts include readable linked rows. You can also ask
-which recipe, model and inputs a summary uses, or how it differs from the recipe. Inspecting
-the settings leaves the answer unchanged.
+which recipe, model and inputs a summary uses. Inspecting the settings leaves the answer unchanged.
+
+A recipe defines the instruction, input references, answer format and model. Each work item using
+it shares all four settings. Relative inputs resolve where the work item sits, so Toyota and Ford
+can read different reports. Each has its own answer and run status. Recipes cannot use other recipes.
 
 To limit a batch, ask for “retry failed Summary work in Companies” or “check this recipe’s
 progress in Companies”. Chat can narrow a selection by both field and recipe. A batch on a page
 or table includes work on direct children and their attachments. It skips links and stops before
-nested contents. Asking for a recipe’s instances across locations also includes work that
-inherits through another recipe.
+nested contents. Ask for a recipe’s instances across locations to include work outside the current table.
 
 - Applying a recipe skips linked rows and occupied fields. A blank note or work waiting for an answer
   already occupies a field.
 - **Replace with answer** makes the result editable and keeps the work item's link and field name.
   You can no longer rerun that work item. The shared recipe stays available.
-- **Make independent** copies the inherited settings into the work item. You can still run it.
+- **Edit recipe** changes the shared settings for every instance. Existing answers stay until rerun.
+- **Make independent** copies the current recipe settings into the work item. You can still run it.
   Future edits to the recipe no longer affect it.
-- **Fill like this one** copies the work definition and overrides to other items in the same container.
+- **Fill like this one** uses the same recipe on other items in the container. For standalone work, it copies the settings.
   If the original work is unnamed, choose an output field for its copies. The original stays unnamed.
 - To compare the results, choose **A field across children**, select Companies and enter Summary.
   Check the coverage in the work dialog for missing results and earlier answers retained after failures.

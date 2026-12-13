@@ -114,11 +114,9 @@ export function workInputWarnings(holder: AttachmentsItem, old: string, field: s
     const item = itemState.get(sibling);
     if (!item || !isWork(item) || asWorkItem(item).workRecipe) { continue; }
     let source = asWorkItem(item);
-    const seen = new Set<string>();
-    while (!source.workInputs && source.archetypeId && !seen.has(source.id)) {
-      seen.add(source.id);
+    if (source.archetypeId) {
       const recipe = itemState.get(source.archetypeId);
-      if (!recipe || !isWork(recipe)) { break; }
+      if (!recipe || !isWork(recipe) || !asWorkItem(recipe).workRecipe) { continue; }
       source = asWorkItem(recipe);
     }
     if (source.workInputs?.some(input => "field" in input && !("children" in input) &&

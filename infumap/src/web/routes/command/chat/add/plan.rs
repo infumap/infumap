@@ -45,7 +45,9 @@ pub use crate::web::routes::command::chat::grant::Grant;
 use crate::web::routes::command::chat::grant::ancestry;
 use crate::web::routes::command::chat::scope_name;
 use crate::web::routes::command::scope::{readable, resolve_content};
-use crate::web::routes::command::work_items::{ACCESS_DENIED, is_recipe, validate_archetype, validate_placements};
+use crate::web::routes::command::work_items::{
+  ACCESS_DENIED, is_recipe, validate_placements, validate_recipe_reference,
+};
 
 impl InputSpec {
   /// Check access to the source and its link target before retaining a reference.
@@ -1210,7 +1212,7 @@ impl<'a> Build for Planner<'a, '_> {
         }
         item.owner_id = self.grant.user_id.to_owned();
         if work.recipe_id.is_some()
-          && let Err(e) = validate_archetype(self.db, &item)
+          && let Err(e) = validate_recipe_reference(self.db, &item)
         {
           self.invalid(&format!("{}.recipe", spec.path), e.message().to_owned());
         }

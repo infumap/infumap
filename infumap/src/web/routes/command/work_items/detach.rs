@@ -35,7 +35,7 @@ use super::super::{
   flush_container_sync_changes, insert_sync_ack, item_to_api_json_map_with_capabilities,
   maybe_container_id_for_attachment_parent, merge_container_delta,
 };
-use super::{delete_last_run_log, inheritors, work_answer};
+use super::{delete_last_run_log, work_answer};
 use crate::ai::fragment_indexing::enqueue_item_search_index_removal;
 use crate::ai::title_indexing::enqueue_item_title_index_update;
 use crate::storage::db::Db;
@@ -184,17 +184,6 @@ pub(super) fn refusal(db: &Db, work_item: &Item) -> Option<String> {
     return Some("It's running. Stop it, or let it finish, first.".to_owned());
   }
   let Some(answer) = work_answer(db, work_item) else { return Some(NO_ANSWER.to_owned()) };
-  // The recipe is what the work items inheriting from it run. Taking it away would break every one of them. Only a
-  // recipe can be inherited from, and a recipe has no answer, so this is a guard.
-  let used_by = inheritors(db, &work_item.owner_id, &work_item.id).len();
-  if used_by > 0 {
-    return Some(format!(
-      "{} work item{} inherit{} from this one. Choose Make independent on each first.",
-      used_by,
-      if used_by == 1 { "" } else { "s" },
-      if used_by == 1 { "s" } else { "" }
-    ));
-  }
   // A composite answer inside a composite is replaced by its notes, so it needs one.
   let in_composite = work_item.relationship_to_parent == RelationshipToParent::Child
     && work_item.parent_id.as_ref().and_then(|id| db.item.get(id).ok()).is_some_and(is_composite_item);
@@ -229,7 +218,13 @@ pub(in crate::web::routes::command) async fn handle_detach_work_item_result(
   let request: DetachRequest = serde_json::from_str(json_data)?;
   let mut db = db.lock().await;
   let staleness = super::StalenessWatch::before_fields(&db, &session.user_id, db.item.get(&request.id).ok());
+  let recipe = db.item.get(&request.id)?.work.as_ref().and_then(|work| work.archetype_id.clone());
   let result = detach(&mut db, &session.user_id, &request.id).await?;
+  if !result.contains_key("refused")
+    && let Some(id) = recipe
+  {
+    super::resend(&mut db, &session.user_id, &id)?;
+  }
   staleness.send_changes(&mut db);
   Ok(Some(serde_json::to_string(&result)?))
 }

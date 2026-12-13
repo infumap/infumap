@@ -16,9 +16,8 @@
 
 //! The fields of a work item: a stored, re-runnable model request with one answer.
 //!
-//! The recipe fields (archetype, instruction, answer, inputs, model) are each optional: an unset one is read from the
-//! archetype, another work item, and so on up the chain. A field set to null in an update goes back to being
-//! inherited, which is why every recipe field can be cleared.
+//! Standalone work and recipes own their definition. An instance stores only a direct recipe
+//! reference alongside its own run state. The stored reference retains the name `archetypeId`.
 //!
 //! The run fields are kept together in `workRun`, because only the server writes them: a client's copy may lag behind
 //! a running work item, so the server keeps its own run fields in place of whatever a client sends, and one field is
@@ -33,6 +32,7 @@ use serde_json::{Map, Value};
 use crate::util::infu::InfuResult;
 use crate::util::uid::{Uid, is_uid};
 
+/// Only for interpreting legacy item logs through v45.
 pub const MAX_ARCHETYPE_DEPTH: usize = 8;
 pub const ARCHETYPE_ID_FIELD: &str = "archetypeId";
 pub const INSTRUCTION_FIELD: &str = "instruction";
@@ -84,11 +84,41 @@ pub struct WorkFields {
   /// Migration can change a source even for runs predating input stamps.
   /// Preserve the original run and clear this only on a successful rerun.
   pub sources_changed: bool,
-  /// A recipe: a work item that others inherit from, and that never runs or has an answer itself. Its relative inputs
-  /// describe the work items that inherit from it, not itself. Only a recipe may be an archetype. It is a stored mark,
-  /// not inferred from having inheritors: otherwise a work item that has run would stop being runnable, and lose its
-  /// answer, because something elsewhere pointed at it. Not part of the recipe a work item inherits, and not inherited.
+  /// A shared definition never runs. Relative inputs resolve at its instances.
   pub recipe: bool,
+}
+
+impl WorkFields {
+  pub fn has_definition(&self) -> bool {
+    self.instruction.is_some() || self.answer.is_some() || self.inputs.is_some() || self.model.is_some()
+  }
+
+  // Validate final states only. Historical log entries may still contain overrides.
+  pub fn validate_definition(&self) -> InfuResult<()> {
+    if self.archetype_id.is_some() {
+      if self.recipe {
+        return Err("A recipe cannot use another recipe.".into());
+      }
+      if self.has_definition() {
+        return Err(
+          "A recipe instance cannot change its settings. Edit the recipe or make the work item independent.".into(),
+        );
+      }
+    }
+    if self.recipe && self.run.is_some() {
+      return Err("A recipe cannot have a run.".into());
+    }
+    Ok(())
+  }
+
+  pub fn repair_hint(&self) -> Option<String> {
+    for (index, input) in self.inputs.iter().flatten().enumerate() {
+      if let Some(hint) = input.repair_hint() {
+        return Some(format!("workInputs[{index}] needs repair. {hint}"));
+      }
+    }
+    self.answer.as_ref()?.repair_hint()
+  }
 }
 
 /// The model that runs a work item, as the chat model picker selects one: a provider, one of its models, and
@@ -140,7 +170,7 @@ pub struct WorkAnswer {
   pub allow_irrelevant: bool,
 }
 
-/// A work item that sets no answer, and inherits none, answers with a note.
+/// The default answer is a note.
 impl Default for WorkAnswer {
   fn default() -> Self {
     WorkAnswer { answer_type: WorkAnswerType::Note, columns: None, allow_irrelevant: false }
@@ -400,10 +430,7 @@ pub struct WorkRun {
   /// The inputs the run that produced the answer shown read, in the order read.
   #[serde(default, skip_serializing_if = "Option::is_none")]
   pub ran_with: Option<Vec<WorkRead>>,
-  /// A hash of the effective recipe that run used: instruction, answer, inputs and model, wherever in the archetype
-  /// chain each came from. Comparing it, rather than the archetypes' dates, means an archetype getting a new answer
-  /// of its own doesn't make every work item that inherits from it stale, and an edit to a field a work item
-  /// overrides doesn't either.
+  /// Hash the definition by value so making an instance independent preserves freshness.
   #[serde(default, skip_serializing_if = "Option::is_none")]
   pub recipe: Option<String>,
   /// The model the run that produced the answer shown was sent to: the provider, the model id as sent (a default
@@ -434,7 +461,7 @@ fn archetype_id_from_value(value: &Value, item_id: &str) -> InfuResult<Uid> {
   match value {
     Value::String(id) if is_uid(id) => {
       if id == item_id {
-        return Err(format!("Work item '{}' cannot be its own archetype.", item_id).into());
+        return Err(format!("Work item '{}' cannot be its own recipe.", item_id).into());
       }
       Ok(id.clone())
     }

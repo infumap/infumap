@@ -10,6 +10,7 @@ Look for recipes on the page or table first. Inspect a candidate with infumap_ge
 
 - Write a standalone "instruction" specifying what to extract, the output format and what to do if evidence is missing. The worker receives the specified "inputs", a list, without this conversation. Give a short "title" if useful.
 - "answer" can be "note" (default, one paragraph), "composite" (several notes), "table" or "rating" (0 to 5). For a table, "columns" optionally lists heading strings. With "answer", use "allowNotRelevant":true to permit no answer when nothing is relevant.
+- A recipe defines all its own settings. Each instance uses the same instruction, input definitions, answer format and model. For row-specific evidence, use a sibling field. For a different question on one row, create standalone work.
 - Standalone work and recipes use this chat's model. Adding work leaves it unrun. Attach recipes to the page or table for reuse. Relative inputs resolve at each work item. Choose the output field when applying.
 
 Choose each input by what the instruction needs.
