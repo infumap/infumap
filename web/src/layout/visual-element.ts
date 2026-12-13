@@ -16,7 +16,7 @@
   along with this program.  If not, see <https://www.gnu.org/licenses/>.
 */
 
-import { BoundingBox, vectorAdd, getBoundingBoxTopLeft, Vector, Dimensions, cloneBoundingBox } from "../util/geometry";
+import { BoundingBox, vectorAdd, getBoundingBoxTopLeft, Vector, Dimensions, cloneBoundingBox, offsetBoundingBoxTopLeftBy } from "../util/geometry";
 import { Hitbox } from "./hitbox";
 import { Item, EMPTY_ITEM, ItemType } from "../items/base/item";
 import { VisualElementSignal } from "../util/signals";
@@ -1008,6 +1008,10 @@ export const VeFns = {
     if (treeItem.relationshipToParent == RelationshipToParent.Attachment) {
       const veParent = resolveParentVe(ve.parentPath!);
       if (!veParent) { return fallbackBounds(ve); }
+      // A table's own attachments sit on its top edge, outside the scrolling viewport below the headers.
+      if (isTable(veParent.displayItem) && isTableView(veParent)) {
+        return offsetBoundingBoxTopLeftBy(ve.boundsPx, VeFns.veBoundsRelativeToDesktopPx(store, veParent));
+      }
       // An attachment of the item in a table attachment cell has bounds in the same space as the cell.
       if ((veParent.flags & VisualElementFlags.InsideTable) && (veParent.flags & VisualElementFlags.Attachment)) {
         const cellBoundsPx = VeFns.veBoundsRelativeToDesktopPx(store, veParent);
@@ -1245,6 +1249,9 @@ export const VeFns = {
     if (treeItem.relationshipToParent == RelationshipToParent.Attachment) {
       const veParent = resolveParentVe(ve.parentPath!);
       if (!veParent) { return fallbackBounds(ve); }
+      if (isTable(veParent.displayItem) && isTableView(veParent)) {
+        return offsetBoundingBoxTopLeftBy(ve.boundsPx, VeFns.veBoundsRelativeToDesktopPx(store, veParent));
+      }
       const veParentParent = resolveParentVe(veParent.parentPath!);
       if (!veParentParent) { return fallbackBounds(veParent); }
       if (isTableView(veParentParent)) {
