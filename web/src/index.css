@@ -183,6 +183,8 @@ code {
 /* Keep the R inside the existing icon block so recipe names line up with other item titles. */
 .recipe-marker {
   position: relative;
+  transform: scale(0.875);
+  transform-origin: left center;
 }
 
 .recipe-marker::after {

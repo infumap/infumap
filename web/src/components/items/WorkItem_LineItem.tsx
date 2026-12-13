@@ -78,7 +78,7 @@ export const WorkItem_LineItem: Component<VisualElementProps> = (props: VisualEl
           `transform: scale(${scale()}); transform-origin: top left;`}>
         <i class={workItemMarkerClass(workItem())} />
       </div>
-      <div class={`absolute overflow-hidden whitespace-nowrap text-ellipsis ${shown().dimmed ? "text-neutral-400" : ""}`}
+      <div class={`absolute overflow-hidden whitespace-nowrap text-ellipsis ${shown().dimmed ? "text-neutral-400" : "text-neutral-500"}`}
         style={`left: ${boundsPx().x + oneBlockWidthPx()}px; top: ${boundsPx().y}px; ` +
           `width: ${lineItemTextClippedWidthCssPx(props.visualElement, boundsPx().w - oneBlockWidthPx(), scale())}px; ` +
           `height: ${boundsPx().h / scale()}px; ` +

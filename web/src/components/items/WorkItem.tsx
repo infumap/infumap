@@ -132,7 +132,7 @@ export const WorkItem_Desktop: Component<VisualElementProps> = (props: VisualEle
           `transform: scale(${markerScale()}); transform-origin: top left; z-index: ${Z_INDEX_LOCAL_HIGHLIGHT};`}>
         <i class={workItemMarkerClass(workItem())} />
       </div>
-      <div class={`text-left ${shown().dimmed ? "text-neutral-400" : ""}`}
+      <div class={`text-left ${shown().dimmed ? "text-neutral-400" : "text-neutral-500"}`}
         style={`position: absolute; ` +
           `left: ${NOTE_PADDING_PX * textBlockScale()}px; ` +
           `top: ${(NOTE_PADDING_PX - LINE_HEIGHT_PX / 4) * textBlockScale()}px; ` +
