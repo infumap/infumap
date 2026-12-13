@@ -229,7 +229,9 @@ pub(in crate::web::routes::command) async fn handle_detach_work_item_result(
   let session = session_maybe.as_ref().ok_or("Session is required to detach a result.")?;
   let request: DetachRequest = serde_json::from_str(json_data)?;
   let mut db = db.lock().await;
+  let staleness = super::StalenessWatch::before_fields(&db, &session.user_id, db.item.get(&request.id).ok());
   let result = detach(&mut db, &session.user_id, &request.id).await?;
+  staleness.send_changes(&mut db);
   Ok(Some(serde_json::to_string(&result)?))
 }
 

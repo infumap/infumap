@@ -124,6 +124,7 @@ pub(in crate::web::routes::command) async fn detach_each(
   user_id: &Uid,
   ids: Vec<Uid>,
 ) -> InfuResult<Detaching> {
+  let staleness = super::StalenessWatch::before_fields(db, user_id, ids.iter().filter_map(|id| db.item.get(id).ok()));
   let mut done = Detaching { detached: Vec::new(), skipped: Vec::new() };
   // The recipes whose counts change: each detached work item's archetypes, all the way up, as each counts it.
   let mut recipes = Vec::new();
@@ -145,6 +146,7 @@ pub(in crate::web::routes::command) async fn detach_each(
   for recipe in recipes {
     resend(db, user_id, &recipe)?;
   }
+  staleness.send_changes(db);
   Ok(done)
 }
 

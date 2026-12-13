@@ -18,11 +18,12 @@
 //! is given: nothing else is taken from the scope, a page or the surrounding tree, which would gradually rebuild the
 //! large context work items exist to avoid.
 
+use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 use infusdk::item::table_row::TableRow;
-use infusdk::item::work::WorkInput;
+use infusdk::item::work::{WorkInput, WorkStatus};
 use infusdk::item::{ArrangeAlgorithm, Item, ItemType, RelationshipToParent, is_container_item_type};
 use infusdk::util::uid::Uid;
 
@@ -49,6 +50,26 @@ pub struct InputItem {
   pub attached_to: Option<Uid>,
   /// For a table cell: its column's name.
   pub column: Option<String>,
+  pub field: Option<FieldRead>,
+}
+
+impl InputItem {
+  /// Only a missing field uses the row itself as a coverage marker.
+  pub(super) fn missing_field(&self) -> bool {
+    self.field.is_some() && self.attached_to.as_ref() == Some(&self.id)
+  }
+}
+
+/// A missing field still contributes its row to coverage. Its id is the row's,
+/// never a request to extract the whole row or any of its other attachments.
+#[derive(Clone, Debug, PartialEq)]
+pub struct FieldRead {
+  pub name: String,
+  pub source: String,
+  pub title: String,
+  pub aggregate: bool,
+  pub omitted: Option<&'static str>,
+  pub previous: bool,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -60,7 +81,7 @@ pub struct ResolvedReference {
 }
 
 fn item(id: &Uid) -> InputItem {
-  InputItem { id: id.clone(), attached_to: None, column: None }
+  InputItem { id: id.clone(), attached_to: None, column: None, field: None }
 }
 
 /// The readable container `id` names.
@@ -93,6 +114,77 @@ struct Placement<'a> {
 }
 
 impl Placement<'_> {
+  fn field(&self, db: &Db, access: &Access, work: &Item, row: Option<&Item>, name: &str) -> Result<InputItem, String> {
+    let holder = if let Some(child) = row {
+      readable_content(db, access, child)?
+    } else {
+      let id = work
+        .parent_id
+        .as_ref()
+        .filter(|_| work.relationship_to_parent == RelationshipToParent::Attachment)
+        .ok_or("A field input needs a work item attached to an item.")?;
+      self.added.get(id).copied().or_else(|| db.item.get(id).ok()).ok_or(ACCESS_DENIED)?
+    };
+    let planned = self.added.contains_key(&holder.id);
+    if !planned && !access.can_read_contents(db, holder) {
+      return Err(ACCESS_DENIED.to_owned());
+    }
+    let row_id = &row.unwrap_or(holder).id;
+    let mut field = FieldRead {
+      name: name.to_owned(),
+      source: item_link(holder),
+      title: item_label(holder),
+      aggregate: row.is_some(),
+      omitted: None,
+      previous: false,
+    };
+    let existing = if planned { Vec::new() } else { db.item.get_attachments(&holder.id).map_err(|_| ACCESS_DENIED)? };
+    let value = existing
+      .into_iter()
+      .filter(|a| !self.replaced.contains(&a.id))
+      .chain(self.attachments.get(&holder.id).into_iter().flatten().copied())
+      .find(|a| a.field.as_ref().is_some_and(|f| f.eq_ignore_ascii_case(name)));
+    let Some(value) = value else {
+      if row.is_none() {
+        return Err(format!("Missing field “{name}” on {}.", field.title));
+      }
+      field.omitted = Some("missing field");
+      return Ok(InputItem { id: row_id.clone(), attached_to: Some(row_id.clone()), column: None, field: Some(field) });
+    };
+    if let Some(stored) = &value.field {
+      field.name.clone_from(stored);
+    }
+    // Match on the placement first. A link's target supplies content but does not own this field.
+    let content = if self.added.contains_key(&value.id) {
+      if value.item_type == ItemType::Link { access.content(db, value).ok_or(ACCESS_DENIED)? } else { value }
+    } else {
+      readable_content(db, access, value).map_err(|why| {
+        if access.restricted() { why } else { format!("Cannot read field “{name}” on {}.", field.title) }
+      })?
+    };
+    if content.id == work.id {
+      return Err(format!("Field “{name}” refers to this work item. Choose a different input or output field."));
+    }
+    if content.item_type == ItemType::Work {
+      let status = content.work.as_ref().and_then(|work| work.run.as_ref()).map(|run| run.status);
+      if super::is_recipe(content) && row.is_none() {
+        return Err(format!("Field “{name}” contains a recipe, which never has an answer."));
+      }
+      if super::work_answer(db, content).is_some() {
+        field.previous = status == Some(WorkStatus::Failed);
+      } else {
+        field.omitted = Some(match status {
+          Some(WorkStatus::Irrelevant) => "nothing relevant",
+          Some(WorkStatus::Failed) => "failed without an answer",
+          Some(WorkStatus::Queued | WorkStatus::Running) => "waiting for an answer",
+          _ if super::is_recipe(content) => "recipe without an answer",
+          _ => "no answer yet",
+        });
+      }
+    }
+    Ok(InputItem { id: value.id.clone(), attached_to: Some(row_id.clone()), column: None, field: Some(field) })
+  }
+
   fn cell(&self, db: &Db, access: &Access, work: &Item, name: &str) -> Result<InputItem, String> {
     let parent = |item: &Item| {
       let id = item.parent_id.as_ref()?;
@@ -141,7 +233,7 @@ impl Placement<'_> {
     }
     // The link placement owns the field, even though its target supplies the text.
     let id = if placement.field.is_some() || cell.field.is_some() { &placement.id } else { &cell.id };
-    Ok(InputItem { id: id.clone(), attached_to: Some(row.id.clone()), column: column_name(table, index) })
+    Ok(InputItem { id: id.clone(), attached_to: Some(row.id.clone()), column: column_name(table, index), field: None })
   }
 }
 
@@ -200,6 +292,10 @@ fn resolve_one(
         && !db.item.get(id).is_ok_and(|row| access.can_read(db, row))
       {
         return Err(ACCESS_DENIED.to_owned());
+      }
+      // An omitted field sends only the checked holder label and its coverage status.
+      if input.field.as_ref().is_some_and(|f| f.omitted.is_some()) {
+        continue;
       }
       // New siblings are authorized by the add plan and aren't in the database yet.
       let content = match placement.added.get(&input.id) {
@@ -285,6 +381,15 @@ fn expand(
       (RelationshipToParent::Child, Some(parent_id)) => Ok(vec![item(parent_id)]),
       _ => Err("This work item isn't in a container.".to_owned()),
     },
+    WorkInput::Field(name) => placement.field(db, access, work_item, None, name).map(|value| vec![value]),
+    WorkInput::ChildrenField { container_id, field } => {
+      let container = container(db, access, container_id)?;
+      input_rows(db, access, container)?
+        .into_iter()
+        .filter(|row| row.id != work_item.id && row.link_to.as_ref() != Some(&work_item.id))
+        .map(|row| placement.field(db, access, work_item, Some(row), field))
+        .collect()
+    }
     WorkInput::Cell(name) => placement.cell(db, access, work_item, name).map(|cell| vec![cell]),
     WorkInput::Item(id) => {
       db.item.get(id).ok().filter(|found| access.can_read(db, found)).ok_or(format!("Item '{}' was not found.", id))?;
@@ -297,7 +402,7 @@ fn expand(
         items.push(item(&child.id));
         let mut add = |cell: &Item, column| {
           if cell.item_type != ItemType::Placeholder && selected(cell) {
-            items.push(InputItem { id: cell.id.clone(), attached_to: Some(child.id.clone()), column });
+            items.push(InputItem { id: cell.id.clone(), attached_to: Some(child.id.clone()), column, field: None });
           }
         };
         if super::fill::is_tabular(container) {
@@ -329,7 +434,7 @@ fn expand(
       let mut items = Vec::new();
       for row in input_rows(db, access, container)? {
         if column == 0 {
-          items.push(InputItem { id: row.id.clone(), attached_to: None, column: name.clone() });
+          items.push(InputItem { id: row.id.clone(), attached_to: None, column: name.clone(), field: None });
           continue;
         }
         let Some(holder) = access.content(db, row) else { continue };
@@ -337,7 +442,12 @@ fn expand(
         let Some(id) = mapping.attachment_id(column) else { continue };
         let cell = db.item.get(id).map_err(|_| ACCESS_DENIED)?;
         if selected(cell) {
-          items.push(InputItem { id: cell.id.clone(), attached_to: Some(row.id.clone()), column: name.clone() });
+          items.push(InputItem {
+            id: cell.id.clone(),
+            attached_to: Some(row.id.clone()),
+            column: name.clone(),
+            field: None,
+          });
         }
       }
       Ok(items)
@@ -346,7 +456,8 @@ fn expand(
 }
 
 /// Each reference resolved to the items it names. A work item never reads itself, which a column or a container it is
-/// in would otherwise include, and an item named twice is read once, where first named.
+/// in would otherwise include. Ordinary references share a single read. Field references
+/// preserve each source so their required inputs and coverage can be checked independently.
 pub fn resolve_references(
   db: &Db,
   access: &Access,
@@ -363,6 +474,11 @@ pub fn resolve_references(
         items: items
           .into_iter()
           .filter(|item| {
+            // Count every direct child even if two rows link to the same holder. Missing
+            // fields use the row id for tracking and must not suppress an explicit row read.
+            if item.field.is_some() {
+              return true;
+            }
             // A linked row or cell can also point back at this work item.
             seen.insert(item.id.clone())
               && !db.item.get(&item.id).is_ok_and(|placement| {
@@ -388,7 +504,7 @@ fn check_inputs(
   checked: &mut HashMap<WorkInput, Result<(), String>>,
 ) -> Result<(), String> {
   for input in inputs {
-    let relative = matches!(input, WorkInput::Attached | WorkInput::Parent | WorkInput::Cell(_));
+    let relative = matches!(input, WorkInput::Attached | WorkInput::Parent | WorkInput::Cell(_) | WorkInput::Field(_));
     if relative && super::is_recipe(work) {
       continue;
     }
@@ -525,7 +641,19 @@ pub(super) async fn input_text_with_access(
 ) -> InputText {
   let mut sections = Vec::new();
   for input in resolved.iter().flat_map(|reference| reference.items.iter()) {
-    let context = {
+    let context = if let Some(field) = &input.field {
+      if let Some(reason) = field.omitted {
+        sections.push(InputSection {
+          item: input.clone(),
+          title: field.title.clone(),
+          markdown: String::new(),
+          left_out: Some(reason.to_owned()),
+        });
+        continue;
+      }
+      let earlier = if field.previous { ", previous answer retained after failure" } else { "" };
+      format!(" (on {}{earlier})", field.source)
+    } else {
       let db = db.lock().await;
       let label = |id: &Uid| {
         db.item
@@ -574,12 +702,35 @@ pub(super) async fn input_text_with_access(
       }
     }
   }
-  let markdown = sections
-    .iter()
-    .filter(|section| section.left_out.is_none())
-    .map(|section| section.markdown.as_str())
-    .collect::<Vec<_>>()
-    .join("\n\n");
+  // Each aggregate reports its own denominator. Never substitute the holder's
+  // text for a missing field, or silently present a retained answer as a fresh one.
+  let mut parts: Vec<Cow<'_, str>> = Vec::new();
+  let mut offset = 0;
+  for reference in resolved {
+    let end = offset + reference.items.len();
+    let group = &sections[offset..end];
+    offset = end;
+    if reference.error.is_some() {
+      continue;
+    }
+    if let WorkInput::ChildrenField { field, .. } = &reference.reference {
+      let read = group.iter().filter(|s| s.left_out.is_none()).count();
+      let previous =
+        group.iter().filter(|s| s.left_out.is_none() && s.item.field.as_ref().is_some_and(|f| f.previous)).count();
+      let total = group.len();
+      let coverage = format!("Read {read} of {total} children. Earlier answers retained after failure: {previous}.");
+      parts.push(format!("## Field {field:?} across children\n\n{coverage}").into());
+      for section in group {
+        if let (Some(reason), Some(source)) = (&section.left_out, &section.item.field) {
+          parts.push(format!("- {} — {reason}", source.source).into());
+        }
+      }
+    }
+    parts.extend(
+      group.iter().filter(|section| section.left_out.is_none()).map(|section| Cow::Borrowed(section.markdown.as_str())),
+    );
+  }
+  let markdown = parts.join("\n\n");
   let estimated_tokens = estimated_tokens(&markdown);
   InputText { sections, markdown, estimated_tokens }
 }

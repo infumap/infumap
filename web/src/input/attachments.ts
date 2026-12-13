@@ -13,7 +13,7 @@ import { NoteFns } from "../items/note-item";
 import { ArrangeAlgorithm, asPageItem, isPage } from "../items/page-item";
 import { isPlaceholder, PlaceholderFns } from "../items/placeholder-item";
 import { isTable } from "../items/table-item";
-import { isAnswerOrInAnswer } from "../items/work-item";
+import { asWorkItem, isAnswerOrInAnswer, isWork } from "../items/work-item";
 import { requestArrange } from "../layout/arrange";
 import { RelationshipToParent } from "../layout/relationship-to-parent";
 import { CommandFailedError, GET_ITEMS_MODE__ITEM_AND_ATTACHMENTS_ONLY, remote, server } from "../server";
@@ -117,7 +117,29 @@ export function fieldPreview(holder: AttachmentsItem, tables: TabularItem[], id:
     after[index] = { ...before[index], field };
     if (field && needsGap(before, id)) { after.splice(index, 0, { id: "", field: null, placeholder: true }); }
   }
-  return tables.map(table => {
+  const messages: string[] = [];
+  const old = before[index]?.field;
+  if (old && fieldKey(old) != fieldKey(field ?? "")) {
+    // A shared recipe keeps its input name. Only warn about references available
+    // locally, including instances whose recipe is loaded on a different page.
+    for (const sibling of holder.computed_attachments) {
+      const item = itemState.get(sibling);
+      if (!item || !isWork(item) || asWorkItem(item).workRecipe) { continue; }
+      let source = asWorkItem(item);
+      const seen = new Set<string>();
+      while (!source.workInputs && source.archetypeId && !seen.has(source.id)) {
+        seen.add(source.id);
+        const recipe = itemState.get(source.archetypeId);
+        if (!recipe || !isWork(recipe)) { break; }
+        source = asWorkItem(recipe);
+      }
+      if (source.workInputs?.some(input => "field" in input && !("children" in input) &&
+        typeof input.field == "string" && fieldKey(input.field) == fieldKey(old))) {
+        messages.push(`“${asWorkItem(item).title || source.title || "Work item"}” will lose its “${old}” input.`);
+      }
+    }
+  }
+  return messages.concat(tables.map(table => {
     const columns = table.tableColumns;
     const map = (values: RowAttachment[]) => resolveTableRow(holder.id, holder.id,
       columns.map(c => c.field ?? null), table.numberOfVisibleColumns, values).cells;
@@ -132,7 +154,7 @@ export function fieldPreview(holder: AttachmentsItem, tables: TabularItem[], id:
       return cell.kind == "attachment" && cell.id != id && (next.kind != "attachment" || next.id != cell.id);
     }).length;
     return `${asTitledItem(table).title || "Table"} → ${destination}${shifted ? `. ${shifted} other value${shifted == 1 ? " changes" : "s change"} position.` : ""}`;
-  });
+  }));
 }
 
 function refresh(store: StoreContextModel) {

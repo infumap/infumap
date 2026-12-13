@@ -52,16 +52,29 @@ use crate::util::ordering::new_ordering_within;
 pub(in crate::web::routes::command) enum ApplyTo {
   /// Column `column` of a table, counted as a work item's column input counts: the row items are 0, the table's first
   /// attachment column 1. In every row, or only in `rows`.
-  Column { table: Uid, column: usize, rows: Option<Vec<Uid>> },
+  Column {
+    table: Uid,
+    column: usize,
+    rows: Option<Vec<Uid>>,
+  },
   /// Each item in a page or composite, each getting an attached work item.
   Container(Uid),
   /// Each of these items, each getting an attached work item.
   Items(Vec<Uid>),
+  ContainerField {
+    container: Uid,
+    field: String,
+  },
+  ItemsField {
+    items: Vec<Uid>,
+    field: String,
+  },
 }
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct ApplyTargetRequest {
+  field: Option<String>,
   table_id: Option<Uid>,
   column: Option<usize>,
   row_ids: Option<Vec<Uid>>,
@@ -71,22 +84,14 @@ struct ApplyTargetRequest {
 
 impl ApplyTargetRequest {
   fn apply_to(self) -> InfuResult<ApplyTo> {
-    match self {
-      ApplyTargetRequest {
-        table_id: Some(table),
-        column: Some(column),
-        row_ids,
-        container_id: None,
-        item_ids: None,
-      } => Ok(ApplyTo::Column { table, column, rows: row_ids }),
-      ApplyTargetRequest { table_id: None, column: None, row_ids: None, container_id: Some(id), item_ids: None } => {
-        Ok(ApplyTo::Container(id))
-      }
-      ApplyTargetRequest { table_id: None, column: None, row_ids: None, container_id: None, item_ids: Some(ids) } => {
-        Ok(ApplyTo::Items(ids))
-      }
+    match (self.table_id, self.column, self.row_ids, self.container_id, self.item_ids, self.field) {
+      (Some(table), Some(column), rows, None, None, None) => Ok(ApplyTo::Column { table, column, rows }),
+      (None, None, None, Some(id), None, None) => Ok(ApplyTo::Container(id)),
+      (None, None, None, None, Some(ids), None) => Ok(ApplyTo::Items(ids)),
+      (None, None, None, Some(container), None, Some(field)) => Ok(ApplyTo::ContainerField { container, field }),
+      (None, None, None, None, Some(items), Some(field)) => Ok(ApplyTo::ItemsField { items, field }),
       _ => Err(
-        "The target is a 'tableId' with a 'column' (and optionally 'rowIds'), a 'containerId', or 'itemIds'.".into(),
+        "Choose a tableId with column and optional rowIds, or containerId or itemIds with an optional field.".into(),
       ),
     }
   }
@@ -115,9 +120,12 @@ struct FillLikeRequest {
 #[derive(Serialize, Debug, PartialEq)]
 #[serde(rename_all = "camelCase")]
 struct MadeResponse {
+  ids: Vec<Uid>,
+  unwritable: usize,
+  ineligible: usize,
   /// The work items added.
   count: usize,
-  /// Places that already had one: a cell holding anything, or an item with such a work item attached.
+  /// Occupied fields or cells, or items with matching work for an unnamed destination.
   skipped: usize,
   /// How many of the new work items were queued.
   queued: usize,
@@ -126,6 +134,7 @@ struct MadeResponse {
 /// What making work items did: the new work items, in the order of their places, and the places skipped.
 #[derive(Debug, PartialEq)]
 pub(in crate::web::routes::command) struct Made {
+  pub ineligible: usize,
   pub ids: Vec<Uid>,
   pub skipped: usize,
   pub unwritable: usize,
@@ -136,9 +145,9 @@ enum Target<'a> {
   /// A zero-based column in every row of a table, or only the rows given.
   Column { table: &'a Item, column: usize, rows: Option<Vec<&'a Item>> },
   /// An attachment of each item in a container.
-  Container(&'a Item),
+  Container(&'a Item, Option<String>),
   /// An attachment of each of these items.
-  Items(Vec<&'a Item>),
+  Items(Vec<&'a Item>, Option<String>),
 }
 
 /// What the work items made are, and which work items already there count as one of them.
@@ -204,6 +213,7 @@ impl<'a> From<&'a Grant<'a>> for PlacementAccess<'a> {
 /// The items to add (placeholders first where a cell needs gaps filled before it), the placeholders the new work items
 /// take the place of, and how many places were skipped.
 struct Plan {
+  ineligible: usize,
   unwritable: usize,
   items: Vec<Item>,
   replaced: Vec<Uid>,
@@ -237,7 +247,26 @@ fn plan(db: &Db, actor: &PlacementAccess, making: &Making, target: &Target) -> I
   };
   let refused = |item: &Item| super::answer_refusal(db, item).map(|refusal| refusal.into());
   let access = actor.grant.map(Grant::access).unwrap_or(Access { user_id, scope: None, granted: None });
-  let mut result = Plan { unwritable: 0, items: Vec::new(), replaced: Vec::new(), skipped: 0 };
+  let mut result = Plan { ineligible: 0, unwritable: 0, items: Vec::new(), replaced: Vec::new(), skipped: 0 };
+  let attach = |result: &mut Plan, holder: &Item, field: Option<&str>| -> InfuResult<()> {
+    if let Some(name) = field {
+      // Occupancy belongs to the attachment, including an unrun work item, a
+      // blank value or a detached result. The recipe is irrelevant here.
+      let values = ordered_attachments(db, holder)?;
+      if values.iter().any(|a| a.field.as_ref().is_some_and(|f| f.eq_ignore_ascii_case(name))) {
+        result.skipped += 1;
+      } else {
+        let mut item = new_work(holder, new_ordering_within(values.last().map(|a| &a.ordering), None));
+        item.field = Some(name.to_owned());
+        result.items.push(item);
+      }
+    } else if has_one(db, holder, making) {
+      result.skipped += 1;
+    } else {
+      result.items.push(new_work(holder, at_end(holder)?));
+    }
+    Ok(())
+  };
   match target {
     Target::Column { table, column, rows } => {
       if !writable(table) || rows.as_ref().is_some_and(|rows| rows.iter().any(|row| !writable(row))) {
@@ -252,7 +281,11 @@ fn plan(db: &Db, actor: &PlacementAccess, making: &Making, target: &Target) -> I
       };
       for row in rows {
         // A link standing in for an item has no cells of its own.
-        if !is_attachments_item_type(row.item_type) || making.is_source_holder(row) {
+        if making.is_source_holder(row) {
+          continue;
+        }
+        if !is_attachments_item_type(row.item_type) {
+          result.ineligible += 1;
           continue;
         }
         if !writable(row) {
@@ -285,7 +318,7 @@ fn plan(db: &Db, actor: &PlacementAccess, making: &Making, target: &Target) -> I
         }
       }
     }
-    Target::Container(container) => {
+    Target::Container(container, field) => {
       if !writable(container) {
         return Err(denied.into());
       }
@@ -294,21 +327,21 @@ fn plan(db: &Db, actor: &PlacementAccess, making: &Making, target: &Target) -> I
       }
       for child in readable_children_in_display_order(db, &access, container).map_err(|e| e.message().to_owned())? {
         // A work item answers about something; another work item, or a link standing in for an item, isn't that.
-        if !is_attachments_item_type(child.item_type) || making.is_source_holder(child) {
+        if making.is_source_holder(child) {
+          continue;
+        }
+        if !is_attachments_item_type(child.item_type) {
+          result.ineligible += 1;
           continue;
         }
         if !writable(child) {
           result.unwritable += 1;
           continue;
         }
-        if has_one(db, child, making) {
-          result.skipped += 1;
-        } else {
-          result.items.push(new_work(child, at_end(child)?));
-        }
+        attach(&mut result, child, field.as_deref())?;
       }
     }
-    Target::Items(items) => {
+    Target::Items(items, field) => {
       for item in items {
         if !writable(item) {
           return Err(denied.into());
@@ -316,11 +349,7 @@ fn plan(db: &Db, actor: &PlacementAccess, making: &Making, target: &Target) -> I
         if let Some(refusal) = refused(item) {
           return Err(refusal);
         }
-        if has_one(db, item, making) {
-          result.skipped += 1;
-        } else {
-          result.items.push(new_work(item, at_end(item)?));
-        }
+        attach(&mut result, item, field.as_deref())?;
       }
     }
   }
@@ -355,6 +384,16 @@ fn resolve_apply<'a>(db: &'a Db, user_id: &Uid, recipe_id: &Uid, to: &ApplyTo) -
       .into(),
     );
   }
+  let field = match to {
+    ApplyTo::ContainerField { field, .. } | ApplyTo::ItemsField { field, .. } => {
+      let name = field.trim();
+      if name.is_empty() {
+        return Err("Give a nonempty output field name.".into());
+      }
+      Some(name.to_owned())
+    }
+    _ => None,
+  };
   let target = match to {
     ApplyTo::Column { table, column, rows } => {
       let table = own(db, user_id, table, "Table")?;
@@ -385,18 +424,17 @@ fn resolve_apply<'a>(db: &'a Db, user_id: &Uid, recipe_id: &Uid, to: &ApplyTo) -
       };
       Target::Column { table, column: *column, rows }
     }
-    ApplyTo::Container(id) => {
+    ApplyTo::Container(id) | ApplyTo::ContainerField { container: id, .. } => {
       let container = own(db, user_id, id, "Container")?;
       if !is_container_item_type(container.item_type) {
-        return Err(format!("'{id}' is not a page or composite.").into());
+        return Err(format!("'{id}' is not a page, table or composite.").into());
       }
-      // Each row's attachment goes in a cell, and which one is something only a column says.
-      if is_tabular(container) {
+      if field.is_none() && is_tabular(container) {
         return Err(format!("'{id}' is a table: apply to one of its columns.").into());
       }
-      Target::Container(container)
+      Target::Container(container, field)
     }
-    ApplyTo::Items(ids) => {
+    ApplyTo::Items(ids) | ApplyTo::ItemsField { items: ids, .. } => {
       if ids.is_empty() {
         return Err("Name at least one item to apply the recipe to.".into());
       }
@@ -414,7 +452,7 @@ fn resolve_apply<'a>(db: &'a Db, user_id: &Uid, recipe_id: &Uid, to: &ApplyTo) -
         }
         found.push(item);
       }
-      Target::Items(found)
+      Target::Items(found, field)
     }
   };
   Ok((recipe, target))
@@ -430,8 +468,8 @@ fn applying(recipe: &Item) -> Making<'_> {
   }
 }
 
-/// Where a work item is, as the places to fill like it: a table cell fills its column; an attachment of anything else
-/// fills the container that thing is in.
+/// Named work fills the same field across the container. Unnamed work follows
+/// its column in a table and its definition on other containers.
 fn fill_target<'a>(db: &'a Db, source: &Item) -> InfuResult<Target<'a>> {
   let not_placed = "Attach the work item to an item first (a table cell, or an item on a page).";
   if source.relationship_to_parent != RelationshipToParent::Attachment {
@@ -442,15 +480,25 @@ fn fill_target<'a>(db: &'a Db, source: &Item) -> InfuResult<Target<'a>> {
   if holder.relationship_to_parent != RelationshipToParent::Child || !is_container_item_type(container.item_type) {
     return Err(not_placed.into());
   }
+  // A named output follows its holder, even in a table with no matching binding.
+  if let Some(field) = &source.field {
+    return Ok(Target::Container(container, Some(field.clone())));
+  }
   // A page laid out as a table has cells as a table does: filling its items one attachment past their last would put
   // the copies in different columns from row to row.
   if is_tabular(container) {
     let attachments = ordered_attachments(db, holder)?;
-    let mapping = TableRow::from_items(container, holder, holder, &attachments, attachments.len() + 1)?;
+    let mapping = TableRow::from_items(
+      container,
+      holder,
+      holder,
+      &attachments,
+      container.table_columns.as_ref().map_or(1, Vec::len) + attachments.len(),
+    )?;
     let column = mapping.cells.iter().position(|cell| *cell == RowCell::Attachment(&source.id)).ok_or(not_placed)?;
     return Ok(Target::Column { table: container, column, rows: None });
   }
-  Ok(Target::Container(container))
+  Ok(Target::Container(container, None))
 }
 
 /// The work item to fill like, what its copies are, and where they go. A copy is the source's own definition: the same
@@ -481,6 +529,8 @@ pub(in crate::web::routes::command) struct Preview {
   /// Resolved column including its number for the chat preview.
   pub column: Option<String>,
   pub added: usize,
+  pub field: Option<String>,
+  pub ineligible: usize,
   pub unwritable: usize,
   pub skipped: usize,
 }
@@ -491,10 +541,22 @@ fn preview(db: &Db, actor: &PlacementAccess, making: &Making, target: &Target) -
     Target::Column { table, column, .. } => {
       (Some(table.id.clone()), Some(super::super::chat::column::label(table, *column)))
     }
-    Target::Container(container) => (Some(container.id.clone()), None),
-    Target::Items(_) => (None, None),
+    Target::Container(container, _) => (Some(container.id.clone()), None),
+    Target::Items(..) => (None, None),
   };
-  Ok(Preview { container_id, column, unwritable: plan.unwritable, added: plan.added(), skipped: plan.skipped })
+  let field = match target {
+    Target::Container(_, field) | Target::Items(_, field) => field.clone(),
+    _ => None,
+  };
+  Ok(Preview {
+    container_id,
+    column,
+    field,
+    ineligible: plan.ineligible,
+    unwritable: plan.unwritable,
+    added: plan.added(),
+    skipped: plan.skipped,
+  })
 }
 
 pub(in crate::web::routes::command) fn preview_apply<'a>(
@@ -566,6 +628,7 @@ async fn write(db: &mut MutexGuard<'_, Db>, user_id: &Uid, plan: Plan) -> InfuRe
     validate_archetype(db, first)?;
   }
 
+  let staleness = super::StalenessWatch::before_fields(db, user_id, &plan.items);
   for id in &plan.replaced {
     db.item.remove(id).await?;
   }
@@ -584,12 +647,14 @@ async fn write(db: &mut MutexGuard<'_, Db>, user_id: &Uid, plan: Plan) -> InfuRe
     }
   }
   let _ = flush_container_sync_changes(db, user_id, deltas, HashSet::new());
+  staleness.send_changes(db);
   let data_dir = db.item.data_dir().to_owned();
   let work_items = plan.items.into_iter().filter(|item| item.item_type == ItemType::Work).collect::<Vec<_>>();
   for item in &work_items {
     item_added(&data_dir, item, None, false).await;
   }
   Ok(Made {
+    ineligible: plan.ineligible,
     unwritable: plan.unwritable,
     ids: work_items.into_iter().map(|item| item.id).collect(),
     skipped: plan.skipped,
@@ -614,7 +679,14 @@ async fn make_then_queue(
     Some(runner) if !made.ids.is_empty() => runner.enqueue(&made.ids).await,
     _ => 0,
   };
-  Ok(Some(serde_json::to_string(&MadeResponse { count: made.ids.len(), skipped: made.skipped, queued })?))
+  Ok(Some(serde_json::to_string(&MadeResponse {
+    count: made.ids.len(),
+    ids: made.ids,
+    unwritable: made.unwritable,
+    ineligible: made.ineligible,
+    skipped: made.skipped,
+    queued,
+  })?))
 }
 
 /// Applies a recipe to a target, and queues what it made when asked.

@@ -1,6 +1,6 @@
 # Named attachments and records
 
-Design and implementation plan, revised 2026-12-13. Steps 1–6 are implemented. Tables and
+Design and implementation plan, revised 2026-12-13. Steps 1–7 are implemented. Tables and
 table pages can display and edit named attachments. Existing tables stay positional until the
 user explicitly names values or binds columns. Removing a bound column keeps its attachments.
 See [rollout decisions](#rollout-decisions).
@@ -19,12 +19,12 @@ row that passed through a spatial page.
 
 Work items give us three more reasons to keep the meaning with the attachment.
 
-- **Portable recipes.** A recipe reading Evidence from the same row currently needs a table with that
-  heading. A recipe reading the Evidence field of its holder could also run on a PDF on a spatial page.
+- **Portable recipes.** A recipe reading the Evidence field on its holder works on a PDF on a
+  spatial page and on the same PDF in a table. The column caption can change independently.
 - **Durable results.** After detaching a generated rating, the name Financial strength still explains
-  the stars. Today [applying a recipe outside a table](infumap/src/web/routes/command/work_items/fill.rs#L190)
-  looks for an existing work item. A detached answer can be duplicated because it has become an ordinary
-  item. Applying to an explicitly named field can skip any existing value, including a hand-edited one.
+  the stars. [Applying a recipe](infumap/src/web/routes/command/work_items/fill.rs) to a named field
+  skips any existing value, including a hand-edited one. Applying without a field outside a table
+  only checks for an existing work item, so a detached answer can be duplicated.
 - **Combining answers.** A summary can read one field across a container's children without requiring a
   table, counting columns or reading every attachment into the chat.
 
@@ -320,15 +320,29 @@ empty fields in the writing guidance.
    rewrite linked targets. Sorts and whole-column inputs follow column moves. Caption and binding
    edits leave the attachments alone. Chat add, move and undo resolve existing columns and can
    target a named attachment. Applying a recipe by column can fill an empty bound cell.
-7. **Integrate work items.** Add field references in [the SDK](infusdk/src/item/work.rs), resolve them
-   in [inputs](infumap/src/web/routes/command/work_items/inputs.rs), and update
-   [fill](infumap/src/web/routes/command/work_items/fill.rs),
-   [detach](infumap/src/web/routes/command/work_items/detach.rs),
-   [staleness](infumap/src/web/routes/command/work_items/stale.rs) and the
-   [work dialog](web/src/components/toolbar/Toolbar_WorkItemPopup.tsx). Account for existing
-   [column remapping](infumap/src/web/routes/command/work_items/columns.rs) and both single and bulk
-   detach. **Outcome** — A recipe reads Evidence on a page and in a table. Detach, edit the result
-   and reapply. Only missing Summary fields receive new work.
+7. **Integrate work items.** Implemented 2026-12-13.
+   The [SDK](infusdk/src/item/work.rs) and [work dialog](web/src/components/toolbar/Toolbar_WorkItemPopup.tsx)
+   support `{"field":"Evidence"}` on the same holder and
+   `{"children":"<container-id>","field":"Summary"}` across direct children. Existing `cell` and
+   `column` references keep their meanings. [Column remapping](infumap/src/web/routes/command/work_items/columns.rs)
+   leaves field references alone.
+
+   [Input resolution](infumap/src/web/routes/command/work_items/inputs.rs) checks access to the holder,
+   placement and linked content. A missing or self-referential sibling input blocks the run. Apply
+   validates all proposed placements before writing. Aggregates include readable linked rows and report
+   coverage by source, including missing fields, irrelevant results and earlier answers kept after
+   failed runs. The dialog lets you inspect those sources.
+
+   [Apply and Fill like](infumap/src/web/routes/command/work_items/fill.rs) can fill a field on a page
+   or in a table without a matching column. Apply accepts a field with `itemIds` or `containerId`.
+   Bulk placement skips links. Any existing value occupies the field, including blank notes and
+   unanswered work. [Detach](infumap/src/web/routes/command/work_items/detach.rs) keeps the field and
+   work item ID for individual and bulk replacements. Reapplying leaves edited results alone.
+
+   [Staleness](infumap/src/web/routes/command/work_items/stale.rs) tracks field values and coverage
+   independently of captions. Live notifications retain the existing limit of 200 work items per edit.
+   The attachment editor warns about sibling inputs it can resolve from loaded recipes. A rename
+   leaves the recipe unchanged. Chat syntax for creating field inputs and choosing outputs follows in step 8.
 8. **Complete the chat API.** Extend named placement to inline item and column creation, work
    destinations, and named inputs. Cover validation, grants, previews, error messages and results. Update
    [the object model explanation](infumap/src/web/routes/command/chat/write_explanation.md),

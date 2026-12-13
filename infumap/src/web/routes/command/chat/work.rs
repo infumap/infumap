@@ -604,6 +604,10 @@ fn run_preview(
         WorkInput::Attached => "attached item in each placement".to_owned(),
         WorkInput::Parent => "parent container".to_owned(),
         WorkInput::Cell(name) => format!("cell “{name}” in the same row"),
+        WorkInput::Field(field) => format!("field “{field}” on the same item"),
+        WorkInput::ChildrenField { container_id, field } => {
+          format!("field “{field}” on each child of {}", label(container_id))
+        }
         WorkInput::Item(id) => label(id),
         WorkInput::Children(id) => format!("children and attachments of {}", label(id)),
         WorkInput::Column { table_id, index } => column::input_label(db, &access, table_id, *index),
@@ -829,6 +833,10 @@ fn plan_fill<'a>(db: &'a Db, grant: &Grant, item: &Uid) -> Result<Planned<'a>, S
 /// Where the work items went: "column \"Questions\" of [Filings]", "the items of [Research]", "3 items".
 fn made_place(db: &Db, planned: &Planned) -> String {
   let into = planned.preview.container_id.as_ref().and_then(|id| db.item.get(id).ok()).map(item_link);
+  if let Some(field) = &planned.preview.field {
+    let targets = into.map(|link| format!("each item in {link}")).unwrap_or_else(|| plural(planned.items, "item"));
+    return format!("field “{field}” on {targets}");
+  }
   match (&planned.preview.column, into) {
     (Some(column), Some(into)) => format!("{column} of {into}"),
     (None, Some(into)) => format!("the items of {into}"),
@@ -850,9 +858,16 @@ fn made_summary(db: &Db, planned: &Planned, run: bool) -> String {
   let skipped = planned.preview.skipped;
   if skipped > 0 {
     summary.push_str(&match planned.preview.column {
+      _ if planned.preview.field.is_some() => format!(" Skipped {} already occupied.", plural(skipped, "field")),
       Some(_) => format!(" Skipped {} already holding something.", plural(skipped, "cell")),
       None => format!(" Skipped {} that already had one.", plural(skipped, "item")),
     });
+  }
+  if planned.preview.ineligible > 0 {
+    summary.push_str(&format!(
+      " Skipped {} unable to hold attachments, including links.",
+      plural(planned.preview.ineligible, "item")
+    ));
   }
   if planned.preview.unwritable > 0 {
     summary
@@ -876,6 +891,9 @@ fn made_lines(planned: &Planned, run: bool) -> Vec<String> {
     line.push_str(&format!(", {} skipped", plural(planned.preview.skipped, "place")));
   }
   let mut lines = vec![line];
+  if planned.preview.ineligible > 0 {
+    lines.push(format!("{} cannot hold attachments", plural(planned.preview.ineligible, "item")));
+  }
   if planned.preview.unwritable > 0 {
     lines.push(format!("{} outside this chat's write access", plural(planned.preview.unwritable, "place")));
   }
@@ -963,7 +981,10 @@ pub(super) async fn run<'a>(
       };
       match queued {
         Ok(queued) => {
-          json!({ "summary": summary, "added": made.ids.len(), "skipped": made.skipped, "unwritable": made.unwritable, "queued": queued }).to_string()
+          let links = made.ids.iter().take(MAX_PREVIEW_LABELS).map(|id| format!("infumap://{id}")).collect::<Vec<_>>();
+          json!({ "summary": summary, "added": made.ids.len(), "items": links, "skipped": made.skipped,
+            "ineligible": made.ineligible, "unwritable": made.unwritable, "queued": queued })
+          .to_string()
         }
         Err(message) => {
           error(format!("Added {}, but couldn't run them: {message}", plural(made.ids.len(), "work item")))

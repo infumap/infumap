@@ -179,6 +179,13 @@ pub enum WorkInput {
   Parent,
   /// The named column of the row this work item is attached to.
   Cell(String),
+  /// A sibling attachment on the holder, independent of any table view.
+  Field(String),
+  /// The named attachment on each direct child, including readable linked holders.
+  ChildrenField {
+    container_id: Uid,
+    field: String,
+  },
   Item(Uid),
   /// The container's children, in order, each with its attachments.
   Children(Uid),
@@ -210,6 +217,13 @@ impl WorkInput {
       }
       WorkInput::Cell(name) => {
         map.insert("cell".to_owned(), Value::String(name.clone()));
+      }
+      WorkInput::Field(field) => {
+        map.insert("field".to_owned(), Value::String(field.clone()));
+      }
+      WorkInput::ChildrenField { container_id, field } => {
+        map.insert("children".to_owned(), Value::String(container_id.clone()));
+        map.insert("field".to_owned(), Value::String(field.clone()));
       }
       WorkInput::Item(id) => {
         map.insert("item".to_owned(), Value::String(id.clone()));
@@ -267,6 +281,20 @@ impl WorkInput {
     } else if map.contains_key("item") {
       expect_keys(&["item"])?;
       Ok(WorkInput::Item(uid("item")?))
+    } else if let Some(field) = map.get("field") {
+      let field = field
+        .as_str()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .ok_or("Work input 'field' must be a nonempty attachment name.")?
+        .to_owned();
+      if map.contains_key("children") {
+        expect_keys(&["children", "field"])?;
+        Ok(WorkInput::ChildrenField { container_id: uid("children")?, field })
+      } else {
+        expect_keys(&["field"])?;
+        Ok(WorkInput::Field(field))
+      }
     } else if map.contains_key("children") {
       expect_keys(&["children"])?;
       Ok(WorkInput::Children(uid("children")?))

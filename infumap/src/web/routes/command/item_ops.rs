@@ -584,6 +584,7 @@ pub(super) async fn add_item_for_user_with_mime_type(
       return Err(conflict);
     }
     let item_id = item.id.clone();
+    let staleness = super::work_items::StalenessWatch::before_fields(&db, &item.owner_id, [&item]);
     let queued_item = item.clone();
     db.item.add(item).await?;
     let mut touched_container_ids = HashSet::new();
@@ -606,6 +607,7 @@ pub(super) async fn add_item_for_user_with_mime_type(
       RelationshipToParent::NoParent => {}
     }
     let sync_ack = build_sync_ack(&db, &queued_item.owner_id, &touched_container_ids);
+    staleness.send_changes(&mut db);
     debug!("Executed 'add-item' command for item '{}'.", item_id);
     let data_dir = db.item.data_dir().to_owned();
     let trashed = is_in_trash(&db, &queued_item);
@@ -1471,6 +1473,7 @@ pub(super) async fn handle_delete_item<'a>(
   if let Some(refusal) = super::work_items::answer_refusal(&db, db.item.get(&request.id)?) {
     return Err(refusal.into());
   }
+  let staleness = super::work_items::StalenessWatch::before_fields(&db, &session.user_id, [db.item.get(&request.id)?]);
   // A work item's answer goes with it, as it goes to the trash with it. Any other item's children must be deleted
   // first, by the client.
   let answer_id = db
@@ -1561,6 +1564,7 @@ pub(super) async fn handle_delete_item<'a>(
   }
   let sync_ack =
     flush_container_sync_changes(&mut db, &item.owner_id, deltas_by_container, snapshot_required_container_ids);
+  staleness.send_changes(&mut db);
   let owner_id = item.owner_id.clone();
   let title_parent_id = old_attachment_parent_id;
   debug!("Deleted item '{}' from database.", request.id);

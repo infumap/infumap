@@ -21,6 +21,7 @@ use infusdk::item::TableColumn;
 use infusdk::item::holds_children_item_type;
 use infusdk::item::is_attachments_item_type;
 use infusdk::item::is_positionable_type;
+use infusdk::item::work::WorkInput;
 use infusdk::item::{Item, ItemType, RelationshipToParent};
 use infusdk::util::geometry::GRID_SIZE;
 use infusdk::util::geometry::Vector;
@@ -148,6 +149,8 @@ pub struct ItemDb {
   linked_from: HashMap<Uid, Vec<Uid>>,
   /// Group id -> ids of the children that carry it, from all loaded users.
   group_members: HashMap<Uid, Vec<Uid>>,
+  /// Containers named by field aggregates, even when none of their children have that field yet.
+  field_readers: HashMap<Uid, HashSet<Uid>>,
 }
 
 #[derive(Clone)]
@@ -579,6 +582,7 @@ impl ItemDb {
       attachments_of: HashMap::new(),
       linked_from: HashMap::new(),
       group_members: HashMap::new(),
+      field_readers: HashMap::new(),
     }
   }
 
@@ -681,6 +685,9 @@ impl ItemDb {
       }
     }
     self.index_references(item);
+    for id in Self::field_sources(item) {
+      self.field_readers.entry(id.clone()).or_default().insert(item.id.clone());
+    }
     if let Some(group_id) = item.group_id.as_ref() {
       self.group_members.entry(group_id.clone()).or_default().push(item.id.clone());
     }
@@ -747,6 +754,7 @@ impl ItemDb {
       }
     }
 
+    self.remove_field_reader(item);
     for target_id in referenced_item_ids(item) {
       let linked_from = self
         .linked_from
@@ -1073,6 +1081,7 @@ impl ItemDb {
       .ok_or(format!("Item store has not been loaded for user '{}'.", item.owner_id))?
       .replace(item.clone())
       .await?;
+    self.remove_field_reader(&old_item);
     // None of the allowed source types have outgoing references. A detached note can
     // have its own hyperlinks, which were removed from the index with the old answer.
     self.index_references(item);
@@ -1134,6 +1143,28 @@ impl ItemDb {
   pub fn get_attachment_ids(&self, parent_id: &Uid) -> InfuResult<Vec<String>> {
     let children = self.attachments_of.get(parent_id).unwrap_or(&vec![]).iter().map(|a| (*a).clone()).collect();
     Ok(children)
+  }
+
+  fn field_sources(item: &Item) -> impl Iterator<Item = &Uid> {
+    item.work.as_ref().and_then(|w| w.inputs.as_ref()).into_iter().flatten().filter_map(|input| match input {
+      WorkInput::ChildrenField { container_id, .. } => Some(container_id),
+      _ => None,
+    })
+  }
+
+  fn remove_field_reader(&mut self, item: &Item) {
+    for id in Self::field_sources(item) {
+      if let Some(readers) = self.field_readers.get_mut(id) {
+        readers.remove(&item.id);
+        if readers.is_empty() {
+          self.field_readers.remove(id);
+        }
+      }
+    }
+  }
+
+  pub fn field_readers(&self, container_id: &Uid) -> impl Iterator<Item = &Item> {
+    self.field_readers.get(container_id).into_iter().flatten().filter_map(|id| self.get(id).ok())
   }
 
   /// The ids of the links and notes that refer to the item, from all loaded users.

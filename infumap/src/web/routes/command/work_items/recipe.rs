@@ -152,10 +152,16 @@ fn direct_inheritors<'a>(db: &'a Db, owner_id: &Uid) -> HashMap<&'a Uid, Vec<&'a
 
 /// Every work item that inherits from `id`, directly or through others: what an edit to it changes.
 pub fn inheritors<'a>(db: &'a Db, owner_id: &Uid, id: &Uid) -> Vec<&'a Item> {
+  inheritors_of(db, owner_id, vec![id])
+}
+
+pub(super) fn inheritors_of<'a, 'b>(db: &'a Db, owner_id: &Uid, mut pending: Vec<&'b Uid>) -> Vec<&'a Item>
+where
+  'a: 'b,
+{
   let direct = direct_inheritors(db, owner_id);
   let mut result = Vec::new();
-  let mut seen = HashSet::from([id]);
-  let mut pending = vec![id];
+  let mut seen = pending.iter().copied().collect::<HashSet<_>>();
   while let Some(next) = pending.pop() {
     for inheritor in direct.get(next).into_iter().flatten() {
       if seen.insert(&inheritor.id) {

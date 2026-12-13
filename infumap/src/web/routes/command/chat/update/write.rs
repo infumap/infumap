@@ -91,6 +91,11 @@ pub(in crate::web::routes::command::chat) async fn write_plan(
   grant: &Grant<'_>,
   plan: UpdatePlan,
 ) -> InfuResult<Done> {
+  let staleness = crate::web::routes::command::work_items::StalenessWatch::before_fields(
+    db,
+    &grant.user_id.to_owned(),
+    plan.created.iter().chain(&plan.deleted).chain(plan.items.iter().flat_map(|(a, b)| [a, b])),
+  );
   // Made first, so items moved into a new composite or onto a new placeholder's slot find it; deleted last, once
   // what they held has moved out.
   for item in &plan.created {
@@ -170,5 +175,6 @@ pub(in crate::web::routes::command::chat) async fn write_plan(
   // A command returns the ack so the client that sent it knows it already has these versions. Here no client sent the
   // write: the chat's client asks for a container sync when the tool finishes, and gets the deltas like any other view.
   let _ = flush_container_sync_changes(db, &grant.user_id.to_owned(), deltas, Default::default());
+  staleness.send_changes(db);
   Ok(Done { plan, user_id: grant.user_id.to_owned(), follow_ups, indexed })
 }

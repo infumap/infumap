@@ -22,9 +22,8 @@
 //!
 //! Computed whenever an item is sent to a client, never stored, so it can't go out of step with the items it depends
 //! on. A client doesn't fetch the changes its own edits caused, because the edit's response acknowledges them, so a
-//! work item that an edit makes stale is sent again separately: see StalenessWatch. Only work items near the edited
-//! item are watched, so one that reads it from elsewhere (by id, or a whole column) shows as stale when its view is
-//! next loaded, not straight away.
+//! work item that an edit makes stale is sent again separately: see StalenessWatch. Field aggregates watch
+//! source containers across pages. A distant reader by id or whole column updates when its view is next loaded.
 
 use std::collections::{HashMap, HashSet};
 
@@ -43,8 +42,8 @@ use super::super::{
   add_attachment_snapshot_delta_for_parent, build_child_upsert_delta, flush_container_sync_changes,
   maybe_container_id_for_attachment_parent, merge_container_delta,
 };
-use super::inputs::{ResolvedReference, run_inputs};
-use super::recipe::{Recipe, inheritors};
+use super::inputs::{InputItem, ResolvedReference, run_inputs};
+use super::recipe::{Recipe, inheritors, inheritors_of};
 use super::work_answer;
 use crate::storage::db::Db;
 use crate::storage::db::container_sync::ContainerSyncDelta;
@@ -188,12 +187,23 @@ pub fn read_stamp(db: &Db, access: &Access, reader_id: &Uid, id: &Uid) -> Option
   Some(hash(&Value::Array(fields).to_string()))
 }
 
+// Named inputs report which holder supplied each value, including gaps and retained
+// answers. Do not stamp the table or read a missing field's holder as a document:
+// neither captions nor unrelated attachments are part of this input.
+fn input_stamp(db: &Db, access: &Access, reader_id: &Uid, input: &InputItem) -> Option<String> {
+  let Some(field) = &input.field else {
+    return read_stamp(db, access, reader_id, &input.id);
+  };
+  let content = if field.omitted.is_none() { Some(read_stamp(db, access, reader_id, &input.id)?) } else { None };
+  Some(hash(&json!([input.attached_to, field.source, field.name, field.omitted, field.previous, content]).to_string()))
+}
+
 /// What a run records it read: each input it resolved to, with its stamp, in order.
 pub fn ran_with(db: &Db, access: &Access, reader_id: &Uid, resolved: &[ResolvedReference]) -> Vec<WorkRead> {
   resolved
     .iter()
     .flat_map(|reference| reference.items.iter())
-    .map(|input| WorkRead { id: input.id.clone(), stamp: read_stamp(db, access, reader_id, &input.id) })
+    .map(|input| WorkRead { id: input.id.clone(), stamp: input_stamp(db, access, reader_id, input) })
     .collect()
 }
 
@@ -226,12 +236,13 @@ pub(in crate::web::routes::command) fn is_stale_for(db: &Db, access: &Access, wo
   if &recipe_stamp(&recipe) != recorded_recipe {
     return true;
   }
-  let ids = resolved.iter().flat_map(|reference| reference.items.iter().map(|item| &item.id)).collect::<Vec<_>>();
-  if ids.len() != ran_with.len() || ids.iter().zip(ran_with).any(|(id, read)| *id != &read.id) {
+  let inputs = resolved.iter().flat_map(|reference| &reference.items);
+  if inputs.clone().count() != ran_with.len() {
     return true;
   }
-  ran_with.iter().any(|read| {
-    read.stamp.as_ref().is_some_and(|stamp| read_stamp(db, access, &work_item.id, &read.id).as_ref() != Some(stamp))
+  inputs.zip(ran_with).any(|(input, read)| {
+    input.id != read.id
+      || read.stamp.as_ref().is_some_and(|stamp| input_stamp(db, access, &work_item.id, input).as_ref() != Some(stamp))
   })
 }
 
@@ -314,8 +325,80 @@ impl StalenessWatch {
   /// Before an edit that changes `old` into `new`, which may be the same item moved, or another item.
   pub fn before(db: &Db, old: &Item, new: &Item) -> StalenessWatch {
     let items = if old.id == new.id && old.parent_id == new.parent_id { vec![old] } else { vec![old, new] };
-    let before = watched_work_items(db, &items).into_iter().map(|work| (work.id.clone(), is_stale(db, work))).collect();
-    StalenessWatch { owner_id: old.owner_id.clone(), before }
+    Self::watch(db, &old.owner_id, [old, new], watched_work_items(db, &items))
+  }
+
+  /// Track a batch once, before its first write. A field can appear where there
+  /// was no value to record in ran_with, or on a holder displayed through a link.
+  pub fn before_fields<'a>(db: &Db, owner_id: &Uid, items: impl IntoIterator<Item = &'a Item>) -> Self {
+    Self::watch(db, owner_id, items, Vec::new())
+  }
+
+  fn watch<'a, 'b>(
+    db: &'a Db,
+    owner_id: &Uid,
+    items: impl IntoIterator<Item = &'b Item>,
+    mut candidates: Vec<&'a Item>,
+  ) -> Self {
+    let mut holders = HashSet::new();
+    let mut containers = HashSet::new();
+    let links = |id: &Uid| {
+      db.item
+        .get_linked_from_ids(id)
+        .into_iter()
+        .filter_map(|id| db.item.get(&id).ok())
+        .filter(|link| link.item_type == ItemType::Link && &link.owner_id == owner_id)
+    };
+    for item in items {
+      // Container moves, removal and sorting can change which rows are read and in what order.
+      if is_container_item_type(item.item_type) {
+        containers.insert(item.id.clone());
+      }
+      for placement in std::iter::once(item).chain(links(&item.id)) {
+        let Some(parent) = &placement.parent_id else { continue };
+        match placement.relationship_to_parent {
+          RelationshipToParent::Child => {
+            containers.insert(parent.clone());
+          }
+          RelationshipToParent::Attachment if placement.field.is_some() => {
+            holders.insert(parent.clone());
+          }
+          _ => {}
+        }
+      }
+    }
+    for id in holders {
+      for row in db.item.get(&id).ok().into_iter().chain(links(&id)) {
+        if row.relationship_to_parent == RelationshipToParent::Child
+          && let Some(parent) = &row.parent_id
+        {
+          containers.insert(parent.clone());
+        }
+      }
+      candidates.extend(
+        db.item.get_attachments(&id).unwrap_or_default().into_iter().filter(|item| item.item_type == ItemType::Work),
+      );
+    }
+    let readers = containers
+      .iter()
+      .flat_map(|id| db.item.field_readers(id))
+      .filter(|item| &item.owner_id == owner_id)
+      .collect::<Vec<_>>();
+    let recipes = readers.iter().filter(|item| super::is_recipe(item)).map(|item| &item.id).collect::<Vec<_>>();
+    if !recipes.is_empty() {
+      candidates.extend(inheritors_of(db, owner_id, recipes));
+    }
+    candidates.extend(readers);
+    let mut seen = HashSet::new();
+    let before = candidates
+      .into_iter()
+      .filter(|work| {
+        &work.owner_id == owner_id && work.work.as_ref().is_some_and(|w| w.run.is_some()) && seen.insert(&work.id)
+      })
+      .take(WATCH_LIMIT)
+      .map(|work| (work.id.clone(), is_stale(db, work)))
+      .collect();
+    StalenessWatch { owner_id: owner_id.clone(), before }
   }
 
   /// After the edit is written and its own changes flushed: sends the work items whose staleness changed, as a change

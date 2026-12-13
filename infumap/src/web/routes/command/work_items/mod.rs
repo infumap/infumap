@@ -262,6 +262,10 @@ struct InputItemJson {
   attached_to: Option<Uid>,
   #[serde(skip_serializing_if = "Option::is_none")]
   column: Option<String>,
+  #[serde(skip_serializing_if = "Option::is_none")]
+  source: Option<String>,
+  #[serde(skip_serializing_if = "std::ops::Not::not")]
+  previous: bool,
   estimated_tokens: usize,
   #[serde(skip_serializing_if = "Option::is_none")]
   left_out: Option<String>,
@@ -346,6 +350,8 @@ pub(super) async fn handle_work_item_info(
           title: section.title.clone(),
           attached_to: section.item.attached_to.clone(),
           column: section.item.column.clone(),
+          source: section.item.field.as_ref().map(|f| f.title.clone()),
+          previous: section.item.field.as_ref().is_some_and(|f| f.previous),
           estimated_tokens: inputs::estimated_tokens(&section.markdown),
           left_out: section.left_out.clone(),
         })

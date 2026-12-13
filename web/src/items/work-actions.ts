@@ -10,7 +10,7 @@ import { isTable } from "./table-item";
 import { ArrangeAlgorithm, asPageItem, isPage } from "./page-item";
 import { Item } from "./base/item";
 import { asAttachmentsItem, isAttachmentsItem } from "./base/attachments-item";
-import { ApplyRecipeTarget } from "../server";
+import { ApplyRecipeTarget, WorkPlacementResult } from "../server";
 import { asWorkItem, isWork, WorkItem, workItemIsPending } from "./work-item";
 import { ItemFns } from "./base/item-polymorphism";
 import { asContainerItem } from "./base/container-item";
@@ -22,8 +22,8 @@ import { Uid } from "../util/uid";
 
 /**
  * Whether "Fill like this one" is offered for a work item: one attached to an item in a container, as the server
- * requires (`fill-like`), and not a recipe, which is applied rather than copied. A table cell, or a cell of a page laid
- * out as a table, fills its column; an attachment of anything else fills every item in the container that thing is in.
+ * requires (`fill-like`). Named work fills its field wherever missing. Unnamed work uses the table column
+ * or the rest of the container. Recipes have a separate Apply action.
  */
 export function workItemCanFillLike(work: WorkItem): boolean {
   if (work.workRecipe || work.relationshipToParent != RelationshipToParent.Attachment) { return false; }
@@ -47,43 +47,48 @@ export function showWorkItemMessage(store: StoreContextModel, text: string, type
   }, MESSAGE_MS);
 }
 
-function madeMessage(count: number, skipped: number, queued: number, column: boolean): string {
-  const already = skipped == 0 ? ""
-    : column ? ` Skipped ${skipped} cell${skipped == 1 ? "" : "s"} already holding something.`
-      : ` Skipped ${skipped} that already had one.`;
-  if (count == 0) { return `Nothing to add.${already}`; }
-  const ran = queued > 0 ? ", and queued them" : "";
-  return `Added ${count} work item${count == 1 ? "" : "s"}${ran}.${already}`;
+function madeMessage(result: WorkPlacementResult, column: boolean, field?: string | null): string {
+  const { count, queued, skipped, ineligible, unwritable } = result;
+  const messages = [count ? `Added ${count} work item${count == 1 ? "" : "s"}.` : "Nothing to add."];
+  if (queued) { messages.push(`Queued ${queued}.`); }
+  if (skipped) {
+    messages.push(field ? `Skipped ${skipped} already holding “${field}”.`
+      : column ? `Skipped ${skipped} occupied cell${skipped == 1 ? "" : "s"}.`
+      : `Skipped ${skipped} that already had one.`);
+  }
+  if (ineligible) { messages.push(`${ineligible} cannot hold attachments.`); }
+  if (unwritable) { messages.push(`${unwritable} read-only.`); }
+  return messages.join(" ");
 }
 
 /** Fills like a work item, and says how many were added. They arrive through container sync, asked for at once. */
 export async function fillLikeWorkItem(store: StoreContextModel, work: WorkItem, run: boolean = false): Promise<void> {
   try {
-    const { count, skipped, queued } = await server.fillLike({ id: work.id, run });
+    const result = await server.fillLike({ id: work.id, run });
     requestContainerSyncSoon(store);
     const holder = itemState.get(work.parentId);
     const column = holder != null && isTabularContainer(itemState.get(holder.parentId));
-    showWorkItemMessage(store, madeMessage(count, skipped, queued, column), TransientMessageType.Info);
+    showWorkItemMessage(store, madeMessage(result, column, work.field), TransientMessageType.Info);
   } catch (e) {
     console.error("Could not fill like a work item:", e);
-    showWorkItemMessage(store, "Could not fill like this work item.", TransientMessageType.Error);
+    showWorkItemMessage(store, e instanceof Error ? e.message : "Could not fill like this work item.", TransientMessageType.Error);
   }
 }
 
 /**
  * Applies a recipe to a target, running what it made if asked, and says how many were added. Making and running are
- * separate steps on the server; `run` asks for both. Whether it worked.
+ * separate steps on the server; `run` asks for both. Returns the new work item ids on success.
  */
-export async function applyRecipe(store: StoreContextModel, recipeId: Uid, target: ApplyRecipeTarget, run: boolean): Promise<boolean> {
+export async function applyRecipe(store: StoreContextModel, recipeId: Uid, target: ApplyRecipeTarget, run: boolean): Promise<Uid[] | null> {
   try {
-    const { count, skipped, queued } = await server.applyRecipe({ recipeId, target, run });
+    const result = await server.applyRecipe({ recipeId, target, run });
     requestContainerSyncSoon(store);
-    showWorkItemMessage(store, madeMessage(count, skipped, queued, "tableId" in target), TransientMessageType.Info);
-    return true;
+    showWorkItemMessage(store, madeMessage(result, "tableId" in target, "field" in target ? target.field : null), TransientMessageType.Info);
+    return result.ids;
   } catch (e: any) {
     console.error("Could not apply a recipe:", e);
     showWorkItemMessage(store, `Could not apply the recipe${e?.message ? `: ${e.message}` : "."}`, TransientMessageType.Error);
-    return false;
+    return null;
   }
 }
 

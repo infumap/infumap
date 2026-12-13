@@ -401,7 +401,23 @@ impl WorkRunner {
       input_text_with_access(&self.db, self.object_store.clone(), &prepared.access.view(), &prepared.resolved).await;
     let ran_with = prepared.ran_with;
     let fail = |error: String| Attempt::failed(error, ran_with.clone());
+    // A sibling field is required even when another input did provide text.
+    // Aggregates instead describe gaps to the model alongside the available values.
+    for section in &text.sections {
+      if let Some(field) = &section.item.field
+        && !field.aggregate
+        && let Some(why) = &section.left_out
+      {
+        return fail(format!("Cannot read field “{}” on {}. {why}", field.name, field.title));
+      }
+    }
     if !text.sections.is_empty() && text.sections.iter().all(|section| section.left_out.is_some()) {
+      if text.sections.iter().all(|section| section.item.field.is_some()) {
+        return fail(format!(
+          "No field values to read across {} children. Check the input details for missing or unanswered fields.",
+          text.sections.len()
+        ));
+      }
       let reasons = text.sections.iter().filter_map(|section| section.left_out.as_deref()).collect::<Vec<_>>();
       return fail(format!("Nothing to read: every input was left out. {}", reasons.join(" ")));
     }
@@ -727,6 +743,7 @@ fn waits_on_pending_input(db: &Db, id: &Uid) -> bool {
   resolved
     .iter()
     .flat_map(|reference| reference.items.iter())
+    .filter(|input| !input.missing_field())
     .any(|input| db.item.get(&input.id).ok().and_then(|item| access.view().content(db, item)).is_some_and(is_pending))
 }
 
