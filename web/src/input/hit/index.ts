@@ -181,7 +181,7 @@ function outsideAnswers(ve: VisualElement): VisualElement {
 const ANSWER_HITBOX_FLAGS =
   HitboxFlags.Click | HitboxFlags.Move | HitboxFlags.Resize | HitboxFlags.WidthResize | HitboxFlags.VerticalResize |
   HitboxFlags.OpenPopup | HitboxFlags.Expand | HitboxFlags.TriangleLinkSettings | HitboxFlags.ShowPointer |
-  HitboxFlags.TableColumnContextMenu;
+  HitboxFlags.TableColumnContextMenu | HitboxFlags.TableFieldHeading;
 
 /**
  * A drop hit that may go into answers (HitInfo.intoAnswers) is the hit as if answers were like any other item, but for
@@ -209,7 +209,10 @@ function answerHitAsAWhole(store: StoreContextModel, posOnDesktopPx: Vector, hit
   const overVe = hit.overVes.get();
   if (!isAnswerOrInAnswer(overVe.displayItem)) { return hit; }
   if (answerHolderMaybe(overVe.displayItem) != null) {
-    return { ...hit, hitboxType: hit.hitboxType & ANSWER_HITBOX_FLAGS, overElementMeta: hit.overElementMeta?.compositeMoveOut ? hit.overElementMeta : null };
+    // Keep the selected column when the menu offers to detach the table.
+    const keepMeta = hit.overElementMeta?.compositeMoveOut ||
+      (hit.hitboxType & (HitboxFlags.TableColumnContextMenu | HitboxFlags.TableFieldHeading));
+    return { ...hit, hitboxType: hit.hitboxType & ANSWER_HITBOX_FLAGS, overElementMeta: keepMeta ? hit.overElementMeta : null };
   }
   let answerVes = hit.overVes;
   while (answerHolderMaybe(answerVes.get().displayItem) == null) {

@@ -263,8 +263,9 @@ export function toolbarPopupBoxBoundsPx(store: StoreContextModel): BoundingBox {
     popupType != ToolbarPopupType.ChildSortOrder &&
     popupType != ToolbarPopupType.PageCalendarDisplayMode &&
     popupType != ToolbarPopupType.RatingType) {
+    const tableLayout = popupType == ToolbarPopupType.TableNumCols || popupType == ToolbarPopupType.PageTableLayout;
     const popupWidth = popupType == ToolbarPopupType.MoreActions ? 220
-      : popupType == ToolbarPopupType.TableNumCols ? TABLE_COLUMNS_POPUP_WIDTH_PX
+      : tableLayout ? Math.min(TABLE_COLUMNS_POPUP_WIDTH_PX, store.desktopBoundsPx().w - 20)
         : popupType == ToolbarPopupType.NoteIndent ? NOTE_INDENT_POPUP_WIDTH_PX
           : popupType == ToolbarPopupType.NoteUrl ? NOTE_URL_POPUP_WIDTH_PX
         : popupType == ToolbarPopupType.ItemIcon ? 334

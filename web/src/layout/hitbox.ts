@@ -44,6 +44,7 @@ export enum HitboxFlags {
   WidthResize = 0x020000,
   AnchorDefault = 0x040000,
   CalendarRangeResize = 0x080000,
+  TableFieldHeading = 0x100000,
 }
 
 export function hitboxFlagsToString(flags: HitboxFlags): string {
@@ -66,6 +67,7 @@ export function hitboxFlagsToString(flags: HitboxFlags): string {
   if (flags & HitboxFlags.ContentEditable) { result += "ContentEditable "; }
   if (flags & HitboxFlags.Expand) { result += "Expand "; }
   if (flags & HitboxFlags.TableColumnContextMenu) { result += "TableColumnContextMenu "; }
+  if (flags & HitboxFlags.TableFieldHeading) { result += "TableFieldHeading "; }
   if (flags & HitboxFlags.ShowPointer) { result += "ShowPointer "; }
   if (flags & HitboxFlags.CalendarRangeResize) { result += "CalendarRangeResize "; }
   result += "(" + flags + ")";

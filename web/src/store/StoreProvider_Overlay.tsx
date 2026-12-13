@@ -294,6 +294,8 @@ export function makeOverlayStore(onTextEditChange: (info: TextEditInfo | null) =
   const textEditInfo = (): TextEditInfo | null => textEditInfo_.get();
 
   const setTextEditInfo = (historyStore: HistoryStoreContextModel, info: TextEditInfo | null, preserveFocus?: boolean) => {
+    // Caret restoration can also start an editor. Field names change only through the column menu.
+    if (info?.colNum != null && info.colNum > 0) { return; }
     // An answer is read-only (isAnswerOrInAnswer). Hits on one already lose their edit hitboxes, but some gestures start
     // an edit from the item under the pointer or the focused item, not from a hitbox (a press on a document note, for
     // one), and there are many of them: every one ends here, so the answer is focused instead of edited.

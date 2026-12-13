@@ -170,9 +170,16 @@ For example, ask a chat with writing enabled to create **Companies** with these 
 Toyota is the item. Country and Rating are fields on Toyota. Summary is missing. An unnamed attachment,
 such as a PDF, appears beside Toyota in the first cell. Open **▸N** to see fields without visible columns.
 
-**Change field** selects a different field for this view. Removing or moving a column keeps the values.
-**Rename field** changes the selected heading and the values on direct rows. Review the preview before
-including linked items you own. Other views and recipe definitions keep the names they already use.
+Click the down arrow beside a field heading and choose **Rename field** to change the heading and the field name on direct rows.
+The preview counts affected attachments and warns you when more than 25 will change. Linked items you own
+are optional. Other views and recipe definitions keep the names they already use.
+Choose **Show another field** to switch which values appear in this column without renaming anything.
+You can edit the first column’s heading directly.
+
+Use the column count in the toolbar (or **Table layout** on a page) to reorder or hide columns.
+Choose **Show** beside a hidden column to restore its width and alignment. You can also add a field
+from the loaded rows or choose **New field**. Removing a column keeps its values on the rows.
+If some columns are out of view, **Fit columns** narrows earlier columns when there’s enough space.
 
 ### Filling a field
 

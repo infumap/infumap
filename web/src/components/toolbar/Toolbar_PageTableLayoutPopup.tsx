@@ -8,13 +8,9 @@ import {
   ToolbarDialogPageShapeSection, closeToolbarDialog, toolbarDialogContentRef,
 } from "./toolbarDialog";
 import { DialogHeader } from "../library/dialogStyle";
-import { TableColumnStepper } from "./Toolbar_TableColumnsPopup";
+import { TableColumnManager } from "./Toolbar_TableColumnsPopup";
 
 
-/**
- * Sets the columns of a table page, and, separately, the page's shape where it is shown inside something else. Column
- * widths and names are set on the table itself, by dragging and editing its headings.
- */
 export const Toolbar_PageTableLayoutPopup: Component = () => {
   const store = useStore();
 
@@ -22,13 +18,12 @@ export const Toolbar_PageTableLayoutPopup: Component = () => {
   const close = () => closeToolbarDialog(store);
 
   return (
-    <div ref={el => toolbarDialogContentRef(el)} class="flex flex-col" onKeyDown={ev => { if (ev.key == "Escape") { ev.stopPropagation(); close(); } }}>
+    <div ref={el => toolbarDialogContentRef(el)} class="shrink-0 overflow-y-auto" style={{ "max-height": `${store.desktopBoundsPx().h - 16}px` }}
+      onKeyDown={ev => { if (ev.key == "Escape") { ev.stopPropagation(); close(); } }}>
       <DialogHeader title="Table layout"
         description="Each row shows the item and its unnamed attachments, followed by the fields you choose." />
 
-      <div class="px-3 py-3">
-        <TableColumnStepper item={pageItem} />
-      </div>
+      <TableColumnManager item={pageItem} />
 
       <ToolbarDialogPageShapeSection page={pageItem} />
     </div>

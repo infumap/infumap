@@ -1720,6 +1720,10 @@ export function mouseUpHandler(store: StoreContextModel): MouseEventActionFlags 
           });
         }
 
+      } else if (MouseActionState.hitboxTypeIncludes(HitboxFlags.TableFieldHeading)) {
+        // Don't let a field label fall through to the surrounding page's click action.
+        DoubleClickState.preventDoubleClick();
+
       } else if (MouseActionState.hitboxTypeIncludes(HitboxFlags.Expand)) {
         if (MouseActionState.getHitMeta()?.compositeContentCollapse && isComposite(activeVisualElement.displayItem)) {
           const compositeVeid = VeFns.veidFromVe(activeVisualElement);

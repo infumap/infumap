@@ -7,6 +7,9 @@ import { requestArrange } from "../../layout/arrange";
 import { FieldRenamePreview, requestContainerSyncSoon, server } from "../../server";
 import { itemState } from "../../store/ItemState";
 import { useStore } from "../../store/StoreProvider";
+import { DIALOG_INPUT_CLASS, dialogButtonClass } from "../library/dialogStyle";
+
+const LARGE_RENAME_THRESHOLD = 25;
 
 const Details: Component<{ label: string, entries: string[] }> = props => (
   <Show when={props.entries.length}>
@@ -72,40 +75,57 @@ export const RenameTableField: Component<{ table: TabularItem, column: number, c
   };
 
   return (
-    <form class="p-3 text-[13px] space-y-2" onSubmit={ev => { ev.preventDefault(); if (!preview()) { void submit(); } }}
+    <form role="dialog" aria-label="Rename field" class="p-3 text-[13px] space-y-2 break-words"
+      onSubmit={ev => { ev.preventDefault(); if (!preview()) { void submit(); } }}
       on:keydown={ev => { ev.stopPropagation(); if (!busy() && ev.key == "Escape") { props.cancel(); } }}>
-      <label>Rename “{from}” and its values
+      <label class="block font-medium">Rename field “{from}”
         <input ref={el => queueMicrotask(() => el.select())} disabled={busy()} value={draft()}
-          class="block border rounded-control p-1 mt-1 w-full" onInput={ev => { setDraft(ev.currentTarget.value); reset(); }} />
+          class={`block mt-1 w-full font-normal ${DIALOG_INPUT_CLASS}`} onInput={ev => { setDraft(ev.currentTarget.value); reset(); }} />
       </label>
-      <p>Direct rows are included. Expanding a row does not include its children.</p>
+      <p>This changes the heading and the field name on direct rows. Nested rows are excluded.</p>
       <label class="block">
         <input type="checkbox" checked={links()} disabled={busy()} onChange={ev => { setLinks(ev.currentTarget.checked); reset(); }} />
-        {" "}Also rename values on linked items I own
+        {" "}Include linked items I own
       </label>
       <Show when={preview()}>{p => <>
-        <p>{p().directRows} direct rows and {p().linkedRows} links. {p().excludedLinks} links are unavailable.
-          {" "}{p().values.length} distinct values will be renamed. {p().existing} rows already use the new name alone.</p>
-        <Show when={p().linkedRows && !links()}>
-          <p>Links may lose the displayed value. If the same item is also a direct row, it is renamed once.</p>
+        <Show when={p().values.length > LARGE_RENAME_THRESHOLD} fallback={
+          <p class="font-medium" role="status">{p().values.length == 0 ? "Only the heading will change."
+            : `The heading and ${p().values.length} ${p().values.length == 1 ? "attachment" : "attachments"} will change.`}</p>
+        }>
+          <div role="alert" class="rounded-control border border-amber-300 bg-amber-50 p-2 text-amber-900">
+            <div class="font-semibold"><i class="bi-exclamation-triangle mr-1" />This changes {p().values.length} attachments</div>
+            The field “{from}” will become “{fieldName(draft())}” on each of them, everywhere those items appear.
+          </div>
+        </Show>
+        <p>Checked {p().directRows} direct {p().directRows == 1 ? "row" : "rows"} and {p().linkedRows} {p().linkedRows == 1 ? "link" : "links"}.
+          <Show when={p().excludedLinks > 0}> {p().excludedLinks} unavailable.</Show>
+          <Show when={p().existing > 0}> {p().existing} already use the new field alone.</Show>
+        </p>
+        <Show when={p().linkedRows > 0 && !links()}>
+          <p>Linked rows may appear empty after the rename. Items also present as direct rows are renamed once.</p>
         </Show>
         <Details label={links() ? "Linked targets included" : "Eligible linked targets"} entries={p().linkedTargets} />
-        <Show when={p().conflicts.length}>
+        <Show when={p().conflicts.length > 0}>
           <p class="text-red-700">Resolve these conflicts before renaming.</p>
-          <For each={p().conflicts}>{text => <p class="break-words">{text}</p>}</For>
+          <For each={p().conflicts}>{text => <p>{text}</p>}</For>
         </Show>
-        <p>Other views and recipe inputs keep their names. They may show different values or lose inputs.</p>
+        <p>Other views and recipe inputs keep their field names. They may show different values or lose inputs.</p>
         <Details label="Other affected views" entries={p().otherViews} />
         <Details label="Work and recipe references to review" entries={p().references} />
       </>}</Show>
-      <p role="alert" class="text-red-700">{problem() || error()}</p>
-      <div class="flex justify-end gap-3">
-        <button type="button" disabled={busy()} onClick={props.cancel}>Cancel</button>
+      <Show when={problem() || error()}><p role="alert" class="text-red-700">{problem() || error()}</p></Show>
+      <div class="flex flex-wrap justify-end gap-2">
+        <button type="button" class={dialogButtonClass()} disabled={busy()} onClick={props.cancel}>Cancel</button>
         <Show when={preview()} fallback={
-          <button type="submit" class="font-semibold disabled:opacity-40" disabled={busy() || !!problem() || fieldName(draft()) == from}>Preview rename</button>
+          <button type="submit" class={dialogButtonClass(true)} disabled={busy() || !!problem() || fieldName(draft()) == from}>
+            {busy() ? "Checking…" : "Preview rename"}
+          </button>
         }>{p =>
-          <button type="button" class="font-semibold disabled:opacity-40" disabled={busy() || p().conflicts.length > 0}
-            onClick={() => void submit(p().token)}>Rename field</button>
+          <button type="button" class={dialogButtonClass(true)} disabled={busy() || p().conflicts.length > 0}
+            onClick={() => void submit(p().token)}>
+            {busy() ? "Renaming…" : p().values.length > LARGE_RENAME_THRESHOLD
+              ? `Rename field on ${p().values.length} attachments` : "Rename field"}
+          </button>
         }</Show>
       </div>
     </form>

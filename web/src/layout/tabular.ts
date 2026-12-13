@@ -540,18 +540,17 @@ export function tabularColumnHitboxes(
       ));
     }
     if (showHeader) {
-      const menuWidthPx = Math.min(blockSizePx.w, (column.endBl - column.startBl) * blockSizePx.w);
+      const meta = HitboxFns.createMeta({ colNum: column.index, startBl: column.startBl, endBl: column.endBl });
+      // Track hover across the heading so the chevrons appear on table pages.
+      // Only the rightmost block opens the menu.
       header.push(HitboxFns.create(
-        HitboxFlags.Click | HitboxFlags.ContentEditable,
-        { x: startXPx, y: headerTopPx, w: endXPx - startXPx, h: headerHeightPx },
-        HitboxFns.createMeta({ colNum: column.index, startBl: column.startBl, endBl: column.endBl }),
+        column.index == 0 ? HitboxFlags.Click | HitboxFlags.ContentEditable : HitboxFlags.TableFieldHeading,
+        { x: startXPx, y: headerTopPx, w: endXPx - startXPx, h: headerHeightPx }, meta,
       ));
+      const menuStart = Math.max(column.startBl, column.endBl - 1) * blockSizePx.w;
       header.push(HitboxFns.create(
         HitboxFlags.TableColumnContextMenu,
-        { x: column.endBl * blockSizePx.w - menuWidthPx, y: headerTopPx, w: menuWidthPx, h: headerHeightPx },
-        // The full column extent as well as colNum: in a narrow column this hitbox covers the heading, so a long hold
-        // that edits the heading may only have this meta to go on.
-        HitboxFns.createMeta({ colNum: column.index, startBl: column.startBl, endBl: column.endBl }),
+        { x: menuStart, y: headerTopPx, w: column.endBl * blockSizePx.w - menuStart, h: headerHeightPx }, meta,
       ));
     }
   }

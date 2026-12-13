@@ -160,7 +160,7 @@ function readOnlyDocumentTableCellPathAtPointer(hitInfo: ReturnType<typeof HitIn
 function editOnLongHold(store: StoreContextModel, hitVe: VisualElement, hitInfo: HitInfo): boolean {
   const activeElementPath = VeFns.veToPath(hitVe);
   const overDisplayItem = hitVe.displayItem;
-  // A long hold on a column heading edits that heading. In a narrow column the menu hitbox covers the whole heading,
+  // A long hold on the row heading edits it. In a narrow column the menu hitbox covers the whole heading,
   // so this is the only way to edit it there. Not from a column resize handle, whose meta has no column extent.
   const columnHeaderMeta = (hitInfo.hitboxType & (HitboxFlags.TableColumnContextMenu | HitboxFlags.ContentEditable)) &&
     !(hitInfo.hitboxType & HitboxFlags.HorizontalResize) &&
@@ -714,6 +714,7 @@ export async function mouseDownHandler(store: StoreContextModel, buttonNumber: n
       HitboxFlags.WidthResize |
       HitboxFlags.HorizontalResize |
       HitboxFlags.VerticalResize |
+      HitboxFlags.TableColumnContextMenu |
       HitboxFlags.ContentEditable
     ));
   }
@@ -998,6 +999,8 @@ export function mouseLeftDownHandler(store: StoreContextModel, defaultResult: Mo
     // A move handle is only a drag affordance. Entering edit mode from it hides the handle, and presses where it was
     // then land in the text being edited, so the item can't be dragged until editing ends.
     if (pressedMoveHandle) { return; }
+    // A hold on a field label must not start editing the table title.
+    if (hitInfo.hitboxType & HitboxFlags.TableFieldHeading) { return; }
     // An answer is read-only: editing it is offered Detach, then the long hold is made again on what replaces it.
     const answerVe = answerVeMaybe(hitVe);
     if (answerVe != null) {

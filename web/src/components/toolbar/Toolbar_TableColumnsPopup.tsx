@@ -1,105 +1,106 @@
 /* Copyright (C) The Infumap Authors. SPDX-License-Identifier: AGPL-3.0-or-later */
 
-import { Component, For, Show, createSignal, createUniqueId } from "solid-js";
-import { useStore } from "../../store/StoreProvider";
-import { rowFieldCounts } from "../../input/table_cell";
-import { fieldName } from "../../items/base/table-row";
-import { columnNameProblem } from "../../items/base/tabular-item";
+import { Component, createMemo, For, Show } from "solid-js";
+import { GRID_SIZE } from "../../constants";
+import { changeTableColumns, ColumnChange } from "../../input/table_columns";
+import { itemCanEdit } from "../../items/base/capabilities-item";
 import { PageItem } from "../../items/page-item";
-import { TableItem, asTableItem } from "../../items/table-item";
-import { remapSortColumn } from "../../input/sort_order";
-import { getToolbarFocusItem } from "./toolbarFocus";
-import { ToolbarDialogStepper, closeToolbarDialog, toolbarDialogContentRef, toolbarDialogItemChanged } from "./toolbarDialog";
+import { TableFns, TableItem, asTableItem } from "../../items/table-item";
+import { isTableView } from "../../layout/visual-element";
+import { VesCache } from "../../layout/ves-cache";
+import { useStore } from "../../store/StoreProvider";
+import { DIALOG_LABEL_CLASS, DIALOG_NOTE_CLASS, DialogHeader, dialogButtonClass, dialogIconButtonClass } from "../library/dialogStyle";
+import { TableFieldChoices } from "../overlay/TableFieldChoices";
+import { getToolbarFocusItem, getToolbarFocusPathMaybe } from "./toolbarFocus";
+import { closeToolbarDialog, toolbarDialogContentRef, toolbarDialogItemChanged } from "./toolbarDialog";
 
+export const TABLE_COLUMNS_POPUP_WIDTH_PX = 340;
+export const TABLE_COLUMNS_POPUP_HEIGHT_PX = 260;
 
-export const TABLE_COLUMNS_POPUP_WIDTH_PX = 220;
-export const TABLE_COLUMNS_POPUP_HEIGHT_PX = 50;
-
-export const MIN_TABLE_COLUMNS = 1;
-export const MAX_TABLE_COLUMNS = 20;
-const NEW_COLUMN_WIDTH_GR = 120;
-
-/** Reveal stored settings first. A multi-step increase is staged until every new
- * field has a valid name so cancelling cannot leave auto-generated columns behind. */
-export const TableColumnStepper: Component<{ item: () => TableItem | PageItem }> = props => {
+export const TableColumnManager: Component<{ item: () => TableItem | PageItem }> = props => {
   const store = useStore();
-  const list = createUniqueId();
-  const [columns, setColumns] = createSignal(props.item().numberOfVisibleColumns);
-  const [requested, setRequested] = createSignal(0);
-  const [pending, setPending] = createSignal<string[]>([]);
-  const [draft, setDraft] = createSignal("");
-  const candidates = () => [...props.item().tableColumns, ...pending().map(name => ({ name, widthGr: NEW_COLUMN_WIDTH_GR }))];
-  const problem = () => columnNameProblem(candidates(), draft());
-  const cancel = () => { setRequested(0); setPending([]); setDraft(""); };
-  const apply = (count: number) => {
+  const path = () => getToolbarFocusPathMaybe(store) ?? undefined;
+  const columns = createMemo(() => {
+    store.touchToolbarDependency();
     const item = props.item();
-    const value = Math.max(MIN_TABLE_COLUMNS, Math.min(MAX_TABLE_COLUMNS, Math.round(count)));
-    if (value > item.tableColumns.length) { setRequested(value); return; }
-    if (value == item.numberOfVisibleColumns && value == columns()) { return; }
-    item.numberOfVisibleColumns = value;
-    remapSortColumn(item, col => col >= value ? null : col);
-    setColumns(value);
-    toolbarDialogItemChanged(store, item, "toolbar-table-columns");
+    const focusPath = path();
+    const view = focusPath ? VesCache.current.readNode(focusPath) : null;
+    const enabled = item.tableColumns.slice(0, item.numberOfVisibleColumns);
+    if (!view || view.displayItem.id != item.id || !isTableView(view)) {
+      return { enabled, fit: enabled.length, widthBl: 0 };
+    }
+    return { enabled, fit: TableFns.visibleColumnCount(view), widthBl: view.tableWidthBl ?? 0 };
+  });
+  const fitColumns = () => {
+    const table = props.item();
+    const { enabled, widthBl } = columns();
+    if (!itemCanEdit(table) || widthBl < enabled.length) { return; }
+    // Keep one block per column, as when dragging a divider. Reduce the extra
+    // width proportionally and leave the last column to fill the remaining space.
+    const preceding = enabled.slice(0, -1);
+    const extra = preceding.reduce((sum, column) => sum + Math.max(0, column.widthGr - GRID_SIZE), 0);
+    if (!extra) { return; }
+    const scale = (widthBl - enabled.length) * GRID_SIZE / extra;
+    for (const column of preceding) {
+      column.widthGr = GRID_SIZE + Math.floor(Math.max(0, column.widthGr - GRID_SIZE) * scale);
+    }
+    toolbarDialogItemChanged(store, table, "toolbar-fit-table-columns");
   };
-  const add = () => {
-    if (problem()) { return; }
-    const item = props.item();
-    const names = [...pending(), fieldName(draft())];
-    if (item.tableColumns.length + names.length < requested()) {
-      setPending(names);
-      setDraft("");
-      return;
+  const change = (action: ColumnChange) => {
+    const table = props.item();
+    if (!itemCanEdit(table)) { return; }
+    if (action.kind == "remove") {
+      const column = table.tableColumns[action.index];
+      if (!column || !window.confirm(`Remove the saved column “${column.name}”? Its values stay on the rows.`)) { return; }
     }
-    const next = [...item.tableColumns];
-    for (const name of names) {
-      if (columnNameProblem(next, name)) { cancel(); return; }
-      next.push({ name, widthGr: NEW_COLUMN_WIDTH_GR });
-    }
-    if (next.length == requested()) {
-      item.tableColumns = next;
-      apply(next.length);
-    }
-    cancel();
+    if (changeTableColumns(table, action)) { toolbarDialogItemChanged(store, table, "toolbar-table-columns"); }
   };
+
   return (
-    <Show when={requested()} fallback={
-      <ToolbarDialogStepper label="Columns" value={columns} apply={apply} min={MIN_TABLE_COLUMNS} max={MAX_TABLE_COLUMNS}
-        decreaseLabel="Fewer columns" increaseLabel="More columns" />
-    }>
-      <form class="text-[13px]" onSubmit={ev => { ev.preventDefault(); add(); }}
-        on:keydown={ev => { ev.stopPropagation(); if (ev.key == "Escape") { cancel(); } }}>
-        <label>Field for column {candidates().length + 1} of {requested()}
-          <input ref={el => queueMicrotask(() => el.focus())} list={list} class="my-1 block w-full rounded-control border p-1"
-            value={draft()} onInput={ev => setDraft(ev.currentTarget.value)} />
-        </label>
-        <datalist id={list}>
-          <For each={Array.from(rowFieldCounts(store, props.item()).values()).filter(f => !columnNameProblem(candidates(), f.name))}>
-            {f => <option value={f.name} />}
-          </For>
-        </datalist>
-        <Show when={draft() && problem()}><p class="text-red-700" role="alert">{problem()}</p></Show>
-        <div class="flex justify-end gap-3 mt-2">
-          <button type="button" onClick={cancel}>Cancel</button>
-          <button type="submit" disabled={!!problem()} class="font-semibold disabled:opacity-40">
-            {candidates().length + 1 == requested() ? "Save" : "Next"}
-          </button>
+    <div class="p-3 space-y-2">
+      <div>
+        <div class={DIALOG_LABEL_CLASS}>Column order</div>
+        <div class="max-h-[180px] overflow-y-auto">
+          <For each={columns().enabled}>{(column, index) =>
+            <div class="flex items-center gap-1 min-h-[30px] text-[13px]">
+              <span class="min-w-0 flex-1 truncate" title={column.name}>{column.name || "Untitled"}</span>
+              <Show when={index() >= columns().fit}><span class="text-[11px] text-amber-800">Out of view</span></Show>
+              <Show when={index() > 0} fallback={<span class={DIALOG_NOTE_CLASS}>Row heading</span>}>
+                <button type="button" class={dialogIconButtonClass()} title="Move left" aria-label={`Move ${column.name} left`}
+                  disabled={index() == 1} onClick={() => change({ kind: "move", index: index(), delta: -1 })}><i class="bi-arrow-up" /></button>
+                <button type="button" class={dialogIconButtonClass()} title="Move right" aria-label={`Move ${column.name} right`}
+                  disabled={index() == columns().enabled.length - 1} onClick={() => change({ kind: "move", index: index(), delta: 1 })}><i class="bi-arrow-down" /></button>
+                <button type="button" class={dialogButtonClass()} aria-label={`Hide ${column.name}`}
+                  onClick={() => change({ kind: "hide", index: index() })}>Hide</button>
+              </Show>
+            </div>
+          }</For>
         </div>
-      </form>
-    </Show>
+        <Show when={columns().fit < columns().enabled.length}>
+          <div class="mt-1 flex items-center gap-2 text-[12px] text-amber-800" role="status">
+            <Show when={columns().widthBl >= columns().enabled.length}
+              fallback="Some columns don’t fit. Move them up, hide others or widen the table.">
+              <span class="flex-1">Narrow the earlier columns to show all {columns().enabled.length}.</span>
+              <button type="button" class={dialogButtonClass()} onClick={fitColumns}>Fit columns</button>
+            </Show>
+          </div>
+        </Show>
+      </div>
+      <div class="border-t border-chrome-line pt-2">
+        <TableFieldChoices table={props.item()} path={path()} add={name => change({ kind: "add", name })}
+          show={index => change({ kind: "show", index })} remove={index => change({ kind: "remove", index })} />
+      </div>
+    </div>
   );
 };
 
-/**
- * Sets the number of columns of a table item. A whole number in a small range, so a stepper, the same as for a table
- * page, rather than a slider, which is hard to set to an exact value.
- */
 export const Toolbar_TableColumnsPopup: Component = () => {
   const store = useStore();
-  const tableItem = () => asTableItem(getToolbarFocusItem(store));
   return (
-    <div ref={el => toolbarDialogContentRef(el)} class="p-3"
+    <div ref={el => toolbarDialogContentRef(el)} class="shrink-0 overflow-y-auto" style={{ "max-height": `${store.desktopBoundsPx().h - 16}px` }}
       onKeyDown={ev => { if (ev.key == "Escape") { ev.stopPropagation(); closeToolbarDialog(store); } }}>
-      <TableColumnStepper item={tableItem} />
+      <DialogHeader title="Table columns" description="Hiding or moving columns keeps the values on each row." />
+      <TableColumnManager item={() => asTableItem(getToolbarFocusItem(store))} />
     </div>
   );
-}
+};

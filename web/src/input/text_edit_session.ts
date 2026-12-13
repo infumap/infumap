@@ -20,9 +20,6 @@ import { createSignal, type Accessor } from "solid-js";
 import { itemCanEdit } from "../items/base/capabilities-item";
 import { type Item, ItemType } from "../items/base/item";
 import { ItemFns } from "../items/base/item-polymorphism";
-import { rowFieldCounts, changeFieldPreview } from "./table_cell";
-import { fieldName } from "../items/base/table-row";
-import { asTabularItem, columnNameProblem } from "../items/base/tabular-item";
 import { asTitledItem } from "../items/base/titled-item";
 import { ArrangeAlgorithm, asPageItem, isPage, PageFns } from "../items/page-item";
 import { asTableItem, TableFns } from "../items/table-item";
@@ -37,7 +34,7 @@ import { networkFailureReason, serverOrRemote } from "../server";
 import { itemState } from "../store/ItemState";
 import type { StoreContextModel } from "../store/StoreProvider";
 import type { NetworkFailureReason } from "../store/StoreProvider_General";
-import { TransientMessageType, type TextEditInfo } from "../store/StoreProvider_Overlay";
+import type { TextEditInfo } from "../store/StoreProvider_Overlay";
 import { getTextOffsetWithinElement, setCaretPosition } from "../util/caret";
 import { joinInsertedLineBreaks, normalizeLineBreaks, readEditableText } from "../util/editable_text";
 import { appendNewlineIfEmpty } from "../util/string";
@@ -65,7 +62,6 @@ export interface TextEditSession {
   typingFlags: number,
   inputRevision: number,
   isComposing: boolean,
-  fieldNameEdited?: boolean,
 }
 
 interface PendingSave {
@@ -441,12 +437,6 @@ export function makeTextEditStore(getStore: () => StoreContextModel): TextEditSt
     // Do not overwrite a split/join or toolbar change with unchanged, stale DOM.
     if (newText == session.lastText) { return done(); }
     session.lastText = newText;
-    // An incomplete heading could select a different field on every keystroke. Keep
-    // the draft in the editor until flush, including temporarily blank or repeated names.
-    if (session.info.colNum != null && session.info.colNum > 0) {
-      session.fieldNameEdited = true;
-      return done();
-    }
     if (modelText(getStore(), item, session.info) == newText) {
       markDirty(item, session.field);
       return done();
@@ -478,38 +468,6 @@ export function makeTextEditStore(getStore: () => StoreContextModel): TextEditSt
     return done();
   };
 
-  const commitFieldName = (session: TextEditSession) => {
-    const index = session.info.colNum;
-    if (!session.fieldNameEdited || index == null || index == 0 || session.isComposing) { return; }
-    session.fieldNameEdited = false;
-    const item = itemState.get(session.itemId);
-    if (!item || item.itemType != session.info.itemType || !itemCanEdit(item)) { return; }
-    const columns = asTabularItem(item).tableColumns;
-    const name = fieldName(session.lastText);
-    if (!columns[index] || columns[index].name == name) { return; }
-    const problem = columnNameProblem(columns, name, index);
-    const cancelled = !problem && !window.confirm("Change “" + columns[index].name + "” to “" + name + "” in this view?\n\n" +
-      changeFieldPreview(rowFieldCounts(getStore(), asTabularItem(item), session.info.itemPath), columns[index].name, name));
-    if (problem) {
-      const overlay = getStore().overlay;
-      const message = { text: problem, type: TransientMessageType.Error };
-      overlay.toolbarTransientMessage.set(message);
-      setTimeout(() => {
-        if (overlay.toolbarTransientMessage.get() === message) { overlay.toolbarTransientMessage.set(null); }
-      }, 4500);
-    }
-    if (problem || cancelled) {
-      session.lastText = columns[index].name;
-      const element = document.getElementById(textEditElementId(session.info));
-      if (element instanceof HTMLElement) { resyncPlainEditorDom(element, session.lastText); }
-      return;
-    }
-    columns[index].name = name;
-    markDirty(item, session.field);
-    itemState.sortChildren(item.id);
-    requestArrange(getStore(), "table-change-field");
-  };
-
   const captureActive = () => {
     if (active == null) { return; }
     const element = document.getElementById(textEditElementId(active.info));
@@ -517,7 +475,6 @@ export function makeTextEditStore(getStore: () => StoreContextModel): TextEditSt
       const selectionInfo = getStore().overlay.noteTextSelectionInfo.get();
       captureInput(element, selectionInfo?.itemPath == active.info.itemPath ? selectionInfo.typingFlags : active.typingFlags);
     }
-    commitFieldName(active);
   };
 
   const flushActive = () => {

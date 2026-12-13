@@ -1715,10 +1715,9 @@ export function mouseMove_handleNoButtonDown(store: StoreContextModel, hasUser: 
   // Over a read-only document's drag handle, a drag copies without Shift (dragModifiers in mouse_move_move.ts).
   setCopyMoveCursorOverride((copyOnlyMoveHover || readOnlyDocumentMoveOutVe != null) &&
     hasUser && !hasModal && !isInsideToolbarPopup);
-  // Only column hitboxes carry colNum, and of those only the heading ones are ContentEditable or the menu, so this is the
-  // header row, including where a column resize handle crosses it.
+  // Keep the chevrons visible over both the editable row heading and read-only field headings.
   const overTableHeader = hitInfo.overElementMeta?.colNum != null &&
-    !!(hitInfo.hitboxType & (HitboxFlags.TableColumnContextMenu | HitboxFlags.ContentEditable)) &&
+    !!(hitInfo.hitboxType & (HitboxFlags.TableColumnContextMenu | HitboxFlags.TableFieldHeading | HitboxFlags.ContentEditable)) &&
     hitInfoCanEditTableColumns(hitInfo) && !hasModal && !isInsideToolbarPopup;
   const tableHeader = overTableHeader
     ? {

@@ -3,7 +3,7 @@
 import { Component, Show } from "solid-js";
 
 /**
- * The chevron of a table column's menu, which opens from the right end of its heading: faint on every heading while
+ * The column menu opens from the heading's chevron. The chevron is faint while
  * the mouse is over the table, so it can be found, and full where the mouse is on it. Nothing while the heading is
  * edited, as the chevron is inside its editable element.
  */

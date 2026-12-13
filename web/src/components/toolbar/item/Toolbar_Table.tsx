@@ -132,7 +132,7 @@ export const Toolbar_Table: Component = () => {
         <div ref={numColsDiv}
           class="inline-block w-[45px] border border-control-border rounded-control ml-[10px] mr-[10px] hover:bg-control-hover cursor-pointer"
           style={`font-size: 13px;`}
-          title="Visible columns"
+          title="Manage table columns"
           onClick={handleNumColsClick}
           onMouseDown={handleNumColsDown}>
           <i class="bi-layout-three-columns ml-[4px]" />
