@@ -213,6 +213,14 @@ impl Planner<'_, '_> {
         undo.set.insert(name.clone(), value.clone());
       }
     }
+    // A snapshot must restore the visible and hidden lists together, even if only one changed.
+    if undo.set.contains_key("columns") || undo.set.contains_key("hiddenColumns") {
+      for name in ["columns", "hiddenColumns"] {
+        if let Some(value) = was.get(name) {
+          undo.set.insert(name.to_owned(), value.clone());
+        }
+      }
+    }
     let mut unrestorable = Vec::new();
     for name in back.keys().filter(|name| !was.contains_key(*name)) {
       let clearable = CLEARABLE

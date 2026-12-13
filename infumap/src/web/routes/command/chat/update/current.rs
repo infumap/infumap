@@ -122,12 +122,10 @@ pub fn current(item: &Item, name: &str) -> Option<Value> {
     "date" => Some(Value::from(calendar_date(item.datetime).to_string())),
     "endDate" => item.end_datetime.map(|end| Value::from(calendar_date(end).to_string())),
     "pinned" => Some(Value::from(pin_name(item.pinned_to.clone()))),
-    // The columns shown, each by its number: sent back, no cell moves.
-    "columns" => item.table_columns.as_ref().map(|columns| {
-      let shown = visible_columns(item);
-      Value::Array(
-        columns.iter().take(shown).enumerate().map(|(from, column)| column_json(Some(from), column)).collect(),
-      )
+    "columns" | "hiddenColumns" => item.table_columns.as_ref().map(|columns| {
+      let (visible, hidden) = columns.split_at(visible_columns(item).min(columns.len()));
+      let selected = if name == "columns" { visible } else { hidden };
+      Value::Array(selected.iter().map(column_json).collect())
     }),
     _ => None,
   }
@@ -177,12 +175,12 @@ pub fn item_fields(item: &Item, parent: Option<&Item>, dock_page_id: &Uid) -> Va
     ItemType::Page => {
       let layout = item.arrange_algorithm.unwrap_or(ArrangeAlgorithm::SpatialStretch);
       match layout {
-        ArrangeAlgorithm::Table => vec!["title", "layout", "columns", "sort"],
+        ArrangeAlgorithm::Table => vec!["title", "layout", "columns", "hiddenColumns", "sort"],
         _ if layout_without_sort(layout).is_none() => vec!["title", "layout", "sort"],
         _ => vec!["title", "layout"],
       }
     }
-    ItemType::Table => vec!["title", "columns", "sort"],
+    ItemType::Table => vec!["title", "columns", "hiddenColumns", "sort"],
     ItemType::Composite => vec!["title"],
     ItemType::Rating => vec!["value", "display"],
     ItemType::Link => vec!["target"],
@@ -270,16 +268,10 @@ pub fn note_parts(note: &Item) -> (String, Option<String>, bool) {
   (markdown, whole, false)
 }
 
-/// A column as reads and `set` give it: by its number `from`, unless it is to be a new one.
-pub fn column_json(from: Option<usize>, column: &TableColumn) -> Value {
-  let mut entry = json!({ "name": column.name, "w": column.width_gr as f64 / GRID_SIZE as f64 });
-  if let Some(from) = from {
-    entry["from"] = Value::from(from);
-  }
-  if let Some((name, _)) = ALIGNS.iter().find(|(_, align)| align.is_some() && *align == column.align) {
-    entry["align"] = Value::from(*name);
-  }
-  entry
+/// An omitted alignment retains the current one. Explicit left is needed for a reversible snapshot.
+fn column_json(column: &TableColumn) -> Value {
+  let align = ALIGNS.iter().find(|(_, align)| *align == column.align).map_or("left", |(name, _)| *name);
+  json!({ "name": column.name, "w": column.width_gr as f64 / GRID_SIZE as f64, "align": align })
 }
 
 /// A table's columns, or a table-layout page's, for a sort by column.
@@ -288,11 +280,8 @@ pub fn column_specs(item: &Item) -> Vec<ColumnSpec> {
     .table_columns
     .iter()
     .flatten()
-    .map(|column| ColumnSpec {
-      name: column.name.clone(),
-      align: column.align.clone(),
-      w: None,
-    })
+    .take(visible_columns(item))
+    .map(|column| ColumnSpec { name: column.name.clone(), align: column.align.clone(), w: None })
     .collect()
 }
 

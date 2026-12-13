@@ -12,15 +12,13 @@ Give infumap_update a list of changes, one per item.
 - An item a page shows through a link item has the link item's place and size: to move or resize it there, change the link item, by the link after [↗ link]. A change to the item itself shows everywhere it appears.
 - "convertTo" changes an item's type, as the UI's conversions do: a page with the table layout to "table" and a table to "page"; a document page to "composite" and a composite to "page". Its items stay in it. Only an item directly on a page converts, and a page needs the layout first, set in an earlier call. "set" in the same change takes the properties of the new type. No other type changes: for those, add an item of the new type and trash the old one.
 
-#### Changing the view
+#### Table columns
 
-- "columns" lists the visible columns in their new order. Hidden columns stay. Read with "fields":true to get the current numbers. Start with {"from":0} for the row item. Identify each retained column with "from". A new field column needs "name".
-- "name" edits the heading of column 0. On another column it selects which field to display. For example, {"from":2,"name":"Evidence"} switches Summary to Evidence in Companies. This leaves the Summary values on the rows. To rename a field on the rows, use Rename field in the table menu. Names must be unique across all field columns, including hidden ones.
-- Reordering or removing columns leaves every attachment and work input intact. Open ▸N to see fields outside the visible columns. A sort follows its column. Removing the sorted column resets the sort to column 0.
+- To change a table or table-layout page without changing row values, use "set". For example, {"hideColumn":"Summary","showColumn":"Evidence"} hides Summary and shows Evidence. Showing a field restores its saved width and alignment or adds a new column. {"removeColumn":"Summary"} forgets the column settings. {"rowHeading":"Company"} edits the first heading.
+- To reorder or resize, give "columns" as for a new table, starting with the row heading. For example, {"columns":["Company","Country",{"name":"Rating","w":3},"Summary"]}. Omitted fields become hidden. A sort follows its field or resets to the row if hidden. Include "hiddenColumns" only to replace the complete hidden list, as in an undo.
+- To rename a field and its attachments on direct rows, use "renameField" alone in a call. This includes work outputs. Add "includeLinks":true only to include linked items you own and can edit. A row with both fields blocks the rename. Other views and work inputs keep their names. There is no automatic undo.
 
-Move Rating before Summary in Companies and add Evidence.
-
-{"version":2,"changes":[{"item":"infumap://<companies>","set":{"columns":[{"from":0},{"from":1},{"from":3},{"from":2},{"name":"Evidence"}]}}]}
+{"version":2,"changes":[{"item":"infumap://<companies>","renameField":{"from":"Summary","to":"Overview"}}]}
 
 #### Moving and trashing
 
@@ -29,11 +27,11 @@ Move Rating before Summary in Companies and add Evidence.
 - Moving a row keeps all its attachments and their names. A composite left with one item is replaced by it, and one left empty is deleted. Items in a group stay grouped only if the whole group moves to the same page in one call.
 - "trash": true moves an item, with what is in it, to the trash, and a change with it has nothing else. The home, trash and dock pages, and the Queries page and everything in it, can't be moved or trashed.
 - An item in the trash can't be changed, but a change with only "moveTo" restores it to where that says: that is what a trash's undo does.
-- A work item can't be changed, moved or trashed here: see Work items for what infumap_work does with one. Moving or trashing an item a work item is attached to, or a table row, takes the work item with it.
+- Use infumap_work to change a work item itself. Moving or trashing an item a work item is attached to, or a table row, takes the work item with it.
 
 Changes apply in order, each to the state the ones before it leave. A call is checked whole: with any problem, nothing changes, and every problem is listed with its path, such as changes[2].set.title. At most 500 changes go in one call.
 
-The result lists each change with its "undo": a change that puts back what this one replaced. A moved item comes back with "in", where it is now, and a trashed one with "trashed": true. To undo a call, send its undo changes, in reverse order, in one call. A warning says what an undo can't restore exactly.
+Reversible changes include an "undo" that restores the previous values. A moved item comes back with "in", where it is now, and a trashed one with "trashed": true. To undo a call, send its undo changes, in reverse order, in one call. A warning says what an undo can't restore exactly.
 
 #### Example
 

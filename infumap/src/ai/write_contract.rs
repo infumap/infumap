@@ -95,7 +95,7 @@ fn check(value: &Value, path: &str) -> Option<(String, &'static str)> {
           return Some(issue);
         }
       }
-      "additions" | "items" | "changes" | "attachments" | "columns" | "inputs" => {
+      "additions" | "items" | "changes" | "attachments" | "columns" | "hiddenColumns" | "inputs" => {
         for (index, entry) in value.as_array().into_iter().flatten().enumerate() {
           let here = format!("{prefix}[{index}]");
           match key.as_str() {
@@ -111,7 +111,13 @@ fn check(value: &Value, path: &str) -> Option<(String, &'static str)> {
                 r#"Check coverage and use {"children":"infumap://<table>","field":"Summary"}."#,
               ));
             }
-            "columns" if entry.get("field").is_some() => {
+            "columns" | "hiddenColumns" if entry.get("from").is_some() => {
+              return Some((
+                format!("{here}.from"),
+                r#"Use names in "columns", starting with the row heading, e.g. ["Company","Summary"]. Use set.showColumn or set.hideColumn to change the view, or renameField to rename attachments."#,
+              ));
+            }
+            "columns" | "hiddenColumns" if entry.get("field").is_some() => {
               return Some((format!("{here}.field"), r#"Use one field name, for example {"name":"Summary"}."#));
             }
             "attachments" if entry.is_null() => {

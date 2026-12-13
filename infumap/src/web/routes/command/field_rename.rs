@@ -8,29 +8,29 @@ use std::collections::{BTreeMap, BTreeSet};
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
-struct Request {
-  table_id: Uid,
-  column: usize,
-  from: String,
-  to: String,
-  include_links: bool,
+pub(super) struct Request {
+  pub(super) table_id: Uid,
+  pub(super) column: usize,
+  pub(super) from: String,
+  pub(super) to: String,
+  pub(super) include_links: bool,
   // Only a second request confirming the exact preview can write.
-  confirm: Option<String>,
+  pub(super) confirm: Option<String>,
 }
 
 #[derive(Default, Serialize)]
 #[serde(rename_all = "camelCase")]
-struct Preview {
+pub(super) struct Preview {
   direct_rows: usize,
-  linked_rows: usize,
-  excluded_links: usize,
+  pub(super) linked_rows: usize,
+  pub(super) excluded_links: usize,
   linked_targets: Vec<String>,
-  conflicts: Vec<String>,
-  other_views: BTreeSet<String>,
-  references: BTreeSet<String>,
-  existing: usize,
-  values: Vec<Uid>,
-  token: String,
+  pub(super) conflicts: Vec<String>,
+  pub(super) other_views: BTreeSet<String>,
+  pub(super) references: BTreeSet<String>,
+  pub(super) existing: usize,
+  pub(super) values: Vec<Uid>,
+  pub(super) token: String,
   applied: bool,
 }
 
@@ -48,7 +48,13 @@ fn table_view(item: &Item) -> bool {
     || (item.item_type == ItemType::Page && item.arrange_algorithm == Some(ArrangeAlgorithm::Table))
 }
 
-fn plan(db: &Db, owner: &Uid, request: &Request) -> InfuResult<(Preview, Vec<(Item, Item)>)> {
+pub(super) fn plan(
+  db: &Db,
+  owner: &Uid,
+  request: &Request,
+  can_edit: impl Fn(&Item) -> bool,
+  can_read: impl Fn(&Item) -> bool,
+) -> InfuResult<(Preview, Vec<(Item, Item)>)> {
   let table = db.item.get(&request.table_id)?;
   if &table.owner_id != owner || !table_view(table) || protected(db, table) {
     return Err("Choose an editable table in your account.".into());
@@ -98,12 +104,18 @@ fn plan(db: &Db, owner: &Uid, request: &Request) -> InfuResult<(Preview, Vec<(It
     }
   }
   for id in linked {
-    report.linked_targets.push(label(db.item.get(&id)?));
+    let target = db.item.get(&id)?;
+    if can_read(target) {
+      report.linked_targets.push(label(target));
+    }
   }
   let mut affected = BTreeSet::new();
   let mut sources = BTreeMap::new();
   let matches = |name: &str| name.eq_ignore_ascii_case(&request.from) || name.eq_ignore_ascii_case(&request.to);
   for (id, holder) in holders {
+    if !can_edit(holder) {
+      return Err("Row outside the write grant.".into());
+    }
     if protected(db, holder) {
       report.conflicts.push(format!("Read-only row {}", label(holder)));
       continue;
@@ -113,6 +125,9 @@ fn plan(db: &Db, owner: &Uid, request: &Request) -> InfuResult<(Preview, Vec<(It
       |name: &str| attachments.iter().copied().find(|a| a.field.as_ref().is_some_and(|f| f.eq_ignore_ascii_case(name)));
     let existing = find(&request.to);
     let original = find(&request.from);
+    if original.into_iter().chain(existing).any(|value| !can_edit(value)) {
+      return Err("Attachment outside the write grant.".into());
+    }
     // Bind confirmation to the holder as well as the value. Moving the same value
     // between two direct rows can leave the counts and list of value IDs unchanged.
     sources.insert(id.clone(), (original.map(|v| &v.id), existing.map(|v| &v.id)));
@@ -160,7 +175,9 @@ fn plan(db: &Db, owner: &Uid, request: &Request) -> InfuResult<(Preview, Vec<(It
       continue;
     }
     if affected.contains(&row.id) || row.link_to.as_ref().is_some_and(|target| affected.contains(target)) {
-      if let Some(parent) = &row.parent_id {
+      if let Some(parent) = &row.parent_id
+        && can_read(row)
+      {
         containers.insert(parent.clone());
       }
     }
@@ -170,6 +187,7 @@ fn plan(db: &Db, owner: &Uid, request: &Request) -> InfuResult<(Preview, Vec<(It
       && containers.contains(&item.id)
       && table_view(item)
       && item.table_columns.iter().flatten().skip(1).any(|col| matches(&col.name))
+      && can_read(item)
     {
       report.other_views.insert(label(item));
     }
@@ -182,7 +200,7 @@ fn plan(db: &Db, owner: &Uid, request: &Request) -> InfuResult<(Preview, Vec<(It
       WorkInput::Column { table_id, index } => table_id == &table.id && *index == request.column as i64,
       _ => false,
     });
-    if references {
+    if references && can_read(item) {
       let kind = if work.recipe { "Recipe" } else { "Work" };
       report.references.insert(format!("{kind} — {}", label(item)));
     }
@@ -202,7 +220,7 @@ pub(super) async fn handle(
   let owner = &session.as_ref().ok_or("Sign in to rename a field.")?.user_id;
   let request: Request = serde_json::from_str(json)?;
   let mut db = db.lock().await;
-  let (mut preview, mut changes) = plan(&db, owner, &request)?;
+  let (mut preview, mut changes) = plan(&db, owner, &request, |_| true, |_| true)?;
   if request.confirm.as_ref() != Some(&preview.token) || !preview.conflicts.is_empty() {
     return Ok(Some(serde_json::to_string(&preview)?));
   }

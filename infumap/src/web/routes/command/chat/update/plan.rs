@@ -60,6 +60,8 @@ const CLEARABLE: &[(&str, &[ItemType])] =
 
 #[derive(Debug)]
 pub struct UpdatePlan {
+  /// Only a standalone field rename uses the atomic rename command.
+  pub rename_token: Option<String>,
   /// Each existing item changed, as it is and as it will be, in the order the call first changed it.
   pub items: Vec<(Item, Item)>,
   /// Composites made by "below".
@@ -77,7 +79,7 @@ pub struct UpdatePlan {
 pub struct Changed {
   pub path: String,
   pub item_id: Uid,
-  /// The change that reverses this one, ready to send back. None for a composite merged into another.
+  /// The change that reverses this one, ready to send back. None for a merged composite or a field rename.
   pub undo: Option<Value>,
   /// "@x,y w×h", as reads give it, for an item on a spatial page.
   pub geometry: Option<String>,
@@ -182,6 +184,7 @@ fn plan_with(db: &Db, grant: &Grant, apply: impl FnOnce(&mut Planner)) -> Result
     pages: Vec::new(),
     moved: Vec::new(),
     trashed: 0,
+    rename: None,
   };
   apply(&mut planner);
   if !planner.problems.is_empty() {
@@ -212,6 +215,7 @@ fn plan_with(db: &Db, grant: &Grant, apply: impl FnOnce(&mut Planner)) -> Result
   let deleted = planner.deleted.iter().filter_map(|id| db.item.get(id).ok().cloned()).collect();
   Ok(UpdatePlan {
     summary: planner.summary(),
+    rename_token: planner.rename.map(|(token, _)| token),
     items,
     created,
     deleted,
@@ -286,6 +290,7 @@ struct Planner<'a, 'g> {
   pages: Vec<(String, usize)>,
   moved: Vec<(String, usize)>,
   trashed: usize,
+  rename: Option<(String, String)>,
 }
 
 impl Report for Planner<'_, '_> {
@@ -455,6 +460,10 @@ impl<'a> Planner<'a, '_> {
   fn change(&mut self, change: &Change) {
     let restoring = change.move_to.is_some() && change.set.is_empty() && change.clear.is_empty();
     let Some(old) = self.resolve(&change.item, &format!("{}.item", change.path), restoring) else { return };
+    if let Some(rename) = &change.rename_field {
+      self.rename_field(&old, &change.path, rename);
+      return;
+    }
     let problems_before = self.problems.len();
     // A conversion comes first: "set" is for the item's new type.
     let mut conversion = None;
@@ -647,15 +656,7 @@ impl<'a> Planner<'a, '_> {
     }
     // A conversion's undo converts back, with what that wouldn't give back, whatever the fields set.
     if let Some(conversion) = &conversion {
-      // Page/table conversion keeps the column list. The original numbers
-      // in a snapshot cannot identify a reordered or removed column on undo.
-      let columns = undo.set.remove("columns");
       undo = self.conversion_undo(&change.path, conversion, &item);
-      if let Some(columns) = columns
-        && undo.set.contains_key("columns")
-      {
-        undo.set.insert("columns".to_owned(), columns);
-      }
     }
 
     // Overlaps are checked only for an item that moves or may change height, and not when the values given are the
@@ -1140,6 +1141,9 @@ impl<'a> Planner<'a, '_> {
 
   /// "Changed 3 items in [Trip](…); moved 1 item to [Inbox](…); trashed 2 items."
   fn summary(&self) -> String {
+    if let Some((_, summary)) = &self.rename {
+      return summary.clone();
+    }
     let items = |count: usize| format!("{count} item{}", if count == 1 { "" } else { "s" });
     let part = |verb: &str, preposition: &str, pages: &[(String, usize)]| match pages {
       [] => None,

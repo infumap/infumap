@@ -291,8 +291,13 @@ pub(super) fn destination_schema(moving: bool) -> Value {
 pub fn columns(fields: &mut Fields, required: bool, reader: &mut dyn Report) -> Option<Vec<ColumnSpec>> {
   let path = fields.path("columns");
   let values = fields.array("columns", required, reader)?;
-  if values.is_empty() {
-    reader.problem(&path, "\"columns\" needs at least one column.");
+  column_list(values, &path, true, reader)
+}
+
+/// Only the visible list starts with a row heading. Hidden entries are all field columns.
+pub fn column_list(values: &[Value], path: &str, visible: bool, reader: &mut dyn Report) -> Option<Vec<ColumnSpec>> {
+  if visible && values.is_empty() {
+    reader.problem(path, "\"columns\" needs at least one column.");
     return None;
   }
   let mut columns = Vec::new();
@@ -313,7 +318,7 @@ pub fn columns(fields: &mut Fields, required: bool, reader: &mut dyn Report) -> 
       column.finish(reader);
       (name, align, w, column.path("name"))
     };
-    if index > 0
+    if (!visible || index > 0)
       && let Some(name) = name.as_deref().map(str::trim)
     {
       if name.is_empty() {

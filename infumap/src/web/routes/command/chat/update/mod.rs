@@ -16,9 +16,9 @@
 
 //! `infumap_update`: changes to existing items, in the add tool's terms. A call is a list of changes, each naming an
 //! item, with the fields to `set` and the fields to `clear`. Everything is checked before anything is written, and
-//! each change comes back with an `undo`, a change that reverses it.
+//! reversible changes come back with an `undo`.
 //!
-//! Field changes only for now. Offered with `infumap_add` under the `infumap_write` capability.
+//! Offered with `infumap_add` under the `infumap_write` capability.
 
 mod current;
 mod plan;
@@ -69,7 +69,7 @@ pub(super) fn tool_spec() -> OpenAiToolSpec {
       description:
         "Change existing Infumap items: titles, text, styles, places, sizes and the rest; move them to other \
         containers, or to the trash; convert pages to tables or composites and back. How is in the system prompt's \"Changing items\". A call is checked whole: \
-        with any problem, nothing changes. Each change comes back with an undo."
+        with any problem, nothing changes. Reversible changes include an undo."
           .to_owned(),
       parameters: json!({
         "type": "object",
@@ -82,7 +82,18 @@ pub(super) fn tool_spec() -> OpenAiToolSpec {
               "type": "object",
               "properties": {
                 "item": { "type": "string", "description": "The item's infumap:// link." },
-                "set": { "type": "object", "description": "Properties to change. For columns, list the visible view in order starting with {from:0}. Keep a column with from, add or select a field with name. Values stay on their holders." },
+                "set": { "type": "object", "description": "Properties to change. For a table view use showColumn, hideColumn or removeColumn with a field name, rowHeading for the first heading, or columns for the visible list starting with the row heading. Values stay on their holders." },
+                "renameField": {
+                  "type": "object",
+                  "description": "Rename a field column and matching attachments on direct rows. Use alone in a call. No automatic undo.",
+                  "properties": {
+                    "from": { "type": "string" },
+                    "to": { "type": "string" },
+                    "includeLinks": { "type": "boolean", "description": "Include editable linked rows you own. Default false." }
+                  },
+                  "required": ["from", "to"],
+                  "additionalProperties": false
+                },
                 "clear": { "type": "array", "items": { "type": "string" }, "description": "Optional properties to remove." },
                 "moveTo": super::fields::destination_schema(true),
                 "trash": { "type": "boolean", "description": "true to move the item to the trash." },
@@ -187,6 +198,24 @@ pub(super) fn preview(
             && let Some(order) = children_order(item)
           {
             lines.push(format!("sort: {} → {order}", children_order(old).unwrap_or_default()));
+          } else if matches!(name.as_str(), "columns" | "hiddenColumns") && both {
+            let label = if name == "columns" { "Visible columns" } else { "Hidden columns" };
+            let before = value(was.get(name));
+            let after = value(now.get(name));
+            if let (Value::Array(previous), Value::Array(current)) = (&was[name], &now[name])
+              && previous.len() == current.len()
+              && previous.iter().zip(current).all(|(old, new)| old["name"] == new["name"])
+            {
+              // The names alone would make a resize or an alignment change look like a no-op.
+              let settings = |col: &Value| format!("{} blocks, {}", col["w"], col["align"].as_str().unwrap_or("left"));
+              for (old, new) in previous.iter().zip(current) {
+                if old != new {
+                  lines.push(format!("{}: {} → {}", new["name"], settings(old), settings(new)));
+                }
+              }
+            } else {
+              lines.push(format!("{label}: {before} → {after}"));
+            }
           } else {
             lines.push(format!("{name}: {} → {}", value(was.get(name)), value(now.get(name))));
           }
@@ -198,7 +227,11 @@ pub(super) fn preview(
     }
     entries.push(Entry { label: item_label(old), lines });
   }
-  preview_json(&plan.summary, entries, &plan.warnings)
+  let mut preview = preview_json(&plan.summary, entries, &plan.warnings);
+  if let Some(token) = plan.rename_token {
+    preview["renameToken"] = Value::String(token);
+  }
+  preview
 }
 
 /// Runs a call: its result, or its problems, as JSON for the model, and the items it made pages, by converting them,
@@ -210,6 +243,17 @@ pub(super) async fn run(
   granted: &HashSet<Uid>,
   arguments: &Value,
 ) -> (String, Vec<Uid>) {
+  run_with_approval(db, user_id, scope, granted, arguments, None).await
+}
+
+pub(super) async fn run_with_approval(
+  db: &Arc<tokio::sync::Mutex<Db>>,
+  user_id: &Uid,
+  scope: Option<&ResolvedScope>,
+  granted: &HashSet<Uid>,
+  arguments: &Value,
+  approved_rename: Option<&str>,
+) -> (String, Vec<Uid>) {
   let call = match parse_call(arguments) {
     Ok(call) => call,
     Err(problems) => return (problems_json(&problems).to_string(), vec![]),
@@ -217,7 +261,7 @@ pub(super) async fn run(
   let grant = Grant { user_id, scope, granted };
   let done = {
     let mut db = db.lock().await;
-    execute(&mut db, &grant, &call).await
+    execute(&mut db, &grant, &call, approved_rename).await
   };
   let result = match done {
     Ok(Ok(done)) => {

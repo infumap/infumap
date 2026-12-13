@@ -70,6 +70,6 @@ The Companies table reads as follows.
     Columns: 0 "Company" (row item) | 1 "Country" | 2 "Summary" | 3 "Rating"
 
 - Each child is a row. The first heading labels the row item. A note with empty text gives an empty row title.
-- Every later heading is a nonempty field name, unique even among hidden columns. Attachment order is independent of column order. Unnamed attachments sit beside the row item. Named values without a visible column appear under ▸N.
+- Every later heading is a nonempty field name, unique even among hidden columns. Showing, hiding or moving a column leaves the attachments in place. Unnamed attachments sit beside the row item. Named values without a visible column appear under ▸N.
 - To fill Summary on Toyota, use {"attachTo":"infumap://<toyota>","field":"Summary"}. This also works on a spatial page. Even a blank note or unanswered work occupies its field.
 - Use "column" only in a sort, such as {"sort":{"column":"Rating","descending":true}}. A number selects a column in this view. A quoted number is a name. If the row heading matches a field, the name selects the field. Use 0 for the row itself.

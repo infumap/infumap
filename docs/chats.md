@@ -175,6 +175,11 @@ The preview counts affected attachments and warns you when more than 25 will cha
 are optional. Other views and recipe definitions keep the names they already use.
 You can edit the first column’s heading directly.
 
+You can also ask a chat with writing enabled to “hide Summary and show Evidence” or “rename Summary
+to Overview on the direct rows”. A rename changes matching attachments, including work outputs.
+A row with both names blocks the rename. Ask explicitly to include linked items, which the chat must
+have permission to edit. Field renames have no automatic undo.
+
 Drag a field heading left or right to reorder columns. The first column stays fixed.
 Open the column count in the toolbar (or **Table layout** on a page) to hide columns or drag field names
 up or down. With a field name focused, Alt+Up or Alt+Down also moves it.
@@ -216,6 +221,14 @@ inherits through another recipe.
 For saved instructions that call tools directly, use `"columns":["Company","Country","Summary","Rating"]`
 when creating the table. Give each attachment its own `field` and omit missing values. To fill an existing
 field, use `{"attachTo":"infumap://<toyota>","field":"Summary"}` as the destination.
+
+In `infumap_update`, use `"set":{"hideColumn":"Summary","showColumn":"Evidence"}` to change the view.
+To reorder columns, use `"set":{"columns":["Company","Rating","Country","Summary"]}`. Omitted columns
+become hidden. To rename the field itself, send a separate call.
+
+```json
+{"version":2,"changes":[{"item":"infumap://<companies>","renameField":{"from":"Summary","to":"Overview"}}]}
+```
 
 In `infumap_add`, use `"type":"recipe"` for a reusable definition and `"type":"work"` for a single task.
 To apply the recipe to one company, call `infumap_apply` with the following arguments, replacing

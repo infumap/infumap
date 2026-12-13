@@ -36,9 +36,9 @@ use crate::ai::text_extraction::delete_item_text_dir;
 use crate::ai::title_indexing::enqueue_item_title_index_update;
 use crate::storage::db::Db;
 use crate::storage::db::container_sync::ContainerSyncDelta;
-use crate::web::routes::command::chat::fields::Problem;
+use crate::web::routes::command::chat::fields::{Problem, ProblemCode};
 use crate::web::routes::command::chat::grant::Grant;
-use crate::web::routes::command::item_ops::{UpdateFollowUp, write_item_update};
+use crate::web::routes::command::item_ops::{UpdateFollowUp, after_item_update, write_item_update};
 use crate::web::routes::command::{
   add_attachment_snapshot_delta_for_parent, build_child_upsert_delta, flush_container_sync_changes,
   maybe_container_id_for_attachment_parent, merge_container_delta,
@@ -78,11 +78,21 @@ pub async fn execute(
   db: &mut MutexGuard<'_, Db>,
   grant: &Grant<'_>,
   call: &UpdateCall,
+  approved_rename: Option<&str>,
 ) -> InfuResult<Result<Done, Vec<Problem>>> {
   let plan = match plan(db, grant, call) {
     Ok(plan) => plan,
     Err(problems) => return Ok(Err(problems)),
   };
+  if let Some(token) = approved_rename
+    && plan.rename_token.as_deref() != Some(token)
+  {
+    return Ok(Err(vec![Problem {
+      code: ProblemCode::InvalidInput,
+      path: "changes[0].renameField".to_owned(),
+      message: "The rename scope changed after preview. Review the table and request a new rename.".to_owned(),
+    }]));
+  }
   Ok(Ok(write_plan(db, grant, plan).await?))
 }
 
@@ -102,8 +112,15 @@ pub(in crate::web::routes::command::chat) async fn write_plan(
   }
   let mut deltas = HashMap::new();
   let mut follow_ups = Vec::new();
-  for (old, item) in &plan.items {
-    follow_ups.push(write_item_update(db, old, item, &mut deltas).await?);
+  if plan.rename_token.is_some() {
+    db.item.rename_fields(&grant.user_id.to_owned(), &plan.items).await?;
+    for (old, item) in &plan.items {
+      follow_ups.push(after_item_update(db, old, item, false, &mut deltas)?);
+    }
+  } else {
+    for (old, item) in &plan.items {
+      follow_ups.push(write_item_update(db, old, item, &mut deltas).await?);
+    }
   }
   // Converting a composite can consume a heading note. Remove its associated data too.
   let data_dir = db.item.data_dir().to_owned();

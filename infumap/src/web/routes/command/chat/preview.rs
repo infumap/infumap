@@ -74,6 +74,7 @@ pub fn value(value: Option<&Value>) -> String {
   match value {
     None | Some(Value::Null) => "(none)".to_owned(),
     Some(Value::String(text)) => format!("“{}”", short(text)),
+    Some(Value::Array(columns)) if columns.is_empty() => "(none)".to_owned(),
     Some(Value::Array(columns)) if columns.iter().all(|column| column.get("name").is_some()) => {
       columns.iter().map(|column| column["name"].as_str().unwrap_or("").to_owned()).collect::<Vec<_>>().join(" | ")
     }

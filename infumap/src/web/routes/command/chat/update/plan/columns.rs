@@ -14,203 +14,271 @@
 // You should have received a copy of the GNU Affero General Public License
 // along with this program.  If not, see <https://www.gnu.org/licenses/>.
 
-//! A column change only selects which fields the view shows. Attachments stay on their holders.
-
-use std::collections::HashSet;
+//! View edits leave values alone. Only a standalone field rename touches attachments.
 
 use infusdk::item::table_row::TableRow;
-use infusdk::item::{ArrangeAlgorithm, Item, ItemType, TableColumn, TableColumnAlign};
+use infusdk::item::{Item, ItemType, TableColumn};
 use serde_json::Value;
 
-use super::{Planner, Undo, current};
+use super::super::spec::RenameField;
+use super::{Changed, Planner, Undo, ancestry, current};
 use crate::web::routes::command::chat::add::visible_columns;
-use crate::web::routes::command::chat::container_fragments::item_link;
-use crate::web::routes::command::chat::fields::{ALIGNS, Fields, MAX_SIZE_BL, Sort};
+use crate::web::routes::command::chat::container_fragments::{is_tabular, item_link};
+use crate::web::routes::command::chat::fields::{Fields, Sort, column_list};
 use crate::web::routes::command::chat::geometry::gr;
-use crate::web::routes::command::chat::update::current::column_json;
+use crate::web::routes::command::field_rename;
 
-/// Match the column menu's default width.
-const NEW_COLUMN_WIDTH_GR: i64 = 120;
+/// Same initial width as the column menus.
+fn new_column(name: String) -> TableColumn {
+  TableColumn { width_gr: 120, name, align: None }
+}
 
-/// A column as a change gives it.
-struct Entry {
-  /// The column it was, by its number from 0, the row item's column; None for a new column.
-  from: Option<usize>,
-  name: Option<String>,
-  w: Option<f64>,
-  /// Given, and which: None is left.
-  align: Option<Option<TableColumnAlign>>,
+/// The row heading can match a field. It is never a field selector.
+fn index_of(columns: &[TableColumn], field: &str) -> Option<usize> {
+  columns.iter().enumerate().skip(1).find(|(_, c)| c.name.eq_ignore_ascii_case(field)).map(|(i, _)| i)
 }
 
 impl Planner<'_, '_> {
-  /// The page planner runs this while table layout is active, including during undo.
-  pub(super) fn columns(&mut self, fields: &mut Fields, old: &Item, item: &mut Item, undo: &mut Undo) {
-    let Some(values) = fields.array("columns", false, self) else { return };
-    let path = fields.path("columns");
-    if item.item_type == ItemType::Page && item.arrange_algorithm != Some(ArrangeAlgorithm::Table) {
-      self.invalid(&path, "Only a page with the table layout has columns. Set \"layout\": \"table\" first.");
+  pub(super) fn rename_field(&mut self, table: &Item, change: &str, rename: &RenameField) {
+    let path = format!("{change}.renameField");
+    let columns = table.table_columns.as_deref().unwrap_or_default();
+    let Some(column) = index_of(columns, &rename.from).filter(|_| is_tabular(table)) else {
+      self.invalid(&path, "Choose an existing field column. Use set.rowHeading to edit the first heading.");
+      return;
+    };
+    if rename.to.is_empty()
+      || rename.to.contains(['\n', '\r'])
+      || rename.to == columns[column].name
+      || index_of(columns, &rename.to).is_some_and(|i| i != column)
+    {
+      self.invalid(&path, "Give a different, nonempty name on one line, unused by any visible or hidden field column.");
       return;
     }
-    let old_columns = item.table_columns.clone().unwrap_or_default();
-    let shown = visible_columns(item);
-    let Some(entries) = self.entries(values, &path, shown) else { return };
+    let request = field_rename::Request {
+      table_id: table.id.clone(),
+      column,
+      from: columns[column].name.clone(),
+      to: rename.to.clone(),
+      include_links: rename.include_links,
+      confirm: None,
+    };
+    let allowed = |item: &Item| {
+      self.access.can_read_contents(self.db, item)
+        && self.grant.writable(self.db, item)
+        && item.id != self.dock_page_id
+        && !ancestry(self.db, item).iter().any(|a| a.id == self.queries_page_id)
+    };
+    // The UI also checks references elsewhere in the account. Limit the report to this chat's read scope.
+    let readable = |item: &Item| self.access.can_read_contents(self.db, item);
+    let Ok((report, changes)) = field_rename::plan(self.db, &table.owner_id, &request, allowed, readable) else {
+      self.invalid(&path, "Cannot rename this field. Check that the chat can edit the rows and values, or use Rename field in the table menu.");
+      return;
+    };
+    if !report.conflicts.is_empty() {
+      self.invalid(
+        &path,
+        "A row has both fields or a value is protected. Review conflicts in the table's Rename field menu.",
+      );
+      return;
+    }
+    let count = report.values.len();
+    let affected = match count {
+      0 => "heading only".to_owned(),
+      1 => "heading and 1 attachment".to_owned(),
+      _ => format!("heading and {count} attachments"),
+    };
+    let summary = format!("Renamed {:?} to {:?} in {} ({affected}).", request.from, request.to, item_link(table));
+    self.rename = Some((report.token, summary));
+    if count > 25 {
+      self.warnings.push(format!("This rename affects {count} attachments."));
+    }
+    if report.existing > 0 {
+      self
+        .warnings
+        .push(format!("{} rows already use the destination field. Those values stay in place.", report.existing));
+    }
+    if report.linked_rows > 0 {
+      self.warnings.push(if rename.include_links {
+        format!("Includes eligible linked items you own. {} links excluded.", report.excluded_links)
+      } else {
+        "Only direct rows are included. Linked rows may appear empty after the rename.".to_owned()
+      });
+    }
+    for (kind, entries) in
+      [("Other affected views", report.other_views), ("Work and recipe references", report.references)]
+    {
+      if !entries.is_empty() {
+        let examples = entries.iter().take(3).cloned().collect::<Vec<_>>().join(", ");
+        self.warnings.push(format!("{kind} to review in this chat's scope ({}): {examples}.", entries.len()));
+      }
+    }
+    // A reverse rename could also move pre-existing values or new rows added later.
+    self
+      .warnings
+      .push("Other views and work inputs keep their names. A field rename has no automatic undo.".to_owned());
+    // The rename planner already deduplicated these items, including repeated link targets.
+    for (_, updated) in changes {
+      self.touched.push(updated.id.clone());
+      self.working.insert(updated.id.clone(), updated);
+    }
+    self.changed.push(Changed {
+      path: change.to_owned(),
+      item_id: table.id.clone(),
+      undo: None,
+      geometry: None,
+      moved_to: None,
+      field: None,
+      trashed: false,
+    });
+  }
 
-    // The headings: those shown replaced, those hidden after them kept, as the UI keeps a hidden column's settings.
-    let mut columns = entries
-      .iter()
-      .map(|entry| {
-        let mut column = match entry.from {
-          Some(from) => old_columns[from].clone(),
-          None => TableColumn { width_gr: NEW_COLUMN_WIDTH_GR, name: String::new(), align: None },
-        };
-        if let Some(name) = &entry.name {
-          column.name = name.clone();
+  pub(super) fn columns(&mut self, fields: &mut Fields, old: &Item, item: &mut Item, undo: &mut Undo) {
+    let list = fields.value("columns");
+    let hidden = fields.value("hiddenColumns");
+    let heading = fields.string("rowHeading", false, self);
+    let hide = fields.string("hideColumn", false, self);
+    let show = fields.string("showColumn", false, self);
+    let remove = fields.string("removeColumn", false, self);
+    let single = heading.is_some() || hide.is_some() || show.is_some() || remove.is_some();
+    if !single && list.is_none() && hidden.is_none() {
+      return;
+    }
+    let path = fields.path("columns");
+    if !is_tabular(item) {
+      self.invalid(&path, "Only a table or a page with the table layout has columns.");
+      return;
+    }
+    if (single && list.is_some()) || (list.is_none() && hidden.is_some()) {
+      self.invalid(&path, "Use columns with optional hiddenColumns, or individual column operations, separately.");
+      return;
+    }
+    let original = item.table_columns.as_deref().unwrap_or_default();
+    let mut shown = visible_columns(item).min(original.len());
+    let mut columns = original.to_vec();
+    if let Some(list) = list {
+      let Some(mut visible) = self.view_columns(list, &path, true, original) else { return };
+      shown = visible.len();
+      if let Some(hidden) = hidden {
+        let Some(saved) = self.view_columns(hidden, &fields.path("hiddenColumns"), false, original) else { return };
+        visible.extend(saved);
+      } else {
+        // A short list is a change of view. Only an explicit removal drops a saved column.
+        for column in original.iter().skip(1) {
+          if index_of(&visible, &column.name).is_none() {
+            visible.push(column.clone());
+          }
         }
-        if let Some(w) = entry.w {
-          column.width_gr = gr(w);
+      }
+      columns = visible;
+    } else {
+      if shown == 0 {
+        self.invalid(&path, "Give columns starting with a row heading first.");
+        return;
+      }
+      if let Some(heading) = heading {
+        if heading.contains(['\n', '\r']) {
+          self.invalid(&fields.path("rowHeading"), "A heading is one line.");
+          return;
         }
-        if let Some(align) = entry.align {
-          column.align = align;
+        columns[0].name = heading.trim().to_owned();
+      }
+      let mut used = Vec::<String>::new();
+      for (key, name) in [("hideColumn", hide), ("removeColumn", remove), ("showColumn", show)] {
+        let Some(name) = name else { continue };
+        let name = name.trim();
+        if name.is_empty() || name.contains(['\n', '\r']) || used.iter().any(|old| old.eq_ignore_ascii_case(name)) {
+          self.invalid(&fields.path(key), "Give a nonempty field name on one line, once per field.");
+          return;
         }
-        column
-      })
-      .collect::<Vec<_>>();
-    columns.extend(old_columns.iter().skip(shown).cloned());
+        used.push(name.to_owned());
+        let index = index_of(&columns, name);
+        if key == "showColumn" {
+          if index.is_some_and(|i| i < shown) {
+            continue;
+          }
+          let column = index.map_or_else(|| new_column(name.to_owned()), |i| columns.remove(i));
+          columns.insert(shown, column);
+          shown += 1;
+        } else if let Some(index) = index {
+          if key == "removeColumn" {
+            columns.remove(index);
+            shown -= usize::from(index < shown);
+            self.warnings.push(format!("Removing column {name:?} drops its saved settings. Row values stay in place."));
+          } else if index < shown {
+            let column = columns.remove(index);
+            shown -= 1;
+            columns.insert(shown, column);
+          }
+        } else {
+          self.invalid(
+            &fields.path(key),
+            format!("There is no saved field column {name:?}. Use rowHeading for the first heading."),
+          );
+          return;
+        }
+      }
+    }
+
     let before = self.hidden_rows(item);
     item.table_columns = Some(columns);
-    item.number_of_visible_columns = Some(entries.len() as i64);
-
+    item.number_of_visible_columns = Some(shown as i64);
     if let Err(error) = item.validate_fields() {
       self.invalid(&path, error.to_string());
       return;
     }
-    // Undo restores the view. A removed field is still present on its holders.
-    let restored = old_columns
-      .iter()
-      .take(shown)
-      .enumerate()
-      .map(|(index, column)| {
-        let now = entries.iter().position(|entry| entry.from == Some(index));
-        let mut entry = column_json(now, column);
-        // A column given by "from" keeps its alignment unless one is given, so left, which reads leave out, is said.
-        if entry.get("align").is_none() {
-          entry["align"] = Value::from("left");
-        }
-        entry
-      })
-      .collect::<Vec<_>>();
-    undo.set.insert("columns".to_owned(), Value::Array(restored));
-    let map = |index: usize| {
-      if index == 0 {
-        Some(0)
-      } else if index >= shown {
-        Some(index - shown + entries.len())
-      } else {
-        entries.iter().position(|e| e.from == Some(index))
-      }
-    };
-    for (index, column) in old_columns.iter().take(shown).enumerate().skip(1) {
-      if let Some(now) = map(index) {
-        if let Some(selected) = &entries[now].name
-          && !column.name.eq_ignore_ascii_case(selected)
-        {
-          self.warnings.push(format!(
-            "{path}[{now}]: This column will show field {selected:?}. Existing {:?} values keep their names.",
-            column.name
-          ));
-        }
-      } else if !item.shows_field(&column.name) {
-        self.warnings.push(format!(
-          "{path}: Removing the column for {:?} keeps its attachments under ▸N, including on linked rows. Undo restores the column.",
-          column.name
-        ));
-      }
+    for key in ["columns", "hiddenColumns"] {
+      undo.restore(key, current(old, key));
     }
-
-    // A sort by a column follows it, or falls back to the first column when it goes (remapSortColumn).
-    let order = item.order_children_by.clone().unwrap_or_default();
-    if let Some(Sort::Column { index, descending }) = Sort::of(&order)
+    // Follow the sorted field through reorders. Hiding it resets the sort to the row, as in the UI.
+    if let Some(Sort::Column { index, descending }) = item.order_children_by.as_deref().and_then(Sort::of)
       && index > 0
+      && !fields.has("sort")
     {
-      let now = map(index).unwrap_or(0);
-      let new = Sort::Column { index: now, descending }.order_children_by();
-      if new != order {
-        if !fields.has("sort") {
-          undo.restore("sort", current(old, "sort"));
-        }
-        item.order_children_by = Some(new);
+      let old_column = old.table_columns.as_ref().and_then(|cols| cols.get(index));
+      let visible = &item.table_columns.as_ref().unwrap()[..shown];
+      let now = old_column.and_then(|column| index_of(visible, &column.name)).unwrap_or(0);
+      if now != index {
+        undo.restore("sort", current(old, "sort"));
+        item.order_children_by = Some(Sort::Column { index: now, descending }.order_children_by());
       }
     }
-
     let after = self.hidden_rows(item);
     if after > before {
-      self.warn_hidden(&path, item, entries.len(), after);
+      self.warn_hidden(&path, item, shown, after);
     }
   }
 
-  fn entries(&mut self, values: &[Value], path: &str, shown: usize) -> Option<Vec<Entry>> {
-    if values.is_empty() {
-      self.invalid(path, "\"columns\" needs at least one column: {\"from\": 0}, the row item's.");
+  /// A name reuses the saved settings, including for a hidden column. An explicit alignment
+  /// of left clears an old alignment, while an omitted alignment keeps it.
+  fn view_columns(
+    &mut self,
+    list: &Value,
+    path: &str,
+    visible: bool,
+    original: &[TableColumn],
+  ) -> Option<Vec<TableColumn>> {
+    let Some(values) = list.as_array() else {
+      self.invalid(path, "Give a list of names or column settings.");
       return None;
+    };
+    let specs = column_list(values, path, visible, self)?;
+    let mut result = Vec::new();
+    for (i, spec) in specs.into_iter().enumerate() {
+      let row = visible && i == 0;
+      let previous = if row { original.first() } else { index_of(original, &spec.name).map(|index| &original[index]) };
+      let mut column = previous.cloned().unwrap_or_else(|| new_column(spec.name.clone()));
+      if row {
+        column.name = spec.name;
+      }
+      if let Some(w) = spec.w {
+        column.width_gr = gr(w);
+      }
+      if values[i].get("align").is_some_and(|value| !value.is_null()) {
+        column.align = spec.align;
+      }
+      result.push(column);
     }
-    let problems = self.problems.len();
-    let mut entries = Vec::new();
-    let mut seen = HashSet::new();
-    for (index, value) in values.iter().enumerate() {
-      let entry_path = format!("{path}[{index}]");
-      if value.is_string() {
-        self.invalid(&entry_path, r#"For an update, keep an existing column with {"from":1} or add a field with {"name":"Summary"}. Start with {"from":0}."#);
-        continue;
-      }
-      let Some(mut column) = Fields::of(value, &entry_path, "A column", self) else { continue };
-      let from = column.integer("from", false, self);
-      let name = column.string("name", false, self);
-      let w = column.number("w", self);
-      let align = column.choice("align", ALIGNS, false, self);
-      column.finish(self);
-      let from = match from {
-        Some(from) if from < 0 || from as usize >= shown => {
-          self.invalid(
-            &column.path("from"),
-            format!("\"from\" is a column's number now, from 0, the row item's, to {}.", shown.saturating_sub(1)),
-          );
-          continue;
-        }
-        Some(from) => Some(from as usize),
-        None => None,
-      };
-      if let Some(from) = from
-        && !seen.insert(from)
-      {
-        self.invalid(&column.path("from"), format!("Column {from} is given twice. A column goes in one place."));
-      }
-      match (index, from) {
-        (0, Some(0)) => {}
-        (0, _) => self.invalid(
-          &entry_path,
-          "The first column is the row item itself, so the list starts with {\"from\": 0}. It can be renamed, but not \
-           moved or left out.",
-        ),
-        (_, Some(0)) => self.invalid(
-          &column.path("from"),
-          "Column 0 is the row item itself, and stays first: {\"from\": 0} is the first column, and only there.",
-        ),
-        _ => {}
-      }
-      if from.is_none() && name.is_none() {
-        self.invalid(&entry_path, "A new column needs \"name\". An existing one is given by \"from\", its number now.");
-      }
-      if let Some(w) = w
-        && !(w > 0.0 && w <= MAX_SIZE_BL)
-      {
-        self.invalid(&column.path("w"), format!("A column's \"w\" is in blocks, up to {MAX_SIZE_BL}."));
-      }
-      if name.as_ref().is_some_and(|name| name.contains(['\n', '\r'])) {
-        self.invalid(&column.path("name"), "A column's name is one line.");
-      }
-      entries.push(Entry { from, name: name.map(|name| name.trim().to_owned()), w, align });
-    }
-    (self.problems.len() == problems).then_some(entries)
+    Some(result)
   }
 
   /// How many rows have cells, not empty ones, beyond the columns shown.

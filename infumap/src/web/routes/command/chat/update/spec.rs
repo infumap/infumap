@@ -41,6 +41,11 @@ const FIELDS: &[&str] = &[
   "layout",
   "sort",
   "columns",
+  "hiddenColumns",
+  "showColumn",
+  "hideColumn",
+  "removeColumn",
+  "rowHeading",
   "value",
   "display",
   "target",
@@ -63,7 +68,15 @@ pub struct UpdateCall {
 }
 
 #[derive(Debug)]
+pub struct RenameField {
+  pub from: String,
+  pub to: String,
+  pub include_links: bool,
+}
+
+#[derive(Debug)]
 pub struct Change {
+  pub rename_field: Option<RenameField>,
   /// `changes[0]`.
   pub path: String,
   pub item: Uid,
@@ -130,6 +143,9 @@ impl Reader {
     for (index, value) in values.iter().enumerate() {
       let path = format!("changes[{index}]");
       let Some(change) = self.change(value, &path) else { continue };
+      if change.rename_field.is_some() && values.len() != 1 {
+        self.problem(ProblemCode::InvalidInput, &path, "A field rename must be the only change in the call.");
+      }
       match first_change_of.get(&change.item) {
         Some(first) => self.problem(
           ProblemCode::InvalidInput,
@@ -148,6 +164,20 @@ impl Reader {
   fn change(&mut self, value: &Value, path: &str) -> Option<Change> {
     let mut fields = Fields::of(value, path, "A change", self)?;
     let item = fields.link("item", true, self);
+    let rename_field = if let Some(value) = fields.value("renameField") {
+      let name = fields.path("renameField");
+      if ["set", "clear", "moveTo", "convertTo", "trash"].iter().any(|key| fields.has(key)) {
+        self.problem(ProblemCode::InvalidInput, &name, "Give only item and renameField in this change.");
+      }
+      let mut rename = Fields::of(value, &name, "A field rename", self)?;
+      let from = rename.string("from", true, self);
+      let to = rename.string("to", true, self);
+      let include_links = rename.boolean("includeLinks", self).unwrap_or(false);
+      rename.finish(self);
+      Some(RenameField { from: from?.trim().to_owned(), to: to?.trim().to_owned(), include_links })
+    } else {
+      None
+    };
     let set = match fields.value("set") {
       None => Map::new(),
       Some(Value::Object(set)) => {
@@ -235,7 +265,7 @@ impl Reader {
       }
     }
     fields.finish(self);
-    let acts = trash || ["moveTo", "convertTo"].iter().any(|name| fields.has(name));
+    let acts = rename_field.is_some() || trash || ["moveTo", "convertTo"].iter().any(|name| fields.has(name));
     if set.is_empty() && clear.is_empty() && !acts {
       self.problem(
         ProblemCode::Unchanged,
@@ -244,7 +274,7 @@ impl Reader {
          \"convertTo\" to change its type, or \"trash\": true to trash it.",
       );
     }
-    Some(Change { path: path.to_owned(), item: item?, set, clear, move_to, trash, convert_to })
+    Some(Change { path: path.to_owned(), item: item?, rename_field, set, clear, move_to, trash, convert_to })
   }
 }
 

@@ -4089,6 +4089,7 @@ async fn execute_chat_tool_call_with_progress(
   // tool server's call, which needs approval when private sources are enabled (`server_requires_approval`), and a
   // writing chat always has them.
   let downloads = tool_call.function.name == add::TOOL_NAME && add::downloads(&arguments);
+  let mut rename_approval = None;
   if approval_required.contains(&tool_call.function.name) || downloads {
     let (query, url) = web_tool_approval_prompt(&tool_call.function.name, &arguments);
     let source = name_map.get(&tool_call.function.name).map_or("Infumap", |target| target.server_id.as_str());
@@ -4099,7 +4100,15 @@ async fn execute_chat_tool_call_with_progress(
         Some(add::preview(&*db.lock().await, &session.user_id, data.scope(), &data.granted(), &arguments))
       }
       (update::TOOL_NAME, Some(data)) => {
-        Some(update::preview(&*db.lock().await, &session.user_id, data.scope(), &data.granted(), &arguments))
+        let mut preview =
+          update::preview(&*db.lock().await, &session.user_id, data.scope(), &data.granted(), &arguments);
+        // Keep the UI's scope token on the server. An invalid preview must never authorize a later valid rename.
+        if arguments["changes"][0]["renameField"] != Value::Null {
+          let token = preview.as_object_mut().and_then(|map| map.remove("renameToken")).unwrap_or_default();
+          let token = token.as_str().unwrap_or_default().to_owned();
+          rename_approval = Some((data, token));
+        }
+        Some(preview)
       }
       (name @ (work::APPLY_TOOL_NAME | work::TOOL_NAME), Some(data)) => {
         let default_model = if arguments["action"] == "run" || arguments["run"] == true {
@@ -4169,6 +4178,8 @@ async fn execute_chat_tool_call_with_progress(
       );
     }
     mcp::call_mapped_tool(config, &target.server_id, &target.mcp_name, arguments.clone()).await?
+  } else if let Some((data, token)) = rename_approval {
+    update::run_with_approval(db, &session.user_id, data.scope(), &data.granted(), &arguments, Some(&token)).await.0
   } else {
     execute_chat_tool_call(db, session, config, &tool_call, infumap_data, name_map).await?
   };
