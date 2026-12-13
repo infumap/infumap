@@ -205,6 +205,10 @@ export const SELECTION_HIGHLIGHT_COLOR = '#4a90e24d';
 export const SELECTION_MARQUEE_BORDER_COLOR = '#4a90e2';
 // Kept faint so selected items remain distinguishable underneath the marquee while dragging.
 export const SELECTION_MARQUEE_FILL_COLOR = '#4a90e214';
+// Where a dragged item came from (and, on calendars, the day it came from). A light warm gray rather than the bright
+// amber it used to be: that pulled the eye away from where the item was going.
+export const MOVE_SOURCE_BORDER_COLOR = '#e4ddd6';
+export const MOVE_SOURCE_FILL_COLOR = '#e4ddd633';
 // Text shadow for white page titles drawn over the page background (translucent and opaque pages).
 export const PAGE_TITLE_TEXT_SHADOW = '0 1px 3px rgba(0, 0, 0, 0.35), 0 0 1px rgba(0, 0, 0, 0.25)';
 

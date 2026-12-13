@@ -24,7 +24,7 @@ import { VisualElement_Desktop, VisualElement_LineItem } from "../VisualElement"
 import { VisualElement_DesktopShadowLayer } from "../VisualElementShadow";
 import { useStore } from "../../store/StoreProvider";
 import { CALENDAR_DAY_NUMBER_LEFT_PX, CALENDAR_DAY_NUMBER_WIDTH_PX, LINE_HEIGHT_PX, NATURAL_BLOCK_SIZE_PX, PAGE_DOCUMENT_LEFT_MARGIN_BL, PAGE_DOCUMENT_RIGHT_MARGIN_BL, PAGE_DOCUMENT_TOP_MARGIN_PX, Z_INDEX_LOCAL_HIGHLIGHT, Z_INDEX_LOCAL_SHADOW } from "../../constants";
-import { BORDER_COLOR, Colors, FOCUS_RING_BOX_SHADOW, OUTLINE_COLOR, PAGE_TITLE_TEXT_SHADOW } from "../../style";
+import { BORDER_COLOR, Colors, FOCUS_RING_BOX_SHADOW, MOVE_SOURCE_BORDER_COLOR, MOVE_SOURCE_FILL_COLOR, OUTLINE_COLOR, PAGE_TITLE_TEXT_SHADOW } from "../../style";
 import { hexToRGBA } from "../../util/color";
 import { linearGradient } from "../../style";
 import { linkHasTriangle } from "../../layout/link-triangle";
@@ -455,7 +455,7 @@ export const Page_Translucent: Component<PageVisualElementProps> = (props: PageV
               </Show>
             );
           }}</For>
-          {renderMovingDayHighlight(() => store.movingItemSourceCalendarInfo.get(), "#f59e0b33", "#f59e0b")}
+          {renderMovingDayHighlight(() => store.movingItemSourceCalendarInfo.get(), MOVE_SOURCE_FILL_COLOR, MOVE_SOURCE_BORDER_COLOR)}
           {renderMovingDayHighlight(() => store.movingItemTargetCalendarInfo.get(), "#3b82f633", "#3b82f6")}
         </div>
       </div>

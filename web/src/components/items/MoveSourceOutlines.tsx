@@ -19,6 +19,7 @@
 import { Component, For, Show } from "solid-js";
 import { useStore } from "../../store/StoreProvider";
 import { MoveSourceOutline } from "../../layout/visual-element";
+import { MOVE_SOURCE_BORDER_COLOR, MOVE_SOURCE_FILL_COLOR } from "../../style";
 
 
 /**
@@ -33,7 +34,7 @@ export const MoveSourceOutlines: Component<{ outlines: Array<MoveSourceOutline>,
         <div class="absolute pointer-events-none"
           style={`left: ${outline.boundsPx.x}px; top: ${outline.boundsPx.y + (props.offsetYPx ?? 0)}px; ` +
             `width: ${outline.boundsPx.w}px; height: ${outline.boundsPx.h}px; ` +
-            `background-color: #f59e0b33; border: 1px solid #f59e0b;`} />
+            `background-color: ${MOVE_SOURCE_FILL_COLOR}; border: 1px solid ${MOVE_SOURCE_BORDER_COLOR};`} />
       }</For>
     </Show>
   );

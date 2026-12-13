@@ -28,7 +28,7 @@ import { ArrangeAlgorithm, PageFns, asPageItem, isPage } from "../../items/page-
 import { itemCanEdit } from "../../items/base/capabilities-item";
 import { createDocumentTextContainerHandlers } from "./document-text-container";
 import { PageVisualElementProps } from "./Page";
-import { BorderType, FOCUS_RING_BOX_SHADOW, borderColorForColorIdx } from "../../style";
+import { BorderType, FOCUS_RING_BOX_SHADOW, MOVE_SOURCE_BORDER_COLOR, MOVE_SOURCE_FILL_COLOR, borderColorForColorIdx } from "../../style";
 import { getMonthInfo } from "../../util/time";
 import {
   CALENDAR_MONTH_NAMES,
@@ -800,7 +800,7 @@ export const Page_Root: Component<PageVisualElementProps> = (props: PageVisualEl
               return (
                 <div class="absolute pointer-events-none"
                   style={`left: ${leftPx}px; top: ${dayMetrics.topPx}px; width: ${widthPx}px; height: ${dayMetrics.heightPx}px; ` +
-                    `background-color: #f59e0b33; border: 1px solid #f59e0b;`} />
+                    `background-color: ${MOVE_SOURCE_FILL_COLOR}; border: 1px solid ${MOVE_SOURCE_BORDER_COLOR};`} />
               );
             })()}
           </Show>

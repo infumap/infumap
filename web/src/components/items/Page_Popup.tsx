@@ -24,7 +24,7 @@ import { VesCache } from "../../layout/ves-cache";
 
 
 import { useStore } from "../../store/StoreProvider";
-import { BorderType, Colors, LIGHT_BORDER_COLOR, borderColorForColorIdx, linearGradient } from "../../style";
+import { BorderType, Colors, LIGHT_BORDER_COLOR, MOVE_SOURCE_BORDER_COLOR, MOVE_SOURCE_FILL_COLOR, borderColorForColorIdx, linearGradient } from "../../style";
 import { hexToRGBA } from "../../util/color";
 import { VisualElement_Desktop, VisualElement_LineItem } from "../VisualElement";
 import { VisualElement_DesktopShadowLayer } from "../VisualElementShadow";
@@ -743,7 +743,7 @@ export const Page_Popup: Component<PageVisualElementProps> = (props: PageVisualE
             );
           }}</For>
 
-          {renderMovingDayHighlight(() => store.movingItemSourceCalendarInfo.get(), "#f59e0b33", "#f59e0b")}
+          {renderMovingDayHighlight(() => store.movingItemSourceCalendarInfo.get(), MOVE_SOURCE_FILL_COLOR, MOVE_SOURCE_BORDER_COLOR)}
           {renderMovingDayHighlight(() => store.movingItemTargetCalendarInfo.get(), "#3b82f633", "#3b82f6")}
         </div>
       </div>
