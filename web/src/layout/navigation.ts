@@ -308,6 +308,24 @@ export function itemIdFromInfumapUrl(url: string): Uid | null {
   }
 }
 
+/** Accept a pasted UID, infumap:// link or item URL on this server. */
+export function pastedItemId(text: string): Uid | null {
+  const trimmed = text.trim();
+  if (isUid(trimmed)) { return trimmed; }
+  if (/\s/.test(trimmed)) { return null; }
+  const linked = itemIdFromInfumapUrl(trimmed);
+  if (linked != null) { return linked; }
+
+  try {
+    const url = new URL(trimmed);
+    if ((url.protocol != "http:" && url.protocol != "https:") || url.host != window.location.host) { return null; }
+    const id = url.pathname.replace(/^\/+|\/+$/g, "");
+    return isUid(id) ? id : null;
+  } catch {
+    return null;
+  }
+}
+
 export async function navigateToInfumapItemUrl(store: StoreContextModel, url: string): Promise<boolean> {
   const itemId = itemIdFromInfumapUrl(url);
   if (itemId == null) {

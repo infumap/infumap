@@ -197,7 +197,14 @@ If some columns are out of view, **Fit columns** narrows earlier columns when th
 To summarize company reports, give each company an **Evidence** field containing its report. Ask the chat
 to make a recipe that reads Evidence on the same item and writes a one-sentence **Summary**. Try it on
 Toyota first. Once you have checked that answer, apply the recipe to the direct children of Companies.
-The work dialog also lets you select a single item or all children and enter the output field.
+
+To try the recipe yourself, Shift-drag it into Toyota’s empty **Summary** cell, then run the new
+work item. Shift-dragging the recipe onto a page also creates a work item linked to the recipe.
+It starts without an output field.
+
+To fill the remaining rows, open the **Summary** column menu. Recipes attached to the table
+appear by name. For a recipe stored elsewhere, choose **Apply recipe…** and paste its UID or
+Infumap link. Click the label to create work items or the play button to create and run them.
 
 You can ask the chat which fields appear on the companies and how many rows use each one, even
 when a field has no visible column. The counts include readable linked rows. You can also ask

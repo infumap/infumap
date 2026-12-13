@@ -23,7 +23,7 @@ import {
   cancelQueryChatRequest, chatStreamingStateForQuery, ensureQueryChatLoaded, queryChatHasContent,
   queryChatUsesInfumapData, refreshQueryChatRunningElsewhere,
 } from "../items/chat";
-import { pastedChatItemId, pastedTextIsAttachment } from "../items/chat-attachment";
+import { pastedTextIsAttachment } from "../items/chat-attachment";
 import {
   attachChatPanelPastedText, attachItemsToChatPanel, chatPanelActiveChatId, chatPanelAttachmentError,
   chatPanelChatItem, chatPanelChatTitle, chatPanelDraftAttachments, chatPanelDraftText, chatPanelFocusRequest,
@@ -34,7 +34,7 @@ import {
   userTurnText,
 } from "../items/chat-panel";
 import { chatContextEntries } from "../items/chat-context";
-import { navigateToQueries } from "../layout/navigation";
+import { navigateToQueries, pastedItemId } from "../layout/navigation";
 import { asNoteItem, isNote } from "../items/note-item";
 import { getQueryRuntime, type QueryItem } from "../items/query-item";
 import { ensureQueryConfigurationReady, queryConfigurationChangeBlockedReason } from "../items/query-configuration-state";
@@ -210,7 +210,7 @@ export const ChatPanel: Component = () => {
 
   const paste = (ev: ClipboardEvent) => {
     const text = ev.clipboardData?.getData("text/plain") ?? "";
-    const itemId = pastedChatItemId(text);
+    const itemId = pastedItemId(text);
     if (itemId != null) {
       ev.preventDefault();
       attachItemsToChatPanel(store, [itemId]);

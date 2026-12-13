@@ -536,12 +536,20 @@ export const WorkFns = {
 };
 
 
-/** A copy starts unrun and keeps the same shared recipe or standalone definition. */
-export function makeWorkItemCopy(copy: WorkItem): void {
+/** Only a directly dragged recipe creates an instance. Recipes copied along with a parent stay recipes. */
+export function makeWorkItemCopy(copy: WorkItem, draggedSourceId?: Uid): void {
   copy.workRun = null;
   copy.workStale = false;
   copy.workRecipeInstances = 0;
   copy.title = "";
+  if (copy.workRecipe && draggedSourceId != null) {
+    copy.workRecipe = false;
+    copy.archetypeId = draggedSourceId;
+    copy.instruction = null;
+    copy.workInputs = null;
+    copy.workAnswer = null;
+    copy.workModel = null;
+  }
 }
 
 export function isWork(item: ItemTypeMixin | null): boolean {

@@ -178,7 +178,7 @@ function prepareShiftDragClone(cloned: Item, source: Item): void {
   cloned.groupId = null;
   // Where the clone is dropped decides whether it is pinned.
   cloned.pinnedTo = null;
-  if (isWork(cloned)) { makeWorkItemCopy(asWorkItem(cloned)); }
+  if (isWork(cloned)) { makeWorkItemCopy(asWorkItem(cloned), source.id); }
 }
 
 /**
@@ -1335,7 +1335,9 @@ function moving_activeItemToPage(store: StoreContextModel, moveToVe: VisualEleme
     cloned.field = null;
     prepareShiftDragClone(cloned, toClone);
     keepChatAttachmentSource(toClone, cloned);
-    addShiftDragClone(cloned, toClone, pendingCopy, treeActiveItem.field);
+    // A recipe's attachment name belongs to the definition. Only the drop target can name its output.
+    const sourceField = isWork(toClone) && asWorkItem(toClone).workRecipe ? null : treeActiveItem.field;
+    addShiftDragClone(cloned, toClone, pendingCopy, sourceField);
 
     const clonedVeid = VeFns.veidFromId(cloned.id);
     MouseActionState.setActiveElementPath(VeFns.addVeidToPath(clonedVeid, moveToPath));

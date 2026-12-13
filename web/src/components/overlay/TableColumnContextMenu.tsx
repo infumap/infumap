@@ -30,6 +30,7 @@ import { asContainerItem } from "../../items/base/container-item";
 import { columnSortDirection, formatSortOrder } from "../../items/base/sort-order";
 import { setSortOrder } from "../../input/sort_order";
 import { requestArrange } from "../../layout/arrange";
+import { pastedItemId } from "../../layout/navigation";
 import { VeFns, isTableView } from "../../layout/visual-element";
 import { VesCache } from "../../layout/ves-cache";
 import { itemState } from "../../store/ItemState";
@@ -96,7 +97,7 @@ export const TableColumnContextMenu: Component = () => {
   };
 
   const menuWidth = () => Math.min(store.desktopBoundsPx().w - 20, editing() == "rename" ? 400 : editing() ? 330 : 238);
-  const [editing, setEditing] = createSignal<"heading" | "insert" | "rename" | null>(null);
+  const [editing, setEditing] = createSignal<"heading" | "insert" | "rename" | "recipe" | "recipeRun" | null>(null);
   const [draft, setDraft] = createSignal("");
   const editRowHeading = () => {
     setDraft(tableItemShown().tableColumns[0].name);
@@ -134,9 +135,20 @@ export const TableColumnContextMenu: Component = () => {
 
   // Recipes ---------------------------------------------------------------------------------------------------------
 
-  // The table's attached recipes, where recipes for its columns are kept by convention. Applying one fills this
-  // column's empty cells; the recipe's own dialog applies it elsewhere, or to one row.
+  // Attached recipes are shortcuts. Pasting a reference uses the same preview and placement rules.
   const recipes = createMemo(() => colNum() == 0 ? [] : attachedRecipes(tableItemShown()));
+  const editingRecipe = () => editing() == "recipe" || editing() == "recipeRun";
+  const pastedRecipe = createMemo(() => editingRecipe() && draft().trim() ? pastedItemId(draft()) : null);
+  const askForRecipe = (run: boolean) => {
+    setDraft("");
+    setEditing(run ? "recipeRun" : "recipe");
+  };
+  const recipeEntry = (label: string, choose: (run: boolean) => void) =>
+    <div class={`flex h-[26px] items-center ${menuItemClass()}`}>
+      <button type="button" class="min-w-0 grow truncate text-left cursor-pointer"
+        title="Fill missing fields without running" onClick={() => choose(false)}>{label}</button>
+      <InfuIconButton icon="bi-play-fill" highlighted={false} title="Apply and run" clickHandler={() => choose(true)} />
+    </div>;
   const applyHere = (recipeId: string, run: boolean) => entry(t => {
     store.overlay.tableColumnContextMenuInfo.set(null);
     const table = tableItemOf(t);
@@ -183,6 +195,28 @@ export const TableColumnContextMenu: Component = () => {
       <div class={MENU_SURFACE_CLASS} style={`width: ${menuWidth()}px; max-height: ${store.desktopBoundsPx().h - 20}px; overflow-y:auto;`}>
         <Show when={editing() == "rename"}>
           <RenameTableField table={tableItemShown()} column={colNum()} cancel={() => setEditing(null)} />
+        </Show>
+        <Show when={editingRecipe()}>
+          <form class="p-2 text-[13px] space-y-2" onSubmit={ev => {
+            ev.preventDefault();
+            const id = pastedRecipe();
+            if (id) { applyHere(id, editing() == "recipeRun"); }
+          }} on:keydown={ev => { ev.stopPropagation(); if (ev.key == "Escape") { setEditing(null); } }}>
+            <label class="block">Fill missing “{tableItemShown().tableColumns[colNum()].name}” values
+              <input ref={el => queueMicrotask(() => el.focus())} class={`block mt-1 w-full ${DIALOG_INPUT_CLASS}`}
+                placeholder="Paste a recipe UID or Infumap link" spellcheck={false} autocomplete="off"
+                value={draft()} onInput={ev => setDraft(ev.currentTarget.value)} />
+            </label>
+            <Show when={draft().trim() && !pastedRecipe()}>
+              <div role="alert" class="text-red-700">Enter a valid UID or Infumap link.</div>
+            </Show>
+            <div class="flex justify-end gap-2">
+              <button type="button" class={dialogButtonClass()} onClick={() => setEditing(null)}>Cancel</button>
+              <button type="submit" class={dialogButtonClass(true)} disabled={!pastedRecipe()}>
+                {editing() == "recipeRun" ? "Apply and run" : "Apply"}
+              </button>
+            </div>
+          </form>
         </Show>
         <Show when={editing() == "insert"}>
           <div class="p-2 space-y-2 text-[13px]">
@@ -233,20 +267,12 @@ export const TableColumnContextMenu: Component = () => {
             <InfuIconButton icon="bi-text-center" highlighted={columnAlign() == "center"} clickHandler={() => setColumnAlign("center")} title="Align column center" />
             <InfuIconButton icon="bi-text-right" highlighted={columnAlign() == "right"} clickHandler={() => setColumnAlign("right")} title="Align column right" />
           </div>
-          <Show when={recipes().length}>
+          <Show when={colNum() > 0}>
             <div class={MENU_SEPARATOR_CLASS} />
             <For each={recipes()}>{recipe =>
-              <div class={`flex h-[26px] items-center ${menuItemClass()}`}>
-                {/* Only the label applies: the button is inside the row, and its press would reach the row too. */}
-                <span class="mr-auto min-w-0 grow truncate self-stretch flex items-center"
-                      title="Fill this field on direct rows, skipping links and occupied values"
-                      onClick={() => applyHere(recipe.id, false)}>Apply “{recipeName(recipe)}”</span>
-                <InfuIconButton icon="bi-play-fill" highlighted={false} title="Apply and run"
-                  clickHandler={() => applyHere(recipe.id, true)} />
-              </div>
+              recipeEntry(`Apply “${recipeName(recipe)}”`, run => applyHere(recipe.id, run))
             }</For>
-          </Show>
-          <Show when={colNum() > 0}>
+            {recipeEntry("Apply recipe…", askForRecipe)}
             <div class={MENU_SEPARATOR_CLASS} />
             <div class="flex h-[26px] items-center px-[3px] text-[13px] text-neutral-600">
               <span class="mr-auto">Move field</span>

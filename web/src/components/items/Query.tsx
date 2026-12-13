@@ -130,6 +130,7 @@ import {
   formatChatActivityElapsed,
   queryChatActivityIsRunning,
 } from "./QueryChatActivity";
+import { pastedItemId } from "../../layout/navigation";
 import { MOUSE_RIGHT } from "../../input/mouse_down";
 import { enterSearchResultsMaybe } from "../../input/key";
 import {
@@ -137,7 +138,6 @@ import {
   ChatDraftAttachment,
   chatAttachmentSizeBytes,
   estimateChatAttachmentTokens,
-  pastedChatItemId,
   pastedItemAttachment,
   pastedTextAttachment,
   pastedTextIsAttachment,
@@ -786,7 +786,7 @@ const QueryView: Component<VisualElementProps> = (props: VisualElementProps) => 
 
   const attachPastedContent = (ev: ClipboardEvent) => {
     const text = ev.clipboardData?.getData("text/plain") ?? "";
-    const itemId = pastedChatItemId(text);
+    const itemId = pastedItemId(text);
     const userId = store.user.getUserMaybe()?.userId;
     if (itemId != null && userId != null) {
       ev.preventDefault();
