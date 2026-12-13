@@ -35,17 +35,14 @@ import { TransientMessageType } from "../../../store/StoreProvider_Overlay";
 import { ItemType } from "../../../items/base/item";
 import { isChatTextItem, isResearchRunTextItem, isVirtualTextDocumentPage, openTextItemFileInNewTab, persistVirtualTextDocumentPageOptions, sourceTextItemForVirtualTextDocumentPage } from "../../../items/text-document";
 import { continuePersistedChat } from "../../../items/query";
-import { Toolbar_ItemOrdering } from "./Toolbar_ItemOrdering";
-import { Toolbar_InfoAndId } from "./Toolbar_InfoAndId";
+import { Toolbar_ItemActions } from "./Toolbar_ItemActions";
 import { VeFns, VisualElementFlags } from "../../../layout/visual-element";
 import { VesCache } from "../../../layout/ves-cache";
 import { getToolbarFocusItem, getToolbarFocusPathMaybe } from "../toolbarFocus";
-import { Toolbar_MoreActions } from "./Toolbar_MoreActions";
 import { Toolbar_SortOrder } from "./Toolbar_SortOrder";
 import { cellShapeLabel } from "../toolbarCellShape";
 import { roundAspect } from "../toolbarDialog";
 import { justifiedRowSizeWord } from "../Toolbar_PageJustifiedLayoutPopup";
-import { toolbarInfoDividerRightPx, toolbarInfoDividerWithExtraButtonRightPx } from "../toolbarDividers";
 
 
 const columnsText = (n: number): string => `${n} col${n == 1 ? "" : "s"}`;
@@ -574,8 +571,6 @@ export const Toolbar_Page: Component = () => {
     </>
   );
 
-  const infoDividerRightPx = () => showVirtualDocumentButtons() ? toolbarInfoDividerWithExtraButtonRightPx(store) : toolbarInfoDividerRightPx(store);
-
   return (
     <div id="toolbarItemOptionsDiv"
       class="grow-0" style="flex-order: 0;">
@@ -719,19 +714,13 @@ export const Toolbar_Page: Component = () => {
         </div>
       </Show>
 
-      <Toolbar_MoreActions />
-
-      <Toolbar_ItemOrdering />
-
-      {/* spacer line. TODO (LOW): don't use fixed layout for this. */}
-      <div class="fixed border-r border-chrome-line" style={`height: 25px; right: ${infoDividerRightPx()}px; top: 7px;`}></div>
-
       <Show when={showVirtualDocumentButtons()}>
-        <div ref={openTextFileDiv} class="inline-block pl-[16px]" onMouseDown={handleOpenTextFileDown}>
+        <div ref={openTextFileDiv} class="inline-block ml-[5px]" onMouseDown={handleOpenTextFileDown}>
           <InfuIconButton icon="bi-download" highlighted={false} clickHandler={handleOpenTextFile} title="Open text file" />
         </div>
       </Show>
-      <Toolbar_InfoAndId infoClass={showVirtualDocumentButtons() ? "inline-block" : "inline-block pl-[16px]"} />
+
+      <Toolbar_ItemActions moreActions />
 
     </div>
   );

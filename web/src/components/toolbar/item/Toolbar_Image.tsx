@@ -24,10 +24,8 @@ import { asImageItem } from "../../../items/image-item";
 import { ImageFlags } from "../../../items/base/flags-item";
 import { serverOrRemote } from "../../../server";
 import { requestArrange } from "../../../layout/arrange";
-import { Toolbar_ItemOrdering } from "./Toolbar_ItemOrdering";
-import { Toolbar_InfoAndId } from "./Toolbar_InfoAndId";
+import { Toolbar_ItemActions } from "./Toolbar_ItemActions";
 import { getToolbarFocusItem } from "../toolbarFocus";
-import { toolbarInfoDividerRightPx } from "../toolbarDividers";
 
 
 export const Toolbar_Image: Component = () => {
@@ -82,12 +80,7 @@ export const Toolbar_Image: Component = () => {
           </div>
         </Show>
 
-        <Toolbar_ItemOrdering />
-
-        {/* spacer line. TODO (LOW): don't use fixed layout for this. */}
-        <div class="fixed border-r border-chrome-line" style={`height: 25px; right: ${toolbarInfoDividerRightPx(store)}px; top: 7px;`}></div>
-
-        <Toolbar_InfoAndId />
+        <Toolbar_ItemActions />
 
       </div>
     </div>

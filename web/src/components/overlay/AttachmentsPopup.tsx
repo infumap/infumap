@@ -138,6 +138,7 @@ export const AttachmentsPopup: Component = () => {
 
   return (
     <AttachmentsPopupFrame onOpen={onOpen} onClose={() => afterEdit(() => store.overlay.attachmentsPopup.set(null))}
+      onRightClick={edit() ? () => nameInput?.blur() : undefined}
       onEscape={edit() ? () => { if (!saving()) { endEdit(); } } : undefined}>
       <div class="flex flex-col max-h-[inherit] overflow-hidden">
         <div class="overflow-y-auto overscroll-contain min-h-0 px-3 pb-1">

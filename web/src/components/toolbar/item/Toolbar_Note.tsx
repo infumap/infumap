@@ -29,8 +29,7 @@ import { ClickState } from "../../../input/state";
 import { requestArrange } from "../../../layout/arrange";
 import { GRID_SIZE } from "../../../constants";
 import { itemState } from "../../../store/ItemState";
-import { Toolbar_ItemOrdering } from "./Toolbar_ItemOrdering";
-import { Toolbar_InfoAndId } from "./Toolbar_InfoAndId";
+import { Toolbar_ItemActions } from "./Toolbar_ItemActions";
 import { getToolbarFocusItem, getToolbarFocusLinkItemMaybe, getToolbarFocusPathMaybe, getToolbarFocusTreeItemMaybe, toolbarFocusIsInTableView } from "../toolbarFocus";
 import { LinkFns } from "../../../items/link-item";
 import { noteFormatTargets, toggleActiveNoteInlineMark } from "../../../input/edit";
@@ -39,7 +38,6 @@ import { ArrangeAlgorithm, asPageItem, isPage } from "../../../items/page-item";
 import { VeFns } from "../../../layout/visual-element";
 import { VesCache } from "../../../layout/ves-cache";
 import { noteEffectiveAlignFlag, noteInheritedAlignFlag } from "../../../layout/text";
-import { toolbarInfoDividerRightPx } from "../toolbarDividers";
 
 
 export const Toolbar_Note: Component = () => {
@@ -301,12 +299,7 @@ export const Toolbar_Note: Component = () => {
         </Show>
       </Show>
 
-      <Toolbar_ItemOrdering />
-
-      {/* spacer line. TODO (LOW): don't use fixed layout for this. */}
-      <div class="fixed border-r border-chrome-line" style={`height: 25px; right: ${toolbarInfoDividerRightPx(store)}px; top: 7px;`}></div>
-
-      <Toolbar_InfoAndId />
+      <Toolbar_ItemActions />
 
     </div>;
 

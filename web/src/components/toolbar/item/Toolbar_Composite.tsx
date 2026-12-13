@@ -20,9 +20,7 @@ import { Component, Show } from "solid-js";
 import { useStore } from "../../../store/StoreProvider";
 import { InfuIconButton } from "../../library/InfuIconButton";
 import { asCompositeItem } from "../../../items/composite-item";
-import { Toolbar_ItemOrdering } from "./Toolbar_ItemOrdering";
-import { Toolbar_InfoAndId } from "./Toolbar_InfoAndId";
-import { Toolbar_MoreActions } from "./Toolbar_MoreActions";
+import { Toolbar_ItemActions } from "./Toolbar_ItemActions";
 import { getToolbarFocusItem } from "../toolbarFocus";
 import { CompositeFlags } from "../../../items/base/flags-item";
 import { ItemType } from "../../../items/base/item";
@@ -79,10 +77,7 @@ export const Toolbar_Composite: Component = () => {
           <InfuIconButton icon="bi-type" highlighted={showTitle()} clickHandler={handleToggleTitle} title="Show composite title" />
           <InfuIconButton icon="bi-square" highlighted={borderVisible()} clickHandler={handleToggleBorder} title="Show border" />
         </Show>
-        <Toolbar_MoreActions />
-        <Toolbar_ItemOrdering />
-
-        <Toolbar_InfoAndId infoClass="inline-block pl-[5px]" />
+        <Toolbar_ItemActions moreActions />
       </div>
     </div>
   );

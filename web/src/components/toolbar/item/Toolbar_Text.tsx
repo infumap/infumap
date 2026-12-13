@@ -24,13 +24,11 @@ import { InfuIconButton } from "../../library/InfuIconButton";
 import { ToolbarPopupType } from "../../../store/StoreProvider_Overlay";
 import { ClickState } from "../../../input/state";
 import { TextFns, asTextItem } from "../../../items/text-item";
-import { Toolbar_ItemOrdering } from "./Toolbar_ItemOrdering";
-import { Toolbar_InfoAndId } from "./Toolbar_InfoAndId";
+import { Toolbar_ItemActions } from "./Toolbar_ItemActions";
 import { getToolbarFocusItem } from "../toolbarFocus";
 import { isChatTextItem, isResearchRunTextItem, openTextItemFileInNewTab } from "../../../items/text-document";
 import { continuePersistedChat } from "../../../items/query";
 import { TransientMessageType } from "../../../store/StoreProvider_Overlay";
-import { toolbarInfoDividerWithExtraButtonRightPx } from "../toolbarDividers";
 
 
 export const Toolbar_Text: Component = () => {
@@ -93,15 +91,11 @@ export const Toolbar_Text: Component = () => {
           </div>
         </Show>
 
-        <Toolbar_ItemOrdering />
-
-        {/* spacer line. TODO (LOW): don't use fixed layout for this. */}
-        <div class="fixed border-r border-chrome-line" style={`height: 25px; right: ${toolbarInfoDividerWithExtraButtonRightPx(store)}px; top: 7px;`}></div>
-
-        <div ref={openFileDiv} class="inline-block pl-[18px]" onMouseDown={handleOpenFileDown}>
+        <div ref={openFileDiv} class="inline-block pl-[2px]" onMouseDown={handleOpenFileDown}>
           <InfuIconButton icon="bi-download" highlighted={false} clickHandler={handleOpenFile} title="Open text file" />
         </div>
-        <Toolbar_InfoAndId infoClass="inline-block" />
+
+        <Toolbar_ItemActions />
 
       </div>
     </div>

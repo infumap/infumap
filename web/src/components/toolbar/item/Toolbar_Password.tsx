@@ -24,10 +24,8 @@ import { InfuIconButton } from "../../library/InfuIconButton";
 import { ToolbarPopupType } from "../../../store/StoreProvider_Overlay";
 import { ClickState } from "../../../input/state";
 import { PasswordFns, asPasswordItem } from "../../../items/password-item";
-import { Toolbar_ItemOrdering } from "./Toolbar_ItemOrdering";
-import { Toolbar_InfoAndId } from "./Toolbar_InfoAndId";
+import { Toolbar_ItemActions } from "./Toolbar_ItemActions";
 import { getToolbarFocusItem } from "../toolbarFocus";
-import { toolbarInfoDividerRightPx } from "../toolbarDividers";
 
 
 export const Toolbar_Password: Component = () => {
@@ -64,12 +62,7 @@ export const Toolbar_Password: Component = () => {
           </div>
         </Show>
 
-        <Toolbar_ItemOrdering />
-
-        {/* spacer line. TODO (LOW): don't use fixed layout for this. */}
-        <div class="fixed border-r border-chrome-line" style={`height: 25px; right: ${toolbarInfoDividerRightPx(store)}px; top: 7px;`}></div>
-
-        <Toolbar_InfoAndId infoClass="inline-block pl-[18px]" />
+        <Toolbar_ItemActions />
 
       </div>
     </div>

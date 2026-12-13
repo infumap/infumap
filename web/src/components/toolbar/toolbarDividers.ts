@@ -53,8 +53,3 @@ export function toolbarRightDividerRightPx(store: StoreContextModel): number {
 export function toolbarInfoDividerRightPx(store: StoreContextModel): number {
   return toolbarRightDividerRightPx(store) + 63;
 }
-
-/** As toolbarInfoDividerRightPx, with one more button (e.g. download) before the info button. */
-export function toolbarInfoDividerWithExtraButtonRightPx(store: StoreContextModel): number {
-  return toolbarInfoDividerRightPx(store) + ICON_BUTTON_WIDTH_PX;
-}

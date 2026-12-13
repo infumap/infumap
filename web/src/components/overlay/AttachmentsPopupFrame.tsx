@@ -17,6 +17,7 @@ function insideAttachmentsPopup(dialog: HTMLDialogElement, ev: MouseEvent): bool
 export const AttachmentsPopupFrame: ParentComponent<{
   onClose?: () => void,
   onOpen?: () => void,
+  onRightClick?: () => void,
   onEscape?: () => void,
 }> = props => {
   const store = useStore();
@@ -41,13 +42,17 @@ export const AttachmentsPopupFrame: ParentComponent<{
         width:${POPUP_WIDTH_PX}px; max-width:calc(100vw - 10px); max-height:calc(100dvh - ${top() + 5}px); overflow:visible`}
       on:mousedown={ev => {
         ev.stopPropagation();
-        // The border and the backdrop both target the dialog itself.
-        if (ev.button == MOUSE_RIGHT || (ev.button == MOUSE_LEFT && !insideAttachmentsPopup(dialog, ev))) {
+        if (ev.button == MOUSE_RIGHT) {
+          ev.preventDefault();
+          if (props.onRightClick) { props.onRightClick(); } else { close(); }
+        } else if (ev.button == MOUSE_LEFT && !insideAttachmentsPopup(dialog, ev)) {
+          // The border and the backdrop both target the dialog itself.
           ev.preventDefault();
           close();
         }
       }}
-      on:contextmenu={ev => { ev.preventDefault(); close(); }}
+      // Mousedown already handled the right-click, and blur may have finished the edit.
+      on:contextmenu={ev => ev.preventDefault()}
       on:mouseup={ev => ev.stopPropagation()} on:mousemove={ev => ev.stopPropagation()}
       on:dblclick={ev => ev.stopPropagation()} on:touchstart={ev => ev.stopPropagation()}
       on:paste={ev => ev.stopPropagation()}
