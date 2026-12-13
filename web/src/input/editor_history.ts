@@ -141,7 +141,6 @@ export function makeEditorHistory(getStore: () => StoreContextModel) {
   let epoch = 0;
   let groupEpoch = 0;
   let recording = true;
-  let failedWrite = false;
   const writes = new Set<Promise<unknown>>();
   const [busy, setBusy] = createSignal(false);
   const [undoLabel, setUndoLabel] = createSignal<string | null>(null);
@@ -197,9 +196,13 @@ export function makeEditorHistory(getStore: () => StoreContextModel) {
     refresh();
   };
   const track = <T>(promise: Promise<T>): Promise<T> => {
+    const writeEpoch = epoch;
     writes.add(promise);
-    void promise.catch(error => { failedWrite = true; clear(); console.warn("Editor mutation failed:", error); })
-      .finally(() => writes.delete(promise));
+    void promise.catch(error => {
+      // A late failure after navigation or another failed write must leave the new history intact.
+      if (epoch === writeEpoch) { clear(); }
+      console.warn("Editor mutation failed:", error);
+    }).finally(() => writes.delete(promise));
     return promise;
   };
 
@@ -253,7 +256,7 @@ export function makeEditorHistory(getStore: () => StoreContextModel) {
     store.textEdit.flushActive();
     const entry = (forward ? redo : undo).at(-1);
     if (!entry) { return; }
-    if (failedWrite || !matches(entry, forward)) { clear(); message("These items changed outside the editor. Undo history has been cleared."); return; }
+    if (!matches(entry, forward)) { clear(); message("These items changed outside the editor. Undo history has been cleared."); return; }
     const startedEpoch = epoch;
     const isStructural = structural(entry);
     setBusy(true);
@@ -262,9 +265,13 @@ export function makeEditorHistory(getStore: () => StoreContextModel) {
     try {
       if (isStructural) {
         // Includes chained composite deletion and any last debounced text save.
-        while (writes.size) { await Promise.allSettled([...writes]); }
-        if (!await store.textEdit.flush()) { message("Save the pending text changes before undoing a paragraph edit"); return; }
-        if (epoch !== startedEpoch || failedWrite) { return; }
+        while (writes.size) {
+          await Promise.allSettled([...writes]);
+          if (epoch !== startedEpoch) { return; }
+        }
+        const saved = await store.textEdit.flush();
+        if (epoch !== startedEpoch) { return; }
+        if (!saved) { message("Save the pending text changes before undoing a paragraph edit"); return; }
         if (!matches(entry, forward)) { clear(); message("These items changed outside the editor. Undo history has been cleared."); return; }
       }
       const additions: Snapshot[] = [];
@@ -330,8 +337,7 @@ export function makeEditorHistory(getStore: () => StoreContextModel) {
       restoreEditorSelection(store, forward ? entry.after : entry.before);
       refresh();
     } catch (error) {
-      failedWrite = true;
-      clear();
+      if (epoch === startedEpoch) { clear(); }
       // A failed write leaves the items as they are locally, and the failure is reconciled from the server.
       // A failure while applying the change locally can leave them inconsistent.
       message(persisting ? "Undo could not be saved." : "Undo could not be saved. Reload this page before continuing to edit.");
@@ -342,7 +348,7 @@ export function makeEditorHistory(getStore: () => StoreContextModel) {
   return { begin, include, commit, track, clear, busy, undoLabel, redoLabel,
     breakGroup: () => { ++groupEpoch; },
     undo: () => replay(false), redo: () => replay(true),
-    reset: () => { clear(); failedWrite = false; },
+    reset: clear,
     message,
   };
 }
