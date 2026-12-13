@@ -14,27 +14,21 @@
 // You should have received a copy of the GNU Affero General Public License
 // along with this program.  If not, see <https://www.gnu.org/licenses/>.
 
-//! Making work items in many places at once: a recipe applied to a target given at the time (a column of a table, the
-//! items of a container, or items picked one by one), or a work item filled like itself into the places beside it.
-//!
-//! Making work items never runs them. The callers queue the new ones only when asked to, so applying without running,
-//! as a choice or later as a recipe's setting, needs nothing more than not asking. Nothing queues unrun instances on
-//! its own (no scan, no write hook): running stays something asked for.
+//! Apply and Fill like share one placement rule. Only a missing field can receive work.
+//! Running the new instances is a separate, explicit choice.
 
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 use infusdk::item::work::WorkFields;
-use infusdk::item::{
-  ArrangeAlgorithm, Item, ItemType, RelationshipToParent, is_attachments_item_type, is_container_item_type,
-};
+use infusdk::item::{Item, ItemType, RelationshipToParent, is_attachments_item_type, is_container_item_type};
 use infusdk::util::geometry::{GRID_SIZE, Vector};
 use infusdk::util::infu::InfuResult;
 use infusdk::util::uid::{Uid, is_uid};
 use serde::{Deserialize, Serialize};
 use tokio::sync::MutexGuard;
 
-use super::super::chat::{Access, Grant, readable_children_in_display_order};
+use super::super::chat::{Access, Grant, is_tabular, readable_children_in_display_order};
 use super::super::item_ops::item_added;
 use super::super::{
   add_attachment_snapshot_delta_for_parent, flush_container_sync_changes, maybe_container_id_for_attachment_parent,
@@ -46,61 +40,21 @@ use crate::storage::db::Db;
 use crate::storage::db::session::Session;
 use crate::util::ordering::new_ordering_within;
 
-/// Where a recipe is applied, as named by its caller.
-#[derive(Clone, Debug, PartialEq)]
+/// A container selects its direct children. Explicit holders let a user try one row first.
+#[derive(Clone, Debug, PartialEq, Deserialize)]
+#[serde(untagged, deny_unknown_fields, rename_all_fields = "camelCase")]
 pub(in crate::web::routes::command) enum ApplyTo {
-  /// Column `column` of a table, counted as a work item's column input counts: the row items are 0, the table's first
-  /// attachment column 1. In every row, or only in `rows`.
-  Column {
-    table: Uid,
-    column: usize,
-    rows: Option<Vec<Uid>>,
-  },
-  /// Each item in a page or composite, each getting an attached work item.
-  Container(Uid),
-  /// Each of these items, each getting an attached work item.
-  Items(Vec<Uid>),
-  ContainerField {
-    container: Uid,
-    field: String,
-  },
-  ItemsField {
-    items: Vec<Uid>,
-    field: String,
-  },
-}
-
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-struct ApplyTargetRequest {
-  field: Option<String>,
-  table_id: Option<Uid>,
-  column: Option<usize>,
-  row_ids: Option<Vec<Uid>>,
-  container_id: Option<Uid>,
-  item_ids: Option<Vec<Uid>>,
-}
-
-impl ApplyTargetRequest {
-  fn apply_to(self) -> InfuResult<ApplyTo> {
-    match (self.table_id, self.column, self.row_ids, self.container_id, self.item_ids, self.field) {
-      (Some(table), Some(column), rows, None, None, None) => Ok(ApplyTo::Column { table, column, rows }),
-      (None, None, None, Some(id), None, None) => Ok(ApplyTo::Container(id)),
-      (None, None, None, None, Some(ids), None) => Ok(ApplyTo::Items(ids)),
-      (None, None, None, Some(container), None, Some(field)) => Ok(ApplyTo::ContainerField { container, field }),
-      (None, None, None, None, Some(items), Some(field)) => Ok(ApplyTo::ItemsField { items, field }),
-      _ => Err(
-        "Choose a tableId with column and optional rowIds, or containerId or itemIds with an optional field.".into(),
-      ),
-    }
-  }
+  ContainerField { container_id: Uid, field: String },
+  ItemsField { item_ids: Vec<Uid>, field: String },
 }
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct ApplyRequest {
   recipe_id: Uid,
-  target: ApplyTargetRequest,
+  target: ApplyTo,
+  #[serde(default)]
+  preview: bool,
   /// Queue the new work items once they are made.
   #[serde(default)]
   run: bool,
@@ -109,8 +63,11 @@ struct ApplyRequest {
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct FillLikeRequest {
-  /// The work item to copy.
+  /// The work item to copy. Unnamed work requires an explicit destination.
   id: Uid,
+  field: Option<String>,
+  #[serde(default)]
+  preview: bool,
   /// Queue the new work items once they are made.
   #[serde(default)]
   run: bool,
@@ -124,7 +81,7 @@ struct MadeResponse {
   ineligible: usize,
   /// The work items added.
   count: usize,
-  /// Occupied fields or cells, or items with matching work for an unnamed destination.
+  /// Occupied fields, including blank items and unanswered work.
   skipped: usize,
   /// How many of the new work items were queued.
   queued: usize,
@@ -139,57 +96,30 @@ pub(in crate::web::routes::command) struct Made {
   pub unwritable: usize,
 }
 
-/// Where work items are made.
 enum Target<'a> {
-  /// A zero-based column in every row of a table, or only the rows given.
-  Column { table: &'a Item, column: usize, rows: Option<Vec<&'a Item>> },
-  /// An attachment of each item in a container.
-  Container(&'a Item, Option<String>),
-  /// An attachment of each of these items.
-  Items(Vec<&'a Item>, Option<String>),
+  Container(&'a Item, String),
+  Items(Vec<&'a Item>, String),
 }
 
-/// What the work items made are, and which work items already there count as one of them.
 struct Making<'a> {
   definition: WorkFields,
   width_gr: i64,
-  /// When applying, the recipe: an item with any work item using it attached already has one, whatever that work item
-  /// sets itself. When filling, None: only a work item defined the same way counts.
-  recipe: Option<&'a Uid>,
-  /// When filling, the item the work item copied is on: where the fill comes from, so neither filled nor skipped.
+  /// Filling copies the definition to peers, leaving the original holder alone.
   source_holder: Option<&'a Uid>,
 }
 
-impl Making<'_> {
-  fn is_one(&self, work: &WorkFields) -> bool {
-    match self.recipe {
-      Some(recipe) => work.archetype_id.as_ref() == Some(recipe),
-      None => WorkFields { run: None, sources_changed: false, ..work.clone() } == self.definition,
-    }
+fn output_field(name: &str) -> InfuResult<String> {
+  let name = name.trim();
+  if name.is_empty() {
+    return Err("Give a nonempty output field name.".into());
   }
-
-  fn is_source_holder(&self, item: &Item) -> bool {
-    self.source_holder == Some(&item.id)
-  }
+  Ok(name.to_owned())
 }
 
 fn ordered_attachments<'a>(db: &'a Db, item: &Item) -> InfuResult<Vec<&'a Item>> {
   let mut attachments = db.item.get_attachments(&item.id)?;
   attachments.sort_by(|a, b| a.ordering.cmp(&b.ordering).then_with(|| a.id.cmp(&b.id)));
   Ok(attachments)
-}
-
-/// A table, or a page laid out as one: its children are rows, and their attachments its cells.
-pub(super) fn is_tabular(item: &Item) -> bool {
-  item.item_type == ItemType::Table
-    || (item.item_type == ItemType::Page && item.arrange_algorithm == Some(ArrangeAlgorithm::Table))
-}
-
-/// Whether `item` already has one of the work items being made attached.
-fn has_one(db: &Db, item: &Item, making: &Making) -> bool {
-  db.item.get_attachments(&item.id).unwrap_or_default().iter().any(|attachment| {
-    attachment.item_type == ItemType::Work && attachment.work.as_ref().is_some_and(|work| making.is_one(work))
-  })
 }
 
 pub(in crate::web::routes::command) struct PlacementAccess<'a> {
@@ -239,64 +169,22 @@ fn plan(db: &Db, actor: &PlacementAccess, making: &Making, target: &Target) -> I
     item.owner_id = user_id.clone();
     item
   };
-  let at_end = |holder: &Item| -> InfuResult<Vec<u8>> {
-    Ok(new_ordering_within(ordered_attachments(db, holder)?.last().map(|item| &item.ordering), None))
-  };
   let refused = |item: &Item| super::answer_refusal(db, item).map(|refusal| refusal.into());
   let access = actor.grant.map(Grant::access).unwrap_or(Access { user_id, scope: None, granted: None });
   let mut result = Plan { ineligible: 0, unwritable: 0, items: Vec::new(), skipped: 0 };
-  let attach = |result: &mut Plan, holder: &Item, field: Option<&str>| -> InfuResult<()> {
-    if let Some(name) = field {
-      // Occupancy belongs to the attachment, including an unrun work item, a
-      // blank value or a detached result. The recipe is irrelevant here.
-      let values = ordered_attachments(db, holder)?;
-      if values.iter().any(|a| a.field.as_ref().is_some_and(|f| f.eq_ignore_ascii_case(name))) {
-        result.skipped += 1;
-      } else {
-        let mut item = new_work(holder, new_ordering_within(values.last().map(|a| &a.ordering), None));
-        item.field = Some(name.to_owned());
-        result.items.push(item);
-      }
-    } else if has_one(db, holder, making) {
+  let attach = |result: &mut Plan, holder: &Item, name: &str| -> InfuResult<()> {
+    // Check the placement itself. A blank note, unrun work and detached answer all occupy a field.
+    let values = ordered_attachments(db, holder)?;
+    if values.iter().any(|a| a.field.as_ref().is_some_and(|f| f.eq_ignore_ascii_case(name))) {
       result.skipped += 1;
     } else {
-      result.items.push(new_work(holder, at_end(holder)?));
+      let mut item = new_work(holder, new_ordering_within(values.last().map(|a| &a.ordering), None));
+      item.field = Some(name.to_owned());
+      result.items.push(item);
     }
     Ok(())
   };
   match target {
-    Target::Column { table, column, rows } => {
-      if !writable(table) || rows.as_ref().is_some_and(|rows| rows.iter().any(|row| !writable(row))) {
-        return Err(denied.into());
-      }
-      if let Some(refusal) = refused(table) {
-        return Err(refusal);
-      }
-      let field = table
-        .table_columns
-        .as_ref()
-        .and_then(|columns| columns.get(*column))
-        .ok_or("Choose an existing attachment column.")?;
-      let rows = match rows {
-        Some(rows) => rows.clone(),
-        None => readable_children_in_display_order(db, &access, table).map_err(|e| e.message().to_owned())?,
-      };
-      for row in rows {
-        // A link standing in for an item has no cells of its own.
-        if making.is_source_holder(row) {
-          continue;
-        }
-        if !is_attachments_item_type(row.item_type) {
-          result.ineligible += 1;
-          continue;
-        }
-        if !writable(row) {
-          result.unwritable += 1;
-          continue;
-        }
-        attach(&mut result, row, Some(&field.name))?;
-      }
-    }
     Target::Container(container, field) => {
       if !writable(container) {
         return Err(denied.into());
@@ -306,7 +194,7 @@ fn plan(db: &Db, actor: &PlacementAccess, making: &Making, target: &Target) -> I
       }
       for child in readable_children_in_display_order(db, &access, container).map_err(|e| e.message().to_owned())? {
         // A work item answers about something; another work item, or a link standing in for an item, isn't that.
-        if making.is_source_holder(child) {
+        if making.source_holder == Some(&child.id) {
           continue;
         }
         if !is_attachments_item_type(child.item_type) {
@@ -317,23 +205,27 @@ fn plan(db: &Db, actor: &PlacementAccess, making: &Making, target: &Target) -> I
           result.unwritable += 1;
           continue;
         }
-        attach(&mut result, child, field.as_deref())?;
+        attach(&mut result, child, field)?;
       }
     }
     Target::Items(items, field) => {
       for item in items {
+        if item.item_type == ItemType::Link {
+          result.ineligible += 1;
+          continue;
+        }
         if !writable(item) {
           return Err(denied.into());
         }
         if let Some(refusal) = refused(item) {
           return Err(refusal);
         }
-        attach(&mut result, item, field.as_deref())?;
+        attach(&mut result, item, field)?;
       }
     }
   }
   db.item.validate_field_writes(&result.items)?;
-  super::inputs::validate_placements(db, &access, &result.items, &[])?;
+  super::inputs::validate_placements(db, &access, &result.items)?;
   Ok(result)
 }
 
@@ -363,59 +255,15 @@ fn resolve_apply<'a>(db: &'a Db, user_id: &Uid, recipe_id: &Uid, to: &ApplyTo) -
       .into(),
     );
   }
-  let field = match to {
-    ApplyTo::ContainerField { field, .. } | ApplyTo::ItemsField { field, .. } => {
-      let name = field.trim();
-      if name.is_empty() {
-        return Err("Give a nonempty output field name.".into());
-      }
-      Some(name.to_owned())
-    }
-    _ => None,
-  };
   let target = match to {
-    ApplyTo::Column { table, column, rows } => {
-      let table = own(db, user_id, table, "Table")?;
-      if !is_tabular(table) {
-        return Err(format!("'{}' is not a table.", table.id).into());
-      }
-      let columns = table.table_columns.as_ref().map_or(0, |columns| columns.len());
-      if *column == 0 {
-        return Err("Column 0 is the rows' own items: apply to an attachment column, 1 or more.".into());
-      }
-      if *column >= columns {
-        return Err(
-          format!("There is no column {column}: the table's columns are 0 to {}.", columns.saturating_sub(1)).into(),
-        );
-      }
-      let rows = match rows {
-        None => None,
-        Some(rows) => {
-          let mut seen = HashSet::new();
-          let mut found = Vec::new();
-          for id in rows.iter().filter(|id| seen.insert(*id)) {
-            let row = own(db, user_id, id, "Row")?;
-            if row.parent_id.as_ref() != Some(&table.id) || row.relationship_to_parent != RelationshipToParent::Child {
-              return Err(format!("'{id}' is not a row of the table.").into());
-            }
-            found.push(row);
-          }
-          Some(found)
-        }
-      };
-      Target::Column { table, column: *column, rows }
-    }
-    ApplyTo::Container(id) | ApplyTo::ContainerField { container: id, .. } => {
+    ApplyTo::ContainerField { container_id: id, field } => {
       let container = own(db, user_id, id, "Container")?;
       if !is_container_item_type(container.item_type) {
         return Err(format!("'{id}' is not a page, table or composite.").into());
       }
-      if field.is_none() && is_tabular(container) {
-        return Err(format!("'{id}' is a table: apply to one of its columns.").into());
-      }
-      Target::Container(container, field)
+      Target::Container(container, output_field(field)?)
     }
-    ApplyTo::Items(ids) | ApplyTo::ItemsField { items: ids, .. } => {
+    ApplyTo::ItemsField { item_ids: ids, field } => {
       if ids.is_empty() {
         return Err("Name at least one item to apply the recipe to.".into());
       }
@@ -423,6 +271,11 @@ fn resolve_apply<'a>(db: &'a Db, user_id: &Uid, recipe_id: &Uid, to: &ApplyTo) -
       let mut found = Vec::new();
       for id in ids.iter().filter(|id| seen.insert(*id)) {
         let item = own(db, user_id, id, "Item")?;
+        if item.item_type == ItemType::Link && ids.len() > 1 {
+          // Count the skipped placement without ever following the link.
+          found.push(item);
+          continue;
+        }
         if !is_attachments_item_type(item.item_type) {
           let why = match item.item_type {
             ItemType::Work => "a work item, which answers about something rather than being something to answer about",
@@ -433,7 +286,7 @@ fn resolve_apply<'a>(db: &'a Db, user_id: &Uid, recipe_id: &Uid, to: &ApplyTo) -
         }
         found.push(item);
       }
-      Target::Items(found, field)
+      Target::Items(found, output_field(field)?)
     }
   };
   Ok((recipe, target))
@@ -444,13 +297,11 @@ fn applying(recipe: &Item) -> Making<'_> {
   Making {
     definition: WorkFields { archetype_id: Some(recipe.id.clone()), ..WorkFields::default() },
     width_gr: recipe.spatial_width_gr.unwrap_or(8 * GRID_SIZE),
-    recipe: Some(&recipe.id),
     source_holder: None,
   }
 }
 
-/// A table can only repeat work by field. An unnamed attachment has no column.
-fn fill_target<'a>(db: &'a Db, source: &Item) -> InfuResult<Target<'a>> {
+fn fill_target<'a>(db: &'a Db, source: &Item, requested: Option<&str>) -> InfuResult<Target<'a>> {
   let not_placed = "Attach the work item to an item first (a table cell, or an item on a page).";
   if source.relationship_to_parent != RelationshipToParent::Attachment {
     return Err(not_placed.into());
@@ -460,20 +311,26 @@ fn fill_target<'a>(db: &'a Db, source: &Item) -> InfuResult<Target<'a>> {
   if holder.relationship_to_parent != RelationshipToParent::Child || !is_container_item_type(container.item_type) {
     return Err(not_placed.into());
   }
-  // A named output follows its holder, even in a table with no matching binding.
-  if let Some(field) = &source.field {
-    return Ok(Target::Container(container, Some(field.clone())));
-  }
-  if is_tabular(container) {
-    return Err("Name this work item's output field before filling the table.".into());
-  }
-  Ok(Target::Container(container, None))
+  let field = match (&source.field, requested) {
+    (Some(name), Some(other)) if !name.eq_ignore_ascii_case(other.trim()) => {
+      return Err(format!("This work item fills field {name:?}. Use that field or omit field.").into());
+    }
+    (Some(name), _) => name.clone(),
+    (None, Some(name)) => output_field(name)?,
+    (None, None) => return Err("This work item is unnamed. Choose an output field for its copies.".into()),
+  };
+  Ok(Target::Container(container, field))
 }
 
 /// The work item to fill like, what its copies are, and where they go. A copy is the source's own definition: the same
 /// recipe, if it uses one, and everything it sets itself, overrides included, without its run or answer. The source is
 /// never made an archetype, so it stays a work item like the others.
-fn resolve_fill<'a>(db: &'a Db, user_id: &Uid, source_id: &Uid) -> InfuResult<(Making<'a>, Target<'a>)> {
+fn resolve_fill<'a>(
+  db: &'a Db,
+  user_id: &Uid,
+  source_id: &Uid,
+  requested: Option<&str>,
+) -> InfuResult<(Making<'a>, Target<'a>)> {
   let source = own(db, user_id, source_id, "Work item")?;
   if source.item_type != ItemType::Work {
     return Err(format!("Work item '{source_id}' was not found.").into());
@@ -485,20 +342,19 @@ fn resolve_fill<'a>(db: &'a Db, user_id: &Uid, source_id: &Uid) -> InfuResult<(M
   let making = Making {
     definition: WorkFields { run: None, sources_changed: false, recipe: false, ..work },
     width_gr: source.spatial_width_gr.unwrap_or(8 * GRID_SIZE),
-    recipe: None,
     source_holder: source.parent_id.as_ref(),
   };
-  Ok((making, fill_target(db, source)?))
+  Ok((making, fill_target(db, source, requested)?))
 }
 
 /// What applying a recipe or filling would do, worked out without writing anything.
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
 pub(in crate::web::routes::command) struct Preview {
-  /// The table, for a column; the container; None for items picked one by one.
   pub container_id: Option<Uid>,
-  /// Resolved column including its number for the chat preview.
-  pub column: Option<String>,
   pub added: usize,
-  pub field: Option<String>,
+  pub field: String,
+  pub outside_view: bool,
   pub ineligible: usize,
   pub unwritable: usize,
   pub skipped: usize,
@@ -506,21 +362,27 @@ pub(in crate::web::routes::command) struct Preview {
 
 fn preview(db: &Db, actor: &PlacementAccess, making: &Making, target: &Target) -> InfuResult<Preview> {
   let plan = plan(db, actor, making, target)?;
-  let (container_id, column) = match target {
-    Target::Column { table, column, .. } => {
-      (Some(table.id.clone()), Some(super::super::chat::column::label(table, *column)))
-    }
-    Target::Container(container, _) => (Some(container.id.clone()), None),
-    Target::Items(..) => (None, None),
+  let (container_id, field) = match target {
+    Target::Container(container, field) => (Some(container.id.clone()), field),
+    Target::Items(_, field) => (None, field),
   };
-  let field = match target {
-    Target::Container(_, field) | Target::Items(_, field) => field.clone(),
-    _ => None,
+  let outside = |parent: &Item| {
+    is_tabular(parent)
+      && !parent.shows_field(field)
+      && actor.grant.is_none_or(|g| g.access().can_read_contents(db, parent))
+  };
+  let outside_view = match target {
+    Target::Container(container, _) => outside(container),
+    Target::Items(items, _) => items.iter().any(|holder| {
+      holder.item_type != ItemType::Link
+        && holder.relationship_to_parent == RelationshipToParent::Child
+        && holder.parent_id.as_ref().and_then(|id| db.item.get(id).ok()).is_some_and(outside)
+    }),
   };
   Ok(Preview {
     container_id,
-    column,
-    field,
+    outside_view,
+    field: field.clone(),
     ineligible: plan.ineligible,
     unwritable: plan.unwritable,
     added: plan.added(),
@@ -544,10 +406,11 @@ pub(in crate::web::routes::command) fn preview_fill_like<'a>(
   db: &Db,
   actor: impl Into<PlacementAccess<'a>>,
   source_id: &Uid,
+  field: Option<&str>,
 ) -> InfuResult<Preview> {
   let actor = actor.into();
   let user_id = &actor.user_id;
-  let (making, target) = resolve_fill(db, user_id, source_id)?;
+  let (making, target) = resolve_fill(db, user_id, source_id, field)?;
   preview(db, &actor, &making, &target)
 }
 
@@ -577,11 +440,12 @@ pub(in crate::web::routes::command) async fn fill_like<'a>(
   db: &mut MutexGuard<'_, Db>,
   actor: impl Into<PlacementAccess<'a>>,
   source_id: &Uid,
+  field: Option<&str>,
 ) -> InfuResult<Made> {
   let actor = actor.into();
   let user_id = &actor.user_id;
   let (plan, recipe_id) = {
-    let (making, target) = resolve_fill(db, user_id, source_id)?;
+    let (making, target) = resolve_fill(db, user_id, source_id, field)?;
     (plan(db, &actor, &making, &target)?, making.definition.archetype_id.clone())
   };
   let made = write(db, user_id, plan).await?;
@@ -663,12 +527,16 @@ pub(in crate::web::routes::command) async fn handle_apply_recipe(
 ) -> InfuResult<Option<String>> {
   let session = session_maybe.as_ref().ok_or("Session is required to apply a recipe.")?;
   let request: ApplyRequest = serde_json::from_str(json_data)?;
-  let to = request.target.apply_to()?;
+  let to = request.target;
+  if request.preview {
+    let db = db.lock().await;
+    let preview = preview_apply(&db, &session.user_id, &request.recipe_id, &to)?;
+    return Ok(Some(serde_json::to_string(&preview)?));
+  }
   make_then_queue(db, request.run, async |db| make_instances(db, &session.user_id, &request.recipe_id, &to).await).await
 }
 
-/// Fills like a work item, and queues what it made when asked. Also serves `fill-work-item`, the client's name for it
-/// until its button is replaced.
+/// Fills like a work item and queues the new instances when requested.
 pub(in crate::web::routes::command) async fn handle_fill_like(
   db: &Arc<tokio::sync::Mutex<Db>>,
   json_data: &str,
@@ -676,5 +544,11 @@ pub(in crate::web::routes::command) async fn handle_fill_like(
 ) -> InfuResult<Option<String>> {
   let session = session_maybe.as_ref().ok_or("Session is required to fill like a work item.")?;
   let request: FillLikeRequest = serde_json::from_str(json_data)?;
-  make_then_queue(db, request.run, async |db| fill_like(db, &session.user_id, &request.id).await).await
+  let field = request.field.as_deref();
+  if request.preview {
+    let db = db.lock().await;
+    let preview = preview_fill_like(&db, &session.user_id, &request.id, field)?;
+    return Ok(Some(serde_json::to_string(&preview)?));
+  }
+  make_then_queue(db, request.run, async |db| fill_like(db, &session.user_id, &request.id, field).await).await
 }

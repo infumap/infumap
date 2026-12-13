@@ -140,7 +140,7 @@ export const Toolbar_WorkItemPopup: Component = () => {
   const [archetypeError, setArchetypeError] = createSignal<string | null>(null);
   const [changingArchetype, setChangingArchetype] = createSignal(false);
   const [addingKind, setAddingKind] = createSignal<TargetKind | "field" | null>(null);
-  const [cellName, setCellName] = createSignal("");
+  const [inputFieldDraft, setInputFieldDraft] = createSignal("");
   const [fieldContainer, setFieldContainer] = createSignal<Uid | null>(null);
   // Titles of items picked in this dialog, before the server's answer names them.
   const pickedTitles = new Map<Uid, string>();
@@ -287,13 +287,11 @@ export const Toolbar_WorkItemPopup: Component = () => {
     return `Recipe, used by ${c.instances} work item${c.instances == 1 ? "" : "s"}: ${parts.join(", ")}`;
   };
 
-  // Where it's applied: picked here, else the table or page it's attached to, as recipes usually are. A table's column
-  // is chosen, and optionally one row of it, which is how a recipe is tried before it's applied to every row.
+  // Try one holder first or fill all missing values on direct children.
   const [pickedTarget, setPickedTarget] = createSignal<{ id: Uid, title: string, itemType: string | null } | null>(null);
   const [pickingTarget, setPickingTarget] = createSignal(false);
-  const [applyColumn, setApplyColumn] = createSignal<number | null>(null);
   const [applyRow, setApplyRow] = createSignal<Uid>("");
-  const [applyMode, setApplyMode] = createSignal<"default" | "field" | "one">("default");
+  const [applyMode, setApplyMode] = createSignal<"field" | "one">("field");
   const [created, setCreated] = createSignal<Uid[]>([]);
   const [output, setOutput] = createSignal("");
   const outputField = () => fieldName(output());
@@ -303,52 +301,35 @@ export const Toolbar_WorkItemPopup: Component = () => {
     return item ? isContainer(item) : !type || type == ItemType.Page || type == ItemType.Table || type == ItemType.Composite;
   };
   const oneItem = () => applyMode() == "one" || !canApplyToChildren();
-  const namedOutput = () => oneItem() || applyMode() == "field";
-  const needsDestination = () => namedOutput() ? !outputField() : applyHolder()?.tabular && applyColumn() == null;
+  const needsDestination = () => !outputField();
   const titleOfItem = (item: Item | null, fallback: string): string =>
     item != null && isTitledItem(item) && asTitledItem(item).title.trim() != "" ? asTitledItem(item).title.trim() : fallback;
-  const applyHolder = (): { id: Uid, title: string, tabular: boolean, item: Item | null } | null => {
+  const applyHolder = (): { id: Uid, title: string, item: Item | null } | null => {
     const picked = pickedTarget();
     if (picked != null) {
       const item = itemState.get(picked.id);
-      return { id: picked.id, title: titleOfItem(item, picked.title), item, tabular: item != null ? isTabularContainer(item) : picked.itemType == "table" };
+      return { id: picked.id, title: titleOfItem(item, picked.title), item };
     }
     const w = workItem();
     if (w.relationshipToParent != RelationshipToParent.Attachment) { return null; }
     const holder = itemState.get(w.parentId);
     if (holder == null || (!isContainer(holder) && !isAttachmentsItem(holder))) { return null; }
-    return { id: holder.id, title: titleOfItem(holder, "this"), item: holder, tabular: isTabularContainer(holder) };
-  };
-  const columnChoices = (): Array<[number, string]> | null => {
-    const holder = applyHolder();
-    if (holder?.item == null || !holder.tabular) { return null; }
-    const tabular = asTabularItem(holder.item);
-    return tabular.tableColumns.slice(1, tabular.numberOfVisibleColumns)
-      .map((column, index) => [index + 1, column.name]);
+    return { id: holder.id, title: titleOfItem(holder, "this"), item: holder };
   };
   const rowChoices = (): Array<[Uid, string]> => {
     const holder = applyHolder();
     if (holder?.item == null || !isContainer(holder.item)) { return []; }
     return asContainerItem(holder.item).computed_children.slice(0, 200)
-      .filter(id => !namedOutput() || isAttachmentsItem(itemState.get(id)))
+      .filter(id => isAttachmentsItem(itemState.get(id)))
       .map(id => [id, titleOfItem(itemState.get(id), "Untitled item")]);
   };
   const apply = async (run: boolean) => {
     const holder = applyHolder();
     if (holder == null) { return; }
-    let target: ApplyRecipeTarget;
-    if (namedOutput()) {
-      const field = outputField();
-      if (!field) { return; }
-      const id = oneItem() ? holder.id : applyRow();
-      target = id ? { itemIds: [id], field } : { containerId: holder.id, field };
-    } else if (holder.tabular) {
-      const column = applyColumn();
-      if (column == null) { return; }
-      target = applyRow() == "" ? { tableId: holder.id, column } : { tableId: holder.id, column, rowIds: [applyRow()] };
-    } else {
-      target = { containerId: holder.id };
-    }
+    const field = outputField();
+    if (!field) { return; }
+    const id = oneItem() ? holder.id : applyRow();
+    const target: ApplyRecipeTarget = id ? { itemIds: [id], field } : { containerId: holder.id, field };
     const ids = await applyRecipe(store, workItem().id, target, run);
     setCreated(ids ?? []);
     if (ids) { refreshSoon(); setInfoRevision(infoRevision() + 1); }
@@ -361,7 +342,7 @@ export const Toolbar_WorkItemPopup: Component = () => {
         <div class="flex items-center gap-2">
           <div class="min-w-0 grow">
             <ItemPicker placeholder="Find a container or one item by name or ID" autofocus={pickingTarget()}
-              onPick={(id, title, itemType) => { setPickedTarget({ id, title: title ?? id, itemType }); setCreated([]); setApplyMode("default"); setPickingTarget(false); setApplyColumn(null); setApplyRow(""); }}
+              onPick={(id, title, itemType) => { setPickedTarget({ id, title: title ?? id, itemType }); setCreated([]); setApplyMode("field"); setPickingTarget(false); setApplyRow(""); }}
               onCancel={applyHolder() == null ? undefined : () => setPickingTarget(false)} />
           </div>
           <Show when={pickingTarget()}>
@@ -378,57 +359,31 @@ export const Toolbar_WorkItemPopup: Component = () => {
         <Show when={canApplyToChildren()} fallback={<div class={DIALOG_NOTE_CLASS}>One field on this item</div>}>
           <select class={`mt-1 w-full ${DIALOG_INPUT_CLASS}`} aria-label="Where to put the answer"
             onChange={ev => { setApplyMode(ev.currentTarget.value as ReturnType<typeof applyMode>); setApplyRow(""); }}>
-            <option value="default" selected={applyMode() == "default"}>{holder().tabular ? "A table column" : "An attachment on each child"}</option>
             <option value="field" selected={applyMode() == "field"}>A named field on each child</option>
             <Show when={!holder().item || isAttachmentsItem(holder().item)}>
               <option value="one" selected={applyMode() == "one"}>A named field on this item</option>
             </Show>
           </select>
         </Show>
-        <Show when={namedOutput()}>
-          <div class="mt-1 flex gap-2">
-            <input class={`min-w-0 flex-1 ${DIALOG_INPUT_CLASS}`} aria-label="Output field" placeholder="Field name, e.g. Summary"
-              value={output()} list="work-output-fields" onInput={ev => setOutput(ev.currentTarget.value)} />
-            <datalist id="work-output-fields">
-              <For each={fieldNames(holder().item, !oneItem())}>{name => <option value={name} />}</For>
-            </datalist>
-            <Show when={!oneItem() && rowChoices().length}>
-              <select class={`min-w-0 flex-1 ${DIALOG_INPUT_CLASS}`} aria-label="Items to fill"
-                onChange={ev => setApplyRow(ev.currentTarget.value)}>
-                <option value="" selected={!applyRow()}>All missing</option>
-                <For each={rowChoices()}>{([id, title]) =>
-                  <option value={id} selected={applyRow() == id}>Only {title}</option>
-                }</For>
-              </select>
-            </Show>
-          </div>
-          <div class={DIALOG_NOTE_CLASS}>Existing values are kept, including detached answers.</div>
-        </Show>
-        <Show when={holder().tabular && !namedOutput()}>
-          <div class="mt-[4px] flex items-center gap-2">
-            <Show when={columnChoices()} fallback={
-              <input class={`w-[90px] ${DIALOG_INPUT_CLASS}`} type="number" min="1" placeholder="Column"
-                aria-label="Column number, the row items' column being 0"
-                onChange={ev => { const n = parseInt(ev.currentTarget.value); setApplyColumn(Number.isFinite(n) && n > 0 ? n : null); }} />
-            }>{choices =>
-              <select class={`min-w-0 grow ${DIALOG_INPUT_CLASS}`} aria-label="Column"
-                onChange={ev => setApplyColumn(ev.currentTarget.value == "" ? null : parseInt(ev.currentTarget.value))}>
-                <option value="" selected={applyColumn() == null}>Choose a column…</option>
-                <For each={choices()}>{([index, name]) =>
-                  <option value={index} selected={applyColumn() == index}>{name}</option>
-                }</For>
-              </select>
-            }</Show>
-            <select class={`min-w-0 grow ${DIALOG_INPUT_CLASS}`} aria-label="Rows"
-              title="One row tries the recipe before it's applied to every row"
+        <div class="mt-1 flex gap-2">
+          <input class={`min-w-0 flex-1 ${DIALOG_INPUT_CLASS}`} aria-label="Output field" placeholder="Field name, e.g. Summary"
+            value={output()} list="work-output-fields" onInput={ev => setOutput(ev.currentTarget.value)} />
+          <datalist id="work-output-fields">
+            <For each={fieldNames(holder().item, !oneItem())}>{name => <option value={name} />}</For>
+          </datalist>
+          <Show when={!oneItem() && rowChoices().length}>
+            <select class={`min-w-0 flex-1 ${DIALOG_INPUT_CLASS}`} aria-label="Items to fill"
               onChange={ev => setApplyRow(ev.currentTarget.value)}>
-              <option value="" selected={applyRow() == ""}>Every empty cell</option>
+              <option value="" selected={!applyRow()}>All missing</option>
               <For each={rowChoices()}>{([id, title]) =>
-                <option value={id} selected={applyRow() == id}>Only: {title}</option>
+                <option value={id} selected={applyRow() == id}>Only {title}</option>
               }</For>
             </select>
-          </div>
-        </Show>
+          </Show>
+        </div>
+        <div class={DIALOG_NOTE_CLASS}>
+          {oneItem() ? "Existing values are kept." : "Skips links and occupied fields, including unanswered work and detached answers."}
+        </div>
         <div class="mt-[6px] flex items-center justify-end gap-2">
           <Show when={created().length}>
             <button type="button" class={`mr-auto ${DIALOG_LINK_CLASS}`} onClick={() => {
@@ -438,7 +393,7 @@ export const Toolbar_WorkItemPopup: Component = () => {
             }}>{created().length == 1 ? "Open new work item" : `Open first of ${created().length}`}</button>
           </Show>
           <button type="button" class={dialogButtonClass()} disabled={needsDestination() || needsRepair()}
-            title="Add a work item using this recipe to each empty place, without running them"
+            title="Add work to each missing field without running it"
             onClick={() => void apply(false)}>Apply</button>
           <button type="button" class={dialogButtonClass(true)} disabled={needsDestination() || needsRepair()}
             onClick={() => void apply(true)}>Apply and run</button>
@@ -716,7 +671,7 @@ export const Toolbar_WorkItemPopup: Component = () => {
     if (kind == "childrenField") { setFieldContainer(id); return; }
     addReference(kind == "item" ? { item: id } : { children: id });
   };
-  // Suggest actual field names, including bindings with no values yet. Typing a
+  // Suggest actual field names, including columns with no values yet. Typing a
   // name must also work before a remote or collapsed container has been loaded.
   function fieldNames(item: Item | null, children: boolean): string[] {
     if (!item) { return []; }
@@ -740,12 +695,12 @@ export const Toolbar_WorkItemPopup: Component = () => {
     if (workItem().workRecipe) { return fieldNames(applyHolder()?.item ?? null, !oneItem()); }
     return fieldNames(itemState.get(workItem().parentId), false);
   };
-  const inputName = () => fieldName(cellName());
+  const inputName = () => fieldName(inputFieldDraft());
   const chooseAdd = (value: string) => {
     setFieldContainer(null);
     if (value == "attached") { addReference({ attached: true }); }
     else if (value == "field" || value == "childrenField") {
-      setCellName("");
+      setInputFieldDraft("");
       setAddingKind(value);
     }
     else if (value == "parent") { addReference({ parent: true }); }
@@ -802,7 +757,7 @@ export const Toolbar_WorkItemPopup: Component = () => {
                       <input class={`min-w-0 grow ${DIALOG_INPUT_CLASS}`} autofocus
                         aria-label="Field name"
                         placeholder="Field name, e.g. Evidence"
-                        list="work-input-names" value={cellName()} onInput={ev => setCellName(ev.currentTarget.value)} />
+                        list="work-input-names" value={inputFieldDraft()} onInput={ev => setInputFieldDraft(ev.currentTarget.value)} />
                       <datalist id="work-input-names">
                         <For each={suggestions()}>{name => <option value={name} />}</For>
                       </datalist>

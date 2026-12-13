@@ -227,7 +227,7 @@ async fn add_empty_query_entry(
 mod activity;
 mod add;
 mod backend;
-pub(super) mod column;
+mod column;
 pub(crate) mod configuration;
 mod container_fragments;
 mod fields;
@@ -253,7 +253,7 @@ use backend::{ChatAdapter, ChatEndpoint, ChatReasoning, OPENROUTER_APP_TITLE, ch
 pub(crate) use backend::{chat_providers_from_config, validate_chat_backend_config};
 use configuration::TurnSettings;
 pub(super) use container_fragments::{
-  Access, document_body_markdown, document_note_markdown, item_label, item_link, item_markdown, mapped_row,
+  Access, document_body_markdown, document_note_markdown, is_tabular, item_label, item_link, item_markdown, mapped_row,
   page_export_markdown, readable_children_in_display_order,
 };
 pub(super) use fields::{
@@ -303,7 +303,7 @@ const CHAT_ITEM_MODEL: &str = r#"## Reading Infumap
 
 Pages, tables and composites contain child items. An item can also have attachments. A named attachment is a field on its holder, such as Evidence on a report. A link shows an item in another place.
 
-A table or table-layout page shows one child per row. Column 0 shows the child itself. Each later column shows the attachment whose field matches its heading. A missing field leaves an empty cell. Other attachments may appear under ▸N. A linked row shows the original item's attachments.
+A table or table-layout page shows one child per row. In Companies, the headings are Company, Country, Summary and Rating. Toyota is the row item in column 0. Country shows its field Japan and Rating shows its rating of 4. A missing Summary leaves an empty cell. Unnamed attachments sit beside Toyota. ▸N opens named fields outside the visible columns. A linked row shows the original item's attachments.
 
 A work item can occupy a field. Its answer appears there. A pending, failed or irrelevant work item still occupies the field. A blank in a listing alone doesn't establish that a field is missing. Read the row by its link for attachments and use blockLinks to get links for individual values."#;
 

@@ -88,11 +88,8 @@ pub(super) fn tool_spec(downloads: bool) -> OpenAiToolSpec {
             "items": {
               "type": "object",
               "properties": {
-                "at": {
-                  "type": "object",
-                  "description": "Use into (with optional position, after or before), attachTo (with field for a named attachment, column for a row or index elsewhere), or below."
-                },
-                "items": { "type": "array", "minItems": 1, "items": { "type": "object" }, "description": "Item specs. In attachments, field names a value. Each column name after the row heading selects that field. Column 0 shows the row item." }
+                "at": super::fields::destination_schema(false),
+                "items": { "type": "array", "minItems": 1, "items": { "type": "object" }, "description": "Use columns like [\"Company\",\"Country\",\"Summary\",\"Rating\"]. A column can also be {name,w,align}. Each later heading selects a field on the row. Name values in attachments with field and omit missing values." }
               },
               "required": ["at", "items"],
               "additionalProperties": false
@@ -197,9 +194,7 @@ pub(super) fn preview(
       true => format!("new {}, attached to {destination}", created.item_type.as_str()),
       false => format!("new {} in {destination}", created.item_type.as_str()),
     };
-    if let Some(column) = &created.column {
-      line.push_str(&format!(", {column}"));
-    } else if let Some(field) = &created.field {
+    if let Some(field) = &created.field {
       line.push_str(&format!(", field {field:?}"));
     }
     if let Some(geometry) = &created.geometry {

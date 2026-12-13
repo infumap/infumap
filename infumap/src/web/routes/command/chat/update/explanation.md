@@ -12,21 +12,21 @@ infumap_update changes existing items: their fields, where they are, and whether
 - An item a page shows through a link item has the link item's place and size: to move or resize it there, change the link item, by the link after [↗ link]. A change to the item itself shows everywhere it appears.
 - "convertTo" changes an item's type, as the UI's conversions do: a page with the table layout to "table" and a table to "page"; a document page to "composite" and a composite to "page". Its items stay in it. Only an item directly on a page converts, and a page needs the layout first, set in an earlier call. "set" in the same change takes the fields of the new type. No other type changes: for those, add an item of the new type and trash the old one.
 
-Table columns:
+#### Changing the view
 
-- "columns" replaces all visible columns. Hidden columns stay. Start with {"from": 0} for the row itself. Give each retained column by its current number in "from". A read with "fields": true gives these numbers. Give a new column a "name".
-- "name" sets the row heading on column 0. On later columns it selects a field. Each field can appear only once, including hidden columns. For example, {"from": 2, "name": "Published"} shows the Published attachment in that column.
-- Selecting a different field, reordering columns or removing a column leaves the attachments on their holders. Open ▸N to see unmatched attachments.
-- A sort follows its column. Removing that column resets the sort to column 0. Saved field inputs are independent of the view.
+- "columns" lists the visible columns in their new order. Hidden columns stay. Read with "fields":true to get the current numbers. Start with {"from":0} for the row item. Identify each retained column with "from". A new field column needs "name".
+- "name" edits the heading of column 0. On another column it selects which field to display. For example, {"from":2,"name":"Evidence"} switches Summary to Evidence in Companies. Summary values keep their names. Names must be unique across all field columns, including hidden ones.
+- Reordering or removing columns leaves every attachment and work input intact. Open ▸N to see fields outside the visible columns. A sort follows its column. Removing the sorted column resets the sort to column 0.
 
-{"item": "infumap://<table>", "set": {"columns": [{"from": 0}, {"from": 2, "name": "Website"}, {"name": "Notes"}, {"from": 1}]}}
+Move Rating before Summary in Companies and add Evidence.
 
-moves column 2 after the row heading, changes it to show Website, adds Notes and moves column 1 to the end.
+{"version":2,"changes":[{"item":"infumap://<companies>","set":{"columns":[{"from":0},{"from":1},{"from":3},{"from":2},{"name":"Evidence"}]}}]}
 
-Moving and trashing:
+#### Moving and trashing
 
-- "moveTo" moves an item, with what is in it, to a destination given as infumap_add's "at" is: {"into": container} with "position", "after" or "before" where the container is in manual order; {"attachTo": row, "column": "Rating"} for an empty table cell, or {"attachTo": item} with optional "index" elsewhere; or {"below": item}. The same rules apply: moving onto a spatial page needs "x" and "y" in "set", onto a calendar page "date". The item keeps its width, and leaving its container unpins it.
-- Moving a holder keeps its named values. Moving one value to a child position clears its field. Moving to another attachment strip keeps its field. A specific "column" uses that column’s field name. Use {"attachTo": item, "field": "Summary"} to move into an empty named field directly. A vacated unnamed slot stays empty if later unnamed values need it. A composite left with one item is replaced by it, and one left empty is deleted. Items in a group stay grouped only if the whole group moves to the same page in one call.
+- "moveTo" moves the item and its contents. Use {"into":container} with optional "position", "after" or "before" in manual order, {"below":item} to stack items, or {"attachTo":item} to attach. For a spatial page include "x" and "y" in "set". For a calendar page include "date". Moving keeps the item's width and leaving a container unpins it.
+- {"attachTo":"infumap://<toyota>","field":"Summary"} moves a value into Toyota's empty Summary field. Omit "field" to keep the attachment's existing name. Use "field":"" to clear it. Moving an attachment to a child position also clears its name. An undo may include "before" with a sibling link to restore attachment order.
+- Moving a row keeps all its attachments and their names. A composite left with one item is replaced by it, and one left empty is deleted. Items in a group stay grouped only if the whole group moves to the same page in one call.
 - "trash": true moves an item, with what is in it, to the trash, and a change with it has nothing else. The home, trash and dock pages, and the Queries page and everything in it, can't be moved or trashed.
 - An item in the trash can't be changed, but a change with only "moveTo" restores it to where that says: that is what a trash's undo does.
 - A work item can't be changed, moved or trashed here: see Work items for what infumap_work does with one. Moving or trashing an item a work item is attached to, or a table row, takes the work item with it.

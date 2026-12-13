@@ -10,7 +10,8 @@ import { isTable } from "./table-item";
 import { ArrangeAlgorithm, asPageItem, isPage } from "./page-item";
 import { Item } from "./base/item";
 import { asAttachmentsItem, isAttachmentsItem } from "./base/attachments-item";
-import { ApplyRecipeTarget, WorkPlacementResult } from "../server";
+import { fieldName } from "./base/table-row";
+import { ApplyRecipeTarget, WorkPlacementPreview, WorkPlacementResult } from "../server";
 import { asWorkItem, isWork, WorkItem, workItemIsPending } from "./work-item";
 import { ItemFns } from "./base/item-polymorphism";
 import { asContainerItem } from "./base/container-item";
@@ -22,8 +23,7 @@ import { Uid } from "../util/uid";
 
 /**
  * Whether "Fill like this one" is offered for a work item: one attached to an item in a container, as the server
- * requires (`fill-like`). Named work fills its field wherever missing. Unnamed work uses the table column
- * or the rest of the container. Recipes have a separate Apply action.
+ * requires. Copies go to a field on peers. The source retains its name, if any.
  */
 export function workItemCanFillLike(work: WorkItem): boolean {
   if (work.workRecipe || work.relationshipToParent != RelationshipToParent.Attachment) { return false; }
@@ -47,15 +47,27 @@ export function showWorkItemMessage(store: StoreContextModel, text: string, type
   }, MESSAGE_MS);
 }
 
-function madeMessage(result: WorkPlacementResult, column: boolean, field?: string | null): string {
-  const { count, queued, skipped, ineligible, unwritable } = result;
-  const messages = [count ? `Added ${count} work item${count == 1 ? "" : "s"}.` : "Nothing to add."];
-  if (queued) { messages.push(`Queued ${queued}.`); }
-  if (skipped) {
-    messages.push(field ? `Skipped ${skipped} already holding “${field}”.`
-      : column ? `Skipped ${skipped} occupied cell${skipped == 1 ? "" : "s"}.`
-      : `Skipped ${skipped} that already had one.`);
+function confirmPlacement(store: StoreContextModel, preview: WorkPlacementPreview, run: boolean, sourceUnnamed = false): boolean {
+  const { field, added, skipped, ineligible, unwritable, outsideView } = preview;
+  const action = run ? "Add and run" : "Add";
+  const lines = [action + " " + added + " work item" + (added == 1 ? "" : "s") + " in “" + field + "”?"];
+  if (sourceUnnamed) { lines.push("Only copies get this field. The original stays unnamed."); }
+  if (skipped) { lines.push(skipped + " already have this field."); }
+  if (ineligible) { lines.push(ineligible + " links or other items cannot receive work."); }
+  if (unwritable) { lines.push(unwritable + " are read-only."); }
+  if (outsideView) { lines.push("This field is outside the visible columns. Open ▸N or add the field to the view."); }
+  if (!added) {
+    showWorkItemMessage(store, ["Nothing to add.", ...lines.slice(1)].join(" "), TransientMessageType.Info);
+    return false;
   }
+  return window.confirm(lines.join("\n"));
+}
+
+function madeMessage(result: WorkPlacementResult, field: string): string {
+  const { count, queued, skipped, ineligible, unwritable } = result;
+  const messages = [count ? 'Added ' + count + ' work item' + (count == 1 ? '' : 's') + ' in “' + field + '”.' : "Nothing to add."];
+  if (queued) { messages.push('Queued ' + queued + '.'); }
+  if (skipped) { messages.push('Skipped ' + skipped + ' already holding “' + field + '”.'); }
   if (ineligible) { messages.push(`${ineligible} cannot hold attachments.`); }
   if (unwritable) { messages.push(`${unwritable} read-only.`); }
   return messages.join(" ");
@@ -64,11 +76,15 @@ function madeMessage(result: WorkPlacementResult, column: boolean, field?: strin
 /** Fills like a work item, and says how many were added. They arrive through container sync, asked for at once. */
 export async function fillLikeWorkItem(store: StoreContextModel, work: WorkItem, run: boolean = false): Promise<void> {
   try {
-    const result = await server.fillLike({ id: work.id, run });
+    const requested = work.field ?? window.prompt("Which output field should the copies fill?");
+    if (requested == null) { return; }
+    const field = fieldName(requested);
+    if (!field) { showWorkItemMessage(store, "Enter an output field name.", TransientMessageType.Error); return; }
+    const preview = await server.previewFillLike(work.id, field);
+    if (!confirmPlacement(store, preview, run, !work.field)) { return; }
+    const result = await server.fillLike({ id: work.id, field, run });
     requestContainerSyncSoon(store);
-    const holder = itemState.get(work.parentId);
-    const column = holder != null && isTabularContainer(itemState.get(holder.parentId));
-    showWorkItemMessage(store, madeMessage(result, column, work.field), TransientMessageType.Info);
+    showWorkItemMessage(store, madeMessage(result, field), TransientMessageType.Info);
   } catch (e) {
     console.error("Could not fill like a work item:", e);
     showWorkItemMessage(store, e instanceof Error ? e.message : "Could not fill like this work item.", TransientMessageType.Error);
@@ -81,9 +97,11 @@ export async function fillLikeWorkItem(store: StoreContextModel, work: WorkItem,
  */
 export async function applyRecipe(store: StoreContextModel, recipeId: Uid, target: ApplyRecipeTarget, run: boolean): Promise<Uid[] | null> {
   try {
+    const preview = await server.previewApplyRecipe(recipeId, target);
+    if (!confirmPlacement(store, preview, run)) { return null; }
     const result = await server.applyRecipe({ recipeId, target, run });
     requestContainerSyncSoon(store);
-    showWorkItemMessage(store, madeMessage(result, "tableId" in target, "field" in target ? target.field : null), TransientMessageType.Info);
+    showWorkItemMessage(store, madeMessage(result, target.field), TransientMessageType.Info);
     return result.ids;
   } catch (e: any) {
     console.error("Could not apply a recipe:", e);

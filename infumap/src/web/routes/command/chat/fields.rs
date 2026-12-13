@@ -268,6 +268,26 @@ pub fn title(fields: &mut Fields, reader: &mut dyn Report) -> Option<String> {
   Some(title.trim().to_owned())
 }
 
+/// Add and move share the same destination vocabulary. Only a move can
+/// clear a name explicitly or restore order relative to another attachment.
+pub(super) fn destination_schema(moving: bool) -> Value {
+  let field = if moving {
+    "Select a missing field. An empty string clears the name. Omit to retain it when attaching."
+  } else {
+    "Give one item and a nonempty name such as Summary. Omit for unnamed attachments."
+  };
+  serde_json::json!({
+    "type": "object",
+    "description": "Choose into, attachTo with optional field, or below.",
+    "properties": {
+      "into": {"type":"string"}, "below": {"type":"string"}, "attachTo": {"type":"string"},
+      "field": {"type":"string", "description":field},
+      "position": {"type":"string","enum":["start","end"]}, "after": {"type":"string"}, "before": {"type":"string"}
+    },
+    "additionalProperties": false
+  })
+}
+
 pub fn columns(fields: &mut Fields, required: bool, reader: &mut dyn Report) -> Option<Vec<ColumnSpec>> {
   let path = fields.path("columns");
   let values = fields.array("columns", required, reader)?;
@@ -276,32 +296,40 @@ pub fn columns(fields: &mut Fields, required: bool, reader: &mut dyn Report) -> 
     return None;
   }
   let mut columns = Vec::new();
-  let mut bindings = std::collections::HashSet::new();
+  let mut names = std::collections::HashSet::new();
   let mut complete = true;
   for (index, value) in values.iter().enumerate() {
-    let Some(mut column) = Fields::of(value, &format!("{path}[{index}]"), "A column", reader) else {
-      complete = false;
-      continue;
+    let entry = format!("{path}[{index}]");
+    let (name, align, w, name_path) = if let Some(name) = value.as_str() {
+      (Some(name.to_owned()), None, None, entry.clone())
+    } else {
+      let Some(mut column) = Fields::of(value, &entry, "A column name or settings object", reader) else {
+        complete = false;
+        continue;
+      };
+      let name = column.string("name", true, reader);
+      let align = column.choice("align", ALIGNS, false, reader).flatten();
+      let w = column.number("w", reader);
+      column.finish(reader);
+      (name, align, w, column.path("name"))
     };
-    let name = column.string("name", true, reader);
-    if index > 0 && let Some(name) = name.as_deref().map(str::trim) {
+    if index > 0
+      && let Some(name) = name.as_deref().map(str::trim)
+    {
       if name.is_empty() {
-        reader.problem(&column.path("name"), "Give a nonempty field name.");
-      } else if !bindings.insert(name.to_ascii_lowercase()) {
-        reader.problem(&column.path("name"), format!("Another column already shows field {name:?}."));
+        reader.problem(&name_path, "Give a nonempty field name.");
+      } else if !names.insert(name.to_ascii_lowercase()) {
+        reader.problem(&name_path, format!("Another column already shows field {name:?}."));
       }
     }
-    let align = column.choice("align", ALIGNS, false, reader).flatten();
-    let w = column.number("w", reader);
     if let Some(w) = w
       && !(1.0..=MAX_SIZE_BL).contains(&w)
     {
-      reader.problem(&column.path("w"), format!("A column's \"w\" is in blocks, from 1 to {MAX_SIZE_BL}."));
+      reader.problem(&format!("{entry}.w"), format!("A column's \"w\" is in blocks, from 1 to {MAX_SIZE_BL}."));
     }
-    if name.as_ref().is_some_and(|name| name.contains('\n')) {
-      reader.problem(&column.path("name"), "A column's name is one line.");
+    if name.as_ref().is_some_and(|name| name.contains(['\n', '\r'])) {
+      reader.problem(&name_path, "A column's name is one line.");
     }
-    column.finish(reader);
     match name {
       Some(name) => columns.push(ColumnSpec { name: name.trim().to_owned(), align, w }),
       None => complete = false,
@@ -539,8 +567,7 @@ impl<'v> Fields<'v> {
     reader.problem(&self.path(name), format!("{} needs \"{name}\".", capitalized(self.kind)));
   }
 
-  /// An omitted field means positional placement. Never silently turn a malformed
-  /// named destination or input into a positional one.
+  /// An omitted attachment name leaves it unnamed. An empty name is an error.
   pub fn field_name(&mut self, reader: &mut dyn Report) -> Option<String> {
     let name = self.string("field", false, reader)?;
     let name = name.trim();

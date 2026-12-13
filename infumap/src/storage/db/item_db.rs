@@ -872,8 +872,20 @@ impl ItemDb {
   pub(crate) fn validate_field_writes<'a>(&'a self, items: impl IntoIterator<Item = &'a Item>) -> InfuResult<()> {
     let mut claims = FieldClaims::default();
     let mut checked = HashSet::new();
+    let mut written = HashSet::new();
     for item in items {
       item.validate_fields()?;
+      // Mirror write order. A move can release a name used by a later move
+      // (including reverse-order undo). Never free a field ahead of its move.
+      if !checked.is_empty() && self.owner_id_by_item_id.contains_key(&item.id) {
+        let old = self.get(&item.id)?;
+        if let (Some(parent), Some(name)) = (&old.parent_id, &old.field)
+          && checked.contains(parent)
+        {
+          claims.0.remove(&(parent, name.to_ascii_lowercase()));
+        }
+      }
+      written.insert(&item.id);
       if item.field.is_none() {
         continue;
       }
@@ -882,7 +894,9 @@ impl ItemDb {
         && let Some(ids) = self.attachments_of.get(parent)
       {
         for id in ids {
-          claims.claim(self.get(id)?)?;
+          if !written.contains(id) {
+            claims.claim(self.get(id)?)?;
+          }
         }
       }
       claims.claim(item)?;

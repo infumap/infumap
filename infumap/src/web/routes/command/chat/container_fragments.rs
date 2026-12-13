@@ -1127,7 +1127,7 @@ fn markdown_link_ranges(chars: &[char]) -> Vec<(usize, usize)> {
   ranges
 }
 
-pub(super) fn is_tabular(container: &Item) -> bool {
+pub(in crate::web::routes::command) fn is_tabular(container: &Item) -> bool {
   container.item_type == ItemType::Table
     || (container.item_type == ItemType::Page && container.arrange_algorithm == Some(ArrangeAlgorithm::Table))
 }
@@ -1926,7 +1926,7 @@ struct Renderer<'a, 'b> {
   /// Whether document blocks carry their links, for fragments to show on request. Off for Markdown and exports, which
   /// never show them, so their byte limit is checked on whole lines of text.
   block_links: bool,
-  /// Model reads include bindings in document table headings.
+  /// Model reads include the field names in document table headings.
   /// A link item's own link follows what its target shows. A read gives the target's link,
   /// so without its own the link item couldn't be named, and moving or trashing the target's link would move or trash
   /// the target itself. Off for Markdown and exports, which are for people.

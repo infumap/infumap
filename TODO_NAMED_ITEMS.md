@@ -248,6 +248,13 @@ empty cells unoccupied and rejects extra values before adding any rows.
 
 ### 9. Make fields the ordinary chat and work interface
 
+Implemented 2026-12-13. Chat creation accepts heading strings and optional settings
+objects. Updates and undo track retained columns by `from`. Attachment moves use
+field names and restore strip order with a sibling link. Apply requires an output
+field. Fill like uses the source field or asks where unnamed work should write its
+copies. Both preview occupied fields, skipped links and outputs outside the view.
+See [Tables and work items](docs/chats.md#tables-and-work-items).
+
 ```json
 {
   "type": "table",

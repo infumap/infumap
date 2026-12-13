@@ -5,10 +5,9 @@
 Each addition has a destination "at":
 
 - {"into": container} adds at the end. Where the container is in manual order, add "position": "start", or "after"/"before" with an item already in it, to put it elsewhere.
-- {"attachTo": row, "column": "Rating"} fills one empty cell by its heading. In the example below, this stores the attachment in the Rating field.
-- {"attachTo": item, "field": "Summary"} adds one named attachment to that item. Omit "column" and "index". An occupied field cannot be filled again.
-- A new row or other child has no field of its own. To give it values, use "attachments" as in the example below.
-- Outside table rows, {"attachTo": item} appends unnamed attachments. Use "index" (from 0) to insert one. Existing files and images can take attachments too.
+- {"attachTo":"infumap://<toyota>","field":"Summary"} adds one value to an existing item. Read with "blockLinks":true to inspect an occupied field before editing the value.
+- To give a new row its values, put "field" on the items in "attachments". Leave absent fields out. A note with "text":"" is a real value.
+- {"attachTo": item} appends unnamed attachments. On a row these appear beside the row title. Files and images can take attachments too.
 - {"below": item} stacks items directly below an item, in a composite: the item's own, if it is in one, or a new one made in the item's place, with the item first in it. The item must be on a spatial, document or other ordered page, or in a composite.
 
 How a container orders its items decides how you say where an item goes. A read tells you which applies.
@@ -26,16 +25,12 @@ Use the infumap:// links from reads and earlier results. A result lists every it
 
 #### Example
 
-Add a section and a comparison table beside an existing note on a spatial page:
+Add Companies to a document page. Toyota has no Summary yet.
 
-{"version":2,"additions": [{"at": {"into": "infumap://<page>"}, "items": [
-  {"type": "composite", "x": 24, "y": 2, "w": 12, "items": [
-    {"type": "note", "text": "Kyoto options", "style": "heading2"},
-    {"type": "note", "text": "Two inns near the station, both with breakfast."}]},
-  {"type": "table", "title": "Inns", "x": 24, "y": 7, "w": 14, "h": 4,
-    "columns": [{"name": "Inn"}, {"name": "Rating"}, {"name": "Website"}],
-    "items": [
-      {"type": "note", "text": "Kyoto Inn", "attachments": [
-        {"type": "note", "field": "Website", "text": "kyotoinn.example", "url": "https://kyotoinn.example"},
-        {"type": "rating", "field": "Rating", "value": 4}]},
-      {"type": "note", "text": "Gion House"}]}]}]}
+{"version":2,"additions":[{"at":{"into":"infumap://<page>"},"items":[
+  {"type":"table","title":"Companies",
+   "columns":["Company","Country","Summary","Rating"],
+   "items":[
+     {"type":"note","text":"Toyota","attachments":[
+       {"field":"Country","type":"note","text":"Japan"},
+       {"field":"Rating","type":"rating","value":4}]}]}]}]}

@@ -14,16 +14,10 @@
 // You should have received a copy of the GNU Affero General Public License
 // along with this program.  If not, see <https://www.gnu.org/licenses/>.
 
-//! Table addresses in chat calls. Keep table numbers through parsing and validation. Only an
-//! attachment destination needs to translate a column to a slot.
+//! Column addresses are for reading and sorting a view. Attachments use field names.
 
 use infusdk::item::Item;
 use serde_json::Value;
-
-use super::container_fragments::{is_tabular, item_label};
-
-/// A column can require a large number of placeholders. Keep the same bound for column and slot writes.
-pub const MAX_ATTACHMENT_INDEX: usize = 1000;
 
 /// The first heading can also name a field. In that case use 0 (or an attached
 /// input for a recipe) to request the row itself.
@@ -68,34 +62,11 @@ impl Column {
       format!("{error} Its columns are {}. Copy a column number.", choices.join(", "))
     })
   }
-
-  pub fn in_table(&self, table: &Item) -> Result<usize, String> {
-    if !is_tabular(table) {
-      return Err("A column needs a table or a page with the table layout.".to_owned());
-    }
-    self.resolve(table.table_columns.as_deref().unwrap_or_default().iter().map(|col| col.name.as_str()))
-  }
-
-  pub fn attachment_slot(&self, table: Option<&Item>) -> Result<usize, String> {
-    let table = table.ok_or("Only a table row takes \"column\" with \"attachTo\".")?;
-    let slot = self
-      .in_table(table)?
-      .checked_sub(1)
-      .ok_or_else(|| "Column 0 is the row item itself. Choose an attachment column, 1 or more.".to_owned())?;
-    if slot > MAX_ATTACHMENT_INDEX {
-      return Err(format!("Choose a column up to {}.", MAX_ATTACHMENT_INDEX + 1));
-    }
-    Ok(slot)
-  }
 }
 
 pub fn address(index: usize, name: &str) -> String {
   let name = name.trim();
   if name.is_empty() { format!("{index} (unnamed)") } else { format!("{index} {}", Value::from(name)) }
-}
-
-pub fn destination(table: &Item, index: usize) -> String {
-  format!("{} of {}", label(table, index), item_label(table))
 }
 
 /// Include the number even for named columns so two identical headings are distinguishable in a preview.

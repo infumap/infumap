@@ -290,7 +290,6 @@ export interface WorkItemInfoInputItem {
   id: Uid,
   title: string,
   attachedTo?: Uid,
-  column?: string,
   estimatedTokens: number,
   /** Why it isn't read (an unrun work item, say). */
   leftOut?: string,
@@ -298,8 +297,16 @@ export interface WorkItemInfoInputItem {
   previous?: boolean,
 }
 
-/** Where a recipe is applied: columns are counted as column inputs count, the row items 0. */
-export type ApplyRecipeTarget = { tableId: Uid, column: number, rowIds?: Array<Uid> } | { containerId: Uid, field?: string } | { itemIds: Array<Uid>, field?: string };
+export type ApplyRecipeTarget = { containerId: Uid, field: string } | { itemIds: Uid[], field: string };
+
+export interface WorkPlacementPreview {
+  field: string,
+  added: number,
+  skipped: number,
+  ineligible: number,
+  unwritable: number,
+  outsideView: boolean,
+}
 
 export interface WorkPlacementResult {
   count: number,
@@ -1699,18 +1706,16 @@ export const server = {
     return constructCommandPromise(null, COMMAND_CHECK_WORK_ITEM_ARCHETYPE, { id, archetypeId }, null);
   },
 
-  /**
-   * Copies a work item to missing fields, empty positional cells or items without matching work.
-   * New items arrive through container sync.
-   */
-  fillLike: async (request: { id: Uid, run?: boolean }): Promise<WorkPlacementResult> => {
+  previewFillLike: async (id: Uid, field: string): Promise<WorkPlacementPreview> =>
+    constructCommandPromise(null, COMMAND_FILL_LIKE, { id, field, preview: true }, null),
+
+  fillLike: async (request: { id: Uid, field: string, run?: boolean }): Promise<WorkPlacementResult> => {
     return constructCommandPromise(null, COMMAND_FILL_LIKE, request, null);
   },
 
-  /**
-   * Adds a work item using the recipe to each empty place of the target: a column's empty cells (of every row, or of
-   * those given), or each item of a container, or each item given, that has none. They arrive through container sync.
-   */
+  previewApplyRecipe: async (recipeId: Uid, target: ApplyRecipeTarget): Promise<WorkPlacementPreview> =>
+    constructCommandPromise(null, COMMAND_APPLY_RECIPE, { recipeId, target, preview: true }, null),
+
   applyRecipe: async (request: { recipeId: Uid, target: ApplyRecipeTarget, run?: boolean }): Promise<WorkPlacementResult> => {
     return constructCommandPromise(null, COMMAND_APPLY_RECIPE, request, null);
   },

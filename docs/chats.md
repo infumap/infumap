@@ -158,6 +158,42 @@ the model's context window." To see what the model sees, run the same tools with
 To give a chat particular items as input, attach them to your message. For example, paste a report's item ID, then
 ask for a summary. Use [Scope](scopes.md#choosing-a-scope) to choose which collection the Infumap tools can search.
 
+## Tables and work items
+
+Each field is an attachment with a name. A table shows the fields you choose, in the order you choose.
+For example, ask a chat with writing enabled to create **Companies** with these columns and a Toyota row.
+
+| Company | Country | Summary | Rating |
+| --- | --- | --- | --- |
+| Toyota | Japan | | 4 |
+
+Toyota is the item. Country and Rating are fields on Toyota. Summary is missing. An unnamed attachment,
+such as a PDF, appears beside Toyota in the first cell. Open **▸N** to see fields without visible columns.
+
+**Change field** selects a different field for this view. Removing or moving a column keeps the values.
+**Rename field** changes the selected heading and the values on direct rows. Review the preview before
+including linked items you own. Other views and recipe definitions keep the names they already use.
+
+### Filling a field
+
+To summarize company reports, give each company an **Evidence** field containing its report. Ask the chat
+to make a recipe that reads Evidence on the same item and writes a one-sentence **Summary**. Try it on
+Toyota first. Once you have checked that answer, apply the recipe to the direct children of Companies.
+The work dialog also lets you select a single item or all children and enter the output field.
+
+- Applying a recipe skips linked rows and occupied fields. A blank note or work waiting for an answer
+  already occupies a field. Detaching an answer makes it editable and keeps its field name.
+- **Fill like this one** copies the work definition and overrides to other items in the same container.
+  If the original work is unnamed, choose an output field for its copies. The original stays unnamed.
+- To compare the results, choose **A field across children**, select Companies and enter Summary.
+  Check the coverage in the work dialog for missing results and earlier answers retained after failures.
+  Reads include accessible linked rows. They keep following Summary when you move, hide or remove its column.
+
+For saved instructions that call tools directly, use `"columns":["Company","Country","Summary","Rating"]`
+when creating the table. Give each attachment its own `field` and omit missing values. To fill an existing
+field, use `{"attachTo":"infumap://<toyota>","field":"Summary"}` as the destination. Replace example links
+with actual item links. See [migration and repair](cli.md#migrate) for older calls and work inputs.
+
 ## Skills
 
 Skills give the model reusable instructions. Open **Skills** at the bottom of **Queries** and create a page

@@ -38,8 +38,7 @@ use crate::util::ordering::new_ordering;
 
 pub const ANSWER_TOOL: &str = "answer";
 
-/// The most items one answer may be, its own item, rows, cells and empty cells included. A model can't write many more
-/// in one reply anyway; the cap stops a runaway one from filling the database.
+/// Bound the number of stored items, counting populated cells and their rows.
 pub const MAX_ANSWER_ITEMS: usize = 1000;
 /// How deeply an answer may nest: a table, its rows, their cells. Page answers will need it raised.
 pub const MAX_ANSWER_DEPTH: usize = 3;
@@ -177,7 +176,7 @@ fn table_fields(answer: &WorkAnswer) -> Vec<(&'static str, Value)> {
         "columns",
         json!({
           "type": "array",
-          "description": "The table's column names, first column first. The first column names what each row is.",
+          "description": "The first heading names the row. Give each later field a unique, nonempty name. Example headings are Company, Country, Summary and Rating.",
           "items": { "type": "string" },
         }),
       ),
@@ -397,7 +396,7 @@ fn size(spec: &Spec) -> (usize, usize) {
   };
   let mut count = 1;
   let mut depth = 0;
-  for child in children.into_iter().chain(spec.attachments.iter().flatten()) {
+  for child in children.into_iter().chain(&spec.attachments) {
     let (child_count, child_depth) = size(child);
     count += child_count;
     depth = depth.max(child_depth);
@@ -501,7 +500,7 @@ fn read_table(answer: &WorkAnswer, fields: &mut Fields, reader: &mut AnswerReade
       if !text.is_empty() {
         let mut cell = paragraph_note(cell_path, text);
         cell.field = Some(name.clone());
-        row_spec.attachments.push(Some(cell));
+        row_spec.attachments.push(cell);
       }
     }
     row_specs.push(row_spec);

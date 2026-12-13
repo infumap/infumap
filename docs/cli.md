@@ -99,7 +99,10 @@ Two additional sections help you review existing automation.
 
 Reload open tabs after upgrading and use matching CLI and browser extension versions.
 Write tools now require `"version":2` on the call. Review unnamed row attachments before
-reusing older calls. A saved chat with older write tools remains readable. Start a new chat
+reusing older calls. Replace attachment indices and cell destinations with `attachTo` and `field`.
+Recipe application needs an output `field` and either `container` or `items`. Review old `cell` and
+`column` inputs against the original data before choosing a sibling field or a field across children.
+See [Tables and work items](chats.md#tables-and-work-items) for an example. A saved chat with older write tools remains readable. Start a new chat
 to write with the current tools.
 
 The output includes item IDs, headings, field names and work input references. Keep it private.

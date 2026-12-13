@@ -298,7 +298,7 @@ pub async fn serve_command_route(
     "detach-recipe" => work_items::handle_detach_recipe(db, &request.json_data, &session_maybe).await,
     "remap-column-inputs" => Err("Reload Infumap. Saved column selectors require manual repair.".into()),
     "apply-recipe" => work_items::handle_apply_recipe(db, &request.json_data, &session_maybe).await,
-    "fill-like" | "fill-work-item" => work_items::handle_fill_like(db, &request.json_data, &session_maybe).await,
+    "fill-like" => work_items::handle_fill_like(db, &request.json_data, &session_maybe).await,
     "check-work-item-archetype" => {
       work_items::handle_check_work_item_archetype(db, &request.json_data, &session_maybe).await
     }

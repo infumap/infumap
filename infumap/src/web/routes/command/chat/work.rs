@@ -35,7 +35,6 @@ use infusdk::util::uid::Uid;
 use serde_json::{Value, json};
 
 use super::add::InputSpec;
-use super::column::Column;
 use super::container_fragments::{Access, item_label, item_link, work_state};
 use super::grant::Grant;
 use super::preview::{Entry, labels, preview_json};
@@ -77,17 +76,7 @@ pub(super) fn tool_spec() -> OpenAiToolSpec {
           "inputs": { "type": "array", "items": { "type": "object" },
             "description": "For edit, replace inputs. Use {\"attached\":true} for the holder, {\"field\":\"Evidence\"} for a sibling, \
               or {\"children\":link,\"field\":\"Summary\"} across children." },
-          "field": { "type": "string", "description": "For apply with items or container, create work only where this named attachment is missing. Omit table, column and rows." },
-          "table": { "type": "string", "description": "For apply: the table whose column gets the work items." },
-          "column": {
-            "type": ["integer", "string"],
-            "description": "For apply, use a unique heading or copy a column number from the table read. Column 0 is the row itself and cannot be filled."
-          },
-          "rows": {
-            "type": "array",
-            "items": { "type": "string" },
-            "description": "For apply, with \"table\": only these rows' cells, by their items' infumap:// links."
-          },
+          "field": { "type": "string", "minLength": 1, "description": "Output field, e.g. Summary. Required for apply and for filling from unnamed work. Occupied fields are skipped." },
           "item": {
             "type": "string",
             "description": "For remove: one work item this chat made. For fill: the work item to copy. For run, \
@@ -102,7 +91,7 @@ pub(super) fn tool_spec() -> OpenAiToolSpec {
           },
           "container": {
             "type": "string",
-            "description": "For apply, target direct children of a page, composite or table. Use field for tables. For run, detach and status: \
+            "description": "For apply, target direct children of a page, composite or table. Skip links. Give the output field. For run, detach and status: \
               the work items under it."
           },
           "which": {
@@ -134,20 +123,10 @@ enum Target {
   Container(Uid),
 }
 
-/// Where a recipe is applied, as a call names it.
-#[derive(Debug, PartialEq)]
-enum Place {
-  Column { table: Uid, column: Column, rows: Option<Vec<Uid>> },
-  Container(Uid),
-  Items(Vec<Uid>),
-  ContainerField { container: Uid, field: String },
-  ItemsField { items: Vec<Uid>, field: String },
-}
-
 #[derive(Debug, PartialEq)]
 enum Call {
-  Apply { recipe: Uid, place: Place, run: bool },
-  Fill { item: Uid, run: bool },
+  Apply { recipe: Uid, place: ApplyTo, run: bool },
+  Fill { item: Uid, field: Option<String>, run: bool },
   Edit { recipe: Uid, instruction: Option<String>, inputs: Option<Vec<InputSpec>> },
   Remove { items: Vec<Uid> },
   Run { target: Target, which: Option<Which> },
@@ -174,22 +153,8 @@ fn parse(arguments: &Value) -> Result<Call, String> {
   if let Some((path, example)) = crate::ai::write_contract::obsolete(arguments) {
     return Err(format!("{path} is incompatible with the current write tools. {example}"));
   }
-  const KNOWN: [&str; 14] = [
-    "version",
-    "action",
-    "recipe",
-    "table",
-    "column",
-    "field",
-    "rows",
-    "item",
-    "items",
-    "container",
-    "which",
-    "run",
-    "instruction",
-    "inputs",
-  ];
+  const KNOWN: [&str; 11] =
+    ["version", "action", "recipe", "field", "item", "items", "container", "which", "run", "instruction", "inputs"];
   if let Some(unknown) = fields.keys().find(|key| !KNOWN.contains(&key.as_str())) {
     return Err(format!(
       "There is no field \"{unknown}\". The fields are {}.",
@@ -199,8 +164,8 @@ fn parse(arguments: &Value) -> Result<Call, String> {
   let action = fields.get("action").and_then(Value::as_str);
   // Each action takes only its own fields, so a call that means something else is refused rather than half done.
   let allowed: &[&str] = match action {
-    Some("apply") => &["recipe", "table", "column", "rows", "items", "container", "field", "run"],
-    Some("fill") => &["item", "run"],
+    Some("apply") => &["recipe", "items", "container", "field", "run"],
+    Some("fill") => &["item", "field", "run"],
     Some("edit") => &["recipe", "instruction", "inputs"],
     Some("remove") => &["item", "items"],
     Some("run") => &["item", "items", "container", "which"],
@@ -222,6 +187,17 @@ fn parse(arguments: &Value) -> Result<Call, String> {
   }
   let one = |field: &str| fields.get(field).map(|value| link(value, field)).transpose();
   let many = |field: &str| fields.get(field).map(|value| links(value, field)).transpose();
+  let output = fields
+    .get("field")
+    .map(|value| {
+      value
+        .as_str()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned)
+        .ok_or("Give a nonempty output field name, such as Summary.")
+    })
+    .transpose()?;
   let run = match fields.get("run") {
     None => false,
     Some(Value::Bool(run)) => *run,
@@ -269,42 +245,17 @@ fn parse(arguments: &Value) -> Result<Call, String> {
     },
     "apply" => {
       let recipe = one("recipe")?.ok_or("Apply needs \"recipe\": the recipe's link.")?;
-      if let Some(value) = fields.get("field") {
-        let field = value
-          .as_str()
-          .map(str::trim)
-          .filter(|s| !s.is_empty())
-          .ok_or("Give a nonempty output field name, such as \"Summary\".")?
-          .to_owned();
-        if ["table", "column", "rows"].iter().any(|key| fields.contains_key(*key)) {
-          return Err(
-            "For a field, use container with the table link or items with row links. Omit table, column and rows."
-              .to_owned(),
-          );
-        }
-        let place = match (one("container")?, many("items")?) {
-          (Some(container), None) => Place::ContainerField { container, field },
-          (None, Some(items)) => Place::ItemsField { items, field },
-          _ => return Err("Apply a field to either items (a list of links) or container (one link).".to_owned()),
-        };
-        return Ok(Call::Apply { recipe, place, run });
-      }
-      let column = fields.get("column").map(Column::parse).transpose()?;
-      let place = match (one("table")?, column, many("rows")?, one("container")?, many("items")?) {
-        (Some(table), Some(column), rows, None, None) => Place::Column { table, column, rows },
-        (Some(_), None, _, None, None) => return Err("With \"table\", name the \"column\" too.".to_owned()),
-        (None, None, None, Some(container), None) => Place::Container(container),
-        (None, None, None, None, Some(items)) => Place::Items(items),
-        _ => {
-          return Err(
-            "Apply to one of: a \"table\" and its \"column\" (and optionally \"rows\"), a \"container\", or \"items\"."
-              .to_owned(),
-          );
-        }
+      let field = output.ok_or("Apply needs an output field.")?;
+      let place = match (one("container")?, many("items")?) {
+        (Some(container_id), None) => ApplyTo::ContainerField { container_id, field },
+        (None, Some(item_ids)) => ApplyTo::ItemsField { item_ids, field },
+        _ => return Err("Give either container for its direct children or items for specific holders.".to_owned()),
       };
       Ok(Call::Apply { recipe, place, run })
     }
-    "fill" => Ok(Call::Fill { item: one("item")?.ok_or("A fill needs \"item\": the work item to copy.")?, run }),
+    "fill" => {
+      Ok(Call::Fill { item: one("item")?.ok_or("Fill needs the work item to copy in \"item\".")?, field: output, run })
+    }
     "run" => {
       let target = target()?;
       if which.is_some() && matches!(&target, Target::Items(items) if items.len() > 1) {
@@ -703,9 +654,9 @@ fn run_preview(
 }
 
 fn made_preview(db: &Db, grant: &Grant, context: &super::WriteContext, planned: &Planned, run: bool) -> Value {
-  let mut summary = made_summary(db, planned);
+  let mut summary = made_summary(db, planned, "Will add");
   if planned.preview.added > 0 {
-    summary.push_str(if run { " These will be queued to run." } else { " They haven't run: run them with \"run\"." });
+    summary.push_str(if run { " These will be queued to run." } else { " These will stay unrun." });
   }
   let first = Entry { label: item_label(planned.from), lines: made_lines(planned, run) };
   if run && planned.preview.added > 0 {
@@ -740,7 +691,7 @@ pub(super) fn preview<'a>(
       Err(message) => refused(message),
       Ok(planned) => made_preview(db, &grant, &context, &planned, run),
     },
-    Ok(Call::Fill { item, run }) => match plan_fill(db, &grant, &item) {
+    Ok(Call::Fill { item, field, run }) => match plan_fill(db, &grant, &item, field.as_deref()) {
       Err(message) => refused(message),
       Ok(planned) => made_preview(db, &grant, &context, &planned, run),
     },
@@ -808,7 +759,7 @@ struct Planned<'a> {
   items: usize,
 }
 
-fn plan_apply<'a>(db: &'a Db, grant: &Grant, recipe: &Uid, place: &Place) -> Result<Planned<'a>, String> {
+fn plan_apply<'a>(db: &'a Db, grant: &Grant, recipe: &Uid, place: &ApplyTo) -> Result<Planned<'a>, String> {
   let recipe = find_work_item(db, grant, recipe)?;
   if !is_recipe(recipe) {
     return Err(format!(
@@ -823,44 +774,26 @@ fn plan_apply<'a>(db: &'a Db, grant: &Grant, recipe: &Uid, place: &Place) -> Res
     false => Err(grant.unwritable_message(db, item, "added to")),
   };
   let (to, items) = match place {
-    Place::Column { table, column, rows } => {
-      let table = find_container(db, grant, table)?;
-      writable(table)?;
-      let column = column.in_table(table)?;
-      let rows = match rows {
-        None => None,
-        Some(rows) => {
-          Some(rows.iter().map(|row| find(db, grant, row).map(|row| row.id.clone())).collect::<Result<_, _>>()?)
-        }
-      };
-      (ApplyTo::Column { table: table.id.clone(), column, rows }, 0)
-    }
-    Place::Container(container) | Place::ContainerField { container, .. } => {
-      let container = find_container(db, grant, container)?;
+    ApplyTo::ContainerField { container_id, field } => {
+      let container = find_container(db, grant, container_id)?;
       writable(container)?;
-      let id = container.id.clone();
-      let target = match place {
-        Place::ContainerField { field, .. } => ApplyTo::ContainerField { container: id, field: field.clone() },
-        _ => ApplyTo::Container(id),
-      };
-      (target, 0)
+      (ApplyTo::ContainerField { container_id: container.id.clone(), field: field.clone() }, 0)
     }
-    Place::Items(items) | Place::ItemsField { items, .. } => {
-      let mut ids = Vec::new();
-      for id in items {
-        let item = find(db, grant, id)?;
-        if matches!(place, Place::ItemsField { .. }) && &item.id != id {
-          return Err("A link has no fields of its own. Give the original item's link in items.".to_owned());
+    ApplyTo::ItemsField { item_ids, .. } => {
+      for id in item_ids {
+        // A selected row link is a placement to skip. Resolving it here would
+        // grant an explicit write to a target the user did not select.
+        let item = db
+          .item
+          .get(id)
+          .ok()
+          .filter(|item| grant.access().can_read(db, item))
+          .ok_or("This chat cannot read that item. Attach it or send a message from its page.")?;
+        if item.item_type != ItemType::Link {
+          writable(item)?;
         }
-        writable(item)?;
-        ids.push(item.id.clone());
       }
-      let count = ids.iter().collect::<HashSet<_>>().len();
-      let target = match place {
-        Place::ItemsField { field, .. } => ApplyTo::ItemsField { items: ids, field: field.clone() },
-        _ => ApplyTo::Items(ids),
-      };
-      (target, count)
+      (place.clone(), item_ids.iter().collect::<HashSet<_>>().len())
     }
   };
   let preview = preview_apply(db, grant, &recipe.id, &to).map_err(|e| e.message().to_owned())?;
@@ -868,16 +801,16 @@ fn plan_apply<'a>(db: &'a Db, grant: &Grant, recipe: &Uid, place: &Place) -> Res
 }
 
 /// Where a fill goes, checked as the chat may write there.
-fn plan_fill<'a>(db: &'a Db, grant: &Grant, item: &Uid) -> Result<Planned<'a>, String> {
+fn plan_fill<'a>(db: &'a Db, grant: &Grant, item: &Uid, field: Option<&str>) -> Result<Planned<'a>, String> {
   let source = find_work_item(db, grant, item)?;
   if is_recipe(source) {
     return Err(format!(
-      "{} is a recipe: apply it, to a table's column, a container or items, rather than fill like it.",
+      "{} is a recipe. Apply it with an output field and either container or items.",
       item_link(source)
     ));
   }
   readable_recipe(db, &grant.access(), source)?;
-  let preview = preview_fill_like(db, grant, &source.id).map_err(|e| e.message().to_owned())?;
+  let preview = preview_fill_like(db, grant, &source.id, field).map_err(|e| e.message().to_owned())?;
   if let Some(container_id) = &preview.container_id {
     let target = db.item.get(container_id).map_err(|e| e.message().to_owned())?;
     if !grant.writable(db, target) {
@@ -887,34 +820,26 @@ fn plan_fill<'a>(db: &'a Db, grant: &Grant, item: &Uid) -> Result<Planned<'a>, S
   Ok(Planned { from: source, applying: false, to: None, preview, items: 0 })
 }
 
-/// Where the work items went: "column \"Questions\" of [Filings]", "the items of [Research]", "3 items".
 fn made_place(db: &Db, planned: &Planned) -> String {
   let into = planned.preview.container_id.as_ref().and_then(|id| db.item.get(id).ok()).map(item_link);
-  if let Some(field) = &planned.preview.field {
-    let targets = match (&planned.to, into) {
-      (_, Some(link)) => format!("children of {link}"),
-      (Some(ApplyTo::ItemsField { items, .. }), _) if planned.items <= MAX_PREVIEW_LABELS => {
-        let mut seen = HashSet::new();
-        items
-          .iter()
-          .filter(|id| seen.insert(*id))
-          .filter_map(|id| db.item.get(id).ok())
-          .map(item_link)
-          .collect::<Vec<_>>()
-          .join(", ")
-      }
-      _ => plural(planned.items, "item"),
-    };
-    return format!("field {field:?} on {targets}");
-  }
-  match (&planned.preview.column, into) {
-    (Some(column), Some(into)) => format!("{column} of {into}"),
-    (None, Some(into)) => format!("the items of {into}"),
+  let targets = match (&planned.to, into) {
+    (_, Some(link)) => format!("children of {link}"),
+    (Some(ApplyTo::ItemsField { item_ids, .. }), _) if planned.items <= MAX_PREVIEW_LABELS => {
+      let mut seen = HashSet::new();
+      item_ids
+        .iter()
+        .filter(|id| seen.insert(*id))
+        .filter_map(|id| db.item.get(id).ok())
+        .map(item_link)
+        .collect::<Vec<_>>()
+        .join(", ")
+    }
     _ => plural(planned.items, "item"),
-  }
+  };
+  format!("field {:?} on {targets}", planned.preview.field)
 }
 
-fn made_summary(db: &Db, planned: &Planned) -> String {
+fn made_summary(db: &Db, planned: &Planned, action: &str) -> String {
   let added = planned.preview.added;
   let made_as = match (planned.applying, planned.from.work.as_ref().and_then(|work| work.archetype_id.as_ref())) {
     (true, _) => format!("each using the recipe {}", item_link(planned.from)),
@@ -924,14 +849,15 @@ fn made_summary(db: &Db, planned: &Planned) -> String {
     },
     (false, None) => format!("each like {}", item_link(planned.from)),
   };
-  let mut summary = format!("Added {} to {}, {made_as}.", plural(added, "work item"), made_place(db, planned));
+  let mut summary = format!("{action} {} to {}, {made_as}.", plural(added, "work item"), made_place(db, planned));
   let skipped = planned.preview.skipped;
   if skipped > 0 {
-    summary.push_str(&match planned.preview.column {
-      _ if planned.preview.field.is_some() => format!(" Skipped {} already occupied.", plural(skipped, "field")),
-      Some(_) => format!(" Skipped {} already holding something.", plural(skipped, "cell")),
-      None => format!(" Skipped {} that already had one.", plural(skipped, "item")),
-    });
+    summary.push_str(&format!(" Skipped {} already occupied.", plural(skipped, "field")));
+  }
+  if planned.preview.outside_view {
+    summary.push_str(
+      " This field is outside the visible columns in at least one table. Open ▸N or add the field to the view.",
+    );
   }
   if planned.preview.ineligible > 0 {
     summary.push_str(&format!(
@@ -947,16 +873,19 @@ fn made_summary(db: &Db, planned: &Planned) -> String {
 }
 
 fn made_lines(planned: &Planned, run: bool) -> Vec<String> {
-  let mut line = format!("{} added", plural(planned.preview.added, "work item"));
+  let mut line = format!("{} to add", plural(planned.preview.added, "work item"));
   if !planned.applying {
     line.push_str(", each like this one");
   }
   if planned.preview.skipped > 0 {
-    line.push_str(&format!(", {} skipped", plural(planned.preview.skipped, "place")));
+    line.push_str(&format!(", {} already occupied", plural(planned.preview.skipped, "field")));
   }
-  let mut lines = vec![line];
+  let mut lines = vec![format!("Output field {:?}", planned.preview.field), line];
+  if planned.preview.outside_view {
+    lines.push("Outside visible columns. Open ▸N to see these values.".to_owned());
+  }
   if planned.preview.ineligible > 0 {
-    lines.push(format!("{} cannot hold attachments", plural(planned.preview.ineligible, "item")));
+    lines.push(format!("{} skipped, including links", plural(planned.preview.ineligible, "item")));
   }
   if planned.preview.unwritable > 0 {
     lines.push(format!("{} outside this chat's write access", plural(planned.preview.unwritable, "place")));
@@ -1020,17 +949,19 @@ pub(super) async fn run<'a>(
         let mut db = db.lock().await;
         let planned = match &call {
           Call::Apply { recipe, place, .. } => plan_apply(&db, &grant, recipe, place),
-          Call::Fill { item, .. } => plan_fill(&db, &grant, item),
+          Call::Fill { item, field, .. } => plan_fill(&db, &grant, item, field.as_deref()),
           _ => unreachable!(),
         };
         let (summary, from, to, field) = match planned {
           // Say what was written first. Queueing can fail after the work items exist.
-          Ok(planned) => (made_summary(&db, &planned), planned.from.id.clone(), planned.to, planned.preview.field),
+          Ok(planned) => {
+            (made_summary(&db, &planned, "Added"), planned.from.id.clone(), planned.to, planned.preview.field)
+          }
           Err(message) => return error(message),
         };
         let made = match to {
           Some(to) => make_instances(&mut db, &grant, &from, &to).await,
-          None => fill_like(&mut db, &grant, &from).await,
+          None => fill_like(&mut db, &grant, &from, Some(&field)).await,
         };
         match made {
           Ok(made) => (summary, made, field),
@@ -1050,9 +981,7 @@ pub(super) async fn run<'a>(
       let links = made.ids.iter().take(MAX_PREVIEW_LABELS).map(|id| format!("infumap://{id}")).collect::<Vec<_>>();
       let mut result = json!({ "summary": summary, "added": made.ids.len(), "items": links,
         "skipped": made.skipped, "ineligible": made.ineligible, "unwritable": made.unwritable, "queued": 0 });
-      if let Some(field) = field {
-        result["field"] = Value::String(field);
-      }
+      result["field"] = Value::String(field);
       if made.ids.len() > links.len() {
         result["more"] = json!(made.ids.len() - links.len());
       }

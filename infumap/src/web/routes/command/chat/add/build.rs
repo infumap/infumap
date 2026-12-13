@@ -107,7 +107,7 @@ pub(in crate::web::routes::command) trait Build {
   /// The natural aspect of new pages.
   fn natural_aspect(&self) -> f64;
   fn push_item(&mut self, item: Item);
-  /// Called for each item built from a spec (not for placeholders), before it is pushed.
+  /// Called for each item built from a spec, before it is pushed.
   fn record_created(&mut self, _spec: &Spec, _item: &Item) {}
   fn report_invalid(&mut self, path: &str, message: &str);
   /// Whether to leave a spec out, with everything in it and attached to it.
@@ -293,7 +293,7 @@ pub(in crate::web::routes::command) trait Build {
     }
     let mut ordering: Option<Vec<u8>> = None;
     // Fields travel with their items. A failed download cannot displace another value.
-    for attachment in spec.attachments.iter().flatten() {
+    for attachment in &spec.attachments {
       let next = new_ordering_within(ordering.as_ref(), None);
       ordering = Some(next.clone());
       self.build(

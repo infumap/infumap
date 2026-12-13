@@ -189,7 +189,9 @@ export const TableColumnContextMenu: Component = () => {
   const recipes = () => colNum() == 0 ? [] : attachedRecipes(tableItemShown());
   const applyHere = (recipeId: string, run: boolean) => entry(t => {
     store.overlay.tableColumnContextMenuInfo.set(null);
-    void applyRecipe(store, recipeId, { tableId: tableItemOf(t).id, column: t.colNum }, run);
+    const table = tableItemOf(t);
+    const field = table.tableColumns[t.colNum]?.name;
+    if (t.colNum > 0 && field) { void applyRecipe(store, recipeId, { containerId: table.id, field }, run); }
   })();
   const newRecipe = entry(t => {
     store.overlay.tableColumnContextMenuInfo.set(null);
@@ -283,7 +285,7 @@ export const TableColumnContextMenu: Component = () => {
               <div class={`flex h-[26px] items-center ${menuItemClass()}`}>
                 {/* Only the label applies: the button is inside the row, and its press would reach the row too. */}
                 <span class="mr-auto min-w-0 grow truncate self-stretch flex items-center"
-                      title="Add a work item using this recipe to each empty cell of this column"
+                      title="Fill this field on direct rows, skipping links and occupied values"
                       onClick={() => applyHere(recipe.id, false)}>Apply “{recipeName(recipe)}”</span>
                 <InfuIconButton icon="bi-play-fill" highlighted={false} title="Apply and run"
                   clickHandler={() => applyHere(recipe.id, true)} />

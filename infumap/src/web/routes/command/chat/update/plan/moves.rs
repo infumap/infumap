@@ -28,8 +28,7 @@ use serde_json::{Map, Value, json};
 use super::{Planner, current};
 use crate::ai::search_eligibility::is_in_trash;
 use crate::util::ordering::{compare_orderings, new_ordering, new_ordering_after, new_ordering_within};
-use crate::web::routes::command::chat::add::{Destination, Place, visible_columns};
-use crate::web::routes::command::chat::column::{self, Column};
+use crate::web::routes::command::chat::add::{Destination, Place};
 use crate::web::routes::command::chat::container_fragments::{children_order, is_tabular, item_link};
 use crate::web::routes::command::chat::fields::{ProblemCode, has_pinned_bands};
 use crate::web::routes::command::chat::scope_name;
@@ -55,7 +54,6 @@ pub struct Back {
 pub struct Moved {
   /// What the item is in or attached to now; for a composite merged into another, that composite.
   pub into: Uid,
-  pub column: Option<String>,
   /// How to put the item back. None for a composite merged into another, which no longer exists.
   pub back: Option<Back>,
   pub trashed: bool,
@@ -124,7 +122,6 @@ impl Planner<'_, '_> {
     self.working.insert(old.id.clone(), in_flight);
 
     let mut placed_in_order = false;
-    let mut resolved_column = None;
     let mut field = None;
     let landing = match target {
       Target::Trash => Some(self.to_trash()),
@@ -132,23 +129,12 @@ impl Planner<'_, '_> {
         placed_in_order = *place != Place::End;
         self.container_landing(old, container, place, &action_path)
       }
-      Target::To(Destination::AttachTo { item, index }) => {
-        let (landing, label, name) = self.attach(old, item, *index, None, None, &action_path)?;
-        resolved_column = label;
-        field = name;
-        Some(landing)
-      }
-      Target::To(Destination::AttachmentField { item, field: name, index }) => {
-        let (landing, label, name) = self.attach(old, item, *index, None, Some(name), &action_path)?;
-        resolved_column = label;
-        field = name;
-        Some(landing)
-      }
-      Target::To(Destination::TableCell { item, column }) => {
-        let (landing, label, name) = self.attach(old, item, None, Some(column), None, &action_path)?;
-        resolved_column = label;
-        field = name;
-        Some(landing)
+      Target::To(Destination::AttachTo { item, field: requested, before }) => {
+        field = match requested {
+          Some(name) => (!name.is_empty()).then(|| name.clone()),
+          None => old.field.clone(),
+        };
+        self.attach(old, item, field.as_deref(), before.as_ref(), &action_path)
       }
       Target::To(Destination::Below { item }) => match self.below(old, item, &action_path)? {
         Below::Landing(landing) => Some(landing),
@@ -157,7 +143,7 @@ impl Planner<'_, '_> {
             "{path}: the composite's items joined the composite below the item, and it was deleted, so this change has \
              no undo."
           ));
-          let moved = Moved { into, column: None, back: None, trashed: false, placed_in_order: false, merged: true };
+          let moved = Moved { into, back: None, trashed: false, placed_in_order: false, merged: true };
           return Some((old.clone(), moved));
         }
       },
@@ -203,17 +189,7 @@ impl Planner<'_, '_> {
       back = self.dissolve(&old_parent, old, back, path);
     }
     let trashed = matches!(target, Target::Trash);
-    Some((
-      item,
-      Moved {
-        into: landing.parent,
-        column: resolved_column,
-        back: Some(back),
-        trashed,
-        placed_in_order,
-        merged: false,
-      },
-    ))
+    Some((item, Moved { into: landing.parent, back: Some(back), trashed, placed_in_order, merged: false }))
   }
 
   /// Where an item is, as a change that puts it back there once it has moved.
@@ -224,12 +200,14 @@ impl Planner<'_, '_> {
     }
     if item.relationship_to_parent == RelationshipToParent::Attachment {
       let siblings = self.children(&parent.id, true);
-      let slot = siblings.iter().position(|slot| slot.id == item.id).unwrap_or(0);
-      let mut to = json!({ "attachTo": link(&parent.id) });
-      // Undo records the physical ordering, even for unnamed values. An
-      // explicit clear keeps this index from being read as a destination column.
-      to["field"] = Value::from(item.field.as_deref().unwrap_or(""));
-      to["index"] = Value::from(slot);
+      // Restore the strip order by a sibling's identity. A numbered position
+      // could silently refer to a different attachment after another edit.
+      let mut to = json!({ "attachTo": link(&parent.id), "field": item.field.as_deref().unwrap_or("") });
+      if let Some(next) =
+        siblings.iter().skip_while(|s| s.id != item.id).skip(1).find(|s| self.grant.access().can_read(self.db, s))
+      {
+        to["before"] = Value::String(link(&next.id));
+      }
       return Back { action: ("moveTo", to), set };
     }
     let mut to = json!({ "into": link(&parent.id) });
@@ -529,11 +507,10 @@ impl Planner<'_, '_> {
     &mut self,
     old: &Item,
     item_id: &Uid,
-    index: Option<usize>,
-    column: Option<&Column>,
-    explicit: Option<&str>,
+    field: Option<&str>,
+    before: Option<&Uid>,
     path: &str,
-  ) -> Option<(Landing, Option<String>, Option<String>)> {
+  ) -> Option<Landing> {
     let attach_path = format!("{path}.attachTo");
     let given = self.current(item_id).cloned();
     let item = self.destination(item_id, &attach_path)?;
@@ -548,127 +525,39 @@ impl Planner<'_, '_> {
       self.invalid(&attach_path, "An item can't be attached to itself or to anything in it.");
       return None;
     }
-    // The requesting view supplies the column name, even for a linked row.
-    let table = [given.as_ref(), Some(&item)].into_iter().flatten().find_map(|row| {
-      (row.relationship_to_parent == RelationshipToParent::Child)
-        .then(|| row.parent_id.as_ref().and_then(|id| self.current(id)).cloned())
-        .flatten()
-        .filter(is_tabular)
-    });
-    let slots = self.children(&item.id, true);
-    let index_path = format!("{path}.{}", if column.is_some() { "column" } else { "index" });
-    let readable_table = table.as_ref().filter(|t| self.grant.access().can_read_contents(self.db, t));
-    let index = if let Some(column) = column {
-      match column.attachment_slot(readable_table) {
-        Ok(slot) => Some(slot),
-        Err(message) => {
-          self.invalid(&index_path, message);
-          return None;
-        }
+    let attachments = self.children(&item.id, true);
+    if let Some(name) = field {
+      if attachments.iter().any(|value| value.field.as_ref().is_some_and(|f| f.eq_ignore_ascii_case(name))) {
+        self.problem(ProblemCode::OccupiedCell, &attach_path, format!("Field {name:?} already has a value."));
+        return None;
       }
+      let table = [given.as_ref(), Some(&item)]
+        .into_iter()
+        .flatten()
+        .filter(|row| row.relationship_to_parent == RelationshipToParent::Child)
+        .filter_map(|row| row.parent_id.as_ref().and_then(|id| self.current(id)))
+        .find(|parent| is_tabular(parent) && self.grant.access().can_read_contents(self.db, parent));
+      if table.is_some_and(|table| !table.shows_field(name)) {
+        self.warnings.push(format!("{path}: field {name:?} is outside the visible columns. See ▸N on this row."));
+      }
+    }
+    let ordering = if let Some(before) = before {
+      let Some(index) = attachments.iter().position(|s| &s.id == before && self.grant.access().can_read(self.db, s))
+      else {
+        self.invalid(&format!("{path}.before"), "Choose a readable attachment on the destination holder.");
+        return None;
+      };
+      new_ordering_within(index.checked_sub(1).map(|i| &attachments[i].ordering), Some(&attachments[index].ordering))
     } else {
-      index
+      new_ordering_within(attachments.last().map(|value| &value.ordering), None)
     };
-
-    let land = |ordering: Vec<u8>| Landing {
+    Some(Landing {
       parent: item.id.clone(),
       relationship: RelationshipToParent::Attachment,
       ordering,
       position: Position::Zero,
       pinned: Some(None),
-    };
-    let after_last = |slots: &[Item]| new_ordering_within(slots.last().map(|slot| &slot.ordering), None);
-    if table.is_some() && readable_table.is_none() && explicit.is_none() {
-      self.problem(ProblemCode::OutsideScope, path, "This chat cannot read the destination table.");
-      return None;
-    }
-    let mut field = old.field.clone();
-    if let Some(name) = explicit {
-      field = (!name.is_empty()).then(|| name.to_owned());
-    }
-    if explicit.is_some() || (table.is_none() && field.is_some()) {
-      if let Some(name) = field.as_deref()
-        && slots.iter().any(|s| s.field.as_ref().is_some_and(|f| f.eq_ignore_ascii_case(name)))
-      {
-        self.problem(ProblemCode::OccupiedCell, &attach_path, "This field already has a value.");
-        return None;
-      }
-      let position = index.unwrap_or(slots.len());
-      if position > slots.len() {
-        self.invalid(&index_path, "This attachment index is out of range.");
-        return None;
-      }
-      let ordering = new_ordering_within(
-        position.checked_sub(1).map(|i| &slots[i].ordering),
-        slots.get(position).map(|s| &s.ordering),
-      );
-      return Some((land(ordering), field.as_ref().map(|name| format!("field {name:?}")), field));
-    }
-    let label = readable_table.zip(index).map(|(table, slot)| column::destination(table, slot + 1));
-    let ordering = match (&table, index) {
-      (Some(table), None) => {
-        self.invalid(
-          &index_path,
-          format!(
-            "{} is a row of {}. Give \"column\" with the heading or number from a table read.",
-            item_link(&item),
-            item_link(table)
-          ),
-        );
-        return None;
-      }
-      (Some(table), Some(slot)) => {
-        if slot >= visible_columns(table).saturating_sub(1) {
-          self.warnings.push(format!(
-            "{path}: {} shows {} columns, so column {} is hidden.",
-            item_link(table),
-            visible_columns(table),
-            slot + 1
-          ));
-        }
-        let Some(column) = table.table_columns.as_ref().and_then(|columns| columns.get(slot + 1)) else {
-          self.invalid(&index_path, "Choose an existing attachment column.");
-          return None;
-        };
-        if slots.iter().any(|s| s.field.as_ref().is_some_and(|f| f.eq_ignore_ascii_case(&column.name))) {
-          self.problem(
-            ProblemCode::OccupiedCell,
-            &index_path,
-            format!(
-              "{} already has a value in {}. Only an empty cell can be filled.",
-              item_link(&item),
-              label.unwrap_or_else(|| format!("column {}", slot + 1))
-            ),
-          );
-          return None;
-        }
-        field = Some(column.name.clone());
-        after_last(&slots)
-      }
-      (None, None) => after_last(&slots),
-      (None, Some(slot)) if slot > slots.len() => {
-        self.invalid(
-          &index_path,
-          format!(
-            "{} has {} attachments, so \"index\" can be at most {}. Outside a table row, attachments leave no gaps.",
-            item_link(&item),
-            slots.len(),
-            slots.len()
-          ),
-        );
-        return None;
-      }
-      (None, Some(slot)) if slot == slots.len() => after_last(&slots),
-      (None, Some(slot)) if slots[slot].item_type == ItemType::Placeholder => {
-        self.delete(&slots[slot].id);
-        slots[slot].ordering.clone()
-      }
-      // An occupied slot: the item goes in before it, moving the later attachments along, as a drop does.
-      (None, Some(slot)) => {
-        new_ordering_within(slot.checked_sub(1).map(|index| &slots[index].ordering), Some(&slots[slot].ordering))
-      }
-    };
-    Some((land(ordering), label, field))
+    })
   }
 
   /// Directly below an item, in one composite: the item's, or a new one in the item's place (mouseUpHandler_moving_

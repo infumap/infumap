@@ -27,7 +27,7 @@ use infusdk::item::{ArrangeAlgorithm, Item, ItemType, RelationshipToParent, is_c
 use infusdk::util::uid::Uid;
 
 use super::super::chat::{
-  Access, item_full_text, item_label, item_link, mapped_row, readable_children_in_display_order,
+  Access, is_tabular, item_full_text, item_label, item_link, mapped_row, readable_children_in_display_order,
 };
 use crate::storage::db::Db;
 use crate::storage::object;
@@ -46,8 +46,6 @@ pub struct InputItem {
   /// For a table cell or other attachment read as part of a container: the item it is attached to, so the request
   /// says which row a cell belongs to.
   pub attached_to: Option<Uid>,
-  /// For a table cell: its column's name.
-  pub column: Option<String>,
   pub field: Option<FieldRead>,
 }
 
@@ -79,7 +77,7 @@ pub struct ResolvedReference {
 }
 
 fn item(id: &Uid) -> InputItem {
-  InputItem { id: id.clone(), attached_to: None, column: None, field: None }
+  InputItem { id: id.clone(), attached_to: None, field: None }
 }
 
 /// The readable container `id` names.
@@ -93,22 +91,12 @@ fn container<'a>(db: &'a Db, access: &Access, id: &Uid) -> Result<&'a Item, Stri
   Ok(container)
 }
 
-fn column_name(container: &Item, column: usize) -> Option<String> {
-  container
-    .table_columns
-    .as_ref()
-    .and_then(|columns| columns.get(column))
-    .map(|column| column.name.trim().to_owned())
-    .filter(|name| !name.is_empty())
-}
-
 /// An add may supply a table, its rows and their cells together, in any column order. Look up the
 /// proposed siblings as well as stored cells without writing anything during preview or validation.
 #[derive(Default)]
 struct Placement<'a> {
   added: HashMap<&'a Uid, &'a Item>,
   attachments: HashMap<&'a Uid, Vec<&'a Item>>,
-  replaced: HashSet<&'a Uid>,
 }
 
 impl Placement<'_> {
@@ -139,7 +127,6 @@ impl Placement<'_> {
     let existing = if planned { Vec::new() } else { db.item.get_attachments(&holder.id).map_err(|_| ACCESS_DENIED)? };
     let value = existing
       .into_iter()
-      .filter(|a| !self.replaced.contains(&a.id))
       .chain(self.attachments.get(&holder.id).into_iter().flatten().copied())
       .find(|a| a.field.as_ref().is_some_and(|f| f.eq_ignore_ascii_case(name)));
     let Some(value) = value else {
@@ -147,7 +134,7 @@ impl Placement<'_> {
         return Err(format!("Missing field “{name}” on {}.", field.title));
       }
       field.omitted = Some("missing field");
-      return Ok(InputItem { id: row_id.clone(), attached_to: Some(row_id.clone()), column: None, field: Some(field) });
+      return Ok(InputItem { id: row_id.clone(), attached_to: Some(row_id.clone()), field: Some(field) });
     };
     if let Some(stored) = &value.field {
       field.name.clone_from(stored);
@@ -180,7 +167,7 @@ impl Placement<'_> {
         });
       }
     }
-    Ok(InputItem { id: value.id.clone(), attached_to: Some(row_id.clone()), column: None, field: Some(field) })
+    Ok(InputItem { id: value.id.clone(), attached_to: Some(row_id.clone()), field: Some(field) })
   }
 }
 
@@ -316,7 +303,7 @@ fn readable_content<'a>(db: &'a Db, access: &Access, item: &'a Item) -> Result<&
   access.content(db, item).ok_or_else(|| ACCESS_DENIED.to_owned())
 }
 
-// The normal listing filters inaccessible rows. A column total or summary must fail instead
+// The normal listing filters inaccessible rows. An aggregate input must fail instead
 // of silently using a subset. Sort with the chat's access so private sort keys stay private.
 fn input_rows<'a>(db: &'a Db, access: &Access, container: &Item) -> Result<Vec<&'a Item>, String> {
   if access.restricted() {
@@ -365,22 +352,22 @@ fn expand(
       let mut items = Vec::new();
       for child in input_rows(db, access, container)? {
         items.push(item(&child.id));
-        let mut add = |cell: &Item, column| {
+        let mut add = |cell: &Item| {
           if cell.item_type != ItemType::Placeholder && selected(cell) {
-            items.push(InputItem { id: cell.id.clone(), attached_to: Some(child.id.clone()), column, field: None });
+            items.push(InputItem { id: cell.id.clone(), attached_to: Some(child.id.clone()), field: None });
           }
         };
-        if super::fill::is_tabular(container) {
+        if is_tabular(container) {
           let Some(holder) = access.content(db, child) else { continue };
           let mapping = mapped_row(db, container, child, holder).map_err(|e| e.message().to_owned())?;
-          for (column, id) in mapping.ordered_attachments() {
-            add(db.item.get(id).map_err(|_| ACCESS_DENIED)?, column.and_then(|index| column_name(container, index)));
+          for (_, id) in mapping.ordered_attachments() {
+            add(db.item.get(id).map_err(|_| ACCESS_DENIED)?);
           }
         } else {
           let mut attachments = db.item.get_attachments(&child.id).unwrap_or_default();
           attachments.sort_by(|a, b| a.ordering.cmp(&b.ordering).then_with(|| a.id.cmp(&b.id)));
           for cell in attachments {
-            add(cell, None);
+            add(cell);
           }
         }
       }
@@ -392,8 +379,7 @@ fn expand(
   }
 }
 
-/// Each reference resolved to the items it names. A work item never reads itself, which a column or a container it is
-/// in would otherwise include. Ordinary references share a single read. Field references
+/// Each reference resolved to the items it names. A work item omits itself from a container read. Ordinary references share a single read. Field references
 /// preserve each source so their required inputs and coverage can be checked independently.
 pub fn resolve_references(
   db: &Db,
@@ -489,13 +475,11 @@ pub(in crate::web::routes::command) fn validate_placements(
   db: &Db,
   access: &Access,
   items: &[Item],
-  replaced: &[Uid],
 ) -> Result<(), String> {
   if !items.iter().any(|item| item.item_type == ItemType::Work) {
     return Ok(());
   }
   let mut placement = Placement::default();
-  placement.replaced.extend(replaced);
   for item in items {
     placement.added.insert(&item.id, item);
     if item.relationship_to_parent == RelationshipToParent::Attachment
@@ -594,12 +578,9 @@ pub(super) async fn input_text_with_access(
           .and_then(|row| access.content(&db, row))
           .map(item_link)
       };
-      match (&input.column, input.attached_to.as_ref().and_then(label)) {
-        (Some(column), Some(row)) => format!(" (column {} of {})", serde_json::Value::from(column.as_str()), row),
-        (None, Some(row)) => format!(" (attached to {})", row),
-        (Some(column), None) => format!(" (column {})", serde_json::Value::from(column.as_str())),
-        (None, None) => String::new(),
-      }
+      // item_full_text already labels the field on the placement, including
+      // values outside the visible columns. Supply just the holder here.
+      input.attached_to.as_ref().and_then(label).map(|row| format!(" (attached to {row})")).unwrap_or_default()
     };
     match item_full_text(db, object_store.clone(), access, &input.id).await {
       Ok(text) => {

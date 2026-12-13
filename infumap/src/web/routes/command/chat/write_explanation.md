@@ -18,7 +18,7 @@ Each item lives in one place. Adding a link leaves the original there.
 - work item: an instruction a model runs on the items it names, outside this chat, giving one answer shown in its place. See Work items below.
 - text item: a file of Markdown or plain text. Where it sits, it shows as a small box with its title; the user opens it to read its text. Use one for a long piece of writing read as a whole, or wanted as a file: a draft, a report, a transcript. Its text is fixed once it is made, so for text the user will rework, or that belongs among other items, use notes, on a document page if it is linear.
 
-Attachments appear along the holder's top edge or in table columns. Notes, pages, tables, files, images and text items can hold them. Composites, ratings, links, dividers and work items can't.
+Attachments appear along the holder's top edge or within its table row. Notes, pages, tables, files, images and text items can hold them. Composites, ratings, links, dividers and work items can't.
 
 To add a named attachment to an existing item, put "field" in "at" beside "attachTo". To create the holder and its values together, put "field" on each named item inside "attachments". Copy the field name from the read. The "fields":true read option lists editable properties. It is separate from the "field" name of an attachment. Names ignore surrounding spaces and ASCII case. Each holder can have only one attachment per field. Omit "field" for an unnamed attachment.
 
@@ -29,7 +29,7 @@ Every item has "type". The other fields, with ? for optional:
 - note: "text"; "style"?: "paragraph" (the default), "heading1" to "heading4", "bullet", "numbered" or "code"; "indent"?: 0 to 3, nesting a bullet or numbered note; "url"?: an https:// address the whole note links to.
 - page: "title"; "layout": one of the layouts below; "items"?; "sort"?; and "columns" for the table layout, as for a table.
 - composite: "items"; "title"?, shown in a bar above its items when "showTitle" is true.
-- table: "title"; "columns": [{"name": …, "align"?: "left", "center" or "right", "w"?: width in blocks}]; "items"?: its rows; "h"?: its height in blocks on a spatial page; "sort"?.
+- table: "title" and "columns" such as ["Company","Country","Summary","Rating"]. To set width in blocks or alignment, replace a string with an object like {"name":"Rating","align":"center","w":3}. Optional "items" gives the rows, "h" the height on a spatial page and "sort" the row order.
 - rating: "value": 0 to 5; "display"?: "stars" (the default), "number", "horizontal_bar" or "vertical_bar".
 - link: "target": an infumap:// link.
 - divider: nothing more.
@@ -64,11 +64,11 @@ Prefer the layouts the user already uses around the destination. Use document fo
 
 ### Tables
 
-A read might show these columns.
+The Companies table reads as follows.
 
-    Columns: 0 "Report" (row item) | 1 "Summary" | 2 "Website"
+    Columns: 0 "Company" (row item) | 1 "Country" | 2 "Summary" | 3 "Rating"
 
-- To add a row, add one child to the table. Give that item the row's attachments. For an empty first column use a note with empty text.
-- To fill Summary on an existing report, use {"attachTo":"infumap://<report>","field":"Summary"}. This works on a spatial page too. A blank note, a work item without an answer and a detached answer all occupy their fields. Read with "blockLinks":true to get the value's link.
-- To address a column of this view, use "column":"Summary" or "column":1. Use this for sorting. If a field matches the row heading, the name selects the field. Use 0 for the row itself. A quoted number is a heading. Column 0 can be read or sorted. Only columns after 0 can be filled.
-- The first column names the row heading. Each later "name" is a unique, nonempty attachment field name. Use "field" on the attachment itself. Omit missing values. Attachment order does not affect the columns.
+- Each child is a row. The first heading labels the row item. A note with empty text gives an empty row title.
+- Every later heading is a nonempty field name, unique even among hidden columns. Attachment order is independent of column order. Unnamed attachments sit beside the row item. Named values without a visible column appear under ▸N.
+- To fill Summary on Toyota, use {"attachTo":"infumap://<toyota>","field":"Summary"}. This also works on a spatial page. A blank note, unanswered work or detached answer occupies its field.
+- Use "column" only in a sort, such as {"sort":{"column":"Rating","descending":true}}. A number selects a column in this view. A quoted number is a name. If the row heading matches a field, the name selects the field. Use 0 for the row itself.

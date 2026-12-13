@@ -79,7 +79,7 @@ export const AddItem: Component<ContextMenuProps> = (props: ContextMenuProps) =>
     <div class={`w-[160px] ${MENU_SURFACE_CLASS}`}>
       <Show when={canFill()}>
         <div class={`flex items-center ${menuItemClass()}`}
-             title="Add a copy of this work item to each empty cell of its column, or each item beside it without one"
+             title="Copy this work to peers missing the output field. Skip links and keep existing values."
              onClick={fill}>
           <div class="inline-block text-center w-[18px] mr-[6px]"><i class="fa fa-clone" /></div>
           <span class="flex-1">Fill like this one</span>

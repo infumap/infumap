@@ -72,6 +72,9 @@ impl Inventory<'_> {
       {
         self.call(&at, &serde_json::json!({"version": VERSION, "inputs":[object]}));
       }
+      if object["command"] == "fill-work-item" {
+        self.flag(format!("{at}.command"), "Choose an output field and use Fill like this one.");
+      }
       if matches!(
         object["command"].as_str(),
         Some("add-item" | "update-item" | "apply-recipe" | "fill-like" | "run-work-items" | "remap-column-inputs")
@@ -84,7 +87,12 @@ impl Inventory<'_> {
       }
       if let Some(changes) = object["changed"].as_array() {
         for (index, change) in changes.iter().enumerate() {
-          if change.get("undo").is_some() && object["version"] != VERSION {
+          if let Some(undo) = change.get("undo")
+            && object["version"] == VERSION
+          {
+            self
+              .call(&format!("{at}.changed[{index}].undo"), &serde_json::json!({"version": VERSION, "changes":[undo]}));
+          } else if change.get("undo").is_some() {
             self.flag(
               format!("{at}.changed[{index}].undo"),
               "Read the current items and rebuild this undo as a version 2 change.",

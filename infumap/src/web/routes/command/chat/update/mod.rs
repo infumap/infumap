@@ -82,12 +82,9 @@ pub(super) fn tool_spec() -> OpenAiToolSpec {
               "type": "object",
               "properties": {
                 "item": { "type": "string", "description": "The item's infumap:// link." },
-                "set": { "type": "object", "description": "Fields to change, with their new values." },
+                "set": { "type": "object", "description": "Fields to change. For columns, list the visible view in order starting with {from:0}. Keep a column with from, add or select a field with name. Values stay on their holders." },
                 "clear": { "type": "array", "items": { "type": "string" }, "description": "Optional fields to remove." },
-                "moveTo": {
-                  "type": "object",
-                  "description": "Where to move the item, as infumap_add's \"at\": into, attachTo (with field for a named attachment or column for a table row) or below."
-                },
+                "moveTo": super::fields::destination_schema(true),
                 "trash": { "type": "boolean", "description": "true to move the item to the trash." },
                 "convertTo": {
                   "type": "string",
@@ -174,8 +171,8 @@ pub(super) fn preview(
         } else if old.ordering != item.ordering {
           lines.push(format!("moved to another place in {}", place(item.parent_id.as_ref())));
         }
-        if let Some(column) = &changed.column {
-          lines.push(format!("Destination: {column}"));
+        if let Some(field) = &changed.field {
+          lines.push(format!("Output field {field:?}"));
         }
         let (was, now) = (fields(old), fields(item));
         let names = was.keys().chain(now.keys().filter(|name| !was.contains_key(*name))).collect::<Vec<_>>();

@@ -26,7 +26,6 @@ use infusdk::util::uid::{Uid, new_uid};
 use serde_json::Value;
 use time::Date;
 
-use super::super::column::{Column, MAX_ATTACHMENT_INDEX};
 pub use super::super::fields::{ColumnSpec, NoteStyle, Problem, ProblemCode, Sort};
 use super::super::fields::{
   Fields, LAYOUTS, MAX_INDENT, MAX_SIZE_BL, NOTE_INDENT_SHIFT, RATING_DISPLAYS, Report, STYLES, Setting, SettingValue,
@@ -71,7 +70,7 @@ impl AddCall {
           | SpecKind::Composite { items, .. } => collect(items, specs, include_failed),
           _ => {}
         }
-        collect(spec.attachments.iter().flatten(), specs, include_failed);
+        collect(spec.attachments.iter(), specs, include_failed);
       }
     }
     let mut specs = Vec::new();
@@ -107,7 +106,7 @@ impl AddCall {
           | SpecKind::Composite { items, .. } => collect(items.iter_mut(), texts, files),
           _ => {}
         }
-        collect(spec.attachments.iter_mut().flatten(), texts, files);
+        collect(spec.attachments.iter_mut(), texts, files);
       }
     }
     let mut texts = Vec::new();
@@ -129,7 +128,7 @@ impl AddCall {
           | SpecKind::Composite { items, .. } => give(items.iter_mut(), model),
           _ => {}
         }
-        give(spec.attachments.iter_mut().flatten(), model);
+        give(spec.attachments.iter_mut(), model);
       }
     }
     give(self.additions.iter_mut().flat_map(|addition| addition.items.iter_mut()), model);
@@ -160,16 +159,8 @@ pub enum Destination {
   },
   AttachTo {
     item: Uid,
-    index: Option<usize>,
-  },
-  AttachmentField {
-    item: Uid,
-    field: String,
-    index: Option<usize>,
-  },
-  TableCell {
-    item: Uid,
-    column: Column,
+    field: Option<String>,
+    before: Option<Uid>,
   },
   /// Directly below an item, in one composite: the item's, or a new one in the item's place, as dropping onto an
   /// item's lower edge composes in the UI.
@@ -202,7 +193,7 @@ pub struct Spec {
   pub date: Option<Date>,
   pub end_date: Option<Date>,
   /// In attachment order. Missing fields contribute no item.
-  pub attachments: Vec<Option<Spec>>,
+  pub attachments: Vec<Spec>,
   /// The item toolbar's options, as `fields::SETTINGS` has them.
   pub settings: Vec<(&'static Setting, SettingValue)>,
   /// The pinned band of a list page the item goes in, when given: Some(None) is "none".
@@ -344,8 +335,7 @@ pub fn parse_call(arguments: &Value) -> Result<AddCall, Vec<Problem>> {
   }
 }
 
-/// The chat can name a column before the table is available. Resolve it under the same lock as
-/// the rest of the plan.
+/// Resolve links under the same lock as the rest of the plan.
 #[derive(Clone, Debug, PartialEq)]
 pub enum InputSpec {
   Attached,
@@ -379,20 +369,15 @@ pub fn destination(value: &Value, path: &str, reader: &mut dyn Report) -> Option
   let position = fields.choice("position", &[("start", Place::Start), ("end", Place::End)], false, reader);
   let after = fields.link("after", false, reader);
   let before = fields.link("before", false, reader);
-  let index = fields.integer("index", false, reader);
   let field = fields.string("field", false, reader);
-  let column = fields.value("column");
-  if field.is_some() && (!fields.has("attachTo") || column.is_some()) {
-    reader.problem(&fields.path("field"), "Use field with attachTo. A column already selects the field.");
-  }
-  if column.is_some() && !fields.has("attachTo") {
-    reader.problem(&fields.path("column"), "Use \"column\" with \"attachTo\" and a table row.");
+  if fields.has("field") && !fields.has("attachTo") {
+    reader.problem(&fields.path("field"), "Use field with attachTo.");
   }
   fields.finish(reader);
   let given = |name: &str| fields.has(name);
   match (given("into"), given("attachTo"), given("below")) {
     (false, false, true) => {
-      for name in ["position", "after", "before", "index"].into_iter().filter(|name| given(name)) {
+      for name in ["position", "after", "before"].into_iter().filter(|name| given(name)) {
         reader.problem(
           &fields.path(name),
           format!("\"{name}\" doesn't go with \"below\", which puts items directly below the item it names."),
@@ -417,12 +402,6 @@ pub fn destination(value: &Value, path: &str, reader: &mut dyn Report) -> Option
       None
     }
     (true, ..) => {
-      if given("index") {
-        reader.problem(
-          &fields.path("index"),
-          "\"index\" goes with \"attachTo\". With \"into\", use \"position\", \"after\" or \"before\".",
-        );
-      }
       let places = ["position", "after", "before"].into_iter().filter(|name| given(name)).count();
       if places > 1 {
         reader.problem(path, "Give at most one of \"position\", \"after\" and \"before\".");
@@ -437,36 +416,10 @@ pub fn destination(value: &Value, path: &str, reader: &mut dyn Report) -> Option
       Some(Destination::Into { container: into?, place: place? })
     }
     _ => {
-      for name in ["position", "after", "before"].into_iter().filter(|name| given(name)) {
-        reader.problem(
-          &fields.path(name),
-          format!("\"{name}\" goes with \"into\". With \"attachTo\", \"index\" picks the attachment slot."),
-        );
+      for name in ["position", "after"].into_iter().filter(|name| given(name)) {
+        reader.problem(&fields.path(name), format!("Use \"{name}\" with \"into\"."));
       }
-      if let Some(value) = column {
-        if given("index") {
-          reader.problem(path, "Give either a table \"column\" or an attachment \"index\", never both.");
-          return None;
-        }
-        return match Column::parse(value) {
-          Ok(column) => Some(Destination::TableCell { item: attach_to?, column }),
-          Err(message) => {
-            reader.problem(&fields.path("column"), message);
-            None
-          }
-        };
-      }
-      let index = match index {
-        Some(index) if !(0..=MAX_ATTACHMENT_INDEX as i64).contains(&index) => {
-          reader.problem(&fields.path("index"), "\"index\" counts attachment slots from 0.");
-          None
-        }
-        index => Some(index.map(|index| index as usize)),
-      };
-      if let Some(field) = field {
-        return Some(Destination::AttachmentField { item: attach_to?, field: field.trim().to_owned(), index: index? });
-      }
-      Some(Destination::AttachTo { item: attach_to?, index: index? })
+      Some(Destination::AttachTo { item: attach_to?, field: field.map(|name| name.trim().to_owned()), before })
     }
   }
 }
@@ -498,9 +451,7 @@ impl Parent {
   /// Why x, y, w and h don't apply here.
   fn no_position(self) -> &'static str {
     match self {
-      Parent::Attachment => {
-        "Attachments use a field name or a slot on their holder. Omit position and size coordinates."
-      }
+      Parent::Attachment => "Attachments belong to their holder. Omit position and size coordinates.",
       Parent::Composite => "An item in a composite has no position: the composite stacks its items in order.",
       Parent::TableRows => "A table row has no position: rows show in the table's order.",
       Parent::Calendar => "A calendar page places items by \"date\", not by position.",
@@ -643,7 +594,15 @@ impl Reader {
       }
     };
     let parent = match at {
-      Some(Destination::AttachTo { .. } | Destination::TableCell { .. } | Destination::AttachmentField { .. }) => {
+      Some(Destination::AttachTo { ref field, ref before, .. }) => {
+        if before.is_some() {
+          self.problem(&fields.path("at.before"), "Only a move can restore attachment order. New attachments append.");
+        }
+        if let Some(field) = field
+          && (field.is_empty() || items.is_some_and(|values| values.len() != 1))
+        {
+          self.problem(&fields.path("at.field"), "Give one item and a nonempty field name.");
+        }
         Parent::Attachment
       }
       // Below an item is in a composite, whether the item is in one already or one is made.
@@ -654,8 +613,16 @@ impl Reader {
     if items.is_empty() {
       self.problem(&fields.path("items"), "\"items\" is empty; give the items to add.");
     }
-    let items = self.specs(items, &fields.path("items"), parent, 1);
-    Some(Addition { path: path.to_owned(), at: at?, items })
+    let mut items = self.specs(items, &fields.path("items"), parent, 1);
+    // Build existing-holder and nested values through the same path, including
+    // downloaded items and work that needs to validate its own output field.
+    let at = at?;
+    if let Destination::AttachTo { field: Some(name), .. } = &at
+      && let [value] = items.as_mut_slice()
+    {
+      value.field = Some(name.clone());
+    }
+    Some(Addition { path: path.to_owned(), at, items })
   }
 
   fn specs(&mut self, values: &[Value], path: &str, parent: Parent, depth: usize) -> Vec<Spec> {
@@ -796,7 +763,7 @@ impl Reader {
     }
   }
 
-  fn attachments(&mut self, values: &[Value], path: &str, depth: usize) -> Vec<Option<Spec>> {
+  fn attachments(&mut self, values: &[Value], path: &str, depth: usize) -> Vec<Spec> {
     let mut attachments = Vec::new();
     let mut names = std::collections::HashSet::new();
     for (index, value) in values.iter().enumerate() {
@@ -812,7 +779,7 @@ impl Reader {
             format!("This item already has a {name:?} attachment. Choose another field name."),
           );
         }
-        attachments.push(Some(spec));
+        attachments.push(spec);
       }
     }
     attachments
@@ -1063,7 +1030,6 @@ impl Reader {
       for kind in kinds {
         fields.value(kind);
       }
-      fields.value("index");
       return None;
     }
     let input = match given[0] {
@@ -1120,7 +1086,10 @@ impl Reader {
     let columns = match fields.value("columns") {
       Some(_) => columns(fields, true, self),
       None => {
-        self.problem(&fields.path("columns"), "A table needs \"columns\": [{\"name\": …}, …], its first column first.");
+        self.problem(
+          &fields.path("columns"),
+          "A table needs headings, for example \"columns\":[\"Company\",\"Country\",\"Summary\",\"Rating\"].",
+        );
         None
       }
     };

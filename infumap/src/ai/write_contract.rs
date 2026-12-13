@@ -28,9 +28,28 @@ pub fn obsolete(arguments: &Value) -> Option<(String, &'static str)> {
 
 fn check(value: &Value, path: &str) -> Option<(String, &'static str)> {
   let map = value.as_object()?;
+  if map.get("action").and_then(Value::as_str) == Some("apply") {
+    let retired = ["column", "table", "rows"].into_iter().find(|key| map.contains_key(*key));
+    if retired.is_some() || map.get("field").and_then(Value::as_str).is_none_or(|s| s.trim().is_empty()) {
+      return Some((
+        retired.unwrap_or("field").into(),
+        r#"Choose an output field and either a container or specific items. Use {"version":2,"action":"apply","recipe":"infumap://<recipe>","container":"infumap://<companies>","field":"Summary"}."#,
+      ));
+    }
+  }
   for (key, value) in map {
     let prefix = if path.is_empty() { key.clone() } else { format!("{path}.{key}") };
     match key.as_str() {
+      "at" | "moveTo" => {
+        for key in ["column", "index"] {
+          if value.get(key).is_some() {
+            return Some((
+              format!("{prefix}.{key}"),
+              r#"Choose the field by name, for example {"attachTo":"infumap://<row>","field":"Rating"}. Omit field for a new unnamed attachment."#,
+            ));
+          }
+        }
+      }
       "set" | "undo" => {
         if let Some(issue) = check(value, &prefix) {
           return Some(issue);

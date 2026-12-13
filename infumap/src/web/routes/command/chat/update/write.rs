@@ -16,7 +16,7 @@
 
 //! An `infumap_update` call planned and written under one database lock, each item as the update-item command writes
 //! it, so open views get the same container sync deltas and search the same indexing. The items a move makes and
-//! deletes, placeholders and composites, are written as the add-item and delete-item commands write them.
+//! deletes, including composites, are written as the add-item and delete-item commands write them.
 
 use std::collections::{HashMap, HashSet};
 
@@ -49,7 +49,7 @@ pub struct Done {
   pub plan: UpdatePlan,
   user_id: Uid,
   follow_ups: Vec<UpdateFollowUp>,
-  /// Items whose attachments changed through placeholders, and composites made, whose titles are to be indexed.
+  /// New items and attachment holders whose titles are to be indexed.
   indexed: Vec<Uid>,
 }
 
@@ -96,8 +96,7 @@ pub(in crate::web::routes::command::chat) async fn write_plan(
     &grant.user_id.to_owned(),
     plan.created.iter().chain(&plan.deleted).chain(plan.items.iter().flat_map(|(a, b)| [a, b])),
   );
-  // Made first, so items moved into a new composite or onto a new placeholder's slot find it; deleted last, once
-  // what they held has moved out.
+  // Create new composites before moving members into them. Delete old ones last.
   for item in &plan.created {
     db.item.add(item.clone()).await?;
   }
@@ -106,8 +105,7 @@ pub(in crate::web::routes::command::chat) async fn write_plan(
   for (old, item) in &plan.items {
     follow_ups.push(write_item_update(db, old, item, &mut deltas).await?);
   }
-  // What the delete-item command removes with an item: placeholders and composites have none of it, but a heading
-  // note a conversion made a page's title may.
+  // Converting a composite can consume a heading note. Remove its associated data too.
   let data_dir = db.item.data_dir().to_owned();
   for item in &plan.deleted {
     db.item.remove(&item.id).await?;
@@ -159,7 +157,7 @@ pub(in crate::web::routes::command::chat) async fn write_plan(
     }
   }
   // An item's attachments are part of what search matches for it. The update follow-ups index the parent an
-  // attachment left; this indexes the one it joined, and those whose placeholders came and went, and new composites.
+  // attachment left. Also index the new holder and newly created composites.
   let mut indexed = Vec::<Uid>::new();
   let joined = plan.items.iter().filter(|(old, item)| old.parent_id != item.parent_id).map(|(_, item)| item);
   for item in plan.created.iter().chain(plan.deleted.iter()).chain(joined) {

@@ -43,7 +43,7 @@ struct Entry {
 }
 
 impl Planner<'_, '_> {
-  /// Apply the layout change first so a page switched to table layout can take columns in the same edit.
+  /// The page planner runs this while table layout is active, including during undo.
   pub(super) fn columns(&mut self, fields: &mut Fields, old: &Item, item: &mut Item, undo: &mut Undo) {
     let Some(values) = fields.array("columns", false, self) else { return };
     let path = fields.path("columns");
@@ -110,7 +110,16 @@ impl Planner<'_, '_> {
       }
     };
     for (index, column) in old_columns.iter().take(shown).enumerate().skip(1) {
-      if map(index).is_none() {
+      if let Some(now) = map(index) {
+        if let Some(selected) = &entries[now].name
+          && !column.name.eq_ignore_ascii_case(selected)
+        {
+          self.warnings.push(format!(
+            "{path}[{now}]: This column will show field {selected:?}. Existing {:?} values keep their names.",
+            column.name
+          ));
+        }
+      } else if !item.shows_field(&column.name) {
         self.warnings.push(format!(
           "{path}: Removing the column for {:?} keeps its attachments under ▸N, including on linked rows. Undo restores the column.",
           column.name
@@ -149,6 +158,10 @@ impl Planner<'_, '_> {
     let mut seen = HashSet::new();
     for (index, value) in values.iter().enumerate() {
       let entry_path = format!("{path}[{index}]");
+      if value.is_string() {
+        self.invalid(&entry_path, r#"For an update, keep an existing column with {"from":1} or add a field with {"name":"Summary"}. Start with {"from":0}."#);
+        continue;
+      }
       let Some(mut column) = Fields::of(value, &entry_path, "A column", self) else { continue };
       let from = column.integer("from", false, self);
       let name = column.string("name", false, self);
@@ -192,7 +205,7 @@ impl Planner<'_, '_> {
       {
         self.invalid(&column.path("w"), format!("A column's \"w\" is in blocks, up to {MAX_SIZE_BL}."));
       }
-      if name.as_ref().is_some_and(|name| name.contains('\n')) {
+      if name.as_ref().is_some_and(|name| name.contains(['\n', '\r'])) {
         self.invalid(&column.path("name"), "A column's name is one line.");
       }
       entries.push(Entry { from, name: name.map(|name| name.trim().to_owned()), w, align });

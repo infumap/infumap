@@ -21,7 +21,9 @@
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
-use infusdk::item::{ItemType, RelationshipToParent, is_data_item_type};
+#[cfg(test)]
+use infusdk::item::ItemType;
+use infusdk::item::{RelationshipToParent, is_data_item_type};
 use infusdk::util::infu::{InfuError, InfuResult};
 use infusdk::util::uid::Uid;
 use log::warn;
@@ -31,7 +33,6 @@ use tokio::task::JoinSet;
 use super::download::{Downloader, download_all};
 use super::plan::{AddPlan, Grant, plan};
 use super::spec::{AddCall, Problem, ProblemCode, SpecKind};
-use crate::ai::fragment_indexing::enqueue_item_search_index_removal;
 use crate::ai::title_indexing::enqueue_item_title_index_update;
 use crate::storage::db::Db;
 use crate::storage::object::{self, ObjectStore};
@@ -64,9 +65,6 @@ impl Done {
   pub async fn finish(&mut self) {
     for follow_up in std::mem::take(&mut self.follow_ups) {
       follow_up.queue();
-    }
-    for id in &self.plan.replaced {
-      enqueue_item_search_index_removal(&self.user_id, id);
     }
     let data_items = self
       .plan
@@ -227,9 +225,6 @@ async fn execute(
     &grant.user_id.to_owned(),
     plan.items.iter().chain(plan.moved.iter().flat_map(|(a, b)| [a, b])),
   );
-  for id in &plan.replaced {
-    db.item.remove(id).await?;
-  }
   for item in &plan.items {
     db.item.add(item.clone()).await?;
   }
@@ -254,7 +249,6 @@ async fn execute(
       _ => {}
     }
   }
-  // A replaced placeholder's item is given an attachment too, so it is listed.
   for parent_id in &given_attachments {
     if let Some(container_id) = maybe_container_id_for_attachment_parent(db, parent_id)? {
       let mut delta = Default::default();
@@ -267,13 +261,7 @@ async fn execute(
   let _ = flush_container_sync_changes(db, &grant.user_id.to_owned(), deltas, HashSet::new());
   staleness.send_changes(db);
 
-  let indexed = plan
-    .items
-    .iter()
-    .filter(|item| item.item_type != ItemType::Placeholder)
-    .map(|item| item.id.clone())
-    .chain(given_attachments.into_iter().cloned())
-    .collect();
+  let indexed = plan.items.iter().map(|item| item.id.clone()).chain(given_attachments.into_iter().cloned()).collect();
   let texts = call
     .texts()
     .into_iter()

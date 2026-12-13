@@ -143,6 +143,17 @@ pub fn validate_column_names<'a>(headings: impl Iterator<Item = &'a str>) -> Inf
 }
 
 impl Item {
+  /// Whether a visible attachment column in this view selects the field.
+  pub fn shows_field(&self, field: &str) -> bool {
+    self
+      .table_columns
+      .iter()
+      .flatten()
+      .take(self.number_of_visible_columns.map_or(usize::MAX, |count| count.max(0) as usize))
+      .skip(1)
+      .any(|col| col.name.eq_ignore_ascii_case(field))
+  }
+
   /// JSON input is trimmed on read. Reject noncanonical values constructed in memory so the
   /// item written into the live store and the one reconstructed by replay are identical.
   pub fn validate_fields(&self) -> InfuResult<()> {

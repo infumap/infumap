@@ -14,9 +14,7 @@
 // You should have received a copy of the GNU Affero General Public License
 // along with this program.  If not, see <https://www.gnu.org/licenses/>.
 
-//! An `infumap_add` call resolved against the database into a plan: the items to add, the placeholders they take the
-//! place of, and the result for the model. Nothing is written here. Every check that depends on a destination is
-//! made here: whether the chat may add there, and whether the call places items the way the destination orders them.
+//! Resolve destinations, permissions and placement for an entire add before writing anything.
 
 use std::collections::HashMap;
 
@@ -30,7 +28,6 @@ use infusdk::util::geometry::{GRID_SIZE, Vector};
 use infusdk::util::uid::Uid;
 use serde_json::{Value, json};
 
-use super::super::column::{self, Column};
 use super::build::{At, Build, Holder, LINK_HEIGHT_BL, LINK_WIDTH_BL, TEXT_WIDTH_BL, WORK_WIDTH_BL, width_gr};
 use super::download::PDF_MIME_TYPE;
 use super::spec::{
@@ -51,7 +48,7 @@ use crate::web::routes::command::scope::{readable, resolve_content};
 use crate::web::routes::command::work_items::{ACCESS_DENIED, validate_archetype, validate_placements};
 
 impl InputSpec {
-  /// Resolve headings only after checking access to the source, including the target of a link.
+  /// Check access to the source and its link target before retaining a reference.
   pub(in crate::web::routes::command::chat) fn resolve(&self, db: &Db, access: &Access) -> Result<WorkInput, String> {
     let source = |id: &Uid| {
       db.item
@@ -88,8 +85,6 @@ impl InputSpec {
 pub struct AddPlan {
   /// The items to add, each after the item it is in or attached to.
   pub items: Vec<Item>,
-  /// Placeholders that items in `items` take the place of, taking their orderings. They are to be removed.
-  pub replaced: Vec<Uid>,
   /// Existing items moved into a composite made in their place for items added below them, as they are and as they
   /// will be. Written after `items`, which has the composite.
   pub moved: Vec<(Item, Item)>,
@@ -113,7 +108,7 @@ pub struct NotAdded {
 /// can check what it got and name it, without reading the whole of it into the chat.
 const DOWNLOAD_START_CHARS: usize = 300;
 
-/// An item the call creates, as the result lists it. Placeholders for empty cells aren't listed.
+/// An item the call creates, as the result lists it.
 #[derive(Debug)]
 pub struct Created {
   pub path: String,
@@ -121,7 +116,6 @@ pub struct Created {
   pub item_type: ItemType,
   /// What the item is in, or attached to.
   pub in_id: Uid,
-  pub column: Option<String>,
   pub field: Option<String>,
   /// "@x,y w×h", as reads give it, for an item on a spatial page.
   pub geometry: Option<String>,
@@ -201,13 +195,12 @@ pub fn plan(db: &Db, grant: &Grant, call: &AddCall) -> Result<AddPlan, Vec<Probl
     natural_aspect: Some(user.default_page_natural_aspect).filter(|aspect| *aspect > 0.0).unwrap_or(2.0),
     problems: Vec::new(),
     items: Vec::new(),
-    replaced: Vec::new(),
     moved: Vec::new(),
     created: Vec::new(),
     not_added: Vec::new(),
     warnings: Vec::new(),
     given: HashMap::new(),
-    slots: HashMap::new(),
+    last_attachment: HashMap::new(),
     stacked: HashMap::new(),
     added: Vec::new(),
   };
@@ -221,7 +214,7 @@ pub fn plan(db: &Db, grant: &Grant, call: &AddCall) -> Result<AddPlan, Vec<Probl
   if let Err(error) = db.item.validate_field_writes(writes) {
     return Err(vec![problem(ProblemCode::InvalidInput, "additions", error.to_string())]);
   }
-  if let Err(message) = validate_placements(db, &planner.access, &planner.items, &planner.replaced) {
+  if let Err(message) = validate_placements(db, &planner.access, &planner.items) {
     return Err(vec![problem(ProblemCode::InvalidInput, "additions", message)]);
   }
   planner.describe_rows();
@@ -247,7 +240,6 @@ pub fn plan(db: &Db, grant: &Grant, call: &AddCall) -> Result<AddPlan, Vec<Probl
   Ok(AddPlan {
     summary,
     items: planner.items,
-    replaced: planner.replaced,
     moved: planner.moved,
     created: planner.created,
     not_added: planner.not_added,
@@ -276,15 +268,6 @@ enum Went {
   Below,
 }
 
-/// An attachment slot of an existing item, as the call leaves it so far.
-#[derive(Clone)]
-struct Slot {
-  field: Option<String>,
-  ordering: Vec<u8>,
-  /// The placeholder an empty slot holds.
-  placeholder: Option<Uid>,
-}
-
 struct Planner<'a, 'g> {
   db: &'a Db,
   grant: &'g Grant<'g>,
@@ -294,7 +277,6 @@ struct Planner<'a, 'g> {
   natural_aspect: f64,
   problems: Vec<Problem>,
   items: Vec<Item>,
-  replaced: Vec<Uid>,
   moved: Vec<(Item, Item)>,
   created: Vec<Created>,
   not_added: Vec<NotAdded>,
@@ -302,8 +284,8 @@ struct Planner<'a, 'g> {
   /// Orderings given out to children of existing containers, so a later addition to the same container places its
   /// items among them.
   given: HashMap<Uid, Vec<Vec<u8>>>,
-  /// Attachment slots of existing items, once the call touches them, so later additions see earlier ones.
-  slots: HashMap<Uid, Vec<Slot>>,
+  /// Multiple additions may append to the same holder, including through different links.
+  last_attachment: HashMap<Uid, Vec<u8>>,
   /// The composite made for items added below an item, by that item's id, and the item's ordering in it, so a later
   /// addition below the same item goes into the same composite.
   stacked: HashMap<Uid, (Item, Vec<u8>)>,
@@ -349,16 +331,8 @@ impl<'a> Planner<'a, '_> {
         self.into(addition, container, place);
         (container, Went::Into)
       }
-      Destination::AttachTo { item, index } => {
-        self.attach_to(addition, item, *index, None, None);
-        (item, Went::Attached)
-      }
-      Destination::AttachmentField { item, field, index } => {
-        self.attach_to(addition, item, *index, None, Some(field));
-        (item, Went::Attached)
-      }
-      Destination::TableCell { item, column } => {
-        self.attach_to(addition, item, None, Some(column), None);
+      Destination::AttachTo { item, field, .. } => {
+        self.attach_to(addition, item, field.as_deref());
         (item, Went::Attached)
       }
       Destination::Below { item } => {
@@ -819,14 +793,7 @@ impl<'a> Planner<'a, '_> {
     }
   }
 
-  fn attach_to(
-    &mut self,
-    addition: &Addition,
-    item_id: &Uid,
-    index: Option<usize>,
-    column: Option<&Column>,
-    field: Option<&str>,
-  ) {
+  fn attach_to(&mut self, addition: &Addition, item_id: &Uid, field: Option<&str>) {
     let path = format!("{}.at.attachTo", addition.path);
     let Some((given, item)) = self.resolve(item_id, &path, true) else {
       return;
@@ -852,124 +819,35 @@ impl<'a> Planner<'a, '_> {
         .flatten()
         .filter(|parent| is_tabular(parent))
     });
-    let index_path = format!("{}.at.{}", addition.path, if column.is_some() { "column" } else { "index" });
-    let readable_table = table.filter(|t| self.access.can_read_contents(self.db, t));
-    let index = if let Some(column) = column {
-      if addition.items.len() != 1 {
-        self.invalid(&index_path, "A column selects one cell. Give one item per destination.");
+    let Ok(existing) = self.db.item.get_attachments(&item.id) else {
+      self.invalid(&path, "Cannot read the destination attachments.");
+      return;
+    };
+    if let Some(name) = field {
+      if existing.iter().copied().chain(self.items.iter()).any(|value| {
+        value.parent_id.as_ref() == Some(&item.id) && value.field.as_ref().is_some_and(|f| f.eq_ignore_ascii_case(name))
+      }) {
+        self.problem(
+          ProblemCode::OccupiedCell,
+          &format!("{}.at.field", addition.path),
+          format!("{} already has field {name:?}. Read the holder with blockLinks to inspect it.", item_link(item)),
+        );
         return;
       }
-      match column.attachment_slot(readable_table) {
-        Ok(slot) => Some(slot),
-        Err(message) => {
-          self.invalid(&index_path, message);
-          return;
-        }
+      if table.is_some_and(|t| self.access.can_read_contents(self.db, t) && !t.shows_field(name)) {
+        self.warnings.push(format!("{path}: field {name:?} is outside the visible columns. See ▸N on this row."));
       }
-    } else {
-      index
-    };
-    if table.is_some() && readable_table.is_none() && field.is_none() {
-      self.problem(ProblemCode::OutsideScope, &path, "This chat cannot read the destination table.");
-      return;
     }
-    if field.is_some() && (addition.items.len() != 1 || field == Some("") || index.is_some()) {
-      self.invalid(&path, "Give one item and a nonempty attachment field without an index.");
-      return;
-    }
-    let mut slots = self.slots.remove(&item.id).unwrap_or_else(|| self.existing_slots(item));
-    // Resolve each supplied cell against its original column, even if an earlier
-    // download failed. Outside a table the index is an insertion position.
-    let mut skipped = 0;
-    for (offset, spec) in addition.items.iter().enumerate() {
+    let mut last = self
+      .last_attachment
+      .remove(&item.id)
+      .or_else(|| existing.iter().map(|a| &a.ordering).max_by(|a, b| compare_orderings(a, b).cmp(&0)).cloned());
+    for spec in &addition.items {
       if self.skip_failed(spec) {
-        if table.is_none() {
-          skipped += 1;
-        }
         continue;
       }
-      let slot = index.map(|index| index + offset - skipped);
-      let mut name = field.map(str::to_owned);
-      let ordering = match (table, slot) {
-        _ if let Some(requested) = field => {
-          if slots.iter().any(|s| s.field.as_ref().is_some_and(|name| name.eq_ignore_ascii_case(requested))) {
-            self.problem(
-              ProblemCode::OccupiedCell,
-              &format!("{}.at.field", addition.path),
-              format!(
-                "{} already has field {requested:?}. Read the holder with blockLinks to inspect it.",
-                item_link(item)
-              ),
-            );
-            break;
-          }
-          self.append(&mut slots, name.clone())
-        }
-        (Some(table), None) => {
-          self.invalid(
-            &index_path,
-            format!(
-              "{} is a row of {}. Give \"field\" with an attachment name or \"column\" with a heading or number from a table read.",
-              item_link(item),
-              item_link(table)
-            ),
-          );
-          break;
-        }
-        (Some(table), Some(slot)) => {
-          if slot >= visible_columns(table).saturating_sub(1) {
-            self.warnings.push(format!(
-              "{}: {} shows {} columns, so column {} is hidden.",
-              spec.path,
-              item_link(table),
-              visible_columns(table),
-              slot + 1
-            ));
-          }
-          let Some(column) = table.table_columns.as_ref().and_then(|columns| columns.get(slot + 1)) else {
-            self.invalid(&index_path, "Choose an existing attachment column.");
-            break;
-          };
-          let field = &column.name;
-          if slots.iter().any(|s| s.field.as_ref().is_some_and(|name| name.eq_ignore_ascii_case(field))) {
-            let label =
-              readable_table.map_or_else(|| format!("column {}", slot + 1), |table| column::label(table, slot + 1));
-            self.problem(
-              ProblemCode::OccupiedCell,
-              &index_path,
-              format!("{} already has a value in {label}. Only an empty cell can be filled.", item_link(item)),
-            );
-            continue;
-          }
-          name = Some(field.to_owned());
-          self.append(&mut slots, name.clone())
-        }
-        (None, None) => self.append(&mut slots, None),
-        (None, Some(slot)) if slot > slots.len() => {
-          self.invalid(
-            &index_path,
-            format!(
-              "{} has {} attachments, so \"index\" can be at most {}. Outside a table row, attachments leave no gaps.",
-              item_link(item),
-              slots.len(),
-              slots.len()
-            ),
-          );
-          break;
-        }
-        (None, Some(slot)) if slot == slots.len() => self.append(&mut slots, None),
-        (None, Some(slot)) if slots[slot].placeholder.is_some() => self.fill(&mut slots, slot),
-        // An occupied slot: the item goes in before it, moving the later attachments along, as a drop does.
-        (None, Some(slot)) => {
-          let before = slots.get(slot).map(|slot| slot.ordering.clone());
-          let after = slot.checked_sub(1).map(|index| slots[index].ordering.clone());
-          let ordering = new_ordering_within(after.as_ref(), before.as_ref());
-          slots.insert(slot, Slot { field: None, ordering: ordering.clone(), placeholder: None });
-          ordering
-        }
-      };
-      let created = self.created.len();
-      let root = self.items.len();
+      let ordering = new_ordering_within(last.as_ref(), None);
+      last = Some(ordering.clone());
       self.build(
         spec,
         At {
@@ -982,64 +860,10 @@ impl<'a> Planner<'a, '_> {
           pins: false,
         },
       );
-      if let Some(added) = self.items.get_mut(root) {
-        added.field = name.clone();
-      }
-      if let Some(entry) = self.created.get_mut(created) {
-        entry.field = name;
-        if let Some(table) = readable_table {
-          if let Some(slot) = slot {
-            entry.column = Some(column::destination(table, slot + 1));
-          } else if let Some(name) = field {
-            let visible = table
-              .table_columns
-              .iter()
-              .flatten()
-              .take(visible_columns(table))
-              .enumerate()
-              .position(|(index, column)| index > 0 && column.name.eq_ignore_ascii_case(name));
-            if let Some(index) = visible {
-              entry.column = Some(column::destination(table, index));
-            } else {
-              self
-                .warnings
-                .push(format!("{}: field {name:?} is outside the visible columns. See ▸N on this row.", spec.path));
-            }
-          }
-        }
-      }
     }
-    self.slots.insert(item.id.clone(), slots);
-  }
-
-  fn existing_slots(&self, item: &Item) -> Vec<Slot> {
-    let mut attachments = self.db.item.get_attachments(&item.id).unwrap_or_default();
-    attachments.sort_by(|a, b| compare_orderings(&a.ordering, &b.ordering).cmp(&0).then_with(|| a.id.cmp(&b.id)));
-    attachments
-      .into_iter()
-      .map(|attachment| Slot {
-        field: attachment.field.clone(),
-        ordering: attachment.ordering.clone(),
-        placeholder: (attachment.item_type == ItemType::Placeholder).then(|| attachment.id.clone()),
-      })
-      .collect()
-  }
-
-  fn append(&mut self, slots: &mut Vec<Slot>, field: Option<String>) -> Vec<u8> {
-    let ordering = new_ordering_within(slots.last().map(|slot| &slot.ordering), None);
-    slots.push(Slot { field, ordering: ordering.clone(), placeholder: None });
-    ordering
-  }
-
-  /// The ordering of an empty slot's placeholder, which the new item takes the place of.
-  fn fill(&mut self, slots: &mut [Slot], slot: usize) -> Vec<u8> {
-    let placeholder = slots[slot].placeholder.take().expect("an empty slot");
-    let planned = self.items.len();
-    self.items.retain(|item| item.id != placeholder);
-    if self.items.len() == planned {
-      self.replaced.push(placeholder);
+    if let Some(last) = last {
+      self.last_attachment.insert(item.id.clone(), last);
     }
-    slots[slot].ordering.clone()
   }
 
   /// Describe the actual placements after skipping failed downloads.
@@ -1138,7 +962,7 @@ impl<'a> Planner<'a, '_> {
           self.invalid(
             &path,
             "{\"parent\": true} reads the container a work item is in, and this one is attached to an item. \
-             Use {\"attached\": true} for that item or {\"cell\": \"column name\"} for another cell in the same row.",
+             Use {\"attached\":true} for the holder or {\"field\":\"Evidence\"} for a sibling.",
           );
           None
         }
@@ -1304,7 +1128,6 @@ impl<'a> Build for Planner<'a, '_> {
       item_id: id,
       item_type: item.item_type,
       in_id: parent_id,
-      column: None,
       field: item.field.clone(),
       geometry: None,
       source,

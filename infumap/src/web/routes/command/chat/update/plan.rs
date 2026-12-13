@@ -18,8 +18,7 @@
 //! result for the model, with an `undo` for every change. Nothing is written here.
 //!
 //! Changes apply in order to working copies, so a change sees what earlier ones did: a page switched to the spatial
-//! layout in one change takes positions for its items in the next. Moves (`moves`) also create items, placeholders and
-//! composites, and delete them, so the plan is of items to add, update and remove.
+//! layout in one change takes positions for its items in the next. Moves can create and dissolve composites.
 
 mod columns;
 mod convert;
@@ -63,10 +62,9 @@ const CLEARABLE: &[(&str, &[ItemType])] =
 pub struct UpdatePlan {
   /// Each existing item changed, as it is and as it will be, in the order the call first changed it.
   pub items: Vec<(Item, Item)>,
-  /// Items the call makes: placeholders left in attachment slots, and composites made by "below".
+  /// Composites made by "below".
   pub created: Vec<Item>,
-  /// Existing items the call deletes, as they are: placeholders filled or left at the end of attachments, and
-  /// composites left empty or with one member.
+  /// Composites left empty or with one member.
   pub deleted: Vec<Item>,
   pub changed: Vec<Changed>,
   pub warnings: Vec<String>,
@@ -85,7 +83,7 @@ pub struct Changed {
   pub geometry: Option<String>,
   /// Where a moved item is now: what it is in or attached to.
   pub moved_to: Option<Uid>,
-  pub column: Option<String>,
+  pub field: Option<String>,
   pub trashed: bool,
 }
 
@@ -100,6 +98,9 @@ impl UpdatePlan {
           entry["trashed"] = Value::Bool(true);
         } else if let Some(moved_to) = &changed.moved_to {
           entry["in"] = Value::String(format!("infumap://{moved_to}"));
+        }
+        if let Some(name) = &changed.field {
+          entry["field"] = Value::String(name.clone());
         }
         if let Some(undo) = &changed.undo {
           entry["undo"] = undo.clone();
@@ -495,7 +496,7 @@ impl<'a> Planner<'a, '_> {
           undo: None,
           geometry: None,
           moved_to: Some(info.into.clone()),
-          column: None,
+          field: None,
           trashed: false,
         });
         return;
@@ -647,7 +648,15 @@ impl<'a> Planner<'a, '_> {
     }
     // A conversion's undo converts back, with what that wouldn't give back, whatever the fields set.
     if let Some(conversion) = &conversion {
+      // Page/table conversion keeps the column list. The original numbers
+      // in a snapshot cannot identify a reordered or removed column on undo.
+      let columns = undo.set.remove("columns");
       undo = self.conversion_undo(&change.path, conversion, &item);
+      if let Some(columns) = columns
+        && undo.set.contains_key("columns")
+      {
+        undo.set.insert("columns".to_owned(), columns);
+      }
     }
 
     // Overlaps are checked only for an item that moves or may change height, and not when the values given are the
@@ -678,7 +687,7 @@ impl<'a> Planner<'a, '_> {
       undo: Some(undo.json(&old.id)),
       geometry: None,
       moved_to,
-      column: moved.and_then(|info| info.column),
+      field: moved.and(item.field.clone()),
       trashed,
     });
     self.put(item);
@@ -796,13 +805,19 @@ impl<'a> Planner<'a, '_> {
       undo.restore("title", current(old, "title"));
       item.title = Some(value);
     }
-    if let Some(layout) = fields.choice("layout", LAYOUTS, false, self) {
+    let layout = fields.choice("layout", LAYOUTS, false, self);
+    if layout.is_some() {
       undo.restore("layout", current(old, "layout"));
-      item.arrange_algorithm = Some(layout);
+    }
+    // A change can switch to table layout and configure columns together.
+    // The inverse restores the saved columns and sort before switching away.
+    if layout == Some(ArrangeAlgorithm::Table) {
+      item.arrange_algorithm = layout;
     }
     self.columns(fields, old, item, undo);
     if fields.has("sort") {
-      let layout = item.arrange_algorithm.unwrap_or(ArrangeAlgorithm::SpatialStretch);
+      let layout = if fields.has("columns") { item.arrange_algorithm } else { layout.or(item.arrange_algorithm) }
+        .unwrap_or(ArrangeAlgorithm::SpatialStretch);
       match layout_without_sort(layout) {
         Some(reason) => {
           fields.value("sort");
@@ -815,6 +830,9 @@ impl<'a> Planner<'a, '_> {
       }
     } else {
       fields.value("sort");
+    }
+    if let Some(layout) = layout {
+      item.arrange_algorithm = Some(layout);
     }
   }
 
@@ -913,9 +931,7 @@ impl<'a> Planner<'a, '_> {
           Holder::Composite => format!("This item is in {parent_link}, a composite, which stacks its items in order"),
           Holder::TableRows => format!("This item is a row of {parent_link}: rows show in the table's order"),
           Holder::Calendar => format!("This item is on {parent_link}, a calendar page, which places items by \"date\""),
-          Holder::Attachment => {
-            "This item is an attachment: its place is its slot among the item's attachments".to_owned()
-          }
+          Holder::Attachment => "This item is an attachment: use moveTo with attachTo and an optional field".to_owned(),
           Holder::Root => "This page isn't on a page".to_owned(),
           _ => format!("This item is on {parent_link}, which shows its items in order"),
         };
