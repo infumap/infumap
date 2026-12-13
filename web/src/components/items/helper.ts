@@ -19,6 +19,7 @@
 import { ArrangeAlgorithm } from "../../items/page-item";
 import { itemCanCopy, itemCanEdit, itemCanMove } from "../../items/base/capabilities-item";
 import { RelationshipToParent } from "../../layout/relationship-to-parent";
+import { tableControlCount } from "../../layout/tabular";
 import { isEmptyVeid, isVeTranslucentPage, VeFns, VisualElement, VisualElementFlags } from "../../layout/visual-element";
 import { commitActiveTextEdit, edit_inputListener, edit_keyDownHandler, edit_keyUpHandler, edit_tableTabKeyHandler, selectEditedListPageLineItemMaybe } from "../../input/edit";
 import { isArrowKey } from "../../input/key";
@@ -30,7 +31,7 @@ import { isQueryItem } from "../../items/query-item";
 import { POPUP_LINK_UID } from "../../util/uid";
 import { VesCache } from "../../layout/ves-cache";
 import { arrangeNow } from "../../layout/arrange";
-import { GRID_SIZE } from "../../constants";
+import { GRID_SIZE, LINE_HEIGHT_PX, PADDING_PROP } from "../../constants";
 import { LIST_PAGE_MAIN_ITEM_LINK_ITEM } from "../../layout/arrange/page_list";
 import { FIND_HIGHLIGHT_COLOR, SELECTION_HIGHLIGHT_COLOR } from "../../style";
 
@@ -90,13 +91,41 @@ export const createLineHighlightBoundsPxFn = (veFn: () => VisualElement) => {
   })
 }
 
-/** Trailing table controls sit between the title and the attachment strip. */
-export const lineItemControlsRightPx = (ve: VisualElement): number =>
-  ve.boundsPx.x + ve.boundsPx.w - ((ve.flags & VisualElementFlags.InsideTable) ? ve.lineItemTextRightPaddingPx : 0);
+/** A table can have non-square blocks. Match the square attachment slots even when the column width is overridden. */
+export const tableControlsWidthPx = (ve: VisualElement): number =>
+  tableControlCount(ve.displayItem, ve.col === 0) * (ve.blockSizePx?.h ?? ve.boundsPx.h);
+
+/** Table actions start at the end of the strip and leave the row's hidden-field count on the right. */
+export const lineItemControlsRightPx = (ve: VisualElement): number => {
+  const { x, w } = ve.boundsPx;
+  if (!(ve.flags & VisualElementFlags.InsideTable) || ve.attachmentAnchorRightPx == null) { return x + w; }
+  return x + Math.min(w, ve.attachmentAnchorRightPx + tableControlsWidthPx(ve));
+};
+
+export function lineItemActionStyle(ve: VisualElement, action: "expand" | "noteCopy" | "passwordCopy" | "visibility"): string {
+  const inTable = !!(ve.flags & VisualElementFlags.InsideTable);
+  const height = inTable ? ve.blockSizePx?.h ?? ve.boundsPx.h : ve.boundsPx.h;
+  const scale = height / LINE_HEIGHT_PX * 0.7;
+  const right = lineItemControlsRightPx(ve);
+  if (inTable) {
+    // Each action owns one full block on the first line, even for wrapped notes.
+    const slot = action == "visibility" ? 2 : 1;
+    return `left: ${right - slot * height}px; top: ${ve.boundsPx.y}px; ` +
+      `width: ${height / scale}px; height: ${height / scale}px; ` +
+      `display: flex; align-items: center; justify-content: center; transform: scale(${scale}); transform-origin: top left;`;
+  }
+
+  const blockWidth = ve.blockSizePx?.w ?? 0;
+  const offset = { expand: 0.85, noteCopy: 1, passwordCopy: 1.05, visibility: 1.8 }[action];
+  const size = action == "expand" ? 0.8 : 1;
+  return `left: ${right - offset * blockWidth}px; top: ${ve.boundsPx.y + height * PADDING_PROP}px; ` +
+    `width: ${blockWidth / scale * size}px; height: ${height / scale * size}px; ` +
+    `transform: scale(${scale}); transform-origin: top left;`;
+}
 
 export const expandableTitleWidthCssPx = (ve: VisualElement, blockWidthPx: number, scale: number): number => {
-  const hasExpandControl = ve.col === 0 && (ve.flags & VisualElementFlags.InsideTable);
-  return lineItemTextClippedWidthCssPx(ve, ve.boundsPx.w - blockWidthPx * (hasExpandControl ? 2 : 1), scale);
+  const controlsPx = ve.flags & VisualElementFlags.InsideTable ? tableControlsWidthPx(ve) : 0;
+  return lineItemTextClippedWidthCssPx(ve, ve.boundsPx.w - blockWidthPx - controlsPx, scale);
 };
 
 export const lineItemTextClippedWidthCssPx = (visualElement: VisualElement, renderedWidthPx: number, scale: number): number =>

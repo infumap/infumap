@@ -38,7 +38,7 @@ import { HitboxFlags, HitboxFns } from "../hitbox";
 import { ItemGeometry } from "../item-geometry";
 import { initiateLoadChildItemsMaybe } from "../load";
 import { RelationshipToParent } from "../relationship-to-parent";
-import { TabularContainerItem, TabularRowsExtent, hiddenAttachmentsWidthBl, tableStripLayout, tabularColumnAlign, tabularColumnLayouts, tabularMoveSourceOutlines, walkTabularRows } from "../tabular";
+import { TabularContainerItem, TabularRowsExtent, hiddenAttachmentsWidthBl, tableControlCount, tableStripLayout, tabularColumnAlign, tabularColumnLayouts, tabularMoveSourceOutlines, walkTabularRows } from "../tabular";
 
 import { VesCache } from "../ves-cache";
 import { VeFns, Veid, VisualElement, VisualElementFlags, VisualElementPath, VisualElementRelationships, VisualElementSpec, isTableView } from "../visual-element";
@@ -729,6 +729,14 @@ function buildTableRowRenderPlan(
 
   const tableChildRelationships: VisualElementRelationships = {};
   const attachmentPlans: Array<TableCellRenderPlan> = [];
+  const bounds = geometry.boundsPx;
+  const rowHitboxes = (anchorPx: number, textRightPx: number) => geometry.hitboxes.map(hitbox => {
+    const box = hitbox.boundsPx;
+    if (hitbox.type & HitboxFlags.Expand) {
+      return { ...hitbox, boundsPx: { ...box, x: anchorPx, w: Math.min(blockSizePx.h, bounds.w - anchorPx) } };
+    }
+    return { ...hitbox, boundsPx: { ...box, w: Math.max(0, Math.min(box.w, textRightPx - box.x)) } };
+  });
 
   if (isAttachmentsItem(displayItem_childItem)) {
     const mapping = tabularRow(di_Table, childItem, asAttachmentsItem(displayItem_childItem), columns.length);
@@ -740,16 +748,10 @@ function buildTableRowRenderPlan(
     const strip = tableStripLayout(displayItem_childItem, widthBl - indentBl, blockSizePx.h / blockSizePx.w,
       mapping.inline.length, columns.length <= 1 ? markerBl : 0);
     const anchorPx = strip.anchorBl * blockSizePx.w;
-    const paddingPx = strip.paddingBl * blockSizePx.w;
-    const bounds = geometry.boundsPx;
+    const hitboxes = rowHitboxes(anchorPx, strip.textRightBl * blockSizePx.w);
     tableChildVeSpec.attachmentBlockSizePx = blockSizePx.h;
     tableChildVeSpec.attachmentAnchorRightPx = anchorPx;
-    tableChildVeSpec.lineItemTextRightPaddingPx = paddingPx;
-    const hitboxes = geometry.hitboxes.map(hitbox => {
-      const box = hitbox.boundsPx;
-      const x = hitbox.type & HitboxFlags.Expand ? Math.max(0, box.x - paddingPx) : box.x;
-      return { ...hitbox, boundsPx: { ...box, x, w: Math.max(0, Math.min(box.w, bounds.w - paddingPx - x)) } };
-    });
+    tableChildVeSpec.lineItemTextRightPaddingPx = strip.paddingBl * blockSizePx.w;
     if (itemCanEditChildren(displayItem_childItem) && strip.dropBl > 0) {
       const dropPx = strip.dropBl * blockSizePx.w;
       hitboxes.push(HitboxFns.create(HitboxFlags.Attach, { x: anchorPx - dropPx, y: 0, w: dropPx, h: blockSizePx.h }));
@@ -810,7 +812,9 @@ function buildTableRowRenderPlan(
         blockSizePx
       };
       const reservedPx = cell.isLast ? markerBl * blockSizePx.w : 0;
-      const cellBounds = { ...geometry.boundsPx, w: Math.max(0, geometry.boundsPx.w - reservedPx) };
+      const controlsPx = tableControlCount(displayItem_attachment, false) * blockSizePx.h;
+      const cellBounds = { ...geometry.boundsPx, w: Math.max(0, geometry.boundsPx.w - reservedPx - controlsPx) };
+      tableChildAttachmentVeSpec.attachmentAnchorRightPx = cellBounds.w;
       const cellAttachments = planCellAttachments(store, displayItem_attachment, cellBounds, blockSizePx, tableChildAttachmentVePath);
       tableChildAttachmentVeSpec.attachmentsOverflowMarkerPx = cellAttachments.overflowMarkerPx;
       tableChildAttachmentVeSpec.lineItemTextRightPaddingPx = cellAttachments.textRightPaddingPx + reservedPx;
@@ -826,6 +830,10 @@ function buildTableRowRenderPlan(
     }
 
     tableChildRelationships.attachmentsPaths = attachmentPlans.map(attachmentPlan => attachmentPlan.path);
+  } else if (expandable) {
+    // Composites have an expand button but no attachment strip.
+    const anchorPx = Math.max(0, bounds.w - blockSizePx.h);
+    tableChildVeSpec.hitboxes = rowHitboxes(anchorPx, anchorPx);
   }
 
   return {

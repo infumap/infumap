@@ -821,16 +821,15 @@ export const NoteFns = {
 
   /**
    * The height in blocks of a note's text wrapped in a table cell cellWidthBl wide. Mirrors the text box of
-   * Note_LineItem: a leading block when it shows an icon or link marker (otherwise PADDING_PROP of one), most of a
+   * Note_LineItem: a leading block when it shows an icon or link marker (otherwise PADDING_PROP of one), one
    * block for the copy icon, and the right padding.
    */
   calcTableCellHeightBl: (note: NoteMeasurable, cellWidthBl: number, isTableAttachment: boolean, hasLinkMarking: boolean, tileWidthBl = 1): number => {
     const iconContext = isTableAttachment ? ItemIconRenderContext.TableAttachment : ItemIconRenderContext.Line;
     const reservesLeadingBlock = NoteFns.showsIcon(note, iconContext) || (hasLinkMarking && !isTableAttachment);
-    // Icons use horizontal blocks. Text and its padding scale with the line height,
-    // which can differ from the block width when a table has a width override.
+    // The leading icon spans a horizontal block. The copy button and attachments use square, line-height slots.
     const availableBl = cellWidthBl - (reservesLeadingBlock ? 1 : PADDING_PROP)
-      - ((note.flags & NoteFlags.ShowCopyIcon) ? 0.9 : 0);
+      - ((note.flags & NoteFlags.ShowCopyIcon) ? tileWidthBl : 0);
     const textWidthBl = availableBl / tileWidthBl - NOTE_LINE_ITEM_TEXT_PADDING_RIGHT_PX / LINE_HEIGHT_PX;
     if (textWidthBl <= 0) { return 1; }
     return measureLineItemTextHeightBl(note.title, textWidthBl, note.flags, noteInlineTextMeasureSegments(note));

@@ -23,7 +23,7 @@ import { VisualElementProps } from "../VisualElement";
 import { PasswordFns, asPasswordItem } from "../../items/password-item";
 import { itemCanEdit } from "../../items/base/capabilities-item";
 import { VeFns, VisualElementFlags } from "../../layout/visual-element";
-import { createHighlightBoundsPxFn, createLineHighlightBoundsPxFn, handleLineItemTitleKeyDown, isInsideTranslucentPage, lineItemControlsRightPx, lineItemTextClippedWidthCssPx, shouldShowFocusRingForVisualElement } from "./helper";
+import { createHighlightBoundsPxFn, createLineHighlightBoundsPxFn, handleLineItemTitleKeyDown, isInsideTranslucentPage, lineItemActionStyle, tableControlsWidthPx, lineItemTextClippedWidthCssPx, shouldShowFocusRingForVisualElement } from "./helper";
 import { LINE_HEIGHT_PX, PADDING_PROP, Z_INDEX_LOCAL_OVERLAY } from "../../constants";
 import { InfuLinkTriangle } from "../library/InfuLinkTriangle";
 import { linkHasTriangle } from "../../layout/link-triangle";
@@ -44,7 +44,6 @@ export const PasswordLineItem: Component<VisualElementProps> = (props: VisualEle
   const lineHighlightBoundsPx = createLineHighlightBoundsPxFn(() => props.visualElement);
   const scale = () => boundsPx().h / LINE_HEIGHT_PX;
   const iconScale = () => scale() * 0.92;
-  const smallScale = () => scale() * 0.7;
   const oneBlockWidthPx = () => props.visualElement.blockSizePx?.w ?? 0;
 
   const isInCalendarPage = () => {
@@ -72,7 +71,8 @@ export const PasswordLineItem: Component<VisualElementProps> = (props: VisualEle
   const shouldReserveLeadingBlock = () => shouldRenderIcon() ||
     (shouldShowLinkMarking() && iconContext() != ItemIconRenderContext.TableAttachment);
   const emoji = () => PasswordFns.emoji(passwordItem(), iconContext());
-  const trailingControlsWidthPx = () => oneBlockWidthPx() * 1.9;
+  const trailingControlsWidthPx = () => props.visualElement.flags & VisualElementFlags.InsideTable
+    ? tableControlsWidthPx(props.visualElement) : oneBlockWidthPx() * 1.9;
 
   const leftPx = () => shouldReserveLeadingBlock()
     ? boundsPx().x + oneBlockWidthPx()
@@ -176,9 +176,7 @@ export const PasswordLineItem: Component<VisualElementProps> = (props: VisualEle
 
   const renderCopyIcon = () =>
     <div class="absolute text-center text-neutral-600"
-      style={`left: ${lineItemControlsRightPx(props.visualElement) - oneBlockWidthPx() * 1.05}px; top: ${boundsPx().y + boundsPx().h * PADDING_PROP}px; ` +
-        `width: ${oneBlockWidthPx() / smallScale()}px; height: ${boundsPx().h / smallScale()}px; ` +
-        `transform: scale(${smallScale()}); transform-origin: top left;`}
+      style={lineItemActionStyle(props.visualElement, "passwordCopy")}
       onmousedown={eatMouseEvent}
       onmouseup={eatMouseEvent}
       onclick={copyClickHandler}>
@@ -187,9 +185,7 @@ export const PasswordLineItem: Component<VisualElementProps> = (props: VisualEle
 
   const renderVisibilityToggle = () =>
     <div class="absolute text-center text-neutral-600"
-      style={`left: ${lineItemControlsRightPx(props.visualElement) - oneBlockWidthPx() * 1.8}px; top: ${boundsPx().y + boundsPx().h * PADDING_PROP}px; ` +
-        `width: ${oneBlockWidthPx() / smallScale()}px; height: ${boundsPx().h / smallScale()}px; ` +
-        `transform: scale(${smallScale()}); transform-origin: top left;`}
+      style={lineItemActionStyle(props.visualElement, "visibility")}
       onmousedown={eatMouseEvent}
       onmouseup={eatMouseEvent}
       onclick={VisibleClickHandler}>

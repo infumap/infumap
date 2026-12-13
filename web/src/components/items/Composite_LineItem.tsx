@@ -21,8 +21,8 @@ import { useStore } from "../../store/StoreProvider";
 import { VisualElementProps } from "../VisualElement";
 import { CompositeFns, asCompositeItem } from "../../items/composite-item";
 import { VeFns, VisualElementFlags } from "../../layout/visual-element";
-import { createHighlightBoundsPxFn, createLineHighlightBoundsPxFn, lineItemTextClippedWidthCssPx } from "./helper";
-import { LINE_HEIGHT_PX, PADDING_PROP, Z_INDEX_LOCAL_OVERLAY } from "../../constants";
+import { createHighlightBoundsPxFn, createLineHighlightBoundsPxFn, expandableTitleWidthCssPx, lineItemActionStyle } from "./helper";
+import { LINE_HEIGHT_PX, Z_INDEX_LOCAL_OVERLAY } from "../../constants";
 import { FOCUS_RING_BOX_SHADOW } from "../../style";
 import { itemState } from "../../store/ItemState";
 import { asTitledItem, isTitledItem } from "../../items/base/titled-item";
@@ -40,10 +40,8 @@ export const Composite_LineItem: Component<VisualElementProps> = (props: VisualE
   const highlightBoundsPx = createHighlightBoundsPxFn(() => props.visualElement);
   const lineHighlightBoundsPx = createLineHighlightBoundsPxFn(() => props.visualElement);
   const scale = () => boundsPx().h / LINE_HEIGHT_PX;
-  const smallScale = () => scale() * 0.7;
   const oneBlockWidthPx = () => props.visualElement.blockSizePx?.w ?? 0;
   const leftPx = () => boundsPx().x + oneBlockWidthPx();
-  const widthPx = () => boundsPx().w - oneBlockWidthPx();
   const titleText = () => {
     if (CompositeFns.showTitle(compositeItem())) {
       return compositeItem().title == "" ? "[untitled]" : compositeItem().title;
@@ -104,7 +102,7 @@ export const Composite_LineItem: Component<VisualElementProps> = (props: VisualE
   const renderText = () =>
     <div class={`absolute overflow-hidden whitespace-nowrap text-ellipsis ${titleIsBold() ? "font-bold" : ""}`}
          style={`left: ${leftPx()}px; top: ${boundsPx().y}px; ` +
-                `width: ${lineItemTextClippedWidthCssPx(props.visualElement, widthPx(), scale())}px; height: ${boundsPx().h / scale()}px; ` +
+                `width: ${expandableTitleWidthCssPx(props.visualElement, oneBlockWidthPx(), scale())}px; height: ${boundsPx().h / scale()}px; ` +
                 `transform: scale(${scale()}); transform-origin: top left;`}>
       <span>{titleText()}</span>
     </div>;
@@ -114,9 +112,7 @@ export const Composite_LineItem: Component<VisualElementProps> = (props: VisualE
       !(props.visualElement.flags & VisualElementFlags.DisableLineItemExpand) &&
       (props.visualElement.flags & VisualElementFlags.LineItem)}>
       <div class="absolute text-center text-neutral-400"
-          style={`left: ${boundsPx().x+boundsPx().w - oneBlockWidthPx()*0.85}px; top: ${boundsPx().y + boundsPx().h*PADDING_PROP}px; ` +
-                  `width: ${oneBlockWidthPx() / smallScale() * 0.8}px; height: ${boundsPx().h / smallScale() * 0.8}px; `+
-                  `transform: scale(${smallScale()}); transform-origin: top left;`}>
+          style={lineItemActionStyle(props.visualElement, "expand")}>
         <i class={`fas ${store.perVe.getIsExpanded(vePath()) ? 'fa-minus' : 'fa-plus'}`} />
       </div>
     </Show>;

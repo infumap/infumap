@@ -26,6 +26,7 @@ import { isLink } from "../../items/link-item";
 import { NoteFns, asNoteItem, isNote } from "../../items/note-item";
 import { isPassword } from "../../items/password-item";
 import { QueryFns, asQueryItem, isQueryItem } from "../../items/query-item";
+import { tableControlsWidthPx } from "./helper";
 import { VisualElement, VisualElementFlags } from "../../layout/visual-element";
 import { itemState } from "../../store/ItemState";
 import { SELECTED_DARK, SELECTED_LIGHT, outlineColorForItem } from "../../style";
@@ -86,11 +87,14 @@ export const LineItemOutline: Component<VisualElementProps> = (props: VisualElem
   const iconSizePx = () => boundsPx().h * 0.6;
   const textLeftPx = () => hasIconBlock() ? oneBlockWidthPx() : oneBlockWidthPx() * PADDING_PROP;
   const barHeightPx = () => boundsPx().h * 0.4;
-  const stripWidthPx = () => (props.visualElement.flags & VisualElementFlags.InsideTable)
-    ? props.visualElement.lineItemTextRightPaddingPx : 0;
+  const tablePaddingPx = () => {
+    const ve = props.visualElement;
+    if (!(ve.flags & VisualElementFlags.InsideTable)) { return 0; }
+    return ve.lineItemTextRightPaddingPx + tableControlsWidthPx(ve);
+  };
   const barWidthPx = () => Math.min(
     outlineTextWidthPx(displayedTextLength(props.visualElement.displayItem), boundsPx().h),
-    Math.max(0, boundsPx().w - textLeftPx() - oneBlockWidthPx() * PADDING_PROP - stripWidthPx()));
+    Math.max(0, boundsPx().w - textLeftPx() - oneBlockWidthPx() * PADDING_PROP - tablePaddingPx()));
 
   return (
     <div class="absolute pointer-events-none"

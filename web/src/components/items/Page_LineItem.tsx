@@ -23,8 +23,8 @@ import { useStore } from "../../store/StoreProvider";
 import { itemCanEdit } from "../../items/base/capabilities-item";
 import { asPageItem } from "../../items/page-item";
 import { VeFns, VisualElementFlags } from "../../layout/visual-element";
-import { createHighlightBoundsPxFn, createLineHighlightBoundsPxFn, handleLineItemTitleKeyDown, expandableTitleWidthCssPx, lineItemControlsRightPx, pageIsFocusedOpenPopupSource, shouldShowFocusRingForVisualElement } from "./helper";
-import { LINE_HEIGHT_PX, PADDING_PROP, Z_INDEX_LOCAL_OVERLAY, Z_INDEX_LOCAL_HIGHLIGHT } from "../../constants";
+import { createHighlightBoundsPxFn, createLineHighlightBoundsPxFn, handleLineItemTitleKeyDown, expandableTitleWidthCssPx, lineItemActionStyle, pageIsFocusedOpenPopupSource, shouldShowFocusRingForVisualElement } from "./helper";
+import { LINE_HEIGHT_PX, Z_INDEX_LOCAL_OVERLAY, Z_INDEX_LOCAL_HIGHLIGHT } from "../../constants";
 import { FIND_HIGHLIGHT_COLOR } from "../../style";
 import { ItemFns } from "../../items/base/item-polymorphism";
 import { hexToRGBA } from "../../util/color";
@@ -52,7 +52,6 @@ export const Page_LineItem: Component<VisualElementProps> = (props: VisualElemen
   const highlightBoundsPx = createHighlightBoundsPxFn(() => props.visualElement);
   const lineHighlightBoundsPx = createLineHighlightBoundsPxFn(() => props.visualElement);
   const scale = () => boundsPx().h / LINE_HEIGHT_PX;
-  const smallScale = () => scale() * 0.7;
   const oneBlockWidthPx = () => props.visualElement.blockSizePx?.w ?? 0;
   const dimensionsBl = () => ItemFns.calcSpatialDimensionsBl(pageItem());
   const aspect = () => dimensionsBl().w / dimensionsBl().h;
@@ -188,9 +187,7 @@ export const Page_LineItem: Component<VisualElementProps> = (props: VisualElemen
       !(props.visualElement.flags & VisualElementFlags.DisableLineItemExpand) &&
       (props.visualElement.flags & VisualElementFlags.LineItem)}>
       <div class="absolute text-center text-neutral-400"
-        style={`left: ${lineItemControlsRightPx(props.visualElement) - oneBlockWidthPx() * 0.85}px; top: ${boundsPx().y + boundsPx().h * PADDING_PROP}px; ` +
-          `width: ${oneBlockWidthPx() / smallScale() * 0.8}px; height: ${boundsPx().h / smallScale() * 0.8}px; ` +
-          `transform: scale(${smallScale()}); transform-origin: top left;`}>
+        style={lineItemActionStyle(props.visualElement, "expand")}>
         <i class={`fas ${store.perVe.getIsExpanded(vePath()) ? 'fa-minus' : 'fa-plus'}`} />
       </div>
     </Show>;

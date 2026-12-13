@@ -23,7 +23,7 @@ import { asNoteItem, NoteFns } from "../../items/note-item";
 import { itemCanEdit } from "../../items/base/capabilities-item";
 import { NoteFlags } from "../../items/base/flags-item";
 import { VeFns, VisualElementFlags } from "../../layout/visual-element";
-import { createHighlightBoundsPxFn, createLineHighlightBoundsPxFn, handleLineItemTitleKeyDown, isInsideTranslucentPage, lineItemControlsRightPx, lineItemTextClippedWidthCssPx, shouldShowFocusRingForVisualElement } from "./helper";
+import { createHighlightBoundsPxFn, createLineHighlightBoundsPxFn, handleLineItemTitleKeyDown, isInsideTranslucentPage, lineItemActionStyle, tableControlsWidthPx, lineItemTextClippedWidthCssPx, shouldShowFocusRingForVisualElement } from "./helper";
 import { isInsideReadOnlyDocumentPage } from "../../items/base/item-common-fns";
 import { LINE_HEIGHT_PX, NOTE_LINE_ITEM_TEXT_PADDING_RIGHT_PX, PADDING_PROP, Z_INDEX_LOCAL_OVERLAY, Z_INDEX_LOCAL_HIGHLIGHT } from "../../constants";
 import { cloneBoundingBox } from "../../util/geometry";
@@ -68,7 +68,6 @@ export const Note_LineItem: Component<VisualElementProps> = (props: VisualElemen
   const numLines = () => Math.max(1, Math.round(boundsPx().h / lineHeightPx()));
   const isMultiLine = () => numLines() > 1;
   const scale = () => lineHeightPx() / LINE_HEIGHT_PX;
-  const smallScale = () => scale() * 0.7;
   const oneBlockWidthPx = () => props.visualElement.blockSizePx?.w ?? 0;
   const showCopyIcon = () => (noteItem().flags & NoteFlags.ShowCopyIcon);
   const isInCalendarPage = () => {
@@ -98,10 +97,10 @@ export const Note_LineItem: Component<VisualElementProps> = (props: VisualElemen
   const leftPx = () => shouldReserveLeadingBlock()
     ? boundsPx().x + oneBlockWidthPx()
     : boundsPx().x + oneBlockWidthPx() * PADDING_PROP;
-  const widthPx = () => shouldReserveLeadingBlock()
-    ? boundsPx().w - oneBlockWidthPx() - (showCopyIcon() ? oneBlockWidthPx() * 0.9 : 0)
-    : boundsPx().w - oneBlockWidthPx() * PADDING_PROP - (showCopyIcon() ? oneBlockWidthPx() * 0.9 : 0);
-  const textWidthPx = () => Math.max(0, widthPx());
+  const copyWidthPx = () => props.visualElement.flags & VisualElementFlags.InsideTable
+    ? tableControlsWidthPx(props.visualElement) : oneBlockWidthPx() * 0.9;
+  const textWidthPx = () => Math.max(0, boundsPx().w - oneBlockWidthPx() * (shouldReserveLeadingBlock() ? 1 : PADDING_PROP)
+    - (showCopyIcon() ? copyWidthPx() : 0));
   const textPaddingRightCssPx = () => Math.min(NOTE_LINE_ITEM_TEXT_PADDING_RIGHT_PX, textWidthPx() / scale());
   const openPopupBoundsPx = () => {
     const r = cloneBoundingBox(boundsPx())!;
@@ -295,9 +294,7 @@ export const Note_LineItem: Component<VisualElementProps> = (props: VisualElemen
   const renderCopyIconMaybe = () =>
     <Show when={showCopyIcon()}>
       <div class="absolute text-center text-neutral-600"
-        style={`left: ${lineItemControlsRightPx(props.visualElement) - 1 * oneBlockWidthPx()}px; top: ${boundsPx().y + lineHeightPx() * PADDING_PROP}px; ` +
-          `width: ${oneBlockWidthPx() / smallScale()}px; height: ${lineHeightPx() / smallScale()}px; ` +
-          `transform: scale(${smallScale()}); transform-origin: top left;`}
+        style={lineItemActionStyle(props.visualElement, "noteCopy")}
         onmousedown={eatMouseEvent}
         onmouseup={eatMouseEvent}
         onclick={copyClickHandler}>

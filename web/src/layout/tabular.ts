@@ -126,28 +126,33 @@ export function hiddenAttachmentsWidthBl(count: number): number {
   return count == 0 ? 0 : 0.8 + String(count).length * 0.4;
 }
 
+/** Only the row item can expand. Password and note actions also appear in field cells. */
+export function tableControlCount(item: Item, isRow: boolean): number {
+  if (isRow && isContainer(item) && itemCanExpandInLineItem(item)) { return 1; }
+  if (item.itemType == ItemType.Password) { return 2; }
+  if (isNote(item) && (asNoteItem(item).flags & NoteFlags.ShowCopyIcon)) { return 1; }
+  return 0;
+}
+
 // Table strips contain only real unnamed attachments. Measure by count so rows being
 // created (whose items are not in itemState yet) wrap exactly like live rows.
 export function tableStripLayout(item: Item, widthBl: number, tileBl: number, count: number, hiddenWidthBl: number) {
   // Leave one block for the icon and two for the title before allocating whole tiles.
   // On narrow columns let the two overflow controls share what remains.
-  const width = Math.max(0, widthBl);
-  const controlsBl = item.itemType == ItemType.Password ? 1.9 :
-    item.itemType == ItemType.Table || isPage(item) ? 1 :
-    isNote(item) && (asNoteItem(item).flags & NoteFlags.ShowCopyIcon) ? 0.9 : 0;
+  const width = Math.max(0, widthBl - tileBl * tableControlCount(item, true));
   const markerSpace = tileBl * 0.7;
   const desired = hiddenWidthBl + (count ? markerSpace : 0);
-  const budget = width - Math.min(width / 2, 1 + controlsBl);
+  const budget = width - Math.min(width / 2, 1);
   const markerScale = desired > budget ? budget / desired : 1;
   const hiddenBl = hiddenWidthBl * markerScale;
   const markerBl = markerSpace * markerScale;
   const anchorBl = width - hiddenBl;
-  const availableBl = Math.min(anchorBl, Math.max(markerBl, anchorBl - 3 - controlsBl));
+  const availableBl = Math.min(anchorBl, Math.max(markerBl, anchorBl - 3));
   const fits = count * tileBl <= availableBl + 1e-6;
   const visible = fits ? count : Math.max(0, Math.floor((availableBl - markerBl) / tileBl + 1e-6));
   const occupiedBl = visible * tileBl + (fits ? 0 : markerBl);
   return {
-    anchorBl, visible, markerBl, paddingBl: hiddenBl + occupiedBl,
+    anchorBl, visible, markerBl, paddingBl: hiddenBl + occupiedBl, textRightBl: anchorBl - occupiedBl,
     dropBl: calcSpatialAttachmentStripWidthPx(availableBl, tileBl, visible),
   };
 }
@@ -179,8 +184,9 @@ function wrappedRowHeightBl(
     if (attachmentDisplayItem == null || !isNote(attachmentDisplayItem)) { continue; }
     // The text stops short of the attachments of the cell's item, drawn along its top right.
     const cellWidthBl = Math.max(0, cell.endBl - cell.startBl - (cell.isLast ? marker : 0));
+    const anchorBl = Math.max(0, cellWidthBl - tileBl * tableControlCount(attachmentDisplayItem, false));
     const textWidthBl = cellWidthBl - tileBl * attachmentsStripWidthBl(
-      asAttachmentsItem(attachmentDisplayItem).computed_attachments, cellWidthBl / tileBl);
+      asAttachmentsItem(attachmentDisplayItem).computed_attachments, anchorBl / tileBl);
     heightBl = Math.max(heightBl, NoteFns.calcTableCellHeightBl(asNoteItem(attachmentDisplayItem), textWidthBl, true, false, tileBl));
   }
   return Math.min(heightBl, TABLE_WRAPPED_ROW_MAX_HEIGHT_BL);

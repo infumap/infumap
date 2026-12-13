@@ -23,6 +23,7 @@ import { hiddenAttachmentsWidthBl } from "../../layout/tabular";
 import { VisualElement } from "../../layout/visual-element";
 import { TableFns } from "../../items/table-item";
 import { useStore } from "../../store/StoreProvider";
+import { lineItemControlsRightPx } from "./helper";
 
 const markerClass = "absolute print:hidden pointer-events-auto rounded-control cursor-pointer text-neutral-700 " +
   "bg-white/90 hover:bg-control-hover focus-visible:outline-2 focus-visible:outline-focus";
@@ -35,9 +36,9 @@ export const HiddenAttachmentsMarker: Component<{ tableVe: VisualElement, rowVe:
   const block = () => Math.min(24, props.rowVe.blockSizePx?.w ?? height());
   const width = () => {
     const desired = hiddenAttachmentsWidthBl(count()) * block();
-    const anchor = props.rowVe.attachmentAnchorRightPx;
-    return anchor == null || TableFns.visibleColumnCount(props.tableVe) > 1
-      ? desired : Math.min(desired, Math.max(0, props.rowVe.boundsPx.w - anchor));
+    if (TableFns.visibleColumnCount(props.tableVe) > 1) { return desired; }
+    const bounds = props.rowVe.boundsPx;
+    return Math.min(desired, Math.max(0, bounds.x + bounds.w - lineItemControlsRightPx(props.rowVe)));
   };
   const label = () => `Show all attachments in this row (${count()} hidden)`;
   return (
