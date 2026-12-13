@@ -47,15 +47,3 @@ export function rowFieldCounts(store: StoreContextModel, table: TabularItem, pat
   }
   return counts;
 }
-
-export function changeFieldPreview(counts: ReturnType<typeof rowFieldCounts>, from: string, to: string): string {
-  const before = fieldKey(from);
-  const after = fieldKey(fieldName(to));
-  if (before === after) { return "This keeps the same field."; }
-  const values = (key: string) => {
-    const count = counts.get(key)?.count ?? 0;
-    return count + (count == 1 ? " value" : " values");
-  };
-  return "In loaded rows, " + values(before) + " will disappear from this column and " +
-    values(after) + " will appear. The attachments keep their names.";
-}

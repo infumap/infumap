@@ -173,10 +173,10 @@ such as a PDF, appears beside Toyota in the first cell. Open **▸N** to see fie
 Click the down arrow beside a field heading and choose **Rename field** to change the heading and the field name on direct rows.
 The preview counts affected attachments and warns you when more than 25 will change. Linked items you own
 are optional. Other views and recipe definitions keep the names they already use.
-Choose **Show another field** to switch which values appear in this column without renaming anything.
 You can edit the first column’s heading directly.
 
 Use the column count in the toolbar (or **Table layout** on a page) to reorder or hide columns.
+To display a different field, hide the current column and add or restore the one you want.
 Choose **Show** beside a hidden column to restore its width and alignment. You can also add a field
 from the loaded rows or choose **New field**. Removing a column keeps its values on the rows.
 If some columns are out of view, **Fit columns** narrows earlier columns when there’s enough space.

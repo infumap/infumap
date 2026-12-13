@@ -16,16 +16,15 @@
   along with this program.  If not, see <https://www.gnu.org/licenses/>.
 */
 
-import { rowFieldCounts, changeFieldPreview } from "../../input/table_cell";
 import { changeTableColumns, ColumnChange } from "../../input/table_columns";
 import { TableFieldChoices } from "./TableFieldChoices";
 import { RenameTableField } from "./RenameTableField";
 import { fieldName } from "../../items/base/table-row";
-import { Component, createMemo, createSignal, createUniqueId, For, Show } from "solid-js";
+import { Component, createSignal, For, Show } from "solid-js";
 import { useStore } from "../../store/StoreProvider";
 import { MOUSE_LEFT } from "../../input/mouse_down";
 import { Z_INDEX_GLOBAL_APP_OVERLAY } from "../../constants";
-import { columnNameProblem, asTabularItem, isTabularItem, TableColumnAlign, TabularItem } from "../../items/base/tabular-item";
+import { asTabularItem, isTabularItem, TableColumnAlign, TabularItem } from "../../items/base/tabular-item";
 import { itemCanEdit } from "../../items/base/capabilities-item";
 import { asContainerItem } from "../../items/base/container-item";
 import { columnSortDirection, formatSortOrder } from "../../items/base/sort-order";
@@ -98,20 +97,12 @@ export const TableColumnContextMenu: Component = () => {
   };
 
   const menuWidth = () => Math.min(store.desktopBoundsPx().w - 20, editing() == "rename" ? 400 : editing() ? 330 : 238);
-  const fieldList = createUniqueId();
-  const [editing, setEditing] = createSignal<"change" | "insert" | "rename" | null>(null);
+  const [editing, setEditing] = createSignal<"heading" | "insert" | "rename" | null>(null);
   const [draft, setDraft] = createSignal("");
-  const beginChange = () => {
-    setDraft(colNum() == 0 ? tableItemShown().tableColumns[0].name : "");
-    setEditing("change");
+  const editRowHeading = () => {
+    setDraft(tableItemShown().tableColumns[0].name);
+    setEditing("heading");
   };
-  const conflict = () => colNum() == 0 ? "" : columnNameProblem(tableItemShown().tableColumns, draft());
-  const counts = createMemo(() => {
-    store.touchToolbarDependency();
-    const target = store.overlay.tableColumnContextMenuInfo.get();
-    return editing() == "change" && target && target.colNum > 0 ? rowFieldCounts(store, tableItemOf(target), target.tablePath)
-      : new Map<string, { name: string, count: number }>();
-  });
   const canRename = () => {
     const target = store.overlay.tableColumnContextMenuInfo.get();
     if (!target || target.colNum == 0 || !canChangeColumns(target)) { return false; }
@@ -124,14 +115,12 @@ export const TableColumnContextMenu: Component = () => {
   const menuTop = () => Math.max(10, posPx().y - 12);
   const below = () => store.desktopBoundsPx().h - menuTop() - 10;
 
-  const saveEdit = () => {
-    if (conflict()) { return; }
+  const saveRowHeading = () => {
     const name = fieldName(draft());
     entry(t => {
-      if (!canChangeColumns(t)) { store.overlay.tableColumnContextMenuInfo.set(null); return; }
+      if (t.colNum != 0 || !canChangeColumns(t)) { store.overlay.tableColumnContextMenuInfo.set(null); return; }
       const item = tableItemOf(t);
-      if (t.colNum > 0 && columnNameProblem(item.tableColumns, name)) { return; }
-      item.tableColumns[t.colNum].name = name;
+      item.tableColumns[0].name = name;
       finishChange("table-column-edit", item);
     })();
   };
@@ -212,27 +201,16 @@ export const TableColumnContextMenu: Component = () => {
               add={name => change({ kind: "add", name, at: colNum() + 1 })} />
           </div>
         </Show>
-        <Show when={editing() == "change"}>
-          <form class="p-2 text-[13px] space-y-2" onSubmit={ev => { ev.preventDefault(); saveEdit(); }}
+        <Show when={editing() == "heading"}>
+          <form class="p-2 text-[13px] space-y-2" onSubmit={ev => { ev.preventDefault(); saveRowHeading(); }}
             on:keydown={ev => { ev.stopPropagation(); if (ev.key == "Escape") { setEditing(null); } }}>
-            <label class="block break-words">{colNum() == 0 ? "Row heading" : `Show a different field instead of “${tableItemShown().tableColumns[colNum()].name}”`}
-              <input list={colNum() > 0 ? fieldList : undefined} placeholder={colNum() > 0 ? "Choose or enter a field" : undefined}
-                ref={el => queueMicrotask(() => el.select())} class={`block mt-1 w-full ${DIALOG_INPUT_CLASS}`}
+            <label class="block">Row heading
+              <input ref={el => queueMicrotask(() => el.select())} class={`block mt-1 w-full ${DIALOG_INPUT_CLASS}`}
                 value={draft()} onInput={ev => setDraft(ev.currentTarget.value)} />
             </label>
-            <datalist id={fieldList}>
-              <For each={Array.from(counts().values()).filter(f => !columnNameProblem(tableItemShown().tableColumns, f.name))}>
-                {f => <option value={f.name}>{f.count} rows</option>}
-              </For>
-            </datalist>
-            <Show when={colNum() > 0}>
-              <p class="text-neutral-600">{conflict() ? "Only this view changes. Attachments keep their names."
-                : changeFieldPreview(counts(), tableItemShown().tableColumns[colNum()].name, draft())}</p>
-              <Show when={draft() && conflict()}><p class="text-red-700" role="alert">{conflict()}</p></Show>
-            </Show>
             <div class="flex justify-end gap-2">
               <button type="button" class={dialogButtonClass()} onClick={() => setEditing(null)}>Cancel</button>
-              <button type="submit" disabled={!!conflict()} class={dialogButtonClass(true)}>{colNum() == 0 ? "Save" : "Switch field"}</button>
+              <button type="submit" class={dialogButtonClass(true)}>Save</button>
             </div>
           </form>
         </Show>
@@ -243,10 +221,9 @@ export const TableColumnContextMenu: Component = () => {
               <span class={`block ${DIALOG_NOTE_CLASS}`}>Change the field name on rows</span>
             </button>
           </Show>
-          <button type="button" class={menuItemClass()} onClick={beginChange}>
-            {colNum() == 0 ? "Edit row heading…" : "Show another field…"}
-            <Show when={colNum() > 0}><span class={`block ${DIALOG_NOTE_CLASS}`}>Change this view only</span></Show>
-          </button>
+          <Show when={colNum() == 0}>
+            <button type="button" class={menuItemClass()} onClick={editRowHeading}>Edit row heading…</button>
+          </Show>
           <button type="button" class={menuItemClass()} onClick={() => setEditing("insert")}>Add column to the right…</button>
           <div class={MENU_SEPARATOR_CLASS} />
           <div class="flex h-[26px] items-center px-[3px] text-[13px] text-neutral-600">
