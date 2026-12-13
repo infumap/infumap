@@ -38,8 +38,9 @@ use crate::util::fs::expand_tilde;
 pub mod compaction;
 mod migration;
 mod replacement;
-pub(crate) use migration::preview_table_migration;
 pub use migration::{migrate_log_step, prepare_log_migration};
+pub(crate) use migration::{preview_table_migration, table_report_path};
+pub(crate) use replacement::file_digest;
 use replacement::{SnapshotPurpose, prune_snapshot_copies, snapshot_path};
 pub use replacement::{create_log_temporary, discard_log_temporaries, install_log_candidate};
 
@@ -128,6 +129,7 @@ pub fn inspect_pending_users(data_dir: &str) -> InfuResult<Option<LogDescriptor>
 
 /// Archive the unchanged pair, then stage and validate both chains before replacing either active file.
 pub async fn migrate_account_logs(account: &AccountLogs, backup: Option<(&Arc<BackupStore>, &str)>) -> InfuResult<()> {
+  migration::validate_source_version(account.item_descriptor)?;
   let logs = [(&account.user_log, account.user_descriptor), (&account.item_log, account.item_descriptor)];
   if logs.iter().all(|(_, descriptor)| descriptor.version == descriptor.kind.current_version()) {
     info!(
@@ -183,7 +185,14 @@ pub async fn migrate_account_logs(account: &AccountLogs, backup: Option<(&Arc<Ba
       let candidate = spawn_blocking(move || prepare_log_migration(&prepare_source))
         .await
         .map_err(|e| format!("Migration preparation task failed for '{}': {}", source.display(), e))?
-        .map_err(|e| format!("Cannot migrate '{}': {}", source.display(), e))?;
+        .map_err(|e| {
+          // Decoder errors can include private field names and item contents.
+          if descriptor.kind == LogKind::Item {
+            format!("Cannot migrate '{}'. Inspect a private copy with the migrate command.", source.display())
+          } else {
+            format!("Cannot migrate '{}': {}", source.display(), e)
+          }
+        })?;
       candidates.push((source, candidate, descriptor));
       let candidate = &candidates.last().unwrap().1;
       info!("Replaying migrated account '{}' log '{}' from candidate '{}' at v{} before installation.",
@@ -193,7 +202,10 @@ pub async fn migrate_account_logs(account: &AccountLogs, backup: Option<(&Arc<Ba
         LogKind::User => KVStore::<User>::init(candidate_path, CURRENT_USER_LOG_VERSION).await.map(|_| ()),
         LogKind::Item => validate_item_log(candidate_path).await,
       };
-      replay.map_err(|e| format!("Cannot replay migrated log '{}': {}", source.display(), e))?;
+      replay.map_err(|e| match descriptor.kind {
+        LogKind::Item => format!("Cannot replay migrated item log '{}'. Installation stopped.", source.display()),
+        LogKind::User => format!("Cannot replay migrated log '{}': {}", source.display(), e),
+      })?;
       info!("Validated migrated account '{}' log '{}'; active source is unchanged until installation.",
         account.user_id, source.display());
     }

@@ -48,6 +48,35 @@ pub fn create_log_temporary(source: &Path) -> InfuResult<PathBuf> {
   Ok(path)
 }
 
+/// Detect a write to an offline copy while a long conversion was running.
+pub(crate) fn file_digest(path: &Path) -> InfuResult<[u8; 32]> {
+  use sha2::{Digest, Sha256};
+  let mut hash = Sha256::new();
+  std::io::copy(&mut File::open(path)?, &mut hash)?;
+  Ok(hash.finalize().into())
+}
+
+/// Publish the private, synced report before replacing the log. It describes
+/// a plan, so it is also valid if installation is interrupted or rolled back.
+pub(super) fn retain_report(source: &Path, temp: &Path, report: &Path) -> InfuResult<()> {
+  match fs::hard_link(temp, report) {
+    Ok(()) => {}
+    Err(e) if e.kind() == ErrorKind::AlreadyExists => {
+      if !fs::symlink_metadata(report)?.is_file() || file_digest(temp)? != file_digest(report)? {
+        return Err(
+          format!(
+            "A different migration report exists at '{}'. Preserve it separately before retrying.",
+            report.display()
+          )
+          .into(),
+        );
+      }
+    }
+    Err(e) => return Err(e.into()),
+  }
+  sync_directory(parent_directory(source))
+}
+
 /// Install a validated sibling candidate, keeping the active path present throughout.
 /// Always retain this operation's immediate source, independently of other maintenance snapshots.
 /// A directory-sync failure after the final rename reports an error but does not undo the replacement.

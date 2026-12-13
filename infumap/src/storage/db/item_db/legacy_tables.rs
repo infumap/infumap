@@ -18,6 +18,8 @@ use serde_json::{Map, Value};
 use super::{ContainerVersionReplayState, FieldClaims};
 
 mod calls;
+mod candidate;
+pub(crate) use candidate::convert;
 mod repairs;
 mod resolve;
 
@@ -293,28 +295,89 @@ enum Cell<'a> {
   Empty,
 }
 
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct Plan<'a> {
+  owner_id: Option<&'a Uid>,
+  totals: Totals,
+  #[serde(flatten)]
+  original: Snapshot<'a>,
+  resolution: resolve::Resolution<'a>,
+  work_repairs: BTreeMap<&'a Uid, repairs::WorkRepair<'a>>,
+  call_repairs: Vec<calls::CallRepair<'a>>,
+  gaps: candidate::Gaps<'a>,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct Totals {
+  live_items: usize,
+  active_tables: usize,
+  retained_layouts: usize,
+  rows: usize,
+  attachments: usize,
+  new_fields: usize,
+  table_findings: usize,
+  changed_cells: usize,
+  work_repairs: usize,
+  affected_recipes: usize,
+  stale_answers: usize,
+  stopped_runs: usize,
+  call_repairs: usize,
+  retired_gaps: usize,
+  referenced_gaps: usize,
+}
+
+impl LegacyLog {
+  fn plan(&self, source: &std::path::Path) -> InfuResult<Plan<'_>> {
+    let owner_id = self.items.values().next().map(|item| &item.owner_id);
+    if self.items.values().any(|item| Some(&item.owner_id) != owner_id) {
+      return Err("Cannot prepare a private table report for a log with multiple owners.".into());
+    }
+    if let Some(dir_id) = source
+      .parent()
+      .and_then(|p| p.file_name())
+      .and_then(|s| s.to_str())
+      .and_then(|s| s.strip_prefix("user_"))
+      .filter(|s| is_uid(s))
+      && owner_id.is_some_and(|owner| owner != dir_id)
+    {
+      return Err("The item log owner does not match its account directory.".into());
+    }
+    let original = self.snapshot()?;
+    let resolution = self.resolve_names(&original)?;
+    let work_repairs = self.work_repairs(&original, &resolution)?;
+    let mut gaps = self.table_gaps(&original)?;
+    let call_repairs = self.call_repairs(source, &mut gaps)?;
+    let active_tables = original.tables.values().filter(|t| t.active).count();
+    let totals = Totals {
+      live_items: self.items.len(),
+      active_tables,
+      retained_layouts: original.tables.len() - active_tables,
+      rows: original.tables.values().map(|t| t.rows.len()).sum(),
+      attachments: original.attachments.values().flatten().filter(|a| !a.placeholder).count(),
+      new_fields: resolution.assignments.len(),
+      table_findings: resolution.review_count(),
+      changed_cells: resolution.changed_cells().count(),
+      work_repairs: work_repairs.len(),
+      affected_recipes: work_repairs.values().filter(|w| w.recipe).count(),
+      stale_answers: work_repairs.values().filter(|w| w.mark_stale).count(),
+      stopped_runs: work_repairs.values().filter(|w| w.pending.is_some()).count(),
+      call_repairs: call_repairs.len(),
+      retired_gaps: gaps.retired.len(),
+      referenced_gaps: gaps.referenced.len(),
+    };
+    Ok(Plan { owner_id, totals, original, resolution, work_repairs, call_repairs, gaps })
+  }
+}
+
 pub(crate) fn preview(
   source: &std::path::Path,
   descriptor: &Map<String, Value>,
   records: impl Iterator<Item = InfuResult<Map<String, Value>>>,
   writer: impl std::io::Write,
 ) -> InfuResult<()> {
-  #[derive(Serialize)]
-  struct Preview<'a> {
-    #[serde(flatten)]
-    original: Snapshot<'a>,
-    resolution: resolve::Resolution<'a>,
-    #[serde(rename = "workRepairs")]
-    work_repairs: BTreeMap<&'a Uid, repairs::WorkRepair<'a>>,
-    #[serde(rename = "callRepairs")]
-    call_repairs: Vec<calls::CallRepair<'a>>,
-  }
-
   let log = LegacyLog::replay_v44(descriptor, records)?;
-  let original = log.snapshot()?;
-  let resolution = log.resolve_names(&original)?;
-  let work_repairs = log.work_repairs(&original, &resolution)?;
-  let call_repairs = log.call_repairs(source)?;
-  serde_json::to_writer_pretty(writer, &Preview { original, resolution, work_repairs, call_repairs })?;
+  serde_json::to_writer_pretty(writer, &log.plan(source)?)?;
   Ok(())
 }

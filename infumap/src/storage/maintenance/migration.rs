@@ -49,7 +49,7 @@ pub fn prepare_log_migration(source: &Path) -> InfuResult<PathBuf> {
         version + 1,
         descriptor.kind.current_version()
       );
-      let migrated = migrate_log_step(&input, &output).map_err(|e| {
+      let migrated = stage_step(source, &input, &output).map_err(|e| {
         format!(
           "Migration step v{} -> v{} failed for '{}' after {:?}: {}",
           version,
@@ -83,7 +83,16 @@ pub fn prepare_log_migration(source: &Path) -> InfuResult<PathBuf> {
 }
 
 type Records<'de> = StreamDeserializer<'de, IoRead<BufReader<File>>, Value>;
-type Migration = fn(&Path, &Map<String, Value>, &mut Records<'_>) -> InfuResult<()>;
+type RecordMigration = fn(&Path, &Map<String, Value>, &mut Records<'_>) -> InfuResult<()>;
+
+enum Migration {
+  Records(RecordMigration),
+  NamedTables,
+}
+
+pub(crate) fn table_report_path(source: &Path) -> PathBuf {
+  source.with_extension("v45.review.json")
+}
 
 /// Inspect the original descriptor and stream records from the same open file.
 /// Preview never opens a writable store or stages an installation candidate.
@@ -109,8 +118,21 @@ pub(crate) fn preview_table_migration(source: &Path, mut writer: impl Write) -> 
 /// Write one migration step to a separate output, leaving installation and retention to the caller.
 /// The output is overwritten, matching the existing migrate command's temporary-file behavior.
 pub fn migrate_log_step(source: &Path, output: &Path) -> InfuResult<LogDescriptor> {
+  stage_step(source, source, output)
+}
+
+fn stage_step(original: &Path, source: &Path, output: &Path) -> InfuResult<LogDescriptor> {
   if source == output || (output.exists() && source.canonicalize()? == output.canonicalize()?) {
     return Err("Migration output must differ from its source.".into());
+  }
+  #[cfg(unix)]
+  if output.exists() {
+    use std::os::unix::fs::MetadataExt;
+    let input = source.metadata()?;
+    let target = output.metadata()?;
+    if input.dev() == target.dev() && input.ino() == target.ino() {
+      return Err("Migration output cannot be another link to the source.".into());
+    }
   }
   let file = File::open(source)?;
   let mut records = serde_json::Deserializer::from_reader(BufReader::new(file)).into_iter::<Value>();
@@ -121,7 +143,29 @@ pub fn migrate_log_step(source: &Path, output: &Path) -> InfuResult<LogDescripto
   }
   let mut updated = first.as_object().unwrap().clone();
   updated.insert("version".to_owned(), (descriptor.version + 1).into());
-  migration_for(descriptor)?(output, &updated, &mut records)?;
+  match migration_for(descriptor)? {
+    Migration::Records(convert) => convert(output, &updated, &mut records)?,
+    Migration::NamedTables => {
+      let temp = create_log_temporary(original)?;
+      let result = (|| -> InfuResult<()> {
+        let mut writer = BufWriter::new(File::create(&temp)?);
+        item_db::legacy_tables::convert(
+          original,
+          &object_record(first)?,
+          records.map(|record| object_record(record?)),
+          output,
+          &mut writer,
+        )?;
+        writeln!(writer)?;
+        writer.flush()?;
+        writer.get_ref().sync_all()?;
+        drop(writer);
+        super::replacement::retain_report(original, &temp, &table_report_path(original))
+      })();
+      discard_temporary(&temp);
+      result?;
+    }
+  }
   let migrated = read_log_descriptor(output)?;
   if migrated.kind != descriptor.kind || migrated.version != descriptor.version + 1 {
     return Err(format!("Migration of '{}' did not advance by one version.", source.display()).into());
@@ -130,6 +174,11 @@ pub fn migrate_log_step(source: &Path, output: &Path) -> InfuResult<LogDescripto
 }
 
 pub(super) fn validate_source_version(descriptor: LogDescriptor) -> InfuResult<()> {
+  // Until the matching readers, writers and client ship, only the
+  // explicit single-step command may upgrade a copy of an item log.
+  if descriptor.kind == LogKind::Item && descriptor.version < 45 {
+    return Err("Automatic v45 table migration is disabled. Use migrate --preview on a v44 copy.".into());
+  }
   // Check the entire chain before staging any account. The single-step CLI may still
   // convert older logs up to the last supported intermediate version.
   for version in descriptor.version..descriptor.kind.current_version() {
@@ -140,7 +189,7 @@ pub(super) fn validate_source_version(descriptor: LogDescriptor) -> InfuResult<(
 
 // Inspection and conversion share this dispatch so support checks cannot drift from actual migrations.
 fn migration_for(descriptor: LogDescriptor) -> InfuResult<Migration> {
-  let migration: Migration = match descriptor.kind {
+  let migration: RecordMigration = match descriptor.kind {
     LogKind::Item => match descriptor.version {
       1 => |output, descriptor, records| migrate_records(output, descriptor, records, item_db::migrate_record_v1_to_v2),
       2 => |output, descriptor, records| migrate_records(output, descriptor, records, item_db::migrate_record_v2_to_v3),
@@ -268,9 +317,7 @@ fn migration_for(descriptor: LogDescriptor) -> InfuResult<Migration> {
         let (descriptor, migrated) = item_db::migrate_records_v43_to_v44(descriptor, &read_records(records)?)?;
         write_log(output, &descriptor, &migrated)
       },
-      44 => {
-        return Err("Named table columns require item log v45. Conversion from v44 is not available yet.".into());
-      }
+      44 => return Ok(Migration::NamedTables),
       _ => return Err(format!("Unsupported item log migration from version {}.", descriptor.version).into()),
     },
     LogKind::User => match descriptor.version {
@@ -290,7 +337,7 @@ fn migration_for(descriptor: LogDescriptor) -> InfuResult<Migration> {
       _ => return Err(format!("Unsupported user log migration from version {}.", descriptor.version).into()),
     },
   };
-  Ok(migration)
+  Ok(Migration::Records(migration))
 }
 
 fn object_record(record: Value) -> InfuResult<Map<String, Value>> {

@@ -18,10 +18,11 @@ use super::{LegacyLog, Snapshot, resolve::Resolution};
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 pub(super) struct WorkRepair<'a> {
-  recipe: bool,
+  pub(super) recipe: bool,
   needs_repair: bool,
-  mark_stale: bool,
-  pending: Option<WorkStatus>,
+  pub(super) mark_stale: bool,
+  pub(super) pending: Option<WorkStatus>,
+  advice: &'static str,
   #[serde(rename = "stopRun", serialize_with = "serialize_stop")]
   pub(super) update: Option<Map<String, Value>>,
   findings: Vec<Finding<'a>>,
@@ -332,7 +333,13 @@ impl LegacyLog {
       } else {
         None
       };
-      result.insert(id, WorkRepair { recipe: work.recipe, needs_repair, mark_stale, pending, update, findings });
+      let advice = if needs_repair {
+        "Repair each setting on its defining item. Check any suggested selector against the affected rows before running."
+      } else {
+        "Review changed sources and answer headings before rerunning this work."
+      };
+      result
+        .insert(id, WorkRepair { recipe: work.recipe, needs_repair, mark_stale, pending, update, findings, advice });
     }
     Ok(result)
   }

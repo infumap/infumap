@@ -26,8 +26,8 @@ writes to Toyota, including when Toyota is shown through a link.
 
 ### 1. Define one name per column
 
-Implemented 2026-12-13. Fresh item logs use v45. This intermediate build refuses older item
-logs until steps 2–5 supply the conversion. The [legacy decoder and row mapping](infusdk/src/item/legacy_table.rs)
+Implemented 2026-12-13. Fresh item logs use v45. Startup refuses older item
+logs until the matching client and server ship in step 10. The [legacy decoder and row mapping](infusdk/src/item/legacy_table.rs)
 retain the old semantics for migration. If a heading matches both the row and a field, the name
 selects the field. Use column 0 to address the row.
 
@@ -49,7 +49,7 @@ selects the field. Use column 0 to address the row.
 Implemented 2026-12-13. The [v44 snapshot](infumap/src/storage/db/item_db/legacy_tables.rs)
 is available through [`infumap migrate --preview`](docs/cli.md#migrate). The snapshot keeps
 each table's original proposals alongside the account-wide resolution from step 3.
-The preview makes no changes and the v44 → v45 installation remains disabled.
+The preview makes no changes. Step 5 uses the same plan for manual conversion.
 
 Build a whole-account conversion in [item_db.rs](infumap/src/storage/db/item_db.rs). Use the same
 planner for a read-only preview and the actual migration. A single log record cannot tell us
@@ -119,7 +119,7 @@ or conflicting fixed schema is itself a durable repair marker. The work dialog s
 and the runner refuses it, including through inheritance. Column edits no longer rewrite
 selectors. A valid field input that gains a source stays valid.
 
-For step 5, include the planned work updates alongside the field assignments. They keep
+Step 5 applies the planned work updates alongside the field assignments. They keep
 the last answer and read history, set `workSourcesChanged` for affected results, and stop
 affected pending runs with a retryable failure so startup cannot resume them. The preview
 only computes these updates. The [version 2 check](infumap/src/ai/write_contract.rs) also
@@ -145,7 +145,11 @@ interpreting old instructions against new names.
 
 ### 5. Build the migration and recovery path
 
-Develop against copies until the new readers, writers and client are ready in steps 6–10.
+Implemented 2026-12-13 for [manual upgrades on copies](docs/cli.md#migrate).
+The [candidate writer](infumap/src/storage/db/item_db/legacy_tables/candidate.rs) compacts
+v45 to one entry per surviving item and verifies the replay against the plan. The CLI
+retains the full v44 history and a private review report. Automatic upgrades remain
+disabled until step 10. Develop against copies until the readers, writers and client ship.
 
 - Add the next item-log migration (currently v44 → v45) to the existing
   [migration dispatch](infumap/src/storage/maintenance/migration.rs) used by server startup

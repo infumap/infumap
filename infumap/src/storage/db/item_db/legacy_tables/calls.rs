@@ -13,7 +13,7 @@ use infusdk::util::uid::{Uid, is_uid};
 use serde::Serialize;
 use serde_json::Value;
 
-use super::LegacyLog;
+use super::{LegacyLog, candidate::Gaps};
 use crate::ai::artifact_paths::item_text_content_path;
 use crate::ai::write_contract::{TOOLS, VERSION, obsolete};
 use crate::util::mime::is_transcript_mime_type;
@@ -111,7 +111,7 @@ impl Inventory<'_> {
     }
   }
 
-  fn transcript(&mut self, path: &Path, saved: bool) -> InfuResult<()> {
+  fn transcript(&mut self, path: &Path, saved: bool, gaps: &mut Gaps<'_>) -> InfuResult<()> {
     let file = match std::fs::File::open(path) {
       Ok(file) => file,
       Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
@@ -124,7 +124,9 @@ impl Inventory<'_> {
     };
     for (index, line) in BufReader::new(file).split(b'\n').enumerate() {
       let path = format!("transcript[{}]", index + 1);
-      let Ok(record) = serde_json::from_slice::<Value>(&line?) else {
+      let line = line?;
+      gaps.check_text(&String::from_utf8_lossy(&line), self.item_id);
+      let Ok(record) = serde_json::from_slice::<Value>(&line) else {
         self.flag(path, "Could not inspect this transcript record. Review it manually.");
         continue;
       };
@@ -165,7 +167,7 @@ impl Inventory<'_> {
 }
 
 impl LegacyLog {
-  pub(super) fn call_repairs(&self, source: &Path) -> InfuResult<Vec<CallRepair<'_>>> {
+  pub(super) fn call_repairs(&self, source: &Path, gaps: &mut Gaps<'_>) -> InfuResult<Vec<CallRepair<'_>>> {
     let mut repairs = Vec::new();
     let mut items = self.items.values().collect::<Vec<_>>();
     items.sort_unstable_by_key(|item| &item.id);
@@ -197,7 +199,7 @@ impl LegacyLog {
           } else {
             dir.join("chats").join(format!("{}.chat", item.id))
           };
-          inventory.transcript(&path, saved)?;
+          inventory.transcript(&path, saved, gaps)?;
         } else {
           inventory.flag("transcript".into(), "Preview the log inside its account directory to inspect this chat.");
         }

@@ -4,9 +4,9 @@
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 
-use infusdk::item::TableColumn;
 use infusdk::item::legacy_table::LegacyColumn;
-use infusdk::item::table_row::{RowAttachment, column_fields, resolve_table_row, validate_columns};
+use infusdk::item::table_row::{RowAttachment, RowCell, TableRow, column_fields, resolve_table_row, validate_columns};
+use infusdk::item::{Item, ItemType, RelationshipToParent, TableColumn};
 use infusdk::util::infu::InfuResult;
 use infusdk::util::uid::Uid;
 use serde::Serialize;
@@ -26,9 +26,11 @@ pub(super) struct Resolution<'a> {
 #[serde(tag = "reason", rename_all = "camelCase", rename_all_fields = "camelCase")]
 enum Review<'a> {
   RetainedSettings {
+    advice: &'static str,
     table_id: &'a Uid,
   },
   Column {
+    advice: &'static str,
     table_id: &'a Uid,
     column: usize,
     caption: &'a str,
@@ -38,19 +40,23 @@ enum Review<'a> {
     conflicts: Vec<ExistingValue<'a>>,
   },
   UnavailableRow {
+    advice: &'static str,
     table_id: &'a Uid,
     row_id: &'a Uid,
   },
   ForeignAttachment {
+    advice: &'static str,
     table_id: &'a Uid,
     holder_id: &'a Uid,
     attachment_id: &'a Uid,
   },
   AttachmentConflict {
+    advice: &'static str,
     holder_id: &'a Uid,
     proposals: Vec<Proposal<'a>>,
   },
   FieldConflict {
+    advice: &'static str,
     holder_id: &'a Uid,
     proposals: Vec<Proposal<'a>>,
   },
@@ -97,6 +103,8 @@ struct Placement<'a> {
 
 #[derive(Serialize)]
 struct CellChange<'a> {
+  reason: &'static str,
+  advice: &'static str,
   column: usize,
   before: Option<&'a Uid>,
   after: Option<&'a Uid>,
@@ -132,7 +140,10 @@ fn resolve_columns<'a>(
   review: &mut Vec<Review<'a>>,
 ) -> InfuResult<Vec<TableColumn>> {
   if !table.active && original.len() > 1 {
-    review.push(Review::RetainedSettings { table_id });
+    review.push(Review::RetainedSettings {
+      advice: "Check the saved headings before switching back to table layout.",
+      table_id,
+    });
   }
   let existing = existing_fields(table, attachments);
   let mut bindings = HashSet::new();
@@ -199,6 +210,7 @@ fn resolve_columns<'a>(
     }
     if !issues.is_empty() {
       review.push(Review::Column {
+        advice: "Check the chosen name against existing fields before renaming the column or its values.",
         table_id,
         column: index,
         caption: &column.caption,
@@ -224,7 +236,11 @@ impl LegacyLog {
         let (row_id, holder_id, cells) = match row {
           Row::Resolved { row_id, holder_id, cells, .. } => (*row_id, *holder_id, cells),
           Row::Unavailable { row_id } => {
-            plan.review.push(Review::UnavailableRow { table_id, row_id });
+            plan.review.push(Review::UnavailableRow {
+              advice: "Check the row link and inspect its target in the owning account.",
+              table_id,
+              row_id,
+            });
             continue;
           }
         };
@@ -236,7 +252,12 @@ impl LegacyLog {
         for (column, cell) in cells.iter().enumerate().skip(1) {
           let Cell::Value { id, field: None, .. } = cell else { continue };
           if self.items[*id].owner_id != self.items[holder_id].owner_id {
-            plan.review.push(Review::ForeignAttachment { table_id, holder_id, attachment_id: id });
+            plan.review.push(Review::ForeignAttachment {
+              advice: "Review this attachment with its owner before naming it.",
+              table_id,
+              holder_id,
+              attachment_id: id,
+            });
             continue;
           }
           // Use the occupied slot even when its original heading was blank.
@@ -260,6 +281,10 @@ impl LegacyLog {
 }
 
 impl<'a> Resolution<'a> {
+  pub(super) fn review_count(&self) -> usize {
+    self.review.len()
+  }
+
   pub(super) fn changed_cells(&self) -> impl Iterator<Item = (&'a Uid, &'a Uid, usize)> + '_ {
     self.placements.iter().flat_map(|row| row.changes.iter().map(|change| (row.table_id, row.row_id, change.column)))
   }
@@ -274,7 +299,11 @@ impl<'a> Resolution<'a> {
     for (id, mut candidates) in by_attachment {
       let direct = candidates.iter().position(|p| p.row_id == holder_id);
       if candidates.iter().any(|p| !p.name.eq_ignore_ascii_case(&candidates[0].name)) {
-        self.review.push(Review::AttachmentConflict { holder_id, proposals: candidates.clone() });
+        self.review.push(Review::AttachmentConflict {
+          advice: "Choose one field for this attachment and align the linked views.",
+          holder_id,
+          proposals: candidates.clone(),
+        });
         if direct.is_none() {
           // Keep these claims in the reverse check too. Discarding them now
           // could make a second, equally disputed attachment look unanimous.
@@ -293,7 +322,11 @@ impl<'a> Resolution<'a> {
     for (_, candidates) in by_field {
       let first = &candidates[0];
       let winner = if candidates.iter().any(|p| p.attachment_id != first.attachment_id) {
-        self.review.push(Review::FieldConflict { holder_id, proposals: candidates.clone() });
+        self.review.push(Review::FieldConflict {
+          advice: "Choose one attachment for this field and give the other values distinct names.",
+          holder_id,
+          proposals: candidates.clone(),
+        });
         let mut direct = candidates.iter().filter(|p| p.row_id == holder_id);
         let Some(only) = direct.next() else { continue };
         if direct.next().is_some() {
@@ -312,6 +345,15 @@ impl<'a> Resolution<'a> {
   }
 
   fn compare_views(&mut self, log: &'a LegacyLog, snapshot: &Snapshot<'a>) -> InfuResult<()> {
+    let disputed: HashSet<_> = self
+      .review
+      .iter()
+      .flat_map(|issue| match issue {
+        Review::AttachmentConflict { proposals, .. } | Review::FieldConflict { proposals, .. } => proposals.as_slice(),
+        _ => &[],
+      })
+      .map(|p| p.attachment_id)
+      .collect();
     for (&table_id, table) in &snapshot.tables {
       for row in &table.rows {
         let Row::Resolved { row_id, holder_id, cells, .. } = row else { continue };
@@ -331,7 +373,28 @@ impl<'a> Resolution<'a> {
           };
           let after = after.attachment_id(column).map(|id| &log.items[id].id);
           if before != after {
-            changes.push(CellChange { column, before, after });
+            // Existing named placements must never move. Only a field
+            // inferred in a different view can fill a previously empty slot.
+            if before.is_some_and(|id| log.items[id].field.is_some() || !disputed.contains(id))
+              || after.is_some_and(|id| !self.assignments.contains_key(id))
+            {
+              return Err(
+                format!("Unexplained field change in table '{table_id}', row '{row_id}', column {column}.").into(),
+              );
+            }
+            let reason = match (before, after) {
+              (Some(_), Some(_)) => "anotherViewSelectedDifferentValue",
+              (None, Some(_)) => "fieldInferredInAnotherView",
+              (Some(id), None) if self.assignments.contains_key(id) => "anotherViewSelectedDifferentField",
+              _ => "conflictingProposalsLeftValueUnnamed",
+            };
+            changes.push(CellChange {
+              column,
+              before,
+              after,
+              reason,
+              advice: "Check the holder's fields and align the column with the intended attachment.",
+            });
           }
         }
         let mut inline = Vec::new();
@@ -348,6 +411,65 @@ impl<'a> Resolution<'a> {
           self.placements.push(Placement { table_id, row_id, holder_id, changes, inline, overflow });
         }
       }
+    }
+    Ok(())
+  }
+
+  pub(super) fn verify_views(&self, snapshot: &Snapshot<'_>, items: &HashMap<Uid, Item>) -> InfuResult<()> {
+    let mut attachments = HashMap::<&Uid, Vec<&Item>>::new();
+    for item in items.values().filter(|item| item.relationship_to_parent == RelationshipToParent::Attachment) {
+      if let Some(parent) = &item.parent_id {
+        attachments.entry(parent).or_default().push(item);
+      }
+    }
+    for group in attachments.values_mut() {
+      group.sort_unstable_by(|a, b| a.ordering.cmp(&b.ordering).then_with(|| a.id.cmp(&b.id)));
+    }
+    let mut reports: HashMap<_, _> = self.placements.iter().map(|p| ((p.table_id, p.row_id), p)).collect();
+    for (&table_id, table) in &snapshot.tables {
+      for row in &table.rows {
+        let Row::Resolved { row_id, holder_id, cells, .. } = row else { continue };
+        let values = attachments.get(holder_id).map(Vec::as_slice).unwrap_or_default();
+        let mapped = TableRow::from_items(&items[table_id], &items[*row_id], &items[*holder_id], values, 0)?;
+        let report = reports.remove(&(table_id, *row_id));
+        let mut changes = report.into_iter().flat_map(|p| &p.changes);
+        let error = || format!("Unexpected migration placement in table '{table_id}', row '{row_id}'.");
+        if mapped.cells.len() != cells.len() || mapped.cells.first() != Some(&RowCell::Row(row_id)) {
+          return Err(error().into());
+        }
+        for (column, cell) in cells.iter().enumerate().skip(1) {
+          let before = if let Cell::Value { id, .. } = cell { Some(*id) } else { None };
+          let after = mapped.attachment_id(column);
+          if before != after
+            && !changes.next().is_some_and(|c| c.column == column && c.before == before && c.after == after)
+          {
+            return Err(error().into());
+          }
+        }
+        let (inline, overflow): (Vec<_>, Vec<_>) =
+          mapped.leftovers.iter().copied().partition(|id| items[*id].field.is_none());
+        if changes.next().is_some()
+          || inline != report.map_or(&[][..], |p| p.inline.as_slice())
+          || overflow != report.map_or(&[][..], |p| p.overflow.as_slice())
+        {
+          return Err(error().into());
+        }
+        // A hidden cell is also in overflow. Count each attachment once,
+        // including values outside every configured column.
+        let mut remaining: HashSet<_> =
+          values.iter().filter(|v| v.item_type != ItemType::Placeholder).map(|v| &v.id).collect();
+        for (_, id) in mapped.ordered_attachments() {
+          if !remaining.remove(id) {
+            return Err(error().into());
+          }
+        }
+        if !remaining.is_empty() {
+          return Err(error().into());
+        }
+      }
+    }
+    if !reports.is_empty() {
+      return Err("Migration report contains an unknown placement.".into());
     }
     Ok(())
   }

@@ -14,8 +14,10 @@
 // You should have received a copy of the GNU Affero General Public License
 // along with this program.  If not, see <https://www.gnu.org/licenses/>.
 
+use crate::storage::db::item_db::validate_item_log;
 use crate::storage::maintenance::{
-  create_log_temporary, install_log_candidate, migrate_log_step, preview_table_migration, read_log_descriptor,
+  LogKind, create_log_temporary, file_digest, install_log_candidate, migrate_log_step, preview_table_migration,
+  read_log_descriptor, table_report_path,
 };
 use crate::util::fs::expand_tilde;
 use clap::{Arg, ArgMatches, Command};
@@ -24,7 +26,7 @@ use log::warn;
 
 pub fn make_clap_subcommand() -> Command {
   Command::new("migrate")
-    .about("Migrates a single user or item log file to the next version, if it is not already at the latest. The existing log is retained with a postfix .vX where X is the existing version number. Account logs and pending_users.json are migrated automatically through all supported versions on web server startup.")
+    .about("Migrate one log by one version and retain the full original as .vN. Preview v44 item logs first. Use copies while automatic v45 upgrades are disabled.")
     .arg(Arg::new("preview")
       .long("preview")
       .help("Print v44 table cells, planned field assignments and conflicts as JSON without changing the log.")
@@ -48,23 +50,52 @@ pub async fn execute(sub_matches: &ArgMatches) -> InfuResult<()> {
 
 async fn migrate_log(log_path: &str) -> InfuResult<()> {
   let expanded_log_path = expand_tilde(log_path).ok_or("Could not interpret log path.")?;
+  let descriptor = read_log_descriptor(&expanded_log_path)?;
+  if descriptor.kind == LogKind::Item && descriptor.version == 45 {
+    println!("Item log is already at v45. Nothing changed.");
+    return Ok(());
+  }
+  let tables = descriptor.kind == LogKind::Item && descriptor.version == 44;
+  let previous = expanded_log_path.with_extension(format!("v{}", descriptor.version));
+  if previous == expanded_log_path {
+    return Err("Use a working copy with a different name from its .vN backup.".into());
+  }
+  let source_digest = tables.then(|| file_digest(&expanded_log_path)).transpose()?;
+  if (previous.is_symlink() || previous.try_exists()?)
+    && (!tables || !previous.symlink_metadata()?.is_file() || Some(file_digest(&previous)?) != source_digest)
+  {
+    return Err(
+      format!("Backup '{}' already exists. Preserve it separately before retrying.", previous.display()).into(),
+    );
+  }
   let candidate = create_log_temporary(&expanded_log_path)?;
-  let result = (|| -> InfuResult<()> {
+  let result: InfuResult<()> = async {
     let migrated = migrate_log_step(&expanded_log_path, &candidate)?;
-    let from_version = migrated.version - 1;
-    let previous = expanded_log_path.with_extension(format!("v{}", from_version));
-    if previous.try_exists()? {
-      return Err(format!("Log file already migrated to version {}.", from_version).into());
+    if tables {
+      validate_item_log(candidate.to_str().ok_or("Invalid item log path.")?).await?;
     }
     install_log_candidate(&expanded_log_path, &candidate, &previous, |path| {
-      // Conversion has parsed every record; check its descriptor again before installing the result.
+      if let Some(expected) = source_digest
+        && file_digest(&expanded_log_path)? != expected
+      {
+        return Err("The source log changed during migration. Retry on an offline copy.".into());
+      }
       let descriptor = read_log_descriptor(path)?;
       if descriptor.kind != migrated.kind || descriptor.version != migrated.version {
         return Err("Migration candidate has an unexpected descriptor.".into());
       }
       Ok(())
-    })
-  })();
+    })?;
+    if tables {
+      println!(
+        "Installed v45. Review '{}'. Full original saved at '{}'.",
+        table_report_path(&expanded_log_path).display(),
+        previous.display()
+      );
+    }
+    Ok(())
+  }
+  .await;
   if let Err(e) = std::fs::remove_file(&candidate) {
     if e.kind() != std::io::ErrorKind::NotFound {
       warn!("Could not remove migration temporary '{}': {}", candidate.display(), e);

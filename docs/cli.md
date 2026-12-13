@@ -34,7 +34,8 @@ A (unique) backup encryption key is generated when a new `settings.toml` file is
 Migrate an existing user or item log file to the next version. This manual command migrates one version at a
 time and retains its source with a `.vN` suffix. A log several versions behind needs one run per version.
 Web server startup automatically migrates account logs when it supports the entire upgrade.
-This build can preview v44 item logs but cannot yet convert them to v45.
+Automatic upgrades to v45 are disabled in this build. **Use an offline copy** of the
+account directory for both preview and manual conversion. Keep the original unchanged.
 
 Options:
 - **-p --log-path:** The path to the user or item log file to migrate to the next version.
@@ -42,8 +43,30 @@ Options:
   as JSON to standard output. It leaves the log unchanged and creates no backup or temporary file.
 
 ```sh
-infumap migrate --preview --log-path /path/to/items.json
+infumap migrate --preview --log-path /path/to/copy/items.json
+infumap migrate --log-path /path/to/copy/items.json
 ```
+
+For v44 item logs, the second command writes and replays a separate v45 candidate. It checks
+item contents, references, field uniqueness, container versions and cell placements before
+replacing `items.json`. The new log has one entry per surviving item and a new sync epoch.
+The directory also contains two files to keep private.
+
+- `items.v44` holds the entire original log, including its edit history.
+- `items.v45.review.json` holds the plan in the same format as the preview. It includes
+  IDs, field names and work settings. The report can exist before installation finishes.
+
+If interrupted, repeat the migration on the same copy. A v45 log is skipped. A v44 retry
+requires any existing report and backup to match the newly generated plan and source
+respectively. Preserve differing files separately before retrying. To roll back, stop
+the server, save the v45 files separately and copy `items.v44` back to `items.json`.
+Use the server version that wrote the v44 log. Changes made after conversion will be
+absent from the restored log.
+
+The report identifies the account in `ownerId` and summarizes its items, tables, changed
+cells and findings in `totals`. The `gaps.retired` list contains obsolete table placeholders.
+`gaps.referenced` maps retained placeholders to items that mention them in the log or
+available local chats. Check those references before removing any retained placeholders.
 
 The `columns` and `cells` arrays use the same indices, starting with the row item at 0.
 A `gap` identifies an old placeholder. Hidden values appear in both their original cells and
@@ -56,7 +79,7 @@ shows how those proposals fit together across the account.
   The holder's own table takes priority. Conflicting linked views alone leave the value unnamed.
 - `review` flags headings to check, retained attachment columns, unavailable rows and conflicts.
 - `placements` lists rows with changed cells or values outside visible columns. Each change gives
-  the column index and the attachment IDs before and after, with `null` for an empty cell.
+  a reason, suggested repair, column index and attachment IDs before and after, with `null` for an empty cell.
   `inline` lists unnamed attachments beside the row item. `overflow` lists named attachments
   without a visible column. Both lists follow attachment order.
 
