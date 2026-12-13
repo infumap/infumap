@@ -303,9 +303,9 @@ const CHAT_ITEM_MODEL: &str = r#"## Reading Infumap
 
 Pages, tables and composites contain child items. An item can also have attachments. A named attachment is a field on its holder, such as Evidence on a report. A link shows an item in another place.
 
-A table or table-layout page shows one child per row. In Companies, the headings are Company, Country, Summary and Rating. Toyota is the row item in column 0. Country shows its field Japan and Rating shows its rating of 4. A missing Summary leaves an empty cell. Unnamed attachments sit beside Toyota. ▸N opens named fields outside the visible columns. A linked row shows the original item's attachments.
+A table or table-layout page shows one child per row. The first column shows the child. Each later heading names a field on that child. In Companies, Toyota is the row item, its Country field contains Japan and its Rating field contains 4. Unnamed attachments sit beside Toyota. ▸N opens all attachments and marks hidden fields. A linked row shows the original item's attachments.
 
-A work item can occupy a field. Its answer appears there. A pending, failed or irrelevant work item still occupies the field. A blank in a listing alone doesn't establish that a field is missing. Read the row by its link for attachments and use blockLinks to get links for individual values."#;
+A work item displays its generated answer. In a cell, [work] marks a generated answer. Use "blockLinks":true to link the marker to the work item. Pending, failed and irrelevant work still occupies its field. A blank in a listing alone doesn't establish that a field is missing. Read the row by its link for attachments."#;
 
 /// Why a message names the page it was sent from, and what that allows. In every Infumap chat, so a chat's fixed
 /// system prompt doesn't depend on where its first message was sent from.
@@ -3935,6 +3935,10 @@ fn infumap_tool_specs() -> Vec<OpenAiToolSpec> {
   vec![search_tool_spec(), get_fragment_tool_spec()]
 }
 
+fn infumap_write_tool_specs(downloads: bool) -> Vec<OpenAiToolSpec> {
+  vec![add::tool_spec(downloads), update::tool_spec(), work::tool_spec()]
+}
+
 fn chat_tool_specs(
   uses_infumap_data: bool,
   uses_infumap_write: bool,
@@ -3950,12 +3954,11 @@ fn chat_tool_specs(
     if let Some(get_fragment) = tools.iter_mut().find(|tool| tool.function.name == "infumap_get_fragment") {
       get_fragment.function.parameters["properties"]["fields"] = serde_json::json!({
         "type": "boolean",
-        "description": "Instead of the item's text, give the item as an infumap_update change with every field it \
-          has and its value: {\"item\": …, \"set\": {…}}. For the item with this link itself: a link item's own \
-          fields, not its target's."
+        "description": "Return editable properties as an infumap_update change {\"item\": …, \"set\": {…}}. \
+          For a link item this gives the link's own properties. Read normally for named attachments."
       });
     }
-    tools.extend([add::tool_spec(downloads), update::tool_spec(), work::tool_spec()]);
+    tools.extend(infumap_write_tool_specs(downloads));
   }
   for tool in mcp_tools {
     tools.push(OpenAiToolSpec {
@@ -4738,10 +4741,10 @@ async fn execute_get_fragment_tool_call(
     };
     return Ok(match update::item_fields(&db, item) {
       Some(fields) => format!("<fields>\n{fields}\n</fields>"),
-      None => tool_error_json("This item has no fields a change can set."),
+      None => tool_error_json("This item has no properties that infumap_update can set."),
     });
   }
-  let (content_id, item_heading, data_dir, source, field, work_state) = {
+  let (content_id, item_heading, data_dir, source, field, work_heading) = {
     let db = db.lock().await;
     // A group is not an item; its id reads as its members.
     if db.item.get(&item_id).is_err() && container_fragments::group_members(&db, &access, &item_id).is_some() {
@@ -4752,14 +4755,18 @@ async fn execute_get_fragment_tool_call(
       let Some(content) = placement.and_then(|item| access.content(&db, item)) else {
         return Ok(unreadable_item_error(&db, &session.user_id, scope, &item_id));
       };
-      // A failed rerun can leave an earlier answer under exactly the same link.
-      // Capture the work state before following it to a table or composite answer.
-      let work_state = super::work_items::work_answer(&db, content)
-        .map(|_| container_fragments::work_state(&db, &access, content))
-        .filter(|state| state != "done");
-      // So does a work item whose answer is a composite or a table. One whose answer is a note or a rating is read
-      // with its instruction, below.
-      let content = container_fragments::work_reads_as_answer(&db, content).unwrap_or(content);
+      // Container answers have their own headers. Keep the work item's link and state on every fragment.
+      // Note and rating answers already have both in item_heading.
+      let (content, work_heading) = match container_fragments::work_reads_as_answer(&db, content) {
+        Some(answer) => (answer, Some(container_fragments::work_heading(&db, &access, content))),
+        // A link can also point straight at an answer or a block inside it.
+        None => {
+          let heading = super::work_items::answer_holder(&db, content)
+            .filter(|work| access.can_read(&db, work))
+            .map(|work| container_fragments::work_heading(&db, &access, work));
+          (content, heading)
+        }
+      };
       let source = if is_container_item_type(content.item_type) {
         // A page listed on a granted page, but neither in scope nor granted itself: listed, but not read.
         if !access.can_read_contents(&db, content) {
@@ -4783,7 +4790,7 @@ async fn execute_get_fragment_tool_call(
         db.item.data_dir().to_owned(),
         source,
         placement.and_then(|item| item.field.clone()),
-        work_state,
+        work_heading,
       )
     }
   };
@@ -4857,8 +4864,8 @@ async fn execute_get_fragment_tool_call(
     text
   };
 
-  if let Some(state) = work_state {
-    text.insert_str(0, &format!("(work item, {state}) "));
+  if let Some(heading) = work_heading {
+    text.insert_str(0, &format!("{heading} — "));
   }
   if let Some(field) = field {
     text.insert_str(0, &container_fragments::field_label(&field));
@@ -5193,7 +5200,11 @@ fn get_fragment_tool_activity(result: &str) -> (String, Value) {
   if let Some(fields) = result.strip_prefix("<fields>\n").and_then(|rest| rest.strip_suffix("\n</fields>")) {
     let count =
       serde_json::from_str::<Value>(fields).ok().and_then(|change| change["set"].as_object().map(|set| set.len()));
-    let summary = count.map_or_else(|| "Fields read".to_owned(), |count| format!("{count} fields read"));
+    let summary = match count {
+      Some(1) => "1 property read".to_owned(),
+      Some(n) => format!("{n} properties read"),
+      None => "Properties read".to_owned(),
+    };
     return (summary, serde_json::json!({ "text": result }));
   }
   let (ordinal, last) = fragment_result_position(result);

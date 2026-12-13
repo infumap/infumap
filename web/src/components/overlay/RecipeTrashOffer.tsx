@@ -6,7 +6,7 @@ import { Z_INDEX_GLOBAL_APP_OVERLAY } from "../../constants";
 import { CursorEventState } from "../../input/state";
 import { FLOATING_DIALOG_SURFACE_CLASS, DialogHeader, dialogButtonClass } from "../library/dialogStyle";
 
-const WIDTH_PX = 380;
+const WIDTH_PX = 460;
 const GAP_PX = 12;
 const MARGIN_PX = 8;
 const APPROX_HEIGHT_PX = 170;
@@ -22,10 +22,11 @@ export const RecipeTrashOffer: Component = () => {
 
   const positionPx = () => {
     const at = info().atClientPx;
-    const x = Math.max(MARGIN_PX, Math.min(at.x - WIDTH_PX / 2, window.innerWidth - WIDTH_PX - MARGIN_PX));
+    const width = Math.min(WIDTH_PX, window.innerWidth - 2 * MARGIN_PX);
+    const x = Math.max(MARGIN_PX, Math.min(at.x - width / 2, window.innerWidth - width - MARGIN_PX));
     const below = at.y + GAP_PX + APPROX_HEIGHT_PX < window.innerHeight - MARGIN_PX;
     const y = below ? at.y + GAP_PX : Math.max(MARGIN_PX, at.y - GAP_PX);
-    return { x, y, above: !below };
+    return { x, y, width, above: !below };
   };
 
   const one = () => info().recipeIds.length == 1;
@@ -33,9 +34,9 @@ export const RecipeTrashOffer: Component = () => {
   const title = () => one() ? "This recipe is in use" : "These recipes are in use";
   const description = () => {
     const users = `${count()} work item${count() == 1 ? " uses" : "s use"} ${one() ? "it" : "them"}`;
-    return `${users}, and would fail when run once ${one() ? "it's" : "they're"} in the trash. ` +
-      "Detach all replaces each with its answer (one with no answer keeps a copy of the recipe). " +
-      "Detach recipe gives each a copy of the recipe, so it carries on as it is.";
+    return `${users}. Trashing without changes can break future runs. ` +
+      "“Make independent” copies the settings so work can run again. " +
+      "“Replace with answers” keeps editable results and makes any remaining work independent.";
   };
 
   const keyListener = (ev: KeyboardEvent) => {
@@ -62,15 +63,15 @@ export const RecipeTrashOffer: Component = () => {
          onmouseup={ev => ev.stopPropagation()}
          oncontextmenu={ev => ev.preventDefault()}>
       <div class={`absolute flex flex-col overflow-hidden ${FLOATING_DIALOG_SURFACE_CLASS}`}
-           style={`left: ${positionPx().x}px; top: ${positionPx().y}px; width: ${WIDTH_PX}px; ` +
+           style={`left: ${positionPx().x}px; top: ${positionPx().y}px; width: ${positionPx().width}px; ` +
                   `${positionPx().above ? "transform: translateY(-100%);" : ""}`}
            onmousedown={ev => ev.stopPropagation()}>
         <DialogHeader title={title()} description={description()} />
-        <div class="flex items-center justify-end gap-2 px-3 py-2">
+        <div class="flex flex-wrap items-center justify-end gap-2 px-3 py-2">
           <button type="button" class={dialogButtonClass()} onClick={() => info().cancel()}>Cancel</button>
           <button type="button" class={dialogButtonClass()} onClick={() => info().choose("trash")}>Trash anyway</button>
-          <button type="button" class={dialogButtonClass()} onClick={() => info().choose("detach-all")}>Detach all</button>
-          <button type="button" class={dialogButtonClass(true)} onClick={() => info().choose("detach-recipe")}>Detach recipe</button>
+          <button type="button" class={dialogButtonClass()} onClick={() => info().choose("detach-all")}>Replace with answers</button>
+          <button type="button" class={dialogButtonClass(true)} onClick={() => info().choose("detach-recipe")}>Make independent</button>
         </div>
       </div>
     </div>

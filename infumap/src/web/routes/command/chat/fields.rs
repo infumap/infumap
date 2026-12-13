@@ -730,10 +730,10 @@ impl<'v> Fields<'v> {
     for name in self.map.keys().filter(|name| !self.known.contains(&name.as_str())) {
       let near = self.known.iter().find(|known| normalize(known) == normalize(name));
       let message = match near {
-        Some(known) => format!("Unknown field \"{name}\"; did you mean \"{known}\"?"),
+        Some(known) => format!("Unknown property \"{name}\". Did you mean \"{known}\"?"),
         None => {
           let known = self.known.iter().map(|known| format!("\"{known}\"")).collect::<Vec<_>>().join(", ");
-          format!("{} has no field \"{name}\". Its fields are {known}.", capitalized(self.kind))
+          format!("{} has no property \"{name}\". Its properties are {known}.", capitalized(self.kind))
         }
       };
       reader.problem(&self.path(name), message);

@@ -1,21 +1,21 @@
 ### Changing items
 
-infumap_update changes existing items: their fields, where they are, and whether they are in the trash. A call is a list of changes, one per item:
+Give infumap_update a list of changes, one per item.
 
 {"version":2,"changes": [{"item": "infumap://<item>", "set": {"title": "New title"}}]}
 
-- "set" takes the fields Item fields lists for the item's type, with the same values: "title", "text", "style", "x", "y", "align", "color" and so on. Give only what changes: fields left out stay as they are, and so does a field given as null.
+- "set" takes the properties listed under Item properties for this type. Give only what changes. Omitted properties and those given as null stay unchanged.
 - "clear" lists optional values to remove: a note's "url", or its fixed "h" so its height follows its text again; a composite's "title"; an "endDate" on a calendar page.
-- To see an item's fields as a change, read it with infumap_get_fragment and "fields": true: you get {"item": …, "set": {…}} with every field it has and its value. Change the values you mean to change, drop the rest, and send it.
+- Read with infumap_get_fragment and "fields":true to get editable properties as {"item": …, "set": {…}}. Keep only the properties you want to change. To see named attachments, read the item normally.
 - A note's "text" replaces all of its text, with the same Markdown as a new note. A file's, image's or text item's "title" is its file name; their contents can't change.
 - "x", "y", "w" and "h" are for items on spatial pages, "date" and "endDate" for items on calendar pages, and "pinned" for items in list pages.
 - An item a page shows through a link item has the link item's place and size: to move or resize it there, change the link item, by the link after [↗ link]. A change to the item itself shows everywhere it appears.
-- "convertTo" changes an item's type, as the UI's conversions do: a page with the table layout to "table" and a table to "page"; a document page to "composite" and a composite to "page". Its items stay in it. Only an item directly on a page converts, and a page needs the layout first, set in an earlier call. "set" in the same change takes the fields of the new type. No other type changes: for those, add an item of the new type and trash the old one.
+- "convertTo" changes an item's type, as the UI's conversions do: a page with the table layout to "table" and a table to "page"; a document page to "composite" and a composite to "page". Its items stay in it. Only an item directly on a page converts, and a page needs the layout first, set in an earlier call. "set" in the same change takes the properties of the new type. No other type changes: for those, add an item of the new type and trash the old one.
 
 #### Changing the view
 
 - "columns" lists the visible columns in their new order. Hidden columns stay. Read with "fields":true to get the current numbers. Start with {"from":0} for the row item. Identify each retained column with "from". A new field column needs "name".
-- "name" edits the heading of column 0. On another column it selects which field to display. For example, {"from":2,"name":"Evidence"} switches Summary to Evidence in Companies. Summary values keep their names. Names must be unique across all field columns, including hidden ones.
+- "name" edits the heading of column 0. On another column it selects which field to display. For example, {"from":2,"name":"Evidence"} switches Summary to Evidence in Companies. This leaves the Summary values on the rows. To rename a field on the rows, use Rename field in the table menu. Names must be unique across all field columns, including hidden ones.
 - Reordering or removing columns leaves every attachment and work input intact. Open ▸N to see fields outside the visible columns. A sort follows its column. Removing the sorted column resets the sort to column 0.
 
 Move Rating before Summary in Companies and add Evidence.

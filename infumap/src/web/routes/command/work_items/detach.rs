@@ -14,8 +14,7 @@
 // You should have received a copy of the GNU Affero General Public License
 // along with this program.  If not, see <https://www.gnu.org/licenses/>.
 
-//! Detach: a work item replaced by its answer, in the same place. This is paste-as-value: the recipe is gone, the
-//! answer stays and can be edited like anything else.
+//! Replace a work item with its editable answer in place. Any shared recipe stays unchanged.
 
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
@@ -190,7 +189,7 @@ pub(super) fn refusal(db: &Db, work_item: &Item) -> Option<String> {
   let used_by = inheritors(db, &work_item.owner_id, &work_item.id).len();
   if used_by > 0 {
     return Some(format!(
-      "{} work item{} inherit{} from this one. Detach their recipes first.",
+      "{} work item{} inherit{} from this one. Choose Make independent on each first.",
       used_by,
       if used_by == 1 { "" } else { "s" },
       if used_by == 1 { "s" } else { "" }

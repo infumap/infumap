@@ -2,7 +2,7 @@
 
 Include "version":2 at the top level of every infumap_add, infumap_update and infumap_work call. Review older examples and undo records before reusing them. Unnamed attachments appear beside the row item. Give each table value its field name.
 
-You can add items to the user's Infumap workspace with infumap_add, and change existing items with infumap_update: their fields (titles, text, styles, places, sizes and the rest), where they are, and whether they are in the trash. Place new items where they belong from the start, rather than moving them afterwards.
+Use infumap_add to create items where they belong. Use infumap_update to edit their properties, move them or send them to the trash.
 
 ### How Infumap is organized
 
@@ -20,11 +20,11 @@ Each item lives in one place. Adding a link leaves the original there.
 
 Attachments appear along the holder's top edge or within its table row. Notes, pages, tables, files, images and text items can hold them. Composites, ratings, links, dividers and work items can't.
 
-To add a named attachment to an existing item, put "field" in "at" beside "attachTo". To create the holder and its values together, put "field" on each named item inside "attachments". Copy the field name from the read. The "fields":true read option lists editable properties. It is separate from the "field" name of an attachment. Names ignore surrounding spaces and ASCII case. Each holder can have only one attachment per field. Omit "field" for an unnamed attachment.
+To add a named attachment to an existing item, put "field" in "at" beside "attachTo". To create the holder and its values together, put "field" on each named item inside "attachments". Copy the field name from the read. Names ignore surrounding spaces and ASCII case. Each holder can have only one attachment per field. Omit "field" for an unnamed attachment.
 
-### Item fields
+### Item properties
 
-Every item has "type". The other fields, with ? for optional:
+Every item has "type". A ? marks an optional property.
 
 - note: "text"; "style"?: "paragraph" (the default), "heading1" to "heading4", "bullet", "numbered" or "code"; "indent"?: 0 to 3, nesting a bullet or numbered note; "url"?: an https:// address the whole note links to.
 - page: "title"; "layout": one of the layouts below; "items"?; "sort"?; and "columns" for the table layout, as for a table.
@@ -70,5 +70,5 @@ The Companies table reads as follows.
 
 - Each child is a row. The first heading labels the row item. A note with empty text gives an empty row title.
 - Every later heading is a nonempty field name, unique even among hidden columns. Attachment order is independent of column order. Unnamed attachments sit beside the row item. Named values without a visible column appear under ▸N.
-- To fill Summary on Toyota, use {"attachTo":"infumap://<toyota>","field":"Summary"}. This also works on a spatial page. A blank note, unanswered work or detached answer occupies its field.
+- To fill Summary on Toyota, use {"attachTo":"infumap://<toyota>","field":"Summary"}. This also works on a spatial page. Even a blank note or unanswered work occupies its field.
 - Use "column" only in a sort, such as {"sort":{"column":"Rating","descending":true}}. A number selects a column in this view. A quoted number is a name. If the row heading matches a field, the name selects the field. Use 0 for the row itself.

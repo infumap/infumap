@@ -430,6 +430,8 @@ struct BlockLink {
 
 #[derive(Clone, Copy, PartialEq)]
 enum LinkPlace {
+  /// Complete a label already in the text, so the marker is visible even without block links.
+  LabelTarget,
   /// At the end of the text before it, after a space.
   EndOfLine,
   /// On a line of its own after the text before it: after a code fence or a divider, where text on the same line
@@ -441,14 +443,15 @@ enum LinkPlace {
 
 impl BlockLink {
   fn text(&self) -> String {
-    let link = match self.kind {
+    let link = || match self.kind {
       Some(kind) => format!("[↗ {kind}](infumap://{})", self.item_id),
       None => format!("[↗](infumap://{})", self.item_id),
     };
     match self.place {
-      LinkPlace::EndOfLine => format!(" {link}"),
-      LinkPlace::NextLine => format!("\n{link}"),
-      LinkPlace::LineBefore => format!("{link}\n"),
+      LinkPlace::LabelTarget => format!("(infumap://{})", self.item_id),
+      LinkPlace::EndOfLine => format!(" {}", link()),
+      LinkPlace::NextLine => format!("\n{}", link()),
+      LinkPlace::LineBefore => format!("{}\n", link()),
     }
   }
 }
@@ -845,7 +848,7 @@ pub(super) fn item_heading(db: &Db, access: &Access, content: &Item) -> (String,
         Some((label, _)) => format!("[{}]({}) (note)", escape_label(&label), link_url(content)),
         None => format!("{} (note)", item_link(content)),
       },
-      ItemType::Work => format!("{} (work item, {})", item_link(content), work_state(db, access, content)),
+      ItemType::Work => work_heading(db, access, content),
       ItemType::File => match content.mime_type.as_deref().filter(|mime_type| !mime_type.is_empty()) {
         Some(mime_type) => format!("{} (file, {mime_type})", item_link(content)),
         None => format!("{} (file)", item_link(content)),
@@ -878,6 +881,10 @@ fn answer<'a>(db: &'a Db, item: &Item) -> Option<&'a Item> {
 /// without an answer has no value, and sorts last.
 fn sorted_as<'a>(db: &'a Db, item: &'a Item) -> &'a Item {
   if item.item_type == ItemType::Work { answer(db, item).unwrap_or(item) } else { item }
+}
+
+pub(super) fn work_heading(db: &Db, access: &Access, item: &Item) -> String {
+  format!("{} (work item, {})", item_link(item), work_state(db, access, item))
 }
 
 /// A work item's state as a model is told it: whether it has run and how, and whether its answer is out of date. An
@@ -1030,7 +1037,9 @@ fn unit_pieces(unit: &RenderedUnit, max_chars: usize, with_links: bool) -> Vec<(
     for (offset, link) in &unit.links {
       let index = match link.place {
         LinkPlace::LineBefore => cuts.iter().position(|cut| *offset < cut.end).unwrap_or(cuts.len() - 1),
-        LinkPlace::EndOfLine | LinkPlace::NextLine => cuts.iter().rposition(|cut| cut.start < *offset).unwrap_or(0),
+        LinkPlace::LabelTarget | LinkPlace::EndOfLine | LinkPlace::NextLine => {
+          cuts.iter().rposition(|cut| cut.start < *offset).unwrap_or(0)
+        }
       };
       links_in[index].push(((*offset).clamp(cuts[index].start, cuts[index].end), link));
     }
@@ -2201,36 +2210,43 @@ impl<'a, 'b> Renderer<'a, 'b> {
         self.label(content, &mut pieces)?;
         self.block_link(&mut pieces, attachment, None, LinkPlace::EndOfLine);
       }
-      // A cell of a grid of work items is its answer, read as that item's cell is, with the state when it isn't
-      // simply done.
-      Some(content) if content.item_type == ItemType::Work => {
-        let state = work_state(self.db, self.access, content);
-        match answer(self.db, content) {
-          Some(answer) => {
-            match answer.item_type {
-              ItemType::Note => {
-                let (text, truncated) = excerpt(&single_line(&note_text(answer)), CELL_MAX_CHARS);
-                pieces.text(&escape_cell(&text));
-                if truncated {
-                  pieces.text(&format!("… [more]({})", link_url(content)));
-                }
+      Some(content) if content.item_type == ItemType::Work => match answer(self.db, content) {
+        Some(answer) => {
+          match answer.item_type {
+            ItemType::Note => {
+              let (text, truncated) = excerpt(&single_line(&note_text(answer)), CELL_MAX_CHARS);
+              pieces.text(&escape_cell(&text));
+              if truncated {
+                pieces.text(&format!("… [more]({})", link_url(content)));
               }
-              _ => self.label(answer, &mut pieces)?,
             }
-            if state != "done" {
-              pieces.text(&format!(" (work item, {})", escape_cell(&state)));
-            }
+            _ => self.label(answer, &mut pieces)?,
           }
-          None => pieces.text(&format!("(work item, {})", escape_cell(&state))),
+          self.work_marker(&mut pieces, content, attachment);
         }
-        self.block_link(&mut pieces, attachment, None, LinkPlace::EndOfLine);
-      }
+        None => {
+          let state = work_state(self.db, self.access, content);
+          pieces.text(&format!("(work item, {})", escape_cell(&state)));
+          self.block_link(&mut pieces, attachment, None, LinkPlace::EndOfLine);
+        }
+      },
       Some(content) => {
         self.label(content, &mut pieces)?;
         self.link_item_link(&mut pieces, attachment);
       }
     }
     Ok(pieces)
+  }
+
+  /// The work item owns the answer even when the cell is a link to it. Keep the placement link separate.
+  fn work_marker(&self, pieces: &mut Pieces, work: &Item, placement: &Item) {
+    pieces.text(" [work]");
+    self.block_link(pieces, work, None, LinkPlace::LabelTarget);
+    let state = work_state(self.db, self.access, work);
+    if state != "done" {
+      pieces.text(&format!(" ({})", escape_cell(&state).replace('\n', "<br>")));
+    }
+    self.link_item_link(pieces, placement);
   }
 
   /// A bullet line for an item, followed by its attachments and, for a composite, its members.
@@ -2377,7 +2393,7 @@ impl<'a, 'b> Renderer<'a, 'b> {
       ItemType::Work if answer(self.db, content).is_some() => {
         let answer = answer(self.db, content).expect("checked above");
         if self.export.is_none() {
-          pieces.text(&format!("{} (work item, {}):", item_link(content), work_state(self.db, self.access, content)));
+          pieces.text(&format!("{}:", work_heading(self.db, self.access, content)));
           self.block_link(pieces, placement, None, LinkPlace::EndOfLine);
           pieces.text("\n\n");
         }
@@ -2467,9 +2483,8 @@ impl<'a, 'b> Renderer<'a, 'b> {
     pieces.0.push(Piece::TableRowsStart { header, table_id: placement.id.clone() });
     for row in self.children(table)? {
       self.visit(row)?;
-      // A row's link goes in its first cell, which is the row item.
-      pieces.text(&format!("\n| {}", self.document_table_cell(row)));
-      self.block_link(pieces, row, None, LinkPlace::EndOfLine);
+      pieces.text("\n| ");
+      self.document_table_cell(row, "", pieces);
       if let Some(content) = self.access.content(self.db, row) {
         let mapping = mapped_row(self.db, table, row, content)?;
         // Markdown represents the visible view. Unnamed values share
@@ -2501,43 +2516,51 @@ impl<'a, 'b> Renderer<'a, 'b> {
       return Ok(());
     }
     self.visit(cell)?;
-    let text = self.document_table_cell(cell);
-    if !text.is_empty() {
-      pieces.text(prefix);
-      pieces.text(&text);
-      // Notes show only text and links show the target. Retain the placement link for both.
-      if cell.item_type == ItemType::Link || cell.item_type == ItemType::Note {
-        self.block_link(pieces, cell, None, LinkPlace::EndOfLine);
-      }
-    }
+    self.document_table_cell(cell, prefix, pieces);
     Ok(())
   }
 
-  fn document_table_cell(&mut self, placement: &'a Item) -> String {
-    let Some(item) = self.access.content(self.db, placement) else { return String::new() };
+  fn document_table_cell(&mut self, placement: &'a Item, prefix: &str, pieces: &mut Pieces) {
+    let Some(item) = self.access.content(self.db, placement) else {
+      self.link_item_link(pieces, placement);
+      return;
+    };
     let text = match item.item_type {
-      ItemType::Placeholder => return String::new(),
+      ItemType::Placeholder => return,
       ItemType::Note => note_markdown_with_marks(item),
-      // A work item is its answer, read as that item's cell is, with its state for a model when it isn't simply
-      // done. An export, for a person, has just the answer.
       ItemType::Work => {
         let answer = answer(self.db, item).map(|answer| match answer.item_type {
           ItemType::Note => note_markdown_with_marks(answer),
           _ if self.export.is_some() => self.export_label(answer),
           _ => item_link(answer),
         });
-        let state = work_state(self.db, self.access, item);
         match answer {
           _ if self.export.is_some() => answer.unwrap_or_default(),
-          Some(answer) if state == "done" => answer,
-          Some(answer) => format!("{answer} (work item, {state})"),
-          None => format!("(work item, {state})"),
+          Some(text) if self.for_model => {
+            pieces.text(prefix);
+            pieces.text(&escape_cell(&text.replace('\n', "<br>")));
+            self.work_marker(pieces, item, placement);
+            return;
+          }
+          Some(text) => match work_state(self.db, self.access, item).as_str() {
+            "done" => text,
+            state => format!("{text} (work item, {state})"),
+          },
+          None => format!("(work item, {})", work_state(self.db, self.access, item)),
         }
       }
       _ if self.export.is_some() => self.export_label(item),
       _ => item_link(item),
     };
-    escape_cell(&text.replace('\n', "<br>"))
+    let row = placement.relationship_to_parent == RelationshipToParent::Child;
+    if text.is_empty() && !row {
+      return;
+    }
+    pieces.text(prefix);
+    pieces.text(&escape_cell(&text.replace('\n', "<br>")));
+    if row || matches!(placement.item_type, ItemType::Link | ItemType::Note | ItemType::Work) {
+      self.block_link(pieces, placement, None, LinkPlace::EndOfLine);
+    }
   }
 
   /// A search hit's linked label, then links to the attachments whose titles hold a search word: an item's title entry
@@ -2759,7 +2782,7 @@ impl<'a, 'b> Renderer<'a, 'b> {
       // A work item is its answer, as a note is its text, with its state: an answer can be out of date, or an
       // earlier one kept after a failed run.
       ItemType::Work => {
-        pieces.text(&format!("{} (work item, {})", item_link(content), work_state(self.db, self.access, content)));
+        pieces.text(&work_heading(self.db, self.access, content));
         match answer(self.db, content) {
           Some(answer) if answer.item_type == ItemType::Note => {
             let (body, truncated) = excerpt(&note_text(answer), NOTE_INLINE_MAX_CHARS);

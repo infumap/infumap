@@ -62,9 +62,9 @@ pub(super) fn tool_spec() -> OpenAiToolSpec {
     function: OpenAiToolFunctionSpec {
       name: TOOL_NAME.to_owned(),
       description:
-        "Edit or apply a recipe, remove work items this chat made, fill, run, replace work items with their answers \
-        (detach), or see how they stand. How is in the system prompt's \"Work items\". Running never waits for \
-        answers: check with \"status\" later."
+        "Apply or edit recipes, fill missing fields, run work, check status or remove work this chat created. \
+        The detach action permanently replaces work items with their editable answers. Shared recipes stay unchanged. \
+        Runs are asynchronous. See Work items in the system prompt."
           .to_owned(),
       parameters: json!({
         "type": "object",
@@ -80,19 +80,18 @@ pub(super) fn tool_spec() -> OpenAiToolSpec {
           "item": {
             "type": "string",
             "description": "For remove: one work item this chat made. For fill: the work item to copy. For run, \
-              detach and status: a work item, or a recipe \
-              for the work items using it."
+              detach and status: one work item, or a recipe to select its instances across locations."
           },
           "items": {
             "type": "array",
             "items": { "type": "string" },
             "description": "For remove: work items this chat made. For apply: attach one to each item. \
-              For run, detach and status: work items."
+              For run, detach and status: work items. A recipe alone selects its instances across locations."
           },
           "container": {
             "type": "string",
             "description": "For apply, target direct children of a page, composite or table. Skip links. Give the output field. For run, detach and status: \
-              the work items under it."
+              work items under it, including nested containers. Links are skipped."
           },
           "which": {
             "type": "string",
@@ -157,7 +156,7 @@ fn parse(arguments: &Value) -> Result<Call, String> {
     ["version", "action", "recipe", "field", "item", "items", "container", "which", "run", "instruction", "inputs"];
   if let Some(unknown) = fields.keys().find(|key| !KNOWN.contains(&key.as_str())) {
     return Err(format!(
-      "There is no field \"{unknown}\". The fields are {}.",
+      "Unknown argument \"{unknown}\". The available arguments are {}.",
       KNOWN.map(|k| format!("\"{k}\"")).join(", ")
     ));
   }
@@ -527,9 +526,9 @@ fn plan_detach<'a>(db: &'a Db, grant: &Grant, target: &Target) -> Result<DetachP
 }
 
 /// What a detach did, or would do: `replaced` work items replaced, and why each of the rest was left.
-fn detach_summary(from: &str, replaced: usize, left: &[&str], unwritable: usize) -> String {
+fn detach_summary(action: &str, from: &str, replaced: usize, left: &[&str], unwritable: usize) -> String {
   let mut summary = format!(
-    "Replaced {}{from} with {}.",
+    "{action} {}{from} with {}.",
     plural(replaced, "work item"),
     if replaced == 1 { "its answer" } else { "their answers" }
   );
@@ -537,16 +536,12 @@ fn detach_summary(from: &str, replaced: usize, left: &[&str], unwritable: usize)
     summary.push_str(&format!(" Left {}: {}", left.len(), left_summary(left)));
   }
   if unwritable > 0 {
-    summary.push_str(&format!(
-      " {} on pages this chat can't change {} left alone.",
-      plural(unwritable, "work item"),
-      if unwritable == 1 { "was" } else { "were" }
-    ));
+    summary.push_str(&format!(" {} outside this chat's write access.", plural(unwritable, "work item")));
   }
   if replaced > 0 {
     summary.push_str(
-      " Each answer is now an ordinary item, under its work item's link, that can be read and changed; the work item \
-       and its recipe are gone.",
+      " Each replacement is editable and keeps the work item's link and field. It can no longer run. \
+       Any shared recipe stays unchanged.",
     );
   }
   summary
@@ -718,7 +713,7 @@ pub(super) fn preview<'a>(
       Err(message) => refused(message),
       Ok(plan) => {
         let left = plan.left.iter().map(|(_, why)| why.as_str()).collect::<Vec<_>>();
-        let summary = detach_summary(&plan.source.phrase(), plan.replace.len(), &left, plan.unwritable);
+        let summary = detach_summary("Replace", &plan.source.phrase(), plan.replace.len(), &left, plan.unwritable);
         let mut names = plan
           .replace
           .iter()
@@ -1035,7 +1030,7 @@ pub(super) async fn run<'a>(
       // Planned under the same hold of the lock, so detach leaves none the plan didn't: a guard.
       left.extend(done.skipped.into_iter().map(|skipped| (skipped.id, skipped.why)));
       let whys = left.iter().map(|(_, why)| why.as_str()).collect::<Vec<_>>();
-      let summary = detach_summary(&from, done.detached.len(), &whys, unwritable);
+      let summary = detach_summary("Replaced", &from, done.detached.len(), &whys, unwritable);
       let left = left
         .iter()
         .take(MAX_STATUS_LINES)

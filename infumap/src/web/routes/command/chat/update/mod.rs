@@ -82,8 +82,8 @@ pub(super) fn tool_spec() -> OpenAiToolSpec {
               "type": "object",
               "properties": {
                 "item": { "type": "string", "description": "The item's infumap:// link." },
-                "set": { "type": "object", "description": "Fields to change. For columns, list the visible view in order starting with {from:0}. Keep a column with from, add or select a field with name. Values stay on their holders." },
-                "clear": { "type": "array", "items": { "type": "string" }, "description": "Optional fields to remove." },
+                "set": { "type": "object", "description": "Properties to change. For columns, list the visible view in order starting with {from:0}. Keep a column with from, add or select a field with name. Values stay on their holders." },
+                "clear": { "type": "array", "items": { "type": "string" }, "description": "Optional properties to remove." },
                 "moveTo": super::fields::destination_schema(true),
                 "trash": { "type": "boolean", "description": "true to move the item to the trash." },
                 "convertTo": {

@@ -10,11 +10,11 @@ Use "type":"work" with "instruction" or "archetype" (an existing recipe's link).
 
 - "answer" can be "note" (default, one paragraph), "composite" (several notes), "table" or "rating" (0 to 5). For a table answer, "columns" is an optional list of heading strings. With "answer", use "allowNotRelevant":true to permit no answer when there is no relevant material.
 - "inputs" is a list. A recipe's relative inputs describe each future instance. The recipe's title and location do not choose its output field.
-- A new work item without an archetype uses this chat's model. Adding it leaves it unrun. The answer belongs to the work item. Until detach, only a run can change it. Link to the work item for its answer.
+- A new work item that inherits nothing uses this chat's model. Adding it leaves it unrun. Only a run can change its answer. Link to the work item for the answer.
 
 Choose each input by what the instruction needs.
 
-- {"attached":true} reads the holder, such as Toyota itself.
+- {"attached":true} reads the holder itself. If Toyota is a note, this reads the note. To read a PDF in its Evidence field, use {"field":"Evidence"}.
 - {"field":"Evidence"} reads the Evidence attachment on that same holder, in any view. It must exist and cannot be the output itself.
 - {"children":"infumap://<reports>","field":"Summary"} reads only Summary across direct children, including readable linked rows. It identifies sources, missing and irrelevant results, and earlier answers kept after failures.
 - {"item":"infumap://<item>"} reads one item. {"children":"infumap://<container>"} reads the children with their attachments. {"parent":true} reads the container of a direct child.
@@ -39,11 +39,11 @@ Use real links from reads and results in place of the examples. Suppose each row
 
 Apply requires an output "field" and takes either "items" (holder links) or "container" (direct children). Use the original holder's link for a linked row. Bulk writes skip links and read-only places. Explicit targets must all be writable. This chat must be able to read the full recipe and every input, including linked targets. If access is missing, ask the user to attach the sources or run directly. Validation checks all proposed placements before writing. A work item reading another waits for pending work. You can read an existing answer even if some sources are outside this chat's access.
 
-- Applying fills missing fields only. A blank note, unanswered work or detached answer already occupies its field. A field outside the visible columns appears under ▸N. Mention this in the proposal.
+- Applying fills missing fields only. Any existing value occupies its field, including a blank note or unanswered work. A field outside the visible columns appears under ▸N. Mention this in the proposal.
 - {"version":2,"action":"fill","item":"infumap://<work>"} copies an instance and its overrides to peers missing the same field. For unnamed work, ask where the copies belong and include that name, for example {"version":2,"action":"fill","item":"infumap://<work>","field":"Summary"}. The original stays unnamed.
-- Apply and fill queue only the new work when "run":true. Results include up to ten new links. Use status for more.
+- Apply and fill queue only the new work when "run":true. Results include up to ten new links. Status gives totals and lists up to 50 work items, including existing work in the selection.
 - {"version":2,"action":"edit","recipe":"infumap://<recipe>","inputs":[{"attached":true},{"field":"Evidence"}]} changes the inputs. You may also change "instruction" alone or with the inputs. Supply the complete list when changing inputs. Existing answers remain until rerun.
-- {"version":2,"action":"status","item":"infumap://<work>"} shows progress. Status, run and detach take "item", "items" or "container". A single recipe link selects its instances.
+- {"version":2,"action":"status","item":"infumap://<work>"} shows progress. Status, run and detach take "item", "items" or "container". A container includes nested work. A recipe given alone, even in "items", selects its instances across locations.
 - {"version":2,"action":"run","item":"infumap://<recipe>","which":"failed"} retries failures. With a recipe or container choose "unrun" (default), "stale", "failed" or "all".
-- {"version":2,"action":"detach","item":"infumap://<work>"} makes an answer editable, keeping its link and field. The instance is gone. The recipe remains. Pending or unanswered items stay in place. Detach cannot be undone. Do it only when requested or needed to edit an answer.
+- {"version":2,"action":"detach","item":"infumap://<work>"} means Replace with answer. The answer becomes editable and keeps the work item's link and field. The work item can no longer run. Any shared recipe stays unchanged. Pending or unanswered items stay in place. Replacement is irreversible. Use it only when requested or needed to edit an answer. Make independent in the UI keeps the work item runnable.
 - {"version":2,"action":"remove","items":["infumap://<work>"]} moves work and answers to Trash. Only work recorded as created in this chat can be removed. Wait for pending runs. Remove or detach instances before removing the recipe itself by its link.

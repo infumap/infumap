@@ -157,7 +157,7 @@ impl Reader {
         self.problem(
           ProblemCode::InvalidInput,
           &fields.path("set"),
-          format!("\"set\" is an object of the fields to change and their new values, not {}.", describe(other)),
+          format!("\"set\" needs an object of properties and new values. Received {}.", describe(other)),
         );
         Map::new()
       }
@@ -173,7 +173,7 @@ impl Reader {
             other => self.problem(
               ProblemCode::InvalidInput,
               &name_path,
-              format!("\"clear\" lists field names, as strings; this is {}.", describe(other)),
+              format!("\"clear\" needs property names as strings. Received {}.", describe(other)),
             ),
           }
         }
@@ -183,7 +183,7 @@ impl Reader {
         self.problem(
           ProblemCode::InvalidInput,
           &fields.path("clear"),
-          format!("\"clear\" is a list of field names, not {}.", describe(other)),
+          format!("\"clear\" needs a list of property names. Received {}.", describe(other)),
         );
         Vec::new()
       }
@@ -240,8 +240,8 @@ impl Reader {
       self.problem(
         ProblemCode::Unchanged,
         path,
-        "This change changes nothing: give the fields to change in \"set\", the fields to remove in \"clear\", \
-         where to move it in \"moveTo\", what to convert it to in \"convertTo\", or \"trash\": true.",
+        "Use \"set\" to change properties, \"clear\" to remove them, \"moveTo\" to move the item, \
+         \"convertTo\" to change its type, or \"trash\": true to trash it.",
       );
     }
     Some(Change { path: path.to_owned(), item: item?, set, clear, move_to, trash, convert_to })

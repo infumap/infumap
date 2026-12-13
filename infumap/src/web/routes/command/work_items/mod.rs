@@ -171,7 +171,7 @@ pub(super) fn recipe_change_refusal(db: &Db, old: Option<&Item>, new: &Item) -> 
     let used_by = inheritors(db, &new.owner_id, &new.id).len();
     if used_by > 0 {
       return Some(format!(
-        "{} inherit{} from this recipe, and only a recipe can be inherited from. Detach their recipes first.",
+        "{} inherit{} from this recipe. Choose Make independent on each before changing the recipe into a work item.",
         plural(used_by, "work item"),
         if used_by == 1 { "s" } else { "" }
       ));
@@ -459,7 +459,7 @@ pub(super) async fn handle_check_work_item_archetype(
   json_data: &str,
   session_maybe: &Option<Session>,
 ) -> InfuResult<Option<String>> {
-  let session = session_maybe.as_ref().ok_or("Session is required to check an archetype.")?;
+  let session = session_maybe.as_ref().ok_or("Session is required to check a recipe.")?;
   let request: CheckArchetypeRequest = serde_json::from_str(json_data)?;
   let db = db.lock().await;
   let work_item = db

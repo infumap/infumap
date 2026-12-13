@@ -62,10 +62,10 @@ export function QueryToolsPicker(props: ToolsPickerProps) {
   const sources = createMemo(() => {
     const catalog = store.general.chatBackends();
     const result: ToolSource[] = [{ id: "infumap_data", label: "Infumap",
-      description: "Find and read your Infumap items within the selected scope.",
+      description: "Search the selected scope. Also read items you attach and pages you send messages from.",
       available: true, reason: null, tools: catalog?.infumapTools ?? [], requireApproval: false, externalRequests: false },
     { id: "infumap_write", label: "Write to Infumap",
-      description: "Add items, and change, move and trash existing ones, on pages attached to this chat, or in its scope when that is a collection or chosen items. Never empties the trash.",
+      description: "Add, edit, move and trash items, and manage work and recipes. Covers pages you send messages from, items you attach and pages this chat creates, up to the next page. Search scope alone grants no write access. Never empties the trash.",
       available: enabled().has("infumap_data"), reason: "Needs Infumap.", tools: catalog?.infumapWriteTools ?? [],
       requireApproval: false, externalRequests: false }];
     for (const server of catalog?.toolServers ?? []) {

@@ -180,7 +180,7 @@ export const Toolbar_WorkItemPopup: Component = () => {
     else if (field == "inputs") { item.workInputs = value; }
     else { item.workModel = value; }
   };
-  const nameOf = (id: Uid): string => current()?.chain.find(entry => entry.id == id)?.title ?? "an archetype";
+  const nameOf = (id: Uid): string => current()?.chain.find(entry => entry.id == id)?.title ?? "a recipe";
   /** Where an inherited value comes from, when the field isn't set here and an archetype sets it. */
   const inheritedFrom = (field: RecipeField): string | null => {
     if (ownValue(field) != null) { return null; }
@@ -268,8 +268,8 @@ export const Toolbar_WorkItemPopup: Component = () => {
         </Show>
         <Show when={(counts()?.answered ?? 0) > 0}>
           <button type="button" class={dialogButtonClass()}
-            title="Replace each work item using this recipe with its answer, wherever it is. The recipe stays."
-            onClick={() => { void detachAllOfRecipe(store, workItem().id).then(refreshSoon); }}>Detach all</button>
+            title="Replace work items using this recipe everywhere. The recipe stays. Running and unanswered items stay in place."
+            onClick={() => { void detachAllOfRecipe(store, workItem().id).then(refreshSoon); }}>Replace all with answers</button>
         </Show>
         <Show when={counts() != null && counts()!.instances == 0}>
           <button type="button" class={`ml-auto ${DIALOG_LINK_CLASS}`} title="Make it a work item that runs"
@@ -382,7 +382,7 @@ export const Toolbar_WorkItemPopup: Component = () => {
           </Show>
         </div>
         <div class={DIALOG_NOTE_CLASS}>
-          {oneItem() ? "Existing values are kept." : "Skips links and occupied fields, including unanswered work and detached answers."}
+          {oneItem() ? "Existing values are kept." : "Skips links and occupied fields, including blank notes and unanswered work."}
         </div>
         <div class="mt-[6px] flex items-center justify-end gap-2">
           <Show when={created().length}>
@@ -464,7 +464,7 @@ export const Toolbar_WorkItemPopup: Component = () => {
             onClick={() => { const id = workItem().archetypeId; store.overlay.toolbarPopupInfoMaybe.set(null); if (id != null) { void navigateToContainingPageOfItemAndFocus(store, id); } }}>Show</button>
           <button type="button" class={`shrink-0 ${DIALOG_LINK_CLASS}`} onClick={() => setChangingArchetype(true)}>Change</button>
           <button type="button" class={`shrink-0 ${DIALOG_LINK_CLASS}`} disabled={current() == null}
-            title="Copy what it inherits into this work item, and stop inheriting" onClick={detach}>Detach recipe</button>
+            title="Copy the inherited settings here. Future changes to the recipe will no longer apply." onClick={detach}>Make independent</button>
         </div>
       </Show>
       <Show when={archetypeError() ?? current()?.broken}>{message =>

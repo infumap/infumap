@@ -263,10 +263,9 @@ pub async fn chat_backends(config: &Config) -> ChatBackendsResponse {
   ChatBackendsResponse {
     backends,
     infumap_tools: super::infumap_tool_specs(),
-    infumap_write_tools: vec![
-      super::add::tool_spec(super::add::web_download_url_from_config(config).is_ok_and(|url| url.is_some())),
-      super::update::tool_spec(),
-    ],
+    infumap_write_tools: super::infumap_write_tool_specs(
+      super::add::web_download_url_from_config(config).is_ok_and(|url| url.is_some()),
+    ),
     tool_servers,
     default_configuration,
   }

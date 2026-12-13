@@ -60,12 +60,12 @@ pub enum ChainBreak {
 impl ChainBreak {
   pub fn message(&self) -> String {
     match self {
-      ChainBreak::Missing(id) => format!("Archetype '{}' is missing.", id),
-      ChainBreak::InTrash(id) => format!("Archetype '{}' is in the trash.", id),
-      ChainBreak::NotWorkItem(id) => format!("Archetype '{}' is not a work item.", id),
-      ChainBreak::NotRecipe(id) => format!("Archetype '{}' is not a recipe.", id),
-      ChainBreak::Cycle(id) => format!("Archetype '{}' inherits from itself.", id),
-      ChainBreak::TooDeep => format!("There are more than {} archetypes above this work item.", MAX_ARCHETYPE_DEPTH),
+      ChainBreak::Missing(id) => format!("Recipe '{}' is missing.", id),
+      ChainBreak::InTrash(id) => format!("Recipe '{}' is in the trash.", id),
+      ChainBreak::NotWorkItem(id) => format!("Item '{}' is not a work item.", id),
+      ChainBreak::NotRecipe(id) => format!("Work item '{}' is not a recipe.", id),
+      ChainBreak::Cycle(id) => format!("Recipe '{}' inherits from itself.", id),
+      ChainBreak::TooDeep => format!("There are more than {} recipes above this work item.", MAX_ARCHETYPE_DEPTH),
     }
   }
 }
@@ -221,7 +221,7 @@ pub fn validate_archetype(db: &Db, work_item: &Item) -> InfuResult<()> {
   let below = depth_below(&direct, &work_item.id, &mut HashSet::new());
   // The archetypes above the work item, and the levels inheriting from it, which would all get deeper.
   if above.len() + below > MAX_ARCHETYPE_DEPTH || broken == Some(ChainBreak::TooDeep) {
-    return Err(format!("There would be more than {} archetypes in a chain.", MAX_ARCHETYPE_DEPTH).into());
+    return Err(format!("There would be more than {} recipes in a chain.", MAX_ARCHETYPE_DEPTH).into());
   }
   Ok(())
 }

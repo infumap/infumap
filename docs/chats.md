@@ -191,7 +191,11 @@ Toyota first. Once you have checked that answer, apply the recipe to the direct 
 The work dialog also lets you select a single item or all children and enter the output field.
 
 - Applying a recipe skips linked rows and occupied fields. A blank note or work waiting for an answer
-  already occupies a field. Detaching an answer makes it editable and keeps its field name.
+  already occupies a field.
+- **Replace with answer** makes the result editable and keeps the work item's link and field name.
+  You can no longer rerun that work item. The shared recipe stays available.
+- **Make independent** copies the inherited settings into the work item. You can still run it.
+  Future edits to the recipe no longer affect it.
 - **Fill like this one** copies the work definition and overrides to other items in the same container.
   If the original work is unnamed, choose an output field for its copies. The original stays unnamed.
 - To compare the results, choose **A field across children**, select Companies and enter Summary.

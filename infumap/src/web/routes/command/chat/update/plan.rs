@@ -483,8 +483,7 @@ impl<'a> Planner<'a, '_> {
         if !change.set.is_empty() || !change.clear.is_empty() {
           self.invalid(
             &change.path,
-            "This composite's items join the composite below the item, and it is deleted, so it has no fields left to \
-             set or clear. Leave out \"set\" and \"clear\".",
+            "Merging these composites deletes the original composite. Leave out \"set\" and \"clear\".",
           );
           return;
         }
@@ -1055,7 +1054,7 @@ impl<'a> Planner<'a, '_> {
           .map(|(field, _)| format!("\"{field}\""))
           .collect::<Vec<_>>();
         let which = match fields.as_slice() {
-          [] => format!("{} has no field to clear.", capitalized(kind)),
+          [] => format!("{} has no optional properties to clear.", capitalized(kind)),
           fields => format!("Only {} can be cleared on {kind}.", fields.join(" and ")),
         };
         self.invalid(path, format!("\"{name}\" can't be cleared: give it a new value in \"set\" instead. {which}"));
