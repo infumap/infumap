@@ -30,6 +30,7 @@ import { StoreContextModel } from "../store/StoreProvider";
 import { vectorAdd, getBoundingBoxTopLeft, desktopPxFromMouseEvent, isInside, vectorSubtract, Vector, boundingBoxFromPosSize, compareVector, BoundingBox } from "../util/geometry";
 import { panic } from "../util/lang";
 import { VisualElement, VisualElementFlags, VeFns, veFlagIsRoot, isVeTranslucentPage, pageScrollVeid, type VisualElementPath } from "../layout/visual-element";
+import { canDragFieldHeading } from "./column_drag";
 import { HitInfoFns } from "./hit";
 import { asPositionalItem, isPositionalItem, PositionalItem } from "../items/base/positional-item";
 import { asLinkItem, isLink, isStandInType, StandInItem } from "../items/link-item";
@@ -1904,6 +1905,8 @@ export function mouseMove_handleNoButtonDown(store: StoreContextModel, hasUser: 
       document.body.style.cursor = "pointer";
     } else if ((hitInfo.hitboxType & HitboxFlags.TableColumnContextMenu) && hitInfoCanEditTableColumns(hitInfo)) {
       document.body.style.cursor = "pointer";
+    } else if ((hitInfo.hitboxType & HitboxFlags.TableFieldHeading) && canDragFieldHeading(overElementVe)) {
+      document.body.style.cursor = "grab";
     } else if (hitInfo.hitboxType & HitboxFlags.Move &&
       isComposite(HitInfoFns.getOverContainerVe(hitInfo).displayItem)) {
       document.body.style.cursor = "default";

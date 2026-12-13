@@ -3,8 +3,8 @@
 import { Component, createMemo, createSignal, For, onCleanup, onMount, Show } from "solid-js";
 import { LINE_HEIGHT_PX } from "../../constants";
 import {
-  attachmentHolder, attachmentIds, attachmentTables, canChangeAttachment,
-  fieldConflict, fieldPreview, loadNestedAttachments, renameAttachment,
+  attachmentHolder, attachmentIds, canChangeAttachment, fieldConflict,
+  loadNestedAttachments, renameAttachment, workInputWarnings,
 } from "../../input/attachments";
 import { Item } from "../../items/base/item";
 import { fieldName } from "../../items/base/table-row";
@@ -16,7 +16,7 @@ import { VeFns, VisualElementFlags } from "../../layout/visual-element";
 import { itemState } from "../../store/ItemState";
 import { useStore } from "../../store/StoreProvider";
 import { EMPTY_UID } from "../../util/uid";
-import { DIALOG_INPUT_CLASS, DIALOG_LINK_CLASS, DIALOG_NOTE_CLASS, dialogButtonClass } from "../library/dialogStyle";
+import { DIALOG_INPUT_CLASS, DIALOG_LINK_CLASS, DIALOG_NOTE_CLASS } from "../library/dialogStyle";
 import { AttachmentsPopupFrame } from "./AttachmentsPopupFrame";
 import { VisualElement_LineItem } from "../VisualElement";
 
@@ -51,8 +51,7 @@ const AttachmentValue: Component<{ item: Item }> = props => {
   const description = () => label(ve().displayItem) +
     (isWork(props.item) ? " · " + workItemStatusLabel(asWorkItem(props.item)) : "");
   return (
-    <div ref={box} class="relative min-w-0 flex-1 overflow-hidden" style={{ height: LINE_HEIGHT_PX + "px" }}
-      title={description()}>
+    <div ref={box} class="relative min-w-0 flex-1 overflow-hidden" style={{ height: LINE_HEIGHT_PX + "px" }}>
       <div inert class="pointer-events-none"><VisualElement_LineItem visualElement={ve()} /></div>
       <a class="absolute inset-0 focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-focus"
         aria-label={`Open ${description()} in a new tab`} target="_blank" rel="noopener noreferrer" draggable="false"
@@ -73,7 +72,7 @@ export const AttachmentsPopup: Component = () => {
   const filterName = info.view?.filter == "inline" ? "Unnamed" : "Hidden fields";
   const [filtered, setFiltered] = createSignal(!!info.view);
   const [loading, setLoading] = createSignal(true);
-  const [busy, setBusy] = createSignal(false);
+  const [saving, setSaving] = createSignal<Promise<void> | null>(null);
   const [error, setError] = createSignal("");
   const [edit, setEdit] = createSignal<Edit | null>(null);
   const [name, setName] = createSignal("");
@@ -81,42 +80,52 @@ export const AttachmentsPopup: Component = () => {
     store.touchToolbarDependency();
     return attachmentHolder(info.holderId);
   }, null, { equals: false });
-  const tables = createMemo(() => edit() && holder() ? attachmentTables(holder()!, info.view) : []);
   const ids = createMemo(() => holder() ? attachmentIds(holder()!, filtered() ? info.view : undefined) : []);
   const field = () => fieldName(name()) || null;
   const conflict = () => holder() && edit() && fieldConflict(holder()!, field(), edit()!.id);
-  const preview = createMemo(() => {
+  const warnings = createMemo(() => {
     const draft = edit();
-    if (!holder() || !draft || conflict() || field() == draft.original) { return []; }
-    return fieldPreview(holder()!, tables(), draft.id, field(), info.view);
+    if (!holder() || !draft?.original || conflict()) { return []; }
+    return workInputWarnings(holder()!, draft.original, field());
   });
 
-  function cancelEdit() {
+  function endEdit() {
     setEdit(null);
     setError("");
   }
+
   function begin(item: Item) {
     setName(item.field ?? "");
     setError("");
     setEdit({ id: item.id, original: item.field ?? null });
     queueMicrotask(() => { nameInput?.focus(); nameInput?.select(); });
   }
-  async function submit() {
+
+  function save() {
+    if (saving()) { return saving(); }
     const draft = edit();
     const parent = holder();
-    if (!draft || !parent || busy() || conflict()) { return; }
-    setError("");
-    setBusy(true);
-    try {
-      const item = itemState.get(draft.id);
-      if (!item || item.field != draft.original) { throw new Error("This attachment changed. Reopen the field to edit it."); }
-      await renameAttachment(store, parent, item, name());
-      cancelEdit();
-    } catch (e) {
-      setError(e instanceof Error ? e.message : String(e));
-    } finally {
-      setBusy(false);
+    if (!draft || !parent || conflict()) { return; }
+    if (field() == draft.original) { endEdit(); return; }
+    const item = itemState.get(draft.id);
+    if (!item || item.field != draft.original) {
+      setError("This attachment changed. Reopen the field to edit it.");
+      return;
     }
+    setError("");
+    setSaving(renameAttachment(store, parent, item, name())
+      .then(endEdit, e => { setError(e instanceof Error ? e.message : String(e)); })
+      .finally(() => setSaving(null)));
+    return saving();
+  }
+
+  // A click can blur the input and request another action while the same save is in flight.
+  async function afterEdit(action: () => void) {
+    if (edit()) {
+      await save();
+      if (edit()) { nameInput?.focus(); return; }
+    }
+    action();
   }
 
   function onOpen() {
@@ -128,7 +137,8 @@ export const AttachmentsPopup: Component = () => {
   }
 
   return (
-    <AttachmentsPopupFrame busy={busy()} onOpen={onOpen} onEscape={edit() ? cancelEdit : undefined}>
+    <AttachmentsPopupFrame onOpen={onOpen} onClose={() => afterEdit(() => store.overlay.attachmentsPopup.set(null))}
+      onEscape={edit() ? () => { if (!saving()) { endEdit(); } } : undefined}>
       <div class="flex flex-col max-h-[inherit] overflow-hidden">
         <div class="overflow-y-auto overscroll-contain min-h-0 px-3 pb-1">
           <Show when={ids().length || info.view}>
@@ -136,8 +146,8 @@ export const AttachmentsPopup: Component = () => {
               <span class="w-[35%] px-1">Field</span><span class="grow">Value</span>
               <Show when={info.view}>
                 <Show when={filtered()}><span>{filterName}</span></Show>
-                <button type="button" class={DIALOG_LINK_CLASS} disabled={busy() || !!edit()}
-                  onClick={() => setFiltered(!filtered())}>{filtered() ? "Show all" : filterName}</button>
+                <button type="button" class={DIALOG_LINK_CLASS}
+                  onClick={() => afterEdit(() => setFiltered(!filtered()))}>{filtered() ? "Show all" : filterName}</button>
               </Show>
             </div>
           </Show>
@@ -146,44 +156,37 @@ export const AttachmentsPopup: Component = () => {
               !filtered() ? "No attachments yet." : info.view?.filter == "inline" ? "No unnamed attachments." : "No hidden fields."}</p>}>
             <For each={ids()}>{id => {
               const item = () => { holder(); return itemState.get(id)!; };
+              const editing = () => edit()?.id == id;
+              const editLabel = () => `Edit field ${item().field || "Unnamed"} for ${label(item())}`;
               return (
-                <div class="flex items-center gap-2 py-1 border-t border-chrome-line"
-                  classList={{ "bg-control-selected": edit()?.id == id }}>
-                  <button type="button" class="text-left shrink-0 w-[35%] text-[13px] truncate rounded-control px-1 py-1 enabled:hover:bg-control-hover enabled:cursor-pointer"
-                    classList={{ "text-neutral-400": !item().field }}
-                    aria-label={`Edit field ${item().field || "Unnamed"} for ${label(item())}`}
-                    title={item().field ?? "Name this attachment"}
-                    disabled={busy() || !!edit() || !canChangeAttachment(store, holder()!, item())}
-                    onClick={() => begin(item())}>{item().field || "Unnamed"}</button>
-                  <AttachmentValue item={item()} />
+                <div class="py-1 border-t border-chrome-line">
+                  <div class="flex items-center gap-2">
+                    <Show when={editing()} fallback={
+                      <button type="button" class="text-left shrink-0 w-[35%] h-[24px] text-[13px] truncate rounded-control px-1 enabled:hover:bg-control-hover enabled:cursor-pointer"
+                        classList={{ "text-neutral-400": !item().field }} aria-label={editLabel()}
+                        disabled={!canChangeAttachment(store, holder()!, item())}
+                        on:mousedown={ev => { if (edit()) { ev.preventDefault(); } }}
+                        onClick={() => afterEdit(() => begin(item()))}>{item().field || "Unnamed"}</button>
+                    }>
+                      <input ref={nameInput} class={`${DIALOG_INPUT_CLASS} shrink-0 w-[35%] min-w-0`} readOnly={!!saving()}
+                        aria-label={editLabel()} placeholder="Unnamed" autocomplete="off" value={name()}
+                        onInput={ev => { setName(ev.currentTarget.value); setError(""); }}
+                        onBlur={() => void save()}
+                        on:keydown={ev => {
+                          if (ev.key == "Enter" && !ev.isComposing) { ev.preventDefault(); void save(); }
+                        }} />
+                    </Show>
+                    <AttachmentValue item={item()} />
+                  </div>
+                  <Show when={editing()}>
+                    <Show when={conflict()}><p class="text-red-700 text-xs" role="alert">{conflict()}</p></Show>
+                    <For each={warnings()}>{line => <p class={DIALOG_NOTE_CLASS}>{line}</p>}</For>
+                  </Show>
                 </div>
               );
             }}</For>
           </Show>
         </div>
-        <Show when={edit()}>
-          <form class="border-t border-chrome-line p-3 space-y-2 overflow-auto" onSubmit={ev => { ev.preventDefault(); void submit(); }}>
-            <div class="flex items-center gap-2">
-              <label class="text-xs" for="attachment-name">Field</label>
-              <input ref={nameInput} id="attachment-name" class={`${DIALOG_INPUT_CLASS} grow min-w-0`} disabled={busy()}
-                placeholder="Unnamed" list="attachment-fields" value={name()} onInput={ev => setName(ev.currentTarget.value)} />
-              <datalist id="attachment-fields">
-                <For each={[...new Set(tables().flatMap(t => t.tableColumns.slice(1).map(c => c.name)))]}>
-                  {field => <option value={field} />}
-                </For>
-              </datalist>
-              <button type="button" class={dialogButtonClass()} disabled={!name() || busy()} onClick={() => setName("")}>Clear</button>
-            </div>
-            <Show when={conflict()}><p class="text-red-700 text-xs" role="alert">{conflict()}</p></Show>
-            <For each={preview()}>{line => <p class={DIALOG_NOTE_CLASS}>{line}</p>}</For>
-            <div class="flex gap-2 justify-end">
-              <button type="button" class={dialogButtonClass()} disabled={busy()} onClick={cancelEdit}>Cancel</button>
-              <button type="submit" class={dialogButtonClass(true)} disabled={busy() || !!conflict()}>
-                {busy() ? "Saving…" : "Save field"}
-              </button>
-            </div>
-          </form>
-        </Show>
         <Show when={error()}><p class="text-red-700 text-xs px-3 py-2" role="alert">{error()}</p></Show>
       </div>
     </AttachmentsPopupFrame>

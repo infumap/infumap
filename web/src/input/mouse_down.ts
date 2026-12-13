@@ -36,6 +36,7 @@ import { HitInfo, HitInfoFns } from "./hit";
 import { answerVeMaybe, offerDetachToEditAt } from "./answer_detach";
 import { mouseMove_handleNoButtonDown } from "./mouse_move";
 import { DoubleClickState, CursorEventState, MouseAction, MouseActionState, UserSettingsMoveState, ClickState } from "./state";
+import { canDragFieldHeading, dragFieldHeading } from "./column_drag";
 import { selectionClickFromModifiers } from "./click_selection";
 import { ArrangeAlgorithm, PageFns, asPageItem, isPage, pageUsesEmbeddedInteractiveMode } from "../items/page-item";
 import { GRID_SIZE, NATURAL_BLOCK_SIZE_PX, PAGE_DOCUMENT_LEFT_MARGIN_BL, PAGE_DOCUMENT_RIGHT_MARGIN_BL } from "../constants";
@@ -828,6 +829,17 @@ export function mouseLeftDownHandler(store: StoreContextModel, defaultResult: Mo
 
   if (toggleCompositeCollapseOnMouseDownMaybe(store, hitInfo)) {
     return defaultResult;
+  }
+
+  // A field drag takes precedence over moving the containing table. Leave
+  // the chevron and column dividers to their usual menu and resize handlers.
+  if ((hitInfo.hitboxType & HitboxFlags.TableFieldHeading) &&
+      !(hitInfo.hitboxType & (HitboxFlags.TableColumnContextMenu | HitboxFlags.HorizontalResize | HitboxFlags.WidthResize)) &&
+      hitInfo.overElementMeta?.colNum != null && selectionClickFromModifiers() == null &&
+      canDragFieldHeading(hitVe)) {
+    DoubleClickState.preventDoubleClick();
+    dragFieldHeading(store, hitVe, hitInfo.overElementMeta.colNum, CursorEventState.getLatestClientPx());
+    return MouseEventActionFlags.PreventDefault;
   }
 
   // A press on a link in a read-only document starts a text selection like a press on any other text: the page body is

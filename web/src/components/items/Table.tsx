@@ -335,7 +335,7 @@ export const Table_Desktop: Component<VisualElementProps> = (props: VisualElemen
         </Show>
       </div>
       <Show when={showColHeader()}>
-        <div class="absolute"
+        <div id={vePath() + ":columnHeaders"} class="absolute"
           style={`left: ${viewportBoundsLocalPx().x}px; top: ${viewportBoundsLocalPx().y - colHeaderHeightPx()}px; ` +
             `width: ${viewportBoundsLocalPx().w}px; height: ${colHeaderHeightPx()}px; z-index: 2;`}>
           <For each={columnSpecs()}>{spec =>

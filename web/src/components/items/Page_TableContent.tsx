@@ -182,7 +182,7 @@ export const Page_TableContent: Component<PageTableContentProps> = props => {
         `width: ${viewport().w}px; height: ${viewport().h}px; overflow: hidden;`}>
       <Show when={headerHeightPx() > 0}>
         {/* Keep the label positions when the toolbar draws the top border one pixel above this header. */}
-        <div class={`absolute border-y ${isTranslucent() ? "pointer-events-none" : ""}`}
+        <div id={pagePath() + ":columnHeaders"} class={`absolute border-y ${isTranslucent() ? "pointer-events-none" : ""}`}
           style={`left: 0px; top: 0px; width: ${viewport().w}px; height: ${headerHeightPx()}px; ` +
             `background-color: ${tableHeaderBackgroundColor(page().backgroundColorIndex)}; ` +
             `border-bottom-color: ${lineColor()}; ` +

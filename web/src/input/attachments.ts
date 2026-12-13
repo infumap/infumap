@@ -6,12 +6,8 @@ import { AttachmentsItem, asAttachmentsItem, attachmentAnchorRightPxForVe, attac
 import { itemCanEdit, itemCanEditChildren } from "../items/base/capabilities-item";
 import { Item } from "../items/base/item";
 import { fieldKey, fieldName, resolveTableRow } from "../items/base/table-row";
-import { asTabularItem, isTabularItem, rowAttachments, TabularItem } from "../items/base/tabular-item";
-import { asTitledItem } from "../items/base/titled-item";
-import { asLinkItem, isLink, LinkFns } from "../items/link-item";
-import { ArrangeAlgorithm, asPageItem, isPage } from "../items/page-item";
+import { asTabularItem, isTabularItem, rowAttachments } from "../items/base/tabular-item";
 import { isPlaceholder } from "../items/placeholder-item";
-import { isTable } from "../items/table-item";
 import { asWorkItem, isAnswerOrInAnswer, isWork } from "../items/work-item";
 import { requestArrange } from "../layout/arrange";
 import { RelationshipToParent } from "../layout/relationship-to-parent";
@@ -98,69 +94,35 @@ export function attachmentIds(holder: AttachmentsItem, view?: AttachmentsPopupIn
   return ids.filter(id => itemState.get(id)?.parentId == holder.id);
 }
 
-/** Include loaded tables showing the holder through a link. The popup may have opened from a different view. */
-export function attachmentTables(holder: AttachmentsItem, view?: AttachmentsPopupInfo["view"]): TabularItem[] {
-  const tables = new Map<string, TabularItem>();
-  function include(id: string) {
-    const table = itemState.get(id);
-    if (table && (isTable(table) || (isPage(table) &&
-      (asPageItem(table).arrangeAlgorithm == ArrangeAlgorithm.Table || view?.tableId == id)))) {
-      tables.set(id, asTabularItem(table));
-    }
-  }
-  if (view) { include(view.tableId); }
-  if (holder.relationshipToParent == RelationshipToParent.Child) { include(holder.parentId); }
-  for (const link of itemState.all()) {
-    if (isLink(link) && link.relationshipToParent == RelationshipToParent.Child &&
-      LinkFns.getLinkToId(asLinkItem(link)) == holder.id) { include(link.parentId); }
-  }
-  return [...tables.values()];
-}
-
 export function fieldConflict(holder: AttachmentsItem, field: string | null, except: string): string | null {
   if (!field) { return null; }
   const duplicate = fieldOccupied(holder.computed_attachments, field, except);
   return duplicate ? `“${field}” is already in use. Choose a different name or clear it to leave this attachment unnamed.` : null;
 }
 
-/** Show the destination in each loaded view without changing sibling attachments. */
-export function fieldPreview(holder: AttachmentsItem, tables: TabularItem[], id: string, field: string | null, view?: AttachmentsPopupInfo["view"]): string[] {
-  const before = rowAttachments(holder);
-  const index = before.findIndex(value => value.id == id);
-  if (index < 0) { return []; }
-  const after = [...before];
-  after[index] = { ...before[index], field };
+export function workInputWarnings(holder: AttachmentsItem, old: string, field: string | null): string[] {
+  const oldKey = fieldKey(old);
+  if (oldKey == fieldKey(field ?? "")) { return []; }
   const messages: string[] = [];
-  const old = before[index].field;
-  if (old && fieldKey(old) != fieldKey(field ?? "")) {
-    // A shared recipe keeps its input name. Only warn about references available
-    // locally, including instances whose recipe is loaded on a different page.
-    for (const sibling of holder.computed_attachments) {
-      const item = itemState.get(sibling);
-      if (!item || !isWork(item) || asWorkItem(item).workRecipe) { continue; }
-      let source = asWorkItem(item);
-      const seen = new Set<string>();
-      while (!source.workInputs && source.archetypeId && !seen.has(source.id)) {
-        seen.add(source.id);
-        const recipe = itemState.get(source.archetypeId);
-        if (!recipe || !isWork(recipe)) { break; }
-        source = asWorkItem(recipe);
-      }
-      if (source.workInputs?.some(input => "field" in input && !("children" in input) &&
-        typeof input.field == "string" && fieldKey(input.field) == fieldKey(old))) {
-        messages.push(`“${asWorkItem(item).title || source.title || "Work item"}” will lose its “${old}” input.`);
-      }
+  // A shared recipe keeps its input name. Only warn about references available
+  // locally, including instances whose recipe is loaded on a different page.
+  for (const sibling of holder.computed_attachments) {
+    const item = itemState.get(sibling);
+    if (!item || !isWork(item) || asWorkItem(item).workRecipe) { continue; }
+    let source = asWorkItem(item);
+    const seen = new Set<string>();
+    while (!source.workInputs && source.archetypeId && !seen.has(source.id)) {
+      seen.add(source.id);
+      const recipe = itemState.get(source.archetypeId);
+      if (!recipe || !isWork(recipe)) { break; }
+      source = asWorkItem(recipe);
+    }
+    if (source.workInputs?.some(input => "field" in input && !("children" in input) &&
+      typeof input.field == "string" && fieldKey(input.field) == oldKey)) {
+      messages.push(`“${asWorkItem(item).title || source.title || "Work item"}” will lose its “${old}” input.`);
     }
   }
-  return messages.concat(tables.map(table => {
-    const columns = table.tableColumns;
-    const now = resolveTableRow(holder.id, holder.id, columns, table.numberOfVisibleColumns, after).cells;
-    const column = now.findIndex(cell => cell.kind == "attachment" && cell.id == id);
-    const visible = view?.tableId == table.id ? view.visibleColumns : table.numberOfVisibleColumns;
-    const destination = !field ? "Beside the row" : column < 0 ? "Outside the columns" :
-      `${columns[column].name || "Column " + (column + 1)}${column >= visible ? " (hidden)" : ""}`;
-    return `${asTitledItem(table).title || "Table"} → ${destination}`;
-  }));
+  return messages;
 }
 
 function refresh(store: StoreContextModel) {

@@ -9,7 +9,7 @@ export type ColumnChange =
   | { kind: "add", name: string, at?: number }
   | { kind: "show", index: number, at?: number }
   | { kind: "hide" | "remove", index: number }
-  | { kind: "move", index: number, delta: -1 | 1 };
+  | { kind: "move", index: number, to: number };
 
 /** Both column menus edit the same ordered list. Hidden columns follow the visible
  * prefix and keep their width and alignment. The row heading always stays first. */
@@ -35,8 +35,8 @@ export function changeTableColumns(table: TabularItem, change: ColumnChange): bo
       break;
     }
     case "move": {
-      const to = change.index + change.delta;
-      if (change.index >= visible || to < 1 || to >= visible) { return false; }
+      const to = change.to;
+      if (change.index >= visible || to == change.index || to < 1 || to >= visible) { return false; }
       columns.splice(to, 0, ...columns.splice(change.index, 1));
       break;
     }

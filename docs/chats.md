@@ -175,7 +175,9 @@ The preview counts affected attachments and warns you when more than 25 will cha
 are optional. Other views and recipe definitions keep the names they already use.
 You can edit the first column’s heading directly.
 
-Use the column count in the toolbar (or **Table layout** on a page) to reorder or hide columns.
+Drag a field heading left or right to reorder columns. The first column stays fixed.
+Open the column count in the toolbar (or **Table layout** on a page) to hide columns or drag field names
+up or down. With a field name focused, Alt+Up or Alt+Down also moves it.
 To display a different field, hide the current column and add or restore the one you want.
 Choose **Show** beside a hidden column to restore its width and alignment. You can also add a field
 from the loaded rows or choose **New field**. Removing a column keeps its values on the rows.

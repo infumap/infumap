@@ -2,6 +2,7 @@
 
 import { Component, createMemo, For, Show } from "solid-js";
 import { GRID_SIZE } from "../../constants";
+import { dragColumnInList } from "../../input/column_drag";
 import { changeTableColumns, ColumnChange } from "../../input/table_columns";
 import { itemCanEdit } from "../../items/base/capabilities-item";
 import { PageItem } from "../../items/page-item";
@@ -9,7 +10,7 @@ import { TableFns, TableItem, asTableItem } from "../../items/table-item";
 import { isTableView } from "../../layout/visual-element";
 import { VesCache } from "../../layout/ves-cache";
 import { useStore } from "../../store/StoreProvider";
-import { DIALOG_LABEL_CLASS, DIALOG_NOTE_CLASS, DialogHeader, dialogButtonClass, dialogIconButtonClass } from "../library/dialogStyle";
+import { DIALOG_LABEL_CLASS, DIALOG_NOTE_CLASS, DialogHeader, dialogButtonClass } from "../library/dialogStyle";
 import { TableFieldChoices } from "../overlay/TableFieldChoices";
 import { getToolbarFocusItem, getToolbarFocusPathMaybe } from "./toolbarFocus";
 import { closeToolbarDialog, toolbarDialogContentRef, toolbarDialogItemChanged } from "./toolbarDialog";
@@ -19,6 +20,7 @@ export const TABLE_COLUMNS_POPUP_HEIGHT_PX = 260;
 
 export const TableColumnManager: Component<{ item: () => TableItem | PageItem }> = props => {
   const store = useStore();
+  let list!: HTMLDivElement;
   const path = () => getToolbarFocusPathMaybe(store) ?? undefined;
   const columns = createMemo(() => {
     store.touchToolbarDependency();
@@ -56,20 +58,38 @@ export const TableColumnManager: Component<{ item: () => TableItem | PageItem }>
     if (changeTableColumns(table, action)) { toolbarDialogItemChanged(store, table, "toolbar-table-columns"); }
   };
 
+  const dragColumn = (ev: PointerEvent, index: number) => {
+    const table = props.item();
+    dragColumnInList(ev, table, index, list, to => {
+      if (props.item() === table) { change({ kind: "move", index, to }); }
+    });
+  };
+
   return (
     <div class="p-3 space-y-2">
       <div>
         <div class={DIALOG_LABEL_CLASS}>Column order</div>
-        <div class="max-h-[180px] overflow-y-auto">
+        <div ref={list} class="max-h-[180px] overflow-y-auto">
           <For each={columns().enabled}>{(column, index) =>
             <div class="flex items-center gap-1 min-h-[30px] text-[13px]">
-              <span class="min-w-0 flex-1 truncate" title={column.name}>{column.name || "Untitled"}</span>
+              <Show when={index() > 0 && columns().enabled.length > 2}
+                fallback={<span class="min-w-0 flex-1 truncate">{column.name || "Untitled"}</span>}>
+                <button type="button" class="flex min-w-0 flex-1 items-center gap-1 rounded-control py-1 cursor-grab active:cursor-grabbing touch-none hover:bg-control-hover"
+                  aria-label={`Reorder ${column.name}`} aria-keyshortcuts="Alt+ArrowUp Alt+ArrowDown"
+                  on:pointerdown={ev => dragColumn(ev, index())}
+                  on:keydown={ev => {
+                    if (!ev.altKey || (ev.key != "ArrowUp" && ev.key != "ArrowDown")) { return; }
+                    ev.preventDefault();
+                    ev.stopPropagation();
+                    change({ kind: "move", index: index(), to: index() + (ev.key == "ArrowUp" ? -1 : 1) });
+                    ev.currentTarget.scrollIntoView({ block: "nearest" });
+                  }}>
+                  <i class="bi-grip-vertical text-neutral-500" />
+                  <span class="truncate">{column.name}</span>
+                </button>
+              </Show>
               <Show when={index() >= columns().fit}><span class="text-[11px] text-amber-800">Out of view</span></Show>
               <Show when={index() > 0} fallback={<span class={DIALOG_NOTE_CLASS}>Row heading</span>}>
-                <button type="button" class={dialogIconButtonClass()} title="Move left" aria-label={`Move ${column.name} left`}
-                  disabled={index() == 1} onClick={() => change({ kind: "move", index: index(), delta: -1 })}><i class="bi-arrow-up" /></button>
-                <button type="button" class={dialogIconButtonClass()} title="Move right" aria-label={`Move ${column.name} right`}
-                  disabled={index() == columns().enabled.length - 1} onClick={() => change({ kind: "move", index: index(), delta: 1 })}><i class="bi-arrow-down" /></button>
                 <button type="button" class={dialogButtonClass()} aria-label={`Hide ${column.name}`}
                   onClick={() => change({ kind: "hide", index: index() })}>Hide</button>
               </Show>

@@ -45,6 +45,7 @@ import { panic } from "../util/lang";
 import { VesCache } from "../layout/ves-cache";
 import { Toolbar } from "./toolbar/Toolbar";
 import { ChatPanel } from "./ChatPanel";
+import { ColumnDragPreview } from "./overlay/ColumnDragPreview";
 import { FindOverlay } from "./overlay/FindOverlay";
 import { UploadOverlay } from "./overlay/UploadOverlay";
 import { EmptyTrashOverlay } from "./overlay/EmptyTrashOverlay";
@@ -856,6 +857,7 @@ export const Main: Component = () => {
         <Show when={store.overlay.remoteLoginInfo.get() != null}>
           <RemoteLoginOverlay />
         </Show>
+        <ColumnDragPreview />
         <EmptyTrashOverlay />
         <Show when={store.overlay.detachOfferInfo.get() != null}>
           <DetachOffer />

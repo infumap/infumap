@@ -15,7 +15,7 @@ function insideAttachmentsPopup(dialog: HTMLDialogElement, ev: MouseEvent): bool
 
 /** Keep the same position and dismissal controls while the attachment editor loads. */
 export const AttachmentsPopupFrame: ParentComponent<{
-  busy?: boolean,
+  onClose?: () => void,
   onOpen?: () => void,
   onEscape?: () => void,
 }> = props => {
@@ -25,7 +25,7 @@ export const AttachmentsPopupFrame: ParentComponent<{
   let dialog!: HTMLDialogElement;
 
   function close() {
-    if (!props.busy) { store.overlay.attachmentsPopup.set(null); }
+    if (props.onClose) { props.onClose(); } else { store.overlay.attachmentsPopup.set(null); }
   }
 
   onMount(() => {

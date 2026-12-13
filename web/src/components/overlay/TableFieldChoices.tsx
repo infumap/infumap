@@ -56,7 +56,7 @@ export const TableFieldChoices: Component<{
           <div class="max-h-[150px] overflow-y-auto">
             <For each={hidden()}>{column =>
               <div class="flex items-center min-h-[30px] gap-1">
-                <span class="min-w-0 flex-1 truncate text-[13px]" title={column.name}>{column.name}</span>
+                <span class="min-w-0 flex-1 truncate text-[13px]">{column.name}</span>
                 <button type="button" class={dialogButtonClass()} aria-label={`Show ${column.name}`}
                   onClick={() => { props.show(props.table.tableColumns.indexOf(column)); finish(); }}>Show</button>
                 <Show when={props.remove}>{remove =>
@@ -77,7 +77,7 @@ export const TableFieldChoices: Component<{
               <button type="button" class={`flex gap-2 items-center ${menuItemClass()}`} aria-label={`Add ${field.name}`}
                 onClick={() => add(field.name)}>
                 <i class="bi-plus-lg text-[12px]" />
-                <span class="min-w-0 flex-1 truncate" title={field.name}>{field.name}</span>
+                <span class="min-w-0 flex-1 truncate">{field.name}</span>
                 <span class={DIALOG_NOTE_CLASS}>{field.count} {field.count == 1 ? "row" : "rows"}</span>
               </button>
             }</For>

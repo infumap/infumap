@@ -599,9 +599,9 @@ empty fields in the writing guidance.
    same popup filtered to the values outside that view's visible columns. **Show all** includes
    both named and unnamed attachments in stored order. Placeholders stay out of both lists.
 
-   The popup uses the existing line renderer. Select a field to name, rename or clear it.
-   [Changes](web/src/input/attachments.ts) check for name conflicts and preview the effect
-   on loaded tables. Naming an unnamed value leaves a gap when needed to keep later
+   The popup uses the existing line renderer. Click a field to name, rename or clear it inline.
+   Press Enter or leave the field to save. [Changes](web/src/input/attachments.ts) check for
+   name conflicts. Naming an unnamed value leaves a gap when needed to keep later
    values in place. Creating that gap and updating the attachment are separate server calls.
 6. **Implement placement and column editing.** Implemented 2026-12-13.
    The [column menu](web/src/components/overlay/TableColumnContextMenu.tsx) can insert a field,

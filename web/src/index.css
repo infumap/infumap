@@ -76,6 +76,11 @@ body.infumap-copy-move-cursor * {
   cursor: copy !important;
 }
 
+body.infumap-column-drag,
+body.infumap-column-drag * {
+  cursor: grabbing !important;
+}
+
 body.infumap-blocked-move-cursor,
 body.infumap-blocked-move-cursor * {
   cursor: not-allowed !important;
