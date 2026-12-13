@@ -33,7 +33,6 @@ import { Table_Desktop } from "./items/Table";
 import { Image_Desktop } from "./items/Image";
 import { File } from "./items/File";
 import { Text } from "./items/Text";
-import { AttachmentFieldButton } from "./items/HiddenAttachmentsMarker";
 import { VisualElement, VisualElementFlags } from "../layout/visual-element";
 import { Placeholder_Desktop } from "./items/Placeholder";
 import { Page_LineItem } from "./items/Page_LineItem";
@@ -118,9 +117,6 @@ export const VisualElement_Desktop: Component<VisualElementProps> = (props: Visu
   return (
     <>
       {item}
-      <Show when={props.visualElement.flags & VisualElementFlags.Attachment}>
-        <AttachmentFieldButton visualElement={props.visualElement} />
-      </Show>
       <Show when={markable()}>
         <CollectionMark visualElement={props.visualElement} boundsPx={props.visualElement.boundsPx} lineItem={false} />
       </Show>

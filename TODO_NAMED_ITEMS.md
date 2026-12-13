@@ -110,7 +110,6 @@ rows implicitly.
 |---|---|
 | Type in an empty bound cell, or drop a value directly there | Create or move the attachment into that field. Refuse an occupied destination. |
 | Drop an entire row into a table | Keep its names and unnamed values. Show unmatched attachments through `▸N`. |
-| Assign names from columns | Preview the mapping and conflicts, then explicitly label selected positional values. |
 | Reorder bound columns or change a caption | Change only the view. A recipe continues reading the same field. |
 | Change a column's binding | Show a different field. Leave values under their existing names. |
 | Rename a field on an item | Change the stored name. Show affected bindings and recipe inputs where known. |
@@ -170,14 +169,14 @@ table shows R through L. The second shows R directly. Leftovers always follow at
 
 Keep the attachment strip useful at a glance. A rating, generated answer or running indicator should
 remain visible wherever it fits. The earlier proposal hid all named values behind one marker. That
-would make a page of generated ratings hard to scan. Try a small affordance for inspecting names
-without displacing the most useful tiles. Show a value's name on focus or hover as well.
+would make a page of generated ratings hard to scan. Keep tag buttons off the small tiles.
+Use the toolbar or attachments popup to inspect and edit field names.
 
 Use one attachments popup with two entry points.
 
 - The toolbar or strip opens all attachments in order, including unnamed ones. This must work even on
   an item with no attachments. Show the name and the usual line-item rendering side by side. Let the
-  user name, rename or clear a field, add a note, reorder values and drag a value out.
+  user name, rename or clear a field, reorder values and drag a value out.
 - A row's `▸N` opens the same popup in attachment order, initially filtered to values outside its
   visible columns. The same editing and dragging controls apply. **Show all** reveals every accessible
   attachment. Naming a value after an empty bound column makes it appear in that column.
@@ -239,9 +238,10 @@ empty fields in the writing guidance.
 
 ## Rollout decisions
 
-1. **Existing tables stay positional.** Do not infer names from headings or migrate data. A named
-   attachment in an unbound table appears under `▸N`. Explicitly binding a column selects matching
-   names. Assigning names to existing values is a separate action.
+1. **Existing tables stay positional.** Column headings can be blank, repeated or specific to a
+   view. Do not infer field names from them or offer bulk conversion. Users can name individual
+   attachments. A named attachment in an unbound table appears under `▸N`. Binding a column
+   displays matching attachments and leaves existing values unchanged.
 2. **Removing a bound column keeps all values.** The menu and chat remove only the column. The
    values remain on their holders, including linked targets. Whole-column inputs become deleted
    references. Chat undo restores the binding and caption. Users must reselect deleted inputs.
@@ -290,13 +290,13 @@ empty fields in the writing guidance.
    never assigns names or changes attachment order.
 5. **Make fields visible and editable outside tables.** Implemented 2026-12-13.
    The toolbar paperclip opens the [attachments popup](web/src/components/overlay/AttachmentsPopup.tsx)
-   even on an empty holder. The strip keeps the individual tiles and shows field names on hover or
-   keyboard focus. A row's [▸N](web/src/components/items/HiddenAttachmentsMarker.tsx) opens the
+   even on an empty holder. The strip shows the individual tiles without tag buttons.
+   A row's [▸N](web/src/components/items/HiddenAttachmentsMarker.tsx) opens the
    same popup filtered to the values outside that view's visible columns. **Show all** includes
    both named and unnamed attachments in stored order. Placeholders stay out of both lists.
 
-   The popup uses the existing line renderer. Select a field to name, rename or clear it, or add
-   a note. [Changes](web/src/input/attachments.ts) check for name conflicts and preview the effect
+   The popup uses the existing line renderer. Select a field to name, rename or clear it.
+   [Changes](web/src/input/attachments.ts) check for name conflicts and preview the effect
    on loaded tables. Naming or moving an unnamed value leaves a gap when needed to keep later
    values in place. Creating that gap and updating the attachment are separate server calls.
    The arrows reorder attachments. Drag the handle onto a page to move the item out, clearing its
@@ -358,14 +358,10 @@ empty fields in the writing guidance.
    and writing chats. The [writing guidance](infumap/src/web/routes/command/chat/write_explanation.md)
    distinguishes captions and fields. The [worked example](infumap/src/web/routes/command/chat/work_explanation.md)
    creates a recipe, tries one report, reads the new work by link, fills missing summaries and combines them.
-9. **Roll out without automatic migration.** For an explicit “Assign names from columns” action,
-   preview assignments and conflicts, leave linked and unauthorized targets untouched and make
-   interrupted work resumable. **Outcome** — Account for every original value and every affected
-   recipe after conversion, restart and a second view syncing.
-10. **Use it before extending it.** Start with the reading moved between tables, a page of reports
-    processed by one recipe, and contacts with a photo and several fields. Check what a small model
-    actually reads and writes, especially when headings differ from fields. Keep contacts this way
-    for a while. Only revisit templates if a custom layout is genuinely missed.
+9. **Use it before extending it.** Start with the reading moved between tables, a page of reports
+   processed by one recipe, and contacts with a photo and several fields. Check what a small model
+   actually reads and writes, especially when headings differ from fields. Keep contacts this way
+   for a while. Only revisit templates if a custom layout is genuinely missed.
 
 ## Records and templates (deferred)
 

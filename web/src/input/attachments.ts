@@ -9,7 +9,6 @@ import { fieldKey, fieldName, resolveTableRow, RowAttachment } from "../items/ba
 import { asTabularItem, isTabularItem, rowAttachments, TabularItem } from "../items/base/tabular-item";
 import { asTitledItem } from "../items/base/titled-item";
 import { asLinkItem, isLink, LinkFns } from "../items/link-item";
-import { NoteFns } from "../items/note-item";
 import { ArrangeAlgorithm, asPageItem, isPage } from "../items/page-item";
 import { isPlaceholder, PlaceholderFns } from "../items/placeholder-item";
 import { isTable } from "../items/table-item";
@@ -25,12 +24,13 @@ import { attachmentDropTarget } from "../upload";
 import { commitActiveTextEdit } from "./edit";
 import { commitActiveToolbarTitleEdit } from "./toolbar_title";
 
-export function openAttachments(store: StoreContextModel, info: AttachmentsPopupInfo): void {
+export function openAttachments(store: StoreContextModel, trigger: HTMLElement, info: Omit<AttachmentsPopupInfo, "anchorXPx">): void {
   if (!isAttachmentsItem(itemState.get(info.holderId))) { return; }
+  const anchorXPx = trigger.getBoundingClientRect().x;
   commitActiveToolbarTitleEdit(store);
   commitActiveTextEdit(store, true);
   store.overlay.toolbarPopupInfoMaybe.set(null);
-  store.overlay.attachmentsPopup.set(info);
+  store.overlay.attachmentsPopup.set({ ...info, anchorXPx });
 }
 
 export function attachmentHolder(id: string): AttachmentsItem | null {
@@ -94,7 +94,7 @@ export function attachmentTables(holder: AttachmentsItem, view?: AttachmentsPopu
   return [...tables.values()];
 }
 
-export function fieldConflict(holder: AttachmentsItem, field: string | null, except?: string): string | null {
+export function fieldConflict(holder: AttachmentsItem, field: string | null, except: string): string | null {
   if (!field) { return null; }
   const key = fieldKey(fieldName(field));
   const duplicate = holder.computed_attachments.some(id => id != except && fieldKey(fieldName(itemState.get(id)?.field ?? null)) == key);
@@ -107,18 +107,15 @@ function needsGap(values: RowAttachment[], id: string): boolean {
 }
 
 /** Preview the precise mapping, including any positional gap, before accepting a name change. */
-export function fieldPreview(holder: AttachmentsItem, tables: TabularItem[], id: string | null, field: string | null, view?: AttachmentsPopupInfo["view"]): string[] {
+export function fieldPreview(holder: AttachmentsItem, tables: TabularItem[], id: string, field: string | null, view?: AttachmentsPopupInfo["view"]): string[] {
   const before = rowAttachments(holder);
-  const after = [...before];
   const index = before.findIndex(value => value.id == id);
-  if (id == null) {
-    after.push({ id: "", field, placeholder: false });
-  } else if (index >= 0) {
-    after[index] = { ...before[index], field };
-    if (field && needsGap(before, id)) { after.splice(index, 0, { id: "", field: null, placeholder: true }); }
-  }
+  if (index < 0) { return []; }
+  const after = [...before];
+  after[index] = { ...before[index], field };
+  if (field && needsGap(before, id)) { after.splice(index, 0, { id: "", field: null, placeholder: true }); }
   const messages: string[] = [];
-  const old = before[index]?.field;
+  const old = before[index].field;
   if (old && fieldKey(old) != fieldKey(field ?? "")) {
     // A shared recipe keeps its input name. Only warn about references available
     // locally, including instances whose recipe is loaded on a different page.
@@ -145,7 +142,7 @@ export function fieldPreview(holder: AttachmentsItem, tables: TabularItem[], id:
       columns.map(c => c.field ?? null), table.numberOfVisibleColumns, values).cells;
     const was = map(before);
     const now = map(after);
-    const column = now.findIndex(cell => cell.kind == "attachment" && cell.id == (id ?? ""));
+    const column = now.findIndex(cell => cell.kind == "attachment" && cell.id == id);
     const visible = view?.tableId == table.id ? view.visibleColumns : table.numberOfVisibleColumns;
     const destination = column < 0 ? "Outside the columns" :
       `${columns[column].name || "Column " + (column + 1)}${column >= visible ? " (hidden)" : ""}`;
@@ -160,20 +157,6 @@ export function fieldPreview(holder: AttachmentsItem, tables: TabularItem[], id:
 function refresh(store: StoreContextModel) {
   store.touchToolbar();
   requestArrange(store, "attachments");
-}
-
-export async function addAttachmentNote(store: StoreContextModel, holder: AttachmentsItem, name: string, text: string) {
-  if (!canChangeAttachments(store, holder)) { throw new Error("This item is read-only."); }
-  const field = fieldName(name) || null;
-  const conflict = fieldConflict(holder, field);
-  if (conflict) { throw new Error(conflict); }
-  const note = NoteFns.create(holder.ownerId, holder.id, RelationshipToParent.Attachment, text,
-    itemState.newOrderingAtEndOfAttachments(holder.id));
-  note.field = field;
-  await server.addItem(note, null);
-  if (attachmentHolder(holder.id) && !itemState.get(note.id)) { itemState.add(note); }
-  refresh(store);
-  return note.id;
 }
 
 /** Keep later unnamed values in their columns. The server has separate add/update calls, so

@@ -72,6 +72,7 @@ import { isPage } from "../items/page-item";
 import { enterPrintMode, exitPrintMode, printCurrentPage } from "../print";
 import { isContainer } from "../items/base/container-item";
 import { deferredComponent } from "./deferred";
+import { AttachmentsPopupFrame } from "./overlay/AttachmentsPopupFrame";
 import { isAttachmentsItem } from "../items/base/attachments-item";
 import { asTextItem, isText } from "../items/text-item";
 import { openTextDocumentProjection } from "../items/text-document";
@@ -130,18 +131,8 @@ async function preloadDockForInitialArrange(store: ReturnType<typeof useStore>):
   await initiateLoadChildItemsMaybe(store, { itemId: userMaybe.dockPageId, linkIdMaybe: null });
 }
 
-const AttachmentsPopup = deferredComponent("AttachmentsPopup", status => {
-  const store = useStore();
-  return (
-    <div class="fixed inset-0 z-50 flex items-center justify-center bg-black/20"
-      on:mousedown={ev => ev.stopPropagation()} on:mouseup={ev => ev.stopPropagation()}>
-      <div class="bg-white rounded-control shadow-popup flex items-center px-3">
-        {status}
-        <button type="button" class="text-xs cursor-pointer" onClick={() => store.overlay.attachmentsPopup.set(null)}>Close</button>
-      </div>
-    </div>
-  );
-});
+const AttachmentsPopup = deferredComponent("AttachmentsPopup", status =>
+  <AttachmentsPopupFrame>{status}</AttachmentsPopupFrame>);
 
 export const Main: Component = () => {
   const store = useStore();

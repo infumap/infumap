@@ -374,7 +374,7 @@ export const Toolbar: Component = () => {
             class="rounded-control w-[21px] h-[21px] ml-[3px] cursor-pointer text-[15px] hover:bg-control-hover focus-visible:outline-focus"
             on:mousedown={ev => ev.stopPropagation()} on:mouseup={ev => ev.stopPropagation()}
             on:keydown={ev => ev.stopPropagation()}
-            onClick={() => openAttachments(store, { holderId: item().parentId, focusId: item().id })}>
+            onClick={ev => openAttachments(store, ev.currentTarget, { holderId: item().parentId, focusId: item().id })}>
             <i class="bi-tag" />
           </button>
         }</Show>
@@ -383,7 +383,7 @@ export const Toolbar: Component = () => {
             class="rounded-control w-[21px] h-[21px] ml-[3px] cursor-pointer text-[15px] hover:bg-control-hover focus-visible:outline-focus"
             on:mousedown={ev => ev.stopPropagation()} on:mouseup={ev => ev.stopPropagation()}
             on:keydown={ev => ev.stopPropagation()}
-            onClick={() => openAttachments(store, { holderId: toolbarFocusItem().id })}>
+            onClick={ev => openAttachments(store, ev.currentTarget, { holderId: toolbarFocusItem().id })}>
             <i class="bi-paperclip" />
           </button>
         </Show>

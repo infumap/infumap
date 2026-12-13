@@ -1117,7 +1117,14 @@ impl JsonLogSerializable<Item> for Item {
   }
 
   fn from_json(map: &serde_json::Map<String, serde_json::Value>) -> InfuResult<Item> {
-    Ok(from_json(map)?)
+    // Chat used to omit the title on unnamed work items. Repair only full log
+    // records on replay, so later title updates still win and API validation stays strict.
+    if !map.contains_key("title") && map.get("itemType").and_then(Value::as_str) == Some(ItemType::Work.as_str()) {
+      let mut entry = map.clone();
+      entry.insert("title".to_owned(), Value::String(String::new()));
+      return from_json(&entry);
+    }
+    from_json(map)
   }
 
   fn create_json_update(old: &Item, new: &Item) -> InfuResult<serde_json::Map<String, serde_json::Value>> {

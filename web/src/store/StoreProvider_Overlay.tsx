@@ -53,6 +53,7 @@ export enum ToolbarPopupType {
 
 export interface AttachmentsPopupInfo {
   holderId: Uid,
+  anchorXPx: number,
   /** A row may be displayed through a link, using this view's particular bindings and width. */
   view?: { tableId: Uid, visibleColumns: number },
   focusId?: Uid,

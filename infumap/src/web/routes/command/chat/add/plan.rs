@@ -1433,7 +1433,10 @@ impl<'a> Build for Planner<'a, '_> {
           return None;
         };
         let mut item = Item::new_work(parent_id, ordering, position, width(WORK_WIDTH_BL), relationship, fields);
-        item.title = work.title.clone();
+        // Chat may omit the title. Keep new_work's empty string so the log entry is complete.
+        if let Some(title) = &work.title {
+          item.title = Some(title.clone());
+        }
         item.owner_id = self.grant.user_id.to_owned();
         if work.archetype.is_some()
           && let Err(e) = validate_archetype(self.db, &item)

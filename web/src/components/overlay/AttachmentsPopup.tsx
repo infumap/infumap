@@ -3,7 +3,7 @@
 import { Component, createMemo, createSignal, For, onCleanup, onMount, Show } from "solid-js";
 import { LINE_HEIGHT_PX } from "../../constants";
 import {
-  addAttachmentNote, attachmentHolder, attachmentIds, attachmentTables, canChangeAttachment, canChangeAttachments,
+  attachmentHolder, attachmentIds, attachmentTables, canChangeAttachment, canChangeAttachments,
   dropProblem, fieldConflict, fieldPreview, loadNestedAttachments, moveAttachment, renameAttachment, reorderAttachment,
 } from "../../input/attachments";
 import { Item } from "../../items/base/item";
@@ -18,8 +18,8 @@ import { useStore } from "../../store/StoreProvider";
 import { EMPTY_UID } from "../../util/uid";
 import { attachmentDropTarget } from "../../upload";
 import { desktopPxFromMouseEvent } from "../../util/geometry";
-import { DIALOG_INPUT_CLASS, DIALOG_NOTE_CLASS, DialogHeader, dialogButtonClass, dialogIconButtonClass,
-  FLOATING_DIALOG_SURFACE_CLASS } from "../library/dialogStyle";
+import { DIALOG_INPUT_CLASS, DIALOG_NOTE_CLASS, DialogHeader, dialogButtonClass, dialogIconButtonClass } from "../library/dialogStyle";
+import { AttachmentsPopupFrame, insideAttachmentsPopup } from "./AttachmentsPopupFrame";
 import { VisualElement_LineItem } from "../VisualElement";
 
 function label(item: Item): string {
@@ -64,7 +64,7 @@ const AttachmentValue: Component<{ item: Item }> = props => {
 };
 
 interface Edit {
-  id: string | null;
+  id: string;
   original: string | null;
 }
 
@@ -79,7 +79,6 @@ export const AttachmentsPopup: Component = () => {
   const [error, setError] = createSignal("");
   const [edit, setEdit] = createSignal<Edit | null>(null);
   const [name, setName] = createSignal("");
-  const [text, setText] = createSignal("");
   const [drag, setDrag] = createSignal<{ id: string, x: number, y: number, hint: string } | null>(null);
   const holder = createMemo(() => {
     store.touchToolbarDependency();
@@ -89,27 +88,21 @@ export const AttachmentsPopup: Component = () => {
   const ids = createMemo(() => holder() ? attachmentIds(holder()!, filtered() ? info.view : undefined) : []);
   const editable = () => !!holder() && canChangeAttachments(store, holder()!);
   const field = () => fieldName(name()) || null;
-  const conflict = () => holder() && fieldConflict(holder()!, field(), edit()?.id ?? undefined);
+  const conflict = () => holder() && edit() && fieldConflict(holder()!, field(), edit()!.id);
   const preview = createMemo(() => {
     const draft = edit();
-    if (!holder() || !draft || conflict() || (draft.id && field() == draft.original)) { return []; }
+    if (!holder() || !draft || conflict() || field() == draft.original) { return []; }
     return fieldPreview(holder()!, tables(), draft.id, field(), info.view);
   });
 
-  function close() {
-    if (busy()) { return; }
-    dialog.close();
-    store.overlay.attachmentsPopup.set(null);
-  }
   function cancelEdit() {
     setEdit(null);
     setError("");
   }
-  function begin(item?: Item) {
-    setName(item?.field ?? "");
-    setText("");
+  function begin(item: Item) {
+    setName(item.field ?? "");
     setError("");
-    setEdit({ id: item?.id ?? null, original: item?.field ?? null });
+    setEdit({ id: item.id, original: item.field ?? null });
     queueMicrotask(() => { nameInput?.focus(); nameInput?.select(); });
   }
   async function save(action: () => Promise<void>) {
@@ -129,15 +122,9 @@ export const AttachmentsPopup: Component = () => {
     const draft = edit();
     if (!draft || conflict()) { return; }
     void save(async () => {
-      if (draft.id == null) {
-        const id = await addAttachmentNote(store, holder()!, name(), text());
-        if (!ids().includes(id)) { setFiltered(false); }
-        queueMicrotask(() => document.getElementById("attachment-" + id)?.scrollIntoView({ block: "nearest" }));
-      } else {
-        const item = itemState.get(draft.id);
-        if (!item || item.field != draft.original) { throw new Error("This attachment changed. Reopen the field to edit it."); }
-        await renameAttachment(store, holder()!, item, name());
-      }
+      const item = itemState.get(draft.id);
+      if (!item || item.field != draft.original) { throw new Error("This attachment changed. Reopen the field to edit it."); }
+      await renameAttachment(store, holder()!, item, name());
     });
   }
 
@@ -145,9 +132,8 @@ export const AttachmentsPopup: Component = () => {
   // Nothing moves until release. The hint announces the destination and loss of a field name first.
   function dropAt(ev: PointerEvent) {
     const desktop = desktopPxFromMouseEvent(ev, store);
-    const bounds = dialog.getBoundingClientRect();
     if (desktop.y < 0 || ev.clientX < 0 || ev.clientX >= window.innerWidth || ev.clientY >= window.innerHeight ||
-      (ev.clientX >= bounds.left && ev.clientX <= bounds.right && ev.clientY >= bounds.top && ev.clientY <= bounds.bottom)) {
+      insideAttachmentsPopup(dialog, ev)) {
       return null;
     }
     return attachmentDropTarget(store, desktop);
@@ -168,10 +154,10 @@ export const AttachmentsPopup: Component = () => {
     if (target) { void save(() => moveAttachment(store, holder()!, item, target)); }
   }
 
-  onMount(() => {
-    dialog.showModal();
+  function onOpen(element: HTMLDialogElement) {
+    dialog = element;
     const parent = holder();
-    if (!parent) { close(); return; }
+    if (!parent) { store.overlay.attachmentsPopup.set(null); return; }
     void loadNestedAttachments(store, parent).then(() => setLoading(false), () => {
       setError("Could not load attachments. Close and reopen to try again.");
     });
@@ -181,25 +167,13 @@ export const AttachmentsPopup: Component = () => {
       const item = itemState.get(id);
       if (item && canChangeAttachment(store, holder()!, item, false)) { begin(item); }
     }
-  });
-  onCleanup(() => dialog.close());
+  }
 
   return (
-    <dialog ref={dialog} aria-label="Attachments" class={`fixed inset-0 m-auto p-0 backdrop:bg-black/20 ${FLOATING_DIALOG_SURFACE_CLASS}`}
-      style="width:min(550px, 96vw); max-width:96vw; max-height:90dvh; overflow:visible"
-      on:mousedown={ev => ev.stopPropagation()} on:mouseup={ev => ev.stopPropagation()}
-      on:mousemove={ev => ev.stopPropagation()} on:dblclick={ev => ev.stopPropagation()}
-      on:touchstart={ev => ev.stopPropagation()} on:paste={ev => ev.stopPropagation()}
-      on:keydown={ev => {
-        ev.stopPropagation();
-        if (ev.key != "Escape" || ev.isComposing) { return; }
-        ev.preventDefault();
-        if (drag()) { setDrag(null); } else if (edit()) { cancelEdit(); } else { close(); }
-      }}
-      on:cancel={ev => { ev.preventDefault(); close(); }}
-      onClick={ev => { if (ev.target === dialog && !drag()) { close(); } }}>
-      <div class="flex flex-col max-h-[90dvh] overflow-hidden" classList={{ "opacity-30": !!drag() }}>
-        <DialogHeader title="Attachments" onClose={close}
+    <AttachmentsPopupFrame busy={busy()} onOpen={onOpen}
+      onEscape={drag() ? () => setDrag(null) : edit() ? cancelEdit : undefined}>
+      <div class="flex flex-col max-h-[inherit] overflow-hidden" classList={{ "opacity-30": !!drag() }}>
+        <DialogHeader title="Attachments"
           description={<div class="truncate">{holder() ? label(holder()!) : "This item is no longer available."}</div>} />
         <div class="flex flex-wrap items-center gap-2 px-3 py-2 border-b border-chrome-line">
           <span class="text-xs text-neutral-600 grow" aria-live="polite">
@@ -208,10 +182,6 @@ export const AttachmentsPopup: Component = () => {
           <Show when={info.view}>
             <button type="button" class={dialogButtonClass()} disabled={busy() || !!edit()}
               onClick={() => setFiltered(!filtered())}>{filtered() ? "Show all" : "Show extras"}</button>
-          </Show>
-          <Show when={editable()}>
-            <button type="button" class={dialogButtonClass()} disabled={busy() || !!edit() || loading()}
-              onClick={() => begin()}><i class="bi-plus" /> Add note</button>
           </Show>
         </div>
         <div class="overflow-y-auto overscroll-contain min-h-0 px-3 py-1">
@@ -259,7 +229,7 @@ export const AttachmentsPopup: Component = () => {
             }}</For>
           </Show>
         </div>
-        <Show when={edit()}>{draft =>
+        <Show when={edit()}>
           <form class="border-t border-chrome-line p-3 space-y-2 overflow-auto" onSubmit={ev => { ev.preventDefault(); submit(); }}>
             <div class="flex items-center gap-2">
               <label class="text-xs" for="attachment-name">Field</label>
@@ -272,28 +242,25 @@ export const AttachmentsPopup: Component = () => {
               </datalist>
               <button type="button" class={dialogButtonClass()} disabled={!name() || busy()} onClick={() => setName("")}>Clear</button>
             </div>
-            <Show when={draft().id == null}>
-              <textarea aria-label="Note text" class={`${DIALOG_INPUT_CLASS} py-1 w-full`} style="height:68px"
-                placeholder="Note text" value={text()} disabled={busy()} onInput={ev => setText(ev.currentTarget.value)} />
-            </Show>
             <Show when={conflict()}><p class="text-red-700 text-xs" role="alert">{conflict()}</p></Show>
             <For each={preview()}>{line => <p class={DIALOG_NOTE_CLASS}>{line}</p>}</For>
             <div class="flex gap-2 justify-end">
               <button type="button" class={dialogButtonClass()} disabled={busy()} onClick={cancelEdit}>Cancel</button>
-              <button type="submit" class={dialogButtonClass(true)} disabled={busy() || !!conflict()}>
-                {draft().id == null ? "Add note" : "Save field"}</button>
+              <button type="submit" class={dialogButtonClass(true)} disabled={busy() || !!conflict()}>Save field</button>
             </div>
           </form>
-        }</Show>
+        </Show>
         <Show when={error()}><p class="text-red-700 text-xs px-3 py-2" role="alert">{error()}</p></Show>
-        <div class={`border-t border-chrome-line px-3 py-2 ${DIALOG_NOTE_CLASS}`}>
-          {busy() ? "Saving…" : editable() ? "Select a field to edit its name. Open a value in a new tab." : "Read-only attachments"}
-        </div>
+        <Show when={busy() || ids().length > 0}>
+          <div class={`border-t border-chrome-line px-3 py-2 ${DIALOG_NOTE_CLASS}`}>
+            {busy() ? "Saving…" : editable() ? "Select a field to edit its name. Open a value in a new tab." : "Read-only attachments"}
+          </div>
+        </Show>
       </div>
       <Show when={drag()}>{d => <div class="fixed pointer-events-none rounded-control bg-neutral-800 text-white text-xs px-2 py-1 shadow-popover"
         style={`max-width:min(320px, 92vw); left:${Math.max(4, Math.min(window.innerWidth - 324, d().x + 10))}px; top:${Math.max(4, d().y - 38)}px;`}>
         {d().hint}
       </div>}</Show>
-    </dialog>
+    </AttachmentsPopupFrame>
   );
 };
