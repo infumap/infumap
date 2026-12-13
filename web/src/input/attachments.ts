@@ -8,6 +8,7 @@ import { Item } from "../items/base/item";
 import { fieldKey, fieldName, resolveTableRow } from "../items/base/table-row";
 import { asTabularItem, isTabularItem, rowAttachments } from "../items/base/tabular-item";
 import { isPlaceholder } from "../items/placeholder-item";
+import { TableFns } from "../items/table-item";
 import { asWorkItem, isAnswerOrInAnswer, isWork } from "../items/work-item";
 import { requestArrange } from "../layout/arrange";
 import { RelationshipToParent } from "../layout/relationship-to-parent";
@@ -83,15 +84,18 @@ export function rowStripInsertionPosition(holder: AttachmentsItem, index: number
   return next ? holder.computed_attachments.indexOf(next.id) : holder.computed_attachments.length;
 }
 
-export function attachmentIds(holder: AttachmentsItem, view?: AttachmentsPopupInfo["view"]): string[] {
+export function attachmentTableView(tableVe: VisualElement) {
+  return { tableId: tableVe.displayItem.id, visibleColumns: TableFns.visibleColumnCount(tableVe) };
+}
+
+export function attachmentPopupRows(holder: AttachmentsItem | null, view?: AttachmentsPopupInfo["view"]) {
+  const values = holder ? rowAttachments(holder) : [];
+  const ids = values.filter(value => !value.placeholder).map(value => value.id);
   const table = view && itemState.get(view.tableId);
-  const values = rowAttachments(holder);
-  if (view && (!table || !isTabularItem(table))) { return []; }
-  const ids = table && view
-    ? resolveTableRow(holder.id, holder.id, asTabularItem(table).tableColumns,
-      view.visibleColumns, values)[view.filter]
-    : values.filter(value => !value.placeholder).map(value => value.id);
-  return ids.filter(id => itemState.get(id)?.parentId == holder.id);
+  const row = holder && view && table && isTabularItem(table)
+    ? resolveTableRow(holder.id, holder.id, asTabularItem(table).tableColumns, view.visibleColumns, values)
+    : null;
+  return { ids, inline: row?.inline ?? [], hidden: new Set(row?.overflow) };
 }
 
 export function fieldConflict(holder: AttachmentsItem, field: string | null, except: string): string | null {

@@ -18,7 +18,7 @@
 
 import { Component, Show } from "solid-js";
 import { Z_INDEX_LOCAL_HIGHLIGHT } from "../../constants";
-import { openAttachments } from "../../input/attachments";
+import { attachmentTableView, openAttachments } from "../../input/attachments";
 import { hiddenAttachmentsWidthBl } from "../../layout/tabular";
 import { VisualElement } from "../../layout/visual-element";
 import { TableFns } from "../../items/table-item";
@@ -39,7 +39,7 @@ export const HiddenAttachmentsMarker: Component<{ tableVe: VisualElement, rowVe:
     return anchor == null || TableFns.visibleColumnCount(props.tableVe) > 1
       ? desired : Math.min(desired, Math.max(0, props.rowVe.boundsPx.w - anchor));
   };
-  const label = () => `Show ${count()} hidden field${count() == 1 ? "" : "s"} in this row`;
+  const label = () => `Show all attachments in this row (${count()} hidden)`;
   return (
     <Show when={count() > 0}>
       <button type="button" class={`${markerClass} font-medium`} title={label()} aria-label={label()} aria-haspopup="dialog"
@@ -50,7 +50,7 @@ export const HiddenAttachmentsMarker: Component<{ tableVe: VisualElement, rowVe:
         on:keydown={ev => ev.stopPropagation()}
         onClick={ev => openAttachments(store, ev.currentTarget, {
           holderId: props.rowVe.displayItem.id,
-          view: { filter: "overflow", tableId: props.tableVe.displayItem.id, visibleColumns: TableFns.visibleColumnCount(props.tableVe) },
+          view: attachmentTableView(props.tableVe),
         })}>▸{count()}</button>
     </Show>
   );
@@ -71,7 +71,8 @@ export const AttachmentsOverflowMarker: Component<{ visualElement: VisualElement
         on:keydown={ev => ev.stopPropagation()}
         onClick={ev => openAttachments(store, ev.currentTarget, {
           holderId: props.visualElement.displayItem.id,
-          view: props.tableVe && { filter: "inline", tableId: props.tableVe.displayItem.id, visibleColumns: TableFns.visibleColumnCount(props.tableVe) },
+          view: props.tableVe && attachmentTableView(props.tableVe),
+          unnamedOnly: !!props.tableVe,
         })}>◂</button>
     }</Show>
   );

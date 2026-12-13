@@ -21,7 +21,7 @@ import imgUrl from '../../assets/circle.png'
 import { Component, Index, Match, Show, Switch, createEffect, createMemo } from "solid-js";
 import { useStore } from "../../store/StoreProvider";
 import { commitActiveToolbarTitleEdit, syncToolbarTitleDivText, toolbarTitleCanEdit } from "../../input/toolbar_title";
-import { NONE_VISUAL_ELEMENT, VeFns, VisualElementFlags } from "../../layout/visual-element";
+import { isTableView, NONE_VISUAL_ELEMENT, VeFns, VisualElementFlags } from "../../layout/visual-element";
 import { Toolbar_Note } from "./item/Toolbar_Note";
 import { Toolbar_Navigation } from "./Toolbar_Navigation";
 import { Toolbar_NetworkStatus } from "./Toolbar_NetworkStatus";
@@ -40,7 +40,7 @@ import { Toolbar_Table } from './item/Toolbar_Table';
 import { requestArrange } from '../../layout/arrange';
 import { GRID_SIZE, LINE_HEIGHT_PX, NATURAL_BLOCK_SIZE_PX, Z_INDEX_GLOBAL_TOOLBAR_OVERLAY, Z_INDEX_GLOBAL_TOOLBAR_TRIGGER } from '../../constants';
 import { isAttachmentsItem } from '../../items/base/attachments-item';
-import { openAttachments } from '../../input/attachments';
+import { attachmentTableView, isRowStrip, openAttachments } from '../../input/attachments';
 import { isNote } from '../../items/note-item';
 import { isTable } from '../../items/table-item';
 import { isRating } from '../../items/rating-item';
@@ -66,7 +66,7 @@ import { Toolbar_Work } from './item/Toolbar_Work';
 import { VesCache } from '../../layout/ves-cache';
 import { logout } from '../Main';
 import { getFocusedSearchWorkspaceChromeSpec } from '../../util/search-focus-chrome';
-import { getToolbarFocusItem } from './toolbarFocus';
+import { getToolbarFocusItem, getToolbarFocusPathMaybe } from './toolbarFocus';
 import { toolbarRightDividerRightPx } from "./toolbarDividers";
 import { MOD } from '../../util/platform';
 import { InfuRevealCaret } from '../library/InfuRevealCaret';
@@ -265,6 +265,19 @@ export const Toolbar: Component = () => {
   const focusedSearchChrome = () => getFocusedSearchWorkspaceChromeSpec(store);
   const toolbarFocusItem = () => getToolbarFocusItem(store);
 
+  function openFocusedAttachments(trigger: HTMLElement) {
+    const holderId = toolbarFocusItem().id;
+    const path = getToolbarFocusPathMaybe(store);
+    const row = path && VesCache.current.readNode(path);
+    // The same item can appear through links in tables with different visible columns.
+    const table = row && row.displayItem.id == holderId && isRowStrip(row) && row.parentPath
+      ? VesCache.current.readNode(row.parentPath) : null;
+    openAttachments(store, trigger, {
+      holderId,
+      view: table && isTableView(table) ? attachmentTableView(table) : undefined,
+    });
+  }
+
   const lastTopTitledPageVe = () => {
     const pages = store.topTitledPages.get();
     const path = pages[pages.length - 1];
@@ -367,7 +380,7 @@ export const Toolbar: Component = () => {
             class="rounded-control w-[21px] h-[21px] ml-[3px] cursor-pointer text-[15px] hover:bg-control-hover focus-visible:outline-focus"
             on:mousedown={ev => ev.stopPropagation()} on:mouseup={ev => ev.stopPropagation()}
             on:keydown={ev => ev.stopPropagation()}
-            onClick={ev => openAttachments(store, ev.currentTarget, { holderId: toolbarFocusItem().id })}>
+            onClick={ev => openFocusedAttachments(ev.currentTarget)}>
             <i class="bi-paperclip" />
           </button>
         </Show>

@@ -3,7 +3,7 @@
 import { Component, createMemo, createSignal, For, onCleanup, onMount, Show } from "solid-js";
 import { LINE_HEIGHT_PX } from "../../constants";
 import {
-  attachmentHolder, attachmentIds, canChangeAttachment, fieldConflict,
+  attachmentHolder, attachmentPopupRows, canChangeAttachment, fieldConflict,
   loadNestedAttachments, renameAttachment, workInputWarnings,
 } from "../../input/attachments";
 import { Item } from "../../items/base/item";
@@ -69,8 +69,7 @@ export const AttachmentsPopup: Component = () => {
   const store = useStore();
   const info = store.overlay.attachmentsPopup.get()!;
   let nameInput: HTMLInputElement | undefined;
-  const filterName = info.view?.filter == "inline" ? "Unnamed" : "Hidden fields";
-  const [filtered, setFiltered] = createSignal(!!info.view);
+  const [unnamedOnly, setUnnamedOnly] = createSignal(!!info.unnamedOnly);
   const [loading, setLoading] = createSignal(true);
   const [saving, setSaving] = createSignal<Promise<void> | null>(null);
   const [error, setError] = createSignal("");
@@ -80,7 +79,8 @@ export const AttachmentsPopup: Component = () => {
     store.touchToolbarDependency();
     return attachmentHolder(info.holderId);
   }, null, { equals: false });
-  const ids = createMemo(() => holder() ? attachmentIds(holder()!, filtered() ? info.view : undefined) : []);
+  const rows = createMemo(() => attachmentPopupRows(holder(), info.view));
+  const ids = () => unnamedOnly() ? rows().inline : rows().ids;
   const field = () => fieldName(name()) || null;
   const conflict = () => holder() && edit() && fieldConflict(holder()!, field(), edit()!.id);
   const warnings = createMemo(() => {
@@ -141,19 +141,19 @@ export const AttachmentsPopup: Component = () => {
       onEscape={edit() ? () => { if (!saving()) { endEdit(); } } : undefined}>
       <div class="flex flex-col max-h-[inherit] overflow-hidden">
         <div class="overflow-y-auto overscroll-contain min-h-0 px-3 pb-1">
-          <Show when={ids().length || info.view}>
+          <Show when={ids().length || info.unnamedOnly}>
             <div class="sticky top-0 z-10 bg-white flex items-center gap-2 text-[11px] text-neutral-500 py-2">
               <span class="w-[35%] px-1">Field</span><span class="grow">Value</span>
-              <Show when={info.view}>
-                <Show when={filtered()}><span>{filterName}</span></Show>
+              <Show when={info.unnamedOnly}>
+                <Show when={unnamedOnly()}><span>Unnamed</span></Show>
                 <button type="button" class={DIALOG_LINK_CLASS}
-                  onClick={() => afterEdit(() => setFiltered(!filtered()))}>{filtered() ? "Show all" : filterName}</button>
+                  onClick={() => afterEdit(() => setUnnamedOnly(!unnamedOnly()))}>{unnamedOnly() ? "Show all" : "Unnamed"}</button>
               </Show>
             </div>
           </Show>
           <Show when={ids().length} fallback={<p class="text-center text-xs py-5 text-neutral-500" role="status">
             {!holder() ? "This item is no longer available." : loading() ? (error() ? "" : "Loading…") :
-              !filtered() ? "No attachments yet." : info.view?.filter == "inline" ? "No unnamed attachments." : "No hidden fields."}</p>}>
+              unnamedOnly() ? "No unnamed attachments." : "No attachments yet."}</p>}>
             <For each={ids()}>{id => {
               const item = () => { holder(); return itemState.get(id)!; };
               const editing = () => edit()?.id == id;
@@ -177,6 +177,9 @@ export const AttachmentsPopup: Component = () => {
                         }} />
                     </Show>
                     <AttachmentValue item={item()} />
+                    <Show when={rows().hidden.has(id)}>
+                      <span class="shrink-0 rounded-control bg-neutral-100 px-1.5 text-[11px] text-neutral-600">Hidden</span>
+                    </Show>
                   </div>
                   <Show when={editing()}>
                     <Show when={conflict()}><p class="text-red-700 text-xs" role="alert">{conflict()}</p></Show>

@@ -194,7 +194,7 @@ and includes unnamed values beside the row.
 ### 7. Draw the unnamed attachments in the first cell
 
 Implemented 2026-12-13. Table items and table pages share the first-cell strip,
-filtered overflow controls and drop handling. The strip reserves one block for
+overflow controls and drop handling. The strip reserves one block for
 the icon, two for the title and space for any trailing controls before fitting
 whole tiles. Dropping onto it clears the field after previewing the change.
 
@@ -205,9 +205,9 @@ whole tiles. Dropping onto it clears the field after previewing the change.
   available width for wrapping, editing, selection and hit testing.
 - Keep the strip's `◂` for unnamed items that do not fit. Keep the row's
   [`▸N`](web/src/components/items/HiddenAttachmentsMarker.tsx) exclusively for named values
-  outside visible columns. Reserve room for both in a one-column table. Both open the
-  [attachments popup](web/src/components/overlay/AttachmentsPopup.tsx) with the corresponding
-  filter and **Show all**. The toolbar paperclip always opens all accessible values.
+  outside visible columns. Reserve room for both in a one-column table. The strip's `◂` opens the
+  [attachments popup](web/src/components/overlay/AttachmentsPopup.tsx) with unnamed items and
+  **Show all**. The toolbar paperclip and `▸N` show all attachments and mark hidden fields.
 - Support opening, dragging, reordering and dropping on the strip. An unnamed drop there
   stays unnamed. Preview any change that clears or replaces a name. Keep attachments of a
   cell's own item distinct from attachments of the row. Other layouts keep their existing
@@ -359,9 +359,10 @@ A table of links to the reports might show just two of those fields.
 | Annual report.pdf | ★★★★ | Revenue increased by 12%. | ▸1 |
 
 Here Strength is the heading for Financial strength. Clicking `▸1` opens the attachments popup
-showing only Published. Another table can show Published in the second column, immediately after
-the PDF. Detaching the summary keeps its name, location, work item's link and visible text. The user
-can now edit that note. Applying a recipe to the empty Summary fields leaves it alone.
+showing all three fields with Published marked **Hidden**. Another table can show Published in
+the second column, immediately after the PDF. Detaching the summary keeps its name, location,
+work item's link and visible text. The user can now edit that note. Applying a recipe to the
+empty Summary fields leaves it alone.
 
 The same rule covers the reading above. A note titled `2026-10-30 08:15` has attachments H = 128,
 L = 82 and Pulse = 64. In a table headed Date, H, Pulse, L it reads `2026-10-30 08:15 | 128 | 64 | 82`.
@@ -477,14 +478,14 @@ remain visible wherever it fits. The earlier proposal hid all named values behin
 would make a page of generated ratings hard to scan. Keep tag buttons off the small tiles.
 To edit an attachment’s field name, select its parent and open the toolbar paperclip.
 
-Use one attachments popup with two entry points.
+Use one attachments popup.
 
-- The toolbar or strip opens all attachments in order, including unnamed ones. This must work even on
+- The toolbar paperclip opens all attachments in order, including unnamed ones. This must work even on
   an item with no attachments. Show the name and the usual line-item rendering side by side. Let the
   user name, rename or clear a field and open a value in a new tab.
-- A row's `▸N` opens the same popup in attachment order, initially filtered to values outside its
-  visible columns. The same field controls apply. **Show all** reveals every accessible
-  attachment. Naming a value after an empty bound column makes it appear in that column.
+- A row's `▸N` opens the same full list. In either case, mark fields outside the current table's
+  visible columns as **Hidden**. Naming a value after an empty visible column makes it appear
+  there and removes the marker.
 
 Reuse the table's interaction and rendering where practical. The popup is a view of actual attachments.
 Opening it must never reparent them or create a stored table.
@@ -596,8 +597,8 @@ empty fields in the writing guidance.
    The toolbar paperclip opens the [attachments popup](web/src/components/overlay/AttachmentsPopup.tsx)
    even on an empty holder. The strip shows the individual tiles without tag buttons.
    A row's [▸N](web/src/components/items/HiddenAttachmentsMarker.tsx) opens the
-   same popup filtered to the values outside that view's visible columns. **Show all** includes
-   both named and unnamed attachments in stored order. Placeholders stay out of both lists.
+   same popup. Both show named and unnamed attachments in stored order, excluding placeholders.
+   The **Hidden** marker identifies the fields counted by `▸N` in that table.
 
    The popup uses the existing line renderer. Click a field to name, rename or clear it inline.
    Press Enter or leave the field to save. [Changes](web/src/input/attachments.ts) check for
