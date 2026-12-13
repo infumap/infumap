@@ -417,7 +417,13 @@ export const Main: Component = () => {
   const structuralClipboardListener = (ev: ClipboardEvent) => {
     if (noteClipboardCopyOrCutHandler(store, ev)) { return; }
     // A copy changes nothing, so needs no guarding.
-    if (ev.type != "copy") { edit_structuralClipboardGuard(store, ev); }
+    if (ev.type == "copy") { return; }
+    const selection = edit_structuralClipboardGuard(store, ev);
+    if (typeof selection != "boolean") {
+      // Handle a cross-paragraph paste here, before the browser or a nested editor can change the selection.
+      ev.stopImmediatePropagation();
+      pasteHandler(store, ev, selection);
+    }
   };
   const readOnlyDocumentCopyListener = (ev: ClipboardEvent) => {
     if (ev.clipboardData == null) { return; }

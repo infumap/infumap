@@ -18,7 +18,7 @@
 
 import { StoreContextModel } from "../store/StoreProvider";
 import { acceptClipboardTextForPendingTextItem } from "./text_clipboard_create";
-import { edit_replaceNoteSelection, edit_structuralClipboardGuard } from "./edit";
+import { edit_replaceNoteSelection, edit_structuralClipboardGuard, replaceLinearSelection, type LinearNoteSelection } from "./edit";
 import { normalizeLineBreaks, singleLineTextForPaste } from "../util/editable_text";
 import { ItemType } from "../items/base/item";
 import { textEditElementId } from "./text_edit_session";
@@ -49,7 +49,7 @@ function takePlainPasteRequest(): boolean {
   return requested;
 }
 
-export function pasteHandler(store: StoreContextModel, ev: ClipboardEvent) {
+export function pasteHandler(store: StoreContextModel, ev: ClipboardEvent, capturedSelection?: LinearNoteSelection) {
   const plain = takePlainPasteRequest();
   if (ev.defaultPrevented) { return; }
   const target = ev.target;
@@ -63,7 +63,8 @@ export function pasteHandler(store: StoreContextModel, ev: ClipboardEvent) {
     if (!ev.defaultPrevented) { pasteFilesMaybe(store, ev); }
     return;
   }
-  if (edit_structuralClipboardGuard(store, ev)) { return; }
+  const selection = capturedSelection ?? edit_structuralClipboardGuard(store, ev);
+  if (selection === true) { return; }
 
   const clipboardData = ev.clipboardData;
   if (clipboardData == null) { return; }
@@ -84,20 +85,25 @@ export function pasteHandler(store: StoreContextModel, ev: ClipboardEvent) {
     if (acceptClipboardTextForPendingTextItem(store, editInfo.itemPath, clipboardText)) {
       return;
     }
+    const destination = { element: editingElement, selection: selection || null };
     // A copy of notes from Infumap has all of them, which its html doesn't.
     const copiedPieces = plain ? null : copiedPiecesFromClipboard(clipboardData);
-    if (copiedPieces != null && pasteCopiedPiecesIntoNote(store, editingElement, copiedPieces)) { return; }
+    if (copiedPieces != null && pasteCopiedPiecesIntoNote(store, destination, copiedPieces)) { return; }
     // A copy from a web page, Google Docs etc. has html too, with the structure its plain text has lost.
     const htmlBlocks = plain || !clipboardData.types.includes("text/html")
       ? null
       : parsePastedHtmlBlocks(clipboardData.getData("text/html"));
-    if (htmlBlocks != null && pasteBlocksIntoNote(store, editingElement, htmlBlocks)) { return; }
-    if (pasteParagraphsIntoNote(store, editingElement, normalizeLineBreaks(clipboardText), !plain)) { return; }
+    if (htmlBlocks != null && pasteBlocksIntoNote(store, destination, htmlBlocks)) { return; }
+    if (pasteParagraphsIntoNote(store, destination, normalizeLineBreaks(clipboardText), !plain)) { return; }
   }
 
-  const noteText = noteTextForPaste(store, clipboardText);
+  const noteText = noteTextForPaste(store, clipboardText, selection ? selection.startPath : undefined);
   // Only whitespace, which would otherwise replace a selection with nothing.
   if (noteText == "") { return; }
+  if (selection) {
+    if (noteText != null) { replaceLinearSelection(store, selection, noteText, "Paste"); }
+    return;
+  }
   if (noteText != null && edit_replaceNoteSelection(store, ev, noteText, "Paste")) { return; }
   const text = singleLineTextForPaste(clipboardText, editInfo?.itemType == ItemType.Password);
   if (text != "") { document.execCommand("insertText", false, text); }

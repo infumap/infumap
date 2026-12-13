@@ -29,8 +29,6 @@ import {
   noteInlineFlagsForRange,
   NoteInlineMarkFlags,
   setNoteInlineMarkFlag,
-  splitNoteInlineMarks,
-  splitNoteUrls,
   toggleNoteInlineMarkFlag,
 } from "../items/note-item";
 import { trimNewline, restoreContentEditablePlaceholderIfEmpty } from "../util/string";
@@ -86,17 +84,11 @@ export type LinearEditContext = {
   editingVe: VisualElement,
   editingPath: string,
 };
-type LinearSelectionBoundary = {
-  pathInfo: EditPathInfo,
-  offset: number,
-};
-type LinearSelectionDeleteSpec = {
+export type LinearNoteSelection = {
   context: LinearEditContext,
-  orderedPaths: Array<string>,
-  start: LinearSelectionBoundary,
-  end: LinearSelectionBoundary,
-  startIndex: number,
-  endIndex: number,
+  startPath: string,
+  split: NonNullable<ReturnType<typeof planNoteParagraphSplit>>,
+  removedIds: string[],
 };
 
 export function visualAncestorPageIsClientOnly(path: string): boolean {
@@ -543,28 +535,28 @@ function clampedLinearRange(context: LinearEditContext, abstractRange: AbstractR
   };
 }
 
-/** Null unless every block of the range is a note a deletion may join or remove. */
-function linearSelectionDeleteSpecMaybe(
+/** Validate every block before a replacement can remove any of them, including blocks without a title. */
+function linearNoteSelection(
   store: StoreContextModel,
   context: LinearEditContext,
   clamped: ClampedLinearRange,
-): LinearSelectionDeleteSpec | null {
-  const { orderedPaths, startIndex, endIndex } = clamped;
+): LinearNoteSelection | null {
+  const { orderedPaths, startIndex, endIndex, startOffset, endOffset } = clamped;
+  if (startIndex < 0 || endIndex < startIndex || store.textEdit.activeSession()?.isComposing) { return null; }
+  const notes: NoteItem[] = [];
   for (let i = startIndex; i <= endIndex; ++i) {
-    if (structuralTextNote(store, VesCache.current.readNode(orderedPaths[i]), context.containerVe) == null) {
-      return null;
-    }
+    const note = structuralTextNote(store, VesCache.current.readNode(orderedPaths[i]), context.containerVe);
+    if (note == null) { return null; }
+    notes.push(note);
   }
-  const boundary = (index: number, offset: number): LinearSelectionBoundary =>
-    ({ pathInfo: { path: orderedPaths[index], type: EditElementType.Title, colNumMaybe: null }, offset });
-  return {
-    context,
-    orderedPaths,
-    start: boundary(startIndex, clamped.startOffset),
-    end: boundary(endIndex, clamped.endOffset),
-    startIndex,
-    endIndex,
-  };
+
+  store.textEdit.flushActive();
+  const first = notes[0];
+  const last = notes[notes.length - 1];
+  // Clipboard boundaries outside a title can use MAX_SAFE_INTEGER to mean the end.
+  const split = planNoteParagraphSplit(first, Math.min(startOffset, first.title.length), Math.min(endOffset, last.title.length), last);
+  if (split == null) { return null; }
+  return { context, startPath: orderedPaths[startIndex], split, removedIds: notes.slice(1).map(note => note.id) };
 }
 
 /**
@@ -586,26 +578,19 @@ export function edit_cutLinearRange(
   const orderedPaths = structuralPathsInLinearContainer(context);
   const startIndex = orderedPaths.indexOf(startPath);
   const endIndex = orderedPaths.indexOf(endPath);
-  let deletable = startIndex >= 0 && endIndex > startIndex;
-  for (let i = startIndex; deletable && i <= endIndex; ++i) {
-    deletable = structuralTextNote(store, VesCache.current.readNode(orderedPaths[i]), context.containerVe) != null;
-  }
-  if (!deletable) {
+  const selection = endIndex > startIndex
+    ? linearNoteSelection(store, context, { orderedPaths, startIndex, endIndex, startOffset, endOffset })
+    : null;
+  if (selection == null) {
     blockStructuralTextEvent(store, ev, STRUCTURAL_TEXT_BOUNDARY_MESSAGE);
     return;
   }
   writeClipboard();
   stopStructuralTextEvent(ev);
-  const boundary = (path: string, offset: number): LinearSelectionBoundary =>
-    ({ pathInfo: { path, type: EditElementType.Title, colNumMaybe: null }, offset });
-  deleteLinearSelectionMaybe(store, {
-    context, orderedPaths, startIndex, endIndex,
-    start: boundary(startPath, startOffset),
-    end: boundary(endPath, endOffset),
-  });
+  replaceLinearSelection(store, selection, "", "Delete paragraphs");
 }
 
-const STRUCTURAL_TEXT_BOUNDARY_MESSAGE = "Only adjacent, directly editable local notes without attachments or groups can be joined or deleted together";
+const STRUCTURAL_TEXT_BOUNDARY_MESSAGE = "Only adjacent, directly editable local notes without attachments or groups can be edited together";
 
 function stopStructuralTextEvent(ev: Event): void {
   ev.preventDefault();
@@ -653,33 +638,50 @@ function rangeIsInsideEditor(range: AbstractRange, element: HTMLElement): boolea
   return nodeIsInsideElement(element, range.startContainer) && nodeIsInsideElement(element, range.endContainer);
 }
 
-function guardLinearSelection(
+/** A boolean tells the caller whether the event was handled. A selection needs an explicit model edit. */
+function resolveLinearSelection(
   store: StoreContextModel,
   ev: Event,
   element: HTMLElement,
   ranges: ReadonlyArray<AbstractRange>,
-  allowNoteDeletion: boolean,
-): boolean {
+  deleting: boolean,
+): boolean | LinearNoteSelection {
   if (ranges.length == 1 && rangeIsInsideEditor(ranges[0], element)) { return false; }
   const context = ranges.length == 1 ? currentLinearEditContext(store) : null;
   const clamped = context == null ? null : clampedLinearRange(context, ranges[0]);
   if (context != null && clamped != null) {
     if (clamped.startIndex == clamped.endIndex &&
         document.getElementById(clamped.orderedPaths[clamped.startIndex] + ":title") === element) {
-      return editClampedSelectionInEditor(store, ev, element, ranges[0], clamped, allowNoteDeletion);
+      return editClampedSelectionInEditor(store, ev, element, ranges[0], clamped, deleting);
     }
-    if (allowNoteDeletion) {
-      const spec = linearSelectionDeleteSpecMaybe(store, context, clamped);
-      if (spec != null) {
-        stopStructuralTextEvent(ev);
-        deleteLinearSelectionMaybe(store, spec);
-        return true;
-      }
-    }
+    const selection = linearNoteSelection(store, context, clamped);
+    if (selection != null) { return selection; }
   }
-  return blockStructuralTextEvent(store, ev, allowNoteDeletion
-    ? STRUCTURAL_TEXT_BOUNDARY_MESSAGE
-    : "Edit one item at a time. This selection crosses an item boundary.");
+  return blockStructuralTextEvent(store, ev, STRUCTURAL_TEXT_BOUNDARY_MESSAGE);
+}
+
+function guardLinearSelection(
+  store: StoreContextModel,
+  ev: KeyboardEvent | InputEvent,
+  element: HTMLElement,
+  ranges: ReadonlyArray<AbstractRange>,
+  deleting: boolean,
+): boolean {
+  const selection = resolveLinearSelection(store, ev, element, ranges, deleting);
+  if (typeof selection == "boolean") { return selection; }
+  let text = "";
+  if (!deleting) {
+    if (ev instanceof KeyboardEvent && ev.key.length == 1) {
+      text = ev.key;
+    } else if (ev instanceof InputEvent && !ev.isComposing &&
+        (ev.inputType == "insertText" || ev.inputType == "insertReplacementText")) {
+      text = ev.data ?? ev.dataTransfer?.getData("text/plain") ?? "";
+    }
+    if (!text) { return blockStructuralTextEvent(store, ev, "This action requires a selection within one item."); }
+  }
+  stopStructuralTextEvent(ev);
+  replaceLinearSelection(store, selection, text, deleting ? "Delete paragraphs" : "Replace text");
+  return true;
 }
 
 /**
@@ -1013,10 +1015,14 @@ function insertNoteLineBreak(store: StoreContextModel, ev: Event): boolean {
   return edit_replaceNoteSelection(store, ev, "\n");
 }
 
-export function edit_structuralClipboardGuard(store: StoreContextModel, ev: ClipboardEvent): boolean {
+export function edit_structuralClipboardGuard(store: StoreContextModel, ev: ClipboardEvent): boolean | LinearNoteSelection {
   if (store.editorHistory.busy()) { stopStructuralTextEvent(ev); return true; }
   const element = linearEditorForEvent(store, ev);
-  return element != null && guardLinearSelection(store, ev, element, currentSelectionRanges(), false);
+  if (element == null) { return false; }
+  const selection = resolveLinearSelection(store, ev, element, currentSelectionRanges(), false);
+  if (typeof selection == "boolean") { return selection; }
+  if (ev.type == "paste" && ev.clipboardData != null) { return selection; }
+  return blockStructuralTextEvent(store, ev, STRUCTURAL_TEXT_BOUNDARY_MESSAGE);
 }
 
 export function edit_structuralDropGuard(store: StoreContextModel, ev: DragEvent): void {
@@ -1026,64 +1032,31 @@ export function edit_structuralDropGuard(store: StoreContextModel, ev: DragEvent
   }
 }
 
-function deleteLinearSelectionMaybe(store: StoreContextModel, deleteSpec: LinearSelectionDeleteSpec): boolean {
-  const startPath = deleteSpec.start.pathInfo.path;
-  const endPath = deleteSpec.end.pathInfo.path;
-  const startNote = structuralTextNote(store, VesCache.current.readNode(startPath), deleteSpec.context.containerVe);
-  const endNote = structuralTextNote(store, VesCache.current.readNode(endPath), deleteSpec.context.containerVe);
-  if (startNote == null || endNote == null) { return false; }
-  store.textEdit.flushActive();
-  const token = store.editorHistory.begin([
-    deleteSpec.context.containerVe.displayItem.id,
-    ...deleteSpec.orderedPaths.slice(deleteSpec.startIndex, deleteSpec.endIndex + 1).map(path => VeFns.veidFromPath(path).itemId),
-  ], "Delete paragraphs");
-  // Finish the active session before changing or deleting its model item.
+/** Keep the first note and perform the replacement as one undoable edit, even for a backward selection. */
+export function replaceLinearSelection(store: StoreContextModel, selection: LinearNoteSelection, text: string, label: string): void {
+  const { context, startPath, split, removedIds } = selection;
+  const { note, beforeText, afterText } = split;
+  const token = store.editorHistory.begin([context.containerVe.displayItem.id, note.id, ...removedIds], label);
+  const flags = text && updateNoteTextSelectionInfoFromDom(store, false)
+    ? store.overlay.noteTextSelectionInfo.get()?.typingFlags ?? 0 : 0;
+  const marks = flags ? [{ start: 0, end: text.length, flags }] : [];
+  beforeInputNoteTypingFlags = null;
   store.overlay.setTextEditInfo(store.history, null);
-  const startText = startNote.title;
-  const endText = endNote.title;
-
-  const startOffset = Math.max(0, Math.min(deleteSpec.start.offset, startText.length));
-  const endOffset = Math.max(0, Math.min(deleteSpec.end.offset, endText.length));
-  const mergedText = startText.substring(0, startOffset) + endText.substring(endOffset);
-
-  const pathsToDelete = deleteSpec.orderedPaths.slice(deleteSpec.startIndex + 1, deleteSpec.endIndex + 1);
-  // Keep the first paragraph even when the entire selection is removed. The
-  // user can keep typing, and the container never loses its last editing target.
-  const prefix = startText.substring(0, startOffset);
-  const suffix = endText.substring(endOffset);
-  startNote.inlineMarks = concatNoteInlineMarks(
-    splitNoteInlineMarks(startNote.inlineMarks, startText, startOffset)[0], prefix,
-    splitNoteInlineMarks(endNote.inlineMarks, endText, endOffset)[1], suffix,
-  );
-  startNote.urls = concatNoteUrls(
-    splitNoteUrls(startNote.urls, startText, startOffset)[0], prefix,
-    splitNoteUrls(endNote.urls, endText, endOffset)[1], suffix,
-  );
-  startNote.title = mergedText;
-  NoteFns.ensureTitleUrl(startNote);
-  const removedIds: string[] = [];
-
-  // Move focus off any soon-to-be-deleted note before reactive reads occur.
   store.history.setFocus(startPath);
+  const prefix = beforeText + text;
+  note.inlineMarks = concatNoteInlineMarks(
+    concatNoteInlineMarks(split.beforeInlineMarks, beforeText, marks, text), prefix, split.afterInlineMarks, afterText,
+  );
+  // The inserted text crosses a paragraph boundary, so it doesn't belong to either adjacent link.
+  note.urls = concatNoteUrls(split.beforeUrls, prefix, split.afterUrls, afterText);
+  note.title = prefix + afterText;
+  NoteFns.ensureTitleUrl(note);
+  for (const id of removedIds) { itemState.delete(id); }
 
-  for (const path of pathsToDelete) {
-    if (path == deleteSpec.context.containerPath) { continue; }
-    const item = itemState.get(VeFns.veidFromPath(path).itemId);
-    if (item == null) { continue; }
-    itemState.delete(item.id);
-    removedIds.push(item.id);
-  }
-
-  // As for a join, a composite left with one item is replaced by it.
-  const collapsed = saveParagraphRemoval(store, deleteSpec.context, token, removedIds, startNote);
-  arrangeNow(store, "linear-delete-selection");
-  if (collapsed != null) {
-    focusItemInLinearContainer(store, collapsed.parentPath, startNote.id, startOffset);
-  } else {
-    focusTextEditPathInfo(store, deleteSpec.start.pathInfo, startOffset);
-  }
+  const collapsed = saveParagraphRemoval(store, context, token, removedIds, note);
+  arrangeNow(store, "linear-replace-selection");
+  focusItemInLinearContainer(store, collapsed?.parentPath ?? context.containerPath, note.id, prefix.length);
   store.editorHistory.commit(token);
-  return true;
 }
 
 function isCaretOnBoundaryLine(textElement: HTMLElement, caretPosition: number, key: string): boolean {

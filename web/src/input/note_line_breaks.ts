@@ -67,11 +67,13 @@ export function noteLineBreakRefusal(noteVe: VisualElement): string | null {
  * Code keeps the indentation of its first line, which lines up with the others. Where the note shows one line, the line
  * breaks (and the whitespace around them) become spaces. Null if no note is being edited.
  */
-export function noteTextForPaste(store: StoreContextModel, pastedText: string): string | null {
+export function noteTextForPaste(store: StoreContextModel, pastedText: string, startPath?: string): string | null {
   const text = normalizeLineBreaks(pastedText);
   const info = store.overlay.textEditInfo();
-  const noteVe = info?.itemType == ItemType.Note && info.colNum == null ? VesCache.current.readNode(info.itemPath) : null;
-  const item = noteVe == null ? null : itemState.get(VeFns.veidFromPath(info!.itemPath).itemId);
+  const path = startPath ?? (info?.itemType == ItemType.Note && info.colNum == null ? info.itemPath : null);
+  if (path == null) { return null; }
+  const noteVe = VesCache.current.readNode(path);
+  const item = itemState.get(VeFns.veidFromPath(path).itemId);
   if (noteVe == null || item == null || !isNote(item)) { return null; }
   const code = !!(asNoteItem(item).flags & NoteFlags.Code);
   const trimmed = code ? text.replace(/^(?:[^\S\n]*\n)+/, "").trimEnd() : text.trim();

@@ -26,7 +26,7 @@ import { asXSizableItem } from "../items/base/x-sizeable-item";
 import { DividerFns } from "../items/divider-item";
 import { parsePastedMarkdownBlocks, type TextDocumentBlock, type TextDocumentTableBlock } from "../items/markdown-blocks";
 import {
-  NoteFns, NoteInlineMark, NoteItem, NoteUrl, asNoteItem, concatNoteInlineMarks, concatNoteUrls, isNote,
+  NoteFns, NoteInlineMark, NoteItem, NoteUrl, concatNoteInlineMarks, concatNoteUrls,
 } from "../items/note-item";
 import { asPageItem, isPage } from "../items/page-item";
 import { createMarkdownTableItems } from "../items/text-document";
@@ -39,7 +39,7 @@ import { StoreContextModel } from "../store/StoreProvider";
 import { Uid } from "../util/uid";
 import { parentChainAllowsNewChild } from "./create";
 import {
-  type LinearEditContext, currentLinearEditContext, focusItemInLinearContainer, prepareNoteParagraphSplit,
+  type LinearEditContext, type LinearNoteSelection, currentLinearEditContext, focusItemInLinearContainer, prepareNoteParagraphSplit,
   visualAncestorPageIsClientOnly,
 } from "./edit";
 import { historyCaret } from "./editor_history";
@@ -71,6 +71,8 @@ type PastedNote = {
 
 type PastedPiece = PastedNote | { kind: "divider" } | { kind: "table", block: TextDocumentTableBlock };
 
+type PasteDestination = { element: HTMLElement, selection: LinearNoteSelection | null };
+
 type PasteTarget =
   { kind: "linear", context: LinearEditContext } |
   { kind: "spatial", noteVe: VisualElement };
@@ -89,37 +91,38 @@ type PasteTarget =
  * table, the note is a code note (pasted code stays together), or the note is somewhere a paragraph can't be split, such
  * as a table, a link, a list page line, a group or an attachment.
  */
-export function pasteParagraphsIntoNote(store: StoreContextModel, element: HTMLElement, text: string, parseMarkdown: boolean): boolean {
-  return pastePiecesIntoNote(store, element, parseMarkdown ? piecesFromBlocks(parsePastedMarkdownBlocks(text)) : piecesFromLines(text));
+export function pasteParagraphsIntoNote(store: StoreContextModel, destination: PasteDestination, text: string, parseMarkdown: boolean): boolean {
+  return pastePiecesIntoNote(store, destination, parseMarkdown ? piecesFromBlocks(parsePastedMarkdownBlocks(text)) : piecesFromLines(text));
 }
 
 /** As pasteParagraphsIntoNote, for notes copied from a composite or document page (see note_clipboard.ts). */
-export function pasteCopiedPiecesIntoNote(store: StoreContextModel, element: HTMLElement, pieces: Array<CopiedPiece>): boolean {
-  return pastePiecesIntoNote(store, element, pieces.map((piece): PastedPiece => piece.kind == "divider"
+export function pasteCopiedPiecesIntoNote(store: StoreContextModel, destination: PasteDestination, pieces: Array<CopiedPiece>): boolean {
+  return pastePiecesIntoNote(store, destination, pieces.map((piece): PastedPiece => piece.kind == "divider"
     ? piece
     : { kind: "note", title: piece.title, inlineMarks: piece.inlineMarks, urls: piece.urls, flags: piece.flags & COPIED_NOTE_FLAGS, exactFlags: true }));
 }
 
 /** As pasteParagraphsIntoNote, for blocks already parsed, e.g. from pasted html. */
-export function pasteBlocksIntoNote(store: StoreContextModel, element: HTMLElement, blocks: Array<TextDocumentBlock>): boolean {
-  return pastePiecesIntoNote(store, element, piecesFromBlocks(blocks));
+export function pasteBlocksIntoNote(store: StoreContextModel, destination: PasteDestination, blocks: Array<TextDocumentBlock>): boolean {
+  return pastePiecesIntoNote(store, destination, piecesFromBlocks(blocks));
 }
 
-function pastePiecesIntoNote(store: StoreContextModel, element: HTMLElement, pieces: Array<PastedPiece>): boolean {
+function pastePiecesIntoNote(store: StoreContextModel, destination: PasteDestination, pieces: Array<PastedPiece>): boolean {
   const info = store.overlay.textEditInfo();
   if (info?.itemType != ItemType.Note || info.colNum != null) { return false; }
-  const noteVe = VesCache.current.readNode(info.itemPath);
-  const item = itemState.get(VeFns.veidFromPath(info.itemPath).itemId);
-  if (noteVe == null || item == null || !isNote(item)) { return false; }
-  const note = asNoteItem(item);
-  if (note.flags & NoteFlags.Code) { return false; }
-
   if (pieces.length < 2 && !pieces.some(piece => piece.kind == "table")) { return false; }
-  const target = pasteTargetMaybe(store, note, noteVe);
+  const { element, selection } = destination;
+  // Read both boundaries before a confirm dialog takes focus. The active editor can be at either end.
+  const split = selection?.split ?? prepareNoteParagraphSplit(store, element);
+  if (split == null || (split.note.flags & NoteFlags.Code)) { return false; }
+  const note = split.note;
+  const noteVe = VesCache.current.readNode(info.itemPath);
+  if (noteVe == null) { return false; }
+  const target: PasteTarget | null = selection
+    ? { kind: "linear", context: selection.context }
+    : pasteTargetMaybe(store, note, noteVe);
   if (target == null) { return false; }
-  // Read the selection before a confirm dialog takes the focus.
-  const split = prepareNoteParagraphSplit(store, element);
-  if (split == null || split.note.id != note.id) { return false; }
+  const removedIds = selection?.removedIds ?? [];
 
   const paragraphCount = pieces.reduce((count, piece) => count + (piece.kind == "table" ? piece.block.rows.length + 1 : 1), 0);
   if (paragraphCount > MAX_LINE_COUNT) {
@@ -150,10 +153,11 @@ function pastePiecesIntoNote(store: StoreContextModel, element: HTMLElement, pie
   const notePiece = all[noteIndex] as PastedNote;
 
   const token = store.editorHistory.begin(
-    [note.id, target.kind == "linear" ? target.context.containerVe.displayItem.id : note.parentId], "Paste");
+    [note.id, note.parentId, ...removedIds], "Paste");
   // Finish the old edit before changing the note, or moving it into a new composite. In a linear container the note keeps
   // its path, so focus stays on it rather than falling back to the current page (see enterKeyHandler).
   store.overlay.setTextEditInfo(store.history, null, target.kind == "linear");
+  if (selection) { store.history.setFocus(selection.startPath); }
   const additions: Item[] = [];
   if (target.kind == "spatial") { additions.push(wrapNoteInNewComposite(store, note, token)); }
   const parentId = note.parentId;
@@ -189,7 +193,9 @@ function pastePiecesIntoNote(store: StoreContextModel, element: HTMLElement, pie
     previousId = newItems[0].id;
   }
 
-  store.textEdit.saveParagraphEdit({ add: additions, update: note });
+  // Allocate the new positions while the selected notes still occupy theirs. Their server deletions run last.
+  for (const id of removedIds) { itemState.delete(id); }
+  store.textEdit.saveParagraphEdit({ add: additions, update: note, remove: removedIds });
   arrangeNow(store, "paste-markdown-create-items");
   // The last piece is always a note, which has the caret.
   if (target.kind == "linear") {
