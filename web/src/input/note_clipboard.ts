@@ -103,18 +103,20 @@ export function noteClipboardCopyOrCutHandler(store: StoreContextModel, ev: Clip
     } else if (isDivider(item)) {
       pieces.push({ kind: "divider" });
     } else if (isTitledItem(item) && !isPassword(item) && !(isText(item) && clipboardTextCreateShowsPlaceholder(asTextItem(item)))) {
+      // An image or a table with its title hidden can lie between the selected notes without rendering a title.
+      const title = titles[i];
+      if (title == null) { continue; }
       // Another item with its title shown (a text item, file, page, table ...): the selected part of the title, as
       // shown, linked to the item, since that's what clicking the title does. Not the item itself: part of a title
       // selected means nothing as an item, and items are copied by selecting them. A password is left out, so a select
       // all doesn't put it on the clipboard, as is the prompt shown in a text item waiting for a paste.
-      const text = selectedTextWithin(range, titles[i]!);
+      const text = selectedTextWithin(range, title);
       if (text.trim() == "") { continue; }
       pieces.push({
         kind: "note", title: text, inlineMarks: [], flags: NoteFlags.None, listItemNumber: null,
         urls: [{ start: 0, end: text.length, url: `infumap://${item.id}` }],
       });
     }
-    // Items with no title shown (an image shown as a picture ...) have no text selected.
   }
   // A selection that starts at the very end of a note, or ends at the very start of one, touches it without selecting
   // any of its text: leave it out rather than adding an empty paragraph.
