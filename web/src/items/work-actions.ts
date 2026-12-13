@@ -13,7 +13,7 @@ import { Item } from "./base/item";
 import { asAttachmentsItem, isAttachmentsItem } from "./base/attachments-item";
 import { fieldName } from "./base/table-row";
 import { ApplyRecipeTarget, WorkPlacementPreview, WorkPlacementResult } from "../server";
-import { asWorkItem, isWork, WorkItem, workItemIsPending, WorkRun } from "./work-item";
+import { asWorkItem, isWork, recipeDisplayName, WorkItem, workItemIsPending, WorkRun } from "./work-item";
 import { ItemFns } from "./base/item-polymorphism";
 import { asContainerItem } from "./base/container-item";
 import { markChildrenLoadAsInitiatedOrComplete } from "../layout/load";
@@ -168,7 +168,7 @@ export function attachedRecipes(item: Item | null): Array<WorkItem> {
 
 /** A recipe's name as menus and messages give it. */
 export function recipeName(recipe: WorkItem): string {
-  const name = recipe.title.trim() || recipe.instruction?.trim() || "Recipe";
+  const name = recipeDisplayName(recipe);
   return name.length > 40 ? `${name.slice(0, 39)}…` : name;
 }
 

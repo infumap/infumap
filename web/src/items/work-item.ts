@@ -116,7 +116,7 @@ export interface WorkMeasurable extends ItemTypeMixin, PositionalMixin, XSizable
    */
   workRecipe: boolean,
   /**
-   * For a recipe, how many work items use it, which it's drawn with. Sent by the server like workStale, never sent
+   * For a recipe, how many work items use it, shown in the toolbar. Sent by the server like workStale, never sent
    * back; it may lag a change made elsewhere until the recipe is sent again. The dialog reads the counts afresh.
    */
   workRecipeInstances: number,
@@ -179,16 +179,13 @@ export function workAnswerMeasurableMaybe(work: WorkMeasurable): Measurable | nu
   return measurable;
 }
 
-/**
- * What a work item shows, dimmed, until its answer is drawn in its place: what it would do. An answer is an item of its
- * own, the work item's child, which this doesn't draw.
- */
+export function recipeDisplayName(recipe: WorkMeasurable): string {
+  return recipe.title.trim() || "[unnamed]";
+}
+
+/** A recipe shows its own name. A work item shows what it would do, dimmed, until its answer takes its place. */
 export function workItemText(work: WorkMeasurable): { text: string, dimmed: boolean } {
-  // A recipe is drawn by its name and how many use it, not as something waiting to run: it never runs.
-  if (work.workRecipe) {
-    const name = work.title.trim() || work.instruction?.trim() || inheritedDescription(work) || "Recipe";
-    return { text: `${name} · ${workRecipeUseLabel(work)}`, dimmed: false };
-  }
+  if (work.workRecipe) { return { text: recipeDisplayName(work), dimmed: false }; }
   if (work.workRun?.status == "irrelevant") { return { text: "Not relevant", dimmed: true }; }
   return { text: work.instruction?.trim() || work.title.trim() || inheritedDescription(work) || "Work item", dimmed: true };
 }
@@ -265,7 +262,18 @@ export function workItemIsPending(work: WorkMeasurable): boolean {
   return status == "queued" || status == "running";
 }
 
+export function workItemMarkerTitle(ve: VisualElement): string {
+  const work = asWorkItem(ve.displayItem);
+  if (!itemCanEdit(work) || !ve.hitboxes.some(h => h.type & HitboxFlags.Settings)) {
+    return workItemStatusLabel(work);
+  }
+  return work.workRecipe ? "Open recipe settings" : `Open work item settings (${workItemStatusLabel(work)})`;
+}
 
+/** The marker occupies the first block of the first line. The rest of the item keeps its usual click action. */
+function settingsHitbox(blockSizePx: Dimensions): Hitbox {
+  return HitboxFns.create(HitboxFlags.Settings | HitboxFlags.ShowPointer, { x: 0, y: 0, w: blockSizePx.w, h: blockSizePx.h });
+}
 
 export const WorkFns = {
   create: (ownerId: Uid, parentId: Uid, relationshipToParent: string, ordering: Uint8Array): WorkItem => {
@@ -401,6 +409,7 @@ export const WorkFns = {
       hitboxes.push(
         HitboxFns.create(HitboxFlags.Click, innerBoundsPx),
         HitboxFns.create(HitboxFlags.Move, innerBoundsPx),
+        settingsHitbox(blockSizePx),
         HitboxFns.create(HitboxFlags.AttachComposite, {
           x: 0,
           y: innerBoundsPx.h - ATTACH_AREA_SIZE_PX,
@@ -441,6 +450,7 @@ export const WorkFns = {
       blockSizePx,
       hitboxes: [
         HitboxFns.create(HitboxFlags.Click, innerBoundsPx),
+        settingsHitbox(blockSizePx),
         HitboxFns.create(HitboxFlags.Move | HitboxFlags.ShowPointer, moveBoundsPx, { compositeMoveOut: true }),
         HitboxFns.create(HitboxFlags.AttachComposite, {
           x: 0,
@@ -473,6 +483,7 @@ export const WorkFns = {
       hitboxes: [
         HitboxFns.create(HitboxFlags.Click, innerBoundsPx),
         HitboxFns.create(HitboxFlags.Move, innerBoundsPx),
+        settingsHitbox(blockSizePx),
       ],
     };
   },
@@ -489,12 +500,12 @@ export const WorkFns = {
       hitboxes: [
         HitboxFns.create(HitboxFlags.Move, innerBoundsPx),
         HitboxFns.create(HitboxFlags.Click, innerBoundsPx),
+        settingsHitbox(blockSizePx),
         HitboxFns.create(HitboxFlags.Resize, { x: innerBoundsPx.w - RESIZE_BOX_SIZE_PX, y: innerBoundsPx.h - RESIZE_BOX_SIZE_PX, w: RESIZE_BOX_SIZE_PX, h: RESIZE_BOX_SIZE_PX }),
       ],
     });
   },
 
-  /** A click focuses it, which shows its toolbar: Run, Stop and its state. It has no text to edit in place. */
   /** Focuses it, as a click does where an item isn't edited by one. Whether it did. */
   handleClick: (visualElement: VisualElement, store: StoreContextModel, forceFocus: boolean = false): boolean => {
     const handledByList = handleListPageLineItemClickMaybe(visualElement, store);
@@ -533,7 +544,7 @@ export const WorkFns = {
 
   getFingerprint: (work: WorkItem): string => {
     // The text shown, rather than the archetype id: an edit to the archetype's instruction changes what's shown here.
-    return JSON.stringify([work.title, workItemText(work).text, work.workRun, work.workStale, work.workRecipe]);
+    return JSON.stringify([work.title, workItemText(work).text, work.workRun, work.workStale, work.workRecipe, work.workRecipeInstances]);
   },
 };
 

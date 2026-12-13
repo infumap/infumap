@@ -409,12 +409,14 @@ pub(super) async fn handle_work_item_info(
   Ok(Some(serde_json::to_string(&response)?))
 }
 
-/// What a work item is called where it's named as an archetype ("from Questions"): its title, or else the start of
-/// its own instruction, since most work items are never given a title.
+/// Use the same name as on the page when identifying a recipe in the editor.
 fn work_item_name(item: &Item) -> String {
   let title = item.title.as_deref().unwrap_or("").trim();
   if !title.is_empty() || item.item_type != ItemType::Work {
     return item_label(item);
+  }
+  if is_recipe(item) {
+    return "[unnamed]".to_owned();
   }
   let instruction = item.work.as_ref().and_then(|work| work.instruction.as_deref()).unwrap_or("").trim();
   if instruction.is_empty() {

@@ -170,6 +170,10 @@ function filteredHitboxType(ve: VisualElement, type: HitboxFlags, meta: HitboxMe
     return HitboxFlags.None;
   }
 
+  if ((result & HitboxFlags.Settings) && !itemCanEdit(ve.displayItem)) {
+    return HitboxFlags.None;
+  }
+
   if (result & HitboxFlags.CalendarRangeResize) {
     const rangeItem = meta?.calendarRangeItemId == null ? null : itemState.get(meta.calendarRangeItemId);
     if (rangeItem == null || !itemCanEdit(rangeItem)) {

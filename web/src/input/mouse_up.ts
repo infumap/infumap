@@ -61,7 +61,7 @@ import { itemState, wouldCreateRelationshipCycle } from "../store/ItemState";
 import { panic } from "../util/lang";
 import { isUid } from "../util/uid";
 import { HitInfoFns } from "./hit";
-import { asWorkItem, isWork } from "../items/work-item";
+import { asWorkItem, isWork, WorkFns } from "../items/work-item";
 import { detachAllOfRecipe, detachRecipeFromInstances } from "../items/work-actions";
 import { answerVeMaybe, offerDetach } from "./answer_detach";
 import { clearFieldHint, mouseAction_moving } from "./mouse_move_move";
@@ -1690,6 +1690,12 @@ export function mouseUpHandler(store: StoreContextModel): MouseEventActionFlags 
         );
         store.history.setFocus(focusPath);
         arrangeNow(store, "mouse-up-focus-link-triangle");
+
+      } else if (MouseActionState.hitboxTypeIncludes(HitboxFlags.Settings) && isWork(activeVisualElement.displayItem)) {
+        DoubleClickState.preventDoubleClick();
+        // Focus the item even in a list, where clicking its text normally focuses the list instead.
+        WorkFns.handleClick(activeVisualElement, store, true);
+        openWorkItemEditor(store, CursorEventState.getLatestClientPx().x);
 
       } else if (MouseActionState.hitboxTypeIncludes(HitboxFlags.OpenPopup)) {
         DoubleClickState.preventDoubleClick();

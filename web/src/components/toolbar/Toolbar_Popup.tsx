@@ -271,7 +271,7 @@ export function toolbarPopupBoxBoundsPx(store: StoreContextModel): BoundingBox {
         : popupType == ToolbarPopupType.ItemIcon ? 334
           : popupType == ToolbarPopupType.Info || popupType == ToolbarPopupType.Backlinks ? INFO_POPUP_WIDTH_PX
             : popupType == ToolbarPopupType.Id ? ID_POPUP_WIDTH_PX
-              : popupType == ToolbarPopupType.WorkItem ? WORK_ITEM_POPUP_WIDTH_PX : 330;
+              : popupType == ToolbarPopupType.WorkItem ? Math.min(WORK_ITEM_POPUP_WIDTH_PX, store.desktopBoundsPx().w - 20) : 330;
     const maxX = store.desktopBoundsPx().w - popupWidth - 20;
     let x = popupInfo.topLeftPx.x;
     if (x > maxX) { x = maxX; }

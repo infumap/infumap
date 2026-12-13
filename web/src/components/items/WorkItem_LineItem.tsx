@@ -19,7 +19,7 @@
 import { Component, Match, Show, Switch } from "solid-js";
 import { useStore } from "../../store/StoreProvider";
 import { VisualElementProps } from "../VisualElement";
-import { asWorkItem, workItemMarkerClass, workItemStatusLabel, workItemText } from "../../items/work-item";
+import { asWorkItem, workItemMarkerClass, workItemMarkerTitle, workItemText } from "../../items/work-item";
 import { VeFns, VisualElementFlags } from "../../layout/visual-element";
 import { createHighlightBoundsPxFn, createLineHighlightBoundsPxFn, lineItemTextClippedWidthCssPx, shouldShowFocusRingForVisualElement } from "./helper";
 import { LINE_HEIGHT_PX, Z_INDEX_LOCAL_OVERLAY, Z_INDEX_LOCAL_HIGHLIGHT } from "../../constants";
@@ -75,7 +75,7 @@ export const WorkItem_LineItem: Component<VisualElementProps> = (props: VisualEl
     <>
       {renderHighlightsMaybe()}
       <div class="absolute text-center"
-        title={workItemStatusLabel(workItem())}
+        title={workItemMarkerTitle(props.visualElement)}
         style={`left: ${boundsPx().x}px; top: ${boundsPx().y}px; ` +
           `width: ${oneBlockWidthPx() / scale()}px; height: ${boundsPx().h / scale()}px; ` +
           `transform: scale(${scale()}); transform-origin: top left;`}>

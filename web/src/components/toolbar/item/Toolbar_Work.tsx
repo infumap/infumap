@@ -18,7 +18,7 @@
 
 import { Component, Show } from "solid-js";
 import { itemCanEdit } from "../../../items/base/capabilities-item";
-import { asWorkItem, workItemIsPending, workItemStatusLabel } from "../../../items/work-item";
+import { asWorkItem, workItemIsPending, workItemMarkerClass, workItemStatusLabel } from "../../../items/work-item";
 import { useStore } from "../../../store/StoreProvider";
 import { InfuIconButton } from "../../library/InfuIconButton";
 import { getToolbarFocusItem } from "../toolbarFocus";
@@ -88,9 +88,16 @@ export const Toolbar_Work: Component = () => {
           </Show>
         </Show>
         <div class="inline-block align-middle ml-[4px] mr-[8px] text-sm text-neutral-600 max-w-[360px] truncate"
-          title={error() ?? undefined}>
-          {workItemStatusLabel(workItem())}
-          <Show when={error()}>{e => <span class="text-red-700">: {e()}</span>}</Show>
+          title={workItem().workRecipe ? workItemStatusLabel(workItem()) : error() ?? undefined}>
+          <Show when={workItem().workRecipe} fallback={
+            <>
+              {workItemStatusLabel(workItem())}
+              <Show when={error()}>{e => <span class="text-red-700">: {e()}</span>}</Show>
+            </>
+          }>
+            <i class={`${workItemMarkerClass(workItem())} mr-[4px]`} aria-hidden="true" />
+            {workItem().workRecipeInstances}
+          </Show>
         </div>
 
         <Toolbar_ItemOrdering />

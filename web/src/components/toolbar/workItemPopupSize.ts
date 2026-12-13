@@ -13,10 +13,10 @@ export const WORK_ITEM_POPUP_HEIGHT_PX = 480;
 /** The work item toolbar's Edit button, which the dialog is placed under. */
 export const WORK_ITEM_EDIT_BUTTON_ID = "toolbarWorkItemEdit";
 
-/** Opens the focused work item's dialog, under its Edit button. Does nothing if the button isn't shown. */
-export function openWorkItemEditor(store: StoreContextModel): void {
-  const button = document.getElementById(WORK_ITEM_EDIT_BUTTON_ID);
-  if (button == null) { return; }
+/** A click on the item's marker supplies its own anchor, so it also works with the toolbar hidden. */
+export function openWorkItemEditor(store: StoreContextModel, markerXPx?: number): void {
+  const x = markerXPx ?? document.getElementById(WORK_ITEM_EDIT_BUTTON_ID)?.getBoundingClientRect().x;
+  if (x == null) { return; }
   store.overlay.toolbarPopupInfoMaybe.set(
-    { topLeftPx: { x: button.getBoundingClientRect().x, y: toolbarPopupTopPx(store) }, type: ToolbarPopupType.WorkItem });
+    { topLeftPx: { x, y: toolbarPopupTopPx(store) }, type: ToolbarPopupType.WorkItem });
 }

@@ -826,7 +826,7 @@ fn virtual_search_status_item_to_api_json_map(item: &Item) -> InfuResult<serde_j
 /// Response-only fields of a work item, like capabilities, never stored or sent back:
 /// - `workStale`: whether its answer is out of date, worked out on each send from the items it depends on, so it can't
 ///   go out of step with them.
-/// - `workRecipeInstances`: for a recipe, how many work items use it, which it's drawn with. Sent again when an apply,
+/// - `workRecipeInstances`: the count of work items shown in the recipe toolbar. Sent again when an apply,
 ///   fill or bulk detach changes it; other changes (an instance trashed, or detached alone) show when it's next sent.
 /// - `answer`: its answer item, which the client draws in its place. It goes wherever the work item goes (get-items,
 ///   container snapshots and deltas, attachments), so a page of work items is drawn with one request, not one more for

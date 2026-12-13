@@ -17,7 +17,7 @@
 */
 
 import { Component, Show } from "solid-js";
-import { asWorkItem, WorkFns, workItemMarkerClass, workItemStatusLabel, workItemText } from "../../items/work-item";
+import { asWorkItem, WorkFns, workItemMarkerClass, workItemMarkerTitle, workItemText } from "../../items/work-item";
 import { COMPOSITE_MOVE_OUT_AREA_ADDITIONAL_RIGHT_MARGIN_PX, COMPOSITE_MOVE_OUT_AREA_MARGIN_PX, COMPOSITE_MOVE_OUT_AREA_SIZE_PX, CONTAINER_IN_COMPOSITE_PADDING_PX, FONT_SIZE_PX, GRID_SIZE, LINE_HEIGHT_PX, NOTE_PADDING_PX, Z_INDEX_LOCAL_HIGHLIGHT } from "../../constants";
 import { FOCUS_RING_BOX_SHADOW, outlineColorForItem } from "../../style";
 import { VisualElementProps } from "../VisualElement";
@@ -125,8 +125,8 @@ export const WorkItem_Desktop: Component<VisualElementProps> = (props: VisualEle
           style={`left: 0px; top: 0px; width: ${boundsPx().w}px; height: ${boundsPx().h}px; ` +
             `${highlightStyle(props.visualElement.flags)}z-index: ${Z_INDEX_LOCAL_HIGHLIGHT};`} />
       </Show>
-      <div class="absolute text-center pointer-events-none"
-        title={workItemStatusLabel(workItem())}
+      <div class="absolute text-center"
+        title={workItemMarkerTitle(props.visualElement)}
         style={`left: 0px; top: ${-Math.max(blockSize().h * 0.03, 0.5)}px; ` +
           `width: ${blockSize().w / markerScale()}px; height: ${blockSize().h / markerScale()}px; ` +
           `transform: scale(${markerScale()}); transform-origin: top left; z-index: ${Z_INDEX_LOCAL_HIGHLIGHT};`}>
