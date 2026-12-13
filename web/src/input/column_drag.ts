@@ -102,8 +102,8 @@ function trackColumnDrag(
       ++gap;
     }
     const to = gap > index ? gap - 1 : gap;
-    if (to == index) { return null; }
-    const edge = edges[gap - 1];
+    // Both adjacent gaps keep the column in place, so show the same leading edge for both.
+    const edge = edges[(to == index ? index : gap) - 1];
     const line = horizontal
       ? { x: edge - 1, y: box.top, w: 3, h: box.height }
       : { x: box.left, y: Math.min(box.bottom - 2, Math.max(box.top, edge - 1)), w: host.clientWidth, h: 2 };
@@ -141,7 +141,7 @@ function trackColumnDrag(
     pointer = { x: ev.clientX, y: ev.clientY };
     const destination = dragging && host.isConnected ? target() : null;
     cancel();
-    if (destination && columnFingerprint(table) == fingerprint) { drop(destination.to); }
+    if (destination && destination.to != index && columnFingerprint(table) == fingerprint) { drop(destination.to); }
   };
   // Capture beyond the originating table or popup. Leaving the target, losing
   // focus or pressing Escape must never persist an intermediate position.
