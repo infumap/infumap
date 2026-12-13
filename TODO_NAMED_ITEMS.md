@@ -176,7 +176,7 @@ Implemented 2026-12-13. The live resolvers return configured cells, ordered unna
 attachments in `inline` and named values outside visible columns in `overflow`. Only
 the [legacy reader](infusdk/src/item/legacy_table.rs) reconstructs positional cells.
 Full listings include hidden fields once. Document Markdown keeps the visible headings
-and includes unnamed values beside the row. The browser strip is still step 7.
+and includes unnamed values beside the row.
 
 - Replace the live [Rust](infusdk/src/item/table_row.rs) and
   [TypeScript](web/src/items/base/table-row.ts) positional branches with the same three
@@ -192,6 +192,11 @@ and includes unnamed values beside the row. The browser strip is still step 7.
   named and unnamed attachments without reinterpreting their order.
 
 ### 7. Draw the unnamed attachments in the first cell
+
+Implemented 2026-12-13. Table items and table pages share the first-cell strip,
+filtered overflow controls and drop handling. The strip reserves one block for
+the icon, two for the title and space for any trailing controls before fitting
+whole tiles. Dropping onto it clears the field after previewing the change.
 
 - Reuse the [calendar strip](web/src/layout/arrange/page_calendar.ts) in the
   [shared table layout](web/src/layout/arrange/table.ts), filtered to unnamed row attachments.

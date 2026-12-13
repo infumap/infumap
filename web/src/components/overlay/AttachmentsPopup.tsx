@@ -70,6 +70,7 @@ export const AttachmentsPopup: Component = () => {
   const store = useStore();
   const info = store.overlay.attachmentsPopup.get()!;
   let nameInput: HTMLInputElement | undefined;
+  const filterName = info.view?.filter == "inline" ? "Unnamed" : "Hidden fields";
   const [filtered, setFiltered] = createSignal(!!info.view);
   const [loading, setLoading] = createSignal(true);
   const [busy, setBusy] = createSignal(false);
@@ -134,14 +135,15 @@ export const AttachmentsPopup: Component = () => {
             <div class="sticky top-0 z-10 bg-white flex items-center gap-2 text-[11px] text-neutral-500 py-2">
               <span class="w-[35%] px-1">Field</span><span class="grow">Value</span>
               <Show when={info.view}>
+                <Show when={filtered()}><span>{filterName}</span></Show>
                 <button type="button" class={DIALOG_LINK_CLASS} disabled={busy() || !!edit()}
-                  onClick={() => setFiltered(!filtered())}>{filtered() ? "Show all" : "Show extras"}</button>
+                  onClick={() => setFiltered(!filtered())}>{filtered() ? "Show all" : filterName}</button>
               </Show>
             </div>
           </Show>
           <Show when={ids().length} fallback={<p class="text-center text-xs py-5 text-neutral-500" role="status">
             {!holder() ? "This item is no longer available." : loading() ? (error() ? "" : "Loading…") :
-              filtered() ? "No extra attachments in this view." : "No attachments yet."}</p>}>
+              !filtered() ? "No attachments yet." : info.view?.filter == "inline" ? "No unnamed attachments." : "No hidden fields."}</p>}>
             <For each={ids()}>{id => {
               const item = () => { holder(); return itemState.get(id)!; };
               return (

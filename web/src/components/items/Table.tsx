@@ -38,8 +38,8 @@ import { asCompositeItem, isComposite } from "../../items/composite-item";
 import { InfuResizeTriangle } from "../library/InfuResizeTriangle";
 import { arrangeNow } from "../../layout/arrange";
 import { CompositeMoveOutHandle } from "./CompositeMoveOutHandle";
-import { AttachmentsOverflowMarker, HiddenAttachmentsMarker } from "./HiddenAttachmentsMarker";
-import { TableCellAttachments } from "./TableCellAttachments";
+import { AttachmentsOverflowMarker } from "./HiddenAttachmentsMarker";
+import { TableRowAttachments } from "./TableCellAttachments";
 import { autoMovedIntoViewWarningStyle, desktopStackRootStyle, documentPageMoveOutBoxPxMaybe, effectiveFlowItemWidthGrMaybe, shouldShowFocusRingForVisualElement, highlightStyle, shouldShowMoveOutHandle } from "./helper";
 import { TableHeaderMarks } from "./TableHeaderMarks";
 
@@ -401,6 +401,7 @@ export const Table_Desktop: Component<VisualElementProps> = (props: VisualElemen
           style={`left: ${insertBoundsPx().x}px; top: ${insertBoundsPx().y}px; width: ${insertBoundsPx().w}px; height: ${insertBoundsPx().h}px; z-index: ${Z_INDEX_LOCAL_OVERLAY};`} />
       </Show>
       <Show when={store.perVe.getMovingItemIsOver(vePath()) &&
+        store.perVe.getMoveOverRowNumber(vePath()) >= 0 &&
         store.perVe.getMoveOverColAttachmentNumber(vePath()) < 0 &&
         moveOverChildContainerPath() == null &&
         !store.perVe.getMovingItemIsOverAttach(vePath()) &&
@@ -575,13 +576,7 @@ const TableChildArea: Component<VisualElementProps> = (props: VisualElementProps
 
       <>
         <VisualElement_LineItem visualElement={childVes.get()} />
-        <For each={VesCache.render.getAttachments(VeFns.veToPath(childVes.get()))()}>{attachment =>
-          <>
-            <VisualElement_LineItem visualElement={attachment.get()} />
-            <TableCellAttachments cellVe={attachment.get()} />
-          </>
-        }</For>
-        <HiddenAttachmentsMarker tableVe={props.visualElement} rowVe={childVes.get()} rowWidthPx={viewportBoundsLocalPx().w} />
+        <TableRowAttachments tableVe={props.visualElement} rowVe={childVes.get()} rowWidthPx={viewportBoundsLocalPx().w} />
       </>
     }</For>;
 

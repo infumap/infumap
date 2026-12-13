@@ -90,6 +90,15 @@ export const createLineHighlightBoundsPxFn = (veFn: () => VisualElement) => {
   })
 }
 
+/** Trailing table controls sit between the title and the attachment strip. */
+export const lineItemControlsRightPx = (ve: VisualElement): number =>
+  ve.boundsPx.x + ve.boundsPx.w - ((ve.flags & VisualElementFlags.InsideTable) ? ve.lineItemTextRightPaddingPx : 0);
+
+export const expandableTitleWidthCssPx = (ve: VisualElement, blockWidthPx: number, scale: number): number => {
+  const hasExpandControl = ve.col === 0 && (ve.flags & VisualElementFlags.InsideTable);
+  return lineItemTextClippedWidthCssPx(ve, ve.boundsPx.w - blockWidthPx * (hasExpandControl ? 2 : 1), scale);
+};
+
 export const lineItemTextClippedWidthCssPx = (visualElement: VisualElement, renderedWidthPx: number, scale: number): number =>
   Math.max(0, renderedWidthPx - Math.max(0, visualElement.lineItemTextRightPaddingPx)) / Math.max(0.001, scale);
 

@@ -111,35 +111,30 @@ const _tableHandler: HitHandler = {
       const tableChildVes = tableVeChildren[j];
       const tableChildVe = tableChildVes.get();
       const posRelativeToTableChildAreaPx = toTableChildAreaPos(store, tableVe, tableChildVe, posRelativeToRootVeViewportPx);
+      // Tiles overlap the row. Skip the entire row of an ignored table so a dragged
+      // table drawn under the pointer cannot become its own drop target.
+      if (ignoreItems.has(tableVe.displayItem.id) || ignoreItems.has(tableChildVe.displayItem.id)) { continue; }
+      const hit = findTableRowAttachmentHit(tableChildVe, posRelativeToTableChildAreaPx, ignoreItems, hitboxOptions);
+      if (hit) {
+        const tableParentVe = parentVe(tableVe);
+        const tableIsInsideComposite = !!(tableVe.flags & VisualElementFlags.InsideCompositeOrDoc);
+        return {
+          overVes: hit.attachmentVes,
+          parentRootVe,
+          rootVes,
+          subRootVe: tableIsInsideComposite ? tableParentVe : tableVe,
+          subSubRootVe: tableIsInsideComposite ? tableVe : null,
+          hitboxType: hit.flags,
+          compositeHitboxTypeMaybe: HitboxFlags.None,
+          overElementMeta: hit.meta,
+          overPositionableVe: tableVe.tableBodyViewportBoundsPx != null ? tableVe : tableIsInsideComposite ? parentVe(tableParentVe) : tableParentVe,
+          overPositionGr: { x: 0, y: 0 },
+          debugCreatedAt: "table-handler-attachment",
+        };
+      }
       if (isInsideBoundsOrAllowedHitbox(tableChildVe, posRelativeToTableChildAreaPx, getBoundingBoxTopLeft(tableChildVe.boundsPx), allowOutsideBoundsHitboxes, hitboxOptions)) {
         const { flags: hitboxType, meta } = scanHitboxes(tableChildVe, posRelativeToTableChildAreaPx, getBoundingBoxTopLeft(tableChildVe.boundsPx), hitboxOptions);
-        if (!ignoreItems.has(tableChildVe.displayItem.id)) {
-          if (!ignoreItems.has(tableVe.displayItem.id)) {
-            return new HitBuilder(parentRootVe, rootVes).over(tableChildVes).hitboxes(hitboxType, HitboxFlags.None).meta(meta).pos(posRelativeToRootVeViewportPx).allowEmbeddedInteractive(false).createdAt("table-handler-child").build();
-          }
-        }
-      }
-      // As for the rows above, the cells of an ignored table or row aren't hit. A table being dragged is drawn under the
-      // pointer and ignored, and a hit on one of its cells made a drop rejected as "inside itself".
-      if (!ignoreItems.has(tableVe.displayItem.id) && !ignoreItems.has(tableChildVe.displayItem.id)) {
-        const hit = findTableRowAttachmentHit(tableChildVe, posRelativeToTableChildAreaPx, ignoreItems, hitboxOptions);
-        if (hit) {
-          const tableParentVe = parentVe(tableVe);
-          const tableIsInsideComposite = !!(tableVe.flags & VisualElementFlags.InsideCompositeOrDoc);
-          return {
-            overVes: hit.attachmentVes,
-            parentRootVe,
-            rootVes,
-            subRootVe: tableIsInsideComposite ? tableParentVe : tableVe,
-            subSubRootVe: tableIsInsideComposite ? tableVe : null,
-            hitboxType: hit.flags,
-            compositeHitboxTypeMaybe: HitboxFlags.None,
-            overElementMeta: hit.meta,
-            overPositionableVe: tableVe.tableBodyViewportBoundsPx != null ? tableVe : tableIsInsideComposite ? parentVe(tableParentVe) : tableParentVe,
-            overPositionGr: { x: 0, y: 0 },
-            debugCreatedAt: "table-handler-attachment",
-          };
-        }
+        return new HitBuilder(parentRootVe, rootVes).over(tableChildVes).hitboxes(hitboxType, HitboxFlags.None).meta(meta).pos(posRelativeToRootVeViewportPx).allowEmbeddedInteractive(false).createdAt("table-handler-child").build();
       }
     }
     if (isTable(tableVe.displayItem) && (asTableItem(tableVe.displayItem).flags & TableFlags.HideTitle) && !ignoreItems.has(tableVe.displayItem.id)) {

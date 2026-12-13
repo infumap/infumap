@@ -32,8 +32,7 @@ import { useStore } from "../../store/StoreProvider";
 import { BoundingBox } from "../../util/geometry";
 import { VisualElement_Desktop, VisualElement_LineItem } from "../VisualElement";
 import { edit_inputListener, edit_keyDownHandler, edit_keyUpHandler, edit_tableColumnHeaderTabKeyHandler } from "../../input/edit";
-import { HiddenAttachmentsMarker } from "./HiddenAttachmentsMarker";
-import { TableCellAttachments } from "./TableCellAttachments";
+import { TableRowAttachments } from "./TableCellAttachments";
 import { TableHeaderMarks } from "./TableHeaderMarks";
 import { MoveSourceOutlines } from "./MoveSourceOutlines";
 
@@ -226,13 +225,7 @@ export const Page_TableContent: Component<PageTableContentProps> = props => {
           <For each={rows()}>{childVe =>
             <>
               <VisualElement_LineItem visualElement={childVe.get()} />
-              <For each={VesCache.render.getAttachments(VeFns.veToPath(childVe.get()))()}>{attachment =>
-                <>
-                  <VisualElement_LineItem visualElement={attachment.get()} />
-                  <TableCellAttachments cellVe={attachment.get()} />
-                </>
-              }</For>
-              <HiddenAttachmentsMarker tableVe={props.visualElement} rowVe={childVe.get()} rowWidthPx={bodyViewport().w} />
+              <TableRowAttachments tableVe={props.visualElement} rowVe={childVe.get()} rowWidthPx={bodyViewport().w} />
             </>
           }</For>
         </div>
@@ -254,7 +247,7 @@ export const Page_TableContent: Component<PageTableContentProps> = props => {
       <Show when={store.perVe.getMovingItemIsOver(pagePath()) &&
         store.perVe.getMoveOverRowNumber(pagePath()) >= 0 &&
         store.perVe.getMoveOverChildContainerPath(pagePath()) == null}>
-        {/* Attachment cells are positional even when rows are sorted; a new row's position is not. */}
+        {/* A field drop targets a specific cell even when sorting determines where new rows appear. */}
         <Show when={store.perVe.getMoveOverColAttachmentNumber(pagePath()) < 0}
           fallback={<div class="absolute border border-black bg-black pointer-events-none"
             style={`left: ${(columns()[Math.min(store.perVe.getMoveOverColAttachmentNumber(pagePath()), columns().length - 1)]?.endBl ?? 0) * blockSize().w}px; ` +

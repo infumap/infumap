@@ -67,7 +67,7 @@ import { linkHasTriangle, linkTriangleHitbox } from "../link-triangle";
 import { getMonthInfo } from "../../util/time";
 import { asAttachmentsItem, calcSpatialAttachmentStripWidthPx, isAttachmentsItem } from "../../items/base/attachments-item";
 import { itemCanEdit } from "../../items/base/capabilities-item";
-import { attachmentsStripWidthBl, planItemAttachments } from "./attachments";
+import { attachmentsStripWidthBl, planLineAttachments } from "./attachments";
 
 function openPopupHitboxes(
   popupClickAreaBoundsPx: { x: number, y: number, w: number, h: number },
@@ -165,23 +165,13 @@ function arrangeCalendarItemAttachments(
   }
   if (attachmentIds.length == 0) { return []; }
 
-  // Laid out in the part of the item right of the icon block, then shifted into place.
-  const planned = planItemAttachments(
-    store, attachmentIds, { w: 1, h: 1 }, { x: 0, y: 0, w: availableWidthPx, h: itemBoundsPx.h }, itemVePath,
-    attachmentBlockSizePx);
-  const dx = iconBlockWidthPx;
-  const dy = attachmentBlockSizePx / 2;
+  const planned = planLineAttachments(store, attachmentIds, itemVePath, itemBoundsPx.w, 0, availableWidthPx, attachmentBlockSizePx);
   const paths: Array<VisualElementPath> = [];
   for (const attachment of planned.attachments) {
-    const boundsPx = attachment.spec.boundsPx;
-    attachment.spec.boundsPx = { ...boundsPx, x: boundsPx.x + dx, y: boundsPx.y + dy };
     VesCache.arrange.writeVisualElement(attachment.spec, attachment.relationships, attachment.path);
     paths.push(attachment.path);
   }
-  const marker = planned.overflowMarkerPx;
-  itemSpec.attachmentsOverflowMarkerPx = marker == null
-    ? null
-    : { ...marker, rightX: marker.rightX + dx, centerY: marker.centerY + dy };
+  itemSpec.attachmentsOverflowMarkerPx = planned.overflowMarkerPx;
   itemSpec.lineItemTextRightPaddingPx = (itemSpec.lineItemTextRightPaddingPx ?? 0) +
     attachmentsStripWidthBl(attachmentIds, availableWidthPx / attachmentBlockSizePx) * attachmentBlockSizePx;
   return paths;

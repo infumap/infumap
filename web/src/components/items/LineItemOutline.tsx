@@ -86,9 +86,11 @@ export const LineItemOutline: Component<VisualElementProps> = (props: VisualElem
   const iconSizePx = () => boundsPx().h * 0.6;
   const textLeftPx = () => hasIconBlock() ? oneBlockWidthPx() : oneBlockWidthPx() * PADDING_PROP;
   const barHeightPx = () => boundsPx().h * 0.4;
+  const stripWidthPx = () => (props.visualElement.flags & VisualElementFlags.InsideTable)
+    ? props.visualElement.lineItemTextRightPaddingPx : 0;
   const barWidthPx = () => Math.min(
     outlineTextWidthPx(displayedTextLength(props.visualElement.displayItem), boundsPx().h),
-    Math.max(0, boundsPx().w - textLeftPx() - oneBlockWidthPx() * PADDING_PROP));
+    Math.max(0, boundsPx().w - textLeftPx() - oneBlockWidthPx() * PADDING_PROP - stripWidthPx()));
 
   return (
     <div class="absolute pointer-events-none"

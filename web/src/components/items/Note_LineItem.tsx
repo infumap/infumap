@@ -23,7 +23,7 @@ import { asNoteItem, NoteFns } from "../../items/note-item";
 import { itemCanEdit } from "../../items/base/capabilities-item";
 import { NoteFlags } from "../../items/base/flags-item";
 import { VeFns, VisualElementFlags } from "../../layout/visual-element";
-import { createHighlightBoundsPxFn, createLineHighlightBoundsPxFn, handleLineItemTitleKeyDown, isInsideTranslucentPage, lineItemTextClippedWidthCssPx, shouldShowFocusRingForVisualElement } from "./helper";
+import { createHighlightBoundsPxFn, createLineHighlightBoundsPxFn, handleLineItemTitleKeyDown, isInsideTranslucentPage, lineItemControlsRightPx, lineItemTextClippedWidthCssPx, shouldShowFocusRingForVisualElement } from "./helper";
 import { isInsideReadOnlyDocumentPage } from "../../items/base/item-common-fns";
 import { LINE_HEIGHT_PX, NOTE_LINE_ITEM_TEXT_PADDING_RIGHT_PX, PADDING_PROP, Z_INDEX_LOCAL_OVERLAY, Z_INDEX_LOCAL_HIGHLIGHT } from "../../constants";
 import { cloneBoundingBox } from "../../util/geometry";
@@ -295,7 +295,7 @@ export const Note_LineItem: Component<VisualElementProps> = (props: VisualElemen
   const renderCopyIconMaybe = () =>
     <Show when={showCopyIcon()}>
       <div class="absolute text-center text-neutral-600"
-        style={`left: ${boundsPx().x + boundsPx().w - 1 * oneBlockWidthPx()}px; top: ${boundsPx().y + lineHeightPx() * PADDING_PROP}px; ` +
+        style={`left: ${lineItemControlsRightPx(props.visualElement) - 1 * oneBlockWidthPx()}px; top: ${boundsPx().y + lineHeightPx() * PADDING_PROP}px; ` +
           `width: ${oneBlockWidthPx() / smallScale()}px; height: ${lineHeightPx() / smallScale()}px; ` +
           `transform: scale(${smallScale()}); transform-origin: top left;`}
         onmousedown={eatMouseEvent}

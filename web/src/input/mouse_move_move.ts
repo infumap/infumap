@@ -17,13 +17,14 @@
 */
 
 import { GRID_SIZE, LINE_HEIGHT_PX } from "../constants";
-import { asAttachmentsItem, attachmentAnchorRightPxForVe, attachmentBlockSizePxForVe, calcSpatialAttachmentInsertIndex, isAttachmentsItem } from "../items/base/attachments-item";
+import { asAttachmentsItem, isAttachmentsItem } from "../items/base/attachments-item";
 import { itemCanCopy, itemCanEditChildren, itemCanMove } from "../items/base/capabilities-item";
 import { itemCanAcceptManualChildren } from "../items/base/flags-item";
 import type { Item } from "../items/base/item";
 import { ItemFns } from "../items/base/item-polymorphism";
 import { GroupFns } from "../items/base/group-item";
 import { PositionalItem, asPositionalItem, isPositionalItem } from "../items/base/positional-item";
+import { attachmentInsertIndex, isRowStrip } from "./attachments";
 import { rowAttachments } from "../items/base/tabular-item";
 import { asXSizableItem, isXSizableItem } from "../items/base/x-sizeable-item";
 import { asYSizableItem, isYSizableItem } from "../items/base/y-sizeable-item";
@@ -961,7 +962,7 @@ export function mouseAction_moving(deltaPx: Vector, desktopPosPx: Vector, store:
   const isOverTableRootAttach =
     !!(hitInfo.hitboxType & HitboxFlags.Attach) &&
     hitInfo.overVes != null &&
-    isTable(hitInfo.overVes.get().displayItem);
+    !isRowStrip(hitInfo.overVes.get()) && isTable(hitInfo.overVes.get().displayItem);
   const shouldTreatTableHeaderAsFirstRow =
     isOverTableRootAttach &&
     tableContainerVeMaybe != null &&
@@ -1035,19 +1036,7 @@ export function mouseAction_moving(deltaPx: Vector, desktopPosPx: Vector, store:
       store.perVe.setMovingItemIsOverAttach(attachVePath, true);
       MouseActionState.setMoveOverAttachHitboxPath(attachVePath);
 
-      // Calculate which attachment slot the mouse is over
-      const attachItem = asAttachmentsItem(attachVe.displayItem);
-      // Attachments are laid out along the top of the item, which (unlike the contents of a page) doesn't scroll.
-      const veBoundsPx = VeFns.veViewportBoundsRelativeToDesktopPx(store, attachVe);
-      const clampedIndex = calcSpatialAttachmentInsertIndex(
-        veBoundsPx,
-        attachmentAnchorRightPxForVe(attachVe, veBoundsPx.w),
-        attachmentBlockSizePxForVe(attachVe, veBoundsPx.w),
-        desktopPosPx.x,
-        attachItem.computed_attachments.length,
-      );
-
-      store.perVe.setMoveOverAttachmentIndex(attachVePath, clampedIndex);
+      store.perVe.setMoveOverAttachmentIndex(attachVePath, attachmentInsertIndex(store, attachVe, desktopPosPx.x));
     }
 
     // update move over attach composite state.
@@ -1079,7 +1068,8 @@ export function mouseAction_moving(deltaPx: Vector, desktopPosPx: Vector, store:
       const cell = inCell ? TableFns.emptyCellAt(store, tableContainerVeMaybe, insertRow, attachmentPos + 1) : null;
       showFieldHint(store, source, cell?.kind == "field" ? cell.name : null, inCell && !cell);
     } else {
-      showFieldHint(store, source, MouseActionState.getMoveOverAttachHitboxPath() ? source : null);
+      const target = MouseActionState.readMoveOverAttachHitbox();
+      showFieldHint(store, source, target && !isRowStrip(target) ? source : null);
     }
 
     if (tableMoveTargetPath != null) {
@@ -1255,6 +1245,12 @@ function moving_handleOverTable(
 ) {
   assert(isTableView(overContainerVe), "overContainerVe is not a table view");
   const tablePath = VeFns.veToPath(overContainerVe);
+  if (MouseActionState.getMoveOverAttachHitboxPath() != null) {
+    store.perVe.setMoveOverRowNumber(tablePath, -1);
+    store.perVe.setMoveOverColAttachmentNumber(tablePath, -1);
+    store.perVe.setMoveOverChildContainerPath(tablePath, null);
+    return;
+  }
   const { insertRow, attachmentPos } = TableFns.tableModifiableColRow(store, overContainerVe, desktopPx);
   store.perVe.setMoveOverRowNumber(tablePath, insertRow);
   store.perVe.setMoveOverChildContainerPath(tablePath, childContainerDropTargetPath);
@@ -1373,12 +1369,14 @@ function moving_activeItemToPage(store: StoreContextModel, moveToVe: VisualEleme
       const isLast = !parent.computed_attachments.slice(parent.computed_attachments.indexOf(treeActiveItem.id) + 1)
         .some(id => !itemState.get(id)?.field);
       MouseActionState.setMoveSourceAttachment({ parentId: parent.id, id: treeActiveItem.id, attachments: rowAttachments(parent) });
-      if (!isLast && treeActiveItem.field == null) {
+      const fromStrip = (activeElement.flags & VisualElementFlags.InsideTable) && activeElement.col == null;
+      if (!fromStrip && !isLast && treeActiveItem.field == null) {
         const placeholderItem = PlaceholderFns.create(treeActiveItem.ownerId, parent.id, RelationshipToParent.Attachment, oldActiveItemOrdering);
         itemState.add(placeholderItem);
         MouseActionState.setNewPlaceholderItem(placeholderItem);
       }
-      MouseActionState.setStartAttachmentsItem(parent);
+      // A strip has no positional slots to clean up when the move commits.
+      MouseActionState.setStartAttachmentsItem(fromStrip ? null : parent);
     }
 
     const movedGroupIds = relationshipToParent == RelationshipToParent.Child

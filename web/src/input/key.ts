@@ -1422,7 +1422,7 @@ type TableRootNavigationSceneReader = {
 
 function sortedTableAttachmentVes(scene: TableRootNavigationSceneReader, rowPath: string): Array<VisualElement> {
   return scene.readIndexedChildren(rowPath)
-    .filter(ve => !!(ve.flags & VisualElementFlags.Attachment))
+    .filter(ve => !!(ve.flags & VisualElementFlags.Attachment) && ve.col != null)
     .sort((a, b) => {
       const aCol = a.col ?? Number.MAX_SAFE_INTEGER;
       const bCol = b.col ?? Number.MAX_SAFE_INTEGER;

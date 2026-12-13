@@ -33,35 +33,46 @@ export const HiddenAttachmentsMarker: Component<{ tableVe: VisualElement, rowVe:
   const count = () => props.rowVe.hiddenAttachmentCount;
   const height = () => Math.min(24, props.rowVe.boundsPx.h, props.rowVe.blockSizePx?.h ?? 24);
   const block = () => Math.min(24, props.rowVe.blockSizePx?.w ?? height());
-  const label = () => `Show ${count()} more attachment${count() == 1 ? "" : "s"} in this row`;
+  const width = () => {
+    const desired = hiddenAttachmentsWidthBl(count()) * block();
+    const anchor = props.rowVe.attachmentAnchorRightPx;
+    return anchor == null || TableFns.visibleColumnCount(props.tableVe) > 1
+      ? desired : Math.min(desired, Math.max(0, props.rowVe.boundsPx.w - anchor));
+  };
+  const label = () => `Show ${count()} hidden field${count() == 1 ? "" : "s"} in this row`;
   return (
     <Show when={count() > 0}>
       <button type="button" class={`${markerClass} font-medium`} title={label()} aria-label={label()} aria-haspopup="dialog"
-        style={`left:${props.rowWidthPx}px; width:${hiddenAttachmentsWidthBl(count()) * block()}px; transform:translateX(-100%); z-index:${Z_INDEX_LOCAL_HIGHLIGHT};
+        style={`left:${props.rowWidthPx}px; width:${width()}px; transform:translateX(-100%); z-index:${Z_INDEX_LOCAL_HIGHLIGHT};
           top:${props.rowVe.boundsPx.y + (props.rowVe.boundsPx.h - height()) / 2}px;
-          line-height:${height()}px; font-size:${Math.min(13, height() * 0.8, block() * 0.58)}px;`}
+          line-height:${height()}px; font-size:${Math.min(13, height() * 0.8, width() / hiddenAttachmentsWidthBl(count()) * 0.58)}px;`}
         on:mousedown={ev => ev.stopPropagation()} on:mouseup={ev => ev.stopPropagation()}
         on:keydown={ev => ev.stopPropagation()}
         onClick={ev => openAttachments(store, ev.currentTarget, {
           holderId: props.rowVe.displayItem.id,
-          view: { tableId: props.tableVe.displayItem.id, visibleColumns: TableFns.visibleColumnCount(props.tableVe) },
+          view: { filter: "overflow", tableId: props.tableVe.displayItem.id, visibleColumns: TableFns.visibleColumnCount(props.tableVe) },
         })}>▸{count()}</button>
     </Show>
   );
 };
 
 /** Keep the strip's left-facing marker in the space already reserved by layout. */
-export const AttachmentsOverflowMarker: Component<{ visualElement: VisualElement }> = props => {
+export const AttachmentsOverflowMarker: Component<{ visualElement: VisualElement, tableVe?: VisualElement }> = props => {
   const store = useStore();
+  const label = () => props.tableVe ? "Show unnamed attachments" : "Show all attachments";
   const marker = () => props.visualElement.attachmentsOverflowMarkerPx;
   return (
     <Show when={marker()}>{m =>
-      <button type="button" class={markerClass} title="Show all attachments" aria-label="Show all attachments" aria-haspopup="dialog"
+      <button type="button" class={markerClass} title={label()} aria-label={label()} aria-haspopup="dialog"
         style={`left:${m().rightX}px; top:${m().centerY}px; transform:translate(-100%,-50%); z-index:${Z_INDEX_LOCAL_HIGHLIGHT};
-          width:${Math.max(14, m().blockSizePx * 0.32)}px; line-height:${Math.max(18, m().blockSizePx)}px;`}
+          width:${props.tableVe ? m().blockSizePx : Math.max(14, m().blockSizePx * 0.32)}px; line-height:${props.tableVe ? props.visualElement.attachmentBlockSizePx : Math.max(18, m().blockSizePx)}px;
+          font-size:${props.tableVe ? Math.min(16, m().blockSizePx) + "px" : "inherit"};`}
         on:mousedown={ev => ev.stopPropagation()} on:mouseup={ev => ev.stopPropagation()}
         on:keydown={ev => ev.stopPropagation()}
-        onClick={ev => openAttachments(store, ev.currentTarget, { holderId: props.visualElement.displayItem.id })}>◂</button>
+        onClick={ev => openAttachments(store, ev.currentTarget, {
+          holderId: props.visualElement.displayItem.id,
+          view: props.tableVe && { filter: "inline", tableId: props.tableVe.displayItem.id, visibleColumns: TableFns.visibleColumnCount(props.tableVe) },
+        })}>◂</button>
     }</Show>
   );
 };

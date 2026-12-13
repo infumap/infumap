@@ -17,6 +17,7 @@
 */
 
 import { Component, For, Show } from "solid-js";
+import { Z_INDEX_LOCAL_OVERLAY } from "../../constants";
 import { useStore } from "../../store/StoreProvider";
 import { VesCache } from "../../layout/ves-cache";
 import { VeFns, VisualElement } from "../../layout/visual-element";
@@ -31,17 +32,8 @@ import { AttachmentsOverflowMarker } from "./HiddenAttachmentsMarker";
  * relative to the item, as for a spatial item.
  */
 export const CalendarItemAttachments: Component<{ itemVe: VisualElement }> = props => {
-  const store = useStore();
   const vePath = () => VeFns.veToPath(props.itemVe);
   const boundsPx = () => props.itemVe.boundsPx;
-  const insertIndex = () => store.perVe.getMoveOverAttachmentIndex(vePath());
-  const showInsertBar = () => store.perVe.getMovingItemIsOverAttach(vePath()) && insertIndex() >= 0;
-  const insertBarLeftPx = () => {
-    const blockSizePx = props.itemVe.attachmentBlockSizePx ?? boundsPx().h;
-    // At position 0, align with the right edge of the item.
-    return boundsPx().w - insertIndex() * blockSizePx + (insertIndex() == 0 ? -4 : -2);
-  };
-
   return (
     <div class="absolute pointer-events-none"
       style={`left: ${boundsPx().x}px; top: ${boundsPx().y}px; width: 0px; height: 0px;`}>
@@ -49,10 +41,23 @@ export const CalendarItemAttachments: Component<{ itemVe: VisualElement }> = pro
         <VisualElement_Desktop visualElement={attachment.get()} />
       }</For>
       <AttachmentsOverflowMarker visualElement={props.itemVe} />
-      <Show when={showInsertBar()}>
-        <div class="absolute bg-black"
-          style={`left: ${insertBarLeftPx()}px; top: 0px; width: 4px; height: ${boundsPx().h}px;`} />
-      </Show>
+      <LineAttachmentInsertBar itemVe={props.itemVe} />
     </div>
+  );
+}
+
+export const LineAttachmentInsertBar: Component<{ itemVe: VisualElement, inTable?: boolean }> = props => {
+  const store = useStore();
+  const path = () => VeFns.veToPath(props.itemVe);
+  const index = () => store.perVe.getMoveOverAttachmentIndex(path());
+  const bounds = () => props.itemVe.boundsPx;
+  const block = () => props.itemVe.attachmentBlockSizePx ?? bounds().h;
+  const left = () => (props.inTable ? bounds().x : 0) + (props.itemVe.attachmentAnchorRightPx ?? bounds().w)
+    - index() * block() + (index() == 0 ? -4 : -2);
+  return (
+    <Show when={store.perVe.getMovingItemIsOverAttach(path()) && index() >= 0}>
+      <div class="absolute pointer-events-none bg-black"
+        style={`left: ${left()}px; top: ${props.inTable ? bounds().y : 0}px; width: 4px; height: ${block()}px; z-index: ${props.inTable ? Z_INDEX_LOCAL_OVERLAY : "auto"};`} />
+    </Show>
   );
 }

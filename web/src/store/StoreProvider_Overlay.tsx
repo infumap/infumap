@@ -55,7 +55,7 @@ export interface AttachmentsPopupInfo {
   holderId: Uid,
   anchorXPx: number,
   /** A row may be displayed through a link, using this view's particular bindings and width. */
-  view?: { tableId: Uid, visibleColumns: number },
+  view?: { tableId: Uid, visibleColumns: number, filter: "inline" | "overflow" },
 }
 
 export interface ToolbarPopupInfo {

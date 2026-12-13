@@ -27,7 +27,7 @@ import { stackedInsertionIndexFromDesktopPx } from "./layout/stacked-insertion";
 import { catalogInsertionIndexFromDesktopPx } from "./layout/catalog-display";
 import { VesCache } from "./layout/ves-cache";
 import { VeFns, VisualElement, VisualElementFlags, VisualElementPath } from "./layout/visual-element";
-import { asAttachmentsItem, AttachmentsItem, attachmentAnchorRightPxForVe, attachmentBlockSizePxForVe, calcSpatialAttachmentInsertIndex, isAttachmentsItem } from "./items/base/attachments-item";
+import { asAttachmentsItem, AttachmentsItem, isAttachmentsItem } from "./items/base/attachments-item";
 import { isComposite } from "./items/composite-item";
 import { itemCanEditChildren } from "./items/base/capabilities-item";
 import { itemCanAcceptManualChildren } from "./items/base/flags-item";
@@ -35,6 +35,7 @@ import { ItemType } from "./items/base/item";
 import { ItemFns } from "./items/base/item-polymorphism";
 import { parseSortOrder } from "./items/base/sort-order";
 import { ArrangeAlgorithm, PageFns, PageItem, asPageItem, isPage } from "./items/page-item";
+import { attachmentInsertIndex, canChangeAttachments, isRowStrip, rowStripInsertionPosition } from "./input/attachments";
 import { asTabularItem, isTabularItem, tabularRow } from "./items/base/tabular-item";
 import { cellPlacement } from "./input/table_cell";
 import type { EmptyCell } from "./items/base/table-row";
@@ -100,7 +101,7 @@ type UploadTarget =
   | { kind: "page-ordered", parent: PageItem, insertIndex: number }
   | { kind: "container-row", parentId: string, insertIndex: number }
   | { kind: "table-cell-attachment", parent: AttachmentsItem, tableId: string, column: number, cell: EmptyCell | null }
-  | { kind: "attach-hitbox", parent: AttachmentsItem, insertPosition: number };
+  | { kind: "attach-hitbox", parent: AttachmentsItem, insertPosition: number, inline?: boolean };
 
 type UploadPlacement = {
   field?: string | null,
@@ -316,20 +317,6 @@ function syncExternalUploadAttachHover(store: StoreContextModel, nextPath: Visua
   externalUploadAttachHitboxPath = nextPath;
 }
 
-function attachmentInsertIndexFromDesktopPx(store: StoreContextModel, attachVe: VisualElement, desktopPx: Vector): number {
-  const attachItem = asAttachmentsItem(attachVe.displayItem);
-  // Attachments are laid out along the top of the item, which (unlike the contents of a page) doesn't scroll.
-  const veBoundsPx = VeFns.veViewportBoundsRelativeToDesktopPx(store, attachVe);
-  const clampedIndex = calcSpatialAttachmentInsertIndex(
-    veBoundsPx,
-    attachmentAnchorRightPxForVe(attachVe, veBoundsPx.w),
-    attachmentBlockSizePxForVe(attachVe, veBoundsPx.w),
-    desktopPx.x,
-    attachItem.computed_attachments.length,
-  );
-  return clampedIndex;
-}
-
 function getTableCellAttachmentTarget(store: StoreContextModel, tableVe: VisualElement, insertRow: number): AttachmentsItem | null {
   return TableFns.tableAttachmentTargetAtRow(store, tableVe, insertRow);
 }
@@ -473,7 +460,7 @@ function resolveExternalUploadTarget(
   // As for an item moved there, the attachment strip takes precedence over the container it is in.
   const overVeMaybe = hitInfo.overVes?.get() ?? null;
   if (overVeMaybe != null && (hitInfo.hitboxType & HitboxFlags.Attach) && isAttachmentsItem(overVeMaybe.displayItem)) {
-    const insertPosition = attachmentInsertIndexFromDesktopPx(store, overVeMaybe, desktopPx);
+    const insertPosition = attachmentInsertIndex(store, overVeMaybe, desktopPx.x);
     setHover(null, VeFns.veToPath(overVeMaybe), insertPosition, false);
     return { kind: "attach-hitbox", parent: asAttachmentsItem(overVeMaybe.displayItem), insertPosition };
   }
@@ -535,6 +522,7 @@ function resolveTableUploadTarget(
   syncHoverState: boolean,
 ): UploadTarget | null {
   const normalizedTableMoveDesktopPx = TableFns.normalizeMoveOverDesktopPx(store, tableContainerVe, desktopPx);
+  const inline = !!(hitInfo.hitboxType & HitboxFlags.Attach) && hitInfo.overVes != null && isRowStrip(hitInfo.overVes.get());
   const isOverTableRootAttach =
     !!(hitInfo.hitboxType & HitboxFlags.Attach) &&
     hitInfo.overVes != null &&
@@ -559,13 +547,15 @@ function resolveTableUploadTarget(
   let nextAttachInsertIndex = -1;
   let target: UploadTarget;
 
-  if (isOverTableRootAttach && !shouldTreatTableHeaderAsFirstRow && hitInfo.overVes != null) {
+  if ((inline || (isOverTableRootAttach && !shouldTreatTableHeaderAsFirstRow)) && hitInfo.overVes != null) {
+    if (inline && !canChangeAttachments(store, hitInfo.overVes.get().displayItem)) { return null; }
     nextAttachHitboxPath = VeFns.veToPath(hitInfo.overVes.get());
-    nextAttachInsertIndex = attachmentInsertIndexFromDesktopPx(store, hitInfo.overVes.get(), desktopPx);
+    nextAttachInsertIndex = attachmentInsertIndex(store, hitInfo.overVes.get(), desktopPx.x);
     target = {
       kind: "attach-hitbox",
       parent: asAttachmentsItem(hitInfo.overVes.get().displayItem),
       insertPosition: nextAttachInsertIndex,
+      inline,
     };
     if (syncHoverState) {
       clearTableUploadHoverState(store, tablePath);
@@ -750,7 +740,9 @@ function placementForUploadTarget(
       return {
         parentId: target.parent.id,
         relationshipToParent: RelationshipToParent.Attachment,
-        ordering: prepareAttachHitboxOrdering(target.parent, store, target.insertPosition),
+        ordering: target.inline
+          ? itemState.newOrderingAtAttachmentsPosition(target.parent.id, rowStripInsertionPosition(target.parent, target.insertPosition))
+          : prepareAttachHitboxOrdering(target.parent, store, target.insertPosition),
         spatialPageParentMaybe: null,
         posGr: { x: 0, y: 0 },
       };

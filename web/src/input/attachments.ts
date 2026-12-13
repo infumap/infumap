@@ -1,6 +1,8 @@
 /* Copyright (C) The Infumap Authors. SPDX-License-Identifier: AGPL-3.0-or-later */
 
-import { AttachmentsItem, asAttachmentsItem, isAttachmentsItem } from "../items/base/attachments-item";
+import { VesCache } from "../layout/ves-cache";
+import { VeFns, VisualElement, VisualElementFlags } from "../layout/visual-element";
+import { AttachmentsItem, asAttachmentsItem, attachmentAnchorRightPxForVe, attachmentBlockSizePxForVe, calcSpatialAttachmentInsertIndex, isAttachmentsItem } from "../items/base/attachments-item";
 import { itemCanEdit, itemCanEditChildren } from "../items/base/capabilities-item";
 import { Item } from "../items/base/item";
 import { fieldKey, fieldName, resolveTableRow } from "../items/base/table-row";
@@ -61,12 +63,36 @@ export function canChangeAttachment(store: StoreContextModel, holder: Attachment
     item.ownerId == holder.ownerId && !isPlaceholder(item) && itemCanEdit(item);
 }
 
+export function isRowStrip(ve: VisualElement): boolean {
+  return !!(ve.flags & VisualElementFlags.InsideTable) && ve.col === 0;
+}
+
+export function attachmentInsertIndex(store: StoreContextModel, ve: VisualElement, desktopX: number): number {
+  const bounds = VeFns.veViewportBoundsRelativeToDesktopPx(store, ve);
+  const right = attachmentAnchorRightPxForVe(ve, bounds.w);
+  const block = attachmentBlockSizePxForVe(ve, bounds.w);
+  if (isRowStrip(ve)) {
+    // Choose the closest boundary, including after the last tile even on a full strip.
+    const tiles = VesCache.render.getAttachments(VeFns.veToPath(ve))().filter(tile => tile.get().col == null);
+    return Math.max(0, Math.min(tiles.length, Math.round((bounds.x + right - desktopX) / block)));
+  }
+  return calcSpatialAttachmentInsertIndex(bounds, right, block, desktopX, asAttachmentsItem(ve.displayItem).computed_attachments.length);
+}
+
+/** A strip index counts real unnamed items only. Preserve interleaved fields and gaps. */
+export function rowStripInsertionPosition(holder: AttachmentsItem, index: number): number {
+  const inline = rowAttachments(holder).filter(item => !item.placeholder && !fieldName(item.field));
+  const next = inline[index];
+  return next ? holder.computed_attachments.indexOf(next.id) : holder.computed_attachments.length;
+}
+
 export function attachmentIds(holder: AttachmentsItem, view?: AttachmentsPopupInfo["view"]): string[] {
   const table = view && itemState.get(view.tableId);
   const values = rowAttachments(holder);
-  const ids = table && view && isTabularItem(table)
+  if (view && (!table || !isTabularItem(table))) { return []; }
+  const ids = table && view
     ? resolveTableRow(holder.id, holder.id, asTabularItem(table).tableColumns,
-      view.visibleColumns, values).overflow
+      view.visibleColumns, values)[view.filter]
     : values.filter(value => !value.placeholder).map(value => value.id);
   return ids.filter(id => itemState.get(id)?.parentId == holder.id);
 }

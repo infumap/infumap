@@ -170,7 +170,8 @@ function finalizeInsideTableChild(
   debugCreatedAt: string,
 ): HitInfo {
   const overVe = overVes.get();
-  const parentTableVe = parentVe(overVe);
+  const parent = parentVe(overVe);
+  const parentTableVe = overVe.flags & VisualElementFlags.Attachment ? parentVe(parent) : parent;
   if (parentTableVe.tableBodyViewportBoundsPx != null) {
     return {
       overVes,

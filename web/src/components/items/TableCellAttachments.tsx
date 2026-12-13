@@ -16,11 +16,12 @@
   along with this program.  If not, see <https://www.gnu.org/licenses/>.
 */
 
-import { Component, For } from "solid-js";
+import { Component, For, Show } from "solid-js";
 import { VesCache } from "../../layout/ves-cache";
 import { VeFns, VisualElement } from "../../layout/visual-element";
-import { VisualElement_Desktop } from "../VisualElement";
-import { AttachmentsOverflowMarker } from "./HiddenAttachmentsMarker";
+import { VisualElement_Desktop, VisualElement_LineItem } from "../VisualElement";
+import { LineAttachmentInsertBar } from "./CalendarItemAttachments";
+import { AttachmentsOverflowMarker, HiddenAttachmentsMarker } from "./HiddenAttachmentsMarker";
 
 
 /**
@@ -38,3 +39,19 @@ export const TableCellAttachments: Component<{ cellVe: VisualElement }> = props 
     </>
   );
 }
+
+// Only field cells have a column number. Their own attachments belong to the cell,
+// while the tiles in the first column belong directly to the row.
+export const TableRowAttachments: Component<{ tableVe: VisualElement, rowVe: VisualElement, rowWidthPx: number }> = props => (
+  <>
+    <For each={VesCache.render.getAttachments(VeFns.veToPath(props.rowVe))()}>{attachment =>
+      <Show when={attachment.get().col != null} fallback={<VisualElement_Desktop visualElement={attachment.get()} />}>
+        <VisualElement_LineItem visualElement={attachment.get()} />
+        <TableCellAttachments cellVe={attachment.get()} />
+      </Show>
+    }</For>
+    <AttachmentsOverflowMarker visualElement={props.rowVe} tableVe={props.tableVe} />
+    <LineAttachmentInsertBar itemVe={props.rowVe} inTable />
+    <HiddenAttachmentsMarker {...props} />
+  </>
+);

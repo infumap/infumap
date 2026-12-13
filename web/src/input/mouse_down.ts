@@ -149,7 +149,7 @@ function readOnlyDocumentTableCellPathAtPointer(hitInfo: ReturnType<typeof HitIn
   if (!(title instanceof HTMLElement) || title.closest("[data-infumap-read-only-document]") == null) { return null; }
   const path = title.id.slice(0, -":title".length);
   const ve = VesCache.current.readNode(path);
-  if (ve == null || !(ve.flags & VisualElementFlags.InsideTable) || !isNote(ve.displayItem) ||
+  if (ve == null || ve.col == null || !(ve.flags & VisualElementFlags.InsideTable) || !isNote(ve.displayItem) ||
       itemCanEdit(ve.displayItem)) {
     return null;
   }

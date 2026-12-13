@@ -23,7 +23,7 @@ import { VisualElementProps } from "../VisualElement";
 import { PasswordFns, asPasswordItem } from "../../items/password-item";
 import { itemCanEdit } from "../../items/base/capabilities-item";
 import { VeFns, VisualElementFlags } from "../../layout/visual-element";
-import { createHighlightBoundsPxFn, createLineHighlightBoundsPxFn, handleLineItemTitleKeyDown, isInsideTranslucentPage, lineItemTextClippedWidthCssPx, shouldShowFocusRingForVisualElement } from "./helper";
+import { createHighlightBoundsPxFn, createLineHighlightBoundsPxFn, handleLineItemTitleKeyDown, isInsideTranslucentPage, lineItemControlsRightPx, lineItemTextClippedWidthCssPx, shouldShowFocusRingForVisualElement } from "./helper";
 import { LINE_HEIGHT_PX, PADDING_PROP, Z_INDEX_LOCAL_OVERLAY } from "../../constants";
 import { InfuLinkTriangle } from "../library/InfuLinkTriangle";
 import { linkHasTriangle } from "../../layout/link-triangle";
@@ -176,7 +176,7 @@ export const PasswordLineItem: Component<VisualElementProps> = (props: VisualEle
 
   const renderCopyIcon = () =>
     <div class="absolute text-center text-neutral-600"
-      style={`left: ${boundsPx().x + boundsPx().w - oneBlockWidthPx() * 1.05}px; top: ${boundsPx().y + boundsPx().h * PADDING_PROP}px; ` +
+      style={`left: ${lineItemControlsRightPx(props.visualElement) - oneBlockWidthPx() * 1.05}px; top: ${boundsPx().y + boundsPx().h * PADDING_PROP}px; ` +
         `width: ${oneBlockWidthPx() / smallScale()}px; height: ${boundsPx().h / smallScale()}px; ` +
         `transform: scale(${smallScale()}); transform-origin: top left;`}
       onmousedown={eatMouseEvent}
@@ -187,7 +187,7 @@ export const PasswordLineItem: Component<VisualElementProps> = (props: VisualEle
 
   const renderVisibilityToggle = () =>
     <div class="absolute text-center text-neutral-600"
-      style={`left: ${boundsPx().x + boundsPx().w - oneBlockWidthPx() * 1.8}px; top: ${boundsPx().y + boundsPx().h * PADDING_PROP}px; ` +
+      style={`left: ${lineItemControlsRightPx(props.visualElement) - oneBlockWidthPx() * 1.8}px; top: ${boundsPx().y + boundsPx().h * PADDING_PROP}px; ` +
         `width: ${oneBlockWidthPx() / smallScale()}px; height: ${boundsPx().h / smallScale()}px; ` +
         `transform: scale(${smallScale()}); transform-origin: top left;`}
       onmousedown={eatMouseEvent}

@@ -205,3 +205,25 @@ export function planItemAttachments(
 
   return { attachments, overflowMarkerPx };
 }
+
+// Line tiles sit inside the first line, whereas spatial attachments straddle the top edge.
+// The caller supplies the coordinate space (item-local for calendars, table body for rows).
+export function planLineAttachments(
+  store: StoreContextModel, ids: Uid[], parentPath: VisualElementPath,
+  rightPx: number, topPx: number, widthPx: number, blockPx: number,
+): PlannedAttachments {
+  if (!ids.length || widthPx <= 0 || blockPx <= 0) { return { attachments: [], overflowMarkerPx: null }; }
+  const planned = planItemAttachments(store, ids, { w: 1, h: 1 },
+    { x: 0, y: 0, w: widthPx, h: blockPx }, parentPath, blockPx);
+  const dx = rightPx - widthPx;
+  const dy = topPx + blockPx / 2;
+  for (const attachment of planned.attachments) {
+    const bounds = attachment.spec.boundsPx;
+    attachment.spec.boundsPx = { ...bounds, x: bounds.x + dx, y: bounds.y + dy };
+  }
+  const marker = planned.overflowMarkerPx;
+  if (marker) {
+    planned.overflowMarkerPx = { ...marker, rightX: marker.rightX + dx, centerY: marker.centerY + dy };
+  }
+  return planned;
+}

@@ -146,11 +146,14 @@ export function findTableRowAttachmentHit(
 ): { attachmentVes: VisualElementSignal, flags: HitboxFlags, meta: HitboxMeta | null } | null {
   const cellsVes = VesCache.render.getAttachments(VeFns.veToPath(rowVe))();
   for (const cellVes of cellsVes) {
+    if (cellVes.get().col == null) { continue; }
     const cellAttachmentsVes = VesCache.render.getAttachments(VeFns.veToPath(cellVes.get()))();
     const hit = findAttachmentHit(cellAttachmentsVes, posRelativeToTableChildAreaPx, ignoreItems, false, hitboxOptions);
     if (hit) { return hit; }
   }
-  return findAttachmentHit(cellsVes, posRelativeToTableChildAreaPx, ignoreItems, false, hitboxOptions);
+  // During a drop the row's strip receives the hit, including over an existing tile.
+  const targets = hitboxOptions.includeDropTargets ? cellsVes.filter(cell => cell.get().col != null) : cellsVes;
+  return findAttachmentHit(targets, posRelativeToTableChildAreaPx, ignoreItems, false, hitboxOptions);
 }
 
 function filteredHitboxType(ve: VisualElement, type: HitboxFlags, meta: HitboxMeta | null, hitboxOptions: HitboxScanOptions): HitboxFlags {

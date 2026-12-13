@@ -33,16 +33,17 @@ import { itemState } from "../../store/ItemState";
 import { StoreContextModel } from "../../store/StoreProvider";
 import { BoundingBox, Dimensions, EMPTY_BOUNDING_BOX, cloneBoundingBox, getBoundingBoxSize, zeroBoundingBoxTopLeft } from "../../util/geometry";
 import { VisualElementSignal } from "../../util/signals";
-import { HitboxFlags } from "../hitbox";
+import { itemCanEditChildren } from "../../items/base/capabilities-item";
+import { HitboxFlags, HitboxFns } from "../hitbox";
 import { ItemGeometry } from "../item-geometry";
 import { initiateLoadChildItemsMaybe } from "../load";
 import { RelationshipToParent } from "../relationship-to-parent";
-import { TabularContainerItem, TabularRowsExtent, hiddenAttachmentsWidthBl, tabularColumnAlign, tabularColumnLayouts, tabularMoveSourceOutlines, walkTabularRows } from "../tabular";
+import { TabularContainerItem, TabularRowsExtent, hiddenAttachmentsWidthBl, tableStripLayout, tabularColumnAlign, tabularColumnLayouts, tabularMoveSourceOutlines, walkTabularRows } from "../tabular";
 
 import { VesCache } from "../ves-cache";
 import { VeFns, Veid, VisualElement, VisualElementFlags, VisualElementPath, VisualElementRelationships, VisualElementSpec, isTableView } from "../visual-element";
 
-import { PlannedAttachments, arrangeItemAttachments, attachmentsStripWidthBl, planItemAttachments } from "./attachments";
+import { PlannedAttachments, arrangeItemAttachments, attachmentsStripWidthBl, planLineAttachments } from "./attachments";
 import { ArrangeItemFlags, arrangedItemIsInOverlaySelection, getCommonVisualElementFlags } from "./item";
 import { getVePropertiesForItem } from "./util";
 
@@ -377,7 +378,7 @@ function buildTableWindowPlans(
       slots.push({ kind: "row", rowIdx, outIdx, rowPlan });
     }
     return computeTotalRows || rowIdx < lastItemIdx;
-  });
+  }, blockSizePx.h / blockSizePx.w);
   // Scrolled past the last row: the window is all fillers.
   if (firstItemIdx == null) { firstItemIdx = extent.numRows; }
   const lastItemIdx = firstItemIdx + outCount - 1;
@@ -735,8 +736,41 @@ function buildTableRowRenderPlan(
     if (tableChildVeSpec.hiddenAttachmentCount > 0) {
       tableChildVeSpec.flags! |= VisualElementFlags.HasHiddenAttachments;
     }
-    const markerPx = hiddenAttachmentsWidthBl(tableChildVeSpec.hiddenAttachmentCount) * blockSizePx.w;
-    if (firstColumn?.isLast) { tableChildVeSpec.lineItemTextRightPaddingPx = markerPx; }
+    const markerBl = hiddenAttachmentsWidthBl(mapping.overflow.length);
+    const strip = tableStripLayout(displayItem_childItem, widthBl - indentBl, blockSizePx.h / blockSizePx.w,
+      mapping.inline.length, columns.length <= 1 ? markerBl : 0);
+    const anchorPx = strip.anchorBl * blockSizePx.w;
+    const paddingPx = strip.paddingBl * blockSizePx.w;
+    const bounds = geometry.boundsPx;
+    tableChildVeSpec.attachmentBlockSizePx = blockSizePx.h;
+    tableChildVeSpec.attachmentAnchorRightPx = anchorPx;
+    tableChildVeSpec.lineItemTextRightPaddingPx = paddingPx;
+    const hitboxes = geometry.hitboxes.map(hitbox => {
+      const box = hitbox.boundsPx;
+      const x = hitbox.type & HitboxFlags.Expand ? Math.max(0, box.x - paddingPx) : box.x;
+      return { ...hitbox, boundsPx: { ...box, x, w: Math.max(0, Math.min(box.w, bounds.w - paddingPx - x)) } };
+    });
+    if (itemCanEditChildren(displayItem_childItem) && strip.dropBl > 0) {
+      const dropPx = strip.dropBl * blockSizePx.w;
+      hitboxes.push(HitboxFns.create(HitboxFlags.Attach, { x: anchorPx - dropPx, y: 0, w: dropPx, h: blockSizePx.h }));
+    }
+    tableChildVeSpec.hitboxes = hitboxes;
+
+    const inline = planLineAttachments(store, mapping.inline.slice(0, strip.visible), tableChildVePath,
+      bounds.x + anchorPx, bounds.y, strip.visible * blockSizePx.h, blockSizePx.h);
+    for (const tile of inline.attachments) {
+      tile.spec.flags! |= VisualElementFlags.InsideTable;
+      if (tile.path == highlightedPath) { tile.spec.flags! |= VisualElementFlags.FindHighlighted; }
+      attachmentPlans.push({ ...tile, attachments: [] });
+    }
+    if (strip.visible < mapping.inline.length && strip.markerBl > 0) {
+      tableChildVeSpec.attachmentsOverflowMarkerPx = {
+        rightX: bounds.x + anchorPx - strip.visible * blockSizePx.h,
+        centerY: bounds.y + blockSizePx.h / 2,
+        blockSizePx: strip.markerBl * blockSizePx.w,
+      };
+    }
+
     for (const cell of columns.slice(1)) {
       const placement = mapping.cells[cell.index];
       if (placement?.kind != "attachment") { continue; }
@@ -775,7 +809,7 @@ function buildTableRowRenderPlan(
         parentPath: tableChildVePath,
         blockSizePx
       };
-      const reservedPx = cell.isLast ? markerPx : 0;
+      const reservedPx = cell.isLast ? markerBl * blockSizePx.w : 0;
       const cellBounds = { ...geometry.boundsPx, w: Math.max(0, geometry.boundsPx.w - reservedPx) };
       const cellAttachments = planCellAttachments(store, displayItem_attachment, cellBounds, blockSizePx, tableChildAttachmentVePath);
       tableChildAttachmentVeSpec.attachmentsOverflowMarkerPx = cellAttachments.overflowMarkerPx;
@@ -823,19 +857,14 @@ function planCellAttachments(
   if (attachmentIds.length == 0) { return none; }
 
   // Size to the row height, which can differ from the block width (e.g. a table item with a width override).
-  const planned = planItemAttachments(store, attachmentIds, { w: 1, h: 1 }, zeroBoundingBoxTopLeft(cellBoundsPx), cellVePath, blockSizePx.h);
-  const dx = cellBoundsPx.x;
-  const dy = cellBoundsPx.y + blockSizePx.h / 2;
+  const planned = planLineAttachments(store, attachmentIds, cellVePath,
+    cellBoundsPx.x + cellBoundsPx.w, cellBoundsPx.y, cellBoundsPx.w, blockSizePx.h);
   for (const attachment of planned.attachments) {
-    const boundsPx = attachment.spec.boundsPx;
-    attachment.spec.boundsPx = { ...boundsPx, x: boundsPx.x + dx, y: boundsPx.y + dy };
     // TODO (MEDIUM): moving these (and attaching to cells) is not supported yet, so they can only be opened.
     attachment.spec.hitboxes = (attachment.spec.hitboxes ?? []).filter(hitbox => !(hitbox.type & HitboxFlags.Move));
   }
-  const marker = planned.overflowMarkerPx;
   return {
-    attachments: planned.attachments,
-    overflowMarkerPx: marker == null ? null : { ...marker, rightX: marker.rightX + dx, centerY: marker.centerY + dy },
+    ...planned,
     textRightPaddingPx: attachmentsStripWidthBl(attachmentIds, cellBoundsPx.w / blockSizePx.h) * blockSizePx.h,
   };
 }

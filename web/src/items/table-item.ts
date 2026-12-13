@@ -104,9 +104,14 @@ export function tableHeightBlKeepingRows(heightBl: number, oldFlags: number, new
 }
 
 
+function tableTileWidthBl(tableVe: VisualElement): number {
+  const block = tableVe.tableRowBlockSizePx ?? tableVe.blockSizePx;
+  return block && block.w > 0 ? block.h / block.w : 1;
+}
+
 function tableVisibleRows(store: StoreContextModel, tableVe: VisualElement): Array<TableVisibleRowInfo> {
   const widthBl = tableVe.tableWidthBl ?? tableVisualDimensionsBl(tableVe).w;
-  return tabularVisibleRows(store, tabularViewItem(tableVe), VeFns.veToPath(tableVe), widthBl);
+  return tabularVisibleRows(store, tabularViewItem(tableVe), VeFns.veToPath(tableVe), widthBl, tableTileWidthBl(tableVe));
 }
 
 /**
@@ -571,7 +576,7 @@ export const TableFns = {
   /** See tabularInsertionLineOffsetBl. */
   tableInsertionLineOffsetBl: (store: StoreContextModel, tableVe: VisualElement, insertRow: number): number => {
     const widthBl = tableVe.tableWidthBl ?? tableVisualDimensionsBl(tableVe).w;
-    return tabularInsertionLineOffsetBl(store, tabularViewItem(tableVe), VeFns.veToPath(tableVe), widthBl, insertRow);
+    return tabularInsertionLineOffsetBl(store, tabularViewItem(tableVe), VeFns.veToPath(tableVe), widthBl, insertRow, tableTileWidthBl(tableVe));
   },
 
   /** The vertical extent of row rowIdx, in blocks. rowIdx == the row count is the position after the last row. */

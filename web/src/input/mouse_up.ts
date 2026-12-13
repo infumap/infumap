@@ -18,7 +18,7 @@
 
 import { GRID_SIZE, MOUSE_MOVE_AMBIGUOUS_PX, NATURAL_BLOCK_SIZE_PX } from "../constants";
 import { AttachmentsItem, asAttachmentsItem, isAttachmentsItem } from "../items/base/attachments-item";
-import { canChangeAttachments } from "./attachments";
+import { canChangeAttachments, isRowStrip, rowStripInsertionPosition } from "./attachments";
 import { cellPlacement } from "./table_cell";
 import { fieldKey } from "../items/base/table-row";
 import { itemCanCopy, itemCanEdit, itemCanEditChildren, itemCanMove } from "../items/base/capabilities-item";
@@ -2519,7 +2519,15 @@ function mouseUpHandler_moving_hitboxAttachTo(store: StoreContextModel, activeIt
   const attachToVisualElement = MouseActionState.readMoveOverAttachHitbox()!;
   const attachToPath = VeFns.veToPath(attachToVisualElement);
   const displayedParent = asAttachmentsItem(attachToVisualElement.displayItem);
-  if (!prepareAttachmentDrop(store, activeItem, displayedParent)) { return; }
+  const inline = isRowStrip(attachToVisualElement);
+  if (inline && !canChangeAttachments(store, displayedParent)) {
+    rollbackInvalidMove(store);
+    showMoveDropRejectedMessage(store, CANT_DROP_HERE_MESSAGE);
+    MouseActionState.set(null);
+    arrangeNow(store, "mouse-up-table-strip-unavailable");
+    return;
+  }
+  if (!inline && !prepareAttachmentDrop(store, activeItem, displayedParent)) { return; }
   const ops: Array<MovePersistOperation> = [];
 
   if (displayedParent.id == activeItem.id) {
@@ -2533,6 +2541,14 @@ function mouseUpHandler_moving_hitboxAttachTo(store: StoreContextModel, activeIt
   const insertPosition = store.perVe.getMoveOverAttachmentIndex(attachToPath);
   store.perVe.setMoveOverAttachmentIndex(attachToPath, -1);
   MouseActionState.setMoveOverAttachHitboxPath(null);
+
+  if (inline) {
+    activeItem.field = null;
+    const position = rowStripInsertionPosition(displayedParent, insertPosition);
+    attachMovingItems(ops, store, activeItem, displayedParent, itemState.newOrderingAtAttachmentsPosition(displayedParent.id, position));
+    scheduleMoveCommit(store, ops, "mouse-up-table-strip");
+    return;
+  }
 
   // Named values never consume a positional gap.
   if (activeItem.field) {

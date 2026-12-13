@@ -17,9 +17,9 @@
 */
 
 import { GRID_SIZE, RESIZE_BOX_SIZE_PX, TABLE_WRAPPED_ROW_MAX_HEIGHT_BL } from "../constants";
-import { asAttachmentsItem, isAttachmentsItem } from "../items/base/attachments-item";
+import { asAttachmentsItem, calcSpatialAttachmentStripWidthPx, isAttachmentsItem } from "../items/base/attachments-item";
 import { ContainerItem, asContainerItem, isContainer } from "../items/base/container-item";
-import { FlagsMixin, PageFlags, TableFlags, itemCanExpandInLineItem } from "../items/base/flags-item";
+import { FlagsMixin, NoteFlags, PageFlags, TableFlags, itemCanExpandInLineItem } from "../items/base/flags-item";
 import { Item, ItemType } from "../items/base/item";
 import { resolveTableRow, TableRow } from "../items/base/table-row";
 import { TableColumnAlign, TabularItem, TabularMixin, tabularRow } from "../items/base/tabular-item";
@@ -85,6 +85,7 @@ function createTabularRowHeightFn(
   store: StoreContextModel,
   container: TabularContainerItem,
   widthBl: number,
+  tileBl: number,
 ): (item: Item, displayItem: Item, indentBl: number) => number {
   if (!tabularWrapsRows(container)) { return () => 1; }
   const visible = tabularColumnLayouts(container, widthBl).length;
@@ -93,7 +94,7 @@ function createTabularRowHeightFn(
     return wrappedRowHeightBl(container, widthBl, item, displayItem, indentBl, mapping, id => {
       const attachment = itemState.get(id);
       return attachment == null ? null : getVePropertiesForItem(store, attachment).displayItem;
-    });
+    }, tileBl);
   };
 }
 
@@ -125,6 +126,32 @@ export function hiddenAttachmentsWidthBl(count: number): number {
   return count == 0 ? 0 : 0.8 + String(count).length * 0.4;
 }
 
+// Table strips contain only real unnamed attachments. Measure by count so rows being
+// created (whose items are not in itemState yet) wrap exactly like live rows.
+export function tableStripLayout(item: Item, widthBl: number, tileBl: number, count: number, hiddenWidthBl: number) {
+  // Leave one block for the icon and two for the title before allocating whole tiles.
+  // On narrow columns let the two overflow controls share what remains.
+  const width = Math.max(0, widthBl);
+  const controlsBl = item.itemType == ItemType.Password ? 1.9 :
+    item.itemType == ItemType.Table || isPage(item) ? 1 :
+    isNote(item) && (asNoteItem(item).flags & NoteFlags.ShowCopyIcon) ? 0.9 : 0;
+  const markerSpace = tileBl * 0.7;
+  const desired = hiddenWidthBl + (count ? markerSpace : 0);
+  const budget = width - Math.min(width / 2, 1 + controlsBl);
+  const markerScale = desired > budget ? budget / desired : 1;
+  const hiddenBl = hiddenWidthBl * markerScale;
+  const markerBl = markerSpace * markerScale;
+  const anchorBl = width - hiddenBl;
+  const availableBl = Math.min(anchorBl, Math.max(markerBl, anchorBl - 3 - controlsBl));
+  const fits = count * tileBl <= availableBl + 1e-6;
+  const visible = fits ? count : Math.max(0, Math.floor((availableBl - markerBl) / tileBl + 1e-6));
+  const occupiedBl = visible * tileBl + (fits ? 0 : markerBl);
+  return {
+    anchorBl, visible, markerBl, paddingBl: hiddenBl + occupiedBl,
+    dropBl: calcSpatialAttachmentStripWidthPx(availableBl, tileBl, visible),
+  };
+}
+
 function wrappedRowHeightBl(
   container: TabularContainerItem,
   widthBl: number,
@@ -133,6 +160,7 @@ function wrappedRowHeightBl(
   indentBl: number,
   mapping: TableRow | null,
   attachmentDisplayItemAt: (id: string) => Item | null,
+  tileBl = 1,
 ): number {
   let heightBl = 1;
   const columns = tabularColumnLayouts(container, widthBl);
@@ -140,7 +168,9 @@ function wrappedRowHeightBl(
   if (isNote(displayItem)) {
     const firstColumnWidthBl = columns.length == 0 ? widthBl : columns[0].endBl - columns[0].startBl;
     const hasLinkMarking = isLink(item) && linkHasTriangle(asLinkItem(item));
-    heightBl = NoteFns.calcTableCellHeightBl(asNoteItem(displayItem), Math.max(0, firstColumnWidthBl - indentBl - (columns.length == 1 ? marker : 0)), false, hasLinkMarking);
+    const width = firstColumnWidthBl - indentBl;
+    const strip = tableStripLayout(displayItem, width, tileBl, mapping?.inline.length ?? 0, columns.length <= 1 ? marker : 0);
+    heightBl = NoteFns.calcTableCellHeightBl(asNoteItem(displayItem), Math.max(0, width - strip.paddingBl), false, hasLinkMarking, tileBl);
   }
   for (const cell of columns.slice(1)) {
     const placement = mapping?.cells[cell.index];
@@ -149,8 +179,9 @@ function wrappedRowHeightBl(
     if (attachmentDisplayItem == null || !isNote(attachmentDisplayItem)) { continue; }
     // The text stops short of the attachments of the cell's item, drawn along its top right.
     const cellWidthBl = Math.max(0, cell.endBl - cell.startBl - (cell.isLast ? marker : 0));
-    const textWidthBl = cellWidthBl - attachmentsStripWidthBl(asAttachmentsItem(attachmentDisplayItem).computed_attachments, cellWidthBl);
-    heightBl = Math.max(heightBl, NoteFns.calcTableCellHeightBl(asNoteItem(attachmentDisplayItem), textWidthBl, true, false));
+    const textWidthBl = cellWidthBl - tileBl * attachmentsStripWidthBl(
+      asAttachmentsItem(attachmentDisplayItem).computed_attachments, cellWidthBl / tileBl);
+    heightBl = Math.max(heightBl, NoteFns.calcTableCellHeightBl(asNoteItem(attachmentDisplayItem), textWidthBl, true, false, tileBl));
   }
   return Math.min(heightBl, TABLE_WRAPPED_ROW_MAX_HEIGHT_BL);
 }
@@ -167,8 +198,9 @@ export function walkTabularRows(
   containerPath: VisualElementPath,
   widthBl: number,
   onRow: (row: TabularVisibleRowInfo) => boolean | void,
+  tileBl = 1,
 ): TabularRowsExtent {
-  const rowHeightBl = createTabularRowHeightFn(store, container, widthBl);
+  const rowHeightBl = createTabularRowHeightFn(store, container, widthBl, tileBl);
   const iterIndices = [0];
   const iterContainers: Array<ContainerItem> = [container];
   let rowIdx = 0;
@@ -317,9 +349,10 @@ export function tabularInsertionLineOffsetBl(
   containerPath: VisualElementPath,
   widthBl: number,
   insertRow: number,
+  tileBl = 1,
 ): number {
   const rows: Array<TabularVisibleRowInfo> = [];
-  const extent = walkTabularRows(store, container, containerPath, widthBl, row => { rows.push(row); });
+  const extent = walkTabularRows(store, container, containerPath, widthBl, row => { rows.push(row); }, tileBl);
   const idx = Math.max(0, Math.min(Math.floor(insertRow), rows.length));
   const aboveBl = idx > 0 ? rows[idx - 1].offsetBl + rows[idx - 1].heightBl : 0;
   const belowBl = idx < rows.length ? rows[idx].offsetBl : extent.heightBl;
@@ -331,9 +364,10 @@ export function tabularVisibleRows(
   container: TabularContainerItem,
   containerPath: VisualElementPath,
   widthBl: number,
+  tileBl = 1,
 ): Array<TabularVisibleRowInfo> {
   const rows: Array<TabularVisibleRowInfo> = [];
-  walkTabularRows(store, container, containerPath, widthBl, row => { rows.push(row); });
+  walkTabularRows(store, container, containerPath, widthBl, row => { rows.push(row); }, tileBl);
   return rows;
 }
 
