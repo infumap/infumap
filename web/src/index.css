@@ -179,3 +179,18 @@ code {
 [data-list-marker]::before {
   content: attr(data-list-marker);
 }
+
+/* Keep the R inside the existing icon block so recipe names line up with other item titles. */
+.recipe-marker {
+  position: relative;
+}
+
+.recipe-marker::after {
+  content: "R";
+  position: absolute;
+  right: -0.25em;
+  bottom: -0.25em;
+  font: 800 0.6875em/1 ui-sans-serif, sans-serif;
+  -webkit-text-stroke: 0.18em white;
+  paint-order: stroke fill;
+}

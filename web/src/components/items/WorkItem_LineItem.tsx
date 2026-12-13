@@ -28,10 +28,7 @@ import { InfuLinkTriangle } from "../library/InfuLinkTriangle";
 import { linkHasTriangle } from "../../layout/link-triangle";
 
 
-/**
- * A work item in a list, a table or a table cell: the marker in the first block, then one line, the start of its
- * result (a list's entries run together) or, dimmed, what it would do. Opening its toolbar shows the rest.
- */
+/** A work item in a list or table shows its state marker in the first block, followed by one line of text. */
 export const WorkItem_LineItem: Component<VisualElementProps> = (props: VisualElementProps) => {
   const store = useStore();
 

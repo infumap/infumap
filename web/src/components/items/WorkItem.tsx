@@ -41,7 +41,7 @@ import { autoMovedIntoViewWarningStyle, desktopStackRootStyle, documentPageMoveO
 
 // REMINDER: it is not valid to access VesCache in the item components (will result in heisenbugs)
 
-/** A work item on a page: a marker for its state, then its result wrapped, or what it would do, dimmed. */
+/** A work item on a page shows its state marker and wrapped text. */
 export const WorkItem_Desktop: Component<VisualElementProps> = (props: VisualElementProps) => {
   const store = useStore();
 

@@ -182,11 +182,14 @@ export function recipeDisplayName(recipe: WorkMeasurable): string {
   return recipe.title.trim() || "[unnamed]";
 }
 
-/** A recipe shows its own name. A work item shows what it would do, dimmed, until its answer takes its place. */
+/** A recipe shows its name. A work item shows its instruction until its answer takes its place. */
 export function workItemText(work: WorkMeasurable): { text: string, dimmed: boolean } {
   if (work.workRecipe) { return { text: recipeDisplayName(work), dimmed: false }; }
   if (work.workRun?.status == "irrelevant") { return { text: "Not relevant", dimmed: true }; }
-  return { text: work.instruction?.trim() || work.title.trim() || recipeDescription(work) || "Work item", dimmed: true };
+  return {
+    text: work.instruction?.trim() || work.title.trim() || recipeDescription(work) || "Work item",
+    dimmed: work.workRun != null,
+  };
 }
 
 // A recipe on another page may not be loaded. The editor reads it from the server.
@@ -205,7 +208,7 @@ export function workRecipeUseLabel(work: WorkMeasurable): string {
 
 /** The marker's icon: what state the work item is in. */
 export function workItemMarkerClass(work: WorkMeasurable): string {
-  if (work.workRecipe) { return "fa fa-scroll text-neutral-600"; }
+  if (work.workRecipe) { return "fa fa-gear recipe-marker"; }
   if (work.workStale && work.workRun?.status == "done") { return "fa fa-gear text-amber-600"; }
   if (work.workStale && work.workRun?.status == "irrelevant") { return "fa fa-minus text-amber-600"; }
   switch (work.workRun?.status) {
@@ -214,7 +217,7 @@ export function workItemMarkerClass(work: WorkMeasurable): string {
     case "failed": return "fa fa-triangle-exclamation text-red-600";
     case "irrelevant": return "fa fa-minus text-neutral-400";
     case "done": return "fa fa-gear text-neutral-600";
-    default: return "fa fa-gear text-neutral-400";
+    default: return "fa fa-gear";
   }
 }
 
