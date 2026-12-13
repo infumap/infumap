@@ -861,24 +861,3 @@ export const newItemInContext = (store: StoreContextModel, type: string, hitInfo
     // noop.
   }
 }
-
-
-/**
- * A new recipe attached to `holderVe`'s item, a table or a page, with its dialog opened: by convention a recipe goes on
- * what it's applied to, where the column menu and the recipe's dialog find it. It reads the item each work item using
- * it is attached to, as most recipes for a table's rows or a page's items do; the dialog changes that.
- */
-export function newRecipeAttachedTo(store: StoreContextModel, holderVe: VisualElement): void {
-  const holder = holderVe.displayItem;
-  if (!parentChainAllowsNewChild(holder.id) || !itemCanEditChildren(holder)) { return; }
-  const recipe = WorkFns.create(
-    store.user.getUser().userId, holder.id, RelationshipToParent.Attachment, itemState.newOrderingAtEndOfAttachments(holder.id));
-  recipe.workRecipe = true;
-  recipe.workInputs = [{ attached: true }];
-  itemState.add(recipe);
-  server.addItem(recipe, null);
-  arrangeNow(store, "create-recipe");
-  store.history.setFocus(VeFns.addVeidToPath({ itemId: recipe.id, linkIdMaybe: null }, VeFns.veToPath(holderVe)));
-  arrangeNow(store, "create-recipe-focus");
-  setTimeout(() => openWorkItemEditor(store), 0);
-}

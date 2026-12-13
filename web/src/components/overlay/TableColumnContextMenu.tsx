@@ -20,7 +20,7 @@ import { changeTableColumns, ColumnChange } from "../../input/table_columns";
 import { TableFieldChoices } from "./TableFieldChoices";
 import { RenameTableField } from "./RenameTableField";
 import { fieldName } from "../../items/base/table-row";
-import { Component, createSignal, For, Show } from "solid-js";
+import { Component, createMemo, createSignal, For, Show } from "solid-js";
 import { useStore } from "../../store/StoreProvider";
 import { MOUSE_LEFT } from "../../input/mouse_down";
 import { Z_INDEX_GLOBAL_APP_OVERLAY } from "../../constants";
@@ -37,7 +37,6 @@ import { serverOrRemote } from "../../server";
 import { answerVeMaybe, offerDetach, replacementPathMaybe } from "../../input/answer_detach";
 import { answerHolderMaybe } from "../../items/work-item";
 import { applyRecipe, attachedRecipes, recipeName } from "../../items/work-actions";
-import { newRecipeAttachedTo } from "../../input/create";
 import { InfuIconButton } from "../library/InfuIconButton";
 import { DIALOG_INPUT_CLASS, DIALOG_NOTE_CLASS, dialogButtonClass, MENU_SEPARATOR_CLASS, MENU_SURFACE_CLASS, menuItemClass } from "../library/dialogStyle";
 
@@ -137,18 +136,13 @@ export const TableColumnContextMenu: Component = () => {
 
   // The table's attached recipes, where recipes for its columns are kept by convention. Applying one fills this
   // column's empty cells; the recipe's own dialog applies it elsewhere, or to one row.
-  const recipes = () => colNum() == 0 ? [] : attachedRecipes(tableItemShown());
+  const recipes = createMemo(() => colNum() == 0 ? [] : attachedRecipes(tableItemShown()));
   const applyHere = (recipeId: string, run: boolean) => entry(t => {
     store.overlay.tableColumnContextMenuInfo.set(null);
     const table = tableItemOf(t);
     const field = table.tableColumns[t.colNum]?.name;
     if (t.colNum > 0 && field) { void applyRecipe(store, recipeId, { containerId: table.id, field }, run); }
   })();
-  const newRecipe = entry(t => {
-    store.overlay.tableColumnContextMenuInfo.set(null);
-    const tableVe = VesCache.current.readNode(t.tablePath);
-    if (tableVe != null) { newRecipeAttachedTo(store, tableVe); }
-  });
 
   const columnSort = () => columnSortDirection(asContainerItem(tableItemShown()).orderChildrenBy, colNum());
   const setColumnSort = (descending: boolean) => entry(t => {
@@ -239,7 +233,7 @@ export const TableColumnContextMenu: Component = () => {
             <InfuIconButton icon="bi-text-center" highlighted={columnAlign() == "center"} clickHandler={() => setColumnAlign("center")} title="Align column center" />
             <InfuIconButton icon="bi-text-right" highlighted={columnAlign() == "right"} clickHandler={() => setColumnAlign("right")} title="Align column right" />
           </div>
-          <Show when={colNum() > 0}>
+          <Show when={recipes().length}>
             <div class={MENU_SEPARATOR_CLASS} />
             <For each={recipes()}>{recipe =>
               <div class={`flex h-[26px] items-center ${menuItemClass()}`}>
@@ -251,8 +245,6 @@ export const TableColumnContextMenu: Component = () => {
                   clickHandler={() => applyHere(recipe.id, true)} />
               </div>
             }</For>
-            <div class={`block ${menuItemClass()}`} title="A recipe attached to this table, for work items in its cells"
-                 onClick={newRecipe}>New recipe…</div>
           </Show>
           <Show when={colNum() > 0}>
             <div class={MENU_SEPARATOR_CLASS} />
