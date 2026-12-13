@@ -1898,8 +1898,8 @@ export function mouseMove_handleNoButtonDown(store: StoreContextModel, hasUser: 
       document.body.style.cursor = "move";
     } else if (hitInfo.hitboxType & HitboxFlags.ShiftLeft) {
       document.body.style.cursor = "zoom-in";
-    } else if ((hitInfo.overVes!.get().flags & VisualElementFlags.Attachment) &&
-      !(hitInfo.overVes!.get().flags & VisualElementFlags.InsideTable)) {
+    } else if ((overElementVe.flags & VisualElementFlags.Attachment) && overElementVe.col == null) {
+      // Field cells have a column number. Inline tiles use the ordinary attachment cursor.
       document.body.style.cursor = "pointer";
     } else if (hitInfo.hitboxType & HitboxFlags.Expand) {
       document.body.style.cursor = "pointer";
