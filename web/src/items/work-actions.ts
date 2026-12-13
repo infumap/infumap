@@ -1,7 +1,8 @@
 /* Copyright (C) The Infumap Authors. SPDX-License-Identifier: AGPL-3.0-or-later */
 
 import { RelationshipToParent } from "../layout/relationship-to-parent";
-import { requestContainerSyncSoon, server } from "../server";
+import { failReasonText } from "../components/toolbar/networkStatusSummary";
+import { networkFailureReason, requestContainerSyncSoon, requestItemReconciliation, server } from "../server";
 import { itemState } from "../store/ItemState";
 import { StoreContextModel } from "../store/StoreProvider";
 import { TransientMessageType } from "../store/StoreProvider_Overlay";
@@ -12,7 +13,7 @@ import { Item } from "./base/item";
 import { asAttachmentsItem, isAttachmentsItem } from "./base/attachments-item";
 import { fieldName } from "./base/table-row";
 import { ApplyRecipeTarget, WorkPlacementPreview, WorkPlacementResult } from "../server";
-import { asWorkItem, isWork, WorkItem, workItemIsPending } from "./work-item";
+import { asWorkItem, isWork, WorkItem, workItemIsPending, WorkRun } from "./work-item";
 import { ItemFns } from "./base/item-polymorphism";
 import { asContainerItem } from "./base/container-item";
 import { markChildrenLoadAsInitiatedOrComplete } from "../layout/load";
@@ -282,32 +283,56 @@ function moveOffDetachedAnswer(store: StoreContextModel, answerId: Uid, workId: 
   }
 }
 
-/**
- * Runs a work item, unless it's already queued or running. The server writes the new status, which container sync
- * brings back within seconds. It's shown at once here, so Run doesn't seem to do nothing meanwhile; sync then replaces
- * it with the server's.
- */
-export async function runWorkItem(store: StoreContextModel, work: WorkItem): Promise<void> {
-  if (workItemIsPending(work)) { return; }
-  work.workRun = { ...(work.workRun ?? {}), status: "queued", error: undefined };
+// The command queue sends Run and Stop in order, but both clicks can happen before the first reply.
+// If both fail, Stop must restore the state before Run.
+const pendingRunChanges = new WeakMap<WorkRun, { confirmed: WorkRun | null }>();
+
+async function changeWorkRun(store: StoreContextModel, work: WorkItem, action: "run" | "stop"): Promise<void> {
+  const previous = work.workRun;
+  const state = (previous && pendingRunChanges.get(previous)) ?? { confirmed: previous };
+  const optimistic: WorkRun = action == "run"
+    ? { ...previous, status: "queued", error: undefined }
+    : { ...previous, status: "failed", error: "Cancelled." };
+  pendingRunChanges.set(optimistic, state);
+  work.workRun = optimistic;
   store.touchToolbar();
-  requestArrange(store, "work-item-run");
+  requestArrange(store, `work-item-${action}`);
   try {
-    await server.runWorkItems({ ids: [work.id] });
+    const request = { ids: [work.id] };
+    const { count } = await (action == "run" ? server.runWorkItems(request) : server.cancelWorkItems(request));
+    if (count > 0) {
+      state.confirmed = optimistic;
+      requestContainerSyncSoon(store);
+      return;
+    }
+    showWorkItemMessage(store, action == "run" ? "No work was queued." : "No work was stopped.", TransientMessageType.Info);
   } catch (e) {
-    console.error("Could not run work item:", e);
+    console.error(`Could not ${action} work item:`, e);
+    const reason = networkFailureReason(e);
+    const message = `Could not ${action} the work item`;
+    const text = reason == "unknown"
+      ? `${message}. ${e instanceof Error ? e.message : ""}`.trim()
+      : `${message} because ${failReasonText(reason)}.`;
+    showWorkItemMessage(store, text, TransientMessageType.Error);
+  } finally {
+    pendingRunChanges.delete(optimistic);
+  }
+
+  // A later click or a sync may already have supplied a newer run or replaced the item.
+  if (work.workRun === optimistic && itemState.get(work.id) === work) {
+    work.workRun = state.confirmed;
+    store.touchToolbar();
+    requestArrange(store, `work-item-${action}-rejected`);
+    requestItemReconciliation(store, work.id);
   }
 }
 
-/** Stops a queued or running work item, shown at once as runWorkItem shows a run. */
+export async function runWorkItem(store: StoreContextModel, work: WorkItem): Promise<void> {
+  if (workItemIsPending(work)) { return; }
+  await changeWorkRun(store, work, "run");
+}
+
 export async function stopWorkItem(store: StoreContextModel, work: WorkItem): Promise<void> {
   if (!workItemIsPending(work)) { return; }
-  work.workRun = { ...work.workRun!, status: "failed", error: "Cancelled." };
-  store.touchToolbar();
-  requestArrange(store, "work-item-stop");
-  try {
-    await server.cancelWorkItems({ ids: [work.id] });
-  } catch (e) {
-    console.error("Could not stop work item:", e);
-  }
+  await changeWorkRun(store, work, "stop");
 }

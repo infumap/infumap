@@ -2041,6 +2041,12 @@ function clearContainerSyncRetryTimeout(): void {
   containerSyncRetryTimeoutId = null;
 }
 
+/** A rejected or skipped command may produce no container delta to correct an optimistic edit. */
+export function requestItemReconciliation(store: StoreContextModel, id: Uid): void {
+  itemsToReconcile.add(id);
+  requestContainerSyncSoon(store);
+}
+
 export function requestContainerSyncSoon(store?: StoreContextModel): void {
   const targetStore = store ?? activeContainerSyncStore;
   if (!targetStore) {
