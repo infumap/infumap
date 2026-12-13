@@ -857,6 +857,16 @@ pub(crate) async fn write_item_update(
   } else {
     db.item.update(item).await?;
   }
+  after_item_update(db, old_item, item, was_trashed, deltas_by_container)
+}
+
+pub(super) fn after_item_update(
+  db: &MutexGuard<'_, Db>,
+  old_item: &Item,
+  item: &Item,
+  was_trashed: bool,
+  deltas_by_container: &mut HashMap<Uid, ContainerSyncDelta>,
+) -> InfuResult<UpdateFollowUp> {
   let trashed = is_in_trash(db, item);
   let trash_transition_items = if was_trashed != trashed { search_subtree_items(db, item)? } else { Vec::new() };
 

@@ -458,7 +458,16 @@ function createCellItem(store: StoreContextModel, type: string, row: Attachments
   const placement = cellPlacement(row, destination);
   const item = createNewItem(store, type, row.id, placement.ordering, RelationshipToParent.Attachment);
   item.field = placement.field;
-  addNewItemForCreation(store, item);
+  if (type == ItemType.Note) {
+    // Tab and typing create an actual blank note before its text editor opens.
+    // Record that creation separately so undo can release the field again.
+    const token = store.editorHistory.begin([row.id, item.id], "Create field value");
+    itemState.add(item);
+    store.editorHistory.track(server.addItem(item, null));
+    store.editorHistory.commit(token);
+  } else {
+    addNewItemForCreation(store, item);
+  }
   return item;
 }
 

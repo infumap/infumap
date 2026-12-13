@@ -19,8 +19,7 @@
 import { GRID_SIZE, MOUSE_MOVE_AMBIGUOUS_PX, NATURAL_BLOCK_SIZE_PX } from "../constants";
 import { AttachmentsItem, asAttachmentsItem, isAttachmentsItem } from "../items/base/attachments-item";
 import { canChangeAttachments, isRowStrip, rowStripInsertionPosition } from "./attachments";
-import { cellPlacement } from "./table_cell";
-import { fieldKey } from "../items/base/table-row";
+import { cellPlacement, fieldOccupied } from "./table_cell";
 import { itemCanCopy, itemCanEdit, itemCanEditChildren, itemCanMove } from "../items/base/capabilities-item";
 import { closestCaretPositionToClientPx, setCaretPosition } from "../util/caret";
 import { ContainerItem, asContainerItem, isContainer } from "../items/base/container-item";
@@ -2480,16 +2479,12 @@ function prepareAttachmentDrop(store: StoreContextModel, item: Item, parent: Att
   const field = MouseActionState.getItemCopyMove()?.sourceField ??
     MouseActionState.getMoveRollback()?.find(entry => entry.id == item.id)?.field;
   if (field == null) { return true; }
-  const key = fieldKey(field);
-  for (const id of parent.computed_attachments) {
-    const sibling = itemState.get(id);
-    if (id != item.id && sibling?.field != null && fieldKey(sibling.field) == key) {
-      rollbackInvalidMove(store);
-      showMoveDropRejectedMessage(store, `An attachment already uses the field '${field}'.`);
-      MouseActionState.set(null);
-      arrangeNow(store, "mouse-up-duplicate-attachment-field");
-      return false;
-    }
+  if (fieldOccupied(parent.computed_attachments, field, item.id)) {
+    rollbackInvalidMove(store);
+    showMoveDropRejectedMessage(store, `An attachment already uses the field '${field}'.`);
+    MouseActionState.set(null);
+    arrangeNow(store, "mouse-up-duplicate-attachment-field");
+    return false;
   }
   item.field = field;
   return true;

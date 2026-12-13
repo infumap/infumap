@@ -985,6 +985,37 @@ impl ItemDb {
     self.record_loaded_container_versions_for_item_update(&old_item, item)
   }
 
+  /// A field rename never changes an indexed relationship, link or work definition.
+  /// Reject any other edit here because this path deliberately leaves those indexes intact.
+  pub(crate) async fn rename_fields(&mut self, owner: &Uid, changes: &[(Item, Item)]) -> InfuResult<()> {
+    self.validate_field_writes(changes.iter().map(|(_, item)| item))?;
+    for (_, item) in changes {
+      let old = self.get(&item.id)?;
+      if &old.owner_id != owner
+        || &item.owner_id != owner
+        || Item::create_json_update(old, item)?
+          .keys()
+          .any(|key| !matches!(key.as_str(), "__recordType" | "id" | "field" | "tableColumns" | "lastModifiedDate"))
+      {
+        return Err("Unexpected change during field rename.".into());
+      }
+      if item.relationship_to_parent == RelationshipToParent::Attachment {
+        self.maybe_container_id_for_attachment_parent(item.parent_id.as_ref().ok_or("Missing holder.")?)?;
+      }
+    }
+    self
+      .store_by_user_id
+      .get_mut(owner)
+      .ok_or("Missing item store.")?
+      .update_atomically(changes.iter().map(|(_, item)| item.clone()).collect())
+      .await?;
+    self.dirty_user_ids.insert(owner.clone());
+    for (old, item) in changes {
+      self.record_loaded_container_versions_for_item_update(old, item)?;
+    }
+    Ok(())
+  }
+
   /// Checks the parent and relationship an update moves an item to. Root pages never move, so a parentless
   /// result is always rejected.
   fn validate_new_parent(&self, item: &Item) -> InfuResult<()> {

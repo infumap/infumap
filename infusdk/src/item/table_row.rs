@@ -105,6 +105,29 @@ pub fn validate_columns(columns: &[TableColumn]) -> InfuResult<()> {
   validate_column_names(columns.iter().map(|c| c.name.as_str()))
 }
 
+/// Match generatedColumnNames in the browser. A generated suffix must never take
+/// the name of a later, explicit heading.
+pub fn generated_column_names(mut headings: Vec<String>) -> Vec<String> {
+  let mut reserved: HashSet<_> = headings.iter().skip(1).map(|name| name.trim().to_ascii_lowercase()).collect();
+  let mut seen = HashSet::new();
+  for (index, heading) in headings.iter_mut().enumerate().skip(1) {
+    let text = heading.trim();
+    if !text.is_empty() && seen.insert(text.to_ascii_lowercase()) {
+      *heading = text.to_owned();
+      continue;
+    }
+    let base = if text.is_empty() { format!("col {index}") } else { text.to_owned() };
+    let mut next = base.clone();
+    let mut suffix = 2;
+    while !reserved.insert(next.to_ascii_lowercase()) {
+      next = format!("{base} ({suffix})");
+      suffix += 1;
+    }
+    *heading = next;
+  }
+  headings
+}
+
 /// Include the first column in the input so it is consistently exempt from field uniqueness.
 pub fn validate_column_names<'a>(headings: impl Iterator<Item = &'a str>) -> InfuResult<()> {
   let mut names = HashSet::new();

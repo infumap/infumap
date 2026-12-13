@@ -20,6 +20,7 @@ import { createSignal, type Accessor } from "solid-js";
 import { itemCanEdit } from "../items/base/capabilities-item";
 import { type Item, ItemType } from "../items/base/item";
 import { ItemFns } from "../items/base/item-polymorphism";
+import { rowFieldCounts, changeFieldPreview } from "./table_cell";
 import { fieldName } from "../items/base/table-row";
 import { asTabularItem, columnNameProblem } from "../items/base/tabular-item";
 import { asTitledItem } from "../items/base/titled-item";
@@ -487,6 +488,8 @@ export function makeTextEditStore(getStore: () => StoreContextModel): TextEditSt
     const name = fieldName(session.lastText);
     if (!columns[index] || columns[index].name == name) { return; }
     const problem = columnNameProblem(columns, name, index);
+    const cancelled = !problem && !window.confirm("Change “" + columns[index].name + "” to “" + name + "” in this view?\n\n" +
+      changeFieldPreview(rowFieldCounts(getStore(), asTabularItem(item), session.info.itemPath), columns[index].name, name));
     if (problem) {
       const overlay = getStore().overlay;
       const message = { text: problem, type: TransientMessageType.Error };
@@ -494,6 +497,8 @@ export function makeTextEditStore(getStore: () => StoreContextModel): TextEditSt
       setTimeout(() => {
         if (overlay.toolbarTransientMessage.get() === message) { overlay.toolbarTransientMessage.set(null); }
       }, 4500);
+    }
+    if (problem || cancelled) {
       session.lastText = columns[index].name;
       const element = document.getElementById(textEditElementId(session.info));
       if (element instanceof HTMLElement) { resyncPlainEditorDom(element, session.lastText); }

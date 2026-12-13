@@ -1,14 +1,14 @@
 /* Copyright (C) The Infumap Authors. SPDX-License-Identifier: AGPL-3.0-or-later */
 
-import { Component, createSignal } from "solid-js";
+import { Component } from "solid-js";
 import { useStore } from "../../store/StoreProvider";
 import { asPageItem } from "../../items/page-item";
 import { getToolbarFocusItem } from "./toolbarFocus";
 import {
-  ToolbarDialogPageShapeSection, ToolbarDialogStepper, closeToolbarDialog, toolbarDialogContentRef,
+  ToolbarDialogPageShapeSection, closeToolbarDialog, toolbarDialogContentRef,
 } from "./toolbarDialog";
 import { DialogHeader } from "../library/dialogStyle";
-import { MAX_TABLE_COLUMNS, MIN_TABLE_COLUMNS, applyVisibleTableColumns } from "./Toolbar_TableColumnsPopup";
+import { TableColumnStepper } from "./Toolbar_TableColumnsPopup";
 
 
 /**
@@ -19,20 +19,15 @@ export const Toolbar_PageTableLayoutPopup: Component = () => {
   const store = useStore();
 
   const pageItem = () => asPageItem(getToolbarFocusItem(store));
-  const [columns, setColumns] = createSignal(pageItem().numberOfVisibleColumns);
-
-  const applyColumns = (requested: number) => { setColumns(applyVisibleTableColumns(store, pageItem(), requested)); };
-
   const close = () => closeToolbarDialog(store);
 
   return (
     <div ref={el => toolbarDialogContentRef(el)} class="flex flex-col" onKeyDown={ev => { if (ev.key == "Escape") { ev.stopPropagation(); close(); } }}>
       <DialogHeader title="Table layout"
-        description="Each item is a row: its title, then its attachments. Drag a column's edge on the table to resize it." />
+        description="Each row shows the item and its unnamed attachments, followed by the fields you choose." />
 
       <div class="px-3 py-3">
-        <ToolbarDialogStepper label="Columns" value={columns} apply={applyColumns} min={MIN_TABLE_COLUMNS} max={MAX_TABLE_COLUMNS}
-          decreaseLabel="Fewer columns" increaseLabel="More columns" />
+        <TableColumnStepper item={pageItem} />
       </div>
 
       <ToolbarDialogPageShapeSection page={pageItem} />

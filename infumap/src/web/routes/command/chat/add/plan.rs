@@ -817,14 +817,6 @@ impl<'a> Planner<'a, '_> {
         format!("{link} is a composite, and a composite can't hold a composite. Add the items themselves."),
       );
     }
-    if holder != Holder::TableRows {
-      for (index, _) in spec.attachments.iter().enumerate().filter(|(_, attachment)| attachment.is_none()) {
-        self.invalid(
-          &format!("{}.attachments[{index}]", spec.path),
-          format!("null leaves a table cell empty, and {link} isn't a table, so this item isn't a row."),
-        );
-      }
-    }
   }
 
   fn attach_to(
@@ -886,8 +878,8 @@ impl<'a> Planner<'a, '_> {
       return;
     }
     let mut slots = self.slots.remove(&item.id).unwrap_or_else(|| self.existing_slots(item));
-    // A row's slots are its columns, so a failed item leaves its column empty. Elsewhere attachments leave no gaps,
-    // so the items after it take its place.
+    // Resolve each supplied cell against its original column, even if an earlier
+    // download failed. Outside a table the index is an insertion position.
     let mut skipped = 0;
     for (offset, spec) in addition.items.iter().enumerate() {
       if self.skip_failed(spec) {
@@ -1050,7 +1042,7 @@ impl<'a> Planner<'a, '_> {
     slots[slot].ordering.clone()
   }
 
-  /// Describe the actual placements after failed downloads and gaps have been resolved.
+  /// Describe the actual placements after skipping failed downloads.
   /// A named attachment can be outside the columns even on a row with only one value.
   fn describe_rows(&mut self) {
     let items = self.items.iter().map(|item| (&item.id, item)).collect::<HashMap<_, _>>();

@@ -125,7 +125,6 @@ pub(in crate::web::routes::command) trait Build {
     if self.skip(spec) {
       return;
     }
-    let row = at.holder == Holder::TableRows;
     let position = match at.holder {
       Holder::Spatial => Vector { x: gr(spec.x.unwrap_or(0.0)), y: gr(spec.y.unwrap_or(0.0)) },
       _ => Vector { x: 0, y: 0 },
@@ -293,41 +292,22 @@ pub(in crate::web::routes::command) trait Build {
       _ => {}
     }
     let mut ordering: Option<Vec<u8>> = None;
-    for (index, attachment) in spec.attachments.iter().enumerate() {
+    // Fields travel with their items. A failed download cannot displace another value.
+    for attachment in spec.attachments.iter().flatten() {
       let next = new_ordering_within(ordering.as_ref(), None);
       ordering = Some(next.clone());
-      match attachment {
-        // A failed cell of a row is left empty, so the cells after it stay in their columns. With none after it,
-        // there is nothing to keep in place, and an empty cell at the end would only show as a hatched box.
-        Some(attachment) if row && self.skip(attachment) => {
-          // Named values never consume a positional slot, even when a download fails.
-          let later_positional = spec.attachments[index + 1..]
-            .iter()
-            .any(|later| later.as_ref().is_none_or(|value| value.field.is_none() && value.failed_download().is_none()));
-          if attachment.field.is_none() && later_positional {
-            let mut placeholder = Item::new_placeholder(&id, next);
-            placeholder.owner_id = self.owner_id();
-            self.push_item(placeholder);
-          }
-        }
-        Some(attachment) => self.build(
-          attachment,
-          At {
-            parent_id: id.clone(),
-            relationship: RelationshipToParent::Attachment,
-            ordering: next,
-            holder: Holder::Attachment,
-            composite_width_gr: None,
-            pinned_to: None,
-            pins: false,
-          },
-        ),
-        None => {
-          let mut placeholder = Item::new_placeholder(&id, next);
-          placeholder.owner_id = self.owner_id();
-          self.push_item(placeholder);
-        }
-      }
+      self.build(
+        attachment,
+        At {
+          parent_id: id.clone(),
+          relationship: RelationshipToParent::Attachment,
+          ordering: next,
+          holder: Holder::Attachment,
+          composite_width_gr: None,
+          pinned_to: None,
+          pins: false,
+        },
+      );
     }
   }
 

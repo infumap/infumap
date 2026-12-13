@@ -17,7 +17,7 @@
 */
 
 import { createSignal } from "solid-js";
-import { fieldKey } from "../items/base/table-row";
+import { fieldOccupied } from "./table_cell";
 import { RelationshipToParent } from "../layout/relationship-to-parent";
 import { ItemFns } from "../items/base/item-polymorphism";
 import { ItemType, type Item } from "../items/base/item";
@@ -34,7 +34,7 @@ import { EditElementType, editPathInfoToDomId, getEditPathInfoForNode, getTextOf
 // History is deliberately bounded and page-local. Assets and arbitrary item
 // deletion are not history operations; only items with nothing but their fields
 // to them may be recreated: notes, composites, and the dividers and tables (with
-// their cell placeholders) a paste adds.
+// their field values) a paste adds.
 const MAX_ENTRIES = 100;
 const MAX_BYTES = 8 * 1024 * 1024;
 const GROUP_DELAY_MS = 900;
@@ -52,7 +52,7 @@ type Entry = { changes: Change[], before: EditorSelection, after: EditorSelectio
 const clone = <T>(value: T): T => JSON.parse(JSON.stringify(value));
 const equal = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b);
 const dataKeys = (data: Data) => Object.keys(data).filter(key => key !== "lastModifiedDate");
-const RECREATABLE_ITEM_TYPES: string[] = [ItemType.Note, ItemType.Composite, ItemType.Divider, ItemType.Table, ItemType.Placeholder];
+const RECREATABLE_ITEM_TYPES: string[] = [ItemType.Note, ItemType.Composite, ItemType.Divider, ItemType.Table];
 
 function snapshot(id: string): Snapshot | null {
   const item = itemState.get(id);
@@ -232,7 +232,7 @@ export function makeEditorHistory(getStore: () => StoreContextModel) {
       }
       if (target?.data.field && (!expected || c.fields.includes("parentId") || c.fields.includes("field"))) {
         const siblings = snapshot(target.data.parentId)?.attachments ?? [];
-        if (siblings.some(id => id != c.id && fieldKey(itemState.get(id)?.field ?? "") == fieldKey(target.data.field))) {
+        if (fieldOccupied(siblings, target.data.field, c.id)) {
           return false;
         }
       }

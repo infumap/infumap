@@ -17,6 +17,7 @@
 */
 
 import { asTabularItem } from "../items/base/tabular-item";
+import { cellPlacement } from "./table_cell";
 import { canChangeAttachments } from "./attachments";
 import { CursorEventState } from "./state";
 import { HitInfoFns } from "./hit";
@@ -53,8 +54,7 @@ export const MAX_LINE_COUNT = 1000;
 /**
  * Split pasted plain text into the titles of the notes to create, one per line.
  *
- * Lines are trimmed and blank lines dropped. Tabs become a single space: a row's other columns are its attachments,
- * not cells of the line, so tab separated text is kept as one title rather than split into columns.
+ * For a single column, trim lines and drop blank ones. Spreadsheet rows are parsed separately.
  *
  * List markers ("- ", "* ", "• ", or "1. ", "1) ") are removed only when there are at least two lines and every one of
  * them has the same kind of marker. A lone "1. Introduction", or a list of urls with one line that happens to start
@@ -63,7 +63,7 @@ export const MAX_LINE_COUNT = 1000;
 export function parsePastedLines(text: string): Array<string> {
   const lines = normalizeLineBreaks(text)
     .split("\n")
-    .map(line => line.replace(/\s*\t\s*/g, " ").trim())
+    .map(line => line.trim())
     .filter(line => line.length > 0);
   if (lines.length < 2) { return lines; }
   for (const marker of [BULLET_MARKER, NUMBERED_MARKER]) {
@@ -72,6 +72,36 @@ export function parsePastedLines(text: string): Array<string> {
     }
   }
   return lines;
+}
+
+/** Keep the original column index even for a missing cell. Spreadsheets quote
+ * text containing tabs, newlines and double quotes. Reject an incomplete row
+ * instead of quietly turning part of a quoted value into another field. */
+export function spreadsheetRows(text: string): string[][] | null {
+  const rows: string[][] = [];
+  const input = normalizeLineBreaks(text);
+  let row: string[] = [];
+  let cell = "";
+  let quoted = false;
+  let closed = false;
+  for (let i = 0; i < input.length; ++i) {
+    const ch = input[i];
+    if (quoted) {
+      if (ch != '"') { cell += ch; }
+      else if (input[i + 1] == '"') { cell += '"'; ++i; }
+      else { quoted = false; closed = true; }
+    } else if (ch == "\t" || ch == "\n") {
+      row.push(cell);
+      cell = "";
+      closed = false;
+      if (ch == "\n") { rows.push(row); row = []; }
+    } else if (closed) { return null; }
+    else if (ch == '"' && !cell) { quoted = true; }
+    else { cell += ch; }
+  }
+  if (quoted) { return null; }
+  if (row.length || cell || closed) { rows.push([...row, cell]); }
+  return rows;
 }
 
 /** Where pasted lines go. */
@@ -121,9 +151,9 @@ export function pasteLinesTargetMaybe(store: StoreContextModel): PasteLinesTarge
   return target;
 }
 
-/** One line aimed at a bound cell in the focused table is a field value. Leave
+/** One line aimed at a field cell in the focused table is a field value. Leave
  * multi-line and first-column pastes on the existing row insertion path. */
-export function pasteBoundCell(store: StoreContextModel, target: PasteLinesTarget, line: string): boolean {
+export function pasteFieldCell(store: StoreContextModel, target: PasteLinesTarget, line: string): boolean {
   const table = target.tableVe;
   const point = CursorEventState.getLatestDesktopPx(store);
   if (!TableFns.isInsideViewport(store, table, point)) { return false; }
@@ -145,9 +175,9 @@ export function pasteBoundCell(store: StoreContextModel, target: PasteLinesTarge
     return true;
   }
   store.textEdit.flushActive();
-  const note = NoteFns.create(holder.ownerId, holder.id, RelationshipToParent.Attachment, line,
-    itemState.newOrderingAtEndOfAttachments(holder.id));
-  note.field = cell.name;
+  const placement = cellPlacement(holder, cell);
+  const note = NoteFns.create(holder.ownerId, holder.id, RelationshipToParent.Attachment, line, placement.ordering);
+  note.field = placement.field;
   NoteFns.ensureTitleUrl(note);
   const token = store.editorHistory.begin([holder.id, note.id], "Paste field");
   itemState.add(note);
@@ -160,19 +190,26 @@ export function pasteBoundCell(store: StoreContextModel, target: PasteLinesTarge
 }
 
 /**
- * Add a note for each line to target, in order, as one undo step, and focus the last of them. Above CONFIRM_LINE_COUNT
- * lines this asks first, and above MAX_LINE_COUNT it refuses. Returns whether the notes were added.
+ * Add each row and its supplied fields in one undo step. Validate the whole
+ * rectangle before adding the first row, including values in hidden columns.
  *
  * In a container sorted by title, the notes are added at the end of its orderings and the sort places them. Inserting
  * them after a row there would mean finding a gap between orderings that are not in the order of its children.
  */
-export function pasteLinesIntoContainer(store: StoreContextModel, target: PasteLinesTarget, lines: Array<string>): boolean {
-  if (lines.length == 0) { return false; }
-  if (lines.length > MAX_LINE_COUNT) {
-    showPasteMessage(store, `Can't paste ${lines.length} lines: the limit is ${MAX_LINE_COUNT}.`);
+export function pasteTableRows(store: StoreContextModel, target: PasteLinesTarget, rows: string[][]): boolean {
+  if (!rows.length) { return false; }
+  const columns = asTabularItem(target.tableVe.displayItem).tableColumns;
+  const extra = rows.findIndex(row => row.slice(columns.length).some(value => value !== ""));
+  if (extra >= 0) {
+    showPasteMessage(store, 'Row ' + (extra + 1) + ' has values beyond the ' + columns.length + ' configured columns. Add fields first.');
     return false;
   }
-  if (lines.length > CONFIRM_LINE_COUNT && !window.confirm(`Add ${lines.length} rows?`)) { return false; }
+  const count = rows.reduce((sum, row) => sum + 1 + row.slice(1).filter(Boolean).length, 0);
+  if (count > MAX_LINE_COUNT) {
+    showPasteMessage(store, "This paste would create " + count + " items. The limit is " + MAX_LINE_COUNT + ".");
+    return false;
+  }
+  if (count > CONFIRM_LINE_COUNT && !window.confirm("Add " + rows.length + " rows (" + count + " items)?")) { return false; }
 
   const parentId = target.parentContainer.id;
   const tablePath = VeFns.veToPath(target.tableVe);
@@ -180,18 +217,28 @@ export function pasteLinesIntoContainer(store: StoreContextModel, target: PasteL
   const ownerId = store.user.getUser().userId;
 
   store.textEdit.flushActive();
-  const token = store.editorHistory.begin([parentId], lines.length == 1 ? "Paste line" : `Paste ${lines.length} lines`);
+  const token = store.editorHistory.begin([parentId], rows.length == 1 ? "Paste row" : `Paste ${rows.length} rows`);
   let afterId = inOrderingOrder ? target.afterItemId : null;
   let lastNote: NoteItem | null = null;
-  for (const line of lines) {
+  for (const row of rows) {
     const ordering = afterId == null
       ? itemState.newOrderingAtEndOfChildren(parentId)
       : itemState.newOrderingDirectlyAfterChild(parentId, afterId);
-    const note = NoteFns.create(ownerId, parentId, RelationshipToParent.Child, line, ordering);
+    const note = NoteFns.create(ownerId, parentId, RelationshipToParent.Child, row[0], ordering);
     NoteFns.ensureTitleUrl(note);
     store.editorHistory.include(token, note.id);
     itemState.add(note);
     store.editorHistory.track(server.addItem(note, null));
+    for (let column = 1; column < row.length; ++column) {
+      if (row[column] === "") { continue; }
+      const placement = cellPlacement(note, { kind: "field", name: columns[column].name });
+      const value = NoteFns.create(ownerId, note.id, RelationshipToParent.Attachment, row[column], placement.ordering);
+      value.field = placement.field;
+      NoteFns.ensureTitleUrl(value);
+      store.editorHistory.include(token, value.id);
+      itemState.add(value);
+      store.editorHistory.track(server.addItem(value, null));
+    }
     if (inOrderingOrder) { afterId = note.id; }
     lastNote = note;
   }

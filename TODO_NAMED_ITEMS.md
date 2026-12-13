@@ -215,6 +215,13 @@ whole tiles. Dropping onto it clears the field after previewing the change.
 
 ### 8. Simplify editing and every table creator
 
+Implemented 2026-12-13. Change field previews the effect on loaded rows and edits
+only the view. Rename field checks direct rows on the server, with an opt-in for
+same-owner links. It rechecks the preview before atomically replacing the account's
+item log with a copy containing the rename. Other views and recipe definitions stay
+unchanged. Spreadsheet paste uses configured columns, including hidden ones, leaves
+empty cells unoccupied and rejects extra values before adding any rows.
+
 - Replace **Bind**, **Unbind** and **Edit caption** after column 0 in the
   [column menu](web/src/components/overlay/TableColumnContextMenu.tsx) with **Add field**
   and **Change field**. Offer existing names from the rows and allow typing a new one.

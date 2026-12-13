@@ -19,6 +19,7 @@ import { GET_ITEMS_MODE__ITEM_AND_ATTACHMENTS_ONLY, remote, server } from "../se
 import { itemState } from "../store/ItemState";
 import { StoreContextModel } from "../store/StoreProvider";
 import { AttachmentsPopupInfo } from "../store/StoreProvider_Overlay";
+import { fieldOccupied } from "./table_cell";
 import { commitActiveTextEdit } from "./edit";
 import { commitActiveToolbarTitleEdit } from "./toolbar_title";
 
@@ -118,8 +119,7 @@ export function attachmentTables(holder: AttachmentsItem, view?: AttachmentsPopu
 
 export function fieldConflict(holder: AttachmentsItem, field: string | null, except: string): string | null {
   if (!field) { return null; }
-  const key = fieldKey(fieldName(field));
-  const duplicate = holder.computed_attachments.some(id => id != except && fieldKey(fieldName(itemState.get(id)?.field ?? null)) == key);
+  const duplicate = fieldOccupied(holder.computed_attachments, field, except);
   return duplicate ? `“${field}” is already in use. Choose a different name or clear it to leave this attachment unnamed.` : null;
 }
 

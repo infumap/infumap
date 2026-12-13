@@ -85,6 +85,7 @@ use std::collections::{HashMap, HashSet};
 mod backlinks;
 mod chat;
 mod collections;
+mod field_rename;
 mod item_markdown;
 mod item_ops;
 mod link_targets;
@@ -280,6 +281,7 @@ pub async fn serve_command_route(
     "ensure-query-entry" => {
       chat::handle_ensure_query_entry(db, object_store.clone(), &request.json_data, &session_maybe).await
     }
+    "rename-table-field" => field_rename::handle(db, &request.json_data, &session_maybe).await,
     "get-backlinks" => backlinks::handle_get_backlinks(db, &request.json_data, &session_maybe).await,
     "link-target-candidates" => {
       link_targets::handle_link_target_candidates(db, &request.json_data, &session_maybe).await

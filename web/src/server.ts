@@ -248,6 +248,20 @@ export interface Backlink {
   path: Array<SearchPathElement>,
 }
 
+export interface FieldRenamePreview {
+  directRows: number;
+  linkedRows: number;
+  excludedLinks: number;
+  linkedTargets: string[];
+  conflicts: string[];
+  otherViews: string[];
+  references: string[];
+  existing: number;
+  values: Uid[];
+  token: string;
+  applied: boolean;
+}
+
 export interface GetBacklinksResponse {
   /** Sorted by path. Excludes links in the trash. */
   backlinks: Array<Backlink>,
@@ -690,6 +704,7 @@ const COMMAND_LOAD_CHAT = "load-chat";
 const COMMAND_LOAD_CHAT_ATTACHMENT = "load-chat-attachment";
 const COMMAND_PREPARE_CHAT_ITEM_ATTACHMENT = "prepare-chat-item-attachment";
 const COMMAND_ENSURE_QUERY_ENTRY = "ensure-query-entry";
+const COMMAND_RENAME_TABLE_FIELD = "rename-table-field";
 const COMMAND_GET_BACKLINKS = "get-backlinks";
 const COMMAND_WORK_ITEM_INFO = "work-item-info";
 const COMMAND_CHECK_WORK_ITEM_ARCHETYPE = "check-work-item-archetype";
@@ -763,6 +778,9 @@ function getCommandDescription(command: string, payload: any): { description: st
       break;
     case COMMAND_QUERY_PROFILES:
       description = payload.operation == "list" ? "Loading query profiles" : "Saving query profiles";
+      break;
+    case COMMAND_RENAME_TABLE_FIELD:
+      description = payload.confirm ? "Renaming field" : "Checking field rename";
       break;
     case COMMAND_GET_BACKLINKS:
       description = "Loading links";
@@ -1662,6 +1680,10 @@ export const server = {
   ): Promise<{ itemId: Uid, title: string, mimeType: string, text: string } | { error: string }> => {
     return constructCommandPromise(null, COMMAND_PREPARE_CHAT_ITEM_ATTACHMENT, { itemId, expectedUserId }, null);
   },
+
+  renameTableField: async (request: {
+    tableId: Uid, column: number, from: string, to: string, includeLinks: boolean, confirm?: string,
+  }): Promise<FieldRenamePreview> => constructCommandPromise(null, COMMAND_RENAME_TABLE_FIELD, request, null),
 
   /** The user's links and notes that refer to an item they own. Local items only: backlinks are not tracked across servers. */
   getBacklinks: async (itemId: Uid): Promise<GetBacklinksResponse> => {

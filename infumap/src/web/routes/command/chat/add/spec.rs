@@ -201,7 +201,7 @@ pub struct Spec {
   /// On a calendar page. `end_date` is inclusive and not before `date`.
   pub date: Option<Date>,
   pub end_date: Option<Date>,
-  /// In attachment order. None leaves a gap among unnamed values in a table row.
+  /// In attachment order. Missing fields contribute no item.
   pub attachments: Vec<Option<Spec>>,
   /// The item toolbar's options, as `fields::SETTINGS` has them.
   pub settings: Vec<(&'static Setting, SettingValue)>,
@@ -663,7 +663,7 @@ impl Reader {
     for (index, value) in values.iter().enumerate() {
       let path = format!("{path}[{index}]");
       if value.is_null() {
-        self.problem(&path, "null isn't an item. Only a table row's \"attachments\" can hold null, for an empty cell.");
+        self.problem(&path, "Omit missing items instead of giving null.");
         continue;
       }
       specs.extend(self.spec(value, &path, parent, depth));
@@ -754,7 +754,7 @@ impl Reader {
         );
         Vec::new()
       }
-      Some(Value::Array(values)) => self.attachments(values, &fields.path("attachments"), parent, depth),
+      Some(Value::Array(values)) => self.attachments(values, &fields.path("attachments"), depth),
       Some(value) => {
         self.problem(&fields.path("attachments"), format!("\"attachments\" must be a list, not {}.", describe(value)));
         Vec::new()
@@ -796,18 +796,13 @@ impl Reader {
     }
   }
 
-  /// A null leaves a positional gap among the unnamed attachments of a table row. Rows added to an existing
-  /// container may be in a table too; that is checked once the container is known.
-  fn attachments(&mut self, values: &[Value], path: &str, parent: Parent, depth: usize) -> Vec<Option<Spec>> {
+  fn attachments(&mut self, values: &[Value], path: &str, depth: usize) -> Vec<Option<Spec>> {
     let mut attachments = Vec::new();
     let mut names = std::collections::HashSet::new();
     for (index, value) in values.iter().enumerate() {
       let path = format!("{path}[{index}]");
       if value.is_null() {
-        if !matches!(parent, Parent::TableRows | Parent::Destination) {
-          self.problem(&path, "null leaves a table cell empty, so only a table row's attachments can hold it.");
-        }
-        attachments.push(None);
+        self.problem(&path, "Omit missing attachments. Give a table value its column name in \"field\".");
       } else if let Some(spec) = self.spec(value, &path, Parent::Attachment, depth + 1) {
         if let Some(name) = &spec.field
           && !names.insert(name.to_ascii_lowercase())

@@ -387,7 +387,7 @@ fn paragraph_note(path: String, text: String) -> Spec {
   spec(path, SpecKind::Note(NoteSpec { text, style: NoteStyle::Paragraph, indent: 0, url: None }))
 }
 
-/// How many items a spec is, empty cells included, and how deeply it nests.
+/// Count only the items that will be created and measure their nesting depth.
 fn size(spec: &Spec) -> (usize, usize) {
   let children = match &spec.kind {
     SpecKind::Composite { items, .. } => items.iter().collect::<Vec<_>>(),
@@ -402,7 +402,6 @@ fn size(spec: &Spec) -> (usize, usize) {
     count += child_count;
     depth = depth.max(child_depth);
   }
-  count += spec.attachments.iter().filter(|attachment| attachment.is_none()).count();
   (count, depth + 1)
 }
 
@@ -537,7 +536,7 @@ fn read_columns(fields: &mut Fields, reader: &mut AnswerReader) -> Option<Vec<St
       }
     }
   }
-  complete.then_some(names)
+  complete.then(|| infusdk::item::table_row::generated_column_names(names))
 }
 
 /// A row as an object with a field per column, as the work item names them, read into its cells in column order.

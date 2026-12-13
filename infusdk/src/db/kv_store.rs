@@ -195,6 +195,59 @@ where
     Ok(())
   }
 
+  /// Commit multiple ordinary update records without exposing a prefix of the batch.
+  /// The caller holds the store exclusively. A failed or interrupted copy leaves the
+  /// original log authoritative, and replay needs no new record type.
+  pub async fn update_atomically(&mut self, updates: Vec<T>) -> InfuResult<()> {
+    let mut records = Vec::new();
+    let mut ids = std::collections::HashSet::new();
+    for item in &updates {
+      let id = item.get_id();
+      if !ids.insert(id) {
+        return Err(format!("Duplicate update for {id}.").into());
+      }
+      let old = self.map.get(id).ok_or_else(|| format!("Missing entry {id}."))?;
+      serde_json::to_writer(&mut records, &T::create_json_update(old, item)?)?;
+      records.push(b'\n');
+    }
+
+    let path = std::path::Path::new(&self.log_path);
+    let temp = path.with_file_name(format!(".{}.pending", crate::util::uid::new_uid()));
+    let mut source = File::open(path).await?;
+    let mut options = OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    options.mode(0o600);
+    let mut staged = options.open(&temp).await?;
+    let result: InfuResult<()> = async {
+      tokio::io::copy(&mut source, &mut staged).await?;
+      staged.write_all(&records).await?;
+      staged.flush().await?;
+      staged.set_permissions(source.metadata().await?.permissions()).await?;
+      staged.sync_all().await?;
+      drop(staged);
+      drop(source);
+      // No cancellation point between installing the file and publishing the new map.
+      std::fs::rename(&temp, path)?;
+      Ok(())
+    }
+    .await;
+    if let Err(error) = result {
+      let _ = tokio::fs::remove_file(&temp).await;
+      return Err(error);
+    }
+    for item in updates {
+      self.map.insert(item.get_id().clone(), item);
+    }
+    #[cfg(unix)]
+    if let Some(dir) = path.parent() {
+      if let Err(error) = std::fs::File::open(dir).and_then(|f| f.sync_all()) {
+        log::warn!("Committed log update but could not sync directory: {error}");
+      }
+    }
+    Ok(())
+  }
+
   /// Persist a complete value for an existing ID in one log record. This permits
   /// changing fields that incremental updates deliberately cannot change.
   pub async fn replace(&mut self, replacement: T) -> InfuResult<()> {
