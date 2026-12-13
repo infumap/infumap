@@ -190,6 +190,11 @@ to make a recipe that reads Evidence on the same item and writes a one-sentence 
 Toyota first. Once you have checked that answer, apply the recipe to the direct children of Companies.
 The work dialog also lets you select a single item or all children and enter the output field.
 
+You can ask the chat which fields appear on the companies and how many rows use each one, even
+when a field has no visible column. The counts include readable linked rows. You can also ask
+which recipe, model and inputs a summary uses, or how it differs from the recipe. Inspecting
+the settings leaves the answer unchanged.
+
 - Applying a recipe skips linked rows and occupied fields. A blank note or work waiting for an answer
   already occupies a field.
 - **Replace with answer** makes the result editable and keeps the work item's link and field name.

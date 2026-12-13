@@ -52,7 +52,7 @@ const LABEL_MAX_CHARS: usize = 80;
 const NOTE_LABEL_MAX_CHARS: usize = 40;
 const BREADCRUMB_TITLE_MAX_CHARS: usize = 60;
 const MAX_DEPTH: usize = 64;
-const MAX_PLACEMENTS: usize = 50_000;
+pub(super) const MAX_PLACEMENTS: usize = 50_000;
 /// A table row shown as a search result is cut here.
 const ROW_LISTING_MAX_CHARS: usize = 300;
 /// A note shown as a search result is cut here; its full text is read as fragments of the note.
@@ -647,10 +647,15 @@ pub(super) fn container_outline(db: &Db, access: &Access, container_id: &Uid) ->
 /// The recipes attached to a container, where they go by convention: the work items that the work items in it, its
 /// table cells say, inherit from. A listing names them so a chat finds a column's recipe without opening anything,
 /// even once every work item using it has been replaced by its answer.
-fn recipes_line(db: &Db, access: &Access, container: &Item) -> Option<String> {
-  let mut recipes = db.item.get_attachments(&container.id).ok()?;
+pub(super) fn attached_recipes<'a>(db: &'a Db, access: &Access, container: &Item) -> InfuResult<Vec<&'a Item>> {
+  let mut recipes = db.item.get_attachments(&container.id)?;
   recipes.retain(|item| super::super::work_items::is_recipe(item) && access.can_read(db, item));
   recipes.sort_by(|a, b| a.ordering.cmp(&b.ordering).then_with(|| a.id.cmp(&b.id)));
+  Ok(recipes)
+}
+
+fn recipes_line(db: &Db, access: &Access, container: &Item) -> Option<String> {
+  let recipes = attached_recipes(db, access, container).ok()?;
   if recipes.is_empty() {
     return None;
   }
@@ -971,7 +976,7 @@ fn excerpt(text: &str, max_chars: usize) -> (String, bool) {
 }
 
 /// Splits text into pieces of at most `max_chars`, cutting where cut_point says.
-fn split_text(text: &str, max_chars: usize) -> Vec<String> {
+pub(super) fn split_text(text: &str, max_chars: usize) -> Vec<String> {
   let chars = text.chars().collect::<Vec<_>>();
   split_ranges(&chars, max_chars).into_iter().map(|(start, end)| chars[start..end].iter().collect()).collect()
 }

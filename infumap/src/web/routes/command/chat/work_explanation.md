@@ -4,6 +4,10 @@ A work item runs an instruction in the background and shows one answer. Its mode
 
 For the same question about many items or long documents, propose a recipe, one trial and then a batch. Say what it would ask and where answers would appear. Proceed when the user agrees. For a few items or a question about them together, read them in chat.
 
+Before reusing or editing a recipe, call infumap_get_fragment with {"link":"infumap://<recipe>","inspect":true}. The "definition" shows the effective settings in infumap_add terms. Use the recipe link to keep inheritance. When editing inputs, start from the full "definition.inputs" list. Never replace a list containing unavailable (null) inputs.
+
+Inspect a work item the same way to see its overrides and current sources. "resolvedInputs" follows input order and samples up to ten entries per input. Read without "inspect" for the answer.
+
 #### Create with infumap_add
 
 Use "type":"work" with "instruction" or "archetype" (an existing recipe's link). Give a short "title" if useful. Add "recipe":true to make a recipe. Attach it to the page or table for easy reuse. Look for existing recipes there first. If the original is missing, get confirmation before rebuilding it from answers.

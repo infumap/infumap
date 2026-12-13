@@ -76,6 +76,8 @@ function fragmentRead(call: QueryChatActivityToolCall): { itemId: Uid, title: st
   const preview = objectOf(call.resultPreview);
   if (preview == null || preview.error != null) { return null; }
   const args = objectOf(call.arguments);
+  // An inspection has its own fragments. None of them contain the answer or the container's rows.
+  if (String(args?.inspect).trim().toLowerCase() == "true") { return null; }
   const itemId = typeof preview.itemId == "string" ? preview.itemId
     : typeof args?.link == "string" ? itemIdInText(args.link) : null;
   if (itemId == null) { return null; }

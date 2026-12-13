@@ -129,6 +129,9 @@ function queryChatToolCallSignature(name: string, args: unknown): string | null 
     if (link != null) {
       parts.push(JSON.stringify(link));
     }
+    if (String(record?.inspect).trim().toLowerCase() == "true") {
+      parts.push("inspect");
+    }
     if (ordinal != null) {
       parts.push(String(ordinal));
     }

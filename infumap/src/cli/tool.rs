@@ -70,6 +70,12 @@ pub fn make_clap_subcommand() -> Command {
         .about("Read an item's text or contents, a fragment at a time.")
         .arg(Arg::new("link").required(true).help("Item infumap:// link or bare id."))
         .arg(
+          Arg::new("inspect")
+            .long("inspect")
+            .action(ArgAction::SetTrue)
+            .help("Show work or recipe settings, or a container's field counts and recipes."),
+        )
+        .arg(
           Arg::new("fragment-ordinal")
             .long("fragment-ordinal")
             .value_parser(value_parser!(i64).range(0..))
@@ -83,7 +89,12 @@ pub async fn execute(matches: &ArgMatches) -> InfuResult<()> {
   let mut arguments = serde_json::Map::new();
   let (string_args, number_args): (&[(&str, &str)], &[(&str, &str)]) = match name {
     "infumap_search" => (&[("text", "text"), ("within", "within")], &[("page-num", "pageNum")]),
-    "infumap_get_fragment" => (&[("link", "link")], &[("fragment-ordinal", "fragmentOrdinal")]),
+    "infumap_get_fragment" => {
+      if arguments_matches.get_flag("inspect") {
+        arguments.insert("inspect".to_owned(), json!(true));
+      }
+      (&[("link", "link")], &[("fragment-ordinal", "fragmentOrdinal")])
+    }
     _ => return Err(format!("Unknown built-in tool '{name}'.").into()),
   };
   for &(flag, key) in string_args {

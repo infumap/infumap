@@ -233,6 +233,7 @@ mod container_fragments;
 mod fields;
 mod geometry;
 mod grant;
+mod inspect;
 mod markdown;
 mod mcp;
 mod one_shot;
@@ -305,7 +306,9 @@ Pages, tables and composites contain child items. An item can also have attachme
 
 A table or table-layout page shows one child per row. The first column shows the child. Each later heading names a field on that child. In Companies, Toyota is the row item, its Country field contains Japan and its Rating field contains 4. Unnamed attachments sit beside Toyota. ▸N opens all attachments and marks hidden fields. A linked row shows the original item's attachments.
 
-A work item displays its generated answer. In a cell, [work] marks a generated answer. Use "blockLinks":true to link the marker to the work item. Pending, failed and irrelevant work still occupies its field. A blank in a listing alone doesn't establish that a field is missing. Read the row by its link for attachments."#;
+A work item displays its generated answer. In a cell, [work] marks a generated answer. Use "blockLinks":true to link the marker to the work item. Pending, failed and irrelevant work still occupies its field. A blank in a listing alone doesn't establish that a field is missing. Read the row by its link for attachments.
+
+Use infumap_get_fragment with "inspect":true to discover fields across a container's direct children, including fields outside visible columns. On a work item or recipe, it shows how the answer is produced."#;
 
 /// Why a message names the page it was sent from, and what that allows. In every Infumap chat, so a chat's fixed
 /// system prompt doesn't depend on where its first message was sent from.
@@ -1175,6 +1178,8 @@ struct ChatFragmentToolArguments {
   /// The item's fields as an `infumap_update` change, instead of its text.
   #[serde(default, deserialize_with = "lenient_bool")]
   fields: Option<bool>,
+  #[serde(default, deserialize_with = "lenient_bool")]
+  inspect: Option<bool>,
 }
 
 /// true or false, given as a JSON boolean or as the string "true" or "false".
@@ -3916,6 +3921,12 @@ fn get_fragment_tool_spec() -> OpenAiToolSpec {
             "minimum": 0,
             "description": "Fragment to start at, from 0 (the default); search results give the one holding a match."
           },
+          "inspect": {
+            "type": "boolean",
+            "description": "On a recipe or work item, show its effective definition, model and inheritance. A work item \
+              also shows run status and up to ten sources per input. On a page, table or composite, list field counts \
+              across direct children and attached recipes. Omits answers and row contents."
+          },
           "blockLinks": {
             "type": "boolean",
             "description": "Also give each block of a document page or composite, each row of a table in one, and each \
@@ -4725,11 +4736,15 @@ async fn execute_get_fragment_tool_call(
   };
 
   let block_links = arguments.block_links.unwrap_or(false);
+  let inspect = arguments.inspect.unwrap_or(false);
+  if inspect && arguments.fields.unwrap_or(false) {
+    return Ok(tool_error_json("Use inspect or fields separately."));
+  }
 
   enum Source {
     Container,
     Group,
-    Note(Vec<String>),
+    Text(Vec<String>),
     Stored,
   }
   let access = container_fragments::Access { user_id: &session.user_id, scope, granted: Some(granted) };
@@ -4748,6 +4763,9 @@ async fn execute_get_fragment_tool_call(
     let db = db.lock().await;
     // A group is not an item; its id reads as its members.
     if db.item.get(&item_id).is_err() && container_fragments::group_members(&db, &access, &item_id).is_some() {
+      if inspect {
+        return Ok(tool_error_json("A group has no fields of its own. Inspect its page or table instead."));
+      }
       (item_id.clone(), None, db.item.data_dir().to_owned(), Source::Group, None, None)
     } else {
       // A link reads as its target.
@@ -4758,32 +4776,48 @@ async fn execute_get_fragment_tool_call(
       // Container answers have their own headers. Keep the work item's link and state on every fragment.
       // Note and rating answers already have both in item_heading.
       let (content, work_heading) = match container_fragments::work_reads_as_answer(&db, content) {
-        Some(answer) => (answer, Some(container_fragments::work_heading(&db, &access, content))),
+        Some(answer) if !inspect => (answer, Some(container_fragments::work_heading(&db, &access, content))),
         // A link can also point straight at an answer or a block inside it.
-        None => {
+        _ => {
           let heading = super::work_items::answer_holder(&db, content)
             .filter(|work| access.can_read(&db, work))
             .map(|work| container_fragments::work_heading(&db, &access, work));
           (content, heading)
         }
       };
-      let source = if is_container_item_type(content.item_type) {
-        // A page listed on a granted page, but neither in scope nor granted itself: listed, but not read.
-        if !access.can_read_contents(&db, content) {
-          return Ok(unreadable_item_error(&db, &session.user_id, scope, &item_id));
+      // A page listed on a granted page may be outside the chat's access, even for field counts.
+      let container = is_container_item_type(content.item_type);
+      if container && !access.can_read_contents(&db, content) {
+        return Ok(unreadable_item_error(&db, &session.user_id, scope, &item_id));
+      }
+      let source = if inspect {
+        match content.item_type {
+          ItemType::Work => Source::Text(inspect::work(&db, &access, content)),
+          _ if container => match inspect::inventory(&db, &access, content) {
+            Ok(fragments) => Source::Text(fragments),
+            Err(_) => return Ok(tool_error_json("Could not inspect these fields. Try a smaller container.")),
+          },
+          _ => return Ok(tool_error_json("Inspect a work item, recipe, page, table or composite.")),
         }
+      } else if container {
         Source::Container
       } else if content.item_type == ItemType::Note {
-        Source::Note(container_fragments::note_fragments(content))
+        Source::Text(container_fragments::note_fragments(content))
       } else if content.item_type == ItemType::Work {
-        Source::Note(container_fragments::work_fragments_with_access(&db, &access, content))
+        Source::Text(container_fragments::work_fragments_with_access(&db, &access, content))
       } else if is_data_item_type(content.item_type) || content.item_type == ItemType::Search {
         Source::Stored
       } else {
         return Ok(tool_error_json("This item has no readable text."));
       };
-      let item_heading =
-        (!matches!(source, Source::Container)).then(|| container_fragments::item_heading(&db, &access, content));
+      let item_heading = if inspect {
+        let label = if container { "field inventory" } else { "work settings" };
+        Some((format!("{} ({label})", item_link(content)), String::new()))
+      } else if matches!(source, Source::Container) {
+        None
+      } else {
+        Some(container_fragments::item_heading(&db, &access, content))
+      };
       (
         content.id.clone(),
         item_heading,
@@ -4811,7 +4845,7 @@ async fn execute_get_fragment_tool_call(
         Err(e) => return Ok(tool_error_json(&e.to_string())),
       }
     }
-    Source::Note(texts) => {
+    Source::Text(texts) => {
       let (heading, location) = item_heading.unwrap_or_default();
       (heading, location, computed_fragment_records(texts), false, false)
     }
@@ -4873,7 +4907,7 @@ async fn execute_get_fragment_tool_call(
 
   // An item read on its own shows its attachments as its listing does, after the header, so a note holding a page is
   // seen to hold it.
-  if let Some(line) = container_fragments::attached_line(db, &access, &content_id, block_links).await {
+  if !inspect && let Some(line) = container_fragments::attached_line(db, &access, &content_id, block_links).await {
     let header_end = text.find('\n').unwrap_or(text.len());
     text.insert_str(header_end, &format!("\n{line}"));
   }
@@ -4882,7 +4916,8 @@ async fn execute_get_fragment_tool_call(
   let text = text.replace(FRAGMENT_CLOSE_TAG, "<\\/fragment>");
   let mut result = format!("{FRAGMENT_OPEN_TAG}\n{text}\n{FRAGMENT_CLOSE_TAG}");
   if first + 1 < fragment_count {
-    result.push_str(&more_line(FRAGMENT_MORE_LINE, first + 1));
+    let lead = if inspect { INSPECT_MORE_LINE } else { FRAGMENT_MORE_LINE };
+    result.push_str(&more_line(lead, first + 1));
   }
   Ok(result)
 }
@@ -4995,6 +5030,8 @@ fn tool_call_arguments_value(tool_call: &OpenAiToolCall) -> InfuResult<Value> {
 /// them; a link is in every fragment header.
 const FRAGMENT_MORE_LINE: &str =
   "The item continues. For the next fragment, call infumap_get_fragment again with fragmentOrdinal ";
+const INSPECT_MORE_LINE: &str =
+  "The item continues. For the next fragment, call infumap_get_fragment again with inspect true and fragmentOrdinal ";
 const SEARCH_MORE_LINE: &str = "For more results, call infumap_search again with the same arguments and pageNum ";
 const FRAGMENT_OPEN_TAG: &str = "<fragment>";
 const FRAGMENT_CLOSE_TAG: &str = "</fragment>";

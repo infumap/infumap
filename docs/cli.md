@@ -413,6 +413,9 @@ repeated, up to 32 times. Ids of items that no longer exist are left out, and th
 `tool infumap_get_fragment <link-or-id>` accepts:
 
 - **--fragment-ordinal:** Zero-based starting fragment (default: 0).
+- **--inspect** shows a recipe's settings or a work item's settings, status and up to ten sources
+  per input. For a page, table or composite it lists field counts across direct children and links
+  to attached recipes. Keep `--inspect` when requesting the next fragment.
 
 The tools use the same argument handling, access checks, and result formatting as chat. A result
 ending with a `The item continues.` or `For more results,` line has more: run the command again with
