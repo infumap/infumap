@@ -34,7 +34,6 @@ import { arrangeNow } from "../layout/arrange";
 import { RelationshipToParent } from "../layout/relationship-to-parent";
 import { VesCache } from "../layout/ves-cache";
 import { VeFns, VisualElement, VisualElementFlags } from "../layout/visual-element";
-import { server } from "../server";
 import { itemState } from "../store/ItemState";
 import { StoreContextModel } from "../store/StoreProvider";
 import { Uid } from "../util/uid";
@@ -155,9 +154,9 @@ function pastePiecesIntoNote(store: StoreContextModel, element: HTMLElement, pie
   // Finish the old edit before changing the note, or moving it into a new composite. In a linear container the note keeps
   // its path, so focus stays on it rather than falling back to the current page (see enterKeyHandler).
   store.overlay.setTextEditInfo(store.history, null, target.kind == "linear");
-  const parentId = target.kind == "linear"
-    ? target.context.containerVe.displayItem.id
-    : wrapNoteInNewComposite(store, note, token).id;
+  const additions: Item[] = [];
+  if (target.kind == "spatial") { additions.push(wrapNoteInNewComposite(store, note, token)); }
+  const parentId = note.parentId;
 
   // A heading or list item pasted at the start of a note makes the note one too.
   if (split.beforeText == "" && notePiece.exactFlags) {
@@ -171,13 +170,12 @@ function pastePiecesIntoNote(store: StoreContextModel, element: HTMLElement, pie
   note.urls = notePiece.urls;
   note.title = notePiece.title;
   NoteFns.ensureTitleUrl(note);
-  store.textEdit.saveItem(note, true);
 
   const addItems = (newItems: Array<Item>): void => {
     for (const newItem of newItems) {
       store.editorHistory.include(token, newItem.id);
       itemState.add(newItem);
-      store.editorHistory.track(server.addItem(newItem, null));
+      additions.push(newItem);
     }
   };
   for (let i = 0; i < noteIndex; ++i) {
@@ -191,6 +189,7 @@ function pastePiecesIntoNote(store: StoreContextModel, element: HTMLElement, pie
     previousId = newItems[0].id;
   }
 
+  store.textEdit.saveParagraphEdit({ add: additions, update: note });
   arrangeNow(store, "paste-markdown-create-items");
   // The last piece is always a note, which has the caret.
   if (target.kind == "linear") {

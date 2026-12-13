@@ -17,7 +17,6 @@
 */
 
 import { applyEditorFormatCommand, captureEditorSelection, HistoryToken, historyOwnsTextEdit, restoreEditorSelection } from "./editor_history";
-import { server, serverOrRemote } from "../server";
 import {
   NoteFns,
   type NoteItem,
@@ -779,8 +778,7 @@ function deleteAdjacentDividerMaybe(
   store.overlay.setTextEditInfo(store.history, null);
   store.history.setFocus(context.editingPath);
   itemState.delete(divider.id);
-  store.editorHistory.track(server.deleteItem(divider.id));
-  const collapsed = collapseSingleChildCompositeMaybe(store, context, token);
+  const collapsed = saveParagraphRemoval(store, context, token, [divider.id]);
   arrangeNow(store, "linear-delete-adjacent-divider");
   if (collapsed != null) {
     focusItemInLinearContainer(store, collapsed.parentPath, editingItem!.id, caretPosition);
@@ -829,8 +827,7 @@ function deleteEmptyLinearNoteMaybe(store: StoreContextModel, context: LinearEdi
   // Move focus off the note before reactive reads occur.
   store.history.setFocus(target?.path ?? context.containerPath);
   itemState.delete(note.id);
-  store.editorHistory.track(server.deleteItem(note.id));
-  const collapsed = collapseSingleChildCompositeMaybe(store, context, token);
+  const collapsed = saveParagraphRemoval(store, context, token, [note.id]);
   arrangeNow(store, "linear-delete-empty-note");
   if (collapsed != null) {
     // The only possible target was the composite's other child, which is now in the composite's parent.
@@ -840,6 +837,22 @@ function deleteEmptyLinearNoteMaybe(store: StoreContextModel, context: LinearEdi
   }
   store.editorHistory.commit(token);
   return true;
+}
+
+/** Save the survivor's new text and any move out of its composite in one update, before either deletion. */
+function saveParagraphRemoval(
+  store: StoreContextModel,
+  context: LinearEditContext,
+  token: HistoryToken | null,
+  removedIds: string[],
+  survivor?: NoteItem,
+) {
+  const collapsed = collapseSingleChildCompositeMaybe(store, context, token);
+  store.textEdit.saveParagraphEdit({
+    update: collapsed ? itemState.get(collapsed.childId)! : survivor,
+    remove: collapsed ? [...removedIds, context.containerVe.displayItem.id] : removedIds,
+  });
+  return collapsed;
 }
 
 /**
@@ -872,15 +885,8 @@ function collapseSingleChildCompositeMaybe(
   asPositionalItem(child).spatialPositionGr = compositeItem.spatialPositionGr;
   if (isXSizableItem(child)) { asXSizableItem(child).spatialWidthGr = compositeItem.spatialWidthGr; }
   child.pinnedTo = compositeItem.pinnedTo;
-  // Queue the parent change now, even if a text autosave is in flight.
-  // Deleting the composite before that move reaches the server would fail
-  // because the server would still see its surviving child inside it.
-  store.textEdit.saveItem(child, false);
-  const saveMove = server.updateItem(child);
   store.history.setFocus(parentPath);
   itemState.delete(compositeItem.id);
-  void store.editorHistory.track(saveMove.then(() => server.deleteItem(compositeItem.id)))
-    .catch(error => console.warn("Failed to persist composite collapse:", error));
   return { parentPath, childId: child.id };
 }
 
@@ -1055,7 +1061,7 @@ function deleteLinearSelectionMaybe(store: StoreContextModel, deleteSpec: Linear
   );
   startNote.title = mergedText;
   NoteFns.ensureTitleUrl(startNote);
-  store.textEdit.saveItem(startNote, true);
+  const removedIds: string[] = [];
 
   // Move focus off any soon-to-be-deleted note before reactive reads occur.
   store.history.setFocus(startPath);
@@ -1065,11 +1071,11 @@ function deleteLinearSelectionMaybe(store: StoreContextModel, deleteSpec: Linear
     const item = itemState.get(VeFns.veidFromPath(path).itemId);
     if (item == null) { continue; }
     itemState.delete(item.id);
-    store.editorHistory.track(server.deleteItem(item.id));
+    removedIds.push(item.id);
   }
 
   // As for a join, a composite left with one item is replaced by it.
-  const collapsed = collapseSingleChildCompositeMaybe(store, deleteSpec.context, token);
+  const collapsed = saveParagraphRemoval(store, deleteSpec.context, token, removedIds, startNote);
   arrangeNow(store, "linear-delete-selection");
   if (collapsed != null) {
     focusItemInLinearContainer(store, collapsed.parentPath, startNote.id, startOffset);
@@ -1279,7 +1285,6 @@ export function splitDocumentTitleToFirstNote(
   // Keep focus on the document page, not the current page, as for splitting a note.
   store.overlay.setTextEditInfo(store.history, null, true);
   page.title = beforeText;
-  store.textEdit.saveItem(page, true);
 
   const note = NoteFns.create(
     page.ownerId,
@@ -1290,7 +1295,7 @@ export function splitDocumentTitleToFirstNote(
   );
   store.editorHistory.include(token, note.id);
   itemState.add(note);
-  store.editorHistory.track(server.addItem(note, null));
+  store.textEdit.saveParagraphEdit({ add: [note], update: page });
   arrangeNow(store, "document-title-enter-create-first-note");
   focusItemInLinearContainer(store, VeFns.veToPath(documentPageVe), note.id, 0);
   store.editorHistory.commit(token);
@@ -1327,7 +1332,7 @@ export function appendEmptyNoteToDocumentPage(
   );
   store.editorHistory.include(token, note.id);
   itemState.add(note);
-  store.editorHistory.track(server.addItem(note, null));
+  store.textEdit.saveParagraphEdit({ add: [note] });
   arrangeNow(store, "document-append-empty-note");
   focusItemInLinearContainer(store, VeFns.veToPath(documentPageVe), note.id, 0);
   store.editorHistory.commit(token);
@@ -1646,11 +1651,9 @@ const joinItemsMaybeHandler = (store: StoreContextModel, backward: boolean): boo
   NoteFns.ensureTitleUrl(leftNote);
 
   store.history.setFocus(leftPath);
-  store.textEdit.saveItem(leftNote, true);
   itemState.delete(rightNote.id);
-  store.editorHistory.track(server.deleteItem(rightNote.id));
 
-  const collapsed = collapseSingleChildCompositeMaybe(store, context, token);
+  const collapsed = saveParagraphRemoval(store, context, token, [rightNote.id], leftNote);
   if (collapsed != null) {
     arrangeNow(store, "join-items-collapse-composite");
     focusItemInLinearContainer(store, collapsed.parentPath, leftNote.id, joinOffset);
@@ -1693,7 +1696,6 @@ const enterKeyHandler = (store: StoreContextModel) => {
   item.inlineMarks = split.beforeInlineMarks;
   item.urls = split.beforeUrls;
   NoteFns.ensureTitleUrl(item);
-  store.textEdit.saveItem(item, true);
 
   const ordering = itemState.newOrderingDirectlyAfterChild(context.containerVe.displayItem.id, item.id);
   const note = NoteFns.create(item.ownerId, context.containerVe.displayItem.id, RelationshipToParent.Child, split.afterText, ordering);
@@ -1703,7 +1705,7 @@ const enterKeyHandler = (store: StoreContextModel) => {
   NoteFns.ensureTitleUrl(note);
   store.editorHistory.include(token, note.id);
   itemState.add(note);
-  store.editorHistory.track(server.addItem(note, null));
+  store.textEdit.saveParagraphEdit({ add: [note], update: item });
   arrangeNow(store, "enter-key-create-note");
 
   focusItemInLinearContainer(store, context.containerPath, note.id, 0);

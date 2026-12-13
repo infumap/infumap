@@ -54,7 +54,6 @@ import { arrangeNow } from "../../layout/arrange";
 import { InfuResizeTriangle } from "../library/InfuResizeTriangle";
 import { CompositeMoveOutHandle } from "./CompositeMoveOutHandle";
 
-import { server } from "../../server";
 import { RelationshipToParent } from "../../layout/relationship-to-parent";
 import { panic } from "../../util/lang";
 import { ItemType } from "../../items/base/item";
@@ -337,7 +336,6 @@ export const Note_Desktop: Component<VisualElementProps> = (props: VisualElement
       sourceNote.inlineMarks = split.beforeInlineMarks;
       sourceNote.urls = split.beforeUrls;
       NoteFns.ensureTitleUrl(sourceNote);
-      store.textEdit.saveItem(sourceNote, true);
 
       const ordering = itemState.newOrderingDirectlyAfterChild(composite.id, sourceNote.id);
       const note = NoteFns.create(sourceNote.ownerId, composite.id, RelationshipToParent.Child, split.afterText, ordering);
@@ -347,7 +345,7 @@ export const Note_Desktop: Component<VisualElementProps> = (props: VisualElement
       NoteFns.ensureTitleUrl(note);
       store.editorHistory.include(token, note.id);
       itemState.add(note);
-      store.editorHistory.track(server.addItem(note, null));
+      store.textEdit.saveParagraphEdit({ add: [composite, note], update: sourceNote });
 
       arrangeNow(store, "note-enter-create-composite");
       const notePath = editNoteInNewComposite(store, ve, composite.id, note.id, 0);

@@ -30,7 +30,7 @@ import { getQueryText, setQueryText } from "../items/query-item";
 import { requestArrange } from "../layout/arrange";
 import { VesCache } from "../layout/ves-cache";
 import { isTableView, VeFns, type VisualElement, type VisualElementPath } from "../layout/visual-element";
-import { networkFailureReason, serverOrRemote } from "../server";
+import { networkFailureReason, requestItemReconciliation, serverOrRemote, trackLocalMutationGroup } from "../server";
 import { itemState } from "../store/ItemState";
 import type { StoreContextModel } from "../store/StoreProvider";
 import type { NetworkFailureReason } from "../store/StoreProvider_General";
@@ -43,6 +43,7 @@ import { finishPendingClipboardTextItem } from "./text_clipboard_create";
 import { captureEditorSelection, historyCaret, historyOwnsTextEdit, type EditorSelection } from "./editor_history";
 import { deleteEmptyNoteMaybe, isEmptyNoteCleanupContext } from "./empty_note";
 import { reconcileNoteEditableDom } from "./note_editable_dom";
+import { paragraphSteps, saveParagraphStep, type ParagraphEdit } from "./paragraph_save";
 import { noteVeShowsOneLine } from "./note_line_breaks";
 
 const SAVE_DELAY_MS = 500;
@@ -64,10 +65,7 @@ export interface TextEditSession {
   isComposing: boolean,
 }
 
-interface PendingSave {
-  item: Item,
-  fields: Set<TextEditField>,
-  revision: number,
+interface SaveAttempt {
   timer: ReturnType<typeof setTimeout> | null,
   inFlight: Promise<void> | null,
   /** The last attempt failed. Stays set while a retry is in flight. */
@@ -76,6 +74,20 @@ interface PendingSave {
   retryAttempt: number,
   /** When the timer will retry a failed save. */
   retryAtMs: number | null,
+}
+
+interface PendingSave extends SaveAttempt {
+  item: Item,
+  fields: Set<TextEditField>,
+  revision: number,
+}
+
+interface ParagraphSave extends SaveAttempt {
+  ids: Set<string>,
+  steps: ReturnType<typeof paragraphSteps>,
+  next: number,
+  blockedByFailure: ParagraphSave | null,
+  after: Array<(saved: boolean) => void>,
 }
 
 export interface TextSaveStatus {
@@ -97,6 +109,8 @@ export interface TextEditStore {
   replaceNoteText: (start: number, end: number, text: string, typingFlags: number, label?: string) => TextEditSession | null,
   flushActive: () => void,
   saveItem: (item: Item, immediately?: boolean) => void,
+  saveParagraphEdit: (edit: ParagraphEdit) => void,
+  afterParagraphSave: (id: string, write: () => Promise<void>) => Promise<void>,
   preserveUnsavedFields: (item: Item) => void,
   flush: () => Promise<boolean>,
   /** Whether the item has text that is not saved yet, including a save that failed and will be retried. */
@@ -273,6 +287,14 @@ function sortAfterTitleEdit(store: StoreContextModel, item: Item, itemPath: Visu
   }
 }
 
+function preserveTitle(item: Item, local: Item): void {
+  asTitledItem(item).title = asTitledItem(local).title;
+  if (isNote(item)) {
+    asNoteItem(item).inlineMarks = asNoteItem(local).inlineMarks.map(mark => ({ ...mark }));
+    asNoteItem(item).urls = asNoteItem(local).urls.map(url => ({ ...url }));
+  }
+}
+
 /** Owns text-edit lifetime and pending saves independently of the rendered editor. */
 export function makeTextEditStore(getStore: () => StoreContextModel): TextEditStore {
   let active: TextEditSession | null = null;
@@ -284,26 +306,36 @@ export function makeTextEditStore(getStore: () => StoreContextModel): TextEditSt
     historyInputType = inputType;
   };
   const pending = new Map<string, PendingSave>();
+  const paragraphs = new Set<ParagraphSave>();
+  const paragraphFor = (id: string) => {
+    for (const save of paragraphs) { if (save.ids.has(id)) { return save; } }
+    return null;
+  };
   const [unsavedCount, setUnsavedCount] = createSignal(0);
   const [failedSaveCount, setFailedSaveCount] = createSignal(0);
   const [pendingSaves, setPendingSaves] = createSignal<TextSaveStatus[]>([]);
   const failedSaves = () => pendingSaves().filter(save => save.failed);
 
   const updateStatus = () => {
-    setUnsavedCount(pending.size);
-    const failed = [...pending.entries()].filter(([_id, save]) => save.failed);
-    setFailedSaveCount(failed.length);
-    setPendingSaves([...pending.entries()].map(([itemId, save]) =>
+    const saves = new Map<string, SaveAttempt>(pending);
+    for (const paragraph of paragraphs) {
+      for (const id of paragraph.ids) {
+        if (!saves.get(id)?.failed) { saves.set(id, paragraph.blockedByFailure ?? paragraph); }
+      }
+    }
+    setUnsavedCount(saves.size);
+    setFailedSaveCount([...saves.values()].filter(save => save.failed).length);
+    setPendingSaves([...saves].map(([itemId, save]) =>
       ({ itemId, failed: save.failed, reason: save.failReason, retryAtMs: save.retryAtMs })));
   };
 
-  const cancelTimer = (save: PendingSave) => {
+  const cancelTimer = (save: SaveAttempt) => {
     if (save.timer != null) { clearTimeout(save.timer); }
     save.timer = null;
     save.retryAtMs = null;
   };
 
-  const scheduleRetry = (id: string, save: PendingSave) => {
+  const scheduleRetry = (save: SaveAttempt, retry: () => void) => {
     if (save.failReason == null || !RETRYABLE_FAIL_REASONS.has(save.failReason)) { return; }
     const delayMs = Math.min(RETRY_FIRST_DELAY_MS * 2 ** save.retryAttempt, RETRY_MAX_DELAY_MS);
     ++save.retryAttempt;
@@ -315,12 +347,28 @@ export function makeTextEditStore(getStore: () => StoreContextModel): TextEditSt
         updateStatus();
         return;
       }
-      void savePending(id);
+      retry();
     }, delayMs);
   };
 
   const unsavedText = (): string => {
     const parts: string[] = [];
+    const paragraphsById = new Map<string, Item>();
+    for (const save of paragraphs) {
+      // A split saves the suffix first, but the original paragraph comes first when copying.
+      const original = save.steps.find(step => step.kind == "update");
+      if (original) { paragraphsById.set(original.item.id, original.item); }
+      for (const step of save.steps) {
+        if (step.kind == "remove") { paragraphsById.delete(step.id); }
+        else { paragraphsById.set(step.item.id, step.item); }
+      }
+    }
+    for (const [id, snapshot] of paragraphsById) {
+      const item = itemState.get(id) ?? snapshot;
+      if ((isNote(item) || isPage(item)) && !pending.get(id)?.fields.has("title")) {
+        parts.push(asTitledItem(item).title);
+      }
+    }
     for (const [id, save] of pending) {
       const item = itemState.get(id) ?? save.item;
       for (const field of save.fields) {
@@ -344,6 +392,9 @@ export function makeTextEditStore(getStore: () => StoreContextModel): TextEditSt
     cancelTimer(save);
     if (save.inFlight != null) { return save.inFlight; }
 
+    // The text in the live item can already reflect several optimistic paragraph edits.
+    // Their completion will pick this autosave up, even if its debounce expired while waiting.
+    if (paragraphFor(id)) { return Promise.resolve(); }
     const currentItem = itemState.get(id);
     // A structural edit may have removed this item since the debounce started.
     if (currentItem == null) {
@@ -376,7 +427,7 @@ export function makeTextEditStore(getStore: () => StoreContextModel): TextEditSt
           if (!save.failed && save.revision != revision) {
             void savePending(id);
           } else if (save.failed) {
-            scheduleRetry(id, save);
+            scheduleRetry(save, () => void savePending(id));
           }
         }
         updateStatus();
@@ -402,6 +453,102 @@ export function makeTextEditStore(getStore: () => StoreContextModel): TextEditSt
     cancelTimer(save);
     save.timer = setTimeout(() => { void savePending(item.id); }, SAVE_DELAY_MS);
     updateStatus();
+  };
+
+  // Only edits touching the same items depend on each other. A failed paste mustn't stop
+  // a split on another page. Leave a failed step in place for the normal text retry controls.
+  const runParagraphs = (retrying?: ParagraphSave) => {
+    const reserved = new Map<string, ParagraphSave>();
+    for (const save of paragraphs) {
+      let blocked = false;
+      save.blockedByFailure = null;
+      for (const id of save.ids) {
+        const earlier = reserved.get(id);
+        if (earlier) {
+          blocked = true;
+          save.blockedByFailure ??= earlier.failed ? earlier : earlier.blockedByFailure;
+        }
+        reserved.set(id, save);
+      }
+      if (save.failed || save.blockedByFailure) {
+        // A move or empty-note cleanup waiting on a dependent edit must be able to roll back too.
+        for (const resume of save.after.splice(0)) { resume(false); }
+      }
+      if (blocked || save.inFlight || (save.failed && save !== retrying)) { continue; }
+      const persist = async () => {
+        while (paragraphs.has(save) && save.next < save.steps.length) {
+          await saveParagraphStep(save.steps[save.next], save.failed, () => paragraphs.has(save));
+          save.failed = false;
+          save.failReason = null;
+          save.retryAttempt = 0;
+          ++save.next;
+        }
+      };
+      // A retry belongs to the edit whose failure already cleared its history. Don't clear
+      // the history of subsequent edits each time the network is still unavailable.
+      const attempt = save.failed ? persist() : getStore().editorHistory.track(persist());
+      save.inFlight = trackLocalMutationGroup(attempt.catch(error => {
+        if (!paragraphs.has(save)) { return; }
+        save.failed = true;
+        save.failReason = networkFailureReason(error);
+        scheduleRetry(save, () => retryParagraph(save));
+        const failed = save.steps[save.next];
+        requestItemReconciliation(getStore(), failed.kind == "remove" ? failed.id : failed.item.id);
+      }).finally(() => {
+        save.inFlight = null;
+        if (!paragraphs.has(save)) { return; }
+        if (!save.failed) {
+          paragraphs.delete(save);
+          for (const resume of save.after) { resume(true); }
+          for (const id of save.ids) {
+            if (pending.get(id)?.timer === null) { void savePending(id); }
+          }
+        }
+        runParagraphs();
+        updateStatus();
+      }));
+    }
+  };
+
+  const retryParagraph = (save: ParagraphSave) => {
+    cancelTimer(save);
+    runParagraphs(save);
+    updateStatus();
+  };
+
+  const saveParagraphEdit = (edit: ParagraphEdit) => {
+    const steps = paragraphSteps(edit);
+    const ids = new Set(steps.map(step => step.kind == "remove" ? step.id : step.item.id));
+    // The snapshots supersede any debounced saves. An older request already on the server
+    // queue finishes first, but its completion must never retry the now changed live item.
+    for (const id of ids) {
+      const save = pending.get(id);
+      if (save) { cancelTimer(save); pending.delete(id); }
+    }
+    paragraphs.add({
+      ids, steps, next: 0, blockedByFailure: null, after: [], timer: null, inFlight: null, failed: false, failReason: null,
+      retryAttempt: 0, retryAtMs: null,
+    });
+    runParagraphs();
+    updateStatus();
+  };
+
+  // Register the write on the last edit already affecting this item, so later paragraph
+  // edits can't overtake it and then be overwritten with an older snapshot.
+  const afterParagraphSave = (id: string, write: () => Promise<void>): Promise<void> => {
+    const save = [...paragraphs].reverse().find(edit => edit.ids.has(id));
+    if (!save) { return write(); }
+    return new Promise((resolve, reject) => {
+      const resume = (saved: boolean) => {
+        if (saved) { resolve(write()); }
+        else {
+          if (save.failed || save.blockedByFailure) { requestItemReconciliation(getStore(), id); }
+          reject(new Error("Save pending paragraph edits first."));
+        }
+      };
+      if (save.failed || save.blockedByFailure) { resume(false); }
+      else { save.after.push(resume); }
+    });
   };
 
   const captureInput = (element: HTMLElement, typingFlags: number): TextEditSession | null => {
@@ -541,15 +688,23 @@ export function makeTextEditStore(getStore: () => StoreContextModel): TextEditSt
 
   const flush = async (): Promise<boolean> => {
     captureActive();
+    for (const save of paragraphs) {
+      if (save.failed && !save.inFlight) { retryParagraph(save); }
+    }
+    while (true) {
+      const running = [...paragraphs].flatMap(save => save.inFlight ? [save.inFlight] : []);
+      if (running.length == 0) { break; }
+      await Promise.all(running);
+    }
     for (const save of pending.values()) { save.retryAttempt = 0; }
     await Promise.all([...pending.keys()].map(async id => {
       await savePending(id);
       // Also drain text entered while an earlier revision was in flight.
-      while (pending.has(id) && !pending.get(id)!.failed) {
+      while (pending.has(id) && !paragraphFor(id) && !pending.get(id)!.failed) {
         await savePending(id);
       }
     }));
-    return pending.size == 0;
+    return pending.size == 0 && paragraphs.size == 0;
   };
 
   return {
@@ -604,12 +759,20 @@ export function makeTextEditStore(getStore: () => StoreContextModel): TextEditSt
       return session;
     },
     flushActive,
+    saveParagraphEdit,
+    afterParagraphSave,
     saveItem: (item, immediately = true) => {
       markDirty(item);
       if (item.itemType == ItemType.Note) { markDirty(item, "flags"); }
       if (immediately) { void savePending(item.id); }
     },
     preserveUnsavedFields: item => {
+      const local = itemState.get(item.id);
+      if (local && local.itemType == item.itemType && local.origin == item.origin &&
+          (isNote(local) || isPage(local)) && paragraphFor(item.id)) {
+        preserveTitle(item, local);
+        if (isNote(local)) { asNoteItem(item).flags = asNoteItem(local).flags; }
+      }
       const save = pending.get(item.id);
       if (save == null || save.item.itemType != item.itemType || save.item.origin != item.origin) { return; }
       // A page load can refresh items even while periodic container sync is paused.
@@ -618,11 +781,7 @@ export function makeTextEditStore(getStore: () => StoreContextModel): TextEditSt
         if (field == "flags") {
           asNoteItem(item).flags = asNoteItem(save.item).flags;
         } else if (field == "title") {
-          asTitledItem(item).title = asTitledItem(save.item).title;
-          if (item.itemType == ItemType.Note) {
-            asNoteItem(item).inlineMarks = asNoteItem(save.item).inlineMarks.map(mark => ({ ...mark }));
-            asNoteItem(item).urls = asNoteItem(save.item).urls.map(url => ({ ...url }));
-          }
+          preserveTitle(item, save.item);
         } else if (field == "text") {
           asPasswordItem(item).text = asPasswordItem(save.item).text;
         } else if (field.startsWith("column:")) {
@@ -635,7 +794,7 @@ export function makeTextEditStore(getStore: () => StoreContextModel): TextEditSt
       save.item = item;
     },
     flush,
-    hasPending: (itemId: string) => pending.has(itemId),
+    hasPending: (itemId: string) => pending.has(itemId) || paragraphFor(itemId) != null,
     unsavedCount,
     failedSaveCount,
     pendingSaves,
@@ -647,6 +806,11 @@ export function makeTextEditStore(getStore: () => StoreContextModel): TextEditSt
       historyInputType = "";
       for (const save of pending.values()) { cancelTimer(save); }
       pending.clear();
+      for (const save of paragraphs) {
+        cancelTimer(save);
+        for (const resume of save.after) { resume(false); }
+      }
+      paragraphs.clear();
       updateStatus();
     },
   };

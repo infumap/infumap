@@ -23,7 +23,6 @@ import { arrangeNow } from "../layout/arrange";
 import { RelationshipToParent } from "../layout/relationship-to-parent";
 import { VesCache } from "../layout/ves-cache";
 import { VeFns, VisualElement, VisualElementFlags, VisualElementPath } from "../layout/visual-element";
-import { server } from "../server";
 import { itemState } from "../store/ItemState";
 import { StoreContextModel } from "../store/StoreProvider";
 import { setCaretPosition } from "../util/caret";
@@ -34,7 +33,7 @@ import { HistoryToken } from "./editor_history";
 
 /**
  * Put a note that is not in a composite into a new composite that takes its place, as part of the undo step token.
- * The note's text edit must already be finished: its editor is replaced when the note moves.
+ * Finish editing the note first because the move replaces its editor. The caller saves the new composite with its paragraphs.
  */
 export function wrapNoteInNewComposite(store: StoreContextModel, note: NoteItem, token: HistoryToken | null): CompositeItem {
   const composite = CompositeFns.create(note.ownerId, note.parentId, note.relationshipToParent, note.ordering);
@@ -44,7 +43,6 @@ export function wrapNoteInNewComposite(store: StoreContextModel, note: NoteItem,
   composite.spatialWidthGr = note.spatialWidthGr;
   store.editorHistory.include(token, composite.id);
   itemState.add(composite);
-  store.editorHistory.track(server.addItem(composite, null));
   itemState.moveToNewParent(note, composite.id, RelationshipToParent.Child, newOrdering());
   return composite;
 }

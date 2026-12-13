@@ -948,8 +948,9 @@ function trackNetworkCommandError(command: ServerCommand, error: any): void {
   if (command.command == COMMAND_SYNC_CONTAINERS) {
     globalRequestTracker.recordSyncResult(false);
   }
-  // The pending text save holds the whole item and retries it, and reconciling waits for it, so nothing is lost.
-  if (command.command == COMMAND_UPDATE_ITEM && info.itemId != null &&
+  // Pending text edits already report failed writes and provide their own retries.
+  if ((command.command == COMMAND_UPDATE_ITEM || command.command == COMMAND_ADD_ITEM || command.command == COMMAND_DELETE_ITEM) &&
+      info.itemId != null &&
       activeContainerSyncStore?.textEdit.hasPending(info.itemId)) {
     return;
   }
@@ -970,14 +971,24 @@ const incrementPendingMutations = (command: string): void => {
   }
 };
 const mutationsSettledWaiters: Array<() => void> = [];
-const decrementPendingMutations = (command: string): void => {
-  if (isMutationCommand(command) && pendingMutationCommands > 0) {
+const finishMutation = (): void => {
+  if (pendingMutationCommands > 0) {
     pendingMutationCommands--;
     if (pendingMutationCommands == 0) {
       mutationsSettledWaiters.splice(0).forEach(resolve => resolve());
     }
   }
 };
+const decrementPendingMutations = (command: string): void => {
+  if (isMutationCommand(command)) { finishMutation(); }
+};
+
+/** Keep exports and authoritative page loads waiting across the gaps between dependent writes. */
+export function trackLocalMutationGroup(writes: Promise<void>): Promise<void> {
+  ++pendingMutationCommands;
+  return writes.finally(finishMutation);
+}
+
 const mutationsInFlight = (): boolean => pendingMutationCommands > 0;
 
 export function hasPendingLocalMutations(): boolean {
@@ -1554,15 +1565,17 @@ export const server = {
       });
   },
 
-  updateItem: async (item: Item): Promise<void> => {
+  updateItem: async (item: Item, source?: "paragraph"): Promise<void> => {
     if (shouldSkipClientOnlyItemUpdate(item)) {
       console.warn(`Skipping update for client-only item '${item.id}'.`);
       return;
     }
-    return constructCommandPromise(null, COMMAND_UPDATE_ITEM, ItemFns.toObject(item), null)
-      .then((response: MutationCommandResponse) => {
-        applySyncAck(response?.syncAck);
-      });
+    // Moves and toolbar changes send the whole item too, including any optimistic split.
+    const payload = ItemFns.toObject(item);
+    const write = () => constructCommandPromise(null, COMMAND_UPDATE_ITEM, payload, null)
+      .then((response: MutationCommandResponse) => { applySyncAck(response?.syncAck); });
+    if (source == "paragraph" || !activeContainerSyncStore) { return write(); }
+    return activeContainerSyncStore.textEdit.afterParagraphSave(item.id, write);
   },
 
   convertPageTable: async (
@@ -1600,11 +1613,11 @@ export const server = {
     });
   },
 
-  deleteItem: async (id: Uid): Promise<void> => {
-    return constructCommandPromise(null, COMMAND_DELETE_ITEM, { id }, null)
-      .then((response: MutationCommandResponse) => {
-        applySyncAck(response?.syncAck);
-      });
+  deleteItem: async (id: Uid, source?: "paragraph"): Promise<void> => {
+    const write = () => constructCommandPromise(null, COMMAND_DELETE_ITEM, { id }, null)
+      .then((response: MutationCommandResponse) => { applySyncAck(response?.syncAck); });
+    if (source == "paragraph" || !activeContainerSyncStore) { return write(); }
+    return activeContainerSyncStore.textEdit.afterParagraphSave(id, write);
   },
 
   search: async (
@@ -2129,7 +2142,8 @@ function handleFailedRemoteMutation(command: ServerCommand, error: unknown): voi
 /** A failing text save is retried on a timer, and the network status shows it, so only its first failure is shown. */
 function isTextSaveRetry(store: StoreContextModel, command: ServerCommand): boolean {
   const payload = command.payload as { id?: unknown };
-  return command.command == COMMAND_UPDATE_ITEM && typeof payload.id == "string" &&
+  return (command.command == COMMAND_UPDATE_ITEM || command.command == COMMAND_ADD_ITEM || command.command == COMMAND_DELETE_ITEM) &&
+    typeof payload.id == "string" &&
     store.textEdit.failedSaves().some(save => save.itemId == payload.id);
 }
 
