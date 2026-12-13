@@ -65,9 +65,10 @@ pub(super) const FILE_DOWNLOAD_SYSTEM_PROMPT: &str = include_str!("file_download
 /// recursive schemas are where providers and llama-server's grammar support differ. `downloads` is whether an item
 /// can use "fromUrl", the one thing that can fail for an item on its own.
 pub(super) fn tool_spec(downloads: bool) -> OpenAiToolSpec {
-  let mut description = "Add items to the user's Infumap pages, tables and composites, and attachments to items. How \
-    is in the system prompt's \"Writing to Infumap\". A call is checked whole: with any problem, nothing is added."
-    .to_owned();
+  let mut description =
+    "Add items and attachments, including reusable recipes (type recipe) and single tasks (type work). \
+    See Writing to Infumap in the system prompt. The whole call is validated before writing."
+      .to_owned();
   if downloads {
     description.push_str(
       " Only a download (\"fromUrl\") can fail on its own: that item isn't added, and the result's notAdded says why.",
@@ -191,8 +192,8 @@ pub(super) fn preview(
     };
     let attached = item.is_some_and(|item| item.relationship_to_parent == RelationshipToParent::Attachment);
     let mut line = match attached {
-      true => format!("new {}, attached to {destination}", created.item_type.as_str()),
-      false => format!("new {} in {destination}", created.item_type.as_str()),
+      true => format!("new {}, attached to {destination}", created.type_name),
+      false => format!("new {} in {destination}", created.type_name),
     };
     if let Some(field) = &created.field {
       line.push_str(&format!(", field {field:?}"));
@@ -219,7 +220,7 @@ pub(super) fn preview(
         lines.push(format!("Reads {}", super::work::input_label(db, &grant.access(), input)));
       }
     }
-    entries.push(Entry { label: item.map_or_else(|| created.item_type.as_str().to_owned(), item_label), lines });
+    entries.push(Entry { label: item.map_or_else(|| created.type_name.to_owned(), item_label), lines });
   }
   preview_json(&plan.summary, entries, &plan.warnings)
 }

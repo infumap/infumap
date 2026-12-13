@@ -45,7 +45,7 @@ pub use crate::web::routes::command::chat::grant::Grant;
 use crate::web::routes::command::chat::grant::ancestry;
 use crate::web::routes::command::chat::scope_name;
 use crate::web::routes::command::scope::{readable, resolve_content};
-use crate::web::routes::command::work_items::{ACCESS_DENIED, validate_archetype, validate_placements};
+use crate::web::routes::command::work_items::{ACCESS_DENIED, is_recipe, validate_archetype, validate_placements};
 
 impl InputSpec {
   /// Check access to the source and its link target before retaining a reference.
@@ -113,7 +113,8 @@ const DOWNLOAD_START_CHARS: usize = 300;
 pub struct Created {
   pub path: String,
   pub item_id: Uid,
-  pub item_type: ItemType,
+  /// The chat distinguishes recipes from runnable work. Both are stored as ItemType::Work.
+  pub type_name: &'static str,
   /// What the item is in, or attached to.
   pub in_id: Uid,
   pub field: Option<String>,
@@ -134,7 +135,7 @@ impl AddPlan {
         let mut entry = json!({
           "path": created.path,
           "link": format!("infumap://{}", created.item_id),
-          "type": created.item_type.as_str(),
+          "type": created.type_name,
           "in": format!("infumap://{}", created.in_id),
         });
         if let Some(field) = &created.field {
@@ -926,14 +927,14 @@ impl<'a> Planner<'a, '_> {
   /// so a link item stands for what it links to. None, with the problems reported, if anything is wrong.
   fn work_fields(&mut self, spec: &Spec, work: &WorkSpec, relationship: &RelationshipToParent) -> Option<WorkFields> {
     let mut ok = true;
-    let archetype_id = match &work.archetype {
+    let archetype_id = match &work.recipe_id {
       None => None,
       Some(id) => {
-        let path = format!("{}.archetype", spec.path);
+        let path = format!("{}.recipe", spec.path);
         let found = match self.work_source(id, &path) {
-          Some(content) if content.item_type == ItemType::Work => Some(content.id.clone()),
+          Some(content) if is_recipe(content) => Some(content.id.clone()),
           Some(content) => {
-            self.invalid(&path, format!("{} is not a work item.", item_link(content)));
+            self.invalid(&path, format!("{} is not a recipe.", item_link(content)));
             None
           }
           None => None,
@@ -946,11 +947,11 @@ impl<'a> Planner<'a, '_> {
     for (index, input) in work.inputs.iter().flatten().enumerate() {
       let path = format!("{}.inputs[{index}]", spec.path);
       let resolved = match input {
-        InputSpec::Field(_) if !work.recipe && relationship != &RelationshipToParent::Attachment => {
+        InputSpec::Field(_) if !work.is_recipe && relationship != &RelationshipToParent::Attachment => {
           self.invalid(&path, "A sibling field needs an attached work item. Use attachTo, or use children with field to read across a container.");
           None
         }
-        InputSpec::Attached if !work.recipe && relationship != &RelationshipToParent::Attachment => {
+        InputSpec::Attached if !work.is_recipe && relationship != &RelationshipToParent::Attachment => {
           self.invalid(
             &path,
             "{\"attached\": true} reads the item a work item is attached to, and this one isn't attached to one. \
@@ -958,7 +959,7 @@ impl<'a> Planner<'a, '_> {
           );
           None
         }
-        InputSpec::Parent if !work.recipe && relationship != &RelationshipToParent::Child => {
+        InputSpec::Parent if !work.is_recipe && relationship != &RelationshipToParent::Child => {
           self.invalid(
             &path,
             "{\"parent\": true} reads the container a work item is in, and this one is attached to an item. \
@@ -990,7 +991,7 @@ impl<'a> Planner<'a, '_> {
       inputs: work.inputs.as_ref().map(|_| inputs),
       model: work.model.clone(),
       run: None,
-      recipe: work.recipe,
+      recipe: work.is_recipe,
       sources_changed: false,
     })
   }
@@ -1126,7 +1127,7 @@ impl<'a> Build for Planner<'a, '_> {
     self.created.push(Created {
       path: spec.path.clone(),
       item_id: id,
-      item_type: item.item_type,
+      type_name: if is_recipe(item) { "recipe" } else { item.item_type.as_str() },
       in_id: parent_id,
       field: item.field.clone(),
       geometry: None,
@@ -1208,10 +1209,10 @@ impl<'a> Build for Planner<'a, '_> {
           item.title = Some(title.clone());
         }
         item.owner_id = self.grant.user_id.to_owned();
-        if work.archetype.is_some()
+        if work.recipe_id.is_some()
           && let Err(e) = validate_archetype(self.db, &item)
         {
-          self.invalid(&format!("{}.archetype", spec.path), e.message().to_owned());
+          self.invalid(&format!("{}.recipe", spec.path), e.message().to_owned());
         }
         item
       }

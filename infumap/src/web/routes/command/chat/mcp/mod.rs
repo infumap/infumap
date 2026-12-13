@@ -249,7 +249,7 @@ pub fn reserved_openai_names(uses_infumap_data: bool, uses_infumap_write: bool) 
     names.extend(["infumap_search", "infumap_get_fragment"]);
   }
   if uses_infumap_write {
-    names.push("infumap_add");
+    names.extend(crate::ai::write_contract::TOOLS);
   }
   names
 }

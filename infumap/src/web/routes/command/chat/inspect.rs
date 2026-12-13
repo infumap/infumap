@@ -148,14 +148,11 @@ fn work_info(db: &Db, access: &Access, item: &Item) -> Value {
     problems.push(message);
   }
   let mut definition = json!({
-    "type": "work",
+    "type": if template { "recipe" } else { "work" },
     "inputs": specs,
     "answer": answer.answer_type,
     "allowNotRelevant": answer.allow_irrelevant,
   });
-  if template {
-    definition["recipe"] = json!(true);
-  }
   if let Some(title) = item.title.as_deref().filter(|title| !title.trim().is_empty()) {
     definition["title"] = json!(title);
   }

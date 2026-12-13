@@ -3947,7 +3947,7 @@ fn infumap_tool_specs() -> Vec<OpenAiToolSpec> {
 }
 
 fn infumap_write_tool_specs(downloads: bool) -> Vec<OpenAiToolSpec> {
-  vec![add::tool_spec(downloads), update::tool_spec(), work::tool_spec()]
+  vec![add::tool_spec(downloads), update::tool_spec(), work::apply_tool_spec(), work::tool_spec()]
 }
 
 fn chat_tool_specs(
@@ -4101,7 +4101,7 @@ async fn execute_chat_tool_call_with_progress(
       (update::TOOL_NAME, Some(data)) => {
         Some(update::preview(&*db.lock().await, &session.user_id, data.scope(), &data.granted(), &arguments))
       }
-      (work::TOOL_NAME, Some(data)) => {
+      (name @ (work::APPLY_TOOL_NAME | work::TOOL_NAME), Some(data)) => {
         let default_model = if arguments["action"] == "run" || arguments["run"] == true {
           let profiles = db.lock().await.user.get(&session.user_id).and_then(|user| user.query_profiles.clone());
           default_model_selection(config, profiles.as_ref()).await
@@ -4113,6 +4113,7 @@ async fn execute_chat_tool_call_with_progress(
           &session.user_id,
           data.scope(),
           WriteContext { default_model, granted: &data.granted(), chat: Some((data, &tool_call.id)) },
+          name,
           &arguments,
         ))
       }
@@ -4438,7 +4439,7 @@ async fn prepare_chat_resources(
     approval_required.extend(["infumap_search".to_owned(), "infumap_get_fragment".to_owned()]);
   }
   if always_ask && writes {
-    approval_required.extend([add::TOOL_NAME.to_owned(), update::TOOL_NAME.to_owned(), work::TOOL_NAME.to_owned()]);
+    approval_required.extend(crate::ai::write_contract::TOOLS.map(str::to_owned));
   }
   Ok(ChatResources { endpoint, infumap_data, tools, name_map, approval_required })
 }
@@ -4617,7 +4618,7 @@ async fn execute_chat_tool_call(
       infumap_data.made_pages(&tool_call.id, pages);
       Ok(result)
     }
-    work::TOOL_NAME => {
+    name @ (work::APPLY_TOOL_NAME | work::TOOL_NAME) => {
       let Some(infumap_data) = infumap_data.filter(|data| data.write) else {
         return Ok(tool_error_json("Infumap writes are not enabled for this chat."));
       };
@@ -4636,6 +4637,7 @@ async fn execute_chat_tool_call(
           &session.user_id,
           infumap_data.scope(),
           WriteContext { default_model: None, granted: &granted, chat: Some((infumap_data, &tool_call.id)) },
+          name,
           &arguments,
           enqueue,
         )
@@ -5085,7 +5087,7 @@ fn chat_tool_finished_activity(name: &str, arguments: &Value, result_json: &str)
   if name == update::TOOL_NAME {
     return update::activity(result_json);
   }
-  if name == work::TOOL_NAME {
+  if matches!(name, work::TOOL_NAME | work::APPLY_TOOL_NAME) {
     return work::activity(result_json);
   }
   let parsed = serde_json::from_str::<Value>(result_json).ok();

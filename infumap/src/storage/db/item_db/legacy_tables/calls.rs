@@ -64,7 +64,9 @@ impl Inventory<'_> {
       }
       // A saved instruction can contain just the work spec or a single
       // selector, without the enclosing call.
-      if let Some(inputs) = object.get("inputs") {
+      if matches!(object["type"].as_str(), Some("work" | "recipe")) {
+        self.call(&at, &serde_json::json!({"version": VERSION, "items":[object]}));
+      } else if let Some(inputs) = object.get("inputs") {
         self.call(&at, &serde_json::json!({"version": VERSION, "inputs":inputs}));
       } else if object.get("cell").is_some()
         || object.get("column").is_some()

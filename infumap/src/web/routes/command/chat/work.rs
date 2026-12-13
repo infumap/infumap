@@ -14,8 +14,8 @@
 // You should have received a copy of the GNU Affero General Public License
 // along with this program.  If not, see <https://www.gnu.org/licenses/>.
 
-//! The `infumap_work` chat tool: a model applies a recipe, fills like a work item, runs work items, replaces them with
-//! their answers (detach), and asks how they stand. Work items and recipes are made with `infumap_add`, and their answers read with the read tools.
+//! `infumap_apply` creates work from a recipe. `infumap_work` manages existing work and recipes.
+//! Both use the same placement and run plans for approval and execution.
 //!
 //! Apply, fill, edit, remove, run and detach are writes, under the same grant as `infumap_add` and `infumap_update`: apply and fill
 //! add work items to places the chat may change, a run writes the answers of work items on one, and detach replaces
@@ -48,6 +48,7 @@ use crate::web::routes::command::work_items::{
 };
 
 pub(super) const TOOL_NAME: &str = "infumap_work";
+pub(super) const APPLY_TOOL_NAME: &str = "infumap_apply";
 
 /// This tool's part of the write section of the system prompt, with when to use work items at all.
 pub(super) const SYSTEM_PROMPT: &str = include_str!("work_explanation.md");
@@ -57,39 +58,66 @@ const MAX_STATUS_LINES: usize = 50;
 /// The most work items a run's approval names.
 const MAX_PREVIEW_LABELS: usize = 10;
 
+pub(super) fn apply_tool_spec() -> OpenAiToolSpec {
+  OpenAiToolSpec {
+    tool_type: "function".to_owned(),
+    function: OpenAiToolFunctionSpec {
+      name: APPLY_TOOL_NAME.to_owned(),
+      description: "Create one work item from a recipe in each missing field. Give either items or children. \
+        Skips links and occupied fields. Returns up to ten new work links."
+        .to_owned(),
+      parameters: json!({
+        "type": "object",
+        "properties": {
+          "version": { "type": "integer", "enum": [crate::ai::write_contract::VERSION] },
+          "recipe": { "type": "string", "description": "The recipe's infumap:// link." },
+          "field": { "type": "string", "minLength": 1, "description": "Output field on each holder, e.g. Summary." },
+          "items": {
+            "type": "array", "minItems": 1, "items": { "type": "string" },
+            "description": "Exact holder links. For a trial, give just one."
+          },
+          "children": { "type": "string", "description": "A page, table or composite link for all its direct children." },
+          "run": { "type": "boolean", "description": "Queue only the new work in the background. Defaults to false." }
+        },
+        "required": ["version", "recipe", "field"],
+        "additionalProperties": false
+      }),
+    },
+  }
+}
+
 pub(super) fn tool_spec() -> OpenAiToolSpec {
   OpenAiToolSpec {
     tool_type: "function".to_owned(),
     function: OpenAiToolFunctionSpec {
       name: TOOL_NAME.to_owned(),
-      description:
-        "Apply or edit recipes, fill missing fields, run work, check status or remove work this chat created. \
+      description: "Manage existing work. Run, check status, edit recipes or remove work this chat created. \
         The detach action permanently replaces work items with their editable answers. Shared recipes stay unchanged. \
         Runs are asynchronous. See Work items in the system prompt."
-          .to_owned(),
+        .to_owned(),
       parameters: json!({
         "type": "object",
         "properties": {
           "version": { "type": "integer", "enum": [crate::ai::write_contract::VERSION] },
-          "action": { "type": "string", "enum": ["apply", "fill", "edit", "remove", "run", "detach", "status"] },
-          "recipe": { "type": "string", "description": "For apply or edit: the recipe's infumap:// link." },
+          "action": { "type": "string", "enum": ["run", "status", "edit", "detach", "remove", "fill"] },
+          "recipe": { "type": "string", "description": "For edit: the recipe's infumap:// link." },
           "instruction": { "type": "string", "description": "For edit: the new instruction." },
           "inputs": { "type": "array", "items": { "type": "object" },
             "description": "For edit, replace inputs. Use {\"attached\":true} for the holder, {\"field\":\"Evidence\"} for a sibling, \
               or {\"children\":link,\"field\":\"Summary\"} across children." },
           "items": {
             "type": "array", "minItems": 1, "items": { "type": "string" },
-            "description": "Exact links, even for one item. Apply to holders. Fill from one work item. Run, status and detach \
+            "description": "Exact links, even for one item. Fill from one work item. Run, status and detach \
               take work links only. Remove takes work or recipes this chat created."
           },
           "children": {
             "type": "string",
-            "description": "A page, table or composite link. Apply to direct children. Run, status and detach select direct child \
+            "description": "A page, table or composite link. Run, status and detach select direct child \
               work items and work attached to direct children. Skips links and nested contents."
           },
           "field": {
             "type": "string", "minLength": 1,
-            "description": "Output field for apply (required) or fill. Filters existing work with children or instancesOf."
+            "description": "Filters work with children or instancesOf. For fill, names the output field."
           },
           "instancesOf": {
             "type": "string",
@@ -101,7 +129,7 @@ pub(super) fn tool_spec() -> OpenAiToolSpec {
             "enum": ["unrun", "stale", "failed", "all"],
             "description": "For run with children or instancesOf. Defaults to unrun."
           },
-          "run": { "type": "boolean", "description": "For apply and fill: run the work items made, once made." }
+          "run": { "type": "boolean", "description": "For fill only, queue the new work." }
         },
         "required": ["version", "action"],
         "additionalProperties": false
@@ -150,27 +178,31 @@ fn links(value: &Value, field: &str) -> Result<Vec<Uid>, String> {
   }
 }
 
-fn parse(arguments: &Value) -> Result<Call, String> {
+fn parse(tool: &str, arguments: &Value) -> Result<Call, String> {
   let Some(fields) = arguments.as_object() else { return Err("The arguments are an object.".to_owned()) };
   if let Some((path, example)) = crate::ai::write_contract::obsolete(arguments) {
     return Err(format!("{path} is incompatible with the current write tools. {example}"));
   }
-  let action = fields.get("action").and_then(Value::as_str);
+  let action = if tool == APPLY_TOOL_NAME {
+    if fields.contains_key("action") {
+      return Err("infumap_apply takes no action. Give recipe, field and either items or children.".to_owned());
+    }
+    "apply"
+  } else {
+    fields.get("action").and_then(Value::as_str).unwrap_or_default()
+  };
   // Each action takes only its own fields, so a call that means something else is refused rather than half done.
   let allowed: &[&str] = match action {
-    Some("apply") => &["recipe", "items", "children", "field", "run"],
-    Some("fill") => &["items", "field", "run"],
-    Some("edit") => &["recipe", "instruction", "inputs"],
-    Some("remove") => &["items"],
-    Some("run") => &["items", "children", "field", "instancesOf", "which"],
-    Some("detach") | Some("status") => &["items", "children", "field", "instancesOf"],
+    "apply" if tool == APPLY_TOOL_NAME => &["recipe", "items", "children", "field", "run"],
+    "fill" => &["items", "field", "run"],
+    "edit" => &["recipe", "instruction", "inputs"],
+    "remove" => &["items"],
+    "run" => &["items", "children", "field", "instancesOf", "which"],
+    "detach" | "status" => &["items", "children", "field", "instancesOf"],
     _ => {
-      return Err(
-        "\"action\" is \"apply\", \"fill\", \"edit\", \"remove\", \"run\", \"detach\" or \"status\".".to_owned(),
-      );
+      return Err("Choose run, status, edit, detach, remove or fill. To apply a recipe, use infumap_apply.".to_owned());
     }
   };
-  let action = action.unwrap_or_default();
   if let Some(field) =
     fields.keys().find(|key| *key != "version" && *key != "action" && !allowed.contains(&key.as_str()))
   {
@@ -679,12 +711,13 @@ pub(super) fn preview<'a>(
   user_id: &Uid,
   scope: Option<&ResolvedScope>,
   context: impl Into<super::WriteContext<'a>>,
+  tool: &str,
   arguments: &Value,
 ) -> Value {
   let context = context.into();
   let grant = Grant { user_id, scope, granted: context.granted };
   let refused = |message: String| json!({ "problems": [labels(&message)] });
-  match parse(arguments) {
+  match parse(tool, arguments) {
     Err(message) => refused(message),
     Ok(Call::Edit { recipe, instruction, inputs }) => match repair::edit(db, &grant, &recipe, instruction, inputs) {
       Ok(edit) => edit.preview(db, &grant),
@@ -770,8 +803,7 @@ fn plan_apply<'a>(db: &'a Db, grant: &Grant, recipe: &Uid, place: &ApplyTo) -> R
   let recipe = find_work_item(db, grant, recipe)?;
   if !is_recipe(recipe) {
     return Err(format!(
-      "{} is not a recipe. To copy it into the places beside it, use \"fill\"; to make a recipe, add a work item with \
-       \"recipe\": true.",
+      "{} is not a recipe. Use infumap_add with \"type\":\"recipe\" to make one.",
       item_link(recipe)
     ));
   }
@@ -812,7 +844,7 @@ fn plan_fill<'a>(db: &'a Db, grant: &Grant, item: &Uid, field: Option<&str>) -> 
   let source = find_work_item(db, grant, item)?;
   if is_recipe(source) {
     return Err(format!(
-      "{} is a recipe. Apply it with an output field and either children or items.",
+      "{} is a recipe. Use infumap_apply with a field and either children or items.",
       item_link(source)
     ));
   }
@@ -910,11 +942,12 @@ pub(super) async fn run<'a>(
   user_id: &Uid,
   scope: Option<&ResolvedScope>,
   context: impl Into<super::WriteContext<'a>>,
+  tool: &str,
   arguments: &Value,
   enqueue: impl AsyncFnOnce(Vec<Uid>) -> Result<usize, String>,
 ) -> String {
   let error = |message: String| json!({ "error": message }).to_string();
-  let call = match parse(arguments) {
+  let call = match parse(tool, arguments) {
     Ok(call) => call,
     Err(message) => return error(message),
   };
@@ -983,7 +1016,7 @@ pub(super) async fn run<'a>(
         false => Ok(0),
       };
       if !run && !made.ids.is_empty() {
-        summary.push_str(" They haven't run: run them with \"run\".");
+        summary.push_str(" They haven't run. Use infumap_work with action \"run\".");
       }
       let links = made.ids.iter().take(MAX_PREVIEW_LABELS).map(|id| format!("infumap://{id}")).collect::<Vec<_>>();
       let mut result = json!({ "summary": summary, "added": made.ids.len(), "items": links,

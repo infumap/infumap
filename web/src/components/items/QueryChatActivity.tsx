@@ -53,6 +53,8 @@ function queryChatToolDisplayName(name: string): string {
       return "Add to Infumap";
     case "infumap_update":
       return "Change Infumap items";
+    case "infumap_apply":
+      return "Apply recipe";
     case "infumap_work":
       return "Work items";
     case "web_search":
@@ -148,6 +150,18 @@ function queryChatToolCallSignature(name: string, args: unknown): string | null 
     const changes = Array.isArray(record?.changes) ? record.changes : null;
     return changes == null ? `${name}()` : `${name}(${changes.length} change${changes.length == 1 ? "" : "s"})`;
   }
+  if (name == "infumap_apply") {
+    const parts: string[] = [];
+    const field = queryChatJsonString(record?.field);
+    if (field != null) { parts.push(JSON.stringify(field)); }
+    if (Array.isArray(record?.items)) {
+      parts.push(`${record.items.length} item${record.items.length == 1 ? "" : "s"}`);
+    } else if (record?.children != null) {
+      parts.push("direct children");
+    }
+    if (record?.run === true) { parts.push("run"); }
+    return `${name}(${parts.join(", ")})`;
+  }
   if (name == "infumap_work") {
     const action = queryChatJsonString(record?.action);
     const which = queryChatJsonString(record?.which);
@@ -204,7 +218,7 @@ function queryChatStrings(value: unknown): Array<string> {
   return Array.isArray(value) ? value.filter((v): v is string => typeof v == "string") : [];
 }
 
-/** The server's plan of an infumap_add or infumap_update call, made without writing it. */
+/** The server's plan for an Infumap write, made without writing it. */
 function queryChatWritePreview(value: unknown): QueryChatWritePreview | null {
   const record = queryChatJsonRecord(value);
   if (record == null) {

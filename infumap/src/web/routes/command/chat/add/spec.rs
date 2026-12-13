@@ -122,7 +122,7 @@ impl AddCall {
     fn give<'a>(specs: impl IntoIterator<Item = &'a mut Spec>, model: &WorkModel) {
       for spec in specs {
         match &mut spec.kind {
-          SpecKind::Work(work) if work.archetype.is_none() => work.model = Some(model.clone()),
+          SpecKind::Work(work) if work.recipe_id.is_none() => work.model = Some(model.clone()),
           SpecKind::Page(PageSpec { items, .. })
           | SpecKind::Table(TableSpec { items, .. })
           | SpecKind::Composite { items, .. } => give(items.iter_mut(), model),
@@ -233,17 +233,17 @@ pub enum SpecKind {
   Work(WorkSpec),
 }
 
-/// A work item's recipe as given: every field left out is inherited from the archetype, if there is one. There is no
-/// model: a work item uses its archetype's, or the user's default, which a chat has no business choosing for them.
+/// Both chat types use the same stored work fields. A recipe link supplies omitted settings
+/// independently of whether this new item is itself a reusable recipe.
 #[derive(Debug)]
 pub struct WorkSpec {
   pub title: Option<String>,
-  pub archetype: Option<Uid>,
+  pub recipe_id: Option<Uid>,
   pub instruction: Option<String>,
   pub answer: Option<WorkAnswer>,
   pub inputs: Option<Vec<InputSpec>>,
   /// A recipe: never runs, and is what other work items inherit from.
-  pub recipe: bool,
+  pub is_recipe: bool,
   /// Never in a call: the chat's own model, given by `AddCall::give_work_model`.
   pub model: Option<WorkModel>,
 }
@@ -488,6 +488,7 @@ const TYPES: &[(&str, &str)] = &[
   ("text", "a text item"),
   ("file", "a file"),
   ("work", "a work item"),
+  ("recipe", "a recipe"),
 ];
 
 const ANSWERS: &[(&str, WorkAnswerType)] = &[
@@ -510,7 +511,7 @@ fn item_type(type_name: &str) -> ItemType {
     "a link" => ItemType::Link,
     "a text item" => ItemType::Text,
     "a file" => ItemType::File,
-    "a work item" => ItemType::Work,
+    "a work item" | "a recipe" => ItemType::Work,
     _ => ItemType::Divider,
   }
 }
@@ -698,7 +699,7 @@ impl Reader {
       "a link" => fields.link("target", true, self).map(|target| SpecKind::Link { target }),
       "a text item" => self.text(&mut fields),
       "a file" => self.file(&mut fields),
-      "a work item" => self.work(&mut fields),
+      "a work item" | "a recipe" => self.work(&mut fields, type_name == "a recipe"),
       _ => Some(SpecKind::Divider),
     };
 
@@ -932,20 +933,13 @@ impl Reader {
     Some(SpecKind::File(FileSpec { id: new_uid(), title, from_url: from_url?, downloaded: None, failed: None }))
   }
 
-  /// A work item: an instruction, or an archetype to take one from, and optionally what its answer is and what it
-  /// reads. Relative inputs ("attached", "parent", "field") are checked once the placement is known.
-  fn work(&mut self, fields: &mut Fields) -> Option<SpecKind> {
+  /// Relative inputs are checked at the eventual placement, including when applying a recipe.
+  fn work(&mut self, fields: &mut Fields, is_recipe: bool) -> Option<SpecKind> {
     let title = if fields.has("title") { title(fields, self) } else { None };
-    let archetype = fields.link("archetype", false, self);
-    let instruction = fields.string("instruction", false, self);
+    let recipe_id = fields.link("recipe", false, self);
+    let instruction = fields.string("instruction", !fields.has("recipe"), self);
     if instruction.as_ref().is_some_and(|instruction| instruction.trim().is_empty()) {
       self.problem(&fields.path("instruction"), "\"instruction\" is empty.");
-    }
-    if !fields.has("instruction") && !fields.has("archetype") {
-      self.problem(
-        &fields.path,
-        "A work item needs \"instruction\", or \"archetype\": the link of a work item whose recipe it uses.",
-      );
     }
     let answer_type = fields.choice("answer", ANSWERS, false, self);
     let columns = match fields.array("columns", false, self) {
@@ -967,7 +961,6 @@ impl Reader {
       }
     };
     let allow_irrelevant = fields.boolean("allowNotRelevant", self);
-    let recipe = fields.boolean("recipe", self).unwrap_or(false);
     for name in ["columns", "allowNotRelevant"] {
       if fields.has(name) && !fields.has("answer") {
         self.problem(&fields.path(name), format!("\"{name}\" goes with \"answer\": give that too."));
@@ -999,11 +992,11 @@ impl Reader {
     };
     Some(SpecKind::Work(WorkSpec {
       title,
-      archetype,
+      recipe_id,
       instruction: instruction.map(|text| text.trim().to_owned()),
       answer,
       inputs,
-      recipe,
+      is_recipe,
       model: None,
     }))
   }

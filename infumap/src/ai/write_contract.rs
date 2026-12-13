@@ -5,7 +5,7 @@
 use serde_json::Value;
 
 pub const VERSION: u64 = 2;
-pub const TOOLS: [&str; 3] = ["infumap_add", "infumap_update", "infumap_work"];
+pub const TOOLS: [&str; 4] = ["infumap_add", "infumap_update", "infumap_apply", "infumap_work"];
 
 pub fn obsolete(arguments: &Value) -> Option<(String, &'static str)> {
   // Give the specific repair before the version error. Simply adding the
@@ -17,7 +17,9 @@ pub fn obsolete(arguments: &Value) -> Option<(String, &'static str)> {
     let example = if arguments.get("changes").is_some() {
       r#"Review the original change and undo data. Use {"version":2,"changes":[{"item":"infumap://<item>","set":{"title":"New title"}}]}."#
     } else if arguments.get("action").is_some() {
-      r#"Review the original selectors. Use {"version":2,"action":"apply","recipe":"infumap://<recipe>","children":"infumap://<table>","field":"Summary"}."#
+      r#"Review the original selectors. For example, use infumap_work with {"version":2,"action":"status","items":["infumap://<work>"]}."#
+    } else if arguments.get("recipe").is_some() {
+      APPLY_EXAMPLE
     } else {
       r#"Review unnamed attachments first. They now appear inline. Use {"version":2,"additions":[{"at":{"attachTo":"infumap://<row>","field":"Summary"},"items":[{"type":"note","text":"Example"}]}]}."#
     };
@@ -25,6 +27,8 @@ pub fn obsolete(arguments: &Value) -> Option<(String, &'static str)> {
   }
   None
 }
+
+const APPLY_EXAMPLE: &str = r#"Use infumap_apply without "action", for example {"version":2,"recipe":"infumap://<recipe>","items":["infumap://<holder>"],"field":"Summary"}. For direct children replace "items" with "children":"infumap://<table>". If this chat lacks infumap_apply, start a new chat."#;
 
 fn check(value: &Value, path: &str) -> Option<(String, &'static str)> {
   let map = value.as_object()?;
@@ -51,12 +55,26 @@ fn check(value: &Value, path: &str) -> Option<(String, &'static str)> {
     }
   }
   if action == Some("apply") {
+    return Some(("action".into(), APPLY_EXAMPLE));
+  }
+  if matches!(map.get("type").and_then(Value::as_str), Some("work" | "recipe")) {
+    if map.contains_key("archetype") {
+      return Some((
+        format!("{path}.archetype"),
+        r#"Use "recipe":"infumap://<recipe>" to inherit settings. For a reusable recipe use "type":"recipe"."#,
+      ));
+    }
+    if map.get("recipe").is_some_and(|v| v.is_boolean() || matches!(v.as_str(), Some("true" | "false"))) {
+      return Some((
+        format!("{path}.recipe"),
+        r#"Use "type":"recipe" for a reusable recipe or "type":"work" for runnable work. Omit the boolean. "recipe" takes an existing recipe's link."#,
+      ));
+    }
+  }
+  if path.is_empty() && action.is_none() && map.contains_key("recipe") && !map.contains_key("type") {
     let retired = ["column", "table", "rows", "container"].into_iter().find(|key| map.contains_key(*key));
     if retired.is_some() || map.get("field").and_then(Value::as_str).is_none_or(|s| s.trim().is_empty()) {
-      return Some((
-        retired.unwrap_or("field").into(),
-        r#"Choose an output field and either "children" or "items". Use {"version":2,"action":"apply","recipe":"infumap://<recipe>","children":"infumap://<companies>","field":"Summary"}."#,
-      ));
+      return Some((retired.unwrap_or("field").into(), APPLY_EXAMPLE));
     }
   }
   for (key, value) in map {

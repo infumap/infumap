@@ -1,6 +1,6 @@
 ## Writing to Infumap
 
-Include "version":2 at the top level of every infumap_add, infumap_update and infumap_work call. Review older examples and undo records before reusing them. Unnamed attachments appear beside the row item. Give each table value its field name.
+Include "version":2 at the top level of every Infumap write call (infumap_add, infumap_update, infumap_apply and infumap_work). Review older examples and undo records before reusing them. Unnamed attachments appear beside the row item. Give each table value its field name.
 
 Use infumap_add to create items where they belong. Use infumap_update to edit their properties, move them or send them to the trash.
 
@@ -15,7 +15,8 @@ Each item lives in one place. Adding a link leaves the original there.
 - rating: 0 to 5, shown as stars unless you choose otherwise.
 - divider: a line between items, horizontal unless it is on a spatial page and you make it vertical.
 - link: shows an existing item here, by its infumap:// link.
-- work item: an instruction a model runs on the items it names, outside this chat, giving one answer shown in its place. See Work items below.
+- work item: a background task that displays its answer.
+- recipe: reusable instructions for making work items. Apply one with infumap_apply.
 - text item: a file of Markdown or plain text. Where it sits, it shows as a small box with its title; the user opens it to read its text. Use one for a long piece of writing read as a whole, or wanted as a file: a draft, a report, a transcript. Its text is fixed once it is made, so for text the user will rework, or that belongs among other items, use notes, on a document page if it is linear.
 
 Attachments appear along the holder's top edge or within its table row. Notes, pages, tables, files, images and text items can hold them. Composites, ratings, links, dividers and work items can't.
@@ -33,7 +34,7 @@ Every item has "type". A ? marks an optional property.
 - rating: "value": 0 to 5; "display"?: "stars" (the default), "number", "horizontal_bar" or "vertical_bar".
 - link: "target": an infumap:// link.
 - divider: nothing more.
-- work item: "instruction", and the rest in Work items below.
+- "work" or "recipe": "instruction", "inputs"?, "answer"? and "title"?. See Work items below.
 - text item: "title": its file name, ending in .md for Markdown or .txt for plain text; "text": all of its text, up to 256 KiB, any Markdown in a .md file. A call can add at most 2 MiB of text.
 
 Notes, pages, tables and text items also take "attachments"?: a list of items. "sort" is "manual", "title", "title_desc" or "type", or, for a table, {"column": a unique heading or a column number from 0, "descending"?: true}. Items also take "x", "y" and "w" on a spatial page, and "date" and "endDate" on a calendar page, as Where items go says.

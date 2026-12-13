@@ -215,8 +215,20 @@ inherits through another recipe.
 
 For saved instructions that call tools directly, use `"columns":["Company","Country","Summary","Rating"]`
 when creating the table. Give each attachment its own `field` and omit missing values. To fill an existing
-field, use `{"attachTo":"infumap://<toyota>","field":"Summary"}` as the destination. Replace example links
-with actual item links. See [migration and repair](cli.md#migrate) for older calls and work inputs.
+field, use `{"attachTo":"infumap://<toyota>","field":"Summary"}` as the destination.
+
+In `infumap_add`, use `"type":"recipe"` for a reusable definition and `"type":"work"` for a single task.
+To apply the recipe to one company, call `infumap_apply` with the following arguments, replacing
+the example links with actual item links.
+
+```json
+{"version":2,"recipe":"infumap://<recipe>","items":["infumap://<toyota>"],"field":"Summary","run":true}
+```
+
+For the remaining companies, replace `"items":[…]` with `"children":"infumap://<companies>"`.
+Use `infumap_work` to check status or rerun existing work. If a saved chat lacks `infumap_apply`,
+start a new chat. Existing recipes still work. See [migration and repair](cli.md#migrate) for older
+calls and work inputs.
 
 ## Skills
 
