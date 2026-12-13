@@ -8,7 +8,7 @@ import { toolbarPopupTopPx } from "../toolbar/toolbarPopupStyle";
 
 const POPUP_WIDTH_PX = 550;
 
-export function insideAttachmentsPopup(dialog: HTMLDialogElement, ev: MouseEvent): boolean {
+function insideAttachmentsPopup(dialog: HTMLDialogElement, ev: MouseEvent): boolean {
   const bounds = dialog.getBoundingClientRect();
   return ev.clientX >= bounds.left && ev.clientX <= bounds.right && ev.clientY >= bounds.top && ev.clientY <= bounds.bottom;
 }
@@ -16,7 +16,7 @@ export function insideAttachmentsPopup(dialog: HTMLDialogElement, ev: MouseEvent
 /** Keep the same position and dismissal controls while the attachment editor loads. */
 export const AttachmentsPopupFrame: ParentComponent<{
   busy?: boolean,
-  onOpen?: (dialog: HTMLDialogElement) => void,
+  onOpen?: () => void,
   onEscape?: () => void,
 }> = props => {
   const store = useStore();
@@ -29,9 +29,9 @@ export const AttachmentsPopupFrame: ParentComponent<{
   }
 
   onMount(() => {
-    // The transparent backdrop keeps outside presses and drag gestures off the canvas.
+    // The transparent backdrop keeps outside presses off the canvas.
     dialog.showModal();
-    props.onOpen?.(dialog);
+    props.onOpen?.();
   });
   onCleanup(() => dialog.close());
 

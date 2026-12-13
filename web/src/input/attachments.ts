@@ -1,10 +1,8 @@
 /* Copyright (C) The Infumap Authors. SPDX-License-Identifier: AGPL-3.0-or-later */
 
 import { AttachmentsItem, asAttachmentsItem, isAttachmentsItem } from "../items/base/attachments-item";
-import { itemCanEdit, itemCanEditChildren, itemCanMove } from "../items/base/capabilities-item";
-import { isContainer } from "../items/base/container-item";
+import { itemCanEdit, itemCanEditChildren } from "../items/base/capabilities-item";
 import { Item } from "../items/base/item";
-import { asPositionalItem } from "../items/base/positional-item";
 import { fieldKey, fieldName, resolveTableRow, RowAttachment } from "../items/base/table-row";
 import { asTabularItem, isTabularItem, rowAttachments, TabularItem } from "../items/base/tabular-item";
 import { asTitledItem } from "../items/base/titled-item";
@@ -16,11 +14,9 @@ import { asWorkItem, isAnswerOrInAnswer, isWork } from "../items/work-item";
 import { requestArrange } from "../layout/arrange";
 import { RelationshipToParent } from "../layout/relationship-to-parent";
 import { CommandFailedError, GET_ITEMS_MODE__ITEM_AND_ATTACHMENTS_ONLY, remote, server } from "../server";
-import { itemState, wouldCreateRelationshipCycle } from "../store/ItemState";
+import { itemState } from "../store/ItemState";
 import { StoreContextModel } from "../store/StoreProvider";
 import { AttachmentsPopupInfo } from "../store/StoreProvider_Overlay";
-import { cellPlacement } from "./table_cell";
-import { attachmentDropTarget } from "../upload";
 import { commitActiveTextEdit } from "./edit";
 import { commitActiveToolbarTitleEdit } from "./toolbar_title";
 
@@ -59,10 +55,10 @@ export function canChangeAttachments(store: StoreContextModel, item: Item): bool
     itemCanEditChildren(item) && !isAnswerOrInAnswer(item);
 }
 
-export function canChangeAttachment(store: StoreContextModel, holder: AttachmentsItem, item: Item, moving: boolean): boolean {
+export function canChangeAttachment(store: StoreContextModel, holder: AttachmentsItem, item: Item): boolean {
   return canChangeAttachments(store, holder) && itemState.get(item.id) === item && item.parentId == holder.id &&
     item.relationshipToParent == RelationshipToParent.Attachment && !item.clientOnly && !item.origin &&
-    item.ownerId == holder.ownerId && !isPlaceholder(item) && (moving ? itemCanMove(item) : itemCanEdit(item));
+    item.ownerId == holder.ownerId && !isPlaceholder(item) && itemCanEdit(item);
 }
 
 export function attachmentIds(holder: AttachmentsItem, view?: AttachmentsPopupInfo["view"]): string[] {
@@ -159,18 +155,22 @@ function refresh(store: StoreContextModel) {
   requestArrange(store, "attachments");
 }
 
-/** Keep later unnamed values in their columns. The server has separate add/update calls, so
- * compensate a rejected update and never publish a speculative field or move to the scene. */
-async function saveChange(store: StoreContextModel, holder: AttachmentsItem, item: Item, next: Item, keepSlot: boolean) {
-  const movingWithinRow = next.parentId == holder.id && !item.field && !next.field;
-  const gap = keepSlot && (movingWithinRow || (needsGap(rowAttachments(holder), item.id) &&
-    attachmentTables(holder, store.overlay.attachmentsPopup.get()?.view).length))
+export async function renameAttachment(store: StoreContextModel, holder: AttachmentsItem, item: Item, name: string) {
+  if (!canChangeAttachment(store, holder, item)) { throw new Error("This attachment is read-only."); }
+  const field = fieldName(name) || null;
+  const conflict = fieldConflict(holder, field, item.id);
+  if (conflict) { throw new Error(conflict); }
+  if (field == item.field) { return; }
+
+  // Naming an unnamed value must keep later unnamed values in their columns.
+  const next = { ...item, field };
+  const gap = field && needsGap(rowAttachments(holder), item.id) &&
+    attachmentTables(holder, store.overlay.attachmentsPopup.get()?.view).length
     ? PlaceholderFns.create(holder.ownerId, holder.id, RelationshipToParent.Attachment,
       itemState.newOrderingAtAttachmentsPosition(holder.id, holder.computed_attachments.indexOf(item.id)))
     : null;
-  const history = next.parentId == holder.id && next.ordering == item.ordering && next.field != item.field
-    ? store.editorHistory.begin([holder.id, item.id, ...(gap ? [gap.id] : [])], next.field ? "Name attachment" : "Clear attachment field")
-    : null;
+  const history = store.editorHistory.begin([holder.id, item.id, ...(gap ? [gap.id] : [])],
+    field ? "Name attachment" : "Clear attachment field");
   if (gap) { await server.addItem(gap, null); }
   try {
     await server.updateItem(next);
@@ -195,87 +195,9 @@ async function saveChange(store: StoreContextModel, holder: AttachmentsItem, ite
   }
   const current = itemState.get(item.id);
   if (current && current.parentId == holder.id && attachmentHolder(holder.id)) {
-    if (next.parentId != holder.id) {
-      current.field = next.field;
-      asPositionalItem(current).spatialPositionGr = asPositionalItem(next).spatialPositionGr;
-      itemState.moveToNewParent(current, next.parentId, next.relationshipToParent, next.ordering);
-    } else {
-      current.ordering = next.ordering;
-      current.field = next.field;
-      itemState.sortAttachments(holder.id);
-    }
+    current.field = field;
   }
   if (gap && attachmentHolder(holder.id) && !itemState.get(gap.id)) { itemState.add(gap); }
   refresh(store);
   store.editorHistory.commit(history);
-}
-
-export async function renameAttachment(store: StoreContextModel, holder: AttachmentsItem, item: Item, name: string) {
-  if (!canChangeAttachment(store, holder, item, false)) { throw new Error("This attachment is read-only."); }
-  const field = fieldName(name) || null;
-  const conflict = fieldConflict(holder, field, item.id);
-  if (conflict) { throw new Error(conflict); }
-  if (field != item.field) { await saveChange(store, holder, item, { ...item, field }, field != null); }
-}
-
-export async function reorderAttachment(store: StoreContextModel, holder: AttachmentsItem, item: Item, neighbor: string, after: boolean) {
-  if (!canChangeAttachment(store, holder, item, true)) { throw new Error("This attachment cannot be moved."); }
-  const index = holder.computed_attachments.indexOf(neighbor);
-  if (index < 0) { throw new Error("The attachment order changed. Try again."); }
-  const ordering = itemState.newOrderingAtAttachmentsPosition(holder.id, index + (after ? 1 : 0));
-  await saveChange(store, holder, item, { ...item, ordering }, false);
-}
-
-export type AttachmentDrop = NonNullable<ReturnType<typeof attachmentDropTarget>>;
-
-export function dropProblem(store: StoreContextModel, item: Item, drop: AttachmentDrop | null): string | null {
-  if (!drop || (drop.parent.id == item.parentId && !drop.cell) || !canChangeAttachments(store, drop.parent) ||
-    wouldCreateRelationshipCycle(item.id, drop.parent.id)) { return "Drop on a writable page or another attachment strip."; }
-  if (drop.attachment) {
-    if (!isAttachmentsItem(drop.parent)) { return "This item cannot hold attachments."; }
-    if (drop.cell === null) { return "Choose an empty cell."; }
-    const field = drop.cell ? drop.cell.kind == "field" ? drop.cell.name : null : item.field;
-    return fieldConflict(asAttachmentsItem(drop.parent), field, item.id);
-  }
-  return isContainer(drop.parent) ? null : "Choose a container.";
-}
-
-export async function moveAttachment(store: StoreContextModel, holder: AttachmentsItem, item: Item, drop: AttachmentDrop) {
-  if (!canChangeAttachment(store, holder, item, true)) { throw new Error("This attachment cannot be moved."); }
-  const problem = dropProblem(store, item, drop);
-  if (problem) { throw new Error(problem); }
-  const parentId = drop.parent.id;
-  const placement = drop.cell ? cellPlacement(asAttachmentsItem(drop.parent), drop.cell) : null;
-  const next = { ...item, parentId, groupId: null, pinnedTo: null,
-    field: placement ? placement.field : drop.attachment ? item.field : null,
-    relationshipToParent: drop.attachment ? RelationshipToParent.Attachment : RelationshipToParent.Child,
-    ordering: placement ? placement.ordering : drop.attachment ? itemState.newOrderingAtAttachmentsPosition(parentId, drop.index!)
-      : drop.index == null ? itemState.newOrderingAtEndOfChildren(parentId)
-        : itemState.newOrderingAtChildrenPosition(parentId, drop.index, null),
-    spatialPositionGr: drop.posGr,
-  };
-  const added = [];
-  let removed = false;
-  try {
-    for (const gap of placement?.gaps ?? []) {
-      await server.addItem(gap, null);
-      added.push(gap);
-    }
-    if (placement?.replaced) {
-      await server.deleteItem(placement.replaced.id);
-      removed = true;
-    }
-    await saveChange(store, holder, item, next, true);
-  } catch (error) {
-    if (error instanceof CommandFailedError) {
-      if (removed && placement?.replaced) { await server.addItem(placement.replaced, null); }
-      for (const gap of added.reverse()) { await server.deleteItem(gap.id); }
-    }
-    throw error;
-  }
-  if (placement?.replaced && itemState.get(placement.replaced.id)) { itemState.delete(placement.replaced.id); }
-  for (const gap of added) {
-    if (!itemState.get(gap.id)) { itemState.add(gap); }
-  }
-  if (placement) { refresh(store); }
 }

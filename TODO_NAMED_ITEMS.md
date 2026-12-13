@@ -170,15 +170,15 @@ table shows R through L. The second shows R directly. Leftovers always follow at
 Keep the attachment strip useful at a glance. A rating, generated answer or running indicator should
 remain visible wherever it fits. The earlier proposal hid all named values behind one marker. That
 would make a page of generated ratings hard to scan. Keep tag buttons off the small tiles.
-Use the toolbar or attachments popup to inspect and edit field names.
+To edit an attachment’s field name, select its parent and open the toolbar paperclip.
 
 Use one attachments popup with two entry points.
 
 - The toolbar or strip opens all attachments in order, including unnamed ones. This must work even on
   an item with no attachments. Show the name and the usual line-item rendering side by side. Let the
-  user name, rename or clear a field, reorder values and drag a value out.
+  user name, rename or clear a field and open a value in a new tab.
 - A row's `▸N` opens the same popup in attachment order, initially filtered to values outside its
-  visible columns. The same editing and dragging controls apply. **Show all** reveals every accessible
+  visible columns. The same field controls apply. **Show all** reveals every accessible
   attachment. Naming a value after an empty bound column makes it appear in that column.
 
 Reuse the table's interaction and rendering where practical. The popup is a view of actual attachments.
@@ -297,15 +297,13 @@ empty fields in the writing guidance.
 
    The popup uses the existing line renderer. Select a field to name, rename or clear it.
    [Changes](web/src/input/attachments.ts) check for name conflicts and preview the effect
-   on loaded tables. Naming or moving an unnamed value leaves a gap when needed to keep later
+   on loaded tables. Naming an unnamed value leaves a gap when needed to keep later
    values in place. Creating that gap and updating the attachment are separate server calls.
-   The arrows reorder attachments. Drag the handle onto a page to move the item out, clearing its
-   name, or onto another attachment strip to keep its name.
 6. **Implement placement and column editing.** Implemented 2026-12-13.
    The [column menu](web/src/components/overlay/TableColumnContextMenu.tsx) can insert a field,
    bind or unbind an existing column, move a bound column and edit captions independently.
-   The toolbar tag edits the focused attachment’s own field. Renaming and clearing support editor
-   undo. Drag moves still have no general undo.
+   Renaming and clearing fields in the attachments popup support editor undo.
+   Drag moves still have no general undo.
 
    [Cell placement](web/src/input/table_cell.ts) uses the displayed column for typing, Tab,
    file placement, moves and copies. An empty bound cell takes its binding. An empty positional

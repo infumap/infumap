@@ -66,9 +66,7 @@ import { Toolbar_Work } from './item/Toolbar_Work';
 import { VesCache } from '../../layout/ves-cache';
 import { logout } from '../Main';
 import { getFocusedSearchWorkspaceChromeSpec } from '../../util/search-focus-chrome';
-import { RelationshipToParent } from '../../layout/relationship-to-parent';
-import { isPlaceholder } from '../../items/placeholder-item';
-import { getToolbarFocusItem, getToolbarFocusTreeItemMaybe } from './toolbarFocus';
+import { getToolbarFocusItem } from './toolbarFocus';
 import { toolbarRightDividerRightPx } from "./toolbarDividers";
 import { MOD } from '../../util/platform';
 import { InfuRevealCaret } from '../library/InfuRevealCaret';
@@ -266,10 +264,6 @@ export const Toolbar: Component = () => {
 
   const focusedSearchChrome = () => getFocusedSearchWorkspaceChromeSpec(store);
   const toolbarFocusItem = () => getToolbarFocusItem(store);
-  const focusedAttachment = () => {
-    const item = getToolbarFocusTreeItemMaybe(store);
-    return item?.relationshipToParent == RelationshipToParent.Attachment && !isPlaceholder(item) ? item : null;
-  };
 
   const lastTopTitledPageVe = () => {
     const pages = store.topTitledPages.get();
@@ -368,16 +362,6 @@ export const Toolbar: Component = () => {
         topBorderColor={rightMostTitleSpec().borderColor} />
 
       <Show when={store.umbrellaVisualElement.get().displayItem.itemType != NONE_VISUAL_ELEMENT.displayItem.itemType}>
-        <Show when={focusedAttachment()}>{item =>
-          <button type="button" title={item().field ? `Rename field “${item().field}”` : "Name this attachment"}
-            aria-label="Edit attachment field" aria-haspopup="dialog"
-            class="rounded-control w-[21px] h-[21px] ml-[3px] cursor-pointer text-[15px] hover:bg-control-hover focus-visible:outline-focus"
-            on:mousedown={ev => ev.stopPropagation()} on:mouseup={ev => ev.stopPropagation()}
-            on:keydown={ev => ev.stopPropagation()}
-            onClick={ev => openAttachments(store, ev.currentTarget, { holderId: item().parentId, focusId: item().id })}>
-            <i class="bi-tag" />
-          </button>
-        }</Show>
         <Show when={isAttachmentsItem(toolbarFocusItem()) && !toolbarFocusItem().clientOnly}>
           <button type="button" title="Attachments" aria-label="Attachments" aria-haspopup="dialog"
             class="rounded-control w-[21px] h-[21px] ml-[3px] cursor-pointer text-[15px] hover:bg-control-hover focus-visible:outline-focus"

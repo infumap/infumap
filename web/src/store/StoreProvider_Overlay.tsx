@@ -56,7 +56,6 @@ export interface AttachmentsPopupInfo {
   anchorXPx: number,
   /** A row may be displayed through a link, using this view's particular bindings and width. */
   view?: { tableId: Uid, visibleColumns: number },
-  focusId?: Uid,
 }
 
 export interface ToolbarPopupInfo {
