@@ -853,7 +853,7 @@ impl<'a> Planner<'a, '_> {
       );
       return;
     }
-    // The table a row is in: a row's attachments are its cells. A link in a table shows its target as the row.
+    // A linked row gets its column names from the requesting view.
     let table = [given, item].into_iter().find_map(|row| {
       (row.relationship_to_parent == RelationshipToParent::Child)
         .then(|| row.parent_id.as_ref().and_then(|id| self.db.item.get(id).ok()))
@@ -934,59 +934,23 @@ impl<'a> Planner<'a, '_> {
               slot + 1
             ));
           }
-          use infusdk::item::table_row::{RowAttachment, RowCell, resolve_table_row};
-          let columns = table.table_columns.as_deref().unwrap_or_default();
-          // Add plans reserve slots before building the items. Only placeholders need
-          // their real ID here. A populated slot is always refused regardless of ID.
-          let mapping = resolve_table_row(
-            &item.id,
-            &item.id,
-            infusdk::item::table_row::column_fields(columns)
-              .chain(std::iter::repeat_n(None, (slot + 2).saturating_sub(columns.len()))),
-            visible_columns(table),
-            slots.iter().map(|s| RowAttachment {
-              id: s.placeholder.as_ref().unwrap_or(&item.id),
-              field: s.field.as_deref(),
-              placeholder: s.placeholder.is_some(),
-            }),
-          );
-          let cell = match mapping {
-            Ok(mapping) => mapping.cells[slot + 1],
-            Err(error) => {
-              self.invalid(&index_path, error);
-              break;
-            }
+          let Some(column) = table.table_columns.as_ref().and_then(|columns| columns.get(slot + 1)) else {
+            self.invalid(&index_path, "Choose an existing attachment column.");
+            break;
           };
-          match cell {
-            RowCell::Replace(id) => {
-              let position = slots.iter().position(|s| s.placeholder.as_ref() == Some(id)).expect("mapped placeholder");
-              self.fill(&mut slots, position)
-            }
-            RowCell::Field(field) => {
-              name = Some(field.to_owned());
-              self.append(&mut slots, name.clone())
-            }
-            RowCell::Attachment(_) | RowCell::Row(_) => {
-              let label =
-                readable_table.map_or_else(|| format!("column {}", slot + 1), |table| column::label(table, slot + 1));
-              self.problem(
-                ProblemCode::OccupiedCell,
-                &index_path,
-                format!("{} already has a value in {label}. Only an empty cell can be filled.", item_link(item)),
-              );
-              continue;
-            }
-            RowCell::Append { gaps } => {
-              for _ in 0..gaps {
-                let ordering = new_ordering_within(slots.last().map(|slot| &slot.ordering), None);
-                let mut placeholder = Item::new_placeholder(&item.id, ordering.clone());
-                placeholder.owner_id = self.grant.user_id.to_owned();
-                slots.push(Slot { field: None, ordering, placeholder: Some(placeholder.id.clone()) });
-                self.items.push(placeholder);
-              }
-              self.append(&mut slots, None)
-            }
+          let field = &column.name;
+          if slots.iter().any(|s| s.field.as_ref().is_some_and(|name| name.eq_ignore_ascii_case(field))) {
+            let label =
+              readable_table.map_or_else(|| format!("column {}", slot + 1), |table| column::label(table, slot + 1));
+            self.problem(
+              ProblemCode::OccupiedCell,
+              &index_path,
+              format!("{} already has a value in {label}. Only an empty cell can be filled.", item_link(item)),
+            );
+            continue;
           }
+          name = Some(field.to_owned());
+          self.append(&mut slots, name.clone())
         }
         (None, None) => self.append(&mut slots, None),
         (None, Some(slot)) if slot > slots.len() => {
@@ -1113,10 +1077,10 @@ impl<'a> Planner<'a, '_> {
         continue;
       };
       // Inline attachments were built in order. Only the newly created row's values are included.
-      if let Ok(mapping) = TableRow::from_items(table, row, row, values, 0)
-        && !mapping.leftovers.is_empty()
+      if let Ok(mapping) = TableRow::from_items(table, row, row, values)
+        && !mapping.overflow.is_empty()
       {
-        let count = mapping.leftovers.len();
+        let count = mapping.overflow.len();
         let noun = if count == 1 { "attachment" } else { "attachments" };
         self.warnings.push(format!(
           "{}: {} has {count} {noun} outside the visible columns on this row. See ▸N.",

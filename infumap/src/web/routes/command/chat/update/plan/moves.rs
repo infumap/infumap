@@ -14,10 +14,8 @@
 // You should have received a copy of the GNU Affero General Public License
 // along with this program.  If not, see <https://www.gnu.org/licenses/>.
 
-//! Moves and trash, as a drop in the UI does them (mouse_up.ts): the item leaves its place, which may leave a
-//! placeholder in an attachment slot, empty slots at the end of the attachments, or a composite with one member or none;
-//! it lands where its destination puts it, with its position reset where the UI resets it; and its `undo` is a change
-//! that puts it back.
+//! Moves and trash. An attachment keeps its place in the holder's physical
+//! order for undo, independent of which tables display its field.
 
 use infusdk::item::{
   ArrangeAlgorithm, CompositeFlags, Item, ItemType, PinnedTo, RelationshipToParent, is_attachments_item_type,
@@ -37,7 +35,6 @@ use crate::web::routes::command::chat::fields::{ProblemCode, has_pinned_bands};
 use crate::web::routes::command::chat::scope_name;
 use crate::web::routes::command::chat::update::current::Holder;
 use crate::web::routes::command::scope::readable;
-use infusdk::item::table_row::{RowCell, TableRow};
 
 /// Where a change sends an item.
 #[derive(Clone, Copy)]
@@ -121,22 +118,7 @@ impl Planner<'_, '_> {
       Some((known.group.clone(), known.members.clone()))
     });
 
-    // Out of its place while the destination is worked out, so it isn't among the items there. Taken out of a slot
-    // that isn't the last, it leaves a placeholder, so the later attachments, a row's later cells, keep their slots.
-    let was_attachment = old.relationship_to_parent == RelationshipToParent::Attachment;
-    if was_attachment
-      && old.field.is_none()
-      && self
-        .children(&old_parent.id, true)
-        .iter()
-        .rev()
-        .find(|cell| cell.field.is_none())
-        .is_some_and(|last| last.id != old.id)
-    {
-      let mut placeholder = Item::new_placeholder(&old_parent.id, old.ordering.clone());
-      placeholder.owner_id = old.owner_id.clone();
-      self.create(placeholder);
-    }
+    // Exclude the moving placement when checking ownership of a field.
     let mut in_flight = old.clone();
     in_flight.parent_id = None;
     self.working.insert(old.id.clone(), in_flight);
@@ -216,26 +198,6 @@ impl Planner<'_, '_> {
     }
     self.put(item.clone());
 
-    if was_attachment {
-      self.trim_placeholders(&old_parent.id);
-      if let ("moveTo", Value::Object(to)) = (back.action.0, &mut back.action.1)
-        && let Some(index) = to.get("index").and_then(Value::as_u64)
-      {
-        let row = old_parent.parent_id.as_ref().and_then(|id| self.current(id)).is_some_and(is_tabular)
-          && old_parent.relationship_to_parent == RelationshipToParent::Child;
-        let count = self.children(&old_parent.id, true).len() as u64;
-        if !row && old.field.is_none() && item.field.is_some() {
-          // Restoring an unnamed attachment outside a table must undo a field assigned at the destination.
-          to.insert("field".to_owned(), Value::from(""));
-        }
-        if (!row || to.contains_key("field")) && index > count {
-          to.insert("index".to_owned(), Value::from(count));
-          self.warnings.push(format!(
-            "{path}: the empty slots before this item's slot were removed, so the undo puts it last, at {count}."
-          ));
-        }
-      }
-    }
     // Work cleanup is confined to the named work items, even when only one composite member remains.
     if left_parent && old_parent.item_type == ItemType::Composite && old.item_type != ItemType::Work {
       back = self.dissolve(&old_parent, old, back, path);
@@ -262,24 +224,11 @@ impl Planner<'_, '_> {
     }
     if item.relationship_to_parent == RelationshipToParent::Attachment {
       let siblings = self.children(&parent.id, true);
-      let mut slot = siblings.iter().position(|slot| slot.id == item.id).unwrap_or(0);
+      let slot = siblings.iter().position(|slot| slot.id == item.id).unwrap_or(0);
       let mut to = json!({ "attachTo": link(&parent.id) });
-      if let Some(field) = &item.field {
-        to["field"] = Value::from(field.clone());
-      } else if let Some(table) = parent
-        .parent_id
-        .as_ref()
-        .and_then(|id| self.current(id))
-        .filter(|table| parent.relationship_to_parent == RelationshipToParent::Child && is_tabular(table))
-      {
-        let columns = table.table_columns.as_ref().map_or(1, Vec::len);
-        let ordered = siblings.iter().collect::<Vec<_>>();
-        if let Ok(mapping) = TableRow::from_items(table, parent, parent, &ordered, columns + siblings.len())
-          && let Some(column) = mapping.cells.iter().position(|cell| *cell == RowCell::Attachment(&item.id))
-        {
-          slot = column - 1;
-        }
-      }
+      // Undo records the physical ordering, even for unnamed values. An
+      // explicit clear keeps this index from being read as a destination column.
+      to["field"] = Value::from(item.field.as_deref().unwrap_or(""));
       to["index"] = Value::from(slot);
       return Back { action: ("moveTo", to), set };
     }
@@ -599,7 +548,7 @@ impl Planner<'_, '_> {
       self.invalid(&attach_path, "An item can't be attached to itself or to anything in it.");
       return None;
     }
-    // The table a row is in: a row's attachments are its cells. A link in a table shows its target as the row.
+    // The requesting view supplies the column name, even for a linked row.
     let table = [given.as_ref(), Some(&item)].into_iter().flatten().find_map(|row| {
       (row.relationship_to_parent == RelationshipToParent::Child)
         .then(|| row.parent_id.as_ref().and_then(|id| self.current(id)).cloned())
@@ -620,7 +569,7 @@ impl Planner<'_, '_> {
     } else {
       index
     };
-    let label = readable_table.zip(index).map(|(table, slot)| column::destination(table, slot + 1));
+
     let land = |ordering: Vec<u8>| Landing {
       parent: item.id.clone(),
       relationship: RelationshipToParent::Attachment,
@@ -637,12 +586,10 @@ impl Planner<'_, '_> {
     if let Some(name) = explicit {
       field = (!name.is_empty()).then(|| name.to_owned());
     }
-    // Undo of a named placement records the physical index as well as the field.
-    // Named values never replace a positional placeholder, including outside tables.
-    if (table.is_none() || explicit.is_some())
-      && let Some(name) = field.as_deref()
-    {
-      if slots.iter().any(|s| s.field.as_ref().is_some_and(|f| f.eq_ignore_ascii_case(name))) {
+    if explicit.is_some() || (table.is_none() && field.is_some()) {
+      if let Some(name) = field.as_deref()
+        && slots.iter().any(|s| s.field.as_ref().is_some_and(|f| f.eq_ignore_ascii_case(name)))
+      {
         self.problem(ProblemCode::OccupiedCell, &attach_path, "This field already has a value.");
         return None;
       }
@@ -655,8 +602,9 @@ impl Planner<'_, '_> {
         position.checked_sub(1).map(|i| &slots[i].ordering),
         slots.get(position).map(|s| &s.ordering),
       );
-      return Some((land(ordering), Some(format!("field {name:?}")), field));
+      return Some((land(ordering), field.as_ref().map(|name| format!("field {name:?}")), field));
     }
+    let label = readable_table.zip(index).map(|(table, slot)| column::destination(table, slot + 1));
     let ordering = match (&table, index) {
       (Some(table), None) => {
         self.invalid(
@@ -678,50 +626,24 @@ impl Planner<'_, '_> {
             slot + 1
           ));
         }
-        let ordered = slots.iter().collect::<Vec<_>>();
-        let mapping = match TableRow::from_items(table, &item, &item, &ordered, slot + 2) {
-          Ok(mapping) => mapping,
-          Err(error) => {
-            self.invalid(&index_path, error);
-            return None;
-          }
+        let Some(column) = table.table_columns.as_ref().and_then(|columns| columns.get(slot + 1)) else {
+          self.invalid(&index_path, "Choose an existing attachment column.");
+          return None;
         };
-        field = None;
-        match mapping.cells[slot + 1] {
-          RowCell::Replace(id) => {
-            let placeholder = slots.iter().find(|s| s.id == *id).expect("mapped placeholder");
-            self.delete(id);
-            placeholder.ordering.clone()
-          }
-          RowCell::Field(name) => {
-            field = Some(name.to_owned());
-            after_last(&slots)
-          }
-          RowCell::Attachment(_) | RowCell::Row(_) => {
-            self.problem(
-              ProblemCode::OccupiedCell,
-              &index_path,
-              format!(
-                "{} already has a value in {}. Only an empty cell can be filled.",
-                item_link(&item),
-                label.unwrap_or_else(|| format!("column {}", slot + 1))
-              ),
-            );
-            return None;
-          }
-          RowCell::Append { gaps } => {
-            // As a drop on a cell past a row's last attachment, placeholders fill the slots up to it.
-            let mut last = slots.last().map(|slot| slot.ordering.clone());
-            for _ in 0..gaps {
-              let ordering = new_ordering_within(last.as_ref(), None);
-              let mut placeholder = Item::new_placeholder(&item.id, ordering.clone());
-              placeholder.owner_id = old.owner_id.clone();
-              self.create(placeholder);
-              last = Some(ordering);
-            }
-            new_ordering_within(last.as_ref(), None)
-          }
+        if slots.iter().any(|s| s.field.as_ref().is_some_and(|f| f.eq_ignore_ascii_case(&column.name))) {
+          self.problem(
+            ProblemCode::OccupiedCell,
+            &index_path,
+            format!(
+              "{} already has a value in {}. Only an empty cell can be filled.",
+              item_link(&item),
+              label.unwrap_or_else(|| format!("column {}", slot + 1))
+            ),
+          );
+          return None;
         }
+        field = Some(column.name.clone());
+        after_last(&slots)
       }
       (None, None) => after_last(&slots),
       (None, Some(slot)) if slot > slots.len() => {
@@ -875,16 +797,6 @@ impl Planner<'_, '_> {
         );
         None
       }
-    }
-  }
-
-  /// Placeholders at the end of an item's attachments are deleted, so attachments never end in empty slots.
-  fn trim_placeholders(&mut self, parent_id: &Uid) {
-    while let Some(last) = self.children(parent_id, true).into_iter().rev().find(|s| s.field.is_none()) {
-      if last.item_type != ItemType::Placeholder {
-        break;
-      }
-      self.delete(&last.id);
     }
   }
 

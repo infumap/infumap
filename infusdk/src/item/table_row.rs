@@ -33,13 +33,7 @@ pub struct RowAttachment<'a> {
 pub enum RowCell<'a> {
   Row(&'a Uid),
   Attachment(&'a Uid),
-  /// Empty. Reuse this placeholder's ordering.
-  Replace(&'a Uid),
-  /// Empty. Append this many unnamed placeholders before the new attachment.
-  Append {
-    gaps: usize,
-  },
-  /// Empty. Create a named attachment using the binding's trimmed spelling.
+  /// Empty cell. Its name is the field to create on the holder.
   Field(&'a str),
 }
 
@@ -48,28 +42,21 @@ pub struct TableRow<'a> {
   /// May differ from the row placement in column zero when the row is a link.
   pub holder_id: &'a Uid,
   pub cells: Vec<RowCell<'a>>,
-  /// Includes real values in hidden columns, in attachment order.
-  pub leftovers: Vec<&'a Uid>,
+  /// Unnamed placements in attachment order.
+  pub inline: Vec<&'a Uid>,
+  /// Named placements outside the visible columns, including hidden fields.
+  pub overflow: Vec<&'a Uid>,
 }
 
 impl<'a> TableRow<'a> {
-  /// Fill-like can start past the last configured column. Include extra positional
-  /// columns up to `min_columns` for that operation.
-  pub fn from_items(
-    table: &'a Item,
-    row: &'a Item,
-    holder: &'a Item,
-    ordered: &[&'a Item],
-    min_columns: usize,
-  ) -> Result<Self, String> {
+  pub fn from_items(table: &'a Item, row: &'a Item, holder: &'a Item, ordered: &[&'a Item]) -> Result<Self, String> {
     let columns = table.table_columns.as_deref().unwrap_or_default();
     let count = columns.len();
-    let extra = std::iter::repeat_n(None, min_columns.saturating_sub(count));
     let visible = table.number_of_visible_columns.map_or(count, |n| n.max(0) as usize);
     resolve_table_row(
       &row.id,
       &holder.id,
-      column_fields(columns).chain(extra),
+      columns,
       visible.min(count),
       ordered.iter().map(|item| RowAttachment {
         id: &item.id,
@@ -79,22 +66,17 @@ impl<'a> TableRow<'a> {
     )
   }
 
-  /// Listings and work inputs can read hidden columns too. In that case only values
-  /// without any column belong after the row, still in the holder's attachment order.
-  fn outside_columns(&self) -> impl Iterator<Item = &'a Uid> + '_ {
-    let mut assigned = HashSet::new();
-    if !self.leftovers.is_empty() {
-      for cell in &self.cells {
-        if let RowCell::Attachment(id) = cell {
-          assigned.insert(*id);
-        }
-      }
-    }
-    self.leftovers.iter().copied().filter(move |id| !assigned.contains(*id))
-  }
-
-  /// All values once, in column order followed by attachments without a column.
+  /// All values once. Full listings include hidden fields in column order,
+  /// then unnamed placements and fields with no configured column.
   pub fn ordered_attachments(&self) -> impl Iterator<Item = (Option<usize>, &'a Uid)> + '_ {
+    let configured: HashSet<_> = self
+      .cells
+      .iter()
+      .filter_map(|cell| match cell {
+        RowCell::Attachment(id) => Some(*id),
+        _ => None,
+      })
+      .collect();
     self
       .cells
       .iter()
@@ -103,7 +85,8 @@ impl<'a> TableRow<'a> {
         RowCell::Attachment(id) => Some((Some(index), *id)),
         _ => None,
       })
-      .chain(self.outside_columns().map(|id| (None, id)))
+      .chain(self.inline.iter().copied().map(|id| (None, id)))
+      .chain(self.overflow.iter().copied().filter(move |id| !configured.contains(id)).map(|id| (None, id)))
   }
 
   pub fn attachment_id(&self, column: usize) -> Option<&'a Uid> {
@@ -116,21 +99,6 @@ impl<'a> TableRow<'a> {
 
 pub(crate) fn field_name(field: Option<&str>) -> Option<&str> {
   field.map(str::trim).filter(|name| !name.is_empty())
-}
-
-fn bind_column(named: &mut HashMap<String, usize>, column: usize, name: &str) -> Result<(), String> {
-  if column == 0 {
-    return Err("The row column cannot have a field binding.".into());
-  }
-  if named.insert(name.to_ascii_lowercase(), column).is_some() {
-    return Err(format!("Duplicate column binding: {name}."));
-  }
-  Ok(())
-}
-
-/// The row heading never takes part in field lookup, even if it matches a later name.
-pub fn column_fields(columns: &[TableColumn]) -> impl Iterator<Item = Option<&str>> {
-  columns.iter().enumerate().map(|(index, column)| (index != 0).then_some(column.name.as_str()))
 }
 
 pub fn validate_columns(columns: &[TableColumn]) -> InfuResult<()> {
@@ -173,56 +141,49 @@ impl Item {
   }
 }
 
-/// Bindings include column zero and hidden columns. Supply all placements in attachment order,
-/// including unreadable ones so their slots stay occupied. Callers must check access before
-/// exposing any IDs or counts, following a link, or writing to the holder.
+/// Map all configured fields, including hidden columns. Check access on
+/// placements before exposing their IDs, counts or any linked content.
 pub fn resolve_table_row<'a>(
   row_id: &'a Uid,
   holder_id: &'a Uid,
-  bindings: impl IntoIterator<Item = Option<&'a str>>,
+  columns: &'a [TableColumn],
   visible_columns: usize,
   attachments: impl IntoIterator<Item = RowAttachment<'a>>,
 ) -> Result<TableRow<'a>, String> {
   let mut cells = vec![RowCell::Row(row_id)];
   let mut named = HashMap::new();
-  let mut positional = Vec::new();
-  for (column, binding) in bindings.into_iter().enumerate() {
-    if let Some(name) = field_name(binding) {
-      bind_column(&mut named, column, name)?;
-      cells.push(RowCell::Field(name));
-    } else if column > 0 {
-      positional.push(column);
-      cells.push(RowCell::Append { gaps: 0 });
+  for (index, column) in columns.iter().enumerate().skip(1) {
+    let name = column.name.trim();
+    if name.is_empty() || named.insert(name.to_ascii_lowercase(), index).is_some() {
+      return Err("Expected unique, nonempty column field names.".into());
     }
+    cells.push(RowCell::Field(name));
   }
 
-  let mut leftovers = Vec::new();
+  let mut inline = Vec::new();
+  let mut overflow = Vec::new();
   let mut seen = HashSet::new();
-  let mut positions = positional.into_iter();
   for attachment in attachments {
-    let column = if let Some(name) = field_name(attachment.field) {
-      if attachment.placeholder {
-        return Err("A placeholder cannot have a field name.".into());
+    let Some(name) = field_name(attachment.field) else {
+      if !attachment.placeholder {
+        inline.push(attachment.id);
       }
-      let key = name.to_ascii_lowercase();
-      let column = named.get(&key).copied();
-      if !seen.insert(key) {
-        return Err(format!("Duplicate attachment field: {name}."));
-      }
-      column
-    } else {
-      positions.next()
+      continue;
     };
+    if attachment.placeholder {
+      return Err("A placeholder cannot have a field name.".into());
+    }
+    let key = name.to_ascii_lowercase();
+    let column = named.get(&key).copied();
+    if !seen.insert(key) {
+      return Err(format!("Duplicate attachment field: {name}."));
+    }
     if let Some(index) = column {
-      cells[index] =
-        if attachment.placeholder { RowCell::Replace(attachment.id) } else { RowCell::Attachment(attachment.id) };
+      cells[index] = RowCell::Attachment(attachment.id);
     }
-    if !attachment.placeholder && column.is_none_or(|index| index >= visible_columns) {
-      leftovers.push(attachment.id);
+    if column.is_none_or(|index| index >= visible_columns) {
+      overflow.push(attachment.id);
     }
   }
-  for (gaps, index) in positions.enumerate() {
-    cells[index] = RowCell::Append { gaps };
-  }
-  Ok(TableRow { holder_id, cells, leftovers })
+  Ok(TableRow { holder_id, cells, inline, overflow })
 }

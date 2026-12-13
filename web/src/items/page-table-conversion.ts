@@ -23,6 +23,7 @@ import { server } from "../server";
 import { StoreContextModel } from "../store/StoreProvider";
 import { Uid } from "../util/uid";
 import { SavedPageSettings, SavedTableSettings } from "./base/conversion-settings";
+import { copyTableColumns } from "./base/tabular-item";
 import { PageFlags, TableFlags } from "./base/flags-item";
 import { ContainerConversionRejection, applyConvertedItem, containerConversionSource, validateConvertedObject } from "./container-conversion";
 import { ArrangeAlgorithm, PageItem, asPageItem, autoPageAspect, isPage } from "./page-item";
@@ -99,7 +100,7 @@ export function pageTableConversionSharedState(source: PageTableConvertibleItem)
     title: source.title,
     spatialPositionGr: { ...source.spatialPositionGr },
     orderChildrenBy: source.orderChildrenBy,
-    tableColumns: source.tableColumns.map(column => ({ ...column })),
+    tableColumns: copyTableColumns(source.tableColumns),
     numberOfVisibleColumns: source.numberOfVisibleColumns,
     computed_children: [...source.computed_children],
     computed_attachments: [...source.computed_attachments],

@@ -36,7 +36,7 @@ import { ItemFns } from "./items/base/item-polymorphism";
 import { parseSortOrder } from "./items/base/sort-order";
 import { ArrangeAlgorithm, PageFns, PageItem, asPageItem, isPage } from "./items/page-item";
 import { asTabularItem, isTabularItem, tabularRow } from "./items/base/tabular-item";
-import { cellPlacement, prepareNewCell } from "./input/table_cell";
+import { cellPlacement } from "./input/table_cell";
 import type { EmptyCell } from "./items/base/table-row";
 import { isPlaceholder } from "./items/placeholder-item";
 import { isTable, TableFns } from "./items/table-item";
@@ -733,13 +733,10 @@ function placementForUploadTarget(
       const holder = itemState.getAsAttachmentsItem(target.parent.id);
       if (!table || !isTabularItem(table) || !holder) { throw new Error("This row is unavailable."); }
       const cell = tabularRow(asTabularItem(table), holder, holder).cells[target.column];
-      if (!cell || cell.kind == "attachment" || cell.kind == "row" ||
-        (cell.kind == "field" ? cell.name : null) != (target.cell.kind == "field" ? target.cell.name : null)) {
+      if (cell?.kind != "field" || cell.name != target.cell.name) {
         throw new Error("The destination cell changed.");
       }
-      const placement = cellPlacement(holder, cell);
-      prepareNewCell(placement);
-      const { field, ordering } = placement;
+      const { field, ordering } = cellPlacement(holder, cell);
       return {
         parentId: target.parent.id,
         relationshipToParent: RelationshipToParent.Attachment,

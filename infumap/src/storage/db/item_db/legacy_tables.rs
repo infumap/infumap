@@ -6,8 +6,8 @@
 use std::collections::{BTreeMap, HashMap};
 
 use infusdk::db::kv_store::{JsonLogSerializable, LogReplayObserver};
-use infusdk::item::legacy_table::{self, LegacyColumn};
-use infusdk::item::table_row::{RowAttachment, RowCell};
+use infusdk::item::legacy_table::{self, LegacyCell, LegacyColumn};
+use infusdk::item::table_row::RowAttachment;
 use infusdk::item::work::WorkInput;
 use infusdk::item::{ArrangeAlgorithm, Item, ItemType, RelationshipToParent};
 use infusdk::util::infu::InfuResult;
@@ -197,15 +197,15 @@ impl LegacyLog {
       return Ok(Row::Unavailable { row_id: &row.id });
     };
     let values = attachments.get(&holder.id).into_iter().flatten().copied();
-    let mapping = legacy_table::resolve_row(&row.id, &holder.id, columns, visible, values)
+    let mapping = legacy_table::resolve_row(&row.id, columns, visible, values)
       .map_err(|error| format!("Table '{}', row '{}': {error}", table.id, row.id))?;
     let cells = mapping
       .cells
       .into_iter()
       .enumerate()
       .map(|(index, cell)| match cell {
-        RowCell::Row(id) => Cell::Row(id),
-        RowCell::Attachment(id) => {
+        LegacyCell::Row(id) => Cell::Row(id),
+        LegacyCell::Attachment(id) => {
           let item = &self.items[id];
           let field = item.field.as_deref();
           // Keep the slot of an occupied blank heading for later name allocation.
@@ -217,8 +217,8 @@ impl LegacyLog {
           };
           Cell::Value { id, field, proposal }
         }
-        RowCell::Replace(id) => Cell::Gap(id),
-        RowCell::Field(_) | RowCell::Append { .. } => Cell::Empty,
+        LegacyCell::Gap(id) => Cell::Gap(id),
+        LegacyCell::Empty => Cell::Empty,
       })
       .collect();
     Ok(Row::Resolved { row_id: &row.id, holder_id: &holder.id, cells, leftovers: mapping.leftovers })

@@ -18,10 +18,10 @@
 
 import { noteIndentLevelFromFlags } from "../items/base/flags-item";
 import { asNoteItem, isNote } from "../items/note-item";
-import { asTableItem, isTable, TableFns } from "../items/table-item";
+import { tabularViewItem, TableFns } from "../items/table-item";
 import { noteHasBullet, noteHasNumbered } from "../layout/text";
 import { VesCache } from "../layout/ves-cache";
-import { VeFns, VisualElementFlags } from "../layout/visual-element";
+import { isTableView, VeFns, VisualElementFlags } from "../layout/visual-element";
 
 
 /**
@@ -56,6 +56,7 @@ export function readOnlyDocumentCopyText(selection: Selection | null): string | 
 
   const blocks: Array<CopyBlock> = [];
   const rowBlocks = new Map<string, CopyBlock & { kind: "row" }>();
+  const headerWidths = new Map<string, number>();
   const titles = Array.from(container.querySelectorAll(`[id$="${TITLE_SUFFIX}"]`))
     .filter(title => range.intersectsNode(title));
 
@@ -71,13 +72,19 @@ export function readOnlyDocumentCopyText(selection: Selection | null): string | 
       const rowVe = rowPath == null ? null : VesCache.current.readNode(rowPath);
       if (rowPath == null || rowVe == null || rowVe.parentPath == null) { continue; }
       const column = isCell ? ve.col : 0;
-      if (column == null || column < 0) { continue; }
+      if (column == null || (isCell && column < 1)) { continue; }
       let rowBlock = rowBlocks.get(rowPath);
       if (rowBlock == null) {
         const tablePath = rowVe.parentPath;
         const headerMaybe = headerRowIfSelectionStartsBeforeTable(range, title, tablePath, VeFns.treeItem(rowVe).id);
-        if (headerMaybe != null) { blocks.push(headerMaybe); }
-        rowBlock = { kind: "row", tablePath, cells: [] };
+        if (headerMaybe != null) {
+          blocks.push(headerMaybe);
+          headerWidths.set(tablePath, headerMaybe.cells.length);
+        }
+        // With a header, retain empty slots even at the edges of sparse
+        // rows so pasted text stays under the corresponding field names.
+        const width = headerWidths.get(tablePath) ?? 0;
+        rowBlock = { kind: "row", tablePath, cells: Array<string>(width).fill("") };
         rowBlocks.set(rowPath, rowBlock);
         blocks.push(rowBlock);
       }
@@ -95,8 +102,10 @@ export function readOnlyDocumentCopyText(selection: Selection | null): string | 
 
   // A selection that starts at the very end of a row, or ends at the very start of one, touches it without selecting
   // any of its text: leave it out rather than adding blank lines.
-  while (blocks.length > 0 && blockText(blocks[0]) == "") { blocks.shift(); }
-  while (blocks.length > 0 && blockText(blocks[blocks.length - 1]) == "") { blocks.pop(); }
+  const empty = (block: CopyBlock) => block.kind == "paragraph"
+    ? block.text == "" : !block.cells.some(cell => cell != null && cell.length > 0);
+  while (blocks.length > 0 && empty(blocks[0])) { blocks.shift(); }
+  while (blocks.length > 0 && empty(blocks[blocks.length - 1])) { blocks.pop(); }
   if (blocks.length == 0) { return null; }
   let result = "";
   for (let i = 0; i < blocks.length; ++i) {
@@ -114,7 +123,7 @@ function blockSeparator(previous: CopyBlock, next: CopyBlock): string {
 
 function blockText(block: CopyBlock): string {
   if (block.kind == "paragraph") { return block.text; }
-  // Only the columns the selection covers: a selection starting or ending inside a row has no leading or trailing tabs.
+  // A partial selection without the header only covers the selected columns.
   const covered = block.cells.map((cell, i) => cell === undefined ? -1 : i).filter(i => i >= 0);
   if (covered.length == 0) { return ""; }
   const first = covered[0];
@@ -146,8 +155,8 @@ function headerRowIfSelectionStartsBeforeTable(
   rowId: string,
 ): (CopyBlock & { kind: "row" }) | null {
   const tableVe = VesCache.current.readNode(tablePath);
-  if (tableVe == null || !isTable(tableVe.displayItem)) { return null; }
-  const table = asTableItem(tableVe.displayItem);
+  if (tableVe == null || !isTableView(tableVe)) { return null; }
+  const table = tabularViewItem(tableVe);
   if (table.computed_children[0] != rowId) { return null; }
   const rowStart = document.createRange();
   rowStart.selectNodeContents(firstRowTitle);

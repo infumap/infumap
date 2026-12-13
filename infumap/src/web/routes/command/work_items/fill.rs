@@ -24,7 +24,6 @@
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
-use infusdk::item::table_row::{RowCell, TableRow};
 use infusdk::item::work::WorkFields;
 use infusdk::item::{
   ArrangeAlgorithm, Item, ItemType, RelationshipToParent, is_attachments_item_type, is_container_item_type,
@@ -210,19 +209,17 @@ impl<'a> From<&'a Grant<'a>> for PlacementAccess<'a> {
   }
 }
 
-/// The items to add (placeholders first where a cell needs gaps filled before it), the placeholders the new work items
-/// take the place of, and how many places were skipped.
+/// New work placements and counts of rows skipped before writing.
 struct Plan {
   ineligible: usize,
   unwritable: usize,
   items: Vec<Item>,
-  replaced: Vec<Uid>,
   skipped: usize,
 }
 
 impl Plan {
   fn added(&self) -> usize {
-    self.items.iter().filter(|item| item.item_type == ItemType::Work).count()
+    self.items.len()
   }
 }
 
@@ -247,7 +244,7 @@ fn plan(db: &Db, actor: &PlacementAccess, making: &Making, target: &Target) -> I
   };
   let refused = |item: &Item| super::answer_refusal(db, item).map(|refusal| refusal.into());
   let access = actor.grant.map(Grant::access).unwrap_or(Access { user_id, scope: None, granted: None });
-  let mut result = Plan { ineligible: 0, unwritable: 0, items: Vec::new(), replaced: Vec::new(), skipped: 0 };
+  let mut result = Plan { ineligible: 0, unwritable: 0, items: Vec::new(), skipped: 0 };
   let attach = |result: &mut Plan, holder: &Item, field: Option<&str>| -> InfuResult<()> {
     if let Some(name) = field {
       // Occupancy belongs to the attachment, including an unrun work item, a
@@ -275,6 +272,11 @@ fn plan(db: &Db, actor: &PlacementAccess, making: &Making, target: &Target) -> I
       if let Some(refusal) = refused(table) {
         return Err(refusal);
       }
+      let field = table
+        .table_columns
+        .as_ref()
+        .and_then(|columns| columns.get(*column))
+        .ok_or("Choose an existing attachment column.")?;
       let rows = match rows {
         Some(rows) => rows.clone(),
         None => readable_children_in_display_order(db, &access, table).map_err(|e| e.message().to_owned())?,
@@ -292,30 +294,7 @@ fn plan(db: &Db, actor: &PlacementAccess, making: &Making, target: &Target) -> I
           result.unwritable += 1;
           continue;
         }
-        let attachments = ordered_attachments(db, row)?;
-        let mapping = TableRow::from_items(table, row, row, &attachments, column + 1)?;
-        match mapping.cells[*column] {
-          RowCell::Replace(id) => {
-            result.replaced.push(id.clone());
-            result.items.push(new_work(row, db.item.get(id)?.ordering.clone()));
-          }
-          RowCell::Attachment(_) | RowCell::Row(_) => result.skipped += 1,
-          RowCell::Append { gaps } => {
-            let mut ordering = new_ordering_within(attachments.last().map(|item| &item.ordering), None);
-            for _ in 0..gaps {
-              let mut placeholder = Item::new_placeholder(&row.id, ordering);
-              placeholder.owner_id = user_id.clone();
-              ordering = new_ordering_within(Some(&placeholder.ordering), None);
-              result.items.push(placeholder);
-            }
-            result.items.push(new_work(row, ordering));
-          }
-          RowCell::Field(name) => {
-            let mut work = new_work(row, new_ordering_within(attachments.last().map(|item| &item.ordering), None));
-            work.field = Some(name.to_owned());
-            result.items.push(work);
-          }
-        }
+        attach(&mut result, row, Some(&field.name))?;
       }
     }
     Target::Container(container, field) => {
@@ -354,7 +333,7 @@ fn plan(db: &Db, actor: &PlacementAccess, making: &Making, target: &Target) -> I
     }
   }
   db.item.validate_field_writes(&result.items)?;
-  super::inputs::validate_placements(db, &access, &result.items, &result.replaced)?;
+  super::inputs::validate_placements(db, &access, &result.items, &[])?;
   Ok(result)
 }
 
@@ -405,7 +384,9 @@ fn resolve_apply<'a>(db: &'a Db, user_id: &Uid, recipe_id: &Uid, to: &ApplyTo) -
         return Err("Column 0 is the rows' own items: apply to an attachment column, 1 or more.".into());
       }
       if *column >= columns {
-        return Err(format!("There is no column {column}: the table's columns are 0 to {}.", columns - 1).into());
+        return Err(
+          format!("There is no column {column}: the table's columns are 0 to {}.", columns.saturating_sub(1)).into(),
+        );
       }
       let rows = match rows {
         None => None,
@@ -468,8 +449,7 @@ fn applying(recipe: &Item) -> Making<'_> {
   }
 }
 
-/// Named work fills the same field across the container. Unnamed work follows
-/// its column in a table and its definition on other containers.
+/// A table can only repeat work by field. An unnamed attachment has no column.
 fn fill_target<'a>(db: &'a Db, source: &Item) -> InfuResult<Target<'a>> {
   let not_placed = "Attach the work item to an item first (a table cell, or an item on a page).";
   if source.relationship_to_parent != RelationshipToParent::Attachment {
@@ -484,19 +464,8 @@ fn fill_target<'a>(db: &'a Db, source: &Item) -> InfuResult<Target<'a>> {
   if let Some(field) = &source.field {
     return Ok(Target::Container(container, Some(field.clone())));
   }
-  // A page laid out as a table has cells as a table does: filling its items one attachment past their last would put
-  // the copies in different columns from row to row.
   if is_tabular(container) {
-    let attachments = ordered_attachments(db, holder)?;
-    let mapping = TableRow::from_items(
-      container,
-      holder,
-      holder,
-      &attachments,
-      container.table_columns.as_ref().map_or(1, Vec::len) + attachments.len(),
-    )?;
-    let column = mapping.cells.iter().position(|cell| *cell == RowCell::Attachment(&source.id)).ok_or(not_placed)?;
-    return Ok(Target::Column { table: container, column, rows: None });
+    return Err("Name this work item's output field before filling the table.".into());
   }
   Ok(Target::Container(container, None))
 }
@@ -624,18 +593,15 @@ pub(in crate::web::routes::command) async fn fill_like<'a>(
 
 async fn write(db: &mut MutexGuard<'_, Db>, user_id: &Uid, plan: Plan) -> InfuResult<Made> {
   // Every new work item has the same definition and nothing inheriting from it, so checking one checks them all.
-  if let Some(first) = plan.items.iter().find(|item| item.item_type == ItemType::Work) {
+  if let Some(first) = plan.items.first() {
     validate_archetype(db, first)?;
   }
 
   let staleness = super::StalenessWatch::before_fields(db, user_id, &plan.items);
-  for id in &plan.replaced {
-    db.item.remove(id).await?;
-  }
   for item in &plan.items {
     db.item.add(item.clone()).await?;
   }
-  // The new work items, and any placeholders, are attachments: each holder's attachment snapshot is sent to the views
+  // The new work items are attachments: each holder's attachment snapshot is sent to the views
   // of the container it is in, all in one flush.
   let mut deltas = HashMap::new();
   let holders = plan.items.iter().filter_map(|item| item.parent_id.clone()).collect::<HashSet<_>>();
@@ -649,7 +615,7 @@ async fn write(db: &mut MutexGuard<'_, Db>, user_id: &Uid, plan: Plan) -> InfuRe
   let _ = flush_container_sync_changes(db, user_id, deltas, HashSet::new());
   staleness.send_changes(db);
   let data_dir = db.item.data_dir().to_owned();
-  let work_items = plan.items.into_iter().filter(|item| item.item_type == ItemType::Work).collect::<Vec<_>>();
+  let work_items = plan.items;
   for item in &work_items {
     item_added(&data_dir, item, None, false).await;
   }

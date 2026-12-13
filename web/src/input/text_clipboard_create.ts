@@ -16,7 +16,6 @@
   along with this program.  If not, see <https://www.gnu.org/licenses/>.
 */
 
-import { finishClipboardCell } from "./table_cell";
 import { requestArrange } from "../layout/arrange";
 import { VeFns } from "../layout/visual-element";
 import { server } from "../server";
@@ -124,12 +123,10 @@ export function finishPendingClipboardTextItem(
 
   if (textItem.clipboardTextCreateState == "awaiting-paste" || textItem.clipboardTextContent == null) {
     itemState.delete(textItem.id);
-    finishClipboardCell(textItem, false);
     requestArrange(store, "clipboard-text-discard");
     return true;
   }
 
-  finishClipboardCell(textItem, true);
   const bytes = encoder.encode(textItem.clipboardTextContent);
   textItem.title = trimNewline(titleText);
   textItem.fileSizeBytes = bytes.byteLength;

@@ -731,7 +731,7 @@ function buildTableRowRenderPlan(
 
   if (isAttachmentsItem(displayItem_childItem)) {
     const mapping = tabularRow(di_Table, childItem, asAttachmentsItem(displayItem_childItem), columns.length);
-    tableChildVeSpec.hiddenAttachmentCount = mapping.leftovers.filter(id => itemState.get(id) != null).length;
+    tableChildVeSpec.hiddenAttachmentCount = mapping.overflow.length;
     if (tableChildVeSpec.hiddenAttachmentCount > 0) {
       tableChildVeSpec.flags! |= VisualElementFlags.HasHiddenAttachments;
     }
@@ -739,8 +739,7 @@ function buildTableRowRenderPlan(
     if (firstColumn?.isLast) { tableChildVeSpec.lineItemTextRightPaddingPx = markerPx; }
     for (const cell of columns.slice(1)) {
       const placement = mapping.cells[cell.index];
-      // Placeholders still need a visual element for hit testing and replacement.
-      if (placement.kind != "attachment" && placement.kind != "replace") { continue; }
+      if (placement?.kind != "attachment") { continue; }
       const attachmentItem = itemState.get(placement.id);
       if (attachmentItem == null) { continue; }
       const { displayItem: displayItem_attachment, linkItemMaybe: linkItemMaybe_attachment } = getVePropertiesForItem(store, attachmentItem);

@@ -3,17 +3,17 @@
 import { AttachmentsItem, asAttachmentsItem, isAttachmentsItem } from "../items/base/attachments-item";
 import { itemCanEdit, itemCanEditChildren } from "../items/base/capabilities-item";
 import { Item } from "../items/base/item";
-import { fieldKey, fieldName, resolveTableRow, RowAttachment } from "../items/base/table-row";
-import { columnField, asTabularItem, isTabularItem, rowAttachments, TabularItem } from "../items/base/tabular-item";
+import { fieldKey, fieldName, resolveTableRow } from "../items/base/table-row";
+import { asTabularItem, isTabularItem, rowAttachments, TabularItem } from "../items/base/tabular-item";
 import { asTitledItem } from "../items/base/titled-item";
 import { asLinkItem, isLink, LinkFns } from "../items/link-item";
 import { ArrangeAlgorithm, asPageItem, isPage } from "../items/page-item";
-import { isPlaceholder, PlaceholderFns } from "../items/placeholder-item";
+import { isPlaceholder } from "../items/placeholder-item";
 import { isTable } from "../items/table-item";
 import { asWorkItem, isAnswerOrInAnswer, isWork } from "../items/work-item";
 import { requestArrange } from "../layout/arrange";
 import { RelationshipToParent } from "../layout/relationship-to-parent";
-import { CommandFailedError, GET_ITEMS_MODE__ITEM_AND_ATTACHMENTS_ONLY, remote, server } from "../server";
+import { GET_ITEMS_MODE__ITEM_AND_ATTACHMENTS_ONLY, remote, server } from "../server";
 import { itemState } from "../store/ItemState";
 import { StoreContextModel } from "../store/StoreProvider";
 import { AttachmentsPopupInfo } from "../store/StoreProvider_Overlay";
@@ -65,8 +65,8 @@ export function attachmentIds(holder: AttachmentsItem, view?: AttachmentsPopupIn
   const table = view && itemState.get(view.tableId);
   const values = rowAttachments(holder);
   const ids = table && view && isTabularItem(table)
-    ? resolveTableRow(holder.id, holder.id, asTabularItem(table).tableColumns.map(columnField),
-      view.visibleColumns, values).leftovers
+    ? resolveTableRow(holder.id, holder.id, asTabularItem(table).tableColumns,
+      view.visibleColumns, values).overflow
     : values.filter(value => !value.placeholder).map(value => value.id);
   return ids.filter(id => itemState.get(id)?.parentId == holder.id);
 }
@@ -97,19 +97,13 @@ export function fieldConflict(holder: AttachmentsItem, field: string | null, exc
   return duplicate ? `“${field}” is already in use. Choose a different name or clear it to leave this attachment unnamed.` : null;
 }
 
-function needsGap(values: RowAttachment[], id: string): boolean {
-  const index = values.findIndex(value => value.id == id);
-  return index >= 0 && values[index].field == null && values.slice(index + 1).some(value => !value.field && !value.placeholder);
-}
-
-/** Preview the precise mapping, including any positional gap, before accepting a name change. */
+/** Show the destination in each loaded view without changing sibling attachments. */
 export function fieldPreview(holder: AttachmentsItem, tables: TabularItem[], id: string, field: string | null, view?: AttachmentsPopupInfo["view"]): string[] {
   const before = rowAttachments(holder);
   const index = before.findIndex(value => value.id == id);
   if (index < 0) { return []; }
   const after = [...before];
   after[index] = { ...before[index], field };
-  if (field && needsGap(before, id)) { after.splice(index, 0, { id: "", field: null, placeholder: true }); }
   const messages: string[] = [];
   const old = before[index].field;
   if (old && fieldKey(old) != fieldKey(field ?? "")) {
@@ -134,19 +128,12 @@ export function fieldPreview(holder: AttachmentsItem, tables: TabularItem[], id:
   }
   return messages.concat(tables.map(table => {
     const columns = table.tableColumns;
-    const map = (values: RowAttachment[]) => resolveTableRow(holder.id, holder.id,
-      columns.map(columnField), table.numberOfVisibleColumns, values).cells;
-    const was = map(before);
-    const now = map(after);
+    const now = resolveTableRow(holder.id, holder.id, columns, table.numberOfVisibleColumns, after).cells;
     const column = now.findIndex(cell => cell.kind == "attachment" && cell.id == id);
     const visible = view?.tableId == table.id ? view.visibleColumns : table.numberOfVisibleColumns;
-    const destination = column < 0 ? "Outside the columns" :
+    const destination = !field ? "Beside the row" : column < 0 ? "Outside the columns" :
       `${columns[column].name || "Column " + (column + 1)}${column >= visible ? " (hidden)" : ""}`;
-    const shifted = was.filter((cell, i) => {
-      const next = now[i];
-      return cell.kind == "attachment" && cell.id != id && (next.kind != "attachment" || next.id != cell.id);
-    }).length;
-    return `${asTitledItem(table).title || "Table"} → ${destination}${shifted ? `. ${shifted} other value${shifted == 1 ? " changes" : "s change"} position.` : ""}`;
+    return `${asTitledItem(table).title || "Table"} → ${destination}`;
   }));
 }
 
@@ -162,42 +149,13 @@ export async function renameAttachment(store: StoreContextModel, holder: Attachm
   if (conflict) { throw new Error(conflict); }
   if (field == item.field) { return; }
 
-  // Naming an unnamed value must keep later unnamed values in their columns.
-  const next = { ...item, field };
-  const gap = field && needsGap(rowAttachments(holder), item.id) &&
-    attachmentTables(holder, store.overlay.attachmentsPopup.get()?.view).length
-    ? PlaceholderFns.create(holder.ownerId, holder.id, RelationshipToParent.Attachment,
-      itemState.newOrderingAtAttachmentsPosition(holder.id, holder.computed_attachments.indexOf(item.id)))
-    : null;
-  const history = store.editorHistory.begin([holder.id, item.id, ...(gap ? [gap.id] : [])],
-    field ? "Name attachment" : "Clear attachment field");
-  if (gap) { await server.addItem(gap, null); }
-  try {
-    await server.updateItem(next);
-  } catch (error) {
-    if (gap) {
-      // A lost acknowledgement can mean the update succeeded. Removing the gap then
-      // would shift other values. Let the normal failed-mutation sync reconcile the row.
-      if (!(error instanceof CommandFailedError)) {
-        throw new Error("The server did not confirm the change. Check this row after reconnecting.");
-      }
-      try {
-        await server.deleteItem(gap.id);
-        if (itemState.get(gap.id)) { itemState.delete(gap.id); }
-      }
-      catch {
-        if (attachmentHolder(holder.id) && !itemState.get(gap.id)) { itemState.add(gap); }
-        refresh(store);
-        throw new Error("The change failed and its empty slot could not be removed. Reload to check the row.");
-      }
-    }
-    throw error;
-  }
+  const history = store.editorHistory.begin([holder.id, item.id], field ? "Name attachment" : "Clear attachment field");
+  await server.updateItem({ ...item, field });
   const current = itemState.get(item.id);
   if (current && current.parentId == holder.id && attachmentHolder(holder.id)) {
     current.field = field;
+    itemState.sortAttachments(holder.id);
   }
-  if (gap && attachmentHolder(holder.id) && !itemState.get(gap.id)) { itemState.add(gap); }
   refresh(store);
   store.editorHistory.commit(history);
 }

@@ -372,7 +372,7 @@ fn expand(
         };
         if super::fill::is_tabular(container) {
           let Some(holder) = access.content(db, child) else { continue };
-          let mapping = mapped_row(db, container, child, holder, 0).map_err(|e| e.message().to_owned())?;
+          let mapping = mapped_row(db, container, child, holder).map_err(|e| e.message().to_owned())?;
           for (column, id) in mapping.ordered_attachments() {
             add(db.item.get(id).map_err(|_| ACCESS_DENIED)?, column.and_then(|index| column_name(container, index)));
           }

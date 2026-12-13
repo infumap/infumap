@@ -16,6 +16,7 @@
   along with this program.  If not, see <https://www.gnu.org/licenses/>.
 */
 
+import type { TableColumn } from "./tabular-item";
 import type { Uid } from "../../util/uid";
 
 
@@ -25,10 +26,7 @@ export interface RowAttachment {
   placeholder: boolean;
 }
 
-export type EmptyCell =
-  | { kind: "replace"; id: Uid }
-  | { kind: "append"; gaps: number }
-  | { kind: "field"; name: string };
+export type EmptyCell = { kind: "field"; name: string };
 
 export type RowCell =
   | { kind: "row"; id: Uid }
@@ -39,8 +37,10 @@ export interface TableRow {
   /** The holder can differ from the row placement in column zero when the row is a link. */
   holderId: Uid;
   cells: RowCell[];
-  /** Includes real values in hidden columns, in attachment order. */
-  leftovers: Uid[];
+  /** Unnamed placements in attachment order. */
+  inline: Uid[];
+  /** Named placements outside the visible columns, including hidden fields. */
+  overflow: Uid[];
 }
 
 // Match Rust str::trim and to_ascii_lowercase. JavaScript trim differs on U+0085 and U+FEFF.
@@ -53,60 +53,42 @@ export function fieldKey(name: string): string {
 }
 
 /**
- * Bindings include column zero and hidden columns. Map ordered placements before following links
+ * Columns include the row heading and hidden fields. Map ordered placements before following links
  * or substituting work answers. The caller checks access before displaying or editing the result.
  */
 export function resolveTableRow(
   rowId: Uid,
   holderId: Uid,
-  bindings: readonly (string | null)[],
+  columns: readonly TableColumn[],
   visibleColumns: number,
   attachments: Iterable<RowAttachment>,
 ): TableRow {
   const cells: RowCell[] = [{ kind: "row", id: rowId }];
   const named = new Map<string, number>();
-  const positional: number[] = [];
-  for (let column = 0; column < bindings.length; ++column) {
-    const name = fieldName(bindings[column]);
-    if (column == 0) {
-      if (name) { throw new Error("The row column cannot have a field binding."); }
-    } else if (name) {
-      const key = fieldKey(name);
-      if (named.has(key)) { throw new Error(`Duplicate column binding: ${name}.`); }
-      named.set(key, column);
-      cells.push({ kind: "field", name });
-    } else {
-      positional.push(column);
-      cells.push({ kind: "append", gaps: 0 });
-    }
+  for (let column = 1; column < columns.length; ++column) {
+    const name = fieldName(columns[column].name);
+    const key = fieldKey(name);
+    if (!name || named.has(key)) { throw new Error("Expected unique, nonempty column field names."); }
+    named.set(key, column);
+    cells.push({ kind: "field", name });
   }
 
-  const leftovers: Uid[] = [];
+  const inline: Uid[] = [];
+  const overflow: Uid[] = [];
   const seen = new Set<string>();
-  let position = 0;
   for (const attachment of attachments) {
     const name = fieldName(attachment.field);
-    let column: number | undefined;
-    if (name) {
-      if (attachment.placeholder) { throw new Error("A placeholder cannot have a field name."); }
-      const key = fieldKey(name);
-      if (seen.has(key)) { throw new Error(`Duplicate attachment field: ${name}.`); }
-      seen.add(key);
-      column = named.get(key);
-    } else {
-      column = positional[position++];
+    if (!name) {
+      if (!attachment.placeholder) { inline.push(attachment.id); }
+      continue;
     }
-    if (column != null) {
-      cells[column] = attachment.placeholder
-        ? { kind: "replace", id: attachment.id }
-        : { kind: "attachment", id: attachment.id };
-    }
-    if (!attachment.placeholder && (column == null || column >= visibleColumns)) {
-      leftovers.push(attachment.id);
-    }
+    if (attachment.placeholder) { throw new Error("A placeholder cannot have a field name."); }
+    const key = fieldKey(name);
+    if (seen.has(key)) { throw new Error(`Duplicate attachment field: ${name}.`); }
+    seen.add(key);
+    const column = named.get(key);
+    if (column != null) { cells[column] = { kind: "attachment", id: attachment.id }; }
+    if (column == null || column >= visibleColumns) { overflow.push(attachment.id); }
   }
-  for (let i = position; i < positional.length; ++i) {
-    cells[positional[i]] = { kind: "append", gaps: i - position };
-  }
-  return { holderId, cells, leftovers };
+  return { holderId, cells, inline, overflow };
 }

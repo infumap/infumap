@@ -50,7 +50,7 @@ import { arrangeNow, requestArrange } from "../layout/arrange";
 import { closestCaretPositionToClientPx, setCaretPosition } from "../util/caret";
 import { CursorEventState } from "../input/state";
 import { asCompositeItem, isComposite } from "./composite-item";
-import { readTableColumns, TabularItem, TabularMixin, asTabularItem, tabularRow, columnFingerprint } from "./base/tabular-item";
+import { copyTableColumns, readTableColumns, TabularItem, TabularMixin, asTabularItem, tabularRow, columnFingerprint } from "./base/tabular-item";
 import { markChildrenLoadAsInitiatedOrComplete } from "../layout/load";
 import { TabularContainerItem, TabularInsertionTarget, TabularVisibleRowInfo, tabularColumnAtBl, tabularColumnHitboxes, tabularColumnLayouts, tabularColumnWidthBl, tabularInsertionContainerRowsSpanBl, tabularInsertionLineOffsetBl, tabularInsertionTarget, tabularRowBoundaryNearestOffsetBl, tabularRowIndexAtOffsetBl, tabularRowSpanBl, tabularRowsHeightBl, tabularRowsHeightBlForItems, tabularVisibleRows } from "../layout/tabular";
 import { asPageItem, isPage } from "./page-item";
@@ -135,7 +135,7 @@ function tableScrollViewportBl(store: StoreContextModel, tableVe: VisualElement)
   return { rows, heightBl, maxScrollYPos: Math.max(0, tabularRowsHeightBl(rows) - heightBl) };
 }
 
-function tabularViewItem(ve: VisualElement): TabularContainerItem {
+export function tabularViewItem(ve: VisualElement): TabularContainerItem {
   if (isTable(ve.displayItem)) { return asTableItem(ve.displayItem); }
   if (isTableView(ve) && isPage(ve.displayItem)) { return asPageItem(ve.displayItem); }
   panic("expected a table item or Table-arranged page");
@@ -248,7 +248,7 @@ export const TableFns = {
       spatialWidthGr: t.spatialWidthGr,
       spatialHeightGr: t.spatialHeightGr,
 
-      tableColumns: t.tableColumns.map(column => ({ ...column })),
+      tableColumns: copyTableColumns(t.tableColumns),
       numberOfVisibleColumns: t.numberOfVisibleColumns,
       savedPageSettings: t.savedPageSettings ?? undefined,
 
@@ -427,7 +427,7 @@ export const TableFns = {
       spatialPositionGr: table.spatialPositionGr,
       spatialWidthGr: table.spatialWidthGr,
       spatialHeightGr: table.spatialHeightGr,
-      tableColumns: table.tableColumns,
+      tableColumns: copyTableColumns(table.tableColumns),
       numberOfVisibleColumns: table.numberOfVisibleColumns,
       computed_attachments: table.computed_attachments,
       flags: table.flags,
@@ -658,7 +658,7 @@ export const TableFns = {
     const row = TableFns.tableVisibleRowAt(store, tableVe, rowNumber);
     if (!row || !isAttachmentsItem(row.displayItem)) { return null; }
     const cell = tabularRow(asTabularItem(tableVe.displayItem), row.item, asAttachmentsItem(row.displayItem)).cells[column];
-    return !cell || cell.kind == "attachment" || cell.kind == "row" ? null : cell;
+    return cell?.kind == "field" ? cell : null;
   },
 
   tableAttachmentTargetAtRow: (store: StoreContextModel, tableVe: VisualElement, rowNumber: number): AttachmentsItem | null => {

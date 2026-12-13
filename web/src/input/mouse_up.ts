@@ -2933,35 +2933,13 @@ function mouseUpHandler_moving_toTable_attachmentCell(store: StoreContextModel, 
     arrangeNow(store, "mouse-up-occupied-cell");
     return;
   }
-  const { field, ordering, replaced, gaps } = cellPlacement(displayedChild, cell);
+  const { field, ordering } = cellPlacement(displayedChild, cell);
   const ops: Array<MovePersistOperation> = [];
-  const deletedPlaceholderSnapshot = replaced && placeholderRollbackSnapshotMaybe(replaced);
-  if (replaced) {
-    itemState.delete(replaced.id);
-    if (deletedPlaceholderSnapshot) {
-      enqueueDeleteItem(ops, store, replaced.id, deletedPlaceholderSnapshot);
-    } else {
-      MouseActionState.setNewPlaceholderItem(null);
-    }
-  }
-  for (const gap of gaps) {
-    itemState.add(gap);
-    enqueueAddItem(ops, store, gap);
-  }
   activeItem.field = field;
   itemState.moveToNewParent(activeItem, displayedChild.id, RelationshipToParent.Attachment, ordering);
   enqueueUpdateItem(ops, store, itemState.get(activeItem.id)!);
 
-  scheduleMoveCommit(store, ops, "mouse-up-move-to-table-attachment", {
-    rollbackExtras: () => {
-      for (const gap of gaps) {
-        deleteCreatedItemIfPresent(gap.id);
-      }
-      if (deletedPlaceholderSnapshot != null) {
-        restoreDeletedItemSnapshot(deletedPlaceholderSnapshot);
-      }
-    },
-  });
+  scheduleMoveCommit(store, ops, "mouse-up-move-to-table-attachment");
 }
 
 

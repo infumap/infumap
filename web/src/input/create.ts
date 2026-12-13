@@ -19,7 +19,7 @@
 import { GRID_SIZE } from "../constants";
 import { Item, ItemType } from "../items/base/item";
 import { canChangeAttachments } from "./attachments";
-import { cellPlacement, prepareNewCell } from "./table_cell";
+import { cellPlacement } from "./table_cell";
 import type { EmptyCell } from "../items/base/table-row";
 import { itemCanEditChildren } from "../items/base/capabilities-item";
 import { itemCanAcceptManualChildren } from "../items/base/flags-item";
@@ -458,7 +458,6 @@ function createCellItem(store: StoreContextModel, type: string, row: Attachments
   const placement = cellPlacement(row, destination);
   const item = createNewItem(store, type, row.id, placement.ordering, RelationshipToParent.Attachment);
   item.field = placement.field;
-  prepareNewCell(placement, isClipboardTextCreateItem(item) ? item : undefined);
   addNewItemForCreation(store, item);
   return item;
 }

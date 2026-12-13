@@ -208,7 +208,7 @@ fn attachment_marks(chain: &[&Item]) -> HashMap<Uid, PathMark> {
       continue;
     }
     let holder = chain[index - 1];
-    // A table shows an item's attachments as the cells of its row, so the attachment is in the row.
+    // A table listing includes the row and its attachments together.
     let row = index >= 2 && is_tabular(chain[index - 2]);
     marks.entry(holder.id.clone()).or_default().suffix =
       if row { " (row)".to_owned() } else { format!(" ({})", holder.item_type.as_str()) };
@@ -1788,20 +1788,16 @@ fn type_sort_key(item: &Item) -> String {
   }
 }
 
-/// Resolve placements in this view, including unreadable ones so later cells cannot shift.
+/// Resolve placements before checking access and following individual cell links.
 pub(in crate::web::routes::command) fn mapped_row<'a>(
   db: &'a Db,
   table: &'a Item,
   row: &'a Item,
   holder: &'a Item,
-  requested_column: usize,
 ) -> InfuResult<TableRow<'a>> {
   let mut attachments = db.item.get_attachments(&holder.id)?;
   attachments.sort_by(|a, b| a.ordering.cmp(&b.ordering).then_with(|| a.id.cmp(&b.id)));
-  // Old numeric addresses can extend past the headings. Never allocate to an unchecked index.
-  let configured = table.table_columns.as_ref().map_or(0, Vec::len);
-  let min_columns = requested_column.saturating_add(1).min(configured.max(1) + attachments.len());
-  Ok(TableRow::from_items(table, row, holder, &attachments, min_columns)?)
+  Ok(TableRow::from_items(table, row, holder, &attachments)?)
 }
 
 fn sort_cell<'a>(
@@ -1815,7 +1811,7 @@ fn sort_cell<'a>(
   if col == 0 {
     return Ok(Some(row));
   }
-  let mapping = mapped_row(db, table, placement, row, col)?;
+  let mapping = mapped_row(db, table, placement, row)?;
   let Some(id) = mapping.attachment_id(col) else { return Ok(None) };
   let cell = db.item.get(id)?;
   if !access.can_read(db, cell) {
@@ -2017,7 +2013,7 @@ impl<'a, 'b> Renderer<'a, 'b> {
     )
   }
 
-  /// Attachments in slot order. Unreadable ones are kept so table cells stay under their columns.
+  /// All placements in attachment order. Callers filter access before showing them.
   fn attachments(&self, item: &Item) -> InfuResult<Vec<&'a Item>> {
     let mut items = self.db.item.get_attachments(&item.id)?;
     items.sort_by(|a, b| a.ordering.cmp(&b.ordering).then_with(|| a.id.cmp(&b.id)));
@@ -2143,7 +2139,7 @@ impl<'a, 'b> Renderer<'a, 'b> {
           self.label(content, &mut row_pieces)?;
         }
         self.link_item_link(&mut row_pieces, row);
-        let mapping = mapped_row(self.db, table, row, content, 0)?;
+        let mapping = mapped_row(self.db, table, row, content)?;
         let mut last = 0;
         let mut first_extra = true;
         for (column, id) in mapping.ordered_attachments() {
@@ -2400,7 +2396,7 @@ impl<'a, 'b> Renderer<'a, 'b> {
         .and_then(|id| self.db.item.get(id).ok())
         .filter(|parent| depth == 0 && is_tabular(parent) && self.access.can_read_contents(self.db, parent));
       let attachments = match table_page {
-        Some(table) => mapped_row(self.db, table, placement, content, 0)?
+        Some(table) => mapped_row(self.db, table, placement, content)?
           .ordered_attachments()
           .map(|(_, id)| self.db.item.get(id))
           .collect::<InfuResult<Vec<_>>>()?,
@@ -2475,25 +2471,16 @@ impl<'a, 'b> Renderer<'a, 'b> {
       pieces.text(&format!("\n| {}", self.document_table_cell(row)));
       self.block_link(pieces, row, None, LinkPlace::EndOfLine);
       if let Some(content) = self.access.content(self.db, row) {
-        let mapping = mapped_row(self.db, table, row, content, 0)?;
+        let mapping = mapped_row(self.db, table, row, content)?;
+        // Markdown represents the visible view. Unnamed values share
+        // column zero and never introduce additional pipes or headings.
+        for id in mapping.inline {
+          self.document_table_attachment(id, " · ", pieces)?;
+        }
         for destination in &mapping.cells[1..columns.len()] {
-          let (RowCell::Attachment(id) | RowCell::Replace(id)) = destination else {
-            pieces.text(" | ");
-            continue;
-          };
-          let cell = self.db.item.get(id)?;
-          if !self.access.can_read(self.db, cell) {
-            pieces.text(" | ");
-            continue;
-          }
-          self.visit(cell)?;
-          let text = self.document_table_cell(cell);
-          pieces.text(&format!(" | {text}"));
-          // A note is shown as its text, with no link of its own; anything else is shown as its link, which is its
-          // own unless it is shown through a link item.
-          let note = self.access.content(self.db, cell).is_some_and(|content| content.item_type == ItemType::Note);
-          if !text.is_empty() && (note || cell.item_type == ItemType::Link) {
-            self.block_link(pieces, cell, None, LinkPlace::EndOfLine);
+          pieces.text(" | ");
+          if let RowCell::Attachment(id) = destination {
+            self.document_table_attachment(id, "", pieces)?;
           }
         }
       } else {
@@ -2505,6 +2492,24 @@ impl<'a, 'b> Renderer<'a, 'b> {
       }
     }
     pieces.0.push(Piece::TableRowsEnd);
+    Ok(())
+  }
+
+  fn document_table_attachment(&mut self, id: &Uid, prefix: &str, pieces: &mut Pieces) -> InfuResult<()> {
+    let cell = self.db.item.get(id)?;
+    if !self.access.can_read(self.db, cell) {
+      return Ok(());
+    }
+    self.visit(cell)?;
+    let text = self.document_table_cell(cell);
+    if !text.is_empty() {
+      pieces.text(prefix);
+      pieces.text(&text);
+      // Notes show only text and links show the target. Retain the placement link for both.
+      if cell.item_type == ItemType::Link || cell.item_type == ItemType::Note {
+        self.block_link(pieces, cell, None, LinkPlace::EndOfLine);
+      }
+    }
     Ok(())
   }
 

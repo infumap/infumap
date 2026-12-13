@@ -215,8 +215,8 @@ impl Planner<'_, '_> {
       let Some(row) = row.filter(|r| access.can_read(self.db, r)) else { continue };
       let cells = self.children(&row.id, true);
       let ordered = cells.iter().collect::<Vec<_>>();
-      if let Ok(mapping) = TableRow::from_items(container, &child, row, &ordered, 0)
-        && cells.iter().any(|c| mapping.leftovers.contains(&&c.id) && access.can_read(self.db, c))
+      if let Ok(mapping) = TableRow::from_items(container, &child, row, &ordered)
+        && cells.iter().any(|c| mapping.overflow.contains(&&c.id) && access.can_read(self.db, c))
       {
         count += 1;
       }

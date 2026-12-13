@@ -59,7 +59,6 @@ import { NoteFns, isNote } from "../items/note-item";
 import { PasswordFns, isPassword } from "../items/password-item";
 import { ItemFns } from "../items/base/item-polymorphism";
 import { getVePropertiesForItem } from "../layout/arrange/util";
-import { isPlaceholder } from "../items/placeholder-item";
 import {
   QUERY_SEARCH_MORE_BUTTON_FOCUS_INDEX,
   getQuerySearchFocusedResultIndex,
@@ -1389,46 +1388,22 @@ function getTableHorizontalNavigationTarget(currentPath: string, direction: Find
   const currentCol = currentVe.col;
   if (currentCol == null) { return null; }
 
-  if (!isAttachment && currentCol === 0 && direction === FindDirection.Right) {
-    const rowAttachmentsVes = VesCache.current.readAttachments(VeFns.veToPath(currentVe));
-    for (const attachmentVe of rowAttachmentsVes) {
-      if (attachmentVe.col === 1) {
-        return VeFns.veToPath(attachmentVe);
-      }
-    }
-    return null;
-  }
-
-  if (!isAttachment || !currentVe.parentPath) { return null; }
-
-  const rowVe = VesCache.current.readNode(currentVe.parentPath);
-  if (!rowVe) { return null; }
-
-  if (direction === FindDirection.Left) {
-    if (currentCol === 1) {
-      return VeFns.veToPath(rowVe);
-    }
-
-    if (currentCol > 1) {
-      const rowAttachmentsVes = VesCache.current.readAttachments(VeFns.veToPath(rowVe));
-      for (const attachmentVe of rowAttachmentsVes) {
-        if (attachmentVe.col === currentCol - 1) {
-          return VeFns.veToPath(attachmentVe);
-        }
-      }
-    }
-
-    return null;
-  }
-
-  const rowAttachmentsVes = VesCache.current.readAttachments(VeFns.veToPath(rowVe));
-  for (const attachmentVe of rowAttachmentsVes) {
-    if (attachmentVe.col === currentCol + 1) {
-      return VeFns.veToPath(attachmentVe);
+  const rowPath = isAttachment ? currentVe.parentPath : currentPath;
+  if (!rowPath || (isAttachment && currentCol < 1)) { return null; }
+  // Missing fields have no visual element. Choose the nearest occupied
+  // column in this view, regardless of the holder's attachment order.
+  const left = direction === FindDirection.Left;
+  let distance = left ? currentCol : Infinity;
+  let target = left && currentCol > 0 ? rowPath : null;
+  for (const cell of VesCache.current.readAttachments(rowPath)) {
+    if (cell.col == null || cell.col < 1) { continue; }
+    const delta = left ? currentCol - cell.col : cell.col - currentCol;
+    if (delta > 0 && delta < distance) {
+      target = VeFns.veToPath(cell);
+      distance = delta;
     }
   }
-
-  return null;
+  return target;
 }
 
 function handleTableItemFocusHorizontalNavigation(store: StoreContextModel, currentPath: string, direction: FindDirection): boolean {
@@ -2406,20 +2381,14 @@ function scrollItemIntoViewForKeyNavigation(store: StoreContextModel, path: Visu
   PageFns.scrollChildIntoView(store, parentVe, ve);
 }
 
-function replacePopupOrFocusPlaceholder(store: StoreContextModel, targetPath: string, reason: string): boolean {
+function replaceTablePopup(store: StoreContextModel, targetPath: string, reason: string): boolean {
   const targetVe = VesCache.current.readNode(targetPath);
   if (!targetVe) { return false; }
   scrollItemIntoViewForKeyNavigation(store, targetPath);
 
-  if (isPlaceholder(targetVe.displayItem)) {
-    store.history.popPopup();
-    store.history.setFocus(targetPath);
-  } else {
-    const popupSpec = buildTablePopupReplacementSpec(store, targetPath);
-    if (!popupSpec) { return false; }
-    store.history.replacePopup(popupSpec);
-  }
-
+  const popupSpec = buildTablePopupReplacementSpec(store, targetPath);
+  if (!popupSpec) { return false; }
+  store.history.replacePopup(popupSpec);
   arrangeNow(store, reason);
   return true;
 }
@@ -2480,7 +2449,7 @@ function handleTableAttachmentPopupNavigation(store: StoreContextModel, currentP
 
   if (!targetPath) { return false; }
 
-  return replacePopupOrFocusPlaceholder(store, targetPath, "key-table-attachment-popup-nav");
+  return replaceTablePopup(store, targetPath, "key-table-attachment-popup-nav");
 }
 
 /**
@@ -2493,5 +2462,5 @@ function handleTableItemPopupHorizontalNavigation(store: StoreContextModel, curr
   const targetPath = getTableHorizontalNavigationTarget(currentPath, direction);
   if (!targetPath) { return false; }
 
-  return replacePopupOrFocusPlaceholder(store, targetPath, "key-table-popup-horizontal-nav");
+  return replaceTablePopup(store, targetPath, "key-table-popup-horizontal-nav");
 }

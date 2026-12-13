@@ -172,6 +172,12 @@ disabled until step 10. Develop against copies until the readers, writers and cl
 
 ### 6. Simplify row resolution and all table readers
 
+Implemented 2026-12-13. The live resolvers return configured cells, ordered unnamed
+attachments in `inline` and named values outside visible columns in `overflow`. Only
+the [legacy reader](infusdk/src/item/legacy_table.rs) reconstructs positional cells.
+Full listings include hidden fields once. Document Markdown keeps the visible headings
+and includes unnamed values beside the row. The browser strip is still step 7.
+
 - Replace the live [Rust](infusdk/src/item/table_row.rs) and
   [TypeScript](web/src/items/base/table-row.ts) positional branches with the same three
   outputs. Resolve named cells for all configured fields, collect ordered unnamed attachments

@@ -22,7 +22,7 @@ import { ContainerItem, asContainerItem, isContainer } from "../items/base/conta
 import { FlagsMixin, PageFlags, TableFlags, itemCanExpandInLineItem } from "../items/base/flags-item";
 import { Item, ItemType } from "../items/base/item";
 import { resolveTableRow, TableRow } from "../items/base/table-row";
-import { columnField, TableColumnAlign, TabularItem, TabularMixin, tabularRow } from "../items/base/tabular-item";
+import { TableColumnAlign, TabularItem, TabularMixin, tabularRow } from "../items/base/tabular-item";
 import { asLinkItem, isLink } from "../items/link-item";
 import { NoteFns, asNoteItem, isNote } from "../items/note-item";
 import { isPage } from "../items/page-item";
@@ -112,7 +112,7 @@ export function tabularRowsHeightBlForItems(
   for (const row of rows) {
     const byId = new Map(row.attachments.map(item => [item.id, item]));
     const mapping = resolveTableRow(
-      row.item.id, row.item.id, container.tableColumns.map(columnField), visible,
+      row.item.id, row.item.id, container.tableColumns, visible,
       row.attachments.map(item => ({ id: item.id, field: item.field, placeholder: item.itemType == ItemType.Placeholder })),
     );
     heightBl += wrappedRowHeightBl(container, widthBl, row.item, row.item, 0, mapping, id => byId.get(id) ?? null);
@@ -136,7 +136,7 @@ function wrappedRowHeightBl(
 ): number {
   let heightBl = 1;
   const columns = tabularColumnLayouts(container, widthBl);
-  const marker = hiddenAttachmentsWidthBl(mapping?.leftovers.length ?? 0);
+  const marker = hiddenAttachmentsWidthBl(mapping?.overflow.length ?? 0);
   if (isNote(displayItem)) {
     const firstColumnWidthBl = columns.length == 0 ? widthBl : columns[0].endBl - columns[0].startBl;
     const hasLinkMarking = isLink(item) && linkHasTriangle(asLinkItem(item));
@@ -210,7 +210,7 @@ export function walkTabularRows(
   const sourceAttachmentCell = sourceAttachment == null ? null : (() => {
     const columns = tabularColumnLayouts(container, widthBl);
     const mapping = resolveTableRow(
-      sourceAttachment.parentId, sourceAttachment.parentId, container.tableColumns.map(columnField),
+      sourceAttachment.parentId, sourceAttachment.parentId, container.tableColumns,
       columns.length, sourceAttachment.attachments,
     );
     const index = mapping.cells.findIndex(cell => cell.kind == "attachment" && cell.id == sourceAttachment.id);
@@ -458,7 +458,7 @@ export function tabularColumnLayouts(tabular: TabularMixin, widthBl: number): Ar
 export function tabularAttachmentAt(table: TabularMixin, row: TabularVisibleRowInfo, column: number): Item | null {
   if (!isAttachmentsItem(row.displayItem)) { return null; }
   const cell = tabularRow(table, row.item, asAttachmentsItem(row.displayItem)).cells[column];
-  return cell?.kind == "attachment" || cell?.kind == "replace" ? itemState.get(cell.id) : null;
+  return cell?.kind == "attachment" ? itemState.get(cell.id) : null;
 }
 
 export function tabularColumnWidthBl(tabular: TabularMixin, widthBl: number, index: number): number {

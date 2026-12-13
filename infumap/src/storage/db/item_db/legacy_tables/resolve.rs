@@ -5,7 +5,7 @@
 use std::collections::{BTreeMap, HashMap, HashSet};
 
 use infusdk::item::legacy_table::LegacyColumn;
-use infusdk::item::table_row::{RowAttachment, RowCell, TableRow, column_fields, resolve_table_row, validate_columns};
+use infusdk::item::table_row::{RowAttachment, RowCell, TableRow, resolve_table_row, validate_columns};
 use infusdk::item::{Item, ItemType, RelationshipToParent, TableColumn};
 use infusdk::util::infu::InfuResult;
 use infusdk::util::uid::Uid;
@@ -361,7 +361,7 @@ impl<'a> Resolution<'a> {
           field: value.field.or_else(|| self.assignments.get(value.id).map(String::as_str)),
           ..*value
         });
-        let after = resolve_table_row(row_id, holder_id, column_fields(&self.columns[table_id]), table.visible, values)
+        let after = resolve_table_row(row_id, holder_id, &self.columns[table_id], table.visible, values)
           .map_err(|error| format!("Table '{table_id}', row '{row_id}' after field resolution: {error}"))?;
         let mut changes = Vec::new();
         // Compare every configured slot, including hidden columns and old
@@ -397,16 +397,8 @@ impl<'a> Resolution<'a> {
             });
           }
         }
-        let mut inline = Vec::new();
-        let mut overflow = Vec::new();
-        for id in after.leftovers {
-          let item = &log.items[id];
-          if item.field.is_some() || self.assignments.contains_key(id) {
-            overflow.push(&item.id);
-          } else {
-            inline.push(&item.id);
-          }
-        }
+        let inline: Vec<_> = after.inline.iter().map(|id| &log.items[*id].id).collect();
+        let overflow: Vec<_> = after.overflow.iter().map(|id| &log.items[*id].id).collect();
         if !changes.is_empty() || !inline.is_empty() || !overflow.is_empty() {
           self.placements.push(Placement { table_id, row_id, holder_id, changes, inline, overflow });
         }
@@ -430,7 +422,7 @@ impl<'a> Resolution<'a> {
       for row in &table.rows {
         let Row::Resolved { row_id, holder_id, cells, .. } = row else { continue };
         let values = attachments.get(holder_id).map(Vec::as_slice).unwrap_or_default();
-        let mapped = TableRow::from_items(&items[table_id], &items[*row_id], &items[*holder_id], values, 0)?;
+        let mapped = TableRow::from_items(&items[table_id], &items[*row_id], &items[*holder_id], values)?;
         let report = reports.remove(&(table_id, *row_id));
         let mut changes = report.into_iter().flat_map(|p| &p.changes);
         let error = || format!("Unexpected migration placement in table '{table_id}', row '{row_id}'.");
@@ -446,11 +438,9 @@ impl<'a> Resolution<'a> {
             return Err(error().into());
           }
         }
-        let (inline, overflow): (Vec<_>, Vec<_>) =
-          mapped.leftovers.iter().copied().partition(|id| items[*id].field.is_none());
         if changes.next().is_some()
-          || inline != report.map_or(&[][..], |p| p.inline.as_slice())
-          || overflow != report.map_or(&[][..], |p| p.overflow.as_slice())
+          || mapped.inline != report.map_or(&[][..], |p| p.inline.as_slice())
+          || mapped.overflow != report.map_or(&[][..], |p| p.overflow.as_slice())
         {
           return Err(error().into());
         }

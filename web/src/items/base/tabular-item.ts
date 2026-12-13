@@ -54,12 +54,17 @@ export function asTabularItem(item: ItemTypeMixin): TabularItem {
   panic("not tabular item.");
 }
 
-export function columnFingerprint(item: TabularMixin): string {
-  return JSON.stringify([item.numberOfVisibleColumns, item.tableColumns]);
+function copyColumn({ name, widthGr, align }: TableColumn): TableColumn {
+  return align == null ? { name, widthGr } : { name, widthGr, align };
 }
 
-export function columnField(column: TableColumn, index: number): string | null {
-  return index == 0 ? null : column.name;
+/** Copy the persisted view settings without sharing mutable columns between views. */
+export function copyTableColumns(columns: readonly TableColumn[]): TableColumn[] {
+  return columns.map(copyColumn);
+}
+
+export function columnFingerprint(item: TabularMixin): string {
+  return JSON.stringify([item.numberOfVisibleColumns, copyTableColumns(item.tableColumns)]);
 }
 
 /** Check all columns, including hidden fields. Omit index for an insertion. */
@@ -81,7 +86,7 @@ export function readTableColumns(columns: readonly TableColumn[]): TableColumn[]
       if (!name || seen.has(fieldKey(name))) { throw new Error("Expected unique, nonempty column field names."); }
       seen.add(fieldKey(name));
     }
-    return { ...c, name };
+    return copyColumn({ ...c, name });
   });
 }
 
@@ -106,25 +111,22 @@ export function generatedColumnNames(headings: readonly string[]): string[] {
 }
 
 export function rowAttachments(holder: AttachmentsItem): RowAttachment[] {
-  return holder.computed_attachments.map(id => {
+  return holder.computed_attachments.flatMap(id => {
     const item = itemState.get(id);
-    return { id, field: item?.field ?? null, placeholder: item?.itemType == ItemType.Placeholder };
+    return item && item.parentId == holder.id
+      ? [{ id, field: item.field, placeholder: item.itemType == ItemType.Placeholder }]
+      : [];
   });
 }
 
-/** Resolve the placement before following a cell's link or substituting a work answer.
- * A saved sort can point beyond the configured columns. Extend only as far as the row could reach. */
+/** Resolve the placement before following a cell's link or substituting a work answer. */
 export function tabularRow(
-  table: TabularMixin | null,
+  table: TabularMixin,
   row: Item,
   holder: AttachmentsItem,
-  visibleColumns = table?.numberOfVisibleColumns ?? 0,
-  sortColumn = 0,
+  visibleColumns = table.numberOfVisibleColumns,
 ): TableRow {
-  const bindings = table?.tableColumns.map(columnField) ?? [];
-  const minColumns = Math.min(sortColumn + 1, Math.max(1, bindings.length) + holder.computed_attachments.length);
-  while (bindings.length < minColumns) { bindings.push(null); }
-  return resolveTableRow(row.id, holder.id, bindings, visibleColumns, rowAttachments(holder));
+  return resolveTableRow(row.id, holder.id, table.tableColumns, visibleColumns, rowAttachments(holder));
 }
 
 export const TabularFns = {

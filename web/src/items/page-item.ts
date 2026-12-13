@@ -53,7 +53,7 @@ import { RelationshipToParent } from '../layout/relationship-to-parent';
 import { compareOrderings, newOrdering } from '../util/ordering';
 import { closestCaretPositionToClientPx, setCaretPosition } from '../util/caret';
 import { CursorEventState, MouseActionState } from '../input/state';
-import { readTableColumns, TabularItem, TabularMixin, columnFingerprint } from './base/tabular-item';
+import { copyTableColumns, readTableColumns, TabularItem, TabularMixin, columnFingerprint } from './base/tabular-item';
 import { ColorableMixin } from './base/colorable-item';
 import { AspectItem, AspectMixin } from './base/aspect-item';
 import { markChildrenLoadAsInitiatedOrComplete } from '../layout/load';
@@ -888,7 +888,7 @@ export const PageFns = {
       permissionFlags: p.permissionFlags,
       flags: p.flags,
 
-      tableColumns: p.tableColumns.map(column => ({ ...column })),
+      tableColumns: copyTableColumns(p.tableColumns),
       numberOfVisibleColumns: p.numberOfVisibleColumns,
       savedTableSettings: p.savedTableSettings ?? undefined,
       popupPositionGr: p.popupPositionGr ?? undefined,
@@ -1763,7 +1763,7 @@ export const PageFns = {
       computed_children: page.computed_children,
       computed_attachments: page.computed_attachments,
       flags: page.flags,
-      tableColumns: page.tableColumns,
+      tableColumns: copyTableColumns(page.tableColumns),
       numberOfVisibleColumns: page.numberOfVisibleColumns,
     });
   },

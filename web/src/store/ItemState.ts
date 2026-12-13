@@ -223,8 +223,8 @@ function sortAttachmentsOnly(parentId: Uid): void {
 }
 
 /** Refresh every view that sorts by an attachment of this row. */
-function sortRowContainerIfSortedByColumn(rowId: Uid): void {
-  sortLinkedContainers(new Set([rowId]));
+function sortRowContainerIfSortedByColumn(rowId: Uid, changed = new Set([rowId])): void {
+  sortLinkedContainers(changed);
   const row = items.get(rowId);
   if (row == null || row.relationshipToParent != RelationshipToParent.Child) { return; }
   const container = items.get(row.parentId);
@@ -246,8 +246,8 @@ function resolveForSort(item: Item | null, targets: Set<Uid>): Item | null {
 function sortCell(container: ContainerItem, placement: Item, row: Item, col: number, targets: Set<Uid>): Item | null {
   if (col == 0) { return row; }
   if (!isAttachmentsItem(row)) { return null; }
-  const table = isTabularItem(container) ? asTabularItem(container) : null;
-  const cell = tabularRow(table, placement, asAttachmentsItem(row), undefined, col).cells[col];
+  if (!isTabularItem(container)) { return null; }
+  const cell = tabularRow(asTabularItem(container), placement, asAttachmentsItem(row)).cells[col];
   if (cell?.kind != "attachment") { return null; }
   const content = resolveForSort(itemState.get(cell.id), targets);
   return isPlaceholder(content) ? null : content;
@@ -350,6 +350,8 @@ export const itemState = {
   /** Remove server-deleted items and any loaded parent references to them. */
   removeDeletedItems: (ids: Array<Uid>): void => {
     const deletedIds = new Set(ids);
+    const changed = new Set(deletedIds);
+    const resort = new Set<Uid>();
     // A work item's answer goes with it, as on the server.
     for (const id of ids) {
       const answerId = answerIdOf(items.get(id));
@@ -362,14 +364,25 @@ export const itemState = {
       }
       if (isAttachmentsItem(item)) {
         const attachments = asAttachmentsItem(item);
-        attachments.computed_attachments = attachments.computed_attachments.filter(id => !deletedIds.has(id));
+        const remaining = attachments.computed_attachments.filter(id => !deletedIds.has(id));
+        if (remaining.length != attachments.computed_attachments.length) {
+          attachments.computed_attachments = remaining;
+          changed.add(item.id);
+          if (item.relationshipToParent == RelationshipToParent.Child) { resort.add(item.parentId); }
+        }
       }
     }
     for (const id of deletedIds) {
       items.delete(id);
       sortTargets.delete(id);
     }
-    sortLinkedContainers(deletedIds);
+    for (const id of resort) {
+      const parent = items.get(id);
+      if (parent && isTabularItem(parent) && (parseSortOrder(asContainerItem(parent).orderChildrenBy)?.col ?? 0) > 0) {
+        itemState.sortChildren(id);
+      }
+    }
+    sortLinkedContainers(changed);
   },
 
   setItemFromServerObject: (itemObject: object, origin: string | null): void => {
@@ -390,7 +403,10 @@ export const itemState = {
     items.set(newItem.id, newItem);
     applyWorkAnswer(newItem, itemObject, answerIdOf(existingItem), origin);
     if (existingItem && isTabularItem(existingItem) && isTabularItem(newItem) &&
-      columnFingerprint(asTabularItem(existingItem)) != columnFingerprint(asTabularItem(newItem))) {
+      (existingItem.itemType != newItem.itemType ||
+        asContainerItem(existingItem).orderChildrenBy != asContainerItem(newItem).orderChildrenBy ||
+        (isPage(existingItem) && isPage(newItem) && asPageItem(existingItem).arrangeAlgorithm != asPageItem(newItem).arrangeAlgorithm) ||
+        columnFingerprint(asTabularItem(existingItem)) != columnFingerprint(asTabularItem(newItem)))) {
       itemState.sortChildren(newItem.id);
     }
     // A changed pin moves the item between the bands of a sorted list page.
@@ -640,7 +656,7 @@ export const itemState = {
     for (const removedAttachmentId of existingAttachmentIds) {
       removeRelationshipSubtreeIfCurrent(removedAttachmentId, parentId, RelationshipToParent.Attachment);
     }
-    if (!batch) { sortLinkedContainers(changed); }
+    if (!batch) { sortRowContainerIfSortedByColumn(parentId, changed); }
   },
 
   applyContainerSnapshotFromServerObjects: (
