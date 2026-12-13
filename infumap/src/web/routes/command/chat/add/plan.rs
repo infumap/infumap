@@ -64,7 +64,6 @@ impl InputSpec {
     Ok(match self {
       Self::Attached => WorkInput::Attached,
       Self::Parent => WorkInput::Parent,
-      Self::Cell(name) => WorkInput::Cell(name.clone()),
       Self::Field(name) => WorkInput::Field(name.clone()),
       Self::Item(id) => WorkInput::Item(source(id)?.id.clone()),
       Self::Children(id) | Self::ChildrenField { container_id: id, .. } => {
@@ -80,14 +79,6 @@ impl InputSpec {
         } else {
           WorkInput::Children(item.id.clone())
         }
-      }
-      Self::Column { table_id, column } => {
-        let table = source(table_id)?;
-        if !access.can_read_contents(db, table) {
-          return Err(ACCESS_DENIED.to_owned());
-        }
-        let index = column.in_table(table)?;
-        WorkInput::Column { table_id: table.id.clone(), index: index as i64 }
       }
     })
   }
@@ -1220,6 +1211,7 @@ impl<'a> Planner<'a, '_> {
       model: work.model.clone(),
       run: None,
       recipe: work.recipe,
+      sources_changed: false,
     })
   }
 

@@ -78,8 +78,12 @@ pub async fn execute(sub_matches: &ArgMatches) -> InfuResult<()> {
   let mut client = build_http_client(Some(request_headers)).await?;
 
   let get_children_request = serde_json::to_string(&request_data)?;
-  let send_request =
-    CommandRequest { command: "get-items".to_owned(), json_data: get_children_request, base64_data: None };
+  let send_request = CommandRequest {
+    version: crate::ai::write_contract::VERSION,
+    command: "get-items".to_owned(),
+    json_data: get_children_request,
+    base64_data: None,
+  };
 
   let response =
     client.post(named_session.command_url()?.clone()).json(&send_request).send().await.map_err(|e| format!("{}", e))?;
@@ -106,8 +110,12 @@ pub async fn execute(sub_matches: &ArgMatches) -> InfuResult<()> {
     children_value.as_array().ok_or("get-items response has a 'children' field that is not an array.")?;
 
   let get_attachments_request = serde_json::to_string(&request_data)?;
-  let send_request =
-    CommandRequest { command: "get-attachments".to_owned(), json_data: get_attachments_request, base64_data: None };
+  let send_request = CommandRequest {
+    version: crate::ai::write_contract::VERSION,
+    command: "get-attachments".to_owned(),
+    json_data: get_attachments_request,
+    base64_data: None,
+  };
 
   let response =
     client.post(named_session.command_url()?.clone()).json(&send_request).send().await.map_err(|e| format!("{}", e))?;

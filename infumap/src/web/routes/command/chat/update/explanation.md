@@ -2,7 +2,7 @@
 
 infumap_update changes existing items: their fields, where they are, and whether they are in the trash. A call is a list of changes, one per item:
 
-{"changes": [{"item": "infumap://<item>", "set": {"title": "New title"}}]}
+{"version":2,"changes": [{"item": "infumap://<item>", "set": {"title": "New title"}}]}
 
 - "set" takes the fields Item fields lists for the item's type, with the same values: "title", "text", "style", "x", "y", "align", "color" and so on. Give only what changes: fields left out stay as they are, and so does a field given as null.
 - "clear" lists optional values to remove: a note's "url", or its fixed "h" so its height follows its text again; a composite's "title"; an "endDate" on a calendar page.
@@ -17,7 +17,7 @@ Table columns:
 - "columns" replaces all visible columns. Hidden columns stay. Start with {"from": 0} for the row itself. Give each retained column by its current number in "from". A read with "fields": true gives these numbers. Give a new column a "name".
 - "name" sets the row heading on column 0. On later columns it selects a field. Each field can appear only once, including hidden columns. For example, {"from": 2, "name": "Published"} shows the Published attachment in that column.
 - Selecting a different field, reordering columns or removing a column leaves the attachments on their holders. Open ▸N to see unmatched attachments.
-- Sorts and whole-column work inputs follow moved columns. Removing a column resets its sort to column 0 and marks its inputs deleted. Undo restores the column. Deleted inputs still need a new selection.
+- A sort follows its column. Removing that column resets the sort to column 0. Saved field inputs are independent of the view.
 
 {"item": "infumap://<table>", "set": {"columns": [{"from": 0}, {"from": 2, "name": "Website"}, {"name": "Notes"}, {"from": 1}]}}
 
@@ -39,7 +39,7 @@ The result lists each change with its "undo": a change that puts back what this 
 
 Rename a file, make a note a heading, move a page onto a spatial page and trash an old note:
 
-{"changes": [
+{"version":2,"changes": [
   {"item": "infumap://<file>", "set": {"title": "20240312_Acme expands into Europe.pdf"}},
   {"item": "infumap://<note>", "set": {"text": "Kyoto options", "style": "heading2"}},
   {"item": "infumap://<page>", "moveTo": {"into": "infumap://<spatial page>"}, "set": {"x": 2, "y": 14}},

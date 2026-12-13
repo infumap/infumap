@@ -162,6 +162,7 @@ impl WorkRunner {
         pending.extend(db.item.user_items(&user_id).filter(|item| is_pending(item)).map(|item| {
           (
             item.last_modified_date,
+            super::effective_recipe(&db, item).repair_hint(),
             item.id.clone(),
             status(item) == Some(WorkStatus::Running),
             item.work_execution.is_some(),
@@ -174,7 +175,16 @@ impl WorkRunner {
     let mut pending = pending;
     pending.sort();
     let mut ids = Vec::new();
-    for (_, id, running, recorded) in pending {
+    for (_, repair, id, running, recorded) in pending {
+      if let Some(error) = repair {
+        if !self
+          .write_run(&id, |run| Some(WorkRun { status: WorkStatus::Failed, error: Some(error.clone()), ..run.clone() }))
+          .await
+        {
+          return Err("Could not stop a pending run that needs repair.".into());
+        }
+        continue;
+      }
       // Older queues mixed direct runs and restricted chat runs. Nothing identifies which is which.
       if !recorded {
         if !self
@@ -254,6 +264,9 @@ impl WorkRunner {
   }
 
   async fn queue_item(db: &mut tokio::sync::MutexGuard<'_, Db>, id: &Uid, execution: &WorkExecution) -> bool {
+    if db.item.get(id).is_ok_and(|item| super::effective_recipe(db, item).repair_hint().is_some()) {
+      return false;
+    }
     Self::write_item(db, id, |item| {
       let work = item.work.as_ref()?;
       // A recipe never runs; callers refuse one, and this is the last guard.
@@ -541,6 +554,7 @@ impl WorkRunner {
       Ok(items) => {
         // A new answer is a change to the item's content, so it counts as an edit to anything that reads it.
         item.last_modified_date = finished_at.max(item.last_modified_date);
+        item.work.as_mut()?.sources_changed = false;
         let status = if items.is_some() { WorkStatus::Done } else { WorkStatus::Irrelevant };
         let new_run =
           WorkRun { status, error: None, ran_at: Some(finished_at), ran_with: Some(ran_with), recipe, model: ran_on };

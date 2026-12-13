@@ -81,6 +81,7 @@ pub(super) fn tool_spec(downloads: bool) -> OpenAiToolSpec {
       parameters: json!({
         "type": "object",
         "properties": {
+          "version": { "type": "integer", "enum": [crate::ai::write_contract::VERSION] },
           "additions": {
             "type": "array",
             "minItems": 1,
@@ -91,14 +92,14 @@ pub(super) fn tool_spec(downloads: bool) -> OpenAiToolSpec {
                   "type": "object",
                   "description": "Use into (with optional position, after or before), attachTo (with field for a named attachment, column for a row or index elsewhere), or below."
                 },
-                "items": { "type": "array", "minItems": 1, "items": { "type": "object" }, "description": "Item specs. In attachments, field names a value. In columns, name is the heading and field selects a named attachment. Column 0 shows the row item." }
+                "items": { "type": "array", "minItems": 1, "items": { "type": "object" }, "description": "Item specs. In attachments, field names a value. Each column name after the row heading selects that field. Column 0 shows the row item." }
               },
               "required": ["at", "items"],
               "additionalProperties": false
             }
           }
         },
-        "required": ["additions"],
+        "required": ["version", "additions"],
         "additionalProperties": false
       }),
     },

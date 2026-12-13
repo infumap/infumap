@@ -106,7 +106,7 @@ impl Reader {
   }
 
   fn call(&mut self, arguments: &Value) -> Option<UpdateCall> {
-    let mut fields = Fields::arguments(arguments, "{\"changes\": […]}", self)?;
+    let mut fields = Fields::write_arguments(arguments, "{\"changes\": […]}", self)?;
     let values = fields.array("changes", true, self);
     fields.finish(self);
     let values = values?;

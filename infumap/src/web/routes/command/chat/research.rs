@@ -323,6 +323,12 @@ pub async fn serve_research_start_route(
     }
   };
   let request_id = request.stream_request_id(new_chat_request_id());
+  if request.version != Some(crate::ai::write_contract::VERSION) {
+    return single_chat_stream_event_response(
+      request_id,
+      ChatStreamEventKind::error("Reload Infumap before starting a research run. The request needs version 2."),
+    );
+  }
   match start_research_run(config, db, &session, request, &request_id).await {
     Ok(subscriber) => chat_stream_response(subscriber),
     Err(event) => single_chat_stream_event_response(request_id, event),

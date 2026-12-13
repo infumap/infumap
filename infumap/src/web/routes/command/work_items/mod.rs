@@ -19,6 +19,7 @@
 
 mod answer;
 mod bulk;
+#[cfg(test)]
 mod columns;
 mod detach;
 mod fill;
@@ -44,7 +45,6 @@ use crate::storage::object;
 pub(super) use bulk::{
   detach_each, detach_refusal, handle_detach_recipe, handle_detach_work_items, instances, left_summary, resend,
 };
-pub(super) use columns::{handle_remap_column_inputs, remap_column_inputs};
 pub(super) use detach::handle_detach_work_item_result;
 pub(super) use fill::{
   ApplyTo, Preview as MakePreview, fill_like, handle_apply_recipe, handle_fill_like, make_instances, preview_apply,
@@ -117,6 +117,38 @@ pub(super) fn is_recipe(item: &Item) -> bool {
 /// running, or stop a recipe being one while work items inherit from it. A work item that ran without leaving an
 /// answer (it failed, or found nothing relevant) may become one: the caller drops its run.
 pub(super) fn recipe_change_refusal(db: &Db, old: Option<&Item>, new: &Item) -> Option<String> {
+  if let Some(work) = &new.work {
+    let previous = old.and_then(|item| item.work.as_ref());
+    // Full-item saves may retain outstanding repairs. Allow removing them
+    // one at a time without accepting new or modified obsolete selectors.
+    // An explicit override may start as a copy of the inherited definition.
+    let inherited =
+      old.filter(|_| previous.is_some_and(|w| w.archetype_id.is_some())).map(|item| effective_recipe(db, item));
+    let mut retained = previous
+      .and_then(|w| w.inputs.as_ref())
+      .or_else(|| inherited.as_ref()?.inputs.as_ref().map(|inputs| &inputs.value))
+      .into_iter()
+      .flatten()
+      .filter(|input| input.repair_hint().is_some())
+      .collect::<Vec<_>>();
+    for (index, input) in work.inputs.iter().flatten().enumerate() {
+      if let Some(hint) = input.repair_hint() {
+        let Some(pos) = retained.iter().position(|old| *old == input) else {
+          return Some(format!("workInputs[{index}] needs repair. {hint}"));
+        };
+        retained.remove(pos);
+      }
+    }
+    if let Some(answer) = &work.answer
+      && previous
+        .and_then(|w| w.answer.as_ref())
+        .or_else(|| inherited.as_ref()?.answer.as_ref().map(|answer| &answer.value))
+        != Some(answer)
+      && let Some(hint) = answer.repair_hint()
+    {
+      return Some(hint);
+    }
+  }
   let (was, is) = (old.is_some_and(is_recipe), is_recipe(new));
   if is
     && !was
@@ -283,6 +315,7 @@ struct InputJson {
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 struct WorkItemInfoResponse {
+  sources_changed: bool,
   recipe: RecipeJson,
   /// The archetypes, nearest first.
   chain: Vec<ChainEntryJson>,
@@ -310,7 +343,7 @@ pub(super) async fn handle_work_item_info(
   if !is_uid(&request.id) {
     return Err("Invalid work item id.".into());
   }
-  let (recipe, chain, used_by, recipe_counts, resolved) = {
+  let (recipe, chain, used_by, recipe_counts, resolved, sources_changed) = {
     let db = db.lock().await;
     let work_item = db
       .item
@@ -333,7 +366,7 @@ pub(super) async fn handle_work_item_info(
       false => recipe.inputs.as_ref().map(|inputs| inputs.value.clone()).unwrap_or_default(),
     };
     let resolved = resolve_references(&db, &access, work_item, &references);
-    (recipe, chain, used_by, recipe_counts, resolved)
+    (recipe, chain, used_by, recipe_counts, resolved, work_item.work.as_ref().is_some_and(|work| work.sources_changed))
   };
   let text = input_text(db, object_store, &session.user_id, &resolved).await;
   let mut sections = text.sections.iter();
@@ -359,6 +392,7 @@ pub(super) async fn handle_work_item_info(
     })
     .collect();
   let response = WorkItemInfoResponse {
+    sources_changed,
     recipe: RecipeJson {
       instruction: sourced_json(&recipe.instruction),
       answer: sourced_json(&recipe.answer),
@@ -586,6 +620,14 @@ pub(super) async fn handle_run_work_items(
     }
   };
   let ids = requested_work_items(db, &session.user_id, json_data, picked).await?;
+  {
+    let db = db.lock().await;
+    for id in &ids {
+      if let Some(hint) = effective_recipe(&db, db.item.get(id)?).repair_hint() {
+        return Err(format!("Work item '{id}' cannot run. {hint}").into());
+      }
+    }
+  }
   let count = runner.enqueue(&ids).await;
   Ok(Some(serde_json::to_string(&CountResponse { count })?))
 }

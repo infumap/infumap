@@ -113,6 +113,18 @@ have arrived after the layout changed.
 
 ### 4. Identify broken recipes and old calls
 
+Implemented 2026-12-13. The preview includes [work repairs](infumap/src/storage/db/item_db/legacy_tables/repairs.rs)
+and [stored calls](infumap/src/storage/db/item_db/legacy_tables/calls.rs). A legacy selector
+or conflicting fixed schema is itself a durable repair marker. The work dialog shows it
+and the runner refuses it, including through inheritance. Column edits no longer rewrite
+selectors. A valid field input that gains a source stays valid.
+
+For step 5, include the planned work updates alongside the field assignments. They keep
+the last answer and read history, set `workSourcesChanged` for affected results, and stop
+affected pending runs with a retryable failure so startup cannot resume them. The preview
+only computes these updates. The [version 2 check](infumap/src/ai/write_contract.rs) also
+applies to submitted calls that could never appear in a saved log.
+
 Make a clean break in the chat and recipe interfaces. Provide a repair list instead of
 interpreting old instructions against new names.
 
@@ -241,10 +253,10 @@ Develop against copies until the new readers, writers and client are ready in st
   For unnamed work, ask for a destination field before filling. Allow a field absent from
   the view and make that consequence clear in the preview. Skip occupied values and linked
   rows in bulk. Preserve names on detach.
-- Update the work dialog, input resolution, coverage and staleness together. Prefer
+- Keep the work dialog, input resolution, coverage and staleness consistent. Prefer
   `{"field":"Evidence"}` and `{"children":"infumap://<reports>","field":"Summary"}`.
-  Retire `cell` and `column` inputs and their automatic remapping once the repair flow is
-  available. Keep field reads independent of column visibility, order and removal.
+  Step 4 retired `cell` and `column` inputs and their automatic remapping. Keep field
+  reads independent of column visibility, order and removal.
 - Update read-only and writing prompts, tool schemas, examples, previews, error messages and
   user documentation. Use the same Companies example throughout. Remove obsolete live code
   once all callers use fields. Keep the old resolver isolated to migration.

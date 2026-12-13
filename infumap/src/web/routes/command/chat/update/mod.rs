@@ -74,6 +74,7 @@ pub(super) fn tool_spec() -> OpenAiToolSpec {
       parameters: json!({
         "type": "object",
         "properties": {
+          "version": { "type": "integer", "enum": [crate::ai::write_contract::VERSION] },
           "changes": {
             "type": "array",
             "minItems": 1,
@@ -100,7 +101,7 @@ pub(super) fn tool_spec() -> OpenAiToolSpec {
             }
           }
         },
-        "required": ["changes"],
+        "required": ["version", "changes"],
         "additionalProperties": false
       }),
     },

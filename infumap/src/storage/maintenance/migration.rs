@@ -95,7 +95,12 @@ pub(crate) fn preview_table_migration(source: &Path, mut writer: impl Write) -> 
   if descriptor.kind != LogKind::Item || descriptor.version != 44 {
     return Err("Table preview requires a v44 item log.".into());
   }
-  item_db::legacy_tables::preview(&object_record(first)?, records.map(|record| object_record(record?)), &mut writer)?;
+  item_db::legacy_tables::preview(
+    source,
+    &object_record(first)?,
+    records.map(|record| object_record(record?)),
+    &mut writer,
+  )?;
   writeln!(writer)?;
   writer.flush()?;
   Ok(())

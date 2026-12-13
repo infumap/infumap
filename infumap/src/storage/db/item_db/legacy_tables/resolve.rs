@@ -15,9 +15,9 @@ use super::{Attachments, Cell, LegacyLog, Row, Snapshot, Table};
 
 #[derive(Default, Serialize)]
 pub(super) struct Resolution<'a> {
-  columns: BTreeMap<&'a Uid, Vec<TableColumn>>,
+  pub(super) columns: BTreeMap<&'a Uid, Vec<TableColumn>>,
   // Only newly named attachments. Existing fields stay on the original items.
-  assignments: BTreeMap<&'a Uid, String>,
+  pub(super) assignments: BTreeMap<&'a Uid, String>,
   review: Vec<Review<'a>>,
   placements: Vec<Placement<'a>>,
 }
@@ -260,6 +260,10 @@ impl LegacyLog {
 }
 
 impl<'a> Resolution<'a> {
+  pub(super) fn changed_cells(&self) -> impl Iterator<Item = (&'a Uid, &'a Uid, usize)> + '_ {
+    self.placements.iter().flat_map(|row| row.changes.iter().map(|change| (row.table_id, row.row_id, change.column)))
+  }
+
   fn resolve_holder(&mut self, holder_id: &'a Uid, proposals: Vec<Proposal<'a>>) {
     let mut by_attachment = BTreeMap::<&Uid, Vec<Proposal>>::new();
     for proposal in proposals {

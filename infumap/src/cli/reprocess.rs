@@ -78,6 +78,7 @@ pub async fn execute(sub_matches: &ArgMatches) -> InfuResult<()> {
 
   let client = build_http_client(Some(build_session_headers(&named_session.session)?)).await?;
   let send_request = CommandRequest {
+    version: crate::ai::write_contract::VERSION,
     command: "reprocess-item".to_owned(),
     json_data: match pdf_conversion_timeout_secs {
       Some(secs) => serde_json::json!({ "id": item_id, "pdfConversionTimeoutSecs": secs }),

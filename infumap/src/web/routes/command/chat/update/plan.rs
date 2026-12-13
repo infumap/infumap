@@ -110,7 +110,8 @@ impl UpdatePlan {
         entry
       })
       .collect::<Vec<_>>();
-    let mut result = json!({ "summary": self.summary, "changed": changed });
+    let mut result =
+      json!({ "version": crate::ai::write_contract::VERSION, "summary": self.summary, "changed": changed });
     if !self.warnings.is_empty() {
       result["warnings"] = json!(self.warnings);
     }

@@ -648,7 +648,7 @@ pub fn is_popup_positionable_item_type(item_type: ItemType) -> bool {
   item_type == ItemType::Page || item_type == ItemType::Image
 }
 
-const ALL_JSON_FIELDS: [&'static str; 68] = [
+const ALL_JSON_FIELDS: [&'static str; 69] = [
   "__recordType",
   "itemType",
   "ownerId",
@@ -715,6 +715,7 @@ const ALL_JSON_FIELDS: [&'static str; 68] = [
   work::WORK_INPUTS_FIELD,
   work::WORK_MODEL_FIELD,
   work::WORK_RUN_FIELD,
+  work::WORK_SOURCES_CHANGED_FIELD,
   work::WORK_EXECUTION_FIELD,
   work::WORK_RECIPE_FIELD,
 ];
@@ -1087,7 +1088,13 @@ fn validate_datetime_range(
 
 impl WebApiJsonSerializable<Item> for Item {
   fn to_api_json(&self) -> InfuResult<Map<String, Value>> {
-    to_json(self)
+    let mut result = to_json(self)?;
+    // Clients receive computed staleness. Only the owner's work dialog
+    // needs to know why a migrated answer was invalidated.
+    if self.work.is_some() {
+      result.remove(work::WORK_SOURCES_CHANGED_FIELD);
+    }
+    Ok(result)
   }
 
   fn from_api_json(map: &Map<String, Value>) -> InfuResult<Item> {

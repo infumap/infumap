@@ -19,7 +19,6 @@
 use std::collections::HashSet;
 
 use infusdk::item::table_row::TableRow;
-use infusdk::item::work::WorkInput;
 use infusdk::item::{ArrangeAlgorithm, Item, ItemType, TableColumn, TableColumnAlign};
 use serde_json::Value;
 
@@ -29,7 +28,6 @@ use crate::web::routes::command::chat::container_fragments::item_link;
 use crate::web::routes::command::chat::fields::{ALIGNS, Fields, MAX_SIZE_BL, Sort};
 use crate::web::routes::command::chat::geometry::gr;
 use crate::web::routes::command::chat::update::current::column_json;
-use crate::web::routes::command::work_items::remap_column_inputs;
 
 /// Match the column menu's default width.
 const NEW_COLUMN_WIDTH_GR: i64 = 120;
@@ -135,51 +133,9 @@ impl Planner<'_, '_> {
       }
     }
 
-    self.remap_readers(item, &old_columns, map, &path);
     let after = self.hidden_rows(item);
     if after > before {
       self.warn_hidden(&path, item, entries.len(), after);
-    }
-  }
-
-  /// The work items reading the table's columns follow their cells, wherever they are. They change because the cells
-  /// they read moved, not because the chat chose to change them, so the grant isn't asked about them, as the UI's
-  /// column menu remaps readers on pages it hasn't loaded.
-  ///
-  /// They get no undo entries of their own: this change's undo is itself a column change, which remaps them back. A
-  /// reader of a column left out is the exception: undo brings the column back as a new one, and the reader still
-  /// says its column was deleted, which a warning tells.
-  fn remap_readers(
-    &mut self,
-    item: &Item,
-    old_columns: &[TableColumn],
-    map: impl Fn(usize) -> Option<usize>,
-    path: &str,
-  ) {
-    let name = |column: usize| old_columns.get(column).map(|column| column.name.trim().to_owned()).unwrap_or_default();
-    let changed = remap_column_inputs(self.db, &item.owner_id, &item.id, map, name);
-    let broken = changed
-      .iter()
-      .filter(|work| {
-        let was = self.db.item.get(&work.id).ok().and_then(|old| old.work.as_ref()?.inputs.clone()).unwrap_or_default();
-        let deleted =
-          |inputs: &[WorkInput]| inputs.iter().filter(|input| matches!(input, WorkInput::DeletedColumn { .. })).count();
-        deleted(work.work.as_ref().and_then(|work| work.inputs.as_deref()).unwrap_or(&[])) > deleted(&was)
-      })
-      .map(item_link)
-      .collect::<Vec<_>>();
-    if !broken.is_empty() {
-      self.warnings.push(format!(
-        "{path}: {} read a column left out, and now say{} it was deleted: {}. Undoing this doesn't change that; tell \
-         the user, who can choose another column for {}.",
-        if broken.len() == 1 { "1 work item".to_owned() } else { format!("{} work items", broken.len()) },
-        if broken.len() == 1 { "s" } else { "" },
-        broken.join(", "),
-        if broken.len() == 1 { "it" } else { "them" },
-      ));
-    }
-    for work in changed {
-      self.put(work);
     }
   }
 

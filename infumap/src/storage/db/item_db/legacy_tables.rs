@@ -17,6 +17,8 @@ use serde_json::{Map, Value};
 
 use super::{ContainerVersionReplayState, FieldClaims};
 
+mod calls;
+mod repairs;
 mod resolve;
 
 /// Only the side map contains the actual old columns. The projected items must
@@ -292,6 +294,7 @@ enum Cell<'a> {
 }
 
 pub(crate) fn preview(
+  source: &std::path::Path,
   descriptor: &Map<String, Value>,
   records: impl Iterator<Item = InfuResult<Map<String, Value>>>,
   writer: impl std::io::Write,
@@ -301,11 +304,17 @@ pub(crate) fn preview(
     #[serde(flatten)]
     original: Snapshot<'a>,
     resolution: resolve::Resolution<'a>,
+    #[serde(rename = "workRepairs")]
+    work_repairs: BTreeMap<&'a Uid, repairs::WorkRepair<'a>>,
+    #[serde(rename = "callRepairs")]
+    call_repairs: Vec<calls::CallRepair<'a>>,
   }
 
   let log = LegacyLog::replay_v44(descriptor, records)?;
   let original = log.snapshot()?;
   let resolution = log.resolve_names(&original)?;
-  serde_json::to_writer_pretty(writer, &Preview { original, resolution })?;
+  let work_repairs = log.work_repairs(&original, &resolution)?;
+  let call_repairs = log.call_repairs(source)?;
+  serde_json::to_writer_pretty(writer, &Preview { original, resolution, work_repairs, call_repairs })?;
   Ok(())
 }

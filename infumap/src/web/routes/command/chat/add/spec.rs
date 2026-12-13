@@ -345,17 +345,15 @@ pub fn parse_call(arguments: &Value) -> Result<AddCall, Vec<Problem>> {
 }
 
 /// The chat can name a column before the table is available. Resolve it under the same lock as
-/// the rest of the plan. Only column references need conversion to a numeric address.
+/// the rest of the plan.
 #[derive(Clone, Debug, PartialEq)]
 pub enum InputSpec {
   Attached,
   Parent,
-  Cell(String),
   Field(String),
   ChildrenField { container_id: Uid, field: String },
   Item(Uid),
   Children(Uid),
-  Column { table_id: Uid, column: Column },
 }
 
 pub(in crate::web::routes::command::chat) fn parse_work_inputs(value: &Value) -> Result<Vec<InputSpec>, String> {
@@ -614,7 +612,7 @@ impl Reader {
   }
 
   fn call(&mut self, arguments: &Value) -> Option<AddCall> {
-    let mut fields = Fields::arguments(arguments, "{\"additions\": […]}", self)?;
+    let mut fields = Fields::write_arguments(arguments, "{\"additions\": […]}", self)?;
     let additions = fields.array("additions", true, self);
     fields.finish(self);
     let additions = additions?;
@@ -973,7 +971,7 @@ impl Reader {
   }
 
   /// A work item: an instruction, or an archetype to take one from, and optionally what its answer is and what it
-  /// reads. Relative inputs ("attached", "parent", "field", "cell") are checked once the placement is known.
+  /// reads. Relative inputs ("attached", "parent", "field") are checked once the placement is known.
   fn work(&mut self, fields: &mut Fields) -> Option<SpecKind> {
     let title = if fields.has("title") { title(fields, self) } else { None };
     let archetype = fields.link("archetype", false, self);
@@ -1060,15 +1058,12 @@ impl Reader {
       fields.finish(self);
       return Some(input);
     }
-    // Older calls use {"column": link, "index": n}. New calls use the same table/column pair as apply.
-    let source = if fields.has("table") { "table" } else { "column" };
-    let kinds = ["cell", "attached", "parent", "item", "children", source];
+    let kinds = ["attached", "parent", "item", "children"];
     let given = kinds.iter().filter(|kind| fields.has(kind)).copied().collect::<Vec<_>>();
     if given.len() != 1 {
       self.problem(
         path,
-        "An input is one of {\"field\": name}, {\"children\": link, \"field\": name}, {\"cell\": name}, {\"attached\": true}, {\"parent\": true}, {\"item\": link}, {\"children\": link} or \
-         {\"table\": link, \"column\": heading or number}.",
+        r#"Use {"field":"Summary"}, {"children":link,"field":"Summary"}, {"attached":true}, {"parent":true}, {"item":link} or {"children":link}."#,
       );
       for kind in kinds {
         fields.value(kind);
@@ -1089,40 +1084,10 @@ impl Reader {
           None => None,
         }
       }
-      "cell" => fields.string("cell", true, self).and_then(|name| {
-        if name.trim().is_empty() {
-          self.problem(&fields.path("cell"), "Give the name of a column in this row.");
-          None
-        } else {
-          Some(InputSpec::Cell(name.trim().to_owned()))
-        }
-      }),
       "item" => fields.link("item", true, self).map(InputSpec::Item),
       "children" => fields.link("children", true, self).map(InputSpec::Children),
-      "table" => {
-        let table_id = fields.link("table", true, self);
-        match fields.value("column").ok_or_else(|| "Give the column to read.".to_owned()).and_then(Column::parse) {
-          Ok(column) => Some(InputSpec::Column { table_id: table_id?, column }),
-          Err(message) => {
-            self.problem(&fields.path("column"), message);
-            None
-          }
-        }
-      }
-      _ => {
-        let table_id = fields.link("column", true, self);
-        let index = fields.integer("index", true, self)?;
-        let Ok(index) = usize::try_from(index) else {
-          self.problem(&fields.path("index"), "\"index\" counts the table's columns from 0, the rows themselves.");
-          return None;
-        };
-        Some(InputSpec::Column { table_id: table_id?, column: Column::Number(index) })
-      }
+      _ => unreachable!(),
     };
-    if given[0] != "column" && fields.has("index") {
-      self.problem(&fields.path("index"), "Use {\"table\": link, \"column\": heading or number} for a whole column.");
-      fields.value("index");
-    }
     fields.finish(self);
     input
   }

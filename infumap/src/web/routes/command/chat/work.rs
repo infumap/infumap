@@ -35,7 +35,7 @@ use infusdk::util::uid::Uid;
 use serde_json::{Value, json};
 
 use super::add::InputSpec;
-use super::column::{self, Column};
+use super::column::Column;
 use super::container_fragments::{Access, item_label, item_link, work_state};
 use super::grant::Grant;
 use super::preview::{Entry, labels, preview_json};
@@ -70,12 +70,13 @@ pub(super) fn tool_spec() -> OpenAiToolSpec {
       parameters: json!({
         "type": "object",
         "properties": {
+          "version": { "type": "integer", "enum": [crate::ai::write_contract::VERSION] },
           "action": { "type": "string", "enum": ["apply", "fill", "edit", "remove", "run", "detach", "status"] },
           "recipe": { "type": "string", "description": "For apply or edit: the recipe's infumap:// link." },
           "instruction": { "type": "string", "description": "For edit: the new instruction." },
           "inputs": { "type": "array", "items": { "type": "object" },
             "description": "For edit, replace inputs. Use {\"attached\":true} for the holder, {\"field\":\"Evidence\"} for a sibling, \
-              or {\"children\":link,\"field\":\"Summary\"} across children. A cell uses a heading. A whole column uses table and column." },
+              or {\"children\":link,\"field\":\"Summary\"} across children." },
           "field": { "type": "string", "description": "For apply with items or container, create work only where this named attachment is missing. Omit table, column and rows." },
           "table": { "type": "string", "description": "For apply: the table whose column gets the work items." },
           "column": {
@@ -112,7 +113,7 @@ pub(super) fn tool_spec() -> OpenAiToolSpec {
           },
           "run": { "type": "boolean", "description": "For apply and fill: run the work items made, once made." }
         },
-        "required": ["action"],
+        "required": ["version", "action"],
         "additionalProperties": false
       }),
     },
@@ -170,7 +171,11 @@ fn links(value: &Value, field: &str) -> Result<Vec<Uid>, String> {
 
 fn parse(arguments: &Value) -> Result<Call, String> {
   let Some(fields) = arguments.as_object() else { return Err("The arguments are an object.".to_owned()) };
-  const KNOWN: [&str; 13] = [
+  if let Some((path, example)) = crate::ai::write_contract::obsolete(arguments) {
+    return Err(format!("{path} is incompatible with the current write tools. {example}"));
+  }
+  const KNOWN: [&str; 14] = [
+    "version",
     "action",
     "recipe",
     "table",
@@ -207,7 +212,9 @@ fn parse(arguments: &Value) -> Result<Call, String> {
     }
   };
   let action = action.unwrap_or_default();
-  if let Some(field) = fields.keys().find(|key| *key != "action" && !allowed.contains(&key.as_str())) {
+  if let Some(field) =
+    fields.keys().find(|key| *key != "version" && *key != "action" && !allowed.contains(&key.as_str()))
+  {
     return Err(format!(
       "{action} takes {}, not \"{field}\".",
       allowed.iter().map(|k| format!("\"{k}\"")).collect::<Vec<_>>().join(", ")
@@ -610,15 +617,15 @@ pub(super) fn input_label(db: &Db, access: &Access, input: &WorkInput) -> String
   match input {
     WorkInput::Attached => "attached item in each placement".to_owned(),
     WorkInput::Parent => "parent container".to_owned(),
-    WorkInput::Cell(name) => format!("cell “{name}” in the same row"),
+    WorkInput::Cell(name) => format!("old cell “{name}” needs repair"),
     WorkInput::Field(field) => format!("field {field:?} on the same item"),
     WorkInput::ChildrenField { container_id, field } => {
       format!("field {field:?} on each child of {}", label(container_id))
     }
     WorkInput::Item(id) => label(id),
     WorkInput::Children(id) => format!("children and attachments of {}", label(id)),
-    WorkInput::Column { table_id, index } => column::input_label(db, access, table_id, *index),
-    WorkInput::DeletedColumn { .. } => "deleted column".to_owned(),
+    WorkInput::Column { table_id, index } => format!("old column {index} of {} needs repair", label(table_id)),
+    WorkInput::DeletedColumn { .. } => "deleted column needs repair".to_owned(),
   }
 }
 

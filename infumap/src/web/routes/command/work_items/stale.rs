@@ -27,7 +27,7 @@
 
 use std::collections::{HashMap, HashSet};
 
-use infusdk::item::work::{WorkRead, WorkRun, WorkStatus};
+use infusdk::item::work::{WorkRead, WorkStatus};
 use infusdk::item::{Item, ItemType, RelationshipToParent, is_container_item_type};
 use infusdk::util::hash::hash_string_to_uid;
 use infusdk::util::infu::InfuResult;
@@ -205,17 +205,25 @@ pub fn ran_with(db: &Db, access: &Access, reader_id: &Uid, resolved: &[ResolvedR
 }
 
 /// Whether the answer shown is out of date. Only an answered work item can be: one never run, or queued or running,
-/// isn't. A run recorded before stamps only counts as stale when something it read is gone.
+/// isn't. Migration also invalidates older answers recorded before read stamps.
 pub fn is_stale(db: &Db, work_item: &Item) -> bool {
   is_stale_for(db, &Access { user_id: &work_item.owner_id, scope: None, granted: None }, work_item)
 }
 
 pub(in crate::web::routes::command) fn is_stale_for(db: &Db, access: &Access, work_item: &Item) -> bool {
   let Some(run) = work_item.work.as_ref().and_then(|work| work.run.as_ref()) else { return false };
-  let WorkRun { status, ran_with: Some(ran_with), .. } = run else { return false };
+  let status = run.status;
   if matches!(status, WorkStatus::Queued | WorkStatus::Running) {
     return false;
   }
+  if !access.restricted()
+    && (work_item.work.as_ref().is_some_and(|w| w.sources_changed)
+      || (run.recipe.is_none() || run.ran_with.is_none())
+        && super::effective_recipe(db, work_item).repair_hint().is_some())
+  {
+    return true;
+  }
+  let Some(ran_with) = &run.ran_with else { return false };
   // A stale flag must not report changes to sources outside the reader's scope, including
   // sources a previous owner run read that are no longer part of the current recipe.
   if access.restricted()
@@ -230,7 +238,7 @@ pub(in crate::web::routes::command) fn is_stale_for(db: &Db, access: &Access, wo
     // Owners can see a broken input. A chat may simply lack permission to inspect it.
     return !access.restricted();
   };
-  if &recipe_stamp(&recipe) != recorded_recipe {
+  if work_item.work.as_ref().is_some_and(|w| w.sources_changed) || &recipe_stamp(&recipe) != recorded_recipe {
     return true;
   }
   let inputs = resolved.iter().flat_map(|reference| &reference.items);

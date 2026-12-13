@@ -109,6 +109,7 @@ const addItem = async (baseUrl, accessToken, tab) => {
     spatialWidthGr: 8 * 60
   });
   return await postJson(`${baseUrl}ingest/add-item`, {
+    version: 2,
     jsonData
   }, {
     "Authorization": `Bearer ${accessToken}`

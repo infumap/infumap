@@ -33,7 +33,7 @@ pub const NOT_A_RECIPE: &str = "Only a recipe can be inherited from, and that wo
 
 /// The most archetypes above a work item. Chains this long are already hard to follow; the limit is there so a
 /// mistake can't build one hundreds deep, as filling from a filled cell would if fill pointed at its source.
-pub const MAX_ARCHETYPE_DEPTH: usize = 8;
+pub use infusdk::item::work::MAX_ARCHETYPE_DEPTH;
 
 /// A field's value and the work item it was read from: the work item itself, or one of its archetypes.
 #[derive(Clone, Debug, PartialEq)]
@@ -79,6 +79,19 @@ pub struct Recipe {
   /// The archetypes read, nearest first.
   pub chain: Vec<Uid>,
   pub broken: Option<ChainBreak>,
+}
+
+impl Recipe {
+  pub fn repair_hint(&self) -> Option<String> {
+    if let Some(inputs) = &self.inputs {
+      for (index, input) in inputs.value.iter().enumerate() {
+        if let Some(hint) = input.repair_hint() {
+          return Some(format!("workInputs[{index}] needs repair. {hint}"));
+        }
+      }
+    }
+    self.answer.as_ref()?.value.repair_hint()
+  }
 }
 
 /// The archetype `id` names, as `owner_id` may use it.

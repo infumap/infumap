@@ -28,7 +28,7 @@ Use the infumap:// links from reads and earlier results. A result lists every it
 
 Add a section and a comparison table beside an existing note on a spatial page:
 
-{"additions": [{"at": {"into": "infumap://<page>"}, "items": [
+{"version":2,"additions": [{"at": {"into": "infumap://<page>"}, "items": [
   {"type": "composite", "x": 24, "y": 2, "w": 12, "items": [
     {"type": "note", "text": "Kyoto options", "style": "heading2"},
     {"type": "note", "text": "Two inns near the station, both with breakfast."}]},

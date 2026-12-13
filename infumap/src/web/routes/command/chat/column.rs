@@ -18,11 +18,9 @@
 //! attachment destination needs to translate a column to a slot.
 
 use infusdk::item::Item;
-use infusdk::util::uid::Uid;
 use serde_json::Value;
 
-use super::container_fragments::{Access, is_tabular, item_label};
-use crate::storage::db::Db;
+use super::container_fragments::{is_tabular, item_label};
 
 /// A column can require a large number of placeholders. Keep the same bound for column and slot writes.
 pub const MAX_ATTACHMENT_INDEX: usize = 1000;
@@ -39,15 +37,6 @@ pub fn named_index<'a>(name: &str, mut names: impl Iterator<Item = &'a str>) -> 
     _ if row => Ok(0),
     _ => Err(format!("This table has no column \"{name}\".")),
   }
-}
-
-pub fn input_label(db: &Db, access: &Access, id: &Uid, index: i64) -> String {
-  db.item
-    .get(id)
-    .ok()
-    .filter(|table| access.can_read_contents(db, table))
-    .map(|table| destination(table, index as usize))
-    .unwrap_or_else(|| "unavailable column".to_owned())
 }
 
 #[derive(Clone, Debug, PartialEq)]

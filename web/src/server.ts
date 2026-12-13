@@ -309,6 +309,7 @@ export interface RecipeCounts {
 
 /** What a work item is and what it would read, as its editor shows it. */
 export interface WorkItemInfo {
+  sourcesChanged: boolean,
   /** For a recipe. */
   recipeCounts?: RecipeCounts,
   recipe: {
@@ -696,7 +697,6 @@ const COMMAND_FILL_LIKE = "fill-like";
 const COMMAND_APPLY_RECIPE = "apply-recipe";
 const COMMAND_DETACH_WORK_ITEMS = "detach-work-items";
 const COMMAND_DETACH_RECIPE = "detach-recipe";
-const COMMAND_REMAP_COLUMN_INPUTS = "remap-column-inputs";
 const COMMAND_DETACH_WORK_ITEM_RESULT = "detach-work-item-result";
 const COMMAND_RUN_WORK_ITEMS = "run-work-items";
 const COMMAND_CANCEL_WORK_ITEMS = "cancel-work-items";
@@ -1093,7 +1093,7 @@ async function streamChatCommand(
   startPath = "/chat/stream",
 ): Promise<ChatResponse> {
   // Serialize once: profile edits and attachment changes while reconnecting must not change the operation.
-  const startBody = JSON.stringify(payload);
+  const startBody = JSON.stringify({ ...payload, version: COMMAND_VERSION });
   const requestId = payload.requestId;
   const queryItemId = payload.queryItemId;
   const resumeBody = JSON.stringify({ requestId, queryItemId });
@@ -1701,14 +1701,6 @@ export const server = {
   /** Gives each work item inheriting from the recipe what it takes from it, and stops it inheriting. */
   detachRecipe: async (recipeId: Uid): Promise<{ count: number }> => {
     return constructCommandPromise(null, COMMAND_DETACH_RECIPE, { recipeId }, null);
-  },
-
-  /**
-   * After a table's cells moved with an inserted or deleted column: remaps the work items reading its columns, wherever
-   * they are, so each reads the same cells. They arrive through container sync.
-   */
-  remapColumnInputs: async (request: { tableId: Uid, inserted?: number, deleted?: number, deletedName?: string, permutation?: number[] }): Promise<{ count: number }> => {
-    return constructCommandPromise(null, COMMAND_REMAP_COLUMN_INPUTS, request, null);
   },
 
   /**
@@ -2567,8 +2559,10 @@ export function stopContainerSyncLoop(): void {
   console.log("Stopped container sync loop");
 }
 
+const COMMAND_VERSION = 2;
+
 async function sendCommand(host: string | null, command: string, payload: object, base64Data: string | null): Promise<any> {
-  const d: any = { command, jsonData: JSON.stringify(payload) };
+  const d: any = { command, version: COMMAND_VERSION, jsonData: JSON.stringify(payload) };
   if (base64Data) { d.base64Data = base64Data; }
   const r = await post(host, '/command', d);
   if (r == null || typeof r !== "object") {
@@ -2709,7 +2703,7 @@ async function reconcileMissingChatRun(
   readText: (response: Response) => Promise<string>,
 ): Promise<ChatStreamEvent> {
   const response = await fetchResponse("/command", JSON.stringify({
-    command: COMMAND_LOAD_CHAT, jsonData: JSON.stringify({ queryItemId }),
+    command: COMMAND_LOAD_CHAT, version: COMMAND_VERSION, jsonData: JSON.stringify({ queryItemId }),
   }), "application/json");
   if (!response.ok) { throw await chatHttpError(response, readText); }
   const envelope = parseChatJson(await readText(response));

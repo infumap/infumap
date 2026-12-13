@@ -272,6 +272,7 @@ pub(super) async fn add_item_for_user_with_mime_type(
       // Only the runner writes run fields. A copy of a work item is therefore a new, unrun one: its result isn't
       // copied, which is what duplicating a work item means.
       item_map.remove(work::WORK_RUN_FIELD);
+      item_map.remove(work::WORK_SOURCES_CHANGED_FIELD);
       if !item_map.contains_key("title") {
         item_map.insert("title".to_owned(), Value::String(String::new()));
       }
@@ -740,6 +741,7 @@ async fn update_item(
     // Only the runner writes run fields. A client's copy lags behind a running work item, so what it sends back is
     // ignored, not refused: refusing would fail every edit made while a run is in progress.
     work.run = old_work.run.clone();
+    work.sources_changed = old_work.sources_changed;
   }
   // A recipe never runs. A work item made one has had no answer and isn't running (recipe_change_refusal, below), so
   // what's dropped is only the record of a run that left nothing.

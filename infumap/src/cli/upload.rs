@@ -179,8 +179,12 @@ pub async fn execute(sub_matches: &ArgMatches) -> InfuResult<()> {
     mode: String::from(GetItemsMode::ChildrenAndTheirAttachmentsOnly.as_str()),
   })
   .unwrap();
-  let send_request =
-    CommandRequest { command: "get-items".to_owned(), json_data: get_children_request, base64_data: None };
+  let send_request = CommandRequest {
+    version: crate::ai::write_contract::VERSION,
+    command: "get-items".to_owned(),
+    json_data: get_children_request,
+    base64_data: None,
+  };
   let response =
     client.post(named_session.command_url()?.clone()).json(&send_request).send().await.map_err(|e| e.to_string())?;
   if named_session.update_from_response(&response).await? {
@@ -320,6 +324,7 @@ pub async fn execute(sub_matches: &ArgMatches) -> InfuResult<()> {
 
     let add_item_request = serde_json::to_string(&item)?;
     let send_request = CommandRequest {
+      version: crate::ai::write_contract::VERSION,
       command: "add-item".to_owned(),
       json_data: add_item_request,
       base64_data: Some(base_64_encoded),

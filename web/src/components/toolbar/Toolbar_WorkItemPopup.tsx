@@ -14,7 +14,6 @@ import { Item, ItemType } from "../../items/base/item";
 import { asAttachmentsItem, isAttachmentsItem } from "../../items/base/attachments-item";
 import { fieldKey, fieldName } from "../../items/base/table-row";
 import { navigateToContainingPageOfItemAndFocus } from "../../layout/navigation";
-import { asTableItem, isTable } from "../../items/table-item";
 import { itemState } from "../../store/ItemState";
 import { asTitledItem, isTitledItem } from "../../items/base/titled-item";
 import { requestArrange } from "../../layout/arrange";
@@ -40,7 +39,7 @@ type InputReference =
   { field: string, children?: Uid } | { attached: true } | { parent: true } | { cell: string } | { item: Uid } | { children: Uid } | { column: Uid, index: number } |
   { column: Uid, index: number, deleted: string };
 
-type TargetKind = "item" | "children" | "column" | "childrenField";
+type TargetKind = "item" | "children" | "childrenField";
 
 const SECTION_CLASS = "border-t border-chrome-line px-3 py-2";
 const READ_ONLY_CLASS = "rounded-control border border-chrome-line bg-neutral-50 px-[6px] py-[3px] text-[13px] text-neutral-700";
@@ -140,7 +139,7 @@ export const Toolbar_WorkItemPopup: Component = () => {
   const [saveError, setSaveError] = createSignal<string | null>(null);
   const [archetypeError, setArchetypeError] = createSignal<string | null>(null);
   const [changingArchetype, setChangingArchetype] = createSignal(false);
-  const [addingKind, setAddingKind] = createSignal<TargetKind | "cell" | "field" | null>(null);
+  const [addingKind, setAddingKind] = createSignal<TargetKind | "field" | null>(null);
   const [cellName, setCellName] = createSignal("");
   const [fieldContainer, setFieldContainer] = createSignal<Uid | null>(null);
   // Titles of items picked in this dialog, before the server's answer names them.
@@ -202,16 +201,17 @@ export const Toolbar_WorkItemPopup: Component = () => {
   const pending = () => workItemIsPending(workItem());
   const error = () => workItem().workRun?.status == "failed" ? workItem().workRun?.error ?? null : null;
   const runStaleLabel = () => workItem().workStale && !pending() ? workItemRunStaleLabel(workItem()) : null;
+  const needsRepair = () => references().some(input => "column" in input || "cell" in input) || answerConflict();
   const runSection = () =>
     <div class="px-3 py-2">
       <div class="flex items-center gap-2">
-        <div class="min-w-0 grow text-[13px] text-neutral-800">{workItemStatusLabel(workItem())}</div>
+        <div class="min-w-0 grow text-[13px] text-neutral-800">{needsRepair() ? "Needs repair" : workItemStatusLabel(workItem())}</div>
         <Show when={runStaleLabel()}>{label =>
-          <button type="button" class={dialogButtonClass()} title={label()}
+          <button type="button" class={dialogButtonClass()} title={label()} disabled={needsRepair()}
             onClick={() => void runStaleWorkItems(store, workItem())}>Run all out of date</button>
         }</Show>
         <Show when={pending()} fallback={
-          <button type="button" class={dialogButtonClass()} onClick={() => void runWorkItem(store, workItem())}>Run</button>
+          <button type="button" class={dialogButtonClass()} disabled={needsRepair()} onClick={() => void runWorkItem(store, workItem())}>Run</button>
         }>
           <button type="button" class={dialogButtonClass()} onClick={() => void stopWorkItem(store, workItem())}>Stop</button>
         </Show>
@@ -255,15 +255,15 @@ export const Toolbar_WorkItemPopup: Component = () => {
       <div class="text-[13px] text-neutral-800">{recipeCountsLabel()}</div>
       <div class="mt-[6px] flex flex-wrap items-center gap-2">
         <Show when={(counts()?.unrun ?? 0) > 0}>
-          <button type="button" class={dialogButtonClass()}
+          <button type="button" class={dialogButtonClass()} disabled={needsRepair()}
             onClick={() => { void runRecipeInstances(store, workItem().id, "unrun").then(refreshSoon); }}>Run {counts()!.unrun} not run</button>
         </Show>
         <Show when={(counts()?.stale ?? 0) > 0}>
-          <button type="button" class={dialogButtonClass()}
+          <button type="button" class={dialogButtonClass()} disabled={needsRepair()}
             onClick={() => { void runRecipeInstances(store, workItem().id, "stale").then(refreshSoon); }}>Run {counts()!.stale} out of date</button>
         </Show>
         <Show when={(counts()?.failed ?? 0) > 0}>
-          <button type="button" class={dialogButtonClass()}
+          <button type="button" class={dialogButtonClass()} disabled={needsRepair()}
             onClick={() => { void runRecipeInstances(store, workItem().id, "failed").then(refreshSoon); }}>Run {counts()!.failed} failed</button>
         </Show>
         <Show when={(counts()?.answered ?? 0) > 0}>
@@ -437,10 +437,10 @@ export const Toolbar_WorkItemPopup: Component = () => {
               void navigateToContainingPageOfItemAndFocus(store, id);
             }}>{created().length == 1 ? "Open new work item" : `Open first of ${created().length}`}</button>
           </Show>
-          <button type="button" class={dialogButtonClass()} disabled={needsDestination()}
+          <button type="button" class={dialogButtonClass()} disabled={needsDestination() || needsRepair()}
             title="Add a work item using this recipe to each empty place, without running them"
             onClick={() => void apply(false)}>Apply</button>
-          <button type="button" class={dialogButtonClass(true)} disabled={needsDestination()}
+          <button type="button" class={dialogButtonClass(true)} disabled={needsDestination() || needsRepair()}
             onClick={() => void apply(true)}>Apply and run</button>
         </div>
       </>}</Show>
@@ -594,9 +594,16 @@ export const Toolbar_WorkItemPopup: Component = () => {
     return name + columns + (value.allowIrrelevant ? ", or “not relevant”" : "");
   };
 
+  const answerConflict = () => {
+    const fields = (answer().columns ?? []).slice(1).map(fieldKey);
+    return new Set(fields).size != fields.length;
+  };
   const answerSection = () =>
     <div class={SECTION_CLASS}>
       {heading("answer", "Answer")}
+      <Show when={answerConflict()}>
+        <div class="text-[12px] text-red-700">Repair the table answer. Give each field a distinct name, ignoring ASCII case.</div>
+      </Show>
       <Show when={inheritedFrom("answer") == null} fallback={<div class={READ_ONLY_CLASS}>{answerLabel(answer())}</div>}>
         <div class="flex flex-wrap items-center gap-2">
           <For each={ANSWER_TYPES}>{([type, label, title]) =>
@@ -631,7 +638,7 @@ export const Toolbar_WorkItemPopup: Component = () => {
     ((ownValue("inputs") as Array<object> | null) ?? inheritedValue("inputs") ?? []) as Array<InputReference>;
   const inputsEditable = () => inheritedFrom("inputs") == null;
   const setReferences = (next: Array<InputReference>) =>
-    change("work-item-inputs", item => { item.workInputs = next.length == 0 ? null : next; });
+    change("work-item-inputs", item => { item.workInputs = next.length == 0 && item.archetypeId == null ? null : next; });
 
   const titleOf = (id: Uid): string => {
     const loaded = itemState.get(id);
@@ -639,11 +646,6 @@ export const Toolbar_WorkItemPopup: Component = () => {
     if (known != null && known.trim() != "") { return known; }
     const fromInfo = current()?.inputs.flatMap(input => input.items).find(item => item.id == id)?.title;
     return fromInfo ?? id;
-  };
-  const columnName = (tableId: Uid, index: number): string => {
-    const table = itemState.get(tableId);
-    const name = table != null && isTable(table) ? asTableItem(table).tableColumns[index]?.name?.trim() : null;
-    return name ? `“${name}”` : `${index + 1}`;
   };
   const describe = (reference: InputReference): string => {
     if ("attached" in reference) { return "What it's attached to (a table cell's row)"; }
@@ -654,18 +656,22 @@ export const Toolbar_WorkItemPopup: Component = () => {
     if ("parent" in reference) { return "The container it's in"; }
     if ("item" in reference) { return titleOf(reference.item); }
     if ("children" in reference) { return `Everything in ${titleOf(reference.children)}`; }
-    // A deleted column's input keeps the name it had; choosing a column with the stepper makes it an ordinary one.
     if ("deleted" in reference) {
-      const name = reference.deleted.trim() == "" ? `${reference.index + 1}` : `“${reference.deleted.trim()}”`;
+      const name = reference.deleted.trim() == "" ? `${reference.index}` : `“${reference.deleted.trim()}”`;
       return `Column ${name} of ${titleOf(reference.column)}, deleted`;
     }
-    return `Column ${columnName(reference.column, reference.index)} of ${titleOf(reference.column)}`;
+    return `Original column ${reference.index} of ${titleOf(reference.column)}`;
   };
   const resolution = (index: number, reference: InputReference) => {
     const input = current()?.inputs[index];
     return input != null && sameReference(input.reference, reference) ? input : null;
   };
   const summary = (index: number, reference: InputReference): JSX.Element => {
+    if ("cell" in reference || "column" in reference) {
+      return <span class="text-red-700">Needs repair. {"cell" in reference
+        ? "Choose what it’s attached to for the row, or a field on the same item for a sibling."
+        : "Check the original sources before choosing a field across children."}</span>;
+    }
     const input = resolution(index, reference);
     if (input == null) { return null; }
     if (input.error != null) { return <span class="text-red-700">{input.error}</span>; }
@@ -708,7 +714,7 @@ export const Toolbar_WorkItemPopup: Component = () => {
   const pickTarget = (kind: TargetKind, id: Uid, title: string | null) => {
     if (title != null) { pickedTitles.set(id, title); }
     if (kind == "childrenField") { setFieldContainer(id); return; }
-    addReference(kind == "item" ? { item: id } : kind == "children" ? { children: id } : { column: id, index: 1 });
+    addReference(kind == "item" ? { item: id } : { children: id });
   };
   // Suggest actual field names, including bindings with no values yet. Typing a
   // name must also work before a remote or collapsed container has been loaded.
@@ -730,37 +736,21 @@ export const Toolbar_WorkItemPopup: Component = () => {
     return [...names.values()];
   }
   const suggestions = () => {
-    if (addingKind() == "cell") { return cellColumns(); }
     if (fieldContainer()) { return fieldNames(itemState.get(fieldContainer()!), true); }
     if (workItem().workRecipe) { return fieldNames(applyHolder()?.item ?? null, !oneItem()); }
     return fieldNames(itemState.get(workItem().parentId), false);
   };
-  const inputName = () => addingKind() == "cell" ? cellName().trim() : fieldName(cellName());
-  const cellColumns = (): string[] => {
-    const work = workItem();
-    const row = work.relationshipToParent == RelationshipToParent.Attachment ? itemState.get(work.parentId) : null;
-    const table = work.workRecipe ? applyHolder()?.item : row == null ? null : itemState.get(row.parentId);
-    if (table == null || !isTabularContainer(table)) { return []; }
-    return asTabularItem(table).tableColumns.slice(1).map(column => column.name);
-  };
+  const inputName = () => fieldName(cellName());
   const chooseAdd = (value: string) => {
     setFieldContainer(null);
     if (value == "attached") { addReference({ attached: true }); }
-    else if (value == "cell" || value == "field" || value == "childrenField") {
+    else if (value == "field" || value == "childrenField") {
       setCellName("");
       setAddingKind(value);
     }
     else if (value == "parent") { addReference({ parent: true }); }
-    else if (value == "item" || value == "children" || value == "column") { setAddingKind(value); }
+    else if (value == "item" || value == "children") { setAddingKind(value); }
   };
-  const setColumnIndex = (position: number, index: number) => {
-    const next = references().slice();
-    const reference = next[position];
-    if (!("column" in reference) || index < 0) { return; }
-    next[position] = { column: reference.column, index };
-    setReferences(next);
-  };
-
   const totalTokens = () => current()?.estimatedInputTokens ?? 0;
 
   const inputsSection = () =>
@@ -771,15 +761,6 @@ export const Toolbar_WorkItemPopup: Component = () => {
           <div class={inputsEditable() ? "" : READ_ONLY_CLASS}>
             <div class="flex items-center gap-2">
               <div class="min-w-0 grow truncate text-[13px] text-neutral-800" title={describe(reference)}>{describe(reference)}</div>
-              <Show when={inputsEditable() && "column" in reference}>
-                <div class={DIALOG_LABEL_CLASS}>column</div>
-                <button type="button" class={dialogIconButtonClass()} aria-label="Previous column"
-                  disabled={"column" in reference && reference.index <= 0}
-                  onClick={() => "column" in reference && setColumnIndex(index(), reference.index - 1)}><i class="bi-dash" /></button>
-                <div class="w-[18px] text-center text-[13px]">{"column" in reference ? reference.index + 1 : ""}</div>
-                <button type="button" class={dialogIconButtonClass()} aria-label="Next column"
-                  onClick={() => "column" in reference && setColumnIndex(index(), reference.index + 1)}><i class="bi-plus" /></button>
-              </Show>
               <Show when={inputsEditable()}>
                 <button type="button" class={dialogIconButtonClass()} aria-label="Remove input" title="Remove input"
                   onClick={() => setReferences(references().filter((_, i) => i != index()))}><i class="bi-x" /></button>
@@ -799,16 +780,14 @@ export const Toolbar_WorkItemPopup: Component = () => {
               <option value="attached">What it's attached to</option>
               <option value="field">A field on the same item</option>
               <option value="childrenField">A field across children</option>
-              <option value="cell">A cell in the same row</option>
               <option value="parent">The container it's in</option>
               <option value="item">An item</option>
               <option value="children">Everything in a container</option>
-              <option value="column">A column of a table</option>
             </select>
           }>{kind =>
             <div class="flex items-center gap-2">
               <div class="min-w-0 grow">
-                <Show when={kind() != "cell" && kind() != "field" && !fieldContainer()} fallback={
+                <Show when={kind() != "field" && !fieldContainer()} fallback={
                   <>
                     <Show when={fieldContainer()}>{id =>
                       <div class={DIALOG_NOTE_CLASS}>Field on each child of {titleOf(id())}</div>
@@ -817,13 +796,12 @@ export const Toolbar_WorkItemPopup: Component = () => {
                       ev.preventDefault();
                       const name = inputName();
                       if (!name) { return; }
-                      if (kind() == "cell") { addReference({ cell: name }); }
-                      else if (fieldContainer()) { addReference({ children: fieldContainer()!, field: name }); }
+                      if (fieldContainer()) { addReference({ children: fieldContainer()!, field: name }); }
                       else { addReference({ field: name }); }
                     }}>
                       <input class={`min-w-0 grow ${DIALOG_INPUT_CLASS}`} autofocus
-                        aria-label={kind() == "cell" ? "Column name" : "Field name"}
-                        placeholder={kind() == "cell" ? "Column name" : "Field name, e.g. Evidence"}
+                        aria-label="Field name"
+                        placeholder="Field name, e.g. Evidence"
                         list="work-input-names" value={cellName()} onInput={ev => setCellName(ev.currentTarget.value)} />
                       <datalist id="work-input-names">
                         <For each={suggestions()}>{name => <option value={name} />}</For>
@@ -834,9 +812,7 @@ export const Toolbar_WorkItemPopup: Component = () => {
                 }>
                   <ItemPicker autofocus
                     placeholder={kind() == "item" ? "Find an item by title, or paste its id"
-                      : kind() == "children" || kind() == "childrenField" ? "Find a page or table by title, or paste its id"
-                        : "Find a table by title, or paste its id"}
-                    itemType={kind() == "column" ? "table" : undefined}
+                      : "Find a page or table by title, or paste its id"}
                     onPick={(id, title) => pickTarget(kind() as TargetKind, id, title)}
                     onCancel={() => setAddingKind(null)} />
                 </Show>
@@ -935,6 +911,17 @@ export const Toolbar_WorkItemPopup: Component = () => {
           : undefined}>
         <Show when={saveError()}>{message => <div class="mt-[2px] text-[11px] text-red-700">{message()}</div>}</Show>
       </DialogHeader>
+      <Show when={current()?.sourcesChanged}>
+        <div class="px-3 py-2 text-[13px] text-amber-800">
+          Table conversion affected this answer. Review the inputs before running again.
+        </div>
+      </Show>
+      <Show when={needsRepair()}>
+        <div role="alert" class="px-3 py-2 text-[13px] text-red-700">
+          Repair the marked settings before running. For inherited settings, edit the source recipe or override them here.
+          The previous answer stays available.
+        </div>
+      </Show>
       <Show when={workItem().workRecipe} fallback={runSection()}>
         {recipeSection()}
         {applySection()}

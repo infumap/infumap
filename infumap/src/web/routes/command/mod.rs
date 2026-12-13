@@ -139,6 +139,8 @@ pub static METRIC_COMMAND_FAILURES_TOTAL: Lazy<IntCounterVec> = Lazy::new(|| {
 
 #[derive(Deserialize, Serialize)]
 pub struct CommandRequest {
+  #[serde(default)]
+  pub version: u64,
   pub command: String,
   #[serde(rename = "jsonData")]
   pub json_data: String,
@@ -216,6 +218,15 @@ pub async fn serve_command_route(
     }
   };
 
+  // An old tab may hold queued item snapshots whose unbound columns
+  // and unnamed values mean something different. Reject before dispatch.
+  if request.version != crate::ai::write_contract::VERSION {
+    return json_response(&CommandResponse {
+      success: false,
+      fail_reason: Some("Reload Infumap. The command envelope requires \"version\":2.".to_owned()),
+      json_data: None,
+    });
+  }
   if request.command == "add-item" {
     if let Some(base64_data) = &request.base64_data {
       info!(
@@ -283,7 +294,7 @@ pub async fn serve_command_route(
     }
     "detach-work-items" => work_items::handle_detach_work_items(db, &request.json_data, &session_maybe).await,
     "detach-recipe" => work_items::handle_detach_recipe(db, &request.json_data, &session_maybe).await,
-    "remap-column-inputs" => work_items::handle_remap_column_inputs(db, &request.json_data, &session_maybe).await,
+    "remap-column-inputs" => Err("Reload Infumap. Saved column selectors require manual repair.".into()),
     "apply-recipe" => work_items::handle_apply_recipe(db, &request.json_data, &session_maybe).await,
     "fill-like" | "fill-work-item" => work_items::handle_fill_like(db, &request.json_data, &session_maybe).await,
     "check-work-item-archetype" => {
@@ -323,6 +334,17 @@ pub async fn serve_command_route(
       }
       METRIC_COMMAND_REQUESTS_TOTAL.with_label_values(&[&request.command]).inc();
       METRIC_COMMAND_FAILURES_TOTAL.with_label_values(&[&request.command]).inc();
+      // Only return the fixed repair diagnostics. Other internal errors
+      // can contain private data and still use the normal classification.
+      if (e.message().starts_with("workInputs[") || e.message().starts_with("workAnswer.columns"))
+        && e.message().contains("needs repair.")
+      {
+        return json_response(&CommandResponse {
+          success: false,
+          fail_reason: Some(e.message().to_owned()),
+          json_data: None,
+        });
+      }
       let fail_reason = match classify_command_error(&e) {
         CommandErrorKind::Auth => REASON_AUTH,
         CommandErrorKind::Client => REASON_CLIENT,

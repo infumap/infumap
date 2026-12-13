@@ -375,6 +375,8 @@ impl ChatToolContext {
 
 #[derive(Deserialize)]
 struct ChatRequest {
+  #[serde(default)]
+  version: Option<u64>,
   #[serde(rename = "requestId", default)]
   request_id: Option<String>,
   /// The model history, for a chat without a transcript. Empty for a live chat, whose history comes from its
@@ -1244,6 +1246,12 @@ pub async fn serve_chat_stream_route(
   // Use the header's identity when the body omits one; generating another ID here would defeat retries that
   // deliberately reuse the header after losing the acceptance response.
   let stream_request_id = request.stream_request_id(request_id);
+  if request.version != Some(crate::ai::write_contract::VERSION) {
+    return single_chat_stream_event_response(
+      stream_request_id,
+      ChatStreamEventKind::error("Reload Infumap before starting a chat. The request needs version 2."),
+    );
+  }
   let mut fixed_setup = None;
   let start_reservation = if let Some(query_item_id) = &request.query_item_id {
     let reservation = runs::reserve_start(&session.user_id, query_item_id, &stream_request_id).await;
@@ -1299,6 +1307,21 @@ pub async fn serve_chat_stream_route(
   } else {
     None
   };
+  // A saved chat pins its original tool schemas. Do not continue a write
+  // session with the old contract or change its immutable history.
+  if fixed_setup.as_ref().is_some_and(|setup| {
+    setup.tools.iter().any(|tool| {
+      crate::ai::write_contract::TOOLS.contains(&tool.function.name.as_str())
+        && tool.function.parameters["properties"]["version"]["enum"][0] != crate::ai::write_contract::VERSION
+    })
+  }) {
+    return single_chat_stream_event_response(
+      stream_request_id,
+      ChatStreamEventKind::error(
+        "This chat uses the previous table tools. Its history is still available. Start a new chat to make changes.",
+      ),
+    );
+  }
   if let Err(error) = request.settings.normalize() {
     return single_chat_stream_event_response(stream_request_id, ChatStreamEventKind::error(error.message()));
   }

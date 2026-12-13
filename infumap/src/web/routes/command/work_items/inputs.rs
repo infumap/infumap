@@ -22,12 +22,10 @@ use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
-use infusdk::item::table_row::TableRow;
 use infusdk::item::work::{WorkInput, WorkStatus};
 use infusdk::item::{ArrangeAlgorithm, Item, ItemType, RelationshipToParent, is_container_item_type};
 use infusdk::util::uid::Uid;
 
-use super::super::chat::column::named_index;
 use super::super::chat::{
   Access, item_full_text, item_label, item_link, mapped_row, readable_children_in_display_order,
 };
@@ -184,57 +182,6 @@ impl Placement<'_> {
     }
     Ok(InputItem { id: value.id.clone(), attached_to: Some(row_id.clone()), column: None, field: Some(field) })
   }
-
-  fn cell(&self, db: &Db, access: &Access, work: &Item, name: &str) -> Result<InputItem, String> {
-    let parent = |item: &Item| {
-      let id = item.parent_id.as_ref()?;
-      self.added.get(id).copied().or_else(|| db.item.get(id).ok())
-    };
-    let misplaced = "A cell input needs a work item attached to a table row.";
-    let row = parent(work)
-      .filter(|row| {
-        work.relationship_to_parent == RelationshipToParent::Attachment
-          && row.relationship_to_parent == RelationshipToParent::Child
-      })
-      .ok_or(misplaced)?;
-    let table = parent(row).filter(|table| super::fill::is_tabular(table)).ok_or(misplaced)?;
-    if (!self.added.contains_key(&row.id) && !access.can_read(db, row))
-      || (!self.added.contains_key(&table.id) && !access.can_read_contents(db, table))
-    {
-      return Err("The table row is not readable.".to_owned());
-    }
-    let columns = table.table_columns.as_deref().unwrap_or_default();
-    let index = named_index(name, columns.iter().map(|column| column.name.as_str()))
-      .map_err(|message| format!("{message} A same-row cell input needs a unique heading."))?;
-    if index == 0 {
-      return Ok(item(&row.id));
-    }
-    let mut cells = db.item.get_attachments(&row.id).unwrap_or_default();
-    cells.retain(|cell| !self.replaced.contains(&cell.id));
-    cells.extend(self.attachments.get(&row.id).into_iter().flatten().copied());
-    cells.sort_by(|a, b| a.ordering.cmp(&b.ordering).then_with(|| a.id.cmp(&b.id)));
-    let mapping = TableRow::from_items(table, row, row, &cells, 0)?;
-    let missing = || format!("Column \"{name}\" has no readable cell in row infumap://{}.", row.id);
-    let placement = mapping
-      .attachment_id(index)
-      .and_then(|id| self.added.get(id).copied().or_else(|| db.item.get(id).ok()))
-      .filter(|cell| self.added.contains_key(&cell.id) || access.can_read(db, cell))
-      .ok_or_else(missing)?;
-    let cell = if self.added.contains_key(&placement.id) && placement.item_type != ItemType::Link {
-      placement
-    } else {
-      access.content(db, placement).ok_or_else(missing)?
-    };
-    if super::is_recipe(cell) {
-      return Err(format!("Column \"{name}\" contains a recipe, which never has an answer."));
-    }
-    if cell.id == work.id {
-      return Err(format!("Column \"{name}\" is this work item's own cell. Choose another column."));
-    }
-    // The link placement owns the field, even though its target supplies the text.
-    let id = if placement.field.is_some() || cell.field.is_some() { &placement.id } else { &cell.id };
-    Ok(InputItem { id: id.clone(), attached_to: Some(row.id.clone()), column: column_name(table, index), field: None })
-  }
 }
 
 pub(in crate::web::routes::command) const ACCESS_DENIED: &str =
@@ -264,6 +211,9 @@ pub(in crate::web::routes::command) fn run_inputs(
   work: &Item,
 ) -> Result<(super::recipe::Recipe, Vec<ResolvedReference>), String> {
   let recipe = readable_recipe(db, access, work)?;
+  if let Some(hint) = recipe.repair_hint() {
+    return Err(hint);
+  }
   let resolved = resolve_references(db, access, work, recipe.inputs.as_ref().map_or(&[], |inputs| &inputs.value[..]));
   for reference in &resolved {
     if let Some(error) = &reference.error {
@@ -272,6 +222,22 @@ pub(in crate::web::routes::command) fn run_inputs(
       } else {
         format!("Input {}: {error}", reference.reference.to_json())
       });
+    }
+    // A previous answer stays readable while its recipe is repaired, but
+    // running another job with that answer would silently propagate it.
+    for source in &reference.items {
+      if source.field.as_ref().is_some_and(|field| field.omitted.is_some()) {
+        continue;
+      }
+      if let Some(content) = db.item.get(&source.id).ok().and_then(|item| access.content(db, item))
+        && content.work.is_some()
+        && super::effective_recipe(db, content).repair_hint().is_some()
+      {
+        if access.restricted() {
+          return Err(ACCESS_DENIED.to_owned());
+        }
+        return Err("A work item supplying this input needs repair before running.".into());
+      }
     }
   }
   Ok((recipe, resolved))
@@ -390,7 +356,6 @@ fn expand(
         .map(|row| placement.field(db, access, work_item, Some(row), field))
         .collect()
     }
-    WorkInput::Cell(name) => placement.cell(db, access, work_item, name).map(|cell| vec![cell]),
     WorkInput::Item(id) => {
       db.item.get(id).ok().filter(|found| access.can_read(db, found)).ok_or(format!("Item '{}' was not found.", id))?;
       Ok(vec![item(id)])
@@ -421,36 +386,8 @@ fn expand(
       }
       Ok(items)
     }
-    WorkInput::DeletedColumn { index, name, .. } => Err(match name.trim() {
-      "" => format!("Column {index} of the table was deleted. Choose another column, or remove this input."),
-      name => {
-        format!("Column {index}, \"{name}\", of the table was deleted. Choose another column, or remove this input.")
-      }
-    }),
-    WorkInput::Column { table_id, index } => {
-      let container = container(db, access, table_id)?;
-      let column = *index as usize;
-      let name = column_name(container, column);
-      let mut items = Vec::new();
-      for row in input_rows(db, access, container)? {
-        if column == 0 {
-          items.push(InputItem { id: row.id.clone(), attached_to: None, column: name.clone(), field: None });
-          continue;
-        }
-        let Some(holder) = access.content(db, row) else { continue };
-        let mapping = mapped_row(db, container, row, holder, column).map_err(|e| e.message().to_owned())?;
-        let Some(id) = mapping.attachment_id(column) else { continue };
-        let cell = db.item.get(id).map_err(|_| ACCESS_DENIED)?;
-        if selected(cell) {
-          items.push(InputItem {
-            id: cell.id.clone(),
-            attached_to: Some(row.id.clone()),
-            column: name.clone(),
-            field: None,
-          });
-        }
-      }
-      Ok(items)
+    WorkInput::Cell(_) | WorkInput::DeletedColumn { .. } | WorkInput::Column { .. } => {
+      Err(reference.repair_hint().unwrap().to_owned())
     }
   }
 }
@@ -494,7 +431,7 @@ pub fn resolve_references(
 }
 
 /// A recipe describes future placements. Only its absolute references can be checked on the recipe itself.
-/// Cache those across the batch so a whole-column input doesn't read the table once per row.
+/// Cache those across the batch so an aggregate input doesn't read the table once per row.
 fn check_inputs(
   db: &Db,
   access: &Access,
@@ -503,22 +440,15 @@ fn check_inputs(
   placement: &Placement,
   checked: &mut HashMap<WorkInput, Result<(), String>>,
 ) -> Result<(), String> {
-  for input in inputs {
-    let relative = matches!(input, WorkInput::Attached | WorkInput::Parent | WorkInput::Cell(_) | WorkInput::Field(_));
+  for (index, input) in inputs.iter().enumerate() {
+    if let Some(hint) = input.repair_hint() {
+      return Err(format!("inputs[{index}] needs repair. {hint}"));
+    }
+    let relative = matches!(input, WorkInput::Attached | WorkInput::Parent | WorkInput::Field(_));
     if relative && super::is_recipe(work) {
       continue;
     }
-    let check = || {
-      if let WorkInput::Column { table_id, index } = input {
-        let table = container(db, access, table_id)?;
-        if !super::fill::is_tabular(table)
-          || table.table_columns.as_ref().and_then(|cols| cols.get(*index as usize)).is_none()
-        {
-          return Err(format!("There is no column {index} in this table."));
-        }
-      }
-      resolve_one(db, access, work, input, placement).map(|_| ())
-    };
+    let check = || resolve_one(db, access, work, input, placement).map(|_| ());
     let result = if relative { check() } else { checked.entry(input.clone()).or_insert_with(check).clone() };
     result.map_err(|why| {
       if access.restricted()
@@ -526,13 +456,12 @@ fn check_inputs(
       {
         return ACCESS_DENIED.to_owned();
       }
-      let hint = if matches!(input, WorkInput::Parent)
-        && work.relationship_to_parent == RelationshipToParent::Attachment
-      {
-        " Use {\"attached\":true} for the attached item or {\"cell\":\"column name\"} for another cell in the same row."
-      } else {
-        ""
-      };
+      let hint =
+        if matches!(input, WorkInput::Parent) && work.relationship_to_parent == RelationshipToParent::Attachment {
+          " Use {\"attached\":true} for the attached item or {\"field\":\"Summary\"} for a sibling."
+        } else {
+          ""
+        };
       format!("Input {}: {why}{hint}", input.to_json())
     })?;
   }
@@ -579,17 +508,19 @@ pub(in crate::web::routes::command) fn validate_placements(
   let mut failed = 0;
   let mut first = None;
   for work in items.iter().filter(|item| item.item_type == ItemType::Work) {
-    let result = match readable_recipe(db, access, work) {
-      Err(message) => Err(message),
-      Ok(recipe) => check_inputs(
+    let result = readable_recipe(db, access, work).and_then(|recipe| {
+      if let Some(hint) = recipe.repair_hint() {
+        return Err(hint);
+      }
+      check_inputs(
         db,
         access,
         work,
         recipe.inputs.as_ref().map_or(&[], |inputs| inputs.value.as_slice()),
         &placement,
         &mut checked,
-      ),
-    };
+      )
+    });
     if let Err(message) = result {
       failed += 1;
       first.get_or_insert(message);

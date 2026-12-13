@@ -60,6 +60,25 @@ shows how those proposals fit together across the account.
   `inline` lists unnamed attachments beside the row item. `overflow` lists named attachments
   without a visible column. Both lists follow attachment order.
 
+Two additional sections help you review existing automation.
+
+- `workRepairs` groups findings by work item ID. Each finding names the item that defines
+  the setting in `definedBy`. Check that item before changing a shared recipe. The original
+  selector, old heading, proposed name and affected rows help you verify any suggested replacement.
+  `needsRepair` means the work cannot run until you fix the marked settings. A valid field
+  input that gains a source stays usable. `markStale` identifies answers to rerun, and
+  `stopRun` indicates a pending run that would be stopped. Its last answer stays available.
+- `callRepairs` identifies old write calls, pinned tool definitions and undo records by
+  item ID and location. Transcript line numbers start at 1. An `@` suffix gives a byte
+  offset within the text. Keep the log under `user_<id>/` alongside `chats/` and `text/`
+  to include local transcripts and cached saved chats. The preview never downloads files.
+  It recognizes JSON examples in instructions and notes. Review prose and external calls separately.
+
+Reload open tabs after upgrading and use matching CLI and browser extension versions.
+Write tools now require `"version":2` on the call. Review unnamed row attachments before
+reusing older calls. A saved chat with older write tools remains readable. Start a new chat
+to write with the current tools.
+
 The output includes item IDs, headings, field names and work input references. Keep it private.
 
 

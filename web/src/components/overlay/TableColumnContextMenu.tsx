@@ -33,7 +33,7 @@ import { itemState } from "../../store/ItemState";
 import { serverOrRemote } from "../../server";
 import { answerVeMaybe, offerDetach, replacementPathMaybe } from "../../input/answer_detach";
 import { answerHolderMaybe } from "../../items/work-item";
-import { applyRecipe, attachedRecipes, recipeName, remapColumnInputs } from "../../items/work-actions";
+import { applyRecipe, attachedRecipes, recipeName } from "../../items/work-actions";
 import { newRecipeAttachedTo } from "../../input/create";
 import { InfuIconButton } from "../library/InfuIconButton";
 import { MENU_SEPARATOR_CLASS, MENU_SURFACE_CLASS, menuItemClass } from "../library/dialogStyle";
@@ -112,7 +112,6 @@ export const TableColumnContextMenu: Component = () => {
   const inserted = (item: TabularItem, index: number) => {
     item.numberOfVisibleColumns++;
     remapSortColumn(asContainerItem(item), col => col >= index ? col + 1 : col);
-    if (item.origin == null) { remapColumnInputs(store, item.id, { inserted: index }); }
     finishChange("table-column-insert-right", item);
   };
 
@@ -141,7 +140,6 @@ export const TableColumnContextMenu: Component = () => {
     const permutation = item.tableColumns.map((_, i) => i == to ? t.colNum : i == t.colNum ? to : i);
     item.tableColumns.splice(to, 0, ...item.tableColumns.splice(t.colNum, 1));
     remapSortColumn(asContainerItem(item), col => permutation[col] ?? col);
-    if (item.origin == null) { remapColumnInputs(store, item.id, { permutation }); }
     finishChange("table-move-field", item);
   })();
 
@@ -150,12 +148,10 @@ export const TableColumnContextMenu: Component = () => {
     const item = tableItemOf(t);
     const column = t.colNum;
     store.overlay.tableColumnContextMenuInfo.set(null);
-    if (!window.confirm("Remove this column? Its values stay in ▸N. Work inputs reading the whole column will be marked deleted.")) { return; }
-    const deletedName = item.tableColumns[column]?.name ?? "";
+    if (!window.confirm("Remove this column? Its values stay in ▸N.")) { return; }
     item.tableColumns.splice(column, 1);
     item.numberOfVisibleColumns -= 1;
     remapSortColumn(asContainerItem(item), col => col == column ? null : col > column ? col - 1 : col);
-    if (item.origin == null) { remapColumnInputs(store, item.id, { deleted: column, deletedName }); }
     finishChange("table-column-delete", item);
   });
 

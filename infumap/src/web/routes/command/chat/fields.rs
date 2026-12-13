@@ -482,7 +482,18 @@ pub struct Fields<'v> {
 }
 
 impl<'v> Fields<'v> {
-  /// A call's arguments, which are `shape`, as `{"additions": […]}`.
+  // The work runner also parses model answers with Fields. Only user-facing
+  // write tools take the versioned envelope.
+  pub fn write_arguments(value: &'v Value, shape: &str, reader: &mut dyn Report) -> Option<Fields<'v>> {
+    if let Some((path, example)) = crate::ai::write_contract::obsolete(value) {
+      reader.problem(&path, format!("This request is incompatible with the current write tools. {example}"));
+      return None;
+    }
+    let mut fields = Self::arguments(value, shape, reader)?;
+    fields.value("version");
+    Some(fields)
+  }
+
   pub fn arguments(value: &'v Value, shape: &str, reader: &mut dyn Report) -> Option<Fields<'v>> {
     match value {
       Value::Object(map) => Some(Fields { map, path: String::new(), kind: "The call", known: Vec::new() }),

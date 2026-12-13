@@ -33,16 +33,19 @@ use serde_json::{Map, Value};
 use crate::util::infu::InfuResult;
 use crate::util::uid::{Uid, is_uid};
 
+pub const MAX_ARCHETYPE_DEPTH: usize = 8;
 pub const ARCHETYPE_ID_FIELD: &str = "archetypeId";
 pub const INSTRUCTION_FIELD: &str = "instruction";
 pub const WORK_ANSWER_FIELD: &str = "workAnswer";
 pub const WORK_INPUTS_FIELD: &str = "workInputs";
 pub const WORK_MODEL_FIELD: &str = "workModel";
+pub const WORK_SOURCES_CHANGED_FIELD: &str = "workSourcesChanged";
 pub const WORK_RUN_FIELD: &str = "workRun";
 pub const WORK_EXECUTION_FIELD: &str = "workExecution";
 pub const WORK_RECIPE_FIELD: &str = "workRecipe";
 
-pub const WORK_JSON_FIELDS: [&str; 7] = [
+pub const WORK_JSON_FIELDS: [&str; 8] = [
+  WORK_SOURCES_CHANGED_FIELD,
   ARCHETYPE_ID_FIELD,
   INSTRUCTION_FIELD,
   WORK_ANSWER_FIELD,
@@ -78,6 +81,9 @@ pub struct WorkFields {
   pub inputs: Option<Vec<WorkInput>>,
   pub model: Option<WorkModel>,
   pub run: Option<WorkRun>,
+  /// Migration can change a source even for runs predating input stamps.
+  /// Preserve the original run and clear this only on a successful rerun.
+  pub sources_changed: bool,
   /// A recipe: a work item that others inherit from, and that never runs or has an answer itself. Its relative inputs
   /// describe the work items that inherit from it, not itself. Only a recipe may be an archetype. It is a stored mark,
   /// not inferred from having inheritors: otherwise a work item that has run would stop being runnable, and lose its
@@ -142,6 +148,15 @@ impl Default for WorkAnswer {
 }
 
 impl WorkAnswer {
+  /// v44 allowed differently cased keys in a fixed answer. Keep them readable
+  /// for repair, but never build a table with two fields sharing a name.
+  pub fn repair_hint(&self) -> Option<String> {
+    let names = self.columns.as_ref()?;
+    super::table_row::validate_column_names(names.iter().map(String::as_str)).err().map(|error| {
+      format!("workAnswer.columns needs repair. {error} Use distinct field names such as [\"Company\", \"Rating\"].")
+    })
+  }
+
   /// Why the setting can't be used, if it can't: `columns` only for a table, each named, once, on one line. Rows of a
   /// table answer are objects keyed by column name, so a name can't repeat.
   pub fn validate(&self) -> Result<(), String> {
@@ -206,6 +221,20 @@ pub enum WorkInput {
 }
 
 impl WorkInput {
+  /// The original selector is also the durable repair marker. It remains
+  /// readable on disk and cannot accidentally start following a new heading.
+  pub fn repair_hint(&self) -> Option<&'static str> {
+    match self {
+      Self::Cell(_) => {
+        Some(r#"Replace "cell" with {"attached":true} for the row or {"field":"Summary"} for a sibling."#)
+      }
+      Self::Column { .. } | Self::DeletedColumn { .. } => Some(
+        r#"Replace "column" after checking the sources. For a field across rows use {"children":"infumap://<table>","field":"Summary"}."#,
+      ),
+      _ => None,
+    }
+  }
+
   pub fn to_json(&self) -> Value {
     let mut map = Map::new();
     match self {
@@ -468,6 +497,9 @@ fn set_field(fields: &mut WorkFields, field: &str, value: &Value, item_id: &str)
     WORK_MODEL_FIELD => {
       fields.model = if null { None } else { Some(model_from_value(value, item_id)?) };
     }
+    WORK_SOURCES_CHANGED_FIELD => {
+      fields.sources_changed = !null && value.as_bool().ok_or("workSourcesChanged must be a boolean.")?;
+    }
     WORK_RUN_FIELD => {
       fields.run = if null { None } else { Some(run_from_value(value, item_id)?) };
     }
@@ -523,8 +555,9 @@ pub fn work_fields_to_json(fields: &WorkFields, result: &mut Map<String, Value>)
 }
 
 /// Each field's JSON value, null when unset.
-fn work_field_values(fields: &WorkFields) -> InfuResult<[(&'static str, Value); 7]> {
+fn work_field_values(fields: &WorkFields) -> InfuResult<[(&'static str, Value); 8]> {
   Ok([
+    (WORK_SOURCES_CHANGED_FIELD, if fields.sources_changed { Value::Bool(true) } else { Value::Null }),
     (ARCHETYPE_ID_FIELD, fields.archetype_id.clone().map(Value::String).unwrap_or(Value::Null)),
     (INSTRUCTION_FIELD, fields.instruction.clone().map(Value::String).unwrap_or(Value::Null)),
     (WORK_ANSWER_FIELD, fields.answer.as_ref().map(serde_json::to_value).transpose()?.unwrap_or(Value::Null)),

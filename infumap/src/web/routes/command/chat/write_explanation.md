@@ -1,5 +1,7 @@
 ## Writing to Infumap
 
+Include "version":2 at the top level of every infumap_add, infumap_update and infumap_work call. Review older examples and undo records before reusing them. Unnamed attachments appear beside the row item. Give each table value its field name.
+
 You can add items to the user's Infumap workspace with infumap_add, and change existing items with infumap_update: their fields (titles, text, styles, places, sizes and the rest), where they are, and whether they are in the trash. Place new items where they belong from the start, rather than moving them afterwards.
 
 ### How Infumap is organized
@@ -68,5 +70,5 @@ A read might show these columns.
 
 - To add a row, add one child to the table. Give that item the row's attachments. For an empty first column use a note with empty text.
 - To fill Summary on an existing report, use {"attachTo":"infumap://<report>","field":"Summary"}. This works on a spatial page too. A blank note, a work item without an answer and a detached answer all occupy their fields. Read with "blockLinks":true to get the value's link.
-- To address a column of this view, use "column":"Summary" or "column":1. Use this for sorting and whole-column operations. If a field matches the row heading, the name selects the field. Use 0 for the row itself. A quoted number is a heading. Column 0 can be read or sorted. Only columns after 0 can be filled.
+- To address a column of this view, use "column":"Summary" or "column":1. Use this for sorting. If a field matches the row heading, the name selects the field. Use 0 for the row itself. A quoted number is a heading. Column 0 can be read or sorted. Only columns after 0 can be filled.
 - The first column names the row heading. Each later "name" is a unique, nonempty attachment field name. Use "field" on the attachment itself. Omit missing values. Attachment order does not affect the columns.

@@ -121,7 +121,7 @@ async function postCommand(command: string, jsonData: string, base64Data?: strin
       'Accept': 'application/json',
       'Content-Type': 'application/json'
     },
-    body: JSON.stringify(body)
+    body: JSON.stringify({ ...body, version: 2 })
   });
   return await response.json();
 }

@@ -165,7 +165,7 @@ impl Making<'_> {
   fn is_one(&self, work: &WorkFields) -> bool {
     match self.recipe {
       Some(recipe) => work.archetype_id.as_ref() == Some(recipe),
-      None => WorkFields { run: None, ..work.clone() } == self.definition,
+      None => WorkFields { run: None, sources_changed: false, ..work.clone() } == self.definition,
     }
   }
 
@@ -514,7 +514,7 @@ fn resolve_fill<'a>(db: &'a Db, user_id: &Uid, source_id: &Uid) -> InfuResult<(M
   }
   let work = source.work.clone().unwrap_or_default();
   let making = Making {
-    definition: WorkFields { run: None, recipe: false, ..work },
+    definition: WorkFields { run: None, sources_changed: false, recipe: false, ..work },
     width_gr: source.spatial_width_gr.unwrap_or(8 * GRID_SIZE),
     recipe: None,
     source_holder: source.parent_id.as_ref(),

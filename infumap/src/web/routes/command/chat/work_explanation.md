@@ -18,31 +18,31 @@ Choose each input by what the instruction needs.
 - {"field":"Evidence"} reads the Evidence attachment on that same holder, in any view. It must exist and cannot be the output itself.
 - {"children":"infumap://<reports>","field":"Summary"} reads only Summary across direct children, including readable linked rows. It identifies sources, missing and irrelevant results, and earlier answers kept after failures.
 - {"item":"infumap://<item>"} reads one item. {"children":"infumap://<container>"} reads the children with their attachments. {"parent":true} reads the container of a direct child.
-- For a table view, {"cell":"Summary"} reads the value under a unique heading in the same row. {"table":"infumap://<table>","column":"Summary"} reads that column across rows. A column number also works for whole columns. Use {"field":"Summary"} to read the field even after the column is removed.
+- If an old cell or column selector needs repair, check the original sources and coverage before proposing a replacement. Editing a recipe changes the instances that inherit that setting.
 
 #### Try one report, then fill missing summaries
 
 Use real links from reads and results in place of the examples. Suppose each report has an Evidence field.
 
 1. Create a recipe with infumap_add.
-   {"additions":[{"at":{"attachTo":"infumap://<reports>"},"items":[{"type":"work","recipe":true,"title":"Summarize evidence","instruction":"Summarize the evidence in one sentence.","inputs":[{"field":"Evidence"}]}]}]}
+   {"version":2,"additions":[{"at":{"attachTo":"infumap://<reports>"},"items":[{"type":"work","recipe":true,"title":"Summarize evidence","instruction":"Summarize the evidence in one sentence.","inputs":[{"field":"Evidence"}]}]}]}
 2. Use the recipe link from created in infumap_work.
-   {"action":"apply","recipe":"infumap://<recipe>","items":["infumap://<report>"],"field":"Summary","run":true}
+   {"version":2,"action":"apply","recipe":"infumap://<recipe>","items":["infumap://<report>"],"field":"Summary","run":true}
 3. Copy a work link from the result's "items" list. If queueing failed, the work was still created. Use run on that link after fixing the problem. If nothing was added, check skipped counts. Runs are asynchronous. Tell the user where they started and avoid repeated polling. Once finished, read the trial with infumap_get_fragment.
    {"link":"infumap://<work>"}
 4. If the trial is satisfactory, use infumap_work on the page or table. This skips the trial and all other occupied Summary fields.
-   {"action":"apply","recipe":"infumap://<recipe>","container":"infumap://<reports>","field":"Summary","run":true}
-5. To combine the answers, add a separate work item with infumap_add, then use infumap_work with {"action":"run","item":"infumap://<new-work>"}.
-   {"additions":[{"at":{"attachTo":"infumap://<reports>","field":"Overview"},"items":[{"type":"work","instruction":"Compare the summaries and state coverage.","inputs":[{"children":"infumap://<reports>","field":"Summary"}]}]}]}
+   {"version":2,"action":"apply","recipe":"infumap://<recipe>","container":"infumap://<reports>","field":"Summary","run":true}
+5. To combine the answers, add a separate work item with infumap_add, then use infumap_work with {"version":2,"action":"run","item":"infumap://<new-work>"}.
+   {"version":2,"additions":[{"at":{"attachTo":"infumap://<reports>","field":"Overview"},"items":[{"type":"work","instruction":"Compare the summaries and state coverage.","inputs":[{"children":"infumap://<reports>","field":"Summary"}]}]}]}
 
 #### infumap_work rules and other actions
 
 Apply with "field" takes either "items" (holder links) or "container" (direct children). Use the original holder's link for a linked row. Bulk writes skip links and read-only places. Explicit targets must all be writable. This chat must be able to read the full recipe and every input, including linked targets. If access is missing, ask the user to attach the sources or run directly. Validation checks all proposed placements before writing. A work item reading another waits for pending work. You can read an existing answer even if some sources are outside this chat's access.
 
-- To fill a table column, use {"action":"apply","recipe":"infumap://<recipe>","table":"infumap://<table>","column":"Summary"}. Optional "rows" limits it to specific row links. Omit "field". Without a column or field, apply to "items" or a non-table "container" adds unnamed work where that recipe is absent.
-- {"action":"fill","item":"infumap://<work>"} copies an instance and its overrides to missing fields beside it. Unnamed work follows its column or the other items in its container. Both apply and fill queue only the new work when "run":true. Results include up to ten new links. Use status for more.
-- {"action":"edit","recipe":"infumap://<recipe>","inputs":[{"attached":true},{"field":"Evidence"}]} changes the inputs. You may also change "instruction" alone or with the inputs. Supply the complete list when changing inputs. Existing answers remain until rerun.
-- {"action":"status","item":"infumap://<work>"} shows progress. Status, run and detach take "item", "items" or "container". A single recipe link selects its instances.
-- {"action":"run","item":"infumap://<recipe>","which":"failed"} retries failures. With a recipe or container choose "unrun" (default), "stale", "failed" or "all".
-- {"action":"detach","item":"infumap://<work>"} makes an answer editable, keeping its link and field. The instance is gone. The recipe remains. Pending or unanswered items stay in place. Detach cannot be undone. Do it only when requested or needed to edit an answer.
-- {"action":"remove","items":["infumap://<work>"]} moves work and answers to Trash. Only work recorded as created in this chat can be removed. Wait for pending runs. Remove or detach instances before removing the recipe itself by its link.
+- To fill a table column, use {"version":2,"action":"apply","recipe":"infumap://<recipe>","table":"infumap://<table>","column":"Summary"}. Optional "rows" limits it to specific row links. Omit "field". Without a column or field, apply to "items" or a non-table "container" adds unnamed work where that recipe is absent.
+- {"version":2,"action":"fill","item":"infumap://<work>"} copies an instance and its overrides to missing fields beside it. Unnamed work follows its column or the other items in its container. Both apply and fill queue only the new work when "run":true. Results include up to ten new links. Use status for more.
+- {"version":2,"action":"edit","recipe":"infumap://<recipe>","inputs":[{"attached":true},{"field":"Evidence"}]} changes the inputs. You may also change "instruction" alone or with the inputs. Supply the complete list when changing inputs. Existing answers remain until rerun.
+- {"version":2,"action":"status","item":"infumap://<work>"} shows progress. Status, run and detach take "item", "items" or "container". A single recipe link selects its instances.
+- {"version":2,"action":"run","item":"infumap://<recipe>","which":"failed"} retries failures. With a recipe or container choose "unrun" (default), "stale", "failed" or "all".
+- {"version":2,"action":"detach","item":"infumap://<work>"} makes an answer editable, keeping its link and field. The instance is gone. The recipe remains. Pending or unanswered items stay in place. Detach cannot be undone. Do it only when requested or needed to edit an answer.
+- {"version":2,"action":"remove","items":["infumap://<work>"]} moves work and answers to Trash. Only work recorded as created in this chat can be removed. Wait for pending runs. Remove or detach instances before removing the recipe itself by its link.

@@ -625,6 +625,8 @@ async fn revoke_session(
 
 #[derive(Deserialize)]
 struct AddItemRequest {
+  #[serde(default)]
+  version: u64,
   #[serde(rename = "jsonData")]
   json_data: String,
   #[serde(rename = "base64Data")]
@@ -664,6 +666,12 @@ async fn add_item(
     (ingest_session.id, ingest_session.user_id)
   };
 
+  if payload.version != crate::ai::write_contract::VERSION {
+    return json_response(&IngestSimpleResponse {
+      success: false,
+      err: Some("Update the client. The request envelope requires \"version\":2.".to_owned()),
+    });
+  }
   let add_result = add_item_for_user(db, object_store, &payload.json_data, &payload.base64_data, &ingest_user_id).await;
   if let Err(e) = add_result {
     warn!("Could not add ingest item: {}", e);
