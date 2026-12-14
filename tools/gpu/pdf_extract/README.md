@@ -196,6 +196,12 @@ correctly.
 
 ## Reconstruct a document
 
+For resumable work use the [gateway job API](../README.md#background-pdf-reconstruction).
+The gateway streams the upload once into a temporary PDF service slot.
+At most four PDFs are retained in memory. Each page runs in an isolated
+worker that exits after returning its Markdown. Cancellation and gateway
+disconnects stop the worker and release the PDF.
+
 Send one PDF to the direct service to receive all pages in physical order.
 
 ```bash

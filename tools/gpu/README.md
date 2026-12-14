@@ -31,6 +31,7 @@ By default the gateway listens on `127.0.0.1:8787` and forwards:
   extraction, advertised as `pdf_extract_native`; it never performs OCR and
   rejects documents whose native text is unusable or incomplete
 - `/pdf-extract/jobs` as the gateway-owned async PDF extraction job API
+- `/pdf-reconstruct/jobs` for [high-quality background reconstruction](#background-pdf-reconstruction)
 - `/llm/v1/chat/completions` to the `llama-server` started by `image_extract`,
   advertised as `chat`, so Infumap can offer the image extraction model for
   chat without further configuration. `/llm/v1/models` lists it with the
@@ -57,6 +58,38 @@ Hugging Face, llama.cpp, PyTorch, Transformers, and Docling downloads use their
 standard library cache locations, such as `~/.cache/huggingface` and
 `~/.cache/torch`. RapidOCR, used for PDF OCR, stores its models inside its
 package in `pdf_extract/.venv-docling`.
+
+## Background PDF reconstruction
+
+The gateway advertises `pdf_reconstruct_jobs` in `GET /gpu-tools` when the PDF
+service can confirm a healthy vision model through the shared server's
+`/health`, `/props` and `/v1/models`. Check that the projector loaded and
+`modalities.vision` is true if this capability is missing. Infumap caches
+discovery for a minute.
+
+| Gateway request | Result |
+| --- | --- |
+| `POST /pdf-reconstruct/jobs` | Upload one multipart `file`. Use a unique `Idempotency-Key` per submission. Returns the job ID and initial status. |
+| `GET /pdf-reconstruct/jobs/{id}` | Read status, page count, completed pages, model, prompt version, resume token and any error. |
+| `GET /pdf-reconstruct/jobs/{id}/pages/{n}` | Fetch a completed physical page, counting from 1, including its Markdown and warnings. |
+| `GET /pdf-reconstruct/jobs/{id}/result` | Fetch the pages produced by this job after success. A resumed job returns only pages after `resumed_pages`. |
+| `DELETE /pdf-reconstruct/jobs/{id}` | Cancel outstanding work and release the upload and results. |
+
+Keep gateway and worker ports on a trusted network. Infumap checks the
+signed-in owner for its commands. The gateway itself has no user sessions.
+Infumap saves each completed page under the owner's `pdf_reconstruction`
+directory. After a lost gateway job it uploads the PDF to a new job with
+`resume_after` and `resume_token` query parameters. The gateway starts over
+if the document digest, page count, model identity or prompt version changed.
+It cannot detect different weights when the server reports identical model
+identifiers, path and metadata.
+
+The gateway releases the GPU lock between pages. One page can occupy the
+lock for up to 15 minutes of processing. Infumap submits one document at a
+time, up to 128 MiB and 2,000 pages, with a 24-hour run limit. The gateway
+allows 2 MiB per returned page and 32 MiB of results per job. Idle uploads
+and uncollected results expire after 30 minutes. Infumap keeps failed
+checkpoints for seven days. Cancellation removes the saved pages.
 
 ## Choose the shared vision and chat model
 

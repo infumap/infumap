@@ -34,6 +34,7 @@ from python_multipart import MultipartParser
 from python_multipart.multipart import parse_options_header
 
 from extractor import NATIVE_ONLY_POLICY_VERSION, SERVICE_VERSION, PdfExtractor
+from page_sources import PAGE_SECONDS, PROMPT_VERSION, PageSources, available_model
 from extraction_errors import (
     BackendUnavailableError,
     DocumentRejectedError,
@@ -205,8 +206,11 @@ async def lifespan(_: FastAPI):
         APP_STATE["extractor"] = extractor
         CONVERT_SEMAPHORE = asyncio.Semaphore(GPU_REQUEST_CONCURRENCY)
         APP_STATE["native_request_slots"] = asyncio.Semaphore(2)
+        APP_STATE["page_sources"] = PageSources()
         yield
     finally:
+        if sources := APP_STATE.get("page_sources"):
+            await sources.close()
         CONVERT_SEMAPHORE = None
         APP_STATE.clear()
         extractor.close()
@@ -484,7 +488,7 @@ async def root(request: Request) -> dict[str, str]:
 
 @app.get("/gpu-tools")
 async def gpu_tools() -> dict[str, Any]:
-    return {
+    document = {
         "schema_version": 1,
         "service": "infumap-pdf-extract",
         "endpoints": [
@@ -505,6 +509,62 @@ async def gpu_tools() -> dict[str, Any]:
             },
         ],
     }
+    if not APP_STATE.get("restart_scheduled") and (backend := await available_model()):
+        document["endpoints"].append({
+            "id": "pdf_reconstruct", "method": "POST", "path": "/pdf-reconstruct",
+            "model": backend.model, "prompt_version": PROMPT_VERSION, "sources_path": "/pdf-reconstruct/sources",
+            "page_timeout_secs": PAGE_SECONDS,
+        })
+    return document
+
+
+@app.post("/pdf-reconstruct/sources")
+async def upload_source(request: Request):
+    try:
+        return await APP_STATE["page_sources"].upload(request, read_multipart_upload)
+    except asyncio.TimeoutError as exc:
+        raise HTTPException(408, "PDF upload timed out.") from exc
+    except UploadTooLargeError as exc:
+        raise HTTPException(413, str(exc)) from exc
+    except DocumentRejectedError as exc:
+        return document_error_response(exc)
+    except BackendUnavailableError as exc:
+        raise HTTPException(503, str(exc)) from exc
+
+
+@app.post("/pdf-reconstruct/sources/{key}/pages/{number}")
+async def reconstruct_source_page(key: str, number: int, request: Request):
+    if CONVERT_SEMAPHORE is None or APP_STATE.get("restart_scheduled"):
+        raise HTTPException(503, "PDF extraction service is unavailable.")
+    sources = APP_STATE["page_sources"]
+
+    async def watch_gateway():
+        # A crashed gateway cannot issue DELETE. Stop its worker before a
+        # replacement job spends its page deadline waiting for the PDF slot.
+        while True:
+            await asyncio.sleep(2)
+            if await request.is_disconnected():
+                await sources.drop(key)
+                return
+
+    watcher = asyncio.create_task(watch_gateway())
+    try:
+        return await sources.page(
+            key, number, CONVERT_SEMAPHORE, conversion_timeout_secs_for_request(request)
+        )
+    except DocumentRejectedError as exc:
+        return document_error_response(exc)
+    except BackendUnavailableError as exc:
+        raise HTTPException(503, str(exc)) from exc
+    finally:
+        watcher.cancel()
+        await asyncio.gather(watcher, return_exceptions=True)
+
+
+@app.delete("/pdf-reconstruct/sources/{key}")
+async def drop_source(key: str):
+    await APP_STATE["page_sources"].drop(key)
+    return {"success": True}
 
 
 @app.get("/healthz")

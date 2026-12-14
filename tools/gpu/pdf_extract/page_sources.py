@@ -1,0 +1,168 @@
+# Copyright (C) The Infumap Authors
+# SPDX-License-Identifier: AGPL-3.0-or-later
+
+"""Short-lived, memory-only PDF sources for gateway-scheduled pages."""
+
+from __future__ import annotations
+
+import asyncio
+import hashlib
+import json
+import sys
+import time
+import uuid
+from dataclasses import dataclass
+from pathlib import Path
+
+import httpx
+from fastapi import HTTPException
+
+from extraction_errors import (
+    BackendUnavailableError, DocumentRejectedError, PDF_CONVERSION_TIMEOUT_ERROR_CODE, PDF_TOO_LARGE_ERROR_CODE,
+)
+from extractor import PdfExtractor
+from page_vision import PROMPT_VERSION, server_url, shared_model
+
+MAX_PAGES = 2000
+PAGE_SECONDS = 900
+IDLE_SECONDS = 1800
+
+
+@dataclass(frozen=True)
+class VisionBackend:
+    model: str
+    fingerprint: str
+
+
+def vision_model() -> VisionBackend:
+    identity = {}
+    with httpx.Client(base_url=server_url(), trust_env=False, timeout=1.5) as client:
+        model = shared_model(client, vision_identity=identity)
+    return VisionBackend(model, hashlib.sha256(json.dumps(identity, sort_keys=True).encode()).hexdigest())
+
+
+async def available_model() -> VisionBackend | None:
+    try:
+        return await asyncio.wait_for(asyncio.to_thread(vision_model), 3)
+    except (BackendUnavailableError, asyncio.TimeoutError, httpx.HTTPError, ValueError, TypeError, KeyError, AttributeError):
+        return None
+
+
+async def run_worker(data: bytes, page: int, seconds: float) -> dict:
+    deadline = time.monotonic() + seconds
+    process = await asyncio.create_subprocess_exec(
+        sys.executable, str(Path(__file__).with_name("page_worker.py")), str(page), str(deadline),
+        stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE,
+    )
+    try:
+        output, _ = await asyncio.wait_for(process.communicate(data), seconds)
+        if process.returncode:
+            raise BackendUnavailableError("PDF reconstruction worker failed.")
+        return json.loads(output)
+    except asyncio.TimeoutError as exc:
+        raise DocumentRejectedError(PDF_CONVERSION_TIMEOUT_ERROR_CODE, f"PDF page {page} timed out.") from exc
+    finally:
+        if process.returncode is None:
+            try:
+                process.kill()
+            except ProcessLookupError:
+                pass
+            # Drain any output already in the pipe after cancelling communicate().
+            await process.communicate()
+
+
+@dataclass
+class Source:
+    data: bytes
+    backend: VisionBackend
+    count: int
+    last_used: float
+    task: asyncio.Task | None = None
+
+
+class PageSources:
+    def __init__(self):
+        self.sources: dict[str, Source] = {}
+        self.uploading = False
+        self.cleanup = asyncio.create_task(self.reap())
+
+    async def reap(self):
+        while True:
+            await asyncio.sleep(60)
+            for key, source in list(self.sources.items()):
+                if not source.task and time.monotonic() - source.last_used > IDLE_SECONDS:
+                    await self.drop(key)
+
+    async def close(self):
+        self.cleanup.cancel()
+        await asyncio.gather(self.cleanup, return_exceptions=True)
+        for key in list(self.sources):
+            await self.drop(key)
+
+    async def drop(self, key: str):
+        source = self.sources.pop(key, None)
+        if source and source.task:
+            source.task.cancel()
+            await asyncio.gather(source.task, return_exceptions=True)
+
+    async def upload(self, request, reader) -> dict:
+        if self.uploading or len(self.sources) >= 4:
+            raise HTTPException(503, "PDF reconstruction source slots are busy.")
+        self.uploading = True
+        try:
+            backend = await available_model()
+            if not backend:
+                raise HTTPException(503, "The shared vision model is unavailable.")
+            _, _, data = await asyncio.wait_for(reader(request), 120)
+            # Open untrusted PDFs only in the isolated worker, including the count probe.
+            result = await run_worker(data, 0, 30)
+            if "error_code" in result:
+                raise DocumentRejectedError(result["error_code"], result["message"])
+            count = result.get("page_count")
+            if not count:
+                raise BackendUnavailableError(result.get("backend_error", "Could not count PDF pages."))
+            if count > MAX_PAGES:
+                raise DocumentRejectedError(PDF_TOO_LARGE_ERROR_CODE, f"PDF exceeds {MAX_PAGES} pages.")
+            key = uuid.uuid4().hex
+            digest = await asyncio.to_thread(hashlib.sha256, data)
+            self.sources[key] = Source(data, backend, count, time.monotonic())
+            return {"source_id": key, "source_sha256": digest.hexdigest(), "page_count": count,
+                    "model": backend.model, "model_fingerprint": backend.fingerprint, "prompt_version": PROMPT_VERSION}
+        finally:
+            self.uploading = False
+
+    async def page(self, key: str, number: int, semaphore: asyncio.Semaphore, seconds: float) -> dict:
+        source = self.sources.get(key)
+        if not source:
+            raise HTTPException(404, "Reconstruction source expired.")
+        if not 1 <= number <= source.count or source.task:
+            raise HTTPException(409, "Invalid page or source already in use.")
+        budget = min(seconds, PAGE_SECONDS)
+
+        async def convert():
+            started = time.monotonic()
+            async with semaphore:
+                if await available_model() != source.backend:
+                    raise HTTPException(409, "Vision model changed or is unavailable.")
+                result = await run_worker(source.data, number, budget)
+                markdown, metadata = PdfExtractor.page_result(result, number)
+                if (metadata.get("model", source.backend.model) != source.backend.model
+                        or metadata["prompt_version"] != PROMPT_VERSION or metadata["page_count"] != source.count
+                        or await available_model() != source.backend):
+                    raise HTTPException(409, "PDF reconstruction identity changed.")
+                metadata["model"] = source.backend.model
+                return {"success": True, "markdown": markdown, "metadata": metadata,
+                        "duration_ms": int((time.monotonic() - started) * 1000)}
+
+        source.task = asyncio.create_task(convert())
+        try:
+            return await asyncio.wait_for(source.task, budget)
+        except asyncio.CancelledError:
+            if key not in self.sources:
+                raise HTTPException(409, "PDF reconstruction cancelled.")
+            raise
+        except asyncio.TimeoutError as exc:
+            raise DocumentRejectedError(PDF_CONVERSION_TIMEOUT_ERROR_CODE, f"Page {number} timed out.") from exc
+        finally:
+            source.task = None
+            source.last_used = time.monotonic()

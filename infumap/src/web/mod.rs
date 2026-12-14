@@ -390,6 +390,7 @@ pub async fn start_server_controlled(
   init_fragment_indexing_loop(config.as_ref(), db.clone())?;
   init_document_fragment_pipeline_loop(config.as_ref(), db.clone(), object_store.clone(), startup_work.clone())?;
   init_text_extraction_processing_loop(config.as_ref(), db.clone(), object_store.clone(), startup_work.clone())?;
+  crate::ai::text_extraction::reconstruction::init(config.as_ref(), db.clone(), object_store.clone()).await?;
   init_image_background_pipeline_loop(config.clone(), db.clone(), object_store.clone(), startup_work)?;
   crate::ai::search_processing_activity::spawn_progress_logger(db.clone());
 

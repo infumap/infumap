@@ -114,23 +114,36 @@ def server_url() -> str:
     return f"http://{host}:{port}"
 
 
-def shared_model(client: httpx.Client) -> str:
+def shared_model(client: httpx.Client, *, vision_identity: dict | None = None) -> str:
     # A text-only backend could produce plausible Markdown from the hints alone.
     # External servers may implement only the OpenAI-compatible routes.
-    props = client.get("/props", timeout=10)
+    props = client.get("/props", timeout=1.5 if vision_identity is not None else 10)
+    modalities = {}
     if props.is_success and "application/json" in props.headers.get("content-type", ""):
         modalities = props.json().get("modalities") or {}
         if isinstance(modalities, dict) and modalities.get("vision") is False:
             raise BackendUnavailableError("The shared model has no vision support. Check its projector.")
+    if vision_identity is not None:
+        if not isinstance(modalities, dict) or modalities.get("vision") is not True:
+            raise BackendUnavailableError("Cannot confirm vision support on the shared server.")
+        client.get("/health").raise_for_status()
+        # A custom alias can survive a change of GGUF. Include the backing
+        # model when available, without returning local paths to callers.
+        vision_identity["path"] = props.json().get("model_path")
     configured = os.environ.get("IMAGE_TAGGING_LLAMA_MODEL_NAME", "").strip()
-    if configured and os.environ.get("IMAGE_TAGGING_MANAGE_LLAMA_SERVER") == "0":
+    external = configured and os.environ.get("IMAGE_TAGGING_MANAGE_LLAMA_SERVER") == "0"
+    if external and vision_identity is None:
         return configured
     models = client.get("/v1/models").raise_for_status().json()["data"]
+    if external:
+        models = [entry for entry in models if entry["id"] == configured]
     if len(models) != 1:
         raise BackendUnavailableError("Expected one loaded vision model on the shared llama-server.")
     model = models[0]["id"]
     if not isinstance(model, str) or not model.strip():
         raise BackendUnavailableError("Missing model ID from the shared llama-server.")
+    if vision_identity is not None:
+        vision_identity["metadata"] = models[0].get("meta")
     return model.strip()
 
 

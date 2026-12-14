@@ -289,6 +289,17 @@ pub async fn serve_command_route(
     }
     "empty-trash" => item_ops::handle_empty_trash(db, object_store.clone(), image_cache, &session_maybe).await,
     "reprocess-item" => item_ops::handle_reprocess_item(db, &request.json_data, &session_maybe).await,
+    "start-pdf-reconstruction"
+    | "pdf-reconstruction-status"
+    | "cancel-pdf-reconstruction"
+    | "retry-pdf-reconstruction" => {
+      crate::ai::text_extraction::reconstruction::command(
+        &request.command,
+        &request.json_data,
+        session_maybe.as_ref().map(|s| s.user_id.as_str()),
+      )
+      .await
+    }
     "work-item-info" => {
       work_items::handle_work_item_info(db, object_store.clone(), &request.json_data, &session_maybe).await
     }

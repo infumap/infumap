@@ -47,6 +47,7 @@ use crate::storage::object::{self as storage_object, ObjectStore};
 use crate::util::retry::endpoint_retry_delay;
 
 mod artifacts;
+pub(crate) mod reconstruction;
 
 #[allow(unused_imports)]
 pub use artifacts::FailedPdfInfo;
@@ -277,6 +278,16 @@ pub(crate) async fn load_pdf_for_extraction(
   object_store: Arc<ObjectStore>,
   item_id: &str,
 ) -> InfuResult<LoadedPdfExtraction> {
+  read_pdf_object(Some(data_dir), db, object_store, item_id).await
+}
+
+// A failed optional reconstruction must leave the ordinary extraction intact.
+async fn read_pdf_object(
+  standard_artifact_dir: Option<&str>,
+  db: Arc<Mutex<Db>>,
+  object_store: Arc<ObjectStore>,
+  item_id: &str,
+) -> InfuResult<LoadedPdfExtraction> {
   let (candidate, object_encryption_key) = {
     let db = db.lock().await;
     let id = item_id.to_string();
@@ -317,7 +328,9 @@ pub(crate) async fn load_pdf_for_extraction(
         format_duration_for_log(elapsed),
         error_message
       );
-      if let Some(manifest_error_message) = manifest_failure_for_object_read_error(&error_message) {
+      if let (Some(data_dir), Some(manifest_error_message)) =
+        (standard_artifact_dir, manifest_failure_for_object_read_error(&error_message))
+      {
         clear_item_text_dir(data_dir, &candidate.user_id, &candidate.item_id).await?;
         write_failed_manifest(data_dir, &candidate, &manifest_error_message).await?;
       }

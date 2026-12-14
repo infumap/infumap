@@ -147,6 +147,8 @@ def reconstruct(data: bytes, number: int, deadline: float) -> dict[str, Any]:
     try:
         with pdfium.PdfDocument(data) as pdf:
             metadata["page_count"] = len(pdf)
+            if number == 0:
+                return {"page_count": len(pdf)}
             if not 1 <= number <= len(pdf):
                 raise DocumentRejectedError("pdf_page_out_of_range", f"Page {number} outside PDF of {len(pdf)} pages.")
             with closing(pdf[number - 1]) as page:

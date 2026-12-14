@@ -1,0 +1,676 @@
+// Copyright (C) The Infumap Authors
+// SPDX-License-Identifier: AGPL-3.0-or-later
+
+//! Explicit PDF reconstruction requests. Only the ordered, synced prefix is resumable.
+//! These files are staging data and never participate in standard extraction readiness.
+
+use std::path::PathBuf;
+use std::sync::Arc;
+use std::time::Duration;
+
+use config::Config;
+use infusdk::util::infu::InfuResult;
+use infusdk::util::time::unix_now_secs_i64;
+use infusdk::util::uid::{is_uid, new_uid};
+use once_cell::sync::OnceCell;
+use reqwest::{
+  Client, RequestBuilder, StatusCode,
+  multipart::{Form, Part},
+};
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+use tokio::{
+  fs,
+  sync::{Mutex, mpsc},
+  time,
+};
+
+use super::{PDF_SOURCE_MIME_TYPE, PDF_TOO_LARGE_ERROR_CODE, parse_pdf_error_response, read_pdf_object};
+use crate::ai::artifact_io::{atomic_write, sha256};
+use crate::ai::gpu_tools::{GPU_TOOL_PDF_RECONSTRUCT_JOBS, gpu_tools_url_from_config, resolve_gpu_tool_url};
+use crate::ai::search_eligibility::is_in_trash;
+use crate::storage::{db::Db, object::ObjectStore};
+use crate::util::fs::expand_tilde;
+
+const PDF_LIMIT: usize = 128 * 1024 * 1024;
+const PAGE_LIMIT: usize = 2 * 1024 * 1024;
+const RETAIN_FAILED_SECS: i64 = 7 * 86400;
+static RUNNER: OnceCell<Arc<Runner>> = OnceCell::new();
+
+struct Runner {
+  root: PathBuf,
+  db: Arc<Mutex<Db>>,
+  store: Arc<ObjectStore>,
+  gpu: Option<String>,
+  http: Client,
+  // Serialize the compare-and-write of request identity, cancellation and checkpoint progress.
+  // Never hold this lock over object-store reads or gateway calls.
+  writes: Mutex<()>,
+  queue: mpsc::UnboundedSender<Job>,
+}
+
+#[derive(Clone, Copy, Deserialize, Serialize, PartialEq)]
+#[serde(rename_all = "snake_case")]
+enum State {
+  Queued,
+  Running,
+  Cancelled,
+  Failed,
+  Staged,
+}
+
+#[derive(Clone, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+struct Source {
+  owner: String,
+  item: String,
+  created: i64,
+  size: Option<i64>,
+}
+
+#[derive(Clone, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct Job {
+  source: Source,
+  request_id: String,
+  status: State,
+  updated: i64,
+  source_sha256: Option<String>,
+  gateway_job_id: Option<String>,
+  resume_token: Option<String>,
+  model: Option<String>,
+  prompt_version: Option<u32>,
+  page_count: usize,
+  completed_pages: usize,
+  warnings: Vec<Value>,
+  last_error: Option<String>,
+  error_code: Option<String>,
+  restarts: u32,
+}
+
+impl Job {
+  fn new(source: Source) -> Self {
+    Job {
+      source,
+      request_id: new_uid(),
+      status: State::Queued,
+      updated: 0,
+      source_sha256: None,
+      gateway_job_id: None,
+      resume_token: None,
+      model: None,
+      prompt_version: None,
+      page_count: 0,
+      completed_pages: 0,
+      warnings: Vec::new(),
+      last_error: None,
+      error_code: None,
+      restarts: 0,
+    }
+  }
+
+  fn active(&self) -> bool {
+    matches!(self.status, State::Queued | State::Running)
+  }
+
+  fn clear_progress(&mut self) {
+    self.completed_pages = 0;
+    self.warnings.clear();
+    self.resume_token = None;
+    self.page_count = 0;
+    self.model = None;
+    self.prompt_version = None;
+  }
+}
+
+#[derive(Deserialize)]
+struct Remote {
+  job_id: String,
+  status: String,
+  source_sha256: String,
+  model: String,
+  prompt_version: u32,
+  resume_token: String,
+  page_count: usize,
+  resumed_pages: usize,
+  completed_pages: usize,
+  error_code: Option<String>,
+  error: Option<String>,
+}
+
+impl Runner {
+  fn directory(&self, owner: &str) -> PathBuf {
+    self.root.join(format!("user_{owner}")).join("pdf_reconstruction")
+  }
+
+  fn path(&self, source: &Source) -> PathBuf {
+    self.directory(&source.owner).join(&source.item)
+  }
+
+  async fn source(&self, owner: &str, id: &str) -> InfuResult<Source> {
+    if !is_uid(id) || !is_uid(owner) {
+      return Err("Invalid PDF item or owner.".into());
+    }
+    let db = self.db.lock().await;
+    let item = db.item.get(&id.to_owned())?;
+    if item.owner_id != owner || db.user.get(&item.owner_id).is_none() {
+      return Err("Not authorized to reconstruct this PDF.".into());
+    }
+    if item.mime_type.as_deref() != Some(PDF_SOURCE_MIME_TYPE) || is_in_trash(&db, item) {
+      return Err("Expected a PDF outside trash.".into());
+    }
+    if item.file_size_bytes.is_some_and(|size| size < 0 || size > PDF_LIMIT as i64) {
+      return Err("PDF exceeds the 128 MiB reconstruction limit.".into());
+    }
+    // PDF objects are immutable for an item. Layout and title edits change
+    // last_modified_date but not the PDF. We also hash the decrypted bytes.
+    Ok(Source { owner: owner.to_owned(), item: id.to_owned(), created: item.creation_date, size: item.file_size_bytes })
+  }
+
+  async fn load(&self, source: &Source) -> InfuResult<Option<Job>> {
+    match fs::read(self.path(source).join("request.json")).await {
+      Ok(bytes) => {
+        let job: Job = serde_json::from_slice(&bytes)?;
+        if job.source.owner != source.owner
+          || job.source.item != source.item
+          || !is_uid(&job.request_id)
+          || job.gateway_job_id.as_deref().is_some_and(|id| !is_uid(id))
+          || job.completed_pages > job.page_count
+          || job.page_count > 2000
+        {
+          return Err("Invalid PDF reconstruction state.".into());
+        }
+        Ok(Some(job))
+      }
+      Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+      Err(e) => Err(e.into()),
+    }
+  }
+
+  async fn write(&self, job: &mut Job) -> InfuResult<()> {
+    job.updated = unix_now_secs_i64()?;
+    atomic_write(&self.path(&job.source).join("request.json"), &serde_json::to_vec(job)?).await
+  }
+
+  async fn current(&self, job: &Job) -> InfuResult<bool> {
+    let saved = self.load(&job.source).await?;
+    if !saved.is_some_and(|j| j.active() && j.request_id == job.request_id) {
+      return Ok(false);
+    }
+    if self.source(&job.source.owner, &job.source.item).await.ok().as_ref() != Some(&job.source) {
+      remove_dir(self.path(&job.source)).await?;
+      return Ok(false);
+    }
+    Ok(true)
+  }
+
+  async fn save(&self, job: &mut Job, page: Option<&[u8]>) -> InfuResult<()> {
+    let _guard = self.writes.lock().await;
+    if !self.current(job).await? {
+      return Err("PDF reconstruction superseded or cancelled.".into());
+    }
+    if let Some(bytes) = page {
+      let path = self.path(&job.source).join("pages").join(format!("{}.json", job.completed_pages));
+      atomic_write(&path, bytes).await?;
+    }
+    self.write(job).await
+  }
+
+  async fn endpoint(&self) -> InfuResult<String> {
+    let url = resolve_gpu_tool_url(self.gpu.as_deref(), GPU_TOOL_PDF_RECONSTRUCT_JOBS)
+      .await?
+      .ok_or("GPU tools does not advertise PDF reconstruction. Check the shared vision model.")?;
+    Ok(url.as_str().trim_end_matches('/').to_string())
+  }
+
+  async fn read_source(&self, job: &Job) -> InfuResult<Vec<u8>> {
+    let loaded = read_pdf_object(None, self.db.clone(), self.store.clone(), &job.source.item).await?;
+    if loaded.candidate.user_id != job.source.owner
+      || loaded.candidate.creation_date != job.source.created
+      || loaded.file_bytes.len() > PDF_LIMIT
+      || job.source.size.is_some_and(|n| n != loaded.file_bytes.len() as i64)
+    {
+      return Err("Source PDF changed or exceeds the size limit.".into());
+    }
+    Ok(loaded.file_bytes)
+  }
+}
+
+async fn remove_dir(path: PathBuf) -> InfuResult<()> {
+  match fs::remove_dir_all(path).await {
+    Ok(()) => Ok(()),
+    Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+    Err(e) => Err(e.into()),
+  }
+}
+
+pub(crate) async fn command(action: &str, data: &str, owner: Option<&str>) -> InfuResult<Option<String>> {
+  #[derive(Deserialize)]
+  struct Target {
+    id: String,
+  }
+  let owner = owner.ok_or("Session is required for PDF reconstruction.")?;
+  let runner = RUNNER.get().ok_or("PDF reconstruction runner is unavailable.")?;
+  let target: Target = serde_json::from_str(data)?;
+  let status = action == "pdf-reconstruction-status";
+  let available = if status { runner.endpoint().await.is_ok() } else { runner.gpu.is_some() };
+  let _guard = runner.writes.lock().await;
+  let source = runner.source(owner, &target.id).await?;
+  let mut saved = runner.load(&source).await?;
+  if saved.as_ref().is_some_and(|j| j.source != source) {
+    remove_dir(runner.path(&source)).await?;
+    saved = None;
+  }
+  if status {
+    return Ok(Some(json!({"available": available, "job": saved}).to_string()));
+  }
+  if action == "cancel-pdf-reconstruction" {
+    if let Some(job) = &mut saved {
+      if job.active() {
+        job.status = State::Cancelled;
+        job.clear_progress();
+        runner.write(job).await?;
+        // A restored gateway job can already be running while its local
+        // request is still queued. Do not wait for the poller to reach it.
+        if let Some(id) = job.gateway_job_id.clone() {
+          let runner = runner.clone();
+          tokio::spawn(async move {
+            if let Ok(base) = runner.endpoint().await {
+              runner.release(&base, &id).await;
+            }
+          });
+        }
+        remove_dir(runner.path(&source).join("pages")).await?;
+      }
+    }
+    return Ok(Some(serde_json::to_string(&saved)?));
+  }
+  if !available {
+    return Err("Configure gpu_tools_url to reconstruct PDFs.".into());
+  }
+  if saved.as_ref().is_some_and(Job::active) {
+    return Ok(Some(serde_json::to_string(&saved)?));
+  }
+  let mut job = if action == "retry-pdf-reconstruction" {
+    let mut job = saved
+      .filter(|j| matches!(j.status, State::Failed | State::Cancelled))
+      .ok_or("No failed or cancelled PDF reconstruction to retry.")?;
+    job.status = State::Queued;
+    job.request_id = new_uid();
+    job.gateway_job_id = None;
+    job.last_error = None;
+    job.error_code = None;
+    job.restarts = 0;
+    job
+  } else {
+    Job::new(source)
+  };
+  if job.completed_pages == 0 {
+    remove_dir(runner.path(&job.source).join("pages")).await?;
+  }
+  runner.write(&mut job).await?;
+  runner.queue.send(job.clone()).map_err(|_| "PDF reconstruction runner stopped.")?;
+  Ok(Some(serde_json::to_string(&job)?))
+}
+
+async fn fetch(request: RequestBuilder, job: &mut Job) -> InfuResult<Option<Vec<u8>>> {
+  let mut response = request.send().await.map_err(|e| format!("PDF gateway request failed: {e}"))?;
+  let status = response.status();
+  if status == StatusCode::NOT_FOUND {
+    return Ok(None);
+  }
+  let mut bytes = Vec::new();
+  while let Some(chunk) = response.chunk().await.map_err(|e| e.to_string())? {
+    if bytes.len() + chunk.len() > PAGE_LIMIT {
+      return Err("Oversized PDF gateway response.".into());
+    }
+    bytes.extend_from_slice(&chunk);
+  }
+  if !status.is_success() {
+    let error = parse_pdf_error_response(&String::from_utf8_lossy(&bytes));
+    job.error_code = if status == StatusCode::PAYLOAD_TOO_LARGE {
+      Some(PDF_TOO_LARGE_ERROR_CODE.to_owned())
+    } else {
+      error.error_code
+    };
+    return Err(error.message.unwrap_or_else(|| format!("PDF gateway returned HTTP {status}.")).into());
+  }
+  Ok(Some(bytes))
+}
+
+fn validate_page(bytes: &[u8], job: &Job, number: usize) -> InfuResult<Vec<Value>> {
+  let page: Value = serde_json::from_slice(bytes)?;
+  let meta = &page["metadata"];
+  let prefix = format!("{{{}}}--------\n\n", number - 1);
+  let body = page["markdown"].as_str().and_then(|m| m.strip_prefix(&prefix)).ok_or("Missing PDF page marker.")?;
+  if page["success"] != true
+    || meta["complete"] != true
+    || meta["page_number"] != number
+    || meta["page_count"] != job.page_count
+    || meta["model"].as_str() != job.model.as_deref()
+    || meta["prompt_version"].as_u64() != job.prompt_version.map(u64::from)
+    || (meta["blank"] != true
+      && (meta["verification"]["independent_reading"] != true
+        || (body.trim().is_empty() && meta["decorative"] != true)))
+  {
+    return Err(format!("Incomplete or inconsistent reconstruction of page {number}.").into());
+  }
+  let warnings = meta["warnings"].as_array().ok_or("Missing PDF page warnings.")?;
+  Ok(warnings.iter().map(|warning| json!({"pageNumber": number, "message": warning})).collect())
+}
+
+impl Runner {
+  async fn release(&self, base: &str, id: &str) {
+    let _ = self.http.delete(format!("{base}/{id}")).timeout(Duration::from_secs(15)).send().await;
+  }
+
+  async fn restart(&self, job: &mut Job, base: &str) -> InfuResult<()> {
+    if let Some(id) = job.gateway_job_id.take() {
+      self.release(base, &id).await;
+    }
+    if job.restarts >= 3 {
+      return Err("PDF gateway repeatedly lost the reconstruction job. Retry when GPU tools are stable.".into());
+    }
+    job.restarts += 1;
+    job.status = State::Queued;
+    self.save(job, None).await?;
+    time::sleep(Duration::from_secs(2)).await;
+    Ok(())
+  }
+
+  async fn submit(&self, base: &str, job: &mut Job) -> InfuResult<Remote> {
+    let bytes = self.read_source(job).await?;
+    let digest = sha256(&bytes);
+    if job.source_sha256.as_ref().is_some_and(|old| old != &digest) {
+      let _guard = self.writes.lock().await;
+      if self.current(job).await? {
+        remove_dir(self.path(&job.source)).await?;
+      }
+      return Err("The source PDF changed.".into());
+    }
+    job.source_sha256 = Some(digest);
+    self.save(job, None).await?;
+    let part = Part::bytes(bytes).file_name("source.pdf").mime_str("application/pdf").map_err(|e| e.to_string())?;
+    let request = self
+      .http
+      .post(base)
+      .timeout(Duration::from_secs(180))
+      .header("Idempotency-Key", format!("{}-{}", job.request_id, job.restarts))
+      .query(&[
+        ("resume_after", job.completed_pages.to_string()),
+        ("resume_token", job.resume_token.clone().unwrap_or_default()),
+      ])
+      .multipart(Form::new().part("file", part));
+    let bytes = fetch(request, job).await?.ok_or("PDF reconstruction endpoint not found.")?;
+    let remote: Remote = serde_json::from_slice(&bytes)?;
+    if !is_uid(&remote.job_id) {
+      return Err("Invalid reconstruction job ID.".into());
+    }
+    job.gateway_job_id = Some(remote.job_id.clone());
+    Ok(remote)
+  }
+
+  async fn accept_identity(&self, job: &mut Job, remote: &Remote) -> InfuResult<()> {
+    if Some(&remote.job_id) != job.gateway_job_id.as_ref()
+      || Some(&remote.source_sha256) != job.source_sha256.as_ref()
+      || !(1..=2000).contains(&remote.page_count)
+      || remote.completed_pages > remote.page_count
+      || remote.model.is_empty()
+      || remote.prompt_version == 0
+      || remote.resume_token.is_empty()
+      || remote.resumed_pages > job.completed_pages
+      || remote.completed_pages < job.completed_pages && remote.resumed_pages != 0
+    {
+      return Err("Inconsistent reconstruction job identity or progress.".into());
+    }
+    if job.resume_token.as_ref() != Some(&remote.resume_token) {
+      if remote.resumed_pages != 0 {
+        return Err("Gateway tried to mix PDF reconstruction configurations.".into());
+      }
+      let _guard = self.writes.lock().await;
+      if !self.current(job).await? {
+        return Err("PDF reconstruction superseded.".into());
+      }
+      job.clear_progress();
+      job.model = Some(remote.model.clone());
+      job.prompt_version = Some(remote.prompt_version);
+      job.page_count = remote.page_count;
+      job.resume_token = Some(remote.resume_token.clone());
+      self.write(job).await?;
+      remove_dir(self.path(&job.source).join("pages")).await?;
+    }
+    if job.model.as_ref() != Some(&remote.model)
+      || job.prompt_version != Some(remote.prompt_version)
+      || remote.page_count != job.page_count
+      || remote.completed_pages < job.completed_pages
+    {
+      return Err("The gateway changed model, prompt version or page range during reconstruction.".into());
+    }
+    Ok(())
+  }
+
+  async fn process(&self, job: &mut Job, base: &str) -> InfuResult<()> {
+    // A crash after the page write but before request.json advances merely
+    // repeats that page. Never skip a missing or unreadable checkpoint.
+    for number in 1..=job.completed_pages {
+      let path = self.path(&job.source).join("pages").join(format!("{number}.json"));
+      if fs::read(path).await.ok().and_then(|bytes| validate_page(&bytes, job, number).ok()).is_none() {
+        job.completed_pages = number - 1;
+        job.warnings.retain(|w| w["pageNumber"].as_u64().is_some_and(|p| p < number as u64));
+        self.restart(job, base).await?;
+        break;
+      }
+    }
+    let mut outages = 0;
+    let mut interrupted_transfers = 0;
+    'poll: loop {
+      {
+        let _guard = self.writes.lock().await;
+        if !self.current(job).await? {
+          return Ok(());
+        }
+      }
+      let remote = if let Some(id) = &job.gateway_job_id {
+        let request = self.http.get(format!("{base}/{id}"));
+        match fetch(request, job).await {
+          Ok(Some(bytes)) => serde_json::from_slice::<Remote>(&bytes)?,
+          Ok(None) => {
+            self.restart(job, base).await?;
+            continue;
+          }
+          Err(_) if outages < 5 => {
+            outages += 1;
+            time::sleep(Duration::from_secs(2 * outages)).await;
+            continue;
+          }
+          Err(e) => return Err(e),
+        }
+      } else {
+        match self.submit(base, job).await {
+          Ok(remote) => remote,
+          // A lost submit response may still have started a job. Reuse
+          // its idempotency key until we know the gateway job was lost.
+          Err(_) if job.error_code.is_none() && interrupted_transfers < 3 => {
+            interrupted_transfers += 1;
+            time::sleep(Duration::from_secs(5 * interrupted_transfers)).await;
+            continue;
+          }
+          Err(e) => return Err(e),
+        }
+      };
+      outages = 0;
+      self.accept_identity(job, &remote).await?;
+      if job.status != State::Running {
+        job.status = State::Running;
+        self.save(job, None).await?;
+      }
+      let mut lost = false;
+      for number in job.completed_pages + 1..=remote.completed_pages {
+        let request = self.http.get(format!("{base}/{}/pages/{number}", remote.job_id));
+        let bytes = match fetch(request, job).await {
+          Ok(Some(bytes)) => bytes,
+          Ok(None) => {
+            lost = true;
+            break;
+          }
+          Err(_) if interrupted_transfers < 3 => {
+            interrupted_transfers += 1;
+            time::sleep(Duration::from_secs(2)).await;
+            continue 'poll;
+          }
+          Err(e) => return Err(e),
+        };
+        job.warnings.extend(validate_page(&bytes, job, number)?);
+        job.completed_pages = number;
+        self.save(job, Some(&bytes)).await?;
+      }
+      if lost || remote.error_code.as_deref() == Some("source_lost") {
+        self.restart(job, base).await?;
+        continue;
+      }
+      match remote.status.as_str() {
+        "queued" | "running" => time::sleep(Duration::from_secs(2)).await,
+        "succeeded" if job.completed_pages == job.page_count => {
+          let digest = sha256(&self.read_source(job).await?);
+          if Some(&digest) != job.source_sha256.as_ref() {
+            let _guard = self.writes.lock().await;
+            if self.current(job).await? {
+              remove_dir(self.path(&job.source)).await?;
+            }
+            return Err("Source PDF changed before staging.".into());
+          }
+          job.status = State::Staged;
+          return self.save(job, None).await;
+        }
+        _ => {
+          job.error_code = remote.error_code;
+          return Err(remote.error.unwrap_or_else(|| "Incomplete PDF reconstruction.".to_owned()).into());
+        }
+      }
+    }
+  }
+
+  async fn run(&self, mut job: Job) -> InfuResult<()> {
+    let mut base = None;
+    let result: InfuResult<()> = async {
+      // During a combined restart the shared model may still be loading.
+      for attempt in 0..=3 {
+        {
+          let _guard = self.writes.lock().await;
+          if !self.current(&job).await? {
+            return Ok(());
+          }
+        }
+        match self.endpoint().await {
+          Ok(url) => {
+            base = Some(url);
+            break;
+          }
+          Err(e) if attempt == 3 => return Err(e),
+          Err(_) => time::sleep(Duration::from_secs(21)).await,
+        }
+      }
+      time::timeout(Duration::from_secs(86400), self.process(&mut job, base.as_deref().unwrap()))
+        .await
+        .map_err(|_| "PDF reconstruction exceeded its 24-hour deadline.")?
+    }
+    .await;
+    if let (Some(url), Some(id)) = (base, &job.gateway_job_id) {
+      self.release(&url, id).await;
+    }
+    if let Err(e) = result {
+      let _guard = self.writes.lock().await;
+      if self.current(&job).await? {
+        // Reload the last committed prefix if the failure was a checkpoint write.
+        let mut saved = self.load(&job.source).await?.ok_or("PDF reconstruction request missing.")?;
+        saved.status = State::Failed;
+        saved.last_error = Some(e.to_string());
+        saved.error_code = job.error_code;
+        self.write(&mut saved).await?;
+      }
+    }
+    Ok(())
+  }
+}
+
+impl Runner {
+  async fn scan(&self, resume: bool) -> InfuResult<()> {
+    let owners = self.db.lock().await.user.all_user_ids();
+    let now = unix_now_secs_i64()?;
+    for owner in owners {
+      let mut entries = match fs::read_dir(self.directory(&owner)).await {
+        Ok(entries) => entries,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
+        Err(e) => return Err(e.into()),
+      };
+      while let Some(entry) = entries.next_entry().await? {
+        let id = entry.file_name().to_string_lossy().to_string();
+        if !is_uid(&id) || !entry.file_type().await?.is_dir() {
+          continue;
+        }
+        let _guard = self.writes.lock().await;
+        let Ok(source) = self.source(&owner, &id).await else {
+          remove_dir(entry.path()).await?;
+          continue;
+        };
+        let saved = match self.load(&source).await {
+          Ok(value) => value,
+          Err(e) => {
+            log::warn!("Could not load PDF reconstruction for {id}: {e}");
+            continue;
+          }
+        };
+        match saved {
+          Some(job) if job.source == source => {
+            if job.active() && resume {
+              self.queue.send(job).map_err(|_| "PDF reconstruction runner stopped.")?;
+            } else if matches!(job.status, State::Cancelled | State::Failed) && now - job.updated > RETAIN_FAILED_SECS {
+              remove_dir(entry.path()).await?;
+            }
+          }
+          _ => remove_dir(entry.path()).await?,
+        }
+      }
+    }
+    Ok(())
+  }
+}
+
+pub(crate) async fn init(config: &Config, db: Arc<Mutex<Db>>, store: Arc<ObjectStore>) -> InfuResult<()> {
+  let root = expand_tilde(db.lock().await.item.data_dir()).ok_or("Invalid PDF reconstruction directory.")?;
+  let (queue, mut requests) = mpsc::unbounded_channel();
+  let runner = Arc::new(Runner {
+    root,
+    db,
+    store,
+    queue,
+    writes: Mutex::new(()),
+    gpu: gpu_tools_url_from_config(config)?,
+    http: Client::builder()
+      .timeout(Duration::from_secs(30))
+      .redirect(reqwest::redirect::Policy::none())
+      .build()
+      .map_err(|e| e.to_string())?,
+  });
+  RUNNER.set(runner.clone()).map_err(|_| "PDF reconstruction runner already initialized.")?;
+  if let Err(e) = runner.scan(true).await {
+    log::warn!("Could not restore PDF reconstruction requests: {e}");
+  }
+  let cleanup = runner.clone();
+  tokio::spawn(async move {
+    loop {
+      time::sleep(Duration::from_secs(3600)).await;
+      if let Err(e) = cleanup.scan(false).await {
+        log::warn!("Could not clean up PDF reconstruction requests: {e}");
+      }
+    }
+  });
+  tokio::spawn(async move {
+    while let Some(job) = requests.recv().await {
+      if let Err(e) = runner.run(job).await {
+        log::error!("Could not update PDF reconstruction state: {e}");
+      }
+    }
+  });
+  Ok(())
+}

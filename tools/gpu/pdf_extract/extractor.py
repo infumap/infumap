@@ -117,6 +117,10 @@ class PdfExtractor:
             raise ExtractionTimeoutError("PDF reconstruction deadline expired.") from exc
         except (OSError, subprocess.CalledProcessError, ValueError) as exc:
             raise BackendUnavailableError(f"PDF reconstruction worker failed: {exc}") from exc
+        return self.page_result(result, page_number)
+
+    @staticmethod
+    def page_result(result: dict[str, Any], page_number: int) -> tuple[str, dict[str, Any]]:
         if "error_code" in result:
             raise DocumentRejectedError(result["error_code"], result["message"])
         if "backend_error" in result:

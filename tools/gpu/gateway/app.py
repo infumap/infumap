@@ -32,6 +32,7 @@ import httpx
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.responses import JSONResponse, Response, StreamingResponse
 from starlette.requests import ClientDisconnect
+from reconstruction import ReconstructionJobs, router as reconstruction_router
 
 HOP_BY_HOP_HEADERS = {
     "connection",
@@ -517,6 +518,9 @@ async def lifespan(app: FastAPI):
     app.state.http_client = client
     app.state.long_http_client = long_client
     app.state.gpu_lock = GlobalGpuLock()
+    app.state.reconstruction = ReconstructionJobs(
+        client, app.state.gpu_lock, SERVICES["pdf_extract"].upstream_base_url, global_gpu_lock_wait_timeout_secs(),
+    )
     app.state.native_pdf_tasks = set()
     app.state.native_pdf_slots = asyncio.Semaphore(2)
     app.state.pdf_extract_jobs = {}
@@ -525,6 +529,7 @@ async def lifespan(app: FastAPI):
     try:
         yield
     finally:
+        await app.state.reconstruction.close()
         native_tasks = list(app.state.native_pdf_tasks)
         for task in native_tasks:
             task.cancel()
@@ -826,12 +831,18 @@ async def root(request: Request) -> dict[str, Any]:
     }
 
 
+app.include_router(reconstruction_router)
+
+
 @app.get("/gpu-tools")
-async def gpu_tools() -> dict[str, Any]:
+async def gpu_tools(request: Request) -> dict[str, Any]:
+    endpoints = gpu_tools_endpoints()
+    if capability := await request.app.state.reconstruction.capability():
+        endpoints.append(capability)
     return {
         "schema_version": 1,
         "service": "infumap-gpu-gateway",
-        "endpoints": gpu_tools_endpoints(),
+        "endpoints": endpoints,
     }
 
 
