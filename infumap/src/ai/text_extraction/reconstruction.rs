@@ -262,10 +262,96 @@ async fn remove_dir(path: PathBuf) -> InfuResult<()> {
   }
 }
 
+/// The file route has already checked read permission. Readers can inspect
+/// both extracts, but only the owner may see request details or run jobs.
+pub(crate) async fn extraction_info(
+  data_dir: &str,
+  owner: &str,
+  id: &str,
+  is_owner: bool,
+  in_trash: bool,
+  size: Option<i64>,
+) -> Value {
+  let runner = RUNNER.get();
+  let mut job = None;
+  let mut checking_gpu = false;
+  let capability = if !is_owner {
+    Err("Only the PDF owner can run high-quality extraction.")
+  } else if in_trash {
+    Err("Restore this PDF from trash before running extraction.")
+  } else if size.is_some_and(|n| n < 0 || n > PDF_LIMIT as i64) {
+    Err("High-quality extraction supports PDFs up to 128 MiB.")
+  } else if let Some(runner) = runner {
+    // A sleeping GPU host can take ten seconds to time out. Let discovery
+    // finish populating its shared cache while readers open saved text.
+    let check = tokio::spawn(crate::ai::gpu_tools::pdf_reconstruction_model(runner.gpu.as_deref()));
+    let capability = match time::timeout(Duration::from_millis(350), check).await {
+      Ok(Ok(result)) => result,
+      Ok(Err(_)) => Err("Could not check GPU tools. Check the Infumap server."),
+      Err(_) => {
+        checking_gpu = true;
+        Err("Checking GPU tools…")
+      }
+    };
+    let _guard = runner.writes.lock().await;
+    match runner.source(owner, id).await {
+      Ok(source) => match runner.load(&source).await {
+        Ok(saved) => {
+          job = saved.filter(|j| j.source == source).map(|j| {
+            json!({
+              "requestId": j.request_id, "status": j.status, "model": j.model,
+              "pageCount": j.page_count, "completedPages": j.completed_pages,
+              "warnings": j.warnings, "lastError": j.last_error, "errorCode": j.error_code,
+            })
+          });
+          capability
+        }
+        Err(_) => Err("Cannot read the saved request. Check the reconstruction files on the server."),
+      },
+      Err(_) => Err("The PDF is no longer available for extraction. Refresh the item."),
+    }
+  } else {
+    Err("PDF reconstruction is unavailable. Check the Infumap server.")
+  };
+  let (published, damage) = match published::active(data_dir, owner, id).await {
+    Ok(pdf) => (
+      pdf.map(|p| {
+        json!({
+          "model": p.manifest.model, "quantization": p.manifest.quantization,
+          "pageCount": p.manifest.page_count, "publishedAt": p.manifest.published_at,
+          "warnings": p.manifest.warnings,
+        })
+      }),
+      None,
+    ),
+    Err(_) => (
+      None,
+      Some(
+        "High-quality text is missing, damaged or edited. Preserve edits and restore the matching Markdown and manifest on the server.",
+      ),
+    ),
+  };
+  let standard = super::read_pdf_text(data_dir, owner, id, super::PdfVersion::Standard).await;
+  let fragments = crate::ai::fragment::read_item_fragment_metadata(data_dir, owner, id).await;
+  json!({
+    "standardAvailable": matches!(standard, Ok(Some(ref text)) if !text.trim().is_empty()),
+    "fragmentsAvailable": matches!(fragments, Ok(Some(_))),
+    "published": published, "publicationError": damage, "job": job,
+    "model": capability.as_ref().ok().and_then(|s| s.as_deref()),
+    "unavailable": capability.err(),
+    "checkingGpu": checking_gpu,
+    "updatingSearch": crate::ai::fragment_indexing::pdf_search_pending(owner, id),
+  })
+}
+
 pub(crate) async fn command(action: &str, data: &str, owner: Option<&str>) -> InfuResult<Option<String>> {
   #[derive(Deserialize)]
+  #[serde(rename_all = "camelCase")]
   struct Target {
     id: String,
+    expected_request_id: Option<String>,
+    #[serde(default)]
+    only_if_missing: bool,
   }
   let owner = owner.ok_or("Session is required for PDF reconstruction.")?;
   let runner = RUNNER.get().ok_or("PDF reconstruction runner is unavailable.")?;
@@ -293,6 +379,13 @@ pub(crate) async fn command(action: &str, data: &str, owner: Option<&str>) -> In
       })
       .to_string(),
     ));
+  }
+  // A stale popup must not cancel a newer request, or start another run
+  // just because the one it saw on screen has since completed.
+  if let Some(expected) = target.expected_request_id
+    && saved.as_ref().map(|j| j.request_id.as_str()).unwrap_or_default() != expected
+  {
+    return Err("The PDF reconstruction request has changed. Refresh its status.".into());
   }
   if action == "cancel-pdf-reconstruction" {
     if let Some(job) = &mut saved {
@@ -324,7 +417,9 @@ pub(crate) async fn command(action: &str, data: &str, owner: Option<&str>) -> In
   }
   // Refuse to spend GPU time on a rerun which cannot safely replace the
   // current generation. Publication repeats this check after inference.
-  published::active(&runner.root.to_string_lossy(), owner, &target.id).await?;
+  if published::active(&runner.root.to_string_lossy(), owner, &target.id).await?.is_some() && target.only_if_missing {
+    return Ok(Some(serde_json::to_string(&saved)?));
+  }
   let mut job = if action == "retry-pdf-reconstruction" {
     let mut job = saved
       .filter(|j| matches!(j.status, State::Failed | State::Cancelled))

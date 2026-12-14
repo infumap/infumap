@@ -36,6 +36,25 @@ struct GpuToolsDocument {
 struct GpuToolEndpoint {
   id: String,
   path: String,
+  #[serde(default)]
+  model: serde_json::Value,
+}
+
+/// Use the same discovery cache as the runner. A popup must not load a
+/// model or send inference requests just to show which model would run.
+pub(crate) async fn pdf_reconstruction_model(gpu: Option<&str>) -> Result<Option<String>, &'static str> {
+  let gpu = gpu.ok_or("Configure gpu_tools_url on the PDF's server to enable high-quality extraction.")?;
+  let base = normalized_gpu_tools_base_url(gpu).map_err(|_| "Check gpu_tools_url on the PDF's server.")?;
+  let doc = cached_gpu_tools_discovery(&base)
+    .await
+    .map_err(|_| "Cannot reach GPU tools. Check the service and gpu_tools_url. Discovery refreshes within a minute.")?;
+  let endpoint = doc
+    .endpoints
+    .iter()
+    .find(|e| e.id == GPU_TOOL_PDF_RECONSTRUCT_JOBS)
+    .ok_or("GPU tools does not offer PDF reconstruction. Check the PDF service and shared vision model.")?;
+  endpoint_url(&base, &endpoint.path).map_err(|_| "Check the PDF reconstruction endpoint on the GPU tools server.")?;
+  Ok(endpoint.model.as_str().map(str::to_owned))
 }
 
 impl GpuToolsDocument {

@@ -95,39 +95,47 @@ export async function openRemoteFileInNewTab(host: string, itemId: string): Prom
   }
 }
 
+async function fetchGeneratedItem(host: string | null, itemId: string, suffix: string, signal?: AbortSignal): Promise<Response> {
+  const headers: Record<string, string> = {};
+  if (host != null) { appendRemoteSessionHeader(host, headers); }
+  const response = await fetch(generatedItemUrl(host ?? window.location.origin, itemId, suffix), {
+    headers, signal, cache: "no-store",
+  });
+  if (host != null) { applyRotatedRemoteSessionHeader(host, response); }
+  if (response.status !== 200) {
+    throw new Error(`Generated item fetch request failed for '${suffix}': ${response.status}`);
+  }
+  return response;
+}
+
+export async function fetchPdfExtractionInfo(host: string | null, itemId: string, signal: AbortSignal) {
+  const response = await fetchGeneratedItem(host, itemId, "pdf-extraction", signal);
+  return response.json();
+}
+
 async function openRemoteGeneratedItemInNewTab(host: string, itemId: string, suffix: string): Promise<void> {
-  const popup = window.open("", "_blank", "noopener");
+  // Reserve a single tab during the click. Passing noopener to window.open
+  // returns null even on success, leaving a second open after fetch blocked.
+  const popup = window.open("about:blank", "_blank");
+  if (!popup) { throw new Error("Allow Infumap to open the text in a new tab."); }
+  popup.opener = null;
   try {
-    const headers: Record<string, string> = {};
-    appendRemoteSessionHeader(host, headers);
-    const response = await fetch(generatedItemUrl(host, itemId, suffix), {
-      method: "GET",
-      headers,
-    });
-    applyRotatedRemoteSessionHeader(host, response);
-
-    if (!response.ok || response.status !== 200) {
-      throw new Error(`Generated item fetch request failed for '${suffix}': ${response.status}`);
-    }
-
-    const blob = await response.blob();
+    const response = await fetchGeneratedItem(host, itemId, suffix);
+    // Never execute remote markup as a blob on the local origin.
+    const blob = new Blob([await response.blob()], { type: "text/plain;charset=utf-8" });
     const objectUrl = URL.createObjectURL(blob);
     cleanupObjectUrl(objectUrl);
-    if (popup) {
-      popup.location.href = objectUrl;
-    } else {
-      window.open(objectUrl, "_blank", "noopener");
-    }
+    popup.location.replace(objectUrl);
   } catch (e) {
-    if (popup) {
-      popup.close();
-    }
+    popup.close();
     throw e;
   }
 }
 
-export async function openRemoteItemTextInNewTab(host: string, itemId: string): Promise<void> {
-  return openRemoteGeneratedItemInNewTab(host, itemId, "text");
+export type PdfTextVersion = "standard" | "high-quality";
+
+export async function openRemoteItemTextInNewTab(host: string, itemId: string, version?: PdfTextVersion): Promise<void> {
+  return openRemoteGeneratedItemInNewTab(host, itemId, version ? `text?version=${version}` : "text");
 }
 
 export async function openRemoteItemFragmentsInNewTab(host: string, itemId: string): Promise<void> {

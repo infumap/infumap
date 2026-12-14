@@ -280,6 +280,41 @@ pub async fn serve_files_route(
     // which changes as it runs and is served uncached. Its id never names a stored object (keeping it makes a new
     // item), so no cached object response can be confused with it.
     super::command::serve_live_chat_json_file(db, &session_user_id_maybe, &name.to_owned()).await
+  } else if let Some(uid) = name.strip_suffix("/pdf-extraction") {
+    if !is_uid(uid) {
+      return not_found_response();
+    }
+    let (data_dir, owner, in_trash, size) = {
+      let db = db.lock().await;
+      let Ok(item) = db.item.get(&uid.to_owned()) else { return not_found_response() };
+      if authorize_item(&db, item, &session_user_id_maybe, 0).is_err() {
+        return forbidden_response();
+      }
+      if item.mime_type.as_deref() != Some("application/pdf") {
+        return not_found_response();
+      }
+      (
+        db.item.data_dir().to_owned(),
+        item.owner_id.clone(),
+        crate::ai::search_eligibility::is_in_trash(&db, item),
+        item.file_size_bytes,
+      )
+    };
+    let info = crate::ai::text_extraction::reconstruction::extraction_info(
+      &data_dir,
+      &owner,
+      uid,
+      session_user_id_maybe.as_ref() == Some(&owner),
+      in_trash,
+      size,
+    )
+    .await;
+    Response::builder()
+      .header(hyper::header::CONTENT_TYPE, "application/json")
+      .header(hyper::header::CACHE_CONTROL, "private, no-store")
+      .header("X-Content-Type-Options", "nosniff")
+      .body(full_body(info.to_string()))
+      .unwrap()
   } else if let Some(uid) = name.strip_suffix("/text") {
     if !is_uid(uid) {
       return not_found_response();

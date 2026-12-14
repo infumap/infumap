@@ -22,7 +22,7 @@ import {
   PAGE_SHAPE_POPUP_HEIGHT_PX, PAGE_TABLE_LAYOUT_POPUP_HEIGHT_PX, PAGE_DOCUMENT_LAYOUT_POPUP_HEIGHT_PX,
 } from "./toolbarPopupStyle";
 import { deferredComponent } from "../deferred";
-import { Component, For, Match, Show, Switch, createEffect, createMemo, createResource, createSignal, on, onCleanup, onMount } from "solid-js";
+import { Component, For, Match, Show, Switch, createEffect, createMemo, createResource, createSignal, on, onMount } from "solid-js";
 import { StoreContextModel, useStore } from "../../store/StoreProvider";
 import { ArrangeAlgorithm, asPageItem, isPage, PageItem } from "../../items/page-item";
 import { asRatingItem } from "../../items/rating-item";
@@ -75,6 +75,7 @@ import { itemHasMarkdownExport, openItemMarkdown } from "../../items/markdown-ex
 import { downloadPageExport, itemHasPageExport } from "../../items/page-export";
 import { VisualElementPath } from "../../layout/visual-element";
 import { PAGE_JUSTIFIED_LAYOUT_POPUP_HEIGHT_PX, Toolbar_PageJustifiedLayoutPopup } from "./Toolbar_PageJustifiedLayoutPopup";
+import { PdfExtractionInfo, pdfInfoTargets } from "./PdfExtractionInfo";
 import { TOOLBAR_DIALOG_CLASS, toolbarDialogHeightPx } from "./toolbarDialog";
 import { TABLE_COLUMNS_POPUP_HEIGHT_PX, TABLE_COLUMNS_POPUP_WIDTH_PX, Toolbar_TableColumnsPopup } from "./Toolbar_TableColumnsPopup";
 import { NOTE_INDENT_POPUP_HEIGHT_PX, NOTE_INDENT_POPUP_WIDTH_PX, Toolbar_NoteIndentPopup } from "./Toolbar_NoteIndentPopup";
@@ -175,19 +176,25 @@ function infoPopupShowsDebugLinks(item: Item): boolean {
 }
 
 /** The rows of the info popup, in order. The popup's height is derived from these. */
-function infoPopupRows(store: StoreContextModel): Array<InfoPopupRow> {
+function infoPopupRows(store: StoreContextModel, hasPdf: boolean): Array<InfoPopupRow> {
   const item = infoPopupItem(store);
+  if (hasPdf && store.overlay.selectedVeids.get().length) { return []; }
   const rows: Array<InfoPopupRow> = [];
   if (infoPopupBacklinksItemId(store) != null) { rows.push("linkedFrom"); }
   if (isDataItem(item)) { rows.push("size"); }
   if (isPage(item) || isTable(item)) { rows.push("children", "dataItems", "totalSize"); }
-  if (infoPopupShowsDebugLinks(item)) { rows.push("debug"); }
+  if (!hasPdf && infoPopupShowsDebugLinks(item)) { rows.push("debug"); }
   return rows;
 }
 
-function infoPopupHeightPx(store: StoreContextModel): number {
+function infoPopupHeightPx(store: StoreContextModel, hasPdf: boolean): number {
+  const count = infoPopupRows(store, hasPdf).length;
+  if (hasPdf) {
+    const rowsPx = count ? 2 * INFO_ROWS_PADDING_Y_PX + count * INFO_ROW_HEIGHT_PX : 0;
+    return Math.min(rowsPx + toolbarDialogHeightPx(200), store.desktopBoundsPx().h - 16);
+  }
   // An item with no rows shows a single placeholder row.
-  const numRows = Math.max(1, infoPopupRows(store).length);
+  const numRows = Math.max(1, count);
   return 2 * INFO_ROWS_PADDING_Y_PX + numRows * INFO_ROW_HEIGHT_PX + 2 * TOOLBAR_POPUP_BORDER_PX;
 }
 
@@ -243,7 +250,6 @@ function toolbarPopupHeight(store: StoreContextModel, overlayType: ToolbarPopupT
   if (overlayType == ToolbarPopupType.PageCalendarDisplayMode) { return toolbarMenuHeightPx(5); }
   if (overlayType == ToolbarPopupType.ChildSortOrder) { return toolbarMenuHeightPx(sortMenuRows(store)); }
   if (overlayType == ToolbarPopupType.MoreActions) { return toolbarMenuHeightPx(moreActionsRows(store)); }
-  if (overlayType == ToolbarPopupType.Info) { return infoPopupHeightPx(store); }
   if (overlayType == ToolbarPopupType.Backlinks) { return BACKLINKS_POPUP_HEIGHT_PX; }
   if (overlayType == ToolbarPopupType.Id) { return ID_POPUP_HEIGHT_PX; }
   if (overlayType == ToolbarPopupType.WorkItem) { return toolbarDialogHeightPx(WORK_ITEM_POPUP_HEIGHT_PX); }
@@ -264,11 +270,13 @@ export function toolbarPopupBoxBoundsPx(store: StoreContextModel): BoundingBox {
     popupType != ToolbarPopupType.PageCalendarDisplayMode &&
     popupType != ToolbarPopupType.RatingType) {
     const tableLayout = popupType == ToolbarPopupType.TableNumCols || popupType == ToolbarPopupType.PageTableLayout;
+    const pdfInfo = popupType == ToolbarPopupType.Info && pdfInfoTargets(store, infoPopupItem(store)).length > 0;
     const popupWidth = popupType == ToolbarPopupType.MoreActions ? 220
       : tableLayout ? Math.min(TABLE_COLUMNS_POPUP_WIDTH_PX, store.desktopBoundsPx().w - 20)
         : popupType == ToolbarPopupType.NoteIndent ? NOTE_INDENT_POPUP_WIDTH_PX
           : popupType == ToolbarPopupType.NoteUrl ? NOTE_URL_POPUP_WIDTH_PX
         : popupType == ToolbarPopupType.ItemIcon ? 334
+          : pdfInfo ? Math.min(382, store.desktopBoundsPx().w - 20)
           : popupType == ToolbarPopupType.Info || popupType == ToolbarPopupType.Backlinks ? INFO_POPUP_WIDTH_PX
             : popupType == ToolbarPopupType.Id ? ID_POPUP_WIDTH_PX
               : popupType == ToolbarPopupType.WorkItem ? Math.min(WORK_ITEM_POPUP_WIDTH_PX, store.desktopBoundsPx().w - 20) : 330;
@@ -279,7 +287,7 @@ export function toolbarPopupBoxBoundsPx(store: StoreContextModel): BoundingBox {
       x,
       y: popupInfo.topLeftPx.y,
       w: popupWidth,
-      h: toolbarPopupHeight(store, popupType)
+      h: popupType == ToolbarPopupType.Info ? infoPopupHeightPx(store, pdfInfo) : toolbarPopupHeight(store, popupType)
     }
   } else if (popupType == ToolbarPopupType.PageColor) {
     return {
@@ -658,38 +666,15 @@ export const Toolbar_Popup: Component = () => {
 
   const qrInfoItem = () => infoPopupItem(store);
 
-  // Search can lag publication by a full index batch. This lightweight read
-  // also works when GPU tools are offline.
-  const [updatingSearch, setUpdatingSearch] = createSignal(false);
-  const localPdfId = createMemo(() => {
-    if (overlayType() != ToolbarPopupType.Info) { return null; }
-    const item = qrInfoItem();
-    return isFile(item) && asFileItem(item).mimeType == "application/pdf" && item.origin == null ? item.id : null;
-  });
-  createEffect(on(localPdfId, id => {
-    setUpdatingSearch(false);
-    if (id == null) { return; }
-    const controller = new AbortController();
-    let timer: number | undefined;
-    const refresh = async () => {
-      try {
-        const response = await fetch(`/files/${id}/search-status`, { signal: controller.signal, cache: "no-store" });
-        if (!response.ok || controller.signal.aborted) { return; }
-        setUpdatingSearch(response.headers.get("X-Infumap-Updating-Search") == "1");
-      } catch {
-        // Leave the last known status visible through a connection failure.
-      }
-      if (!controller.signal.aborted) { timer = window.setTimeout(refresh, 5000); }
-    };
-    void refresh();
-    onCleanup(() => {
-      controller.abort();
-      window.clearTimeout(timer);
-    });
-  }));
+  const pdfTargets = createMemo(
+    () => overlayType() === ToolbarPopupType.Info ? pdfInfoTargets(store, qrInfoItem()) : [],
+    [],
+    { equals: (a, b) => a.length === b.length && a.every((item, i) => item === b[i]) },
+  );
 
+  const infoRows = createMemo(() => overlayType() === ToolbarPopupType.Info ? infoPopupRows(store, !!pdfTargets().length) : []);
   const backlinksItemId = createMemo(() =>
-    overlayType() == ToolbarPopupType.Info || overlayType() == ToolbarPopupType.Backlinks ? infoPopupBacklinksItemId(store) : null);
+    infoRows().includes("linkedFrom") || overlayType() == ToolbarPopupType.Backlinks ? infoPopupBacklinksItemId(store) : null);
   // Null while loading.
   const [backlinks, setBacklinks] = createSignal<Array<Backlink> | null>(null);
   const [backlinksFailed, setBacklinksFailed] = createSignal(false);
@@ -834,10 +819,7 @@ export const Toolbar_Popup: Component = () => {
             {backlinksFailed() ? "unavailable" : backlinks()?.length ?? "…"}
           </span>
         );
-      case "size": return <>
-        {formatBytes(asDataItem(qrInfoItem()).fileSizeBytes || 0)}
-        <Show when={updatingSearch()}><span class="ml-2 text-neutral-500">Updating search</span></Show>
-      </>;
+      case "size": return formatBytes(asDataItem(qrInfoItem()).fileSizeBytes || 0);
       case "children": return childrenStats()?.totalChildren;
       case "dataItems": return childrenStats()?.imageFileChildren;
       case "totalSize": return formatBytes(childrenStats()?.totalBytes ?? 0);
@@ -1201,19 +1183,25 @@ export const Toolbar_Popup: Component = () => {
           </div>
         </Match>
         <Match when={overlayType() == ToolbarPopupType.Info}>
-          <div class={TOOLBAR_POPUP_CLASS}
+          <div class={TOOLBAR_POPUP_CLASS} classList={{ "overflow-y-auto overscroll-contain": !!pdfTargets().length }}
+            onWheel={e => { if (pdfTargets().length) { e.stopPropagation(); } }}
             style={`left: ${boxBoundsPx().x}px; top: ${boxBoundsPx().y}px; width: ${boxBoundsPx().w}px; height: ${boxBoundsPx().h}px; z-index: ${Z_INDEX_GLOBAL_TOOLBAR_OVERLAY}; cursor: default;`}
             onMouseDown={handleMouseDown}
             onMouseMove={handleMouseMove}>
-            <div class="grid grid-cols-[auto_minmax(0,1fr)] gap-x-[10px] px-[14px] font-mono text-[11px]"
-              style={`grid-auto-rows: ${INFO_ROW_HEIGHT_PX}px; padding-top: ${INFO_ROWS_PADDING_Y_PX}px; padding-bottom: ${INFO_ROWS_PADDING_Y_PX}px;`}>
-              <For each={infoPopupRows(store)} fallback={<div class="col-span-2 flex items-center text-neutral-400">no info for this item</div>}>{row =>
-                <>
-                  <div class="flex items-center text-neutral-400 whitespace-nowrap">{infoRowLabel(row)}</div>
-                  <div class={`flex items-center min-w-0 whitespace-nowrap ${infoRowIsZero(row) ? "text-neutral-300" : "text-neutral-700"}`}>{renderInfoRowValue(row)}</div>
-                </>
-              }</For>
-            </div>
+            <Show when={!pdfTargets().length || infoRows().length}>
+              <div class="grid grid-cols-[auto_minmax(0,1fr)] gap-x-[10px] px-[14px] font-mono text-[11px]"
+                style={`grid-auto-rows: ${INFO_ROW_HEIGHT_PX}px; padding-top: ${INFO_ROWS_PADDING_Y_PX}px; padding-bottom: ${INFO_ROWS_PADDING_Y_PX}px;`}>
+                <For each={infoRows()} fallback={<div class="col-span-2 flex items-center text-neutral-400">no info for this item</div>}>{row =>
+                  <>
+                    <div class="flex items-center text-neutral-400 whitespace-nowrap">{infoRowLabel(row)}</div>
+                    <div class={`flex items-center min-w-0 whitespace-nowrap ${infoRowIsZero(row) ? "text-neutral-300" : "text-neutral-700"}`}>{renderInfoRowValue(row)}</div>
+                  </>
+                }</For>
+              </div>
+            </Show>
+            <Show when={pdfTargets().length}>
+              <PdfExtractionInfo targets={pdfTargets()} selectionCount={store.overlay.selectedVeids.get().length} />
+            </Show>
           </div>
         </Match>
         <Match when={overlayType() == ToolbarPopupType.Backlinks}>

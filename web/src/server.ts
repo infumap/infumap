@@ -720,6 +720,12 @@ const COMMAND_LINK_TARGET_TRASH = "link-target-trash";
 const COMMAND_CHAT = "chat";
 const COMMAND_EMPTY_TRASH = "empty-trash";
 const COMMAND_SYNC_CONTAINERS = "sync-containers";
+const PDF_RECONSTRUCTION_COMMANDS = {
+  start: "start-pdf-reconstruction",
+  retry: "retry-pdf-reconstruction",
+  cancel: "cancel-pdf-reconstruction",
+};
+const PDF_RECONSTRUCTION_WRITES = new Set(Object.values(PDF_RECONSTRUCTION_COMMANDS));
 
 const PARALLEL_READ_COMMANDS = new Set<string>([
   COMMAND_GET_ITEMS,
@@ -805,6 +811,13 @@ function getCommandDescription(command: string, payload: any): { description: st
     case COMMAND_SYNC_CONTAINERS:
       description = "Syncing containers";
       break;
+    case PDF_RECONSTRUCTION_COMMANDS.start:
+    case PDF_RECONSTRUCTION_COMMANDS.retry:
+      description = "Queueing high-quality PDF extraction";
+      break;
+    case PDF_RECONSTRUCTION_COMMANDS.cancel:
+      description = "Cancelling high-quality PDF extraction";
+      break;
     default:
       description = command;
   }
@@ -836,6 +849,7 @@ function commandKind(command: string, payload: any): NetworkRequestKind {
   // Writes, but not item mutations: the server makes and deletes the links, and no local item state needs repairing
   // if one fails.
   if (command == COMMAND_COLLECTION_ADD || command == COMMAND_COLLECTION_REMOVE) { return "write"; }
+  if (PDF_RECONSTRUCTION_WRITES.has(command)) { return "write"; }
   if (command == COMMAND_QUERY_PROFILES && payload.operation != "list") { return "write"; }
   return "read";
 }
@@ -2026,6 +2040,13 @@ export const remote = {
 
 
 export const serverOrRemote = {
+  pdfReconstruction: async (
+    item: Item, action: keyof typeof PDF_RECONSTRUCTION_COMMANDS, expectedRequestId: string, onlyIfMissing: boolean,
+  ): Promise<void> => {
+    const send = item.origin == null ? constructCommandPromise : constructCommandPromise_remote;
+    await send(item.origin, PDF_RECONSTRUCTION_COMMANDS[action], { id: item.id, expectedRequestId, onlyIfMissing }, null);
+  },
+
   updateItem: async (item: Item) => {
     if (item.origin == null) {
       await server.updateItem(item);
@@ -2618,7 +2639,10 @@ const COMMAND_VERSION = 2;
 async function sendCommand(host: string | null, command: string, payload: object, base64Data: string | null): Promise<any> {
   const d: any = { command, version: COMMAND_VERSION, jsonData: JSON.stringify(payload) };
   if (base64Data) { d.base64Data = base64Data; }
-  const r = await post(host, '/command', d);
+  // These requests just enqueue or cancel work. A stalled remote server must
+  // release the command queue so the rest of a PDF selection can proceed.
+  const signal = PDF_RECONSTRUCTION_WRITES.has(command) ? AbortSignal.timeout(30000) : undefined;
+  const r = await post(host, '/command', d, signal);
   if (r == null || typeof r !== "object") {
     throw new Error(`'${command}' command returned an empty or invalid response.`);
   }
@@ -2965,7 +2989,7 @@ async function submitChatToolApprovalCommand(
   }
 }
 
-export async function post(host: string | null, path: string, json: any) {
+export async function post(host: string | null, path: string, json: any, signal?: AbortSignal) {
   const body = JSON.stringify(json);
   const url = host == null
     ? path
@@ -2983,6 +3007,7 @@ export async function post(host: string | null, path: string, json: any) {
   const fetchResult = await fetch(url, {
     method: 'POST',
     headers,
+    signal,
     body
   });
 
