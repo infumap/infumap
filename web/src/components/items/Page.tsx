@@ -296,6 +296,15 @@ export const Page_Desktop: Component<VisualElementProps> = (props: VisualElement
         return null;
       }
 
+      // The insertion index skips earlier outlines. Adjacent outlines share an insertion point, so center
+      // the line across their full span, independent of the spacing above and below them.
+      const outlines = props.visualElement.moveSourceOutlines.filter((outline, i) => outline.slotIndex === moveOverIndex + i);
+      if (outlines.length > 0) {
+        const first = outlines[0].boundsPx;
+        const last = outlines[outlines.length - 1].boundsPx;
+        return { x: 0, y: (first.y + last.y + last.h) / 2, w: pageFns.childAreaBoundsPx().w, h: 1 };
+      }
+
       const childVes = pageFns.nonMovingChildren().map(childVe => childVe.get());
       if (childVes.length === 0) {
         return {

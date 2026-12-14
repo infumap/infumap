@@ -77,11 +77,11 @@ let lastSelectionSignature = "";
 let pendingSelectionArrangeTimeout: ReturnType<typeof setTimeout> | null = null;
 const SELECTION_ARRANGE_THROTTLE_MS = 33;
 let selectionStartScrollPx: Vector = { x: 0, y: 0 };
-let selectionAutoScrollFrame: number | null = null;
-let selectionAutoScrollLastTimeMs: number | null = null;
-let selectionAutoScrollRemainderPx: Vector = { x: 0, y: 0 };
-const SELECTION_AUTO_SCROLL_EDGE_PX = 40;
-const SELECTION_AUTO_SCROLL_MAX_PX_PER_S = 1200;
+let dragAutoScrollFrame: number | null = null;
+let dragAutoScrollLastTimeMs: number | null = null;
+let dragAutoScrollRemainderPx: Vector = { x: 0, y: 0 };
+const DRAG_AUTO_SCROLL_EDGE_PX = 40;
+const DRAG_AUTO_SCROLL_MAX_PX_PER_S = 1200;
 const COPY_MOVE_CURSOR_CLASS = "infumap-copy-move-cursor";
 
 /**
@@ -308,6 +308,7 @@ export function mouseMoveHandler(store: StoreContextModel) {
       return;
     case MouseAction.Moving:
       mouseAction_moving(deltaPx, currentMouseDesktopPx, store);
+      dragAutoScroll_maybeStart(store);
       return;
     case MouseAction.ResizingDock:
       mouseAction_resizingDock(deltaPx, store);
@@ -880,7 +881,7 @@ function selectionStartPx(store: StoreContextModel, selectionRootVe: VisualEleme
 
 function selectionRectFromStartAndCurrent(store: StoreContextModel, selectionRootVe: VisualElement, viewportPx: BoundingBox): BoundingBox {
   const start = selectionStartPx(store, selectionRootVe);
-  // The end is held inside the viewport. Dragging past an edge scrolls the page instead (selectionAutoScrollTick), and
+  // The end is held inside the viewport. Dragging past an edge scrolls the page instead (dragAutoScrollTick), and
   // the marquee must not take in content that has not been scrolled into view.
   const cursor = CursorEventState.getLatestDesktopPx(store);
   const current = {
@@ -994,65 +995,80 @@ export function marqueeSelection(store: StoreContextModel): Array<{ itemId: stri
 }
 
 /**
- * While the cursor is near or past an edge of the page the marquee is in, and has been dragged towards it, scroll the
- * page so the marquee can be extended over items that were out of view. Runs per frame, as the cursor may be still.
+ * Scroll the page under a document item drag or a selection marquee. Run per frame so holding the pointer still
+ * at an edge keeps scrolling.
  */
-function selectionAutoScroll_maybeStart(store: StoreContextModel) {
-  if (selectionAutoScrollFrame != null) { return; }
-  selectionAutoScrollLastTimeMs = null;
-  selectionAutoScrollRemainderPx = { x: 0, y: 0 };
-  selectionAutoScrollFrame = requestAnimationFrame(timeMs => selectionAutoScrollTick(store, timeMs));
+function dragAutoScroll_maybeStart(store: StoreContextModel) {
+  if (dragAutoScrollFrame != null) { return; }
+  dragAutoScrollLastTimeMs = null;
+  dragAutoScrollRemainderPx = { x: 0, y: 0 };
+  dragAutoScrollFrame = requestAnimationFrame(timeMs => dragAutoScrollTick(store, timeMs));
 }
 
-function selectionAutoScrollSpeedPxPerS(cursorPx: number, startPx: number, viewportStartPx: number, viewportSizePx: number): number {
-  const edgePx = Math.min(SELECTION_AUTO_SCROLL_EDGE_PX, viewportSizePx / 4);
+export function stopDragAutoScroll() {
+  if (dragAutoScrollFrame == null) { return; }
+  cancelAnimationFrame(dragAutoScrollFrame);
+  dragAutoScrollFrame = null;
+}
+
+function dragAutoScrollSpeedPxPerS(cursorPx: number, viewportStartPx: number, viewportSizePx: number, selectionStartPx?: number): number {
+  const edgePx = Math.min(DRAG_AUTO_SCROLL_EDGE_PX, viewportSizePx / 4);
   if (edgePx <= 0) { return 0; }
   // Full speed is reached at the edge itself, not past it: the page edge is often the window edge, where the cursor
   // stops.
   const depthFromEndPx = cursorPx - (viewportStartPx + viewportSizePx - edgePx);
-  if (depthFromEndPx > 0 && cursorPx > startPx) {
-    return SELECTION_AUTO_SCROLL_MAX_PX_PER_S * Math.min(1, depthFromEndPx / edgePx);
+  if (depthFromEndPx > 0 && (selectionStartPx == null || cursorPx > selectionStartPx)) {
+    return DRAG_AUTO_SCROLL_MAX_PX_PER_S * Math.min(1, depthFromEndPx / edgePx);
   }
   const depthFromStartPx = viewportStartPx + edgePx - cursorPx;
-  if (depthFromStartPx > 0 && cursorPx < startPx) {
-    return -SELECTION_AUTO_SCROLL_MAX_PX_PER_S * Math.min(1, depthFromStartPx / edgePx);
+  if (depthFromStartPx > 0 && (selectionStartPx == null || cursorPx < selectionStartPx)) {
+    return -DRAG_AUTO_SCROLL_MAX_PX_PER_S * Math.min(1, depthFromStartPx / edgePx);
   }
   return 0;
 }
 
-function selectionAutoScrollTick(store: StoreContextModel, timeMs: number) {
-  selectionAutoScrollFrame = null;
-  if (!MouseActionState.isAction(MouseAction.Selecting)) { return; }
-  const selectionRootVe = MouseActionState.readSelectionRoot();
-  if (!selectionRootVe || !(selectionRootVe.flags & VisualElementFlags.ShowChildren) ||
-    !selectionRootVe.childAreaBoundsPx || selectionRootVe.tableBodyViewportBoundsPx != null) { return; }
-  const scrollVeid = pageScrollVeid(store, selectionRootVe);
+function documentDragScrollPage(store: StoreContextModel): VisualElement | null {
+  if (!MouseActionState.isAction(MouseAction.Moving) || !store.anItemIsMoving.get()) { return null; }
+  // The drop target can itself be a table, composite or closed page in the document.
+  const pageVe = findAncestorVe(MouseActionState.readMoveOverContainer(),
+    ve => isPage(ve.displayItem) && !!(ve.flags & VisualElementFlags.ShowChildren));
+  return pageVe && asPageItem(pageVe.displayItem).arrangeAlgorithm == ArrangeAlgorithm.Document ? pageVe : null;
+}
 
-  const viewportPx = VeFns.veViewportBoundsRelativeToDesktopPx(store, selectionRootVe);
+function dragAutoScrollTick(store: StoreContextModel, timeMs: number) {
+  dragAutoScrollFrame = null;
+  const selecting = MouseActionState.isAction(MouseAction.Selecting);
+  const pageVe = selecting ? MouseActionState.readSelectionRoot() : documentDragScrollPage(store);
+  if (!pageVe || !(pageVe.flags & VisualElementFlags.ShowChildren) ||
+    !pageVe.childAreaBoundsPx || pageVe.tableBodyViewportBoundsPx != null) { return; }
+
+  const viewportPx = VeFns.veViewportBoundsRelativeToDesktopPx(store, pageVe);
   const cursorPx = CursorEventState.getLatestDesktopPx(store);
-  const startPx = selectionStartPx(store, selectionRootVe);
+  // A marquee can extend past the viewport. An item can leave the page for another drop target.
+  if (!selecting && !isInside(cursorPx, viewportPx)) { return; }
+  const startPx = selecting ? selectionStartPx(store, pageVe) : null;
   const speedPxPerS = {
-    x: selectionAutoScrollSpeedPxPerS(cursorPx.x, startPx.x, viewportPx.x, viewportPx.w),
-    y: selectionAutoScrollSpeedPxPerS(cursorPx.y, startPx.y, viewportPx.y, viewportPx.h),
+    x: startPx == null ? 0 : dragAutoScrollSpeedPxPerS(cursorPx.x, viewportPx.x, viewportPx.w, startPx.x),
+    y: dragAutoScrollSpeedPxPerS(cursorPx.y, viewportPx.y, viewportPx.h, startPx?.y),
   };
   if (speedPxPerS.x == 0 && speedPxPerS.y == 0) { return; }
 
-  const dtS = selectionAutoScrollLastTimeMs == null ? 1 / 60 : Math.min(0.1, (timeMs - selectionAutoScrollLastTimeMs) / 1000);
-  selectionAutoScrollLastTimeMs = timeMs;
+  const dtS = dragAutoScrollLastTimeMs == null ? 1 / 60 : Math.min(0.1, (timeMs - dragAutoScrollLastTimeMs) / 1000);
+  dragAutoScrollLastTimeMs = timeMs;
 
   // As in pageAncestorScrollOffsetPx, scroll props are relative to the viewport.
-  const pageViewportPx = selectionRootVe.viewportBoundsPx ?? selectionRootVe.boundsPx;
+  const pageViewportPx = pageVe.viewportBoundsPx ?? pageVe.boundsPx;
   const scrollRangePx = {
-    x: Math.max(0, selectionRootVe.childAreaBoundsPx.w - pageViewportPx.w),
-    y: Math.max(0, selectionRootVe.childAreaBoundsPx.h - pageViewportPx.h),
+    x: Math.max(0, pageVe.childAreaBoundsPx.w - pageViewportPx.w),
+    y: Math.max(0, pageVe.childAreaBoundsPx.h - pageViewportPx.h),
   };
-  const scrollPx = VeFns.pageScrollOffsetPx(store, selectionRootVe);
+  const scrollPx = VeFns.pageScrollOffsetPx(store, pageVe);
   // Whole px only, carrying the remainder: the page's DOM scroll handler writes the scroll position back rounded, which
   // would swallow sub-pixel steps at low speeds.
   const stepPx = (axis: "x" | "y") => {
-    const wantPx = speedPxPerS[axis] * dtS + selectionAutoScrollRemainderPx[axis];
+    const wantPx = speedPxPerS[axis] * dtS + dragAutoScrollRemainderPx[axis];
     const wholePx = Math.trunc(wantPx);
-    selectionAutoScrollRemainderPx[axis] = wantPx - wholePx;
+    dragAutoScrollRemainderPx[axis] = wantPx - wholePx;
     return Math.min(Math.max(scrollPx[axis] + wholePx, 0), scrollRangePx[axis]);
   };
   const nextScrollPx = { x: stepPx("x"), y: stepPx("y") };
@@ -1061,19 +1077,25 @@ function selectionAutoScrollTick(store: StoreContextModel, timeMs: number) {
     (speedPxPerS.y == 0 || (speedPxPerS.y < 0 ? scrollPx.y <= 0 : scrollPx.y >= scrollRangePx.y));
   if (atLimit) { return; }
 
+  const scrollVeid = pageScrollVeid(store, pageVe);
   if (nextScrollPx.x != scrollPx.x && scrollRangePx.x > 0) {
     store.perItem.setPageScrollXProp(scrollVeid, nextScrollPx.x / scrollRangePx.x);
   }
   if (nextScrollPx.y != scrollPx.y && scrollRangePx.y > 0) {
     store.perItem.setPageScrollYProp(scrollVeid, nextScrollPx.y / scrollRangePx.y);
   }
-  updateSelectionMarquee(store);
-  selectionAutoScrollFrame = requestAnimationFrame(nextTimeMs => selectionAutoScrollTick(store, nextTimeMs));
+  if (selecting) {
+    updateSelectionMarquee(store);
+  } else if (nextScrollPx.y != scrollPx.y) {
+    // Scrolling moves rows under the cursor. Refresh both the drop target and the item preview before release.
+    mouseAction_moving(vectorSubtract(cursorPx, MouseActionState.getStartPx()!), cursorPx, store);
+  }
+  dragAutoScrollFrame = requestAnimationFrame(nextTimeMs => dragAutoScrollTick(store, nextTimeMs));
 }
 
 function mouseAction_selecting(store: StoreContextModel) {
   updateSelectionMarquee(store);
-  selectionAutoScroll_maybeStart(store);
+  dragAutoScroll_maybeStart(store);
 }
 
 function updateSelectionMarquee(store: StoreContextModel) {

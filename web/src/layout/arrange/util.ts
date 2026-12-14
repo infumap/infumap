@@ -233,7 +233,7 @@ export function childIdsWithMoveSourceGaps(containerId: string, childIds: Array<
   return withMoveSourceGaps(containerId, childIds, id => id).map(slot => slot.item ?? slot.gapId!);
 }
 
-/** The slot indices of the moveSourceOutlines of an ordered page that has them (grid, catalog), in order. */
+/** The slot indices of the moveSourceOutlines of an ordered page that has them, in order. */
 export function moveSourceSlotIndices(pageVe: VisualElement): Array<number> {
   return pageVe.moveSourceOutlines
     .map(outline => outline.slotIndex)

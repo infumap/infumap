@@ -53,7 +53,7 @@ import { DetachOffer } from "./overlay/DetachOffer";
 import { RecipeTrashOffer } from "./overlay/RecipeTrashOffer";
 import { Toolbar_Popup } from "./toolbar/Toolbar_Popup";
 import { mouseUpHandler } from "../input/mouse_up";
-import { mouseMoveHandler, clearMouseOverState, mouseMove_handleNoButtonDown } from "../input/mouse_move";
+import { mouseMoveHandler, clearMouseOverState, mouseMove_handleNoButtonDown, stopDragAutoScroll } from "../input/mouse_move";
 import { CursorEventState, MouseAction, MouseActionState } from "../input/state";
 import { MOUSE_RIGHT, mouseDownHandler } from "../input/mouse_down";
 import { shouldOpenNativeTextContextMenu } from "../input/native_text_context_menu";
@@ -818,6 +818,7 @@ export const Main: Component = () => {
   };
 
   const mouseLeaveListener = () => {
+    if (MouseActionState.isAction(MouseAction.Moving)) { stopDragAutoScroll(); }
     clearMouseOverState(store);
   };
 

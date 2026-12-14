@@ -170,7 +170,7 @@ export function arrange_document_page(
       topPx,
       store.smallScreenMode() && !isPrintRoot);
     if (child.isMoveSourceGap) {
-      moveSourceOutlines.push({ boundsPx: geometry.boundsPx, listPageRowBand: null, slotIndex: null });
+      moveSourceOutlines.push({ boundsPx: geometry.boundsPx, listPageRowBand: null, slotIndex: idx });
       advancePastChild(idx, geometry.boundsPx.h);
       continue;
     }
