@@ -25,7 +25,7 @@ from extraction_errors import (
     is_resource_failure,
 )
 from page_markdown import page_section
-from page_vision import PageView, transcribe
+from page_vision import PROMPT_VERSION, PageView, transcribe
 
 MAX_EDGE = 2880
 MAX_PIXELS = 5_400_000
@@ -33,16 +33,16 @@ MAX_NATIVE_CHARS = 24_000
 MAX_HINT_CHARS = 16_000
 
 
-def positioned_text(page: pdfium.PdfPage, bitmap: pdfium.PdfBitmap) -> tuple[str, bool, bool]:
-    """Return word centres on the overview, a truncation flag and whether to zoom."""
+def positioned_text(page: pdfium.PdfPage, bitmap: pdfium.PdfBitmap) -> tuple[str, bool]:
+    """Return word centres on the overview and a truncation flag."""
     transform = bitmap.get_posconv(page)
     words = []
-    length = numeric = small = 0
+    length = 0
     word = ""
     left = top = right = bottom = 0
 
     def flush() -> None:
-        nonlocal word, length, numeric, small
+        nonlocal word, length
         if not word:
             return
         x = round(500 * (left + right) / bitmap.width)
@@ -50,8 +50,6 @@ def positioned_text(page: pdfium.PdfPage, bitmap: pdfium.PdfBitmap) -> tuple[str
         hint = f"{x},{y} {word}"
         words.append(hint)
         length += len(hint) + 1
-        numeric += any(c.isdigit() for c in word)
-        small += bottom - top < 18
         word = ""
 
     try:
@@ -59,7 +57,7 @@ def positioned_text(page: pdfium.PdfPage, bitmap: pdfium.PdfBitmap) -> tuple[str
             count = text.count_chars()
             for index in range(min(count, MAX_NATIVE_CHARS)):
                 if length >= MAX_HINT_CHARS:
-                    return "\n".join(words), True, True
+                    return "\n".join(words), True
                 # The string from get_text_range can omit or insert characters.
                 # Read Unicode and geometry using the same PDFium character index.
                 char = chr(pdfium.raw.FPDFText_GetUnicode(text, index))
@@ -86,10 +84,8 @@ def positioned_text(page: pdfium.PdfPage, bitmap: pdfium.PdfBitmap) -> tuple[str
             flush()
     except (pdfium.PdfiumError, ValueError, OverflowError):
         # A damaged or absent text layer must not prevent reading a scan.
-        return "", False, True
-    truncated = count > MAX_NATIVE_CHARS
-    zoom = truncated or len(words) < 10 or numeric >= 8 or small >= 12
-    return "\n".join(words), truncated, zoom
+        return "", False
+    return "\n".join(words), count > MAX_NATIVE_CHARS
 
 
 def encode_view(label: str, image: Image.Image) -> PageView:
@@ -126,26 +122,28 @@ def render_views(page: pdfium.PdfPage, metadata: dict[str, Any]) -> tuple[list[P
         metadata["page_pixels"] = [image.width, image.height]
         if all(low == high for low, high in image.getextrema()):
             return [], ""
-        hints, truncated, zoom = positioned_text(page, bitmap)
+        hints, truncated = positioned_text(page, bitmap)
         metadata["native_hints_truncated"] = truncated
         metadata["native_hint_words"] = len(hints.splitlines())
         views = [encode_view("Full page", image)]
 
-    if zoom:
-        # Re-render from PDF objects. Both slide crops run from top to
-        # bottom, with the overview supplying off-crop headings and legends.
-        if width >= height:
-            crops = [("Left", (0, 0, width * 0.42, 0)), ("Right", (width * 0.42, 0, 0, 0))]
-        else:
-            crops = [("Top", (0, height * 0.42, 0, 0)), ("Bottom", (0, 0, 0, height * 0.42))]
-        for label, crop in crops:
-            with render(crop) as bitmap, bitmap.to_pil() as image:
-                views.append(encode_view(f"{label} 58% of page", image))
+    # A chart can be a single embedded image surrounded by ordinary native
+    # prose. The text layer alone cannot tell us when it needs close-ups.
+    if width >= height:
+        crops = [("Left", (0, 0, width * 0.42, 0)), ("Right", (width * 0.42, 0, 0, 0))]
+    else:
+        crops = [("Top", (0, height * 0.42, 0, 0)), ("Bottom", (0, 0, 0, height * 0.42))]
+    for label, crop in crops:
+        with render(crop) as bitmap, bitmap.to_pil() as image:
+            views.append(encode_view(f"{label} 58% of page", image))
     return views, hints
 
 
-def reconstruct(data: bytes, number: int) -> dict[str, Any]:
-    metadata: dict[str, Any] = {"page_number": number, "backend": "pdfium_vlm"}
+def reconstruct(data: bytes, number: int, deadline: float) -> dict[str, Any]:
+    metadata: dict[str, Any] = {
+        "page_number": number, "backend": "pdfium_vlm", "prompt_version": PROMPT_VERSION,
+        "warnings": [], "attempts": 0, "decorative": False,
+    }
     try:
         with pdfium.PdfDocument(data) as pdf:
             metadata["page_count"] = len(pdf)
@@ -162,14 +160,15 @@ def reconstruct(data: bytes, number: int) -> dict[str, Any]:
     metadata["blank"] = not views
     markdown = ""
     if views:
-        markdown, diagnostics = transcribe(number, views, hints)
+        markdown, diagnostics = transcribe(number, views, hints, deadline)
         metadata.update(diagnostics)
+    metadata["complete"] = True
     return {"markdown": page_section(number, markdown), "metadata": metadata}
 
 
 if __name__ == "__main__":
     try:
-        result = reconstruct(sys.stdin.buffer.read(), int(sys.argv[1]))
+        result = reconstruct(sys.stdin.buffer.read(), int(sys.argv[1]), float(sys.argv[2]))
     except DocumentRejectedError as exc:
         result = {"error_code": exc.error_code, "message": exc.message}
     except BackendUnavailableError as exc:

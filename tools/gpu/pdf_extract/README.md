@@ -14,8 +14,9 @@ Intended for burst or long running use.
 - offers `POST /pdf-extract-native` for strict native text extraction without OCR
 - returns Markdown and extraction metadata as JSON, including the backend
   (`docling` or `docling_ocr`) and the reason for any OCR fallback
-- runs each whole-document conversion in a fresh Docling worker process
-- offers [single-page reconstruction](#reconstruct-one-page) with the shared vision model
+- runs ordinary extraction in a fresh Docling worker process
+- offers [page](#reconstruct-one-page) and [whole-document](#reconstruct-a-document)
+  reconstruction with the shared vision model
 - uses a fixed extraction policy chosen by the tool
 
 ## Start The Service
@@ -41,10 +42,10 @@ and installs:
 - `uvicorn`
 - `python-multipart`
 - `pypdfium2`
-- `Pillow` and `httpx` for single-page reconstruction
+- `Pillow` and `httpx` for page reconstruction
 
 It also creates `tools/gpu/pdf_extract/.venv-docling` using
-`requirements-docling.txt`: Docling with PyTorch and RapidOCR. Whole-document extraction
+`requirements-docling.txt`: Docling with PyTorch and RapidOCR. Ordinary extraction
 runs in Docling worker processes started from this environment, so the service
 process itself stays a small web stack. The launcher installs each
 environment's requirements again when its requirements file changes. Both
@@ -144,6 +145,7 @@ curl -sS \
 - `POST /pdf-extract`
 - `POST /pdf-extract-native` (discovery capability `pdf_extract_native`)
 - `POST /pdf-reconstruct-page?page=1` (direct PDF service only)
+- `POST /pdf-reconstruct` (direct PDF service only)
 - `POST /convert` legacy alias
 
 ## Reconstruct one page
@@ -160,9 +162,20 @@ curl -sS --fail-with-body -F 'file=@/path/to/slides.pdf' \
 
 The response contains one Markdown section. Page 15 starts with
 `{14}--------`. A uniform blank page gets only its marker and skips inference.
-This call returns a single model reading for inspection. Check important
-figures against the PDF. The call bypasses the gateway queue and leaves
-Infumap's stored extraction, search and chat inputs unchanged.
+The model first reconstructs the page with help from positioned native text.
+It then reads the images in a fresh conversation without the draft or native
+text. A further visual review checks quantitative results, panels, notes
+and disagreements. Each nonblank page takes two or three model calls per
+attempt. The same model can repeat a mistake. Check important figures against
+the PDF.
+
+Inspect `metadata.warnings` for specific uncertainties and
+`metadata.verification` for differences between the initial readings.
+Differences count items sent for review and may have been resolved.
+`verification.calculations` records arithmetic separately from reported
+Markdown. The service checks sums and shares identified by the model using
+the precision of the printed values. An empty list means no relationships
+were checked.
 
 The worker sends the rendered page and any positioned native text to the
 same `llama-server` used for chat. If you run the PDF service by itself,
@@ -172,14 +185,35 @@ images and text leave the PDF host.
 
 For nonblank pages, inspect `metadata.model`, `metadata.views` and
 `metadata.resolution_check`. The overview targets a 2880-pixel long edge.
-Small print, numerous figures or sparse native text trigger overlapping
-close-ups. Each view is capped at 5.4 megapixels. The resolution check
+Two overlapping close-ups accompany the overview so charts embedded as
+images also get a closer reading. Each view is capped at 5.4 megapixels. The resolution check
 compares reported or estimated image tokens across all views with an
 approximate budget for the bundled Qwen models. `possible_downsampling`
 means the model may have reduced the detail. Check the server's image
 token limit. `unavailable` means the server supplied too little information
 to check. Token counts cannot establish whether the model read a label
 correctly.
+
+## Reconstruct a document
+
+Send one PDF to the direct service to receive all pages in physical order.
+
+```bash
+curl -sS --fail-with-body -F 'file=@/path/to/slides.pdf' \
+  http://127.0.0.1:8790/pdf-reconstruct
+```
+
+This synchronous request occupies the PDF worker until it finishes. Both
+reconstruction endpoints bypass the gateway queue and leave Infumap's stored
+text, chat and search unchanged. The document shares one conversion deadline
+(one hour by default). A page can get one further attempt within that budget
+for a stalled, truncated or incomplete reading. An unresolved missing panel,
+unreadable page, model change or timeout fails the request without returning
+partial Markdown. There is no checkpoint on this endpoint.
+
+On success, `metadata.complete` is true. `metadata.page_stats` gives the
+individual page results and `metadata.warnings` lists each warning with its
+one-based page number.
 
 ## Native-only extraction
 

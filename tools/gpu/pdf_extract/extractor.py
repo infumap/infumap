@@ -25,6 +25,7 @@ from pathlib import Path
 from typing import Any
 
 from docling_backend import DoclingBackend
+from page_markdown import page_section
 from extraction_errors import (
     BackendUnavailableError,
     DoclingConversionError,
@@ -105,7 +106,7 @@ class PdfExtractor:
             raise ExtractionTimeoutError("PDF reconstruction deadline expired.")
         try:
             worker = subprocess.run(
-                [sys.executable, str(Path(__file__).with_name("page_worker.py")), str(page_number)],
+                [sys.executable, str(Path(__file__).with_name("page_worker.py")), str(page_number), str(deadline)],
                 input=file_bytes,
                 stdout=subprocess.PIPE,
                 timeout=remaining,
@@ -120,7 +121,52 @@ class PdfExtractor:
             raise DocumentRejectedError(result["error_code"], result["message"])
         if "backend_error" in result:
             raise BackendUnavailableError(result["backend_error"])
-        return result["markdown"], result["metadata"]
+        markdown, metadata = result.get("markdown"), result.get("metadata")
+        if (
+            not isinstance(markdown, str) or not markdown.startswith(page_section(page_number, ""))
+            or not isinstance(metadata, dict) or metadata.get("complete") is not True
+            or metadata.get("page_number") != page_number or type(metadata.get("page_count")) is not int
+            or metadata["page_count"] < page_number
+            or not isinstance(metadata.get("warnings"), list)
+            or not metadata.get("prompt_version")
+        ):
+            raise BackendUnavailableError(f"Invalid reconstruction worker result for page {page_number}.")
+        if not metadata.get("blank") and (
+            not metadata.get("model") or not metadata.get("verification", {}).get("independent_reading")
+            or (not metadata.get("decorative") and not markdown.split("\n\n", 1)[1].strip())
+        ):
+            raise DocumentRejectedError(PDF_EXTRACTION_FAILED_ERROR_CODE, f"Incomplete page {page_number}.")
+        return markdown, metadata
+
+    def reconstruct_document(self, file_bytes: bytes, *, deadline: float) -> tuple[str, dict[str, Any]]:
+        """Assemble only a complete, ordered run. Never return the successful prefix."""
+        sections = []
+        pages = []
+        number = 1
+        model = None
+        while True:
+            markdown, page = self.reconstruct_page(file_bytes, number, deadline=deadline)
+            if not pages:
+                count, version = page["page_count"], page["prompt_version"]
+            model = model or page.get("model")
+            if (
+                page["page_count"] != count or page["prompt_version"] != version
+                or (page.get("model") and page["model"] != model)
+            ):
+                raise DocumentRejectedError(PDF_EXTRACTION_FAILED_ERROR_CODE, f"Inconsistent run on page {number}.")
+            sections.append(markdown)
+            pages.append(page)
+            if number == count:
+                break
+            number += 1
+        return "\n\n".join(sections), {
+            "backend": "pdfium_vlm", "complete": True, "page_count": count, "page_stats": pages,
+            "model": model, "prompt_version": version,
+            "warnings": [
+                {"page_number": page["page_number"], "message": warning}
+                for page in pages for warning in page["warnings"]
+            ],
+        }
 
     def convert_native(
         self, file_bytes: bytes, file_name: str, *, deadline: float
