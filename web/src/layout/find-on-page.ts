@@ -18,13 +18,12 @@
 
 import { GRID_SIZE } from "../constants";
 import { asTitledItem, isTitledItem } from "../items/base/titled-item";
-import { TableFns, asTableItem, isTable, tableHeaderHeightBl } from "../items/table-item";
+import { TableFns, asTableItem, tableHeaderHeightBl } from "../items/table-item";
 import { itemState } from "../store/ItemState";
 import { StoreContextModel } from "../store/StoreProvider";
-import { Uid } from "../util/uid";
 import { requestArrange } from "./arrange";
 import { VesCache } from "./ves-cache";
-import { VeFns, VisualElementPath, isVeTranslucentPage, isTableView } from "./visual-element";
+import { VeFns, VisualElement, VisualElementPath, isVeTranslucentPage, isTableView } from "./visual-element";
 import { asContainerItem, isContainer } from "../items/base/container-item";
 import { asPageItem, isPage, ArrangeAlgorithm } from "../items/page-item";
 import { LINE_HEIGHT_PX, LIST_PAGE_TOP_PADDING_PX } from "../constants";
@@ -69,7 +68,7 @@ export function findInVisualElements(store: StoreContextModel, findText: string)
     }
   };
 
-  const traverseVe = (ve: any) => {
+  const traverseVe = (ve: VisualElement) => {
     const path = VeFns.veToPath(ve);
     addMatchIfFound(path);
 
@@ -104,29 +103,6 @@ export function findInVisualElements(store: StoreContextModel, findText: string)
   return matches;
 }
 
-export function findInTableDirectChildren(tableItem: any, findText: string): Array<{ itemId: Uid, rowIndex: number }> {
-  if (!findText || findText.trim() === "") {
-    return [];
-  }
-
-  const matches: Array<{ itemId: Uid, rowIndex: number }> = [];
-  const searchLower = findText.toLowerCase();
-
-  for (let i = 0; i < tableItem.computed_children.length; i++) {
-    const childId = tableItem.computed_children[i];
-    const child = itemState.get(childId);
-
-    if (child && isTitledItem(child)) {
-      const title = asTitledItem(child).title;
-      if (title.toLowerCase().includes(searchLower)) {
-        matches.push({ itemId: childId, rowIndex: i });
-      }
-    }
-  }
-
-  return matches;
-}
-
 export function clearAllHighlights(store: StoreContextModel) {
   store.find.highlightedPath.set(null);
 }
@@ -137,20 +113,19 @@ export function navigateToMatch(store: StoreContextModel, matchPath: VisualEleme
 
   const ve = VesCache.current.readNode(matchPath);
   if (!ve) {
-    const veid = VeFns.veidFromPath(matchPath);
-      const item = itemState.get(veid.itemId);
-      if (!item) {
-        console.warn("Match item not found in itemState:", veid.itemId);
-        requestArrange(store, "find-navigate-match");
-        return;
-      }
+    const item = VeFns.treeItemFromPath(matchPath);
+    if (!item) {
+      console.warn("Match item not found in itemState:", matchPath);
+      requestArrange(store, "find-navigate-match");
+      return;
+    }
 
-      const parentItem = itemState.get(item.parentId);
-      if (!parentItem) {
-        console.warn("Parent item not found:", item.parentId);
-        requestArrange(store, "find-navigate-match");
-        return;
-      }
+    const parentItem = itemState.get(item.parentId);
+    if (!parentItem) {
+      console.warn("Parent item not found:", item.parentId);
+      requestArrange(store, "find-navigate-match");
+      return;
+    }
 
     let parentPath = VeFns.parentPath(matchPath);
     let parentVe = null;
@@ -161,39 +136,15 @@ export function navigateToMatch(store: StoreContextModel, matchPath: VisualEleme
       }
     }
 
-      if (!parentVe) {
-        console.warn("No parent VES found in path");
-        requestArrange(store, "find-navigate-match");
-        return;
-      }
+    if (!parentVe) {
+      console.warn("No parent VES found in path");
+      requestArrange(store, "find-navigate-match");
+      return;
+    }
 
     if (isTableView(parentVe)) {
-      const tableItem = asContainerItem(parentVe.displayItem);
-      const tableVeid = VeFns.veidFromVe(parentVe);
-
-      let rowIndex = -1;
-      const children = tableItem.computed_children;
-      for (let i = 0; i < children.length; i++) {
-        if (children[i] === item.id) {
-          rowIndex = i;
-          break;
-        }
-      }
-
-      if (rowIndex === -1) {
-        console.warn("Item not found in table children");
-        requestArrange(store, "find-navigate-match");
-        return;
-      }
-
-      const numVisibleRows = parentVe.tableBodyViewportBoundsPx && parentVe.tableRowBlockSizePx
-        ? parentVe.tableBodyViewportBoundsPx.h / parentVe.tableRowBlockSizePx.h
-        : (parentVe.linkItemMaybe
-          ? parentVe.linkItemMaybe.spatialHeightGr / GRID_SIZE
-          : asTableItem(parentVe.displayItem).spatialHeightGr / GRID_SIZE) - tableHeaderHeightBl(asTableItem(parentVe.displayItem));
-
-      const newScrollPos = Math.max(0, rowIndex - Math.floor(numVisibleRows / 2));
-      store.perItem.setTableScrollYPos(tableVeid, newScrollPos);
+      const scrollYPos = TableFns.scrollYPosToRevealRow(store, parentVe, matchPath);
+      store.perItem.setTableScrollYPos(VeFns.veidFromVe(parentVe), scrollYPos);
     }
     else if (isPage(parentVe.displayItem)) {
       const pageItem = asPageItem(parentVe.displayItem);
@@ -342,41 +293,32 @@ export function performFind(store: StoreContextModel, findText: string) {
     return;
   }
 
-  const vesMatches = findInVisualElements(store, findText);
+  const matches = new Set(findInVisualElements(store, findText));
+  const searchLower = findText.toLowerCase();
 
-  const tableMatches: Array<VisualElementPath> = [];
-
-  const checkTableForMatches = (ve: any, path: VisualElementPath) => {
+  const traverseForTables = (ve: VisualElement) => {
+    const path = VeFns.veToPath(ve);
     if (isTableView(ve)) {
-      const tableItem = asContainerItem(ve.displayItem);
-      const matches = findInTableDirectChildren(tableItem, findText);
-
-      for (const match of matches) {
-        const childVeid = { itemId: match.itemId, linkIdMaybe: null };
-        const childPath = VeFns.addVeidToPath(childVeid, path);
-
-        if (!vesMatches.includes(childPath)) {
-          tableMatches.push(childPath);
+      // Only the render window has visual elements. Resolve the other rows from loaded items,
+      // keeping the link id so two links to the same note remain distinct matches.
+      for (const childId of asContainerItem(ve.displayItem).computed_children) {
+        const veid = VeFns.veidFromId(childId);
+        const displayItem = itemState.get(veid.itemId);
+        if (displayItem && isTitledItem(displayItem) && asTitledItem(displayItem).title.toLowerCase().includes(searchLower)) {
+          matches.add(VeFns.addVeidToPath(veid, path));
         }
       }
     }
-  };
-
-  const traverseForTables = (ve: any) => {
-    const path = VeFns.veToPath(ve);
-    checkTableForMatches(ve, path);
-
     for (const childVe of VesCache.current.readStructuralChildren(path)) {
       traverseForTables(childVe);
     }
-
   };
 
   const umbrellaPath = VeFns.veToPath(store.umbrellaVisualElement.get());
   const umbrellaVe = VesCache.current.readNode(umbrellaPath) ?? store.umbrellaVisualElement.get();
   traverseForTables(umbrellaVe);
 
-  const allMatches = [...vesMatches, ...tableMatches];
+  const allMatches = [...matches];
 
   store.find.findMatches.set(allMatches);
   store.find.currentFindText.set(findText);
