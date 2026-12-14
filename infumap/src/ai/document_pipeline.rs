@@ -14,8 +14,8 @@ use tokio::task;
 use tokio::time::sleep;
 
 use crate::ai::fragment::sources::{
-  build_chat_fragment_artifact, build_live_chat_fragment_artifact, build_markdown_fragment_artifact,
-  build_pdf_fragment_artifact, build_text_fragment_artifact, pdf_fragment_source_for_item,
+  PreparedPdf, build_chat_fragment_artifact, build_live_chat_fragment_artifact, build_markdown_fragment_artifact,
+  build_pdf_fragment_artifact, build_text_fragment_artifact, prepare_pdf_fragments,
 };
 use crate::ai::fragment::{FragmentBuildOutcome, item_fragment_artifact_files_exist};
 use crate::ai::fragment_indexing::enqueue_fragment_lexical_index_update;
@@ -335,7 +335,9 @@ async fn reconcile_document_fragment_item(
     }
   };
 
-  if candidate.kind != DocumentFragmentKind::LiveChat
+  // The PDF builder checks the generation and input hash. Old files can
+  // still be present after an interrupted publication.
+  if !matches!(candidate.kind, DocumentFragmentKind::LiveChat | DocumentFragmentKind::Pdf)
     && item_fragment_artifact_files_exist(&config.data_dir, &item_snapshot.owner_id, &item_snapshot.id).await?
   {
     return Ok(DocumentFragmentReconcileOutcome::Skipped);
@@ -362,8 +364,15 @@ async fn reconcile_document_fragment_item(
 
   // Read existing PDF text locally first. Only the separate caption worker may
   // discover/call GPU tools, so an outage cannot hold up local fragment work.
-  let needs_caption = candidate.kind == DocumentFragmentKind::Pdf
-    && pdf_fragment_source_for_item(&config.data_dir, &item_snapshot).await?.is_none();
+  let pdf = if candidate.kind == DocumentFragmentKind::Pdf {
+    let Some(prepared) = prepare_pdf_fragments(&config.data_dir, &item_snapshot).await? else {
+      return Ok(DocumentFragmentReconcileOutcome::Skipped);
+    };
+    Some(prepared)
+  } else {
+    None
+  };
+  let needs_caption = pdf.as_ref().is_some_and(PreparedPdf::needs_caption);
   if needs_caption && !candidate.caption_fallback {
     return Ok(DocumentFragmentReconcileOutcome::NeedsCaption);
   }
@@ -391,9 +400,15 @@ async fn reconcile_document_fragment_item(
       None
     }
   };
-  let outcome =
-    build_document_fragment_artifact(config, &item_snapshot, candidate.kind, object_encryption_key, pdf_caption_url)
-      .await?;
+  let outcome = build_document_fragment_artifact(
+    config,
+    &item_snapshot,
+    candidate.kind,
+    object_encryption_key,
+    pdf,
+    pdf_caption_url,
+  )
+  .await?;
 
   if outcome.wrote_fragments {
     debug!(
@@ -424,21 +439,22 @@ async fn build_document_fragment_artifact(
   item: &Item,
   kind: DocumentFragmentKind,
   object_encryption_key: Option<String>,
+  pdf: Option<PreparedPdf>,
   pdf_caption_url: Option<String>,
 ) -> InfuResult<FragmentBuildOutcome> {
   match kind {
     DocumentFragmentKind::LiveChat => build_live_chat_fragment_artifact(&config.data_dir, item).await,
-    DocumentFragmentKind::Pdf => Ok(
+    DocumentFragmentKind::Pdf => {
       build_pdf_fragment_artifact(
         &config.data_dir,
         config.object_store.clone(),
         item,
+        pdf.ok_or("Missing PDF fragment input.")?,
         object_encryption_key.as_deref(),
         pdf_caption_url.as_deref(),
       )
-      .await?
-      .outcome,
-    ),
+      .await
+    }
     DocumentFragmentKind::Markdown => {
       let object_encryption_key =
         object_encryption_key.as_deref().ok_or("Markdown fragmenting requires a source object encryption key.")?;

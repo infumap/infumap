@@ -40,6 +40,7 @@ pub struct ItemFragmentRecord {
 pub struct ItemFragments {
   pub source_kind: String,
   pub records: Vec<ItemFragmentRecord>,
+  pub input_sha256: Option<String>,
 }
 
 pub struct ItemFragmentMetadata {
@@ -58,6 +59,18 @@ struct FragmentsManifest {
   output_sha256: Option<String>,
   generated_at_unix_secs: i64,
   fragment_count: usize,
+}
+
+impl FragmentsManifest {
+  async fn matches_published_pdf(&self, data_dir: &str, user_id: &str, item_id: &str) -> InfuResult<bool> {
+    use super::types::{PDF_FIRST_PAGE_CAPTION_SOURCE_KIND, PDF_MARKDOWN_SOURCE_KIND};
+    if matches!(self.source_kind.as_str(), PDF_MARKDOWN_SOURCE_KIND | PDF_FIRST_PAGE_CAPTION_SOURCE_KIND)
+      && let Some(pdf) = crate::ai::text_extraction::published_pdf(data_dir, user_id, item_id).await?
+    {
+      return Ok(self.input_sha256.as_ref() == Some(&pdf.manifest.fragment_input_sha256()?));
+    }
+    Ok(true)
+  }
 }
 
 pub async fn write_item_fragments(
@@ -140,20 +153,20 @@ pub async fn read_item_fragments(data_dir: &str, user_id: &str, item_id: &str) -
   if manifest.schema_version != FRAGMENTS_SCHEMA_VERSION || manifest.source_kind.trim().is_empty() {
     return Err("Fragment manifest has an unsupported schema or missing source kind.".into());
   }
-  let expected_output = manifest.output_sha256;
-  let expected_count = manifest.fragment_count;
-  let source_kind = manifest.source_kind;
   let contents = fs::read_to_string(&fragments_path)
     .await
     .map_err(|e| format!("Could not read fragments file '{}': {}", fragments_path.display(), e))?;
-  if expected_output.as_deref().is_some_and(|expected| sha256(contents.as_bytes()) != expected) {
+  if manifest.output_sha256.as_deref().is_some_and(|expected| sha256(contents.as_bytes()) != expected) {
     return Err("Fragment contents changed or publication was interrupted; regenerate fragments.".into());
   }
   let records = parse_item_fragment_records(&contents)?;
-  if expected_count != records.len() {
+  if manifest.fragment_count != records.len() {
     return Err("Fragment count does not match its manifest; regenerate fragments.".into());
   }
-  Ok(ItemFragments { source_kind, records })
+  if !manifest.matches_published_pdf(data_dir, user_id, item_id).await? {
+    return Err("Updating search. The current PDF fragments are not ready yet.".into());
+  }
+  Ok(ItemFragments { source_kind: manifest.source_kind, records, input_sha256: manifest.input_sha256 })
 }
 
 /// Inspect the manifest and verify the output fingerprint when available.
@@ -172,6 +185,9 @@ pub async fn read_item_fragment_metadata(
     || manifest.source_kind.trim().is_empty()
     || (manifest.output_sha256.is_some() && file_sha256(&fragments_path).await? != manifest.output_sha256)
   {
+    return Ok(None);
+  }
+  if !manifest.matches_published_pdf(data_dir, user_id, item_id).await? {
     return Ok(None);
   }
   Ok(Some(ItemFragmentMetadata { fragment_count: manifest.fragment_count }))

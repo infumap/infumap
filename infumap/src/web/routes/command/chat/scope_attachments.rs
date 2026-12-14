@@ -132,8 +132,15 @@ pub(in crate::web::routes::command) async fn item_full_text(
     ItemType::File if mime_type == "application/pdf" => {
       let text = load_pdf_markdown_artifact(&data_dir, &item.owner_id, &item.id)
         .await
-        .map_err(|_| unreadable())?
+        .map_err(|_| format!("Could not read the active PDF extraction for {title}. Check the extracted text."))?
         .ok_or_else(no_text)?;
+      // Work inputs share this read but do not go through draft_item_attachment.
+      // The PDF's file size says nothing about the size of its active Markdown.
+      if text.len() > CHAT_ATTACHMENT_MAX_BYTES {
+        return Err(format!(
+          "The active PDF extraction for {title} exceeds the 1 MB attachment limit. Use search or read individual fragments."
+        ));
+      }
       (text, "text/markdown")
     }
     ItemType::Image | ItemType::Search | ItemType::Text
@@ -250,7 +257,7 @@ async fn item_text(
   access: &Access<'_>,
   item_id: &Uid,
 ) -> Option<(String, String, String)> {
-  let (heading, location, note_text, data_dir) = {
+  let (heading, location, note_text, data_dir, pdf) = {
     let db = db.lock().await;
     let content = db.item.get(item_id).ok().and_then(|item| access.content(&db, item))?;
     let (heading, location) = container_fragments::item_heading(&db, access, content);
@@ -261,11 +268,17 @@ async fn item_text(
       return Some((heading, location, String::new()));
     }
     let note_text = (content.item_type == ItemType::Note).then(|| container_fragments::note_text(content));
-    (heading, location, note_text, db.item.data_dir().to_owned())
+    let pdf =
+      (content.mime_type.as_deref() == Some("application/pdf")).then(|| (content.owner_id.clone(), content.id.clone()));
+    (heading, location, note_text, db.item.data_dir().to_owned(), pdf)
   };
-  let text = match note_text {
-    Some(text) => text,
-    None => match read_item_fragments(&data_dir, access.user_id, item_id).await {
+  let text = match (note_text, pdf) {
+    (Some(text), _) => text,
+    (_, Some((owner, id))) => match load_pdf_markdown_artifact(&data_dir, &owner, &id).await {
+      Ok(text) => text.unwrap_or_default(),
+      Err(_) => "The active PDF extraction could not be read.".to_owned(),
+    },
+    _ => match read_item_fragments(&data_dir, access.user_id, item_id).await {
       Ok(mut fragments) => {
         fragments.records.sort_by_key(|record| record.ordinal);
         fragments.records.into_iter().map(|record| record.text).collect::<Vec<_>>().join("\n\n")
@@ -291,7 +304,7 @@ async fn too_large_text(db: &Arc<tokio::sync::Mutex<Db>>, access: &Access<'_>, i
     })
   };
   format!(
-    "{}\nThis item is too large to include here ({} characters). Read it with infumap_get_fragment, or search within \
+    "{}\nThis item is too large to include here ({} characters, 1 MB attachment limit). Read it with infumap_get_fragment, or search within \
     it with infumap_search.",
     header.unwrap_or_default(),
     text.chars().count()

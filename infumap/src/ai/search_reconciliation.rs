@@ -200,6 +200,11 @@ pub async fn reconcile_search_at_startup(
             verified_in_detail.push((item.clone(), context.clone()));
           }
           Ok(false) => {
+            if item.mime_type.as_deref() == Some("application/pdf")
+              && let Ok(Some(pdf)) = published_pdf(data_dir, user_id, &item.id).await
+            {
+              super::fragment_indexing::mark_pdf_pending(user_id, &item.id, pdf.manifest.fragment_input_sha256()?);
+            }
             if SearchContentKind::from_item(item).is_some() {
               work.content_item_ids.insert(item.id.clone());
             }
@@ -407,7 +412,7 @@ async fn item_check_stamp(
     files,
   ))?);
   if let Some(pdf) = published {
-    let stamp = sha256(&serde_json::to_vec(&(stamp, pdf.manifest.generation, pdf.manifest.markdown_sha256))?);
+    let stamp = sha256(&serde_json::to_vec(&(stamp, pdf.manifest.fragment_input_sha256()?))?);
     return Ok(stamp[..32].to_owned());
   }
   Ok(stamp[..32].to_owned())

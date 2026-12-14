@@ -44,7 +44,9 @@ pub(crate) struct PublishedPdf {
 
 impl Publication {
   pub(crate) fn fragment_input_sha256(&self) -> InfuResult<String> {
-    Ok(sha256(&serde_json::to_vec(&("pdf-high-quality-v1", &self.generation, &self.markdown_sha256))?))
+    // v2 keeps table labels and notes together. Restrict the upgrade to
+    // published PDFs so existing standard PDFs keep their current fragments.
+    Ok(sha256(&serde_json::to_vec(&("pdf-high-quality-v2", &self.generation, &self.markdown_sha256))?))
   }
 
   fn text_path(&self, dir: &Path) -> PathBuf {

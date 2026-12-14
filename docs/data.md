@@ -26,6 +26,10 @@ Infumap regenerates missing search artifacts automatically. High-quality PDF ext
 
 Once high-quality extraction succeeds, Infumap uses the published Markdown. The standard copy remains available for inspection. With permission to read the item, open `/files/<item_id>/text` for the active version, or append `?version=standard` or `?version=high-quality` to request a specific copy.
 
+New chat attachments and work item inputs can use the published text immediately. Previously sent messages keep their original attachments. If the active Markdown exceeds the 1 MB attachment limit, use search or read individual fragments.
+
+While the local PDF's ⓘ popup says **Updating search**, Infumap hides the previous content matches. The title stays searchable. Content matches return after the new fragments are indexed, normally within the next ten-minute batch window. Infumap can rebuild high-quality fragments from the saved Markdown with GPU tools offline.
+
 If a published file is missing or its checksum changes, Infumap reports the problem and blocks replacement. Stop the server, save any manual edits separately and restore the matching `active.json` and Markdown file from your copy. Editing the standard text has no effect on a published PDF.
 
 With the server stopped, `infumap extract pdf --delete-all --dry-run` lists both versions and any reconstruction jobs. Replacing `--dry-run` with `--force` deletes all of them, including manual edits. The original PDFs remain in the object store.

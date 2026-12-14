@@ -1,16 +1,28 @@
 use reqwest::Url;
 
 use super::super::normalized_text;
-use super::types::{PdfTextBlock, ResolvedPdfPage};
+use super::types::{PdfFragmentBlock, ResolvedPdfPage};
 
-pub(super) fn build_pdf_text_blocks(pages: &[ResolvedPdfPage]) -> Vec<PdfTextBlock> {
+pub(super) fn build_pdf_text_blocks(pages: &[ResolvedPdfPage]) -> Vec<PdfFragmentBlock> {
   let mut blocks = Vec::new();
   let mut heading_stack = Vec::<String>::new();
+  let mut levels = Vec::new();
 
   for page in pages {
+    let first_block = blocks.len();
+    let mut page_headings = Vec::new();
     let mut paragraph_lines = Vec::<String>::new();
-    for line in page.text.lines() {
-      let trimmed = line.trim();
+    let lines = page.text.lines().map(str::trim).collect::<Vec<_>>();
+    let mut index = 0;
+    while index < lines.len() {
+      let trimmed = lines[index];
+      if let Some((table, next)) = super::tables::table_at(&lines, index, page.page_number, &heading_stack) {
+        flush_pdf_paragraph_block(&mut blocks, &mut paragraph_lines, page.page_number, &heading_stack);
+        blocks.extend(table);
+        index = next;
+        continue;
+      }
+      index += 1;
       if trimmed.is_empty() {
         flush_pdf_paragraph_block(&mut blocks, &mut paragraph_lines, page.page_number, &heading_stack);
         continue;
@@ -21,15 +33,25 @@ pub(super) fn build_pdf_text_blocks(pages: &[ResolvedPdfPage]) -> Vec<PdfTextBlo
       }
       if let Some((level, text)) = parse_markdown_heading(trimmed) {
         flush_pdf_paragraph_block(&mut blocks, &mut paragraph_lines, page.page_number, &heading_stack);
-        while heading_stack.len() >= level {
+        // Slides often start at ## or ###. Stack depth alone would make
+        // the previous slide's title a parent of the next slide's tables.
+        while levels.last().is_some_and(|last| *last >= level) {
+          levels.pop();
           heading_stack.pop();
         }
+        page_headings.push(text.clone());
+        levels.push(level);
         heading_stack.push(text);
         continue;
       }
       if let Some(list_item) = parse_markdown_list_item(trimmed) {
         flush_pdf_paragraph_block(&mut blocks, &mut paragraph_lines, page.page_number, &heading_stack);
-        blocks.push(PdfTextBlock { page_number: page.page_number, headings: heading_stack.clone(), text: list_item });
+        blocks.push(PdfFragmentBlock {
+          page_number: page.page_number,
+          headings: heading_stack.clone(),
+          text: list_item,
+          table: false,
+        });
         continue;
       }
 
@@ -41,13 +63,22 @@ pub(super) fn build_pdf_text_blocks(pages: &[ResolvedPdfPage]) -> Vec<PdfTextBlo
       paragraph_lines.push(sanitized);
     }
     flush_pdf_paragraph_block(&mut blocks, &mut paragraph_lines, page.page_number, &heading_stack);
+    // A title slide can consist entirely of headings.
+    if blocks.len() == first_block && !page_headings.is_empty() {
+      blocks.push(PdfFragmentBlock {
+        page_number: page.page_number,
+        headings: vec![],
+        text: page_headings.join("\n"),
+        table: false,
+      });
+    }
   }
 
   blocks
 }
 
 fn flush_pdf_paragraph_block(
-  blocks: &mut Vec<PdfTextBlock>,
+  blocks: &mut Vec<PdfFragmentBlock>,
   paragraph_lines: &mut Vec<String>,
   page_number: usize,
   headings: &[String],
@@ -57,7 +88,7 @@ fn flush_pdf_paragraph_block(
   let Some(text) = normalized_multiline_text(&text) else {
     return;
   };
-  blocks.push(PdfTextBlock { page_number, headings: headings.to_vec(), text });
+  blocks.push(PdfFragmentBlock { page_number, headings: headings.to_vec(), text, table: false });
 }
 
 fn sanitize_markdown_inline(text: &str) -> String {

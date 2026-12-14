@@ -22,7 +22,7 @@ import {
   PAGE_SHAPE_POPUP_HEIGHT_PX, PAGE_TABLE_LAYOUT_POPUP_HEIGHT_PX, PAGE_DOCUMENT_LAYOUT_POPUP_HEIGHT_PX,
 } from "./toolbarPopupStyle";
 import { deferredComponent } from "../deferred";
-import { Component, For, Match, Show, Switch, createEffect, createMemo, createResource, createSignal, on, onMount } from "solid-js";
+import { Component, For, Match, Show, Switch, createEffect, createMemo, createResource, createSignal, on, onCleanup, onMount } from "solid-js";
 import { StoreContextModel, useStore } from "../../store/StoreProvider";
 import { ArrangeAlgorithm, asPageItem, isPage, PageItem } from "../../items/page-item";
 import { asRatingItem } from "../../items/rating-item";
@@ -658,6 +658,36 @@ export const Toolbar_Popup: Component = () => {
 
   const qrInfoItem = () => infoPopupItem(store);
 
+  // Search can lag publication by a full index batch. This lightweight read
+  // also works when GPU tools are offline.
+  const [updatingSearch, setUpdatingSearch] = createSignal(false);
+  const localPdfId = createMemo(() => {
+    if (overlayType() != ToolbarPopupType.Info) { return null; }
+    const item = qrInfoItem();
+    return isFile(item) && asFileItem(item).mimeType == "application/pdf" && item.origin == null ? item.id : null;
+  });
+  createEffect(on(localPdfId, id => {
+    setUpdatingSearch(false);
+    if (id == null) { return; }
+    const controller = new AbortController();
+    let timer: number | undefined;
+    const refresh = async () => {
+      try {
+        const response = await fetch(`/files/${id}/search-status`, { signal: controller.signal, cache: "no-store" });
+        if (!response.ok || controller.signal.aborted) { return; }
+        setUpdatingSearch(response.headers.get("X-Infumap-Updating-Search") == "1");
+      } catch {
+        // Leave the last known status visible through a connection failure.
+      }
+      if (!controller.signal.aborted) { timer = window.setTimeout(refresh, 5000); }
+    };
+    void refresh();
+    onCleanup(() => {
+      controller.abort();
+      window.clearTimeout(timer);
+    });
+  }));
+
   const backlinksItemId = createMemo(() =>
     overlayType() == ToolbarPopupType.Info || overlayType() == ToolbarPopupType.Backlinks ? infoPopupBacklinksItemId(store) : null);
   // Null while loading.
@@ -804,7 +834,10 @@ export const Toolbar_Popup: Component = () => {
             {backlinksFailed() ? "unavailable" : backlinks()?.length ?? "…"}
           </span>
         );
-      case "size": return formatBytes(asDataItem(qrInfoItem()).fileSizeBytes || 0);
+      case "size": return <>
+        {formatBytes(asDataItem(qrInfoItem()).fileSizeBytes || 0)}
+        <Show when={updatingSearch()}><span class="ml-2 text-neutral-500">Updating search</span></Show>
+      </>;
       case "children": return childrenStats()?.totalChildren;
       case "dataItems": return childrenStats()?.imageFileChildren;
       case "totalSize": return formatBytes(childrenStats()?.totalBytes ?? 0);

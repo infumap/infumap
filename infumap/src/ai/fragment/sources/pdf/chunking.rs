@@ -18,11 +18,18 @@ pub(super) fn build_pdf_fragment_inputs(markdown: &str) -> Vec<FragmentInput> {
   let prepared_blocks = blocks
     .into_iter()
     .flat_map(|block| {
-      split_pdf_block_text(&block.text).into_iter().map(move |part| PdfFragmentBlock {
-        page_number: block.page_number,
-        headings: block.headings.clone(),
-        text: part,
-      })
+      if block.table {
+        return vec![block];
+      }
+      split_pdf_block_text(&block.text)
+        .into_iter()
+        .map(|text| PdfFragmentBlock {
+          page_number: block.page_number,
+          headings: block.headings.clone(),
+          text,
+          table: false,
+        })
+        .collect()
     })
     .collect::<Vec<_>>();
 
@@ -30,6 +37,15 @@ pub(super) fn build_pdf_fragment_inputs(markdown: &str) -> Vec<FragmentInput> {
   let mut current: Option<PdfFragmentAccumulator> = None;
 
   for (index, next_block) in prepared_blocks.iter().enumerate() {
+    // A table slice already includes its headings, column labels and notes.
+    // Keep its citation on the exact physical page, even for a short last slice.
+    if next_block.table {
+      push_pdf_fragment_input(&mut fragments, current.take());
+      let mut table = PdfFragmentAccumulator::new(next_block.page_number);
+      table.push(next_block.clone());
+      push_pdf_fragment_input(&mut fragments, Some(table));
+      continue;
+    }
     let should_flush =
       current.as_ref().is_some_and(|current| should_flush_pdf_fragment(current, next_block, &prepared_blocks[index..]));
 

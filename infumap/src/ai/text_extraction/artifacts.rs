@@ -170,8 +170,11 @@ pub(crate) async fn read_pdf_text(
 /// retries, reprocessing, and MIME repair must never enter this path.
 pub(crate) async fn delete_pdf_reconstruction(data_dir: &str, owner: &str, item: &str) -> InfuResult<()> {
   let root = expand_tilde(data_dir).ok_or("Invalid PDF reconstruction directory.")?;
+  let _fragments = crate::ai::fragment::PDF_FRAGMENT_COMMIT.lock().await;
   super::published::remove(&pdf_jobs_dir(&root, owner).join(item)).await?;
-  super::published::remove(&published_pdf_dir(data_dir, owner, item)?).await
+  super::published::remove(&published_pdf_dir(data_dir, owner, item)?).await?;
+  crate::ai::fragment_indexing::forget_pdf(owner, item);
+  Ok(())
 }
 
 pub async fn pdf_text_artifact_state(data_dir: &str, user_id: &str, item_id: &str) -> InfuResult<PdfTextArtifactState> {

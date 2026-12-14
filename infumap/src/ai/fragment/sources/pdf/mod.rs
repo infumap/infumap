@@ -19,6 +19,7 @@ mod loader;
 mod pages;
 mod rendering;
 mod splitting;
+mod tables;
 mod types;
 
 use chunking::build_pdf_fragment_inputs;
@@ -33,8 +34,15 @@ pub(super) const PDF_PAGE_BREAK_MIN_DASH_COUNT: usize = 8;
 const PDF_CAPTION_REQUEST_TIMEOUT_SECS: u64 = 30 * 60;
 const PDF_SOURCE_MIME_TYPE: &str = "application/pdf";
 
-pub struct PdfFragmentBuildResult {
-  pub outcome: FragmentBuildOutcome,
+pub(crate) struct PreparedPdf {
+  input: String,
+  source: Option<FragmentSource>,
+}
+
+impl PreparedPdf {
+  pub(crate) fn needs_caption(&self) -> bool {
+    self.source.is_none()
+  }
 }
 
 #[derive(Deserialize)]
@@ -47,30 +55,47 @@ pub async fn pdf_fragment_source_for_item(data_dir: &str, item: &Item) -> InfuRe
     return Ok(None);
   };
 
-  Ok(markdown_fragment_source(FragmentSourceKind::PdfMarkdown, &markdown))
+  let source = markdown_fragment_source(FragmentSourceKind::PdfMarkdown, &markdown);
+  // A verified blank/decorative document is a complete extraction. An empty
+  // fragment set removes previous hits without inventing a first-page caption.
+  if source.is_none() && crate::ai::text_extraction::published_pdf(data_dir, &item.owner_id, &item.id).await?.is_some()
+  {
+    return Ok(Some(FragmentSource { source_kind: FragmentSourceKind::PdfMarkdown, fragments: vec![] }));
+  }
+  Ok(source)
 }
 
-pub async fn build_pdf_fragment_artifact(
+pub(crate) async fn prepare_pdf_fragments(data_dir: &str, item: &Item) -> InfuResult<Option<PreparedPdf>> {
+  let input = super::artifact_fragment_input_sha256(data_dir, item, None).await?;
+  if super::super::fragment_inputs_are_current(data_dir, &item.owner_id, &item.id, &input).await? {
+    return Ok(None);
+  }
+  let source = pdf_fragment_source_for_item(data_dir, item).await?;
+  Ok(Some(PreparedPdf { input, source }))
+}
+
+pub(crate) async fn build_pdf_fragment_artifact(
   data_dir: &str,
   object_store: Arc<ObjectStore>,
   item: &Item,
+  prepared: PreparedPdf,
   object_encryption_key: Option<&str>,
   pdf_caption_url: Option<&str>,
-) -> InfuResult<PdfFragmentBuildResult> {
-  let input = super::artifact_fragment_input_sha256(data_dir, item, None).await?;
-  if super::super::fragment_inputs_are_current(data_dir, &item.owner_id, &item.id, &input).await? {
-    return Ok(PdfFragmentBuildResult { outcome: FragmentBuildOutcome::default() });
-  }
-  let fragment_source = match pdf_fragment_source_for_item(data_dir, item).await? {
-    Some(fragment_source) => Some(fragment_source),
+) -> InfuResult<FragmentBuildOutcome> {
+  let PreparedPdf { input, source } = prepared;
+  let result = match source {
+    Some(fragment_source) => Ok(Some(fragment_source)),
     None => {
-      pdf_first_page_caption_fragment_source_for_item(object_store, item, object_encryption_key, pdf_caption_url)
-        .await?
+      pdf_first_page_caption_fragment_source_for_item(object_store, item, object_encryption_key, pdf_caption_url).await
     }
   };
+  let _commit = super::super::PDF_FRAGMENT_COMMIT.lock().await;
   if super::artifact_fragment_input_sha256(data_dir, item, None).await? != input {
-    return Err("PDF fragment inputs changed during processing; rerun fragment generation.".into());
+    // The new publication already queued its own build. A late caption
+    // response must neither overwrite it nor put it on a retry delay.
+    return Ok(FragmentBuildOutcome::default());
   }
+  let fragment_source = result?;
   if fragment_source.is_none()
     && !matches!(
       crate::ai::text_extraction::pdf_text_artifact_state(data_dir, &item.owner_id, &item.id).await?,
@@ -79,10 +104,7 @@ pub async fn build_pdf_fragment_artifact(
   {
     return Err("Empty PDF caption cannot establish empty content while text extraction is unfinished.".into());
   }
-  let outcome =
-    write_fragment_source_artifact(data_dir, item, fragment_source, FragmentSourceKind::PdfFirstPageCaption, input)
-      .await?;
-  Ok(PdfFragmentBuildResult { outcome })
+  write_fragment_source_artifact(data_dir, item, fragment_source, FragmentSourceKind::PdfFirstPageCaption, input).await
 }
 
 pub(super) fn markdown_fragment_source(source_kind: FragmentSourceKind, markdown: &str) -> Option<FragmentSource> {

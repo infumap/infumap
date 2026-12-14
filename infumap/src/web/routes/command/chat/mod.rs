@@ -4865,6 +4865,9 @@ async fn execute_get_fragment_tool_call(
         let (heading, location) = item_heading.unwrap_or_default();
         (heading, location, fragments.records, false, true)
       }
+      Err(_) if crate::ai::fragment_indexing::pdf_search_pending(&session.user_id, &content_id) => {
+        return Ok(tool_error_json("Updating search. The new PDF fragments are not available yet."));
+      }
       Err(e) => {
         let metadata = crate::ai::fragment::read_item_fragment_metadata(&data_dir, &session.user_id, &content_id).await;
         return Ok(tool_error_json(&match metadata {

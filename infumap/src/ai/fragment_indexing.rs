@@ -1,4 +1,4 @@
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::io::ErrorKind;
 use std::path::Path;
 use std::sync::Arc;
@@ -43,6 +43,48 @@ const FRAGMENT_INDEXING_MAX_BATCH_ITEMS: usize = 500;
 
 static FRAGMENT_INDEXING_QUEUE: OnceCell<mpsc::UnboundedSender<FragmentIndexingRequest>> = OnceCell::new();
 
+// The old Tantivy documents can remain for a full batch window. Hide them
+// until a successful commit of the exact input that replaced them. Startup
+// reconciliation removes stale entries before opening the server to queries.
+#[derive(Default)]
+struct PendingPdfs {
+  revision: u64,
+  inputs: HashMap<String, String>,
+}
+
+static PENDING_PDFS: std::sync::LazyLock<std::sync::Mutex<HashMap<String, PendingPdfs>>> =
+  std::sync::LazyLock::new(Default::default);
+
+pub(crate) fn mark_pdf_pending(owner: &str, item: &str, input: String) {
+  let mut users = PENDING_PDFS.lock().unwrap();
+  let pending = users.entry(owner.to_owned()).or_default();
+  pending.revision += 1;
+  pending.inputs.insert(item.to_owned(), input);
+}
+
+pub(crate) fn pdf_search_pending(owner: &str, item: &str) -> bool {
+  PENDING_PDFS.lock().unwrap().get(owner).is_some_and(|pending| pending.inputs.contains_key(item))
+}
+
+pub(crate) fn pending_pdf_ids(owner: &str) -> (u64, Vec<String>) {
+  PENDING_PDFS
+    .lock()
+    .unwrap()
+    .get(owner)
+    .map(|pending| (pending.revision, pending.inputs.keys().cloned().collect()))
+    .unwrap_or_default()
+}
+
+pub(crate) fn pdf_publication_revision(owner: &str) -> u64 {
+  PENDING_PDFS.lock().unwrap().get(owner).map_or(0, |pending| pending.revision)
+}
+
+pub(crate) fn forget_pdf(owner: &str, item: &str) {
+  if let Some(items) = PENDING_PDFS.lock().unwrap().get_mut(owner) {
+    items.inputs.remove(item);
+  }
+}
+
 #[derive(Clone, Debug, Eq, Hash, PartialEq)]
 struct FragmentIndexingRequest {
   user_id: String,
@@ -83,16 +125,24 @@ pub async fn load_item_search_fragments(
   user_id: &str,
   item_id: &str,
 ) -> InfuResult<Vec<LexicalFragment>> {
+  Ok(load_index_update(data_dir, user_id, item_id).await?.0)
+}
+
+async fn load_index_update(
+  data_dir: &str,
+  user_id: &str,
+  item_id: &str,
+) -> InfuResult<(Vec<LexicalFragment>, Option<String>)> {
   if !path_exists(&item_fragments_manifest_path(data_dir, user_id, item_id)?).await
     || !path_exists(&item_fragments_path(data_dir, user_id, item_id)?).await
   {
-    return Ok(vec![]);
+    return Ok((vec![], None));
   }
   let fragments = crate::ai::fragment::read_item_fragments(data_dir, user_id, item_id).await?;
   if !is_lexical_search_source_kind(&fragments.source_kind) {
-    return Ok(vec![]);
+    return Ok((vec![], None));
   }
-  Ok(
+  Ok((
     fragments
       .records
       .into_iter()
@@ -109,7 +159,8 @@ pub async fn load_item_search_fragments(
         }
       })
       .collect(),
-  )
+    fragments.input_sha256,
+  ))
 }
 
 /// Queue removal of a deleted or trashed item's title and content entries with the next
@@ -289,6 +340,7 @@ async fn run_fragment_indexing_loop(
     }
     for (user_id, item_ids) in item_ids_by_user {
       let mut updates = Vec::<(String, Vec<LexicalFragment>)>::new();
+      let mut inputs = HashMap::new();
       for item_id in item_ids {
         let live = {
           let db = db.lock().await;
@@ -298,9 +350,14 @@ async fn run_fragment_indexing_loop(
               && crate::ai::search_processing::SearchContentKind::from_item(item).is_some()
           })
         };
-        let loaded = if live { load_item_search_fragments(&data_dir, &user_id, &item_id).await } else { Ok(vec![]) };
+        let loaded = if live { load_index_update(&data_dir, &user_id, &item_id).await } else { Ok((vec![], None)) };
         match loaded {
-          Ok(fragments) => updates.push((item_id, fragments)),
+          Ok((fragments, input)) => {
+            if let Some(input) = input {
+              inputs.insert(item_id.clone(), input);
+            }
+            updates.push((item_id, fragments));
+          }
           Err(e) => {
             let request = FragmentIndexingRequest { user_id: user_id.clone(), item_id: item_id.clone() };
             let delay = retries.failed(request.clone());
@@ -323,6 +380,13 @@ async fn run_fragment_indexing_loop(
       }
       let commit_started = Instant::now();
       let result = commit_user_updates(&data_dir, &user_id, &updates).await;
+      if result.is_ok()
+        && let Some(pending) = PENDING_PDFS.lock().unwrap().get_mut(&user_id)
+      {
+        // A removal, or an older batch that finished after another promotion,
+        // cannot acknowledge the new PDF. Empty but complete PDFs have an input.
+        pending.inputs.retain(|id, input| inputs.get(id) != Some(input));
+      }
       for (item_id, _) in &updates {
         let request = FragmentIndexingRequest { user_id: user_id.clone(), item_id: item_id.clone() };
         if let Err(e) = &result {

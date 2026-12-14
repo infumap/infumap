@@ -24,6 +24,7 @@ use serde_json::Value;
 
 use super::container_fragments::note_markdown_with_marks;
 use crate::util::ordering::new_ordering_at_end;
+use crate::util::str::split_markdown_table_row;
 
 const CHAT_RESPONSE_ITEM_WIDTH_GR: i64 = 30 * GRID_SIZE;
 const CHAT_RESPONSE_TABLE_MAX_HEIGHT_BL: i64 = 12;
@@ -718,45 +719,6 @@ fn markdown_table_at(lines: &[&str], index: usize) -> Option<(ChatMarkdownTable,
     },
     row_index,
   ))
-}
-
-fn split_markdown_table_row(line: &str) -> Option<Vec<String>> {
-  let mut body = line.trim();
-  if body.is_empty() {
-    return None;
-  }
-
-  if body.starts_with('|') {
-    body = &body[1..];
-  }
-  if body.ends_with('|') && (body.len() < 2 || !body[..body.len() - 1].ends_with('\\')) {
-    body = &body[..body.len() - 1];
-  }
-
-  let mut cells = Vec::new();
-  let mut cell = String::new();
-  let mut saw_separator = false;
-  let mut chars = body.chars().peekable();
-  while let Some(ch) = chars.next() {
-    if ch == '\\' && chars.peek() == Some(&'|') {
-      cell.push('|');
-      chars.next();
-      continue;
-    }
-    if ch == '|' {
-      cells.push(cell.trim().to_owned());
-      cell.clear();
-      saw_separator = true;
-      continue;
-    }
-    cell.push(ch);
-  }
-  cells.push(cell.trim().to_owned());
-
-  if !saw_separator || cells.len() < 2 {
-    return None;
-  }
-  Some(cells)
 }
 
 fn markdown_table_separator_cell_alignment(cell: &str) -> Option<ChatMarkdownTableAlignment> {

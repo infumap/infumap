@@ -629,12 +629,24 @@ async fn search_fragment_lexical_search_results_inner(
   }
 
   let fragment_limit = limit.saturating_mul(SEARCH_LEXICAL_FRAGMENT_MULTIPLIER).max(limit);
-  let fragment_hits = lexical_index
-    .search(search_text, fragment_limit, bounds.allowed_item_ids(), min_matching_words, matched)
-    .await?
-    .into_iter()
-    .filter(|hit| hit.source_kind != ITEM_TITLE_SOURCE_KIND)
-    .collect::<Vec<_>>();
+  // If a PDF was published while the query was running, even the entire
+  // replacement batch might already have finished. Repeat with a fresh
+  // reader and exclusions. Publication holds Db when changing the revision.
+  let (db, fragment_hits) = loop {
+    let (revision, excluded) = crate::ai::fragment_indexing::pending_pdf_ids(user_id);
+    let hits = lexical_index
+      .clone()
+      .excluding(excluded)
+      .search(search_text, fragment_limit, bounds.allowed_item_ids(), min_matching_words, matched)
+      .await?
+      .into_iter()
+      .filter(|hit| hit.source_kind != ITEM_TITLE_SOURCE_KIND)
+      .collect::<Vec<_>>();
+    let guard = db.lock().await;
+    if revision == crate::ai::fragment_indexing::pdf_publication_revision(user_id) {
+      break (guard, hits);
+    }
+  };
   if !fragment_hits.is_empty() {
     debug!(
       "Search fragment lexical search top hits for user '{}': {}",
@@ -650,7 +662,6 @@ async fn search_fragment_lexical_search_results_inner(
   let fragment_hit_groups = select_top_lexical_fragment_hits_per_item(fragment_hits, SEARCH_LEXICAL_MATCHES_PER_RESULT);
 
   let mut results = Vec::new();
-  let db = db.lock().await;
   for hits in fragment_hit_groups {
     if results.len() >= limit {
       break;

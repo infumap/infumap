@@ -285,8 +285,13 @@ pub(crate) async fn command(action: &str, data: &str, owner: Option<&str>) -> In
       Ok(active) => (active.map(|p| p.manifest), None),
       Err(error) => (None, Some(error.to_string())),
     };
+    let updating = crate::ai::fragment_indexing::pdf_search_pending(owner, &target.id);
     return Ok(Some(
-      json!({"available": available, "job": saved, "published": published, "publicationError": damage}).to_string(),
+      json!({
+        "available": available, "job": saved, "published": published, "publicationError": damage,
+        "updatingSearch": updating,
+      })
+      .to_string(),
     ));
   }
   if action == "cancel-pdf-reconstruction" {
@@ -831,15 +836,38 @@ impl Runner {
       {
         return Err("Reconstruction request changed before publication.".into());
       }
-      published::publish(&dir, &staging, &manifest).await?;
+      let _fragments = crate::ai::fragment::PDF_FRAGMENT_COMMIT.lock().await;
+      let input = manifest.fragment_input_sha256()?;
+      let publication = published::publish(&dir, &staging, &manifest).await;
+      if let Err(error) = &publication {
+        // A directory sync can fail after the manifest rename. In that
+        // case readers already see the new text, so hide the old index
+        // and keep the checkpoints for recovery on restart.
+        let visible = published::active(&data_dir, &source.owner, &source.item).await?;
+        if !visible.is_some_and(|p| {
+          p.manifest.generation == manifest.generation && p.manifest.markdown_sha256 == manifest.markdown_sha256
+        }) {
+          return Err(error.to_string().into());
+        }
+      }
+      crate::ai::fragment_indexing::mark_pdf_pending(&source.owner, &source.item, input);
+      if let Err(error) =
+        crate::ai::fragment::delete_item_fragment_artifacts(&data_dir, &source.owner, &source.item).await
+      {
+        log::warn!("Could not invalidate old PDF fragments for '{}': {error}", source.item);
+      }
       job.status = State::Published;
       job.warnings = manifest.warnings;
       // The active manifest is authoritative. A crash here leaves a staged
       // request which can finish this same generation without GPU work.
-      (db.item.get(&source.item)?.clone(), self.write_locked(job).await)
+      let committed = match publication {
+        Ok(()) => self.write_locked(job).await,
+        Err(error) => Err(error),
+      };
+      (db.item.get(&source.item)?.clone(), committed)
     };
     if let Err(error) = committed {
-      log::warn!("Published PDF '{}', but could not update its job: {error}", source.item);
+      log::warn!("Published PDF '{}', but could not finish saving it: {error}", source.item);
     } else {
       for path in [job_dir.join("pages"), staging] {
         if let Err(error) = remove_dir(path).await {
@@ -848,11 +876,6 @@ impl Runner {
       }
     }
     drop(_guard);
-    if let Err(error) =
-      crate::ai::fragment::delete_item_fragment_artifacts(&data_dir, &source.owner, &source.item).await
-    {
-      log::warn!("Could not invalidate old PDF fragments for '{}': {error}", source.item);
-    }
     crate::ai::fragment_indexing::enqueue_fragment_lexical_index_update(&source.owner, &source.item);
     crate::ai::document_pipeline::requeue_document_fragment_item_now(&item).await;
     Ok(())

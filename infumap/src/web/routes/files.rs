@@ -37,10 +37,7 @@ use tokio::fs;
 use tokio::sync::{Mutex, Semaphore};
 use tokio::task::spawn_blocking;
 
-use crate::ai::artifact_paths::{
-  item_fragments_manifest_path, item_fragments_path, item_geo_content_path, item_text_content_path,
-  item_text_manifest_path,
-};
+use crate::ai::artifact_paths::{item_geo_content_path, item_text_content_path, item_text_manifest_path};
 use crate::ai::fragment::sources::{is_local_text_copy_item, read_or_create_local_text_copy};
 use crate::ai::image_tagging::is_supported_image_tagging_mime_type;
 use crate::ai::search_processing::SearchContentKind;
@@ -128,14 +125,6 @@ const FRAGMENT_VIEW_RULE: &str = "-----------------";
 struct ItemTextManifest {
   status: String,
   content_mime_type: String,
-}
-
-#[derive(Deserialize)]
-struct FragmentRecord {
-  ordinal: usize,
-  text: String,
-  page_start: Option<usize>,
-  page_end: Option<usize>,
 }
 
 fn is_safe_inline_mime(mime_type: &str) -> bool {
@@ -976,20 +965,15 @@ async fn get_item_fragments(
     (item, db.item.data_dir().to_owned())
   };
 
-  if fs::metadata(item_fragments_manifest_path(&data_dir, &item.owner_id, uid)?).await.is_err() {
-    return Ok(fragments_not_available_response());
-  }
-
-  let fragments_path = item_fragments_path(&data_dir, &item.owner_id, uid)?;
-  let fragments_bytes = match fs::read(&fragments_path).await {
-    Ok(bytes) => bytes,
+  let mut fragments = match crate::ai::fragment::read_item_fragments(&data_dir, &item.owner_id, uid).await {
+    Ok(fragments) => fragments.records,
     Err(_) => return Ok(fragments_not_available_response()),
   };
-
-  let fragments_text = match parse_fragments_text(&fragments_bytes) {
-    Ok(text) if !text.is_empty() => text,
-    _ => return Ok(fragments_not_available_response()),
-  };
+  if fragments.is_empty() {
+    return Ok(fragments_not_available_response());
+  }
+  fragments.sort_by_key(|f| f.ordinal);
+  let fragments_text = fragments.into_iter().map(render_fragment_text).collect::<String>().into_bytes();
 
   let filename = item_fragments_filename(uid);
   let (content_type, content_disposition) = response_content_headers_for_generated_item_text(&filename, "text/plain");
@@ -1035,6 +1019,10 @@ async fn get_item_search_status(
   let mut lines =
     vec![format!("Search status: {}", item.title.as_deref().unwrap_or(uid)), format!("Content: {}", content)];
   let now = unix_now_secs_i64().unwrap_or(0);
+  let updating = crate::ai::fragment_indexing::pdf_search_pending(&item.owner_id, uid);
+  if updating {
+    lines.push("Updating search".to_owned());
+  }
   let stages = item_activity(&item.owner_id, uid);
   for stage in &stages {
     let phase = match stage.phase {
@@ -1052,7 +1040,7 @@ async fn get_item_search_status(
       lines.push(format!("  Next attempt in about {} minute(s).", ((retry_at - now).max(0) + 59) / 60));
     }
   }
-  if stages.is_empty() {
+  if stages.is_empty() && !updating {
     lines.push(String::new());
     lines.push(if user_summary(&item.owner_id).checking {
       "Startup checks are still running; outstanding work may not be listed yet.".to_owned()
@@ -1067,6 +1055,7 @@ async fn get_item_search_status(
       .header(hyper::header::CONTENT_TYPE, "text/plain; charset=utf-8")
       .header("X-Content-Type-Options", "nosniff")
       .header(hyper::header::CACHE_CONTROL, "no-cache")
+      .header("X-Infumap-Updating-Search", if updating { "1" } else { "0" })
       .body(full_body(lines.join("\n")))
       .unwrap(),
   )
@@ -1095,20 +1084,14 @@ async fn get_item_fragment(
     (item, db.item.data_dir().to_owned())
   };
 
-  if fs::metadata(item_fragments_manifest_path(&data_dir, &item.owner_id, uid)?).await.is_err() {
-    return Ok(fragments_not_available_response());
-  }
-
-  let fragments_path = item_fragments_path(&data_dir, &item.owner_id, uid)?;
-  let fragments_bytes = match fs::read(&fragments_path).await {
-    Ok(bytes) => bytes,
+  let fragments = match crate::ai::fragment::read_item_fragments(&data_dir, &item.owner_id, uid).await {
+    Ok(fragments) => fragments.records,
     Err(_) => return Ok(fragments_not_available_response()),
   };
-
-  let fragment_text = match parse_fragment_text(&fragments_bytes, ordinal) {
-    Ok(Some(text)) if !text.is_empty() => text,
-    _ => return Ok(fragments_not_available_response()),
+  let Some(fragment) = fragments.into_iter().find(|f| f.ordinal == ordinal) else {
+    return Ok(fragments_not_available_response());
   };
+  let fragment_text = render_fragment_text(fragment).into_bytes();
 
   let filename = item_fragment_filename(uid, ordinal);
   let (content_type, content_disposition) = response_content_headers_for_generated_item_text(&filename, "text/plain");
@@ -1144,38 +1127,6 @@ fn fragments_not_available_response() -> Response<BoxBody<Bytes, hyper::Error>> 
     .unwrap()
 }
 
-fn parse_fragments_text(data: &[u8]) -> InfuResult<Vec<u8>> {
-  let mut fragments = parse_fragment_records(data)?;
-  fragments.sort_by(|a, b| a.ordinal.cmp(&b.ordinal));
-  let text = fragments
-    .into_iter()
-    .map(render_fragment_text)
-    .filter(|fragment| !fragment.is_empty())
-    .collect::<Vec<String>>()
-    .join("");
-  Ok(text.into_bytes())
-}
-
-fn parse_fragment_text(data: &[u8], ordinal: usize) -> InfuResult<Option<Vec<u8>>> {
-  Ok(
-    parse_fragment_records(data)?
-      .into_iter()
-      .find(|fragment| fragment.ordinal == ordinal)
-      .map(|fragment| render_fragment_text(fragment).into_bytes()),
-  )
-}
-
-fn parse_fragment_records(data: &[u8]) -> InfuResult<Vec<FragmentRecord>> {
-  let mut fragments = vec![];
-  for line in String::from_utf8_lossy(data).lines() {
-    if line.trim().is_empty() {
-      continue;
-    }
-    fragments.push(serde_json::from_str::<FragmentRecord>(line)?);
-  }
-  Ok(fragments)
-}
-
 fn parse_item_fragment_route(name: &str) -> Option<(&str, usize)> {
   let (uid, suffix) = name.split_once("/fragments/")?;
   if !is_uid(uid) || suffix.is_empty() || suffix.contains('/') {
@@ -1184,7 +1135,7 @@ fn parse_item_fragment_route(name: &str) -> Option<(&str, usize)> {
   suffix.parse::<usize>().ok().map(|ordinal| (uid, ordinal))
 }
 
-fn render_fragment_text(fragment: FragmentRecord) -> String {
+fn render_fragment_text(fragment: crate::ai::fragment::ItemFragmentRecord) -> String {
   let text = fragment.text.trim();
   let mut metadata = vec![format!("Ordinal: {}", fragment.ordinal)];
   if let Some(page_label) = fragment_page_label(fragment.page_start, fragment.page_end) {

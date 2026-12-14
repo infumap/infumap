@@ -1,5 +1,6 @@
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -175,6 +176,7 @@ pub struct FragmentLexicalIndexRebuildStatus {
 #[derive(Clone, Debug)]
 pub struct TantivyDocumentFragmentIndex {
   index_dir: PathBuf,
+  excluded: Vec<String>,
 }
 
 #[derive(Clone, Debug)]
@@ -207,7 +209,12 @@ impl TantivyDocumentFragmentIndex {
   }
 
   pub fn new(index_dir: PathBuf) -> TantivyDocumentFragmentIndex {
-    TantivyDocumentFragmentIndex { index_dir }
+    TantivyDocumentFragmentIndex { index_dir, excluded: Vec::new() }
+  }
+
+  pub(crate) fn excluding(mut self, ids: Vec<String>) -> Self {
+    self.excluded = ids;
+    self
   }
 
   pub async fn rebuild_status(&self) -> InfuResult<Option<FragmentLexicalIndexRebuildStatus>> {
@@ -255,6 +262,7 @@ impl TantivyDocumentFragmentIndex {
       allowed_item_ids,
       min_matching_words,
       matched,
+      &self.excluded,
       DOCUMENT_FRAGMENT_LEXICAL_METADATA_FILENAME,
       DOCUMENT_FRAGMENT_LEXICAL_INDEX_LABEL,
     )
@@ -340,6 +348,7 @@ impl TantivyItemTitleIndex {
       allowed_item_ids,
       min_matching_words,
       matched,
+      &[],
       ITEM_TITLE_LEXICAL_METADATA_FILENAME,
       ITEM_TITLE_LEXICAL_INDEX_LABEL,
     )
@@ -478,9 +487,13 @@ struct OpenIndex {
 /// `forget_open_index`), so the next search reopens it and sees the change.
 /// Indexes are not modified by other processes while the server runs.
 static OPEN_INDEXES: Lazy<Mutex<HashMap<PathBuf, Arc<OpenIndex>>>> = Lazy::new(|| Mutex::new(HashMap::new()));
+// A concurrent open may have read the old segments before a commit evicted
+// the reader. It must not put that reader back after the commit.
+static CACHE_REVISION: AtomicU64 = AtomicU64::new(0);
 
 fn forget_open_index(index_dir: &Path) {
   if let Ok(mut open_indexes) = OPEN_INDEXES.lock() {
+    CACHE_REVISION.fetch_add(1, Ordering::Relaxed);
     open_indexes.remove(index_dir);
   }
 }
@@ -498,6 +511,7 @@ async fn open_index_cached(
     return Ok(Some(open_index));
   }
 
+  let revision = CACHE_REVISION.load(Ordering::Relaxed);
   let metadata = read_stored_metadata(index_dir, metadata_filename, index_label).await?;
   let index = open_tantivy_index(index_dir, index_label)?;
   let fields = fields_from_schema(&index.schema(), index_label)?;
@@ -521,7 +535,9 @@ async fn open_index_cached(
     complete: metadata.complete,
   });
   let open_index = Arc::new(OpenIndex { index, reader, fields, status });
-  if let Ok(mut open_indexes) = OPEN_INDEXES.lock() {
+  if let Ok(mut open_indexes) = OPEN_INDEXES.lock()
+    && revision == CACHE_REVISION.load(Ordering::Relaxed)
+  {
     open_indexes.insert(index_dir.to_path_buf(), open_index.clone());
   }
   Ok(Some(open_index))
@@ -646,6 +662,7 @@ async fn search_index(
   allowed_item_ids: Option<&[String]>,
   min_matching_words: usize,
   matched: MatchedWords,
+  excluded: &[String],
   metadata_filename: &str,
   index_label: &str,
 ) -> InfuResult<Vec<FragmentLexicalHit>> {
@@ -675,6 +692,14 @@ async fn search_index(
     query
   };
 
+  // Apply exclusions before ranking so an outdated PDF with many matches
+  // cannot displace current results from the top hits.
+  let query = if excluded.is_empty() {
+    query
+  } else {
+    let terms = excluded.iter().map(|id| Term::from_field_text(fields.item_id, id));
+    Box::new(BooleanQuery::new(vec![(Occur::Must, query), (Occur::MustNot, Box::new(TermSetQuery::new(terms)))]))
+  };
   let top_docs = searcher
     .search(&query, &TopDocs::with_limit(limit).order_by_score())
     .map_err(|e| format!("Could not search {} '{}': {}", index_label, index_dir.display(), e))?;
