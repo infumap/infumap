@@ -28,7 +28,7 @@ Once high-quality extraction succeeds, Infumap uses the published Markdown. The 
 
 New chat attachments and work item inputs can use the published text immediately. Previously sent messages keep their original attachments. If the active Markdown exceeds the 1 MB attachment limit, use search or read individual fragments.
 
-While the local PDF's ⓘ popup says **Updating search**, Infumap hides the previous content matches. The title stays searchable. Content matches return after the new fragments are indexed, normally within the next ten-minute batch window. Infumap can rebuild high-quality fragments from the saved Markdown with GPU tools offline.
+While the PDF's ⓘ popup says **Updating search**, Infumap hides the previous content matches. The title stays searchable. Content matches return after the new fragments are indexed, normally within the next ten-minute batch window. Infumap can rebuild high-quality fragments from the saved Markdown with GPU tools offline.
 
 If a published file is missing or its checksum changes, Infumap reports the problem and blocks replacement. Stop the server, save any manual edits separately and restore the matching `active.json` and Markdown file from your copy. Editing the standard text has no effect on a published PDF.
 
@@ -85,6 +85,7 @@ At startup the log reports the search check for each user, with progress every 3
 
 Upgrading GPU tools does not change existing output. Only items processed afterwards use the new version. Reprocessing existing items is manual and selective:
 
+- To replace [high-quality PDF text](chats.md#high-quality-pdf-extraction), open **ⓘ → Run again**. The last successful version stays active until its replacement is ready.
 - While the server runs, `infumap reprocess --id <item_id>` redoes one item. It clears standard text and fragments and queues them again. For a PDF with published high-quality text, Docling refreshes the standard copy and search rebuilds from the published text independently.
 - With the server stopped, `infumap extract pdf --item-id <item_id>` and `infumap extract pdf --container-id <container_id> --overwrite` refresh only standard PDF text. Both preserve published text and reconstruction jobs.
 - For many items, stop the server, delete the `_text` and `_manifest.json` files of the standard-only PDFs and images you want redone, and start it again (see the table above).

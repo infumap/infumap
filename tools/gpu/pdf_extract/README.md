@@ -194,13 +194,50 @@ token limit. `unavailable` means the server supplied too little information
 to check. Token counts cannot establish whether the model read a label
 correctly.
 
-## Reconstruct a document
+## Background jobs in Infumap
 
-For resumable work use the [gateway job API](../README.md#background-pdf-reconstruction).
-The gateway streams the upload once into a temporary PDF service slot.
-At most four PDFs are retained in memory. Each page runs in an isolated
-worker that exits after returning its Markdown. Cancellation and gateway
-disconnects stop the worker and release the PDF.
+Start the [combined services](../README.md#choose-the-shared-vision-and-chat-model)
+and use [**ⓘ → Run high-quality extraction**](../../../docs/chats.md#high-quality-pdf-extraction).
+The PDF service uses the same vision model as chat. The gateway takes the
+extraction lock for one page at a time. Chat can wait for a model call even
+while the gateway is accepting chat requests.
+
+- **Progress.** Reopen **ⓘ** to see the current physical page and warnings.
+  Closing the popup leaves the job running. For direct clients, poll
+  [the gateway job](../README.md#background-pdf-reconstruction) and compare
+  `completed_pages` with `page_count`. A job can return to `queued` between
+  pages while it waits for the lock. The count includes resumed pages.
+- **Cancellation.** Use **Cancel** in Infumap for jobs it owns. Infumap
+  discards unfinished work, including completed pages from that attempt.
+  The previous published text stays active. A retry after cancellation
+  starts at page one. Direct clients can delete their own gateway job to
+  stop processing and release the source and buffered results.
+- **Recovery.** Gateway jobs and uploads live in memory. Infumap saves
+  completed pages on disk and resumes pending requests on startup. If
+  the gateway loses a job, Infumap can upload the PDF again and continue
+  from its saved pages. A changed document, page count, model identity or
+  prompt version invalidates the resume token. After a failure, fix the
+  reported problem and choose **Retry**. Infumap retains failed checkpoints
+  for seven days. A completed publication survives service restarts and
+  model changes.
+
+### Memory and time limits
+
+Infumap runs one document at a time, up to 128 MiB and 2,000 pages.
+The PDF service can retain four uploads at once, so allow up to 512 MiB
+at the default upload limit for source bytes alone. Each page runs in a
+separate worker. Allow extra RAM for the worker's PDF copy, decoded images
+and encoded views (up to 2 MiB each before base64 encoding). Model weights,
+the projector and the context cache occupy additional memory on the
+[shared server](../image_extract/README.md#sharing-the-model-with-chat-and-pdfs).
+
+The gateway caps each page response at 2 MiB and all buffered page responses
+for one job at 32 MiB, including metadata. A page gets up to 15 minutes of
+processing and a job up to 24 hours. Idle sources and uncollected results
+expire after 30 minutes. For documents exceeding the limits, split the PDF
+and submit the parts separately.
+
+## Reconstruct a document
 
 Send one PDF to the direct service to receive all pages in physical order.
 

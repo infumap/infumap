@@ -57,6 +57,30 @@ That command will:
 5. start `llama-server`
 6. start the `/image-extract` service
 
+## Sharing the model with chat and PDFs
+
+For Infumap, use the [combined launcher](../README.md#choose-the-shared-vision-and-chat-model)
+in place of starting this service separately. This service starts the single
+managed `llama-server`. The gateway forwards chat to it and the PDF worker
+sends rendered pages directly to it. Each task supplies its own prompt.
+The image resize settings below only affect requests through the image wrapper.
+
+The managed server has one inference slot. Chat bypasses the gateway's
+extraction lock but can still wait for an in-flight model call. The gateway
+releases the lock between PDF pages so queued image work can proceed.
+For progress, cancellation and restart behaviour see
+[background PDF jobs](../pdf_extract/README.md#background-jobs-in-infumap).
+Cancel a PDF from **ⓘ** to keep the shared server available for chat.
+
+Allow memory for the projector, context cache and temporary image buffers
+as well as the GGUF weights. The optional image embedding model and Docling
+can also consume GPU memory. If the model fails to load, check the
+`llama-server` log and the reported context size. Try the smaller `qwen9b`
+profile or reduce GPU offload with `IMAGE_TAGGING_LLAMA_NGL` if you have
+spare system RAM. Reducing context also limits long chats and dense PDF
+reviews. Check [context and image limits](../README.md#context-and-image-limits)
+before changing it.
+
 ## Important Environment Variables
 
 API wrapper:
@@ -85,7 +109,10 @@ llama-server management:
 ### Model selection
 
 The [shared model instructions](../README.md#choose-the-shared-vision-and-chat-model)
-cover Qwen4 Q6 and switching models for both extraction and chat.
+cover the Qwen4 Q6 shards, local weights and switching models. Compare
+`model_name` in `GET /healthz` with the chat ID and the model on a newly
+completed PDF. The separate `model_id` field identifies the image weights
+and can include the repository and filename.
 
 - Both launchers require one argument. Choose `qwen9b`, `qwen35b`, an exact
   `<huggingface-repo>:<gguf-file>` selector or `env` to use environment settings

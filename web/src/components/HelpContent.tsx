@@ -132,7 +132,7 @@ const SectionTitle: Component<{ children: JSX.Element }> = (props) =>
   <div class="text-[11px] font-semibold uppercase tracking-wide text-neutral-500 mb-[6px]">{props.children}</div>;
 
 
-/** A short introduction, then the keyboard and mouse shortcuts, grouped by task. */
+/** A short introduction, keyboard and mouse shortcuts, and tips for using PDFs. */
 export const HelpContent: Component = () => {
   return (
     <div class="text-[13px] text-neutral-800">
@@ -162,6 +162,18 @@ export const HelpContent: Component = () => {
           </Show>
         </div>
       }</For>
+      <SectionTitle>PDFs in chat and search</SectionTitle>
+      <p class="leading-snug">
+        Select a PDF and open <strong>ⓘ</strong> in the toolbar. Choose <strong>Run high-quality extraction</strong>
+        {" "}to read charts and tables with a vision model. Close the popup and reopen it to check progress.
+        Chat and search use the text marked <strong>In use</strong>. After a successful run, standard text is
+        for viewing only.
+      </p>
+      <p class="mt-2 leading-snug">
+        Page warnings flag uncertain details such as units or labels. Check them against the original PDF.
+        The <strong>Visual observations</strong> heading separates the model’s reading of diagrams or trends from printed claims.
+        Changing models leaves saved text unchanged. Choose <strong>Run again</strong> to update it.
+      </p>
     </div>
   );
 }

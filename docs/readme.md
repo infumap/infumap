@@ -5,6 +5,7 @@
 
 - [macOS usage and trackpad settings](macos.md)
 - [Chats](chats.md)
+- [High-quality PDF extraction](chats.md#high-quality-pdf-extraction)
 - [Scopes](scopes.md)
 - [Backlinks](backlinks.md)
 - [Integrations](integrations.md)

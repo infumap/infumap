@@ -70,11 +70,19 @@ When configured and reported by `/gpu-tools`, the web server uses these services
 
 Search is local and lexical. Full-user searches use BM25-backed title and search-fragment indexes; no embedding service is required.
 
+For [high-quality PDF extraction](chats.md#high-quality-pdf-extraction), set `gpu_tools_url` to the
+gateway. The **ⓘ** popup checks for `pdf_reconstruct_jobs` in `GET /gpu-tools`. That entry requires
+the PDF service and a working vision model with its projector. Discovery results are cached for a
+minute. Owners start these jobs explicitly. Previously extracted text remains available when GPU
+tools are offline.
+
 When the GPU gateway reports a `chat` endpoint, the **GPU tools** chat provider offers the same
-model used for image extraction. The [GPU launcher](../tools/gpu/README.md#choose-the-shared-vision-and-chat-model)
+model used for image extraction and high-quality PDFs. The [GPU launcher](../tools/gpu/README.md#choose-the-shared-vision-and-chat-model)
 requires a model argument. Run `./tools/gpu/run.sh qwen9b` for Qwen3.5-9B or
 `./tools/gpu/run.sh qwen35b` for Unsloth Qwen4-35B-A3B Q6.
-After restarting GPU tools, click the model name beneath the chat input to refresh the model list and context size.
+After restarting GPU tools, click the chip icon beside the model name below the chat input to refresh
+the model list and context size. [Check the active model](../tools/gpu/README.md#check-the-active-model)
+against a newly completed PDF. Changing models leaves existing extractions unchanged.
 Chat requests share the GPU with background extraction, so replies can be slower during processing.
 A configured provider with the id `gpu_tools` replaces the built-in provider.
 

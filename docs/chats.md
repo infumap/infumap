@@ -291,7 +291,7 @@ attachment is shown above the input, with its size and an estimate of its tokens
   A shorter paste goes into the message as usual. To put an attachment's text into the message after all, use its
   insert-as-text button; × removes it.
 - **Paste an item ID or link** on its own. The composer shows the item as a named attachment. Notes and text files
-  attach their full text. PDFs attach their extracted text when available, and images attach their generated
+  attach their full text. PDFs attach their [active extraction](#high-quality-pdf-extraction) when available, and images attach their generated
   descriptions. A page, table or composite attaches a listing of its direct contents, with nested pages and tables
   shown as references. An item you cannot read or whose text is unavailable shows an error above the input.
 
@@ -308,6 +308,42 @@ rest of the chat. Large attachments use up context in every later turn.
 In the chat, a message's attachments are listed above its text. Click one to open it. Shift-drag one onto a page to
 copy it there as a text item, or shift-drag the whole message to copy it with its attachments. Attachments are kept
 with the chat, including when you keep it as a `.chat` item, and copied when you continue one.
+
+### High-quality PDF extraction
+
+For a slide deck with charts, tables or small footnotes, check **Standard text** first. If it loses
+which figures belong to which labels, high-quality extraction can help. A vision model reads each
+page as an image alongside any embedded text and reconstructs the page in Markdown. This can take
+several model calls per page. The original PDF stays intact.
+
+1. Select a PDF or a link to it and open **ⓘ** in the toolbar. Open any available text to inspect it.
+   The PDF owner can choose **Run high-quality extraction** even if standard extraction failed.
+   If the button is disabled, the popup explains why.
+2. Close the popup and keep working. Reopen **ⓘ** to see the model, page progress and warnings.
+   **Cancel** discards this attempt's pages. **Retry** can reuse saved pages after a failure.
+   The last successful text stays in use until the whole PDF succeeds.
+3. When **High-quality text** says **In use**, paste the PDF's item ID or link into chat on its own.
+   Infumap attaches the saved Markdown, so even a text-only chat model can use it. If you attached the
+   PDF before extraction finished, remove it from the draft and attach it again. Sent messages keep
+   their original copies.
+
+If available, **Standard text** is **In use** until the first successful high-quality run.
+Afterwards it is **View only**. New chat attachments, work item inputs and search use
+only high-quality text. **Updating search** means the new text is ready for chat while search catches
+up. Open **Fragments** to inspect the sections used for search. If the active text exceeds the 1 MB
+attachment limit, use search or copy the relevant sections into chat.
+
+**Page warnings** flag uncertainties such as a hard-to-read unit or an unclear comparison. Check the
+indicated page in the original, counting the cover as page 1. Check important figures even if there
+are no warnings. The **Visual observations** heading separates the model's interpretation of an image
+from the author's printed figures and claims. For example, a line might rise across a chart even
+though the PDF gives no exact values for the points.
+
+Changing the chat model or restarting GPU tools with different weights leaves saved text unchanged.
+Use **ⓘ → Run again** on one PDF to request a replacement with the server's current vision model.
+To process several PDFs, select them together and open **ⓘ**. The eligible count excludes completed,
+active and unavailable PDFs. Multiple links to one PDF count once. Each PDF runs independently.
+Expand a row to inspect its results or retry a failure.
 
 ## Deleting an earlier chat
 

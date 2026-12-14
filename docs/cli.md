@@ -197,21 +197,22 @@ These commands replicate functionality that infumap web runs in the background. 
 
 #### extract pdf
 
-Run the PDF text extraction processing loop.
+Run standard PDF extraction. Overwriting standard text preserves high-quality text and reconstruction
+jobs. To create or replace [high-quality text](chats.md#high-quality-pdf-extraction), use **ⓘ** in Infumap.
 
 Options:
 
 - **-s --settings (optional):** Path to a toml settings configuration file. If not specified, `~/.infumap/settings.toml` will be assumed.
 - **--service-url (optional):** Override the `pdf_extract` endpoint discovered from `gpu_tools_url` for this process.
 - **--delay-secs (optional):** Sleep for this many seconds after each text extraction request in this process. Defaults to `0`.
-- **--item-id (optional):** Extract text only for this item. The item must be a PDF. Existing extraction artifacts are overwritten.
+- **--item-id (optional):** Extract standard text for this PDF, replacing any existing standard copy.
 - **--container-id (optional):** Extract text only for PDFs within this container subtree, then exit after the finite batch completes. By default, items with existing extraction artifacts are skipped.
 - **--overwrite (optional):** When used with `--container-id`, reprocess items even if extraction artifacts already exist. `--item-id` always overwrites.
 - **--list-failed (optional):** List PDFs for which text extraction previously failed, then exit. When combined with `--container-id`, only failures within that subtree are shown.
 - **--mark-failed-item-id (optional, repeatable):** Write a failed text-extraction manifest for this PDF and exit without contacting the extraction service. This keeps the item from being retried until you explicitly reprocess it.
 - **--mark-failed-reason (optional):** Reason string to store in manifests written via `--mark-failed-item-id`.
-- **--delete-all (optional):** Delete all derived PDF text-extraction results while leaving image-tagging results untouched. Requires exactly one of `--dry-run` or `--force`.
-- **--dry-run (optional):** Show which PDF text-extraction results `--delete-all` would remove without deleting anything.
+- **--delete-all (optional):** Delete both standard and high-quality PDF text and all reconstruction jobs, including saved pages. Original PDFs and image-tagging results are preserved. Requires exactly one of `--dry-run` or `--force`.
+- **--dry-run (optional):** List both versions and jobs that `--delete-all` would remove without deleting anything.
 - **--force (optional):** Perform the deletion requested by `--delete-all`.
 
 #### extract image
@@ -242,7 +243,7 @@ This command has four subcommands:
 - `fragment image` builds search fragments from image-tagging and geo artifacts.
 - `fragment markdown` builds search fragments directly from Markdown file objects.
 - `fragment text` builds search fragments directly from plain text file objects.
-- `fragment pdf` builds search fragments from PDF Markdown produced by `extract pdf`.
+- `fragment pdf` builds search fragments from the [active PDF text](data.md#pdf-text-versions).
 
 Do not run this command at the same time as infumap web - it will compete for the same work and may result in bad state.
 
@@ -409,7 +410,12 @@ Options:
 
 ### reprocess
 
-Ask a running Infumap server to discard an item's generated search text (PDF extraction or image description) and fragments, then regenerate and reindex them with the currently configured GPU service. Old search entries are removed with the next index batch (within about 10 minutes), without waiting for the GPU service. Manual edits to generated text are discarded. An image's location lookup is kept.
+Ask a running Infumap server to refresh standard PDF text or an image description and rebuild search
+fragments. Manual edits to the refreshed copy are lost. An image's location lookup is kept.
+Search updates are committed in batches, normally within about 10 minutes.
+
+For a PDF with published high-quality text, Docling refreshes only the standard copy. Search rebuilds
+from the published high-quality text independently. To replace that text, use **ⓘ → Run again**.
 
 Options:
 - **-s --session (optional):** The session name. If no session name is specified, "`default`" will be assumed.

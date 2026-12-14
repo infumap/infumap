@@ -14,11 +14,16 @@ executables, Homebrew Python installs, and common macOS install locations before
 plain `python3`. Set `PYTHON_BIN=/path/to/python3.13` to force a specific
 interpreter.
 
-To start all services together from the repo root:
+Install a vision-capable `llama-server` on your PATH, or set
+`IMAGE_TAGGING_LLAMA_BIN` to its executable. From the repo root, start all
+three services with the usual 9B model.
 
 ```bash
 ./tools/gpu/run.sh qwen9b
 ```
+
+For Qwen4 Q6, local weights or an external server, see
+[Choose the shared vision and chat model](#choose-the-shared-vision-and-chat-model).
 
 By default the gateway listens on `127.0.0.1:8787` and forwards:
 
@@ -51,8 +56,14 @@ The child services keep their own defaults:
 - `image_extract`: `127.0.0.1:8788`
 - `pdf_extract`: `127.0.0.1:8790`
 
-Infumap can use the gateway for discovery with
-`gpu_tools_url = "http://127.0.0.1:8787"`.
+For a gateway on the Infumap host, put this in Infumap's
+[`settings.toml`](../../docs/configuration.md#gpu-tools-and-chat) and restart
+Infumap after changing the setting. For a separate GPU host use the gateway
+address reachable from Infumap. High-quality extraction requires the gateway.
+
+```toml
+gpu_tools_url = "http://127.0.0.1:8787"
+```
 
 Hugging Face, llama.cpp, PyTorch, Transformers, and Docling downloads use their
 standard library cache locations, such as `~/.cache/huggingface` and
@@ -106,30 +117,63 @@ Docling independently. To change models, stop the combined launcher with
 Ctrl-C and wait for it to exit before starting it again. The launcher retries
 the selected configuration on failure. It never loads a fallback model.
 
-Choose a profile when starting GPU tools from the repo root.
-
-| Command | Shared model |
-| --- | --- |
-| `./tools/gpu/run.sh qwen9b` | Unsloth Qwen3.5-9B Q4_K_M |
-| `./tools/gpu/run.sh qwen35b` | [Unsloth Qwen4-35B-A3B UD-Q6_K](https://huggingface.co/unsloth/Qwen4-35B-A3B-GGUF/tree/main/UD-Q6_K) |
-
 The launcher requires one argument. Running it without one prints help and
 exits before starting any services. Use `./tools/gpu/run.sh --help` to list
 profiles. For a service that sets `IMAGE_TAGGING_MODEL` in its environment,
 use `./tools/gpu/run.sh env`.
 
-For `qwen35b`, install a Qwen4-capable `llama-server`. The launcher downloads
-both shards and the matching `mmproj-BF16.gguf` in one snapshot.
+### Download a profile
+
+Run **one** of the following commands from the repository root. The first
+launch downloads the matching model and BF16 vision projector from the
+same Hugging Face revision. The projector lets the model read page images.
+
+**Qwen3.5-9B Q4_K_M** is the smaller setup. It uses
+`Qwen3.5-9B-Q4_K_M.gguf` and `mmproj-BF16.gguf` from `unsloth/Qwen3.5-9B-GGUF`.
+
+```bash
+./tools/gpu/run.sh qwen9b
+```
+
+**Qwen4-35B-A3B UD-Q6_K** requires a Qwen4-capable `llama-server`. Q6 is a
+practical choice if you have room for the larger weights and want to try
+higher precision. Check a few dense tables and charts against the originals
+before relying on it. Quantization alone cannot predict extraction accuracy.
+
+```bash
+./tools/gpu/run.sh qwen35b
+```
+
+The launcher fetches these three files from
+[Unsloth's Qwen4 repository](https://huggingface.co/unsloth/Qwen4-35B-A3B-GGUF).
+
+```text
+UD-Q6_K/Qwen4-35B-A3B-UD-Q6_K-00001-of-00002.gguf
+UD-Q6_K/Qwen4-35B-A3B-UD-Q6_K-00002-of-00002.gguf
+mmproj-BF16.gguf
+```
 
 ### Local files or an external server
 
-Use the `env` argument for either option. Leave `IMAGE_TAGGING_MODEL` unset.
-If you already have a Q6 build, keep its shards together and point to the
-first one and its projector. Use your own filenames.
+Use the `env` argument and leave `IMAGE_TAGGING_MODEL` unset. Replace the
+example paths with your own. The two projectors share a filename, so keep
+them in separate model directories.
+
+For local **9B** files, point to the single GGUF and its projector.
 
 ```bash
-IMAGE_TAGGING_MODEL_PATH="/models/Qwen4-35B-A3B-UD-Q6_K-00001-of-00002.gguf" \
-IMAGE_TAGGING_MMPROJ_PATH="/models/mmproj-BF16.gguf" \
+IMAGE_TAGGING_MODEL_PATH="/models/qwen3.5/Qwen3.5-9B-Q4_K_M.gguf" \
+IMAGE_TAGGING_MMPROJ_PATH="/models/qwen3.5/mmproj-BF16.gguf" \
+  ./tools/gpu/run.sh env
+```
+
+For local **35B** files, keep both numbered shards together. The launcher
+checks every shard and the projector for missing or empty files, then
+gives shard one to `llama-server`.
+
+```bash
+IMAGE_TAGGING_MODEL_PATH="/models/qwen4/UD-Q6_K/Qwen4-35B-A3B-UD-Q6_K-00001-of-00002.gguf" \
+IMAGE_TAGGING_MMPROJ_PATH="/models/qwen4/mmproj-BF16.gguf" \
   ./tools/gpu/run.sh env
 ```
 
@@ -143,14 +187,58 @@ IMAGE_TAGGING_LLAMA_SERVER_URL=http://127.0.0.1:18080 \
   ./tools/gpu/run.sh env
 ```
 
+### Context and image limits
+
+The managed server defaults to one slot and a 65,536-token context
+(`IMAGE_TAGGING_LLAMA_CTX`). Allow memory for weights, projector, context
+cache and image processing. A smaller context saves memory but can cut off
+a page review. Each call needs space for images, instructions, page text,
+any review material and up to 12,288 output tokens (16,384 on retry).
+
+The PDF worker sends an overview and two overlapping crops of each nonblank
+page. Each view is limited to 2,880 pixels on the long edge and 5.4 megapixels.
+The image tagging service's 2,048-pixel resize limit applies separately.
+The shared server can further reduce detail. The launcher leaves
+`IMAGE_TAGGING_LLAMA_IMAGE_MIN_TOKENS` and `IMAGE_TAGGING_LLAMA_IMAGE_MAX_TOKENS`
+unset by default. If small labels are lost, check the
+[page resolution diagnostics](pdf_extract/README.md#reconstruct-one-page)
+before adjusting those limits. External servers manage their own settings.
+
 ### Check the active model
 
-After startup, click the chip icon beside the model name below the chat
-input. Look for **GPU tools** in **Model and provider**. The ID from
-`http://127.0.0.1:8787/llm/v1/models` should match `model_name` at
-`http://127.0.0.1:8788/healthz`. Existing chats and saved profiles keep
-their previous selections. Select the new model there as needed. To return
-to 9B, stop the launcher, clear any overrides and run `./tools/gpu/run.sh qwen9b`.
+Once the model has loaded, use a second terminal on the GPU host.
+
+```bash
+curl -fsS http://127.0.0.1:8787/llm/v1/models
+curl -fsS http://127.0.0.1:8787/gpu-tools
+curl -fsS http://127.0.0.1:8788/healthz
+```
+
+1. Compare the chat model's `id` and optional `context_length` with the launcher
+   output. The `model` on the `pdf_reconstruct_jobs` entry and the image service's
+   `model_name` should match the chat ID. For the stock 35B profile expect
+   `Qwen4-35B-A3B-UD-Q6_K`.
+2. In Infumap, click the chip icon beside the model name below the chat input.
+   In **Model and provider**, choose **GPU tools** and check the same model.
+   Existing chats and saved profiles keep their selections until you change them.
+3. Select a PDF you own and open **ⓘ → Run high-quality extraction**. When
+   [extraction finishes](../../docs/chats.md#high-quality-pdf-extraction),
+   compare the name under **High-quality text** with the chat ID. This records
+   the model that produced the saved copy.
+
+### Switch back to 9B
+
+Stop the running launcher with Ctrl-C and wait for it to exit. If using an
+external server, stop that server separately. In a shell without custom
+model, file or server overrides, run the following from the repo root.
+
+```bash
+./tools/gpu/run.sh qwen9b
+```
+
+Allow up to a minute for discovery to refresh, then check the model again.
+Changing models leaves completed PDFs untouched. Use **ⓘ → Run again** on
+an individual PDF to replace its high-quality copy after a successful run.
 See [image service configuration](image_extract/README.md#important-environment-variables)
 for alias, context size and reasoning options.
 
