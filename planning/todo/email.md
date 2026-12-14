@@ -26,7 +26,7 @@ also means Gmail/Fastmail. `connectors/` means "a separate executable that prese
 Infumap". `tools/gpu/gateway` computes things for Infumap rather than presenting data, so it stays in `tools/`.
 
 **Emails are not items in the main item database.** `ItemDb` holds every item in memory and replays a log at startup
-([item_db.rs](infumap/src/storage/db/item_db.rs)). 150k messages plus attachments would be ~300k items in every
+([item_db.rs](../../infumap/src/storage/db/item_db.rs)). 150k messages plus attachments would be ~300k items in every
 startup, backup, title index entry and chat scope, and would bring back the partial-loading problem (see Related).
 An email becomes a real item only as a link, when dragged onto a page.
 
@@ -42,7 +42,7 @@ An email becomes a real item only as a link, when dragged onto a page.
   form.
 
 The existing remote-instance path (direct browser fetch, remote session header, `RemoteLoadStatus.AuthRequired`, see
-[load.ts](web/src/layout/load.ts) and `post` in [server.ts](web/src/server.ts)) stays for genuinely external Infumap
+[load.ts](../../web/src/layout/load.ts) and `post` in [server.ts](../../web/src/server.ts)) stays for genuinely external Infumap
 instances. Rule: external instances are addressed by URL, connectors by name.
 
 ## Links and names
@@ -66,8 +66,8 @@ ids; links to email should too.
 - **Name validation:** lowercase letters, digits, `-`. Reject real schemes (`http`, `https`, `mailto`, `file`, `data`,
   `javascript`, `blob`, `ws`, `wss`).
 - **Fix prefix checks in the client:** four places treat any `linkTo` starting with `http` as remote
-  ([load.ts](web/src/layout/load.ts) twice, [arrange/util.ts](web/src/layout/arrange/util.ts),
-  [ItemCandidates.tsx](web/src/components/library/ItemCandidates.tsx)). A name like `httpmail` would be misrouted.
+  ([load.ts](../../web/src/layout/load.ts) twice, [arrange/util.ts](../../web/src/layout/arrange/util.ts),
+  [ItemCandidates.tsx](../../web/src/components/library/ItemCandidates.tsx)). A name like `httpmail` would be misrouted.
   Parse the scheme instead.
 - **Renames break links,** like a hostname change. Old names as aliases in connector config is cheap insurance; add
   when needed.
@@ -190,12 +190,12 @@ UI, chat, deletion.
 Raised by the home page bookmarks table getting slow. Useful in general (archiving moves the problem to the archive
 page), but deferred in favour of email. Notes for when it comes back:
 
-- Table rendering is already windowed (`buildTableWindowPlans` in [table.ts](web/src/layout/arrange/table.ts)). The cost
+- Table rendering is already windowed (`buildTableWindowPlans` in [table.ts](../../web/src/layout/arrange/table.ts)). The cost
   is loading every child plus attachments, `applyContainerSnapshotFromServerObjects`, and `walkTabularRows` over all
   rows on every arrange. Measure first (synthetic 10k/50k-row table on the throwaway server): if per-arrange work
   dominates, caching fixes it far more cheaply than partial loading.
 - Chat doesn't pay for big tables: a table on a page is one line (`table, N rows; columns: …`) in
-  [container_fragments.rs](infumap/src/web/routes/command/chat/container_fragments.rs).
+  [container_fragments.rs](../../infumap/src/web/routes/command/chat/container_fragments.rs).
 - Expensive: ~175 uses of `computed_children` in 45 client files assume the full list; container sync is
   snapshot-based and would delete unloaded children; sort order must be computed server-side identically; justified,
   spatial and document layouts don't window by order.

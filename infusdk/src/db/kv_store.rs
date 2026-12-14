@@ -165,14 +165,16 @@ where
   }
 
   pub async fn remove(&mut self, id: &str) -> InfuResult<T> {
-    let itm = self.map.remove(id).ok_or(format!("Entry with id {} does not exist.", id))?;
+    if !self.map.contains_key(id) {
+      return Err(format!("Entry with id {} does not exist.", id).into());
+    }
     let file = OpenOptions::new().append(true).open(&self.log_path).await?;
     let mut writer = BufWriter::new(file);
     let delete_record = DeleteRecord { id: String::from(id) };
     writer.write_all(serde_json::to_string(&delete_record)?.as_bytes()).await?;
     writer.write_all("\n".as_bytes()).await?;
     writer.flush().await?;
-    Ok(itm)
+    Ok(self.map.remove(id).expect("entry checked before appending delete"))
   }
 
   pub fn get_iter(&self) -> Iter<'_, String, T> {

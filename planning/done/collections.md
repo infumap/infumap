@@ -1,8 +1,11 @@
 # Collections
 
-Proposed design from discussion; not implemented. Collection pages replace the current scope pages. Search and chat
-are limited by choosing a collection, or everything except a collection; there are no separate scope objects.
-Existing scope pages are not migrated automatically; the user re-creates what they need by hand.
+The proposal below predates the [implementation of steps 1–9](#implementation-steps).
+See [the toolbar trial and later ideas](../todo/collections.md) for the remaining work.
+
+> Proposed design from discussion; not implemented. Collection pages replace the current scope pages. Search and chat
+> are limited by choosing a collection, or everything except a collection; there are no separate scope objects.
+> Existing scope pages are not migrated automatically; the user re-creates what they need by hand.
 
 ## Goal
 
@@ -270,14 +273,14 @@ New rules:
 
 Relevant code:
 
-- [Scope resolution](infumap/src/web/routes/command/scope.rs): the page-based scope listing here is replaced.
-- [Query configuration](infumap/src/query_configuration.rs), [search](infumap/src/web/routes/command/search.rs),
-  [user record](infumap/src/storage/db/user.rs) (query profiles) and
-  [transcripts](infumap/src/web/routes/command/chat/transcript.rs): bare `scopeId` becomes a `ScopeRef`.
-- [Chosen-scope attachments](infumap/src/web/routes/command/chat/scope_attachments.rs).
-- [Scope picker](web/src/components/items/QueryScopePicker.tsx) and [query scope state](web/src/items/query-scope.ts).
-- [Page flags](web/src/items/base/flags-item.ts): the Collection flag.
-- [Click selection](web/src/input/click_selection.ts): the item selection that Add and Remove act on.
+- [Scope resolution](../../infumap/src/web/routes/command/scope.rs): the page-based scope listing here is replaced.
+- [Query configuration](../../infumap/src/query_configuration.rs), [search](../../infumap/src/web/routes/command/search.rs),
+  [user record](../../infumap/src/storage/db/user.rs) (query profiles) and
+  [transcripts](../../infumap/src/web/routes/command/chat/transcript.rs): bare `scopeId` becomes a `ScopeRef`.
+- [Chosen-scope attachments](../../infumap/src/web/routes/command/chat/scope_attachments.rs).
+- [Scope picker](../../web/src/components/items/QueryScopePicker.tsx) and [query scope state](../../web/src/items/query-scope.ts).
+- [Page flags](../../web/src/items/base/flags-item.ts): the Collection flag.
+- [Click selection](../../web/src/input/click_selection.ts): the item selection that Add and Remove act on.
 
 ## Implementation steps
 
@@ -448,8 +451,6 @@ covers them. Still no keyboard shortcut.
 
 - Calendar pages, composite members and notes in document pages under click selection and drag-select. These are
   selection fixes in `click_selection.ts` and the drag-select code, useful outside collections too.
-- The Add/Remove keyboard shortcut is still undecided (it needs a modifier). Leave it out until chosen.
-
 As built: document page notes were already selectable. Calendar pages now take Cmd/Shift-click as toggles, as
 spatial pages do; the marquee still leaves them out, and the group/clean-up actions are not offered there. Composite
 members drill in (decided): the first Cmd-click selects the composite; with the composite alone selected, or members
@@ -465,22 +466,3 @@ the whole composite on sweep). Marks change at the click (`showUnsavedCollection
 it shows and a second click before the answer would otherwise repeat the first change; a failed save puts them back.
 The step 8 composite drill-in still applies outside the mode. Later trimmed: no Undo, no Add this page. Right click
 exiting the mode was tried and reverted.
-
-### 10. No bar: the toolbar button shows the mode — under trial
-
-The collection mode bar is gone, and with it `toolbarHeightPx` / `collectionBarHeightPx` (`topToolbarHeightPx` is
-again the toolbar alone) and Retry. The Collections button grows to name the collection; `toolbarDividers.ts`
-measures it, since the divider lines are placed from the window's right edge.
-
-## Later
-
-Left out of v1 to keep it small:
-
-- A member listing with source paths and inherited coverage, as a page layout or overlay.
-- A **Show this collection** filter on source pages.
-- A mixed indicator for containers that hold members without being covered. It needs a third visual state and
-  every ancestor of every member on the client.
-- Recent collections in the pickers.
-- Collection composition.
-- Computed filters that produce a selection for the same retrieval machinery.
-- Warnings when deleting a collection that something refers to.

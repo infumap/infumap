@@ -1,5 +1,17 @@
-
 # Todo
+
+## Plans and follow-up
+
+- [Named attachments and records](planning/todo/named_items.md) — review the table migration before rollout.
+- [Work items and recipes](planning/todo/work_items.md) — check the stuck spinner, finish the end-to-end checks
+  and make answer replacement atomic once `ItemDb` supports transactions.
+- [AI writes](planning/todo/ai_writes.md) — evaluate the add tool and check updates in the browser.
+- [Chat page context and write grants](planning/todo/chat_page_context.md) — check the browser and cancelled turns.
+- [Collections](planning/todo/collections.md) — toolbar trial and deferred features.
+- [Email connector](planning/todo/email.md) — proposal.
+- [Showing items as text](planning/todo/line_items.md) — parked idea.
+
+## Other tasks
 
 - Large containers: load items progressively so containers with many items remain responsive without fetching
   and rendering all their contents at once.
@@ -7,9 +19,6 @@
 - Log-file locking: `KVStore` has no mechanism to prevent multiple processes opening the same log. Add exclusive
   locking so a second server or a local CLI command can't write concurrently to the same store
   ([kv_store.rs](infusdk/src/db/kv_store.rs); the server shutdown requirement is documented in [cli.md](docs/cli.md)).
-
-- [Work item review](TODO_WORK_ITEM_REVIEW.md) covers deferred `ItemDb` transactions, the decision to keep
-  answer limits hardcoded for now, and the outstanding browser check for a stuck spinner.
 
 - Runtime validation of item responses: many item `fromObject` functions accept `any` and copy fields without
   checking their types. Validate incoming fields, including flags, and report malformed responses before they
@@ -33,3 +42,14 @@
 - Turn activity dropdowns on `.chat` pages: they show text only. The activity is already in the transcript; showing it
   needs activity ownership generalized to document pages, with anchors for unsuccessful turns
   ([query-chat-activity-ui.ts](web/src/items/query-chat-activity-ui.ts)).
+
+## History
+
+The [completed work and decision records](planning/done/) include the original proposals and superseded designs.
+
+- [Named attachments and table migration](planning/done/named_items.md)
+- [Work items and recipes](planning/done/work_items.md), including
+  [the answer limits](planning/done/work_items.md#keep-the-current-answer-limits)
+- [AI add and update tools](planning/done/ai_writes.md)
+- [Chat page context and write grants](planning/done/chat_page_context.md)
+- [Collections](planning/done/collections.md)

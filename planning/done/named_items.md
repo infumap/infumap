@@ -1,5 +1,7 @@
 # Named attachments and records
 
+See [rollout review and deferred work](../todo/named_items.md) for step 10, bulk field renaming and records.
+
 ## Simplify tables
 
 Plan for 2026-12-13. The [first eight steps](#implementation-steps) introduced mixed tables.
@@ -27,11 +29,11 @@ writes to Toyota, including when Toyota is shown through a link.
 ### 1. Define one name per column
 
 Implemented 2026-12-13. Fresh item logs use v45. Startup refuses older item
-logs until the matching client and server ship in step 10. The [legacy decoder and row mapping](infusdk/src/item/legacy_table.rs)
+logs until the matching client and server ship in step 10. The [legacy decoder and row mapping](../../infusdk/src/item/legacy_table.rs)
 retain the old semantics for migration. If a heading matches both the row and a field, the name
 selects the field. Use column 0 to address the row.
 
-- In the [SDK](infusdk/src/item/mod.rs) and [web client](web/src/items/base/tabular-item.ts),
+- In the [SDK](../../infusdk/src/item/mod.rs) and [web client](../../web/src/items/base/tabular-item.ts),
   use a single column `name` with width and alignment. Column 0 names the row heading. Each
   later name selects an attachment. Keep `field` on the attachment. Remove the independent
   caption and optional binding from the live column model.
@@ -40,18 +42,18 @@ selects the field. Use column 0 to address the row.
   reserve a field. Address it explicitly when its heading also names a field. Keep the existing
   one-value-per-field rule on each holder.
 - Keep the old column decoder and [row mapping](#row-mapping-examples) available to log
-  migration before changing [JSON decoding](infusdk/src/util/json.rs). Older migrations,
+  migration before changing [JSON decoding](../../infusdk/src/util/json.rs). Older migrations,
   including v43 → v44, must still read the old meaning of a column without `field`.
   Coordinate the storage, server and client changes in one release.
 
 ### 2. Reconstruct the old cells before changing any data
 
-Implemented 2026-12-13. The [v44 snapshot](infumap/src/storage/db/item_db/legacy_tables.rs)
-is available through [`infumap migrate --preview`](docs/cli.md#migrate). The snapshot keeps
+Implemented 2026-12-13. The [v44 snapshot](../../infumap/src/storage/db/item_db/legacy_tables.rs)
+is available through [`infumap migrate --preview`](../../docs/cli.md#migrate). The snapshot keeps
 each table's original proposals alongside the account-wide resolution from step 3.
 The preview makes no changes. Step 5 uses the same plan for manual conversion.
 
-Build a whole-account conversion in [item_db.rs](infumap/src/storage/db/item_db.rs). Use the same
+Build a whole-account conversion in [item_db.rs](../../infumap/src/storage/db/item_db.rs). Use the same
 planner for a read-only preview and the actual migration. A single log record cannot tell us
 which value belonged to which column.
 
@@ -78,7 +80,7 @@ considering only visible columns would corrupt this row.
 
 ### 3. Resolve names across the account
 
-Implemented 2026-12-13. The [planner](infumap/src/storage/db/item_db/legacy_tables/resolve.rs)
+Implemented 2026-12-13. The [planner](../../infumap/src/storage/db/item_db/legacy_tables/resolve.rs)
 adds resolved columns, new field assignments, review findings and placement changes to the
 preview. When agreeing links differ only in ASCII case and no direct proposal exists, the
 lowest table ID supplies the spelling.
@@ -113,8 +115,8 @@ have arrived after the layout changed.
 
 ### 4. Identify broken recipes and old calls
 
-Implemented 2026-12-13. The preview includes [work repairs](infumap/src/storage/db/item_db/legacy_tables/repairs.rs)
-and [stored calls](infumap/src/storage/db/item_db/legacy_tables/calls.rs). A legacy selector
+Implemented 2026-12-13. The preview includes [work repairs](../../infumap/src/storage/db/item_db/legacy_tables/repairs.rs)
+and [stored calls](../../infumap/src/storage/db/item_db/legacy_tables/calls.rs). A legacy selector
 or conflicting fixed schema is itself a durable repair marker. The work dialog shows it
 and the runner refuses it, including through inheritance. Column edits no longer rewrite
 selectors. A valid field input that gains a source stays valid.
@@ -122,13 +124,13 @@ selectors. A valid field input that gains a source stays valid.
 Step 5 applies the planned work updates alongside the field assignments. They keep
 the last answer and read history, set `workSourcesChanged` for affected results, and stop
 affected pending runs with a retryable failure so startup cannot resume them. The preview
-only computes these updates. The [version 2 check](infumap/src/ai/write_contract.rs) also
+only computes these updates. The [version 2 check](../../infumap/src/ai/write_contract.rs) also
 applies to submitted calls that could never appear in a saved log.
 
 Make a clean break in the chat and recipe interfaces. Provide a repair list instead of
 interpreting old instructions against new names.
 
-- Inspect [saved work inputs](infusdk/src/item/work.rs), inherited recipes, overrides, pending
+- Inspect [saved work inputs](../../infusdk/src/item/work.rs), inherited recipes, overrides, pending
   runs and fixed table-answer schemas. Identify uses of the old `cell` and `column`
   selectors, renamed captions, conflicting columns and changed source placements. Preserve
   valid field inputs. Include the recipe that owns an affected input and the instances using it.
@@ -145,14 +147,14 @@ interpreting old instructions against new names.
 
 ### 5. Build the migration and recovery path
 
-Implemented 2026-12-13 for [manual upgrades on copies](docs/cli.md#migrate).
-The [candidate writer](infumap/src/storage/db/item_db/legacy_tables/candidate.rs) compacts
+Implemented 2026-12-13 for [manual upgrades on copies](../../docs/cli.md#migrate).
+The [candidate writer](../../infumap/src/storage/db/item_db/legacy_tables/candidate.rs) compacts
 v45 to one entry per surviving item and verifies the replay against the plan. The CLI
 retains the full v44 history and a private review report. Automatic upgrades remain
 disabled until step 10. Develop against copies until the readers, writers and client ship.
 
 - Add the next item-log migration (currently v44 → v45) to the existing
-  [migration dispatch](infumap/src/storage/maintenance/migration.rs) used by server startup
+  [migration dispatch](../../infumap/src/storage/maintenance/migration.rs) used by server startup
   and the CLI. Expose the preview before upgrade. Report account totals and provide an
   owner-scoped list of table, row, column, holder, attachment and recipe IDs needing review,
   with reasons and suggested repairs. Keep private cell contents out of server logs.
@@ -166,7 +168,7 @@ disabled until step 10. Develop against copies until the readers, writers and cl
   column, including empty and hidden cells. Account for every real attachment, compare
   references and require an explanation in the report for each change in placement. Stop
   installation on unexplained differences, duplicate fields or missing items.
-- Use the [existing backup and replacement process](infumap/src/storage/maintenance/mod.rs).
+- Use the [existing backup and replacement process](../../infumap/src/storage/maintenance/mod.rs).
   Retain the original log and report. A retry must skip a completed conversion. Restore the
   original log with the matching server version if rollback is needed.
 
@@ -174,12 +176,12 @@ disabled until step 10. Develop against copies until the readers, writers and cl
 
 Implemented 2026-12-13. The live resolvers return configured cells, ordered unnamed
 attachments in `inline` and named values outside visible columns in `overflow`. Only
-the [legacy reader](infusdk/src/item/legacy_table.rs) reconstructs positional cells.
+the [legacy reader](../../infusdk/src/item/legacy_table.rs) reconstructs positional cells.
 Full listings include hidden fields once. Document Markdown keeps the visible headings
 and includes unnamed values beside the row.
 
-- Replace the live [Rust](infusdk/src/item/table_row.rs) and
-  [TypeScript](web/src/items/base/table-row.ts) positional branches with the same three
+- Replace the live [Rust](../../infusdk/src/item/table_row.rs) and
+  [TypeScript](../../web/src/items/base/table-row.ts) positional branches with the same three
   outputs. Resolve named cells for all configured fields, collect ordered unnamed attachments
   and collect named values outside the visible columns. Empty cells need only a field name.
   Remove gap counts, placeholder replacement and synthetic columns beyond the table.
@@ -198,15 +200,15 @@ overflow controls and drop handling. The strip reserves one block for
 the icon, two for the title and space for any trailing controls before fitting
 whole tiles. Dropping onto it clears the field after previewing the change.
 
-- Reuse the [calendar strip](web/src/layout/arrange/page_calendar.ts) in the
-  [shared table layout](web/src/layout/arrange/table.ts), filtered to unnamed row attachments.
+- Reuse the [calendar strip](../../web/src/layout/arrange/page_calendar.ts) in the
+  [shared table layout](../../web/src/layout/arrange/table.ts), filtered to unnamed row attachments.
   Lay tiles out from the right, sized to one line even on wrapped rows. Reserve space for
   the row icon, indentation and readable title text before allocating tiles. Use the same
   available width for wrapping, editing, selection and hit testing.
 - Keep the strip's `◂` for unnamed items that do not fit. Keep the row's
-  [`▸N`](web/src/components/items/HiddenAttachmentsMarker.tsx) exclusively for named values
+  [`▸N`](../../web/src/components/items/HiddenAttachmentsMarker.tsx) exclusively for named values
   outside visible columns. Reserve room for both in a one-column table. The strip's `◂` opens the
-  [attachments popup](web/src/components/overlay/AttachmentsPopup.tsx) with unnamed items and
+  [attachments popup](../../web/src/components/overlay/AttachmentsPopup.tsx) with unnamed items and
   **Show all**. The toolbar paperclip and `▸N` show all attachments and mark hidden fields.
 - Support opening, dragging, reordering and dropping on the strip. An unnamed drop there
   stays unnamed. Preview any change that clears or replaces a name. Keep attachments of a
@@ -223,9 +225,9 @@ unchanged. Spreadsheet paste uses configured columns, including hidden ones, lea
 empty cells unoccupied and rejects extra values before adding any rows.
 
 - Replace **Bind**, **Unbind** and **Edit caption** after column 0 in the
-  [column menu](web/src/components/overlay/TableColumnContextMenu.tsx) with **Add field**
+  [column menu](../../web/src/components/overlay/TableColumnContextMenu.tsx) with **Add field**
   and **Change field**. Offer existing names from the rows and allow typing a new one.
-  Make the [column stepper](web/src/components/toolbar/Toolbar_TableColumnsPopup.tsx)
+  Make the [column stepper](../../web/src/components/toolbar/Toolbar_TableColumnsPopup.tsx)
   reveal hidden columns first and request a name for each genuinely new column.
 - **Change field** selects another field for this view. Preview how many values will disappear
   from the column and how many will appear. Moving, hiding or removing a column changes no
@@ -237,11 +239,11 @@ empty cells unoccupied and rejects extra values before adding any rows.
   provide recovery for partial writes before exposing bulk rename. Never silently change
   a shared recipe. Clearing a name returns the value to the strip without creating a gap.
 - Route typing, Tab, paste, drops, file placement, copies and undo through
-  [field placement](web/src/input/table_cell.ts). An empty field takes the column name.
+  [field placement](../../web/src/input/table_cell.ts). An empty field takes the column name.
   Refuse overwrites. A blank note or unanswered work still occupies its field. Remove the
   old logic that inserts gaps or shifts later values.
-- Update [Markdown import and virtual tables](web/src/items/text-document.ts),
-  [generated table answers](infumap/src/web/routes/command/work_items/answer.rs), clipboard
+- Update [Markdown import and virtual tables](../../web/src/items/text-document.ts),
+  [generated table answers](../../infumap/src/web/routes/command/work_items/answer.rs), clipboard
   creation and chat builders. Map each supplied cell to its header before omitting gaps.
   Preserve the difference between an absent cell and an intentionally created blank item.
   Use the same name rules for generated and imported headings.
@@ -253,7 +255,7 @@ objects. Updates and undo track retained columns by `from`. Attachment moves use
 field names and restore strip order with a sibling link. Apply requires an output
 field. Fill like uses the source field or asks where unnamed work should write its
 copies. Both preview occupied fields, skipped links and outputs outside the view.
-See [Tables and work items](docs/chats.md#tables-and-work-items).
+See [Tables and work items](../../docs/chats.md#tables-and-work-items).
 
 ```json
 {
@@ -273,11 +275,11 @@ See [Tables and work items](docs/chats.md#tables-and-work-items).
 }
 ```
 
-- Accept column strings in [add](infumap/src/web/routes/command/chat/fields.rs). Allow an
+- Accept column strings in [add](../../infumap/src/web/routes/command/chat/fields.rs). Allow an
   object with one name for width or alignment. Keep column order and identity explicit in
-  [updates](infumap/src/web/routes/command/chat/update/plan/columns.rs) and undo. Remove
+  [updates](../../infumap/src/web/routes/command/chat/update/plan/columns.rs) and undo. Remove
   caption-only updates, positional cell movement, null gaps and index-based cell insertion.
-- Use `field` for add, move, apply and [Fill like](infumap/src/web/routes/command/work_items/fill.rs).
+- Use `field` for add, move, apply and [Fill like](../../infumap/src/web/routes/command/work_items/fill.rs).
   Ordinary attachments can still be unnamed. Require an output field for recipe application.
   For unnamed work, ask for a destination field before filling. Allow a field absent from
   the view and make that consequence clear in the preview. Skip occupied values and linked
@@ -289,17 +291,6 @@ See [Tables and work items](docs/chats.md#tables-and-work-items).
 - Update read-only and writing prompts, tool schemas, examples, previews, error messages and
   user documentation. Use the same Companies example throughout. Remove obsolete live code
   once all callers use fields. Keep the old resolver isolated to migration.
-
-### 10. Review the result before rollout
-
-Compare the preview and installed report on a copy of real data. Inspect the flagged tables
-and recipes, then follow a reading through two differently ordered tables and a spatial page.
-Check a narrow one-column table, a linked report shown in several views, a sparse imported
-table and a generated table after detach. Confirm that removing and restoring a column reveals
-the same item IDs, and that an old call cannot silently write to a different destination.
-Enable the startup migration with the matching server and client release. Make the review
-report and the repair actions available to the owner after upgrade.
-Revisit records and templates only after using the simpler model for contacts and reports.
 
 ## Earlier implementation and rationale
 
@@ -327,7 +318,7 @@ Work items give us three more reasons to keep the meaning with the attachment.
 - **Portable recipes.** A recipe reading the Evidence field on its holder works on a PDF on a
   spatial page and on the same PDF in a table. The column caption can change independently.
 - **Durable results.** After detaching a generated rating, the name Financial strength still explains
-  the stars. [Applying a recipe](infumap/src/web/routes/command/work_items/fill.rs) to a named field
+  the stars. [Applying a recipe](../../infumap/src/web/routes/command/work_items/fill.rs) to a named field
   skips any existing value, including a hand-edited one. Applying without a field outside a table
   only checks for an existing work item, so a detached answer can be duplicated.
 - **Combining answers.** A summary can read one field across a container's children without requiring a
@@ -378,7 +369,7 @@ Outside the table all three labels remain visible in the attachments popup.
   a caption. Only subsequent columns can bind to attachment fields.
 - Use plain strings so independently created items and tables can agree on a name. Trim whitespace,
   preserve the entered spelling for display, and treat an empty name as unnamed. Matching ignores ASCII
-  case, as in [same-row inputs](infumap/src/web/routes/command/work_items/inputs.rs).
+  case, as in [same-row inputs](../../infumap/src/web/routes/command/work_items/inputs.rs).
 - Allow many unnamed attachments and at most one value per normalized field name on a parent. Reject a
   conflicting add, rename, copy or move before changing either parent. Suggest choosing another name or
   putting several values in a composite or page. Never silently pick a winner on a collision.
@@ -427,11 +418,9 @@ land.
 
 Separate caption edits from field renames in the toolbar and chat. A recipe can serve many tables, so
 renaming one item's field must never silently rewrite the shared recipe. Surface unresolved inputs.
-Defer bulk field rename until its scope, conflict handling and recovery are defined.
-
 ### Row mapping examples
 
-The [Rust](infusdk/src/item/table_row.rs) and [TypeScript](web/src/items/base/table-row.ts) resolvers
+The [Rust](../../infusdk/src/item/table_row.rs) and [TypeScript](../../web/src/items/base/table-row.ts) resolvers
 use the same rules. Pass the row placement ID, the holder ID, all column bindings, the number of
 visible columns including column 0, and the holder's attachments sorted by `ordering` then ID.
 The visible columns form a prefix. A narrow view can show fewer columns than the table specifies.
@@ -555,7 +544,7 @@ empty fields in the writing guidance.
 ## Implementation steps
 
 1. **Make today's table addresses unambiguous.** Implemented 2026-12-12. Chat add, move, apply,
-   sort and whole-column work inputs share [column lookup](infumap/src/web/routes/command/chat/column.rs).
+   sort and whole-column work inputs share [column lookup](../../infumap/src/web/routes/command/chat/column.rs).
    Copy a unique heading from a table read or use its zero-based column number. For example,
    `{"attachTo":"infumap://<row>","column":"Summary"}` fills one empty cell and
    `{"table":"infumap://<table>","column":"Summary"}` reads that column. Previews identify the
@@ -568,132 +557,98 @@ empty fields in the writing guidance.
    the hidden attachments marker and Tab-to-create. The server uses it for document table Markdown,
    same-row work inputs and recipe placement, including fill-like. Step 4 covers the remaining readers.
 3. **Carry names and bindings through storage.** Implemented 2026-12-12. The optional JSON property
-   `field` names an [attachment](infusdk/src/item/mod.rs) or binds a [column](infusdk/src/util/json.rs).
+   `field` names an [attachment](../../infusdk/src/item/mod.rs) or binds a [column](../../infusdk/src/util/json.rs).
    For example, `{"name":"Strength","field":"Financial strength","widthGr":240}` displays an
    attachment with `"field":"Financial strength"`. No heading is inferred as a binding. Full item
    saves replace the supplied state. A missing, null or blank field means unnamed or positional.
    An incremental log update omitting `field` leaves it unchanged. Clearing an attachment name writes
    `"field":null`. Column changes replace the column array.
 
-   [ItemDb](infumap/src/storage/db/item_db.rs) checks names under the write lock, including planned
+   [ItemDb](../../infumap/src/storage/db/item_db.rs) checks names under the write lock, including planned
    siblings before a batch starts. A batch cannot take a name another item still holds, even if
    that item would give it up later in the batch. Replay and compaction retain the metadata.
-   [Client items](web/src/items/base/item.ts) and [columns](web/src/items/base/tabular-item.ts)
+   [Client items](../../web/src/items/base/item.ts) and [columns](../../web/src/items/base/tabular-item.ts)
    carry it through copy, sync and page ↔ table conversion. Moving an attachment to a child clears
    its name. Detach transfers the work item's field to its replacement.
 4. **Use the mapping in every read path.** Implemented 2026-12-12.
-   [Tables](web/src/layout/arrange/table.ts) and [table pages](web/src/layout/arrange/page_table.ts)
-   use the mapping for layout, wrapped heights, navigation and copying. [Client sorting](web/src/store/ItemState.ts)
-   and [server sorting, listings, search labels and Markdown](infumap/src/web/routes/command/chat/container_fragments.rs)
+   [Tables](../../web/src/layout/arrange/table.ts) and [table pages](../../web/src/layout/arrange/page_table.ts)
+   use the mapping for layout, wrapped heights, navigation and copying. [Client sorting](../../web/src/store/ItemState.ts)
+   and [server sorting, listings, search labels and Markdown](../../infumap/src/web/routes/command/chat/container_fragments.rs)
    resolve attachments in each view before following cell links or displaying work answers. Chat
    distinguishes the heading from the binding and labels fields outside their tables. Table Markdown
    uses the visible columns. Full listings include hidden columns and list unmatched values separately.
 
-   **Saved recipes** — [Whole-column and table-children inputs](infumap/src/web/routes/command/work_items/inputs.rs)
+   **Saved recipes** — [Whole-column and table-children inputs](../../infumap/src/web/routes/command/work_items/inputs.rs)
    now include readable values shown through linked rows. This can change the next result. Reading a
    link grants no new access. Restricted runs fail if a selected input is inaccessible. Reading a view
    never assigns names or changes attachment order.
 5. **Make fields visible and editable outside tables.** Implemented 2026-12-13.
-   The toolbar paperclip opens the [attachments popup](web/src/components/overlay/AttachmentsPopup.tsx)
+   The toolbar paperclip opens the [attachments popup](../../web/src/components/overlay/AttachmentsPopup.tsx)
    even on an empty holder. The strip shows the individual tiles without tag buttons.
-   A row's [▸N](web/src/components/items/HiddenAttachmentsMarker.tsx) opens the
+   A row's [▸N](../../web/src/components/items/HiddenAttachmentsMarker.tsx) opens the
    same popup. Both show named and unnamed attachments in stored order, excluding placeholders.
    The **Hidden** marker identifies the fields counted by `▸N` in that table.
 
    The popup uses the existing line renderer. Click a field to name, rename or clear it inline.
-   Press Enter or leave the field to save. [Changes](web/src/input/attachments.ts) check for
+   Press Enter or leave the field to save. [Changes](../../web/src/input/attachments.ts) check for
    name conflicts. Naming an unnamed value leaves a gap when needed to keep later
    values in place. Creating that gap and updating the attachment are separate server calls.
 6. **Implement placement and column editing.** Implemented 2026-12-13.
-   The [column menu](web/src/components/overlay/TableColumnContextMenu.tsx) can insert a field,
+   The [column menu](../../web/src/components/overlay/TableColumnContextMenu.tsx) can insert a field,
    bind or unbind an existing column, move a bound column and edit captions independently.
    Renaming and clearing fields in the attachments popup support editor undo.
    Drag moves still have no general undo.
 
-   [Cell placement](web/src/input/table_cell.ts) uses the displayed column for typing, Tab,
+   [Cell placement](../../web/src/input/table_cell.ts) uses the displayed column for typing, Tab,
    file placement, moves and copies. An empty bound cell takes its binding. An empty positional
    cell takes an unnamed value. Occupied cells refuse placement. A single line pasted over a bound
    cell in the focused table fills it. Multi-line and positional table pastes still create rows.
    A named blank note occupies its field. Moving a row through a spatial page or converting between
    a page and table retains names. Drag hints announce field changes.
 
-   [Chat column edits](infumap/src/web/routes/command/chat/update/plan/columns.rs) and the menu
+   [Chat column edits](../../infumap/src/web/routes/command/chat/update/plan/columns.rs) and the menu
    move only unnamed values for structural positional edits. They refuse bulk changes that would
    rewrite linked targets. Sorts and whole-column inputs follow column moves. Caption and binding
    edits leave the attachments alone. Chat add, move and undo resolve existing columns and can
    target a named attachment. Applying a recipe by column can fill an empty bound cell.
 7. **Integrate work items.** Implemented 2026-12-13.
-   The [SDK](infusdk/src/item/work.rs) and [work dialog](web/src/components/toolbar/Toolbar_WorkItemPopup.tsx)
+   The [SDK](../../infusdk/src/item/work.rs) and [work dialog](../../web/src/components/toolbar/Toolbar_WorkItemPopup.tsx)
    support `{"field":"Evidence"}` on the same holder and
    `{"children":"<container-id>","field":"Summary"}` across direct children. Existing `cell` and
-   `column` references keep their meanings. [Column remapping](infumap/src/web/routes/command/work_items/columns.rs)
+   `column` references keep their meanings. [Column remapping](../../infumap/src/web/routes/command/work_items/columns.rs)
    leaves field references alone.
 
-   [Input resolution](infumap/src/web/routes/command/work_items/inputs.rs) checks access to the holder,
+   [Input resolution](../../infumap/src/web/routes/command/work_items/inputs.rs) checks access to the holder,
    placement and linked content. A missing or self-referential sibling input blocks the run. Apply
    validates all proposed placements before writing. Aggregates include readable linked rows and report
    coverage by source, including missing fields, irrelevant results and earlier answers kept after
    failed runs. The dialog lets you inspect those sources.
 
-   [Apply and Fill like](infumap/src/web/routes/command/work_items/fill.rs) can fill a field on a page
+   [Apply and Fill like](../../infumap/src/web/routes/command/work_items/fill.rs) can fill a field on a page
    or in a table without a matching column. Apply accepts a field with `itemIds` or `containerId`.
    Bulk placement skips links. Any existing value occupies the field, including blank notes and
-   unanswered work. [Detach](infumap/src/web/routes/command/work_items/detach.rs) keeps the field and
+   unanswered work. [Detach](../../infumap/src/web/routes/command/work_items/detach.rs) keeps the field and
    work item ID for individual and bulk replacements. Reapplying leaves edited results alone.
 
-   [Staleness](infumap/src/web/routes/command/work_items/stale.rs) tracks field values and coverage
+   [Staleness](../../infumap/src/web/routes/command/work_items/stale.rs) tracks field values and coverage
    independently of captions. Live notifications retain the existing limit of 200 work items per edit.
    The attachment editor warns about sibling inputs it can resolve from loaded recipes. A rename
    leaves the recipe unchanged.
 8. **Complete the chat API.** Implemented 2026-12-13.
-   [Add](infumap/src/web/routes/command/chat/add/spec.rs) accepts `field` inside `attachments`
+   [Add](../../infumap/src/web/routes/command/chat/add/spec.rs) accepts `field` inside `attachments`
    and on columns after column 0. For an existing holder use `at.attachTo` with `at.field`.
    Only unnamed values and null gaps advance through positional columns. Previews show bindings
    and inputs. Results identify each named value by its field and link.
 
-   [Work](infumap/src/web/routes/command/chat/work.rs) accepts sibling and aggregate field inputs
+   [Work](../../infumap/src/web/routes/command/chat/work.rs) accepts sibling and aggregate field inputs
    when adding work or editing a recipe. Apply takes `field` with `items` or `container`, including a
    table. Explicit targets require write access. Use the original holder's link for a linked row.
    Apply and fill report skipped counts, up to ten new work links and the remaining count. If queueing
    fails after creation, the result still identifies the new work.
 
-   [Prompt assembly](infumap/src/web/routes/command/chat/mod.rs) explains rows and fields to read-only
-   and writing chats. The [writing guidance](infumap/src/web/routes/command/chat/write_explanation.md)
-   distinguishes captions and fields. The [worked example](infumap/src/web/routes/command/chat/work_explanation.md)
+   [Prompt assembly](../../infumap/src/web/routes/command/chat/mod.rs) explains rows and fields to read-only
+   and writing chats. The [writing guidance](../../infumap/src/web/routes/command/chat/write_explanation.md)
+   distinguishes captions and fields. The [worked example](../../infumap/src/web/routes/command/chat/work_explanation.md)
    creates a recipe, tries one report, reads the new work by link, fills missing summaries and combines them.
 
 </details>
-
-## Records and templates (deferred)
-
-Contacts are the first candidate. Others include household documents with scans and expiry dates,
-purchases with receipts and warranty information, and papers with authors, year and PDF. Tables
-already work well for comparing companies across many rows. Records would earn their keep when people
-want to open one item and see a particular arrangement of images, files and short fields.
-
-If the contacts trial warrants it, proceed in three steps.
-
-1. **Template.** Use a spatial page containing field items. Each defines a name, preferred type and
-   position. Start with notes and images. Keep field names unique within a template.
-2. **Record.** Reference the template and store values as named attachments. Draw each attachment in
-   the matching field's bounds. A missing value leaves an empty field. Show unmatched values through `▸N`.
-   A link can hold a relationship such as Employer pointing to a company. When the template is missing,
-   trashed, inaccessible or too large to display, fall back to the attachments popup.
-3. **Editing.** Typing or dropping into an empty field creates the attachment. Moving a value to another
-   record preserves the field name unless a different destination is chosen. Separate editing the
-   template from editing a record, and show how many records a template change affects.
-
-Keep the first version small.
-
-- Attachments hold attributes and children hold content. A record can appear as an ordinary table row.
-  Avoid combining a template layout and a second canvas of children. A page held in a field can contain
-  additional material.
-- Start with a contact's headshot. The template needs to render the image well, allow replacement and
-  handle an unexpected item type after a move. Field types guide creation. Render an existing value
-  even when its type differs.
-- Keep the record title as its identity. Revisit binding a template field to the title if contacts
-  duplicate the person's name in a field.
-- Keep tables independent of templates. Changing which field a column displays is local. Renaming a stored field across
-  records in many places would need a way to find every affected record and handle conflicts.
-- Defer miniatures, tables derived from templates, propagation of renames across records and title
-  binding until a record can be edited in place and read without its template.

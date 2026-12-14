@@ -718,83 +718,65 @@ impl ItemDb {
     }
   }
 
-  fn remove_from_indexes(&mut self, item: &Item) -> InfuResult<()> {
-    self
-      .owner_id_by_item_id
-      .remove(&item.id)
-      .ok_or(format!("Item '{}' is missing in the owner_id_by_item_id map.", item.id))?;
-
-    match &item.parent_id {
-      Some(parent_id) => match item.relationship_to_parent {
-        RelationshipToParent::Child => {
-          let parent_child_list = self
-            .children_of
-            .remove(parent_id)
-            .ok_or(format!("Item '{}' parent '{}' is missing a children_of index.", item.id, parent_id))?;
-          let updated_parent_child_list =
-            parent_child_list.iter().filter(|el| **el != item.id).map(|v| v.clone()).collect::<Vec<String>>();
-          if updated_parent_child_list.len() > 0 {
-            self.children_of.insert(parent_id.clone(), updated_parent_child_list);
-          }
-        }
-        RelationshipToParent::Attachment => {
-          let parent_attachment_list = self
-            .attachments_of
-            .remove(parent_id)
-            .ok_or(format!("Item '{}' parent '{}' is missing a attachment_of index.", item.id, parent_id))?;
-          let updated_parent_attachment_list =
-            parent_attachment_list.iter().filter(|el| **el != item.id).map(|v| v.clone()).collect::<Vec<String>>();
-          if updated_parent_attachment_list.len() > 0 {
-            self.attachments_of.insert(parent_id.clone(), updated_parent_attachment_list);
-          }
-        }
-        RelationshipToParent::NoParent => {
-          return Err(
-            format!(
-              "'no-parent' relationship to parent for item '{}' is not valid because it is not a root item.",
-              item.id
-            )
-            .into(),
-          );
-        }
-      },
-      None => {
-        if item.relationship_to_parent != RelationshipToParent::NoParent {
-          return Err(
-            format!(
-              "Relationship to parent for root page item '{}' must be 'no-parent', not '{}'.",
-              item.id,
-              item.relationship_to_parent.as_str()
-            )
-            .into(),
-          );
+  // Check the old indexes before writing, but leave them intact until the log append succeeds.
+  // Otherwise a failed save makes get-items report "Unknown item" when the client tries to revert it.
+  fn prepare_index_removal(&self, item: &Item) -> InfuResult<Vec<Uid>> {
+    if self.owner_id_by_item_id.get(&item.id) != Some(&item.owner_id) {
+      return Err(format!("Item '{}' has no matching owner index.", item.id).into());
+    }
+    match (&item.parent_id, &item.relationship_to_parent) {
+      (Some(parent), RelationshipToParent::Child) => {
+        if !self.children_of.contains_key(parent) {
+          return Err(format!("Item '{}' parent '{}' is missing a children_of index.", item.id, parent).into());
         }
       }
+      (Some(parent), RelationshipToParent::Attachment) => {
+        if !self.attachments_of.contains_key(parent) {
+          return Err(format!("Item '{}' parent '{}' is missing an attachments_of index.", item.id, parent).into());
+        }
+      }
+      (None, RelationshipToParent::NoParent) => {}
+      _ => return Err(format!("Invalid parent relationship for item '{}'.", item.id).into()),
     }
+    let targets = referenced_item_ids(item);
+    for target in &targets {
+      if !self.linked_from.contains_key(target) {
+        return Err(format!("Item '{}' reference to '{}' is missing a linked_from index.", item.id, target).into());
+      }
+    }
+    if let Some(group) = &item.group_id
+      && !self.group_members.contains_key(group)
+    {
+      return Err(format!("Item '{}' group '{}' is missing a group_members index.", item.id, group).into());
+    }
+    Ok(targets)
+  }
 
+  fn remove_from_indexes(&mut self, item: &Item, targets: Vec<Uid>) {
+    let remove_member = |index: &mut HashMap<Uid, Vec<Uid>>, key: &Uid| {
+      if let Some(members) = index.get_mut(key) {
+        members.retain(|id| id != &item.id);
+        if members.is_empty() {
+          index.remove(key);
+        }
+      }
+    };
+
+    self.owner_id_by_item_id.remove(&item.id);
+    if let Some(parent) = &item.parent_id {
+      match item.relationship_to_parent {
+        RelationshipToParent::Child => remove_member(&mut self.children_of, parent),
+        RelationshipToParent::Attachment => remove_member(&mut self.attachments_of, parent),
+        RelationshipToParent::NoParent => unreachable!(),
+      }
+    }
     self.remove_field_reader(item);
-    for target_id in referenced_item_ids(item) {
-      let linked_from = self
-        .linked_from
-        .get_mut(&target_id)
-        .ok_or(format!("Item '{}' reference to '{}' is missing a linked_from index.", item.id, target_id))?;
-      linked_from.retain(|id| *id != item.id);
-      if linked_from.is_empty() {
-        self.linked_from.remove(&target_id);
-      }
+    for target in targets {
+      remove_member(&mut self.linked_from, &target);
     }
-    if let Some(group_id) = item.group_id.as_ref() {
-      let members = self
-        .group_members
-        .get_mut(group_id)
-        .ok_or(format!("Item '{}' group '{}' is missing a group_members index.", item.id, group_id))?;
-      members.retain(|id| *id != item.id);
-      if members.is_empty() {
-        self.group_members.remove(group_id);
-      }
+    if let Some(group) = &item.group_id {
+      remove_member(&mut self.group_members, group);
     }
-
-    Ok(())
   }
 
   /// The container whose snapshot includes an attachment of the item with id parent_id. Container snapshots include
@@ -967,13 +949,14 @@ impl ItemDb {
       return Err(format!("Cannot remove item '{}' because it is a root page for user '{}'.", id, owner_id).into());
     }
 
-    // Now that all validations have passed, mark as dirty and remove the item
-    self.dirty_user_ids.insert(owner_id.clone());
+    let targets = self.prepare_index_removal(item_to_check)?;
     let store =
       self.store_by_user_id.get_mut(owner_id).ok_or(format!("Item store is not loaded for user '{}'.", owner_id))?;
-    let item = store.remove(id).await?;
+    let item =
+      store.remove(id).await.map_err(|e| format!("Failed to append deletion of item '{id}' to items.json: {e}"))?;
 
-    self.remove_from_indexes(&item)?;
+    self.dirty_user_ids.insert(owner_id.clone());
+    self.remove_from_indexes(&item, targets);
     self.record_loaded_container_versions_for_item_delete(&item)?;
     Ok(item)
   }
@@ -1005,14 +988,16 @@ impl ItemDb {
       self.validate_field_writes([item])?;
     }
 
-    self.remove_from_indexes(&old_item)?;
+    let targets = self.prepare_index_removal(&old_item)?;
     self
       .store_by_user_id
       .get_mut(&item.owner_id)
       .ok_or(format!("Item store has not been loaded for user '{}'.", item.owner_id))?
       .update(item.clone())
-      .await?;
+      .await
+      .map_err(|e| format!("Failed to append update of item '{}' to items.json: {e}", item.id))?;
     self.dirty_user_ids.insert(item.owner_id.clone());
+    self.remove_from_indexes(&old_item, targets);
     self.add_to_indexes(item)?;
     self.record_loaded_container_versions_for_item_update(&old_item, item)
   }
