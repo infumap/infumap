@@ -13,7 +13,7 @@ import { isTableView, VeFns, VisualElement } from "../layout/visual-element";
 import { serverOrRemote } from "../server";
 import { itemState } from "../store/ItemState";
 import type { StoreContextModel } from "../store/StoreProvider";
-import type { BoundingBox, Vector } from "../util/geometry";
+import { desktopPxFromMouseEvent, type BoundingBox, type Vector } from "../util/geometry";
 import { changeTableColumns } from "./table_columns";
 
 interface ColumnPreview {
@@ -31,7 +31,9 @@ export function canDragFieldHeading(ve: VisualElement): boolean {
 }
 
 /** The header uses the desktop's mouse hit testing. The toolbar also accepts touch and pen. */
-export function dragFieldHeading(store: StoreContextModel, ve: VisualElement, index: number, start: Vector): void {
+export function dragFieldHeading(
+  store: StoreContextModel, ve: VisualElement, index: number, start: Vector, fromChevron: boolean,
+): void {
   const path = VeFns.veToPath(ve);
   const header = document.getElementById(path + ":columnHeaders");
   if (!header || !ve.tableWidthBl) { return; }
@@ -39,7 +41,14 @@ export function dragFieldHeading(store: StoreContextModel, ve: VisualElement, in
   const width = ve.tableWidthBl;
   const ends = tabularColumnLayouts(table, width).map(column => column.endBl / width);
   if (index < 1 || index >= ends.length) { return; }
-  trackColumnDrag(table, index, start, header, { ends }, to => {
+  const click = (ev: MouseEvent) => {
+    const current = VesCache.current.readNode(path);
+    if (!current || current.displayItem.id != table.id || !canDragFieldHeading(current)) { return; }
+    store.overlay.tableColumnContextMenuInfo.set({
+      posPx: desktopPxFromMouseEvent(ev, store), tablePath: path, colNum: index,
+    });
+  };
+  trackColumnDrag(table, index, start, header, { ends, click: fromChevron ? click : undefined }, to => {
     const current = VesCache.current.readNode(path);
     const item = itemState.get(table.id);
     if (!current || !canDragFieldHeading(current) || current.displayItem.id != table.id ||
@@ -63,7 +72,7 @@ export function dragColumnInList(ev: PointerEvent, table: TabularItem, index: nu
 
 function trackColumnDrag(
   table: TabularItem, index: number, start: Vector, host: HTMLElement,
-  axis: { ends: number[] } | { pointerId: number }, drop: (to: number) => void,
+  axis: { ends: number[], click?: (ev: MouseEvent) => void } | { pointerId: number }, drop: (to: number) => void,
 ) {
   cancelDrag?.();
   const name = table.tableColumns[index].name;
@@ -71,6 +80,7 @@ function trackColumnDrag(
   const events = new AbortController();
   const options = { capture: true, signal: events.signal };
   const horizontal = "ends" in axis;
+  let click = horizontal ? axis.click : undefined;
   let dragging = false;
   let frame = 0;
   let pointer = start;
@@ -124,11 +134,17 @@ function trackColumnDrag(
     setPreview({ name, pointer, line: target()?.line ?? null });
   };
   const matches = (ev: MouseEvent) => horizontal || ("pointerId" in ev && ev.pointerId == axis.pointerId);
+  // A vertical excursion cancels a menu click even though only horizontal motion reorders headings.
+  const updatePointer = (ev: MouseEvent) => {
+    pointer = { x: ev.clientX, y: ev.clientY };
+    if (Math.abs(pointer.x - start.x) > MOUSE_MOVE_AMBIGUOUS_PX ||
+        Math.abs(pointer.y - start.y) > MOUSE_MOVE_AMBIGUOUS_PX) { click = undefined; }
+  };
   const move = (ev: MouseEvent) => {
     if (!matches(ev)) { return; }
     if (!(ev.buttons & 1)) { cancel(); return; }
     ev.stopPropagation();
-    pointer = { x: ev.clientX, y: ev.clientY };
+    updatePointer(ev);
     if (!dragging) {
       if (Math.abs(horizontal ? pointer.x - start.x : pointer.y - start.y) <= MOUSE_MOVE_AMBIGUOUS_PX) { return; }
       dragging = true;
@@ -138,10 +154,12 @@ function trackColumnDrag(
   };
   const finish = (ev: MouseEvent) => {
     if (ev.button != 0 || !matches(ev)) { return; }
-    pointer = { x: ev.clientX, y: ev.clientY };
+    updatePointer(ev);
     const destination = dragging && host.isConnected ? target() : null;
     cancel();
-    if (destination && destination.to != index && columnFingerprint(table) == fingerprint) { drop(destination.to); }
+    if (!host.isConnected || columnFingerprint(table) != fingerprint) { return; }
+    if (!dragging) { click?.(ev); }
+    else if (destination && destination.to != index) { drop(destination.to); }
   };
   // Capture beyond the originating table or popup. Leaving the target, losing
   // focus or pressing Escape must never persist an intermediate position.

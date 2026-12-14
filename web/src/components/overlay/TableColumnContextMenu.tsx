@@ -274,11 +274,6 @@ export const TableColumnContextMenu: Component = () => {
             }</For>
             {recipeEntry("Apply recipe…", askForRecipe)}
             <div class={MENU_SEPARATOR_CLASS} />
-            <div class="flex h-[26px] items-center px-[3px] text-[13px] text-neutral-600">
-              <span class="mr-auto">Move field</span>
-              <Show when={colNum() > 1}><InfuIconButton icon="bi-arrow-left" highlighted={false} clickHandler={() => change({ kind: "move", index: colNum(), to: colNum() - 1 })} title="Move field left" /></Show>
-              <Show when={colNum() + 1 < tableItemShown().numberOfVisibleColumns}><InfuIconButton icon="bi-arrow-right" highlighted={false} clickHandler={() => change({ kind: "move", index: colNum(), to: colNum() + 1 })} title="Move field right" /></Show>
-            </div>
             <div class={menuItemClass()} onClick={() => change({ kind: "hide", index: colNum() })}>Hide column</div>
             <div class={menuItemClass()} onClick={() => change({ kind: "remove", index: colNum() })}>Remove column, keep values</div>
           </Show>

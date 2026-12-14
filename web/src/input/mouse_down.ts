@@ -831,14 +831,14 @@ export function mouseLeftDownHandler(store: StoreContextModel, defaultResult: Mo
     return defaultResult;
   }
 
-  // A field drag takes precedence over moving the containing table. Leave
-  // the chevron and column dividers to their usual menu and resize handlers.
+  // The chevron belongs to the draggable heading. Only dividers take precedence.
   if ((hitInfo.hitboxType & HitboxFlags.TableFieldHeading) &&
-      !(hitInfo.hitboxType & (HitboxFlags.TableColumnContextMenu | HitboxFlags.HorizontalResize | HitboxFlags.WidthResize)) &&
+      !(hitInfo.hitboxType & (HitboxFlags.HorizontalResize | HitboxFlags.WidthResize)) &&
       hitInfo.overElementMeta?.colNum != null && selectionClickFromModifiers() == null &&
       canDragFieldHeading(hitVe)) {
     DoubleClickState.preventDoubleClick();
-    dragFieldHeading(store, hitVe, hitInfo.overElementMeta.colNum, CursorEventState.getLatestClientPx());
+    const fromChevron = !!(hitInfo.hitboxType & HitboxFlags.TableColumnContextMenu);
+    dragFieldHeading(store, hitVe, hitInfo.overElementMeta.colNum, CursorEventState.getLatestClientPx(), fromChevron);
     return MouseEventActionFlags.PreventDefault;
   }
 
