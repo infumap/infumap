@@ -588,6 +588,10 @@ pub(super) async fn add_item_for_user_with_mime_type(
     let staleness = super::work_items::StalenessWatch::before_fields(&db, &item.owner_id, [&item]);
     let queued_item = item.clone();
     db.item.add(item).await?;
+    let trashed = is_in_trash(&db, &queued_item);
+    if trashed {
+      db.container_sync.record_trash_change(&queued_item.owner_id);
+    }
     let mut touched_container_ids = HashSet::new();
     match queued_item.relationship_to_parent {
       RelationshipToParent::Child => {
@@ -611,7 +615,6 @@ pub(super) async fn add_item_for_user_with_mime_type(
     staleness.send_changes(&mut db);
     debug!("Executed 'add-item' command for item '{}'.", item_id);
     let data_dir = db.item.data_dir().to_owned();
-    let trashed = is_in_trash(&db, &queued_item);
     drop(db);
     item_added(&data_dir, &queued_item, local_text_copy_maybe.as_deref(), trashed).await;
     if is_data_item_type(queued_item.item_type) {
@@ -851,7 +854,11 @@ pub(crate) async fn write_item_update(
   } else {
     db.item.update(item).await?;
   }
-  after_item_update(db, old_item, item, was_trashed, deltas_by_container)
+  let follow_up = after_item_update(db, old_item, item, was_trashed, deltas_by_container)?;
+  if was_trashed != follow_up.trashed {
+    db.container_sync.record_trash_change(&item.owner_id);
+  }
+  Ok(follow_up)
 }
 
 pub(super) fn after_item_update(
@@ -1554,6 +1561,9 @@ pub(super) async fn handle_delete_item<'a>(
   enqueue_item_search_index_removal(&session.user_id, &request.id);
 
   let _item = db.item.remove(&request.id).await?;
+  if is_in_trash(&db, &item) {
+    db.container_sync.record_trash_change(&session.user_id);
+  }
   let mut deltas_by_container = HashMap::new();
   let snapshot_required_container_ids = HashSet::new();
   if let Some(container_id) = old_child_container_id {
@@ -1686,6 +1696,9 @@ pub(super) async fn handle_empty_trash<'a>(
   )
   .await;
   // A failure partway through the trash still leaves earlier items permanently deleted.
+  if !deleted_item_ids.is_empty() {
+    db.container_sync.record_trash_change(&session.user_id);
+  }
   let removed_links =
     collections::remove_deleted_members(&mut db, &session.user_id, &deleted_item_ids, &mut touched_container_ids)
       .await?;

@@ -34,9 +34,10 @@ Research
 A collection and its members can live anywhere. You can move or rename them without changing
 membership, with one exception for the trash.
 
-If you move a member or a page containing it to the trash, its link still looks the same on the
-collection page. The item drops out of the member count and the collection's scope. Restoring the
-item brings it back into scope automatically.
+If you move a member or a page containing it to the trash, the item drops out of the member count
+and the collection's scope. A small trash icon appears beside the red triangle on links to that item,
+both in collections and elsewhere. You can still open the link. Restoring the item clears the icon
+and brings the item back into scope automatically.
 
 Emptying the trash removes direct links in your collections to the items permanently deleted,
 including items inside deleted pages. A link with attachments stays so you can keep its attachments.

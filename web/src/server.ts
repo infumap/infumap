@@ -20,6 +20,7 @@ import { logout } from "./components/Main";
 import type { ChatBackendId, QueryChatFixedSetup, QueryChatSettings, QueryConfiguration, QueryProfileOperation, QueryProfilesResponse, ScopeRef } from "./items/query-configuration";
 import { Item, ItemType } from "./items/base/item";
 import { ItemFns } from "./items/base/item-polymorphism";
+import { clearLinkTargetTrash, observeTrashRevision, rememberLoadedTarget } from "./items/link-target-trash";
 import {
   NetworkFailureReason, NetworkProblemReport, NetworkRequestInfo, NetworkRequestKind, SessionEnded, networkProblemKey,
 } from "./store/StoreProvider_General";
@@ -622,6 +623,7 @@ export interface SyncContainerUpdate {
 interface SyncContainersResponse {
   updates: Array<SyncContainerUpdate>,
   unavailable?: Array<Uid>,
+  trashRevision?: string,
 }
 
 interface ContainerSyncAckEntry {
@@ -632,6 +634,7 @@ interface ContainerSyncAckEntry {
 
 interface ContainerSyncAck {
   containers: Array<ContainerSyncAckEntry>,
+  trashRevision: string,
 }
 
 interface MutationCommandResponse {
@@ -713,6 +716,7 @@ const COMMAND_DETACH_WORK_ITEM_RESULT = "detach-work-item-result";
 const COMMAND_RUN_WORK_ITEMS = "run-work-items";
 const COMMAND_CANCEL_WORK_ITEMS = "cancel-work-items";
 const COMMAND_LINK_TARGET_CANDIDATES = "link-target-candidates";
+const COMMAND_LINK_TARGET_TRASH = "link-target-trash";
 const COMMAND_CHAT = "chat";
 const COMMAND_EMPTY_TRASH = "empty-trash";
 const COMMAND_SYNC_CONTAINERS = "sync-containers";
@@ -721,6 +725,7 @@ const PARALLEL_READ_COMMANDS = new Set<string>([
   COMMAND_GET_ITEMS,
   COMMAND_SYNC_CONTAINERS,
   COMMAND_LINK_TARGET_CANDIDATES,
+  COMMAND_LINK_TARGET_TRASH,
   COMMAND_COLLECTION_COVERAGE,
 ]);
 
@@ -784,6 +789,9 @@ function getCommandDescription(command: string, payload: any): { description: st
       break;
     case COMMAND_LINK_TARGET_CANDIDATES:
       description = "Finding link targets";
+      break;
+    case COMMAND_LINK_TARGET_TRASH:
+      description = "Checking linked items in Trash";
       break;
     case COMMAND_CHAT:
       description = "Generating query response";
@@ -1329,6 +1337,7 @@ function setLocalContainerSyncVersion(
 }
 
 export function clearLocalSyncState(): void {
+  clearLinkTargetTrash();
   localContainerSyncVersions.clear();
   itemsToReconcile.clear();
   containersToResnapshot.clear();
@@ -1345,6 +1354,7 @@ function applySyncAck(syncAck: ContainerSyncAck | null | undefined): void {
   if (!syncAck) {
     return;
   }
+  observeTrashRevision(syncAck.trashRevision);
   for (const container of syncAck.containers) {
     // Mutation acknowledgements contain the real item version, not the Queries page's combined token.
     if (isQueriesContainer(container.id)) { continue; }
@@ -1535,8 +1545,15 @@ export const server = {
    * fetch an item and/or it's children and their attachments.
    */
   fetchItems: async (id: string, mode: string): Promise<ItemsAndTheirAttachments> => {
-    return constructCommandPromise(null, COMMAND_GET_ITEMS, { id, mode }, null)
-      .then((response: any) => normalizeFetchedItemsResponse(id, mode, response));
+    const response = await constructCommandPromise(null, COMMAND_GET_ITEMS, { id, mode }, null);
+    if (response.trashRevision != null && response.item != null) {
+      rememberLoadedTarget(response.item.id, response.trashRevision, response.itemInTrash);
+    }
+    return normalizeFetchedItemsResponse(id, mode, response);
+  },
+
+  linkTargetTrash: async (itemIds: Array<Uid>): Promise<{ trashRevision: string, trashed: Uid[] }> => {
+    return constructCommandPromise(null, COMMAND_LINK_TARGET_TRASH, { itemIds }, null);
   },
 
   addItemFromPartialObject: async (item: object, base64Data: string | null): Promise<object> => {
@@ -2444,7 +2461,8 @@ async function performContainerSync(store: StoreContextModel): Promise<void> {
       return;
     }
 
-    const { updates, unavailable = [] } = await server.syncContainers(subscriptions);
+    const { updates, unavailable = [], trashRevision } = await server.syncContainers(subscriptions);
+    const trashChanged = trashRevision != null && observeTrashRevision(trashRevision);
     if (containerSyncPausedForTextEdit(store)) {
       return;
     }
@@ -2462,7 +2480,7 @@ async function performContainerSync(store: StoreContextModel): Promise<void> {
       : null;
     const soloItemTypeBeforeSync = soloItemIdBeforeSync == null ? null : itemState.get(soloItemIdBeforeSync)?.itemType;
     let shouldArrange = false;
-    let didChange = false;
+    let didChange = trashChanged;
     for (const update of updates) {
       if (applyContainerSyncUpdate(update)) {
         shouldArrange = true;

@@ -221,7 +221,7 @@ export const Page_Popup: Component<PageVisualElementProps> = (props: PageVisualE
       {/* Inset inside the popup border, which is drawn over the title. */}
       <div class="absolute pointer-events-none"
         style={`left: ${POPUP_BORDER_WIDTH_PX}px; top: ${POPUP_BORDER_WIDTH_PX}px; ` +
-          `width: ${LINK_TRIANGLE_SIZE_PX}px; height: ${LINK_TRIANGLE_SIZE_PX}px; ` +
+          `width: ${LINK_TRIANGLE_SIZE_PX + 12}px; height: ${LINK_TRIANGLE_SIZE_PX + 1}px; ` +
           `overflow: hidden; border-top-left-radius: ${POPUP_CORNER_RADIUS_PX - POPUP_BORDER_WIDTH_PX}px;`}>
         <InfuLinkTriangle visualElement={props.visualElement} />
       </div>

@@ -262,6 +262,7 @@ pub async fn serve_command_route(
       item_ops::handle_delete_item(db, object_store.clone(), image_cache, &request.json_data, &session_maybe).await
     }
     "sync-containers" => handle_sync_containers(db, &request.json_data, &session_maybe).await,
+    "link-target-trash" => link_targets::handle_link_target_trash(db, &request.json_data, &session_maybe).await,
     "search" => search::handle_search(db, &request.json_data, &session_maybe).await,
     "list-collections" => scope::handle_list_collections(db, &request.json_data, &session_maybe).await,
     "collection-coverage" => scope::handle_collection_coverage(db, &request.json_data, &session_maybe).await,
@@ -621,6 +622,8 @@ pub struct ContainerSyncAckContainer {
 #[derive(Deserialize, Serialize, Clone)]
 pub struct ContainerSyncAck {
   pub containers: Vec<ContainerSyncAckContainer>,
+  #[serde(rename = "trashRevision")]
+  pub trash_revision: Uid,
 }
 
 #[derive(Deserialize, Serialize)]
@@ -670,6 +673,8 @@ pub struct SyncContainerUpdate {
 #[derive(Deserialize, Serialize)]
 pub struct SyncContainersResponse {
   pub updates: Vec<SyncContainerUpdate>,
+  #[serde(rename = "trashRevision", skip_serializing_if = "Option::is_none")]
+  pub trash_revision: Option<Uid>,
   #[serde(default, skip_serializing_if = "Vec::is_empty")]
   pub unavailable: Vec<Uid>,
 }
@@ -1144,6 +1149,7 @@ fn build_sync_ack(
   }
 
   Some(ContainerSyncAck {
+    trash_revision: db.container_sync.trash_revision(user_id),
     containers: db
       .container_sync
       .versions_for_containers(user_id, touched_container_ids.iter().cloned())
@@ -1364,7 +1370,8 @@ async fn handle_sync_containers(
     }
   }
 
-  Ok(Some(serde_json::to_string(&SyncContainersResponse { updates, unavailable })?))
+  let trash_revision = session_user_id_maybe.as_ref().map(|id| db.container_sync.trash_revision(id));
+  Ok(Some(serde_json::to_string(&SyncContainersResponse { updates, unavailable, trash_revision })?))
 }
 
 fn virtual_search_status_sync_update(
@@ -1494,6 +1501,12 @@ async fn handle_get_items(
       Err(e) => return Err(format!("Error occurred getting item {}: {}", item_id, e).into()),
     };
     result.insert(String::from("item"), Value::from(item_json_map));
+    // Targets are often loaded on their own, without any ancestors on the client. Seed the badge
+    // from this read so opening a page of links need not trigger a second round of lookups.
+    if session_user_id_maybe.as_ref() == Some(&item.owner_id) {
+      result.insert("trashRevision".into(), Value::String(db.container_sync.trash_revision(&item.owner_id)));
+      result.insert("itemInTrash".into(), Value::Bool(crate::ai::search_eligibility::is_in_trash(db, &item)));
+    }
   }
   result.insert(String::from("children"), Value::from(children_result));
   result.insert(String::from("attachments"), Value::from(attachments_result));

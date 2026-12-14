@@ -15,7 +15,7 @@
 // along with this program.  If not, see <https://www.gnu.org/licenses/>.
 
 use infusdk::util::time::unix_now_secs_u64;
-use infusdk::util::uid::Uid;
+use infusdk::util::uid::{Uid, new_uid};
 use log::warn;
 use serde_json::{Map, Value};
 use std::collections::{HashMap, HashSet, VecDeque};
@@ -118,6 +118,7 @@ pub enum ContainerSyncLookup {
 #[derive(Default)]
 struct UserContainerSyncState {
   log_epoch: u64,
+  trash_revision: Uid,
   version_by_container: HashMap<Uid, u64>,
   recent_entries_by_container: HashMap<Uid, VecDeque<ContainerSyncLogEntry>>,
   last_client_hit_by_container: HashMap<Uid, u64>,
@@ -156,9 +157,20 @@ impl ContainerSyncState {
     self.by_user_id.get(user_id).map(|user_state| user_state.log_epoch).unwrap_or(0)
   }
 
+  // The trash page's own version misses restores from inside a trashed container. A fresh token on
+  // load also invalidates clients that were open across a server restart without persisting a counter.
+  pub fn trash_revision(&self, user_id: &Uid) -> Uid {
+    self.by_user_id.get(user_id).map(|state| state.trash_revision.clone()).unwrap_or_default()
+  }
+
+  pub fn record_trash_change(&mut self, user_id: &Uid) {
+    self.by_user_id.entry(user_id.clone()).or_default().trash_revision = new_uid();
+  }
+
   pub fn initialize_user_versions(&mut self, user_id: &Uid, epoch: u64, versions: HashMap<Uid, u64>) {
     let user_state = self.by_user_id.entry(user_id.clone()).or_default();
     user_state.log_epoch = epoch;
+    user_state.trash_revision = new_uid();
     user_state.version_by_container = versions;
     user_state.recent_entries_by_container.clear();
     user_state.last_client_hit_by_container.clear();

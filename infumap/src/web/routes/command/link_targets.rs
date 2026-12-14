@@ -14,7 +14,7 @@
 // You should have received a copy of the GNU Affero General Public License
 // along with this program.  If not, see <https://www.gnu.org/licenses/>.
 
-//! Link target candidates: the user's items whose titles match what has been typed into a link's target field.
+//! Trash status for existing links and candidates for a link's target field.
 //!
 //! Every word typed must be a prefix of some word in the title. The user's items are scanned on each request rather
 //! than indexed, so this costs no memory beyond the items already loaded. Links (which do not chain), passwords,
@@ -25,6 +25,39 @@ use super::search::{SearchPathElement, item_path};
 use super::*;
 use std::cmp::Reverse;
 use std::collections::{BinaryHeap, HashSet};
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct LinkTargetTrashRequest {
+  item_ids: Vec<Uid>,
+}
+
+/// A client can reuse the result until this user's trash revision changes. Never disclose the
+/// trash status of someone else's item, even if it is shared.
+pub(super) async fn handle_link_target_trash(
+  db: &Arc<tokio::sync::Mutex<Db>>,
+  json_data: &str,
+  session_maybe: &Option<Session>,
+) -> InfuResult<Option<String>> {
+  let session = session_maybe.as_ref().ok_or("Session is required to check link targets.")?;
+  let request: LinkTargetTrashRequest = serde_json::from_str(json_data).map_err(|e| e.to_string())?;
+  if request.item_ids.len() > 2000 {
+    return Err("At most 2000 link targets can be checked at once.".into());
+  }
+  let db = db.lock().await;
+  let trashed = request
+    .item_ids
+    .into_iter()
+    .filter(|id| {
+      db.item
+        .get(id)
+        .is_ok_and(|item| item.owner_id == session.user_id && crate::ai::search_eligibility::is_in_trash(&db, item))
+    })
+    .collect::<Vec<_>>();
+  let revision = db.container_sync.trash_revision(&session.user_id);
+  drop(db);
+  Ok(Some(serde_json::json!({ "trashRevision": revision, "trashed": trashed }).to_string()))
+}
 
 /// Fewer characters than this match too many items to be useful.
 const MIN_QUERY_CHARS: usize = 2;
