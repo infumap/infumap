@@ -39,7 +39,7 @@ import { answerVeMaybe, offerDetach, replacementPathMaybe } from "../../input/an
 import { answerHolderMaybe } from "../../items/work-item";
 import { applyRecipe, attachedRecipes, recipeName } from "../../items/work-actions";
 import { InfuIconButton } from "../library/InfuIconButton";
-import { DIALOG_INPUT_CLASS, DIALOG_NOTE_CLASS, dialogButtonClass, MENU_SEPARATOR_CLASS, MENU_SURFACE_CLASS, menuItemClass } from "../library/dialogStyle";
+import { DIALOG_INPUT_CLASS, dialogButtonClass, MENU_SEPARATOR_CLASS, MENU_SURFACE_CLASS, menuItemClass } from "../library/dialogStyle";
 
 
 export const TableColumnContextMenu: Component = () => {
@@ -144,10 +144,13 @@ export const TableColumnContextMenu: Component = () => {
     setEditing(run ? "recipeRun" : "recipe");
   };
   const recipeEntry = (label: string, choose: (run: boolean) => void) =>
-    <div class={`flex h-[26px] items-center ${menuItemClass()}`}>
-      <button type="button" class="min-w-0 grow truncate text-left cursor-pointer"
-        title="Fill missing fields without running" onClick={() => choose(false)}>{label}</button>
-      <InfuIconButton icon="bi-play-fill" highlighted={false} title="Apply and run" clickHandler={() => choose(true)} />
+    <div class="grid grid-cols-[minmax(0,1fr)_26px]">
+      <button type="button" class={`truncate ${menuItemClass()}`}
+        title="Add work items without running them" onClick={() => choose(false)}>{label}</button>
+      <button type="button" class={`flex items-center justify-center ${menuItemClass()}`}
+        title="Apply and run" aria-label={`${label} and run`} onClick={() => choose(true)}>
+        <i class="bi-play-fill text-[14px] text-neutral-800" />
+      </button>
     </div>;
   const applyHere = (recipeId: string, run: boolean) => entry(t => {
     store.overlay.tableColumnContextMenuInfo.set(null);
@@ -244,10 +247,7 @@ export const TableColumnContextMenu: Component = () => {
         </Show>
         <Show when={!editing()}>
           <Show when={canRename()}>
-            <button type="button" class={menuItemClass()} onClick={() => setEditing("rename")}>
-              Rename field…
-              <span class={`block ${DIALOG_NOTE_CLASS}`}>Change the field name on rows</span>
-            </button>
+            <button type="button" class={menuItemClass()} onClick={() => setEditing("rename")}>Rename…</button>
           </Show>
           <Show when={colNum() == 0}>
             <button type="button" class={menuItemClass()} onClick={editRowHeading}>Edit row heading…</button>
