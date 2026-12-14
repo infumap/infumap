@@ -27,7 +27,7 @@ use serde::Deserialize;
 use tokio::fs;
 use tokio::sync::Mutex;
 
-use crate::ai::artifact_paths::item_text_artifact_paths;
+use crate::ai::artifact_paths::{item_text_artifact_paths, pdf_jobs_dir, published_pdfs_dir};
 use crate::ai::batch_processing::{
   BatchScope, collect_image_item_ids_in_container, collect_pdf_item_ids_in_container, is_extractable_pdf_item,
   process_image_tagging_batch, process_pdf_extraction_batch,
@@ -38,7 +38,8 @@ use crate::ai::image_tagging::{
   should_tag_image_item, tag_single_item_no_retry,
 };
 use crate::ai::text_extraction::{
-  delete_item_text_dir, extract_single_item_no_retry, list_failed_pdfs, mark_item_text_extraction_failed,
+  delete_item_text_dir, delete_pdf_reconstruction, extract_single_item_no_retry, list_failed_pdfs,
+  mark_item_text_extraction_failed,
 };
 use crate::config::{
   CONFIG_DATA_DIR, CONFIG_ENABLE_LOCAL_OBJECT_STORAGE, CONFIG_ENABLE_S3_1_OBJECT_STORAGE,
@@ -84,7 +85,7 @@ fn make_pdf_subcommand() -> Command {
     .arg(
       Arg::new("item_id")
         .long("item-id")
-        .help("Extract text only for this item (must be a PDF). Existing extraction artifacts are overwritten. Exits after one extraction.")
+        .help("Refresh standard text for one PDF. Published high-quality text and reconstruction jobs are preserved.")
         .num_args(1)
         .conflicts_with_all(["container_id", "mark_failed_item_id", "delete_all"])
         .required(false),
@@ -100,7 +101,7 @@ fn make_pdf_subcommand() -> Command {
     .arg(
       Arg::new("overwrite")
         .long("overwrite")
-        .help("When used with --container-id, reprocess items even if extraction artifacts already exist. --item-id always overwrites.")
+        .help("Refresh standard PDF extraction even when text exists. --item-id always refreshes standard text. Published high-quality text and jobs are preserved.")
         .num_args(0)
         .requires("container_id")
         .conflicts_with_all(["list_failed", "delete_all"])
@@ -124,7 +125,7 @@ fn make_pdf_subcommand() -> Command {
     .arg(
       Arg::new("mark_failed_item_id")
         .long("mark-failed-item-id")
-        .help("Write a failed text-extraction manifest for this PDF and exit without contacting the extraction service. Repeat to mark multiple items.")
+        .help("Mark standard extraction as failed for this PDF without contacting the service. Published high-quality text is preserved. Repeat to mark multiple items.")
         .num_args(1)
         .action(ArgAction::Append)
         .conflicts_with("delete_all")
@@ -141,7 +142,7 @@ fn make_pdf_subcommand() -> Command {
     .arg(
       Arg::new("delete_all")
         .long("delete-all")
-        .help("Delete all derived PDF text-extraction results while leaving image-tagging results untouched. Only local generated files are deleted; original files (local or S3) are not touched.")
+        .help("Delete all standard and high-quality PDF text, including manual edits, reconstruction requests and checkpoints. Originals and image tags are preserved.")
         .num_args(0)
         .conflicts_with_all(["service_url", "delay_secs"])
         .required(false),
@@ -312,12 +313,14 @@ struct DerivedManifestSummary {
   source_mime_type: String,
 }
 
-#[derive(Clone)]
+#[derive(Clone, Default)]
 struct DeleteAllTarget {
   user_id: String,
   item_id: String,
   manifest_exists: bool,
   content_exists: bool,
+  published: bool,
+  reconstruction: bool,
 }
 
 async fn execute_pdf(sub_matches: &ArgMatches) -> InfuResult<()> {
@@ -560,6 +563,14 @@ async fn maybe_execute_delete_all(
   let targets = collect_delete_all_targets(data_dir, db, kind).await?;
   let manifest_count = targets.iter().filter(|target| target.manifest_exists).count();
   let content_count = targets.iter().filter(|target| target.content_exists).count();
+  let summary = match kind {
+    DeleteAllKind::Pdf => format!(
+      "{manifest_count} standard manifests, {content_count} standard text files, {} high-quality publications, {} reconstruction jobs",
+      targets.iter().filter(|target| target.published).count(),
+      targets.iter().filter(|target| target.reconstruction).count(),
+    ),
+    DeleteAllKind::Image => format!("{manifest_count} manifest file(s), {content_count} content file(s)"),
+  };
 
   if targets.is_empty() {
     println!("No {} derived results found.", kind.result_label());
@@ -568,11 +579,9 @@ async fn maybe_execute_delete_all(
 
   if dry_run {
     println!(
-      "Dry run: would delete {} {} result set(s) ({} manifest file(s), {} content file(s)) from the local data directory {}.",
+      "Dry run: would delete {} {} result set(s) ({summary}) from the local data directory {}.",
       targets.len(),
       kind.result_label(),
-      manifest_count,
-      content_count,
       data_dir
     );
     println!("{}", ORIGINALS_UNTOUCHED_NOTE);
@@ -584,6 +593,12 @@ async fn maybe_execute_delete_all(
       if target.content_exists {
         pieces.push("content");
       }
+      if target.published {
+        pieces.push("high-quality text and manifest");
+      }
+      if target.reconstruction {
+        pieces.push("reconstruction job and checkpoints");
+      }
       println!("would delete local {} for user={} item={}", pieces.join("+"), target.user_id, target.item_id);
     }
     println!("Re-run with --force to perform this deletion.");
@@ -592,17 +607,22 @@ async fn maybe_execute_delete_all(
 
   for target in &targets {
     match kind {
-      DeleteAllKind::Pdf => delete_item_text_dir(data_dir, &target.user_id, &target.item_id).await?,
+      DeleteAllKind::Pdf => {
+        if target.manifest_exists || target.content_exists {
+          delete_item_text_dir(data_dir, &target.user_id, &target.item_id).await?;
+        }
+        if target.published || target.reconstruction {
+          delete_pdf_reconstruction(data_dir, &target.user_id, &target.item_id).await?;
+        }
+      }
       DeleteAllKind::Image => delete_item_image_tag_dir(data_dir, &target.user_id, &target.item_id).await?,
     }
   }
 
   info!(
-    "Deleted {} {} result set(s) ({} manifest file(s), {} content file(s)) from the local data directory {}. {}",
+    "Deleted {} {} result set(s) ({summary}) from the local data directory {}. {}",
     targets.len(),
     kind.result_label(),
-    manifest_count,
-    content_count,
     data_dir,
     ORIGINALS_UNTOUCHED_NOTE
   );
@@ -649,7 +669,7 @@ async fn collect_delete_all_targets(
     if manifest_exists || content_exists {
       targets.insert(
         (user_id.clone(), item_id.clone()),
-        DeleteAllTarget { user_id, item_id, manifest_exists, content_exists },
+        DeleteAllTarget { user_id, item_id, manifest_exists, content_exists, ..Default::default() },
       );
     }
   }
@@ -658,7 +678,7 @@ async fn collect_delete_all_targets(
 
   let mut targets = targets
     .into_values()
-    .filter(|target| target.manifest_exists || target.content_exists)
+    .filter(|target| target.manifest_exists || target.content_exists || target.published || target.reconstruction)
     .collect::<Vec<DeleteAllTarget>>();
   targets.sort_by(|a, b| a.user_id.cmp(&b.user_id).then(a.item_id.cmp(&b.item_id)));
   Ok(targets)
@@ -683,6 +703,30 @@ async fn scan_manifest_backed_delete_targets(
     let Some(user_id) = user_dir_name.strip_prefix("user_") else {
       continue;
     };
+    // Include jobs and publications even without a standard manifest or a live item.
+    if matches!(kind, DeleteAllKind::Pdf) && infusdk::util::uid::is_uid(user_id) {
+      for (dir, published) in
+        [(pdf_jobs_dir(&base_dir, user_id), false), (published_pdfs_dir(&base_dir, user_id), true)]
+      {
+        if !fs::try_exists(&dir).await? {
+          continue;
+        }
+        let mut entries = fs::read_dir(dir).await?;
+        while let Some(entry) = entries.next_entry().await? {
+          let id = entry.file_name().to_string_lossy().into_owned();
+          if !entry.file_type().await?.is_dir() || !infusdk::util::uid::is_uid(&id) {
+            continue;
+          }
+          let target = targets.entry((user_id.to_owned(), id.clone())).or_insert_with(|| DeleteAllTarget {
+            user_id: user_id.to_owned(),
+            item_id: id,
+            ..Default::default()
+          });
+          target.published |= published;
+          target.reconstruction |= !published;
+        }
+      }
+    }
     let text_dir = user_entry.path().join("text");
     if !path_exists(&text_dir).await {
       continue;
@@ -731,6 +775,7 @@ async fn scan_manifest_backed_delete_targets(
             item_id: item_id.to_owned(),
             manifest_exists,
             content_exists,
+            ..Default::default()
           });
       }
     }

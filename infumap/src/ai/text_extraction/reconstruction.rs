@@ -25,8 +25,10 @@ use tokio::{
   time,
 };
 
+use super::published::{self, Publication};
 use super::{PDF_SOURCE_MIME_TYPE, PDF_TOO_LARGE_ERROR_CODE, parse_pdf_error_response, read_pdf_object};
 use crate::ai::artifact_io::{atomic_write, sha256};
+use crate::ai::artifact_paths::{pdf_jobs_dir, published_pdfs_dir};
 use crate::ai::gpu_tools::{GPU_TOOL_PDF_RECONSTRUCT_JOBS, gpu_tools_url_from_config, resolve_gpu_tool_url};
 use crate::ai::search_eligibility::is_in_trash;
 use crate::storage::{db::Db, object::ObjectStore};
@@ -57,6 +59,7 @@ enum State {
   Cancelled,
   Failed,
   Staged,
+  Published,
 }
 
 #[derive(Clone, Serialize, Deserialize, PartialEq)]
@@ -110,7 +113,7 @@ impl Job {
   }
 
   fn active(&self) -> bool {
-    matches!(self.status, State::Queued | State::Running)
+    matches!(self.status, State::Queued | State::Running | State::Staged)
   }
 
   fn clear_progress(&mut self) {
@@ -140,7 +143,7 @@ struct Remote {
 
 impl Runner {
   fn directory(&self, owner: &str) -> PathBuf {
-    self.root.join(format!("user_{owner}")).join("pdf_reconstruction")
+    pdf_jobs_dir(&self.root, owner)
   }
 
   fn path(&self, source: &Source) -> PathBuf {
@@ -148,15 +151,19 @@ impl Runner {
   }
 
   async fn source(&self, owner: &str, id: &str) -> InfuResult<Source> {
+    let db = self.db.lock().await;
+    Self::source_locked(&db, owner, id)
+  }
+
+  fn source_locked(db: &Db, owner: &str, id: &str) -> InfuResult<Source> {
     if !is_uid(id) || !is_uid(owner) {
       return Err("Invalid PDF item or owner.".into());
     }
-    let db = self.db.lock().await;
     let item = db.item.get(&id.to_owned())?;
     if item.owner_id != owner || db.user.get(&item.owner_id).is_none() {
       return Err("Not authorized to reconstruct this PDF.".into());
     }
-    if item.mime_type.as_deref() != Some(PDF_SOURCE_MIME_TYPE) || is_in_trash(&db, item) {
+    if item.mime_type.as_deref() != Some(PDF_SOURCE_MIME_TYPE) || is_in_trash(db, item) {
       return Err("Expected a PDF outside trash.".into());
     }
     if item.file_size_bytes.is_some_and(|size| size < 0 || size > PDF_LIMIT as i64) {
@@ -188,6 +195,17 @@ impl Runner {
   }
 
   async fn write(&self, job: &mut Job) -> InfuResult<()> {
+    // Deletion already holds Db. Keep it across the small request commit so
+    // a worker cannot recreate state after the item has been removed.
+    let db = self.db.lock().await;
+    if Self::source_locked(&db, &job.source.owner, &job.source.item).ok().as_ref() != Some(&job.source) {
+      remove_dir(self.path(&job.source)).await?;
+      return Err("PDF source changed before checkpoint commit.".into());
+    }
+    self.write_locked(job).await
+  }
+
+  async fn write_locked(&self, job: &mut Job) -> InfuResult<()> {
     job.updated = unix_now_secs_i64()?;
     atomic_write(&self.path(&job.source).join("request.json"), &serde_json::to_vec(job)?).await
   }
@@ -262,7 +280,14 @@ pub(crate) async fn command(action: &str, data: &str, owner: Option<&str>) -> In
     saved = None;
   }
   if status {
-    return Ok(Some(json!({"available": available, "job": saved}).to_string()));
+    let active = published::active(&runner.root.to_string_lossy(), owner, &target.id).await;
+    let (published, damage) = match active {
+      Ok(active) => (active.map(|p| p.manifest), None),
+      Err(error) => (None, Some(error.to_string())),
+    };
+    return Ok(Some(
+      json!({"available": available, "job": saved, "published": published, "publicationError": damage}).to_string(),
+    ));
   }
   if action == "cancel-pdf-reconstruction" {
     if let Some(job) = &mut saved {
@@ -281,6 +306,7 @@ pub(crate) async fn command(action: &str, data: &str, owner: Option<&str>) -> In
           });
         }
         remove_dir(runner.path(&source).join("pages")).await?;
+        remove_dir(runner.path(&source).join("ready")).await?;
       }
     }
     return Ok(Some(serde_json::to_string(&saved)?));
@@ -291,6 +317,9 @@ pub(crate) async fn command(action: &str, data: &str, owner: Option<&str>) -> In
   if saved.as_ref().is_some_and(Job::active) {
     return Ok(Some(serde_json::to_string(&saved)?));
   }
+  // Refuse to spend GPU time on a rerun which cannot safely replace the
+  // current generation. Publication repeats this check after inference.
+  published::active(&runner.root.to_string_lossy(), owner, &target.id).await?;
   let mut job = if action == "retry-pdf-reconstruction" {
     let mut job = saved
       .filter(|j| matches!(j.status, State::Failed | State::Cancelled))
@@ -308,6 +337,7 @@ pub(crate) async fn command(action: &str, data: &str, owner: Option<&str>) -> In
   if job.completed_pages == 0 {
     remove_dir(runner.path(&job.source).join("pages")).await?;
   }
+  remove_dir(runner.path(&job.source).join("ready")).await?;
   runner.write(&mut job).await?;
   runner.queue.send(job.clone()).map_err(|_| "PDF reconstruction runner stopped.")?;
   Ok(Some(serde_json::to_string(&job)?))
@@ -338,7 +368,13 @@ async fn fetch(request: RequestBuilder, job: &mut Job) -> InfuResult<Option<Vec<
   Ok(Some(bytes))
 }
 
-fn validate_page(bytes: &[u8], job: &Job, number: usize) -> InfuResult<Vec<Value>> {
+struct ValidatedPage {
+  markdown: String,
+  warnings: Vec<Value>,
+  quantization: Option<String>,
+}
+
+fn validate_page(bytes: &[u8], job: &Job, number: usize) -> InfuResult<ValidatedPage> {
   let page: Value = serde_json::from_slice(bytes)?;
   let meta = &page["metadata"];
   let prefix = format!("{{{}}}--------\n\n", number - 1);
@@ -356,7 +392,18 @@ fn validate_page(bytes: &[u8], job: &Job, number: usize) -> InfuResult<Vec<Value
     return Err(format!("Incomplete or inconsistent reconstruction of page {number}.").into());
   }
   let warnings = meta["warnings"].as_array().ok_or("Missing PDF page warnings.")?;
-  Ok(warnings.iter().map(|warning| json!({"pageNumber": number, "message": warning})).collect())
+  if body.split(['\r', '\n']).any(|line| {
+    line.trim().strip_prefix('{').and_then(|s| s.split_once('}')).is_some_and(|(id, rest)| {
+      id.parse::<usize>().is_ok() && rest.trim().len() >= 8 && rest.trim().bytes().all(|c| c == b'-')
+    })
+  }) {
+    return Err(format!("Unexpected page separator in PDF page {number}.").into());
+  }
+  Ok(ValidatedPage {
+    markdown: format!("{prefix}{body}"),
+    warnings: warnings.iter().map(|warning| json!({"pageNumber": number, "message": warning})).collect(),
+    quantization: meta["quantization"].as_str().filter(|s| !s.is_empty()).map(str::to_owned),
+  })
 }
 
 impl Runner {
@@ -520,7 +567,7 @@ impl Runner {
           }
           Err(e) => return Err(e),
         };
-        job.warnings.extend(validate_page(&bytes, job, number)?);
+        job.warnings.extend(validate_page(&bytes, job, number)?.warnings);
         job.completed_pages = number;
         self.save(job, Some(&bytes)).await?;
       }
@@ -531,14 +578,6 @@ impl Runner {
       match remote.status.as_str() {
         "queued" | "running" => time::sleep(Duration::from_secs(2)).await,
         "succeeded" if job.completed_pages == job.page_count => {
-          let digest = sha256(&self.read_source(job).await?);
-          if Some(&digest) != job.source_sha256.as_ref() {
-            let _guard = self.writes.lock().await;
-            if self.current(job).await? {
-              remove_dir(self.path(&job.source)).await?;
-            }
-            return Err("Source PDF changed before staging.".into());
-          }
           job.status = State::Staged;
           return self.save(job, None).await;
         }
@@ -553,6 +592,9 @@ impl Runner {
   async fn run(&self, mut job: Job) -> InfuResult<()> {
     let mut base = None;
     let result: InfuResult<()> = async {
+      if job.status == State::Staged {
+        return self.promote(&mut job).await;
+      }
       // During a combined restart the shared model may still be loading.
       for attempt in 0..=3 {
         {
@@ -572,7 +614,11 @@ impl Runner {
       }
       time::timeout(Duration::from_secs(86400), self.process(&mut job, base.as_deref().unwrap()))
         .await
-        .map_err(|_| "PDF reconstruction exceeded its 24-hour deadline.")?
+        .map_err(|_| "PDF reconstruction exceeded its 24-hour deadline.")??;
+      if job.status == State::Staged {
+        self.promote(&mut job).await?;
+      }
+      Ok(())
     }
     .await;
     if let (Some(url), Some(id)) = (base, &job.gateway_job_id) {
@@ -594,7 +640,7 @@ impl Runner {
 }
 
 impl Runner {
-  async fn scan(&self, resume: bool) -> InfuResult<()> {
+  async fn scan(&self, mut resume: Option<&mut Vec<Job>>) -> InfuResult<()> {
     let owners = self.db.lock().await.user.all_user_ids();
     let now = unix_now_secs_i64()?;
     for owner in owners {
@@ -622,8 +668,14 @@ impl Runner {
         };
         match saved {
           Some(job) if job.source == source => {
-            if job.active() && resume {
-              self.queue.send(job).map_err(|_| "PDF reconstruction runner stopped.")?;
+            if job.active()
+              && let Some(requests) = &mut resume
+            {
+              requests.push(job);
+            } else if resume.is_some() && job.status == State::Published {
+              // A shutdown after recording success can interrupt cleanup.
+              remove_dir(entry.path().join("pages")).await?;
+              remove_dir(entry.path().join("ready")).await?;
             } else if matches!(job.status, State::Cancelled | State::Failed) && now - job.updated > RETAIN_FAILED_SECS {
               remove_dir(entry.path()).await?;
             }
@@ -653,14 +705,21 @@ pub(crate) async fn init(config: &Config, db: Arc<Mutex<Db>>, store: Arc<ObjectS
       .map_err(|e| e.to_string())?,
   });
   RUNNER.set(runner.clone()).map_err(|_| "PDF reconstruction runner already initialized.")?;
-  if let Err(e) = runner.scan(true).await {
+  let mut restored = Vec::new();
+  if let Err(e) = runner.scan(Some(&mut restored)).await {
     log::warn!("Could not restore PDF reconstruction requests: {e}");
+  }
+  // Completed documents need no gateway. Do not strand them behind a long
+  // reconstruction or an unavailable model during an upgrade.
+  restored.sort_by_key(|job| job.status != State::Staged);
+  for job in restored {
+    runner.queue.send(job).map_err(|_| "PDF reconstruction runner stopped.")?;
   }
   let cleanup = runner.clone();
   tokio::spawn(async move {
     loop {
       time::sleep(Duration::from_secs(3600)).await;
-      if let Err(e) = cleanup.scan(false).await {
+      if let Err(e) = cleanup.scan(None).await {
         log::warn!("Could not clean up PDF reconstruction requests: {e}");
       }
     }
@@ -673,4 +732,129 @@ pub(crate) async fn init(config: &Config, db: Arc<Mutex<Db>>, store: Arc<ObjectS
     }
   });
   Ok(())
+}
+
+// Older checkpoints only have the served alias. Support sharded GGUF names
+// there too. Never infer a quantization from parameter count.
+fn model_quantization(model: &str) -> Option<String> {
+  let upper = model.to_ascii_uppercase();
+  let mut previous = "";
+  for quant in upper.trim_end_matches(".GGUF").split('-') {
+    let q = quant.strip_prefix('I').unwrap_or(quant);
+    if q.strip_prefix('Q').is_some_and(|v| v.starts_with(|c: char| c.is_ascii_digit()))
+      || matches!(quant, "F32" | "F16" | "BF16")
+    {
+      return Some(if previous == "UD" { format!("UD-{quant}") } else { quant.to_owned() });
+    }
+    previous = quant;
+  }
+  None
+}
+
+impl Runner {
+  async fn promote(&self, job: &mut Job) -> InfuResult<()> {
+    let source = job.source.clone();
+    let data_dir = self.root.to_string_lossy();
+    let dir = published_pdfs_dir(&self.root, &source.owner).join(&source.item);
+    let job_dir = self.path(&source);
+    let staging = job_dir.join("ready");
+    {
+      let _guard = self.writes.lock().await;
+      if !self.current(job).await? {
+        return Ok(());
+      }
+    }
+    let digest = sha256(&self.read_source(job).await?);
+    if job.source_sha256.as_ref() != Some(&digest) || job.completed_pages != job.page_count || job.page_count == 0 {
+      return Err("Cannot publish incomplete reconstruction or changed PDF source.".into());
+    }
+
+    // Re-read the checkpoints from disk, including their individual source
+    // page positions, instead of trusting a job's completed-page counter.
+    let mut markdown = String::new();
+    let mut warnings = Vec::new();
+    let mut quantization = None;
+    for number in 1..=job.page_count {
+      let path = job_dir.join("pages").join(format!("{number}.json"));
+      let bytes = fs::read(path).await?;
+      let page = validate_page(&bytes, job, number)?;
+      if let Some(label) = page.quantization {
+        if quantization.as_ref().is_some_and(|old| old != &label) {
+          return Err("PDF pages disagree on the model quantization.".into());
+        }
+        quantization = Some(label);
+      }
+      if number > 1 {
+        markdown.push_str("\n\n");
+      }
+      markdown.push_str(&page.markdown);
+      warnings.extend(page.warnings);
+    }
+    let model = job.model.clone().filter(|m| !m.is_empty()).ok_or("Missing reconstruction model.")?;
+    let manifest = Publication {
+      schema_version: 1,
+      generation: job.request_id.clone(),
+      owner_id: source.owner.clone(),
+      item_id: source.item.clone(),
+      source_created: source.created,
+      source_size: source.size,
+      source_sha256: digest,
+      quantization: quantization.or_else(|| model_quantization(&model)),
+      model,
+      prompt_version: job.prompt_version.filter(|v| *v > 0).ok_or("Missing PDF prompt version.")?,
+      published_at: unix_now_secs_i64()?,
+      page_count: job.page_count,
+      warnings,
+      markdown_sha256: sha256(markdown.as_bytes()),
+    };
+    // Serialize against cancellation and later requests. Keep the original
+    // object read and the large generation write outside the database lock.
+    let _guard = self.writes.lock().await;
+    if !self.current(job).await? {
+      return Ok(());
+    }
+    manifest.prepare(&staging, markdown.as_bytes()).await?;
+    let (item, committed) = {
+      // Item deletion and transfers hold this lock. There must be no gap
+      // between checking the live owner/revision and swapping the manifest.
+      let db = self.db.lock().await;
+      if Self::source_locked(&db, &source.owner, &source.item).ok().as_ref() != Some(&source) {
+        remove_dir(job_dir).await?;
+        return Ok(());
+      }
+      let saved = self.load(&source).await?.ok_or("Missing reconstruction request.")?;
+      if saved.request_id != job.request_id
+        || saved.status != State::Staged
+        || saved.source != source
+        || saved.source_sha256 != job.source_sha256
+        || saved.gateway_job_id != job.gateway_job_id
+      {
+        return Err("Reconstruction request changed before publication.".into());
+      }
+      published::publish(&dir, &staging, &manifest).await?;
+      job.status = State::Published;
+      job.warnings = manifest.warnings;
+      // The active manifest is authoritative. A crash here leaves a staged
+      // request which can finish this same generation without GPU work.
+      (db.item.get(&source.item)?.clone(), self.write_locked(job).await)
+    };
+    if let Err(error) = committed {
+      log::warn!("Published PDF '{}', but could not update its job: {error}", source.item);
+    } else {
+      for path in [job_dir.join("pages"), staging] {
+        if let Err(error) = remove_dir(path).await {
+          log::warn!("Could not clean up PDF checkpoints for '{}': {error}", source.item);
+        }
+      }
+    }
+    drop(_guard);
+    if let Err(error) =
+      crate::ai::fragment::delete_item_fragment_artifacts(&data_dir, &source.owner, &source.item).await
+    {
+      log::warn!("Could not invalidate old PDF fragments for '{}': {error}", source.item);
+    }
+    crate::ai::fragment_indexing::enqueue_fragment_lexical_index_update(&source.owner, &source.item);
+    crate::ai::document_pipeline::requeue_document_fragment_item_now(&item).await;
+    Ok(())
+  }
 }

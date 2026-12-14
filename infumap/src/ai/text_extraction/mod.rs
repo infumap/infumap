@@ -47,7 +47,10 @@ use crate::storage::object::{self as storage_object, ObjectStore};
 use crate::util::retry::endpoint_retry_delay;
 
 mod artifacts;
+mod published;
 pub(crate) mod reconstruction;
+pub(crate) use artifacts::{PdfVersion, delete_pdf_reconstruction, read_pdf_text};
+pub(crate) use published::active as published_pdf;
 
 #[allow(unused_imports)]
 pub use artifacts::FailedPdfInfo;
@@ -123,6 +126,7 @@ pub(crate) struct LoadedPdfExtraction {
 }
 
 struct ProcessingState {
+  manual: HashSet<String>,
   queue: Vec<PdfCandidate>,
   queued_item_ids: HashSet<String>,
   retries: RetrySchedule<String>,
@@ -246,6 +250,7 @@ pub async fn requeue_pdf_item_now(item: &Item, conversion_timeout_secs: Option<u
   remove_candidate(&mut state, &item.id);
   if let Some(mut candidate) = pdf_candidate_for_item(item) {
     candidate.conversion_timeout_secs = conversion_timeout_secs;
+    state.manual.insert(item.id.clone());
     enqueue_candidate(&mut state, candidate);
   }
 }
@@ -331,8 +336,11 @@ async fn read_pdf_object(
       if let (Some(data_dir), Some(manifest_error_message)) =
         (standard_artifact_dir, manifest_failure_for_object_read_error(&error_message))
       {
-        clear_item_text_dir(data_dir, &candidate.user_id, &candidate.item_id).await?;
-        write_failed_manifest(data_dir, &candidate, &manifest_error_message).await?;
+        let db = db.lock().await;
+        if candidate_still_current(&db, &candidate) {
+          clear_item_text_dir(data_dir, &candidate.user_id, &candidate.item_id).await?;
+          write_failed_manifest(data_dir, &candidate, &manifest_error_message).await?;
+        }
       }
       return Err(format!("Could not read source PDF object for '{}': {}", candidate.item_id, error_message).into());
     }
@@ -368,7 +376,8 @@ pub(crate) async fn process_loaded_pdf_extraction(
   } else {
     request_text_extraction_once(&client, text_extraction_url, &candidate, &file_bytes).await
   };
-  if !candidate_still_current(db.clone(), &candidate).await? {
+  let db = db.lock().await;
+  if !candidate_still_current(&db, &candidate) {
     return Err(
       format!("Item '{}' was deleted or replaced while extraction was in progress.", candidate.item_id).into(),
     );
@@ -408,6 +417,7 @@ pub(crate) async fn process_loaded_pdf_extraction_web_background(
   async_jobs_available: bool,
   db: Arc<Mutex<Db>>,
   loaded: LoadedPdfExtraction,
+  manual: bool,
 ) -> InfuResult<PdfTextExtractionProcessOutcome> {
   let LoadedPdfExtraction { candidate, file_bytes } = loaded;
   let client = reqwest::ClientBuilder::new()
@@ -421,10 +431,16 @@ pub(crate) async fn process_loaded_pdf_extraction_web_background(
   } else {
     request_text_extraction_once(&client, text_extraction_url, &candidate, &file_bytes).await
   };
-  if !candidate_still_current(db.clone(), &candidate).await? {
+  // Serialize the final check and local write with item deletion and PDF
+  // promotion. The potentially long Docling request has already finished.
+  let db = db.lock().await;
+  if !candidate_still_current(&db, &candidate) {
     return Err(
       format!("Item '{}' was deleted or replaced while extraction was in progress.", candidate.item_id).into(),
     );
+  }
+  if !manual && published_pdf(data_dir, &candidate.user_id, &candidate.item_id).await?.is_some() {
+    return Ok(PdfTextExtractionProcessOutcome::Extracted);
   }
   match outcome {
     ExtractOutcome::Success(response) => {
@@ -515,6 +531,7 @@ pub fn start_text_extraction_processing_loop(
     return Ok(());
   }
   let state = Arc::new(Mutex::new(ProcessingState {
+    manual: HashSet::new(),
     queue: vec![],
     queued_item_ids: HashSet::new(),
     retries: RetrySchedule::default(),
@@ -571,18 +588,25 @@ async fn run_text_extraction_loop(
 ) {
   populate_initial_pdf_queue(&data_dir, db.clone(), state.clone(), &startup_work).await;
   loop {
-    let candidate = { pop_candidate(&mut *state.lock().await).0 };
+    let (candidate, manual) = {
+      let mut state = state.lock().await;
+      let candidate = pop_candidate(&mut state).0;
+      let manual = candidate.as_ref().is_some_and(|c| state.manual.remove(&c.item_id));
+      (candidate, manual)
+    };
     let Some(candidate) = candidate else {
       time::sleep(Duration::from_millis(EMPTY_QUEUE_WAIT_MILLIS)).await;
       continue;
     };
     let result: InfuResult<PdfAttemptOutcome> = async {
-      if !candidate_still_current(db.clone(), &candidate).await? {
+      if !candidate_still_current(&*db.lock().await, &candidate) {
         return Ok(PdfAttemptOutcome::Skipped);
       }
       // Deliberate trade-off: accepted output is kept when GPU tools or models
       // change; reprocessing is manual (see handle_reprocess_item).
-      match manifest_check(&data_dir, &candidate).await? {
+      // An explicit reprocess refreshes the debug copy even when the active
+      // extraction is high quality. Automatic attempts never do so.
+      match if manual { ManifestCheckResult::NeedsExtraction } else { manifest_check(&data_dir, &candidate).await? } {
         ManifestCheckResult::AlreadySucceeded => {
           enqueue_pdf_fragment_ids_if_active(&candidate.user_id, &candidate.item_id);
           return Ok(PdfAttemptOutcome::Skipped);
@@ -595,7 +619,7 @@ async fn run_text_extraction_loop(
         ManifestCheckResult::NeedsExtraction | ManifestCheckResult::AlreadyFailed => {}
       }
       let path = item_text_manifest_path(&data_dir, &candidate.user_id, &candidate.item_id)?;
-      let delay = manifest_retry_delay(&path).await?;
+      let delay = if manual { Duration::ZERO } else { manifest_retry_delay(&path).await? };
       if !delay.is_zero() {
         let reason = manifest_retry_reason(&path)
           .await?
@@ -620,12 +644,13 @@ async fn run_text_extraction_loop(
       )
       .await?
       .ok_or("Configured GPU service does not advertise PDF extraction.")?;
-      let loaded = with_pdf_stage_progress(
+      let mut loaded = with_pdf_stage_progress(
         &candidate,
         "source object read/decrypt",
         load_pdf_for_extraction(&data_dir, db.clone(), object_store.clone(), &candidate.item_id),
       )
       .await?;
+      loaded.candidate.conversion_timeout_secs = candidate.conversion_timeout_secs;
       match with_pdf_stage_progress(
         &candidate,
         if endpoint.async_jobs_available {
@@ -639,6 +664,7 @@ async fn run_text_extraction_loop(
           endpoint.async_jobs_available,
           db.clone(),
           loaded,
+          manual,
         ),
       )
       .await?
@@ -671,6 +697,10 @@ async fn run_text_extraction_loop(
           PdfAttemptOutcome::Skipped | PdfAttemptOutcome::Stopped(_) => "skipped",
         });
       }
+      Err(error) if !matches!(published_pdf(&data_dir, &candidate.user_id, &candidate.item_id).await, Ok(None)) => {
+        activity::stopped(&candidate.user_id, &candidate.item_id, Stage::PdfExtraction, &error.to_string());
+        record_pdf_text_extraction_processed("stopped");
+      }
       Err(error) => {
         let (delay, attempt) = {
           let mut state = state.lock().await;
@@ -680,7 +710,10 @@ async fn run_text_extraction_loop(
         };
         let reason = error.to_string();
         activity::retry(&candidate.user_id, &candidate.item_id, Stage::PdfExtraction, &reason, delay);
-        if let Ok(path) = item_text_manifest_path(&data_dir, &candidate.user_id, &candidate.item_id) {
+        let db = db.lock().await;
+        if candidate_still_current(&db, &candidate)
+          && let Ok(path) = item_text_manifest_path(&data_dir, &candidate.user_id, &candidate.item_id)
+        {
           if let Err(error) = record_manifest_retry(&path, delay).await {
             error!("Could not save PDF retry hint for '{}': {}", candidate.item_id, error);
           }
@@ -1036,6 +1069,7 @@ fn enqueue_candidate(state: &mut ProcessingState, candidate: PdfCandidate) {
 }
 
 fn remove_candidate(state: &mut ProcessingState, item_id: &str) {
+  state.manual.remove(item_id);
   state.retries.clear(&item_id.to_owned());
   for candidate in state.queue.iter().filter(|candidate| candidate.item_id == item_id) {
     activity::forget_stage(&candidate.user_id, &candidate.item_id, Stage::PdfExtraction);
@@ -1142,18 +1176,16 @@ async fn populate_initial_pdf_queue(
   );
 }
 
-async fn candidate_still_current(db: Arc<Mutex<Db>>, candidate: &PdfCandidate) -> InfuResult<bool> {
-  let db = db.lock().await;
+fn candidate_still_current(db: &Db, candidate: &PdfCandidate) -> bool {
   let item = match db.item.get(&candidate.item_id) {
     Ok(item) => item,
-    Err(_) => return Ok(false),
+    Err(_) => return false,
   };
-  Ok(
-    item.owner_id == candidate.user_id
-      && !crate::ai::search_eligibility::is_in_trash(&db, item)
-      && item.creation_date == candidate.creation_date
-      && item.mime_type.as_deref() == Some(PDF_SOURCE_MIME_TYPE),
-  )
+  item.owner_id == candidate.user_id
+    && !crate::ai::search_eligibility::is_in_trash(db, item)
+    && item.creation_date == candidate.creation_date
+    && item.file_size_bytes == candidate.file_size_bytes
+    && item.mime_type.as_deref() == Some(PDF_SOURCE_MIME_TYPE)
 }
 
 async fn request_text_extraction(

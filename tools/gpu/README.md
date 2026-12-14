@@ -91,6 +91,12 @@ allows 2 MiB per returned page and 32 MiB of results per job. Idle uploads
 and uncollected results expire after 30 minutes. Infumap keeps failed
 checkpoints for seven days. Cancellation removes the saved pages.
 
+Infumap checks the original PDF and every saved page before publishing the
+complete Markdown. A completed request left in `staged` at shutdown goes
+through those checks at startup without another GPU request. The previous
+publication stays active until the replacement succeeds. See
+[PDF text versions](../../docs/data.md#pdf-text-versions) for storage and recovery.
+
 ## Choose the shared vision and chat model
 
 Image tagging, captions, [PDF reconstruction](pdf_extract/README.md#reconstruct-one-page)

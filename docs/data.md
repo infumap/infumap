@@ -6,7 +6,9 @@ TODO: Discussion of various data formats.
 
 Each user lives under `user_<user_id>` in the configured data directory. In addition to the user and item logs, derived AI/search artifacts are stored alongside the user's data:
 
-- `text/<first-two-item-id-chars>/<item_id>_text` is the item's local text: extracted Markdown for a PDF, the image description (JSON) for an image, or a copy of the original for a Markdown, plain text or `.chat` item. `<item_id>_manifest.json` describes it.
+- `text/<first-two-item-id-chars>/<item_id>_text` holds standard PDF Markdown, the image description (JSON) for an image, or a copy of the original for a Markdown, plain text or `.chat` item. `<item_id>_manifest.json` describes it.
+- `pdf_high_quality/<item_id>/active.json` identifies the published `<generation>.md` for a PDF. It records the source and text checksums, model, quantization when known, prompt version, publication time, page count and warnings.
+- `pdf_reconstruction/<item_id>/` holds the latest request and any unfinished pages. A failed or cancelled request leaves the published copy in use.
 - `text/<first-two-item-id-chars>/<item_id>_geo.json` and `<item_id>_geo_manifest.json` hold an image's location lookup, when location lookup is configured.
 - `fragments/<first-two-item-id-chars>/<item_id>/fragments.jsonl` contains the searchable fragments built from the local text.
 - `fragments/<first-two-item-id-chars>/<item_id>/fragments_manifest.json` describes the fragment build.
@@ -18,7 +20,15 @@ Each user lives under `user_<user_id>` in the configured data directory. In addi
 - `rebuild_search_index_checkpoint.json` records resumable `rebuild-search-index` progress and is removed after a successful rebuild.
 - `search_status.json` may exist in older installations. It is no longer used and can be deleted.
 
-All of these are derived from the items and their original files, and are regenerated automatically when missing (`chats/`, below, is the exception). Index changes are committed in batches at most every 10 minutes, so search can lag behind edits and new content by that long. About once a day (first an hour after startup) the server merges accumulated index segments in the background; no manual compaction is needed. Originals never change after upload, so existing local text is always treated as correct and is never re-checked against its original.
+Infumap regenerates missing search artifacts automatically. High-quality PDF extraction runs only on request. Keep a copy of `pdf_high_quality/` if you want to avoid repeating that work. Index changes are committed in batches at most every 10 minutes, so search can lag behind edits and new content by that long. About once a day (first an hour after startup) the server merges accumulated index segments in the background.
+
+### PDF text versions
+
+Once high-quality extraction succeeds, Infumap uses the published Markdown. The standard copy remains available for inspection. With permission to read the item, open `/files/<item_id>/text` for the active version, or append `?version=standard` or `?version=high-quality` to request a specific copy.
+
+If a published file is missing or its checksum changes, Infumap reports the problem and blocks replacement. Stop the server, save any manual edits separately and restore the matching `active.json` and Markdown file from your copy. Editing the standard text has no effect on a published PDF.
+
+With the server stopped, `infumap extract pdf --delete-all --dry-run` lists both versions and any reconstruction jobs. Replacing `--dry-run` with `--force` deletes all of them, including manual edits. The original PDFs remain in the object store.
 
 ### Chats
 
@@ -53,7 +63,7 @@ When a new version changes how the indexes store text, as when stemming was adde
 
 | Delete | What happens | Why you might |
 | --- | --- | --- |
-| A PDF's or image's `_text` and `_manifest.json` | Extraction runs again with the current GPU tools; fragments and search entries are rebuilt. The item has no searchable content until then. An image's location lookup is kept. | Get better output from upgraded GPU tools, or retry a bad result. |
+| An image's or standard-only PDF's `_text` and `_manifest.json` | Extraction runs again with the current GPU tools. Fragments and search entries are rebuilt. The item has no searchable content until then. An image's location lookup is kept. | Get better output from upgraded GPU tools, or retry a bad result. |
 | A Markdown or text item's `_text` and `_manifest.json` | The local copy is recreated from the original file. | Discard manual edits to the copy. |
 | `_geo.json` / `_geo_manifest.json` | The location lookup is repeated, using location service quota. | Refresh location results. |
 | An item's `fragments/` directory | Fragments are rebuilt from the local text without the GPU, except PDFs whose only content was a first-page caption. | Rarely needed; repairs damaged fragment files. |
@@ -61,7 +71,7 @@ When a new version changes how the indexes store text, as when stemming was adde
 | `search_startup_check.json` | The next start checks every item's search files in detail, which takes longer. | After restoring generated files from a backup with a tool that preserves modification times; such changes are otherwise not noticed. |
 | `indexes/document_fragments_tantivy/` or `indexes/item_titles_tantivy/` | Rebuilt at startup from existing fragments and titles. No GPU work is repeated. | Repair a damaged index. `rebuild-search-index` does the same and also compacts the index. |
 
-You can also edit a `_text` file instead of deleting it (image descriptions are JSON; keep them valid). On the next start the item's fragments and search entries are rebuilt from your edited text.
+You can also edit an active `_text` file instead of deleting it. Keep image descriptions valid JSON. On the next start the item's fragments and search entries are rebuilt from your edited text.
 
 ### Following progress in the log
 
@@ -71,10 +81,11 @@ At startup the log reports the search check for each user, with progress every 3
 
 Upgrading GPU tools does not change existing output. Only items processed afterwards use the new version. Reprocessing existing items is manual and selective:
 
-- While the server runs, `infumap reprocess --id <item_id>` redoes one item. It deletes the item's local text and fragments, removes its old search entries with the next index batch, and queues it again. Its location lookup is kept.
-- For many items, stop the server, delete the `_text` and `_manifest.json` files of the PDFs and images you want redone, and start it again (see the table above).
+- While the server runs, `infumap reprocess --id <item_id>` redoes one item. It clears standard text and fragments and queues them again. For a PDF with published high-quality text, Docling refreshes the standard copy and search rebuilds from the published text independently.
+- With the server stopped, `infumap extract pdf --item-id <item_id>` and `infumap extract pdf --container-id <container_id> --overwrite` refresh only standard PDF text. Both preserve published text and reconstruction jobs.
+- For many items, stop the server, delete the `_text` and `_manifest.json` files of the standard-only PDFs and images you want redone, and start it again (see the table above).
 
-Each reprocessed item costs a full GPU request again, and a large batch can keep GPU tools busy for a long time. Until an item is re-extracted, its content is not searchable, although its title still is. Manual edits to its local text are lost. Location lookups are not repeated.
+Each reprocessed item costs a full GPU request again, and a large batch can keep GPU tools busy for a long time. Content searches can miss items until their search entries are rebuilt. Manual edits to standard text are lost. Location lookups are kept.
 
 Older installations may still contain `indexes/fragments.sqlite3` or `indexes/fragments.sqlite3.tmp`. Infumap no longer reads these legacy semantic-search databases, so they can be deleted.
 

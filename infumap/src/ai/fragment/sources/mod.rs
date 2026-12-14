@@ -99,6 +99,11 @@ fn titled_non_system_parent(db: &Db, item: &Item) -> Option<String> {
 pub async fn artifact_fragment_input_sha256(data_dir: &str, item: &Item, context: Option<&str>) -> InfuResult<String> {
   use crate::ai::artifact_io::{file_sha256, sha256};
   use crate::ai::artifact_paths::{item_text_content_path, item_text_manifest_path};
+  if item.mime_type.as_deref() == Some("application/pdf")
+    && let Some(pdf) = crate::ai::text_extraction::published_pdf(data_dir, &item.owner_id, &item.id).await?
+  {
+    return pdf.manifest.fragment_input_sha256();
+  }
   let image = super::super::image_tagging::is_supported_image_tagging_mime_type(item.mime_type.as_deref());
   let text = file_sha256(&item_text_content_path(data_dir, &item.owner_id, &item.id)?).await?;
   let manifest = file_sha256(&item_text_manifest_path(data_dir, &item.owner_id, &item.id)?).await?;

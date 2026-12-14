@@ -23,10 +23,10 @@ use tokio::fs;
 use tokio::sync::Mutex;
 
 use crate::ai::artifact_io::{ArtifactProcessing, atomic_write};
-use crate::ai::artifact_paths::{ensure_user_text_dir, item_text_content_path, item_text_manifest_path};
+use crate::ai::artifact_paths::{item_text_content_path, item_text_manifest_path, pdf_jobs_dir, published_pdf_dir};
 use crate::ai::user_id_for_log;
 use crate::storage::db::Db;
-use crate::util::fs::path_exists;
+use crate::util::fs::{expand_tilde, path_exists};
 
 use super::{
   PDF_CONVERSION_TIMEOUT_ERROR_CODE, PDF_PASSWORD_REQUIRED_ERROR_CODE, PDF_SOURCE_MIME_TYPE, PdfCandidate,
@@ -125,7 +125,59 @@ pub enum PdfTextArtifactState {
   Pending,
 }
 
+#[derive(Clone, Copy, PartialEq)]
+pub(crate) enum PdfVersion {
+  Active,
+  Standard,
+  HighQuality,
+}
+
+pub(crate) async fn read_pdf_text(
+  data_dir: &str,
+  owner: &str,
+  item: &str,
+  version: PdfVersion,
+) -> InfuResult<Option<String>> {
+  if version != PdfVersion::Standard {
+    let published = super::published_pdf(data_dir, owner, item).await?;
+    if version == PdfVersion::HighQuality || published.is_some() {
+      return Ok(published.map(|p| p.markdown));
+    }
+  }
+  // Keep the existing loader's minimal manifest requirements for older PDFs.
+  #[derive(Deserialize)]
+  struct StoredManifest {
+    status: String,
+    content_mime_type: String,
+  }
+  let bytes = match fs::read(item_text_manifest_path(data_dir, owner, item)?).await {
+    Ok(bytes) => bytes,
+    Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+    Err(e) => return Err(e.into()),
+  };
+  let manifest: StoredManifest = serde_json::from_slice(&bytes)?;
+  if manifest.status != "succeeded" || manifest.content_mime_type != MARKDOWN_CONTENT_MIME_TYPE {
+    return Ok(None);
+  }
+  match fs::read_to_string(item_text_content_path(data_dir, owner, item)?).await {
+    Ok(text) => Ok(Some(text)),
+    Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+    Err(e) => Err(e.into()),
+  }
+}
+
+/// Only source deletion and explicit CLI deletion own both trees. Standard
+/// retries, reprocessing, and MIME repair must never enter this path.
+pub(crate) async fn delete_pdf_reconstruction(data_dir: &str, owner: &str, item: &str) -> InfuResult<()> {
+  let root = expand_tilde(data_dir).ok_or("Invalid PDF reconstruction directory.")?;
+  super::published::remove(&pdf_jobs_dir(&root, owner).join(item)).await?;
+  super::published::remove(&published_pdf_dir(data_dir, owner, item)?).await
+}
+
 pub async fn pdf_text_artifact_state(data_dir: &str, user_id: &str, item_id: &str) -> InfuResult<PdfTextArtifactState> {
+  if super::published_pdf(data_dir, user_id, item_id).await?.is_some() {
+    return Ok(PdfTextArtifactState::Succeeded);
+  }
   let manifest_path = item_text_manifest_path(data_dir, user_id, item_id)?;
   let text_path = item_text_content_path(data_dir, user_id, item_id)?;
 
@@ -175,6 +227,14 @@ pub async fn list_failed_pdfs(data_dir: &str, db: Arc<Mutex<Db>>) -> InfuResult<
       .collect()
   };
   for (user_id, item_id, file_name) in pdf_items {
+    match super::published_pdf(data_dir, &user_id, &item_id).await {
+      Ok(Some(_)) => continue,
+      Err(e) => {
+        out.push(FailedPdfInfo { user_id, item_id, file_name, error: Some(e.to_string()) });
+        continue;
+      }
+      Ok(None) => {}
+    }
     let path = match item_text_manifest_path(data_dir, &user_id, &item_id) {
       Ok(p) => p,
       Err(e) => {
@@ -249,6 +309,11 @@ pub async fn delete_item_text_dir(data_dir: &str, user_id: &str, item_id: &str) 
 }
 
 pub(super) async fn manifest_check(data_dir: &str, candidate: &PdfCandidate) -> InfuResult<ManifestCheckResult> {
+  match super::published_pdf(data_dir, &candidate.user_id, &candidate.item_id).await {
+    Ok(Some(_)) => return Ok(ManifestCheckResult::AlreadySucceeded),
+    Err(e) => return Ok(ManifestCheckResult::AlreadyBlocked { attention_reason: Some(e.to_string()) }),
+    Ok(None) => {}
+  }
   let manifest_path = item_text_manifest_path(data_dir, &candidate.user_id, &candidate.item_id)?;
   let text_path = item_text_content_path(data_dir, &candidate.user_id, &candidate.item_id)?;
 
@@ -289,7 +354,8 @@ pub(super) async fn write_success_artifacts(
   candidate: &PdfCandidate,
   response: PdfToMdResponse,
 ) -> InfuResult<Option<String>> {
-  ensure_user_text_dir(data_dir, &candidate.user_id).await?;
+  // atomic_write creates this item's shard. Avoid scanning every shard while
+  // the caller holds the item database lock against concurrent deletion.
   let text_path = item_text_content_path(data_dir, &candidate.user_id, &candidate.item_id)?;
   let manifest_path = item_text_manifest_path(data_dir, &candidate.user_id, &candidate.item_id)?;
   atomic_write(&text_path, response.markdown.as_bytes()).await?;
@@ -337,7 +403,6 @@ async fn write_terminal_manifest(
   error_code: Option<&str>,
   error_message: &str,
 ) -> InfuResult<()> {
-  ensure_user_text_dir(data_dir, &candidate.user_id).await?;
   let text_path = item_text_content_path(data_dir, &candidate.user_id, &candidate.item_id)?;
   let manifest_path = item_text_manifest_path(data_dir, &candidate.user_id, &candidate.item_id)?;
   if path_exists(&text_path).await {

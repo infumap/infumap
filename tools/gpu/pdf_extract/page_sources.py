@@ -8,6 +8,7 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import json
+import re
 import sys
 import time
 import uuid
@@ -32,13 +33,19 @@ IDLE_SECONDS = 1800
 class VisionBackend:
     model: str
     fingerprint: str
+    quantization: str | None = None
 
 
 def vision_model() -> VisionBackend:
     identity = {}
     with httpx.Client(base_url=server_url(), trust_env=False, timeout=1.5) as client:
         model = shared_model(client, vision_identity=identity)
-    return VisionBackend(model, hashlib.sha256(json.dumps(identity, sort_keys=True).encode()).hexdigest())
+    # The server alias can hide the quantization. Extract the label from
+    # the GGUF filename, including sharded models, without exposing its path.
+    filename = Path(identity.get("path") or "").name.upper()
+    quant = re.search(r"(?:^|[-.])((?:UD-)?(?:I?Q[0-9][A-Z0-9_]*|BF16|F16|F32))(?=[-.]|$)", filename)
+    fingerprint = hashlib.sha256(json.dumps(identity, sort_keys=True).encode()).hexdigest()
+    return VisionBackend(model, fingerprint, quant.group(1) if quant else None)
 
 
 async def available_model() -> VisionBackend | None:
@@ -151,6 +158,7 @@ class PageSources:
                         or await available_model() != source.backend):
                     raise HTTPException(409, "PDF reconstruction identity changed.")
                 metadata["model"] = source.backend.model
+                metadata["quantization"] = source.backend.quantization
                 return {"success": True, "markdown": markdown, "metadata": metadata,
                         "duration_ms": int((time.monotonic() - started) * 1000)}
 

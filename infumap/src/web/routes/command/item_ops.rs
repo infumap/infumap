@@ -21,7 +21,7 @@ use crate::ai::fragment_indexing::enqueue_fragment_lexical_index_update;
 use crate::ai::image_pipeline::requeue_image_background_pipeline_item_now;
 use crate::ai::search_eligibility::is_in_trash;
 use crate::ai::search_processing::SearchContentKind;
-use crate::ai::text_extraction::{MAX_PDF_CONVERSION_TIMEOUT_SECS, requeue_pdf_item_now};
+use crate::ai::text_extraction::{MAX_PDF_CONVERSION_TIMEOUT_SECS, delete_pdf_reconstruction, requeue_pdf_item_now};
 use crate::util::mime::SVG_MIME_TYPE;
 use infusdk::item::IMAGE_NO_CROP_FLAG;
 use infusdk::item::work;
@@ -1553,6 +1553,9 @@ pub(super) async fn handle_delete_item<'a>(
   }
 
   delete_item_text_dir(&data_dir, &session.user_id, &request.id).await?;
+  if item.mime_type.as_deref() == Some("application/pdf") {
+    delete_pdf_reconstruction(&data_dir, &session.user_id, &request.id).await?;
+  }
   delete_item_image_tag_dir(&data_dir, &session.user_id, &request.id).await?;
   delete_item_geo_artifacts(&data_dir, &session.user_id, &request.id).await?;
   delete_item_fragment_artifacts(&data_dir, &session.user_id, &request.id).await?;
@@ -1602,8 +1605,9 @@ pub struct ReprocessItemRequest {
 }
 
 /// Discard generated search outputs for an item and queue every stage again.
-/// Extracted text and image descriptions (including manual edits) are replaced
-/// using the current GPU service. Location output depends only on the image's
+/// Standard text and image descriptions (including manual edits) are replaced
+/// using the current GPU service. Published PDFs keep supplying the fragment
+/// builder while Docling refreshes the debug copy. Location output depends only on the image's
 /// coordinates and is kept. Old content index entries are removed by the local
 /// content index worker, without waiting for GPU tools.
 ///
@@ -1650,7 +1654,7 @@ pub(super) async fn handle_reprocess_item(
   requeue_image_background_pipeline_item_now(&item).await;
   requeue_pdf_item_now(&item, request.pdf_conversion_timeout_secs).await;
   requeue_document_fragment_item_now(&item).await;
-  log::info!("Queued item '{}' for search reprocessing; its generated text and fragments were removed.", item.id);
+  log::info!("Queued item '{}' for search reprocessing. Any published high-quality PDF text was preserved.", item.id);
 
   Ok(None)
 }
@@ -1788,6 +1792,9 @@ async fn delete_recursive(
     }
 
     delete_item_text_dir(&data_dir, user_id, &item.id).await?;
+    if item.mime_type.as_deref() == Some("application/pdf") {
+      delete_pdf_reconstruction(&data_dir, user_id, &item.id).await?;
+    }
     delete_item_image_tag_dir(&data_dir, user_id, &item.id).await?;
     delete_item_geo_artifacts(&data_dir, user_id, &item.id).await?;
     delete_item_fragment_artifacts(&data_dir, user_id, &item.id).await?;

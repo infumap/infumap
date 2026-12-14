@@ -45,6 +45,7 @@ use crate::ai::fragment::sources::{is_local_text_copy_item, read_or_create_local
 use crate::ai::image_tagging::is_supported_image_tagging_mime_type;
 use crate::ai::search_processing::SearchContentKind;
 use crate::ai::search_processing_activity::{Phase, item_activity, user_summary};
+use crate::ai::text_extraction::{PdfVersion, read_pdf_text};
 use crate::config::{
   CONFIG_BROWSER_CACHE_MAX_AGE_SECONDS, CONFIG_MAX_SCALE_IMAGE_DOWN_PERCENT, CONFIG_MAX_SCALE_IMAGE_UP_PERCENT,
 };
@@ -294,7 +295,14 @@ pub async fn serve_files_route(
     if !is_uid(uid) {
       return not_found_response();
     }
-    match get_item_text(db, &session_user_id_maybe, uid).await {
+    let mut versions = req.uri().query().unwrap_or_default().split('&').filter_map(|s| s.strip_prefix("version="));
+    let version = match (versions.next(), versions.next()) {
+      (Some("standard"), None) => PdfVersion::Standard,
+      (Some("high-quality"), None) => PdfVersion::HighQuality,
+      (None | Some("active"), None) => PdfVersion::Active,
+      _ => return not_found_response(),
+    };
+    match get_item_text(db, &session_user_id_maybe, uid, version).await {
       Ok(text_response) => text_response,
       Err(e) => {
         METRIC_CACHED_IMAGE_REQUESTS_TOTAL.with_label_values(&[LABEL_FAILED]).inc();
@@ -875,6 +883,7 @@ async fn get_item_text(
   db: &Arc<Mutex<Db>>,
   session_user_id_maybe: &Option<String>,
   uid: &str,
+  version: PdfVersion,
 ) -> InfuResult<Response<BoxBody<Bytes, hyper::Error>>> {
   if !is_uid(uid) {
     return Ok(not_found_response());
@@ -893,6 +902,12 @@ async fn get_item_text(
     (item, db.item.data_dir().to_owned())
   };
 
+  if item.mime_type.as_deref() == Some("application/pdf") {
+    return match read_pdf_text(&data_dir, &item.owner_id, uid, version).await? {
+      Some(text) => Ok(generated_text_response(uid, text.into_bytes(), "text/markdown")),
+      None => Ok(text_not_available_response()),
+    };
+  }
   let manifest_path = item_text_manifest_path(&data_dir, &item.owner_id, uid)?;
   let manifest_bytes = match fs::read(&manifest_path).await {
     Ok(bytes) => bytes,
@@ -924,19 +939,19 @@ async fn get_item_text(
     (text_data, manifest.content_mime_type.clone())
   };
 
-  let filename = item_text_filename(uid, &response_mime_type);
-  let (content_type, content_disposition) =
-    response_content_headers_for_generated_item_text(&filename, &response_mime_type);
+  Ok(generated_text_response(uid, data, &response_mime_type))
+}
 
-  Ok(
-    Response::builder()
-      .header(hyper::header::CONTENT_TYPE, content_type)
-      .header("Content-Disposition", content_disposition)
-      .header("X-Content-Type-Options", "nosniff")
-      .header(hyper::header::CACHE_CONTROL, "no-cache")
-      .body(full_body(data))
-      .unwrap(),
-  )
+fn generated_text_response(uid: &str, data: Vec<u8>, mime: &str) -> Response<BoxBody<Bytes, hyper::Error>> {
+  let filename = item_text_filename(uid, mime);
+  let (content_type, content_disposition) = response_content_headers_for_generated_item_text(&filename, mime);
+  Response::builder()
+    .header(hyper::header::CONTENT_TYPE, content_type)
+    .header("Content-Disposition", content_disposition)
+    .header("X-Content-Type-Options", "nosniff")
+    .header(hyper::header::CACHE_CONTROL, "no-cache")
+    .body(full_body(data))
+    .unwrap()
 }
 
 async fn get_item_fragments(

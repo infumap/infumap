@@ -62,7 +62,7 @@ use super::lexical_index::{
   open_user_document_fragment_lexical_index, open_user_item_title_lexical_index, remove_outdated_lexical_indexes,
 };
 use super::search_processing::SearchContentKind;
-use super::text_extraction::delete_item_text_dir;
+use super::text_extraction::{delete_item_text_dir, published_pdf};
 use super::title_indexing::lexical_fragment_from_item_title_fragment;
 use super::user_id_for_log;
 
@@ -363,15 +363,23 @@ async fn item_check_stamp(
   index_identity: &str,
 ) -> InfuResult<String> {
   let (user_id, item_id) = (item.owner_id.as_str(), item.id.as_str());
+  let published = if item.mime_type.as_deref() == Some("application/pdf") {
+    published_pdf(data_dir, user_id, item_id).await?
+  } else {
+    None
+  };
   let mut paths = vec![
-    item_text_content_path(data_dir, user_id, item_id)?,
-    item_text_manifest_path(data_dir, user_id, item_id)?,
     item_geo_content_path(data_dir, user_id, item_id)?,
     item_geo_manifest_path(data_dir, user_id, item_id)?,
     item_fragments_path(data_dir, user_id, item_id)?,
     item_fragments_manifest_path(data_dir, user_id, item_id)?,
     item_fragments_dir(data_dir, user_id, item_id)?.join("index_receipt.json"),
   ];
+  if published.is_none() {
+    // Preserve the order and format of stamps for standard-only items.
+    paths.insert(0, item_text_manifest_path(data_dir, user_id, item_id)?);
+    paths.insert(0, item_text_content_path(data_dir, user_id, item_id)?);
+  }
   if item.item_type == infusdk::item::ItemType::Search {
     paths.push(super::chat_transcripts::transcript_path(data_dir, user_id, item_id)?);
   }
@@ -398,6 +406,10 @@ async fn item_check_stamp(
     index_identity,
     files,
   ))?);
+  if let Some(pdf) = published {
+    let stamp = sha256(&serde_json::to_vec(&(stamp, pdf.manifest.generation, pdf.manifest.markdown_sha256))?);
+    return Ok(stamp[..32].to_owned());
+  }
   Ok(stamp[..32].to_owned())
 }
 
@@ -426,7 +438,17 @@ async fn reconcile_item_artifacts(data_dir: &str, item: &Item, context: Option<&
         None => return Ok(false),
       }
     }
-    SearchContentKind::Image | SearchContentKind::Pdf => {
+    SearchContentKind::Image | SearchContentKind::Pdf => 'input: {
+      if kind == SearchContentKind::Pdf {
+        match published_pdf(data_dir, &item.owner_id, &item.id).await {
+          Ok(Some(pdf)) => break 'input pdf.manifest.fragment_input_sha256()?,
+          Ok(None) => {}
+          Err(error) => {
+            warn!("Invalid active PDF '{}': {error}", item.id);
+            return Ok(false);
+          }
+        }
+      }
       let manifest_path = item_text_manifest_path(data_dir, &item.owner_id, &item.id)?;
       if let Some(manifest) = read_json(&manifest_path).await? {
         // Metadata only: text extracted for another type of source is not reused.

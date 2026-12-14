@@ -25,7 +25,7 @@ use super::{NamedInfuSession, build_http_client, build_session_headers};
 
 pub fn make_clap_subcommand() -> Command {
   Command::new("reprocess")
-    .about("Ask a running Infumap server to discard an item's generated search text and fragments, then regenerate and reindex them. Location output is kept.")
+    .about("Regenerate standard text and rebuild search on a running server. Published high-quality PDF text remains active and supplies the search fragments. Location output is kept.")
     .arg(
       Arg::new("item_id")
         .short('i')

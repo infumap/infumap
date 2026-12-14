@@ -64,6 +64,21 @@ pub fn item_text_manifest_path(data_dir: &str, user_id: &str, item_id: &str) -> 
   item_text_artifact_path(data_dir, user_id, item_id, TEXT_MANIFEST_SUFFIX)
 }
 
+// Staging can be discarded independently. Keep both trees outside text/
+// so ordinary extraction, retries and legacy manifest scans cannot touch them.
+pub fn pdf_jobs_dir(root: &std::path::Path, user_id: &str) -> PathBuf {
+  root.join(format!("user_{user_id}")).join("pdf_reconstruction")
+}
+
+pub fn published_pdfs_dir(root: &std::path::Path, user_id: &str) -> PathBuf {
+  root.join(format!("user_{user_id}")).join("pdf_high_quality")
+}
+
+pub fn published_pdf_dir(data_dir: &str, user_id: &str, item_id: &str) -> InfuResult<PathBuf> {
+  let root = expand_tilde(data_dir).ok_or("Could not interpret PDF artifact directory.")?;
+  Ok(published_pdfs_dir(&root, user_id).join(item_id))
+}
+
 pub fn item_geo_content_path(data_dir: &str, user_id: &str, item_id: &str) -> InfuResult<PathBuf> {
   item_text_artifact_path(data_dir, user_id, item_id, GEO_CONTENT_SUFFIX)
 }
