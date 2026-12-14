@@ -305,7 +305,7 @@ export function moveGroupToChildParentPreservingOffsets(
   activeVeid: Veid,
   sourceParentId: string,
   targetParentId: string,
-  activePosGr: Vector,
+  placement: Vector | "top-left",
 ): Array<string> {
   const groupEntries = getGroupMoveEntriesInParent(group, sourceParentId);
   if (groupEntries.length == 0) { return []; }
@@ -313,10 +313,13 @@ export function moveGroupToChildParentPreservingOffsets(
   const activeEntry = groupEntries.find(({ entry }) => veidsMatch(entry.veid, activeVeid))?.entry;
   if (!activeEntry) { return []; }
 
-  const deltaFromStart = {
-    x: activePosGr.x - activeEntry.startPosGr.x,
-    y: activePosGr.y - activeEntry.startPosGr.y,
-  };
+  // For a blind drop the group's top left goes at the origin, regardless of which item was grabbed.
+  const deltaFromStart = placement == "top-left"
+    ? {
+      x: -Math.min(...groupEntries.map(({ entry }) => entry.startPosGr.x)),
+      y: -Math.min(...groupEntries.map(({ entry }) => entry.startPosGr.y)),
+    }
+    : vectorSubtract(placement, activeEntry.startPosGr);
 
   const wholeGroupIds = GroupFns.wholeGroupIds(sourceParentId, groupEntries.map(({ item }) => item.id));
   const movedIds: Array<string> = [];

@@ -68,6 +68,7 @@ import { clearFieldHint, mouseAction_moving } from "./mouse_move_move";
 import { openWorkItemEditor } from "../components/toolbar/workItemPopupSize";
 import { DoubleClickState, MouseAction, MouseActionState, UserSettingsMoveState, ClickState, CursorEventState, MoveRollbackSnapshotEntry, itemCopyMovePendingIds } from "./state";
 import { applyCollectionClick, applySelectionClick } from "./click_selection";
+import { rememberOpaquePageDrop } from "./opaque_page_drop";
 import { collectionModeActive, sweepCollectionMembers } from "../items/collection-mode";
 import { MouseEventActionFlags } from "./enums";
 import { boundingBoxFromDOMRect, isInside, vectorSubtract } from "../util/geometry";
@@ -2236,35 +2237,6 @@ function mouseUpHandler_moving_groupAware(store: StoreContextModel, activeItem: 
   scheduleMoveCommit(store, ops, "mouse-up-finish-move", { selectionTarget: overContainerVe });
 }
 
-function moveSelectedGroupToOpaquePageMaybe(
-  store: StoreContextModel,
-  activeItem: PositionalItem,
-  overContainerVe: VisualElement,
-): boolean {
-  if (!isPage(overContainerVe.displayItem)) { return false; }
-
-  const activeVe = MouseActionState.getActiveVisualElement();
-  if (!activeVe) { return false; }
-
-  const sourceParentId = activeItem.parentId;
-  const { activePosGr } = calculateMoveToPagePositionGr(
-    store,
-    overContainerVe,
-    CursorEventState.getLatestDesktopPx(store),
-    activeItem,
-    RelationshipToParent.Child,
-    MouseActionState.getClickOffsetProp(),
-  );
-
-  return moveGroupToChildParentPreservingOffsets(
-    MouseActionState.getGroupMoveItems(),
-    VeFns.veidFromVe(activeVe),
-    sourceParentId,
-    overContainerVe.displayItem.id,
-    activePosGr,
-  ).length > 0;
-}
-
 function moveSelectedGroupToTableMaybe(
   store: StoreContextModel,
   activeItem: PositionalItem,
@@ -2722,32 +2694,40 @@ function mouseUpHandler_moving_toOpaquePage(store: StoreContextModel, activeItem
     panic("mouseUpHandler_moving_toOpaquePage: Attempt was made to move an item into itself.");
   }
 
-  const movedGroup = moveSelectedGroupToOpaquePageMaybe(store, activeItem, overContainerVe);
+  // This handler also receives drops on translucent previews and page icons in rows.
+  const spatial = isPage(overContainerVe.displayItem) &&
+    asPageItem(overContainerVe.displayItem).arrangeAlgorithm == ArrangeAlgorithm.SpatialStretch;
+  const opaqueSpatial = spatial &&
+    !(overContainerVe.flags & (VisualElementFlags.ShowChildren | VisualElementFlags.LineItem | VisualElementFlags.IsTrash));
+  const dropPositionGr = () => calculateMoveToPagePositionGr(
+    store, overContainerVe, CursorEventState.getLatestDesktopPx(store), activeItem,
+    RelationshipToParent.Child, MouseActionState.getClickOffsetProp(),
+  ).activePosGr;
+  const group = MouseActionState.getGroupMoveItems();
+  const activeVe = MouseActionState.getActiveVisualElement();
+  const movedIds = group && activeVe && isPage(overContainerVe.displayItem)
+    ? moveGroupToChildParentPreservingOffsets(
+      group, VeFns.veidFromVe(activeVe), activeItem.parentId, moveOverContainerId,
+      opaqueSpatial && group.length > 1 ? "top-left" : dropPositionGr(),
+    )
+    : [];
   const ops: Array<MovePersistOperation> = [];
-  if (movedGroup) {
+  if (movedIds.length > 0) {
     enqueuePersistMovedItems(ops, store, [activeItem.id], overContainerVe);
   } else {
-    const shouldUseSpatialDropPosition =
-      isPage(overContainerVe.displayItem) &&
-      asPageItem(overContainerVe.displayItem).arrangeAlgorithm == ArrangeAlgorithm.SpatialStretch &&
+    const shouldUseSpatialDropPosition = spatial &&
       !!(overContainerVe.flags & VisualElementFlags.ShowChildren) &&
       overContainerVe.childAreaBoundsPx != null &&
       overContainerVe.viewportBoundsPx != null;
-    activeItem.spatialPositionGr = shouldUseSpatialDropPosition
-      ? calculateMoveToPagePositionGr(
-        store,
-        overContainerVe,
-        CursorEventState.getLatestDesktopPx(store),
-        activeItem,
-        RelationshipToParent.Child,
-        MouseActionState.getClickOffsetProp(),
-      ).activePosGr
-      : { x: 0.0, y: 0.0 };
+    activeItem.spatialPositionGr = shouldUseSpatialDropPosition ? dropPositionGr() : { x: 0, y: 0 };
     itemState.moveToNewParent(activeItem, moveOverContainerId, RelationshipToParent.Child);
     enqueueUpdateItem(ops, store, itemState.get(activeItem.id)!, null, overContainerVe);
   }
 
-  scheduleMoveCommit(store, ops, "mouse-up-move-to-opaque-page");
+  const rollbackExtras = opaqueSpatial && movedIds.length > 1
+    ? rememberOpaquePageDrop(store, moveOverContainerId, movedIds)
+    : null;
+  scheduleMoveCommit(store, ops, "mouse-up-move-to-opaque-page", { rollbackExtras });
 }
 
 function mouseUpHandler_moving_toComposite(store: StoreContextModel, activeItem: PositionalItem, overContainerVe: VisualElement) {
