@@ -60,8 +60,9 @@ package in `pdf_extract/.venv-docling`.
 
 ## Choose the shared vision and chat model
 
-Image tagging, captions and Infumap's **GPU tools** chat provider share one
-`llama-server` managed by `image_extract`. Ordinary PDF text extraction uses
+Image tagging, captions, [single-page PDF reconstruction](pdf_extract/README.md#reconstruct-one-page)
+and Infumap's **GPU tools** chat provider share one `llama-server` managed
+by `image_extract`. Ordinary PDF text extraction uses
 Docling independently. To change models, stop the combined launcher with
 Ctrl-C and wait for it to exit before starting it again. The launcher retries
 the selected configuration on failure. It never loads a fallback model.

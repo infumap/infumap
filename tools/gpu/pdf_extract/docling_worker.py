@@ -39,7 +39,8 @@ from docling.datamodel.pipeline_options import (
 from docling.document_converter import DocumentConverter, PdfFormatOption
 import pypdfium2 as pdfium
 
-from docling_quality import assess_and_render, markdown_by_page, page_section
+from docling_quality import assess_and_render, markdown_by_page
+from page_markdown import page_section
 from extraction_errors import (
     BackendUnavailableError,
     DocumentRejectedError,

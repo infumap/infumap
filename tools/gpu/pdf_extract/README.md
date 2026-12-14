@@ -14,7 +14,8 @@ Intended for burst or long running use.
 - offers `POST /pdf-extract-native` for strict native text extraction without OCR
 - returns Markdown and extraction metadata as JSON, including the backend
   (`docling` or `docling_ocr`) and the reason for any OCR fallback
-- runs each conversion in a fresh Docling worker process
+- runs each whole-document conversion in a fresh Docling worker process
+- offers [single-page reconstruction](#reconstruct-one-page) with the shared vision model
 - uses a fixed extraction policy chosen by the tool
 
 ## Start The Service
@@ -40,9 +41,10 @@ and installs:
 - `uvicorn`
 - `python-multipart`
 - `pypdfium2`
+- `Pillow` and `httpx` for single-page reconstruction
 
 It also creates `tools/gpu/pdf_extract/.venv-docling` using
-`requirements-docling.txt`: Docling with PyTorch and RapidOCR. All extraction
+`requirements-docling.txt`: Docling with PyTorch and RapidOCR. Whole-document extraction
 runs in Docling worker processes started from this environment, so the service
 process itself stays a small web stack. The launcher installs each
 environment's requirements again when its requirements file changes. Both
@@ -141,7 +143,43 @@ curl -sS \
 - `GET /gpu-tools`
 - `POST /pdf-extract`
 - `POST /pdf-extract-native` (discovery capability `pdf_extract_native`)
+- `POST /pdf-reconstruct-page?page=1` (direct PDF service only)
 - `POST /convert` legacy alias
+
+## Reconstruct one page
+
+Start [GPU tools with a vision model](../README.md#choose-the-shared-vision-and-chat-model)
+and wait for the model to load. Send the PDF directly to the PDF service on
+the GPU host. Choose the physical page counting from 1, including the cover
+and blank pages.
+
+```bash
+curl -sS --fail-with-body -F 'file=@/path/to/slides.pdf' \
+  'http://127.0.0.1:8790/pdf-reconstruct-page?page=15'
+```
+
+The response contains one Markdown section. Page 15 starts with
+`{14}--------`. A uniform blank page gets only its marker and skips inference.
+This call returns a single model reading for inspection. Check important
+figures against the PDF. The call bypasses the gateway queue and leaves
+Infumap's stored extraction, search and chat inputs unchanged.
+
+The worker sends the rendered page and any positioned native text to the
+same `llama-server` used for chat. If you run the PDF service by itself,
+`IMAGE_TAGGING_LLAMA_SERVER_URL` selects that server (default
+`http://127.0.0.1:18080`). With an external server, the selected page's
+images and text leave the PDF host.
+
+For nonblank pages, inspect `metadata.model`, `metadata.views` and
+`metadata.resolution_check`. The overview targets a 2880-pixel long edge.
+Small print, numerous figures or sparse native text trigger overlapping
+close-ups. Each view is capped at 5.4 megapixels. The resolution check
+compares reported or estimated image tokens across all views with an
+approximate budget for the bundled Qwen models. `possible_downsampling`
+means the model may have reduced the detail. Check the server's image
+token limit. `unavailable` means the server supplied too little information
+to check. Token counts cannot establish whether the model read a label
+correctly.
 
 ## Native-only extraction
 

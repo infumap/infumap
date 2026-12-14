@@ -16,8 +16,12 @@
 
 from __future__ import annotations
 
+import json
 import logging
+import subprocess
+import sys
 import time
+from pathlib import Path
 from typing import Any
 
 from docling_backend import DoclingBackend
@@ -90,6 +94,33 @@ class PdfExtractor:
 
     def load(self) -> None:
         self.docling.load()
+
+    def reconstruct_page(
+        self, file_bytes: bytes, page_number: int, *, deadline: float
+    ) -> tuple[str, dict[str, Any]]:
+        # Keep PDFium and the blocking model call in one killable process. Only
+        # the PDF goes in and Markdown comes back, never the enlarged bitmaps.
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            raise ExtractionTimeoutError("PDF reconstruction deadline expired.")
+        try:
+            worker = subprocess.run(
+                [sys.executable, str(Path(__file__).with_name("page_worker.py")), str(page_number)],
+                input=file_bytes,
+                stdout=subprocess.PIPE,
+                timeout=remaining,
+                check=True,
+            )
+            result = json.loads(worker.stdout)
+        except subprocess.TimeoutExpired as exc:
+            raise ExtractionTimeoutError("PDF reconstruction deadline expired.") from exc
+        except (OSError, subprocess.CalledProcessError, ValueError) as exc:
+            raise BackendUnavailableError(f"PDF reconstruction worker failed: {exc}") from exc
+        if "error_code" in result:
+            raise DocumentRejectedError(result["error_code"], result["message"])
+        if "backend_error" in result:
+            raise BackendUnavailableError(result["backend_error"])
+        return result["markdown"], result["metadata"]
 
     def convert_native(
         self, file_bytes: bytes, file_name: str, *, deadline: float

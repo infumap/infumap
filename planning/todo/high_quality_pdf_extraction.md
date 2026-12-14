@@ -55,7 +55,7 @@ needn't block an enhanced run if the original can still be rendered. Keep the fr
 - Start around 2880 pixels wide for landscape slides. Bound pixels and memory for arbitrary page shapes.
   Check the effective image resolution at the model. The image tagging path currently caps the long
   edge at 2048 pixels. Use enlarged crops with the legend and headings for small or crowded charts.
-- Produce one Markdown section per physical page using the [existing page markers](../../tools/gpu/pdf_extract/docling_quality.py).
+- Produce one Markdown section per physical page using the [existing page markers](../../tools/gpu/pdf_extract/page_markdown.py).
   Keep page positions through blank pages. Preserve prose, titles, tables, footnotes, dates, units,
   qualifiers and attribution. Convert cards, grouped bars and stacked charts into labelled tables.
   Keep the sign of arrows and distinguish percentage points from percentages.

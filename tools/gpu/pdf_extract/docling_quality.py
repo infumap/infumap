@@ -49,6 +49,8 @@ from docling_core.types.doc.document import (
     ContentLayer,
 )
 
+from page_markdown import page_section
+
 # Routing heuristics, not a claim of OCR or semantic accuracy. A nonblank page
 # is unusable when it looks scanned or its native text is garbled. Documents
 # go to OCR only when at least this fraction of nonblank pages is unusable;
@@ -322,11 +324,6 @@ def assess_page(
     if body and retained < MIN_TEXT_RETENTION:
         stats["warning"] = "native_text_missing_from_markdown"
     return None, markdown
-
-
-def page_section(number: int, markdown: str) -> str:
-    """One page of output: Infumap splits pages on these 0-based markers."""
-    return f"{{{number - 1}}}--------\n\n{markdown}"
 
 
 def render_pages(result: ConversionResult, pdf: pdfium.PdfDocument, page_stats: list[dict[str, Any]]) -> str:

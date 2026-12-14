@@ -4,9 +4,11 @@
 # Pinned to the reviewed versions so first install does not drift to whatever
 # happens to be latest on PyPI that day.
 #
-# pypdfium2 is imported by app.py for password-protected PDF detection; it
-# matches the version in requirements-docling.txt.
+# PDFium also renders individual pages in the lightweight reconstruction
+# worker. Keep its version aligned with requirements-docling.txt.
 fastapi==0.135.2
 uvicorn==0.42.0
 python-multipart==0.0.32
 pypdfium2==5.13.0
+Pillow==12.3.0
+httpx==0.28.1
