@@ -326,10 +326,19 @@ pub async fn serve_command_route(
   let response_data = match response_data_maybe {
     Ok(r) => r,
     Err(e) => {
+      // The catch-all "server" response also covers ordinary validation failures.
+      // A failed database log write needs operator attention.
+      let level = if e.is_log_write_failure() { log::Level::Error } else { log::Level::Warn };
       if let Some(session) = &session_maybe {
-        warn!("An error occurred servicing a '{}' command for user '{}': {}.", request.command, session.user_id, e);
+        log::log!(
+          level,
+          "An error occurred servicing a '{}' command for user '{}': {}.",
+          request.command,
+          session.user_id,
+          e
+        );
       } else {
-        warn!("An error occurred servicing a '{}' command for sessionless user: {}.", request.command, e);
+        log::log!(level, "An error occurred servicing a '{}' command for sessionless user: {}.", request.command, e);
       }
       METRIC_COMMAND_REQUESTS_TOTAL.with_label_values(&[&request.command]).inc();
       METRIC_COMMAND_FAILURES_TOTAL.with_label_values(&[&request.command]).inc();

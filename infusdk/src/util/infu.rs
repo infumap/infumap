@@ -25,11 +25,21 @@ pub type InfuResult<T> = Result<T, InfuError>;
 #[derive(Debug, Clone)]
 pub struct InfuError {
   message: String,
+  log_write_failure: bool,
 }
 
 impl InfuError {
   pub fn new(message: &str) -> InfuError {
-    InfuError { message: message.to_string() }
+    InfuError { message: message.to_string(), log_write_failure: false }
+  }
+  pub(crate) fn log_write(err: std::io::Error) -> Self {
+    Self { message: err.to_string(), log_write_failure: true }
+  }
+  pub fn is_log_write_failure(&self) -> bool {
+    self.log_write_failure
+  }
+  pub fn with_context(self, context: impl Display) -> Self {
+    Self { message: format!("{context}: {}", self.message), ..self }
   }
   pub fn message(&self) -> &str {
     return &self.message;

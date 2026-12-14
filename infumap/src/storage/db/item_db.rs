@@ -952,8 +952,10 @@ impl ItemDb {
     let targets = self.prepare_index_removal(item_to_check)?;
     let store =
       self.store_by_user_id.get_mut(owner_id).ok_or(format!("Item store is not loaded for user '{}'.", owner_id))?;
-    let item =
-      store.remove(id).await.map_err(|e| format!("Failed to append deletion of item '{id}' to items.json: {e}"))?;
+    let item = store
+      .remove(id)
+      .await
+      .map_err(|e| e.with_context(format!("Failed to append deletion of item '{id}' to items.json")))?;
 
     self.dirty_user_ids.insert(owner_id.clone());
     self.remove_from_indexes(&item, targets);
@@ -995,7 +997,7 @@ impl ItemDb {
       .ok_or(format!("Item store has not been loaded for user '{}'.", item.owner_id))?
       .update(item.clone())
       .await
-      .map_err(|e| format!("Failed to append update of item '{}' to items.json: {e}", item.id))?;
+      .map_err(|e| e.with_context(format!("Failed to append update of item '{}' to items.json", item.id)))?;
     self.dirty_user_ids.insert(item.owner_id.clone());
     self.remove_from_indexes(&old_item, targets);
     self.add_to_indexes(item)?;

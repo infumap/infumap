@@ -151,15 +151,19 @@ where
     Ok(Self { log_path: String::from(path), map })
   }
 
+  async fn append_record(path: &str, record: String) -> InfuResult<()> {
+    let file = OpenOptions::new().append(true).open(path).await.map_err(InfuError::log_write)?;
+    let mut writer = BufWriter::new(file);
+    writer.write_all(record.as_bytes()).await.map_err(InfuError::log_write)?;
+    writer.write_all(b"\n").await.map_err(InfuError::log_write)?;
+    writer.flush().await.map_err(InfuError::log_write)
+  }
+
   pub async fn add(&mut self, entry: T) -> InfuResult<()> {
     if self.map.contains_key(entry.get_id()) {
       return Err(format!("Entry with id {} already exists.", entry.get_id()).into());
     }
-    let file = OpenOptions::new().append(true).open(&self.log_path).await?;
-    let mut writer = BufWriter::new(file);
-    writer.write_all(serde_json::to_string(&entry.to_json()?)?.as_bytes()).await?;
-    writer.write_all("\n".as_bytes()).await?;
-    writer.flush().await?;
+    Self::append_record(&self.log_path, serde_json::to_string(&entry.to_json()?)?).await?;
     self.map.insert(entry.get_id().clone(), entry);
     Ok(())
   }
@@ -168,12 +172,8 @@ where
     if !self.map.contains_key(id) {
       return Err(format!("Entry with id {} does not exist.", id).into());
     }
-    let file = OpenOptions::new().append(true).open(&self.log_path).await?;
-    let mut writer = BufWriter::new(file);
     let delete_record = DeleteRecord { id: String::from(id) };
-    writer.write_all(serde_json::to_string(&delete_record)?.as_bytes()).await?;
-    writer.write_all("\n".as_bytes()).await?;
-    writer.flush().await?;
+    Self::append_record(&self.log_path, serde_json::to_string(&delete_record)?).await?;
     Ok(self.map.remove(id).expect("entry checked before appending delete"))
   }
 
@@ -188,11 +188,7 @@ where
   pub async fn update(&mut self, updated: T) -> InfuResult<()> {
     let old = self.map.get(updated.get_id()).ok_or(format!("Entry with id {} does not exist.", updated.get_id()))?;
     let update_record = T::create_json_update(old, &updated)?;
-    let file = OpenOptions::new().append(true).open(&self.log_path).await?;
-    let mut writer = BufWriter::new(file);
-    writer.write_all(serde_json::to_string(&update_record)?.as_bytes()).await?;
-    writer.write_all("\n".as_bytes()).await?;
-    writer.flush().await?;
+    Self::append_record(&self.log_path, serde_json::to_string(&update_record)?).await?;
     self.map.insert(updated.get_id().clone(), updated);
     Ok(())
   }
@@ -215,13 +211,13 @@ where
 
     let path = std::path::Path::new(&self.log_path);
     let temp = path.with_file_name(format!(".{}.pending", crate::util::uid::new_uid()));
-    let mut source = File::open(path).await?;
+    let mut source = File::open(path).await.map_err(InfuError::log_write)?;
     let mut options = OpenOptions::new();
     options.write(true).create_new(true);
     #[cfg(unix)]
     options.mode(0o600);
-    let mut staged = options.open(&temp).await?;
-    let result: InfuResult<()> = async {
+    let mut staged = options.open(&temp).await.map_err(InfuError::log_write)?;
+    let result: std::io::Result<()> = async {
       tokio::io::copy(&mut source, &mut staged).await?;
       staged.write_all(&records).await?;
       staged.flush().await?;
@@ -236,7 +232,7 @@ where
     .await;
     if let Err(error) = result {
       let _ = tokio::fs::remove_file(&temp).await;
-      return Err(error);
+      return Err(InfuError::log_write(error));
     }
     for item in updates {
       self.map.insert(item.get_id().clone(), item);
@@ -258,12 +254,7 @@ where
     }
     let mut record = replacement.to_json()?;
     record.insert(String::from("__recordType"), Value::String(String::from("replace")));
-    let serialized = serde_json::to_string(&record)?;
-    let file = OpenOptions::new().append(true).open(&self.log_path).await?;
-    let mut writer = BufWriter::new(file);
-    writer.write_all(serialized.as_bytes()).await?;
-    writer.write_all("\n".as_bytes()).await?;
-    writer.flush().await?;
+    Self::append_record(&self.log_path, serde_json::to_string(&record)?).await?;
     self.map.insert(replacement.get_id().clone(), replacement);
     Ok(())
   }
