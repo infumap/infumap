@@ -118,7 +118,7 @@ export const VisualElement_Desktop: Component<VisualElementProps> = (props: Visu
     <>
       {item}
       <Show when={markable()}>
-        <CollectionMark visualElement={props.visualElement} boundsPx={props.visualElement.boundsPx} lineItem={false} />
+        <CollectionMark visualElement={props.visualElement} lineItem={false} />
       </Show>
     </>
   );
@@ -161,7 +161,7 @@ export const VisualElement_LineItem: Component<VisualElementProps> = (props: Vis
       {lineItem}
       <Show when={collectionModeActive() && collectionMarkable(props.visualElement) && !isTrashLink() &&
         !isEmptyItem(props.visualElement.displayItem) && !isPlaceholder(props.visualElement.displayItem)}>
-        <CollectionMark visualElement={props.visualElement} boundsPx={selectionHighlightBoundsPx()} lineItem={true} />
+        <CollectionMark visualElement={props.visualElement} lineItem={true} />
       </Show>
       <Show when={(props.visualElement.flags & VisualElementFlags.SelectionHighlighted) && !isTrashLink()}>
         <div class="absolute pointer-events-none"

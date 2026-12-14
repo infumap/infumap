@@ -17,12 +17,11 @@
 //! Scopes for search and chat: everything, a collection, everything except a collection, or items chosen in a chat.
 //!
 //! A collection is a page with the Collection flag. Its direct link children are its members; its other children
-//! are annotations and cover nothing. A member covers its target and the target's descendants (children and
-//! attachments, never link targets). Excluding a collection hides that coverage from everything else, and exclusion
-//! wins over any other way an item could be reached. A collection that is missing, trashed or no longer flagged
-//! covers nothing, whichever way it is used: a broken reference must never broaden retrieval.
+//! are annotations and cover nothing. Inclusion follows children only, so attachments must be chosen explicitly.
+//! Exclusion also follows attachments at every depth to keep attached material private. Neither follows links
+//! inside a member. A missing, trashed or unflagged collection always limits retrieval to nothing.
 //!
-//! A chat can instead be limited to items chosen in it. Each covers itself and its descendants, as a member would.
+//! A chat can instead be limited to items chosen in it. Those include both children and attachments.
 
 use super::*;
 use crate::ai::search_eligibility::is_in_trash;
@@ -72,7 +71,26 @@ pub(super) struct ResolvedScope {
   pub problems: Vec<ScopeProblem>,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Descendants {
+  ChildrenOnly,
+  ChildrenAndAttachments,
+}
+
+impl Descendants {
+  fn follows(self, item: &Item) -> bool {
+    self == Self::ChildrenAndAttachments || item.relationship_to_parent == RelationshipToParent::Child
+  }
+}
+
 impl ResolvedScope {
+  fn descendants(&self) -> Descendants {
+    match self.source {
+      ScopeSource::Collection { .. } => Descendants::ChildrenOnly,
+      _ => Descendants::ChildrenAndAttachments,
+    }
+  }
+
   /// Capture the initiating turn, including the current chat and source chats excluded from retrieval.
   /// Later turns may receive more grants, but cannot enlarge the authority of an already queued request.
   pub(super) fn work_execution(
@@ -186,6 +204,10 @@ impl ResolvedScope {
           Some(include_roots) => include_roots.contains(&current.id),
           None => current.id == self.home_page_id || is_query_chat(db, current),
         };
+      // Check the attachment itself first. Once included, keep walking above it for exclusions.
+      if !included && !self.descendants().follows(current) {
+        return false;
+      }
       let Some(parent_id) = current.parent_id.as_ref().filter(|parent_id| !is_empty_uid(parent_id)) else {
         return included;
       };
@@ -217,7 +239,7 @@ impl ResolvedScope {
         roots.push(root_id.clone());
       }
     }
-    let mut ids = subtree_item_ids(db, roots, &self.exclude_roots, user_id)?;
+    let mut ids = subtree_item_ids(db, roots, &self.exclude_roots, user_id, self.descendants())?;
     // A link to an excluded conversation must not return its title as a search hit either.
     ids.retain(|id| {
       db.item.get(id).is_ok_and(|item| {
@@ -251,9 +273,15 @@ pub(super) fn resolve_content<'a>(db: &'a Db, item: &'a Item, user_id: &str) -> 
   (readable(target, user_id) && target.item_type != ItemType::Link).then_some(target)
 }
 
-/// The ids of readable items reachable from the roots through children and attachments, sorted.
+/// The ids of readable items reachable from the roots, sorted.
 /// Items in `pruned` are skipped along with everything below them.
-pub(super) fn subtree_item_ids(db: &Db, roots: Vec<Uid>, pruned: &HashSet<Uid>, user_id: &Uid) -> InfuResult<Vec<Uid>> {
+pub(super) fn subtree_item_ids(
+  db: &Db,
+  roots: Vec<Uid>,
+  pruned: &HashSet<Uid>,
+  user_id: &Uid,
+  descendants: Descendants,
+) -> InfuResult<Vec<Uid>> {
   let mut pending = roots;
   let mut seen = HashSet::new();
   let mut item_ids = Vec::new();
@@ -266,7 +294,9 @@ pub(super) fn subtree_item_ids(db: &Db, roots: Vec<Uid>, pruned: &HashSet<Uid>, 
     }
 
     pending.extend(db.item.get_children_ids(&item_id)?);
-    pending.extend(db.item.get_attachment_ids(&item_id)?);
+    if descendants == Descendants::ChildrenAndAttachments {
+      pending.extend(db.item.get_attachment_ids(&item_id)?);
+    }
     item_ids.push(item_id);
   }
   item_ids.sort();
@@ -489,17 +519,20 @@ pub(super) async fn handle_list_collections(
   Ok(Some(serde_json::to_string(&ListCollectionsResponse { collections })?))
 }
 
-/// The item and the items above it, nearest first, up to its root page. Stops at a cycle or a missing parent.
-pub(super) fn ancestor_chain<'a>(db: &'a Db, item: &'a Item) -> Vec<&'a Item> {
+/// The item and the items above it, nearest first. Stops at a cycle or a missing parent.
+fn ancestor_chain<'a>(db: &'a Db, item: &'a Item, descendants: Descendants) -> Vec<&'a Item> {
   let mut chain = vec![item];
   let mut seen = HashSet::from([&item.id]);
   let mut current = item;
-  while let Some(parent) = current
-    .parent_id
-    .as_ref()
-    .filter(|parent_id| !is_empty_uid(parent_id))
-    .and_then(|parent_id| db.item.get(parent_id).ok())
-  {
+  while descendants.follows(current) {
+    let Some(parent) = current
+      .parent_id
+      .as_ref()
+      .filter(|parent_id| !is_empty_uid(parent_id))
+      .and_then(|parent_id| db.item.get(parent_id).ok())
+    else {
+      break;
+    };
     if !seen.insert(&parent.id) {
       break;
     }
@@ -507,6 +540,13 @@ pub(super) fn ancestor_chain<'a>(db: &'a Db, item: &'a Item) -> Vec<&'a Item> {
     current = parent;
   }
   chain
+}
+
+pub(super) fn covering_member<'a>(db: &'a Db, item: &'a Item, members: &HashSet<Uid>) -> Option<&'a Item> {
+  ancestor_chain(db, item, Descendants::ChildrenOnly)
+    .into_iter()
+    .skip(1)
+    .find(|ancestor| members.contains(&ancestor.id))
 }
 
 /// All of the user's collections, sorted by title and then path, each ranked against the current page.
@@ -519,7 +559,9 @@ fn list_collections(db: &Db, user_id: &Uid, current_page_id: Option<&Uid>) -> In
   let current_chain = current_page_id
     .and_then(|id| db.item.get(id).ok())
     .filter(|item| &item.owner_id == user_id)
-    .map(|item| ancestor_chain(db, item).into_iter().map(|item| &item.id).collect::<Vec<_>>())
+    .map(|item| {
+      ancestor_chain(db, item, Descendants::ChildrenAndAttachments).into_iter().map(|item| &item.id).collect::<Vec<_>>()
+    })
     .unwrap_or_default();
   let mut collections = Vec::new();
   for item in db.item.user_items(user_id) {
@@ -529,7 +571,7 @@ fn list_collections(db: &Db, user_id: &Uid, current_page_id: Option<&Uid>) -> In
     let Ok(collection) = collection_page(db, user_id, &item.id) else {
       continue;
     };
-    let chain = ancestor_chain(db, collection);
+    let chain = ancestor_chain(db, collection, Descendants::ChildrenAndAttachments);
     let here_depth = chain.iter().position(|ancestor| current_chain.contains(&&ancestor.id)).and_then(|index| {
       // Levels below the root: the ancestor's own chain is the rest of this one.
       let depth = chain.len() - 1 - index;
@@ -569,7 +611,7 @@ struct CollectionCoverageRequest {
 enum ItemCoverage {
   /// The item, or a link's target, is a member.
   Direct,
-  /// The nearest member above the item, through children and attachments.
+  /// The nearest member above the item through child relationships.
   #[serde(rename_all = "camelCase")]
   Inherited { via_id: Uid, via_title: Option<String> },
 }
@@ -621,7 +663,7 @@ fn collection_coverage(
       items.insert(item_id.clone(), ItemCoverage::Direct);
       continue;
     }
-    if let Some(via) = ancestor_chain(db, target).into_iter().skip(1).find(|ancestor| members.contains(&ancestor.id)) {
+    if let Some(via) = covering_member(db, target, &members) {
       items.insert(item_id.clone(), ItemCoverage::Inherited { via_id: via.id.clone(), via_title: via.title.clone() });
     }
   }

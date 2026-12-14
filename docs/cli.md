@@ -336,9 +336,10 @@ infumap tool infumap_search "budget" --scope-item <item-id> --scope-item <item-i
 
 Both subcommands accept `-s --session <name>` (default: `default`), `--collection <collection-id>`,
 `--except <collection-id>` and `--scope-item <item-id>`. These options may appear before or after the tool
-name. `--collection` limits the tool to the [collection](scopes.md#collections)'s members and everything
-inside them; `--except` hides them instead. A collection that does not exist, is in the trash or is no
-longer a collection fails the request; it never falls back to an unrestricted call.
+name. `--collection` limits the tool to the [collection](scopes.md#collections)'s members and their children
+at every depth. Attachments must be added separately. `--except` hides the members and all their children
+and attachments at every depth. A missing, trashed or unflagged collection fails the request. It never
+falls back to an unrestricted call.
 
 `--scope-item` limits the tool to the item and everything inside it, in place of a collection. It can be
 repeated, up to 32 times. Ids of items that no longer exist are left out, and the request fails if none remain.

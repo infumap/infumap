@@ -3554,17 +3554,21 @@ fn chat_system_prompt(
     ScopeSource::All | ScopeSource::Unavailable => None,
     ScopeSource::Collection { name, .. } => {
       let name = serde_json::Value::String(name.clone());
+      let limit = format!(
+        "Search can only see the collection {name}'s members and their children at every depth. \
+        Attachments, including table cells after the first column, must be members themselves."
+      );
       Some(match infumap_data.and_then(|data| data.collection_listing.as_deref()) {
-        None => format!("Search can only see the collection {name} and its contents. Missing items may be outside it."),
+        None => format!("{limit} Missing items may be outside it."),
         // A model with the titles in front of it may answer from them, so it is told they only say where to look.
         Some(listing) => format!(
-          "Search can only see the collection {name} and its contents. At the start of this chat it contained these items.\n\n\
+          "{limit} At the start of this chat it contained these items.\n\n\
           {listing}\n\nUse the list to choose what to read, then open those items."
         ),
       })
     }
     ScopeSource::Except { name, .. } => Some(format!(
-      "Search excludes the collection {} and everything inside its members. Missing items may be there.",
+      "Search excludes members of the collection {} and all their children and attachments. Missing items may be there.",
       serde_json::Value::String(name.clone())
     )),
     // The user chose these for this question, so the model is told where to start, not only what it cannot see.

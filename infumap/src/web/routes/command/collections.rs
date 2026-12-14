@@ -21,7 +21,7 @@
 //! target is atomic. Collection mode responses omit the sync ack because the client has not seen the link edits.
 //! Its next container sync fetches them if it shows the collection page.
 
-use super::scope::{ancestor_chain, collection_member_targets, collection_page, resolve_content};
+use super::scope::{collection_member_targets, collection_page, covering_member, resolve_content};
 use super::*;
 use crate::ai::search_eligibility::is_in_trash;
 
@@ -251,12 +251,7 @@ async fn remove_members(
       continue;
     }
     let members = collection_member_targets(db, user_id, &collection)?.into_iter().collect::<HashSet<_>>();
-    match db
-      .item
-      .get(&target_id)
-      .ok()
-      .and_then(|target| ancestor_chain(db, target).into_iter().skip(1).find(|ancestor| members.contains(&ancestor.id)))
-    {
+    match db.item.get(&target_id).ok().and_then(|target| covering_member(db, target, &members)) {
       Some(via) => response.inherited.push(InheritedItem {
         item_id: item_id.clone(),
         via_id: via.id.clone(),

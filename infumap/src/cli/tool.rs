@@ -38,13 +38,13 @@ pub fn make_clap_subcommand() -> Command {
         .long("collection")
         .global(true)
         .conflicts_with("except")
-        .help("Collection id limiting the tool to the collection's members and their descendants."),
+        .help("Search members and their children at every depth. Add attachments separately to include them."),
     )
     .arg(
       Arg::new("except")
         .long("except")
         .global(true)
-        .help("Collection id hiding the collection's members and their descendants from the tool."),
+        .help("Hide this collection's members and all their children and attachments at every depth."),
     )
     .arg(
       Arg::new("scope-item")

@@ -11,7 +11,7 @@ A collection is a page that names a set of items without moving or copying them.
 **Make ordinary page**. A collection shows a collection icon by its title.
 
 - **Links** directly inside the collection page are its members. Each member covers the linked item and
-  everything inside it. Linking the same item twice adds it once.
+  its children at every depth. Linking the same item twice adds it once.
 - Anything else in the page, such as a note saying what the collection is for or a subpage, is not a
   member, and neither is anything inside it.
 - A collection with no members covers nothing.
@@ -45,11 +45,13 @@ Links elsewhere stay in place too.
 
 The rules:
 
-- "Everything inside" means children and attachments, at any depth. Links inside a member are not
-  followed: the item a link points to is only covered if it is covered itself.
+- Attachments are included only when you add them separately. A table includes its row items in the
+  first column. Cells in later columns are attachments, so you can choose them individually.
+- If you add an attached page, its children are included too. Its own attachments still need to be
+  added separately.
+- Links inside a member are not followed. Their targets must be covered independently.
 - A link must point at an item, not at another link. A broken link covers nothing.
-- A member that is itself a collection page covers that page and what is in it, not that collection's
-  members.
+- Adding another collection page covers the page and its children without following its member links.
 - Changes take effect on the next search or chat message. There is nothing to save.
 
 ## Curating a collection
@@ -63,8 +65,8 @@ has. Click it to leave collection mode.
 In collection mode, items show how the collection covers them:
 
 - A **green** item is a member, wherever it appears, including links to it.
-- A **light green** item is covered because a member above it covers it. Inside a member that is itself shown green,
-  the items it covers aren't tinted again.
+- A **light green** item is covered through a member above it. Expanded containers have a green border
+  so you can see which items inside them are covered.
 
 In collection mode, the gestures that select items change membership instead. Plain clicks still open and edit items.
 
@@ -94,10 +96,13 @@ amber. To select items for something else, such as moving them, leave collection
 The **Scope** control sits below the query input, on the search results border, and beside the
 independent **Model** and **Tools** controls in chat. It lists **Everything**, then your collections:
 under **Here**, those nearest the page you were on before opening search, nearest first, and under
-**All collections**, every collection by name with the pages above it. Choose a collection to search
-only what it covers, or click **Except** beside it to search everything except what it covers. The
-control's label states the choice in full, such as **Key sources** or **Everything except Private**.
-Exclusion wins: an item a collection covers stays hidden even if it is also linked from somewhere else.
+**All collections**, every collection by name with the pages above it.
+
+- Choose a collection to search its members and their children. Only attachments you explicitly added
+  to the collection are included.
+- Click **Except** to hide the members and **all their children and attachments**, at every depth.
+  For example, **Everything except Private** also hides files attached to notes inside a private page,
+  even if you never added the files to **Private**. A link elsewhere cannot bring them back into scope.
 
 Search remembers the last scope you chose for it, separately for each account in each browser. Until you choose
 one, search covers everything. Chats instead copy the scope from the first [query profile](chats.md#query-profiles), and cover

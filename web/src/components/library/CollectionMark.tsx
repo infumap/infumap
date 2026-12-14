@@ -18,10 +18,10 @@
 
 import { Show, createEffect, onCleanup } from "solid-js";
 import { collectionMark, retainCollectionMark } from "../../items/collection-marks";
+import { isComposite } from "../../items/composite-item";
 import { isPage } from "../../items/page-item";
 import { VesCache } from "../../layout/ves-cache";
 import { VeFns, VisualElement, VisualElementFlags } from "../../layout/visual-element";
-import { BoundingBox } from "../../util/geometry";
 
 /**
  * A translucent fill, the hue of the toolbar button's border. Outlines were used first, because in the
@@ -56,28 +56,27 @@ export function collectionMarkable(visualElement: VisualElement): boolean {
   return (visualElement.flags & UNMARKED_FLAGS) == 0;
 }
 
-/**
- * Whether an item shown inside ve (a page, table, composite or the item an attachment hangs on) is already under a
- * fill. Translucent fills stack, so an item covered only through such a container is left unfilled: the container's
- * fill is over it already.
- */
-function insideFilledItem(ve: VisualElement): boolean {
-  let path = ve.parentPath;
-  while (path != null) {
-    const ancestor = VesCache.current.readNode(path);
-    if (ancestor == null || !collectionMarkable(ancestor)) { return false; }
-    if (collectionMark(ancestor.displayItem.id) != null) { return true; }
-    path = ancestor.parentPath;
+/** Leave the attachment strip clear so each tile can show its own membership. Table cells share
+ * coordinates with their tiles, while spatial and calendar tiles are positioned within the item. */
+function attachmentClip(ve: VisualElement): string {
+  const inTable = !!(ve.flags & VisualElementFlags.InsideTable);
+  const bounds = ve.boundsPx;
+  let left = bounds.w;
+  let bottom = 0;
+  for (const attachment of VesCache.render.getAttachments(VeFns.veToPath(ve))()) {
+    const tile = attachment.get();
+    if (tile.col != null) { continue; } // Other columns are already outside the first cell.
+    const box = tile.boundsPx;
+    left = Math.min(left, box.x - (inTable ? bounds.x : 0));
+    bottom = Math.max(bottom, box.y + box.h - (inTable ? bounds.y : 0));
   }
-  return false;
+  if (bottom <= 0) { return ""; }
+  return `clip-path: polygon(0 0, ${left}px 0, ${left}px ${bottom}px, 100% ${bottom}px, 100% 100%, 0 100%);`;
 }
 
-/**
- * A fill over an item showing how the collection being curated covers it. Drawn by the visual element dispatchers as
- * a sibling of the item, at its bounds, so every kind of item is marked the same way. Purely visual, with no hit
- * target.
- */
-export function CollectionMark(props: { visualElement: VisualElement, boundsPx: BoundingBox, lineItem: boolean }) {
+/** Use the item's own bounds. A selection highlight can span a whole row, including its attachments. */
+export function CollectionMark(props: { visualElement: VisualElement, lineItem: boolean }) {
+  const bounds = () => props.visualElement.boundsPx;
   const itemId = () => props.visualElement.displayItem.id;
   createEffect(() => {
     const release = retainCollectionMark(itemId());
@@ -88,7 +87,12 @@ export function CollectionMark(props: { visualElement: VisualElement, boundsPx: 
     const mark = collectionMark(itemId());
     if (mark == null) { return null; }
     const direct = mark.kind == "direct";
-    if (!direct && insideFilledItem(props.visualElement)) { return null; }
+    // Filling a container would tint unselected attachments and link targets inside it.
+    const ve = props.visualElement;
+    if (!props.lineItem && ((ve.flags & VisualElementFlags.ShowChildren) ||
+      (isComposite(ve.displayItem) && (ve.flags & VisualElementFlags.Detailed)))) {
+      return `box-shadow: inset 0 0 0 2px rgba(22, 163, 74, ${direct ? 1 : 0.45});`;
+    }
     if (isPageBox(props.visualElement)) {
       const opacity = direct ? COLLECTION_MARK_DIRECT_PAGE_BOX_OPACITY : COLLECTION_MARK_INHERITED_PAGE_BOX_OPACITY;
       return `background-color: ${COLLECTION_MARK_PAGE_BOX_HUE}; mix-blend-mode: color; opacity: ${opacity};`;
@@ -98,9 +102,9 @@ export function CollectionMark(props: { visualElement: VisualElement, boundsPx: 
   return (
     <Show when={fill()}>{fill =>
       <div class={`absolute pointer-events-none ${props.lineItem ? "" : "rounded-item"}`}
-        style={`left: ${props.boundsPx.x}px; top: ${props.boundsPx.y}px; ` +
-          `width: ${props.boundsPx.w}px; height: ${props.boundsPx.h}px; ` +
-          fill() +
+        style={`left: ${bounds().x}px; top: ${bounds().y}px; ` +
+          `width: ${bounds().w}px; height: ${bounds().h}px; ` +
+          fill() + attachmentClip(props.visualElement) +
           // The item's own stacking level: drawn after it in the same parent, so above it, and below anything
           // stacked over it.
           (props.lineItem ? "" : VeFns.zIndexStyle(props.visualElement))} />

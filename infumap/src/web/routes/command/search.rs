@@ -14,7 +14,7 @@
 // You should have received a copy of the GNU Affero General Public License
 // along with this program.  If not, see <https://www.gnu.org/licenses/>.
 
-use super::scope::{ResolvedScope, readable, resolve_content, resolve_scope_ref};
+use super::scope::{Descendants, ResolvedScope, readable, resolve_content, resolve_scope_ref, subtree_item_ids};
 use super::*;
 use crate::query_configuration::ScopeRef;
 
@@ -298,7 +298,8 @@ fn page_subtree_item_ids(
     return Err("Search scope was not found.".into());
   }
 
-  let mut item_ids = super::scope::subtree_item_ids(db, vec![search_root_id.clone()], &HashSet::new(), user_id)?;
+  let mut item_ids =
+    subtree_item_ids(db, vec![search_root_id.clone()], &HashSet::new(), user_id, Descendants::ChildrenAndAttachments)?;
   if with_linked_items {
     let mut linked = Vec::new();
     for item_id in &item_ids {

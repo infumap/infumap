@@ -112,6 +112,7 @@ export function QueryScopePicker(props: QueryScopePickerProps) {
       <div class="flex items-start gap-1 rounded pr-2 hover:bg-control-hover">
         <button type="button" role="radio" aria-checked={isSelected(include)} disabled={disabled()}
           data-picker-autofocus={isSelected(include) && filter() == "" ? true : undefined}
+          title="Search collection members and their children at every depth. Add attachments separately to include them."
           class="flex min-w-0 grow items-start gap-2 cursor-pointer px-3 py-1.5 text-left disabled:cursor-default disabled:opacity-50"
           onClick={() => select(include, close)}>
           {radioIcon(isSelected(include))}
@@ -126,7 +127,7 @@ export function QueryScopePicker(props: QueryScopePickerProps) {
         <button type="button" role="radio" aria-checked={isSelected(except)} disabled={disabled()}
           data-picker-autofocus={isSelected(except) && filter() == "" ? true : undefined}
           aria-label={`Everything except ${queryCollectionTitle(collection)}`}
-          title={`Search everything except ${queryCollectionTitle(collection)} and what is inside its members`}
+          title="Exclude collection members, their children and all attachments at every depth."
           class={`mt-1.5 shrink-0 cursor-pointer rounded-control border px-1.5 text-[11px] leading-[18px] disabled:cursor-default disabled:opacity-50 ` +
             (isSelected(except) ? "border-neutral-700 bg-control-selected text-black" : "border-control-border bg-white text-neutral-600 hover:text-black")}
           onClick={() => select(except, close)}>Except</button>
