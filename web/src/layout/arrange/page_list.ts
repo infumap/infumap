@@ -776,6 +776,8 @@ export function arrange_dock_list_page(
   const pageWithChildrenVePath = VeFns.addVeidToPath(pageWithChildrenVeid, parentPath);
 
   const hitboxes = geometry.hitboxes;
+  const isSelectionHighlighted = arrangedItemIsInOverlaySelection(
+    store, VeFns.veidFromItems(displayItem_pageWithChildren, actualLinkItemMaybe_pageWithChildren), linkItemMaybe_pageWithChildren);
 
   const pageSpec: VisualElementSpec = {
     displayItem: displayItem_pageWithChildren,
@@ -783,7 +785,8 @@ export function arrange_dock_list_page(
     actualLinkItemMaybe: actualLinkItemMaybe_pageWithChildren,
     flags: VisualElementFlags.Detailed | VisualElementFlags.ShowChildren |
       getCommonVisualElementFlags(flags) |
-      VisualElementFlags.EmbeddedInteractiveRoot,
+      VisualElementFlags.EmbeddedInteractiveRoot |
+      (isSelectionHighlighted ? VisualElementFlags.SelectionHighlighted : VisualElementFlags.None),
     _arrangeFlags_useForPartialRearrangeOnly: flags,
     boundsPx: geometry.boundsPx,
     viewportBoundsPx: geometry.viewportBoundsPx!,
@@ -839,17 +842,20 @@ export function arrange_dock_list_page(
     const widthBl = geometry.boundsPx.w / blockSizePx.w;
     const listItemGeometry = ItemFns.calcGeometry_ListItem(childItem, blockSizePx, idx - skippedCount, 0, widthBl, false, false, false, false);
 
-    const childPath = VeFns.addVeidToPath(VeFns.veidFromItems(displayItem, linkItemMaybe), pageWithChildrenVePath);
+    const childVeid = VeFns.veidFromItems(displayItem, linkItemMaybe);
+    const childPath = VeFns.addVeidToPath(childVeid, pageWithChildrenVePath);
 
     const highlightedPath = store.find.highlightedPath.get();
     const isHighlighted = highlightedPath !== null && highlightedPath === childPath;
+    const isSelectionHighlighted = arrangedItemIsInOverlaySelection(store, childVeid, linkItemMaybe);
 
     const listItemVeSpec: VisualElementSpec = {
       displayItem,
       linkItemMaybe,
       actualLinkItemMaybe: linkItemMaybe,
       flags: VisualElementFlags.LineItem |
-        (isHighlighted ? VisualElementFlags.FindHighlighted : VisualElementFlags.None),
+        (isHighlighted ? VisualElementFlags.FindHighlighted : VisualElementFlags.None) |
+        (isSelectionHighlighted ? VisualElementFlags.SelectionHighlighted : VisualElementFlags.None),
       _arrangeFlags_useForPartialRearrangeOnly: ArrangeItemFlags.None,
       boundsPx: listItemGeometry.boundsPx,
       hitboxes: listItemGeometry.hitboxes,

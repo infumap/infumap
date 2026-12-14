@@ -23,7 +23,7 @@ import { GroupFns } from "../items/base/group-item";
 import { PositionalItem, asPositionalItem, isPositionalItem } from "../items/base/positional-item";
 import { asCompositeItem, isComposite } from "../items/composite-item";
 import { LinkFns, asLinkItem, isLink } from "../items/link-item";
-import { PageFns, PageItem, asPageItem, isPage } from "../items/page-item";
+import { ArrangeAlgorithm, PageFns, PageItem, asPageItem, isPage } from "../items/page-item";
 import { asWorkItem, isWork } from "../items/work-item";
 import { RelationshipToParent } from "../layout/relationship-to-parent";
 import { VeFns, Veid, VisualElement } from "../layout/visual-element";
@@ -40,6 +40,11 @@ export interface GroupMoveItem {
   veid: Veid,
   startPosGr: Vector,
   parentId: string,
+}
+
+// Composite members and calendar entries can be selected together, but a drag there moves only the grabbed item.
+export function canDragSelectionFrom(parent: Item): boolean {
+  return !isComposite(parent) && !(isPage(parent) && asPageItem(parent).arrangeAlgorithm == ArrangeAlgorithm.Calendar);
 }
 
 type GroupMoveEntry = {

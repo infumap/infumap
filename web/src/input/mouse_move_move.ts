@@ -67,7 +67,7 @@ import { gridInsertionIndexFromDesktopPx } from "../layout/grid-insertion";
 import { moveSourceSlotIndices } from "../layout/arrange/util";
 import { stackedInsertionIndexFromDesktopPx } from "../layout/stacked-insertion";
 import { catalogInsertionIndexFromDesktopPx } from "../layout/catalog-display";
-import { GroupMoveItem, calculateMoveToPagePositionGr, moveGroupToChildParentPreservingOffsets, movingHitIgnoreIds, stackedGroupMoveStartPositionsGr } from "./move_group";
+import { GroupMoveItem, calculateMoveToPagePositionGr, canDragSelectionFrom, moveGroupToChildParentPreservingOffsets, movingHitIgnoreIds, stackedGroupMoveStartPositionsGr } from "./move_group";
 import { LIST_PAGE_MAIN_ITEM_LINK_ITEM } from "../layout/arrange/page_list";
 import { asWorkItem, isWork, makeWorkItemCopy } from "../items/work-item";
 
@@ -823,12 +823,7 @@ function groupMoveItemsFromSelectionMaybe(
   const selected = store.overlay.selectedVeids.get();
   const activeVeid = VeFns.veidFromVe(activeVisualElement);
   if (!selected.some(v => VeFns.compareVeids(v, activeVeid) == 0)) { return undefined; }
-  // Members of a composite and items in a calendar page can be selected by clicking, but group moves place items by
-  // page position, which neither uses: a dragged one moves on its own, as when nothing is selected.
-  if (isComposite(parentItem) ||
-    (isPage(parentItem) && asPageItem(parentItem).arrangeAlgorithm == ArrangeAlgorithm.Calendar)) {
-    return undefined;
-  }
+  if (!canDragSelectionFrom(parentItem)) { return undefined; }
 
   const entries = selected
     .map(veid => ({ veid, item: itemState.get(veid.linkIdMaybe ? veid.linkIdMaybe : veid.itemId) }))

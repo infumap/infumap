@@ -53,7 +53,7 @@ import { navigateToContainingPageOfItemAndFocus, switchToPage } from "../layout/
 import { HitboxFlags } from "../layout/hitbox";
 import { RelationshipToParent } from "../layout/relationship-to-parent";
 import { VesCache } from "../layout/ves-cache";
-import { VisualElement, VeFns, VisualElementFlags, veFlagIsRoot, isEmptyVeid, isVeTranslucentPage, isTableView } from "../layout/visual-element";
+import { VisualElement, VisualElementPath, VeFns, VisualElementFlags, veFlagIsRoot, isEmptyVeid, isVeTranslucentPage, isTableView } from "../layout/visual-element";
 import { server, serverOrRemote } from "../server";
 import { StoreContextModel } from "../store/StoreProvider";
 import { TransientMessageType } from "../store/StoreProvider_Overlay";
@@ -82,7 +82,7 @@ import {
 } from "../util/calendar-layout";
 import { ImageFns, asImageItem, isImage } from "../items/image-item";
 import { marqueeSelection, mouseMove_handleNoButtonDown, resolveActiveTreeItemForResize } from "./mouse_move";
-import { calculateMoveToPagePositionGr, moveGroupToChildParentPreservingOffsets, movingHitIgnoreIds, orderedGroupMoveItems, placeItemsAtChildrenPosition, placeItemsInListPageBand } from "./move_group";
+import { calculateMoveToPagePositionGr, canDragSelectionFrom, moveGroupToChildParentPreservingOffsets, movingHitIgnoreIds, orderedGroupMoveItems, placeItemsAtChildrenPosition, placeItemsInListPageBand } from "./move_group";
 import { isDockListPageIconMoveTargetVe, moveTargetWouldCreateRelationshipCycle, resolveInternalMoveTarget } from "./move_target";
 import { createMaterializedTextDocumentItems } from "../items/text-document";
 import { NativeTextSelectionState, ReadOnlyDocumentLinkPress } from "./native_text_selection";
@@ -124,6 +124,7 @@ interface MoveFinalizeContext {
 
 interface MoveCommitOptions {
   rollbackExtras?: (() => void) | null,
+  selectionTarget?: VisualElement,
 }
 
 
@@ -1182,20 +1183,84 @@ async function commitMoveOperations(
   }
 }
 
-// Selection is only ever made over children of a single page. If a move takes any selected item
-// out of its parent (e.g. into another page), the selection no longer describes anything the user
-// selected, so clear it.
-function clearSelectionIfMovedToNewParent(store: StoreContextModel): void {
-  const selectedIds = new Set(store.overlay.selectedVeids.get().map(veid => veid.linkIdMaybe ?? veid.itemId));
-  if (selectedIds.size == 0) { return; }
-  const movedToNewParent = (MouseActionState.getMoveRollback() ?? []).some(entry => {
-    if (!selectedIds.has(entry.id)) { return false; }
+// Check the drop view itself. The same page can also be open elsewhere, e.g. in a popup.
+function interactiveSelectionTarget(target: VisualElement): boolean {
+  return !!(target.flags & VisualElementFlags.ShowChildren) && !(target.flags & VisualElementFlags.Preview) &&
+    (veFlagIsRoot(target.flags) || isTable(target.displayItem));
+}
+
+// A selection can follow a move only if it stays together in a view where another drag can move it.
+function moveSelectionToTarget(
+  store: StoreContextModel,
+  rollback: MoveRollbackContext,
+  target: VisualElement | undefined,
+): VisualElementPath | null {
+  const selected = store.overlay.selectedVeids.get();
+  if (selected.length == 0) { return null; }
+  const byId = new Map(selected.map(veid => [veid.linkIdMaybe ?? veid.itemId, veid]));
+  const movedToNewParent = rollback.snapshot.some(entry => {
+    if (!byId.has(entry.id)) { return false; }
     const item = itemState.get(entry.id);
     return item == null || item.parentId != entry.parentId || item.relationshipToParent != entry.relationshipToParent;
   });
-  if (movedToNewParent) {
+  if (!movedToNewParent) { return null; }
+  if (!target || !interactiveSelectionTarget(target)) {
     store.overlay.selectedVeids.set([]);
+    return null;
   }
+
+  // An insertion into an expanded list or table can land in a nested container. Its rows are still
+  // drawn in the outer view, but the next drag takes its items from their actual parent.
+  const first = VeFns.treeItemFromVeid(selected[0]);
+  const parent = first?.relationshipToParent == RelationshipToParent.Child ? itemState.getAsContainerItem(first.parentId) : null;
+  const together = parent && selected.every(veid => {
+    const item = VeFns.treeItemFromVeid(veid);
+    return item?.parentId == parent.id && item.relationshipToParent == RelationshipToParent.Child;
+  });
+  if (!together || !canDragSelectionFrom(parent)) {
+    store.overlay.selectedVeids.set([]);
+    return null;
+  }
+
+  // Row drags use selection order. Follow the destination order, even if the source was a spatial
+  // marquee or the destination sorts its rows. A fresh array also resets the old shift-click anchor.
+  const previousRoot = store.overlay.selectionRootPath.get();
+  const path = VeFns.veToPath(target);
+  const next = isTableView(target) || isListPageVisualElement(target)
+    ? parent.computed_children.filter(id => byId.has(id)).map(id => byId.get(id)!)
+    : [...selected];
+  if (next.length != selected.length) {
+    store.overlay.selectedVeids.set([]);
+    return null;
+  }
+  store.overlay.selectionRootPath.set(path);
+  store.overlay.selectedVeids.set(next);
+
+  const rollbackExtras = rollback.rollbackExtras;
+  rollback.rollbackExtras = () => {
+    rollbackExtras?.();
+    // A later click or drag supersedes this selection while the save is in flight.
+    if (store.overlay.selectedVeids.get() !== next) { return; }
+    store.overlay.selectionRootPath.set(previousRoot);
+    store.overlay.selectedVeids.set(selected);
+  };
+  return path;
+}
+
+// The destination can disappear or hide rows (e.g. a date filter on a list). Only check after
+// arranging without the drag, since moving items may have been drawn in a separate stack.
+function selectionShownAtTarget(store: StoreContextModel, path: VisualElementPath): boolean {
+  const selected = store.overlay.selectedVeids.get();
+  if (selected.length == 0) { return true; }
+  const view = VesCache.current.readNode(path);
+  if (!view || !interactiveSelectionTarget(view)) { return false; }
+  if (isTableView(view)) {
+    // Tables only arrange rows in the viewport. Offscreen rows in an expanded container still count.
+    if (VeFns.treeItemFromVeid(selected[0])?.parentId == view.displayItem.id) { return true; }
+    const rows = new Set(TableFns.tableVisibleRows(store, view).map(row => row.item.id));
+    return selected.every(veid => rows.has(veid.linkIdMaybe ?? veid.itemId));
+  }
+  return selected.every(veid => VesCache.current.readNode(VeFns.addVeidToPath(veid, path)) != null);
 }
 
 function scheduleMoveCommit(
@@ -1207,9 +1272,13 @@ function scheduleMoveCommit(
   const rollbackContext = captureMoveRollbackContext(options?.rollbackExtras ?? null);
   const finalizeContext = captureMoveFinalizeContext();
   const finalOps = [...ops, ...buildFinalizeMoveOperations(store, finalizeContext)];
-  clearSelectionIfMovedToNewParent(store);
+  const selectionPath = moveSelectionToTarget(store, rollbackContext, options?.selectionTarget);
   MouseActionState.set(null);
   arrangeNow(store, arrangeReason);
+  if (selectionPath != null && !selectionShownAtTarget(store, selectionPath)) {
+    store.overlay.selectedVeids.set([]);
+    arrangeNow(store, "mouse-up-clear-hidden-selection");
+  }
   void commitMoveOperations(store, finalOps, rollbackContext, `${arrangeReason}-post-commit`);
 }
 
@@ -2164,7 +2233,7 @@ function mouseUpHandler_moving_groupAware(store: StoreContextModel, activeItem: 
     enqueuePersistMovedItems(ops, store, [activeItem.id], overContainerVe);
   }
 
-  scheduleMoveCommit(store, ops, "mouse-up-finish-move");
+  scheduleMoveCommit(store, ops, "mouse-up-finish-move", { selectionTarget: overContainerVe });
 }
 
 function moveSelectedGroupToOpaquePageMaybe(
@@ -2299,6 +2368,7 @@ function mouseUpHandler_moving_toOrderedPage(store: StoreContextModel, activeIte
     pageItem.arrangeAlgorithm == ArrangeAlgorithm.Document
       ? "mouse-up-move-to-document-page"
       : "mouse-up-move-to-ordered-page",
+    { selectionTarget: overContainerVe },
   );
 
   if (pageItem.arrangeAlgorithm == ArrangeAlgorithm.List) {
@@ -2913,7 +2983,7 @@ function mouseUpHandler_moving_toTable(store: StoreContextModel, activeItem: Pos
     enqueueUpdateItem(ops, store, itemState.get(activeItem.id)!, null, overContainerVe);
   }
 
-  scheduleMoveCommit(store, ops, "mouse-up-move-to-table");
+  scheduleMoveCommit(store, ops, "mouse-up-move-to-table", { selectionTarget: overContainerVe });
   scrollTableToIncludeDroppedItem(store, tablePath, activeItem.id);
 }
 
