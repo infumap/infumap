@@ -181,6 +181,7 @@ export interface MouseActionStateType {
   moveSourceAttachment?: MoveSourceAttachment | null,
 
   groupResizeItems?: Array<GroupResizeItem>,
+  resizeDocumentScroll?: { pagePath: VisualElementPath, startYPx: number },
 
   /** Taken from the modifiers held on mouse down, so letting go of one before mouse up doesn't change the click. */
   selectionClick?: SelectionClick | null,
@@ -629,6 +630,15 @@ export let MouseActionState = {
   setGroupResizeItems: (groupResizeItems: Array<GroupResizeItem> | undefined): void => {
     if (mouseActionState == null) { return; }
     mouseActionState.groupResizeItems = groupResizeItems;
+  },
+
+  getResizeDocumentScroll: (): MouseActionStateType["resizeDocumentScroll"] => {
+    return mouseActionState?.resizeDocumentScroll;
+  },
+
+  setResizeDocumentScroll: (pagePath: VisualElementPath, startYPx: number): void => {
+    if (mouseActionState == null) { return; }
+    mouseActionState.resizeDocumentScroll = { pagePath, startYPx };
   },
 
   getSelectionClick: (): SelectionClick | null => {

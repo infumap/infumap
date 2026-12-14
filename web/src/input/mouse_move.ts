@@ -16,6 +16,7 @@
   along with this program.  If not, see <https://www.gnu.org/licenses/>.
 */
 
+import { batch } from "solid-js";
 import { NATURAL_BLOCK_SIZE_PX, GRID_SIZE, MOUSE_MOVE_AMBIGUOUS_PX } from "../constants";
 import { HitboxFlags } from "../layout/hitbox";
 import { allowHalfBlockWidth, asXSizableItem, isXSizableItem } from "../items/base/x-sizeable-item";
@@ -711,6 +712,15 @@ function changeMouseActionStateMaybe(
         MouseActionState.setStartHeightBl(null);
       }
       MouseActionState.setGroupResizeItems(groupResizeItemsFromSelectionMaybe(store, activeVisualElement, activeItem));
+      if (isTable(activeVisualElement.displayItem)) {
+        let parent = MouseActionState.readVisualElement(activeVisualElement.parentPath);
+        while (parent && isComposite(parent.displayItem)) {
+          parent = MouseActionState.readVisualElement(parent.parentPath);
+        }
+        if (parent && isPage(parent.displayItem) && asPageItem(parent.displayItem).arrangeAlgorithm == ArrangeAlgorithm.Document) {
+          MouseActionState.setResizeDocumentScroll(VeFns.veToPath(parent), VeFns.pageScrollOffsetPx(store, parent).y);
+        }
+      }
       store.anItemIsResizing.set(true);
       MouseActionState.setAction(MouseAction.Resizing);
     }
@@ -1204,9 +1214,23 @@ function mouseAction_resizing(deltaPx: Vector, store: StoreContextModel) {
     }
   }
 
-  if (requireArrange) {
+  if (!requireArrange) { return; }
+  const scroll = MouseActionState.getResizeDocumentScroll();
+  if (!scroll) {
     arrangeNow(store, "resize-item");
+    return;
   }
+
+  // Keeping the scroll fraction would move the table's top as the document grows. Apply the new
+  // fraction with the layout, using the original offset even if a shorter document temporarily clamps it.
+  batch(() => {
+    arrangeNow(store, "resize-item");
+    const page = MouseActionState.readVisualElement(scroll.pagePath);
+    if (!page?.childAreaBoundsPx || !page.viewportBoundsPx) { return; }
+    const maxYPx = page.childAreaBoundsPx.h - page.viewportBoundsPx.h;
+    const prop = maxYPx > 0 ? Math.min(1, scroll.startYPx / maxYPx) : 0;
+    store.perItem.setPageScrollYProp(pageScrollVeid(store, page), prop);
+  });
 }
 
 
