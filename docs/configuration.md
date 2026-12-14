@@ -70,11 +70,13 @@ When configured and reported by `/gpu-tools`, the web server uses these services
 
 Search is local and lexical. Full-user searches use BM25-backed title and search-fragment indexes; no embedding service is required.
 
-When the GPU gateway reports a `chat` endpoint, Infumap also offers the model it uses for image
-extraction for chat, as the provider "GPU tools", with no further configuration. It is a small model,
-mainly useful for trying chat without an external provider. Chat requests share the GPU with
-background extraction, so replies are slower while images or PDFs are being processed. A configured
-provider with the id `gpu_tools` replaces it.
+When the GPU gateway reports a `chat` endpoint, the **GPU tools** chat provider offers the same
+model used for image extraction. The [GPU launcher](../tools/gpu/README.md#choose-the-shared-vision-and-chat-model)
+requires a model argument. Run `./tools/gpu/run.sh qwen9b` for Qwen3.5-9B or
+`./tools/gpu/run.sh qwen35b` for Unsloth Qwen4-35B-A3B Q6.
+After restarting GPU tools, click the model name beneath the chat input to refresh the model list and context size.
+Chat requests share the GPU with background extraction, so replies can be slower during processing.
+A configured provider with the id `gpu_tools` replaces the built-in provider.
 
 Other chat providers must speak the OpenAI Chat Completions protocol. Configure providers
 as an array of inline tables. Each has a stable `id`, which is also its display label,

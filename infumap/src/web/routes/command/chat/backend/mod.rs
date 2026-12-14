@@ -96,7 +96,7 @@ async fn gpu_tools_chat(config: &Config, configured: &[ChatProvider]) -> GpuTool
         api_key: None,
         adapter: ChatAdapter::LlamaCpp,
         model_name: None,
-        // llama-server runs with reasoning off for image extraction.
+        // The shared model can change. Only offer efforts advertised by discovery.
         reasoning_efforts: Vec::new(),
       })
     }
@@ -166,7 +166,7 @@ pub async fn resolve_validated_chat_endpoint(
 ) -> InfuResult<ChatEndpoint> {
   let provider = selected_provider(config, selection).await?;
   let endpoint = provider_endpoint(&provider, selection)?;
-  let Ok(catalog) = model_catalog(&provider).await else {
+  let Ok(catalog) = model_catalog(&provider, false).await else {
     return Ok(endpoint);
   };
   if !catalog.fresh {
@@ -216,8 +216,8 @@ pub struct ChatBackendsResponse {
   default_configuration: crate::query_configuration::QueryConfiguration,
 }
 
-async fn backend_info(provider: &ChatProvider, label: &str) -> ChatBackendInfo {
-  let (models, models_error) = match model_catalog(provider).await {
+async fn backend_info(provider: &ChatProvider, label: &str, refresh: bool) -> ChatBackendInfo {
+  let (models, models_error) = match model_catalog(provider, refresh).await {
     Ok(catalog) => (
       (*catalog.models).clone(),
       if catalog.fresh { None } else { Some("Could not refresh the model list; showing a saved catalog.".to_owned()) },
@@ -242,11 +242,14 @@ pub async fn chat_backends(config: &Config) -> ChatBackendsResponse {
     warn!("Could not read chat providers: {}", error);
     Vec::new()
   });
-  let catalogs = futures_util::future::join_all(providers.iter().map(|provider| backend_info(provider, &provider.id)));
+  let catalogs =
+    futures_util::future::join_all(providers.iter().map(|provider| backend_info(provider, &provider.id, false)));
   let gpu_tools = async {
     match gpu_tools_chat(config, &providers).await {
       GpuToolsChat::Absent => None,
-      GpuToolsChat::Available(provider) => Some(backend_info(&provider, GPU_TOOLS_PROVIDER_LABEL).await),
+      // Restarting GPU tools can replace the model without changing its URL.
+      // Opening the picker should show the new alias and allocated context immediately.
+      GpuToolsChat::Available(provider) => Some(backend_info(&provider, GPU_TOOLS_PROVIDER_LABEL, true).await),
       GpuToolsChat::Unavailable(reason) => Some(ChatBackendInfo {
         id: GPU_TOOLS_PROVIDER_ID.to_owned(),
         label: GPU_TOOLS_PROVIDER_LABEL.to_owned(),

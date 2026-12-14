@@ -21,9 +21,6 @@ set -euo pipefail
 readonly ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 readonly GPU_ROOT_DIR="$(cd "$ROOT_DIR/.." && pwd)"
 readonly VENV_DIR="${IMAGE_TAGGING_VENV_DIR:-$ROOT_DIR/.venv}"
-source "$GPU_ROOT_DIR/python_runtime.sh"
-PYTHON_BIN="$(select_gpu_python_bin "$VENV_DIR")"
-readonly PYTHON_BIN
 readonly HOST="${IMAGE_TAGGING_HOST:-127.0.0.1}"
 readonly PORT="${IMAGE_TAGGING_PORT:-8788}"
 readonly MANAGE_LLAMA_SERVER="${IMAGE_TAGGING_MANAGE_LLAMA_SERVER:-1}"
@@ -31,10 +28,6 @@ readonly LLAMA_HOST="${IMAGE_TAGGING_LLAMA_HOST:-127.0.0.1}"
 readonly LLAMA_PORT="${IMAGE_TAGGING_LLAMA_PORT:-18080}"
 readonly LLAMA_SERVER_URL_DEFAULT="http://${LLAMA_HOST}:${LLAMA_PORT}"
 readonly STARTUP_TIMEOUT_SECS="${IMAGE_TAGGING_STARTUP_TIMEOUT_SECS:-900}"
-MODEL_SELECTOR="${IMAGE_TAGGING_MODEL:-}"
-readonly DEFAULT_MODEL_REPO="unsloth/Qwen3.5-9B-GGUF"
-readonly DEFAULT_MODEL_FILE="Qwen3.5-9B-Q4_K_M.gguf"
-readonly DEFAULT_MMPROJ_FILE="mmproj-BF16.gguf"
 readonly DEFAULT_LLAMA_EXTRA_ARGS=""
 
 readonly LLAMA_BIN_OVERRIDE="${IMAGE_TAGGING_LLAMA_BIN:-}"
@@ -63,44 +56,15 @@ fail() {
     exit 1
 }
 
-if [ "$#" -gt 1 ]; then
-    fail "Usage: $0 [<huggingface-repo>:<gguf-file>]"
-fi
-if [ "$#" -eq 1 ]; then
-    MODEL_SELECTOR="$1"
-fi
-readonly MODEL_SELECTOR
-
-MODEL_REPO_FROM_SELECTOR=""
-MODEL_FILE_FROM_SELECTOR=""
-
-parse_model_selector() {
-    local selector="${1:-}"
-    if [ -z "$selector" ]; then
-        return 0
-    fi
-    if [[ "$selector" != *:* ]]; then
-        fail "IMAGE_TAGGING_MODEL must be '<huggingface-repo>:<gguf-file>', for example '${DEFAULT_MODEL_REPO}:${DEFAULT_MODEL_FILE}'."
-    fi
-
-    MODEL_REPO_FROM_SELECTOR="${selector%%:*}"
-    MODEL_FILE_FROM_SELECTOR="${selector#*:}"
-    if [ -z "$MODEL_REPO_FROM_SELECTOR" ] || [ -z "$MODEL_FILE_FROM_SELECTOR" ]; then
-        fail "IMAGE_TAGGING_MODEL must include both a Hugging Face repo and GGUF file, for example '${DEFAULT_MODEL_REPO}:${DEFAULT_MODEL_FILE}'."
-    fi
-}
-
-parse_model_selector "$MODEL_SELECTOR"
-
-readonly MODEL_REPO="${IMAGE_TAGGING_MODEL_REPO:-${MODEL_REPO_FROM_SELECTOR:-$DEFAULT_MODEL_REPO}}"
-readonly MODEL_FILE="${IMAGE_TAGGING_MODEL_FILE:-${MODEL_FILE_FROM_SELECTOR:-$DEFAULT_MODEL_FILE}}"
-readonly MMPROJ_FILE="${IMAGE_TAGGING_MMPROJ_FILE:-$DEFAULT_MMPROJ_FILE}"
+source "$GPU_ROOT_DIR/model_profiles.sh"
+select_gpu_model "$@"
+source "$GPU_ROOT_DIR/python_runtime.sh"
+PYTHON_BIN="$(select_gpu_python_bin "$VENV_DIR")"
+readonly PYTHON_BIN
 readonly IMAGE_EMBEDDING_ENABLED="${IMAGE_TAGGING_ENABLE_IMAGE_EMBEDDING:-1}"
 readonly IMAGE_EMBEDDING_MODEL_ID="${IMAGE_TAGGING_EMBEDDING_MODEL_ID:-facebook/dinov2-with-registers-base}"
 MODEL_PATH="${IMAGE_TAGGING_MODEL_PATH:-}"
 MMPROJ_PATH="${IMAGE_TAGGING_MMPROJ_PATH:-}"
-readonly MODEL_ID="${IMAGE_TAGGING_MODEL_ID:-${MODEL_REPO}:${MODEL_FILE}}"
-readonly LLAMA_MODEL_NAME="${IMAGE_TAGGING_LLAMA_MODEL_NAME:-${MODEL_FILE%.gguf}}"
 readonly LLAMA_EXTRA_ARGS="${IMAGE_TAGGING_LLAMA_EXTRA_ARGS:-$DEFAULT_LLAMA_EXTRA_ARGS}"
 
 venv_package_name() {
@@ -290,15 +254,16 @@ ensure_local_llama_server() {
 ensure_models() {
     local model_json=""
     local model_env=""
-    local -a model_cmd=(
-        "$VENV_PYTHON" "$ROOT_DIR/bootstrap_models.py"
-        --repo-id "$MODEL_REPO"
-        --model-file "$MODEL_FILE"
-        --mmproj-file "$MMPROJ_FILE"
-    )
-
-    if [ -n "$MODEL_PATH" ] && [ -n "$MMPROJ_PATH" ]; then
-        return 0
+    local -a model_cmd=("$VENV_PYTHON" "$ROOT_DIR/bootstrap_models.py")
+    if [ -n "$MODEL_PATH" ] || [ -n "$MMPROJ_PATH" ]; then
+        if [ -z "$MODEL_PATH" ] || [ -z "$MMPROJ_PATH" ]; then
+            fail "Set both IMAGE_TAGGING_MODEL_PATH and IMAGE_TAGGING_MMPROJ_PATH for local files."
+        fi
+        MODEL_REPO=""
+        MODEL_FILE="${MODEL_PATH##*/}"
+        model_cmd+=(--model-file "$MODEL_PATH" --mmproj-file "$MMPROJ_PATH")
+    else
+        model_cmd+=(--repo-id "$MODEL_REPO" --model-file "$MODEL_FILE" --mmproj-file "$MMPROJ_FILE")
     fi
 
     model_json="$("${model_cmd[@]}")"
@@ -310,9 +275,31 @@ import sys
 data = json.loads(sys.argv[1])
 print(f"MODEL_PATH={shlex.quote(data['model_path'])}")
 print(f"MMPROJ_PATH={shlex.quote(data['mmproj_path'])}")
+print(f"MODEL_ID={shlex.quote(data['model_id'])}")
+print(f"LLAMA_MODEL_NAME={shlex.quote(data['model_name'])}")
 PY
 )"
     eval "$model_env"
+    export IMAGE_TAGGING_MODEL_REPO="$MODEL_REPO"
+    export IMAGE_TAGGING_MODEL_FILE="$MODEL_FILE"
+    export IMAGE_TAGGING_MODEL_ID="${IMAGE_TAGGING_MODEL_ID:-$MODEL_ID}"
+    export IMAGE_TAGGING_LLAMA_MODEL_NAME="${IMAGE_TAGGING_LLAMA_MODEL_NAME:-$LLAMA_MODEL_NAME}"
+}
+
+ensure_llama_port_available() {
+    # Otherwise a previous server can satisfy the readiness probe while the
+    # replacement is still allocating model memory.
+    "$VENV_PYTHON" - "$LLAMA_HOST" "$LLAMA_PORT" <<'PY'
+import socket
+import sys
+
+host, port = sys.argv[1], int(sys.argv[2])
+try:
+    with socket.create_connection((host, port), timeout=2):
+        sys.exit(f"Stop the server already listening on {host}:{port} or use IMAGE_TAGGING_MANAGE_LLAMA_SERVER=0.")
+except ConnectionRefusedError:
+    pass
+PY
 }
 
 wait_for_llama_server() {
@@ -406,7 +393,9 @@ wait_for_first_child_exit() {
     done
 }
 
-trap cleanup EXIT INT TERM
+trap cleanup EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
 
 if ! command_exists "$PYTHON_BIN"; then
     fail "Python executable not found: $PYTHON_BIN"
@@ -429,15 +418,14 @@ ensure_python_packages
 
 if [ "$MANAGE_LLAMA_SERVER" = "1" ]; then
     export IMAGE_TAGGING_LLAMA_SERVER_URL="$LLAMA_SERVER_URL_DEFAULT"
+    LLAMA_SERVER_BIN="$(ensure_local_llama_server)"
+    ensure_llama_port_available
+    ensure_models
 else
     export IMAGE_TAGGING_LLAMA_SERVER_URL="${IMAGE_TAGGING_LLAMA_SERVER_URL:-$LLAMA_SERVER_URL_DEFAULT}"
 fi
 export IMAGE_TAGGING_ENABLE_IMAGE_EMBEDDING="$IMAGE_EMBEDDING_ENABLED"
 export IMAGE_TAGGING_EMBEDDING_MODEL_ID="$IMAGE_EMBEDDING_MODEL_ID"
-export IMAGE_TAGGING_MODEL_REPO="$MODEL_REPO"
-export IMAGE_TAGGING_MODEL_FILE="$MODEL_FILE"
-export IMAGE_TAGGING_MODEL_ID="$MODEL_ID"
-export IMAGE_TAGGING_LLAMA_MODEL_NAME="$LLAMA_MODEL_NAME"
 export IMAGE_TAGGING_MAX_CONCURRENCY="1"
 
 echo "Starting Infumap image tagging service"
@@ -445,11 +433,6 @@ echo "Python: $("$VENV_PYTHON" -V 2>&1)"
 echo "API host/port: $HOST:$PORT"
 echo "llama-server URL: $IMAGE_TAGGING_LLAMA_SERVER_URL"
 echo "Hugging Face cache: ${HF_HOME:-<library default>}"
-echo "Model selector: ${MODEL_SELECTOR:-<default>}"
-echo "Model repo: $MODEL_REPO"
-echo "Model file: $MODEL_FILE"
-echo "Model id: $MODEL_ID"
-echo "mmproj file: $MMPROJ_FILE"
 echo "Image embedding enabled: $IMAGE_EMBEDDING_ENABLED"
 echo "Image embedding model: $IMAGE_EMBEDDING_MODEL_ID"
 echo "IMAGE_TAGGING_MAX_CONCURRENCY=${IMAGE_TAGGING_MAX_CONCURRENCY}"
@@ -465,15 +448,14 @@ else
 fi
 
 if [ "$MANAGE_LLAMA_SERVER" = "1" ]; then
-    readonly LLAMA_SERVER_BIN="$(ensure_local_llama_server)"
-    ensure_models
-
     readonly EFFECTIVE_LLAMA_NGL="$(effective_llama_ngl)"
     readonly EFFECTIVE_LLAMA_FLASH_ATTN="$(effective_llama_flash_attn)"
     readonly EFFECTIVE_LLAMA_CACHE_TYPE_K="$(effective_llama_cache_type "$LLAMA_CACHE_TYPE_K_OVERRIDE")"
     readonly EFFECTIVE_LLAMA_CACHE_TYPE_V="$(effective_llama_cache_type "$LLAMA_CACHE_TYPE_V_OVERRIDE")"
 
     echo "llama-server binary: $LLAMA_SERVER_BIN"
+    echo "Model id: $IMAGE_TAGGING_MODEL_ID"
+    echo "Chat alias: $IMAGE_TAGGING_LLAMA_MODEL_NAME"
     echo "Model path: $MODEL_PATH"
     echo "mmproj path: $MMPROJ_PATH"
     echo "llama ctx: $LLAMA_CTX"
@@ -503,7 +485,7 @@ if [ "$MANAGE_LLAMA_SERVER" = "1" ]; then
         --jinja
         # Infumap chat saves the model ID reported by /v1/models in query
         # profiles, so it must not depend on where the GGUF is cached.
-        --alias "$LLAMA_MODEL_NAME"
+        --alias "$IMAGE_TAGGING_LLAMA_MODEL_NAME"
     )
     if [ "$EFFECTIVE_LLAMA_NGL" != "0" ]; then
         llama_cmd+=(-ngl "$EFFECTIVE_LLAMA_NGL")

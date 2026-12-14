@@ -17,34 +17,62 @@
 from __future__ import annotations
 
 import argparse
+import glob
 import json
+import re
 from pathlib import Path
 
-from huggingface_hub import hf_hub_download
+from huggingface_hub import snapshot_download
 
 
-def ensure_hf_file(repo_id: str, filename: str) -> Path:
-    return Path(hf_hub_download(repo_id=repo_id, filename=filename))
+def model_parts(model: Path) -> tuple[str, list[Path]]:
+    """Return the chat alias and the ordered files llama.cpp opens from shard one."""
+    match = re.fullmatch(r"(.+)-(\d{5})-of-(\d{5})\.gguf", model.name)
+    if not match:
+        return model.stem, [model]
+    name, part, count = match.groups()
+    if not 1 <= int(part) <= int(count):
+        raise ValueError(f"Invalid GGUF shard number in {model.name}")
+    return name, [model.with_name(f"{name}-{index:05d}-of-{count}.gguf") for index in range(1, int(count) + 1)]
+
+
+def resolve_model(model: Path, projector: Path, repo: str | None) -> dict[str, str]:
+    alias, parts = model_parts(model)
+    model_id = f"{repo}:{parts[0]}" if repo else f"local:{parts[0].name}"
+    if repo:
+        files = [*parts, projector]
+        if any(path.is_absolute() or ".." in path.parts or not path.name for path in files):
+            raise ValueError("Use repo-relative filenames or supply both local model and projector paths.")
+        # One filtered snapshot pins the projector and all shards to the same commit.
+        # Keep snapshot paths intact. Resolving cache symlinks loses the sibling shard names.
+        root = Path(snapshot_download(repo_id=repo, allow_patterns=[glob.escape(str(path)) for path in files]))
+        parts = [root / part for part in parts]
+        projector = root / projector
+
+    # A filtered snapshot can succeed even if a requested filename matched nothing.
+    for path in [*parts, projector]:
+        if not path.is_file() or not path.stat().st_size:
+            raise ValueError(f"Missing or empty model file: {path}")
+    return {
+        "model_path": str(parts[0]),
+        "mmproj_path": str(projector),
+        "model_name": alias,
+        "model_id": model_id,
+    }
 
 
 def main() -> int:
-    parser = argparse.ArgumentParser(description="Download the image-tagging GGUF and mmproj files if they are missing.")
-    parser.add_argument("--repo-id", required=True)
+    parser = argparse.ArgumentParser(description="Resolve the shared GGUF and projector locally or from Hugging Face.")
+    parser.add_argument("--repo-id", help="Omit for local files.")
     parser.add_argument("--model-file", required=True)
     parser.add_argument("--mmproj-file", required=True)
     args = parser.parse_args()
 
-    model_path = ensure_hf_file(args.repo_id, args.model_file)
-    mmproj_path = ensure_hf_file(args.repo_id, args.mmproj_file)
-
-    print(
-        json.dumps(
-            {
-                "model_path": str(model_path),
-                "mmproj_path": str(mmproj_path),
-            }
-        )
-    )
+    try:
+        model = resolve_model(Path(args.model_file), Path(args.mmproj_file), args.repo_id)
+    except (OSError, ValueError) as exc:
+        parser.error(str(exc))
+    print(json.dumps(model))
     return 0
 
 

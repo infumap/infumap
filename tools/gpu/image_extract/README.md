@@ -22,7 +22,7 @@ By default:
 - the HTTP service listens on `127.0.0.1:8788`
 - local `llama-server` listens on `127.0.0.1:18080`
 - model files live in the standard Hugging Face cache by default
-- the launcher uses:
+- the `qwen9b` profile uses:
   - repo: `unsloth/Qwen3.5-9B-GGUF`
   - model file: `Qwen3.5-9B-Q4_K_M.gguf`
   - mmproj file: `mmproj-BF16.gguf`
@@ -45,7 +45,7 @@ executable `llama-server` path.
 From the repo root:
 
 ```bash
-./tools/gpu/image_extract/run.sh
+./tools/gpu/image_extract/run.sh qwen9b
 ```
 
 That command will:
@@ -82,17 +82,31 @@ llama-server management:
 - `IMAGE_TAGGING_LLAMA_BIN`
 - `IMAGE_TAGGING_LLAMA_EXTRA_ARGS`
 
-Model selection:
+### Model selection
 
-- `IMAGE_TAGGING_MODEL` exact selector in `<huggingface-repo>:<gguf-file>`
-  form. You can also pass this selector as the first `run.sh` argument. If
-  unset, the launcher uses
-  `unsloth/Qwen3.5-9B-GGUF:Qwen3.5-9B-Q4_K_M.gguf`.
-- `IMAGE_TAGGING_MODEL_REPO`
-- `IMAGE_TAGGING_MODEL_FILE`
-- `IMAGE_TAGGING_MMPROJ_FILE`
-- `IMAGE_TAGGING_MODEL_ID`
-- `IMAGE_TAGGING_LLAMA_MODEL_NAME`
+The [shared model instructions](../README.md#choose-the-shared-vision-and-chat-model)
+cover Qwen4 Q6 and switching models for both extraction and chat.
+
+- Both launchers require one argument. Choose `qwen9b`, `qwen35b`, an exact
+  `<huggingface-repo>:<gguf-file>` selector or `env` to use environment settings
+  such as `IMAGE_TAGGING_MODEL`. For example, `./tools/gpu/image_extract/run.sh qwen35b`
+  starts the image service with Unsloth Qwen4-35B-A3B UD-Q6_K.
+- Explicit profiles require a managed server and reject conflicting file
+  overrides. Use `env` with `IMAGE_TAGGING_MODEL` unset for local files or an external server.
+- `IMAGE_TAGGING_MODEL_REPO` and `IMAGE_TAGGING_MODEL_FILE` override the
+  respective fields of the selector. Include any subdirectory in the filename.
+- `IMAGE_TAGGING_MMPROJ_FILE` selects the projector in the same repo.
+- `IMAGE_TAGGING_MODEL_PATH` and `IMAGE_TAGGING_MMPROJ_PATH` together take
+  precedence over downloads. For split GGUFs, keep every numbered shard in
+  the same directory. The launcher checks the files and loads shard one.
+- `IMAGE_TAGGING_MODEL_ID` overrides extraction provenance. The default is
+  `repo:filename` for downloads and `local:filename` for local weights.
+- `IMAGE_TAGGING_LLAMA_MODEL_NAME` overrides the chat alias and request model.
+  The managed default drops the directory, shard suffix and `.gguf`. Use
+  distinct aliases for models you want to distinguish in saved profiles.
+  In external mode the service reads the single model ID from `/v1/models`.
+  Set this option explicitly if the server cannot advertise a unique ID.
+  Restart the wrapper when switching the external model.
 
 Default llama-server runtime flags:
 
@@ -114,7 +128,7 @@ Default llama-server runtime flags:
 Run on a different external API port:
 
 ```bash
-IMAGE_TAGGING_PORT=9001 ./tools/gpu/image_extract/run.sh
+IMAGE_TAGGING_PORT=9001 ./tools/gpu/image_extract/run.sh qwen9b
 ```
 
 Point the service at an already-running external `llama-server` and skip local
@@ -123,13 +137,13 @@ model/binary management:
 ```bash
 IMAGE_TAGGING_MANAGE_LLAMA_SERVER=0 \
 IMAGE_TAGGING_LLAMA_SERVER_URL=http://127.0.0.1:18080 \
-./tools/gpu/image_extract/run.sh
+./tools/gpu/image_extract/run.sh env
 ```
 
-Use a different GGUF within the default repo:
+Use a different GGUF within the Qwen3.5-9B repo:
 
 ```bash
-IMAGE_TAGGING_MODEL_FILE=Qwen3.5-9B-Q6_K.gguf ./tools/gpu/image_extract/run.sh
+IMAGE_TAGGING_MODEL_FILE=Qwen3.5-9B-Q6_K.gguf ./tools/gpu/image_extract/run.sh env
 ```
 
 Run a different Hugging Face repo/file:
@@ -143,7 +157,7 @@ IMAGE_TAGGING_LLAMA_EXTRA_ARGS='--chat-template-kwargs {"enable_thinking":false}
 Pass extra flags straight through to `llama-server`:
 
 ```bash
-IMAGE_TAGGING_LLAMA_EXTRA_ARGS="--no-mmap" ./tools/gpu/image_extract/run.sh
+IMAGE_TAGGING_LLAMA_EXTRA_ARGS="--no-mmap" ./tools/gpu/image_extract/run.sh qwen9b
 ```
 
 ## Endpoints
@@ -200,10 +214,11 @@ Password-protected PDFs sent to `POST /pdf-extract-caption-only` return HTTP
 - The HTTP service uses the multimodal chat model running behind
   `llama-server`, plus a local DINOv2 image-embedding model in the FastAPI
   process.
-- When `run.sh` manages `llama-server`, it defaults to `--reasoning off`, and
-  requests also send `chat_template_kwargs.enable_thinking=false`, so the
-  model returns final JSON instead of spending the token budget on reasoning
-  traces. Do not use `--reasoning-format none` with Qwen3.5: recent
+- The managed server defaults to `--reasoning off`. To let the model template
+  choose for chat, set `IMAGE_TAGGING_LLAMA_REASONING=auto`. Tag and caption
+  requests independently ask for JSON with `reasoning_effort=none` and
+  `chat_template_kwargs.enable_thinking=false`. These request options apply
+  only to image tasks. Avoid `--reasoning-format none` with Qwen3.5. Recent
   `llama-server` builds fail with "Failed to initialize samplers" because the
   JSON grammar rejects the template's `<think>` generation prompt.
 - The wrapper first tries the standard OpenAI `image_url` chat format. If the

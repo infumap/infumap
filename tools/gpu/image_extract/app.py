@@ -240,6 +240,23 @@ def llama_model_id() -> str:
     return llama_model_name()
 
 
+async def discover_external_model() -> None:
+    """Read the same alias that the chat picker obtains from llama-server."""
+    try:
+        response = await APP_STATE["llama_client"].get("/v1/models", timeout=5)
+        response.raise_for_status()
+        models = response.json()["data"]
+        if not isinstance(models, list) or len(models) != 1:
+            raise ValueError("Expected a single model. Set IMAGE_TAGGING_LLAMA_MODEL_NAME explicitly.")
+        name = models[0]["id"]
+        if not isinstance(name, str) or not name.strip():
+            raise ValueError("Missing model ID in /v1/models.")
+    except (httpx.HTTPError, KeyError, TypeError, ValueError) as exc:
+        raise LlamaServerError(None, f"External model discovery failed: {exc}") from exc
+    APP_STATE["model_name"] = name.strip()
+    APP_STATE["model_id"] = env_str("IMAGE_TAGGING_MODEL_ID", name.strip())
+
+
 def max_upload_bytes() -> int:
     return max(1, env_int("IMAGE_TAGGING_MAX_UPLOAD_BYTES", DEFAULT_MAX_UPLOAD_BYTES))
 
@@ -303,8 +320,8 @@ def build_runtime_summary() -> list[str]:
         f"transformers={package_version('transformers')}",
         f"backend={LLAMA_BACKEND_NAME}",
         f"llama_server_url={llama_server_url()}",
-        f"model_id={llama_model_id()}",
-        f"model_name={llama_model_name()}",
+        f"model_id={APP_STATE['model_id']}",
+        f"model_name={APP_STATE['model_name']}",
         f"image_embedding_enabled={embedding_enabled}",
         f"image_embedding_model_id={embedding_model_id if embedding_enabled else '<disabled>'}",
         f"image_embedding_device={embedding_device}",
@@ -390,8 +407,18 @@ async def lifespan(_: FastAPI):
         pool=max(5.0, env_float("IMAGE_TAGGING_LLAMA_POOL_TIMEOUT_SECS", 60.0)),
     )
     APP_STATE["llama_client"] = httpx.AsyncClient(base_url=llama_server_url(), timeout=timeout)
-    APP_STATE["model_name"] = llama_model_name()
-    APP_STATE["model_id"] = llama_model_id()
+    if env_str("IMAGE_TAGGING_MANAGE_LLAMA_SERVER", "1") == "0" and not env_str("IMAGE_TAGGING_LLAMA_MODEL_NAME", ""):
+        # An external server may still be loading. Retry on demand instead of
+        # labelling extractions with a guessed model while discovery is down.
+        APP_STATE["model_name"] = None
+        APP_STATE["model_id"] = None
+        try:
+            await discover_external_model()
+        except LlamaServerError as exc:
+            LOGGER.warning("%s", exc)
+    else:
+        APP_STATE["model_name"] = llama_model_name()
+        APP_STATE["model_id"] = llama_model_id()
     APP_STATE["image_embedding_enabled"] = image_embedding_enabled()
     APP_STATE["image_embedding_model_id"] = image_embedding_model_id()
     APP_STATE["image_embedding_error"] = None
@@ -1154,9 +1181,24 @@ def make_data_url(mime_type: str, file_bytes: bytes) -> tuple[str, str]:
     return f"data:{mime_type};base64,{encoded}", encoded
 
 
-def build_openai_payload(data_url: str, prompt: str) -> dict[str, Any]:
+def image_generation_options() -> dict[str, Any]:
+    # Both image wire formats need final JSON. Chat and document reconstruction
+    # share the server, but have their own output formats and reasoning budgets.
     return {
         "model": APP_STATE.get("model_name") or llama_model_name(),
+        "response_format": {"type": "json_object"},
+        "reasoning_effort": "none",
+        "chat_template_kwargs": {"enable_thinking": False},
+        "temperature": env_float("IMAGE_TAGGING_TEMPERATURE", 0.1),
+        "top_p": env_float("IMAGE_TAGGING_TOP_P", 0.9),
+        "max_tokens": max(256, env_int("IMAGE_TAGGING_MAX_TOKENS", DEFAULT_MAX_TOKENS)),
+        "stream": False,
+    }
+
+
+def build_openai_payload(data_url: str, prompt: str) -> dict[str, Any]:
+    return {
+        **image_generation_options(),
         "messages": [
             {"role": "system", "content": SYSTEM_PROMPT},
             {
@@ -1167,20 +1209,12 @@ def build_openai_payload(data_url: str, prompt: str) -> dict[str, Any]:
                 ],
             },
         ],
-        "response_format": {
-            "type": "json_object",
-        },
-        "chat_template_kwargs": {"enable_thinking": False},
-        "temperature": env_float("IMAGE_TAGGING_TEMPERATURE", 0.1),
-        "top_p": env_float("IMAGE_TAGGING_TOP_P", 0.9),
-        "max_tokens": max(256, env_int("IMAGE_TAGGING_MAX_TOKENS", DEFAULT_MAX_TOKENS)),
-        "stream": False,
     }
 
 
 def build_legacy_payload(image_base64: str, prompt: str) -> dict[str, Any]:
     return {
-        "model": APP_STATE.get("model_name") or llama_model_name(),
+        **image_generation_options(),
         "messages": [
             {"role": "system", "content": SYSTEM_PROMPT},
             {
@@ -1194,14 +1228,6 @@ def build_legacy_payload(image_base64: str, prompt: str) -> dict[str, Any]:
                 "data": image_base64,
             }
         ],
-        "response_format": {
-            "type": "json_object",
-        },
-        "chat_template_kwargs": {"enable_thinking": False},
-        "temperature": env_float("IMAGE_TAGGING_TEMPERATURE", 0.1),
-        "top_p": env_float("IMAGE_TAGGING_TOP_P", 0.9),
-        "max_tokens": max(256, env_int("IMAGE_TAGGING_MAX_TOKENS", DEFAULT_MAX_TOKENS)),
-        "stream": False,
     }
 
 
@@ -1231,6 +1257,8 @@ async def request_analysis(
     prompt: str = IMAGE_TAG_PROMPT,
     plain_text_fallback_key: str | None = None,
 ) -> tuple[dict[str, Any], str]:
+    if not APP_STATE.get("model_name"):
+        await discover_external_model()
     data_url, image_base64 = make_data_url(prepared_mime_type, prepared_bytes)
 
     request_format = "openai-image_url"
@@ -1342,6 +1370,12 @@ async def probe_llama_server() -> tuple[bool, str | None]:
     client = APP_STATE.get("llama_client")
     if client is None:
         return False, "llama-server client not initialized"
+    if not APP_STATE.get("model_name"):
+        try:
+            await discover_external_model()
+        except LlamaServerError as exc:
+            return False, str(exc)
+        return True, None
 
     for path in ("/health", "/v1/models", "/"):
         try:
@@ -1360,7 +1394,7 @@ async def root(request: Request) -> dict[str, str]:
     return {
         "service": "infumap-image-tagging",
         "backend": LLAMA_BACKEND_NAME,
-        "model_id": APP_STATE.get("model_id") or llama_model_id(),
+        "model_id": APP_STATE.get("model_id") or "unavailable",
         "docs": rooted_path(request, "/docs"),
         "health": rooted_path(request, "/healthz"),
         "gpu_tools": rooted_path(request, "/gpu-tools"),
@@ -1405,6 +1439,7 @@ async def healthz() -> dict[str, Any]:
         "ok": ok,
         "backend": LLAMA_BACKEND_NAME,
         "model_id": APP_STATE.get("model_id"),
+        "model_name": APP_STATE.get("model_name"),
         "llama_server_url": llama_server_url(),
         "image_embedding_enabled": APP_STATE.get("image_embedding_enabled"),
         "image_embedding_model_id": APP_STATE.get("image_embedding_model_id"),

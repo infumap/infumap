@@ -174,7 +174,7 @@ async fn fetch_models(provider: &ChatProvider) -> InfuResult<Vec<ChatModelInfo>>
 }
 
 /// Without discovery, expose only the configured request model ID. Otherwise discover /models.
-pub async fn model_catalog(provider: &ChatProvider) -> InfuResult<ModelCatalog> {
+pub async fn model_catalog(provider: &ChatProvider, refresh: bool) -> InfuResult<ModelCatalog> {
   if let Some(id) = &provider.model_name {
     let models = vec![ChatModelInfo {
       id: id.clone(),
@@ -189,7 +189,13 @@ pub async fn model_catalog(provider: &ChatProvider) -> InfuResult<ModelCatalog> 
     return Ok(ModelCatalog { models: Arc::new(models), fresh: true });
   }
   let key = cache_key(provider);
-  let ttl = Duration::from_secs(if provider.adapter == ChatAdapter::Openrouter { 6 * 60 * 60 } else { 5 * 60 });
+  let ttl = if refresh {
+    Duration::ZERO
+  } else if provider.adapter == ChatAdapter::Openrouter {
+    Duration::from_secs(6 * 60 * 60)
+  } else {
+    Duration::from_secs(5 * 60)
+  };
   if let Some(catalog) = cached(&key, ttl)
     && catalog.fresh
   {
