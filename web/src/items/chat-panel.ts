@@ -45,8 +45,9 @@
 
 import { createSignal } from "solid-js";
 import { VeFns } from "../layout/visual-element";
-import { ensureQueryItemUnderQueries, navigateToQueries, preloadQueries } from "../layout/navigation";
-import { arrangeNow } from "../layout/arrange";
+import { ensureQueryItemUnderQueries, navigateToQueries, preloadQueries, showQueryEntry } from "../layout/navigation";
+import { ATTACHMENT_LIMIT_MESSAGE, createChatDraft } from "./chat-draft";
+import { selectedDraftSkills, updateDraftSkillSelection } from "./query-skill";
 import { PinnedTo } from "./base/item";
 import { itemState } from "../store/ItemState";
 import type { StoreContextModel } from "../store/StoreProvider";
@@ -60,7 +61,7 @@ import {
 } from "./chat-attachment";
 import { chatAttachedItemIds } from "./chat-context";
 import { asPageItem, isPage } from "./page-item";
-import { asQueryItem, getQueryRuntime, isQueryItem, isQueryResearchRun, setQueryMode, type QueryItem } from "./query-item";
+import { asQueryItem, getQueryMode, getQueryRuntime, isQueryItem, isQueryResearchRun, setQueryMode, type QueryItem } from "./query-item";
 import { asCompositeItem, isComposite } from "./composite-item";
 import { asNoteItem, isNote } from "./note-item";
 import { ensureQueryConfigurationReady } from "./query-configuration-state";
@@ -68,14 +69,16 @@ import { ensureQueryConfigurationReady } from "./query-configuration-state";
 /** How many recent chats the panel's chooser lists before "All chats in Queries". */
 const RECENT_CHATS_SHOWN = 8;
 
-const ATTACHMENT_LIMIT_MESSAGE = `A message can have at most ${CHAT_ATTACHMENTS_MAX_COUNT} attachments.`;
+const panelDraft = createChatDraft();
+const {
+  text: draftText, setText: setDraftText, attachments: draftAttachments, setAttachments: setDraftAttachments,
+  pending: pendingAttachments, setPending: setPendingAttachments, error: attachmentError, setError: setAttachmentError,
+} = panelDraft;
+// Only an explicit expansion shares the draft. Visiting Queries via Search must never attach the current page.
+const [expanded, setExpanded] = createSignal<{ queryId: Uid, pageId: Uid | null } | null>(null);
 
 const [activeChatId, setActiveChatId] = createSignal<Uid | null>(null);
 const [panelOpen, setPanelOpen] = createSignal(false);
-const [draftText, setDraftText] = createSignal("");
-const [draftAttachments, setDraftAttachments] = createSignal<Array<ChatDraftAttachment>>([]);
-const [pendingAttachments, setPendingAttachments] = createSignal(0);
-const [attachmentError, setAttachmentError] = createSignal<string | null>(null);
 /** The page whose implicit chip the user removed, until they go to another page. */
 const [dismissedPageId, setDismissedPageId] = createSignal<Uid | null>(null);
 const [starting, setStarting] = createSignal(false);
@@ -85,16 +88,12 @@ const [focusRequest, setFocusRequest] = createSignal(0);
 let panelElement: HTMLElement | null = null;
 /** Item state is not reactive: bumped when something the panel reads from it has changed, such as Queries loading. */
 const [revision, setRevision] = createSignal(0);
-/** Bumped to drop attachments still loading for a draft that has been sent or reset. */
-let draftGeneration = 0;
-let attachmentQueue = Promise.resolve();
 let restoredForUserId: Uid | null = null;
 
 export {
   activeChatId as chatPanelActiveChatId,
   panelOpen as chatPanelOpen,
   draftText as chatPanelDraftText,
-  setDraftText as setChatPanelDraftText,
   draftAttachments as chatPanelDraftAttachments,
   pendingAttachments as chatPanelPendingAttachments,
   attachmentError as chatPanelAttachmentError,
@@ -130,7 +129,9 @@ const storageKey = (userId: Uid) => `infumap.chatPanel.${userId}`;
 export function restoreChatPanelState(userId: Uid | null): void {
   if (userId == restoredForUserId) { return; }
   restoredForUserId = userId;
-  resetDraft();
+  panelDraft.reset();
+  setExpanded(null);
+  setDismissedPageId(null);
   let stored: Partial<StoredChatPanelState> = {};
   if (userId != null) {
     try { stored = JSON.parse(localStorage.getItem(storageKey(userId)) ?? "{}"); } catch { stored = {}; }
@@ -318,20 +319,71 @@ export async function ensureChatPanelChatLoaded(store: StoreContextModel): Promi
   }
 }
 
-/** Opens the panel's chat in the Queries page, where the whole conversation and its setup are. */
-export async function openChatPanelChatInQueries(store: StoreContextModel): Promise<void> {
+/** On Queries itself the shortcut returns the keyboard to the current conversation. */
+export async function openFullChat(store: StoreContextModel): Promise<void> {
   const user = store.user.getUserMaybe();
-  const queryItem = chatPanelChatItem(store);
   if (user == null) { return; }
-  await navigateToQueries(store);
-  if (queryItem == null) { return; }
-  store.perItem.setSelectedListPageItem(
-    { itemId: user.queriesPageId, linkIdMaybe: null },
-    { itemId: queryItem.id, linkIdMaybe: null },
-  );
-  arrangeNow(store, "chat-panel-open-in-queries");
+  const page = store.history.currentPageVeid();
+  if (page?.itemId == user.queriesPageId && store.history.currentPopupSpec() == null) {
+    const item = itemState.get(store.perItem.getSelectedListPageItem(page).itemId);
+    if (item != null && isQueryItem(item) && !isQueryResearchRun(item) && getQueryRuntime(store, item).chat.research == null &&
+        getQueryMode(store, item) != "search") {
+      store.overlay.autoFocusChatInput.set(true);
+      return;
+    }
+  } else if (panelOpen() && !store.smallScreenMode()) {
+    await openChatPanelChatInQueries(store);
+    return;
+  }
+  await navigateToQueries(store, true, id => {
+    // Discarding search results normally keeps the search terms. A direct chat shortcut starts a fresh message.
+    if (getQueryMode(store, id) == "search") { store.perItem.setSearchQuery(id, ""); }
+    store.general.setQueryInputMode("chat");
+  });
 }
 
+/** Select the target before mounting the composer, so New Query never takes focus on the way to an earlier chat. */
+export async function openChatPanelChatInQueries(store: StoreContextModel): Promise<void> {
+  const user = store.user.getUserMaybe();
+  if (user == null) { return; }
+  const onQueries = store.history.currentPageVeid()?.itemId == user.queriesPageId;
+  const pageId = sentFromPage(store);
+  if (activeChatId() != null && chatPanelChatItem(store) == null) {
+    const request = store.history.beginNavigationRequest();
+    await ensureChatPanelChatLoaded(store);
+    if (!store.history.isNavigationRequestCurrent(request) || store.user.getUserMaybe()?.userId != user.userId) { return; }
+  }
+  const item = chatPanelChatItem(store);
+  if (item != null) {
+    if (!onQueries) { setExpanded({ queryId: item.id, pageId }); }
+    showQueryEntry(store, user.queriesPageId, item.id, false);
+    return;
+  }
+  await navigateToQueries(store, true, id => {
+    store.general.setQueryInputMode("chat");
+    setExpanded({ queryId: id, pageId });
+  });
+}
+
+export function expandedChatDraft(queryId: Uid) {
+  return expanded()?.queryId == queryId ? panelDraft : null;
+}
+
+/** A new chat started after expanding should still be the panel's chat on Back. */
+export function startExpandedChat(queryId: Uid): void {
+  if (expanded()?.queryId != queryId || !panelOpen()) { return; }
+  setActiveChatId(queryId);
+  saveChatPanelState();
+}
+
+export function expandedChatPageId(queryId: Uid): Uid | null {
+  const current = expanded();
+  return current?.queryId == queryId ? current.pageId : null;
+}
+
+export function clearExpandedChatPage(queryId: Uid): void {
+  setExpanded(current => current?.queryId == queryId ? { queryId, pageId: null } : current);
+}
 
 // ---- The implicit page ---------------------------------------------------------------------------------------------
 
@@ -355,7 +407,8 @@ function currentPageId(store: StoreContextModel): Uid | null {
  */
 export function chatPanelImplicitPageId(store: StoreContextModel): Uid | null {
   const user = store.user.getUserMaybe();
-  const pageId = currentPageId(store);
+  const current = expanded();
+  const pageId = current == null ? currentPageId(store) : current.pageId;
   if (user == null || pageId == null || pageId == user.queriesPageId || pageId == dismissedPageId()) { return null; }
   if (draftAttachments().some(attachment => attachment.itemId == pageId)) { return null; }
   const chat = chatPanelChatItem(store);
@@ -371,11 +424,19 @@ function sentFromPage(store: StoreContextModel): Uid | null {
 
 /** Removes the implicit chip, until the user goes to another page: coming back offers the page again. */
 export function dismissChatPanelImplicitPage(store: StoreContextModel): void {
-  setDismissedPageId(currentPageId(store));
+  setDismissedPageId(expanded()?.pageId ?? currentPageId(store));
 }
 
 /** Called as the user moves between pages, to end a removal of the implicit chip once they leave its page. */
 export function noteChatPanelPage(store: StoreContextModel): void {
+  const page = store.history.currentPageVeid();
+  if (page != null && page.itemId == store.user.getUserMaybe()?.queriesPageId) {
+    // A different row can fill New Query with its own draft, for example via Run again.
+    const selected = store.perItem.getSelectedListPageItem(page);
+    setExpanded(current => current?.queryId == selected.itemId ? current : null);
+    return;
+  }
+  setExpanded(null);
   const dismissed = dismissedPageId();
   if (dismissed != null && dismissed != currentPageId(store)) { setDismissedPageId(null); }
 }
@@ -383,15 +444,10 @@ export function noteChatPanelPage(store: StoreContextModel): void {
 
 // ---- Draft --------------------------------------------------------------------------------------------------------
 
-function resetDraft(): void {
-  draftGeneration++;
-  setDraftText("");
-  setDraftAttachments([]);
-  setPendingAttachments(0);
-  setAttachmentError(null);
+export function setChatPanelDraftText(text: string, caret: number): void {
+  panelDraft.setSkills(skills => updateDraftSkillSelection(skills, text, caret));
+  setDraftText(text);
 }
-
-const attachmentLimitReached = () => draftAttachments().length + pendingAttachments() >= CHAT_ATTACHMENTS_MAX_COUNT;
 
 export function removeChatPanelAttachment(attachment: ChatDraftAttachment): void {
   setDraftAttachments(draftAttachments().filter(a => a.id != attachment.id));
@@ -404,6 +460,7 @@ export function clearChatPanelAttachmentError(): void {
 
 /** Attaches long pasted text as the chat composer does, or says in the panel why it could not. */
 export function attachChatPanelPastedText(text: string): void {
+  if (panelDraft.atLimit()) { setAttachmentError(ATTACHMENT_LIMIT_MESSAGE); return; }
   const attachment = pastedTextAttachment(draftAttachments(), text);
   if (typeof attachment == "string") {
     setAttachmentError(attachment);
@@ -421,28 +478,7 @@ export function attachItemsToChatPanel(store: StoreContextModel, itemIds: Array<
   if (userId == null || itemIds.length == 0) { return; }
   // A drop leaves the keyboard where it was; a paste was already in the panel.
   openChatPanel(false);
-  if (pendingAttachments() == 0) { setAttachmentError(null); }
-  const generation = draftGeneration;
-  for (const itemId of itemIds) {
-    if (attachmentLimitReached()) {
-      setAttachmentError(ATTACHMENT_LIMIT_MESSAGE);
-      return;
-    }
-    setPendingAttachments(count => count + 1);
-    // In order, and Enter waits for them: a message must not go without an attachment the user saw being added.
-    attachmentQueue = attachmentQueue.then(async () => {
-      const isCurrent = () => generation == draftGeneration && userId == store.user.getUserMaybe()?.userId;
-      const attachment = isCurrent() ? await pastedItemAttachment(itemId, userId) : null;
-      if (generation != draftGeneration) { return; }
-      setPendingAttachments(count => count - 1);
-      if (attachment == null || !isCurrent()) { return; }
-      if (typeof attachment == "string") {
-        setAttachmentError(attachment);
-      } else {
-        setDraftAttachments([...draftAttachments(), attachment]);
-      }
-    });
-  }
+  panelDraft.attachItems(store, itemIds);
 }
 
 
@@ -471,7 +507,7 @@ async function newQueryForPanel(store: StoreContextModel): Promise<QueryItem | n
  * page being unreadable or the draft gone. Its text is read on sending rather than as the user moves, which would
  * read every page they pass. While it is read the draft counts as attaching, so it can't be sent twice.
  */
-async function readImplicitPage(store: StoreContextModel): Promise<ChatDraftAttachment | null | false> {
+export async function readImplicitPage(store: StoreContextModel): Promise<ChatDraftAttachment | null | false> {
   const pageId = chatPanelImplicitPageId(store);
   const userId = store.user.getUserMaybe()?.userId;
   if (pageId == null || userId == null) { return null; }
@@ -479,11 +515,12 @@ async function readImplicitPage(store: StoreContextModel): Promise<ChatDraftAtta
     setAttachmentError(`${ATTACHMENT_LIMIT_MESSAGE} Remove this page or another attachment.`);
     return false;
   }
-  const generation = draftGeneration;
+  const generation = panelDraft.generation();
   setPendingAttachments(count => count + 1);
   const page = await pastedItemAttachment(pageId, userId);
-  if (generation != draftGeneration) { return false; }
+  if (generation != panelDraft.generation()) { return false; }
   setPendingAttachments(count => count - 1);
+  if (dismissedPageId() == pageId) { return false; }
   if (typeof page == "string") {
     setAttachmentError(`${page} Remove the page to send without it.`);
     return false;
@@ -524,15 +561,17 @@ export async function submitChatPanelMessage(store: StoreContextModel): Promise<
   }
 
   const accountId = store.user.getUserMaybe()?.userId;
-  draftGeneration++;
-  setDraftText("");
-  setDraftAttachments([]);
-  setAttachmentError(null);
-  const recorded = await submitQueryChatMessage(store, queryItem, text, false, attachments, [], sentFromPageId);
+  const skills = updateDraftSkillSelection(panelDraft.skills(), text);
+  const expansionAtSend = expanded();
+  panelDraft.reset();
+  const recorded = await submitQueryChatMessage(store, queryItem, text, false, attachments, selectedDraftSkills(skills), sentFromPageId);
+  // An expansion during streaming can have a different page and a new draft of its own.
+  if (recorded && expansionAtSend != null && expansionAtSend == expanded()) { clearExpandedChatPage(queryItem.id); }
   // The implicit page is not given back as an attachment: it is offered again, as the page the user is on.
   if (!recorded && accountId == store.user.getUserMaybe()?.userId &&
     draftText() == "" && draftAttachments().length == 0) {
     setDraftText(text);
+    panelDraft.setSkills(skills);
     setDraftAttachments(ownAttachments);
   }
 }

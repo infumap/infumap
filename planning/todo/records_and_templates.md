@@ -1,12 +1,6 @@
-# Named attachments and records
+# Records and templates
 
-[Table simplification, steps 1–9 and earlier decisions](../done/named_items.md)
-
-## Bulk field rename
-
-Defer bulk field rename until its scope, conflict handling and recovery are defined.
-
-## Records and templates (deferred)
+## Contacts trial (deferred)
 
 Contacts are the first candidate. Others include household documents with scans and expiry dates,
 purchases with receipts and warranty information, and papers with authors, year and PDF. Tables

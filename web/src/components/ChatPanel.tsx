@@ -28,7 +28,7 @@ import {
   attachChatPanelPastedText, attachItemsToChatPanel, chatPanelActiveChatId, chatPanelAttachmentError,
   chatPanelChatItem, chatPanelChatTitle, chatPanelDraftAttachments, chatPanelDraftText, chatPanelFocusRequest,
   chatPanelImplicitPageId, chatPanelOpen, chatPanelPendingAttachments, chatPanelStarting, clearChatPanelAttachmentError,
-  closeChatPanel, dismissChatPanelImplicitPage, ensureChatPanelChatLoaded, loadChatsToPin, newQueryItemMaybe,
+  closeChatPanel, ensureChatPanelChatLoaded, loadChatsToPin, newQueryItemMaybe,
   noteChatPanelPage, openChatPanelChatInQueries, pinChat, recentChatsToPin, removeChatPanelAttachment,
   restoreChatPanelState, setChatPanelDraftText, setChatPanelElement, startNewChatInPanel, submitChatPanelMessage,
   userTurnText,
@@ -40,7 +40,8 @@ import { getQueryRuntime, type QueryItem } from "../items/query-item";
 import { ensureQueryConfigurationReady, queryConfigurationChangeBlockedReason } from "../items/query-configuration-state";
 import { itemState } from "../store/ItemState";
 import { useStore } from "../store/StoreProvider";
-import type { Uid } from "../util/uid";
+import { IS_MAC } from "../util/platform";
+import { ChatPageAttachment } from "./items/ChatPageAttachment";
 import { ChatContextPicker } from "./items/ChatContextPicker";
 import { ChatPanelMarkdown } from "./items/ChatPanelMarkdown";
 import { QueryChatActivityRounds, queryChatActivityIsRunning } from "./items/QueryChatActivity";
@@ -55,12 +56,6 @@ import {
 } from "./library/dialogStyle";
 
 const COMPOSER_MAX_HEIGHT_PX = 132;
-
-/** A page's or item's title, for its chip. */
-function itemTitle(id: Uid): string {
-  const title = (itemState.get(id) as { title?: string } | undefined)?.title?.trim() ?? "";
-  return title == "" ? "Untitled" : title;
-}
 
 const chatTitle = (queryItem: QueryItem) => queryItem.title.trim() == "" ? "Untitled chat" : queryItem.title.trim();
 
@@ -176,7 +171,7 @@ export const ChatPanel: Component = () => {
     textarea.style.height = "auto";
     textarea.style.height = `${Math.min(textarea.scrollHeight, COMPOSER_MAX_HEIGHT_PX)}px`;
   };
-  createEffect(() => { chatPanelDraftText(); queueMicrotask(resizeTextarea); });
+  createEffect(() => { chatPanelDraftText(); if (visible()) { queueMicrotask(resizeTextarea); } });
   createEffect(on(chatPanelFocusRequest, () => queueMicrotask(() => textarea?.focus()), { defer: true }));
 
   // The page's keys go to the focused element, and a click on the page does not take focus from a text box: without
@@ -324,9 +319,8 @@ export const ChatPanel: Component = () => {
               </div>}
             </QueryPickerPopover>
           </div>
-          <Show when={chatItem() != null}>
-            {headerButton("bi-box-arrow-up-right", "Open the whole chat in Queries", () => void openChatPanelChatInQueries(store))}
-          </Show>
+          {headerButton("bi-box-arrow-up-right", `Open in Queries (${IS_MAC ? "⌘⌥F or ⌘⌥⇧F" : "Ctrl+Alt+F"})`,
+            () => void openChatPanelChatInQueries(store))}
           {/* The same as the toolbar's chat button: hiding unpins the chat, which stays in the Queries page. */}
           {headerButton("bi-x-lg", "Close. The chat stays in the Queries page.", closeChatPanel)}
         </div>
@@ -394,18 +388,7 @@ export const ChatPanel: Component = () => {
           <Show when={hasContext() || implicitPageId() != null || chatPanelDraftAttachments().length > 0 || chatPanelPendingAttachments() > 0}>
             <div class="mb-1.5 flex flex-wrap items-center gap-1">
               <Show when={chatItem()}>{item => <ChatContextPicker queryItem={item} />}</Show>
-              {/* The page the user is on, sent with the message unless removed. Dashed rather than greyed: greyed
-                  would read as "won't be sent", and it will be. */}
-              <Show when={implicitPageId()}>{pageId =>
-                <span class="inline-flex max-w-[180px] items-center gap-1 rounded-control border border-dashed border-neutral-400 bg-white px-1.5 text-[12px] leading-[20px] text-neutral-700"
-                  title={`${itemTitle(pageId())}: the page you are on, sent with your message. Remove it to send without it.`}>
-                  <i class="bi-file-earmark text-neutral-500" aria-hidden="true" />
-                  <span class="min-w-0 truncate">{itemTitle(pageId())}</span>
-                  <button type="button" class="cursor-pointer text-neutral-500 hover:text-neutral-900"
-                    title="Don't send this page's contents" aria-label={`Don't send the contents of ${itemTitle(pageId())}`}
-                    onClick={() => dismissChatPanelImplicitPage(store)}>×</button>
-                </span>
-              }</Show>
+              <Show when={implicitPageId()}>{id => <ChatPageAttachment pageId={id()} />}</Show>
               <For each={chatPanelDraftAttachments()}>{attachment =>
                 <span class="inline-flex max-w-[180px] items-center gap-1 rounded-control border border-control-border bg-white px-1.5 text-[12px] leading-[20px]">
                   <i class="bi-file-earmark-text text-neutral-500" aria-hidden="true" />
@@ -432,7 +415,7 @@ export const ChatPanel: Component = () => {
               class="min-h-[28px] grow resize-none rounded-control border border-control-border bg-white px-2 py-[4px] text-[13px] leading-[18px] text-black placeholder:text-neutral-400 focus:border-focus focus:outline-1 focus:outline-focus"
               placeholder={chatItem() == null ? "Start a chat…" : "Message…"}
               value={chatPanelDraftText()}
-              onInput={ev => setChatPanelDraftText(ev.currentTarget.value)}
+              onInput={ev => setChatPanelDraftText(ev.currentTarget.value, ev.currentTarget.selectionStart)}
               onKeyDown={keyDown}
               onPaste={paste} />
             <Show when={running()} fallback={

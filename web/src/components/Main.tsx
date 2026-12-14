@@ -31,7 +31,7 @@ import { useStore } from "../store/StoreProvider";
 import { ROOT_USERNAME } from "../constants";
 import { Desktop } from "./Desktop";
 import { ItemType } from "../items/base/item";
-import { openChatPanel } from "../items/chat-panel";
+import { openChatPanel, openFullChat } from "../items/chat-panel";
 import {
   clearLoadState,
   InitiateLoadResult,
@@ -394,9 +394,15 @@ export const Main: Component = () => {
     if (edit_structuralKeyDownGuard(store, ev) || ev.defaultPrevented) { return; }
     const user = store.user.getUserMaybe();
     // Capture the Chat and Home shortcuts even while a search or chat input has focus.
-    if (ev.code == "KeyF" && (ev.ctrlKey || ev.metaKey) && ev.shiftKey && !ev.altKey && user != null) {
+    if (ev.code == "KeyF" && (ev.ctrlKey || ev.metaKey) && (ev.shiftKey || ev.altKey) && user != null &&
+        !ev.isComposing && (ev.metaKey || !ev.getModifierState("AltGraph"))) {
       ev.preventDefault();
       ev.stopPropagation();
+      // Also accept Shift with Option because Chrome on macOS uses Cmd+Option+F for web search.
+      if (ev.altKey) {
+        if (!ev.repeat) { void openFullChat(store); }
+        return;
+      }
       // The panel is hidden in these views. Leave its saved state alone until it can be shown.
       if (!store.smallScreenMode() && store.history.currentPageVeid()?.itemId != user.queriesPageId) {
         openChatPanel();

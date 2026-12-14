@@ -19,24 +19,33 @@ lose it, and you can keep a chat in your item tree, continue it later, or copy p
 A chat records every message you send and how each response ended. A response you stop, or that fails, is shown
 with a note saying so, and is left out of what the model sees from then on.
 
+## Chat shortcuts
+
+| Action | Mac | Windows and Linux |
+| --- | --- | --- |
+| Open or focus the chat panel | ⌘⇧F | Ctrl+Shift+F |
+| Open or focus the full chat in Queries | ⌘⌥F | Ctrl+Alt+F |
+
+If your browser takes ⌘⌥F for web search, use ⌘⌥⇧F.
+
+With the panel open, the full chat shortcut works like **Open in Queries** (↗) in its header. You can expand
+even before sending your first message. The draft, attachments, page and settings follow you. Use Back to return
+to the panel. With the panel closed, the shortcut opens **New Query** in Chat mode.
+
 ## Pinned chat
 
 Pin a chat to keep it with you as you move between pages. One chat is pinned at a time. It is shown in the chat panel,
 over the bottom right of the window on every page except Queries.
 
-- **To pin a chat,** click the pin beside its model in Queries, or choose it from the panel's title. Click the pin
-  again, or choose **Unpin** from the panel's title, to unpin it. A pinned chat is an ordinary chat: it stays listed in
-  Queries, and keeping, continuing and deleting work as for any other chat.
-- **The toolbar's chat button,** left of the collections button, shows and hides the panel. Hiding it keeps the chat
-  pinned, and the button keeps showing its name. A spinning icon means it is responding, an amber dot that a tool is
-  waiting for your approval, and a blue dot that it answered while the panel was hidden. In Queries, the button goes
-  to the pinned chat.
-- **The panel's title chooses the chat:** a new chat, one of your recent chats, or all chats in Queries. **New chat**
-  (+) unpins the current chat, and your next message starts a new one, which is pinned. A new chat starts with New
-  Query's setup. The profile, scope, model and tools under the input show it, as they do in Queries, and change it.
-- **It shows the latest exchange only:** your last message and its answer, or the response as it runs. Links to items
-  in the answer open them. **Open the whole chat in Queries** (the arrow in the panel's header) shows the rest and the
-  chat's settings.
+- **To pin a chat,** click the pin beside its model in Queries, or choose it from the panel's title.
+  Click the pin again or close the panel to unpin it. The conversation stays in Queries.
+- **The toolbar's chat button,** left of the collections button, opens and closes the panel. In Queries,
+  the button goes to the pinned chat.
+- **The panel's title chooses the chat.** Choose **New chat** to unpin the current chat, or select a recent chat.
+  A new chat starts with New Query's setup. Change the profile, scope, model and tools under the input.
+  Sending the first message pins the chat.
+- **The panel shows the latest exchange only.** Use **Open in Queries** (↗) to read the whole conversation,
+  including a response in progress.
 - **To move the panel,** drag its header to any corner of the window. Drag its edges away from that corner to resize
   it. It grows with the answer until you drag its top or bottom edge, which sets its height; double-click that edge
   to let it grow again, or a side edge for the default width. Its corner and size are kept in this browser.
@@ -45,17 +54,15 @@ over the bottom right of the window on every page except Queries.
 
 ### Attaching items
 
-The chat isn't told which page you are on. To give it something, attach it to the message you are writing:
+The panel names the page you're on as the source of your next message. The dashed page chip also attaches
+its contents unless the chat already has them. Remove the chip to leave out the contents. The page can still
+be identified and accessed through Infumap tools.
 
-- Drag an item from the page onto the panel. It isn't moved, and is attached as pasting its link would attach it (see
-  [Attaching text](#attaching-text)). Dragging a selection attaches all of the selected items. A Shift-drag makes a
-  copy, which can't be attached.
-- Paste an item's link or ID into the panel's input.
-- Use the paperclip to attach the page you are on, or the items selected on it. Without a selection, the focused item
-  counts as selected.
+Drag an item or selection onto the panel to attach it without moving it, or paste an item's link or ID.
+A Shift-drag makes a copy, which can't be attached.
 
 Attachments are read whatever the chat's scope. The draft and its attachments stay as you move between pages, but a
-reload clears them. Skill mentions (`/`) are only available in Queries.
+reload clears them. To select skills with `/`, open the chat in Queries.
 
 ## Deep research
 

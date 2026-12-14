@@ -21,7 +21,7 @@ import { requestContainerSyncSoon, server } from "../server";
 import { Item, PinnedTo } from "../items/base/item";
 import { ArrangeAlgorithm, PageFns, asPageItem, isPage } from "../items/page-item";
 import { ensureQueryEntryUnderQueries } from "../items/query-entry";
-import { asQueryItem, isQueryItem } from "../items/query-item";
+import { asQueryItem, getQueryMode, isQueryItem } from "../items/query-item";
 import { queryChatHasContent } from "../items/chat";
 import { sourceTextItemForVirtualTextDocumentPage, textDocumentUrl } from "../items/text-document";
 import { StoreContextModel } from "../store/StoreProvider";
@@ -454,7 +454,9 @@ function loadedBlankQueryEntryId(store: StoreContextModel, queriesPageId: Uid): 
  * Shows New Query in the Queries page. discardSearch clears the current search as its X button does, so the
  * toolbar's Search button always lands on a fresh input.
  */
-export async function navigateToQueries(store: StoreContextModel, discardSearch: boolean = false): Promise<void> {
+export async function navigateToQueries(
+  store: StoreContextModel, discardSearch: boolean = false, prepareNewQuery?: (id: Uid) => void,
+): Promise<void> {
   const userMaybe = store.user.getUserMaybe();
   if (!userMaybe) { return; }
   const navigationRequestId = store.history.beginNavigationRequest();
@@ -468,8 +470,9 @@ export async function navigateToQueries(store: StoreContextModel, discardSearch:
   // the user had navigated elsewhere.
   const loadedQueryItemId = loadedBlankQueryEntryId(store, queriesPageId);
   if (loadedQueryItemId != null) {
+    prepareNewQuery?.(loadedQueryItemId);
     showQueryEntry(store, queriesPageId, loadedQueryItemId, discardSearch);
-    void confirmQueryEntry(store, queriesPageId, loadedQueryItemId);
+    void confirmQueryEntry(store, queriesPageId, loadedQueryItemId, prepareNewQuery);
     return;
   }
 
@@ -483,11 +486,14 @@ export async function navigateToQueries(store: StoreContextModel, discardSearch:
 
   const queryItemId = await ensureQueryItemUnderQueries(store, queriesPageId);
   if (!store.history.isNavigationRequestCurrent(navigationRequestId)) { return; }
+  if (queryItemId != null) { prepareNewQuery?.(queryItemId); }
   showQueryEntry(store, queriesPageId, queryItemId, discardSearch);
 }
 
 /** Another tab may have used the shown New Query. Moves to the server's one only if the user is still on the shown one. */
-async function confirmQueryEntry(store: StoreContextModel, queriesPageId: Uid, shownQueryItemId: Uid): Promise<void> {
+async function confirmQueryEntry(
+  store: StoreContextModel, queriesPageId: Uid, shownQueryItemId: Uid, prepareNewQuery?: (id: Uid) => void,
+): Promise<void> {
   const queryItemId = await ensureQueryItemUnderQueries(store, queriesPageId);
   const queriesPageVeid = { itemId: queriesPageId, linkIdMaybe: null };
   const currentPageVeid = store.history.currentPageVeid();
@@ -498,6 +504,7 @@ async function confirmQueryEntry(store: StoreContextModel, queriesPageId: Uid, s
     return;
   }
   if (queryItemId != null && queryItemId != shownQueryItemId) {
+    prepareNewQuery?.(queryItemId);
     store.perItem.setSelectedListPageItem(queriesPageVeid, { itemId: queryItemId, linkIdMaybe: null });
     store.overlay.autoFocusSearchInput.set(true);
   }
@@ -505,7 +512,7 @@ async function confirmQueryEntry(store: StoreContextModel, queriesPageId: Uid, s
   requestArrange(store, "navigate-to-queries-confirmed");
 }
 
-function showQueryEntry(store: StoreContextModel, queriesPageId: Uid, queryItemId: Uid | null, discardSearch: boolean): void {
+export function showQueryEntry(store: StoreContextModel, queriesPageId: Uid, queryItemId: Uid | null, discardSearch: boolean): void {
   if (queryItemId != null) {
     store.perItem.setSelectedListPageItem({ itemId: queriesPageId, linkIdMaybe: null }, { itemId: queryItemId, linkIdMaybe: null });
     if (discardSearch) { store.overlay.discardQuerySearchRequest.set(queryItemId); }
@@ -522,7 +529,9 @@ function showQueryEntry(store: StoreContextModel, queriesPageId: Uid, queryItemI
   }
 
   // Request focus after the new selection is rendered so the old input cannot consume it.
-  store.overlay.autoFocusSearchInput.set(true);
+  const chat = queryItemId != null && getQueryMode(store, queryItemId) == "chat";
+  store.overlay.autoFocusSearchInput.set(!chat);
+  store.overlay.autoFocusChatInput.set(chat);
 }
 
 

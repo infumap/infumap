@@ -2,7 +2,7 @@
 
 ## Plans and follow-up
 
-- [Named attachments and records](planning/todo/named_items.md) — review the table migration before rollout.
+- [Records and templates](planning/todo/records_and_templates.md) — deferred contacts trial and bulk field rename.
 - [Work items and recipes](planning/todo/work_items.md) — check the stuck spinner, finish the end-to-end checks
   and make answer replacement atomic once `ItemDb` supports transactions.
 - [AI writes](planning/todo/ai_writes.md) — evaluate the add tool and check updates in the browser.

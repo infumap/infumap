@@ -5,20 +5,6 @@ The v1 pipeline and the recipe plan both used step 15.
 
 ## Work item review follow-up
 
-### Verify the stuck spinner in a browser
-
-The reported symptom was a visible answer with the work item still spinning. A deleted answer could block
-the whole view's sync request, including the update that says the run finished. That failure is fixed, but
-the original symptom hasn't been reproduced in a browser.
-
-- Keep a table or composite answer visible in one view. From another view, rerun the work item so the old
-  answer disappears or changes type. Also try detaching it while the first view is open.
-- In the first view, check that the spinner stops, the old answer disappears, and an unrelated edit on the
-  same page arrives without a reload. Repeat with the answer visible through a link.
-- If the spinner persists, check whether the server sent the final run status and whether the client applied
-  it. See [container sync on the server](../../infumap/src/web/routes/command/mod.rs) and
-  [`performContainerSync`](../../web/src/server.ts).
-
 ### Make answer replacement atomic when ItemDb supports transactions
 
 Deferred. The [runner](../../infumap/src/web/routes/command/work_items/runner.rs) builds and validates the new

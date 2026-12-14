@@ -33,7 +33,7 @@ import { QuerySkillSuggestionList, createQuerySkillSuggestions } from "./QuerySk
 import type { SkillSummary } from "../../server";
 import {
   MAX_SKILLS_PER_MESSAGE, draftSkillToken, querySkillSlash, selectedDraftSkills, updateDraftSkillSelection,
-  type DraftSkillSelection, type QuerySkillSlash,
+  type QuerySkillSlash,
 } from "../../items/query-skill";
 import { QueryProfilePicker } from "./QueryProfilePicker";
 import { QuerySearchStatusLinks } from "./QuerySearchStatusLinks";
@@ -119,7 +119,12 @@ import {
   refreshQueryChatRunningElsewhere,
   submitQueryChatMessage,
 } from "../../items/chat";
-import { canPinChat, chatPanelActiveChatId, pinChat, unpinChat } from "../../items/chat-panel";
+import {
+  canPinChat, chatPanelActiveChatId, chatPanelImplicitPageId, chatPanelStarting, clearExpandedChatPage, expandedChatDraft,
+  expandedChatPageId, pinChat, readImplicitPage, startExpandedChat, unpinChat,
+} from "../../items/chat-panel";
+import { ATTACHMENT_LIMIT_MESSAGE, createChatDraft } from "../../items/chat-draft";
+import { ChatPageAttachment } from "./ChatPageAttachment";
 import {
   QUERY_CHAT_ACTIVITY_HEADER_HEIGHT_PX,
   QUERY_CHAT_ACTIVITY_MAX_HEIGHT_PX,
@@ -134,11 +139,9 @@ import { pastedItemId } from "../../layout/navigation";
 import { MOUSE_RIGHT } from "../../input/mouse_down";
 import { enterSearchResultsMaybe } from "../../input/key";
 import {
-  CHAT_ATTACHMENTS_MAX_COUNT,
   ChatDraftAttachment,
   chatAttachmentSizeBytes,
   estimateChatAttachmentTokens,
-  pastedItemAttachment,
   pastedTextAttachment,
   pastedTextIsAttachment,
 } from "../../items/chat-attachment";
@@ -180,7 +183,7 @@ const QUERY_CHAT_ACTIVITY_EXPANDED_TOP_INSET_PX = 12;
 const QUERY_CHAT_SEND_BUTTON_WIDTH_PX = QUERY_WORKSPACE_CONTROLS_HEIGHT_PX;
 const QUERY_DRAFT_ATTACHMENTS_ROW_HEIGHT_PX = 30;
 const QUERY_DRAFT_ATTACHMENTS_ROW_GAP_PX = 6;
-const EMPTY_SKILL_SELECTION: DraftSkillSelection = { text: "", mentions: [] };
+
 export const Query_Desktop: Component<VisualElementProps> = (props: VisualElementProps) => {
   // The list reuses its detail view when changing rows. Give each query its own composer state while requests
   // continue in the query runtime after their view is closed.
@@ -199,16 +202,24 @@ const QueryView: Component<VisualElementProps> = (props: VisualElementProps) => 
   /** The request serial of the search in flight, so only the latest search clears it. */
   const [searchingSerial, setSearchingSerial] = createSignal<number | null>(null);
   const isSearching = () => searchingSerial() != null;
-  const [isStartingChat, setIsStartingChat] = createSignal(false);
-  const [chatText, setChatText] = createSignal("");
-  /** Attachments of the message being written, in the chat composer or in the query input in chat mode. */
-  const [draftAttachments, setDraftAttachments] = createSignal<Array<ChatDraftAttachment>>([]);
-  const [draftSkillSelection, setDraftSkillSelection] = createSignal(EMPTY_SKILL_SELECTION);
-  const [pendingItemAttachments, setPendingItemAttachments] = createSignal(0);
-  const [itemAttachmentError, setItemAttachmentError] = createSignal<string | null>(null);
-  let itemAttachmentQueue = Promise.resolve();
-  let attachmentDraftGeneration = 0;
-  onCleanup(() => { attachmentDraftGeneration++; });
+  const isListPageMainRoot = () =>
+    !!(props.visualElement.flags & VisualElementFlags.ListPageRoot) ||
+    props.visualElement.linkItemMaybe?.id == LIST_PAGE_MAIN_ITEM_LINK_ITEM;
+  const queryItem = () => asQueryItem(props.visualElement.displayItem);
+  const sharedDraft = isListPageMainRoot() ? expandedChatDraft(queryItem().id) : null;
+  const draft = sharedDraft ?? createChatDraft();
+  const {
+    text: chatText, setText: setChatText, attachments: draftAttachments, setAttachments: setDraftAttachments,
+    skills: draftSkillSelection, setSkills: setDraftSkillSelection, pending: pendingItemAttachments,
+    error: itemAttachmentError, setError: setItemAttachmentError,
+  } = draft;
+  let disposed = false;
+  onCleanup(() => {
+    disposed = true;
+    if (!sharedDraft) { draft.reset(); }
+  });
+  const implicitPageId = () => sharedDraft && expandedChatPageId(queryItem().id) != null
+    ? chatPanelImplicitPageId(store) : null;
   const [deepResearch, setDeepResearch] = createSignal(false);
   /** Deep research is chosen in New Query, where it starts a research run rather than a chat. */
   /** A research run shows its stages and status where a chat has its input: it can't be continued. */
@@ -254,14 +265,10 @@ const QueryView: Component<VisualElementProps> = (props: VisualElementProps) => 
   const boundsPx = () => props.visualElement.boundsPx;
   const vePath = () => VeFns.veToPath(props.visualElement);
 
-  const isListPageMainRoot = () =>
-    !!(props.visualElement.flags & VisualElementFlags.ListPageRoot) ||
-    props.visualElement.linkItemMaybe?.id == LIST_PAGE_MAIN_ITEM_LINK_ITEM;
-  const queryItem = () => asQueryItem(props.visualElement.displayItem);
   const liveChatActivity = () => chatStreamingStateForQuery(queryItem().id);
   const chatStreamingRequestId = createMemo(() => liveChatActivity()?.requestId ?? null);
   const chatContextTokens = () => queryChatContextTokenDisplay(store, queryItem(), chatText(), draftAttachments());
-  const hasDraftAttachmentRow = () => draftAttachments().length > 0 || pendingItemAttachments() > 0 || itemAttachmentError() != null;
+  const hasDraftAttachmentRow = () => implicitPageId() != null || draftAttachments().length > 0 || pendingItemAttachments() > 0 || itemAttachmentError() != null;
   const draftAttachmentsRowPx = () => hasDraftAttachmentRow()
     ? QUERY_DRAFT_ATTACHMENTS_ROW_HEIGHT_PX + QUERY_DRAFT_ATTACHMENTS_ROW_GAP_PX
     : 0;
@@ -328,7 +335,8 @@ const QueryView: Component<VisualElementProps> = (props: VisualElementProps) => 
   };
   const canEdit = () => itemCanEdit(queryItem());
   const canResize = () => itemCanResize(queryItem());
-  const queryText = () => getQueryText(store, queryItem());
+  // New Query normally commits text on blur. The expanded panel needs each edit immediately for Back.
+  const queryText = () => sharedDraft && !isSearchMode() ? chatText() : getQueryText(store, queryItem());
   const queryMode = () => getQueryMode(store, queryItem());
   const isSearchMode = () => queryMode() == "search";
   const isChatMode = () => queryMode() == "chat";
@@ -339,7 +347,8 @@ const QueryView: Component<VisualElementProps> = (props: VisualElementProps) => 
   const isChatHistoryEntry = () => isQueryChatHistoryEntry(store, queryItem());
   const queryProfileBlockedReason = () => queryConfigurationChangeBlockedReason(store, queryItem()) ??
     (isChatHistoryEntry() && getQueryRuntime(store, queryItem()).chat.loadState == "unloaded" ? "Wait for this chat to load before changing settings." : null);
-  const queryRequestActive = () => isStartingChat() || isSendingChat() || getQueryRuntime(store, queryItem()).chat.requestId != null ||
+  const queryRequestActive = () => isSendingChat() || (sharedDraft != null && chatPanelStarting()) ||
+    getQueryRuntime(store, queryItem()).chat.requestId != null ||
     getQueryRuntime(store, queryItem()).chat.runningElsewhere;
   const chatSettingsNote = () => queryChatHasContent(store, queryItem())
     ? "Changes apply from your next message." : null;
@@ -485,43 +494,57 @@ const QueryView: Component<VisualElementProps> = (props: VisualElementProps) => 
     }
   };
 
-  const startChat = async (editingElMaybe?: HTMLElement | null) => {
-    if (queryRequestActive() || pendingItemAttachments() > 0) {
-      return;
-    }
+  const sendChatMessage = async (editingElMaybe?: HTMLElement | null) => {
+    const first = !isChatMode();
+    if (queryRequestActive() || pendingItemAttachments() > 0) { return; }
     const unavailable = configurationUnavailableReason();
     if (unavailable != null) { showTransientMessage(unavailable, TransientMessageType.Error); return; }
-
-    const draftText = isEditing() && queryInput != null ? queryInput.value : queryText();
-    const skillDraft = updateDraftSkillSelection(draftSkillSelection(), draftText);
-    const text = commitEditingQuery(editingElMaybe);
+    const item = queryItem();
+    const sentFrom = sharedDraft ? expandedChatPageId(item.id) : null;
+    const value = first ? (isEditing() && queryInput != null ? queryInput.value : queryText()) : chatText();
     const attachments = draftAttachments();
-    if (text.trim() == "" && attachments.length == 0) {
-      requestEditMode(queryText().length, false);
+    if (value.trim() == "" && attachments.length == 0) {
+      if (first) { requestEditMode(queryText().length, false); } else { focusChatTextareaSoon(); }
       return;
     }
 
-    setIsStartingChat(true);
-    activeSearchRequestSerial++;
-    setSearchingSerial(null);
-    setDraftAttachments([]);
-    setDraftSkillSelection(EMPTY_SKILL_SELECTION);
-    setItemAttachmentError(null);
-    const useDeepResearch = deepResearch();
-    let recorded = false;
+    const useDeepResearch = first && deepResearch();
+    const page = implicitPageId() != null ? await readImplicitPage(store) : null;
+    // The user can edit or leave while the page is being read. Never send a different draft on their behalf.
+    if (page === false || disposed || queryRequestActive() || pendingItemAttachments() > 0 ||
+        attachments != draftAttachments() || (sharedDraft && value != chatText()) ||
+        (first && (isChatMode() || selectedInputMode() != "chat" || useDeepResearch != deepResearch()))) { return; }
+    const outgoing = page == null ? attachments : [page, ...attachments];
+    const skillDraft = updateDraftSkillSelection(draftSkillSelection(), value);
+    const skills = selectedDraftSkills(skillDraft);
+    const text = first ? commitEditingQuery(editingElMaybe) : value;
+    if (first) {
+      activeSearchRequestSerial++;
+      setSearchingSerial(null);
+      if (sharedDraft && !useDeepResearch) { startExpandedChat(item.id); }
+    }
+    setIsSendingChat(true);
+    draft.reset();
+    resizeChatTextareaSoon();
+    const accountId = store.user.getUserMaybe()?.userId;
     try {
-      recorded = await startQueryChat(store, queryItem(), text, vePath(), useDeepResearch, attachments, selectedDraftSkills(skillDraft));
-      if (!recorded && chatText() == "") {
+      const recorded = first
+        ? await startQueryChat(store, item, text, vePath(), useDeepResearch, outgoing, skills, sentFrom)
+        : await submitQueryChatMessage(store, item, text, false, outgoing, skills, sentFrom);
+      if (accountId != store.user.getUserMaybe()?.userId) { return; }
+      if (recorded) {
+        if (sharedDraft && !disposed) { clearExpandedChatPage(item.id); }
+        setDeepResearch(false);
+        return;
+      }
+      if (chatText() == "") {
         setDraftSkillSelection(skillDraft);
-        setChatText(draftText);
+        setChatText(value);
         resizeChatTextareaSoon();
       }
-      if (!recorded && draftAttachments().length == 0) {
-        setDraftAttachments(attachments);
-      }
+      if (draftAttachments().length == 0) { setDraftAttachments(attachments); }
     } finally {
-      if (recorded) { setDeepResearch(false); }
-      setIsStartingChat(false);
+      setIsSendingChat(false);
     }
   };
 
@@ -642,7 +665,7 @@ const QueryView: Component<VisualElementProps> = (props: VisualElementProps) => 
 
   const submitQueryInput = (editingElMaybe?: HTMLElement | null) => {
     if (selectedInputMode() == "chat") {
-      void startChat(editingElMaybe);
+      void sendChatMessage(editingElMaybe);
       return;
     }
     void runSearch(editingElMaybe, false);
@@ -674,13 +697,7 @@ const QueryView: Component<VisualElementProps> = (props: VisualElementProps) => 
     setIsLoadingMore(false);
     setSearchingSerial(null);
     setMoreButtonHost(null);
-    setChatText("");
-    setDraftAttachments([]);
-    setDraftSkillSelection(EMPTY_SKILL_SELECTION);
-    attachmentDraftGeneration++;
-    itemAttachmentQueue = Promise.resolve();
-    setPendingItemAttachments(0);
-    setItemAttachmentError(null);
+    if (!sharedDraft) { draft.reset(); }
     setDeepResearch(false);
     setChatTextareaHeightPx(QUERY_WORKSPACE_CONTROLS_HEIGHT_PX);
     store.overlay.autoFocusSearchInput.set(false);
@@ -694,7 +711,7 @@ const QueryView: Component<VisualElementProps> = (props: VisualElementProps) => 
   };
 
   const discardCurrentSearch = () => {
-    if (isStartingChat()) {
+    if (isSendingChat()) {
       return;
     }
     exitEditMode();
@@ -774,44 +791,13 @@ const QueryView: Component<VisualElementProps> = (props: VisualElementProps) => 
     window.setTimeout(() => chatTextarea?.focus(), 0);
   };
 
-  const attachmentLimitReached = () => draftAttachments().length + pendingItemAttachments() >= CHAT_ATTACHMENTS_MAX_COUNT;
-  const attachmentLimitMessage = `A message can have at most ${CHAT_ATTACHMENTS_MAX_COUNT} attachments.`;
-  const addDraftAttachment = (attachment: ChatDraftAttachment) => {
-    if (attachmentLimitReached()) {
-      setItemAttachmentError(attachmentLimitMessage);
-      return;
-    }
-    setDraftAttachments(current => [...current, attachment]);
-  };
-
   const attachPastedContent = (ev: ClipboardEvent) => {
     const text = ev.clipboardData?.getData("text/plain") ?? "";
     const itemId = pastedItemId(text);
     const userId = store.user.getUserMaybe()?.userId;
     if (itemId != null && userId != null) {
       ev.preventDefault();
-      if (attachmentLimitReached()) {
-        setItemAttachmentError(attachmentLimitMessage);
-        return;
-      }
-      if (pendingItemAttachments() == 0) { setItemAttachmentError(null); }
-      const generation = attachmentDraftGeneration;
-      const queryId = queryItem().id;
-      const isCurrent = () => generation == attachmentDraftGeneration && queryId == queryItem().id &&
-        userId == store.user.getUserMaybe()?.userId;
-      setPendingItemAttachments(count => count + 1);
-      // Preserve paste order, and keep Enter from submitting a prompt while its attachment is still loading.
-      itemAttachmentQueue = itemAttachmentQueue.then(async () => {
-        const attachment = isCurrent() ? await pastedItemAttachment(itemId, userId) : null;
-        if (generation != attachmentDraftGeneration) { return; }
-        setPendingItemAttachments(count => count - 1);
-        if (attachment == null || !isCurrent()) { return; }
-        if (typeof attachment == "string") {
-          setItemAttachmentError(attachment);
-        } else {
-          addDraftAttachment(attachment);
-        }
-      });
+      draft.attachItems(store, [itemId]);
       return;
     }
     if (!pastedTextIsAttachment(text)) {
@@ -823,7 +809,8 @@ const QueryView: Component<VisualElementProps> = (props: VisualElementProps) => 
       showTransientMessage(attachment, TransientMessageType.Error);
       return;
     }
-    addDraftAttachment(attachment);
+    if (draft.atLimit()) { setItemAttachmentError(ATTACHMENT_LIMIT_MESSAGE); return; }
+    setDraftAttachments(current => [...current, attachment]);
   };
 
   const removeDraftAttachment = (attachment: ChatDraftAttachment) => {
@@ -847,7 +834,9 @@ const QueryView: Component<VisualElementProps> = (props: VisualElementProps) => 
       return;
     }
     const current = queryText();
-    setQueryText(store, queryItem(), current == "" ? text : current + "\n" + text);
+    const next = current == "" ? text : current + "\n" + text;
+    if (sharedDraft) { setChatText(next); }
+    setQueryText(store, queryItem(), next);
   };
 
   /** Puts an attachment's text into the message at the caret, in place of the attachment. */
@@ -872,6 +861,7 @@ const QueryView: Component<VisualElementProps> = (props: VisualElementProps) => 
   const updateQueryComposerInput = (input: HTMLTextAreaElement) => {
     batch(() => {
       syncSkillDraft(input);
+      if (sharedDraft) { setChatText(input.value); }
       setQueryInputText(input.value);
       setQueryCaret(caretIn(input));
     });
@@ -917,39 +907,6 @@ const QueryView: Component<VisualElementProps> = (props: VisualElementProps) => 
     if (queryInput == null || slash == null) { return; }
     const input = queryInput;
     batch(() => { if (insertSkillMention(skill, input, slash)) { updateQueryComposerInput(input); } });
-  };
-
-  const sendChatMessage = async () => {
-    const value = chatText();
-    const attachments = draftAttachments();
-    if (queryRequestActive() || pendingItemAttachments() > 0 || (value.trim() == "" && attachments.length == 0)) {
-      focusChatTextareaSoon();
-      return;
-    }
-    const unavailable = configurationUnavailableReason();
-    if (unavailable != null) { showTransientMessage(unavailable, TransientMessageType.Error); return; }
-    const skillDraft = updateDraftSkillSelection(draftSkillSelection(), value);
-    setChatText("");
-    setDraftAttachments([]);
-    setDraftSkillSelection(EMPTY_SKILL_SELECTION);
-    setItemAttachmentError(null);
-    resizeChatTextareaSoon();
-    setIsSendingChat(true);
-    let recorded = false;
-    try {
-      recorded = await submitQueryChatMessage(store, queryItem(), value, false, attachments, selectedDraftSkills(skillDraft));
-      if (!recorded && chatText() == "") {
-        setDraftSkillSelection(skillDraft);
-        setChatText(value);
-        resizeChatTextareaSoon();
-      }
-      if (!recorded && draftAttachments().length == 0) {
-        setDraftAttachments(attachments);
-      }
-    } finally {
-      if (recorded) { setDeepResearch(false); }
-      setIsSendingChat(false);
-    }
   };
 
   const selectQueryTextElement = (el: HTMLElement) => {
@@ -1207,14 +1164,19 @@ const QueryView: Component<VisualElementProps> = (props: VisualElementProps) => 
     if (forceNonEditing()) {
       setForceNonEditing(false);
     }
-    requestEditMode(queryText().length, true);
+    requestEditMode(queryText().length, !sharedDraft);
   });
 
   createEffect(() => {
-    if (!isListPageMainRoot() || !isChatMode() || !store.overlay.autoFocusChatInput.get()) {
+    if (!isListPageMainRoot() || !store.overlay.autoFocusChatInput.get()) { return; }
+    if (!isChatMode()) {
+      store.overlay.autoFocusChatInput.set(false);
+      setSelectedInputModeOption("chat");
+      requestEditMode(queryInput?.value.length ?? queryText().length);
       return;
     }
     const raf = requestAnimationFrame(() => {
+      resizeChatTextarea();
       chatTextarea?.focus();
       store.overlay.autoFocusChatInput.set(false);
     });
@@ -1222,7 +1184,7 @@ const QueryView: Component<VisualElementProps> = (props: VisualElementProps) => 
   });
 
   createEffect(() => {
-    const requestActive = isStartingChat() || isSendingChat();
+    const requestActive = isSendingChat();
     if (!isListPageMainRoot() || !isChatMode()) {
       chatRequestWasActive = requestActive;
       return;
@@ -1293,6 +1255,7 @@ const QueryView: Component<VisualElementProps> = (props: VisualElementProps) => 
         onMouseDown={stopMouse}
         onMouseUp={stopMouse}
         onClick={(ev) => ev.stopPropagation()}>
+        <Show when={implicitPageId()}>{id => <ChatPageAttachment pageId={id()} />}</Show>
         <Show when={pendingItemAttachments() > 0}>
           <span role="status" class="shrink-0 text-xs text-neutral-600">Reading item…</span>
         </Show>
@@ -1547,7 +1510,7 @@ const QueryView: Component<VisualElementProps> = (props: VisualElementProps) => 
                 rows={1}
                 spellcheck={false}
                 placeholder="Ask or type / for skills"
-                disabled={chatRequestActive()}
+                disabled={!sharedDraft && chatRequestActive()}
                 onFocus={(ev) => {
                   ev.currentTarget.spellcheck = true;
                   setChatCaret(caretIn(ev.currentTarget));

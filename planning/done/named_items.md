@@ -1,6 +1,6 @@
 # Named attachments and records
 
-See [deferred work](../todo/named_items.md) for bulk field renaming, records and templates.
+See [Records and templates](../todo/records_and_templates.md) for the deferred contacts trial and bulk field rename.
 
 ## Simplify tables
 

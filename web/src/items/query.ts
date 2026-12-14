@@ -209,6 +209,7 @@ export async function startQueryChat(
   deepResearch: boolean = false,
   attachments: Array<ChatDraftAttachment> = [],
   skillMentions: Array<ChatSkillMention> = [],
+  sentFromPageId: Uid | null = null,
 ): Promise<boolean> {
   clearQueryChat(store, queryItem);
   ensureTemporaryQueryChatPage(store, queryItem);
@@ -217,7 +218,7 @@ export async function startQueryChat(
   store.history.setFocus(queryItemPath);
   store.overlay.autoFocusChatInput.set(true);
   arrangeNow(store, "query-start-chat");
-  return await submitQueryChatMessage(store, queryItem, initialText, deepResearch, attachments, skillMentions);
+  return await submitQueryChatMessage(store, queryItem, initialText, deepResearch, attachments, skillMentions, sentFromPageId);
 }
 
 /**
