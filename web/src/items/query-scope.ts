@@ -200,7 +200,7 @@ export function queryScopeEmptyText(scope: ScopeRef): string | null {
   if (scope.kind != "collection") { return null; }
   const collection = queryScopeCollection(scope);
   return collection != null && collection.memberCount == 0
-    ? `${queryCollectionTitle(collection)} has no members, so nothing can be found. Link items into its page to add them.`
+    ? `${queryCollectionTitle(collection)} has no active members. Link items into its page to include them. Items in the trash don't count.`
     : null;
 }
 

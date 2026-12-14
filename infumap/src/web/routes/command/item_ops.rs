@@ -1671,7 +1671,7 @@ pub(super) async fn handle_empty_trash<'a>(
   let mut object_count = 0;
   let mut touched_container_ids = HashSet::new();
   let mut deleted_item_ids = vec![];
-  delete_recursive(
+  let deletion = delete_recursive(
     &mut db,
     object_store,
     image_cache,
@@ -1684,7 +1684,14 @@ pub(super) async fn handle_empty_trash<'a>(
     &mut touched_container_ids,
     &mut deleted_item_ids,
   )
-  .await?;
+  .await;
+  // A failure partway through the trash still leaves earlier items permanently deleted.
+  let removed_links =
+    collections::remove_deleted_members(&mut db, &session.user_id, &deleted_item_ids, &mut touched_container_ids)
+      .await?;
+  deletion?;
+  count += removed_links.len() as u64;
+  deleted_item_ids.extend(removed_links);
   let sync_ack = build_sync_ack(&db, &session.user_id, &touched_container_ids);
   drop(db);
 

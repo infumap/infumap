@@ -36,6 +36,9 @@ const REFRESH_DELAY_MS = 400;
 
 /** Null means checked and not covered. Absent means not checked yet. */
 const [marks, setMarks] = createSignal<ReadonlyMap<Uid, ItemCoverage | null>>(new Map());
+// Moving a member or any of its ancestors into or out of the trash changes the count without editing a link.
+const [collectionMemberCount, setCollectionMemberCount] = createSignal<number | null>(null);
+export { collectionMemberCount };
 /**
  * Marks for changes not saved yet, shown in place of the checked ones. A click toggles from the mark it shows, so the
  * mark must change at the click: a second click before the server answered would otherwise repeat the first change.
@@ -70,7 +73,9 @@ export function showUnsavedCollectionMarks(itemIds: Array<Uid>, mark: ItemCovera
  * checked again, as a change also covers or uncovers what is under the items. Failed (`saved` null), the items show
  * their checked marks again.
  */
-export function settleCollectionMarks(seq: number, saved: ReadonlyMap<Uid, ItemCoverage | null> | null): void {
+export function settleCollectionMarks(
+  seq: number, saved: { marks: ReadonlyMap<Uid, ItemCoverage | null>, memberCount: number } | null,
+): void {
   const next = new Map(pending());
   for (const [itemId, entry] of pending()) {
     if (entry.seq == seq) { next.delete(itemId); }
@@ -78,8 +83,9 @@ export function settleCollectionMarks(seq: number, saved: ReadonlyMap<Uid, ItemC
   if (saved != null) {
     // An answer to a check sent before this save could arrive after it, and show the item as it was.
     generation++;
+    setCollectionMemberCount(saved.memberCount);
     const nextMarks = new Map(marks());
-    for (const [itemId, mark] of saved) { nextMarks.set(itemId, mark); }
+    for (const [itemId, mark] of saved.marks) { nextMarks.set(itemId, mark); }
     setMarks(nextMarks);
   }
   setPending(next);
@@ -107,6 +113,7 @@ export function resetCollectionMarks(id: Uid | null): void {
   collectionId = id;
   generation++;
   refreshAll = false;
+  setCollectionMemberCount(null);
   setMarks(new Map());
   setPending(new Map());
   if (id != null && retained.size > 0) { scheduleFetch(FETCH_DELAY_MS); }
@@ -137,8 +144,11 @@ async function fetchMarks(): Promise<void> {
   const requestGeneration = generation;
   const known = marks();
   const wanted = [...retained.keys()].filter(itemId => refreshAll || !known.has(itemId));
+  // A full refresh still needs the count if the last visible item just moved to the trash.
+  if (wanted.length == 0 && !refreshAll) { return; }
   refreshAll = false;
-  for (let start = 0; start < wanted.length; start += MAX_IDS_PER_REQUEST) {
+  let start = 0;
+  do {
     const chunk = wanted.slice(start, start + MAX_IDS_PER_REQUEST);
     let response;
     try {
@@ -150,8 +160,10 @@ async function fetchMarks(): Promise<void> {
       return;
     }
     if (requestGeneration != generation) { return; }
+    setCollectionMemberCount(response.memberCount);
     const next = new Map(marks());
     for (const itemId of chunk) { next.set(itemId, response.items[itemId] ?? null); }
     setMarks(next);
-  }
+    start += MAX_IDS_PER_REQUEST;
+  } while (start < wanted.length);
 }

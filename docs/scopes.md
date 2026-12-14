@@ -31,15 +31,22 @@ Research
             └── Why these      a note, not a member
 ```
 
-A collection can live anywhere, and its members can be anywhere. Moving or renaming it, or moving its
-members, does not change what it covers.
+A collection and its members can live anywhere. You can move or rename them without changing
+membership, with one exception for the trash.
+
+If you move a member or a page containing it to the trash, its link still looks the same on the
+collection page. The item drops out of the member count and the collection's scope. Restoring the
+item brings it back into scope automatically.
+
+Emptying the trash removes direct links in your collections to the items permanently deleted,
+including items inside deleted pages. A link with attachments stays so you can keep its attachments.
+Links elsewhere stay in place too.
 
 The rules:
 
 - "Everything inside" means children and attachments, at any depth. Links inside a member are not
   followed: the item a link points to is only covered if it is covered itself.
-- A link must point at an item, not at another link. A link to a deleted item covers nothing until you
-  remove it.
+- A link must point at an item, not at another link. A broken link covers nothing.
 - A member that is itself a collection page covers that page and what is in it, not that collection's
   members.
 - Changes take effect on the next search or chat message. There is nothing to save.

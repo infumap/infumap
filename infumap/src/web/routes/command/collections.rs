@@ -14,12 +14,12 @@
 // You should have received a copy of the GNU Affero General Public License
 // along with this program.  If not, see <https://www.gnu.org/licenses/>.
 
-//! Adding items to a collection and removing them, from collection mode.
+//! Adding and removing members in collection mode and cleaning up memberships when emptying the trash.
 //!
 //! Membership is a collection page's direct link children, so these create and delete links. They run on the server,
 //! rather than as client item edits, so the collection page need not be loaded on the client and de-duplication by
-//! target is atomic. Responses carry no sync ack: the client has not seen the links made here, and a sync ack would
-//! tell it it had. Its next container sync fetches them, if it shows the collection page.
+//! target is atomic. Collection mode responses omit the sync ack because the client has not seen the link edits.
+//! Its next container sync fetches them if it shows the collection page.
 
 use super::scope::{ancestor_chain, collection_member_targets, collection_page, resolve_content};
 use super::*;
@@ -244,10 +244,7 @@ async fn remove_members(
       .collect::<Vec<_>>();
     if !link_ids.is_empty() {
       for link_id in link_ids {
-        db.item.remove(&link_id).await?;
-        let mut delta = ContainerSyncDelta::default();
-        delta.add_child_delete(&link_id);
-        record_container_delta(db, user_id, &collection.id, delta, &mut touched_container_ids);
+        remove_member_link(db, user_id, &collection.id, &link_id, &mut touched_container_ids).await?;
         removed_link_ids.push(link_id);
       }
       response.removed.push(item_id.clone());
@@ -270,6 +267,52 @@ async fn remove_members(
   }
   response.member_count = collection_member_targets(db, user_id, &collection)?.len();
   Ok((response, removed_link_ids))
+}
+
+async fn remove_member_link(
+  db: &mut MutexGuard<'_, Db>,
+  user_id: &Uid,
+  collection_id: &Uid,
+  link_id: &Uid,
+  touched_container_ids: &mut HashSet<Uid>,
+) -> InfuResult<()> {
+  db.item.remove(link_id).await?;
+  let mut delta = ContainerSyncDelta::default();
+  delta.add_child_delete(link_id);
+  record_container_delta(db, user_id, collection_id, delta, touched_container_ids);
+  Ok(())
+}
+
+/// Backlinks stay indexed after their target is deleted. Only clean up links to items actually removed
+/// by this operation. A link with attachments holds content of its own, even when its target is gone.
+pub(super) async fn remove_deleted_members(
+  db: &mut MutexGuard<'_, Db>,
+  user_id: &Uid,
+  deleted_ids: &[Uid],
+  touched_container_ids: &mut HashSet<Uid>,
+) -> InfuResult<Vec<Uid>> {
+  let mut removed = Vec::new();
+  for target_id in deleted_ids {
+    for link_id in db.item.get_linked_from_ids(target_id) {
+      let link = db.item.get(&link_id)?;
+      if &link.owner_id != user_id
+        || link.item_type != ItemType::Link
+        || link.relationship_to_parent != RelationshipToParent::Child
+        || link.link_to.as_ref() != Some(target_id)
+        || !db.item.get_attachment_ids(&link_id)?.is_empty()
+      {
+        continue;
+      }
+      let Some(collection_id) = link.parent_id.clone() else { continue };
+      if collection_page(db, user_id, &collection_id).is_err() {
+        continue;
+      }
+      remove_member_link(db, user_id, &collection_id, &link_id, touched_container_ids).await?;
+      enqueue_item_search_index_removal(user_id, &link_id);
+      removed.push(link_id);
+    }
+  }
+  Ok(removed)
 }
 
 #[cfg(test)]

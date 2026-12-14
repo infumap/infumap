@@ -160,7 +160,7 @@ export interface CollectionSummary {
   title: string,
   /** Titles of the pages above it, outermost first, without the home page. */
   path: Array<string>,
-  /** Distinct items its links resolve to. */
+  /** Distinct readable targets outside the trash. */
   memberCount: number,
   /**
    * How many levels below its root page its nearest common ancestor with the current page is. Null when that is
@@ -192,6 +192,7 @@ export interface CollectionRemoveResponse {
 export interface CollectionCoverageResponse {
   /** False when the collection is missing, trashed or no longer flagged. */
   available: boolean,
+  memberCount: number,
   /** By requested id. Items not covered are left out. */
   items: { [itemId: string]: ItemCoverage },
 }

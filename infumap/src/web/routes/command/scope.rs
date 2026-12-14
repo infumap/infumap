@@ -385,9 +385,8 @@ pub(super) fn collection_page<'a>(db: &'a Db, user_id: &Uid, id: &Uid) -> Result
   }
 }
 
-/// The targets of a collection's direct link children, each once, in page order. Other children are annotations
-/// and cover nothing. A link with no readable target, or that targets another link, is left out without a problem:
-/// it already renders as broken in the collection page, where it is removed like any other member.
+/// The active targets of a collection's direct link children, each once, in page order. Ignore broken links
+/// and keep links to trashed items in place so restoring an item or its parent restores membership too.
 ///
 /// A member that is itself a collection page covers that page's subtree, as any page member does. Its members are
 /// links, and coverage never follows link targets, so membership does not compose.
@@ -399,6 +398,7 @@ pub(super) fn collection_member_targets(db: &Db, user_id: &Uid, collection: &Ite
     }
     if let Some(target) = resolve_content(db, child, user_id)
       && !targets.contains(&target.id)
+      && !is_in_trash(db, target)
     {
       targets.push(target.id.clone());
     }
@@ -463,7 +463,7 @@ struct CollectionSummary {
   title: String,
   /// Titles of the pages above the collection, outermost first, without the home page.
   path: Vec<String>,
-  /// Distinct targets of its links that resolve, the same members that `collection_member_targets` gives.
+  /// Distinct readable targets outside the trash.
   member_count: usize,
   /// How many levels below its root page the collection's nearest common ancestor with the current page is: the
   /// deeper, the nearer the collection is to where the user is. None when the only common ancestor is a root page,
@@ -579,6 +579,7 @@ enum ItemCoverage {
 struct CollectionCoverageResponse {
   /// False when the collection is missing, trashed or no longer flagged. Nothing is covered then.
   available: bool,
+  member_count: usize,
   /// By requested id. Items that are not covered, missing or unreadable are left out.
   items: HashMap<Uid, ItemCoverage>,
 }
@@ -608,7 +609,7 @@ fn collection_coverage(
   item_ids: &[Uid],
 ) -> InfuResult<CollectionCoverageResponse> {
   let Ok(collection) = collection_page(db, user_id, collection_id) else {
-    return Ok(CollectionCoverageResponse { available: false, items: HashMap::new() });
+    return Ok(CollectionCoverageResponse { available: false, member_count: 0, items: HashMap::new() });
   };
   let members = collection_member_targets(db, user_id, collection)?.into_iter().collect::<HashSet<_>>();
   let mut items = HashMap::new();
@@ -624,7 +625,7 @@ fn collection_coverage(
       items.insert(item_id.clone(), ItemCoverage::Inherited { via_id: via.id.clone(), via_title: via.title.clone() });
     }
   }
-  Ok(CollectionCoverageResponse { available: true, items })
+  Ok(CollectionCoverageResponse { available: true, member_count: members.len(), items })
 }
 
 /// A database in a temporary directory, holding one user with the standard pages.

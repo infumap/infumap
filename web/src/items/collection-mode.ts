@@ -22,7 +22,9 @@ import { itemState } from "../store/ItemState";
 import type { StoreContextModel } from "../store/StoreProvider";
 import { TransientMessageType } from "../store/StoreProvider_Overlay";
 import type { Uid } from "../util/uid";
-import { collectionMark, resetCollectionMarks, settleCollectionMarks, showUnsavedCollectionMarks } from "./collection-marks";
+import {
+  collectionMark, collectionMemberCount, resetCollectionMarks, settleCollectionMarks, showUnsavedCollectionMarks,
+} from "./collection-marks";
 import { queryCollections, refreshQueryCollections } from "./query-scope";
 
 /**
@@ -43,14 +45,14 @@ export function collectionModeActive(): boolean {
 }
 
 /**
- * The collection being curated, its title and path as most recently listed. The member count is the mode's own, which
- * each Add and Remove updates from the server's answer; the list is only fetched again when a picker opens.
+ * The collection being curated, with the latest listed title and path. Coverage checks and membership edits
+ * refresh the count between picker openings.
  */
 export function collectionModeSummary(): CollectionSummary | null {
   const entry = collectionModeEntry();
   if (entry == null) { return null; }
   const listed = queryCollections()?.find(collection => collection.id == entry.id) ?? entry;
-  return { ...listed, memberCount: entry.memberCount };
+  return { ...listed, memberCount: collectionMemberCount() ?? entry.memberCount };
 }
 
 /** False once a fetched collection list no longer has it: deleted, trashed or made an ordinary page meanwhile. */
@@ -160,10 +162,9 @@ export function changeCollectionMembers(store: StoreContextModel, change: Member
       () => showUnsavedCollectionMarks(ids, { kind: "direct" }),
       () => server.collectionAdd(collectionId, ids),
       (response: CollectionAddResponse, seq) => {
-        setMemberCount(collectionId, response.memberCount);
         const saved = new Map<Uid, ItemCoverage | null>();
         for (const id of [...response.added, ...response.alreadyMembers]) { saved.set(id, { kind: "direct" }); }
-        settleCollectionMarks(seq, saved);
+        settleCollectionMarks(seq, { marks: saved, memberCount: response.memberCount });
         if (response.skipped.length == 1) {
           say(store, `${quoted(response.skipped[0].title)} was not added: ${response.skipped[0].reason}`);
         } else if (response.skipped.length > 1) {
@@ -176,14 +177,13 @@ export function changeCollectionMembers(store: StoreContextModel, change: Member
       () => showUnsavedCollectionMarks(ids, null),
       () => server.collectionRemove(collectionId, ids),
       (response: CollectionRemoveResponse, seq) => {
-        setMemberCount(collectionId, response.memberCount);
         // A removed item can still be included through a member above it. The check after this finds that.
         const saved = new Map<Uid, ItemCoverage | null>();
         for (const id of [...response.removed, ...response.notMembers]) { saved.set(id, null); }
         for (const item of response.inherited) {
           saved.set(item.itemId, { kind: "inherited", viaId: item.viaId, viaTitle: item.viaTitle });
         }
-        settleCollectionMarks(seq, saved);
+        settleCollectionMarks(seq, { marks: saved, memberCount: response.memberCount });
         // Only after removing a direct member: one that never was is shown as included, and says so by its mark.
         if (response.inherited.length > 0 && response.removed.length > 0) {
           const count = response.inherited.length;
@@ -219,9 +219,4 @@ async function save<T>(
     void refreshQueryCollections(store);
     say(store, `${failureText}. Try again.`, TransientMessageType.Error);
   }
-}
-
-function setMemberCount(collectionId: Uid, memberCount: number): void {
-  const entry = collectionModeEntry();
-  if (entry != null && entry.id == collectionId) { setCollectionModeEntry({ ...entry, memberCount }); }
 }
