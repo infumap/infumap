@@ -116,7 +116,7 @@ export function Toolbar_Collections() {
     const state = collectionModeCollectionListed() ? members
       : "No longer a collection: it was deleted, moved to the trash or made an ordinary page";
     return `Curating ${queryCollectionTitle(collection)}${path}. ${state}.\n` +
-      `${IS_MAC ? "\u2318" : "Ctrl+"}click an item to add or remove it, or drag across items to add them all.\n` +
+      `${IS_MAC ? "\u2318" : "Ctrl+"}click an item to add or remove it.\n` +
       `Click to stop curating (Esc).`;
   };
 

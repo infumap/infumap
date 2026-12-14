@@ -68,28 +68,25 @@ In collection mode, items show how the collection covers them:
 - A **light green** item is covered through a member above it. Expanded containers have a green border
   so you can see which items inside them are covered.
 
-In collection mode, the gestures that select items change membership instead. Plain clicks still open and edit items.
+Plain clicks still open and edit items. **Shift-click** and dragging a rectangle select items as usual without
+changing collection membership.
 
-- **Cmd-click** (Ctrl-click on Windows and Linux) an item to make it a member, or to stop it being one. A link adds
-  the item it points to. Clicking an item covered through a member above it makes it a member itself, so it stays
-  covered if that member is removed. In a composite, Cmd-click adds or removes the part you click. Attachments,
-  such as the cells in a table's second and later columns, can be added or removed this way too.
-- **Shift-click** in a list, table or composite does what your last Cmd-click did, adding or removing, to every item
-  from that one to the one you click. On a free-form or calendar page it adds or removes the one item.
-- **Drag a rectangle** over items to add them all. If they are all members already, it removes them all instead, so
-  dragging over the same items again undoes it. A rectangle over a composite adds or removes the whole composite.
+**Cmd-click** (Ctrl-click on Windows and Linux) to add or remove just the item you click, even if several items
+are selected. A link adds the item it points to. Cmd-clicking an item covered through a member above it makes it
+a member itself, so it stays covered if that member is removed. In a composite, Cmd-click adds or removes the part
+you click. Attachments, such as the cells in a table's second and later columns, can be added or removed this way too.
 
 To add the page you are on, go up to the page that holds it and Cmd-click it there.
 
 Removing an item covered through a member above it leaves it covered, and a message says which member covers it. To
 leave out part of a member, remove the member and add the parts you want.
 
-Each change is saved straight away, and the colour changes as you click. To reverse a change, click or drag over
-the same items again. If an item can't be added, or a change can't be saved, a message under the toolbar says so, and
-the colour goes back; click again to retry. Click the collections button, or press Escape when nothing is selected
+Each change is saved straight away, and the colour changes as you click. To reverse a change to an item, Cmd-click
+it again (Ctrl-click on Windows and Linux). If a change fails, a message appears under the toolbar and the colour
+goes back. Repeat the modifier click to retry. Click the collections button, or press Escape when nothing is selected
 and no popup is open, to leave collection mode. Right-click goes back as usual and leaves you in collection mode.
 Reloading the page leaves it too. If the collection is deleted while you curate it, the button's border turns
-amber. To select items for something else, such as moving them, leave collection mode first.
+amber.
 
 ## Choosing a scope
 

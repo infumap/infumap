@@ -37,7 +37,7 @@ import { answerVeMaybe, offerDetachToEditAt } from "./answer_detach";
 import { mouseMove_handleNoButtonDown } from "./mouse_move";
 import { DoubleClickState, CursorEventState, MouseAction, MouseActionState, UserSettingsMoveState, ClickState } from "./state";
 import { canDragFieldHeading, dragFieldHeading } from "./column_drag";
-import { selectionClickFromModifiers } from "./click_selection";
+import { isCollectionClick, selectionClickFromModifiers } from "./click_selection";
 import { ArrangeAlgorithm, PageFns, asPageItem, isPage, pageUsesEmbeddedInteractiveMode } from "../items/page-item";
 import { GRID_SIZE, NATURAL_BLOCK_SIZE_PX, PAGE_DOCUMENT_LEFT_MARGIN_BL, PAGE_DOCUMENT_RIGHT_MARGIN_BL } from "../constants";
 import { toolbarPopupBoxBoundsPx } from "../components/toolbar/Toolbar_Popup";
@@ -875,14 +875,14 @@ export function mouseLeftDownHandler(store: StoreContextModel, defaultResult: Mo
   // In a read-only document, a press that doesn't start a text selection (beside the column, below the last row, on a
   // divider or table) clears the selection, as a click on empty space does in a browser. The press is prevented, so the
   // browser won't do it.
-  if (selectionClickFromModifiers() == null && isReadOnlyDocumentPageOrInsideOne(hitVe)) {
+  const selectionClick = selectionClickFromModifiers();
+  if (selectionClick == null && isReadOnlyDocumentPageOrInsideOne(hitVe)) {
     window.getSelection()?.removeAllRanges();
   }
 
   // If clicking a child inside a composite and that composite is in the current selection,
   // treat this as hitting the composite to preserve selection during drag (tables unchanged).
-  // Except for a selection click when the composite alone is selected: that drills in to the member (see
-  // selectableVeMaybe in click_selection.ts).
+  // Collection clicks always target the member. Selection clicks drill in only when the composite alone is selected.
   if ((hitVe.flags & VisualElementFlags.InsideCompositeOrDoc) && !isTable(hitVe.displayItem)) {
     const parentVe = VesCache.current.readNode(hitVe.parentPath!)!;
     if (isComposite(parentVe.displayItem)) {
@@ -890,7 +890,7 @@ export function mouseLeftDownHandler(store: StoreContextModel, defaultResult: Mo
       if (sel && sel.length > 0) {
         const parentVeid = VeFns.veidFromItems(parentVe.displayItem, parentVe.actualLinkItemMaybe);
         const parentSelected = sel.some(v => v.itemId === parentVeid.itemId && v.linkIdMaybe === parentVeid.linkIdMaybe);
-        const drillsIn = sel.length == 1 && selectionClickFromModifiers() != null;
+        const drillsIn = isCollectionClick(selectionClick) || (sel.length == 1 && selectionClick != null);
         if (parentSelected && !drillsIn) { hitVe = parentVe; }
       }
     }
@@ -1001,7 +1001,6 @@ export function mouseLeftDownHandler(store: StoreContextModel, defaultResult: Mo
     clearTimeout(longHoldTimeoutId);
   }
 
-  const selectionClick = selectionClickFromModifiers();
   const pressClientPx = CursorEventState.getLatestClientPx();
   longHoldTimeoutId = setTimeout(() => {
     if (MouseActionState.empty()) { return; }

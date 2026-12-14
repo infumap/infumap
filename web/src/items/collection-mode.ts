@@ -82,15 +82,8 @@ export function clearCollectionMode(): void {
 
 // ---- Adding and removing ----
 //
-// In the mode, the selection gestures change membership instead of selecting (see applyCollectionClick and the
-// marquee's mouse up): having to select, then press Add or Remove, made curating twice the work. Each change saves at
-// once. Marks change at the click and go back if the save fails. There is no Undo: a click is undone by clicking
-// again, and a sweep by sweeping again.
-
-export type MembershipChange = "add" | "remove";
-
-/** The server limit on one add or remove. */
-const MAX_IDS_PER_CHANGE = 1000;
+// Only Cmd/Ctrl-click edits membership. A drag or Shift-click could otherwise change many items by accident,
+// and each edit saves immediately.
 
 /**
  * Says something the marks can't, in the toolbar's passing message: what was skipped and why, an item still included
@@ -106,90 +99,49 @@ function say(store: StoreContextModel, text: string, type: TransientMessageType 
   }, type == TransientMessageType.Error ? 6000 : 4000);
 }
 
-function itemsLabel(count: number): string {
-  return `${count} item${count == 1 ? "" : "s"}`;
-}
-
 function quoted(title: string | null): string {
   return title == null || title.trim() == "" ? "An item" : `\u201c${title.trim()}\u201d`;
 }
 
-/** What a notice calls the items a change was made to: one by its title, more by their number. */
-function itemsDescription(itemIds: Array<Uid>): string {
-  if (itemIds.length != 1) { return itemsLabel(itemIds.length); }
+function itemDescription(itemId: Uid): string {
   // A composite or other untitled item has only a stand-in such as "[composite]", which reads oddly in quotes.
-  const title = (itemState.get(itemIds[0]) as { title?: unknown } | undefined)?.title;
+  const title = (itemState.get(itemId) as { title?: unknown } | undefined)?.title;
   return typeof title == "string" && title.trim() != "" ? quoted(title) : "1 item";
 }
 
-/** Flips the item's own membership: a direct member is removed, anything else becomes one. Returns the change. */
-export function toggleCollectionMember(store: StoreContextModel, itemId: Uid): MembershipChange {
-  const change: MembershipChange = collectionMark(itemId)?.kind == "direct" ? "remove" : "add";
-  changeCollectionMembers(store, change, [itemId]);
-  return change;
-}
-
-/**
- * For a sweep over many items: adds them, unless every one is a direct member already, when it removes them. So a
- * second sweep over the same items undoes the first.
- */
-export function sweepCollectionMembers(store: StoreContextModel, itemIds: Array<Uid>): void {
-  const unique = [...new Set(itemIds)];
-  if (unique.length == 0) { return; }
-  const allMembers = unique.every(id => collectionMark(id)?.kind == "direct");
-  changeCollectionMembers(store, allMembers ? "remove" : "add", unique);
-}
-
-/** Makes each item a direct member, or stops it being one. Items already as the change would leave them are skipped. */
-export function changeCollectionMembers(store: StoreContextModel, change: MembershipChange, itemIds: Array<Uid>): void {
+/** Removes a direct member or makes the clicked item a direct member. */
+export function toggleCollectionMember(store: StoreContextModel, itemId: Uid): void {
   const collectionId = collectionModeCollectionId();
   if (collectionId == null) { return; }
   if (!collectionModeCollectionListed()) {
     say(store, "Nothing was changed: it is no longer a collection.", TransientMessageType.Error);
     return;
   }
-  const ids = [...new Set(itemIds)].filter(id => (collectionMark(id)?.kind == "direct") == (change == "remove"));
-  if (ids.length == 0) {
-    if (itemIds.length > 1) { say(store, change == "add" ? "All of them are members already." : "None of them are members."); }
-    return;
-  }
-  if (ids.length > MAX_IDS_PER_CHANGE) {
-    say(store, `Nothing was changed: at most ${MAX_IDS_PER_CHANGE} items can be changed at once.`, TransientMessageType.Error);
-    return;
-  }
-  if (change == "add") {
-    void save(store, collectionId, `Could not add ${itemsDescription(ids)}`,
+  const ids = [itemId];
+  if (collectionMark(itemId)?.kind != "direct") {
+    void save(store, collectionId, `Could not add ${itemDescription(itemId)}`,
       () => showUnsavedCollectionMarks(ids, { kind: "direct" }),
       () => server.collectionAdd(collectionId, ids),
       (response: CollectionAddResponse, seq) => {
         const saved = new Map<Uid, ItemCoverage | null>();
         for (const id of [...response.added, ...response.alreadyMembers]) { saved.set(id, { kind: "direct" }); }
         settleCollectionMarks(seq, { marks: saved, memberCount: response.memberCount });
-        if (response.skipped.length == 1) {
-          say(store, `${quoted(response.skipped[0].title)} was not added: ${response.skipped[0].reason}`);
-        } else if (response.skipped.length > 1) {
-          say(store, `${response.skipped.length} were not added. ` +
-            response.skipped.map(skip => `${quoted(skip.title)}: ${skip.reason}`).join(" "));
-        }
+        const skipped = response.skipped[0];
+        if (skipped) { say(store, `${quoted(skipped.title)} was not added: ${skipped.reason}`); }
       });
   } else {
-    void save(store, collectionId, `Could not remove ${itemsDescription(ids)}`,
+    void save(store, collectionId, `Could not remove ${itemDescription(itemId)}`,
       () => showUnsavedCollectionMarks(ids, null),
       () => server.collectionRemove(collectionId, ids),
       (response: CollectionRemoveResponse, seq) => {
-        // A removed item can still be included through a member above it. The check after this finds that.
+        const inherited = response.inherited[0];
         const saved = new Map<Uid, ItemCoverage | null>();
-        for (const id of [...response.removed, ...response.notMembers]) { saved.set(id, null); }
-        for (const item of response.inherited) {
-          saved.set(item.itemId, { kind: "inherited", viaId: item.viaId, viaTitle: item.viaTitle });
-        }
+        saved.set(itemId, inherited
+          ? { kind: "inherited", viaId: inherited.viaId, viaTitle: inherited.viaTitle }
+          : null);
         settleCollectionMarks(seq, { marks: saved, memberCount: response.memberCount });
-        // Only after removing a direct member: one that never was is shown as included, and says so by its mark.
-        if (response.inherited.length > 0 && response.removed.length > 0) {
-          const count = response.inherited.length;
-          const vias = [...new Set(response.inherited.map(item => item.viaTitle ?? "an untitled page"))];
-          const subject = count == 1 ? `${itemsDescription(response.inherited.map(item => item.itemId))} is` : `${count} are`;
-          say(store, vias.length == 1 ? `${subject} still included via ${vias[0]}.` : `${subject} still included through other members.`);
+        if (inherited && response.removed.length > 0) {
+          say(store, `${itemDescription(itemId)} is still included via ${inherited.viaTitle ?? "an untitled page"}.`);
         }
       });
   }
