@@ -31,88 +31,19 @@ A (unique) backup encryption key is generated when a new `settings.toml` file is
 
 ### migrate
 
-Migrate an existing user or item log file to the next version. This manual command migrates one version at a
-time and retains its source with a `.vN` suffix. A log several versions behind needs one run per version.
-Web server startup automatically migrates account logs when it supports the entire upgrade.
-Automatic upgrades to v45 are disabled in this build. **Use an offline copy** of the
-account directory for both preview and manual conversion. Keep the original unchanged.
+The server [automatically migrates account logs at startup](configuration.md#startup-maintenance).
+To upgrade a user or item log manually, run `migrate` on an offline copy of the account directory.
+Each run advances the log by one version and saves the original as `<stem>.vN`, where `N` is the
+source version. Repeat the command for each remaining version.
 
-Options:
-- **-p --log-path:** The path to the user or item log file to migrate to the next version.
-- **--preview** reads a v44 item log and prints the old table layout and account-wide conversion plan
-  as JSON to standard output. It leaves the log unchanged and creates no backup or temporary file.
+Use `-p` or `--log-path` to specify the log file.
 
 ```sh
-infumap migrate --preview --log-path /path/to/copy/items.json
 infumap migrate --log-path /path/to/copy/items.json
 ```
 
-For v44 item logs, the second command writes and replays a separate v45 candidate. It checks
-item contents, references, field uniqueness, container versions and cell placements before
-replacing `items.json`. The new log has one entry per surviving item and a new sync epoch.
-The directory also contains two files to keep private.
-
-- `items.v44` holds the entire original log, including its edit history.
-- `items.v45.review.json` holds the plan in the same format as the preview. It includes
-  IDs, field names and work settings. The report can exist before installation finishes.
-
-The next step upgrades v45 to v46. Run the same migration command again or start the matching
-server on the copy. Nested recipes become independent recipes with their previous settings.
-Instances with any local settings become standalone work. Other instances keep their direct
-recipe link. The upgrade preserves answers and run history and advances the sync epoch.
-If a definition needs settings from a missing recipe, conversion stops and identifies the items.
-Restore the missing recipe from a backup before retrying.
-
-If interrupted, check the current log version before retrying. A v44 retry
-requires any existing report and backup to match the newly generated plan and source
-respectively. Preserve differing files separately before retrying. To roll back, stop
-the server, save the converted files separately and copy `items.v44` back to `items.json`.
-Use the server version that wrote the v44 log. Changes made after conversion will be
-absent from the restored log.
-
-The report identifies the account in `ownerId` and summarizes its items, tables, changed
-cells and findings in `totals`. The `gaps.retired` list contains obsolete table placeholders.
-`gaps.referenced` maps retained placeholders to items that mention them in the log or
-available local chats. Check those references before removing any retained placeholders.
-
-The `columns` and `cells` arrays use the same indices, starting with the row item at 0.
-A `gap` identifies an old placeholder. Hidden values appear in both their original cells and
-`leftovers`. Pages with `active: false` retain table settings but contribute no rows.
-The original proposals show what each table suggests independently. The `resolution` object
-shows how those proposals fit together across the account.
-
-- `columns` lists the planned columns by table ID, including retained settings for inactive layouts.
-- `assignments` maps only newly named attachment IDs to field names. Existing fields keep their names.
-  The holder's own table takes priority. Conflicting linked views alone leave the value unnamed.
-- `review` flags headings to check, retained attachment columns, unavailable rows and conflicts.
-- `placements` lists rows with changed cells or values outside visible columns. Each change gives
-  a reason, suggested repair, column index and attachment IDs before and after, with `null` for an empty cell.
-  `inline` lists unnamed attachments beside the row item. `overflow` lists named attachments
-  without a visible column. Both lists follow attachment order.
-
-Two additional sections help you review existing automation.
-
-- `workRepairs` groups findings by work item ID. Each finding names the item that defines
-  the setting in `definedBy`. Check that item before changing a shared recipe. The original
-  selector, old heading, proposed name and affected rows help you verify any suggested replacement.
-  `needsRepair` means the work cannot run until you fix the marked settings. A valid field
-  input that gains a source stays usable. `markStale` identifies answers to rerun, and
-  `stopRun` indicates a pending run that would be stopped. Its last answer stays available.
-- `callRepairs` identifies old write calls, pinned tool definitions and undo records by
-  item ID and location. Transcript line numbers start at 1. An `@` suffix gives a byte
-  offset within the text. Keep the log under `user_<id>/` alongside `chats/` and `text/`
-  to include local transcripts and cached saved chats. The preview never downloads files.
-  It recognizes JSON examples in instructions and notes. Review prose and external calls separately.
-
-Reload open tabs after upgrading and use matching CLI and browser extension versions.
-Write tools now require `"version":2` on the call. Review unnamed row attachments before
-reusing older calls. Replace attachment indices and cell destinations with `attachTo` and `field`.
-Recipe application needs an output `field` and either `children` or `items`. Review old `cell` and
-`column` inputs against the original data before choosing a sibling field or a field across children.
-See [Tables and work items](chats.md#tables-and-work-items) for an example. A saved chat with older write tools remains readable. Start a new chat
-to write with the current tools.
-
-The output includes item IDs, headings, field names and work input references. Keep it private.
+Keep backups and any migration reports private. If interrupted, check the log version before
+retrying and preserve any conflicting backups or reports separately.
 
 
 ### reconcile

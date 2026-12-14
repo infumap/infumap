@@ -1,6 +1,6 @@
 # Named attachments and records
 
-See [rollout review and deferred work](../todo/named_items.md) for step 10, bulk field renaming and records.
+See [deferred work](../todo/named_items.md) for bulk field renaming, records and templates.
 
 ## Simplify tables
 
@@ -28,8 +28,7 @@ writes to Toyota, including when Toyota is shown through a link.
 
 ### 1. Define one name per column
 
-Implemented 2026-12-13. Fresh item logs use v45. Startup refuses older item
-logs until the matching client and server ship in step 10. The [legacy decoder and row mapping](../../infusdk/src/item/legacy_table.rs)
+Implemented 2026-12-13 in item log v45. The [legacy decoder and row mapping](../../infusdk/src/item/legacy_table.rs)
 retain the old semantics for migration. If a heading matches both the row and a field, the name
 selects the field. Use column 0 to address the row.
 
@@ -49,12 +48,10 @@ selects the field. Use column 0 to address the row.
 ### 2. Reconstruct the old cells before changing any data
 
 Implemented 2026-12-13. The [v44 snapshot](../../infumap/src/storage/db/item_db/legacy_tables.rs)
-is available through [`infumap migrate --preview`](../../docs/cli.md#migrate). The snapshot keeps
-each table's original proposals alongside the account-wide resolution from step 3.
-The preview makes no changes. Step 5 uses the same plan for manual conversion.
+appears in `items.v45.review.json` alongside the account-wide resolution from step 3.
 
-Build a whole-account conversion in [item_db.rs](../../infumap/src/storage/db/item_db.rs). Use the same
-planner for a read-only preview and the actual migration. A single log record cannot tell us
+Build a whole-account conversion in [item_db.rs](../../infumap/src/storage/db/item_db.rs).
+Use the same plan for the report and the migration. A single log record cannot tell us
 which value belonged to which column.
 
 1. Replay the old log to its final state. Index tables, pages with table settings, direct rows,
@@ -82,7 +79,7 @@ considering only visible columns would corrupt this row.
 
 Implemented 2026-12-13. The [planner](../../infumap/src/storage/db/item_db/legacy_tables/resolve.rs)
 adds resolved columns, new field assignments, review findings and placement changes to the
-preview. When agreeing links differ only in ASCII case and no direct proposal exists, the
+report. When agreeing links differ only in ASCII case and no direct proposal exists, the
 lowest table ID supplies the spelling.
 
 Apply these rules to the snapshot, before writing any changes. Processing tables in a different
@@ -115,7 +112,7 @@ have arrived after the layout changed.
 
 ### 4. Identify broken recipes and old calls
 
-Implemented 2026-12-13. The preview includes [work repairs](../../infumap/src/storage/db/item_db/legacy_tables/repairs.rs)
+Implemented 2026-12-13. The report includes [work repairs](../../infumap/src/storage/db/item_db/legacy_tables/repairs.rs)
 and [stored calls](../../infumap/src/storage/db/item_db/legacy_tables/calls.rs). A legacy selector
 or conflicting fixed schema is itself a durable repair marker. The work dialog shows it
 and the runner refuses it, including through inheritance. Column edits no longer rewrite
@@ -123,8 +120,8 @@ selectors. A valid field input that gains a source stays valid.
 
 Step 5 applies the planned work updates alongside the field assignments. They keep
 the last answer and read history, set `workSourcesChanged` for affected results, and stop
-affected pending runs with a retryable failure so startup cannot resume them. The preview
-only computes these updates. The [version 2 check](../../infumap/src/ai/write_contract.rs) also
+affected pending runs with a retryable failure so startup cannot resume them.
+The [version 2 check](../../infumap/src/ai/write_contract.rs) also
 applies to submitted calls that could never appear in a saved log.
 
 Make a clean break in the chat and recipe interfaces. Provide a repair list instead of
@@ -150,12 +147,12 @@ interpreting old instructions against new names.
 Implemented 2026-12-13 for [manual upgrades on copies](../../docs/cli.md#migrate).
 The [candidate writer](../../infumap/src/storage/db/item_db/legacy_tables/candidate.rs) compacts
 v45 to one entry per surviving item and verifies the replay against the plan. The CLI
-retains the full v44 history and a private review report. Automatic upgrades remain
-disabled until step 10. Develop against copies until the readers, writers and client ship.
+retains the full v44 history and a private review report. After review on 2026-12-14,
+server startup now runs the same conversion as part of the normal migration chain.
 
 - Add the next item-log migration (currently v44 → v45) to the existing
   [migration dispatch](../../infumap/src/storage/maintenance/migration.rs) used by server startup
-  and the CLI. Expose the preview before upgrade. Report account totals and provide an
+  and the CLI. Report account totals and provide an
   owner-scoped list of table, row, column, holder, attachment and recipe IDs needing review,
   with reasons and suggested repairs. Keep private cell contents out of server logs.
 - Write a separate candidate from the resolved snapshot. Ensure every record replayed by the

@@ -94,27 +94,6 @@ pub(crate) fn table_report_path(source: &Path) -> PathBuf {
   source.with_extension("v45.review.json")
 }
 
-/// Inspect the original descriptor and stream records from the same open file.
-/// Preview never opens a writable store or stages an installation candidate.
-pub(crate) fn preview_table_migration(source: &Path, mut writer: impl Write) -> InfuResult<()> {
-  let file = File::open(source)?;
-  let mut records = serde_json::Deserializer::from_reader(BufReader::new(file)).into_iter::<Value>();
-  let first = records.next().ok_or("Log has no records.")??;
-  let descriptor = parse_descriptor(&first)?;
-  if descriptor.kind != LogKind::Item || descriptor.version != 44 {
-    return Err("Table preview requires a v44 item log.".into());
-  }
-  item_db::legacy_tables::preview(
-    source,
-    &object_record(first)?,
-    records.map(|record| object_record(record?)),
-    &mut writer,
-  )?;
-  writeln!(writer)?;
-  writer.flush()?;
-  Ok(())
-}
-
 /// Write one migration step to a separate output, leaving installation and retention to the caller.
 /// The output is overwritten, matching the existing migrate command's temporary-file behavior.
 pub fn migrate_log_step(source: &Path, output: &Path) -> InfuResult<LogDescriptor> {
@@ -174,11 +153,6 @@ fn stage_step(original: &Path, source: &Path, output: &Path) -> InfuResult<LogDe
 }
 
 pub(super) fn validate_source_version(descriptor: LogDescriptor) -> InfuResult<()> {
-  // Until the matching readers, writers and client ship, only the
-  // explicit single-step command may upgrade a copy of an item log.
-  if descriptor.kind == LogKind::Item && descriptor.version < 45 {
-    return Err("Automatic v45 table migration is disabled. Use migrate --preview on a v44 copy.".into());
-  }
   // Check the entire chain before staging any account. The single-step CLI may still
   // convert older logs up to the last supported intermediate version.
   for version in descriptor.version..descriptor.kind.current_version() {

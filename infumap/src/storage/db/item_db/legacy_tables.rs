@@ -233,7 +233,7 @@ fn trimmed_caption(column: &LegacyColumn) -> Option<&str> {
 }
 
 /// Report only structural data. Never serialize an Item, a recipe instruction,
-/// the content of an attachment or a remote target URL into the preview.
+/// the content of an attachment or a remote target URL into the report.
 #[derive(Serialize)]
 struct Snapshot<'a> {
   tables: BTreeMap<&'a Uid, Table<'a>>,
@@ -369,15 +369,4 @@ impl LegacyLog {
     };
     Ok(Plan { owner_id, totals, original, resolution, work_repairs, call_repairs, gaps })
   }
-}
-
-pub(crate) fn preview(
-  source: &std::path::Path,
-  descriptor: &Map<String, Value>,
-  records: impl Iterator<Item = InfuResult<Map<String, Value>>>,
-  writer: impl std::io::Write,
-) -> InfuResult<()> {
-  let log = LegacyLog::replay_v44(descriptor, records)?;
-  serde_json::to_writer_pretty(writer, &log.plan(source)?)?;
-  Ok(())
 }

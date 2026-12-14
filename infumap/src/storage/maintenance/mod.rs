@@ -39,7 +39,7 @@ pub mod compaction;
 mod migration;
 mod replacement;
 pub use migration::{migrate_log_step, prepare_log_migration};
-pub(crate) use migration::{preview_table_migration, table_report_path};
+pub(crate) use migration::table_report_path;
 pub(crate) use replacement::file_digest;
 use replacement::{SnapshotPurpose, prune_snapshot_copies, snapshot_path};
 pub use replacement::{create_log_temporary, discard_log_temporaries, install_log_candidate};

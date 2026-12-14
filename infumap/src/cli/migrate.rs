@@ -16,8 +16,8 @@
 
 use crate::storage::db::item_db::validate_item_log_version;
 use crate::storage::maintenance::{
-  LogKind, create_log_temporary, file_digest, install_log_candidate, migrate_log_step, preview_table_migration,
-  read_log_descriptor, table_report_path,
+  LogKind, create_log_temporary, file_digest, install_log_candidate, migrate_log_step, read_log_descriptor,
+  table_report_path,
 };
 use crate::util::fs::expand_tilde;
 use clap::{Arg, ArgMatches, Command};
@@ -26,29 +26,19 @@ use log::warn;
 
 pub fn make_clap_subcommand() -> Command {
   Command::new("migrate")
-    .about("Migrate one log by one version and retain the full original as .vN. Preview v44 item logs first. Use copies while automatic v45 upgrades are disabled.")
-    .arg(Arg::new("preview")
-      .long("preview")
-      .help("Print v44 table cells, planned field assignments and conflicts as JSON without changing the log.")
-      .action(clap::ArgAction::SetTrue))
-    .arg(Arg::new("log_path")
-      .short('p')
-      .long("log-path")
-      .help(concat!("Path to the user or item log file to migrate."))
-      .num_args(1)
-      .required(true))
+    .about("Migrate one log by one version and retain the full original as .vN.")
+    .arg(
+      Arg::new("log_path")
+        .short('p')
+        .long("log-path")
+        .help("Path to the user or item log file to migrate.")
+        .num_args(1)
+        .required(true),
+    )
 }
 
 pub async fn execute(sub_matches: &ArgMatches) -> InfuResult<()> {
   let log_path = sub_matches.get_one::<String>("log_path").unwrap();
-  if sub_matches.get_flag("preview") {
-    let path = expand_tilde(log_path).ok_or("Could not interpret log path.")?;
-    return preview_table_migration(&path, std::io::BufWriter::new(std::io::stdout().lock()));
-  }
-  migrate_log(log_path).await
-}
-
-async fn migrate_log(log_path: &str) -> InfuResult<()> {
   let expanded_log_path = expand_tilde(log_path).ok_or("Could not interpret log path.")?;
   let descriptor = read_log_descriptor(&expanded_log_path)?;
   if descriptor.kind == LogKind::Item && descriptor.version == descriptor.kind.current_version() {

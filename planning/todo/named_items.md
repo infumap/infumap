@@ -2,17 +2,6 @@
 
 [Table simplification, steps 1–9 and earlier decisions](../done/named_items.md)
 
-## 10. Review the result before rollout
-
-Compare the preview and installed report on a copy of real data. Inspect the flagged tables
-and recipes, then follow a reading through two differently ordered tables and a spatial page.
-Check a narrow one-column table, a linked report shown in several views, a sparse imported
-table and a generated table after detach. Confirm that removing and restoring a column reveals
-the same item IDs, and that an old call cannot silently write to a different destination.
-Enable the startup migration with the matching server and client release. Make the review
-report and the repair actions available to the owner after upgrade.
-Revisit records and templates only after using the simpler model for contacts and reports.
-
 ## Bulk field rename
 
 Defer bulk field rename until its scope, conflict handling and recovery are defined.

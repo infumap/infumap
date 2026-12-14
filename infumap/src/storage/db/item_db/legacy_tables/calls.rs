@@ -211,7 +211,7 @@ impl LegacyLog {
           };
           inventory.transcript(&path, saved, gaps)?;
         } else {
-          inventory.flag("transcript".into(), "Preview the log inside its account directory to inspect this chat.");
+          inventory.flag("transcript".into(), "Check this chat separately. The log was outside its account directory.");
         }
       }
       repairs.extend(inventory.findings);
