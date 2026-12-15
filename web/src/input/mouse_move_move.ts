@@ -24,8 +24,8 @@ import type { Item } from "../items/base/item";
 import { ItemFns } from "../items/base/item-polymorphism";
 import { GroupFns } from "../items/base/group-item";
 import { PositionalItem, asPositionalItem, isPositionalItem } from "../items/base/positional-item";
-import { attachmentInsertIndex, isRowStrip } from "./attachments";
-import { rowAttachments } from "../items/base/tabular-item";
+import { attachmentHolder, attachmentInsertIndex, canChangeAttachment, isRowStrip } from "./attachments";
+import { fieldKey, fieldName } from "../items/base/table-row";
 import { asXSizableItem, isXSizableItem } from "../items/base/x-sizeable-item";
 import { asYSizableItem, isYSizableItem } from "../items/base/y-sizeable-item";
 import { asCompositeItem, isComposite } from "../items/composite-item";
@@ -49,7 +49,7 @@ import { VeFns, Veid, VisualElement, VisualElementFlags, VisualElementPath, isTa
 import { server } from "../server";
 import { TransientMessage, TransientMessageType } from "../store/StoreProvider_Overlay";
 import { StoreContextModel } from "../store/StoreProvider";
-import { itemState } from "../store/ItemState";
+import { itemState, wouldCreateRelationshipCycle } from "../store/ItemState";
 import { Vector, compareVector, getBoundingBoxTopLeft, vectorAdd, vectorSubtract } from "../util/geometry";
 import { assert, currentUnixTimeSeconds, panic } from "../util/lang";
 import { HitInfoFns } from "./hit";
@@ -616,14 +616,20 @@ export function moving_initiate(store: StoreContextModel, activeItem: Positional
   if (!itemCanMove(activeItem) && !materializeTextDocument && !copyOnlyMove) {
     return;
   }
-  // A column can contain attachments or rows from several parents. Only sibling children can be
-  // moved or copied as a group. Clear other selections before capturing the drag's rollback state.
+  // Column cells start in different rows. Keep them in the rollback snapshot before bringing them
+  // onto one page. The copy/link path creates siblings next to the originals and requires children.
   const selection = store.overlay.selectedVeids.get();
-  if (selection.length > 0 && (!veIsSelected(store, activeVisualElement) || !selectionContainsOnlyChildrenOf(selection, activeItem.parentId))) {
+  const movingCells = !shiftDown && !ctrlDown && selection.length > 1 &&
+    activeItem.relationshipToParent == RelationshipToParent.Attachment && activeVisualElement.col != null &&
+    activeVisualElement.col > 0 && !!(activeVisualElement.flags & VisualElementFlags.InsideTable);
+  if (selection.length > 0 && (!veIsSelected(store, activeVisualElement) ||
+      (!movingCells && !selectionContainsOnlyChildrenOf(selection, activeItem.parentId)))) {
     store.overlay.selectedVeids.set([]);
   }
   captureMoveRollbackSnapshot(store, activeVisualElement, activeItem);
-  captureMoveSourceSlots(store, activeVisualElement);
+  if (activeItem.relationshipToParent == RelationshipToParent.Child) {
+    captureMoveSourceSlots(store, activeVisualElement);
+  }
   const parentItem = itemState.get(activeItem.parentId)!;
   // For a selection, the copies or links are moved as a plain group move, in place of the originals.
   const sourceActiveVisualElement = activeVisualElement;
@@ -1065,7 +1071,8 @@ export function mouseAction_moving(deltaPx: Vector, desktopPosPx: Vector, store:
       showFieldHint(store, source, cell?.kind == "field" ? cell.name : null, inCell && !cell);
     } else {
       const target = MouseActionState.readMoveOverAttachHitbox();
-      showFieldHint(store, source, target && !isRowStrip(target) ? source : null);
+      const keepField = target && !isRowStrip(target) && (MouseActionState.getGroupMoveItems()?.length ?? 0) <= 1;
+      showFieldHint(store, source, keepField ? source : null);
     }
 
     if (tableMoveTargetPath != null) {
@@ -1284,6 +1291,51 @@ function moving_handleOverComposite(store: StoreContextModel, overContainerVe: V
 }
 
 
+/** Named cells leave no positional placeholders. Once on the page they move like a stack of table rows. */
+function moveSelectedCellsToPage(
+  store: StoreContextModel, activeItem: PositionalItem, pageId: string, activePosGr: Vector,
+): boolean {
+  const selection = store.overlay.selectedVeids.get();
+  const items: PositionalItem[] = [];
+  const field = fieldKey(fieldName(activeItem.field));
+  for (const veid of selection) {
+    const item = VeFns.treeItemFromVeid(veid);
+    const holder = item && attachmentHolder(item.parentId);
+    if (!item || !holder || !field || fieldKey(fieldName(item.field)) != field ||
+        !isPositionalItem(item) || !itemCanMove(item) || !canChangeAttachment(store, holder, item) ||
+        wouldCreateRelationshipCycle(item.id, pageId)) {
+      MouseActionState.setMoveBlockedCursor(true);
+      return false;
+    }
+    items.push(asPositionalItem(item));
+  }
+  const activeIndex = items.findIndex(item => item.id == activeItem.id);
+  if (activeIndex < 0) { return false; }
+  // Removing a field can immediately re-sort the table. Capture the row numbers before moving anything.
+  const tablePath = store.overlay.selectionRootPath.get();
+  const table = tablePath && VesCache.current.readNode(tablePath);
+  if (table && isTableView(table)) {
+    const rowNumbers = new Map<string, number>();
+    for (const row of TableFns.tableVisibleRows(store, table)) {
+      if (!rowNumbers.has(row.displayItem.id)) { rowNumbers.set(row.displayItem.id, row.rowIdx); }
+    }
+    for (const entry of MouseActionState.getMoveRollback() ?? []) {
+      entry.tableRow = rowNumbers.get(entry.parentId);
+    }
+  }
+  const positions = stackedGroupMoveStartPositionsGr(items);
+  const offset = vectorSubtract(activePosGr, positions[activeIndex]);
+  MouseActionState.setGroupMoveItems(items.map((item, i) => ({
+    veid: selection[i], startPosGr: positions[i], parentId: item.parentId,
+  })));
+  MouseActionState.setStartAttachmentsItem(null);
+  for (const [i, item] of items.entries()) {
+    item.spatialPositionGr = vectorAdd(positions[i], offset);
+    itemState.moveToNewParent(item, pageId, RelationshipToParent.Child);
+  }
+  return true;
+}
+
 /**
  * With `copyOnly`, the item can be copied but not moved, like a chat attachment: its copy is added where it is dropped,
  * with its descendants, rather than now.
@@ -1353,6 +1405,9 @@ function moving_activeItemToPage(store: StoreContextModel, moveToVe: VisualEleme
     MouseActionState.setActiveElementPath(VeFns.addVeidToPath(newLinkVeid, moveToPath));
     MouseActionState.setLinkCreatedOnMoveStart(true);
 
+  } else if (relationshipToParent == RelationshipToParent.Attachment && store.overlay.selectedVeids.get().length > 1) {
+    if (!moveSelectedCellsToPage(store, treeActiveItem, moveToPage.id, newItemPosGr)) { return false; }
+    MouseActionState.setActiveElementPath(VeFns.addVeidToPath(VeFns.veidFromVe(activeElement), moveToPath));
   } else {
     preserveListSelectionWhenMovingSelectedChild(
       store,
@@ -1366,7 +1421,6 @@ function moving_activeItemToPage(store: StoreContextModel, moveToVe: VisualEleme
       const parent = asAttachmentsItem(itemState.get(treeActiveItem.parentId)!);
       const isLast = !parent.computed_attachments.slice(parent.computed_attachments.indexOf(treeActiveItem.id) + 1)
         .some(id => !itemState.get(id)?.field);
-      MouseActionState.setMoveSourceAttachment({ parentId: parent.id, id: treeActiveItem.id, attachments: rowAttachments(parent) });
       const fromStrip = (activeElement.flags & VisualElementFlags.InsideTable) && activeElement.col == null;
       if (!fromStrip && !isLast && treeActiveItem.field == null) {
         const placeholderItem = PlaceholderFns.create(treeActiveItem.ownerId, parent.id, RelationshipToParent.Attachment, oldActiveItemOrdering);

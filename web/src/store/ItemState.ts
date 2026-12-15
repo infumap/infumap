@@ -185,15 +185,12 @@ function answerIdOf(item: Item | undefined): Uid | null {
   return item != null && isWork(item) ? asWorkItem(item).computed_answerId : null;
 }
 
-export function wouldCreateRelationshipCycle(itemId: Uid, moveToParentId: Uid): boolean {
-  if (itemId == moveToParentId) {
-    return true;
-  }
-
+/** For a column drop, walk each target's ancestors once for the entire moving set. */
+export function wouldCreateRelationshipCycle(itemId: Uid | ReadonlySet<Uid>, moveToParentId: Uid): boolean {
   const seen = new Set<Uid | null>();
   let currentId: Uid | null = moveToParentId;
   while (currentId != null && currentId != EMPTY_UID && !seen.has(currentId)) {
-    if (currentId == itemId) {
+    if (typeof itemId == "string" ? currentId == itemId : itemId.has(currentId)) {
       return true;
     }
     seen.add(currentId);

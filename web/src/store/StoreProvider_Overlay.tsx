@@ -129,16 +129,15 @@ export interface DetachOfferInfo {
 export type RecipeTrashChoice = "detach-all" | "detach-recipe" | "trash";
 
 /**
- * Recipes that work items use were dropped into the trash, where those work items can't use them: the drop is held
- * while what to do about them is offered (input/mouse_up.ts). Exactly one of choose and cancel is called, once.
+ * Hold the drop while checking recipe usage and, if needed, asking what to do with the work items.
  */
 export interface RecipeTrashOfferInfo {
   recipeIds: Array<Uid>,
-  /** How many work items use them, as last sent. */
-  instanceCount: number,
+  /** Null while waiting for pending moves and the server's count of work items outside Trash. */
+  instanceCount: number | null,
   /** Where the drop was let go, in the window. */
   atClientPx: { x: number, y: number },
-  choose: (choice: RecipeTrashChoice) => void,
+  choose?: (choice: RecipeTrashChoice) => void,
   cancel: () => void,
 }
 

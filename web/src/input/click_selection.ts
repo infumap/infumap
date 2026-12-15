@@ -57,7 +57,7 @@ export function veIsSelected(store: StoreContextModel, ve: VisualElement): boole
   return indexOfVeid(store.overlay.selectedVeids.get(), VeFns.veidFromVe(ve)) >= 0;
 }
 
-/** Column selections can span parents, but a click can extend or a drag can move only sibling children. */
+/** A column can span parents. Modifier clicks and drags of ordinary children still operate on siblings. */
 export function selectionContainsOnlyChildrenOf(selection: Veid[], parentId: Uid): boolean {
   return selection.length > 0 && selection.every(veid => {
     const item = VeFns.treeItemFromVeid(veid);
@@ -69,8 +69,7 @@ export function selectionContainsOnlyChildrenOf(selection: Veid[], parentId: Uid
  * Change the selection for a click on hitVe made with a selection modifier held. Returns false if nothing there can be
  * selected, and the click should be handled as one without the modifier.
  *
- * Clicks select children of one container, as a group move takes its items from a single parent, so a
- * click in another container starts a new selection there.
+ * Clicking a child of another container starts a new selection there.
  */
 export function applySelectionClick(store: StoreContextModel, hitVe: VisualElement, selectionClick: SelectionClick): boolean {
   const current = store.overlay.selectedVeids.get();
@@ -124,7 +123,7 @@ export function isCollectionClick(click: SelectionClick | null): boolean {
 
 /** Cmd/Ctrl-click toggles the item under the pointer, even inside a composite or in an attachment column. */
 export function applyCollectionClick(store: StoreContextModel, hitVe: VisualElement): boolean {
-  // Attachments can't be selected for a group move, but can be collection members.
+  // Collection clicks can address any attachment, even outside a table column.
   if (VeFns.treeItem(hitVe).relationshipToParent == RelationshipToParent.Attachment) {
     if ((hitVe.flags & VisualElementFlags.Popup) || isPlaceholder(hitVe.displayItem)) { return false; }
   } else if (selectableVeMaybe(hitVe, () => true) == null) {

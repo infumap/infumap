@@ -87,10 +87,8 @@ From steps 12–13 of the [answer plan](../done/work_items.md#answers-are-items-
 
 ### Recipe counts and trash (step 18)
 
-- The drawn count can lag. The recipe is sent again after apply, fill like, and the bulk commands; other
-    changes (a shift-drag copy of an instance, an instance edited to another recipe, one trashed) show only
-    when the recipe is next sent. So the trash offer, which reads the drawn count, can be missed for a
-    recipe whose only instances were just copied by shift-drag. The dialog's counts are always fresh.
+- The toolbar count can lag after copying, reassigning or trashing a work item. The recipe dialog and
+    the Trash warning fetch fresh counts. The Trash warning also waits for pending moves to finish.
 - The trash offer is for a drag into the trash page only (the only way to trash). Not covered: a recipe
     inside a page or table dragged to the trash, a recipe whose only users are recipes inheriting from it
     (they're not counted), and `infumap_update`'s `trash` from chat (it allows it, as the server does).

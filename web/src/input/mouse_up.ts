@@ -20,6 +20,8 @@ import { GRID_SIZE, MOUSE_MOVE_AMBIGUOUS_PX, NATURAL_BLOCK_SIZE_PX } from "../co
 import { AttachmentsItem, asAttachmentsItem, isAttachmentsItem } from "../items/base/attachments-item";
 import { canChangeAttachments, isRowStrip, rowStripInsertionPosition } from "./attachments";
 import { cellPlacement, fieldOccupied } from "./table_cell";
+import { fieldKey, fieldName } from "../items/base/table-row";
+import { asTabularItem, tabularRow } from "../items/base/tabular-item";
 import { itemCanCopy, itemCanEdit, itemCanEditChildren, itemCanMove } from "../items/base/capabilities-item";
 import { closestCaretPositionToClientPx, setCaretPosition } from "../util/caret";
 import { ContainerItem, asContainerItem, isContainer } from "../items/base/container-item";
@@ -54,7 +56,7 @@ import { HitboxFlags } from "../layout/hitbox";
 import { RelationshipToParent } from "../layout/relationship-to-parent";
 import { VesCache } from "../layout/ves-cache";
 import { VisualElement, VisualElementPath, VeFns, VisualElementFlags, veFlagIsRoot, isEmptyVeid, isVeTranslucentPage, isTableView } from "../layout/visual-element";
-import { server, serverOrRemote } from "../server";
+import { server, serverOrRemote, trackLocalMutationGroup, whenLocalMutationsSettled } from "../server";
 import { StoreContextModel } from "../store/StoreProvider";
 import { TransientMessageType } from "../store/StoreProvider_Overlay";
 import { itemState, wouldCreateRelationshipCycle } from "../store/ItemState";
@@ -785,12 +787,13 @@ function rollbackMove(store: StoreContextModel, context: MoveRollbackContext, de
       asPasswordItem(item).flags = entry.rollbackFlags;
     }
 
+    // Reattaching can immediately sort a table by its fields. It must already see the original name.
+    item.field = entry.field;
     if (item.parentId != entry.parentId || item.relationshipToParent != entry.relationshipToParent) {
       itemState.moveToNewParent(item, entry.parentId, entry.relationshipToParent, new Uint8Array(entry.ordering));
     } else {
       item.ordering = new Uint8Array(entry.ordering);
     }
-    item.field = entry.field;
     item.groupId = entry.groupId;
     item.pinnedTo = entry.pinnedTo;
   }
@@ -1278,7 +1281,9 @@ function scheduleMoveCommit(
     store.overlay.selectedVeids.set([]);
     arrangeNow(store, "mouse-up-clear-hidden-selection");
   }
-  void commitMoveOperations(store, finalOps, rollbackContext, `${arrangeReason}-post-commit`);
+  // A group drop saves one item at a time. A recipe usage check must wait through the gaps
+  // between those writes and through any rollback of a partially saved move.
+  void trackLocalMutationGroup(commitMoveOperations(store, finalOps, rollbackContext, `${arrangeReason}-post-commit`));
 }
 
 function movingIgnoreIds(activeVisualElement: VisualElement): Array<string> {
@@ -1976,21 +1981,23 @@ function offerDetachForDropMaybe(store: StoreContextModel): boolean {
  * while the recipes can still be read, then the drop is made again as for the Detach offer above. Declined, the
  * recipes go back, as for a drop nowhere.
  */
-function offerRecipeTrashForDropMaybe(store: StoreContextModel): boolean {
+function offerRecipeTrashForDropMaybe(store: StoreContextModel, activeItem: PositionalItem): boolean {
   const user = store.user.getUserMaybe();
   if (user == null) { return false; }
   if (MouseActionState.readMoveOverAttachHitbox() != null || MouseActionState.readMoveOverAttachComposite() != null) {
     return false;
   }
   if (MouseActionState.readMoveOverContainer()?.displayItem.id != user.trashPageId) { return false; }
-  // What's moved, as it was before the drag: a copy has none, and a link moved is not what it links to.
-  const recipes = (MouseActionState.getMoveRollback() ?? [])
-    .filter(entry => entry.parentId != user.trashPageId)
-    .map(entry => itemState.get(entry.id))
-    .filter((item): item is Item => item != null && isWork(item))
-    .map(item => asWorkItem(item))
-    .filter(work => work.workRecipe && work.workRecipeInstances > 0);
-  if (recipes.length == 0) { return false; }
+  // A copy or link drag keeps the originals in the rollback snapshot. Only check recipes actually moving.
+  const moving = new Set(orderedGroupMoveItems(activeItem).map(item => item.id));
+  const recipeIds = (MouseActionState.getMoveRollback() ?? [])
+    .filter(entry => entry.parentId != user.trashPageId && moving.has(entry.id))
+    .map(entry => entry.id)
+    .filter(id => {
+      const item = itemState.get(id);
+      return item != null && isWork(item) && asWorkItem(item).workRecipe;
+    });
+  if (recipeIds.length == 0) { return false; }
 
   const held = MouseActionState.get();
   const dropClientPx = CursorEventState.getLatestClientPx();
@@ -2010,15 +2017,16 @@ function offerRecipeTrashForDropMaybe(store: StoreContextModel): boolean {
     const desktopPx = CursorEventState.getLatestDesktopPx(store);
     mouseAction_moving(vectorSubtract(desktopPx, MouseActionState.getStartPx()!), desktopPx, store);
     const activeVe = MouseActionState.getActiveVisualElement();
-    if (activeVe == null) { putBack("mouse-up-recipe-trash-drop-lost"); return; }
-    // The counts drawn are only updated when the recipes are sent again, which may not have happened yet.
-    recipeTrashOffered = true;
-    try {
-      mouseUpHandler_moving_groupAware(store, asPositionalItem(VeFns.treeItem(activeVe)));
-    } finally {
-      recipeTrashOffered = false;
+    if (activeVe == null || MouseActionState.readMoveOverContainer()?.displayItem.id != user.trashPageId ||
+        MouseActionState.readMoveOverAttachHitbox() || MouseActionState.readMoveOverAttachComposite()) {
+      putBack("mouse-up-recipe-trash-drop-lost");
+      return;
     }
-    MouseActionState.set(null);
+    try {
+      mouseUpHandler_moving_groupAware(store, asPositionalItem(VeFns.treeItem(activeVe)), true);
+    } finally {
+      MouseActionState.set(null);
+    }
   };
 
   let settled = false;
@@ -2028,29 +2036,57 @@ function offerRecipeTrashForDropMaybe(store: StoreContextModel): boolean {
     store.overlay.recipeTrashOfferInfo.set(null);
     return true;
   };
-  store.overlay.recipeTrashOfferInfo.set({
-    recipeIds: recipes.map(recipe => recipe.id),
-    instanceCount: recipes.reduce((sum, recipe) => sum + recipe.workRecipeInstances, 0),
-    atClientPx: dropClientPx,
-    choose: (choice) => {
+  const cancel = () => { if (settle()) { putBack("mouse-up-recipe-trash-declined"); } };
+  const offer = store.overlay.recipeTrashOfferInfo;
+  offer.set({ recipeIds, instanceCount: null, atClientPx: dropClientPx, cancel });
+
+  // The displayed count can be stale in either direction after a move. The server excludes
+  // work items in Trash, including those inside a trashed container.
+  const checkUsage = async () => {
+    const inUse: string[] = [];
+    let instanceCount = 0;
+    try {
+      await whenLocalMutationsSettled();
+      for (const id of recipeIds) {
+        if (settled) { return; }
+        const { recipeCounts } = await server.workItemInfo(id);
+        if (settled) { return; }
+        if (!recipeCounts) { throw new Error("Recipe usage unavailable."); }
+        const item = itemState.get(id);
+        if (item && isWork(item)) { asWorkItem(item).workRecipeInstances = recipeCounts.instances; }
+        if (recipeCounts.instances > 0) {
+          inUse.push(id);
+          instanceCount += recipeCounts.instances;
+        }
+      }
+    } catch (error) {
       if (!settle()) { return; }
-      void (async () => {
-        for (const recipe of recipes) {
-          // Detach all leaves those with no answer using the recipe: they're given a copy of it, as for Detach recipe.
-          const done = (choice != "detach-all" || await detachAllOfRecipe(store, recipe.id)) &&
-            (choice == "trash" || await detachRecipeFromInstances(store, recipe.id));
+      console.error("Could not check recipe usage:", error);
+      putBack("mouse-up-recipe-trash-check-failed");
+      showMoveDropRejectedMessage(store, "Couldn't check recipe usage. Nothing was moved to Trash.");
+      return;
+    }
+    if (instanceCount == 0) {
+      if (settle()) { drop(); }
+      return;
+    }
+    offer.set({
+      recipeIds: inUse, instanceCount, atClientPx: dropClientPx, cancel,
+      choose: async choice => {
+        if (!settle()) { return; }
+        for (const id of inUse) {
+          // Work items without answers still need a copy of the recipe after replacing the others.
+          const done = (choice != "detach-all" || await detachAllOfRecipe(store, id)) &&
+            (choice == "trash" || await detachRecipeFromInstances(store, id));
           if (!done) { putBack("mouse-up-recipe-trash-detach-failed"); return; }
         }
         drop();
-      })();
-    },
-    cancel: () => { if (settle()) { putBack("mouse-up-recipe-trash-declined"); } },
-  });
+      },
+    });
+  };
+  void checkUsage();
   return true;
 }
-
-/** Set while a drop the recipe trash offer held is made again, so it isn't offered twice. */
-let recipeTrashOffered = false;
 
 /**
  * The items a drag onto the chat panel attaches: the dragged item, or the selection dragged with it. A link created by
@@ -2071,7 +2107,7 @@ function chatPanelDropItemIds(activeItem: PositionalItem): Array<string> | null 
   return [MouseActionState.getLinkCreatedOnMoveStart() ? target(activeItem.id) : activeItem.id];
 }
 
-function mouseUpHandler_moving_groupAware(store: StoreContextModel, activeItem: PositionalItem) {
+function mouseUpHandler_moving_groupAware(store: StoreContextModel, activeItem: PositionalItem, recipeTrashChecked = false) {
   clearFieldHint(store);
   // A drop on the chat panel attaches instead of moving: the panel floats over the page, so the page under it must
   // not get the item too. The move is undone first, as for a drop nowhere.
@@ -2089,7 +2125,7 @@ function mouseUpHandler_moving_groupAware(store: StoreContextModel, activeItem: 
   }
 
   if (offerDetachForDropMaybe(store)) { return; }
-  if (!recipeTrashOffered && offerRecipeTrashForDropMaybe(store)) { return; }
+  if (!recipeTrashChecked && offerRecipeTrashForDropMaybe(store, activeItem)) { return; }
 
   const dropRejectionMessage = currentDropTargetRejectionMessage(store);
   if (dropRejectionMessage != null) {
@@ -2180,6 +2216,9 @@ function mouseUpHandler_moving_groupAware(store: StoreContextModel, activeItem: 
   // root page
 
   const ops: Array<MovePersistOperation> = [];
+  // Detaching a cell changes its parent even if the pointer hasn't moved since entering the page.
+  const detached = MouseActionState.getMoveRollback()?.some(entry =>
+    entry.id == activeItem.id && entry.relationshipToParent == RelationshipToParent.Attachment);
   if (isPage(overContainerVe.displayItem)) {
     const pageItem = asPageItem(overContainerVe.displayItem);
     if (overContainerVe.flags & VisualElementFlags.IsDock) {
@@ -2210,7 +2249,7 @@ function mouseUpHandler_moving_groupAware(store: StoreContextModel, activeItem: 
       return;
     } else if (pageItem.arrangeAlgorithm == ArrangeAlgorithm.SpatialStretch) {
       const startPosBl = MouseActionState.getStartPosBl()!;
-      if (MouseActionState.getTextDocumentMaterializeMove()?.pendingPageId == activeItem.id ||
+      if (detached || MouseActionState.getTextDocumentMaterializeMove()?.pendingPageId == activeItem.id ||
         startPosBl.x * GRID_SIZE != activeItem.spatialPositionGr.x ||
         startPosBl.y * GRID_SIZE != activeItem.spatialPositionGr.y) {
         enqueuePersistMovedItems(ops, store, [activeItem.id], overContainerVe);
@@ -2218,7 +2257,7 @@ function mouseUpHandler_moving_groupAware(store: StoreContextModel, activeItem: 
     } else if (pageItem.arrangeAlgorithm == ArrangeAlgorithm.Calendar) {
       const newDateTime = calendarDropDateTime(store, overContainerVe, activeItem);
       const calendarMove = moveCalendarSelectionToDate(activeItem, newDateTime);
-      if (MouseActionState.getTextDocumentMaterializeMove()?.pendingPageId == activeItem.id ||
+      if (detached || MouseActionState.getTextDocumentMaterializeMove()?.pendingPageId == activeItem.id ||
         calendarMove.changed) {
         enqueuePersistMovedItems(ops, store, [activeItem.id], overContainerVe);
       }
@@ -2526,6 +2565,9 @@ function attachGroupToComposite(store: StoreContextModel, movingItems: Array<Pos
  * Reject conflicts before changing any placeholders or rendering a row with duplicate fields.
  * The server checks again at write time. */
 function prepareAttachmentDrop(store: StoreContextModel, item: Item, parent: AttachmentsItem): boolean {
+  // All cells of a dragged column have the same field. A single holder can only have one value
+  // for it, so attach the stack as unnamed items, as for a drop on a row's attachment strip.
+  if ((MouseActionState.getGroupMoveItems()?.length ?? 0) > 1) { return true; }
   const field = MouseActionState.getItemCopyMove()?.sourceField ??
     MouseActionState.getMoveRollback()?.find(entry => entry.id == item.id)?.field;
   if (field == null) { return true; }
@@ -2703,10 +2745,10 @@ function mouseUpHandler_moving_toOpaquePage(store: StoreContextModel, activeItem
   ).activePosGr;
   const group = MouseActionState.getGroupMoveItems();
   const activeVe = MouseActionState.getActiveVisualElement();
-  const movedIds = group && activeVe && isPage(overContainerVe.displayItem)
+  const movedIds = group && activeVe && isContainer(overContainerVe.displayItem)
     ? moveGroupToChildParentPreservingOffsets(
       group, VeFns.veidFromVe(activeVe), activeItem.parentId, moveOverContainerId,
-      opaqueSpatial && group.length > 1 ? "top-left" : dropPositionGr(),
+      !isPage(overContainerVe.displayItem) || (opaqueSpatial && group.length > 1) ? "top-left" : dropPositionGr(),
     )
     : [];
   const ops: Array<MovePersistOperation> = [];
@@ -2983,31 +3025,60 @@ function scrollTableToIncludeDroppedItem(store: StoreContextModel, tablePath: st
 }
 
 
-function mouseUpHandler_moving_toTable_attachmentCell(store: StoreContextModel, activeItem: PositionalItem, overContainerVe: VisualElement) {
-  const rowNumber = store.perVe.getMoveOverRowNumber(VeFns.veToPath(overContainerVe));
-  const displayedChild = TableFns.tableAttachmentTargetAtRow(store, overContainerVe, rowNumber);
-  if (displayedChild == null || !canChangeAttachments(store, displayedChild)) {
+/** Align the grabbed cell with the pointer. Validate the entire destination before changing any
+ * holder, since attaching the first item can re-sort the table or change a second linked row. */
+function mouseUpHandler_moving_toTable_attachmentCell(store: StoreContextModel, activeItem: PositionalItem, tableVe: VisualElement) {
+  const path = VeFns.veToPath(tableVe);
+  const rowNumber = store.perVe.getMoveOverRowNumber(path);
+  const column = store.perVe.getMoveOverColAttachmentNumber(path) + 1;
+  const items = orderedGroupMoveItems(activeItem);
+  const sources = MouseActionState.getMoveRollback() ?? [];
+  const sourceByHolder = new Map(sources.filter(entry => entry.field).map(entry => [entry.parentId, entry]));
+  const sourceRows = new Map(sources.map(entry => [entry.id, entry.tableRow]));
+  const activeRow = sourceRows.get(activeItem.id);
+  const activeIndex = items.findIndex(item => item.id == activeItem.id);
+  const movingIds = new Set(items.map(item => item.id));
+  const rows = TableFns.tableVisibleRows(store, tableVe);
+  const table = asTabularItem(tableVe.displayItem);
+  const targets = new Set<string>();
+  const placements: Array<{ item: Item, holder: AttachmentsItem, field: string, ordering: Uint8Array }> = [];
+  const reject = (message: string) => {
     rollbackInvalidMove(store);
-    showMoveDropRejectedMessage(store, CANT_DROP_HERE_MESSAGE);
     MouseActionState.set(null);
-    arrangeNow(store, "mouse-up-table-attachment-target-missing");
-    return;
+    showMoveDropRejectedMessage(store, message);
+    arrangeNow(store, "mouse-up-reject-column-drop");
+  };
+  const group = MouseActionState.getGroupMoveItems();
+  if (group?.length && group.length != items.length) { return reject(CANT_DROP_HERE_MESSAGE); }
+  for (const [i, item] of items.entries()) {
+    const sourceRow = sourceRows.get(item.id);
+    const offset = activeRow != null && sourceRow != null ? sourceRow - activeRow : i - activeIndex;
+    const row = rows[rowNumber + offset];
+    if (!row || !isAttachmentsItem(row.displayItem) || !canChangeAttachments(store, row.displayItem)) {
+      return reject(items.length == 1 ? CANT_DROP_HERE_MESSAGE : "Choose a column with room for every selected item.");
+    }
+    const holder = asAttachmentsItem(row.displayItem);
+    const cell = tabularRow(table, row.item, holder).cells[column];
+    if (cell?.kind != "field" || targets.has(holder.id)) {
+      return reject(items.length == 1 ? "Choose an empty cell." : "Choose an empty cell for every selected item.");
+    }
+    if (wouldCreateRelationshipCycle(movingIds, holder.id)) {
+      return reject("Can't drop an item inside itself");
+    }
+    // The server still has the source fields until the individual updates are saved.
+    const source = sourceByHolder.get(holder.id);
+    if (source && source.id != item.id && fieldKey(fieldName(source.field)) == fieldKey(cell.name)) {
+      return reject("Choose cells that don't overlap the original selection.");
+    }
+    targets.add(holder.id);
+    placements.push({ item, holder, ...cellPlacement(holder, cell) });
   }
-  const column = store.perVe.getMoveOverColAttachmentNumber(VeFns.veToPath(overContainerVe)) + 1;
-  const cell = TableFns.emptyCellAt(store, overContainerVe, rowNumber, column);
-  if (!cell) {
-    rollbackInvalidMove(store);
-    showMoveDropRejectedMessage(store, "Choose an empty cell.");
-    MouseActionState.set(null);
-    arrangeNow(store, "mouse-up-occupied-cell");
-    return;
-  }
-  const { field, ordering } = cellPlacement(displayedChild, cell);
   const ops: Array<MovePersistOperation> = [];
-  activeItem.field = field;
-  itemState.moveToNewParent(activeItem, displayedChild.id, RelationshipToParent.Attachment, ordering);
-  enqueueUpdateItem(ops, store, itemState.get(activeItem.id)!);
-
+  for (const { item, holder, field, ordering } of placements) {
+    item.field = field;
+    itemState.moveToNewParent(item, holder.id, RelationshipToParent.Attachment, ordering);
+    enqueueUpdateItem(ops, store, item);
+  }
   scheduleMoveCommit(store, ops, "mouse-up-move-to-table-attachment");
 }
 

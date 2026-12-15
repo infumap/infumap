@@ -1,6 +1,6 @@
 /* Copyright (C) The Infumap Authors. SPDX-License-Identifier: AGPL-3.0-or-later */
 
-import { Component, onCleanup, onMount } from "solid-js";
+import { Component, createSignal, onCleanup, onMount, Show } from "solid-js";
 import { useStore } from "../../store/StoreProvider";
 import { Z_INDEX_GLOBAL_APP_OVERLAY } from "../../constants";
 import { CursorEventState } from "../../input/state";
@@ -19,6 +19,10 @@ const APPROX_HEIGHT_PX = 170;
 export const RecipeTrashOffer: Component = () => {
   const store = useStore();
   const info = () => store.overlay.recipeTrashOfferInfo.get()!;
+  // Keep the drop modal, but avoid flashing a dialog on a fast check with no users.
+  const [showProgress, setShowProgress] = createSignal(false);
+  const timer = window.setTimeout(() => setShowProgress(true), 250);
+  onCleanup(() => window.clearTimeout(timer));
 
   const positionPx = () => {
     const at = info().atClientPx;
@@ -31,8 +35,9 @@ export const RecipeTrashOffer: Component = () => {
 
   const one = () => info().recipeIds.length == 1;
   const count = () => info().instanceCount;
-  const title = () => one() ? "This recipe is in use" : "These recipes are in use";
+  const title = () => count() == null ? "Checking recipe usage…" : one() ? "This recipe is in use" : "These recipes are in use";
   const description = () => {
+    if (count() == null) { return undefined; }
     const users = `${count()} work item${count() == 1 ? " uses" : "s use"} ${one() ? "it" : "them"}`;
     return `${users}. Trashing without changes can break future runs. ` +
       "“Make independent” copies the settings so work can run again. " +
@@ -40,7 +45,7 @@ export const RecipeTrashOffer: Component = () => {
   };
 
   const keyListener = (ev: KeyboardEvent) => {
-    if (ev.key == "Enter") { info().choose("detach-recipe"); }
+    if (ev.key == "Enter") { info().choose?.("detach-recipe"); }
     else if (ev.key == "Escape") { info().cancel(); }
     else { return; }
     ev.preventDefault();
@@ -62,18 +67,24 @@ export const RecipeTrashOffer: Component = () => {
          onmousemove={ev => { CursorEventState.setFromMouseEvent(ev); ev.stopPropagation(); }}
          onmouseup={ev => ev.stopPropagation()}
          oncontextmenu={ev => ev.preventDefault()}>
-      <div class={`absolute flex flex-col overflow-hidden ${FLOATING_DIALOG_SURFACE_CLASS}`}
-           style={`left: ${positionPx().x}px; top: ${positionPx().y}px; width: ${positionPx().width}px; ` +
-                  `${positionPx().above ? "transform: translateY(-100%);" : ""}`}
-           onmousedown={ev => ev.stopPropagation()}>
-        <DialogHeader title={title()} description={description()} />
-        <div class="flex flex-wrap items-center justify-end gap-2 px-3 py-2">
-          <button type="button" class={dialogButtonClass()} onClick={() => info().cancel()}>Cancel</button>
-          <button type="button" class={dialogButtonClass()} onClick={() => info().choose("trash")}>Trash anyway</button>
-          <button type="button" class={dialogButtonClass()} onClick={() => info().choose("detach-all")}>Replace with answers</button>
-          <button type="button" class={dialogButtonClass(true)} onClick={() => info().choose("detach-recipe")}>Make independent</button>
+      <Show when={count() != null || showProgress()}>
+        <div class={`absolute flex flex-col overflow-hidden ${FLOATING_DIALOG_SURFACE_CLASS}`}
+             style={`left: ${positionPx().x}px; top: ${positionPx().y}px; width: ${positionPx().width}px; ` +
+                    `${positionPx().above ? "transform: translateY(-100%);" : ""}`}
+             onmousedown={ev => ev.stopPropagation()}>
+          <DialogHeader title={title()} description={description()} />
+          <div class="flex flex-wrap items-center justify-end gap-2 px-3 py-2">
+            <button type="button" class={dialogButtonClass()} onClick={() => info().cancel()}>Cancel</button>
+            <Show when={info().choose} keyed>{choose =>
+              <>
+                <button type="button" class={dialogButtonClass()} onClick={() => choose("trash")}>Trash anyway</button>
+                <button type="button" class={dialogButtonClass()} onClick={() => choose("detach-all")}>Replace with answers</button>
+                <button type="button" class={dialogButtonClass(true)} onClick={() => choose("detach-recipe")}>Make independent</button>
+              </>
+            }</Show>
+          </div>
         </div>
-      </div>
+      </Show>
     </div>
   );
 };

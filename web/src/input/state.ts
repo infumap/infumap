@@ -17,7 +17,6 @@
 */
 
 import { AttachmentsItem } from "../items/base/attachments-item";
-import type { RowAttachment } from "../items/base/table-row";
 import { PinnedTo } from "../items/base/item";
 import { CompositeItem } from "../items/composite-item";
 import { PlaceholderItem } from "../items/placeholder-item";
@@ -67,6 +66,8 @@ export interface GroupResizeItem {
 export interface MoveRollbackSnapshotEntry {
   id: string,
   parentId: string,
+  /** Keep gaps in a column selection when dropping it into another column. */
+  tableRow?: number,
   relationshipToParent: string,
   ordering: Uint8Array,
   spatialPositionGr: Vector,
@@ -91,12 +92,6 @@ export interface MoveSourceSlots {
   listRows: Array<ListPageVisibleRow> | null,
   /** For a table or table page, the size of each row, in the order of ids. */
   tabularRows: Array<{ heightBl: number, indentBl: number }> | null,
-}
-
-interface MoveSourceAttachment {
-  parentId: string;
-  id: string;
-  attachments: RowAttachment[];
 }
 
 export interface TextDocumentMaterializeMoveState {
@@ -176,9 +171,6 @@ export interface MouseActionStateType {
   groupMoveItems?: Array<{ veid: { itemId: string, linkIdMaybe: string | null }, startPosGr: { x: number, y: number }, parentId: string }>,
 
   moveSourceSlots?: MoveSourceSlots | null,
-
-  /** Each view needs the original row to locate the dragged attachment after it leaves its holder. */
-  moveSourceAttachment?: MoveSourceAttachment | null,
 
   groupResizeItems?: Array<GroupResizeItem>,
   resizeDocumentScroll?: { pagePath: VisualElementPath, startYPx: number },
@@ -697,15 +689,6 @@ export let MouseActionState = {
   setMoveSourceSlots: (moveSourceSlots: MoveSourceSlots | null): void => {
     if (mouseActionState == null) { return; }
     mouseActionState.moveSourceSlots = moveSourceSlots;
-  },
-
-  getMoveSourceAttachment: (): MoveSourceAttachment | null => {
-    return mouseActionState?.moveSourceAttachment ?? null;
-  },
-
-  setMoveSourceAttachment: (moveSourceAttachment: MoveSourceAttachment | null): void => {
-    if (mouseActionState == null) { return; }
-    mouseActionState.moveSourceAttachment = moveSourceAttachment;
   },
 
   getTextDocumentMaterializeMove: (): TextDocumentMaterializeMoveState | null => {

@@ -21,7 +21,7 @@ import { asAttachmentsItem, calcSpatialAttachmentStripWidthPx, isAttachmentsItem
 import { ContainerItem, asContainerItem, isContainer } from "../items/base/container-item";
 import { FlagsMixin, NoteFlags, PageFlags, TableFlags, itemCanExpandInLineItem } from "../items/base/flags-item";
 import { Item, ItemType } from "../items/base/item";
-import { resolveTableRow, TableRow } from "../items/base/table-row";
+import { fieldKey, fieldName, resolveTableRow, TableRow } from "../items/base/table-row";
 import { TableColumnAlign, TabularItem, TabularMixin, tabularRow } from "../items/base/tabular-item";
 import { asLinkItem, isLink } from "../items/link-item";
 import { NoteFns, asNoteItem, isNote } from "../items/note-item";
@@ -243,17 +243,22 @@ export function walkTabularRows(
     }
   };
   let stopped = false;
-  // The cell of an attachment being dragged out of a row, in every row showing the item it is attached to.
-  const sourceAttachment = MouseActionState.isAction(MouseAction.Moving) ? MouseActionState.getMoveSourceAttachment() : null;
-  const sourceAttachmentCell = sourceAttachment == null ? null : (() => {
-    const columns = tabularColumnLayouts(container, widthBl);
-    const mapping = resolveTableRow(
-      sourceAttachment.parentId, sourceAttachment.parentId, container.tableColumns,
-      columns.length, sourceAttachment.attachments,
-    );
-    const index = mapping.cells.findIndex(cell => cell.kind == "attachment" && cell.id == sourceAttachment.id);
-    return columns.find(column => column.index == index) ?? null;
-  })();
+  // Named attachments lose their field while in transit. Locate each original cell by its holder
+  // and field in this view, which may show the same row more than once or in another column order.
+  const sourceCells = new Map<string, TabularColumnLayout>();
+  if (MouseActionState.isAction(MouseAction.Moving) && !MouseActionState.getItemCopyMove() &&
+      !MouseActionState.getLinkCreatedOnMoveStart()) {
+    const sources = MouseActionState.getMoveRollback() ?? [];
+    if (sources.some(entry => entry.field)) {
+      const columns = tabularColumnLayouts(container, widthBl).slice(1);
+      for (const entry of sources) {
+        if (!entry.field) { continue; }
+        const key = fieldKey(fieldName(entry.field));
+        const cell = columns.find(column => fieldKey(fieldName(column.name)) == key);
+        if (cell) { sourceCells.set(entry.parentId, cell); }
+      }
+    }
+  }
 
   while (iterIndices.length > 0) {
     const depth = iterIndices.length - 1;
@@ -293,7 +298,8 @@ export function walkTabularRows(
       indentBl: depth,
       path,
     };
-    if (sourceAttachmentCell != null && displayItem.id == sourceAttachment!.parentId) {
+    const sourceAttachmentCell = sourceCells.get(displayItem.id);
+    if (sourceAttachmentCell != null) {
       moveSourceGaps.push({
         offsetBl, heightBl, indentBl: 0,
         cellBl: { startBl: sourceAttachmentCell.startBl, endBl: sourceAttachmentCell.endBl },
