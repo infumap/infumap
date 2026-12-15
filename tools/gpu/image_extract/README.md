@@ -145,7 +145,8 @@ Default llama-server runtime flags:
 - `IMAGE_TAGGING_LLAMA_FLASH_ATTN` default `auto` when `nvidia-smi` is present
 - `IMAGE_TAGGING_LLAMA_CACHE_TYPE_K` and `IMAGE_TAGGING_LLAMA_CACHE_TYPE_V`
   default `q8_0` when flash attention is enabled, else llama-server's `f16`
-- `IMAGE_TAGGING_LLAMA_IMAGE_MIN_TOKENS` optional pass-through to `llama-server`
+- `IMAGE_TAGGING_LLAMA_IMAGE_MIN_TOKENS` defaults to `1024` per image.
+  Set it to an empty string to omit `--image-min-tokens`.
 - `IMAGE_TAGGING_LLAMA_IMAGE_MAX_TOKENS` optional pass-through to `llama-server`
 - `IMAGE_TAGGING_LLAMA_REASONING` default `off`
 - `IMAGE_TAGGING_LLAMA_REASONING_FORMAT` optional pass-through to `llama-server`

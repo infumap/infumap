@@ -223,9 +223,10 @@ any review material and up to 12,288 output tokens (16,384 on retry).
 The PDF worker sends an overview and two overlapping crops of each nonblank
 page. Each view is limited to 2,880 pixels on the long edge and 5.4 megapixels.
 The image tagging service's 2,048-pixel resize limit applies separately.
-The shared server can further reduce detail. The launcher leaves
-`IMAGE_TAGGING_LLAMA_IMAGE_MIN_TOKENS` and `IMAGE_TAGGING_LLAMA_IMAGE_MAX_TOKENS`
-unset by default. If small labels are lost, check the
+The managed launcher sets a minimum of 1,024 tokens per image to help Qwen
+locate labels and values. Override it with `IMAGE_TAGGING_LLAMA_IMAGE_MIN_TOKENS`
+or set it to an empty string to use the server's own minimum. The launcher
+leaves `IMAGE_TAGGING_LLAMA_IMAGE_MAX_TOKENS` unset. If small labels are lost, check the
 [page resolution diagnostics](pdf_extract/README.md#reconstruct-one-page)
 before adjusting those limits. External servers manage their own settings.
 
