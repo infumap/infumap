@@ -176,8 +176,10 @@ review and rereads. The PDF worker sends `reasoning_effort=high` and
 `chat_template_kwargs.enable_thinking=true` on each request. The launcher's
 `llama reasoning: off` line describes the shared default. Chat and image
 tagging keep their own settings. Actual reasoning depends on the server and
-model template. Thinking uses part of the existing output budget and can
-increase page time. A truncated answer cannot be published.
+model template. The worker uses temperature 1.0, `top_p=0.95`, `top_k=20`
+and `min_p=0.0`. Readings can vary between runs. Thinking shares the output
+budget with the final answer (12,288 tokens on the first call and 16,384
+on the second).
 
 PDFium renders the page. For each nonblank page the worker compares its
 positioned text with word cells from `docling-parse` in the existing Docling
@@ -196,8 +198,8 @@ are reused on retry. Run high-quality extraction again to reread a published PDF
 Each page gets at most two model calls within one deadline.
 
 - A complete reading can finish in one call. Small print, dense layout,
-  image texture, a straightforward figure or truncated hints alone do
-  not require another reading.
+  image texture, a straightforward figure, suggested inspection areas or
+  truncated hints alone do not require another reading.
 - Complex figures, including diagrams without numbers, get a second look.
   The reviewer sees the image and draft together. It checks paths, groups,
   legends and assignments against the image. A local review can use a
@@ -235,6 +237,10 @@ addition cannot be placed, independent corrections can survive. A failed
 required edit or unresolved substantive relationship blocks the page.
 If a precautionary correction fails validation, the worker can retain the
 draft after checking it again. This preserves outstanding local warnings.
+A review that reaches the generation limit is discarded in full. If the
+original reading passes the checks and no material concern remains, the
+worker keeps it with a warning. Missing content, conflicting values or a
+required reread still need a complete response.
 A timeout or service error cannot be cleared by retaining a draft.
 
 The worker checks the assembled Markdown for remaining gaps and content lost
@@ -262,8 +268,9 @@ from the upper left of the page. An unchanged review keeps unresolved warnings.
 Resolving an inline `[unclear]` marker requires evidence for its replacement.
 
 The model can suggest areas for closer inspection in
-`metadata.verification.regions`. These suggestions and the figure inventory
-do not generate owner warnings on their own. The inspection log still counts
+`metadata.verification.regions`. On a complete page, `review_area` counts
+these suggestions. On an incomplete page, each reported region identifies
+missing or disputed content that needs restoring. The inspection log still counts
 text-order differences when all words are present. The worker checks numbers
 separately. Review explanations are in the model replies in private debug
 reports when those reports are enabled and saved.
@@ -376,7 +383,9 @@ request sends only the final answer to the same server and runs no inference.
 Its duration is recorded separately in `reasoning_probe_ms`.
 
 For a response with Markdown, `markdown_chars` gives its length. A review
-can report `review=unchanged` or `review=rewritten`. A validation failure
+can report `review=unchanged`, `review=rewritten` or `review=retained_draft`.
+For `decision=retained_draft fallback=truncated_response`, the page passed
+using the original reading after the review ran out of tokens. A validation failure
 includes a short reason such as `malformed_json`, `missing_markdown`,
 `lost_text`, `lost_passage`, `lost_value` or `unresolved_review`.
 
@@ -423,7 +432,7 @@ PDF_RECONSTRUCT_DEBUG_DIR="$HOME/infumap-pdf-debug" ./tools/gpu/run.sh qwen35b
 With just this setting, **Retry missing pages** writes a report for each
 failed reading, fallback or page with warnings. Valid saved pages are
 reused. Check the startup log for `pdf_prompt=5 reviewer=whole_page`,
-`revision=visual_review_6 pdf_reasoning_effort=high` and the diagnostics warning.
+`revision=visual_review_7 pdf_reasoning_effort=high` and the diagnostics warning.
 
 To include **every new reading**, including clean and blank pages, use
 a fresh directory for each run and set both variables on the GPU host.

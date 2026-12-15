@@ -19,7 +19,11 @@ Preserve the author's claims as printed. Only for additional visible information
 put **Visual observations** on its own line beside the figure, followed by one
 short paragraph and a blank line. Keep printed content outside that paragraph.
 A complete table or labelled sequence can stand alone.
-For local uncertainty keep [unclear] in the passage and include an entry in
+In photographs, focus on what helps the reader understand the page. Preserve
+labels and markings when they identify the subject, convey evidence or affect
+interpretation. Ignore incidental background markings. Never guess faint text
+or expand an abbreviation from outside knowledge.
+For relevant local uncertainty keep [unclear] in the passage and include an entry in
 "warnings" as {"description":"what to check","box":[left,top,right,bottom]}
 using the full page's 0–1000 grid from the top left.
 Transcribe link text and printed URLs exactly. Never guess destinations."""

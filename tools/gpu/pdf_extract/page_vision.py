@@ -55,17 +55,17 @@ figures as {"description":"short identifier","complex":true,"box":[left,top,righ
 Set complex true for multi-part figures or where series, paths, labels or spatial
 relationships are easy to confuse, including diagrams without numbers. Use false
 for straightforward visuals. Do not duplicate their content in this list.
-Set "scan" true for a scan or photograph of a physical document. Check photographs
-for text, signs, numbers and captions. Include relevant photographs, charts
-and diagrams in "figures". Transcribe any text embedded in images and flag
-hard-to-read areas in "regions".
+Set "scan" true for a scan or photograph of a physical document. Transcribe
+document text, including text embedded in images, and preserve captions.
+Include relevant photographs, charts and diagrams in "figures".
 On a page with substantive text, list only clearly decorative, text-free
 photographs in "decorative_photos" as tight [left,top,right,bottom] boxes
 on the full page's 0–1000 grid. Exclude labels and captions from these boxes.
-If unsure, request a closer look in "regions". Never use these boxes for a
+If unsure, leave the photograph out of this list. Never use these boxes for a
 scan or to exclude evidence. Keep the page status "complete" for a clear
 title with a decorative photograph.
-Use "regions" only to suggest areas for closer inspection, as
+On a complete page, suggest an area in "regions" only when a closer look
+could change the reader's understanding. Use
 {"description":"detail to inspect","box":[left,top,right,bottom]}.
 An area of interest is not an error. Put actual uncertainty in "warnings".
 Use "incomplete" for missing material, disputed assignments or unreadable substantive
@@ -257,7 +257,12 @@ def request_reading(
             "messages": sent,
             **THINKING_OPTIONS,
             "response_format": {"type": "json_object"},
-            "temperature": 0,
+            # Use Qwen's thinking sampler on both passes. Greedy decoding
+            # can keep repeating the same continuation until the token cap.
+            "temperature": 1.0,
+            "top_p": 0.95,
+            "top_k": 20,
+            "min_p": 0.0,
             "max_tokens": 12288 if len(calls) == 1 else 16384,
             "stream": False,
         }).raise_for_status()
@@ -282,8 +287,10 @@ def request_reading(
                 prefix, body = body, ""
             inline = bool(prefix.removeprefix("<think>").strip())
         record_reasoning(usage, call, message, inline)
-        if choice.get("finish_reason") != "stop":
+        if choice.get("finish_reason") == "length":
             raise IncompletePage("Truncated model response.", "truncated_response")
+        if choice.get("finish_reason") != "stop":
+            raise IncompletePage("Model response ended unexpectedly.", "unexpected_finish")
         if not body:
             raise IncompletePage("No final answer after generation.", "empty_response")
         reply = parse_reply(body)
@@ -316,7 +323,7 @@ def read_visual_page(
     checks = {"uniform_blank": False, "action": "accept", "independent_reading": False,
               "reviewed": False, "regions": [], "reasons": []}
     draft = correction = None
-    review = None
+    review = review_views = None
     native_explanation = ""
     try:
         data, resolution = request_reading(
@@ -374,11 +381,6 @@ evidence in "native_explanation". Keep JSON compact.""",
                     # Optional close-ups can exceed image or aspect limits
                     # even though the full page has already rendered.
                     checks["crop"] = None
-            review, _ = request_reading(
-                client, model, number, review_views, deadline, calls, debug=debug, reason="repair",
-                prompt=REPAIR_PROMPT, context=review_context(draft, original),
-            )
-            checks["reviewed"] = True
 
     # Keep the original intact until the complete proposal has passed the
     # same checks as a first reading. Service errors never reach recovery.
@@ -393,28 +395,42 @@ evidence in "native_explanation". Keep JSON compact.""",
         except IncompletePage:
             record_inspection(calls[-1], final, action="reject", original=original if plan else None)
             raise
-        record_inspection(calls[-1], final, action="accept", original=original if plan else None)
+        action = "retain_draft" if debug.recovery.fallback else "accept"
+        record_inspection(calls[-1], final, action=action, original=original if plan else None)
         return warnings
 
     try:
-        if review is not None:
+        if review_views is not None:
+            # Record the attempt even when generation hits its limit.
+            # Never parse a partial reply or apply a prefix of its edits.
+            checks["reviewed"] = True
+            review, _ = request_reading(
+                client, model, number, review_views, deadline, calls, debug=debug, reason="repair",
+                prompt=REPAIR_PROMPT, context=review_context(draft, original),
+            )
             correction = repair(draft, original, review, debug.recovery)
             reading = correction.reading
         warnings = validate(reading)
     except IncompletePage as exc:
-        if review is None or not can_retain_draft(original, exc):
+        if review_views is None or not can_retain_draft(original, exc):
             raise
         correction = None
         debug.recovery.fallback = exc.code
-        reading = replace(draft, warnings=warning_regions(review.get("warnings"), draft.warnings))
+        reading = draft
+        if review is not None:
+            reading = replace(draft, warnings=warning_regions(review.get("warnings"), draft.warnings))
         warnings = validate(reading)
         warnings.extend(debug.recovery.warnings)
+        if exc.code == "truncated_response":
+            warnings.append("The visual review reached its output limit. Check the first reading against the PDF.")
 
-    if review is not None:
+    if review_views is not None:
         checks["changed"] = reading.markdown != draft.markdown
         if debug.recovery.skipped and not debug.recovery.fallback:
             debug.recovery.fallback = debug.recovery.skipped[0].skipped
-        calls[-1]["review"] = "rewritten" if checks["changed"] else "unchanged"
+        calls[-1]["review"] = "rewritten" if checks["changed"] else (
+            "retained_draft" if debug.recovery.fallback else "unchanged"
+        )
     checks.update(markdown_checked=True, final_checked=True)
 
     source = calls[-1] if plan and plan.kind == "reread" else calls[0]

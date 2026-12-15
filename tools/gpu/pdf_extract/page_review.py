@@ -189,20 +189,20 @@ def _photo_exclusions(reading: Reading, layout: Layout, spans: list[Span], conce
     # Only discount texture when it would be the sole reason to review.
     # Preserve the original layout for any actual correction or figure check.
     if not reading.decorative_photos or any(
-        c.reason not in ("possible_page_number", "uncertain_native") for c in concerns
+        c.reason not in ("possible_page_number", "uncertain_native", "review_area") for c in concerns
     ):
         return ()
     # A scan with no reliable text layer cannot corroborate this reading.
     # The spans here have already passed the whole-page coverage checks.
     if not any(char.isalpha() for span in spans for char in span.text):
-        concerns.append(Concern("risk", "review_area", text="Verify the page text and photographic content."))
+        concerns.append(Concern("risk", "possible_print", text="Verify the page text and photographic content."))
         return ()
     for box in reading.decorative_photos:
         left, top, right, bottom = box
         for span in layout.spans:
             x, y, r, b = span.box
             if x < right and r > left and y < bottom and b > top:
-                concerns.append(_region_concern("review_area", Region("Check text in the photograph.", box)))
+                concerns.append(_region_concern("possible_print", Region("Check text in the photograph.", box)))
                 return ()
     return reading.decorative_photos
 
@@ -271,8 +271,11 @@ def actionable(c: Concern) -> bool:
     # every word survived. Keep actual ranges and value mismatches.
     if c.reason == "span_mismatch" and c.evidence == "words_covered":
         return "–" in c.value
+    # A complete reading can suggest incidental details for inspection.
+    # Reported omissions, uncertainty and independent signs of embedded
+    # print have separate signals and still warrant another look.
     return c.kind != "risk" or c.reason in (
-        "complex_figure", "scan", "review_area", "possible_print", "uncertain",
+        "complex_figure", "scan", "possible_print", "uncertain",
         "unclear_marker", "native_conflict", "row_context", "table_header",
     )
 
@@ -281,7 +284,7 @@ def can_retain_draft(inspection: Inspection, error: IncompletePage) -> bool:
     # Only a precautionary review can fail without leaving material work
     # outstanding. A warning already present on the draft stays visible.
     if inspection.decorative or error.code not in {
-        "invalid_edits", "missing_markdown", "conflicting_review",
+        "truncated_response", "invalid_edits", "missing_markdown", "conflicting_review",
         "lost_text", "lost_passage", "lost_value", "short_reading", "unverified_uncertainty",
     }:
         return False
@@ -314,8 +317,9 @@ draft against it. Look for missing passages, labels, repeated rows, footnotes,
 incorrect assignments and unsupported observations. Embedded text can be
 hidden or misordered. For conflicting readings check the image directly.
 """ + FIGURE_GUIDANCE + """
-Return one compact JSON object. If correct, return {"status":"unchanged"}.
-Do not add commentary just to change the draft.
+Return one compact JSON object. Correct only errors or omissions that affect
+meaning. If the draft is accurate and complete, return {"status":"unchanged"}.
+Avoid purely stylistic edits and redundant commentary.
 For local corrections use up to 16 non-overlapping edits, each anchored once
 in the ORIGINAL draft. Include enough exact context to identify the passage.
 {"status":"complete","edits":[{"before":"exact draft text","after":"replacement"}]}
