@@ -272,6 +272,14 @@ and `new` counts observations first seen in the second. A dense layout can
 remain visible after a successful correction. Use the page outcome to tell
 whether the result was accepted.
 
+The separate `coverage` counts describe a whole-page comparison with the
+Markdown. They have no effect on version 4 review or publication decisions.
+`span_mismatch` counts unmatched passages and `number_mismatch` counts
+unmatched printed values. `ambiguous_format` means the separators may have
+changed. Layout signals such as `unexplained_detail` can appear on a photo
+or scan even when the reading is complete. Counts can overlap and cannot
+establish accuracy on their own.
+
 For comparisons across machines, run the same document and model from page
 one. Compare the final `PDF reconstruction` log lines for `elapsed_ms`,
 `usable_pages` and `ms_per_usable_page`. The gateway measures from upload

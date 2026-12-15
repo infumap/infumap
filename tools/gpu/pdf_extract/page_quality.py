@@ -17,9 +17,8 @@ class IncompletePage(ValueError):
 
 
 MARKER = re.compile(r"\{\+?[0-9]+\}\s*-{8,}")
-# A number with any grouping or decimal separators. Comparing only its digits
-# matches 1,234.5 with 1.234,5 and ignores units, scales and currency marks,
-# which vary by language and document and cannot be listed in full.
+# Version 4 uses digits alone for its independent inventory. Keep this
+# separate from coverage inspection until the reading policy changes.
 NUMBER = re.compile(r"\d+(?:[.,'  ]\d+)*")
 
 
@@ -32,6 +31,58 @@ def is_amount(text: str) -> bool:
     return bool(re.search(r"\d[.,]\d|\d\s*%|%\s*\d", text)) or any(
         unicodedata.category(c) == "Sc" for c in text
     )
+
+
+# Retain printed punctuation. A separator does not tell us the locale.
+# Include non-breaking grouping spaces, but never join adjacent table cells.
+_PRINTED = re.compile(
+    r"(?:[+−﹣－＋-][^\S\r\n]*)?(?:\d+|[.,٫，．]\d+)(?:[.,'’٫٬，．\u00a0\u2009\u202f]\d+)*"
+    r"(?:[^\S\r\n]*[%％٪‰‱])?"
+)
+
+
+def printed_numbers(text: str) -> list[str]:
+    return _PRINTED.findall(text)
+
+
+def number_key(printed: str) -> str:
+    # Only fold typographic variants. Keep decimal position, precision,
+    # sign and percent marks even when all digits are identical.
+    key = "".join(
+        str(unicodedata.decimal(c)) if c.isdecimal() else c
+        for c in unicodedata.normalize("NFKC", printed).replace("−", "-").replace("٪", "%")
+    )
+    return re.sub(r"(?<!\d)\s+|\s+(?!\d)", "", key)
+
+
+def number_shape(key: str) -> str:
+    """Group plausible formatting variants without accepting them as equal."""
+    # A final group of three might be a grouping or a decimal. Other
+    # positions still distinguish e.g. 1.23 from 12.3.
+    key = re.sub(r"(?<=\d)[^\d](?=\d{3}(?:\D|$))", "", key)
+    return re.sub(r"(?<=\d)[^\d](?=\d)", ".", key)
+
+
+def span_key(text: str) -> str:
+    """Compare nearby text across word breaks, wrapping and Markdown markup."""
+    # Preserve numeric boundaries and decimal position beside the labels.
+    # This also distinguishes a row containing two cells from one long value.
+    text = unicodedata.normalize("NFC", text)
+
+    def label(s: str) -> str:
+        return "".join(c for c in s if c.isalnum() or unicodedata.category(c).startswith("M")
+                       or unicodedata.category(c) == "Sc" or c in "%‰‱°/")
+
+    parts = []
+    start = 0
+    for match in _PRINTED.finditer(text):
+        before = text[start:match.start()].rstrip()
+        parts.append(label(before))
+        if before and unicodedata.category(before[-1]) == "Sc" and before[:-1].rstrip().endswith(("+", "-", "−")):
+            parts.append(before[:-1].rstrip()[-1].replace("−", "-"))
+        parts.append(f"[{number_shape(number_key(match[0]))}]")
+        start = match.end()
+    return "".join(parts) + label(text[start:])
 
 
 def valid_body(body: str, *, empty: bool) -> bool:

@@ -29,6 +29,15 @@ def record_inspection(
     call["_inspection"] = f"{summary},action={action}"
 
 
+def record_coverage(call: dict, inspection: Inspection, original: Inspection | None = None) -> None:
+    # Separate the proposed whole-page checks from the active v4 decision.
+    counts = Counter(c.reason for c in inspection.concerns)
+    if original is not None:
+        counts["remaining"] = len(inspection.remaining_from(original))
+    summary = ",".join(f"{key}={counts[key]}" for key in sorted(counts))
+    call["_inspection"] += f",coverage=[{summary}]"
+
+
 def record_failed_inspection(calls: list[dict], exc: Exception) -> None:
     # A timeout before the next call starts must not overwrite the draft.
     if calls and "_inspection" not in calls[-1]:

@@ -20,9 +20,10 @@ from extraction_errors import (
     BackendUnavailableError, DocumentRejectedError, PDF_CONVERSION_TIMEOUT_ERROR_CODE, PDF_EXTRACTION_FAILED_ERROR_CODE,
 )
 from page_figures import FIGURE_PROMPT, compare_figures
-from page_metrics import record_failed_inspection, record_inspection
+from page_layout import Box, Layout
+from page_metrics import record_coverage, record_failed_inspection, record_inspection
 from page_quality import IncompletePage, Reading, parse_reply
-from page_review import REPAIR_PROMPT, Box, Inspection, choose_review, inspect_page, repair
+from page_review import REPAIR_PROMPT, Inspection, choose_review, inspect_page, inspect_v4, repair
 
 PROMPT_VERSION = 4
 # Keep this prompt free of rules for particular documents, subjects or
@@ -238,7 +239,7 @@ def request_reading(
 
 def transcribe(
     number: int, views: list[PageView], hints: str, deadline: float, calls: list[dict],
-    heights: list[int], truncated: bool, render_detail: Callable[[Box], list[PageView]],
+    heights: list[int], layout: Layout, render_detail: Callable[[Box], list[PageView]],
 ) -> tuple[str, dict[str, Any]]:
     try:
         with httpx.Client(base_url=server_url(), trust_env=False, timeout=10) as client:
@@ -252,7 +253,8 @@ def transcribe(
                 )
                 reading = Reading.parse(data, allow_partial=True)
                 checks["regions"] = reading.regions
-                original = inspect_page(reading, hints, heights, truncated)
+                original = inspect_v4(reading, hints, heights, layout.truncated)
+                coverage = inspect_page(reading, layout)
                 if reading.incomplete:
                     calls[-1]["outcome"] = "partial"
             except (IncompletePage, httpx.TimeoutException, httpx.RemoteProtocolError) as exc:
@@ -261,9 +263,12 @@ def transcribe(
                 if calls[-1]["outcome"] == "ok":
                     calls[-1]["outcome"] = "invalid"
                 original = Inspection.failed(exc)
+                coverage = None
 
             plan = choose_review(original)
             record_inspection(calls[-1], original, action=plan.kind if plan else "accept")
+            if coverage is not None:
+                record_coverage(calls[-1], coverage)
             if plan:
                 checks.update(action=plan.kind, reasons=plan.reasons, crop=plan.box)
                 reason = plan.kind + ":" + ",".join(plan.reasons)
@@ -296,11 +301,12 @@ def transcribe(
                         reading = repair(reading, data)
                         checks["edits"] = len(data["edits"])
                     checks["reviewed"] = True
-                final = inspect_page(reading, hints, heights, truncated)
+                final = inspect_v4(reading, hints, heights, layout.truncated)
                 # The budget is spent. Keep the v4 acceptance rule for
                 # rewritten pages. An independent check leaves the body intact.
                 reject = plan.kind != "independent" and final.severely_short
                 record_inspection(calls[-1], final, action="reject" if reject else "accept", original=original)
+                record_coverage(calls[-1], inspect_page(reading, layout), coverage)
                 if reject:
                     raise IncompletePage("Too little of the page could be recovered.")
 

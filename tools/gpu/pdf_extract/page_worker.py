@@ -25,8 +25,8 @@ from extraction_errors import (
     classify_document_rejection,
     is_resource_failure,
 )
+from page_layout import Box, Layout, Word, page_layout
 from page_markdown import page_section
-from page_review import Box
 from page_vision import PROMPT_VERSION, PageView, transcribe
 
 MAX_EDGE = 2880
@@ -34,28 +34,34 @@ MAX_PIXELS = 5_400_000
 SIMPLE_EDGE = 1600
 MAX_NATIVE_CHARS = 24_000
 MAX_HINT_CHARS = 16_000
-WordBox = tuple[int, int, int, int]
 
 
-def positioned_text(page: pdfium.PdfPage, bitmap: pdfium.PdfBitmap) -> tuple[str, bool, list[WordBox]]:
-    """Return normalized hints and the corresponding word boxes in rendered pixels."""
+def positioned_text(page: pdfium.PdfPage, bitmap: pdfium.PdfBitmap) -> tuple[str, bool, list[Box], list[Word]]:
+    """Keep the prompt bounded separately from the local geometry inspection."""
     transform = bitmap.get_posconv(page)
     words = []
     boxes = []
+    native = []
+    truncated = False
     length = 0
     word = ""
+    space_before = " "
     left = top = right = bottom = 0
 
     def flush() -> None:
-        nonlocal word, length
+        nonlocal word, length, space_before
         if not word:
             return
-        x = round(500 * (left + right) / bitmap.width)
-        y = round(500 * (top + bottom) / bitmap.height)
-        hint = f"{x},{y} {word}"
-        words.append(hint)
-        boxes.append((left, top, right, bottom))
-        length += len(hint) + 1
+        box = (left, top, right, bottom)
+        native.append(Word(word, box, space_before))
+        space_before = " "
+        if not truncated:
+            x = round(500 * (left + right) / bitmap.width)
+            y = round(500 * (top + bottom) / bitmap.height)
+            hint = f"{x},{y} {word}"
+            words.append(hint)
+            boxes.append(box)
+            length += len(hint) + 1
         word = ""
 
     try:
@@ -63,12 +69,14 @@ def positioned_text(page: pdfium.PdfPage, bitmap: pdfium.PdfBitmap) -> tuple[str
             count = text.count_chars()
             for index in range(min(count, MAX_NATIVE_CHARS)):
                 if length >= MAX_HINT_CHARS:
-                    return "\n".join(words), True, boxes
+                    truncated = True
                 # The string from get_text_range can omit or insert characters.
                 # Read Unicode and geometry using the same PDFium character index.
                 char = chr(pdfium.raw.FPDFText_GetUnicode(text, index))
                 if not char.isprintable() or char.isspace() or char == "\ufffd":
                     flush()
+                    if char in "\u00a0\u2009\u202f":
+                        space_before = char
                     continue
                 x0, y0, x1, y1 = text.get_charbox(index)
                 ax, ay = transform.to_bitmap(x0, y0)
@@ -90,11 +98,13 @@ def positioned_text(page: pdfium.PdfPage, bitmap: pdfium.PdfBitmap) -> tuple[str
             flush()
     except (pdfium.PdfiumError, ValueError, OverflowError):
         # A damaged or absent text layer must not prevent reading a scan.
-        return "", False, []
-    return "\n".join(words), count > MAX_NATIVE_CHARS, boxes
+        if truncated:
+            return "\n".join(words), True, boxes, native
+        return "", False, [], []
+    return "\n".join(words), truncated or count > MAX_NATIVE_CHARS, boxes, native
 
 
-def simple_layout(image: Image.Image, boxes: list[WordBox]) -> bool:
+def simple_layout(image: Image.Image, boxes: list[Box]) -> bool:
     # Scans, dense text and even a single small note get the full pixel budget.
     edge = max(image.size)
     if not 1 <= len(boxes) <= 80 or edge <= SIMPLE_EDGE:
@@ -138,17 +148,20 @@ def render_scale(width: float, height: float, edge: int = MAX_EDGE) -> float:
     return scale
 
 
-def render_views(page: pdfium.PdfPage, metadata: dict[str, Any]) -> tuple[list[PageView], str, list[int]]:
+def render_views(
+    page: pdfium.PdfPage, metadata: dict[str, Any],
+) -> tuple[list[PageView], str, list[int], Layout | None]:
     with closing(page.render(scale=render_scale(*page.get_size()))) as bitmap, bitmap.to_pil() as image:
         metadata["page_pixels"] = [image.width, image.height]
         if all(low == high for low, high in image.getextrema()):
-            return [], "", []
-        hints, truncated, boxes = positioned_text(page, bitmap)
+            return [], "", [], None
+        hints, truncated, boxes, native = positioned_text(page, bitmap)
+        layout = page_layout(image, native, truncated)
         metadata["native_hints_truncated"] = truncated
         metadata["native_hint_words"] = len(boxes)
         if not truncated and simple_layout(image, boxes):
             image.thumbnail((SIMPLE_EDGE, SIMPLE_EDGE), Image.Resampling.LANCZOS)
-        return [encode_view("Full page", image)], hints, [bottom - top for _, top, _, bottom in boxes]
+        return [encode_view("Full page", image)], hints, [bottom - top for _, top, _, bottom in boxes], layout
 
 
 def render_detail(data: bytes, number: int, box: Box, metadata: dict) -> list[PageView]:
@@ -190,7 +203,7 @@ def reconstruct(data: bytes, number: int, deadline: float, metadata: dict[str, A
             if not 1 <= number <= len(pdf):
                 raise DocumentRejectedError("pdf_page_out_of_range", f"Page {number} outside PDF of {len(pdf)} pages.")
             with closing(pdf[number - 1]) as page:
-                views, hints, heights = render_views(page, metadata)
+                views, hints, heights, layout = render_views(page, metadata)
     except pdfium.PdfiumError as exc:
         if is_resource_failure(str(exc)):
             raise BackendUnavailableError(f"PDFium failed: {exc}") from exc
@@ -202,11 +215,11 @@ def reconstruct(data: bytes, number: int, deadline: float, metadata: dict[str, A
     metadata["blank"] = not views
     metadata["views"] = [{"label": v.label, "width": v.width, "height": v.height} for v in views]
     markdown = ""
-    if views:
+    if layout is not None:
         calls = metadata["calls"]
         try:
             markdown, diagnostics = transcribe(
-                number, views, hints, deadline, calls, heights, metadata["native_hints_truncated"],
+                number, views, hints, deadline, calls, heights, layout,
                 lambda box: render_detail(data, number, box, metadata),
             )
         finally:

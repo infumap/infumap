@@ -10,14 +10,12 @@ from collections import Counter
 from dataclasses import dataclass, field
 from typing import Literal
 
-from page_quality import IncompletePage, Reading, descriptions, is_amount, numbers, valid_body
+from page_layout import Box, Layout, Point, Span
+from page_quality import (
+    IncompletePage, Reading, descriptions, is_amount, number_key, number_shape, numbers,
+    printed_numbers, span_key, valid_body,
+)
 
-# Coordinates are normalized to the displayed page, including its rotation.
-Box = tuple[int, int, int, int]
-Point = tuple[int, int]
-# Running heads, footers and page numbers sit in this band. Readers often
-# omit them on purpose, so they are no evidence of a gap.
-FOOTER = 965
 
 
 @dataclass(frozen=True)
@@ -80,8 +78,109 @@ def window(points: list[Point], description: str = "") -> Box:
     return left, top, right, bottom
 
 
-def inspect_page(reading: Reading, hints: str, heights: list[int], truncated: bool) -> Inspection:
-    """Collect evidence from any reading, even after the inference budget is spent."""
+def _number_gaps(spans: list[Span], body: str) -> list[Concern]:
+    # Reserve all exact matches before pairing any possible formatting
+    # differences. Otherwise a near match can steal a later exact occurrence.
+    available = Counter(map(number_key, printed_numbers(body)))
+    unmatched = []
+    for span in spans:
+        for printed in printed_numbers(span.text):
+            key = number_key(printed)
+            if available[key]:
+                available[key] -= 1
+            else:
+                unmatched.append((span, printed, key))
+    variants = Counter(number_shape(key) for key in available.elements())
+    gaps = []
+    for span, printed, key in unmatched:
+        shape = number_shape(key)
+        if variants[shape]:
+            variants[shape] -= 1
+            reason = "ambiguous_format"
+        else:
+            reason = "number_mismatch"
+        gaps.append(Concern("discrepancy", reason, span.extent, span.text, printed))
+    return gaps
+
+
+def _span_gaps(spans: list[Span], body: str) -> list[Concern]:
+    # Short overlapping windows tolerate wrapping and work without word
+    # boundaries. Count occurrences so repeated rows must each be represented.
+    visible = span_key(body)
+    available = {}
+    gaps = []
+    previous = None
+    previous_key = ""
+    for span in spans:
+        key = span_key(span.text)
+        # Across a wide gap the two groups might be columns of prose.
+        # Treat a broken association between short cells as a location to
+        # inspect, never proof of a swapped row.
+        if (previous and previous.row == span.row and 0 < len(previous_key) <= 32 and 0 < len(key) <= 32
+                and previous_key + key not in visible and key + previous_key not in visible):
+            gaps.append(Concern("risk", "row_context", (previous.centre, span.centre),
+                                f"{previous.text} | {span.text}"))
+        previous, previous_key = span, key
+        if not key or re.fullmatch(r"\[[^\]]+\]", key):
+            continue
+        for start in range(0, len(key), 16):
+            part = key[start:start + 32]
+            if part not in available:
+                available[part] = visible.count(part)
+            if available[part]:
+                available[part] -= 1
+            else:
+                gaps.append(Concern("discrepancy", "span_mismatch", span.extent, span.text, part))
+                break
+            if start + 32 >= len(key):
+                break
+    return gaps
+
+
+def _reading_concerns(reading: Reading) -> list[Concern]:
+    flags = reading.regions + reading.warnings
+    concerns = [Concern("risk", "uncertain", text=flag) for flag in flags]
+    if not flags and "[unclear]" in reading.markdown.casefold():
+        concerns.append(Concern("risk", "unclear_marker", text="[unclear]"))
+    if reading.incomplete:
+        concerns.append(Concern("failure", "incomplete", evidence="Reader reported an incomplete draft."))
+    return concerns
+
+
+def inspect_page(reading: Reading, layout: Layout) -> Inspection:
+    """Whole-page evidence only. Native text cannot establish a visible omission."""
+    body = reading.markdown
+    concerns = []
+    spans = []
+    row_sizes = Counter(span.row for span in layout.spans)
+    for span in layout.spans:
+        _, y = span.centre
+        # An isolated bare number near an edge may be a page index. Keep
+        # the observation, but never infer document-wide repetition here.
+        if span.uncertain:
+            concerns.append(Concern("risk", "uncertain_native", (span.centre,), span.text))
+        elif row_sizes[span.row] == 1 and (y < 60 or y > 940) and span.text.strip().isdecimal():
+            concerns.append(Concern("risk", "possible_page_number", (span.centre,), span.text))
+        else:
+            spans.append(span)
+    concerns.extend(_span_gaps(spans, body))
+    concerns.extend(_number_gaps(spans, body))
+    native = sum(c.isalnum() for span in spans for c in span.text)
+    visible = sum(c.isalnum() for c in body)
+    if native >= 150 and visible < 0.42 * native:
+        concerns.append(Concern("discrepancy", "short_output", evidence=f"native={native} visible={visible}"))
+    for reason, points in (("small_text", layout.small), ("columns", layout.columns),
+                           ("dense_layout", layout.dense), ("unexplained_detail", layout.unexplained)):
+        if points:
+            concerns.append(Concern("risk", reason, points, evidence=f"locations={len(points)}"))
+    if layout.truncated:
+        concerns.append(Concern("risk", "truncated_hints"))
+    concerns.extend(_reading_concerns(reading))
+    return Inspection(tuple(concerns), reading.decorative, layout.small)
+
+
+def inspect_v4(reading: Reading, hints: str, heights: list[int], truncated: bool) -> Inspection:
+    """Keep the running v4 policy isolated until review and reconciliation change together."""
     body = reading.markdown
     words = []
     for line, height in zip(hints.splitlines(), heights):
@@ -90,7 +189,7 @@ def inspect_page(reading: Reading, hints: str, heights: list[int], truncated: bo
         words.append((text, (x, y), height))
     # Hidden template text and page furniture are common. Native text
     # selects a location to inspect, never content to insert automatically.
-    content = [word for word in words if word[1][1] < FOOTER]
+    content = [word for word in words if word[1][1] < 965]
     native = " ".join(text for text, _, _ in content)
     visible = "".join(c for c in body.casefold() if c.isalnum())
     found = Counter(numbers(body))
@@ -135,12 +234,7 @@ def inspect_page(reading: Reading, hints: str, heights: list[int], truncated: bo
             evidence=f"native={length} visible={len(visible)} decorative={reading.decorative}",
         ))
 
-    flags = reading.regions + reading.warnings
-    concerns.extend(Concern("risk", "uncertain", text=flag) for flag in flags)
-    if not flags and "[unclear]" in body.casefold():
-        concerns.append(Concern("risk", "unclear_marker", text="[unclear]"))
-    if reading.incomplete:
-        concerns.append(Concern("failure", "incomplete", evidence="Reader reported an incomplete draft."))
+    concerns.extend(_reading_concerns(reading))
     if truncated:
         concerns.append(Concern("risk", "truncated_hints", evidence=f"hint_chars={len(hints)}"))
 
