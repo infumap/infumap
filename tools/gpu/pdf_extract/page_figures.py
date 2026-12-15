@@ -29,6 +29,13 @@ per logical record. Keep row labels with their data, and subtotals and totals
 on separate rows. Leave unlabelled rows unlabelled. Preserve empty cells,
 signs, separators, dates, arrows and precision. Never estimate exact values from
 marks, calculate missing values or turn a missing value into zero.
+Use the printed breakdown in preference to counting symbols, measuring bars
+or estimating proportions. Do not add redundant counts. Preserve inequalities,
+ranges, rounding, denominators and multipliers. Keep useful relationships
+that the labels alone do not convey. Check any numeric observation against
+the same category, period, quantity, scale and unit in the local legend,
+caption or table. Omit a conflicting estimate, never change printed data
+to agree with it.
 Use exactly ONE header row followed by the Markdown separator. Trace each data
 column up through every spanning header. Combine the applicable group, measure,
 series, period, unit, scale and footnote markers in that column's own header.

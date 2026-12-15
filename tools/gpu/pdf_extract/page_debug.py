@@ -12,6 +12,7 @@ import tempfile
 from collections import Counter
 from pathlib import Path
 
+from page_edits import Recovery
 from page_figures import FigureDispute
 from page_metrics import review_log, review_summary
 from page_review import MAX_ISSUES, Concern, FigureEvidence, Inspection, Review
@@ -39,6 +40,7 @@ class PageDebug:
         self.checked: tuple[Concern, ...] = ()
         self.figure_evidence: FigureEvidence | None = None
         self.disputes: tuple[FigureDispute, ...] = ()
+        self.recovery = Recovery()
         self.failure_code: str | None = None
         self.draft: str | None = None
         self.candidate: str | None = None
@@ -104,6 +106,8 @@ class PageDebug:
             "summary": summary, "markdown": markdown, "inspections": self.inspections(),
             "replies": self.replies, "truncated": self.truncated,
         }
+        if self.recovery.edits or self.recovery.omitted or self.recovery.warnings:
+            report["recovery"] = self.recovery.report()
         if self.figure_evidence is not None:
             evidence = self.figure_evidence
             # Keep the original order, including malformed items, so the

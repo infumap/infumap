@@ -232,6 +232,19 @@ Each explicit omission needs a new quote from the corrected page. To
 settle a figure disagreement, the reviewer quotes the result and describes
 the visible evidence.
 
+The reader prefers printed values over estimates from graphical marks.
+For a labelled numeric observation it can check a nearby two-column table,
+caption or legend when the category, units and scale are unambiguous.
+An isolated contradictory estimate can be omitted while keeping the
+printed record. A remaining contradiction blocks the page. A warning about
+symbol counts means you should check how those marks map to the printed
+percentages. The reader cannot verify arbitrary charts from text alone.
+
+The worker locates all local edits in the original draft. If an optional
+annotation fails, independent corrections can still be used. A failed edit
+needed to restore text or resolve a disputed relationship leaves the page
+unresolved. The worker checks the resulting Markdown again before acceptance.
+
 The worker checks the assembled Markdown for remaining gaps and content lost
 during correction. Embedded text can be duplicated or hidden behind an
 image. For a short, isolated removal the reviewer can quote the omitted
@@ -410,7 +423,7 @@ PDF_RECONSTRUCT_DEBUG_DIR="$HOME/infumap-pdf-debug" ./tools/gpu/run.sh qwen35b
 With just this setting, **Retry missing pages** writes a report for each
 failed reading and each page with warnings. Previously saved pages are
 reused. Check the startup log for `pdf_prompt=5 reviewer=whole_page`,
-`revision=visual_review_3` and the diagnostics warning.
+`revision=visual_review_4` and the diagnostics warning.
 
 To include **every new reading**, including clean and blank pages, use
 a fresh directory for each run and set both variables on the GPU host.
@@ -489,6 +502,12 @@ Each reply and Markdown version is capped at 128,000 characters. Check
   needs unique surrounding text. `uncovered_claim` lists the missing or
   mismatched IDs under `unresolved`. If more than 16 claims need evidence,
   `too_many_claims` leaves the page unresolved before a third call.
+- `recovery.edits` shows which local edits were applied or skipped.
+  `missing_anchor` and `repeated_anchor` mean the original passage could
+  not be identified uniquely. `overlap` and `dependent_edit` identify
+  edits that could not safely be applied separately. `open_issues` links
+  skipped changes to the draft inspection. Check `recovery.blocked` for
+  required edits and `recovery.omitted` for omitted observations.
 - Compare `markdown.draft` and `markdown.accepted` with the rendered PDF.
   `candidate` is included when the reviewed text differs from the accepted
   version, including a rejected candidate or later hyperlink restoration.

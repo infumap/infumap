@@ -12,9 +12,11 @@ from dataclasses import dataclass, field
 from functools import cached_property
 from typing import Literal
 
+from page_edits import Recovery, apply_edits, optional_description
 from page_figures import FIGURE_GUIDANCE, FigureDispute, FigureReading, figure_section, figure_statements
 from page_layout import Box, Layout, Point, Span, visual_signals
 from page_markdown import Observation, incomplete_table_headers, table_rows, visual_observations
+from page_quantities import numeric_conflicts, printed_records
 from page_quality import (
     IncompletePage, Reading, Region, number_key, number_shape, page_location,
     printed_numbers, span_key, valid_body, warning_regions,
@@ -180,6 +182,13 @@ def _reading_concerns(reading: Reading) -> list[Concern]:
         concerns.append(Concern("risk", "scan"))
     for header in incomplete_table_headers(reading.markdown):
         concerns.append(Concern("risk", "table_header", text=header))
+    for conflict in numeric_conflicts(reading.markdown):
+        if not conflict.comparable:
+            concerns.append(Concern("risk", "visual_count", text=conflict.statement[:160]))
+            continue
+        concerns.append(Concern("risk", "visual_conflict",
+                                text=f"{conflict.label}: printed {conflict.printed}, observation {conflict.claimed}",
+                                evidence=conflict.statement))
     if not reading.warnings:
         concerns.extend(Concern("risk", "unclear_marker", text=text) for text in _unclear_passages(reading.markdown))
     return concerns
@@ -280,7 +289,7 @@ MAX_ISSUES = 16
 def _requires_draft(issue: Concern, figures: list[Concern]) -> bool:
     # Explicit omissions need restoration quotes, even inside a figure.
     # A blind reader also cannot adjudicate two competing native values.
-    if issue.kind == "failure" or issue.reason in ("native_conflict", "short_output", "table_header"):
+    if issue.kind == "failure" or issue.reason in ("native_conflict", "visual_conflict", "short_output", "table_header"):
         return True
     # Let the independent reader cover the figure itself. Elsewhere,
     # prioritize missing content over alignment, punctuation, truncated
@@ -345,6 +354,10 @@ steps, groups or comparisons in both. Retain the author's printed claims even
 if you disagree. Remove unsupported model commentary while preserving the source
 material. Report removed observations in "removal". For any new or revised
 observation give visible evidence in "figure_resolution".
+Recheck inherited counts and estimates too. For "visual_conflict" locate the
+printed label and verify its series, unit and scale. Remove the contradictory
+estimate while retaining printed values and independently visible relationships.
+Repeating a claim in "visual" or a second reading cannot resolve a contradiction.
 For a table_header issue, check for merged headings, missing column labels or
 units, and header information left in body rows. Flatten the headers even if the
 data cells are correct. Keep genuinely unlabelled columns unlabelled.
@@ -358,6 +371,15 @@ Do not repeat the draft, list routine checks or answer hints without an ID.
 For local changes use up to 16 non-overlapping edits of the original draft.
 {"status":"complete","edits":[{"before":"unique draft text","after":"replacement"}]}
 Quote enough exact context in "before" to identify just one occurrence.
+Anchor every edit in the original draft. Keep unrelated changes separate.
+When edits must succeed together include "depends_on" listing the other
+edit numbers, starting at 1. Never refer to text produced by another edit.
+For an entirely optional photo or appearance description use its own
+insertion edit with "optional":true. In a full replacement list those
+new observation paragraphs verbatim in "optional_observations", without
+their headings. Only mark an addition optional if the original already
+captures all the substantive information. Never mark a correction, printed
+content, uncertainty, assignment or relationship optional.
 For extensive or ambiguous edits use the entire corrected page instead.
 {"status":"complete","markdown":"entire corrected page"}
 Copy all unaffected text verbatim, including headings,
@@ -498,7 +520,7 @@ def review_issues(inspection: Inspection) -> tuple[ReviewIssue, ...]:
         c = issue.primary
         if c.kind == "failure":
             return 0
-        if c.reason == "native_conflict":
+        if c.reason in ("native_conflict", "visual_conflict"):
             return 1
         if c.reason in ("table_header", "complex_figure") or any(_requires_draft(p, figures) for p in issue.concerns):
             return 2
@@ -730,32 +752,7 @@ class Correction:
     checked: tuple[Concern, ...]
     figure_resolution: FigureEvidence
     removal_evidence: tuple[str, ...]
-
-
-def _apply_edits(draft: str, edits: object) -> str:
-    # Resolve every anchor in the original. Sequential replacements could
-    # match newly inserted text or silently pick a different repeated row.
-    if not isinstance(edits, list) or not edits or len(edits) > MAX_ISSUES:
-        raise IncompletePage("Review returned an invalid edit list.", "invalid_edits")
-    changes = []
-    for edit in edits:
-        before = edit.get("before") if isinstance(edit, dict) else None
-        after = edit.get("after") if isinstance(edit, dict) else None
-        if not isinstance(before, str) or not before.strip() or not isinstance(after, str):
-            raise IncompletePage("Review returned an invalid local edit.", "invalid_edits")
-        start = draft.find(before)
-        if start < 0 or draft.find(before, start + 1) != -1:
-            raise IncompletePage("Review could not identify a unique passage to change.", "ambiguous_edit")
-        changes.append((start, start + len(before), after))
-    parts = []
-    cursor = 0
-    for start, end, after in sorted(changes):
-        if start < cursor:
-            raise IncompletePage("Review returned overlapping edits.", "overlapping_edits")
-        parts.extend((draft[cursor:start], after))
-        cursor = end
-    parts.append(draft[cursor:])
-    return "".join(parts)
+    recovery: Recovery
 
 
 def without_observations(markdown: str, observations: list[Observation]) -> str:
@@ -772,9 +769,100 @@ def without_observations(markdown: str, observations: list[Observation]) -> str:
     return "".join(parts).rstrip()
 
 
+def _new_observations(draft: str, body: str) -> list[Observation]:
+    previous = Counter(obs.text for obs in visual_observations(draft))
+    return [obs for obs in visual_observations(body) if not _consume(previous, obs.text)]
+
+
+def _review_insertions(draft: str, body: str, data: dict, recovery: Recovery) -> str:
+    # An annotation can be inline. Roll back only the corresponding
+    # insertion and its dependants, using the original offsets again.
+    if not any(e.optional and not e.skipped for e in recovery.edits):
+        return body
+    proofs = FigureEvidence()
+    proofs.check(data.get("figure_resolution"), body)
+    for edit in recovery.edits:
+        if not edit.optional or edit.skipped:
+            continue
+        addition = edit.insertion()
+        if not optional_description(addition):
+            continue
+        if not any(p.status == "valid" and p.quote in addition for p in proofs.entries):
+            edit.skipped = "unsupported_optional_description"
+    return recovery.assemble(draft)
+
+
+def _review_observations(
+    draft: Reading, body: str, data: dict, resolution: FigureEvidence, recovery: Recovery,
+) -> str:
+    proofs = data.get("figure_resolution")
+    items = proofs if isinstance(proofs, list) else [proofs]
+    if proofs is None:
+        items = []
+    skipped = recovery.skipped
+    # A skipped annotation can have a valid-looking quote in another
+    # panel. Exclude its evidence before evaluating unrelated additions.
+    if skipped:
+        items = [
+            item for item in items if not (
+                isinstance(item, dict) and isinstance(item.get("quote"), str)
+                and any(edit.touches(item["quote"].strip()) for edit in skipped)
+            )
+        ]
+    resolution.check(items, body)
+    added = _new_observations(draft.markdown, body)
+    # A conflicting restatement of a printed value adds no information.
+    # Isolate only a whole redundant statement, never a paragraph containing
+    # additional relationships. This also covers an unchanged draft. The
+    # printed record must survive the separate loss check.
+    redundant = {c.observation for c in numeric_conflicts(body)
+                 if c.comparable and c.statement == c.observation.text.rstrip(".")}
+    if not added and not redundant:
+        return body
+    optional = data.get("optional_observations")
+    declared = {s for s in optional if isinstance(s, str)} if isinstance(optional, list) else set()
+    removable = []
+    for obs in sorted(set(added) | redundant, key=lambda item: item.start):
+        if body.count(obs.text) != 1 or "[unclear]" in obs.text.casefold():
+            continue
+        if obs in redundant:
+            removable.append(obs)
+            continue
+        if not optional_description(obs.text) or obs.text not in declared:
+            continue
+        if not any(e.status == "valid" and obs.start <= e.start < obs.end for e in resolution.entries):
+            removable.append(obs)
+    if removable:
+        if Counter(o.text for o in visual_observations(draft.markdown)) - Counter(
+            o.text for o in visual_observations(body)
+        ):
+            raise IncompletePage("Cannot isolate commentary from a changed original observation.", "unresolved_figures")
+        # Remove only the isolated new paragraph. The rest of the candidate
+        # still goes through the ordinary evidence, loss and coverage checks.
+        for obs in removable:
+            reason = "conflicting_estimate" if obs in redundant else "unsupported_optional_description"
+            recovery.omitted.append({"reason": reason, "text": obs.text[:240]})
+        body = without_observations(body, removable)
+        retained = [
+            item for item in items if not (
+                isinstance(item, dict) and item.get("claim") is None
+                and isinstance(item.get("quote"), str) and item["quote"].strip()
+                and any(item["quote"].strip() in obs.text for obs in removable)
+                and item["quote"].strip() not in body
+            )
+        ]
+        resolution.check(retained, body)
+        added = _new_observations(draft.markdown, body)
+    if not added or resolution.covers_observations(added, body, draft.markdown):
+        return body
+    raise IncompletePage("Review did not substantiate a new visual observation.", "unresolved_figures")
+
+
 def repair(
     draft: Reading, original: Inspection, data: dict, *, figure_evidence: FigureEvidence | None = None,
+    recovery: Recovery | None = None,
 ) -> Correction:
+    recovery = recovery if recovery is not None else Recovery()
     status = data.get("status")
     if status == "unchanged":
         if data.get("markdown") not in (None, "", draft.markdown) or data.get("edits"):
@@ -785,7 +873,8 @@ def repair(
         if "edits" in data:
             if body is not None:
                 raise IncompletePage("Review returned both edits and a replacement page.", "conflicting_review")
-            body = _apply_edits(draft.markdown, data["edits"])
+            body = apply_edits(draft.markdown, data["edits"], recovery, MAX_ISSUES)
+            body = _review_insertions(draft.markdown, body, data, recovery)
         if not isinstance(body, str) or not valid_body(body, empty=False):
             raise IncompletePage("Review did not return a complete corrected Markdown page.", "missing_markdown")
         body = body.strip()
@@ -794,26 +883,24 @@ def repair(
     else:
         raise IncompletePage("Review did not specify whether the page was complete.", "invalid_review_status")
 
-    resolution = figure_evidence if figure_evidence is not None else FigureEvidence()
-    resolution.check(data.get("figure_resolution"), body)
-    if body != draft.markdown:
-        previous = Counter(obs.text for obs in visual_observations(draft.markdown))
-        added = []
-        for obs in visual_observations(body):
-            if previous[obs.text]:
-                previous[obs.text] -= 1
-            else:
-                added.append(obs)
-        if added and not resolution.covers_observations(added, body, draft.markdown):
-            # Keep the original if the only change is unsupported commentary.
-            # Never guess how to undo a mixed correction.
-            if without_observations(body, added) != draft.markdown or any(
-                "[unclear]" in obs.text.casefold() for obs in added
-            ):
-                raise IncompletePage("Review did not substantiate a new visual observation.", "unresolved_figures")
-            body = draft.markdown
-
+    # A quote from a skipped edit can occur elsewhere in a repeated table.
+    # Its presence there cannot verify the change we couldn't locate.
+    skipped = recovery.skipped
+    recovery.classify_skipped()
     evidence = data.get("checked")
+    for index, issue in enumerate(original.issues, 1):
+        if not issue.numbered:
+            continue
+        answer = evidence.get(str(index)) if isinstance(evidence, dict) else None
+        quote = answer.get("quote") if isinstance(answer, dict) else answer
+        for edit in skipped:
+            if ((isinstance(quote, str) and edit.touches(quote.strip()))
+                    or any(edit.touches(c.text) or edit.touches(c.value) for c in issue.concerns)):
+                edit.open_issues.append(index)
+
+    resolution = figure_evidence if figure_evidence is not None else FigureEvidence()
+    body = _review_observations(draft, body, data, resolution, recovery)
+
     checked = []
     restored = Counter()
     replacements = Counter()
@@ -821,6 +908,8 @@ def repair(
         if not issue.numbered:
             continue
         answer = evidence.get(str(index)) if isinstance(evidence, dict) else None
+        if any(index in edit.open_issues for edit in skipped):
+            answer = None
         if issue.primary.kind == "failure":
             # Two missing occurrences need two restorations. One new
             # quote must not discharge both IDs.
@@ -843,6 +932,7 @@ def repair(
     removal_evidence = tuple(
         quote for item in removals
         if (quote := _proof(item, draft.markdown)) and body.count(quote) < draft.markdown.count(quote)
+        and not any(edit.touches(quote) for edit in skipped)
     )
     markers = body.casefold().count("[unclear]")
     removed_markers = draft.markdown.casefold().count("[unclear]") - markers
@@ -863,7 +953,7 @@ def repair(
     warnings = warning_regions(data.get("warnings"), tuple(inherited))
     reading = Reading(body, False, warnings, Region.parse_many(data.get("regions")),
                       figures=draft.figures, decorative_photos=draft.decorative_photos, scan=draft.scan)
-    return Correction(reading, tuple(checked), resolution, removal_evidence)
+    return Correction(reading, tuple(checked), resolution, removal_evidence, recovery)
 
 
 def _consume(checked: Counter, concern: Concern | str) -> bool:
@@ -906,14 +996,42 @@ def _check_losses(
     if reading.markdown == draft.markdown:
         return set()
 
-    # Text-only exceptions never excuse missing values, even on a scan
-    # where there is no native span to corroborate the loss.
-    before = Counter(map(number_key, printed_numbers(draft.markdown)))
+    original_text = draft.markdown
+    # Never allow a reviewer to reconcile an estimate by overwriting the
+    # printed category. Count duplicate rows separately and exclude commentary
+    # on both sides so it cannot make a missing source value appear retained.
+    draft_obs = list(visual_observations(original_text))
+    final_obs = list(visual_observations(reading.markdown))
+    draft_print = without_observations(original_text, draft_obs)
+    final_print = without_observations(reading.markdown, final_obs)
+    if len(printed_numbers(final_print)) < len(printed_numbers(draft_print)):
+        raise IncompletePage("A correction removed a previously covered printed value.", "lost_value")
+    before = Counter(map(number_key, printed_numbers(original_text)))
     after = Counter(map(number_key, printed_numbers(reading.markdown)))
     lost_numbers = before - after
-    if before.total() > after.total() or any(
-        c.reason == "number_mismatch" and number_key(c.value) in lost_numbers for c in gaps
-    ):
+    if any(c.reason == "number_mismatch" and number_key(c.value) in lost_numbers for c in gaps):
+        raise IncompletePage("A correction removed a value supported by the PDF text.", "lost_value")
+    conflicts = [c for c in numeric_conflicts(original_text) if c.comparable]
+    if conflicts:
+        prior = Counter(printed_records(draft_print))
+        current = Counter(printed_records(final_print))
+        redundant = []
+        for conflict in conflicts:
+            if not prior[conflict.record] or current[conflict.record] < prior[conflict.record]:
+                raise IncompletePage("A review changed the printed breakdown behind a disputed observation.",
+                                     "visual_conflict")
+            obs = conflict.observation
+            if conflict.statement == obs.text.rstrip(".") and obs.text not in reading.markdown:
+                redundant.append(obs)
+        # Removing the erroneous estimate also removes a number. Exempt
+        # just that redundant observation from the draft loss comparison.
+        original_text = without_observations(original_text, redundant)
+        before = Counter(map(number_key, printed_numbers(original_text)))
+        lost_numbers = before - after
+
+    # Text-only exceptions never excuse missing values, even on a scan
+    # where there is no native span to corroborate the loss.
+    if before.total() > after.total():
         raise IncompletePage("A correction removed a previously covered printed value.", "lost_value")
 
     if not gaps and not lost_numbers and correction.removal_evidence:
@@ -922,19 +1040,19 @@ def _check_losses(
         # verbatim, including every repeated row and occurrence of a value.
         quotes = Counter(correction.removal_evidence)
         removed = [
-            obs for obs in visual_observations(draft.markdown)
+            obs for obs in visual_observations(original_text)
             if "|" not in obs.text and _consume(quotes, obs.text)
         ]
-        if removed and without_observations(draft.markdown, removed) == reading.markdown:
+        if removed and without_observations(original_text, removed) == reading.markdown:
             return set()
 
     # Compare against the draft so adding a visual description cannot
     # compensate for losing a paragraph. Count repeated words separately.
-    original = _words(draft.markdown)
+    original = _words(original_text)
     missing = original - _words(reading.markdown)
     if not missing:
         return set()
-    affected = _lost_lines(draft.markdown, reading.markdown, missing)
+    affected = _lost_lines(original_text, reading.markdown, missing)
     conflicts = {c for c in gaps if c.reason == "span_mismatch" and missing.keys() & _words(c.text).keys()}
 
     # Even a short loss can gut a sparse page. Reject rewrites missing
@@ -1024,6 +1142,14 @@ def final_warnings(
         raise IncompletePage("The final reading still reports missing material.")
     if reading.decorative and (reading.figures or reading.warnings or reading.areas):
         raise IncompletePage("Decorative status conflicts with reported content.")
+    if correction and correction.recovery.blocked:
+        first = correction.recovery.blocked[0]
+        reason = correction.recovery.edits[first - 1].skipped
+        raise IncompletePage(f"Required edit {first} could not be applied ({reason}).", "skipped_required_edit")
+    for concern in final.concerns:
+        if concern.reason == "visual_conflict":
+            raise IncompletePage(f"Visual observation conflicts with printed data near {concern.text[:120]!r}.",
+                                 "visual_conflict")
     if disputes:
         if not correction or not correction.figure_resolution.covers_figures(disputes, reading.markdown):
             raise IncompletePage("Conflicting figure readings were not resolved against the image.", "unresolved_figures")
@@ -1036,10 +1162,14 @@ def final_warnings(
         passages = _unclear_passages(reading.markdown)
         if len(passages) == 1 and "[unclear]" not in warnings[0].casefold():
             warnings[0] += f" See {passages[0]!r}."
+    if correction:
+        warnings.extend(correction.recovery.warnings)
     unresolved = [c for c in final.concerns if c.reason == "native_conflict" and not _consume(checked, c)]
     for concern in final.concerns:
         if concern.reason == "table_header":
             warnings.append(f"Check the column labels and units in the table starting with {concern.text[:100]!r}.")
+        elif concern.reason == "visual_count":
+            warnings.append(f"Check the symbol counts near {concern.text[:80]!r} against the printed percentages.")
         elif concern.reason == "unclear_marker":
             warnings.append(f"Check the passage marked [unclear] in {concern.text!r}.")
 

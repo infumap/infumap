@@ -45,6 +45,8 @@ Return only JSON of the form
 {"status":"complete","markdown":"...","warnings":[],"regions":[],"figures":[],"decorative_photos":[],"scan":false}
 Write the complete page in "markdown" in reading order. At each visual, include
 its printed content and the relationships you can see beside the relevant passage.
+Transcribe labelled values first. Before returning the page, compare any numeric
+commentary with those labels. Do not recount a breakdown that is already printed.
 Check that the Markdown alone tells the reader which labels, paths and values
 belong together. The "figures" list is only an index for review.
 Never add page separators or an outer code fence. List each substantive figure in
@@ -358,7 +360,8 @@ evidence in "native_explanation". Keep JSON compact.""",
                     prompt=RECONCILE_PROMPT if alternative else REPAIR_PROMPT,
                     context=review_context(reading, original, alternative, disputes),
                 )
-                correction = repair(reading, original, data, figure_evidence=debug.figure_evidence)
+                correction = repair(reading, original, data, figure_evidence=debug.figure_evidence,
+                                    recovery=debug.recovery)
                 checks["changed"] = correction.reading.markdown != reading.markdown
                 calls[-1]["review"] = "rewritten" if checks["changed"] else "unchanged"
                 reading = correction.reading

@@ -17,7 +17,7 @@ from page_review import Concern, Inspection, Review, without_observations
 LOGGER = logging.getLogger("uvicorn.error")
 # The prompt and checkpoint identity are shared with the dual-parser baseline.
 # Identify this reading policy separately for offline comparisons.
-REVIEW_REVISION = "visual_review_3"
+REVIEW_REVISION = "visual_review_4"
 
 
 def markdown_change(draft: str | None, candidate: str | None) -> str:
