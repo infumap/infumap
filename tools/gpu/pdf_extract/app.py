@@ -34,7 +34,7 @@ from python_multipart import MultipartParser
 from python_multipart.multipart import parse_options_header
 
 from extractor import NATIVE_ONLY_POLICY_VERSION, SERVICE_VERSION, PdfExtractor
-from page_sources import PAGE_SECONDS, PROMPT_VERSION, PageSources, available_model
+from page_sources import JOB_PROTOCOL, PAGE_SECONDS, PROMPT_VERSION, PageFailure, PageSources, available_model
 from extraction_errors import (
     BackendUnavailableError,
     DocumentRejectedError,
@@ -521,13 +521,15 @@ async def gpu_tools() -> dict[str, Any]:
         document["endpoints"].append({
             "id": "pdf_reconstruct", "method": "POST", "path": "/pdf-reconstruct",
             "model": backend.model, "prompt_version": PROMPT_VERSION, "sources_path": "/pdf-reconstruct/sources",
-            "page_timeout_secs": PAGE_SECONDS,
+            "page_timeout_secs": PAGE_SECONDS, "job_protocol": JOB_PROTOCOL,
         })
     return document
 
 
 @app.post("/pdf-reconstruct/sources")
 async def upload_source(request: Request):
+    if request.headers.get("x-pdf-job-protocol") != str(JOB_PROTOCOL):
+        raise HTTPException(409, "PDF job protocol mismatch. Update the PDF service and gateway together.")
     if request.headers.get("x-pdf-prompt-version") != str(PROMPT_VERSION):
         raise HTTPException(409, "PDF prompt version mismatch. Update the PDF service and gateway together.")
     try:
@@ -564,6 +566,11 @@ async def reconstruct_source_page(key: str, number: int, request: Request):
             key, number, CONVERT_SEMAPHORE, conversion_timeout_secs_for_request(request),
             gateway_wait_ms=int(wait) if len(wait) <= 9 and wait.isascii() and wait.isdigit() else 0,
         )
+    except PageFailure as exc:
+        return JSONResponse(status_code=422, content={
+            "success": False, "failure_scope": "page", "page_number": number,
+            "error_code": exc.error_code, "error": exc.message,
+        })
     except DocumentRejectedError as exc:
         return document_error_response(exc)
     except BackendUnavailableError as exc:

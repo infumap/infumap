@@ -325,7 +325,8 @@ omission or repeat an unusable reading. The original PDF stays intact.
    The PDF owner can choose **Run high-quality extraction** even if standard extraction failed.
    If the button is disabled, the popup explains why.
 2. Close the popup and keep working. Reopen **ⓘ** to see the model, page progress and warnings.
-   **Cancel** discards this attempt's pages. **Retry** can reuse saved pages after a failure.
+   If one page fails, extraction can continue with later pages. **Retry** requests the missing
+   pages when the source and model configuration still match. **Cancel** discards this attempt's pages.
    The last successful text stays in use until the whole PDF succeeds.
 3. When **High-quality text** says **In use**, paste the PDF's item ID or link into chat on its own.
    Infumap attaches the saved Markdown, so even a text-only chat model can use it. If you attached the

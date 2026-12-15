@@ -16,6 +16,7 @@ pub const GPU_TOOL_PDF_EXTRACT: &str = "pdf_extract";
 pub const GPU_TOOL_PDF_EXTRACT_JOBS: &str = "pdf_extract_jobs";
 pub const GPU_TOOL_PDF_RECONSTRUCT_JOBS: &str = "pdf_reconstruct_jobs";
 pub(crate) const PDF_RECONSTRUCTION_PROMPT_VERSION: u32 = 3;
+pub(crate) const PDF_JOB_PROTOCOL: u32 = 2;
 pub const GPU_TOOL_PDF_EXTRACT_CAPTION_ONLY: &str = "pdf_extract_caption_only";
 /// Base URL of an OpenAI-compatible Chat Completions API served by the image extraction model.
 pub const GPU_TOOL_CHAT: &str = "chat";
@@ -41,6 +42,8 @@ struct GpuToolEndpoint {
   model: serde_json::Value,
   #[serde(default)]
   prompt_version: serde_json::Value,
+  #[serde(default)]
+  job_protocol: serde_json::Value,
 }
 
 /// Use the same discovery cache as the runner. A popup must not load a
@@ -58,6 +61,9 @@ pub(crate) async fn pdf_reconstruction_endpoint(gpu: Option<&str>) -> Result<(Ur
     .ok_or("GPU tools does not offer PDF reconstruction. Check the PDF service and shared vision model.")?;
   if endpoint.prompt_version != PDF_RECONSTRUCTION_PROMPT_VERSION {
     return Err("PDF prompt version mismatch. Update Infumap and GPU tools together.");
+  }
+  if endpoint.job_protocol != PDF_JOB_PROTOCOL {
+    return Err("PDF job protocol mismatch. Update Infumap and GPU tools together.");
   }
   let url = endpoint_url(&base, &endpoint.path)
     .map_err(|_| "Check the PDF reconstruction endpoint on the GPU tools server.")?;

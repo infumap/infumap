@@ -20,12 +20,14 @@ from fastapi import HTTPException
 
 from extraction_errors import (
     BackendUnavailableError, DocumentRejectedError, PDF_CONVERSION_TIMEOUT_ERROR_CODE, PDF_TOO_LARGE_ERROR_CODE,
+    PDF_EXTRACTION_FAILED_ERROR_CODE, PDF_UNREADABLE_ERROR_CODE,
 )
 from extractor import PdfExtractor
 from page_metrics import PageTimer
 from page_vision import PROMPT_VERSION, server_url, shared_model
 
 MAX_PAGES = 2000
+JOB_PROTOCOL = 2
 PAGE_SECONDS = 900
 IDLE_SECONDS = 1800
 
@@ -88,6 +90,17 @@ class Source:
     last_used: float
     task: asyncio.Task | None = None
 
+    async def check_backend(self):
+        current = await available_model()
+        if current is None:
+            raise BackendUnavailableError("The shared vision model is unavailable.")
+        if current != self.backend:
+            raise HTTPException(409, "Vision model changed during reconstruction.")
+
+
+class PageFailure(DocumentRejectedError):
+    """The source and model are still usable for the next physical page."""
+
 
 class PageSources:
     def __init__(self):
@@ -135,7 +148,7 @@ class PageSources:
             key = uuid.uuid4().hex
             digest = (await asyncio.to_thread(hashlib.sha256, data)).hexdigest()
             self.sources[key] = Source(data, digest, backend, count, time.monotonic())
-            return {"source_id": key, "source_sha256": digest, "page_count": count,
+            return {"source_id": key, "source_sha256": digest, "page_count": count, "job_protocol": JOB_PROTOCOL,
                     "model": backend.model, "model_fingerprint": backend.fingerprint, "prompt_version": PROMPT_VERSION}
         finally:
             self.uploading = False
@@ -151,18 +164,21 @@ class PageSources:
         budget = min(seconds, PAGE_SECONDS)
         timer = PageTimer(number, gateway_wait_ms=gateway_wait_ms)
         timer.metadata["page_count"] = source.count
+        reading = False
 
         async def convert():
+            nonlocal reading
             started = time.monotonic()
             async with semaphore:
                 timer.start_processing()
-                if await available_model() != source.backend:
-                    raise HTTPException(409, "Vision model changed or is unavailable.")
+                await source.check_backend()
+                reading = True
                 result = await run_worker(source.data, number, budget)
+                reading = False
+                await source.check_backend()
                 markdown, metadata = PdfExtractor.page_result(result, number, timer)
                 if (metadata.get("model", source.backend.model) != source.backend.model
-                        or metadata["prompt_version"] != PROMPT_VERSION or metadata["page_count"] != source.count
-                        or await available_model() != source.backend):
+                        or metadata["prompt_version"] != PROMPT_VERSION or metadata["page_count"] != source.count):
                     raise HTTPException(409, "PDF reconstruction identity changed.")
                 metadata["model"] = source.backend.model
                 metadata["source_sha256"] = source.sha256
@@ -176,7 +192,19 @@ class PageSources:
                 try:
                     return await asyncio.wait_for(source.task, budget)
                 except asyncio.TimeoutError as exc:
-                    raise DocumentRejectedError(PDF_CONVERSION_TIMEOUT_ERROR_CODE, f"Page {number} timed out.") from exc
+                    if not reading:
+                        raise BackendUnavailableError("Timed out waiting for the PDF service.") from exc
+                    await source.check_backend()
+                    raise PageFailure(PDF_CONVERSION_TIMEOUT_ERROR_CODE, f"Page {number} timed out.") from exc
+                except DocumentRejectedError as exc:
+                    # Upload already opened and counted the document. Only
+                    # explicitly local reading/rendering errors can be skipped.
+                    if exc.error_code not in (PDF_EXTRACTION_FAILED_ERROR_CODE, PDF_CONVERSION_TIMEOUT_ERROR_CODE,
+                                              PDF_UNREADABLE_ERROR_CODE):
+                        raise
+                    if reading:
+                        await source.check_backend()
+                    raise PageFailure(exc.error_code, exc.message) from exc
         except asyncio.CancelledError:
             if key not in self.sources:
                 raise HTTPException(409, "PDF reconstruction cancelled.")

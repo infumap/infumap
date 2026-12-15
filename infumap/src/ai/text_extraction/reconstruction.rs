@@ -1,9 +1,10 @@
 // Copyright (C) The Infumap Authors
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
-//! Explicit PDF reconstruction requests. Only the ordered, synced prefix is resumable.
+//! Explicit PDF reconstruction requests. Each physical page is independently resumable.
 //! These files are staging data and never participate in standard extraction readiness.
 
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
@@ -30,7 +31,7 @@ use super::{PDF_SOURCE_MIME_TYPE, PDF_TOO_LARGE_ERROR_CODE, parse_pdf_error_resp
 use crate::ai::artifact_io::{atomic_write, sha256};
 use crate::ai::artifact_paths::{pdf_jobs_dir, published_pdfs_dir};
 use crate::ai::gpu_tools::{
-  GPU_TOOL_PDF_RECONSTRUCT_JOBS, PDF_RECONSTRUCTION_PROMPT_VERSION, gpu_tools_url_from_config,
+  GPU_TOOL_PDF_RECONSTRUCT_JOBS, PDF_JOB_PROTOCOL, PDF_RECONSTRUCTION_PROMPT_VERSION, gpu_tools_url_from_config,
   pdf_reconstruction_endpoint, resolve_gpu_tool_url,
 };
 use crate::ai::search_eligibility::is_in_trash;
@@ -39,6 +40,7 @@ use crate::util::fs::expand_tilde;
 
 const PDF_LIMIT: usize = 128 * 1024 * 1024;
 const PAGE_LIMIT: usize = 2 * 1024 * 1024;
+const RESULT_LIMIT: usize = 32 * 1024 * 1024;
 const RETAIN_FAILED_SECS: i64 = 7 * 86400;
 const PROMPT_CHANGED: &str = "pdf_prompt_changed";
 static RUNNER: OnceCell<Arc<Runner>> = OnceCell::new();
@@ -75,6 +77,13 @@ struct Source {
   size: Option<i64>,
 }
 
+#[derive(Clone, Deserialize, Serialize, PartialEq)]
+struct PageFailure {
+  #[serde(rename = "errorCode", alias = "error_code")]
+  error_code: String,
+  error: String,
+}
+
 #[derive(Clone, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
 struct Job {
@@ -89,6 +98,17 @@ struct Job {
   prompt_version: Option<u32>,
   page_count: usize,
   completed_pages: usize,
+  #[serde(default)]
+  saved_pages: BTreeSet<usize>,
+  #[serde(default)]
+  page_hashes: BTreeMap<usize, String>,
+  #[serde(default)]
+  page_errors: BTreeMap<usize, PageFailure>,
+  current_page: Option<usize>,
+  #[serde(default)]
+  attempted_pages: usize,
+  #[serde(skip)]
+  saved_bytes: usize,
   warnings: Vec<Value>,
   last_error: Option<String>,
   error_code: Option<String>,
@@ -110,6 +130,12 @@ impl Job {
       prompt_version: Some(PDF_RECONSTRUCTION_PROMPT_VERSION),
       page_count: 0,
       completed_pages: 0,
+      saved_pages: BTreeSet::new(),
+      page_hashes: BTreeMap::new(),
+      page_errors: BTreeMap::new(),
+      current_page: None,
+      attempted_pages: 0,
+      saved_bytes: 0,
       warnings: Vec::new(),
       last_error: None,
       error_code: None,
@@ -123,16 +149,72 @@ impl Job {
 
   fn clear_progress(&mut self) {
     self.completed_pages = 0;
+    self.saved_pages.clear();
+    self.page_hashes.clear();
+    self.saved_bytes = 0;
+    self.clear_pass();
     self.warnings.clear();
     self.resume_token = None;
     self.page_count = 0;
     self.model = None;
     self.prompt_version = None;
   }
+
+  fn clear_pass(&mut self) {
+    self.page_errors.clear();
+    self.current_page = None;
+    self.attempted_pages = 0;
+  }
+
+  fn complete(&self) -> bool {
+    self.page_count > 0 && self.page_errors.is_empty() && self.saved_pages.iter().copied().eq(1..=self.page_count)
+  }
+
+  fn record_page(&mut self, number: usize, bytes: &[u8], page: ValidatedPage) -> InfuResult<()> {
+    if self.saved_bytes + bytes.len() > RESULT_LIMIT {
+      self.error_code = Some(PDF_TOO_LARGE_ERROR_CODE.to_owned());
+      return Err("PDF reconstruction exceeds the 32 MiB result limit.".into());
+    }
+    self.saved_bytes += bytes.len();
+    self.saved_pages.insert(number);
+    self.page_hashes.insert(number, sha256(bytes));
+    self.completed_pages = self.saved_pages.len();
+    self.page_errors.remove(&number);
+    self.warnings.extend(page.warnings);
+    Ok(())
+  }
+
+  fn saved_ranges(&self) -> String {
+    let mut ranges = Vec::new();
+    let mut pages = self.saved_pages.iter().copied().peekable();
+    while let Some(first) = pages.next() {
+      let mut last = first;
+      while pages.next_if_eq(&(last + 1)).is_some() {
+        last += 1;
+      }
+      ranges.push(if first == last { first.to_string() } else { format!("{first}-{last}") });
+    }
+    ranges.join(",")
+  }
+
+  fn incomplete_message(&self) -> String {
+    let missing: Vec<_> = (1..=self.page_count).filter(|n| !self.saved_pages.contains(n)).collect();
+    let mut pages = missing.iter().take(8).map(usize::to_string).collect::<Vec<_>>().join(", ");
+    if missing.len() > 8 {
+      pages.push_str(&format!(" and {} more", missing.len() - 8));
+    }
+    let detail = if missing.len() == 1 {
+      format!("Page {pages} needs attention.")
+    } else {
+      format!("Pages {pages} need attention.")
+    };
+    format!("{} of {} pages saved. {detail}", self.saved_pages.len(), self.page_count)
+  }
 }
 
 #[derive(Deserialize)]
 struct Remote {
+  job_protocol: u32,
   job_id: String,
   status: String,
   source_sha256: String,
@@ -140,7 +222,11 @@ struct Remote {
   prompt_version: u32,
   resume_token: String,
   page_count: usize,
-  resumed_pages: usize,
+  resumed_pages: BTreeSet<usize>,
+  available_pages: BTreeSet<usize>,
+  page_errors: BTreeMap<usize, PageFailure>,
+  current_page: Option<usize>,
+  attempted_pages: usize,
   completed_pages: usize,
   error_code: Option<String>,
   error: Option<String>,
@@ -227,13 +313,13 @@ impl Runner {
     Ok(true)
   }
 
-  async fn save(&self, job: &mut Job, page: Option<&[u8]>) -> InfuResult<()> {
+  async fn save(&self, job: &mut Job, page: Option<(usize, &[u8])>) -> InfuResult<()> {
     let _guard = self.writes.lock().await;
     if !self.current(job).await? {
       return Err("PDF reconstruction superseded or cancelled.".into());
     }
-    if let Some(bytes) = page {
-      let path = self.path(&job.source).join("pages").join(format!("{}.json", job.completed_pages));
+    if let Some((number, bytes)) = page {
+      let path = self.path(&job.source).join("pages").join(format!("{number}.json"));
       atomic_write(&path, bytes).await?;
     }
     self.write(job).await
@@ -304,6 +390,8 @@ pub(crate) async fn extraction_info(
             json!({
               "requestId": j.request_id, "status": j.status, "model": j.model,
               "pageCount": j.page_count, "completedPages": j.completed_pages,
+              "currentPage": j.current_page, "attemptedPages": j.attempted_pages,
+              "savedPages": j.saved_pages, "pageErrors": j.page_errors,
               "warnings": j.warnings, "lastError": j.last_error, "errorCode": j.error_code,
             })
           });
@@ -432,6 +520,7 @@ pub(crate) async fn command(action: &str, data: &str, owner: Option<&str>) -> In
       job.prompt_version = Some(PDF_RECONSTRUCTION_PROMPT_VERSION);
     }
     job.status = State::Queued;
+    job.clear_pass();
     job.request_id = new_uid();
     job.gateway_job_id = None;
     job.last_error = None;
@@ -441,7 +530,7 @@ pub(crate) async fn command(action: &str, data: &str, owner: Option<&str>) -> In
   } else {
     Job::new(source)
   };
-  if job.completed_pages == 0 {
+  if job.resume_token.is_none() {
     remove_dir(runner.path(&job.source).join("pages")).await?;
   }
   remove_dir(runner.path(&job.source).join("ready")).await?;
@@ -551,6 +640,7 @@ impl Runner {
       return Err("PDF gateway repeatedly lost the reconstruction job. Retry when GPU tools are stable.".into());
     }
     job.restarts += 1;
+    job.clear_pass();
     job.status = State::Queued;
     self.save(job, None).await?;
     time::sleep(Duration::from_secs(2)).await;
@@ -575,9 +665,11 @@ impl Runner {
       .post(base)
       .timeout(Duration::from_secs(180))
       .header("Idempotency-Key", format!("{}-{}", job.request_id, job.restarts))
+      .header("X-PDF-Saved-Pages", job.saved_ranges())
+      .header("X-PDF-Require-Match", if job.restarts > 0 && job.resume_token.is_some() { "1" } else { "0" })
       .query(&[
         ("prompt_version", PDF_RECONSTRUCTION_PROMPT_VERSION.to_string()),
-        ("resume_after", job.completed_pages.to_string()),
+        ("job_protocol", PDF_JOB_PROTOCOL.to_string()),
         ("resume_token", job.resume_token.clone().unwrap_or_default()),
       ])
       .multipart(Form::new().part("file", part));
@@ -590,57 +682,102 @@ impl Runner {
     Ok(remote)
   }
 
-  async fn accept_identity(&self, job: &mut Job, remote: &Remote) -> InfuResult<()> {
-    if Some(&remote.job_id) != job.gateway_job_id.as_ref()
+  async fn accept_identity(&self, job: &mut Job, remote: &Remote, submitted: bool) -> InfuResult<()> {
+    let valid = 1..=remote.page_count;
+    if remote.job_protocol != PDF_JOB_PROTOCOL
+      || Some(&remote.job_id) != job.gateway_job_id.as_ref()
       || Some(&remote.source_sha256) != job.source_sha256.as_ref()
       || !(1..=2000).contains(&remote.page_count)
-      || remote.completed_pages > remote.page_count
       || remote.model.trim().is_empty()
       || remote.prompt_version != PDF_RECONSTRUCTION_PROMPT_VERSION
       || remote.resume_token.is_empty()
-      || remote.resumed_pages > job.completed_pages
-      || remote.completed_pages < job.completed_pages && remote.resumed_pages != 0
+      || remote.completed_pages != remote.resumed_pages.len() + remote.available_pages.len()
+      || remote.attempted_pages != remote.available_pages.len() + remote.page_errors.len()
+      || !remote.resumed_pages.is_disjoint(&remote.available_pages)
+      || remote.resumed_pages.iter().chain(&remote.available_pages).any(|n| !valid.contains(n))
+      || remote
+        .page_errors
+        .keys()
+        .any(|n| !valid.contains(n) || remote.resumed_pages.contains(n) || remote.available_pages.contains(n))
+      || remote.current_page.is_some_and(|n| {
+        !valid.contains(&n)
+          || remote.resumed_pages.contains(&n)
+          || remote.available_pages.contains(&n)
+          || remote.page_errors.contains_key(&n)
+      })
+      || remote.status == "succeeded" && (remote.completed_pages != remote.page_count || !remote.page_errors.is_empty())
     {
       return Err("Inconsistent reconstruction job identity or progress.".into());
     }
     if job.resume_token.as_ref() != Some(&remote.resume_token) {
-      if remote.resumed_pages != 0 {
+      if !submitted || !remote.resumed_pages.is_empty() || job.restarts > 0 && job.resume_token.is_some() {
         return Err("Gateway tried to mix PDF reconstruction configurations.".into());
       }
       let _guard = self.writes.lock().await;
       if !self.current(job).await? {
         return Err("PDF reconstruction superseded.".into());
       }
+      // Remove old files before committing the new fingerprint. A crash in
+      // between must never associate old pages with a new model alias.
+      remove_dir(self.path(&job.source).join("pages")).await?;
       job.clear_progress();
       job.model = Some(remote.model.clone());
       job.prompt_version = Some(remote.prompt_version);
       job.page_count = remote.page_count;
       job.resume_token = Some(remote.resume_token.clone());
       self.write(job).await?;
-      remove_dir(self.path(&job.source).join("pages")).await?;
     }
     if job.model.as_ref() != Some(&remote.model)
       || job.prompt_version != Some(remote.prompt_version)
       || remote.page_count != job.page_count
-      || remote.completed_pages < job.completed_pages
+      || submitted && remote.resumed_pages != job.saved_pages
+      || job.saved_pages.iter().any(|n| !remote.resumed_pages.contains(n) && !remote.available_pages.contains(n))
     {
       return Err("The gateway changed model, prompt version or page range during reconstruction.".into());
     }
     Ok(())
   }
 
-  async fn process(&self, job: &mut Job, base: &str) -> InfuResult<()> {
-    // A crash after the page write but before request.json advances merely
-    // repeats that page. Never skip a missing or unreadable checkpoint.
-    for number in 1..=job.completed_pages {
-      let path = self.path(&job.source).join("pages").join(format!("{number}.json"));
-      if fs::read(path).await.ok().and_then(|bytes| validate_page(&bytes, job, number).ok()).is_none() {
-        job.completed_pages = number - 1;
-        job.warnings.retain(|w| w["pageNumber"].as_u64().is_some_and(|p| p < number as u64));
-        self.restart(job, base).await?;
-        break;
-      }
+  async fn read_checkpoint(&self, job: &Job, number: usize) -> InfuResult<Vec<u8>> {
+    let path = self.path(&job.source).join("pages").join(format!("{number}.json"));
+    if fs::metadata(&path).await?.len() > PAGE_LIMIT as u64 {
+      return Err("Oversized saved PDF page.".into());
     }
+    let bytes = fs::read(path).await?;
+    // Earlier v3 checkpoints and files synced just before a crash have
+    // no recorded digest yet. Check their structure before adopting them.
+    if job.page_hashes.get(&number).is_some_and(|digest| *digest != sha256(&bytes)) {
+      return Err(format!("Saved PDF page {number} changed.").into());
+    }
+    Ok(bytes)
+  }
+
+  async fn revalidate(&self, job: &mut Job) -> InfuResult<()> {
+    // Inspect every physical position, including files written just before
+    // a crash interrupted the request.json update and old v3 prefix saves.
+    if job.resume_token.is_none() {
+      return Ok(());
+    }
+    job.saved_pages.clear();
+    job.completed_pages = 0;
+    job.saved_bytes = 0;
+    job.warnings.clear();
+    for number in 1..=job.page_count {
+      let Ok(bytes) = self.read_checkpoint(job, number).await else { continue };
+      let Ok(page) = validate_page(&bytes, job, number) else { continue };
+      job.record_page(number, &bytes, page)?;
+    }
+    job.page_hashes.retain(|n, _| job.saved_pages.contains(n));
+    if job.status == State::Staged && !job.complete() {
+      // If the completed gateway job still exists it may have the missing
+      // bytes. Otherwise the normal lost-job path gets a fresh submit key.
+      job.status = State::Queued;
+      job.clear_pass();
+    }
+    self.save(job, None).await
+  }
+
+  async fn process(&self, job: &mut Job, base: &str) -> InfuResult<()> {
     let mut outages = 0;
     let mut interrupted_transfers = 0;
     'poll: loop {
@@ -650,6 +787,7 @@ impl Runner {
           return Ok(());
         }
       }
+      let submitted = job.gateway_job_id.is_none();
       let remote = if let Some(id) = &job.gateway_job_id {
         let request = self.http.get(format!("{base}/{id}"));
         match fetch(request, job).await {
@@ -679,13 +817,23 @@ impl Runner {
         }
       };
       outages = 0;
-      self.accept_identity(job, &remote).await?;
-      if job.status != State::Running {
+      self.accept_identity(job, &remote, submitted).await?;
+      if job.status != State::Running
+        || job.current_page != remote.current_page
+        || job.attempted_pages != remote.attempted_pages
+        || job.page_errors != remote.page_errors
+      {
         job.status = State::Running;
+        job.current_page = remote.current_page;
+        job.attempted_pages = remote.attempted_pages;
+        job.page_errors = remote.page_errors;
         self.save(job, None).await?;
       }
       let mut lost = false;
-      for number in job.completed_pages + 1..=remote.completed_pages {
+      for number in remote.available_pages {
+        if job.saved_pages.contains(&number) {
+          continue;
+        }
         let request = self.http.get(format!("{base}/{}/pages/{number}", remote.job_id));
         let bytes = match fetch(request, job).await {
           Ok(Some(bytes)) => bytes,
@@ -700,19 +848,30 @@ impl Runner {
           }
           Err(e) => return Err(e),
         };
-        job.warnings.extend(validate_page(&bytes, job, number)?.warnings);
-        job.completed_pages = number;
-        self.save(job, Some(&bytes)).await?;
+        let page = validate_page(&bytes, job, number)?;
+        job.record_page(number, &bytes, page)?;
+        self.save(job, Some((number, &bytes))).await?;
       }
-      if lost || remote.error_code.as_deref() == Some("source_lost") {
+      // A file the live gateway skipped may have been damaged during a
+      // restart. Harvest its other results before requesting that gap.
+      if lost
+        || remote.error_code.as_deref() == Some("source_lost")
+        || (matches!(remote.status.as_str(), "queued" | "running" | "succeeded")
+          && !remote.resumed_pages.is_subset(&job.saved_pages))
+      {
         self.restart(job, base).await?;
         continue;
       }
       match remote.status.as_str() {
         "queued" | "running" => time::sleep(Duration::from_secs(2)).await,
-        "succeeded" if job.completed_pages == job.page_count => {
+        "succeeded" if job.complete() => {
+          job.current_page = None;
           job.status = State::Staged;
           return self.save(job, None).await;
+        }
+        "failed" if remote.error_code.as_deref() == Some("pdf_pages_incomplete") && !job.complete() => {
+          job.error_code = remote.error_code;
+          return Err(job.incomplete_message().into());
         }
         _ => {
           job.error_code = remote.error_code;
@@ -725,6 +884,7 @@ impl Runner {
   async fn run(&self, mut job: Job) -> InfuResult<()> {
     let mut base = None;
     let result: InfuResult<()> = async {
+      self.revalidate(&mut job).await?;
       if job.status == State::Staged {
         return self.promote(&mut job).await;
       }
@@ -760,9 +920,10 @@ impl Runner {
     if let Err(e) = result {
       let _guard = self.writes.lock().await;
       if self.current(&job).await? {
-        // Reload the last committed prefix if the failure was a checkpoint write.
+        // A checkpoint write may have failed before the request was synced.
         let mut saved = self.load(&job.source).await?.ok_or("PDF reconstruction request missing.")?;
         saved.status = State::Failed;
+        saved.current_page = None;
         saved.last_error = Some(e.to_string());
         saved.error_code = job.error_code;
         self.write(&mut saved).await?;
@@ -782,6 +943,7 @@ impl Runner {
       && pdf.manifest.generation == job.request_id
     {
       job.status = State::Published;
+      job.page_hashes.clear();
       job.warnings = pdf.manifest.warnings;
       job.last_error = None;
       job.error_code = None;
@@ -928,7 +1090,7 @@ impl Runner {
       }
     }
     let digest = sha256(&self.read_source(job).await?);
-    if job.source_sha256.as_ref() != Some(&digest) || job.completed_pages != job.page_count || job.page_count == 0 {
+    if job.source_sha256.as_ref() != Some(&digest) || !job.complete() {
       return Err("Cannot publish incomplete reconstruction or changed PDF source.".into());
     }
 
@@ -937,9 +1099,13 @@ impl Runner {
     let mut markdown = String::new();
     let mut warnings = Vec::new();
     let mut quantization = None;
+    let mut total_bytes = 0;
     for number in 1..=job.page_count {
-      let path = job_dir.join("pages").join(format!("{number}.json"));
-      let bytes = fs::read(path).await?;
+      let bytes = self.read_checkpoint(job, number).await?;
+      total_bytes += bytes.len();
+      if total_bytes > RESULT_LIMIT {
+        return Err("PDF reconstruction exceeds the 32 MiB result limit.".into());
+      }
       let page = validate_page(&bytes, job, number)?;
       if let Some(label) = page.quantization {
         if quantization.as_ref().is_some_and(|old| old != &label) {
@@ -1016,6 +1182,7 @@ impl Runner {
         log::warn!("Could not invalidate old PDF fragments for '{}': {error}", source.item);
       }
       job.status = State::Published;
+      job.page_hashes.clear();
       job.warnings = manifest.warnings;
       // The active manifest is authoritative. A crash here leaves a staged
       // request which can finish this same generation without GPU work.

@@ -223,6 +223,10 @@ while the gateway is accepting chat requests.
   [the gateway job](../README.md#background-pdf-reconstruction) and compare
   `completed_pages` with `page_count`. A job can return to `queued` between
   pages while it waits for the lock. The count includes resumed pages.
+  Read `current_page` for the physical page in progress. A rendering or
+  reading failure on one page can leave a gap while later pages finish.
+  The gateway records these failures in `page_errors`. A model change,
+  unavailable service or document deadline stops the pass.
 - **Cancellation.** Use **Cancel** in Infumap for jobs it owns. Infumap
   discards unfinished work, including completed pages from that attempt.
   The previous published text stays active. A retry after cancellation
@@ -233,7 +237,9 @@ while the gateway is accepting chat requests.
   the gateway loses a job, Infumap can upload the PDF again and continue
   from its saved pages. A changed document, page count, model identity or
   prompt version invalidates the resume token. After a failure, fix the
-  reported problem and choose **Retry**. Infumap retains failed checkpoints
+  reported problem and choose **Retry**. Infumap rechecks all saved pages
+  and requests only missing or invalid ones when the token still matches.
+  Publication waits until every page validates. Infumap retains failed checkpoints
   for seven days. A completed publication survives service restarts and
   model changes. After upgrading to version 3, choose **Retry** to restart
   an unfinished version 2 request from page 1. This also applies to complete

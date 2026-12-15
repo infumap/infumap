@@ -22,6 +22,7 @@ interface RequestInfo {
   model: string | null;
   pageCount: number;
   completedPages: number;
+  currentPage: number | null;
   warnings: PageWarning[];
   lastError: string | null;
   errorCode: string | null;
@@ -81,7 +82,8 @@ function progress(job: RequestInfo): string {
   if (job.status === "queued") { return "Queued"; }
   if (job.status === "staged" || job.pageCount > 0 && job.completedPages === job.pageCount) { return "Checking pages"; }
   if (!job.pageCount) { return "Preparing PDF"; }
-  return `Processing page ${job.completedPages + 1} of ${job.pageCount}`;
+  if (!job.currentPage) { return `${job.completedPages} of ${job.pageCount} pages saved`; }
+  return `Processing page ${job.currentPage} of ${job.pageCount}`;
 }
 
 function failure(job: RequestInfo): string {
