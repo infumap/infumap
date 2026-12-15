@@ -42,7 +42,10 @@ selection states, and code with its indentation. Preserve legible notation as pr
 """ + FIGURE_GUIDANCE + """
 Return only JSON of the form
 {"status":"complete","markdown":"...","warnings":[],"regions":[],"figures":[]}
-Put all substantive content, including the figures, in markdown in reading order.
+Write the complete page in "markdown" in reading order. At each visual, include
+its printed content and the relationships you can see beside the relevant passage.
+Check that the Markdown alone tells the reader which labels, paths and values
+belong together. The "figures" list is only an index for review.
 Never add page separators or an outer code fence. List each substantive figure in
 figures as {"description":"short identifier","complex":true,"box":[left,top,right,bottom]}.
 Set complex true for multi-part figures or where series, paths, labels or spatial
@@ -288,8 +291,10 @@ def read_visual_page(
             data, resolution = request_reading(
                 client, model, number, views, deadline, calls, debug=debug, reason="reread", hints=hints,
                 prompt=SYSTEM_PROMPT + """
-Read the entire page again. If substantial native text is hidden or duplicated,
-briefly explain the visual evidence in "native_explanation". Keep JSON compact.""",
+Read the entire page again from the image. Check every panel for shared labels,
+connections and series assignments and include them in the page Markdown.
+If substantial native text is hidden or duplicated, briefly explain the visual
+evidence in "native_explanation". Keep JSON compact.""",
             )
             reading = Reading.parse(data)
             explanation = data.get("native_explanation")

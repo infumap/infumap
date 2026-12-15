@@ -163,9 +163,12 @@ curl -sS --fail-with-body -F 'file=@/path/to/slides.pdf' \
 The response contains one Markdown section. Page 15 starts with
 `{14}--------`. A uniform blank page gets only its marker and skips inference.
 Prompt version 5 starts with one model call per nonblank page. The model
-sees the full page and any positioned native text. It keeps printed content
-and **Visual observations** together for each substantive figure. Only a
-confirmed blank or purely decorative page can have an empty body.
+sees the full page and any positioned native text. The first reading asks
+the model to show which items share a label, where paths split or merge
+and which series each value belongs to. A table or labelled sequence can
+stand alone. Extra visual detail goes under **Visual observations** beside
+the figure. Only a confirmed blank or purely decorative page can have an
+empty body.
 
 PDFium renders the page. For each nonblank page the worker compares its
 positioned text with word cells from `docling-parse` in the existing Docling

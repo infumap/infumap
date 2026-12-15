@@ -39,17 +39,29 @@ def _separator(cells: list[str]) -> bool:
 
 def figure_comparison_text(markdown: str) -> str:
     """Preserve whole Markdown blocks, including list nesting and diagram spacing."""
-    # Only normalize padding and alignment in recognizable Markdown tables.
-    # Pipes and dashes can also be connectors in a preformatted diagram.
     plain = {start for start, _ in content_lines(markdown)}
     normalized = []
     previous = []
     columns = 0
     offset = 0
+    skip_blank = False
     for line in markdown.splitlines(keepends=True):
-        simple = offset in plain and "|" in line and "\\|" not in line and "`" not in line
-        cells = _cells(line) if simple else []
+        is_content = offset in plain
         offset += len(line)
+        # The optional label can occupy its own paragraph. Ignore only
+        # that label and its extra blank line, never the observation itself.
+        if is_content and line.rstrip() == "**Visual observations**":
+            skip_blank = not normalized or not normalized[-1]
+            previous = []
+            columns = 0
+            continue
+        if skip_blank:
+            skip_blank = False
+            if not line.strip():
+                continue
+        # Pipes and dashes can also be connectors in a preformatted diagram.
+        simple = is_content and "|" in line and "\\|" not in line and "`" not in line
+        cells = _cells(line) if simple else []
         if len(cells) != columns:
             columns = 0
         if not columns and len(previous) == len(cells) and _separator(cells):

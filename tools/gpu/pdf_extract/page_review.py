@@ -295,8 +295,8 @@ the same page. Hints may be hidden, incomplete or misordered. Check the whole pa
 for missing passages, panels, labels and notes. Verify associations directly even if
 all words and digits are present. Preserve reading order, language and indentation.
 Even when correcting unrelated text, check each figure panel against the image.
-Identify which items each group label covers, which series each value belongs to
-and the source and arrowhead of each connector, including branches and merges.
+Keep a complete table or labelled sequence unchanged when it already conveys
+all visible relationships. An observations heading is optional.
 For a table_header issue, check for merged headings, missing column labels or
 units, and header information left in body rows. Flatten the headers even if the
 data cells are correct. Keep genuinely unlabelled columns unlabelled.
