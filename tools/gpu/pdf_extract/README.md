@@ -187,11 +187,15 @@ The worker chooses a follow-up within the page's inference budget.
   The model checks the draft against the image. It can confirm the draft
   unchanged or return the entire corrected page. For a local issue it can
   see an overview and an enlarged detail.
-- Complex figures, including diagrams without numbers, can get a second
-  reading from the images alone. When the readings differ, a third call
-  checks both against the image. Differences in wording can trigger this
-  check. If the page also needs unrelated corrections, the worker uses
-  the draft correction path instead.
+- Complex figures, including diagrams without numbers, get an independent
+  reading from the images alone even when there are weak layout concerns
+  elsewhere. A crop includes a page overview. The worker compares complete
+  Markdown blocks, preserving indentation, arrows and cell order. Ambiguous
+  matches and differences in wording can trigger a third call to resolve
+  the readings against the image.
+- When the draft reports missing material, the native parsers disagree on
+  a value or there is evidence of missing content outside the figures,
+  the worker checks the draft and figures together in the second call.
 - A stalled, truncated or unusable first response can receive a full reread.
   All calls share the same page deadline.
 
@@ -334,7 +338,9 @@ includes a short reason such as `malformed_json`, `missing_markdown`,
 `lost_text`, `lost_passage`, `lost_value` or `unresolved_figures`.
 
 The log also shows the inspection counts and the `action` chosen after each
-reading. `risks` include small print and dense layouts. `discrepancies`
+reading. For a complex figure sent to draft review, `figure_blocker` identifies
+the reason, such as `incomplete` or `native_conflict`.
+`risks` include small print and dense layouts. `discrepancies`
 include differences between native text and Markdown. `failures` count
 unusable readings or explicitly missing parts. After a follow-up,
 `remaining` counts observations shared with the first inspection

@@ -37,6 +37,35 @@ def _separator(cells: list[str]) -> bool:
     return len(cells) >= 2 and all(re.fullmatch(r":?-+:?", cell) for cell in cells)
 
 
+def figure_comparison_text(markdown: str) -> str:
+    """Preserve whole Markdown blocks, including list nesting and diagram spacing."""
+    # Only normalize padding and alignment in recognizable Markdown tables.
+    # Pipes and dashes can also be connectors in a preformatted diagram.
+    plain = {start for start, _ in content_lines(markdown)}
+    normalized = []
+    previous = []
+    columns = 0
+    offset = 0
+    for line in markdown.splitlines(keepends=True):
+        simple = offset in plain and "|" in line and "\\|" not in line and "`" not in line
+        cells = _cells(line) if simple else []
+        offset += len(line)
+        if len(cells) != columns:
+            columns = 0
+        if not columns and len(previous) == len(cells) and _separator(cells):
+            columns = len(cells)
+            normalized[-1] = _comparison_row(normalized[-1], previous)
+            cells = ["---"] * columns
+        normalized.append(_comparison_row(line, cells) if columns else line.rstrip("\r\n"))
+        previous = cells
+    return "\n\n" + "\n".join(normalized).strip("\n") + "\n\n"
+
+
+def _comparison_row(line: str, cells: list[str]) -> str:
+    indent = line[:len(line) - len(line.lstrip())]
+    return indent + "|" + "|".join(cells) + "|"
+
+
 def table_rows(markdown: str) -> Iterator[tuple[int, list[str]]]:
     """Pair each body row with the offset of its table's separator."""
     table = None

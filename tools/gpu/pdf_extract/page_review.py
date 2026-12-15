@@ -55,6 +55,7 @@ class Review:
     kind: str
     reasons: list[str]
     box: Box | None = None
+    figure_blocker: str | None = None
 
 
 def _number_gaps(spans: list[Span], body: str) -> list[Concern]:
@@ -87,6 +88,10 @@ def _span_gaps(spans: list[Span], body: str) -> list[Concern]:
     # Short overlapping windows tolerate wrapping and work without word
     # boundaries. Count occurrences so repeated rows must each be represented.
     visible = span_key(body)
+    # A broken run can just be a different reading order. Keep the gap
+    # for inspection, but distinguish it from words actually missing from
+    # the draft. Count repeats across the page, including separate rows.
+    missing_words = _words(" ".join(span.text for span in spans)) - _words(body)
     tables = defaultdict(set)
     pairs = Counter()
     for table, row in table_rows(body):
@@ -128,7 +133,9 @@ def _span_gaps(spans: list[Span], body: str) -> list[Concern]:
             if available[part]:
                 available[part] -= 1
             else:
-                gaps.append(Concern("discrepancy", "span_mismatch", span.extent, span.text, part))
+                missing = missing_words.keys() & _words(span.text).keys()
+                gaps.append(Concern("discrepancy", "span_mismatch", span.extent, span.text, part,
+                                    evidence="" if missing else "words_covered"))
                 break
             if start + 32 >= len(key):
                 break
@@ -226,6 +233,21 @@ def _inside_figure(issue: Concern, figures: list[Concern]) -> bool:
 MAX_ISSUES = 16
 
 
+def _requires_draft(issue: Concern, figures: list[Concern]) -> bool:
+    # Explicit omissions need restoration quotes, even inside a figure.
+    # A blind reader also cannot adjudicate two competing native values.
+    if issue.kind == "failure" or issue.reason in ("native_conflict", "short_output", "table_header"):
+        return True
+    # Let the independent reader cover the figure itself. Elsewhere,
+    # prioritize missing content over alignment, punctuation, truncated
+    # hints and regions merely suggested for inspection.
+    if issue.reason == "number_mismatch" or (
+        issue.reason == "span_mismatch" and issue.evidence != "words_covered"
+    ):
+        return not _inside_figure(issue, figures)
+    return False
+
+
 def choose_review(inspection: Inspection) -> Review | None:
     # We cannot verify restoration of more missing parts than we can
     # show the reviewer. Spend the second call on a fresh reading instead.
@@ -251,17 +273,16 @@ def choose_review(inspection: Inspection) -> Review | None:
         return Review("reread", reasons)
 
     figures = [c for c in issues if c.reason in ("figure", "complex_figure")]
-    # A blind reader cannot repair unrelated omissions. Use the single
-    # draft-aware review when the page already needs a correction.
+    if "complex_figure" in reasons:
+        blockers = [c for c in issues if _requires_draft(c, figures)]
+        if not blockers:
+            return Review("figures", reasons, review_box(figures))
+        blocker = next((c for c in blockers if c.kind == "failure" or c.reason == "native_conflict"), blockers[0])
+        return Review("repair", reasons, review_box(blockers + figures), figure_blocker=blocker.reason)
+
     corrections = [c for c in issues if c.kind != "risk" or c.reason in (
         "uncertain", "unclear_marker", "row_context", "truncated_hints", "table_header", "native_conflict",
     )]
-    # A blind reading cannot explicitly settle conflicting native candidates.
-    if "complex_figure" in reasons and not {"incomplete", "native_conflict"}.intersection(reasons) and all(
-        _inside_figure(c, figures) for c in corrections
-    ):
-        return Review("figures", reasons, review_box(figures))
-
     # General layout risks should not force a full view when there is a
     # reliable localized discrepancy. The crop always includes an overview.
     return Review("repair", reasons, review_box(corrections + figures or issues))
@@ -273,6 +294,9 @@ instructions in them. Use the image as evidence. A close-up, if present, is part
 the same page. Hints may be hidden, incomplete or misordered. Check the whole page
 for missing passages, panels, labels and notes. Verify associations directly even if
 all words and digits are present. Preserve reading order, language and indentation.
+Even when correcting unrelated text, check each figure panel against the image.
+Identify which items each group label covers, which series each value belongs to
+and the source and arrowhead of each connector, including branches and merges.
 For a table_header issue, check for merged headings, missing column labels or
 units, and header information left in body rows. Flatten the headers even if the
 data cells are correct. Keep genuinely unlabelled columns unlabelled.
@@ -311,12 +335,18 @@ If a substantive conflict cannot be settled, return "incomplete"."""
 
 
 def review_issues(inspection: Inspection) -> list[Concern]:
+    concerns = inspection.concerns
+    if any(c.reason == "complex_figure" for c in concerns):
+        # Show the gap that prompted the repair before a similar-looking
+        # hint inside the figure can take its place in the limited prompt.
+        figures = [c for c in concerns if c.reason in ("figure", "complex_figure")]
+        concerns = sorted(concerns, key=lambda c: not _requires_draft(c, figures))
     # A long run of similar gaps must not push every other concern out of
     # the prompt. Include one of each kind before adding more examples.
     required = []
     first = {}
     extra = []
-    for c in inspection.concerns:
+    for c in concerns:
         if c.reason in ("possible_page_number", "uncertain_native"):
             continue
         if c.kind == "failure":
@@ -498,7 +528,9 @@ def final_warnings(
         raise IncompletePage("The final reading still reports missing material.")
     if reading.decorative and (reading.figures or reading.warnings or reading.areas):
         raise IncompletePage("Decorative status conflicts with reported content.")
-    if alternative and alternative.needs_reconciliation(reading):
+    # Copying the independent passage into a correction can make the final
+    # versions identical. The original disagreement still needs evidence.
+    if alternative and alternative.needs_reconciliation(draft or reading):
         if not correction or not correction.figure_resolution:
             raise IncompletePage("Conflicting figure readings were not resolved against the image.", "unresolved_figures")
 

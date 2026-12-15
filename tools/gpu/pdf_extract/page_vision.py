@@ -282,7 +282,7 @@ def read_visual_page(
     debug.inspect("draft", original)
     plan = choose_review(original)
     if plan:
-        record_inspection(calls[-1], original, action=plan.kind)
+        record_inspection(calls[-1], original, action=plan.kind, figure_blocker=plan.figure_blocker)
         checks.update(action=plan.kind, reasons=plan.reasons, crop=plan.box)
         if plan.kind == "reread":
             data, resolution = request_reading(

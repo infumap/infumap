@@ -18,11 +18,14 @@ LOGGER = logging.getLogger("uvicorn.error")
 
 def record_inspection(
     call: dict, inspection: Inspection, *, action: str, original: Inspection | None = None,
+    figure_blocker: str | None = None,
 ) -> None:
-    # Only counts cross the worker boundary. Evidence can contain document
+    # Only counts and fixed reason codes go in the log. Evidence can contain document
     # text, draft warnings and error messages.
     counts = Counter(c.kind for c in inspection.concerns)
     summary = f"risks={counts['risk']},discrepancies={counts['discrepancy']},failures={counts['failure']}"
+    if figure_blocker:
+        summary += f",figure_blocker={figure_blocker}"
     if original is not None:
         remaining = len(inspection.remaining_from(original))
         summary += f",remaining={remaining},new={len(inspection.concerns) - remaining}"
