@@ -228,34 +228,59 @@ def check_body(reading: Reading) -> None:
     # The Markdown is what consumers see. An accurate side record cannot make
     # up for a figure or an entire panel absent from that body.
     body = normalized(reading.markdown)
-    for anchor in reading.panels + reading.notes:
-        if not normalized(anchor) or normalized(anchor) not in body:
-            raise IncompletePage(f"Missing panel or note in Markdown ({anchor[:100]}).")
+    for kind, anchors in (("panel heading", reading.panels), ("note", reading.notes)):
+        for anchor in anchors:
+            phrase = normalized(anchor)
+            if not phrase or phrase not in body:
+                raise IncompletePage(f"Missing {kind} in Markdown ({anchor[:100]}).")
     values = numbers(reading.markdown)
     if not reading.figures and len(re.findall(r"\d+(?:\.\d+|\s*%|,\d{3})", reading.markdown)) >= 4:
         raise IncompletePage("Quantitative Markdown has no figure inventory.")
     check_tables(reading, values)
     for figure in reading.figures.values():
         if not values[abs(figure.value)]:
-            raise IncompletePage(f"Missing printed figure for {figure.metric[:100]}.")
+            raise IncompletePage(f"Missing printed figure {figure.printed} for {figure.metric[:100]}.")
         values[abs(figure.value)] -= 1
 
 
 def check_coverage(final: Reading, anchors: list[str], draft: Reading, blind: Reading) -> None:
     body = normalized(final.markdown)
-    aliases = final.raw.get("aliases", [])
-    if not isinstance(aliases, list):
-        raise IncompletePage("Invalid coverage evidence.")
-    evidence = {}
-    for pair in aliases:
-        if not isinstance(pair, list) or len(pair) != 2:
-            raise IncompletePage("Invalid coverage evidence.")
-        original, excerpt = strings(pair)
-        evidence[original] = excerpt
+    # Aliases are optional evidence for reworded passages. A malformed alias
+    # must never invalidate a heading or note we can already see in the body.
+    unresolved = {}
     for anchor in anchors:
-        phrase = normalized(evidence.get(anchor, anchor))
+        phrase = normalized(anchor)
         if not phrase or phrase not in body:
-            raise IncompletePage(f"Unaccounted panel or qualification ({anchor[:100]}).")
+            unresolved[anchor] = phrase
+
+    if unresolved:
+        aliases = final.raw.get("aliases", [])
+        malformed = not isinstance(aliases, list)
+        if malformed:
+            aliases = []
+        for pair in aliases:
+            if not isinstance(pair, list) or len(pair) != 2:
+                malformed = True
+                continue
+            try:
+                original, excerpt = strings(pair)
+            except IncompletePage:
+                malformed = True
+                continue
+            if not unresolved.get(original):
+                continue
+            # Require the promised exact excerpt, including signs and units
+            # that normalization would otherwise strip.
+            if not normalized(excerpt) or excerpt not in final.markdown:
+                malformed = True
+                continue
+            del unresolved[original]
+
+        if unresolved:
+            anchor = next(iter(unresolved))
+            kind = "note" if anchor in draft.notes or anchor in blind.notes else "panel heading"
+            detail = " Unusable coverage aliases were ignored." if malformed else ""
+            raise IncompletePage(f"Could not verify {kind} in Markdown ({anchor[:100]}).{detail}")
 
     # Do not allow adjudication to silently drop printed amounts both readers
     # saw, even if they used different labels. Location/assignment conflicts
