@@ -162,17 +162,17 @@ curl -sS --fail-with-body -F 'file=@/path/to/slides.pdf' \
 
 The response contains one Markdown section. Page 15 starts with
 `{14}--------`. A uniform blank page gets only its marker and skips inference.
-Prompt version 3 starts with one model call per nonblank page. The model
+Prompt version 4 starts with one model call per nonblank page. The model
 sees the full page and any positioned native text. Covers, contents and
 section dividers normally finish here. Each page gets at most one more
 model call within its deadline. Only a confirmed blank or purely decorative
 page can have an empty body.
 
-- Dense financial charts can get an independent reading of the images.
-  The second reader sees no draft or native text. Infumap checks the
-  printed amounts against their Markdown rows, columns, periods and units.
-  A conflicting assignment can block publication even when the amounts
-  appear elsewhere on the page.
+- Pages dense with numbers can get an independent reading of the images.
+  The second reader sees no draft or native text. Every number it reads
+  must appear in the Markdown, compared by digits alone. A missing or
+  misread number blocks publication. A number placed in the wrong row or
+  column is not detected.
 - Small print, a possible omission, a short draft or a flagged uncertainty
   can trigger a focused repair. The model sees a page overview, an enlarged
   detail and the numbered draft. It can replace specific lines and insert
@@ -184,11 +184,9 @@ Inspect `metadata.warnings` for uncertainties and `metadata.verification.regions
 for areas the model flagged for closer inspection. `uniform_blank` records
 the pixel check and `markdown_checked` records structural validation of a
 model reading. `action` and `reasons` explain any follow-up.
-`independent_reading` distinguishes a fresh chart reading from a correction.
-`calculations` records checks of explicitly exhaustive, same-scope sums
-with matching units and an allowance for printed rounding. Calculated
-values stay out of the Markdown. Both readings use the same model and can
-share mistakes. Check important figures against the original PDF.
+`independent_reading` distinguishes a fresh reading of the numbers from a
+correction, and `figure_count` gives how many numbers it compared. Both
+readings use the same model and can share mistakes. Check important figures against the original PDF.
 
 The worker sends the rendered page and any positioned native text to the
 same `llama-server` used for chat. If you run the PDF service by itself,

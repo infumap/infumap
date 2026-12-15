@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import json
 import re
+import unicodedata
 from dataclasses import dataclass
 from typing import Any
 
@@ -16,6 +17,21 @@ class IncompletePage(ValueError):
 
 
 MARKER = re.compile(r"\{\+?[0-9]+\}\s*-{8,}")
+# A number with any grouping or decimal separators. Comparing only its digits
+# matches 1,234.5 with 1.234,5 and ignores units, scales and currency marks,
+# which vary by language and document and cannot be listed in full.
+NUMBER = re.compile(r"\d+(?:[.,'  ]\d+)*")
+
+
+def numbers(text: str) -> list[str]:
+    return [re.sub(r"\D", "", match) for match in NUMBER.findall(text)]
+
+
+def is_amount(text: str) -> bool:
+    """A quantity rather than an index: a fraction, grouping, percent or currency."""
+    return bool(re.search(r"\d[.,]\d|\d\s*%|%\s*\d", text)) or any(
+        unicodedata.category(c) == "Sc" for c in text
+    )
 
 
 def valid_body(body: str, *, empty: bool) -> bool:

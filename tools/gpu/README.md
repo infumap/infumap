@@ -79,15 +79,15 @@ service can confirm a healthy vision model through the shared server's
 discovery for a minute.
 
 Update the Infumap server, gateway and PDF service together. All three
-must support prompt version 3 and job protocol 2. Restart both Infumap and
+must support prompt version 4 and job protocol 2. Restart both Infumap and
 GPU tools after updating. Existing published PDFs stay in use. Infumap
-rechecks saved prompt v3 pages for reuse. For unfinished prompt version 2
-requests, including staged results, choose **Retry** in **ⓘ** to start
+rechecks saved prompt v4 pages for reuse. For unfinished requests from an
+earlier prompt version, including staged results, choose **Retry** in **ⓘ** to start
 from page 1. Infumap waits for the owner to do this.
 
 | Gateway request | Result |
 | --- | --- |
-| `POST /pdf-reconstruct/jobs?prompt_version=3&job_protocol=2` | Upload one multipart `file`. Use a unique `Idempotency-Key` per submission. Returns the job ID and initial status. |
+| `POST /pdf-reconstruct/jobs?prompt_version=4&job_protocol=2` | Upload one multipart `file`. Use a unique `Idempotency-Key` per submission. Returns the job ID and initial status. |
 | `GET /pdf-reconstruct/jobs/{id}` | Read status, page count, completed pages, model, prompt version, resume token and any error. |
 | `GET /pdf-reconstruct/jobs/{id}/pages/{n}` | Fetch a completed physical page, counting from 1, including its Markdown and warnings. |
 | `GET /pdf-reconstruct/jobs/{id}/result` | Fetch this job's newly produced pages in physical order after success. Previously saved pages stay on the caller. |

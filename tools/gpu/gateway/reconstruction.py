@@ -20,7 +20,7 @@ from fastapi.responses import JSONResponse, Response
 LOGGER = logging.getLogger("uvicorn.error")
 PATH = "/pdf-reconstruct/jobs"
 SOURCES = "/pdf-reconstruct/sources"
-PROMPT_VERSION = 3
+PROMPT_VERSION = 4
 JOB_PROTOCOL = 2
 MAX_PAGES = 2000
 router = APIRouter(prefix=PATH)
@@ -270,10 +270,10 @@ async def submit(
 ):
     if job_protocol != JOB_PROTOCOL or "resume_after" in request.query_params:
         raise HTTPException(409, "PDF job protocol mismatch. Update Infumap and GPU tools together.")
-    # Older clients require a second reading and would reject every v3 page.
+    # Older clients would mix pages read with a different prompt.
     # Reject them before reserving a source or starting inference.
     if prompt_version != PROMPT_VERSION:
-        raise HTTPException(409, "PDF reconstruction requires prompt_version=3. Update Infumap and GPU tools together.")
+        raise HTTPException(409, "PDF reconstruction requires prompt_version=4. Update Infumap and GPU tools together.")
     started = time.monotonic()
     saved = saved_pages(request.headers.get("x-pdf-saved-pages", ""))
     service: ReconstructionJobs = request.app.state.reconstruction
@@ -295,7 +295,7 @@ async def submit(
             return Response(response.content, status_code=response.status_code, media_type="application/json")
         info = response.json()
         source_id = info.pop("source_id")
-        # Protocol changes do not invalidate compatible v3 page content.
+        # Protocol changes do not invalidate compatible page content.
         protocol = info.pop("job_protocol", None)
         if info.get("prompt_version") != PROMPT_VERSION or protocol != JOB_PROTOCOL:
             await service.drop_source(source_id)
