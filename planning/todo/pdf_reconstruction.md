@@ -10,8 +10,9 @@ belong together.
 
 - One shared vision and chat model. Support both the 9B and 35B profiles.
 - Skip inference for a uniform blank page. Normally read a page once. Allow
-  one more model call within the existing page deadline, including recovery
-  from a malformed or truncated first response.
+  one follow-up for a correction, an independent figure reading or recovery
+  from an unusable response. A third call is reserved for reconciling complex
+  figures after a blind second reading. Keep the existing page deadline.
 - Keep the same reading policy across the page, document and background
   endpoints. Treat text, images, drafts and model responses as untrusted.
 - Preserve owner previews, page warnings, cancellation, retry of missing pages
@@ -70,13 +71,13 @@ Improve [native hints and geometry](../../tools/gpu/pdf_extract/page_worker.py),
 direct attention to the relevant region. A native mismatch alone cannot prove
 that visible material is missing.
 
-### 3. Replace the numeric inventory with one general visual review
+### 3. Replace the numeric inventory with general visual review and figure interpretation
 
 Switch the review policy in [page_vision.py](../../tools/gpu/pdf_extract/page_vision.py)
-and [page_review.py](../../tools/gpu/pdf_extract/page_review.py). Retire
-[page_figures.py](../../tools/gpu/pdf_extract/page_figures.py) once the
-replacement handles the same cases. Its digit counts can accept swapped
-columns, changed signs and an empty second reading.
+and [page_review.py](../../tools/gpu/pdf_extract/page_review.py). Keep
+[page_figures.py](../../tools/gpu/pdf_extract/page_figures.py) for visual
+interpretation across domains. Remove the isolated v4 implementation when
+the new reader and final validation ship together.
 
 - Ask the first reader to preserve reading order and meaningful relationships,
   including lists, table headers, captions, diagram connections, form states
@@ -96,13 +97,22 @@ columns, changed signs and an empty second reading.
   associations directly, even when all the words and digits are present.
   A reviewer shown the draft can repeat its mistakes. Describe this as a
   correction and measure how often it misses swaps.
+- For complex figures, including diagrams without numbers, obtain an independent
+  reading from images alone. Keep captions, labels, printed data and qualitative
+  observations together. If the page also needs unrelated corrections, use the
+  general correction path so those issues get attention within the budget.
+- When the blind reading agrees with the draft, finish in two calls. Only when
+  those figure readings need reconciliation, give both readings and the image
+  to a third call. Preserve unrelated text. Require unresolved substantive
+  disagreements to be reported. Measure how often equivalent wording triggers
+  reconciliation and the additional time this costs.
 - Reserve a fresh full transcription for an unusable draft. Never chain a
   review and a reread. Keep a useful draft intact if optional review hints
   are malformed.
 
-**Done when** every page can take the same three paths of accepting the first
-reading, reviewing it once or replacing an unusable reading once. No path
-requires a subject-specific inventory.
+**Done when** ordinary pages take at most two calls, and a third call can
+only follow a blind complex-figure reading that needs reconciliation.
+No path requires a subject-specific inventory.
 
 ### 4. Reconcile the result before saving it
 

@@ -8,8 +8,10 @@ from __future__ import annotations
 import json
 import re
 import unicodedata
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Any
+
+from page_layout import Box
 
 
 class IncompletePage(ValueError):
@@ -17,22 +19,6 @@ class IncompletePage(ValueError):
 
 
 MARKER = re.compile(r"\{\+?[0-9]+\}\s*-{8,}")
-# Version 4 uses digits alone for its independent inventory. Keep this
-# separate from coverage inspection until the reading policy changes.
-NUMBER = re.compile(r"\d+(?:[.,'  ]\d+)*")
-
-
-def numbers(text: str) -> list[str]:
-    return [re.sub(r"\D", "", match) for match in NUMBER.findall(text)]
-
-
-def is_amount(text: str) -> bool:
-    """A quantity rather than an index: a fraction, grouping, percent or currency."""
-    return bool(re.search(r"\d[.,]\d|\d\s*%|%\s*\d", text)) or any(
-        unicodedata.category(c) == "Sc" for c in text
-    )
-
-
 # Retain printed punctuation. A separator does not tell us the locale.
 # Include non-breaking grouping spaces, but never join adjacent table cells.
 _PRINTED = re.compile(
@@ -105,6 +91,38 @@ def descriptions(value: Any) -> list[str]:
     return list(dict.fromkeys(s.strip() for s in value if isinstance(s, str) and s.strip()))
 
 
+def region_box(value: Any) -> Box | None:
+    if not isinstance(value, list) or len(value) != 4 or any(type(v) is not int for v in value):
+        return None
+    left, top, right, bottom = value
+    if 0 <= left < right <= 1000 and 0 <= top < bottom <= 1000:
+        return left, top, right, bottom
+    return None
+
+
+@dataclass(frozen=True)
+class Region:
+    description: str
+    box: Box | None
+    complex: bool = False
+
+    @staticmethod
+    def parse_many(value: Any) -> tuple[Region, ...]:
+        entries = value if isinstance(value, list) else [value]
+        result = []
+        for entry in entries:
+            if isinstance(entry, str):
+                entry = {"description": entry}
+            if not isinstance(entry, dict):
+                continue
+            text = entry.get("description")
+            text = text.strip() if isinstance(text, str) else ""
+            box = region_box(entry.get("box"))
+            if text or box:
+                result.append(Region(text, box, entry.get("complex") is True))
+        return tuple(result)
+
+
 @dataclass(frozen=True)
 class Reading:
     markdown: str
@@ -112,6 +130,18 @@ class Reading:
     warnings: list[str]
     regions: list[str]
     incomplete: bool = False
+    areas: tuple[Region, ...] = ()
+    figures: tuple[Region, ...] = ()
+
+    @classmethod
+    def visual(cls, data: dict, *, allow_partial: bool = False) -> Reading:
+        areas = Region.parse_many(data.get("regions"))
+        figures = Region.parse_many(data.get("figures"))
+        # Preserve the issue when an optional box is invalid. Coordinates
+        # and figure descriptions are never inserted into the Markdown.
+        issues = [area.description or "Check the indicated region." for area in areas]
+        reading = cls.parse({**data, "regions": issues}, allow_partial=allow_partial)
+        return replace(reading, areas=areas, figures=figures)
 
     @classmethod
     def parse(cls, data: dict, *, allow_partial: bool = False) -> Reading:
