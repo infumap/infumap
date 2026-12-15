@@ -180,10 +180,17 @@ confirmed blank or purely decorative page can have an empty body.
   All calls share the same page deadline.
 
 The worker checks the final Markdown for remaining gaps and content lost
-during correction. A dense layout alone leaves no warning. A localized
-uncertainty can leave a warning or an inline `[unclear]` marker. Unresolved
-omissions and disputed assignments block publication. Background jobs
-continue with later pages.
+during correction. Embedded text can be duplicated or hidden behind an
+image. For a short, isolated removal the reviewer can quote the omitted
+text and explain what is visible in that region. An unexplained local
+discrepancy leaves a page warning. Check the indicated passage against the
+rendered PDF. A warning from the reviewer stays visible even when it
+explains the discrepancy.
+
+This allowance covers text only. A drop in the number of printed values,
+a newly missing value corroborated by embedded text, a lost table row,
+substantial omissions or unresolved figure assignments can still block
+publication. Background jobs continue with later pages.
 
 The whole-page reviewer retains the v5 checkpoint format. **Retry missing
 pages** can reuse valid v5 pages from the earlier reviewer, including their
@@ -279,7 +286,7 @@ is killed before it can reply, only the parent process timings are available.
 For a response with Markdown, `markdown_chars` gives its length. A review
 can report `review=unchanged` or `review=rewritten`. A validation failure
 includes a short reason such as `malformed_json`, `missing_markdown`,
-`lost_text`, `lost_value` or `unresolved_figures`.
+`lost_text`, `lost_passage`, `lost_value` or `unresolved_figures`.
 
 The log also shows the inspection counts and the `action` chosen after each
 reading. `risks` include small print and dense layouts. `discrepancies`

@@ -255,7 +255,10 @@ For each "incomplete" issue restore the missing material and include "checked",
 an object mapping its issue ID to an exact new quote from the corrected Markdown.
 For a resolved uncertainty or misleading hint you may use the same object to
 explain the specific visible evidence. For example {"checked":{"1":"evidence"}}.
-If removing substantial text absent from the image, explain why in "removal".
+When draft text is hidden behind other content or duplicated only in the PDF
+text layer, keep only what the image shows. In "removal" quote the exact omitted
+wording and explain what you see in that region. Never omit faint but visible
+text. Preserve every visible occurrence of a repeated value or row.
 Mark local uncertainty as [unclear] with a specific warning. If substantive
 material is missing, unreadable or disputed, return {"status":"incomplete"}."""
 
@@ -301,7 +304,7 @@ class Correction:
     reading: Reading
     checked: frozenset[Concern]
     figure_resolution: str
-    removal: str
+    removal_evidence: tuple[str, ...]
 
 
 def _explanation(value: object) -> str:
@@ -339,48 +342,107 @@ def repair(draft: Reading, original: Inspection, data: dict) -> Correction:
             checked.add(concern)
 
     warnings = descriptions(data.get("warnings"))
+    # Some reviewers explain a removal in a warning. Keep the warning
+    # visible, but never use warnings inherited from the draft as evidence.
+    removal_evidence = tuple(descriptions(data.get("removal")) + warnings)
     for concern in original.concerns:
         if concern.reason == "uncertain" and concern not in checked:
             warnings.append(concern.text)
     reading = Reading(body, False, list(dict.fromkeys(warnings)), Region.parse_many(data.get("regions")),
                       figures=draft.figures)
-    return Correction(reading, frozenset(checked), _explanation(data.get("figure_resolution")),
-                      _explanation(data.get("removal")))
+    return Correction(reading, frozenset(checked), _explanation(data.get("figure_resolution")), removal_evidence)
 
 
 def _words(text: str) -> Counter:
     return Counter(re.findall(r"[^\W\d_]+", text.casefold()))
 
 
-def _check_losses(gaps: list[Concern], draft: Reading, correction: Correction) -> None:
+def _phrase(text: str) -> str:
+    # Match complete words across wrapping, punctuation and Markdown.
+    return " " + " ".join(re.findall(r"\w+", text.casefold())) + " "
+
+
+def _lost_lines(draft: str, final: str, missing: Counter) -> list[tuple[int, str]]:
+    # Ignore lines still present, including reordered rows. Otherwise a
+    # common word lost once could implicate every unchanged line using it.
+    remaining = Counter(line.strip() for line in final.splitlines())
+    affected = []
+    for index, line in enumerate(draft.splitlines(), 1):
+        line = line.strip()
+        if remaining[line]:
+            remaining[line] -= 1
+            continue
+        words = _words(line)
+        if (words & missing).total() * 2 > words.total():
+            affected.append((index, line))
+    return affected
+
+
+def _check_losses(
+    gaps: list[Concern], draft: Reading, correction: Correction, warnings: list[str],
+) -> set[Concern]:
+    """Return native gaps already accounted for by this review."""
     reading = correction.reading
     if reading.markdown == draft.markdown:
-        return
+        return set()
 
-    # A span window can disappear when all of its words are still there,
-    # for example when a reviewer restores a missing word in the middle.
-    # Require an actual loss as well as the newly broken native match.
-    missing = _words(draft.markdown) - _words(reading.markdown)
-    for gap in gaps:
-        if gap.reason == "span_mismatch" and missing.keys() & _words(gap.text).keys():
-            raise IncompletePage("A correction removed previously covered text.", "lost_text")
-
+    # Text-only exceptions never excuse missing values, even on a scan
+    # where there is no native span to corroborate the loss.
     before = Counter(map(number_key, printed_numbers(draft.markdown)))
     after = Counter(map(number_key, printed_numbers(reading.markdown)))
     lost_numbers = before - after
-    if any(c.reason == "number_mismatch" and number_key(c.value) in lost_numbers for c in gaps):
+    if before.total() > after.total() or any(
+        c.reason == "number_mismatch" and number_key(c.value) in lost_numbers for c in gaps
+    ):
         raise IncompletePage("A correction removed a previously covered printed value.", "lost_value")
 
-    # A scan may have no native text. Reject a partial rewrite that lost
-    # most of a passage, even if the response is otherwise well-formed.
-    if not correction.removal:
-        missing.update(lost_numbers)
-        if missing:
-            for index, line in enumerate(draft.markdown.splitlines(), 1):
-                tokens = _words(line)
-                tokens.update(map(number_key, printed_numbers(line)))
-                if (tokens & missing).total() * 2 > tokens.total():
-                    raise IncompletePage(f"Review dropped most of draft line {index} without explaining why.", "lost_passage")
+    # Compare against the draft so adding a visual description cannot
+    # compensate for losing a paragraph. Count repeated words separately.
+    original = _words(draft.markdown)
+    missing = original - _words(reading.markdown)
+    if not missing:
+        return set()
+    affected = _lost_lines(draft.markdown, reading.markdown, missing)
+    conflicts = {c for c in gaps if c.reason == "span_mismatch" and missing.keys() & _words(c.text).keys()}
+
+    # Even a short loss can gut a sparse page. Reject rewrites missing
+    # over a quarter of the original tokens, and cap the exception for
+    # missing passages at roughly one sentence on longer pages.
+    if missing.total() * 4 > original.total() + before.total():
+        raise IncompletePage("Review removed a substantial part of the draft.", "lost_passage")
+    if not affected and not conflicts:
+        return set()
+    if missing.total() > 24:
+        raise IncompletePage("Review removed a substantial passage.", "lost_passage")
+
+    # A blanket claim about hidden text cannot clear unrelated omissions.
+    evidence = [_phrase(text) for text in correction.removal_evidence]
+
+    def explained(text: str) -> bool:
+        quote = _phrase(text)
+        return bool(quote.strip()) and any(quote in reason and reason != quote for reason in evidence)
+
+    accounted = {c for c in conflicts if explained(c.text)}
+    if affected:
+        first, last = affected[0][0], affected[-1][0]
+        if last - first > 2 or any(line.count("|") >= 2 for _, line in affected):
+            raise IncompletePage(f"Review lost separate passages or a table row near draft line {first}.",
+                                 "lost_passage")
+        passage = " ".join(line for _, line in affected)
+        # The embedded layer may split a single removed line into many
+        # spans, or contain several copies of text at the same position.
+        phrase = _phrase(passage)
+        for c in conflicts - accounted:
+            span = _phrase(c.text)
+            if span in phrase:
+                accounted.add(c)
+            elif phrase not in span:
+                raise IncompletePage("A correction removed text in multiple regions.", "lost_text")
+        if not explained(passage) and not all(explained(line) for _, line in affected):
+            warnings.append(f"Check the original page. The review omitted text near {passage[:80]!r}.")
+    elif len({c.points for c in conflicts - accounted}) > 1:
+        raise IncompletePage("A correction removed text in multiple regions.", "lost_text")
+    return accounted
 
 
 def final_warnings(
@@ -424,7 +486,8 @@ def final_warnings(
             unexplained.append(concern)
 
     if correction and draft:
-        _check_losses(new_gaps, draft, correction)
+        accounted = _check_losses(new_gaps, draft, correction, warnings)
+        unexplained = [c for c in unexplained if c not in accounted]
     if reading.decorative:
         # Two full readings can confirm decoration despite a stray hint.
         # Substantial native content still needs an explanation above.
