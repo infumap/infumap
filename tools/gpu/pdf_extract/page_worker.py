@@ -27,6 +27,7 @@ from extraction_errors import (
 )
 from page_debug import PageDebug
 from page_layout import Box, Layout, Word, join_numeric_words, page_layout
+from page_links import page_links, restore_links
 from page_markdown import page_section
 from page_vision import PROMPT_VERSION, REVIEW_POLICY, PageView, transcribe
 
@@ -210,6 +211,12 @@ def reconstruct(data: bytes, number: int, deadline: float, metadata: dict[str, A
                 raise DocumentRejectedError("pdf_page_out_of_range", f"Page {number} outside PDF of {len(pdf)} pages.")
             with closing(pdf[number - 1]) as page:
                 views, hints, layout = render_views(page, metadata)
+                try:
+                    links = page_links(page) if views else {}
+                except (pdfium.PdfiumError, ValueError, OverflowError):
+                    # A broken annotation must not make the printed page unreadable.
+                    links = {}
+                    metadata["link_read_failed"] = True
     except pdfium.PdfiumError as exc:
         if is_resource_failure(str(exc)):
             raise BackendUnavailableError(f"PDFium failed: {exc}") from exc
@@ -231,6 +238,13 @@ def reconstruct(data: bytes, number: int, deadline: float, metadata: dict[str, A
                 lambda box: render_detail(data, number, box, metadata), debug,
             )
             metadata.update(diagnostics)
+            # URI targets can contain numbers absent from the image. Restore
+            # them only after reviewing the visible text and printed values.
+            if not metadata["decorative"]:
+                markdown = restore_links(markdown, links)
+                metadata["web_links"] = len(links)
+                if metadata.get("link_read_failed"):
+                    metadata["warnings"].append("Some PDF hyperlinks could not be read.")
             metadata["complete"] = True
         except (DocumentRejectedError, BackendUnavailableError) as exc:
             failure = exc.message if isinstance(exc, DocumentRejectedError) else type(exc).__name__

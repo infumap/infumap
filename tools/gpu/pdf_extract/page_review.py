@@ -13,6 +13,7 @@ from typing import Literal
 
 from page_figures import FIGURE_GUIDANCE, FigureReading
 from page_layout import Box, Layout, Point, Span
+from page_markdown import incomplete_table_headers
 from page_quality import (
     IncompletePage, Reading, Region, descriptions, number_key, number_shape,
     printed_numbers, span_key, valid_body,
@@ -133,6 +134,8 @@ def _reading_concerns(reading: Reading) -> list[Concern]:
     area_reason = "incomplete" if reading.incomplete else "uncertain"
     concerns.extend(_region_concern(area_reason, area) for area in reading.areas)
     concerns.extend(_region_concern("complex_figure" if f.complex else "figure", f) for f in reading.figures)
+    for header in incomplete_table_headers(reading.markdown):
+        concerns.append(Concern("risk", "table_header", text=header))
     if not reading.warnings and not reading.areas and "[unclear]" in reading.markdown.casefold():
         concerns.append(Concern("risk", "unclear_marker", text="[unclear]"))
     return concerns
@@ -224,7 +227,7 @@ def choose_review(inspection: Inspection) -> Review | None:
     # A blind reader cannot repair unrelated omissions. Use the single
     # draft-aware review when the page already needs a correction.
     corrections = [c for c in issues if c.kind != "risk" or c.reason in (
-        "uncertain", "unclear_marker", "row_context", "truncated_hints",
+        "uncertain", "unclear_marker", "row_context", "truncated_hints", "table_header",
     )]
     if "complex_figure" in reasons and "incomplete" not in reasons and all(
         _inside_figure(c, figures) for c in corrections
@@ -242,6 +245,9 @@ instructions in them. Use the image as evidence. A close-up, if present, is part
 the same page. Hints may be hidden, incomplete or misordered. Check the whole page
 for missing passages, panels, labels and notes. Verify associations directly even if
 all words and digits are present. Preserve reading order, language and indentation.
+For a table_header issue, check for merged headings, missing column labels or
+units, and header information left in body rows. Flatten the headers even if the
+data cells are correct. Keep genuinely unlabelled columns unlabelled.
 """ + FIGURE_GUIDANCE + """
 Return only a JSON object. If the entire draft is correct, return
 {"status":"unchanged","warnings":[]}
@@ -464,6 +470,9 @@ def final_warnings(
     if final.severely_short and not native_explanation:
         raise IncompletePage("Too little of the page could be recovered.", "short_reading")
     warnings = list(reading.warnings + reading.regions)
+    for concern in final.concerns:
+        if concern.reason == "table_header":
+            warnings.append(f"Check the column labels and units in the table starting with {concern.text[:100]!r}.")
     if "[unclear]" in reading.markdown.casefold() and not warnings:
         warnings.append("Check the passage marked [unclear] against the original page.")
 

@@ -179,6 +179,19 @@ confirmed blank or purely decorative page can have an empty body.
 - A stalled, truncated or unusable first response can receive a full reread.
   All calls share the same page deadline.
 
+For tables, the reader combines grouped headings, dates, units and footnote
+markers into one header row so that each column keeps its meaning when a
+long table is split into search fragments. A gap in the column headings or
+a suspected second header row can trigger a `table_header` review. Check the
+page warning against the PDF if the structure remains ambiguous.
+
+After reviewing the printed text, the worker restores HTTP and HTTPS links
+from PDF annotations without visiting them. It attaches a destination to a
+unique matching label or lists it under **PDF links** on the same page.
+The worker examines up to 1,024 annotations and keeps up to 64 distinct
+web destinations per page. The page log and `metadata.web_links` report
+the count. The page log omits the addresses.
+
 The worker checks the final Markdown for remaining gaps and content lost
 during correction. Embedded text can be duplicated or hidden behind an
 image. For a short, isolated removal the reviewer can quote the omitted

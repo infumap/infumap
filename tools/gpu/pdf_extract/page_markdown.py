@@ -1,7 +1,54 @@
 # Copyright (C) The Infumap Authors
 # SPDX-License-Identifier: AGPL-3.0-or-later
 
+import re
+from collections.abc import Iterator
+
 
 def page_section(number: int, markdown: str) -> str:
     """One page of output. Infumap splits pages on these 0-based markers."""
     return f"{{{number - 1}}}--------\n\n{markdown}"
+
+
+def content_lines(markdown: str) -> Iterator[tuple[int, str]]:
+    """Offsets into the original Markdown, excluding code examples."""
+    fence = ""
+    offset = 0
+    for line in markdown.splitlines(keepends=True):
+        start = offset
+        offset += len(line)
+        if line.startswith(("    ", "\t")):
+            continue
+        stripped = line.strip()
+        if fence:
+            if stripped.startswith(fence) and not stripped.strip(fence[0]):
+                fence = ""
+        elif match := re.match(r"`{3,}|~{3,}", stripped):
+            fence = match[0]
+        else:
+            yield start, line
+
+
+def _cells(line: str) -> list[str]:
+    return [cell.strip() for cell in re.split(r"(?<!\\)\|", line.strip().removeprefix("|").removesuffix("|"))]
+
+
+def incomplete_table_headers(markdown: str) -> Iterator[str]:
+    # Blank stub headings are common. Gaps among data columns or a
+    # repeated parent above a second tier merit checking against the image.
+    # Never promote a possible data row into the header by guessing.
+    previous = header = ""
+    end = 0
+    for start, line in content_lines(markdown):
+        if start != end:
+            previous = header = ""
+        end = start + len(line)
+        if "|" in header and "|" in previous and "|" in line:
+            rule = _cells(previous)
+            if len(rule) >= 2 and all(re.fullmatch(r":?-+:?", cell) for cell in rule):
+                labels, row = _cells(header), _cells(line)
+                data = labels[1:]
+                if (len(labels) != len(rule) or not all(data)
+                        or (not row[0] and len(set(data)) < len(data) and sum(map(bool, row)) >= 2)):
+                    yield header.strip()
+        header, previous = previous, line

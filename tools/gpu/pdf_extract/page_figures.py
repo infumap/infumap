@@ -11,10 +11,20 @@ from page_quality import IncompletePage, Reading, descriptions, valid_body
 
 FIGURE_GUIDANCE = """Include each substantive visual even when it contains no numbers. Keep printed
 text, captions, legends, axes, scales, units, sources and qualifying notes with their
-figure. For charts and tables use a labelled Markdown table for printed data, with
-each value under its correct headers and series. Preserve signs, separators, dates,
-arrows and precision. Never estimate exact values from marks, calculate missing values
-or turn a missing value into zero.
+figure. For tables and printed chart data use a Markdown table with one line
+per logical record. Keep row labels with their data, and subtotals and totals
+on separate rows. Leave unlabelled rows unlabelled. Preserve empty cells,
+signs, separators, dates, arrows and precision. Never estimate exact values from
+marks, calculate missing values or turn a missing value into zero.
+Use exactly ONE header row followed by the Markdown separator. Trace each data
+column up through every spanning header. Combine the applicable group, measure,
+series, period, unit, scale and footnote markers in that column's own header.
+Repeat shared labels for each child column, even if the source prints them once.
+Keep the original column order and cell count. Never put dates or units from
+headers into body rows. If a table is split, repeat the full headers on each
+part. Use only labels supported by the image and flag unclear assignments.
+Transcribe visible link text as plain text. Preserve printed URLs exactly.
+Never guess a link destination or use the link label as a URL.
 Under **Visual observations** beside the figure, describe what a reader cannot get
 from its printed text alone. Capture trends, crossings, clusters and outliers where
 visible. Trace labelled connections, directions, branches and conditions in diagrams.
