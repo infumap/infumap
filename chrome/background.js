@@ -116,21 +116,59 @@ const addItem = async (baseUrl, accessToken, tab) => {
   });
 };
 
+// The server answers "auth" only when it does not recognise the token. Any other failure (a server error, a
+// changed request contract, the server being unreachable) leaves the pairing valid, so it is reported on the
+// toolbar button instead. Clearing the tokens on every failure made each server-side change look like the
+// extension had been unpaired.
+const REASON_AUTH = "auth";
+
+const DEFAULT_TITLE = "bookmark";
+
+const showError = async (message) => {
+  await chrome.action.setBadgeBackgroundColor({ color: "#c62828" });
+  await chrome.action.setBadgeText({ text: "!" });
+  await chrome.action.setTitle({ title: `Infumap: ${message}` });
+};
+
+const clearError = async () => {
+  await chrome.action.setBadgeText({ text: "" });
+  await chrome.action.setTitle({ title: DEFAULT_TITLE });
+};
+
+const describeFailure = (result) => {
+  if (!result) {
+    return "could not reach the server.";
+  }
+  return `the server rejected the request (${result.err ?? "unknown"}).`;
+};
+
+const tryAddItem = async (baseUrl, accessToken, tab) => {
+  try {
+    return await addItem(baseUrl, accessToken, tab);
+  } catch (_e) {
+    return null;
+  }
+};
+
 const refreshTokens = async (baseUrl, refreshToken) => {
-  if (!refreshToken) {
+  let refreshResponse;
+  try {
+    refreshResponse = await postJson(`${baseUrl}ingest/token/refresh`, {
+      refreshToken
+    });
+  } catch (_e) {
     return null;
   }
 
-  const refreshResponse = await postJson(`${baseUrl}ingest/token/refresh`, {
-    refreshToken
-  });
-
-  if (!refreshResponse.success) {
-    return null;
+  if (refreshResponse.success) {
+    await saveAuthTokens(baseUrl, refreshResponse);
   }
-
-  await saveAuthTokens(baseUrl, refreshResponse);
   return refreshResponse;
+};
+
+const unpair = async () => {
+  await clearAuthTokens();
+  await chrome.runtime.openOptionsPage();
 };
 
 const addCurrentTab = async (tab) => {
@@ -144,28 +182,31 @@ const addCurrentTab = async (tab) => {
     return;
   }
 
-  let result;
-  try {
-    result = await addItem(settings.baseUrl, settings.accessToken, tab);
-  } catch (_e) {
-    result = null;
-  }
-
+  const result = await tryAddItem(settings.baseUrl, settings.accessToken, tab);
   if (result?.success) {
+    await clearError();
+    return;
+  }
+  if (result?.err !== REASON_AUTH) {
+    await showError(`Could not add page: ${describeFailure(result)}`);
     return;
   }
 
   const refreshed = await refreshTokens(settings.baseUrl, settings.refreshToken);
-  if (refreshed?.accessToken) {
-    try {
-      const retryResult = await addItem(settings.baseUrl, refreshed.accessToken, tab);
-      if (retryResult?.success) {
-        return;
-      }
-    } catch (_e) {
+  if (!refreshed?.success) {
+    if (refreshed?.err === REASON_AUTH) {
+      await clearError();
+      await unpair();
+      return;
     }
+    await showError(`Could not renew access: ${describeFailure(refreshed)}`);
+    return;
   }
 
-  await clearAuthTokens();
-  await chrome.runtime.openOptionsPage();
+  const retryResult = await tryAddItem(settings.baseUrl, refreshed.accessToken, tab);
+  if (retryResult?.success) {
+    await clearError();
+    return;
+  }
+  await showError(`Could not add page: ${describeFailure(retryResult)}`);
 };
