@@ -153,6 +153,31 @@ UD-Q6_K/Qwen4-35B-A3B-UD-Q6_K-00002-of-00002.gguf
 mmproj-BF16.gguf
 ```
 
+### Check Hugging Face authentication
+
+The launcher checks the download credential before requesting the model
+files. Look for `Hugging Face: HF_TOKEN verified.` when you supply
+`HF_TOKEN`. A saved login can appear as `Hub credential verified.` Public
+files also support anonymous downloads. The check reports rejected tokens
+and inconclusive requests separately and leaves the download settings alone.
+It skips verification in offline mode and for local model files.
+
+To verify a token while a download continues, open another Bash terminal
+on the GPU host in the repo root. This prompts without echoing the token
+or saving it in shell history.
+
+```bash
+(
+  read -rsp 'Hugging Face token: ' token
+  echo
+  HF_TOKEN="${token:?No token entered}" ./tools/gpu/image_extract/.venv/bin/hf auth whoami
+)
+```
+
+The [Hub CLI](https://huggingface.co/docs/huggingface_hub/en/guides/cli#hf-auth-whoami)
+prints the account for the token you entered. This separate check cannot
+tell which credentials an already running process received.
+
 ### Local files or an external server
 
 Use the `env` argument and leave `IMAGE_TAGGING_MODEL` unset. Replace the

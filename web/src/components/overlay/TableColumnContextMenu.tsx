@@ -128,8 +128,6 @@ export const TableColumnContextMenu: Component = () => {
   const change = (action: ColumnChange) => entry(t => {
     if (!canChangeColumns(t)) { store.overlay.tableColumnContextMenuInfo.set(null); return; }
     const item = tableItemOf(t);
-    if (action.kind == "remove" &&
-        !window.confirm(`Remove “${item.tableColumns[t.colNum].name}” from the table? Its values stay on the rows.`)) { return; }
     if (changeTableColumns(item, action)) { finishChange("table-column-" + action.kind, item); }
   })();
 
@@ -246,14 +244,6 @@ export const TableColumnContextMenu: Component = () => {
           </form>
         </Show>
         <Show when={!editing()}>
-          <Show when={canRename()}>
-            <button type="button" class={menuItemClass()} onClick={() => setEditing("rename")}>Rename…</button>
-          </Show>
-          <Show when={colNum() == 0}>
-            <button type="button" class={menuItemClass()} onClick={editRowHeading}>Edit row heading…</button>
-          </Show>
-          <button type="button" class={menuItemClass()} onClick={() => setEditing("insert")}>Add column to the right…</button>
-          <div class={MENU_SEPARATOR_CLASS} />
           <div class="flex h-[26px] items-center px-[3px] text-[13px] text-neutral-600">
             <span class="mr-auto">Sort</span>
             <InfuIconButton icon="bi-arrow-up" highlighted={columnSort() == "asc"} clickHandler={() => setColumnSort(false)}
@@ -267,15 +257,21 @@ export const TableColumnContextMenu: Component = () => {
             <InfuIconButton icon="bi-text-center" highlighted={columnAlign() == "center"} clickHandler={() => setColumnAlign("center")} title="Align column center" />
             <InfuIconButton icon="bi-text-right" highlighted={columnAlign() == "right"} clickHandler={() => setColumnAlign("right")} title="Align column right" />
           </div>
+          <div class={MENU_SEPARATOR_CLASS} />
+          <Show when={canRename()}>
+            <button type="button" class={menuItemClass()} onClick={() => setEditing("rename")}>Rename…</button>
+          </Show>
+          <Show when={colNum() == 0}>
+            <button type="button" class={menuItemClass()} onClick={editRowHeading}>Edit row heading…</button>
+          </Show>
+          <button type="button" class={menuItemClass()} onClick={() => setEditing("insert")}>Add column to the right…</button>
           <Show when={colNum() > 0}>
+            <button type="button" class={menuItemClass()} onClick={() => change({ kind: "hide", index: colNum() })}>Hide column</button>
             <div class={MENU_SEPARATOR_CLASS} />
             <For each={recipes()}>{recipe =>
               recipeEntry(`Apply “${recipeName(recipe)}”`, run => applyHere(recipe.id, run))
             }</For>
             {recipeEntry("Apply recipe…", askForRecipe)}
-            <div class={MENU_SEPARATOR_CLASS} />
-            <div class={menuItemClass()} onClick={() => change({ kind: "hide", index: colNum() })}>Hide column</div>
-            <div class={menuItemClass()} onClick={() => change({ kind: "remove", index: colNum() })}>Remove column, keep values</div>
           </Show>
         </Show>
       </div>

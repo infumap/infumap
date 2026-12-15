@@ -19,10 +19,36 @@ from __future__ import annotations
 import argparse
 import glob
 import json
+import os
 import re
+import sys
 from pathlib import Path
 
-from huggingface_hub import snapshot_download
+import httpx
+from huggingface_hub import constants, snapshot_download
+from huggingface_hub.utils import build_hf_headers
+
+
+def hub_auth_status() -> str:
+    if constants.HF_HUB_OFFLINE:
+        return "Offline mode. Skipping token verification."
+    # Use the same implicit credentials as snapshot_download, including its
+    # opt-out. A successful download of public weights cannot verify a token.
+    headers = build_hf_headers()
+    auth = headers.get("authorization")
+    if not auth:
+        if constants.HF_HUB_DISABLE_IMPLICIT_TOKEN:
+            return "Anonymous download. HF_HUB_DISABLE_IMPLICIT_TOKEN disables automatic token use."
+        return "Anonymous download. No Hugging Face token found."
+
+    supplied = os.environ.get("HF_TOKEN", "").strip()
+    source = "HF_TOKEN" if supplied and auth == f"Bearer {supplied}" else "Hub credential"
+    response = httpx.get(f"{constants.ENDPOINT.rstrip('/')}/api/whoami-v2", headers=headers, timeout=5)
+    if response.status_code == 200 and response.json().get("name"):
+        return f"{source} verified."
+    if response.status_code == 401:
+        return f"{source} rejected (HTTP 401). Check or replace the token."
+    return f"Could not verify {source} (HTTP {response.status_code}). Continuing with the configured download."
 
 
 def model_parts(model: Path) -> tuple[str, list[Path]]:
@@ -43,6 +69,13 @@ def resolve_model(model: Path, projector: Path, repo: str | None) -> dict[str, s
         files = [*parts, projector]
         if any(path.is_absolute() or ".." in path.parts or not path.name for path in files):
             raise ValueError("Use repo-relative filenames or supply both local model and projector paths.")
+        # stdout is the launcher's JSON protocol. Never log authentication
+        # exceptions or response bodies, which may contain credentials.
+        try:
+            status = hub_auth_status()
+        except Exception:
+            status = "Could not verify the Hub token. Continuing with the configured download."
+        print(f"Hugging Face: {status}", file=sys.stderr, flush=True)
         # One filtered snapshot pins the projector and all shards to the same commit.
         # Keep snapshot paths intact. Resolving cache symlinks loses the sibling shard names.
         root = Path(snapshot_download(repo_id=repo, allow_patterns=[glob.escape(str(path)) for path in files]))
