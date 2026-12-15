@@ -22,6 +22,35 @@ class Word:
     space_before: str = " "
 
 
+def join_numeric_words(words: list[Word]) -> list[Word]:
+    """Reunite a separator split from its digits by PDF text runs."""
+    result = []
+    separators = ".,٫，．"
+    for word in words:
+        if result:
+            previous = result[-1]
+            a, b = previous.text, word.text
+            # PDFium can insert a space before a decimal point, and a
+            # tiny punctuation box can also trigger the column-gap rule.
+            # Never delete spaces between bare numbers or across a gutter.
+            leading = a[-1].isdecimal() and b[0] in separators and (len(b) == 1 or b[1].isdecimal())
+            trailing = len(a) >= 2 and a[-2].isdecimal() and a[-1] in separators and b[0].isdecimal()
+            if leading or trailing:
+                x0, y0, x1, y1 = previous.box
+                left, top, right, bottom = word.box
+                height = max(y1 - y0, bottom - top)
+                overlap = min(y1, bottom) - max(y0, top)
+                # A space after punctuation can also separate list items.
+                gap = height * (0.30 if leading else 0.15)
+                if (-2 <= left - x1 <= max(2, gap) and overlap >= 0.65 * min(y1 - y0, bottom - top)
+                        and len(a) + len(b) <= 100):
+                    box = (x0, min(y0, top), max(x1, right), max(y1, bottom))
+                    result[-1] = Word(a + b, box, previous.space_before)
+                    continue
+        result.append(word)
+    return result
+
+
 @dataclass(frozen=True)
 class Span:
     text: str = field(repr=False)

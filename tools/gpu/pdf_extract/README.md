@@ -168,8 +168,9 @@ and **Visual observations** together for each substantive figure. Only a
 confirmed blank or purely decorative page can have an empty body.
 
 - Small print, a possible omission or an uncertainty can trigger a correction.
-  The model checks the numbered draft against the image and edits individual
-  lines. For a local issue it can see an overview and an enlarged detail.
+  The model checks the draft against the image. It can confirm the draft
+  unchanged or return the entire corrected page. For a local issue it can
+  see an overview and an enlarged detail.
 - Complex figures, including diagrams without numbers, can get a second
   reading from the images alone. When the readings differ, a third call
   checks both against the image. Differences in wording can trigger this
@@ -183,6 +184,12 @@ during correction. A dense layout alone leaves no warning. A localized
 uncertainty can leave a warning or an inline `[unclear]` marker. Unresolved
 omissions and disputed assignments block publication. Background jobs
 continue with later pages.
+
+The whole-page reviewer retains the v5 checkpoint format. **Retry missing
+pages** can reuse valid v5 pages from the earlier reviewer, including their
+original warnings. Newly read pages have `metadata.review_policy` set to
+`whole_page`. After a correction, `metadata.verification.changed` indicates
+whether the Markdown changed.
 
 Inspect `metadata.warnings` for uncertainties and `metadata.verification.regions`
 for areas the model flagged for closer inspection. `uniform_blank` records
@@ -258,6 +265,8 @@ Look for one `PDF page` line per processed page in the GPU tools log.
 `elapsed_ms` includes the waits for the gateway GPU lock and the PDF worker
 slot. `processing_ms` excludes both waits. `render_ms` covers opening the
 PDF, preparing native text and encoding the views. View sizes are in pixels.
+`numeric_joins` counts boundaries removed between numeric parts close
+together on the page, such as a decimal point separated from its digits.
 
 Each entry in `calls` gives the attempt number, purpose, outcome, wall time,
 input/output tokens and server prompt/generation milliseconds, in that order.
@@ -267,6 +276,10 @@ the separate request to estimate image tokens. A question mark means the
 server did not report a value. Successful page responses include these
 timings in `metadata.calls`, including earlier failed attempts. If the worker
 is killed before it can reply, only the parent process timings are available.
+For a response with Markdown, `markdown_chars` gives its length. A review
+can report `review=unchanged` or `review=rewritten`. A validation failure
+includes a short reason such as `malformed_json`, `missing_markdown`,
+`lost_text`, `lost_value` or `unresolved_figures`.
 
 The log also shows the inspection counts and the `action` chosen after each
 reading. `risks` include small print and dense layouts. `discrepancies`
@@ -291,6 +304,39 @@ through completion, failure or cancellation. The average includes time spent
 on failed attempts and counts only pages completed during this run. It is
 unavailable until the first new page succeeds. Resumed pages are listed
 separately.
+
+### Debugging a remote PDF reading
+
+Start with the `PDF page` log lines for the affected pages. These contain
+counts and decisions. To inspect the actual model replies, start GPU tools
+on the GPU host from the repository root with a private diagnostics directory.
+
+```bash
+PDF_RECONSTRUCT_DEBUG_DIR="$HOME/infumap-pdf-debug" ./tools/gpu/run.sh qwen35b
+```
+
+Check for `pdf_prompt=5 reviewer=whole_page` and a diagnostics warning in
+the startup log. Run **Retry missing pages** in Infumap with the same PDF
+and model. Each failed
+or warning-bearing reading writes a new owner-only JSON file on the GPU
+host. Look for `debug=` in the page log. The filename includes the first
+12 digits of the PDF's SHA-256 hash and the physical page number. For example,
+list reports for page 2 with
+
+```bash
+ls "$HOME/infumap-pdf-debug/"*-page-0002-*.json
+```
+
+The report contains the failure or warnings, call timings, draft and final
+inspection samples, and model replies capped at 128,000 characters each.
+The draft issues follow the order used for the reviewer's issue IDs.
+An interrupted worker may exit before it can save a report. A log entry such
+as `debug=write_failed_PermissionError` means the worker could not write it.
+
+**Treat reports as private document content.** This setting covers every
+PDF read by that service while enabled. Review and redact files before
+sharing. Restart without the variable to disable capture and remove saved
+files when finished. They remain on the GPU host until you delete them.
 
 ### Memory and time limits
 

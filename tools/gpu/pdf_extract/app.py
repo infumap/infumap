@@ -34,7 +34,9 @@ from python_multipart import MultipartParser
 from python_multipart.multipart import parse_options_header
 
 from extractor import NATIVE_ONLY_POLICY_VERSION, SERVICE_VERSION, PdfExtractor
+from page_debug import DEBUG_DIR
 from page_sources import JOB_PROTOCOL, PAGE_SECONDS, PROMPT_VERSION, PageFailure, PageSources, available_model
+from page_vision import REVIEW_POLICY
 from extraction_errors import (
     BackendUnavailableError,
     DocumentRejectedError,
@@ -160,6 +162,8 @@ def build_runtime_summary() -> list[str]:
         f"cuda_visible_devices={os.environ.get('CUDA_VISIBLE_DEVICES', '<unset>')}",
         f"max_concurrency={GPU_REQUEST_CONCURRENCY}",
         f"worker_slot_wait_timeout_secs={worker_slot_wait_timeout_secs()}",
+        f"pdf_prompt={PROMPT_VERSION}",
+        f"reviewer={REVIEW_POLICY}",
         f"conversion_timeout_secs={conversion_timeout_secs()}",
         f"ocr_lang={os.environ.get('TEXT_EXTRACTION_OCR_LANG') or 'english'}",
         f"max_upload_bytes={max_upload_bytes()}",
@@ -201,6 +205,9 @@ async def lifespan(_: FastAPI):
     global CONVERT_SEMAPHORE
     extractor = PdfExtractor()
     LOGGER.info("Text extraction startup: %s", " ".join(build_runtime_summary()))
+    if os.environ.get(DEBUG_DIR, "").strip():
+        LOGGER.warning("%s enabled. Failed and flagged PDF readings will save private document content on this host.",
+                       DEBUG_DIR)
     try:
         extractor.load()
         APP_STATE["extractor"] = extractor

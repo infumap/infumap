@@ -1,7 +1,7 @@
 # Copyright (C) The Infumap Authors
 # SPDX-License-Identifier: AGPL-3.0-or-later
 
-"""Inspect a reading, choose a follow-up if needed and apply localized edits."""
+"""Inspect a reading, choose a follow-up if needed and validate the final Markdown."""
 
 from __future__ import annotations
 
@@ -197,7 +197,7 @@ MAX_ISSUES = 16
 
 
 def choose_review(inspection: Inspection) -> Review | None:
-    # A patch cannot establish coverage of more missing parts than we can
+    # We cannot verify restoration of more missing parts than we can
     # show the reviewer. Spend the second call on a fresh reading instead.
     if sum(c.kind == "failure" for c in inspection.concerns) > MAX_ISSUES:
         return Review("reread", ["incomplete"])
@@ -217,7 +217,7 @@ def choose_review(inspection: Inspection) -> Review | None:
         return None
     reasons = list(dict.fromkeys(c.reason for c in issues))
     if inspection.decorative:
-        # An empty draft has no line to anchor a repair.
+        # Recheck a possible false blank without priming the second reader.
         return Review("reread", reasons)
 
     figures = [c for c in issues if c.reason in ("figure", "complex_figure")]
@@ -243,30 +243,30 @@ the same page. Hints may be hidden, incomplete or misordered. Check the whole pa
 for missing passages, panels, labels and notes. Verify associations directly even if
 all words and digits are present. Preserve reading order, language and indentation.
 """ + FIGURE_GUIDANCE + """
-Return only JSON of the form
-{"status":"complete","edits":[],"checked":[],"warnings":[],"removals":[]}
-Use [draft line number,"replacement Markdown"] for each edit.
-Replace only affected numbered draft lines. For an insertion repeat the anchor line
-and include the new lines with it. For a deletion use an empty replacement. Leave
-unaffected wording intact. If deleting or substantially shortening a line, include
-[draft line number,"why the removed content is absent from the image"] in removals.
-Use empty edits if the draft already covers the page.
-For a resolved warning or misleading hint, put [issue id, draft line number,
-"specific visible evidence"] in checked. Link to a line that remains in the
-result. For each "incomplete" issue, link the missing part to the edited line
-where you restored it. An unrelated edit cannot repair missing material.
-Mark localized uncertainty inline as [unclear] and give a specific warning. Return
-"incomplete" for unresolved material omissions, disputed assignments or unreadable
-substantive content. Never output line numbers or page separators."""
+Return only a JSON object. If the entire draft is correct, return
+{"status":"unchanged","warnings":[]}
+If any change is needed, return
+{"status":"complete","markdown":"the entire corrected page","warnings":[]}
+Copy unaffected passages verbatim, including all headings, figures, tables, notes,
+sources and repeated rows. Never return a patch, a summary, or just the changed
+parts. Never insert page separators. Keep printed values and identifiers exactly
+as shown, including signs, units and leading zeros.
+For each "incomplete" issue restore the missing material and include "checked",
+an object mapping its issue ID to an exact new quote from the corrected Markdown.
+For a resolved uncertainty or misleading hint you may use the same object to
+explain the specific visible evidence. For example {"checked":{"1":"evidence"}}.
+If removing substantial text absent from the image, explain why in "removal".
+Mark local uncertainty as [unclear] with a specific warning. If substantive
+material is missing, unreadable or disputed, return {"status":"incomplete"}."""
 
 RECONCILE_PROMPT = REPAIR_PROMPT + """
 An independent reader also described the figures. Compare both readings with the
 original image panel by panel, including nonnumeric relationships. Check direction,
 scale, units, labels, connectors and which values belong together. Resolve differences
-from the image, never by merging claims or averaging values. Correct the numbered
-draft only. Keep the original if both descriptions are equivalent. Include a
-"figure_resolution" string briefly identifying the visible evidence settling
-the differences. If a substantive conflict cannot be settled, return "incomplete"."""
+from the image, never by merging claims or averaging values. Keep the original if
+both descriptions are equivalent. Include a "figure_resolution" string identifying
+the visible evidence settling the differences, even for an unchanged draft.
+If a substantive conflict cannot be settled, return "incomplete"."""
 
 
 def review_issues(inspection: Inspection) -> list[Concern]:
@@ -290,7 +290,7 @@ def review_issues(inspection: Inspection) -> list[Concern]:
 def review_context(draft: Reading, inspection: Inspection, alternative: FigureReading | None = None) -> str:
     issues = [{"id": i, "reason": c.reason, "points": c.points[:4], "text": c.text[:240], "value": c.value[:60]}
               for i, c in enumerate(review_issues(inspection), 1)]
-    data = {"issues": issues, "lines": list(enumerate(draft.markdown.split("\n"), 1))}
+    data = {"issues": issues, "draft": draft.markdown}
     if alternative is not None:
         data["independent_reading"] = alternative.context()
     return json.dumps(data, ensure_ascii=False)
@@ -300,71 +300,43 @@ def review_context(draft: Reading, inspection: Inspection, alternative: FigureRe
 class Correction:
     reading: Reading
     checked: frozenset[Concern]
-    edit_count: int
     figure_resolution: str
+    removal: str
+
+
+def _explanation(value: object) -> str:
+    return value.strip() if isinstance(value, str) else ""
 
 
 def repair(draft: Reading, original: Inspection, data: dict) -> Correction:
-    edits = data.get("edits")
-    if data.get("status") != "complete" or not isinstance(edits, list):
-        raise IncompletePage("Review left a missing passage or disputed assignment.")
-    lines = draft.markdown.split("\n")
-    replacements = {}
-    for edit in edits:
-        if not isinstance(edit, list) or len(edit) != 2:
-            raise IncompletePage("Invalid correction in the focused reading.")
-        index, replacement = edit
-        if (type(index) is not int or not 1 <= index <= len(lines) or index in replacements
-                or not isinstance(replacement, str) or (replacement and not replacement.strip())):
-            raise IncompletePage("Correction does not identify a unique draft line.")
-        replacements[index] = replacement
+    # Line numbers proved unreliable even for short pages. The only
+    # shorthand allowed is an explicit decision to keep the entire draft.
+    status = data.get("status")
+    if status == "unchanged":
+        if data.get("markdown") not in (None, "", draft.markdown) or data.get("edits"):
+            raise IncompletePage("Review returned conflicting instructions for an unchanged draft.", "conflicting_review")
+        body = draft.markdown
+    elif status == "complete":
+        body = data.get("markdown")
+        if not isinstance(body, str) or not valid_body(body, empty=False):
+            raise IncompletePage("Review did not return a complete corrected Markdown page.", "missing_markdown")
+        body = body.strip()
+    elif status == "incomplete":
+        raise IncompletePage("Review left a missing passage or disputed assignment.", "unresolved_review")
+    else:
+        raise IncompletePage("Review did not specify whether the page was complete.", "invalid_review_status")
 
-    # Line references always address the original draft, even after insertions
-    # or deletions. Empty unchanged lines still separate Markdown blocks.
-    body = "\n".join(replacements.get(i, line) for i, line in enumerate(lines, 1)
-                     if replacements.get(i) != "").strip()
-    if not valid_body(body, empty=False):
-        raise IncompletePage("Invalid corrected page body.")
-
-    # Scans may have no native text against which to detect a deleted
-    # passage. Require the reviewer to account for substantial removals.
-    removals = data.get("removals")
-    explained = set()
-    for entry in removals if isinstance(removals, list) else ():
-        if (isinstance(entry, list) and len(entry) == 2 and type(entry[0]) is int
-                and entry[0] in replacements and isinstance(entry[1], str) and entry[1].strip()):
-            explained.add(entry[0])
-    for index, replacement in replacements.items():
-        before = span_key(lines[index - 1])
-        if index not in explained and len(span_key(replacement)) * 2 < len(before):
-            raise IncompletePage(f"Correction removed content from draft line {index} without explaining why.")
-
-    # Discard malformed optional evidence. It must never dismiss a warning
-    # or settle a discrepancy with a reference to a missing or deleted line.
-    issues = review_issues(original)
-    checked = set()
     evidence = data.get("checked")
-    for entry in evidence if isinstance(evidence, list) else ():
-        if not isinstance(entry, list) or len(entry) != 3:
-            continue
-        issue, index, reason = entry
-        if (type(issue) is not int or not 1 <= issue <= len(issues)
-                or type(index) is not int or not 1 <= index <= len(lines)
-                or not isinstance(reason, str) or not reason.strip()):
-            continue
-        before = lines[index - 1]
-        after = replacements.get(index, before)
-        if not after.strip() or "[unclear]" in after.casefold():
-            continue
-        concern = issues[issue - 1]
-        if concern.kind == "failure" and "".join(before.split()) == "".join(after.split()):
-            continue
-        checked.add(concern)
-
-    if draft.incomplete and (body == draft.markdown or any(
-        c.kind == "failure" and c not in checked for c in original.concerns
-    )):
-        raise IncompletePage("The reviewer could not locate every missing part in the corrected draft.")
+    checked = set()
+    for index, concern in enumerate(review_issues(original), 1):
+        reason = _explanation(evidence.get(str(index))) if isinstance(evidence, dict) else ""
+        if concern.kind == "failure":
+            # A status change alone cannot repair an explicit omission.
+            if (not reason or "[unclear]" in reason.casefold()
+                    or body.count(reason) <= draft.markdown.count(reason)):
+                raise IncompletePage(f"Review could not verify restored content for issue {index}.", "unverified_restoration")
+        if reason:
+            checked.add(concern)
 
     warnings = descriptions(data.get("warnings"))
     for concern in original.concerns:
@@ -372,25 +344,43 @@ def repair(draft: Reading, original: Inspection, data: dict) -> Correction:
             warnings.append(concern.text)
     reading = Reading(body, False, list(dict.fromkeys(warnings)), Region.parse_many(data.get("regions")),
                       figures=draft.figures)
-    resolution = data.get("figure_resolution")
-    return Correction(reading, frozenset(checked), len(replacements),
-                      resolution.strip() if isinstance(resolution, str) else "")
+    return Correction(reading, frozenset(checked), _explanation(data.get("figure_resolution")),
+                      _explanation(data.get("removal")))
 
 
-def _check_losses(gaps: list[Concern], draft: Reading, reading: Reading) -> None:
-    # Fixing a gap can uncover another one further along the same span.
-    # Verify that the edit actually reduced the number of matches.
-    passages = {c.value for c in gaps if c.reason == "span_mismatch"}
-    if passages:
-        old, new = span_key(draft.markdown), span_key(reading.markdown)
-        if any(old.count(part) > new.count(part) for part in passages):
-            raise IncompletePage("A correction removed previously covered text.")
-    numbers = {number_key(c.value) for c in gaps if c.reason == "number_mismatch"}
-    if numbers:
-        before = Counter(map(number_key, printed_numbers(draft.markdown)))
-        after = Counter(map(number_key, printed_numbers(reading.markdown)))
-        if any(before[key] > after[key] for key in numbers):
-            raise IncompletePage("A correction removed a previously covered printed value.")
+def _words(text: str) -> Counter:
+    return Counter(re.findall(r"[^\W\d_]+", text.casefold()))
+
+
+def _check_losses(gaps: list[Concern], draft: Reading, correction: Correction) -> None:
+    reading = correction.reading
+    if reading.markdown == draft.markdown:
+        return
+
+    # A span window can disappear when all of its words are still there,
+    # for example when a reviewer restores a missing word in the middle.
+    # Require an actual loss as well as the newly broken native match.
+    missing = _words(draft.markdown) - _words(reading.markdown)
+    for gap in gaps:
+        if gap.reason == "span_mismatch" and missing.keys() & _words(gap.text).keys():
+            raise IncompletePage("A correction removed previously covered text.", "lost_text")
+
+    before = Counter(map(number_key, printed_numbers(draft.markdown)))
+    after = Counter(map(number_key, printed_numbers(reading.markdown)))
+    lost_numbers = before - after
+    if any(c.reason == "number_mismatch" and number_key(c.value) in lost_numbers for c in gaps):
+        raise IncompletePage("A correction removed a previously covered printed value.", "lost_value")
+
+    # A scan may have no native text. Reject a partial rewrite that lost
+    # most of a passage, even if the response is otherwise well-formed.
+    if not correction.removal:
+        missing.update(lost_numbers)
+        if missing:
+            for index, line in enumerate(draft.markdown.splitlines(), 1):
+                tokens = _words(line)
+                tokens.update(map(number_key, printed_numbers(line)))
+                if (tokens & missing).total() * 2 > tokens.total():
+                    raise IncompletePage(f"Review dropped most of draft line {index} without explaining why.", "lost_passage")
 
 
 def final_warnings(
@@ -406,11 +396,11 @@ def final_warnings(
         raise IncompletePage("Decorative status conflicts with reported content.")
     if alternative and alternative.needs_reconciliation(reading):
         if not correction or not correction.figure_resolution:
-            raise IncompletePage("Conflicting figure readings were not resolved against the image.")
+            raise IncompletePage("Conflicting figure readings were not resolved against the image.", "unresolved_figures")
 
     checked = correction.checked if correction else frozenset()
     if final.severely_short and not native_explanation:
-        raise IncompletePage("Too little of the page could be recovered.")
+        raise IncompletePage("Too little of the page could be recovered.", "short_reading")
     warnings = list(reading.warnings + reading.regions)
     if "[unclear]" in reading.markdown.casefold() and not warnings:
         warnings.append("Check the passage marked [unclear] against the original page.")
@@ -434,12 +424,12 @@ def final_warnings(
             unexplained.append(concern)
 
     if correction and draft:
-        _check_losses(new_gaps, draft, reading)
+        _check_losses(new_gaps, draft, correction)
     if reading.decorative:
         # Two full readings can confirm decoration despite a stray hint.
         # Substantial native content still needs an explanation above.
         if (draft and not draft.decorative) or (unexplained and not draft):
-            raise IncompletePage("Could not confirm that the page is purely decorative.")
+            raise IncompletePage("Could not confirm that the page is purely decorative.", "unconfirmed_decorative")
         return []
     if unexplained:
         issue = unexplained[0]

@@ -17,6 +17,11 @@ from page_layout import Box
 class IncompletePage(ValueError):
     """A fresh reading may recover this page."""
 
+    def __init__(self, message: str, code: str = "invalid_reading"):
+        super().__init__(message)
+        # Only static identifiers go to the normal GPU tools log.
+        self.code = code
+
 
 MARKER = re.compile(r"\{\+?[0-9]+\}\s*-{8,}")
 # Retain printed punctuation. A separator does not tell us the locale.
@@ -168,7 +173,7 @@ def parse_reply(content: str) -> dict:
     try:
         data = json.loads(content)
     except ValueError as exc:
-        raise IncompletePage("Malformed page reading.") from exc
+        raise IncompletePage("Malformed page reading.", "malformed_json") from exc
     if not isinstance(data, dict):
         raise IncompletePage("Expected a JSON object in the page reading.")
     return data

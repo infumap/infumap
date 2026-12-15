@@ -42,8 +42,10 @@ def call_summary(call: dict, inspection: str) -> str:
     cost = f"{call.get('prompt_tokens', '?')}/{call.get('completion_tokens', '?')}tok"
     server = f"{call.get('prompt_ms', '?')}/{call.get('predicted_ms', '?')}ms"
     probe = f",probe={call['token_probe_ms']}ms" if "token_probe_ms" in call else ""
+    review = "".join(f",{key}={call[key]}" for key in ("markdown_chars", "review", "validation") if key in call)
     details = f",{inspection}" if inspection else ""
-    return f"{call['attempt']}:{call['reason']}={call['outcome']}({call['elapsed_ms']}ms,{cost},{server}{probe}{details})"
+    return (f"{call['attempt']}:{call['reason']}={call['outcome']}"
+            f"({call['elapsed_ms']}ms,{cost},{server}{probe}{review}{details})")
 
 
 class PageTimer:
@@ -84,10 +86,12 @@ class PageTimer:
         views = ",".join(f"{v['width']}x{v['height']}" for v in meta.get("views", []))
         # Consume private worker diagnostics before the parent returns metadata.calls.
         calls = " ".join(call_summary(call, call.pop("_inspection", "")) for call in meta.get("calls", []))
+        report = meta.pop("_debug_report", None)
         LOGGER.info(
             "PDF page %d/%s outcome=%s warnings=%d elapsed_ms=%d gateway_wait_ms=%d worker_wait_ms=%d "
-            "processing_ms=%d render_ms=%s views=%s calls=%s",
+            "processing_ms=%d render_ms=%s views=%s reviewer=%s numeric_joins=%d calls=%s%s",
             self.number, meta.get("page_count", "?"), outcome, len(meta.get("warnings") or []),
             elapsed_ms, self.gateway_wait_ms, worker_wait_ms, processing_ms, meta.get("render_ms", "?"),
-            views or "-", calls or "-",
+            views or "-", meta.get("review_policy", "-"), meta.get("numeric_joins", 0), calls or "-",
+            f" debug={report}" if report else "",
         )

@@ -25,9 +25,10 @@ from extraction_errors import (
     classify_document_rejection,
     is_resource_failure,
 )
-from page_layout import Box, Layout, Word, page_layout
+from page_debug import PageDebug
+from page_layout import Box, Layout, Word, join_numeric_words, page_layout
 from page_markdown import page_section
-from page_vision import PROMPT_VERSION, PageView, transcribe
+from page_vision import PROMPT_VERSION, REVIEW_POLICY, PageView, transcribe
 
 MAX_EDGE = 2880
 MAX_PIXELS = 5_400_000
@@ -36,40 +37,29 @@ MAX_NATIVE_CHARS = 24_000
 MAX_HINT_CHARS = 16_000
 
 
-def positioned_text(page: pdfium.PdfPage, bitmap: pdfium.PdfBitmap) -> tuple[str, bool, list[Box], list[Word]]:
+def positioned_text(
+    page: pdfium.PdfPage, bitmap: pdfium.PdfBitmap, metadata: dict,
+) -> tuple[str, bool, list[Box], list[Word]]:
     """Keep the prompt bounded separately from the local geometry inspection."""
     transform = bitmap.get_posconv(page)
-    words = []
-    boxes = []
     native = []
-    truncated = False
-    length = 0
     word = ""
     space_before = " "
     left = top = right = bottom = 0
 
     def flush() -> None:
-        nonlocal word, length, space_before
+        nonlocal word, space_before
         if not word:
             return
         box = (left, top, right, bottom)
         native.append(Word(word, box, space_before))
         space_before = " "
-        if not truncated:
-            x = round(500 * (left + right) / bitmap.width)
-            y = round(500 * (top + bottom) / bitmap.height)
-            hint = f"{x},{y} {word}"
-            words.append(hint)
-            boxes.append(box)
-            length += len(hint) + 1
         word = ""
 
     try:
         with closing(page.get_textpage()) as text:
             count = text.count_chars()
             for index in range(min(count, MAX_NATIVE_CHARS)):
-                if length >= MAX_HINT_CHARS:
-                    truncated = True
                 # The string from get_text_range can omit or insert characters.
                 # Read Unicode and geometry using the same PDFium character index.
                 char = chr(pdfium.raw.FPDFText_GetUnicode(text, index))
@@ -98,10 +88,26 @@ def positioned_text(page: pdfium.PdfPage, bitmap: pdfium.PdfBitmap) -> tuple[str
             flush()
     except (pdfium.PdfiumError, ValueError, OverflowError):
         # A damaged or absent text layer must not prevent reading a scan.
-        if truncated:
-            return "\n".join(words), True, boxes, native
         return "", False, [], []
-    return "\n".join(words), truncated or count > MAX_NATIVE_CHARS, boxes, native
+
+    # Supply the same numeric tokens to the model and to coverage checks.
+    joined = join_numeric_words(native)
+    metadata["numeric_joins"] = len(native) - len(joined)
+    words, boxes = [], []
+    length = 0
+    truncated = count > MAX_NATIVE_CHARS
+    for token in joined:
+        left, top, right, bottom = token.box
+        x = round(500 * (left + right) / bitmap.width)
+        y = round(500 * (top + bottom) / bitmap.height)
+        hint = f"{x},{y} {token.text}"
+        length += len(hint) + 1
+        if length > MAX_HINT_CHARS:
+            truncated = True
+            break
+        words.append(hint)
+        boxes.append(token.box)
+    return "\n".join(words), truncated, boxes, joined
 
 
 def simple_layout(image: Image.Image, boxes: list[Box]) -> bool:
@@ -155,7 +161,7 @@ def render_views(
         metadata["page_pixels"] = [image.width, image.height]
         if all(low == high for low, high in image.getextrema()):
             return [], "", None
-        hints, truncated, boxes, native = positioned_text(page, bitmap)
+        hints, truncated, boxes, native = positioned_text(page, bitmap, metadata)
         layout = page_layout(image, native, truncated)
         metadata["native_hints_truncated"] = truncated
         metadata["native_hint_words"] = len(boxes)
@@ -217,20 +223,28 @@ def reconstruct(data: bytes, number: int, deadline: float, metadata: dict[str, A
     markdown = ""
     if layout is not None:
         calls = metadata["calls"]
+        debug = PageDebug()
+        failure = None
         try:
             markdown, diagnostics = transcribe(
                 number, views, hints, deadline, calls, layout,
-                lambda box: render_detail(data, number, box, metadata),
+                lambda box: render_detail(data, number, box, metadata), debug,
             )
+            metadata.update(diagnostics)
+            metadata["complete"] = True
+        except (DocumentRejectedError, BackendUnavailableError) as exc:
+            failure = exc.message if isinstance(exc, DocumentRejectedError) else type(exc).__name__
+            raise
         finally:
             metadata["attempts"] = calls[-1]["attempt"] if calls else 0
-        metadata.update(diagnostics)
+            if report := debug.save(data, metadata, failure):
+                metadata["_debug_report"] = report
     else:
         metadata["verification"] = {
             "uniform_blank": True, "markdown_checked": False, "independent_reading": False,
             "reviewed": False, "regions": [], "reasons": [], "action": "blank", "final_checked": True,
         }
-    metadata["complete"] = True
+        metadata["complete"] = True
     return {"markdown": page_section(number, markdown), "metadata": metadata}
 
 
@@ -240,7 +254,7 @@ if __name__ == "__main__":
     # without retaining any partial Markdown or model replies.
     metadata = {
         "page_number": number, "backend": "pdfium_vlm", "prompt_version": PROMPT_VERSION,
-        "warnings": [], "attempts": 0, "decorative": False, "calls": [],
+        "warnings": [], "attempts": 0, "decorative": False, "calls": [], "review_policy": REVIEW_POLICY,
     }
     try:
         result = reconstruct(sys.stdin.buffer.read(), number, float(sys.argv[2]), metadata)
