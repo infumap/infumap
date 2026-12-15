@@ -12,7 +12,7 @@ import tempfile
 from collections import Counter
 from pathlib import Path
 
-from page_review import Inspection, review_issues
+from page_review import Inspection
 
 DEBUG_DIR = "PDF_RECONSTRUCT_DEBUG_DIR"
 
@@ -33,11 +33,13 @@ class PageDebug:
     def inspect(self, stage: str, inspection: Inspection, original: Inspection | None = None) -> None:
         if not self.directory:
             return
-        issues = review_issues(inspection)
-        if original:
-            # A newly lost passage can be well beyond the prompt's issue cap.
-            new = Counter(inspection.concerns) - Counter(original.concerns)
-            issues = list(dict.fromkeys([c for c in new if c.kind != "risk"] + issues))[:32]
+        if original is None:
+            self.inspections[stage] = [issue.prompt(i) for i, issue in enumerate(inspection.issues, 1)]
+            return
+        issues = [issue.primary for issue in inspection.issues]
+        # A newly lost passage can be well beyond the prompt's issue cap.
+        new = Counter(inspection.concerns) - Counter(original.concerns)
+        issues = list(dict.fromkeys([c for c in new if c.kind != "risk"] + issues))[:32]
         self.inspections[stage] = [
             {"reason": c.reason, "points": c.points[:4], "text": c.text[:240], "value": c.value[:60]}
             for c in issues

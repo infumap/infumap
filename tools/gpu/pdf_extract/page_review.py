@@ -9,6 +9,7 @@ import json
 import re
 from collections import Counter, defaultdict
 from dataclasses import dataclass, field
+from functools import cached_property
 from typing import Literal
 
 from page_figures import FIGURE_GUIDANCE, FigureReading
@@ -48,6 +49,12 @@ class Inspection:
     @property
     def severely_short(self) -> bool:
         return any(c.reason == "insufficient_output" for c in self.concerns)
+
+    @cached_property
+    def issues(self) -> tuple[ReviewIssue, ...]:
+        # Prompt IDs, reply validation and diagnostics must use the same
+        # selection, even when the review changes the page substantially.
+        return review_issues(self)
 
 
 @dataclass(frozen=True)
@@ -299,35 +306,39 @@ Leave accurate, complete tables and sequences unchanged. Check every existing or
 proposed observation against the image and the printed passage. Trace any claimed
 steps, groups or comparisons in both. Retain the author's printed claims even
 if you disagree. Remove unsupported model commentary while preserving the source
-material. In "removal" quote the removed observation exactly and explain why the
-image does not support it. For any new or revised observation include a brief
-"figure_resolution" string identifying the visible evidence for the claim.
+material. Report removed observations in "removal". For any new or revised
+observation give visible evidence in "figure_resolution".
 For a table_header issue, check for merged headings, missing column labels or
 units, and header information left in body rows. Flatten the headers even if the
 data cells are correct. Keep genuinely unlabelled columns unlabelled.
 For "native_conflict", two parsers disagree at the indicated location. Read
 the image directly. Check signs, digits and column boundaries. Either or both
-candidates may be wrong. Include the visible evidence in "checked" for the
-issue ID even when the draft is unchanged. Never copy both alternatives.
+candidates may be wrong. Never copy both alternatives.
 """ + FIGURE_GUIDANCE + """
-Return only a JSON object. If the entire draft is correct, return
-{"status":"unchanged","warnings":[]}
-If any change is needed, return
-{"status":"complete","markdown":"the entire corrected page","warnings":[]}
-Copy unaffected passages verbatim, including all headings, figures, tables, notes,
-sources and repeated rows. Never return a patch, a summary, or just the changed
-parts. Never insert page separators. Keep printed values and identifiers exactly
-as shown, including signs, units and leading zeros.
-For each "incomplete" issue restore the missing material and include "checked",
-an object mapping its issue ID to an exact new quote from the corrected Markdown.
-For a resolved uncertainty or misleading hint you may use the same object to
-explain the specific visible evidence. For example {"checked":{"1":"evidence"}}.
+Return one compact JSON object. If correct, return {"status":"unchanged"}.
+Do not repeat the draft, list routine checks or answer hints without an ID.
+For local changes use up to 16 non-overlapping edits of the original draft.
+{"status":"complete","edits":[{"before":"unique draft text","after":"replacement"}]}
+Quote enough exact context in "before" to identify just one occurrence.
+For extensive or ambiguous edits use the entire corrected page instead.
+{"status":"complete","markdown":"entire corrected page"}
+Copy all unaffected text verbatim, including headings,
+tables, notes, sources and repeated rows. Keep printed values, signs, units and
+leading zeros. Never add page separators.
+Add only the following evidence when applicable, even for unchanged text.
+- "checked" maps issue IDs to answers. For each "incomplete" ID restore the
+  missing part and give an exact new quote as a string, one per occurrence.
+- For each "native_conflict" give proof in "checked". Other numbered hints
+  need proof only to resolve a specific uncertainty or misleading native text.
+- Use the same proof object for "figure_resolution" and checked evidence.
+  {"quote":"short exact final Markdown excerpt","visual":"specific visible detail"}
+  Identify the actual marks, position or relationship in a few words.
 When draft text is hidden behind other content or duplicated only in the PDF
-text layer, keep only what the image shows. In "removal" quote the exact omitted
-wording and explain what you see in that region. Never omit faint but visible
-text. Preserve every visible occurrence of a repeated value or row.
-Mark local uncertainty as [unclear] with a specific warning. If substantive
-material is missing, unreadable or disputed, return {"status":"incomplete"}."""
+text layer, keep only what the image shows. For each disputed removal include
+proof in a "removal" list, quoting the omitted draft text exactly and explaining
+the visual reason. Preserve faint text and every visible occurrence of a row.
+For local uncertainty mark [unclear] and add a specific entry in "warnings".
+For missing, unreadable or disputed substance return {"status":"incomplete"}."""
 
 RECONCILE_PROMPT = REPAIR_PROMPT + """
 An independent reader also described the figures. Compare both readings with the
@@ -336,58 +347,180 @@ scale, units, labels, connectors and which values belong together. Agreement on
 the printed data alone does not confirm commentary. Check observations present
 in only one reading and any conflict with the underlying figure. Resolve differences
 from the image, never by merging claims or averaging values. Keep the original if
-both descriptions are equivalent. Include a "figure_resolution" string identifying
-the visible evidence settling the differences, even for an unchanged draft.
+both descriptions are equivalent. Always include "figure_resolution" proof
+settling the differences against the image, even for an unchanged draft.
 If a substantive conflict cannot be settled, return "incomplete"."""
 
 
-def review_issues(inspection: Inspection) -> list[Concern]:
-    concerns = inspection.concerns
-    if any(c.reason == "complex_figure" for c in concerns):
-        # Show the gap that prompted the repair before a similar-looking
-        # hint inside the figure can take its place in the limited prompt.
-        figures = [c for c in concerns if c.reason in ("figure", "complex_figure")]
-        concerns = sorted(concerns, key=lambda c: not _requires_draft(c, figures))
-    # A long run of similar gaps must not push every other concern out of
-    # the prompt. Include one of each kind before adding more examples.
-    required = []
-    first = {}
-    extra = []
-    for c in concerns:
+@dataclass(frozen=True)
+class ReviewIssue:
+    concerns: tuple[Concern, ...]
+
+    @property
+    def primary(self) -> Concern:
+        return self.concerns[0]
+
+    @property
+    def numbered(self) -> bool:
+        c = self.primary
+        return c.kind != "risk" or c.reason in ("native_conflict", "uncertain")
+
+    def prompt(self, index: int) -> dict:
+        c = self.primary
+        item = {"reason": c.reason}
+        if self.numbered:
+            item["id"] = index
+        if c.points:
+            item["points"] = c.points[:4]
+        if c.text:
+            item["text"] = c.text[:240]
+        if c.reason in ("number_mismatch", "ambiguous_format"):
+            item["value"] = c.value[:60]
+        if c.evidence == "both_parsers":
+            item["both_parsers_agree"] = True
+        if len(self.concerns) > 1 and c.reason == "row_context":
+            item["points"] = (c.points[0], self.concerns[-1].points[-1])
+            tail = [part.text.rsplit(" | ", 1)[-1] for part in self.concerns[1:]]
+            item["text"] = " | ".join([c.text, *tail])[:240]
+        elif len(self.concerns) > 1:
+            item["also"] = [part.reason for part in self.concerns[1:]]
+        return item
+
+
+def review_issues(inspection: Inspection) -> tuple[ReviewIssue, ...]:
+    groups: list[list[Concern]] = []
+    passages = {}
+    rows = {}
+    layout = []
+    figures = [c for c in inspection.concerns if c.reason in ("figure", "complex_figure")]
+    for c in inspection.concerns:
         if c.reason in ("possible_page_number", "uncertain_native"):
             continue
+        if c.points and (c.reason in ("number_mismatch", "ambiguous_format")
+                         or (c.reason == "span_mismatch" and c.evidence == "words_covered")):
+            # A passage gap and a value gap can describe one native span.
+            # Missing words need their own check. Never combine two values,
+            # even equal ones at the same position.
+            key = c.points, c.text
+            group = passages.get(key)
+            if group and (group[0].reason == "span_mismatch") != (c.reason == "span_mismatch"):
+                group.append(c)
+                group.sort(key=lambda part: part.reason == "span_mismatch")
+                del passages[key]
+                continue
+            passages[key] = [c]
+            groups.append(passages[key])
+        elif c.reason == "row_context" and len(c.points) == 2:
+            # Adjacent pair checks share the exact middle cell. Do not
+            # join distinct rows or infer a row from vertical proximity.
+            left, _, right = c.text.partition(" | ")
+            group = rows.pop((c.points[0], left), None)
+            if group is None:
+                group = []
+                groups.append(group)
+            group.append(c)
+            rows[c.points[1], right] = group
+        elif c.reason in ("dense_layout", "columns", "small_text", "unexplained_detail"):
+            # Dense and unexplained detail are sampled on the same grid,
+            # before and after masking native words. Keep the more specific
+            # residual locations when both signals cover the same tiles.
+            points = set(c.points)
+            for group in layout:
+                if points and points.issubset(group[0].points):
+                    group.insert(0, c)
+                    break
+                if group[0].points and points.issuperset(group[0].points):
+                    group.append(c)
+                    break
+            else:
+                layout.append([c])
+                groups.append(layout[-1])
+        else:
+            groups.append([c])
+
+    def priority(issue: ReviewIssue) -> int:
+        c = issue.primary
         if c.kind == "failure":
-            required.append(c)
-        elif c.reason not in first:
-            first[c.reason] = c
-        elif len(extra) < MAX_ISSUES:
-            extra.append(c)
-    return (required + list(first.values()) + extra)[:MAX_ISSUES]
+            return 0
+        if c.reason == "native_conflict":
+            return 1
+        if c.reason in ("table_header", "complex_figure") or any(_requires_draft(p, figures) for p in issue.concerns):
+            return 2
+        if issue.numbered or c.reason == "row_context":
+            return 3
+        return 4
+
+    # Within each tier, show one of each kind before filling the remaining
+    # slots. Repeated values and omissions keep their own response IDs.
+    tiers = defaultdict(list)
+    seen = set()
+    for group in groups:
+        issue = ReviewIssue(tuple(group))
+        level = priority(issue)
+        key = level, issue.primary.reason
+        tiers[level, key in seen].append(issue)
+        seen.add(key)
+    ordered = [issue for tier in sorted(tiers) for issue in tiers[tier]]
+    return tuple(ordered[:MAX_ISSUES])
 
 
 def review_context(draft: Reading, inspection: Inspection, alternative: FigureReading | None = None) -> str:
-    issues = []
-    for i, c in enumerate(review_issues(inspection), 1):
-        issue = {"id": i, "reason": c.reason, "points": c.points[:4], "text": c.text[:240], "value": c.value[:60]}
-        if c.evidence == "both_parsers":
-            issue["both_parsers_agree"] = True
-        issues.append(issue)
+    issues = [issue.prompt(i) for i, issue in enumerate(inspection.issues, 1)]
     data = {"issues": issues, "draft": draft.markdown}
     if alternative is not None:
         data["independent_reading"] = alternative.context()
-    return json.dumps(data, ensure_ascii=False)
+    return json.dumps(data, ensure_ascii=False, separators=(",", ":"))
 
 
 @dataclass(frozen=True)
 class Correction:
     reading: Reading
-    checked: frozenset[Concern]
+    checked: tuple[Concern, ...]
     figure_resolution: str
     removal_evidence: tuple[str, ...]
 
 
-def _explanation(value: object) -> str:
-    return value.strip() if isinstance(value, str) else ""
+def _proof(value: object, source: str) -> str:
+    """Return only an anchored quote with a separate visual explanation."""
+    if not isinstance(value, dict):
+        return ""
+    quote, visual = value.get("quote"), value.get("visual")
+    if not isinstance(quote, str) or not isinstance(visual, str):
+        return ""
+    quote = quote.strip()
+    if not quote or quote not in source or "[unclear]" in (quote + visual).casefold():
+        return ""
+    # A repeated quote, bare ID or acknowledgement cannot explain a
+    # decision. The model still has to judge the actual image evidence.
+    if len(_words(visual).keys() - _words(quote).keys()) < 2:
+        return ""
+    return quote
+
+
+def _apply_edits(draft: str, edits: object) -> str:
+    # Resolve every anchor in the original. Sequential replacements could
+    # match newly inserted text or silently pick a different repeated row.
+    if not isinstance(edits, list) or not edits or len(edits) > MAX_ISSUES:
+        raise IncompletePage("Review returned an invalid edit list.", "invalid_edits")
+    changes = []
+    for edit in edits:
+        before = edit.get("before") if isinstance(edit, dict) else None
+        after = edit.get("after") if isinstance(edit, dict) else None
+        if not isinstance(before, str) or not before.strip() or not isinstance(after, str):
+            raise IncompletePage("Review returned an invalid local edit.", "invalid_edits")
+        start = draft.find(before)
+        if start < 0 or draft.find(before, start + 1) != -1:
+            raise IncompletePage("Review could not identify a unique passage to change.", "ambiguous_edit")
+        changes.append((start, start + len(before), after))
+    parts = []
+    cursor = 0
+    for start, end, after in sorted(changes):
+        if start < cursor:
+            raise IncompletePage("Review returned overlapping edits.", "overlapping_edits")
+        parts.extend((draft[cursor:start], after))
+        cursor = end
+    parts.append(draft[cursor:])
+    return "".join(parts)
 
 
 def _without_observations(markdown: str, observations: list[Observation]) -> str:
@@ -405,8 +538,6 @@ def _without_observations(markdown: str, observations: list[Observation]) -> str
 
 
 def repair(draft: Reading, original: Inspection, data: dict) -> Correction:
-    # Line numbers proved unreliable even for short pages. The only
-    # shorthand allowed is an explicit decision to keep the entire draft.
     status = data.get("status")
     if status == "unchanged":
         if data.get("markdown") not in (None, "", draft.markdown) or data.get("edits"):
@@ -414,6 +545,10 @@ def repair(draft: Reading, original: Inspection, data: dict) -> Correction:
         body = draft.markdown
     elif status == "complete":
         body = data.get("markdown")
+        if "edits" in data:
+            if body is not None:
+                raise IncompletePage("Review returned both edits and a replacement page.", "conflicting_review")
+            body = _apply_edits(draft.markdown, data["edits"])
         if not isinstance(body, str) or not valid_body(body, empty=False):
             raise IncompletePage("Review did not return a complete corrected Markdown page.", "missing_markdown")
         body = body.strip()
@@ -422,7 +557,7 @@ def repair(draft: Reading, original: Inspection, data: dict) -> Correction:
     else:
         raise IncompletePage("Review did not specify whether the page was complete.", "invalid_review_status")
 
-    resolution = _explanation(data.get("figure_resolution"))
+    resolution = _proof(data.get("figure_resolution"), body)
     if body != draft.markdown and not resolution:
         previous = Counter(obs.text for obs in visual_observations(draft.markdown))
         added = []
@@ -441,27 +576,46 @@ def repair(draft: Reading, original: Inspection, data: dict) -> Correction:
             body = draft.markdown
 
     evidence = data.get("checked")
-    checked = set()
-    for index, concern in enumerate(review_issues(original), 1):
-        reason = _explanation(evidence.get(str(index))) if isinstance(evidence, dict) else ""
-        if concern.kind == "failure":
-            # A status change alone cannot repair an explicit omission.
-            if (not reason or "[unclear]" in reason.casefold()
-                    or body.count(reason) <= draft.markdown.count(reason)):
+    checked = []
+    restored = Counter()
+    for index, issue in enumerate(original.issues, 1):
+        if not issue.numbered:
+            continue
+        answer = evidence.get(str(index)) if isinstance(evidence, dict) else None
+        if issue.primary.kind == "failure":
+            # Two missing occurrences need two restorations. One new
+            # quote must not discharge both IDs.
+            quote = answer.strip() if isinstance(answer, str) else ""
+            restored[quote] += 1
+            if (not quote or "[unclear]" in quote.casefold()
+                    or body.count(quote) - draft.markdown.count(quote) < restored[quote]):
                 raise IncompletePage(f"Review could not verify restored content for issue {index}.", "unverified_restoration")
-        if reason:
-            checked.add(concern)
+        elif not _proof(answer, body):
+            continue
+        checked.extend(issue.concerns)
 
     warnings = descriptions(data.get("warnings"))
-    # Some reviewers explain a removal in a warning. Keep the warning
-    # visible, but never use warnings inherited from the draft as evidence.
-    removal_evidence = tuple(descriptions(data.get("removal")) + warnings)
+    removals = data.get("removal", [])
+    if not isinstance(removals, list):
+        removals = [removals]
+    removal_evidence = tuple(
+        quote for item in removals
+        if (quote := _proof(item, draft.markdown)) and body.count(quote) < draft.markdown.count(quote)
+    )
+    verified = Counter(checked)
     for concern in original.concerns:
-        if concern.reason == "uncertain" and concern not in checked:
+        if concern.reason == "uncertain" and not _consume(verified, concern):
             warnings.append(concern.text)
     reading = Reading(body, False, list(dict.fromkeys(warnings)), Region.parse_many(data.get("regions")),
                       figures=draft.figures)
-    return Correction(reading, frozenset(checked), resolution, removal_evidence)
+    return Correction(reading, tuple(checked), resolution, removal_evidence)
+
+
+def _consume(checked: Counter, concern: Concern | str) -> bool:
+    if not checked[concern]:
+        return False
+    checked[concern] -= 1
+    return True
 
 
 def _words(text: str) -> Counter:
@@ -511,12 +665,10 @@ def _check_losses(
         # A short source can be dwarfed by an invented explanation. Only
         # exempt an explicitly quoted removal if everything else survived
         # verbatim, including every repeated row and occurrence of a value.
+        quotes = Counter(correction.removal_evidence)
         removed = [
             obs for obs in visual_observations(draft.markdown)
-            if "|" not in obs.text and any(
-                obs.text in reason and _words(reason.replace(obs.text, ""))
-                for reason in correction.removal_evidence
-            )
+            if "|" not in obs.text and _consume(quotes, obs.text)
         ]
         if removed and _without_observations(draft.markdown, removed) == reading.markdown:
             return set()
@@ -545,7 +697,7 @@ def _check_losses(
 
     def explained(text: str) -> bool:
         quote = _phrase(text)
-        return bool(quote.strip()) and any(quote in reason and reason != quote for reason in evidence)
+        return bool(quote.strip()) and any(quote in reason for reason in evidence)
 
     accounted = {c for c in conflicts if explained(c.text)}
     if affected:
@@ -587,11 +739,11 @@ def final_warnings(
         if not correction or not correction.figure_resolution:
             raise IncompletePage("Conflicting figure readings were not resolved against the image.", "unresolved_figures")
 
-    checked = correction.checked if correction else frozenset()
+    checked = Counter(correction.checked) if correction else Counter()
     if final.severely_short and not native_explanation:
         raise IncompletePage("Too little of the page could be recovered.", "short_reading")
     warnings = list(reading.warnings + reading.regions)
-    unresolved = [c for c in final.concerns if c.reason == "native_conflict" and c not in checked]
+    unresolved = [c for c in final.concerns if c.reason == "native_conflict" and not _consume(checked, c)]
     if unresolved:
         x, y = unresolved[0].points[0]
         regions = "one region" if len(unresolved) == 1 else f"{len(unresolved)} regions"
@@ -614,7 +766,7 @@ def final_warnings(
             continue
         if previous[concern]:
             previous[concern] -= 1
-            if concern in checked:
+            if _consume(checked, concern):
                 continue
         else:
             new_gaps.append(concern)

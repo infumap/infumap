@@ -189,8 +189,9 @@ The worker chooses a follow-up within the page's inference budget.
 
 - Small print, a possible omission or an uncertainty can trigger a correction.
   The model checks the draft against the image. It can confirm the draft
-  unchanged or return the entire corrected page. For a local issue it can
-  see an overview and an enlarged detail.
+  unchanged, replace a few uniquely identifiable passages or return a full
+  corrected page. For a local issue it can see an overview and an enlarged
+  detail. Overlapping edits or ambiguous matches leave the page unresolved.
 - Complex figures, including diagrams without numbers, get an independent
   reading from the images alone even when there are weak layout concerns
   elsewhere. A crop includes a page overview. The worker compares complete
@@ -217,13 +218,20 @@ The worker examines up to 1,024 annotations and keeps up to 64 distinct
 web destinations per page. The page log and `metadata.web_links` report
 the count. The page log omits the addresses.
 
-The worker checks the final Markdown for remaining gaps and content lost
+The worker groups related hints before selecting up to 16 review issues.
+The draft inspection in an opt-in debug report shows the same issue IDs
+as the reviewer's `checked` answers. Layout hints need no written reply.
+Each explicit omission needs a new quote from the corrected page. To
+settle a figure disagreement, the reviewer quotes the result and describes
+the visible evidence.
+
+The worker checks the assembled Markdown for remaining gaps and content lost
 during correction. Embedded text can be duplicated or hidden behind an
 image. For a short, isolated removal the reviewer can quote the omitted
 text and explain what is visible in that region. An unexplained local
 discrepancy leaves a page warning. Check the indicated passage against the
-rendered PDF. A warning from the reviewer stays visible even when it
-explains the discrepancy.
+rendered PDF. A warning from the reviewer stays visible. It cannot serve as
+proof of a disputed removal.
 
 This allowance covers text only. A drop in the number of printed values,
 a newly missing value corroborated by embedded text, a lost table row,
