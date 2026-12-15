@@ -1,137 +1,184 @@
-# Faster, more reliable high-quality PDF extraction
+# General-purpose high-quality PDF extraction
 
-## What went wrong
+The [previous plan](../done/pdf_reconstruction.md) covered cost, retries,
+publication and previews. This plan starts from prompt version 4 and job
+protocol 2. Its goal is to preserve what a reader needs to answer questions
+about an unfamiliar PDF, including which words, values and qualifications
+belong together.
 
-The first run of the 52-page FCT presentation stopped on the contents slide.
-The final attempt reached [check_coverage](../../tools/gpu/pdf_extract/page_quality.py)
-and rejected the shape of `aliases`, the model's mapping of headings and notes to
-equivalent Markdown excerpts. The error tells us nothing about which content, if
-any, was missing. Retrying the whole page can repeat the same mistake.
+## What to keep
 
-On the M1 Max with 64 GB and Qwen4 35B Q6, one cover slide call spent 65.5 seconds
-processing 12,812 input tokens and 1.1 seconds generating 48 tokens. We currently
-send three images per reading, with up to three readings per attempt and two
-attempts. Reduce repeated image processing first. Keep the same shared model for
-chat and extraction, including the 9B profile.
-
-## What counts as a usable result
-
-| Outcome | Action |
-| --- | --- |
-| Complete page, including a confirmed blank or decorative page | Save it in its physical position. |
-| Usable text with a specific uncertainty, such as a disputed printed unit | Preserve what is visible, mark the uncertainty inline and show a page warning. |
-| Optional verification data is malformed | Check the Markdown directly. Discard unusable evidence. Escalate only if a substantive question remains. |
-| Missing panel, unresolved conflicting assignments, truncated output or unreadable substantive page | Try a focused repair. If unresolved, save the reason, continue with later pages and withhold publication. |
-| Source or model changed, service unavailable, cancellation or exhausted document budget | Stop the run. Avoid repeating a document-wide failure on every remaining page. |
-
-Keep the last successful extraction active until a complete replacement is ready.
-Never fill a gap with standard text, a guessed value or an empty page marker.
+- One shared vision and chat model. Support both the 9B and 35B profiles.
+- Skip inference for a uniform blank page. Normally read a page once. Allow
+  one more model call within the existing page deadline, including recovery
+  from a malformed or truncated first response.
+- Keep the same reading policy across the page, document and background
+  endpoints. Treat text, images, drafts and model responses as untrusted.
+- Preserve owner previews, page warnings, cancellation, retry of missing pages
+  and atomic publication. A failed page leaves later pages eligible for
+  processing and the previous active text in use.
+- Keep document names, industry vocabulary, example values and page numbers
+  out of production rules. Examples belong in evaluation material.
 
 ## Implementation order
 
-### 1. Fix the contents slide failure in isolation
+### 1. Separate reasons to look again from evidence of an error
 
-- In [page_quality.py](../../tools/gpu/pdf_extract/page_quality.py), check the normalized
-  heading and note phrases against the final Markdown first. Require no aliases for
-  phrases already present. For unmatched phrases, accept only well-formed pairs that
-  refer to the requested phrase and a real excerpt. Ignore malformed or extraneous
-  entries without dropping the remaining coverage and figure checks.
-- Report the actual unresolved heading, note or figure and page number. Distinguish
-  malformed supporting data from a missing passage. Avoid logging page bodies.
-- Keep this change independent of new prompts and job formats so the existing failed
-  run can use **Retry** with its saved first page while the configuration matches.
-  We don't have the rejected response, so this fix alone may not resolve page 2.
+Start in [page_review.py](../../tools/gpu/pdf_extract/page_review.py) and
+[page_vision.py](../../tools/gpu/pdf_extract/page_vision.py). Today
+`choose_review` both diagnoses a page and chooses a call. Running it again
+after repair only blocks a result if it requests a full reread.
 
-### 2. Measure where time goes
+- Separate inspection of the Markdown from the choice of follow-up action.
+  Record each concern with its reason, location when known and supporting
+  evidence. Keep this internal initially. Preserve the existing reading
+  decisions while separating the code.
+- Distinguish a risk such as small text, a discrepancy such as a missing
+  passage in the native layer, and a confirmed failure such as truncated
+  output. A dense page stays dense after a perfect reading.
+- Keep the original concerns available when inspecting a correction. Use
+  [page metrics](../../tools/gpu/pdf_extract/page_metrics.py) to record
+  counts, actions and costs without logging document content.
 
-- Extend [page_vision.py](../../tools/gpu/pdf_extract/page_vision.py) and
-  [page_worker.py](../../tools/gpu/pdf_extract/page_worker.py) diagnostics. Record
-  rendering time, view sizes, input and output tokens, elapsed time and reason for
-  each call, including failed attempts. Use server prompt and generation timings
-  when available. Keep queue wait separate from processing.
-- Emit one concise summary per page with outcome, warnings and total elapsed time.
-  Compare wall time per usable page and total document time across machines.
-  A faster token rate alone is insufficient.
+**Done when** the same inspection can run on a draft and a corrected page
+without scheduling inference, and the caller can tell which issues remain.
 
-### 3. Make one Markdown reading the normal path
+### 2. Find discrepancies across the whole page
 
-- Start with a single full-page view and positioned native text where available.
-  Use a smaller overview for clearly simple layouts. Keep sufficient resolution for
-  scans, small print and dense layouts. Sparse native text alone cannot distinguish
-  a cover from a chart embedded as an image. Keep the existing blank-page shortcut.
-- Ask for Markdown with a small set of fields for status, warnings and regions
-  needing closer inspection. Remove mandatory figure coordinates, aliases and
-  arithmetic inventories from the ordinary reading. Keep page markers under
-  application control. Treat all document content as untrusted data.
-- Preserve headings, units, signs, periods, table relationships, footnotes and
-  reporting basis. Label qualitative **Visual observations** separately. Keep
-  unknown values explicit.
-- Change [the Python validator](../../tools/gpu/pdf_extract/extractor.py) and
-  [the Rust validator](../../infumap/src/ai/text_extraction/reconstruction.rs)
-  together. Both currently require an independent reading for every nonblank page.
-  Record which checks actually ran. Retain page identity, completeness, model,
-  source, prompt version and separator checks. Coordinate the rollout below.
+Improve [native hints and geometry](../../tools/gpu/pdf_extract/page_worker.py),
+[coverage checks](../../tools/gpu/pdf_extract/page_review.py) and
+[number handling](../../tools/gpu/pdf_extract/page_quality.py).
 
-### 4. Spend a second call where it can change the answer
+- Include the bottom margin and isolated digits. Use position, repetition
+  and surrounding content to weigh their importance. Avoid spending a second
+  call on every page number. A page read in isolation cannot establish that
+  text repeats across the document.
+- Compare nearby spans in reading order where reliable. A word appearing
+  elsewhere on the page should not hide a missing sentence, repeated row or
+  qualification. Accommodate wrapping, hyphenation and scripts without spaces.
+  Treat hidden, duplicated or badly ordered native text as uncertain evidence.
+- Preserve signs, separators, decimal position, percentages, units and nearby
+  labels. Distinguish a changed value from an ambiguous formatting difference.
+  Keep the printed form when the locale is unclear. Avoid guessing a locale
+  or building dictionaries of currencies and industry terms.
+- Collect visual reasons to look again even when the text layer is absent.
+  Consider small print, multiple columns, dense layout, unexplained image
+  regions and the model's own uncertainty. Give missing prose and missing
+  values equal consideration.
 
-- Use page layout, small text, numerical density, native-text discrepancies,
-  suspiciously short output and model uncertainty to decide where to look again.
-  Cover pages, contents and section dividers should normally finish after one call.
-- For dense financial charts, independently read the relevant region with its
-  headings, axes, legend and notes. Compare values by metric, period, series and
-  unit. Matching numbers alone cannot detect a swap between columns. Check sums
-  only where scope, units and rounding allow it.
-- For a particular omission, request the missing material with enough surrounding
-  context to place it. Reuse good work. Generate crops on demand. Allow a corrected
-  full reading for truncation or a wholly unusable first response. Budget at most
-  two inference calls per page per pass, within the existing deadline. Remove the
-  outer retry that repeats the entire pipeline.
-- Keep the single-page and whole-document service endpoints on the same reading
-  policy. Preserve the synchronous document endpoint's complete-result guarantee.
+**Done when** a misplaced sign, a missing clause and an omitted label can each
+direct attention to the relevant region. A native mismatch alone cannot prove
+that visible material is missing.
 
-### 5. Continue past isolated failures and retry only missing pages
+### 3. Replace the numeric inventory with one general visual review
 
-- [The gateway](../../tools/gpu/gateway/reconstruction.py) currently stops at the
-  first error. Its page list, `resume_after` and [Infumap's runner](../../infumap/src/ai/text_extraction/reconstruction.rs)
-  all assume a contiguous prefix. Track results and failures by physical page
-  number. Separate current page, attempted count and usable count.
-- Distinguish page failures from service and source failures at
-  [the PDF service boundary](../../tools/gpu/pdf_extract/page_sources.py).
-  Keep one upload per job, per-page GPU locking, bounded memory and deadlines.
-  Return a list of available page numbers and per-page errors even when there are gaps.
-- Save each validated page atomically. On restart or **Retry**, revalidate saved
-  files and request only the missing or invalid pages when the source, model,
-  page count and prompt identity match. Reuse valid pages after a gap. Preserve
-  cancellation, cleanup, retention and protection against late responses.
-- End an incomplete pass with an actionable summary such as “51 of 52 pages saved.
-  Page 2 needs attention.” Keep publication blocked until every physical page
-  validates in order. Keep the existing atomic publication and search update.
+Switch the review policy in [page_vision.py](../../tools/gpu/pdf_extract/page_vision.py)
+and [page_review.py](../../tools/gpu/pdf_extract/page_review.py). Retire
+[page_figures.py](../../tools/gpu/pdf_extract/page_figures.py) once the
+replacement handles the same cases. Its digit counts can accept swapped
+columns, changed signs and an empty second reading.
 
-### 6. Let owners inspect progress in ⓘ
+- Ask the first reader to preserve reading order and meaningful relationships,
+  including lists, table headers, captions, diagram connections, form states
+  and code indentation. Separate qualitative **Visual observations** from
+  transcription. Keep the response small.
+- Let the reader optionally identify uncertain regions with normalized page
+  coordinates. Validate bounds and use native locations when available.
+  Remove English direction matching. Ignore malformed optional coordinates
+  and fall back to the full page when a location is unreliable.
+- Choose the view with the best coverage of the concerns. For a local issue
+  use an overview and a crop with enough context to see the relevant labels.
+  For scattered issues or a poor first reading use a full-page view. Avoid
+  cropping the middle of a scan solely because no coordinates are available.
+- For a usable draft, give the reviewer the image, numbered draft and concerns.
+  Ask it to check the visible evidence and return localized edits, specific
+  uncertainties or unresolved omissions. Preserve unaffected lines. Check
+  associations directly, even when all the words and digits are present.
+  A reviewer shown the draft can repeat its mistakes. Describe this as a
+  correction and measure how often it misses swaps.
+- Reserve a fresh full transcription for an unusable draft. Never chain a
+  review and a reread. Keep a useful draft intact if optional review hints
+  are malformed.
 
-- Extend [the existing popup](../../web/src/components/toolbar/PdfExtractionInfo.tsx)
-  with the current page, saved count, warnings, unresolved pages and **Retry missing
-  pages**. Provide a page selector for inspecting completed Markdown during a run or
-  after failure. Label previews as unpublished and keep the active version visible.
-- Serve validated checkpoints from Infumap through [generated file reads](../../infumap/src/web/routes/files.rs).
-  Verify ownership, source, request and page identity. Use the existing remote
-  session handling. Never expose the GPU gateway directly to the browser. Keep
-  previews out of chat, work items, fragments and search.
-- Update the user help and GPU service guides for the new behaviour.
+**Done when** every page can take the same three paths of accepting the first
+reading, reviewing it once or replacing an unusable reading once. No path
+requires a subject-specific inventory.
+
+### 4. Reconcile the result before saving it
+
+Apply the same final checks to every path in
+[page_vision.py](../../tools/gpu/pdf_extract/page_vision.py). Reinspect the
+actual Markdown against the original concerns and check for new omissions
+introduced by edits. Validate line references and preserve warnings for
+unrelated passages. An empty edit list cannot resolve a known omission by itself.
+
+| Final evidence | Outcome |
+| --- | --- |
+| Complete reading, including a confirmed blank or decorative page | Save in physical page order. |
+| Only a layout risk remains, or the image explains a misleading native hint | Save without a spurious warning. |
+| A localized uncertainty remains in otherwise usable content | Preserve the visible text, mark uncertainty inline where appropriate and show a specific page warning in ⓘ. |
+| Material is missing, a substantive assignment remains disputed, or the result is unusable | Return a page failure with a useful reason. Continue the background pass and withhold publication. |
+
+Keep [service validation](../../tools/gpu/pdf_extract/extractor.py) and
+[Infumap checkpoint validation](../../infumap/src/ai/text_extraction/reconstruction.rs)
+consistent. Preserve source, model, physical page, completeness and separator
+checks. Keep semantic review in the worker. Never substitute standard text
+for a failed reading.
+
+**Done when** unresolved substantive failures cannot slip through because the
+call budget ran out, and weak hints cannot cause an endless retry cycle.
+
+### 5. Preserve context when splitting Markdown for search
+
+Handle this separately from extraction so a search improvement requires no
+new model calls.
+
+- In [table splitting](../../infumap/src/ai/fragment/sources/pdf/tables.rs),
+  prefer explicit Markdown references, adjacency and structure over English
+  note labels. Avoid attaching an unrelated numbered list to every table
+  fragment. Keep headers, row identity and applicable notes together.
+- Review [prose splitting](../../infumap/src/ai/fragment/sources/pdf/splitting.rs)
+  for scripts without whitespace and non-ASCII sentence boundaries. Preserve
+  code blocks and indentation through [block parsing](../../infumap/src/ai/fragment/sources/pdf/blocks.rs)
+  where the saved Markdown provides them.
+
+**Done when** a retrieved fragment preserves the context needed to interpret
+its content without changing the published Markdown.
+
+### 6. Assess quality and cost across document types
+
+Use the same representative pages before and after the change. Include prose,
+multi-column reports, slides, scans, forms, diagrams, code, long tables and
+non-English material. Keep some documents unseen during tuning. Use the FCT
+deck as one example among several.
+
+- Compare each result to the rendered page. Track missing passages, incorrect
+  relationships, changed values, invented content, unnecessary warnings and
+  blocked pages. Include pages the system accepted without review.
+- Compare calls per page, image tokens, processing time per usable page and
+  complete-document time. Separate queue wait, simple pages and dense pages.
+  Compare each model profile against its own baseline on the same hardware.
+- Judge the new review by errors corrected and introduced. A lower failure
+  rate alone can hide silent losses. Investigate regressions across document
+  types before adjusting thresholds. Keep simple pages on the one-call path.
+- Update [user help](../../docs/chats.md) and the
+  [GPU service guide](../../tools/gpu/pdf_extract/README.md) with the actual
+  review behaviour, limits and meaning of warnings.
 
 ## Rollout decisions
 
-Before changing versioned behaviour, confirm how to handle existing failed,
-running and staged jobs when the prompt changes, and how to support mixed
-gateway and Infumap versions during the move beyond `resume_after`. The existing
-prompt version is 2. Give the new reading policy a distinct version. Never
-combine pages from incompatible runs or silently regenerate published PDFs.
+Before changing versioned behaviour, confirm how to handle unfinished v4
+requests, mixed service versions and clients reading the old verification
+fields. Coordinate the new reading policy across the worker, gateway and
+Infumap. Develop steps 2–4 together before enabling the new policy so partially
+updated checks cannot mix results. Keep published text active. Confirm the
+scope of any existing fragment rebuild separately before step 5.
 
-## Quality and performance targets
+## Later
 
-The FCT slides were one example, not a representative reference. Keep prompts
-and checks free of rules for particular documents, subjects or languages.
-Judge changes across varied documents: slides, scans, multi-column papers,
-long tables and non-English text. Compare elapsed time, calls, warnings and
-unresolved pages for simple and dense pages separately. The goal is a complete
-result with fewer repeated readings and no silent loss of material content.
+- Specialized mathematical notation support, including structured equation
+  transcription, alignment and verification. For now preserve legible notation
+  as printed, flag uncertainty and avoid guessing. An equation alone should
+  trigger neither an extra call nor a page failure.
+- Broader language coverage in [standard Docling OCR](../../tools/gpu/pdf_extract/docling_worker.py).
+  This is independent of the high-quality vision path.
