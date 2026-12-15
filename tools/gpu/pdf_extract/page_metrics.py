@@ -24,6 +24,8 @@ def record_inspection(
     # text, draft warnings and error messages.
     counts = Counter(c.kind for c in inspection.concerns)
     summary = f"risks={counts['risk']},discrepancies={counts['discrepancy']},failures={counts['failure']}"
+    if inspection.masked_photos:
+        summary += f",photo_masks={inspection.masked_photos}"
     if figure_blocker:
         summary += f",figure_blocker={figure_blocker}"
     if original is not None:

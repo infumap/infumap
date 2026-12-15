@@ -187,6 +187,13 @@ are reused on retry. Run high-quality extraction again to reread a published PDF
 
 The worker chooses a follow-up within the page's inference budget.
 
+- A clear title with a purely decorative photograph can finish in one
+  reading. The model must identify a text-free photo on a non-scanned page
+  and the worker must find matching native text outside it. The worker
+  discounts texture inside the photo when checking the layout. Native text
+  overlapping the photo, signs of embedded print, substantive figures or
+  unresolved details still trigger review. The model always sees the full
+  original page on the first reading.
 - Small print, a possible omission or an uncertainty can trigger a correction.
   The model checks the draft against the image. It can confirm the draft
   unchanged, replace a few uniquely identifiable passages or return a full
@@ -362,7 +369,10 @@ includes a short reason such as `malformed_json`, `missing_markdown`,
 `lost_text`, `lost_passage`, `lost_value` or `unresolved_figures`.
 
 The log also shows the inspection counts and the `action` chosen after each
-reading. For a complex figure sent to draft review, `figure_blocker` identifies
+reading. When present, `photo_masks` counts decorative photo boxes excluded
+from the layout measurements. Check `action=accept` on the first call to
+identify pages that skipped review.
+For a complex figure sent to draft review, `figure_blocker` identifies
 the reason, such as `incomplete` or `native_conflict`.
 `risks` include small print and dense layouts. `discrepancies`
 include differences between native text and Markdown. `failures` count

@@ -41,7 +41,7 @@ Keep list entries paired with their references, form fields with their values an
 selection states, and code with its indentation. Preserve legible notation as printed.
 """ + FIGURE_GUIDANCE + """
 Return only JSON of the form
-{"status":"complete","markdown":"...","warnings":[],"regions":[],"figures":[]}
+{"status":"complete","markdown":"...","warnings":[],"regions":[],"figures":[],"decorative_photos":[],"scan":false}
 Write the complete page in "markdown" in reading order. At each visual, include
 its printed content and the relationships you can see beside the relevant passage.
 Check that the Markdown alone tells the reader which labels, paths and values
@@ -51,6 +51,16 @@ figures as {"description":"short identifier","complex":true,"box":[left,top,righ
 Set complex true for multi-part figures or where series, paths, labels or spatial
 relationships are easy to confuse, including diagrams without numbers. Use false
 for straightforward visuals. Do not duplicate their content in this list.
+Set "scan" true for a scan or photograph of a physical document. Check photographs
+for text, signs, numbers and captions. Include relevant photographs, charts
+and diagrams in "figures". Transcribe any text embedded in images and flag
+hard-to-read areas in "regions".
+On a page with substantive text, list only clearly decorative, text-free
+photographs in "decorative_photos" as tight [left,top,right,bottom] boxes
+on the full page's 0–1000 grid. Exclude labels and captions from these boxes.
+If unsure, request a closer look in "regions". Never use these boxes for a
+scan or to exclude evidence. Keep the page status "complete" for a clear
+title with a decorative photograph.
 Use "regions" only to suggest areas for closer inspection, as
 {"description":"detail to inspect","box":[left,top,right,bottom]}.
 An area of interest is not an error. Put actual uncertainty in "warnings".

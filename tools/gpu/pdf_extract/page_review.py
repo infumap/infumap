@@ -13,7 +13,7 @@ from functools import cached_property
 from typing import Literal
 
 from page_figures import FIGURE_GUIDANCE, FigureReading
-from page_layout import Box, Layout, Point, Span
+from page_layout import Box, Layout, Point, Span, visual_signals
 from page_markdown import Observation, incomplete_table_headers, table_rows, visual_observations
 from page_quality import (
     IncompletePage, Reading, Region, number_key, number_shape, page_location,
@@ -37,6 +37,7 @@ class Concern:
 class Inspection:
     concerns: tuple[Concern, ...]
     decorative: bool = False
+    masked_photos: int = 0
 
     @classmethod
     def failed(cls, exc: Exception) -> Inspection:
@@ -175,11 +176,35 @@ def _reading_concerns(reading: Reading) -> list[Concern]:
     area_reason = "incomplete" if reading.incomplete else "review_area"
     concerns.extend(_region_concern(area_reason, area) for area in reading.areas)
     concerns.extend(_region_concern("complex_figure" if f.complex else "figure", f) for f in reading.figures)
+    if reading.scan:
+        concerns.append(Concern("risk", "scan"))
     for header in incomplete_table_headers(reading.markdown):
         concerns.append(Concern("risk", "table_header", text=header))
     if not reading.warnings:
         concerns.extend(Concern("risk", "unclear_marker", text=text) for text in _unclear_passages(reading.markdown))
     return concerns
+
+
+def _photo_exclusions(reading: Reading, layout: Layout, spans: list[Span], concerns: list[Concern]) -> tuple[Box, ...]:
+    # Only discount texture when it would be the sole reason to review.
+    # Preserve the original layout for any actual correction or figure check.
+    if not reading.decorative_photos or any(
+        c.reason not in ("possible_page_number", "uncertain_native") for c in concerns
+    ):
+        return ()
+    # A scan with no reliable text layer cannot corroborate this reading.
+    # The spans here have already passed the whole-page coverage checks.
+    if not any(char.isalpha() for span in spans for char in span.text):
+        concerns.append(Concern("risk", "review_area", text="Verify the page text and photographic content."))
+        return ()
+    for box in reading.decorative_photos:
+        left, top, right, bottom = box
+        for span in layout.spans:
+            x, y, r, b = span.box
+            if x < right and r > left and y < bottom and b > top:
+                concerns.append(_region_concern("review_area", Region("Check text in the photograph.", box)))
+                return ()
+    return reading.decorative_photos
 
 
 def inspect_page(reading: Reading, layout: Layout) -> Inspection:
@@ -213,14 +238,18 @@ def inspect_page(reading: Reading, layout: Layout) -> Inspection:
     if native >= 150 and visible < 0.42 * native:
         reason = "insufficient_output" if visible < 0.15 * native else "short_output"
         concerns.append(Concern("discrepancy", reason, evidence=f"native={native} visible={visible}"))
-    for reason, points in (("small_text", layout.small), ("columns", layout.columns),
-                           ("dense_layout", layout.dense), ("unexplained_detail", layout.unexplained)):
-        if points:
-            concerns.append(Concern("risk", reason, points, evidence=f"locations={len(points)}"))
     if layout.truncated:
         concerns.append(Concern("risk", "truncated_hints"))
     concerns.extend(_reading_concerns(reading))
-    return Inspection(tuple(concerns), reading.decorative)
+    photos = _photo_exclusions(reading, layout, spans, concerns)
+    signals = visual_signals(layout, photos)
+    if signals.possible_print:
+        concerns.append(Concern("risk", "review_area", text="Check for print in or beside the photograph."))
+    for reason, points in (("small_text", signals.small), ("columns", signals.columns),
+                           ("dense_layout", signals.dense), ("unexplained_detail", signals.unexplained)):
+        if points:
+            concerns.append(Concern("risk", reason, points, evidence=f"locations={len(points)}"))
+    return Inspection(tuple(concerns), reading.decorative, signals.masked_photos)
 
 
 def review_box(issues: list[Concern]) -> Box | None:
@@ -636,7 +665,7 @@ def repair(draft: Reading, original: Inspection, data: dict) -> Correction:
                 inherited.append(warning)
     warnings = warning_regions(data.get("warnings"), tuple(inherited))
     reading = Reading(body, False, warnings, Region.parse_many(data.get("regions")),
-                      figures=draft.figures)
+                      figures=draft.figures, decorative_photos=draft.decorative_photos, scan=draft.scan)
     return Correction(reading, tuple(checked), resolution, removal_evidence)
 
 

@@ -115,12 +115,24 @@ class NativeConflict:
 @dataclass(frozen=True)
 class Layout:
     spans: tuple[Span, ...]
+    truncated: bool
+    conflicts: tuple[NativeConflict, ...]
+    # The full render is released before inference. Retain only its
+    # downsampled edge mask and the word rectangles in mask coordinates.
+    size: tuple[int, int]
+    edges: bytes = field(repr=False)
+    word_boxes: tuple[Box, ...] = field(repr=False)
+    small_words: tuple[Point, ...]
+
+
+@dataclass(frozen=True)
+class VisualSignals:
     small: tuple[Point, ...]
     columns: tuple[Point, ...]
     dense: tuple[Point, ...]
     unexplained: tuple[Point, ...]
-    truncated: bool
-    conflicts: tuple[NativeConflict, ...] = ()
+    possible_print: bool
+    masked_photos: int
 
 
 def _height(word: Word) -> int:
@@ -246,19 +258,63 @@ def _spans(words: list[Word], image: Image.Image):
             yield Span(text, normalized, uncertain, index, all(w.agreed for w in group), relation)
 
 
-def _visual_layout(gray: Image.Image, words: list[Word]):
+def _edge_mask(gray: Image.Image, size: tuple[int, int]) -> bytes:
     # Use projections of rendered edges so the same signals work on scans.
-    # Downsample once and retain only locations, never an extra model view.
-    scale = min(1.0, 1200 / max(gray.size))
-    size = tuple(round(d * scale) for d in gray.size)
     with gray.resize(size, Image.Resampling.BOX) as reduced, reduced.filter(ImageFilter.FIND_EDGES) as edges:
         width, height = size
         edges.paste(0, (0, 0, width, 1))
         edges.paste(0, (0, height - 1, width, height))
         edges.paste(0, (0, 0, 1, height))
         edges.paste(0, (width - 1, 0, width, height))
-        mask = edges.point(lambda p: 255 if p >= 48 else 0)
-    with mask:
+        with edges.point(lambda p: 255 if p >= 48 else 0) as mask:
+            return mask.tobytes()
+
+
+def _possible_print(image: Image.Image) -> bool:
+    # A caption or sign on a quiet background can be part of the raster
+    # itself. Look for an isolated line of separate, similarly tall marks.
+    # Texture alone, even with many edges, is insufficient.
+    _, rows = image.getprojection()
+    for band in re.finditer(rb"[^\x00]+", bytes(rows)):
+        height = band.end() - band.start()
+        if height < 3 or image.width < 4 * height:
+            continue
+        with image.crop((0, band.start(), image.width, band.end())) as line:
+            columns, _ = line.getprojection()
+            marks = 0
+            for run in re.finditer(rb"[^\x00]+", bytes(columns)):
+                if run.end() - run.start() > 2 * height:
+                    continue
+                with line.crop((run.start(), 0, run.end(), height)) as mark:
+                    bounds = mark.getbbox()
+                if bounds and bounds[3] - bounds[1] >= height / 2:
+                    marks += 1
+                    if marks >= 5:
+                        return True
+    return False
+
+
+def visual_signals(layout: Layout, photos: tuple[Box, ...]) -> VisualSignals:
+    width, height = layout.size
+    possible_print = False
+    with Image.frombytes("L", layout.size, layout.edges) as mask:
+        # A band can span a quarter of the page. Mask only the photo
+        # pixels before projection so neighbouring detail still counts
+        # even when the centre of its band or tile falls inside a photo.
+        exclusions = []
+        for left, top, right, bottom in photos:
+            box = (round(left * width / 1000), round(top * height / 1000),
+                   round(right * width / 1000), round(bottom * height / 1000))
+            if box[0] >= box[2] or box[1] >= box[3]:
+                continue
+            with mask.crop(box) as region:
+                if _possible_print(region):
+                    possible_print = True
+                    exclusions.clear()
+                    break
+            exclusions.append(box)
+        for box in exclusions:
+            mask.paste(0, box)
         # Repeated short bands separated by whitespace suggest small type.
         small, columns = [], []
         with mask.resize((4, height), Image.Resampling.BOX) as bands:
@@ -277,13 +333,16 @@ def _visual_layout(gray: Image.Image, words: list[Word]):
                 if len(ys) >= 4:
                     columns.extend((round((x + 0.5) * 1000 / 32), 62 + y * 125) for y in ys)
         dense = _busy_tiles(mask)
-        for word in words:
-            x0, y0, x1, y1 = word.box
-            mask.paste(0, (int(x0 * scale) - 1, int(y0 * scale) - 1,
-                           int(x1 * scale) + 2, int(y1 * scale) + 2))
+        for box in layout.word_boxes:
+            mask.paste(0, box)
         residual = _busy_tiles(mask)
+        # A short raster caption outside the photo can fall below the
+        # usual threshold for unexplained tiles once texture is gone.
+        if exclusions and _possible_print(mask):
+            possible_print = True
     # A busy patch in one corner does not imply a dense page.
-    return small, columns, dense if len(dense) >= 16 else [], residual
+    return VisualSignals(tuple(small) + layout.small_words, tuple(columns),
+                         tuple(dense) if len(dense) >= 16 else (), tuple(residual), possible_print, len(exclusions))
 
 
 def _busy_tiles(mask: Image.Image) -> list[Point]:
@@ -295,11 +354,16 @@ def _busy_tiles(mask: Image.Image) -> list[Point]:
 def page_layout(
     image: Image.Image, words: list[Word], truncated: bool, conflicts: tuple[NativeConflict, ...] = (),
 ) -> Layout:
+    scale = min(1.0, 1200 / max(image.size))
+    size = tuple(round(d * scale) for d in image.size)
     with image.convert("L") as gray:
         spans = tuple(_spans(words, gray))
-        small, columns, dense, residual = _visual_layout(gray, words)
+        edges = _edge_mask(gray, size)
+    boxes, small = [], []
     for word in words:
         left, top, right, bottom = word.box
+        boxes.append((int(left * scale) - 1, int(top * scale) - 1,
+                      int(right * scale) + 2, int(bottom * scale) + 2))
         if _height(word) < 17 and len(word.text) >= 2:
             small.append((round(500 * (left + right) / image.width), round(500 * (top + bottom) / image.height)))
-    return Layout(spans, tuple(small), tuple(columns), tuple(dense), tuple(residual), truncated, conflicts)
+    return Layout(spans, truncated, conflicts, size, edges, tuple(boxes), tuple(small))
