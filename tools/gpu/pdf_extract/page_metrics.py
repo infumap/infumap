@@ -17,7 +17,7 @@ from page_review import Concern, Inspection, Review
 LOGGER = logging.getLogger("uvicorn.error")
 # The prompt and checkpoint identity are shared with the dual-parser baseline.
 # Identify this reading policy separately for offline comparisons.
-REVIEW_REVISION = "visual_review_5"
+REVIEW_REVISION = "visual_review_6"
 
 
 def markdown_change(draft: str | None, candidate: str | None) -> str:
@@ -133,10 +133,12 @@ def call_summary(call: dict, inspection: str) -> str:
     cost = f"{call.get('prompt_tokens', '?')}/{call.get('completion_tokens', '?')}tok"
     server = f"{call.get('prompt_ms', '?')}/{call.get('predicted_ms', '?')}ms"
     probe = f",probe={call['token_probe_ms']}ms" if "token_probe_ms" in call else ""
+    thinking = (f",effort={call.get('reasoning_effort', '?')},reasoning_tokens={call.get('reasoning_tokens', '?')}"
+                f"({call.get('reasoning_token_source', 'unavailable')})")
     review = "".join(f",{key}={call[key]}" for key in ("markdown_chars", "review", "validation") if key in call)
     details = f",{inspection}" if inspection else ""
     return (f"{call['attempt']}:{call['reason']}={call['outcome']}"
-            f"({call['elapsed_ms']}ms,{cost},{server}{probe}{review}{details})")
+            f"({call['elapsed_ms']}ms,{cost},{server}{probe}{thinking}{review}{details})")
 
 
 class PageTimer:

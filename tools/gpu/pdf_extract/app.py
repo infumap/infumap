@@ -37,7 +37,7 @@ from extractor import NATIVE_ONLY_POLICY_VERSION, SERVICE_VERSION, PdfExtractor
 from page_debug import DEBUG_ALL, DEBUG_DIR, capture_all
 from page_metrics import REVIEW_REVISION
 from page_sources import JOB_PROTOCOL, PAGE_SECONDS, PROMPT_VERSION, PageFailure, PageSources, available_model
-from page_vision import REVIEW_POLICY
+from page_vision import REASONING_EFFORT, REVIEW_POLICY
 from extraction_errors import (
     BackendUnavailableError,
     DocumentRejectedError,
@@ -166,6 +166,7 @@ def build_runtime_summary() -> list[str]:
         f"pdf_prompt={PROMPT_VERSION}",
         f"reviewer={REVIEW_POLICY}",
         f"revision={REVIEW_REVISION}",
+        f"pdf_reasoning_effort={REASONING_EFFORT}",
         f"conversion_timeout_secs={conversion_timeout_secs()}",
         f"ocr_lang={os.environ.get('TEXT_EXTRACTION_OCR_LANG') or 'english'}",
         f"max_upload_bytes={max_upload_bytes()}",

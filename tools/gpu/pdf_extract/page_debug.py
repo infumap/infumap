@@ -45,8 +45,8 @@ class PageDebug:
 
     def reply(self, purpose: str, content: str) -> None:
         if self.directory:
-            # Capture malformed JSON too. Never store the images, messages,
-            # hidden reasoning field or the HTTP request/response envelope.
+            # Only parsed final answers belong here. Malformed or truncated
+            # output can contain unmarked reasoning on some servers.
             self.replies[purpose] = self.clip(purpose, content)
 
     def clip(self, field: str, value: str | None) -> str | None:

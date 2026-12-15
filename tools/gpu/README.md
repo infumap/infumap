@@ -252,7 +252,10 @@ A second call can check the draft against the image for complex figures
 or suspected gaps, using a smaller overview and one enlarged detail when
 appropriate. An unusable first reading can receive a full reread. Each page
 gets at most two calls under the same deadline.
-The image tagging service's 2,048-pixel resize limit applies separately.
+High-quality PDF requests enable thinking and request high reasoning effort
+on each call. See the [PDF timing guide](pdf_extract/README.md#reading-reconstruction-timings)
+to check reasoning usage. The image tagging service's 2,048-pixel resize
+limit applies separately.
 The managed launcher sets a minimum of 1,024 tokens per image to help Qwen
 locate labels and values. Override it with `IMAGE_TAGGING_LLAMA_IMAGE_MIN_TOKENS`
 or set it to an empty string to use the server's own minimum. The launcher

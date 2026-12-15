@@ -12,6 +12,14 @@ from collections import Counter
 from pathlib import Path
 
 
+def reasoning_count(call: dict) -> str:
+    count = call.get("reasoning_tokens")
+    source = call.get("reasoning_token_source")
+    if type(count) is int and count >= 0:
+        return f"~{count}" if source == "estimated" else str(count)
+    return "seen" if source == "observed" else "?"
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("directory", type=Path, help="Private report directory for one run")
@@ -38,7 +46,8 @@ def main() -> None:
     models, revisions, page_counts = set(), set(), set()
     calls = blind = third = worker_ms = truncated = 0
     totals = {"review_prompt_tokens": 0, "review_completion_tokens": 0, "review_elapsed_ms": 0}
-    print("page result failure_code warnings parser action decision fallback change calls review_in/out worker_ms reasons")
+    print("page result failure_code warnings parser action decision fallback change calls reasoning_by_call "
+          "review_in/out worker_ms reasons")
     for position, path in enumerate(files, 1):
         try:
             report = json.loads(path.read_bytes())
@@ -56,6 +65,7 @@ def main() -> None:
                 changes[summary["change"]] += 1
             truncated += bool(report.get("truncated"))
             purposes = [call["reason"] for call in meta["calls"]]
+            reasoning = "/".join(reasoning_count(call) for call in meta["calls"]) or "-"
             calls += len(purposes)
             blind += "figures" in purposes
             third += "reconcile" in purposes
@@ -77,7 +87,7 @@ def main() -> None:
                 decisions[decision] += 1
             print(number, "ok" if ok else "failed", failure_code, len(meta["warnings"]), summary["parser_status"],
                   summary["action"], decision, summary.get("fallback") or "-", summary["change"],
-                  len(purposes), tokens, summary["worker_ms"],
+                  len(purposes), reasoning, tokens, summary["worker_ms"],
                   ",".join(summary["reasons"]) or "-")
         except (OSError, ValueError, KeyError, TypeError, AttributeError):
             parser.error(f"Unreadable or unsupported report at position {position}. Check the run directory.")

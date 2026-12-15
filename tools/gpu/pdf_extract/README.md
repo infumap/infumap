@@ -171,6 +171,14 @@ the figure. The model is asked to preserve the author's calculations and
 forecasts and leave further analysis to the chat. Only a confirmed blank
 or purely decorative page can have an empty body.
 
+High-quality extraction requests high reasoning effort for transcription,
+review and rereads. The PDF worker sends `reasoning_effort=high` and
+`chat_template_kwargs.enable_thinking=true` on each request. The launcher's
+`llama reasoning: off` line describes the shared default. Chat and image
+tagging keep their own settings. Actual reasoning depends on the server and
+model template. Thinking uses part of the existing output budget and can
+increase page time. A truncated answer cannot be published.
+
 PDFium renders the page. For each nonblank page the worker compares its
 positioned text with word cells from `docling-parse` in the existing Docling
 environment. This runs automatically. It uses the original PDF, skips
@@ -358,6 +366,15 @@ the separate request to estimate image tokens. A question mark means the
 server did not report a value. Successful page responses include these
 timings in `metadata.calls`, including earlier failed attempts. If the worker
 is killed before it can reply, only the parent process timings are available.
+
+`effort=high` records the request. Check `reasoning_tokens` to see what
+the server returned. The worker prefers a reported count. When reasoning
+is visible but the server provides only total completion tokens, the worker
+can estimate the count by subtracting the tokenized final JSON from the
+total. This can include delimiters and stop tokens. The optional `/tokenize`
+request sends only the final answer to the same server and runs no inference.
+Its duration is recorded separately in `reasoning_probe_ms`.
+
 For a response with Markdown, `markdown_chars` gives its length. A review
 can report `review=unchanged` or `review=rewritten`. A validation failure
 includes a short reason such as `malformed_json`, `missing_markdown`,
@@ -406,7 +423,7 @@ PDF_RECONSTRUCT_DEBUG_DIR="$HOME/infumap-pdf-debug" ./tools/gpu/run.sh qwen35b
 With just this setting, **Retry missing pages** writes a report for each
 failed reading, fallback or page with warnings. Valid saved pages are
 reused. Check the startup log for `pdf_prompt=5 reviewer=whole_page`,
-`revision=visual_review_5` and the diagnostics warning.
+`revision=visual_review_6 pdf_reasoning_effort=high` and the diagnostics warning.
 
 To include **every new reading**, including clean and blank pages, use
 a fresh directory for each run and set both variables on the GPU host.
@@ -437,7 +454,10 @@ python3 tools/gpu/pdf_extract/summarize_reviews.py "$dir"
 
 The summary omits document text. It lists each attempt, shows the
 `failure_code` for rejected pages, flags missing coverage and repeated
-pages, and totals calls and review costs. Check `decision` for each page.
+pages, and totals calls and review costs. `reasoning_by_call` shows the
+transcription first, then any review or reread. A bare number is reported,
+`~` marks an estimate, `seen` means reasoning was observed without a count,
+and `?` means unknown. A blank page has `-`. Check `decision` for each page.
 `accepted_draft` skips review. `confirmed` means the review accepted the
 original. `corrected` means it changed the Markdown. `retained_draft` and
 `partial_correction` indicate fallback. Check the adjacent `fallback` code
@@ -473,7 +493,8 @@ Each reply and Markdown version is capped at 128,000 characters. Check
   including rereads. Separate image token probes have their own timings.
 - `metadata` contains individual calls, parser measurements and remaining
   warnings. `inspections.draft` follows the reviewer's issue IDs.
-  `replies` holds the model's responses, including proposed edits.
+  `replies` holds parsed final answers, including proposed edits. Reasoning
+  text and malformed or truncated replies are excluded.
 - `recovery.edits` shows which local edits were applied or skipped.
   `missing_anchor` and `repeated_anchor` mean the original passage could
   not be identified uniquely. `overlap` and `dependent_edit` identify
