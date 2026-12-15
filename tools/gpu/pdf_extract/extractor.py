@@ -139,7 +139,7 @@ class PdfExtractor:
             or not isinstance(metadata, dict) or metadata.get("complete") is not True
             or type(metadata.get("page_number")) is not int or metadata["page_number"] != page_number
             or type(metadata.get("page_count")) is not int
-            or metadata["page_count"] < page_number
+            or not 1 <= page_number <= metadata["page_count"]
             or not isinstance(metadata.get("warnings"), list)
             or not all(isinstance(w, str) and w.strip() for w in metadata["warnings"])
             or type(metadata.get("prompt_version")) is not int or metadata["prompt_version"] != PROMPT_VERSION
@@ -148,13 +148,26 @@ class PdfExtractor:
         blank, decorative = metadata.get("blank"), metadata.get("decorative")
         checks = metadata.get("verification")
         model = metadata.get("model")
+        body = markdown[len(prefix):]
+        # Mirror the structural checks in Infumap. Only the worker has the
+        # rendered page and can decide whether an omission was resolved.
+        action = checks.get("action") if isinstance(checks, dict) else None
+        attempts = {"blank": 0, "accept": 1, "reread": 2, "repair": 2, "figures": 2, "reconcile": 3}
         needs_reading = not blank
         if (
             type(blank) is not bool or type(decorative) is not bool or (blank and decorative)
-            or not isinstance(checks, dict) or checks.get("uniform_blank") is not blank
+            or not isinstance(action, str) or action not in attempts
+            or type(metadata.get("attempts")) is not int or metadata["attempts"] != attempts[action]
+            or checks.get("final_checked") is not True
+            or checks.get("uniform_blank") is not blank or blank != (action == "blank")
             or checks.get("markdown_checked") is not needs_reading
+            or checks.get("reviewed") is not (action in ("repair", "figures", "reconcile"))
+            or checks.get("independent_reading") is not (action in ("figures", "reconcile"))
             or (needs_reading and (not isinstance(model, str) or not model.strip()))
-            or not valid_body(markdown[len(prefix):], empty=blank or decorative)
+            or (decorative and action not in ("accept", "reread"))
+            or ((blank or decorative) and metadata["warnings"])
+            or ("[unclear]" in body.casefold() and not metadata["warnings"])
+            or not valid_body(body, empty=blank or decorative)
         ):
             raise DocumentRejectedError(PDF_EXTRACTION_FAILED_ERROR_CODE, f"Incomplete page {page_number}.")
         return markdown, metadata

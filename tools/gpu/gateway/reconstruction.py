@@ -20,7 +20,7 @@ from fastapi.responses import JSONResponse, Response
 LOGGER = logging.getLogger("uvicorn.error")
 PATH = "/pdf-reconstruct/jobs"
 SOURCES = "/pdf-reconstruct/sources"
-PROMPT_VERSION = 4
+PROMPT_VERSION = 5
 JOB_PROTOCOL = 2
 MAX_PAGES = 2000
 router = APIRouter(prefix=PATH)
@@ -273,7 +273,8 @@ async def submit(
     # Older clients would mix pages read with a different prompt.
     # Reject them before reserving a source or starting inference.
     if prompt_version != PROMPT_VERSION:
-        raise HTTPException(409, "PDF reconstruction requires prompt_version=4. Update Infumap and GPU tools together.")
+        raise HTTPException(409, f"PDF reconstruction requires prompt_version={PROMPT_VERSION}. "
+                                 "Update Infumap and GPU tools together.")
     started = time.monotonic()
     saved = saved_pages(request.headers.get("x-pdf-saved-pages", ""))
     service: ReconstructionJobs = request.app.state.reconstruction

@@ -162,31 +162,36 @@ curl -sS --fail-with-body -F 'file=@/path/to/slides.pdf' \
 
 The response contains one Markdown section. Page 15 starts with
 `{14}--------`. A uniform blank page gets only its marker and skips inference.
-Prompt version 4 starts with one model call per nonblank page. The model
-sees the full page and any positioned native text. Covers, contents and
-section dividers normally finish here. Each page gets at most one more
-model call within its deadline. Only a confirmed blank or purely decorative
-page can have an empty body.
+Prompt version 5 starts with one model call per nonblank page. The model
+sees the full page and any positioned native text. It keeps printed content
+and **Visual observations** together for each substantive figure. Only a
+confirmed blank or purely decorative page can have an empty body.
 
-- Pages dense with numbers can get an independent reading of the images.
-  The second reader sees no draft or native text. Every number it reads
-  must appear in the Markdown, compared by digits alone. A missing or
-  misread number blocks publication. A number placed in the wrong row or
-  column is not detected.
-- Small print, a possible omission, a short draft or a flagged uncertainty
-  can trigger a focused repair. The model sees a page overview, an enlarged
-  detail and the numbered draft. It can replace specific lines and insert
-  missing text beside them. Other lines stay unchanged.
-- A stalled, truncated or unusable response can receive a full reread.
-  An unresolved failure ends the request without a third call.
+- Small print, a possible omission or an uncertainty can trigger a correction.
+  The model checks the numbered draft against the image and edits individual
+  lines. For a local issue it can see an overview and an enlarged detail.
+- Complex figures, including diagrams without numbers, can get a second
+  reading from the images alone. When the readings differ, a third call
+  checks both against the image. Differences in wording can trigger this
+  check. If the page also needs unrelated corrections, the worker uses
+  the draft correction path instead.
+- A stalled, truncated or unusable first response can receive a full reread.
+  All calls share the same page deadline.
+
+The worker checks the final Markdown for remaining gaps and content lost
+during correction. A dense layout alone leaves no warning. A localized
+uncertainty can leave a warning or an inline `[unclear]` marker. Unresolved
+omissions and disputed assignments block publication. Background jobs
+continue with later pages.
 
 Inspect `metadata.warnings` for uncertainties and `metadata.verification.regions`
 for areas the model flagged for closer inspection. `uniform_blank` records
 the pixel check and `markdown_checked` records structural validation of a
-model reading. `action` and `reasons` explain any follow-up.
-`independent_reading` distinguishes a fresh reading of the numbers from a
-correction, and `figure_count` gives how many numbers it compared. Both
-readings use the same model and can share mistakes. Check important figures against the original PDF.
+model reading. `final_checked` records that the worker accepted the page.
+`action` and `reasons` explain any follow-up. `independent_reading` records
+whether the model read figures from the images alone, and `figure_count`
+counts passages in that reading. Both readings use the same model and can
+share mistakes. Check important figures against the original PDF.
 
 The worker sends the rendered page and any positioned native text to the
 same `llama-server` used for chat. If you run the PDF service by itself,
@@ -243,8 +248,8 @@ while the gateway is accepting chat requests.
   and requests only missing or invalid ones when the token still matches.
   Publication waits until every page validates. Infumap retains failed checkpoints
   for seven days. A completed publication survives service restarts and
-  model changes. After upgrading to version 3, choose **Retry** to restart
-  an unfinished version 2 request from page 1. This also applies to complete
+  model changes. After upgrading to prompt version 5, choose **Retry** to restart
+  an unfinished request from an earlier prompt version from page 1. This also applies to complete
   results that had yet to be published.
 
 ### Reading reconstruction timings
@@ -256,8 +261,8 @@ PDF, preparing native text and encoding the views. View sizes are in pixels.
 
 Each entry in `calls` gives the attempt number, purpose, outcome, wall time,
 input/output tokens and server prompt/generation milliseconds, in that order.
-The second call is labelled `independent`, `repair` or `reread` with its
-triggers. An optional `probe` measures
+The second call is labelled `figures`, `repair` or `reread`. Only a `figures`
+call ending in `disagreement` can lead to `reconcile`. An optional `probe` measures
 the separate request to estimate image tokens. A question mark means the
 server did not report a value. Successful page responses include these
 timings in `metadata.calls`, including earlier failed attempts. If the worker
@@ -266,14 +271,13 @@ is killed before it can reply, only the parent process timings are available.
 The log also shows the inspection counts and the `action` chosen after each
 reading. `risks` include small print and dense layouts. `discrepancies`
 include differences between native text and Markdown. `failures` count
-unusable or explicitly incomplete readings. When a second reading produces
-a result, `remaining` counts observations shared with the first inspection
-and `new` counts observations first seen in the second. A dense layout can
+unusable readings or explicitly missing parts. After a follow-up,
+`remaining` counts observations shared with the first inspection
+and `new` counts observations first seen in the final reading. A dense layout can
 remain visible after a successful correction. Use the page outcome to tell
 whether the result was accepted.
 
-The separate `coverage` counts describe a whole-page comparison with the
-Markdown. They have no effect on version 4 review or publication decisions.
+The `coverage` counts break down the inspection by reason.
 `span_mismatch` counts unmatched passages and `number_mismatch` counts
 unmatched printed values. `ambiguous_format` means the separators may have
 changed. Layout signals such as `unexplained_detail` can appear on a photo

@@ -150,18 +150,18 @@ def render_scale(width: float, height: float, edge: int = MAX_EDGE) -> float:
 
 def render_views(
     page: pdfium.PdfPage, metadata: dict[str, Any],
-) -> tuple[list[PageView], str, list[int], Layout | None]:
+) -> tuple[list[PageView], str, Layout | None]:
     with closing(page.render(scale=render_scale(*page.get_size()))) as bitmap, bitmap.to_pil() as image:
         metadata["page_pixels"] = [image.width, image.height]
         if all(low == high for low, high in image.getextrema()):
-            return [], "", [], None
+            return [], "", None
         hints, truncated, boxes, native = positioned_text(page, bitmap)
         layout = page_layout(image, native, truncated)
         metadata["native_hints_truncated"] = truncated
         metadata["native_hint_words"] = len(boxes)
         if not truncated and simple_layout(image, boxes):
             image.thumbnail((SIMPLE_EDGE, SIMPLE_EDGE), Image.Resampling.LANCZOS)
-        return [encode_view("Full page", image)], hints, [bottom - top for _, top, _, bottom in boxes], layout
+        return [encode_view("Full page", image)], hints, layout
 
 
 def render_detail(data: bytes, number: int, box: Box, metadata: dict) -> list[PageView]:
@@ -203,7 +203,7 @@ def reconstruct(data: bytes, number: int, deadline: float, metadata: dict[str, A
             if not 1 <= number <= len(pdf):
                 raise DocumentRejectedError("pdf_page_out_of_range", f"Page {number} outside PDF of {len(pdf)} pages.")
             with closing(pdf[number - 1]) as page:
-                views, hints, heights, layout = render_views(page, metadata)
+                views, hints, layout = render_views(page, metadata)
     except pdfium.PdfiumError as exc:
         if is_resource_failure(str(exc)):
             raise BackendUnavailableError(f"PDFium failed: {exc}") from exc
@@ -219,7 +219,7 @@ def reconstruct(data: bytes, number: int, deadline: float, metadata: dict[str, A
         calls = metadata["calls"]
         try:
             markdown, diagnostics = transcribe(
-                number, views, hints, deadline, calls, heights, layout,
+                number, views, hints, deadline, calls, layout,
                 lambda box: render_detail(data, number, box, metadata),
             )
         finally:
@@ -228,7 +228,7 @@ def reconstruct(data: bytes, number: int, deadline: float, metadata: dict[str, A
     else:
         metadata["verification"] = {
             "uniform_blank": True, "markdown_checked": False, "independent_reading": False,
-            "reviewed": False, "regions": [],
+            "reviewed": False, "regions": [], "reasons": [], "action": "blank", "final_checked": True,
         }
     metadata["complete"] = True
     return {"markdown": page_section(number, markdown), "metadata": metadata}

@@ -79,15 +79,15 @@ service can confirm a healthy vision model through the shared server's
 discovery for a minute.
 
 Update the Infumap server, gateway and PDF service together. All three
-must support prompt version 4 and job protocol 2. Restart both Infumap and
+must support prompt version 5 and job protocol 2. Restart both Infumap and
 GPU tools after updating. Existing published PDFs stay in use. Infumap
-rechecks saved prompt v4 pages for reuse. For unfinished requests from an
+rechecks saved prompt v5 pages for reuse. For unfinished requests from an
 earlier prompt version, including staged results, choose **Retry** in **ⓘ** to start
 from page 1. Infumap waits for the owner to do this.
 
 | Gateway request | Result |
 | --- | --- |
-| `POST /pdf-reconstruct/jobs?prompt_version=4&job_protocol=2` | Upload one multipart `file`. Use a unique `Idempotency-Key` per submission. Returns the job ID and initial status. |
+| `POST /pdf-reconstruct/jobs?prompt_version=5&job_protocol=2` | Upload one multipart `file`. Use a unique `Idempotency-Key` per submission. Returns the job ID and initial status. |
 | `GET /pdf-reconstruct/jobs/{id}` | Read status, page count, completed pages, model, prompt version, resume token and any error. |
 | `GET /pdf-reconstruct/jobs/{id}/pages/{n}` | Fetch a completed physical page, counting from 1, including its Markdown and warnings. |
 | `GET /pdf-reconstruct/jobs/{id}/result` | Fetch this job's newly produced pages in physical order after success. Previously saved pages stay on the caller. |
@@ -243,14 +243,15 @@ The managed server defaults to one slot and a 65,536-token context
 (`IMAGE_TAGGING_LLAMA_CTX`). Allow memory for weights, projector, context
 cache and image processing. A smaller context saves memory but can cut off
 a transcription. Each call needs space for the image, instructions, page
-text and up to 12,288 output tokens (16,384 on a second call).
+text and up to 12,288 output tokens (16,384 on follow-up calls).
 
 The PDF worker normally reads each nonblank page in one call with one
 full-page image. Simple layouts can use a 1,600-pixel overview. Detailed
 pages get up to 2,880 pixels on the long edge and 5.4 megapixels.
-A second call can check a chart or repair a gap using a smaller overview
-and one enlarged detail. An unusable first reading can instead receive a
-full reread. The worker makes at most two model calls per page per pass.
+A second call can check a figure or repair a gap using a smaller overview
+and one enlarged detail. An unusable first reading can receive a full
+reread. Only a disagreement after an independent reading of complex figures
+can trigger a third call. All calls share the page deadline.
 The image tagging service's 2,048-pixel resize limit applies separately.
 The managed launcher sets a minimum of 1,024 tokens per image to help Qwen
 locate labels and values. Override it with `IMAGE_TAGGING_LLAMA_IMAGE_MIN_TOKENS`

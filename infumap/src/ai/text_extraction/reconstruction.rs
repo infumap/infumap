@@ -601,6 +601,9 @@ struct ValidatedPage {
 }
 
 fn validate_page(bytes: &[u8], job: &Job, number: usize) -> InfuResult<ValidatedPage> {
+  if !(1..=job.page_count).contains(&number) {
+    return Err("Invalid reconstruction page number.".into());
+  }
   let page: Value = serde_json::from_slice(bytes)?;
   let meta = &page["metadata"];
   let prefix = format!("{{{}}}--------\n\n", number - 1);
@@ -608,8 +611,16 @@ fn validate_page(bytes: &[u8], job: &Job, number: usize) -> InfuResult<Validated
   let blank = meta["blank"].as_bool().ok_or("Missing PDF blank page check.")?;
   let decorative = meta["decorative"].as_bool().ok_or("Missing PDF decorative page status.")?;
   let checks = &meta["verification"];
-  // Uniform pages bypass the model. A retry of the same transcription is
-  // still one reading, so validate the actual body and the check that ran.
+  // The worker checks content against the image. Verify its final decision
+  // and the call budget here, including on resume and unpublished previews.
+  let action = checks["action"].as_str().unwrap_or_default();
+  let attempts = match action {
+    "blank" => 0,
+    "accept" => 1,
+    "reread" | "repair" | "figures" => 2,
+    "reconcile" => 3,
+    _ => return Err(format!("Missing or unknown review action on PDF page {number}.").into()),
+  };
   if page["success"] != true
     || meta["complete"] != true
     || meta["page_number"] != number
@@ -621,6 +632,12 @@ fn validate_page(bytes: &[u8], job: &Job, number: usize) -> InfuResult<Validated
     || job.prompt_version != Some(PDF_RECONSTRUCTION_PROMPT_VERSION)
     || meta["prompt_version"] != PDF_RECONSTRUCTION_PROMPT_VERSION
     || (blank && decorative)
+    || blank != (action == "blank")
+    || (decorative && !matches!(action, "accept" | "reread"))
+    || meta["attempts"] != attempts
+    || checks["final_checked"] != true
+    || checks["reviewed"] != matches!(action, "repair" | "figures" | "reconcile")
+    || checks["independent_reading"] != matches!(action, "figures" | "reconcile")
     || checks["uniform_blank"] != blank
     || checks["markdown_checked"] != !blank
     || body.trim().is_empty() != (blank || decorative)
@@ -629,12 +646,19 @@ fn validate_page(bytes: &[u8], job: &Job, number: usize) -> InfuResult<Validated
     return Err(format!("Incomplete or inconsistent reconstruction of page {number}.").into());
   }
   let warnings = meta["warnings"].as_array().ok_or("Missing PDF page warnings.")?;
-  if warnings.iter().any(|w| w.as_str().is_none_or(|s| s.trim().is_empty())) {
+  if ((blank || decorative) && !warnings.is_empty())
+    || (warnings.is_empty() && body.to_ascii_lowercase().contains("[unclear]"))
+    || warnings.iter().any(|w| w.as_str().is_none_or(|s| s.trim().is_empty()))
+  {
     return Err(format!("Invalid PDF warnings on page {number}.").into());
   }
-  if body.split(['\r', '\n']).any(|line| {
+  if body.split(['\r', '\n', '\x0b', '\x0c', '\x1c', '\x1d', '\x1e', '\u{85}', '\u{2028}', '\u{2029}']).any(|line| {
     line.trim().strip_prefix('{').and_then(|s| s.split_once('}')).is_some_and(|(id, rest)| {
-      id.parse::<usize>().is_ok() && rest.trim().len() >= 8 && rest.trim().bytes().all(|c| c == b'-')
+      let id = id.strip_prefix('+').unwrap_or(id);
+      !id.is_empty()
+        && id.bytes().all(|c| c.is_ascii_digit())
+        && rest.trim().len() >= 8
+        && rest.trim().bytes().all(|c| c == b'-')
     })
   }) {
     return Err(format!("Unexpected page separator in PDF page {number}.").into());
@@ -648,7 +672,7 @@ fn validate_page(bytes: &[u8], job: &Job, number: usize) -> InfuResult<Validated
 
 impl Runner {
   fn release_in_background(self: &Arc<Self>, id: String) {
-    // An older gateway may still be spending GPU time on a v2 request.
+    // An older gateway may still be spending GPU time on a previous request.
     // Version matching is required for submission, but not for cancellation.
     let runner = self.clone();
     tokio::spawn(async move {
@@ -774,8 +798,8 @@ impl Runner {
       return Err("Oversized saved PDF page.".into());
     }
     let bytes = fs::read(path).await?;
-    // Earlier v3 checkpoints and files synced just before a crash have
-    // no recorded digest yet. Check their structure before adopting them.
+    // Files synced just before a crash may have no recorded digest yet.
+    // Check their structure before adopting them.
     if job.page_hashes.get(&number).is_some_and(|digest| *digest != sha256(&bytes)) {
       return Err(format!("Saved PDF page {number} changed.").into());
     }
@@ -784,7 +808,7 @@ impl Runner {
 
   async fn revalidate(&self, job: &mut Job) -> InfuResult<()> {
     // Inspect every physical position, including files written just before
-    // a crash interrupted the request.json update and old v3 prefix saves.
+    // a crash interrupted the request.json update.
     if job.resume_token.is_none() {
       return Ok(());
     }

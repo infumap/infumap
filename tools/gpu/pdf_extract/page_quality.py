@@ -8,7 +8,7 @@ from __future__ import annotations
 import json
 import re
 import unicodedata
-from dataclasses import dataclass, replace
+from dataclasses import dataclass
 from typing import Any
 
 from page_layout import Box
@@ -106,6 +106,13 @@ class Region:
     box: Box | None
     complex: bool = False
 
+    @property
+    def warning(self) -> str:
+        if self.description or not self.box:
+            return self.description
+        left, top, right, bottom = self.box
+        return f"Check the area {round((left + right) / 20)}% across and {round((top + bottom) / 20)}% down the page."
+
     @staticmethod
     def parse_many(value: Any) -> tuple[Region, ...]:
         entries = value if isinstance(value, list) else [value]
@@ -128,20 +135,13 @@ class Reading:
     markdown: str
     decorative: bool
     warnings: list[str]
-    regions: list[str]
-    incomplete: bool = False
     areas: tuple[Region, ...] = ()
+    incomplete: bool = False
     figures: tuple[Region, ...] = ()
 
-    @classmethod
-    def visual(cls, data: dict, *, allow_partial: bool = False) -> Reading:
-        areas = Region.parse_many(data.get("regions"))
-        figures = Region.parse_many(data.get("figures"))
-        # Preserve the issue when an optional box is invalid. Coordinates
-        # and figure descriptions are never inserted into the Markdown.
-        issues = [area.description or "Check the indicated region." for area in areas]
-        reading = cls.parse({**data, "regions": issues}, allow_partial=allow_partial)
-        return replace(reading, areas=areas, figures=figures)
+    @property
+    def regions(self) -> list[str]:
+        return [area.warning for area in self.areas]
 
     @classmethod
     def parse(cls, data: dict, *, allow_partial: bool = False) -> Reading:
@@ -153,14 +153,15 @@ class Reading:
         if not isinstance(body, str) or not valid_body(body, empty=decorative):
             raise IncompletePage("Missing or invalid page body, or extra page separator.")
         warnings = descriptions(data.get("warnings"))
-        regions = descriptions(data.get("regions"))
-        if decorative and (warnings or regions):
+        areas = Region.parse_many(data.get("regions"))
+        figures = Region.parse_many(data.get("figures"))
+        if decorative and (warnings or areas or figures):
             raise IncompletePage("Unresolved content on a page marked decorative.")
-        if not warnings and not regions and "[unclear]" in body.casefold():
+        if not warnings and not areas and "[unclear]" in body.casefold():
             warnings.append("Check the passage marked [unclear] against the original page.")
-        if partial and not (regions or warnings):
+        if partial and not (areas or warnings):
             raise IncompletePage("Incomplete reading without a repair location.")
-        return cls(body.strip(), decorative, warnings, regions, partial)
+        return cls(body.strip(), decorative, warnings, areas, partial, figures)
 
 
 def parse_reply(content: str) -> dict:
