@@ -40,7 +40,7 @@ def _docling_words(data: bytes, number: int, image: Image.Image, deadline: float
         if parsed["status"] == "geometry":
             stats["status"] = "geometry"
             return []
-        words = [Word(text, tuple(box), weak=hidden) for text, box, hidden in parsed["words"]]
+        words = [Word(text, tuple(box), weak=hidden, turn=turn) for text, box, hidden, turn in parsed["words"]]
         stats["truncated"] = parsed["truncated"]
         stats["status"] = "ok" if words else "empty"
         return join_numeric_words(words)
@@ -76,6 +76,7 @@ def _groups(primary: list[Word], other: list[Word]):
     # Never pair by text alone: the same number can occur in several cells.
     grid = defaultdict(list)
     edges = defaultdict(set)
+    direction_conflicts = set()
     budget = 200_000
     for i, word in enumerate(primary):
         for tile in _tiles(word.box):
@@ -90,9 +91,15 @@ def _groups(primary: list[Word], other: list[Word]):
             if budget < 0:
                 return None
             for i in candidates:
-                if _same_place(primary[i].box, word.box):
+                if not _same_place(primary[i].box, word.box):
+                    continue
+                if primary[i].turn == word.turn:
                     edges[i].add(j)
                     edges[j].add(i)
+                elif primary[i].text == word.text:
+                    # A decoder may have flattened the rotated rectangle.
+                    # Do not add a horizontal copy of the same margin text.
+                    direction_conflicts.add(j - len(primary))
     groups = []
     seen = set()
     for first in edges:
@@ -111,11 +118,11 @@ def _groups(primary: list[Word], other: list[Word]):
             else:
                 right.append(index - len(primary))
         groups.append((sorted(left), sorted(right)))
-    return groups
+    return groups, direction_conflicts
 
 
 def _text(words: list[Word]) -> str:
-    return "".join(w.space_before + w.text for w in sorted(words, key=lambda w: w.box[0])).strip()
+    return "".join(w.space_before + w.text for w in sorted(words, key=lambda w: w.local_box[0])).strip()
 
 
 def _compact(text: str) -> str:
@@ -135,10 +142,11 @@ def _ink(gray: Image.Image, box: Box) -> bool:
 def _combine(
     primary: list[Word], other: list[Word], gray: Image.Image, stats: dict,
 ) -> tuple[list[Word], tuple[NativeConflict, ...]]:
-    groups = _groups(primary, other)
-    if groups is None:
+    matches = _groups(primary, other)
+    if matches is None:
         stats["status"] = "comparison_limit"
         return primary, ()
+    groups, direction_conflicts = matches
     # Rotation, nonzero crop origins or different coordinate conventions
     # can displace every word. Do not append a second copy of the page.
     matched = {j for _, right in groups for j in right}
@@ -199,7 +207,7 @@ def _combine(
     words = [w for i, word in enumerate(primary) for w in replacements.get(i, [word])]
     length = sum(len(w.text) for w in words)
     for j, word in enumerate(other):
-        if j in matched or "\ufffd" in word.text or not _ink(gray, word.box):
+        if j in matched or j in direction_conflicts or "\ufffd" in word.text or not _ink(gray, word.box):
             continue
         length += len(word.text)
         if length > MAX_NATIVE_CHARS:

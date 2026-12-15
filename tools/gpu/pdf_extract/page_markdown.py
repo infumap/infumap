@@ -33,6 +33,29 @@ def _cells(line: str) -> list[str]:
     return [cell.strip() for cell in re.split(r"(?<!\\)\|", line.strip().removeprefix("|").removesuffix("|"))]
 
 
+def _separator(cells: list[str]) -> bool:
+    return len(cells) >= 2 and all(re.fullmatch(r":?-+:?", cell) for cell in cells)
+
+
+def table_rows(markdown: str) -> Iterator[tuple[int, list[str]]]:
+    """Pair each body row with the offset of its table's separator."""
+    table = None
+    columns = 0
+    end = 0
+    for start, line in content_lines(markdown):
+        if start != end or "|" not in line:
+            table = None
+            columns = 0
+        end = start + len(line)
+        if "|" in line:
+            cells = _cells(line)
+            if len(cells) == columns and _separator(cells):
+                table = start
+            elif table is not None:
+                yield table, cells
+            columns = len(cells)
+
+
 def incomplete_table_headers(markdown: str) -> Iterator[str]:
     # Blank stub headings are common. Gaps among data columns or a
     # repeated parent above a second tier merit checking against the image.
@@ -45,7 +68,7 @@ def incomplete_table_headers(markdown: str) -> Iterator[str]:
         end = start + len(line)
         if "|" in header and "|" in previous and "|" in line:
             rule = _cells(previous)
-            if len(rule) >= 2 and all(re.fullmatch(r":?-+:?", cell) for cell in rule):
+            if _separator(rule):
                 labels, row = _cells(header), _cells(line)
                 data = labels[1:]
                 if (len(labels) != len(rule) or not all(data)

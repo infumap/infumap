@@ -6,6 +6,7 @@
 from __future__ import annotations
 
 import base64
+import ctypes
 import io
 import json
 import math
@@ -45,6 +46,8 @@ def pdfium_words(
     transform = bitmap.get_posconv(page)
     native = []
     word = ""
+    turn = 0
+    baseline = None
     space_before = " "
     left = top = right = bottom = 0
 
@@ -53,13 +56,16 @@ def pdfium_words(
         if not word:
             return
         box = (left, top, right, bottom)
-        native.append(Word(word, box, space_before, weak="\ufffd" in word))
+        native.append(Word(word, box, space_before, weak="\ufffd" in word, turn=turn, baseline=baseline))
         space_before = " "
         word = ""
 
     try:
         with closing(page.get_textpage()) as text:
             count = text.count_chars()
+            rotation = page.get_rotation() // 90
+            matrix = pdfium.raw.FS_MATRIX()
+            ox, oy = ctypes.c_double(), ctypes.c_double()
             for index in range(min(count, MAX_NATIVE_CHARS)):
                 # The string from get_text_range can omit or insert characters.
                 # Read Unicode and geometry using the same PDFium character index.
@@ -80,11 +86,24 @@ def pdfium_words(
                 y0, y1 = max(0, min(ay, by)), min(bitmap.height, max(ay, by))
                 if x0 >= x1 or y0 >= y1:
                     continue
+                # The text matrix is in PDF coordinates (y up). The bitmap
+                # already includes the page's clockwise display rotation.
+                direction = rotation
+                if pdfium.raw.FPDFText_GetMatrix(text, index, ctypes.byref(matrix)):
+                    angle = math.atan2(matrix.b, matrix.a)
+                    if math.isfinite(angle):
+                        direction = (rotation - round(angle / (math.pi / 2))) % 4
                 # Separate adjacent columns even when no space was encoded.
                 gap = max(x0 - right, left - x1, y0 - bottom, top - y1)
-                if word and (gap > max(3, (y1 - y0) // 2) or len(word) >= 100):
+                height = x1 - x0 if direction % 2 else y1 - y0
+                if word and (turn != direction or gap > max(3, height // 2) or len(word) >= 100):
                     flush()
                 if not word:
+                    turn = direction
+                    baseline = None
+                    if pdfium.raw.FPDFText_GetCharOrigin(text, index, ctypes.byref(ox), ctypes.byref(oy)):
+                        x, y = transform.to_bitmap(ox.value, oy.value)
+                        baseline = (y, -x, -y, x)[turn]
                     left, top, right, bottom = x0, y0, x1, y1
                 else:
                     left, top = min(left, x0), min(top, y0)

@@ -6,6 +6,9 @@ protocol 2. Its goal is to preserve what a reader needs to answer questions
 about an unfamiliar PDF, including which words, values and qualifications
 belong together.
 
+The [figure interpretation and review plan](pdf_visual_review.md) covers
+the next improvements to layout, review decisions, warnings and diagnostics.
+
 ## What to keep
 
 - One shared vision and chat model. Support both the 9B and 35B profiles.

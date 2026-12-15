@@ -50,9 +50,13 @@ def extract(number: int, width: int, height: int, limit: int) -> dict:
             bottom = min(height, round((crop.t - box.b) * sy))
             if left >= right or top >= bottom:
                 continue
+            # Read direction from the original quadrilateral. Its axis-aligned
+            # bounding box cannot distinguish a vertical caption from a column.
+            turn = -round(cell.rect.angle_360 / 90) % 4
             # Invisible words can belong to an OCR layer over a scan. They
             # can corroborate hints but cannot establish visible omissions.
-            words.append((text, (left, top, right, bottom), cell.rendering_mode == PdfCellRenderingMode.INVISIBLE))
+            hidden = cell.rendering_mode == PdfCellRenderingMode.INVISIBLE
+            words.append((text, (left, top, right, bottom), hidden, turn))
             limit -= len(text)
         return {"status": "ok", "words": words, "truncated": truncated}
     finally:

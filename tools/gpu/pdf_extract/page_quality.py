@@ -30,10 +30,14 @@ _PRINTED = re.compile(
     r"(?:[+−﹣－＋-][^\S\r\n]*)?(?:\d+|[.,٫，．]\d+)(?:[.,'’٫٬，．\u00a0\u2009\u202f]\d+)*"
     r"(?:[^\S\r\n]*[%％٪‰‱])?"
 )
+# Treat an ASCII dash between numeric endpoints like an en dash when
+# attached on the left or spaced on both sides. In "5 -25", the second
+# value still has a sign. Never look across a cell divider or a line break.
+_RANGE_DASH = re.compile(r"(?<=[\d%％٪‰‱])(?:-[ \t]*|[ \t]+-[ \t]+)(?=\d|[.,٫，．]\d)")
 
 
 def printed_numbers(text: str) -> list[str]:
-    return _PRINTED.findall(text)
+    return _PRINTED.findall(_RANGE_DASH.sub("–", text))
 
 
 def number_key(printed: str) -> str:
@@ -58,7 +62,7 @@ def span_key(text: str) -> str:
     """Compare nearby text across word breaks, wrapping and Markdown markup."""
     # Preserve numeric boundaries and decimal position beside the labels.
     # This also distinguishes a row containing two cells from one long value.
-    text = unicodedata.normalize("NFC", text)
+    text = _RANGE_DASH.sub("–", unicodedata.normalize("NFC", text))
 
     def label(s: str) -> str:
         return "".join(c for c in s if c.isalnum() or unicodedata.category(c).startswith("M")
@@ -69,6 +73,10 @@ def span_key(text: str) -> str:
     for match in _PRINTED.finditer(text):
         before = text[start:match.start()].rstrip()
         parts.append(label(before))
+        if start and before.lstrip() in ("–", "—"):
+            # Two adjacent cells must not count as a transcription of a
+            # printed range just because both endpoint values are present.
+            parts.append("–")
         if before and unicodedata.category(before[-1]) == "Sc" and before[:-1].rstrip().endswith(("+", "-", "−")):
             parts.append(before[:-1].rstrip()[-1].replace("−", "-"))
         parts.append(f"[{number_shape(number_key(match[0]))}]")

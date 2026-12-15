@@ -7,13 +7,13 @@ from __future__ import annotations
 
 import json
 import re
-from collections import Counter
+from collections import Counter, defaultdict
 from dataclasses import dataclass, field
 from typing import Literal
 
 from page_figures import FIGURE_GUIDANCE, FigureReading
 from page_layout import Box, Layout, Point, Span
-from page_markdown import incomplete_table_headers
+from page_markdown import incomplete_table_headers, table_rows
 from page_quality import (
     IncompletePage, Reading, Region, descriptions, number_key, number_shape,
     printed_numbers, span_key, valid_body,
@@ -87,19 +87,37 @@ def _span_gaps(spans: list[Span], body: str) -> list[Concern]:
     # Short overlapping windows tolerate wrapping and work without word
     # boundaries. Count occurrences so repeated rows must each be represented.
     visible = span_key(body)
+    tables = defaultdict(set)
+    pairs = Counter()
+    for table, row in table_rows(body):
+        keys = [span_key(cell) for cell in row]
+        for key in keys:
+            tables[key].add(table)
+        pairs.update(zip(keys, keys[1:]))
     available = {}
     gaps = []
     previous = None
     previous_key = ""
     for span in spans:
         key = span_key(span.text)
-        # Across a wide gap the two groups might be columns of prose.
-        # Treat a broken association between short cells as a location to
-        # inspect, never proof of a swapped row.
-        if (previous and previous.row == span.row and 0 < len(previous_key) <= 32 and 0 < len(key) <= 32
-                and previous_key + key not in visible and key + previous_key not in visible):
-            gaps.append(Concern("risk", "row_context", (previous.centre, span.centre),
-                                f"{previous.text} | {span.text}"))
+        # Even repeated alignment occurs across columns of prose. Require
+        # a recurring value column or evidence of actual Markdown cells.
+        # Count ordered pairs within rows: two adjacent rows can otherwise
+        # appear to confirm a swapped pair when flattened to plain text.
+        if (previous and previous.row == span.row and span.left_relation
+                and 0 < len(previous_key) <= 32 and 0 < len(key) <= 32):
+            pair = previous_key, key
+            misplaced = False
+            if pairs[pair]:
+                pairs[pair] -= 1
+            elif previous_key in tables and key in tables:
+                # A persistent gutter can separate two entire tables.
+                misplaced = not tables[previous_key].isdisjoint(tables[key])
+            elif span.left_relation == "values":
+                misplaced = previous_key + key not in visible
+            if misplaced:
+                gaps.append(Concern("risk", "row_context", (previous.centre, span.centre),
+                                    f"{previous.text} | {span.text}"))
         previous, previous_key = span, key
         if not key or re.fullmatch(r"\[[^\]]+\]", key):
             continue
