@@ -167,8 +167,9 @@ sees the full page and any positioned native text. The first reading asks
 the model to show which items share a label, where paths split or merge
 and which series each value belongs to. A table or labelled sequence can
 stand alone. Extra visual detail goes under **Visual observations** beside
-the figure. Only a confirmed blank or purely decorative page can have an
-empty body.
+the figure. The model is asked to preserve the author's calculations and
+forecasts and leave further analysis to the chat. Only a confirmed blank
+or purely decorative page can have an empty body.
 
 PDFium renders the page. For each nonblank page the worker compares its
 positioned text with word cells from `docling-parse` in the existing Docling
@@ -193,9 +194,10 @@ The worker chooses a follow-up within the page's inference budget.
 - Complex figures, including diagrams without numbers, get an independent
   reading from the images alone even when there are weak layout concerns
   elsewhere. A crop includes a page overview. The worker compares complete
-  Markdown blocks, preserving indentation, arrows and cell order. Ambiguous
-  matches and differences in wording can trigger a third call to resolve
-  the readings against the image.
+  Markdown blocks, preserving indentation, arrows and cell order. A third
+  call checks disagreements against the image, including when the independent
+  reading matches a table but omits an accompanying observation. Ambiguous
+  matches and differences in wording can also trigger this check.
 - When the draft reports missing material, the native parsers disagree on
   a value or there is evidence of missing content outside the figures,
   the worker checks the draft and figures together in the second call.

@@ -3,6 +3,7 @@
 
 import re
 from collections.abc import Iterator
+from dataclasses import dataclass
 
 
 def page_section(number: int, markdown: str) -> str:
@@ -37,6 +38,39 @@ def _separator(cells: list[str]) -> bool:
     return len(cells) >= 2 and all(re.fullmatch(r":?-+:?", cell) for cell in cells)
 
 
+_OBSERVATIONS = re.compile(r"(?:\*\*Visual observations:?\*\*:?|#{1,6} +Visual observations:?)(?=\s|$)", re.I)
+
+
+@dataclass(frozen=True)
+class Observation:
+    start: int  # Includes the heading.
+    end: int
+    text: str   # Excludes the heading.
+
+
+def visual_observations(markdown: str) -> Iterator[Observation]:
+    """Locate the labelled paragraph without absorbing later page content."""
+    start = body = None
+    end = 0
+    for offset, line in content_lines(markdown):
+        label = _OBSERVATIONS.match(line)
+        # A gap in content_lines crosses code. Never interpret code as
+        # commentary, even when it contains an example of the heading.
+        if offset != end or label or line.startswith("#") or (body is not None and not line.strip()):
+            if body is not None:
+                yield Observation(start, end, markdown[body:end].strip())
+            start = body = None
+        if label:
+            start = offset
+        if start is not None and body is None:
+            pos = label.end() if label else 0
+            if line[pos:].strip():
+                body = offset + pos
+        end = offset + len(line)
+    if body is not None:
+        yield Observation(start, end, markdown[body:end].strip())
+
+
 def figure_comparison_text(markdown: str) -> str:
     """Preserve whole Markdown blocks, including list nesting and diagram spacing."""
     plain = {start for start, _ in content_lines(markdown)}
@@ -50,7 +84,7 @@ def figure_comparison_text(markdown: str) -> str:
         offset += len(line)
         # The optional label can occupy its own paragraph. Ignore only
         # that label and its extra blank line, never the observation itself.
-        if is_content and line.rstrip() == "**Visual observations**":
+        if is_content and _OBSERVATIONS.fullmatch(line.rstrip()):
             skip_blank = not normalized or not normalized[-1]
             previous = []
             columns = 0

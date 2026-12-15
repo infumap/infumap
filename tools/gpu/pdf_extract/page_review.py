@@ -13,7 +13,7 @@ from typing import Literal
 
 from page_figures import FIGURE_GUIDANCE, FigureReading
 from page_layout import Box, Layout, Point, Span
-from page_markdown import incomplete_table_headers, table_rows
+from page_markdown import Observation, incomplete_table_headers, table_rows, visual_observations
 from page_quality import (
     IncompletePage, Reading, Region, descriptions, number_key, number_shape,
     printed_numbers, span_key, valid_body,
@@ -295,8 +295,13 @@ the same page. Hints may be hidden, incomplete or misordered. Check the whole pa
 for missing passages, panels, labels and notes. Verify associations directly even if
 all words and digits are present. Preserve reading order, language and indentation.
 Even when correcting unrelated text, check each figure panel against the image.
-Keep a complete table or labelled sequence unchanged when it already conveys
-all visible relationships. An observations heading is optional.
+Leave accurate, complete tables and sequences unchanged. Check every existing or
+proposed observation against the image and the printed passage. Trace any claimed
+steps, groups or comparisons in both. Retain the author's printed claims even
+if you disagree. Remove unsupported model commentary while preserving the source
+material. In "removal" quote the removed observation exactly and explain why the
+image does not support it. For any new or revised observation include a brief
+"figure_resolution" string identifying the visible evidence for the claim.
 For a table_header issue, check for merged headings, missing column labels or
 units, and header information left in body rows. Flatten the headers even if the
 data cells are correct. Keep genuinely unlabelled columns unlabelled.
@@ -327,7 +332,9 @@ material is missing, unreadable or disputed, return {"status":"incomplete"}."""
 RECONCILE_PROMPT = REPAIR_PROMPT + """
 An independent reader also described the figures. Compare both readings with the
 original image panel by panel, including nonnumeric relationships. Check direction,
-scale, units, labels, connectors and which values belong together. Resolve differences
+scale, units, labels, connectors and which values belong together. Agreement on
+the printed data alone does not confirm commentary. Check observations present
+in only one reading and any conflict with the underlying figure. Resolve differences
 from the image, never by merging claims or averaging values. Keep the original if
 both descriptions are equivalent. Include a "figure_resolution" string identifying
 the visible evidence settling the differences, even for an unchanged draft.
@@ -383,6 +390,20 @@ def _explanation(value: object) -> str:
     return value.strip() if isinstance(value, str) else ""
 
 
+def _without_observations(markdown: str, observations: list[Observation]) -> str:
+    parts = []
+    cursor = 0
+    for obs in observations:
+        parts.append(markdown[cursor:obs.start])
+        cursor = obs.end
+        # The paragraph includes its last newline. Remove its own blank
+        # separator too, preserving whitespace in the surrounding source.
+        if markdown.startswith("\n", cursor):
+            cursor += 1
+    parts.append(markdown[cursor:])
+    return "".join(parts).rstrip()
+
+
 def repair(draft: Reading, original: Inspection, data: dict) -> Correction:
     # Line numbers proved unreliable even for short pages. The only
     # shorthand allowed is an explicit decision to keep the entire draft.
@@ -400,6 +421,24 @@ def repair(draft: Reading, original: Inspection, data: dict) -> Correction:
         raise IncompletePage("Review left a missing passage or disputed assignment.", "unresolved_review")
     else:
         raise IncompletePage("Review did not specify whether the page was complete.", "invalid_review_status")
+
+    resolution = _explanation(data.get("figure_resolution"))
+    if body != draft.markdown and not resolution:
+        previous = Counter(obs.text for obs in visual_observations(draft.markdown))
+        added = []
+        for obs in visual_observations(body):
+            if previous[obs.text]:
+                previous[obs.text] -= 1
+            else:
+                added.append(obs)
+        if added:
+            # Keep the original if the only change is unsupported commentary.
+            # Never guess how to undo a mixed correction.
+            if _without_observations(body, added) != draft.markdown or any(
+                "[unclear]" in obs.text.casefold() for obs in added
+            ):
+                raise IncompletePage("Review did not substantiate a new visual observation.", "unresolved_figures")
+            body = draft.markdown
 
     evidence = data.get("checked")
     checked = set()
@@ -422,7 +461,7 @@ def repair(draft: Reading, original: Inspection, data: dict) -> Correction:
             warnings.append(concern.text)
     reading = Reading(body, False, list(dict.fromkeys(warnings)), Region.parse_many(data.get("regions")),
                       figures=draft.figures)
-    return Correction(reading, frozenset(checked), _explanation(data.get("figure_resolution")), removal_evidence)
+    return Correction(reading, frozenset(checked), resolution, removal_evidence)
 
 
 def _words(text: str) -> Counter:
@@ -467,6 +506,20 @@ def _check_losses(
         c.reason == "number_mismatch" and number_key(c.value) in lost_numbers for c in gaps
     ):
         raise IncompletePage("A correction removed a previously covered printed value.", "lost_value")
+
+    if not gaps and not lost_numbers and correction.removal_evidence:
+        # A short source can be dwarfed by an invented explanation. Only
+        # exempt an explicitly quoted removal if everything else survived
+        # verbatim, including every repeated row and occurrence of a value.
+        removed = [
+            obs for obs in visual_observations(draft.markdown)
+            if "|" not in obs.text and any(
+                obs.text in reason and _words(reason.replace(obs.text, ""))
+                for reason in correction.removal_evidence
+            )
+        ]
+        if removed and _without_observations(draft.markdown, removed) == reading.markdown:
+            return set()
 
     # Compare against the draft so adding a visual description cannot
     # compensate for losing a paragraph. Count repeated words separately.
