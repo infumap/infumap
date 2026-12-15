@@ -6,6 +6,9 @@ that lets a reader answer questions about a page accurately, including
 relationships conveyed only by the layout. Measure whether each review
 corrects an error, adds useful information or introduces a new claim.
 
+The [follow-up plan for figure evidence and failed edits](pdf_review_recovery.md)
+uses the first complete set of step 8 diagnostics.
+
 ## Starting evidence
 
 The 12 available debug reports from a 27-page presentation predate the
