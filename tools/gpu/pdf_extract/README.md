@@ -410,7 +410,7 @@ PDF_RECONSTRUCT_DEBUG_DIR="$HOME/infumap-pdf-debug" ./tools/gpu/run.sh qwen35b
 With just this setting, **Retry missing pages** writes a report for each
 failed reading and each page with warnings. Previously saved pages are
 reused. Check the startup log for `pdf_prompt=5 reviewer=whole_page`,
-`revision=visual_review_1` and the diagnostics warning.
+`revision=visual_review_2` and the diagnostics warning.
 
 To include **every new reading**, including clean and blank pages, use
 a fresh directory for each run and set both variables on the GPU host.
@@ -439,8 +439,9 @@ dir="$HOME/infumap-pdf-debug/run-01"
 python3 tools/gpu/pdf_extract/summarize_reviews.py "$dir"
 ```
 
-The summary omits document text. It lists each attempt, flags missing
-coverage and repeated pages, and totals calls and review costs. A `?`
+The summary omits document text. It lists each attempt, shows the
+`failure_code` for rejected pages, flags missing coverage and repeated
+pages, and totals calls and review costs. A `?`
 means a measurement was unavailable. `blind` counts independent figure
 calls and `third_calls` counts reconciliations. Worker time includes failed
 attempts and divides by distinct pages accepted by the worker. It excludes
@@ -473,6 +474,14 @@ Each reply and Markdown version is capped at 128,000 characters. Check
 - `metadata` contains individual calls, parser measurements and remaining
   warnings. `inspections.draft` follows the reviewer's issue IDs.
   `replies` holds the model's responses, including proposed edits.
+- For `unresolved_figures`, inspect `figure_evidence`. Each numbered entry
+  gives the result of checking one quote and explanation, with a preview
+  of up to 512 characters each. The index starts at 1 in the original
+  `figure_resolution` reply. A single object counts as one entry.
+  The reader checks up to 16 entries. An oversized list cannot establish
+  resolution. `missing` means no evidence was supplied and `not_checked`
+  means the repair failed before evidence validation. A valid entry alone
+  cannot establish that the model read the image correctly.
 - Compare `markdown.draft` and `markdown.accepted` with the rendered PDF.
   `candidate` is included when the reviewed text differs from the accepted
   version, including a rejected candidate or later hyperlink restoration.

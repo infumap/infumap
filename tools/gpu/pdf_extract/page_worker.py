@@ -240,6 +240,7 @@ def reconstruct(data: bytes, number: int, deadline: float, metadata: dict[str, A
         return read_page(data, number, deadline, metadata, debug)
     except Exception as exc:
         failure = exc.message if isinstance(exc, DocumentRejectedError) else type(exc).__name__
+        debug.failure_code = exc.error_code if isinstance(exc, DocumentRejectedError) else type(exc).__name__
         raise
     finally:
         if number > 0:  # A count-only request has no page to evaluate.

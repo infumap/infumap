@@ -24,7 +24,8 @@ from page_layout import Box, Layout
 from page_metrics import record_failed_inspection, record_inspection
 from page_quality import IncompletePage, Reading, parse_reply
 from page_review import (
-    RECONCILE_PROMPT, REPAIR_PROMPT, Inspection, choose_review, final_warnings, inspect_page, repair, review_context,
+    RECONCILE_PROMPT, REPAIR_PROMPT, FigureEvidence, Inspection, choose_review, final_warnings, inspect_page,
+    repair, review_context,
 )
 
 # The saved page contract and resume identity stay at v5. Track the
@@ -346,7 +347,8 @@ evidence in "native_explanation". Keep JSON compact.""",
                     prompt=RECONCILE_PROMPT if alternative else REPAIR_PROMPT,
                     context=review_context(reading, original, alternative),
                 )
-                correction = repair(reading, original, data)
+                debug.figure_evidence = FigureEvidence()
+                correction = repair(reading, original, data, figure_evidence=debug.figure_evidence)
                 checks["changed"] = correction.reading.markdown != reading.markdown
                 calls[-1]["review"] = "rewritten" if checks["changed"] else "unchanged"
                 reading = correction.reading

@@ -36,7 +36,7 @@ def main() -> None:
     models, revisions, page_counts = set(), set(), set()
     calls = blind = third = worker_ms = truncated = 0
     totals = {"review_prompt_tokens": 0, "review_completion_tokens": 0, "review_elapsed_ms": 0}
-    print("page result warnings parser action change calls review_in/out worker_ms reasons")
+    print("page result failure_code warnings parser action change calls review_in/out worker_ms reasons")
     for position, path in enumerate(files, 1):
         try:
             report = json.loads(path.read_bytes())
@@ -63,7 +63,13 @@ def main() -> None:
                 totals[key] = None if total is None or value is None else total + value
             tokens = "/".join(str(summary[k]) if summary[k] is not None else "?" for k in
                               ("review_prompt_tokens", "review_completion_tokens"))
-            print(number, "ok" if ok else "failed", len(meta["warnings"]), summary["parser_status"],
+            # A failed transcription may have recovered on a reread. Only
+            # the last call can supply the terminal validation code.
+            failure_code = "-"
+            if not ok:
+                last = meta["calls"][-1] if meta["calls"] else {}
+                failure_code = summary.get("failure_code") or last.get("validation") or "?"
+            print(number, "ok" if ok else "failed", failure_code, len(meta["warnings"]), summary["parser_status"],
                   summary["action"], summary["change"], len(purposes), tokens, summary["worker_ms"],
                   ",".join(summary["reasons"]) or "-")
         except (OSError, ValueError, KeyError, TypeError, AttributeError):

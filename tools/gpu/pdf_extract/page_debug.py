@@ -13,7 +13,7 @@ from collections import Counter
 from pathlib import Path
 
 from page_metrics import review_log, review_summary
-from page_review import Concern, Inspection, Review
+from page_review import Concern, FigureEvidence, Inspection, Review
 
 DEBUG_DIR = "PDF_RECONSTRUCT_DEBUG_DIR"
 DEBUG_ALL = "PDF_RECONSTRUCT_DEBUG_ALL"
@@ -36,6 +36,8 @@ class PageDebug:
         self.original: Inspection | None = None
         self.final: Inspection | None = None
         self.checked: tuple[Concern, ...] = ()
+        self.figure_evidence: FigureEvidence | None = None
+        self.failure_code: str | None = None
         self.draft: str | None = None
         self.candidate: str | None = None
         self.accepted: str | None = None
@@ -91,12 +93,26 @@ class PageDebug:
         markdown = {"draft": self.clip("draft", self.draft), "accepted": self.clip("accepted", self.accepted)}
         if self.candidate != self.accepted:
             markdown["candidate"] = self.clip("candidate", self.candidate)
+        if failure is not None:
+            last = metadata["calls"][-1] if metadata["calls"] else {}
+            summary["failure_code"] = last.get("validation") or self.failure_code
         report = {
             "failure": self.clip("failure", failure), "model": self.model,
             "metadata": {k: v for k, v in metadata.items() if k != "_review_log"},
             "summary": summary, "markdown": markdown, "inspections": self.inspections(),
             "replies": self.replies, "truncated": self.truncated,
         }
+        if self.figure_evidence is not None:
+            evidence = self.figure_evidence
+            # Keep the original order, including malformed items, so the
+            # reviewer can locate the full entry in the corresponding reply.
+            report["figure_evidence"] = {
+                "status": evidence.status, "supplied": evidence.supplied,
+                "entries": [
+                    {"index": i, "status": entry.status, "quote": entry.quote[:512], "visual": entry.visual[:512]}
+                    for i, entry in enumerate(evidence.entries, 1)
+                ],
+            }
         # Bound encoded bytes too, including escaping and private metadata.
         encoded = json.dumps(report, indent=2, ensure_ascii=False).encode("utf-8", "backslashreplace")
         if len(encoded) > REPORT_LIMIT:

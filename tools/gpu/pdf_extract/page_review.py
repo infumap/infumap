@@ -514,28 +514,94 @@ def review_context(draft: Reading, inspection: Inspection, alternative: FigureRe
 
 
 @dataclass(frozen=True)
-class Correction:
-    reading: Reading
-    checked: tuple[Concern, ...]
-    figure_resolution: str
-    removal_evidence: tuple[str, ...]
+class VisualProof:
+    status: str
+    quote: str = field(default="", repr=False)
+    visual: str = field(default="", repr=False)
+
+    @classmethod
+    def check(cls, value: object, source: str) -> VisualProof:
+        if not isinstance(value, dict):
+            return cls("malformed_entry")
+        quote, visual = value.get("quote"), value.get("visual")
+        if not isinstance(quote, str) or not isinstance(visual, str):
+            return cls("malformed_entry")
+        quote = quote.strip()
+        if not quote:
+            return cls("missing_quote", quote, visual)
+        if quote not in source:
+            return cls("unmatched_quote", quote, visual)
+        if "[unclear]" in (quote + visual).casefold():
+            return cls("unclear", quote, visual)
+        # A repeated quote, bare ID or acknowledgement cannot explain a
+        # decision. The model still has to judge the actual image evidence.
+        if len(_words(visual).keys() - _words(quote).keys()) < 2:
+            return cls("insufficient_explanation", quote, visual)
+        return cls("valid", quote, visual)
 
 
 def _proof(value: object, source: str) -> str:
-    """Return only an anchored quote with a separate visual explanation."""
-    if not isinstance(value, dict):
-        return ""
-    quote, visual = value.get("quote"), value.get("visual")
-    if not isinstance(quote, str) or not isinstance(visual, str):
-        return ""
-    quote = quote.strip()
-    if not quote or quote not in source or "[unclear]" in (quote + visual).casefold():
-        return ""
-    # A repeated quote, bare ID or acknowledgement cannot explain a
-    # decision. The model still has to judge the actual image evidence.
-    if len(_words(visual).keys() - _words(quote).keys()) < 2:
-        return ""
-    return quote
+    """Each checked issue or removal still takes a single proof object."""
+    proof = VisualProof.check(value, source)
+    return proof.quote if proof.status == "valid" else ""
+
+
+@dataclass
+class FigureEvidence:
+    # Keep the individual outcomes even if a later repair check rejects the page.
+    status: str = "not_checked"
+    supplied: int | None = None
+    entries: tuple[VisualProof, ...] = ()
+
+    def check(self, value: object, source: str) -> None:
+        items = value if isinstance(value, list) else [value]
+        if value is None:
+            items = []
+        self.supplied = len(items)
+        self.entries = tuple(VisualProof.check(item, source) for item in items[:MAX_ISSUES])
+        if not items:
+            self.status = "missing"
+        elif len(items) > MAX_ISSUES:
+            # A valid prefix cannot vouch for the unchecked tail.
+            self.status = "too_many_entries"
+        elif any(entry.status != "valid" for entry in self.entries):
+            self.status = "invalid_entries"
+        else:
+            self.status = "valid"
+
+    def covers_observations(self, added: list[Observation]) -> bool:
+        if self.status != "valid":
+            return False
+        # An excerpt elsewhere on the page cannot justify newly added
+        # commentary. Each new paragraph needs its own supporting excerpt.
+        covered = set()
+        for entry in self.entries:
+            matches = [obs.start for obs in added if entry.quote in obs.text or obs.text in entry.quote]
+            if len(matches) == 1:
+                covered.add(matches[0])
+        if len(covered) != len(added):
+            self.status = "uncovered_observation"
+            return False
+        return True
+
+    def covers_figures(self, draft: Reading, alternative: FigureReading) -> bool:
+        if self.status != "valid":
+            return False
+        # The two inventories can differ. At minimum require distinct
+        # excerpts for the larger inventory, even for an unchanged draft.
+        required = max(1, len(draft.figures), len(alternative.passages))
+        if len({entry.quote for entry in self.entries}) < required:
+            self.status = "insufficient_distinct_quotes"
+            return False
+        return True
+
+
+@dataclass(frozen=True)
+class Correction:
+    reading: Reading
+    checked: tuple[Concern, ...]
+    figure_resolution: FigureEvidence
+    removal_evidence: tuple[str, ...]
 
 
 def _apply_edits(draft: str, edits: object) -> str:
@@ -578,7 +644,9 @@ def without_observations(markdown: str, observations: list[Observation]) -> str:
     return "".join(parts).rstrip()
 
 
-def repair(draft: Reading, original: Inspection, data: dict) -> Correction:
+def repair(
+    draft: Reading, original: Inspection, data: dict, *, figure_evidence: FigureEvidence | None = None,
+) -> Correction:
     status = data.get("status")
     if status == "unchanged":
         if data.get("markdown") not in (None, "", draft.markdown) or data.get("edits"):
@@ -598,8 +666,9 @@ def repair(draft: Reading, original: Inspection, data: dict) -> Correction:
     else:
         raise IncompletePage("Review did not specify whether the page was complete.", "invalid_review_status")
 
-    resolution = _proof(data.get("figure_resolution"), body)
-    if body != draft.markdown and not resolution:
+    resolution = figure_evidence if figure_evidence is not None else FigureEvidence()
+    resolution.check(data.get("figure_resolution"), body)
+    if body != draft.markdown:
         previous = Counter(obs.text for obs in visual_observations(draft.markdown))
         added = []
         for obs in visual_observations(body):
@@ -607,7 +676,7 @@ def repair(draft: Reading, original: Inspection, data: dict) -> Correction:
                 previous[obs.text] -= 1
             else:
                 added.append(obs)
-        if added:
+        if added and not resolution.covers_observations(added):
             # Keep the original if the only change is unsupported commentary.
             # Never guess how to undo a mixed correction.
             if without_observations(body, added) != draft.markdown or any(
@@ -830,7 +899,7 @@ def final_warnings(
     # Copying the independent passage into a correction can make the final
     # versions identical. The original disagreement still needs evidence.
     if alternative and alternative.needs_reconciliation(draft or reading):
-        if not correction or not correction.figure_resolution:
+        if not correction or not correction.figure_resolution.covers_figures(draft or reading, alternative):
             raise IncompletePage("Conflicting figure readings were not resolved against the image.", "unresolved_figures")
 
     checked = Counter(correction.checked) if correction else Counter()
