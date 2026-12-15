@@ -71,6 +71,12 @@ function retryable(job?: RequestInfo | null): boolean {
   return job?.status === "failed" || job?.status === "cancelled";
 }
 
+function needsIndividualRetry(job?: RequestInfo | null): boolean {
+  // A prompt change discards the entire prefix. Let the owner opt into
+  // that cost for each affected document before starting over.
+  return job?.errorCode === "pdf_prompt_changed";
+}
+
 function progress(job: RequestInfo): string {
   if (job.status === "queued") { return "Queued"; }
   if (job.status === "staged" || job.pageCount > 0 && job.completedPages === job.pageCount) { return "Checking pages"; }
@@ -118,7 +124,7 @@ function createRow(item: FileItem) {
     const current = info();
     if (!current || busy() || readError()) { return; }
     const cancel = active(current.job);
-    if (batch && (current.published || cancel)) { return; }
+    if (batch && (current.published || cancel || needsIndividualRetry(current.job))) { return; }
     if (!cancel && (current.unavailable || current.publicationError)) { return; }
     const action = cancel ? "cancel" : retryable(current.job) ? "retry" : "start";
     setBusy(true);
@@ -141,7 +147,7 @@ function createRow(item: FileItem) {
   const eligible = () => {
     const state = info();
     return !!state && !readError() && !busy() && !state.published && !active(state.job)
-      && !state.unavailable && !state.publicationError;
+      && !needsIndividualRetry(state.job) && !state.unavailable && !state.publicationError;
   };
   const summary = () => {
     const state = info();
@@ -150,6 +156,7 @@ function createRow(item: FileItem) {
     if (!state) { return "Checking…"; }
     if (active(state.job)) { return progress(state.job!); }
     if (state.publicationError) { return "Needs repair"; }
+    if (needsIndividualRetry(state.job)) { return "Retry from page 1"; }
     if (state.job?.status === "failed") { return "Failed"; }
     if (state.job?.status === "cancelled") { return "Cancelled"; }
     if (state.updatingSearch) { return "Updating search"; }

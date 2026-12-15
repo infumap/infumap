@@ -78,9 +78,15 @@ service can confirm a healthy vision model through the shared server's
 `modalities.vision` is true if this capability is missing. Infumap caches
 discovery for a minute.
 
+Update the Infumap server, gateway and PDF service together. All three
+must support prompt version 3. Restart both Infumap and GPU tools after
+updating. Existing published PDFs stay in use. For unfinished version 2
+requests, including staged results, choose **Retry** in **ⓘ** to start
+from page 1. Infumap waits for the owner to do this.
+
 | Gateway request | Result |
 | --- | --- |
-| `POST /pdf-reconstruct/jobs` | Upload one multipart `file`. Use a unique `Idempotency-Key` per submission. Returns the job ID and initial status. |
+| `POST /pdf-reconstruct/jobs?prompt_version=3` | Upload one multipart `file`. Use a unique `Idempotency-Key` per submission. Returns the job ID and initial status. |
 | `GET /pdf-reconstruct/jobs/{id}` | Read status, page count, completed pages, model, prompt version, resume token and any error. |
 | `GET /pdf-reconstruct/jobs/{id}/pages/{n}` | Fetch a completed physical page, counting from 1, including its Markdown and warnings. |
 | `GET /pdf-reconstruct/jobs/{id}/result` | Fetch the pages produced by this job after success. A resumed job returns only pages after `resumed_pages`. |
@@ -217,11 +223,12 @@ IMAGE_TAGGING_LLAMA_SERVER_URL=http://127.0.0.1:18080 \
 The managed server defaults to one slot and a 65,536-token context
 (`IMAGE_TAGGING_LLAMA_CTX`). Allow memory for weights, projector, context
 cache and image processing. A smaller context saves memory but can cut off
-a page review. Each call needs space for images, instructions, page text,
-any review material and up to 12,288 output tokens (16,384 on retry).
+a transcription. Each call needs space for the image, instructions, page
+text and up to 12,288 output tokens (16,384 on retry).
 
-The PDF worker sends an overview and two overlapping crops of each nonblank
-page. Each view is limited to 2,880 pixels on the long edge and 5.4 megapixels.
+The PDF worker normally reads each nonblank page in one call with one
+full-page image. Simple layouts can use a 1,600-pixel overview. Detailed
+pages get up to 2,880 pixels on the long edge and 5.4 megapixels.
 The image tagging service's 2,048-pixel resize limit applies separately.
 The managed launcher sets a minimum of 1,024 tokens per image to help Qwen
 locate labels and values. Override it with `IMAGE_TAGGING_LLAMA_IMAGE_MIN_TOKENS`

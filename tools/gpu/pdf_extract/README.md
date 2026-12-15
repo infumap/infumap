@@ -162,20 +162,17 @@ curl -sS --fail-with-body -F 'file=@/path/to/slides.pdf' \
 
 The response contains one Markdown section. Page 15 starts with
 `{14}--------`. A uniform blank page gets only its marker and skips inference.
-The model first reconstructs the page with help from positioned native text.
-It then reads the images in a fresh conversation without the draft or native
-text. A further visual review checks quantitative results, panels, notes
-and disagreements. Each nonblank page takes two or three model calls per
-attempt. The same model can repeat a mistake. Check important figures against
-the PDF.
+Prompt version 3 normally uses one model call per nonblank page. The model
+sees the full page and any positioned native text. A stalled, incomplete or
+malformed response can trigger one retry. Only a confirmed blank or purely
+decorative page can have an empty body.
 
-Inspect `metadata.warnings` for specific uncertainties and
-`metadata.verification` for differences between the initial readings.
-Differences count items sent for review and may have been resolved.
-`verification.calculations` records arithmetic separately from reported
-Markdown. The service checks sums and shares identified by the model using
-the precision of the printed values. An empty list means no relationships
-were checked.
+Inspect `metadata.warnings` for uncertainties and `metadata.verification.regions`
+for areas the model flagged for closer inspection. `uniform_blank` records
+the pixel check and `markdown_checked` records structural validation of a
+model reading. These checks cannot confirm that every figure is in the
+correct column. The worker does no independent reading or arithmetic
+verification. Check important figures against the original PDF.
 
 The worker sends the rendered page and any positioned native text to the
 same `llama-server` used for chat. If you run the PDF service by itself,
@@ -184,10 +181,11 @@ same `llama-server` used for chat. If you run the PDF service by itself,
 images and text leave the PDF host.
 
 For nonblank pages, inspect `metadata.model`, `metadata.views` and
-`metadata.resolution_check`. The overview targets a 2880-pixel long edge.
-Two overlapping close-ups accompany the overview so charts embedded as
-images also get a closer reading. Each view is capped at 5.4 megapixels. The resolution check
-compares reported or estimated image tokens across all views with an
+`metadata.resolution_check`. The worker renders up to 2,880 pixels on
+the long edge and 5.4 megapixels. It reduces the view to 1,600 pixels
+only for sparse, large text with little detail outside the word boxes.
+Scans without native text keep the full rendering budget. The resolution
+check compares reported or estimated image tokens with an
 approximate budget for the bundled Qwen models. `possible_downsampling`
 means the model may have reduced the detail. Check the server's image
 token limit. `unavailable` means the server supplied too little information
@@ -219,7 +217,9 @@ while the gateway is accepting chat requests.
   prompt version invalidates the resume token. After a failure, fix the
   reported problem and choose **Retry**. Infumap retains failed checkpoints
   for seven days. A completed publication survives service restarts and
-  model changes.
+  model changes. After upgrading to version 3, choose **Retry** to restart
+  an unfinished version 2 request from page 1. This also applies to complete
+  results that had yet to be published.
 
 ### Reading reconstruction timings
 
@@ -230,7 +230,7 @@ PDF, preparing native text and encoding the views. View sizes are in pixels.
 
 Each entry in `calls` gives the attempt number, purpose, outcome, wall time,
 input/output tokens and server prompt/generation milliseconds, in that order.
-A `review` lists the checks that triggered it. An optional `probe` measures
+A `retry` is a new attempt at transcription. An optional `probe` measures
 the separate request to estimate image tokens. A question mark means the
 server did not report a value. Successful page responses include the same
 details in `metadata.calls`, including earlier failed attempts. If the worker

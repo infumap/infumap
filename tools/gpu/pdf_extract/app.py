@@ -528,6 +528,8 @@ async def gpu_tools() -> dict[str, Any]:
 
 @app.post("/pdf-reconstruct/sources")
 async def upload_source(request: Request):
+    if request.headers.get("x-pdf-prompt-version") != str(PROMPT_VERSION):
+        raise HTTPException(409, "PDF prompt version mismatch. Update the PDF service and gateway together.")
     try:
         return await APP_STATE["page_sources"].upload(request, read_multipart_upload)
     except asyncio.TimeoutError as exc:

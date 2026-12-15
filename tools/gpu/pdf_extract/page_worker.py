@@ -15,7 +15,7 @@ from contextlib import closing
 from typing import Any
 
 import pypdfium2 as pdfium
-from PIL import Image
+from PIL import Image, ImageFilter
 
 from extraction_errors import (
     BackendUnavailableError,
@@ -30,14 +30,17 @@ from page_vision import PROMPT_VERSION, PageView, transcribe
 
 MAX_EDGE = 2880
 MAX_PIXELS = 5_400_000
+SIMPLE_EDGE = 1600
 MAX_NATIVE_CHARS = 24_000
 MAX_HINT_CHARS = 16_000
+WordBox = tuple[int, int, int, int]
 
 
-def positioned_text(page: pdfium.PdfPage, bitmap: pdfium.PdfBitmap) -> tuple[str, bool]:
-    """Return word centres on the overview and a truncation flag."""
+def positioned_text(page: pdfium.PdfPage, bitmap: pdfium.PdfBitmap) -> tuple[str, bool, list[WordBox]]:
+    """Return normalized hints and the corresponding word boxes in rendered pixels."""
     transform = bitmap.get_posconv(page)
     words = []
+    boxes = []
     length = 0
     word = ""
     left = top = right = bottom = 0
@@ -50,6 +53,7 @@ def positioned_text(page: pdfium.PdfPage, bitmap: pdfium.PdfBitmap) -> tuple[str
         y = round(500 * (top + bottom) / bitmap.height)
         hint = f"{x},{y} {word}"
         words.append(hint)
+        boxes.append((left, top, right, bottom))
         length += len(hint) + 1
         word = ""
 
@@ -58,7 +62,7 @@ def positioned_text(page: pdfium.PdfPage, bitmap: pdfium.PdfBitmap) -> tuple[str
             count = text.count_chars()
             for index in range(min(count, MAX_NATIVE_CHARS)):
                 if length >= MAX_HINT_CHARS:
-                    return "\n".join(words), True
+                    return "\n".join(words), True, boxes
                 # The string from get_text_range can omit or insert characters.
                 # Read Unicode and geometry using the same PDFium character index.
                 char = chr(pdfium.raw.FPDFText_GetUnicode(text, index))
@@ -85,13 +89,29 @@ def positioned_text(page: pdfium.PdfPage, bitmap: pdfium.PdfBitmap) -> tuple[str
             flush()
     except (pdfium.PdfiumError, ValueError, OverflowError):
         # A damaged or absent text layer must not prevent reading a scan.
-        return "", False
-    return "\n".join(words), count > MAX_NATIVE_CHARS
+        return "", False, []
+    return "\n".join(words), count > MAX_NATIVE_CHARS, boxes
+
+
+def simple_layout(image: Image.Image, boxes: list[WordBox]) -> bool:
+    # Scans, dense text and even a single small note get the full pixel budget.
+    edge = max(image.size)
+    if not 1 <= len(boxes) <= 80 or edge <= SIMPLE_EDGE:
+        return False
+    if any((bottom - top) * SIMPLE_EDGE < 12 * edge for _, top, _, bottom in boxes):
+        return False
+    # Sparse native text can surround a raster chart. Count high-contrast
+    # edges outside the text, allowing a few simple rules or a small logo.
+    with image.convert("L") as gray, gray.filter(ImageFilter.FIND_EDGES) as detail:
+        for left, top, right, bottom in boxes:
+            detail.paste(0, (left - 2, top - 2, right + 2, bottom + 2))
+        with detail.crop((1, 1, image.width - 1, image.height - 1)) as interior:
+            return sum(interior.histogram()[64:]) < 0.002 * image.width * image.height
 
 
 def encode_view(label: str, image: Image.Image) -> PageView:
     # Prefer lossless edges for chart labels. For photos and noisy scans
-    # use JPEG without colour subsampling to bound the three-view request.
+    # use JPEG without colour subsampling to bound the request.
     for quality in (None, 95, 85, 70, 50):
         buffer = io.BytesIO()
         if quality is None:
@@ -111,33 +131,21 @@ def render_views(page: pdfium.PdfPage, metadata: dict[str, Any]) -> tuple[list[P
     if not all(math.isfinite(d) and d > 0 for d in (width, height)):
         raise DocumentRejectedError(PDF_UNREADABLE_ERROR_CODE, "Invalid PDF page dimensions.")
 
-    def render(crop=(0, 0, 0, 0)):
-        w, h = width - crop[0] - crop[2], height - crop[1] - crop[3]
-        # PDFium rounds each dimension up. Leave room for that rounding.
-        scale = min(MAX_EDGE / max(w, h), math.sqrt((MAX_PIXELS - 2 * MAX_EDGE - 1) / (w * h)))
-        if min(w, h) * scale < 32:
-            raise DocumentRejectedError(PDF_UNREADABLE_ERROR_CODE, "Extreme PDF page aspect ratio.")
-        return closing(page.render(scale=scale, crop=crop))
+    # PDFium rounds each dimension up. Leave room for that rounding.
+    scale = min(MAX_EDGE / max(width, height), math.sqrt((MAX_PIXELS - 2 * MAX_EDGE - 1) / (width * height)))
+    if min(width, height) * scale < 32:
+        raise DocumentRejectedError(PDF_UNREADABLE_ERROR_CODE, "Extreme PDF page aspect ratio.")
 
-    with render() as bitmap, bitmap.to_pil() as image:
+    with closing(page.render(scale=scale)) as bitmap, bitmap.to_pil() as image:
         metadata["page_pixels"] = [image.width, image.height]
         if all(low == high for low, high in image.getextrema()):
             return [], ""
-        hints, truncated = positioned_text(page, bitmap)
+        hints, truncated, boxes = positioned_text(page, bitmap)
         metadata["native_hints_truncated"] = truncated
-        metadata["native_hint_words"] = len(hints.splitlines())
-        views = [encode_view("Full page", image)]
-
-    # A chart can be a single embedded image surrounded by ordinary native
-    # prose. The text layer alone cannot tell us when it needs close-ups.
-    if width >= height:
-        crops = [("Left", (0, 0, width * 0.42, 0)), ("Right", (width * 0.42, 0, 0, 0))]
-    else:
-        crops = [("Top", (0, height * 0.42, 0, 0)), ("Bottom", (0, 0, 0, height * 0.42))]
-    for label, crop in crops:
-        with render(crop) as bitmap, bitmap.to_pil() as image:
-            views.append(encode_view(f"{label} 58% of page", image))
-    return views, hints
+        metadata["native_hint_words"] = len(boxes)
+        if not truncated and simple_layout(image, boxes):
+            image.thumbnail((SIMPLE_EDGE, SIMPLE_EDGE), Image.Resampling.LANCZOS)
+        return [encode_view("Full page", image)], hints
 
 
 def reconstruct(data: bytes, number: int, deadline: float, metadata: dict[str, Any]) -> dict[str, Any]:
@@ -169,6 +177,11 @@ def reconstruct(data: bytes, number: int, deadline: float, metadata: dict[str, A
         finally:
             metadata["attempts"] = calls[-1]["attempt"] if calls else 0
         metadata.update(diagnostics)
+    else:
+        metadata["verification"] = {
+            "uniform_blank": True, "markdown_checked": False, "independent_reading": False,
+            "reviewed": False, "regions": [],
+        }
     metadata["complete"] = True
     return {"markdown": page_section(number, markdown), "metadata": metadata}
 

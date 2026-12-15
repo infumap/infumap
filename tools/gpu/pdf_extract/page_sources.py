@@ -82,6 +82,7 @@ async def run_worker(data: bytes, page: int, seconds: float) -> dict:
 @dataclass
 class Source:
     data: bytes
+    sha256: str
     backend: VisionBackend
     count: int
     last_used: float
@@ -132,9 +133,9 @@ class PageSources:
             if count > MAX_PAGES:
                 raise DocumentRejectedError(PDF_TOO_LARGE_ERROR_CODE, f"PDF exceeds {MAX_PAGES} pages.")
             key = uuid.uuid4().hex
-            digest = await asyncio.to_thread(hashlib.sha256, data)
-            self.sources[key] = Source(data, backend, count, time.monotonic())
-            return {"source_id": key, "source_sha256": digest.hexdigest(), "page_count": count,
+            digest = (await asyncio.to_thread(hashlib.sha256, data)).hexdigest()
+            self.sources[key] = Source(data, digest, backend, count, time.monotonic())
+            return {"source_id": key, "source_sha256": digest, "page_count": count,
                     "model": backend.model, "model_fingerprint": backend.fingerprint, "prompt_version": PROMPT_VERSION}
         finally:
             self.uploading = False
@@ -164,6 +165,7 @@ class PageSources:
                         or await available_model() != source.backend):
                     raise HTTPException(409, "PDF reconstruction identity changed.")
                 metadata["model"] = source.backend.model
+                metadata["source_sha256"] = source.sha256
                 metadata["quantization"] = source.backend.quantization
                 return {"success": True, "markdown": markdown, "metadata": metadata,
                         "duration_ms": int((time.monotonic() - started) * 1000)}

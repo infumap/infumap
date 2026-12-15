@@ -29,7 +29,10 @@ use super::published::{self, Publication};
 use super::{PDF_SOURCE_MIME_TYPE, PDF_TOO_LARGE_ERROR_CODE, parse_pdf_error_response, read_pdf_object};
 use crate::ai::artifact_io::{atomic_write, sha256};
 use crate::ai::artifact_paths::{pdf_jobs_dir, published_pdfs_dir};
-use crate::ai::gpu_tools::{GPU_TOOL_PDF_RECONSTRUCT_JOBS, gpu_tools_url_from_config, resolve_gpu_tool_url};
+use crate::ai::gpu_tools::{
+  GPU_TOOL_PDF_RECONSTRUCT_JOBS, PDF_RECONSTRUCTION_PROMPT_VERSION, gpu_tools_url_from_config,
+  pdf_reconstruction_endpoint, resolve_gpu_tool_url,
+};
 use crate::ai::search_eligibility::is_in_trash;
 use crate::storage::{db::Db, object::ObjectStore};
 use crate::util::fs::expand_tilde;
@@ -37,6 +40,7 @@ use crate::util::fs::expand_tilde;
 const PDF_LIMIT: usize = 128 * 1024 * 1024;
 const PAGE_LIMIT: usize = 2 * 1024 * 1024;
 const RETAIN_FAILED_SECS: i64 = 7 * 86400;
+const PROMPT_CHANGED: &str = "pdf_prompt_changed";
 static RUNNER: OnceCell<Arc<Runner>> = OnceCell::new();
 
 struct Runner {
@@ -102,7 +106,8 @@ impl Job {
       gateway_job_id: None,
       resume_token: None,
       model: None,
-      prompt_version: None,
+      // Identify even queued requests which have not reached the gateway yet.
+      prompt_version: Some(PDF_RECONSTRUCTION_PROMPT_VERSION),
       page_count: 0,
       completed_pages: 0,
       warnings: Vec::new(),
@@ -235,9 +240,7 @@ impl Runner {
   }
 
   async fn endpoint(&self) -> InfuResult<String> {
-    let url = resolve_gpu_tool_url(self.gpu.as_deref(), GPU_TOOL_PDF_RECONSTRUCT_JOBS)
-      .await?
-      .ok_or("GPU tools does not advertise PDF reconstruction. Check the shared vision model.")?;
+    let (url, _) = pdf_reconstruction_endpoint(self.gpu.as_deref()).await?;
     Ok(url.as_str().trim_end_matches('/').to_string())
   }
 
@@ -284,9 +287,9 @@ pub(crate) async fn extraction_info(
   } else if let Some(runner) = runner {
     // A sleeping GPU host can take ten seconds to time out. Let discovery
     // finish populating its shared cache while readers open saved text.
-    let check = tokio::spawn(crate::ai::gpu_tools::pdf_reconstruction_model(runner.gpu.as_deref()));
+    let check = tokio::spawn(pdf_reconstruction_endpoint(runner.gpu.as_deref()));
     let capability = match time::timeout(Duration::from_millis(350), check).await {
-      Ok(Ok(result)) => result,
+      Ok(Ok(result)) => result.map(|(_, model)| model),
       Ok(Err(_)) => Err("Could not check GPU tools. Check the Infumap server."),
       Err(_) => {
         checking_gpu = true;
@@ -396,12 +399,7 @@ pub(crate) async fn command(action: &str, data: &str, owner: Option<&str>) -> In
         // A restored gateway job can already be running while its local
         // request is still queued. Do not wait for the poller to reach it.
         if let Some(id) = job.gateway_job_id.clone() {
-          let runner = runner.clone();
-          tokio::spawn(async move {
-            if let Ok(base) = runner.endpoint().await {
-              runner.release(&base, &id).await;
-            }
-          });
+          runner.release_in_background(id);
         }
         remove_dir(runner.path(&source).join("pages")).await?;
         remove_dir(runner.path(&source).join("ready")).await?;
@@ -415,6 +413,11 @@ pub(crate) async fn command(action: &str, data: &str, owner: Option<&str>) -> In
   if saved.as_ref().is_some_and(Job::active) {
     return Ok(Some(serde_json::to_string(&saved)?));
   }
+  if action != "retry-pdf-reconstruction"
+    && saved.as_ref().is_some_and(|j| j.error_code.as_deref() == Some(PROMPT_CHANGED))
+  {
+    return Err("Choose Retry to restart this PDF from page 1.".into());
+  }
   // Refuse to spend GPU time on a rerun which cannot safely replace the
   // current generation. Publication repeats this check after inference.
   if published::active(&runner.root.to_string_lossy(), owner, &target.id).await?.is_some() && target.only_if_missing {
@@ -424,6 +427,10 @@ pub(crate) async fn command(action: &str, data: &str, owner: Option<&str>) -> In
     let mut job = saved
       .filter(|j| matches!(j.status, State::Failed | State::Cancelled))
       .ok_or("No failed or cancelled PDF reconstruction to retry.")?;
+    if job.prompt_version != Some(PDF_RECONSTRUCTION_PROMPT_VERSION) {
+      job.clear_progress();
+      job.prompt_version = Some(PDF_RECONSTRUCTION_PROMPT_VERSION);
+    }
     job.status = State::Queued;
     job.request_id = new_uid();
     job.gateway_job_id = None;
@@ -479,19 +486,33 @@ fn validate_page(bytes: &[u8], job: &Job, number: usize) -> InfuResult<Validated
   let meta = &page["metadata"];
   let prefix = format!("{{{}}}--------\n\n", number - 1);
   let body = page["markdown"].as_str().and_then(|m| m.strip_prefix(&prefix)).ok_or("Missing PDF page marker.")?;
+  let blank = meta["blank"].as_bool().ok_or("Missing PDF blank page check.")?;
+  let decorative = meta["decorative"].as_bool().ok_or("Missing PDF decorative page status.")?;
+  let checks = &meta["verification"];
+  // Uniform pages bypass the model. A retry of the same transcription is
+  // still one reading, so validate the actual body and the check that ran.
   if page["success"] != true
     || meta["complete"] != true
     || meta["page_number"] != number
     || meta["page_count"] != job.page_count
+    || job.source_sha256.is_none()
+    || meta["source_sha256"].as_str() != job.source_sha256.as_deref()
+    || job.model.as_deref().is_none_or(|m| m.trim().is_empty())
     || meta["model"].as_str() != job.model.as_deref()
-    || meta["prompt_version"].as_u64() != job.prompt_version.map(u64::from)
-    || (meta["blank"] != true
-      && (meta["verification"]["independent_reading"] != true
-        || (body.trim().is_empty() && meta["decorative"] != true)))
+    || job.prompt_version != Some(PDF_RECONSTRUCTION_PROMPT_VERSION)
+    || meta["prompt_version"] != PDF_RECONSTRUCTION_PROMPT_VERSION
+    || (blank && decorative)
+    || checks["uniform_blank"] != blank
+    || checks["markdown_checked"] != !blank
+    || body.trim().is_empty() != (blank || decorative)
+    || ["[UNREADABLE]", "[DECORATIVE]", "[BLANK]", "[UNCLEAR]"].iter().any(|s| body.trim().eq_ignore_ascii_case(s))
   {
     return Err(format!("Incomplete or inconsistent reconstruction of page {number}.").into());
   }
   let warnings = meta["warnings"].as_array().ok_or("Missing PDF page warnings.")?;
+  if warnings.iter().any(|w| w.as_str().is_none_or(|s| s.trim().is_empty())) {
+    return Err(format!("Invalid PDF warnings on page {number}.").into());
+  }
   if body.split(['\r', '\n']).any(|line| {
     line.trim().strip_prefix('{').and_then(|s| s.split_once('}')).is_some_and(|(id, rest)| {
       id.parse::<usize>().is_ok() && rest.trim().len() >= 8 && rest.trim().bytes().all(|c| c == b'-')
@@ -507,6 +528,17 @@ fn validate_page(bytes: &[u8], job: &Job, number: usize) -> InfuResult<Validated
 }
 
 impl Runner {
+  fn release_in_background(self: &Arc<Self>, id: String) {
+    // An older gateway may still be spending GPU time on a v2 request.
+    // Version matching is required for submission, but not for cancellation.
+    let runner = self.clone();
+    tokio::spawn(async move {
+      if let Ok(Some(url)) = resolve_gpu_tool_url(runner.gpu.as_deref(), GPU_TOOL_PDF_RECONSTRUCT_JOBS).await {
+        runner.release(url.as_str().trim_end_matches('/'), &id).await;
+      }
+    });
+  }
+
   async fn release(&self, base: &str, id: &str) {
     let _ = self.http.delete(format!("{base}/{id}")).timeout(Duration::from_secs(15)).send().await;
   }
@@ -544,6 +576,7 @@ impl Runner {
       .timeout(Duration::from_secs(180))
       .header("Idempotency-Key", format!("{}-{}", job.request_id, job.restarts))
       .query(&[
+        ("prompt_version", PDF_RECONSTRUCTION_PROMPT_VERSION.to_string()),
         ("resume_after", job.completed_pages.to_string()),
         ("resume_token", job.resume_token.clone().unwrap_or_default()),
       ])
@@ -562,8 +595,8 @@ impl Runner {
       || Some(&remote.source_sha256) != job.source_sha256.as_ref()
       || !(1..=2000).contains(&remote.page_count)
       || remote.completed_pages > remote.page_count
-      || remote.model.is_empty()
-      || remote.prompt_version == 0
+      || remote.model.trim().is_empty()
+      || remote.prompt_version != PDF_RECONSTRUCTION_PROMPT_VERSION
       || remote.resume_token.is_empty()
       || remote.resumed_pages > job.completed_pages
       || remote.completed_pages < job.completed_pages && remote.resumed_pages != 0
@@ -740,7 +773,31 @@ impl Runner {
 }
 
 impl Runner {
-  async fn scan(&self, mut resume: Option<&mut Vec<Job>>) -> InfuResult<()> {
+  async fn retire_old_request(self: &Arc<Self>, job: &mut Job) -> InfuResult<()> {
+    // The manifest swap can precede the final request.json write. Recover
+    // that publication without promoting any unpublished staged pages.
+    let source = &job.source;
+    let published = published::active(&self.root.to_string_lossy(), &source.owner, &source.item).await;
+    if let Ok(Some(pdf)) = published
+      && pdf.manifest.generation == job.request_id
+    {
+      job.status = State::Published;
+      job.warnings = pdf.manifest.warnings;
+      job.last_error = None;
+      job.error_code = None;
+    } else {
+      job.status = State::Failed;
+      job.clear_progress();
+      job.error_code = Some(PROMPT_CHANGED.to_owned());
+      job.last_error = Some("PDF extraction has changed. Choose Retry to start again from page 1.".to_owned());
+    }
+    if let Some(id) = job.gateway_job_id.take() {
+      self.release_in_background(id);
+    }
+    self.write(job).await
+  }
+
+  async fn scan(self: &Arc<Self>, mut resume: Option<&mut Vec<Job>>) -> InfuResult<()> {
     let owners = self.db.lock().await.user.all_user_ids();
     let now = unix_now_secs_i64()?;
     for owner in owners {
@@ -767,7 +824,13 @@ impl Runner {
           }
         };
         match saved {
-          Some(job) if job.source == source => {
+          Some(mut job) if job.source == source => {
+            if resume.is_some()
+              && job.prompt_version != Some(PDF_RECONSTRUCTION_PROMPT_VERSION)
+              && (job.active() || job.status == State::Failed && job.error_code.as_deref() != Some(PROMPT_CHANGED))
+            {
+              self.retire_old_request(&mut job).await?;
+            }
             if job.active()
               && let Some(requests) = &mut resume
             {
@@ -901,7 +964,7 @@ impl Runner {
       source_sha256: digest,
       quantization: quantization.or_else(|| model_quantization(&model)),
       model,
-      prompt_version: job.prompt_version.filter(|v| *v > 0).ok_or("Missing PDF prompt version.")?,
+      prompt_version: PDF_RECONSTRUCTION_PROMPT_VERSION,
       published_at: unix_now_secs_i64()?,
       page_count: job.page_count,
       warnings,
@@ -927,6 +990,7 @@ impl Runner {
         || saved.status != State::Staged
         || saved.source != source
         || saved.source_sha256 != job.source_sha256
+        || saved.prompt_version != job.prompt_version
         || saved.gateway_job_id != job.gateway_job_id
       {
         return Err("Reconstruction request changed before publication.".into());

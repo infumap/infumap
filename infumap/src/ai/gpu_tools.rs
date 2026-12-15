@@ -15,6 +15,7 @@ pub const GPU_TOOL_IMAGE_EXTRACT: &str = "image_extract";
 pub const GPU_TOOL_PDF_EXTRACT: &str = "pdf_extract";
 pub const GPU_TOOL_PDF_EXTRACT_JOBS: &str = "pdf_extract_jobs";
 pub const GPU_TOOL_PDF_RECONSTRUCT_JOBS: &str = "pdf_reconstruct_jobs";
+pub(crate) const PDF_RECONSTRUCTION_PROMPT_VERSION: u32 = 3;
 pub const GPU_TOOL_PDF_EXTRACT_CAPTION_ONLY: &str = "pdf_extract_caption_only";
 /// Base URL of an OpenAI-compatible Chat Completions API served by the image extraction model.
 pub const GPU_TOOL_CHAT: &str = "chat";
@@ -38,11 +39,13 @@ struct GpuToolEndpoint {
   path: String,
   #[serde(default)]
   model: serde_json::Value,
+  #[serde(default)]
+  prompt_version: serde_json::Value,
 }
 
 /// Use the same discovery cache as the runner. A popup must not load a
 /// model or send inference requests just to show which model would run.
-pub(crate) async fn pdf_reconstruction_model(gpu: Option<&str>) -> Result<Option<String>, &'static str> {
+pub(crate) async fn pdf_reconstruction_endpoint(gpu: Option<&str>) -> Result<(Url, Option<String>), &'static str> {
   let gpu = gpu.ok_or("Configure gpu_tools_url on the PDF's server to enable high-quality extraction.")?;
   let base = normalized_gpu_tools_base_url(gpu).map_err(|_| "Check gpu_tools_url on the PDF's server.")?;
   let doc = cached_gpu_tools_discovery(&base)
@@ -53,8 +56,12 @@ pub(crate) async fn pdf_reconstruction_model(gpu: Option<&str>) -> Result<Option
     .iter()
     .find(|e| e.id == GPU_TOOL_PDF_RECONSTRUCT_JOBS)
     .ok_or("GPU tools does not offer PDF reconstruction. Check the PDF service and shared vision model.")?;
-  endpoint_url(&base, &endpoint.path).map_err(|_| "Check the PDF reconstruction endpoint on the GPU tools server.")?;
-  Ok(endpoint.model.as_str().map(str::to_owned))
+  if endpoint.prompt_version != PDF_RECONSTRUCTION_PROMPT_VERSION {
+    return Err("PDF prompt version mismatch. Update Infumap and GPU tools together.");
+  }
+  let url = endpoint_url(&base, &endpoint.path)
+    .map_err(|_| "Check the PDF reconstruction endpoint on the GPU tools server.")?;
+  Ok((url, endpoint.model.as_str().map(str::to_owned)))
 }
 
 impl GpuToolsDocument {

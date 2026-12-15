@@ -27,6 +27,8 @@ from typing import Any
 from docling_backend import DoclingBackend
 from page_markdown import page_section
 from page_metrics import PageTimer
+from page_quality import valid_body
+from page_vision import PROMPT_VERSION
 from extraction_errors import (
     BackendUnavailableError,
     DoclingConversionError,
@@ -131,18 +133,28 @@ class PdfExtractor:
         if "backend_error" in result:
             raise BackendUnavailableError(result["backend_error"])
         markdown, metadata = result.get("markdown"), result.get("metadata")
+        prefix = page_section(page_number, "")
         if (
-            not isinstance(markdown, str) or not markdown.startswith(page_section(page_number, ""))
+            not isinstance(markdown, str) or not markdown.startswith(prefix)
             or not isinstance(metadata, dict) or metadata.get("complete") is not True
-            or metadata.get("page_number") != page_number or type(metadata.get("page_count")) is not int
+            or type(metadata.get("page_number")) is not int or metadata["page_number"] != page_number
+            or type(metadata.get("page_count")) is not int
             or metadata["page_count"] < page_number
             or not isinstance(metadata.get("warnings"), list)
-            or not metadata.get("prompt_version")
+            or not all(isinstance(w, str) and w.strip() for w in metadata["warnings"])
+            or type(metadata.get("prompt_version")) is not int or metadata["prompt_version"] != PROMPT_VERSION
         ):
             raise BackendUnavailableError(f"Invalid reconstruction worker result for page {page_number}.")
-        if not metadata.get("blank") and (
-            not metadata.get("model") or not metadata.get("verification", {}).get("independent_reading")
-            or (not metadata.get("decorative") and not markdown.split("\n\n", 1)[1].strip())
+        blank, decorative = metadata.get("blank"), metadata.get("decorative")
+        checks = metadata.get("verification")
+        model = metadata.get("model")
+        needs_reading = not blank
+        if (
+            type(blank) is not bool or type(decorative) is not bool or (blank and decorative)
+            or not isinstance(checks, dict) or checks.get("uniform_blank") is not blank
+            or checks.get("markdown_checked") is not needs_reading
+            or (needs_reading and (not isinstance(model, str) or not model.strip()))
+            or not valid_body(markdown[len(prefix):], empty=blank or decorative)
         ):
             raise DocumentRejectedError(PDF_EXTRACTION_FAILED_ERROR_CODE, f"Incomplete page {page_number}.")
         return markdown, metadata

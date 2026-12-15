@@ -20,6 +20,7 @@ from fastapi.responses import JSONResponse, Response
 LOGGER = logging.getLogger("uvicorn.error")
 PATH = "/pdf-reconstruct/jobs"
 SOURCES = "/pdf-reconstruct/sources"
+PROMPT_VERSION = 3
 router = APIRouter(prefix=PATH)
 PAGE_SECONDS = 900
 MAX_BODY = 129 * 1024 * 1024
@@ -74,7 +75,8 @@ class ReconstructionJobs:
             doc = response.raise_for_status().json()
             for entry in doc["endpoints"]:
                 if (doc["schema_version"] == 1 and entry["id"] == "pdf_reconstruct"
-                        and entry.get("sources_path") == SOURCES and entry.get("model") and entry.get("prompt_version")):
+                        and entry.get("sources_path") == SOURCES and entry.get("model")
+                        and entry.get("prompt_version") == PROMPT_VERSION):
                     return {"id": "pdf_reconstruct_jobs", "method": "POST", "path": PATH,
                             "service": "pdf_extract", "model": entry["model"],
                             "prompt_version": entry["prompt_version"]}
@@ -98,9 +100,9 @@ class ReconstructionJobs:
                 tasks.append(job.task)
         await asyncio.gather(*tasks, return_exceptions=True)
 
-    async def drop_source(self, job: Job):
+    async def drop_source(self, source_id: str):
         try:
-            await self.client.delete(f"{self.base}{SOURCES}/{job.source_id}", timeout=10)
+            await self.client.delete(f"{self.base}{SOURCES}/{source_id}", timeout=10)
         except httpx.HTTPError:
             pass  # The source also has an idle expiry if the gateway disappears.
 
@@ -147,7 +149,7 @@ class ReconstructionJobs:
             page = response.json()
             meta = page["metadata"]
             if (not page["success"] or not meta["complete"] or meta["page_number"] != number
-                    or any(meta[k] != job.info[k] for k in ("model", "prompt_version", "page_count"))
+                    or any(meta[k] != job.info[k] for k in ("model", "prompt_version", "page_count", "source_sha256"))
                     or not page["markdown"].startswith(f"{{{number - 1}}}--------\n\n")):
                 job.fail(f"Inconsistent result for page {number}.")
                 return
@@ -191,7 +193,7 @@ class ReconstructionJobs:
                 job.job_id, job.status, len(job.pages), job.resumed, job.info["page_count"],
                 stats["elapsed_ms"], job.gateway_wait_ms, stats["ms_per_usable_page"],
             )
-            await self.drop_source(job)
+            await self.drop_source(job.source_id)
 
     def find(self, job_id: str) -> Job:
         if job_id not in self.jobs:
@@ -209,7 +211,13 @@ async def limited_body(request: Request):
 
 
 @router.post("")
-async def submit(request: Request, resume_after: int = Query(0, ge=0), resume_token: str = ""):
+async def submit(
+    request: Request, resume_after: int = Query(0, ge=0), resume_token: str = "", prompt_version: int | None = None,
+):
+    # Older clients require a second reading and would reject every v3 page.
+    # Reject them before reserving a source or starting inference.
+    if prompt_version != PROMPT_VERSION:
+        raise HTTPException(409, "PDF reconstruction requires prompt_version=3. Update Infumap and GPU tools together.")
     started = time.monotonic()
     service: ReconstructionJobs = request.app.state.reconstruction
     key = request.headers.get("idempotency-key", "")
@@ -223,12 +231,16 @@ async def submit(request: Request, resume_after: int = Query(0, ge=0), resume_to
     try:
         response = await asyncio.wait_for(service.client.post(
             service.base + SOURCES, content=limited_body(request),
-            headers={"content-type": request.headers.get("content-type", "")}, timeout=160,
+            headers={"content-type": request.headers.get("content-type", ""),
+                     "x-pdf-prompt-version": str(PROMPT_VERSION)}, timeout=160,
         ), 165)
         if not response.is_success:
             return Response(response.content, status_code=response.status_code, media_type="application/json")
         info = response.json()
         source_id = info.pop("source_id")
+        if info.get("prompt_version") != PROMPT_VERSION:
+            await service.drop_source(source_id)
+            raise HTTPException(409, "PDF prompt version mismatch. Update the PDF service and gateway together.")
         token = hashlib.sha256(json.dumps(info, sort_keys=True).encode()).hexdigest()
         resumed = resume_after if resume_token == token and resume_after <= info["page_count"] else 0
         info["resume_token"] = token
@@ -271,7 +283,7 @@ async def cancel(request: Request, job_id: str):
     if job.status in ("queued", "running"):
         job.status = "cancelled"
         job.ended = time.monotonic()
-        await service.drop_source(job)
+        await service.drop_source(job.source_id)
         if job.task:
             job.task.cancel()
     # The owner has either cancelled or durably saved all available pages.

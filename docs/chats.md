@@ -317,8 +317,8 @@ with the chat, including when you keep it as a `.chat` item, and copied when you
 
 For a slide deck with charts, tables or small footnotes, check **Standard text** first. If it loses
 which figures belong to which labels, high-quality extraction can help. A vision model reads each
-page as an image alongside any embedded text and reconstructs the page in Markdown. This can take
-several model calls per page. The original PDF stays intact.
+page as an image alongside any embedded text and reconstructs the page in Markdown. A nonblank
+page normally takes one model call. An incomplete reading can trigger a retry. The original PDF stays intact.
 
 1. Select a PDF or a link to it and open **ⓘ** in the toolbar. Open any available text to inspect it.
    The PDF owner can choose **Run high-quality extraction** even if standard extraction failed.
@@ -346,7 +346,8 @@ though the PDF gives no exact values for the points.
 Changing the chat model or restarting GPU tools with different weights leaves saved text unchanged.
 Use **ⓘ → Run again** on one PDF to request a replacement with the server's current vision model.
 To process several PDFs, select them together and open **ⓘ**. The eligible count excludes completed,
-active and unavailable PDFs. Multiple links to one PDF count once. Each PDF runs independently.
+active and unavailable PDFs. If a prompt upgrade requires restarting from page 1, expand that
+PDF and choose **Retry** individually. Multiple links to one PDF count once. Each PDF runs independently.
 Expand a row to inspect its results or retry a failure.
 
 ## Deleting an earlier chat
