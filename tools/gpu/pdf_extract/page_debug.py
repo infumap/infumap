@@ -12,8 +12,9 @@ import tempfile
 from collections import Counter
 from pathlib import Path
 
+from page_figures import FigureDispute
 from page_metrics import review_log, review_summary
-from page_review import Concern, FigureEvidence, Inspection, Review
+from page_review import MAX_ISSUES, Concern, FigureEvidence, Inspection, Review
 
 DEBUG_DIR = "PDF_RECONSTRUCT_DEBUG_DIR"
 DEBUG_ALL = "PDF_RECONSTRUCT_DEBUG_ALL"
@@ -37,6 +38,7 @@ class PageDebug:
         self.final: Inspection | None = None
         self.checked: tuple[Concern, ...] = ()
         self.figure_evidence: FigureEvidence | None = None
+        self.disputes: tuple[FigureDispute, ...] = ()
         self.failure_code: str | None = None
         self.draft: str | None = None
         self.candidate: str | None = None
@@ -108,8 +110,12 @@ class PageDebug:
             # reviewer can locate the full entry in the corresponding reply.
             report["figure_evidence"] = {
                 "status": evidence.status, "supplied": evidence.supplied,
+                "claim_count": len(self.disputes),
+                "claims": [d.prompt(i) for i, d in enumerate(self.disputes[:MAX_ISSUES], 1)],
+                "unresolved": evidence.unresolved,
                 "entries": [
-                    {"index": i, "status": entry.status, "quote": entry.quote[:512], "visual": entry.visual[:512]}
+                    {"index": i, "status": entry.status, "claim": entry.claim, "quote": entry.quote[:512],
+                     "visual": entry.visual[:512], "context": entry.context[:512], "offset": entry.start}
                     for i, entry in enumerate(evidence.entries, 1)
                 ],
             }

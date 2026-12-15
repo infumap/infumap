@@ -5,7 +5,9 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+import re
+from collections import Counter
+from dataclasses import dataclass, field
 
 from page_markdown import figure_comparison_text, visual_observations
 from page_quality import IncompletePage, Reading, valid_body, warning_regions
@@ -71,6 +73,44 @@ Use "no_figures" with an empty list only if there are no substantive visuals."""
 
 
 @dataclass(frozen=True)
+class FigureDispute:
+    origin: str
+    panel: int | None
+    text: str = field(repr=False)
+    label: str = field(default="", repr=False)
+    scoped: bool = False
+
+    def prompt(self, number: int) -> dict:
+        return {"claim": number, "source": self.origin, "panel": self.panel,
+                "label": self.label[:100], "passage": self.text[:240]}
+
+
+def figure_statements(text: str) -> list[str]:
+    """Keep table rows and short connector sequences intact, split separate claims."""
+    result = []
+    for line in text.splitlines():
+        if line.lstrip().startswith("#"):
+            continue
+        parts = [line] if "|" in line else re.split(r"(?<=[.!?;])\s+(?=[A-Z0-9])", line)
+        result.extend(part.strip() for part in parts if re.search(r"\w", part))
+    return result
+
+
+def figure_section(markdown: str, label: str) -> tuple[int, int] | None:
+    """Find one labelled panel, stopping before the next heading of the same rank."""
+    if not label:
+        return None
+    headings = list(re.finditer(r"^(#{1,6})[ \t]+(.+)$", markdown, re.M))
+    matches = [h for h in headings if h[2].strip("* ").casefold() == label.strip("* ").casefold()]
+    if len(matches) != 1:
+        return None
+    first = matches[0]
+    end = next((h.start() for h in headings if h.start() > first.start() and len(h[1]) <= len(first[1])),
+               len(markdown))
+    return first.start(), end
+
+
+@dataclass(frozen=True)
 class FigureReading:
     passages: tuple[str, ...]
     warnings: tuple[str, ...]
@@ -89,42 +129,71 @@ class FigureReading:
         warnings = tuple(region.warning for region in warning_regions(data.get("warnings")))
         return cls(tuple(passages), warnings, status)
 
-    def needs_reconciliation(self, draft: Reading) -> bool:
+    def disputes(self, draft: Reading) -> tuple[FigureDispute, ...]:
         # Only accept agreement we can establish mechanically. Matching
         # individual words or numbers would miss reversed arrows or swapped
         # columns. Different descriptions may be equivalent, so let the
         # reader resolve those against the image instead of rejecting them.
-        if self.status != "complete" or self.warnings or len(self.passages) != len(draft.figures):
-            return True
         page = figure_comparison_text(draft.markdown)
+        same_count = len(self.passages) == len(draft.figures)
+        disputes = []
         cursor = 0
         matched = []
-        for passage in self.passages:
-            if "[unclear]" in passage.casefold():
-                return True
+        for index, passage in enumerate(self.passages, 1):
             # A few matching rows or a sub-list can omit the very label
             # that assigns them to a group. Require complete, unambiguous
             # blocks in reading order, including their nesting.
             blocks = figure_comparison_text(passage)
-            if not blocks.strip():
-                return True
             start = page.find(blocks)
-            if start < cursor or page.find(blocks, start + 1) != -1:
-                return True
-            cursor = start + len(blocks) - 2  # Adjacent blocks share the blank line.
-            matched.append((start, cursor))
+            label = next((line.strip("# ") for line in passage.splitlines() if line.startswith("#")), "")
+            if not label and same_count:
+                label = draft.figures[index - 1].description
+            section = figure_section(page, label)
+            if (blocks.strip() and "[unclear]" not in passage.casefold()
+                    and (not section or section[0] <= start + 2 < section[1])
+                    and start >= cursor and page.find(blocks, start + 1) == -1):
+                cursor = start + len(blocks) - 2  # Adjacent blocks share the blank line.
+                matched.append((start, cursor))
+                if same_count and self.status == "complete":
+                    continue
+            # Keep the original differences even if a correction later copies
+            # an independent passage verbatim. Common rows need no extra proof.
+            # A row elsewhere in the document cannot confirm which panel
+            # it belongs to. Discount common rows only within a known scope.
+            section = figure_section(page, label)
+            scope = page if same_count and len(self.passages) == 1 else ""
+            if section:
+                scope = page[section[0]:section[1]]
+            existing = Counter(figure_statements(scope))
+            differences = []
+            for part in figure_statements(blocks):
+                if existing[part]:
+                    existing[part] -= 1
+                else:
+                    differences.append(part)
+            for text in differences or [passage]:
+                disputes.append(FigureDispute("independent", index, text, label, section is not None))
+
+        if not same_count:
+            # A missing panel shifts later indices. Never pair the two
+            # inventories by position in this case.
+            for index, region in enumerate(draft.figures, 1):
+                disputes.append(FigureDispute("draft", index, region.label))
+        for warning in self.warnings:
+            disputes.append(FigureDispute("warning", None, warning))
 
         # A matching table can be followed by a separate paragraph that
         # contradicts it. Every draft observation must also be covered by
         # one of the matched passages. Repeated wording is ambiguous here.
-        for observation in visual_observations(draft.markdown):
+        for index, observation in enumerate(visual_observations(draft.markdown), 1):
             text = figure_comparison_text(observation.text).strip("\n")
             pos = page.find(text)
-            if not text or pos < 0 or page.find(text, pos + 1) != -1:
-                return True
-            if not any(start <= pos and pos + len(text) <= end for start, end in matched):
-                return True
-        return False
+            if (text and pos >= 0 and page.find(text, pos + 1) == -1
+                    and any(start <= pos and pos + len(text) <= end for start, end in matched)):
+                continue
+            for part in figure_statements(text) or [text]:
+                disputes.append(FigureDispute("draft_observation", index, part))
+        return tuple(disputes)
 
     def context(self) -> dict:
         return {"status": self.status, "figures": self.passages, "warnings": self.warnings}

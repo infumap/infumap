@@ -12,7 +12,7 @@ from dataclasses import dataclass, field
 from functools import cached_property
 from typing import Literal
 
-from page_figures import FIGURE_GUIDANCE, FigureReading
+from page_figures import FIGURE_GUIDANCE, FigureDispute, FigureReading, figure_section, figure_statements
 from page_layout import Box, Layout, Point, Span, visual_signals
 from page_markdown import Observation, incomplete_table_headers, table_rows, visual_observations
 from page_quality import (
@@ -352,7 +352,8 @@ For "native_conflict", two parsers disagree at the indicated location. Read
 the image directly. Check signs, digits and column boundaries. Either or both
 candidates may be wrong. Never copy both alternatives.
 """ + FIGURE_GUIDANCE + """
-Return one compact JSON object. If correct, return {"status":"unchanged"}.
+Return one compact JSON object. For a correct routine draft with no disputed
+claims or required evidence, return {"status":"unchanged"}.
 Do not repeat the draft, list routine checks or answer hints without an ID.
 For local changes use up to 16 non-overlapping edits of the original draft.
 {"status":"complete","edits":[{"before":"unique draft text","after":"replacement"}]}
@@ -367,9 +368,18 @@ Add only the following evidence when applicable, even for unchanged text.
   missing part and give an exact new quote as a string, one per occurrence.
 - For each "native_conflict" give proof in "checked". Other numbered hints
   need proof only to resolve a specific uncertainty or misleading native text.
-- Use the same proof object for "figure_resolution" and checked evidence.
+- Each checked proof is a single object of the form
   {"quote":"short exact final Markdown excerpt","visual":"specific visible detail"}
-  Identify the actual marks, position or relationship in a few words.
+- "figure_resolution" is an array of up to 16 such objects. Give a separate
+  entry for each new or revised observation statement and each numbered
+  figure claim. The same entry may support a new observation and its claim.
+  Quote the actual relationship in the final Markdown, including the labels
+  it connects. For a new observation quote its own text. When a quote repeats
+  or the panel is ambiguous, add "context": a short exact passage containing
+  the quote once and the nearby panel or row label. Include the label in
+  the quote when possible. Keep separate claims in separate excerpts.
+  In "visual" say what you saw, e.g. where an arrowhead lands or which
+  legend swatch matches a line. Never just repeat the quote or say confirmed.
 When draft text is hidden behind other content or duplicated only in the PDF
 text layer, keep only what the image shows. For each disputed removal include
 proof in a "removal" list, quoting the omitted draft text exactly and explaining
@@ -388,8 +398,13 @@ scale, units, labels, connectors and which values belong together. Agreement on
 the printed data alone does not confirm commentary. Check observations present
 in only one reading and any conflict with the underlying figure. Resolve differences
 from the image, never by merging claims or averaging values. Keep the original if
-both descriptions are equivalent. Always include "figure_resolution" proof
-settling the differences against the image, even for an unchanged draft.
+both descriptions are equivalent. Resolve EVERY item in "figure_claims"
+against the image, even for an unchanged draft. Copy its integer "claim"
+into the corresponding figure_resolution entry. These IDs are separate
+from checked issue IDs. Quote the correct final relationship in that panel,
+even when the other reading was wrong. For example, if claim 1 questions
+the direction between A and B and the draft already shows it correctly:
+{"status":"unchanged","figure_resolution":[{"claim":1,"quote":"A → B","visual":"Arrowhead at B"}]}
 If a substantive conflict cannot be settled, return "incomplete"."""
 
 
@@ -505,12 +520,67 @@ def review_issues(inspection: Inspection) -> tuple[ReviewIssue, ...]:
     return tuple(ordered[:MAX_ISSUES])
 
 
-def review_context(draft: Reading, inspection: Inspection, alternative: FigureReading | None = None) -> str:
+def review_context(
+    draft: Reading, inspection: Inspection, alternative: FigureReading | None = None,
+    disputes: tuple[FigureDispute, ...] = (),
+) -> str:
     issues = [issue.prompt(i) for i, issue in enumerate(inspection.issues, 1)]
     data = {"issues": issues, "draft": draft.markdown}
     if alternative is not None:
         data["independent_reading"] = alternative.context()
+        data["figure_claims"] = [d.prompt(i) for i, d in enumerate(disputes[:MAX_ISSUES], 1)]
     return json.dumps(data, ensure_ascii=False, separators=(",", ":"))
+
+
+def _proof(value: object, source: str) -> str:
+    """Issue checks and removals retain their separate proof requirements."""
+    if not isinstance(value, dict):
+        return ""
+    quote, visual = value.get("quote"), value.get("visual")
+    if not isinstance(quote, str) or not isinstance(visual, str):
+        return ""
+    quote = quote.strip()
+    if not quote or quote not in source or "[unclear]" in (quote + visual).casefold():
+        return ""
+    if len(_words(visual).keys() - _words(quote).keys()) < 2:
+        return ""
+    return quote
+
+
+def _labels(text: str) -> set[str]:
+    # Keep numbers and single-letter labels, including A in an A → B diagram.
+    return {word.casefold() for word in re.findall(r"\w+", text)
+            if word == "A" or word.casefold() not in {
+                "a", "an", "the", "of", "in", "on", "to", "and", "with", "at", "is", "are", "from",
+                "shows", "figure", "panel", "chart", "diagram", "visual", "observations",
+            }}
+
+
+def _figure_detail(quote: str, visual: str) -> str:
+    if "[unclear]" in quote.casefold() or re.search(
+        r"\b(?:unclear|uncertain|unresolved|illegible|unsure|not sure|ambiguous|"
+        r"(?:cannot|can't|could not|unable to) (?:tell|verify|confirm|determine|resolve|read))\b",
+        visual, re.I,
+    ):
+        return "unclear"
+    # Short descriptions such as "arrowhead at B" can be decisive. Reject
+    # acknowledgements and echoes without requiring novel vocabulary.
+    detail = _labels(visual) - {
+        "yes", "ok", "correct", "confirmed", "verified", "visible", "matches", "image", "as", "shown",
+        "i", "agree", "clear", "clearly", "it", "appears", "this", "draft",
+    }
+    if not detail or detail == _labels(quote) or _phrase(visual) == _phrase(quote):
+        return "insufficient_explanation"
+    # Allow a short description of a mark even when its colour or shape
+    # is the only link to the quoted relationship.
+    if not re.search(
+        r"[←-⇿▲▼]|\b(?:arrow(?:head)?s?|tips?|lines?|bars?|dots?|markers?|symbols?|swatches?|"
+        r"shad(?:ed|ing)|rows?|columns?|above|below|left|right|top|bottom|beside|under|over|"
+        r"connects?|points?|leads?|joins?|spans?|aligned|dashed|solid|dotted|squares?|circles?)\b",
+        visual, re.I,
+    ) and (not detail.intersection(_labels(quote)) or detail <= _labels(quote)):
+        return "unrelated_explanation"
+    return "valid"
 
 
 @dataclass(frozen=True)
@@ -518,6 +588,9 @@ class VisualProof:
     status: str
     quote: str = field(default="", repr=False)
     visual: str = field(default="", repr=False)
+    claim: int | None = None
+    start: int = -1
+    context: str = field(default="", repr=False)
 
     @classmethod
     def check(cls, value: object, source: str) -> VisualProof:
@@ -531,19 +604,18 @@ class VisualProof:
             return cls("missing_quote", quote, visual)
         if quote not in source:
             return cls("unmatched_quote", quote, visual)
-        if "[unclear]" in (quote + visual).casefold():
-            return cls("unclear", quote, visual)
-        # A repeated quote, bare ID or acknowledgement cannot explain a
-        # decision. The model still has to judge the actual image evidence.
-        if len(_words(visual).keys() - _words(quote).keys()) < 2:
-            return cls("insufficient_explanation", quote, visual)
-        return cls("valid", quote, visual)
-
-
-def _proof(value: object, source: str) -> str:
-    """Each checked issue or removal still takes a single proof object."""
-    proof = VisualProof.check(value, source)
-    return proof.quote if proof.status == "valid" else ""
+        claim = value.get("claim")
+        if claim is not None and (type(claim) is not int or claim < 1):
+            return cls("invalid_claim", quote, visual)
+        context = value.get("context", quote)
+        if not isinstance(context, str) or quote not in context or context not in source:
+            return cls("unmatched_context", quote, visual, claim)
+        base, offset = source.find(context), context.find(quote)
+        if source.find(context, base + 1) >= 0 or context.find(quote, offset + 1) >= 0:
+            return cls("ambiguous_quote", quote, visual, claim)
+        if not _labels(quote) or len(_labels(context)) < 2 or len(context) > len(quote) + 512:
+            return cls("unidentified_claim", quote, visual, claim)
+        return cls(_figure_detail(quote, visual), quote, visual, claim, base + offset, context)
 
 
 @dataclass
@@ -552,6 +624,7 @@ class FigureEvidence:
     status: str = "not_checked"
     supplied: int | None = None
     entries: tuple[VisualProof, ...] = ()
+    unresolved: tuple[int, ...] = ()
 
     def check(self, value: object, source: str) -> None:
         items = value if isinstance(value, list) else [value]
@@ -569,29 +642,84 @@ class FigureEvidence:
         else:
             self.status = "valid"
 
-    def covers_observations(self, added: list[Observation]) -> bool:
+    def covers_observations(self, added: list[Observation], source: str, draft: str) -> bool:
         if self.status != "valid":
             return False
-        # An excerpt elsewhere on the page cannot justify newly added
-        # commentary. Each new paragraph needs its own supporting excerpt.
-        covered = set()
-        for entry in self.entries:
-            matches = [obs.start for obs in added if entry.quote in obs.text or obs.text in entry.quote]
-            if len(matches) == 1:
-                covered.add(matches[0])
-        if len(covered) != len(added):
-            self.status = "uncovered_observation"
-            return False
+        # Use actual offsets so a repeated sentence in another panel
+        # cannot serve as proof for a newly introduced observation.
+        previous = {obs.start: obs.text for obs in visual_observations(draft)}
+        for obs in added:
+            cursor = source.index(obs.text, obs.start, obs.end)
+            statements = figure_statements(obs.text) or [obs.text]
+            # Carry a sentence forward only within an identifiable original
+            # paragraph. Edits elsewhere can shift offsets between panels.
+            kept = Counter()
+            if obs.start in previous and draft[:obs.start] == source[:obs.start]:
+                kept.update(figure_statements(previous[obs.start]))
+            for statement in statements:
+                start = source.index(statement, cursor, obs.end)
+                cursor = start + len(statement)
+                if kept[statement]:
+                    kept[statement] -= 1
+                    continue
+                if not any(start <= e.start < cursor for e in self.entries):
+                    self.status = "uncovered_observation"
+                    return False
         return True
 
-    def covers_figures(self, draft: Reading, alternative: FigureReading) -> bool:
+    def covers_figures(self, disputes: tuple[FigureDispute, ...], source: str) -> bool:
         if self.status != "valid":
             return False
-        # The two inventories can differ. At minimum require distinct
-        # excerpts for the larger inventory, even for an unchanged draft.
-        required = max(1, len(draft.figures), len(alternative.passages))
-        if len({entry.quote for entry in self.entries}) < required:
-            self.status = "insufficient_distinct_quotes"
+        if len(disputes) > MAX_ISSUES:
+            self.status = "too_many_claims"
+            return False
+        # A claim ID selects the question. Only the quoted location in
+        # the candidate can connect that question to the proposed answer.
+        available = _labels(source)
+        claims = [_labels(d.text) & available for d in disputes]
+        panels = [_labels(d.label) & available for d in disputes]
+        covered = set()
+        used = set()
+        for entry in self.entries:
+            if entry.claim is None:
+                # An extra entry may be needed just for new commentary.
+                continue
+            if entry.claim > len(disputes):
+                self.status = "unknown_claim"
+                return False
+            index = entry.claim - 1
+            target = disputes[index]
+            end = entry.start + len(entry.quote)
+            if any(origin == target.origin and entry.start < stop and begin < end
+                   for origin, begin, stop in used):
+                self.status = "reused_quote"
+                return False
+            used.add((target.origin, entry.start, end))
+            local = _labels(entry.context)
+            quoted = _labels(entry.quote)
+            section = figure_section(source, target.label)
+            if section:
+                if entry.start < section[0] or end > section[1]:
+                    continue
+                local.update(panels[index])
+            elif target.scoped:
+                continue
+            terms = claims[index]
+            if not terms & quoted or len(terms & local) < min(2, len(terms)):
+                continue
+            other_panels = any(d.panel != target.panel and d.origin == target.origin for d in disputes)
+            if other_panels and panels[index] and not panels[index] & local:
+                continue
+            # When two rows share labels, demand a distinguishing label
+            # or value in the excerpt or its immediately enclosing context.
+            own = terms | panels[index]
+            if any((specific := own - claims[j] - panels[j]) and not specific & local
+                   for j, other in enumerate(disputes) if j != index and other.origin == target.origin):
+                continue
+            covered.add(entry.claim)
+        self.unresolved = tuple(i for i in range(1, len(disputes) + 1) if i not in covered)
+        if self.unresolved:
+            self.status = "uncovered_claim"
             return False
         return True
 
@@ -676,7 +804,7 @@ def repair(
                 previous[obs.text] -= 1
             else:
                 added.append(obs)
-        if added and not resolution.covers_observations(added):
+        if added and not resolution.covers_observations(added, body, draft.markdown):
             # Keep the original if the only change is unsupported commentary.
             # Never guess how to undo a mixed correction.
             if without_observations(body, added) != draft.markdown or any(
@@ -887,7 +1015,7 @@ def _native_warnings(issues: list[Concern]) -> list[str]:
 
 def final_warnings(
     reading: Reading, original: Inspection, final: Inspection, *, draft: Reading | None,
-    correction: Correction | None, alternative: FigureReading | None, native_explanation: str,
+    correction: Correction | None, disputes: tuple[FigureDispute, ...], native_explanation: str,
 ) -> list[str]:
     """Decide from the actual result. Never schedule another reading here."""
     if reading.incomplete or not valid_body(reading.markdown, empty=reading.decorative):
@@ -896,10 +1024,8 @@ def final_warnings(
         raise IncompletePage("The final reading still reports missing material.")
     if reading.decorative and (reading.figures or reading.warnings or reading.areas):
         raise IncompletePage("Decorative status conflicts with reported content.")
-    # Copying the independent passage into a correction can make the final
-    # versions identical. The original disagreement still needs evidence.
-    if alternative and alternative.needs_reconciliation(draft or reading):
-        if not correction or not correction.figure_resolution.covers_figures(draft or reading, alternative):
+    if disputes:
+        if not correction or not correction.figure_resolution.covers_figures(disputes, reading.markdown):
             raise IncompletePage("Conflicting figure readings were not resolved against the image.", "unresolved_figures")
 
     checked = Counter(correction.checked) if correction else Counter()

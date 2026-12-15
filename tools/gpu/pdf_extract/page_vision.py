@@ -24,7 +24,7 @@ from page_layout import Box, Layout
 from page_metrics import record_failed_inspection, record_inspection
 from page_quality import IncompletePage, Reading, parse_reply
 from page_review import (
-    RECONCILE_PROMPT, REPAIR_PROMPT, FigureEvidence, Inspection, choose_review, final_warnings, inspect_page,
+    MAX_ISSUES, RECONCILE_PROMPT, REPAIR_PROMPT, FigureEvidence, Inspection, choose_review, final_warnings, inspect_page,
     repair, review_context,
 )
 
@@ -273,6 +273,7 @@ def read_visual_page(
     checks = {"uniform_blank": False, "action": "accept", "independent_reading": False,
               "reviewed": False, "regions": [], "reasons": []}
     draft = correction = alternative = None
+    disputes = ()
     native_explanation = ""
     try:
         data, resolution = request_reading(
@@ -336,18 +337,27 @@ evidence in "native_explanation". Keep JSON compact.""",
                 )
                 alternative = FigureReading.parse(data)
                 checks.update(independent_reading=True, figure_count=len(alternative.passages))
-                correct = alternative.needs_reconciliation(reading)
+                # Keep the original targets fixed. A later rewrite cannot
+                # make a disagreement disappear by copying the second reading.
+                disputes = alternative.disputes(reading)
+                correct = bool(disputes)
                 if correct:
                     calls[-1]["outcome"] = "disagreement"
                     checks["action"] = "reconcile"
             if correct:
+                debug.disputes = disputes
+                debug.figure_evidence = FigureEvidence()
+                if len(disputes) > MAX_ISSUES:
+                    # Do not ask for a reconciliation that cannot fit in
+                    # the evidence list or silently drop claims at the cap.
+                    debug.figure_evidence.status = "too_many_claims"
+                    raise IncompletePage("Too many figure disagreements to verify.", "unresolved_figures")
                 data, _ = request_reading(
                     client, model, number, review_views, deadline, calls, debug=debug,
                     reason="reconcile" if alternative else "repair",
                     prompt=RECONCILE_PROMPT if alternative else REPAIR_PROMPT,
-                    context=review_context(reading, original, alternative),
+                    context=review_context(reading, original, alternative, disputes),
                 )
-                debug.figure_evidence = FigureEvidence()
                 correction = repair(reading, original, data, figure_evidence=debug.figure_evidence)
                 checks["changed"] = correction.reading.markdown != reading.markdown
                 calls[-1]["review"] = "rewritten" if checks["changed"] else "unchanged"
@@ -362,7 +372,7 @@ evidence in "native_explanation". Keep JSON compact.""",
     debug.checked = correction.checked if correction else ()
     try:
         warnings = final_warnings(reading, original, final, draft=draft, correction=correction,
-                                  alternative=alternative, native_explanation=native_explanation)
+                                  disputes=disputes, native_explanation=native_explanation)
     except IncompletePage:
         record_inspection(calls[-1], final, action="reject", original=original if plan else None)
         raise

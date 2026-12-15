@@ -410,7 +410,7 @@ PDF_RECONSTRUCT_DEBUG_DIR="$HOME/infumap-pdf-debug" ./tools/gpu/run.sh qwen35b
 With just this setting, **Retry missing pages** writes a report for each
 failed reading and each page with warnings. Previously saved pages are
 reused. Check the startup log for `pdf_prompt=5 reviewer=whole_page`,
-`revision=visual_review_2` and the diagnostics warning.
+`revision=visual_review_3` and the diagnostics warning.
 
 To include **every new reading**, including clean and blank pages, use
 a fresh directory for each run and set both variables on the GPU host.
@@ -482,6 +482,13 @@ Each reply and Markdown version is capped at 128,000 characters. Check
   resolution. `missing` means no evidence was supplied and `not_checked`
   means the repair failed before evidence validation. A valid entry alone
   cannot establish that the model read the image correctly.
+- For an independent figure review, `claims` lists the original questions
+  sent to the reviewer. Each `claim` number identifies a disputed passage.
+  Compare the exact quote at the recorded character `offset` in the reviewed
+  Markdown with its `context` and the rendered figure. A repeated quote
+  needs unique surrounding text. `uncovered_claim` lists the missing or
+  mismatched IDs under `unresolved`. If more than 16 claims need evidence,
+  `too_many_claims` leaves the page unresolved before a third call.
 - Compare `markdown.draft` and `markdown.accepted` with the rendered PDF.
   `candidate` is included when the reviewed text differs from the accepted
   version, including a rejected candidate or later hyperlink restoration.
