@@ -218,7 +218,10 @@ The PDF service uses the same vision model as chat. The gateway takes the
 extraction lock for one page at a time. Chat can wait for a model call even
 while the gateway is accepting chat requests.
 
-- **Progress.** Reopen **ⓘ** to see the current physical page and warnings.
+- **Progress.** Reopen **ⓘ** to see the current physical page, saved count,
+  warnings and **Unresolved pages**. The owner can choose a saved page under
+  **Unpublished preview** during a run or after failure. Infumap reads the
+  saved Markdown from disk without making another model call.
   Closing the popup leaves the job running. For direct clients, poll
   [the gateway job](../README.md#background-pdf-reconstruction) and compare
   `completed_pages` with `page_count`. A job can return to `queued` between
@@ -237,7 +240,8 @@ while the gateway is accepting chat requests.
   the gateway loses a job, Infumap can upload the PDF again and continue
   from its saved pages. A changed document, page count, model identity or
   prompt version invalidates the resume token. After a failure, fix the
-  reported problem and choose **Retry**. Infumap rechecks all saved pages
+  reported problem and choose **Retry missing pages** if pages are missing,
+  or **Retry** for other failures. Infumap rechecks all saved pages
   and requests only missing or invalid ones when the token still matches.
   Publication waits until every page validates. Infumap retains failed checkpoints
   for seven days. A completed publication survives service restarts and

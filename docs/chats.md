@@ -324,11 +324,15 @@ omission or repeat an unusable reading. The original PDF stays intact.
 1. Select a PDF or a link to it and open **ⓘ** in the toolbar. Open any available text to inspect it.
    The PDF owner can choose **Run high-quality extraction** even if standard extraction failed.
    If the button is disabled, the popup explains why.
-2. Close the popup and keep working. Reopen **ⓘ** to see the model, page progress and warnings.
-   If one page fails, extraction can continue with later pages. **Retry** requests the missing
-   pages when the source and model configuration still match. **Cancel** discards this attempt's pages.
-   The last successful text stays in use until the whole PDF succeeds.
-3. When **High-quality text** says **In use**, paste the PDF's item ID or link into chat on its own.
+2. Close the popup and keep working. Reopen **ⓘ** to see the current page, saved count and warnings.
+   As the owner, choose a saved page under **Unpublished preview** to read its Markdown during
+   extraction or after a failure. Count the cover as page 1. For wide tables, choose **Open Markdown
+   in new tab**. The version marked **In use** stays active until the entire PDF succeeds.
+3. Expand **Unresolved pages** to see what went wrong. If page 2 fails, later pages can still finish
+   and appear in the selector. After the run stops, choose **Retry missing pages**. Infumap rechecks
+   the saved pages and reuses valid ones if the PDF and model configuration still match.
+   **Cancel** discards all pages from the unfinished run, including any saved before a retry.
+4. When **High-quality text** says **In use**, paste the PDF's item ID or link into chat on its own.
    Infumap attaches the saved Markdown, so even a text-only chat model can use it. If you attached the
    PDF before extraction finished, remove it from the draft and attach it again. Sent messages keep
    their original copies.

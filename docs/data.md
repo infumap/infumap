@@ -26,6 +26,12 @@ Infumap regenerates missing search artifacts automatically. High-quality PDF ext
 
 Once high-quality extraction succeeds, Infumap uses the published Markdown. The standard copy remains available for inspection. With permission to read the item, open `/files/<item_id>/text` for the active version, or append `?version=standard` or `?version=high-quality` to request a specific copy.
 
+During extraction or after a failure, the owner can inspect saved pages in **ⓘ → Unpublished preview**.
+Infumap lists their physical page numbers in `job.savedPages` at `/files/<item_id>/pdf-extraction`.
+Use `/files/<item_id>/pdf-extraction/<request_id>/<page_number>` with the current `job.requestId` to
+read one validated page as JSON. Page numbers start at 1. Previews stay separate from chat attachments,
+work item inputs, fragments and search.
+
 New chat attachments and work item inputs can use the published text immediately. Previously sent messages keep their original attachments. If the active Markdown exceeds the 1 MB attachment limit, use search or read individual fragments.
 
 While the PDF's ⓘ popup says **Updating search**, Infumap hides the previous content matches. The title stays searchable. Content matches return after the new fragments are indexed, normally within the next ten-minute batch window. Infumap can rebuild high-quality fragments from the saved Markdown with GPU tools offline.

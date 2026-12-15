@@ -7,8 +7,11 @@ import { LinkFns, asLinkItem, isLink } from "../../items/link-item";
 import { CommandFailedError, serverOrRemote } from "../../server";
 import { itemState } from "../../store/ItemState";
 import { StoreContextModel } from "../../store/StoreProvider";
-import { PdfTextVersion, fetchPdfExtractionInfo, openRemoteItemFragmentsInNewTab, openRemoteItemTextInNewTab } from "../../util/remoteFile";
-import { DIALOG_LINK_CLASS, DIALOG_NOTE_CLASS, dialogButtonClass } from "../library/dialogStyle";
+import {
+  PdfTextVersion, fetchPdfExtractionInfo, fetchPdfPagePreview, openPdfPagePreview,
+  openRemoteItemFragmentsInNewTab, openRemoteItemTextInNewTab,
+} from "../../util/remoteFile";
+import { DIALOG_INPUT_CLASS, DIALOG_LINK_CLASS, DIALOG_NOTE_CLASS, dialogButtonClass } from "../library/dialogStyle";
 import { toolbarDialogContentRef } from "./toolbarDialog";
 
 interface PageWarning {
@@ -22,6 +25,8 @@ interface RequestInfo {
   model: string | null;
   pageCount: number;
   completedPages: number;
+  savedPages: number[];
+  pageErrors: Record<string, { errorCode: string, error: string }>;
   currentPage: number | null;
   warnings: PageWarning[];
   lastError: string | null;
@@ -78,12 +83,21 @@ function needsIndividualRetry(job?: RequestInfo | null): boolean {
   return job?.errorCode === "pdf_prompt_changed";
 }
 
+function savedCount(job: RequestInfo): string {
+  return `${job.completedPages} of ${job.pageCount} pages saved`;
+}
+
 function progress(job: RequestInfo): string {
-  if (job.status === "queued") { return "Queued"; }
-  if (job.status === "staged" || job.pageCount > 0 && job.completedPages === job.pageCount) { return "Checking pages"; }
+  if (job.status === "queued") { return job.pageCount ? `Queued · ${savedCount(job)}` : "Queued"; }
   if (!job.pageCount) { return "Preparing PDF"; }
-  if (!job.currentPage) { return `${job.completedPages} of ${job.pageCount} pages saved`; }
-  return `Processing page ${job.currentPage} of ${job.pageCount}`;
+  if (job.status === "staged" || job.completedPages === job.pageCount) { return `Checking pages · ${savedCount(job)}`; }
+  if (!job.currentPage) { return savedCount(job); }
+  return `Processing page ${job.currentPage} of ${job.pageCount} · ${job.completedPages} saved`;
+}
+
+function retryLabel(job: RequestInfo): string {
+  return job.status === "failed" && !needsIndividualRetry(job) && job.completedPages < job.pageCount
+    ? "Retry missing pages" : "Retry";
 }
 
 function failure(job: RequestInfo): string {
@@ -110,7 +124,9 @@ function createRow(item: FileItem) {
       if (signal.aborted || request !== revision) { return; }
       if (typeof result?.standardAvailable !== "boolean" ||
         (result.published && (typeof result.published.model !== "string" || !Array.isArray(result.published.warnings))) ||
-        (result.job && (!result.job.requestId || !Array.isArray(result.job.warnings)))) {
+        (result.job && (!result.job.requestId || !Array.isArray(result.job.warnings) ||
+          !Number.isInteger(result.job.pageCount) || result.job.pageCount < 0 || result.job.pageCount > 2000 ||
+          (result.job.savedPages != null && !Array.isArray(result.job.savedPages))))) {
         throw new Error("Invalid PDF information.");
       }
       setInfo(result);
@@ -175,12 +191,85 @@ const Warnings: Component<{ warnings: PageWarning[] }> = props => (
   <Show when={props.warnings.length}>
     <details class="text-[11px] leading-4 text-amber-800">
       <summary class="cursor-pointer">Page warnings ({props.warnings.length})</summary>
-      <For each={props.warnings}>{warning =>
-        <div class="mt-1"><strong>Page {warning.pageNumber}</strong> · {warning.message}</div>
-      }</For>
+      <div class="max-h-32 overflow-y-auto select-text">
+        <For each={props.warnings}>{warning =>
+          <div class="mt-1"><strong>Page {warning.pageNumber}</strong> · {warning.message}</div>
+        }</For>
+      </div>
     </details>
   </Show>
 );
+
+const UnresolvedPages: Component<{ job: RequestInfo }> = props => {
+  const missing = createMemo(() => {
+    const job = props.job;
+    // During processing, pages without results may simply be waiting their turn.
+    if (job.status !== "failed" || job.savedPages?.length !== job.completedPages) {
+      return Object.keys(job.pageErrors ?? {}).map(Number);
+    }
+    const saved = new Set(job.savedPages);
+    return Array.from({ length: job.pageCount }, (_, i) => i + 1).filter(page => !saved.has(page));
+  });
+  return (
+    <Show when={missing().length}>
+      <details class="text-amber-800">
+        <summary class="cursor-pointer">Unresolved pages ({missing().length})</summary>
+        <div class="max-h-32 overflow-y-auto select-text">
+          <For each={missing()}>{page =>
+            <div class="mt-1"><strong>Page {page}</strong> · {props.job.pageErrors?.[page]?.error || "No saved result."}</div>
+          }</For>
+        </div>
+      </details>
+    </Show>
+  );
+};
+
+const PagePreview: Component<{ item: FileItem, requestId: string, pages: number[] }> = props => {
+  const [selected, setSelected] = createSignal(0);
+  const [markdown, setMarkdown] = createSignal<string>();
+  const [failed, setFailed] = createSignal(false);
+  const [reload, setReload] = createSignal(0);
+  // Status polling replaces the array. Fetch only when the selected page changes.
+  const page = createMemo(() => props.pages.includes(selected()) ? selected() : 0);
+  createEffect(on([page, reload], ([number]) => {
+    setMarkdown(undefined);
+    setFailed(false);
+    if (!number) { return; }
+    const controller = new AbortController();
+    onCleanup(() => controller.abort());
+    const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(15000)]);
+    void fetchPdfPagePreview(props.item.origin, props.item.id, props.requestId, number, signal)
+      .then(text => { if (!controller.signal.aborted) { setMarkdown(text); } })
+      .catch(() => { if (!controller.signal.aborted) { setFailed(true); } });
+  }));
+
+  return <>
+    <label class="flex items-center justify-between gap-2">
+      <span>Unpublished preview</span>
+      <select class={`${DIALOG_INPUT_CLASS} min-w-0`} value={page()} onKeyDown={e => e.stopPropagation()}
+        onChange={e => setSelected(Number(e.currentTarget.value))}>
+        <option value="0">Choose a page…</option>
+        <For each={props.pages}>{number => <option value={number}>Page {number}</option>}</For>
+      </select>
+    </label>
+    <Show when={page()}>
+      <Show when={!failed()} fallback={
+        <div role="alert" class="text-red-700">Preview unavailable.{" "}
+          <button type="button" class={DIALOG_LINK_CLASS} onClick={() => setReload(n => n + 1)}>Reload preview</button>
+        </div>
+      }>
+        <Show when={markdown() !== undefined} fallback={<span role="status">Loading preview…</span>}>
+          <Show when={markdown()?.trim()} fallback={<span class={DIALOG_NOTE_CLASS}>Blank or decorative page.</span>}>
+            <pre class="max-h-48 overflow-auto select-text whitespace-pre-wrap rounded-control bg-neutral-100 p-2 font-mono text-[11px] leading-4">{markdown()}</pre>
+            <button type="button" class={`self-start ${DIALOG_LINK_CLASS}`} onClick={() => openPdfPagePreview(page(), markdown()!)}>
+              Open Markdown in new tab
+            </button>
+          </Show>
+        </Show>
+      </Show>
+    </Show>
+  </>;
+};
 
 const PdfDetails: Component<{ row: Row, signal: AbortSignal }> = props => {
   const row = props.row;
@@ -246,19 +335,28 @@ const PdfDetails: Component<{ row: Row, signal: AbortSignal }> = props => {
             <Show when={info().updatingSearch}><span class={DIALOG_NOTE_CLASS}>Updating search</span></Show>
           </div>
           <Show when={openError()}><div class="text-red-700" role="alert">{openError()}</div></Show>
-          <Show when={running()}>
-            <div role="status" class="font-medium">{progress(job()!)}</div>
-            <Show when={job()!.pageCount > 0}>
-              <progress class="h-1.5 w-full" value={job()!.completedPages} max={job()!.pageCount} />
+          <Show when={job()?.status !== "published" && job()}>{attempt => <>
+            <Show when={running()}>
+              <div role="status" class="font-medium">{progress(attempt())}</div>
             </Show>
-          </Show>
-          <Show when={retryable(job())}>
-            <div class="text-amber-800">{failure(job()!)}</div>
-            <Show when={job()?.model && job()?.model !== model()}>
-              <div class={DIALOG_NOTE_CLASS}>Last attempt · {job()?.model}</div>
+            <Show when={running() && attempt().pageCount > 0}>
+              <progress aria-label="Pages saved" class="h-1.5 w-full" value={attempt().completedPages} max={attempt().pageCount} />
             </Show>
-          </Show>
-          <Show when={job() && job()!.status !== "published"}><Warnings warnings={job()!.warnings} /></Show>
+            <Show when={retryable(attempt())}>
+              <Show when={attempt().pageCount > 0 && attempt().errorCode !== "pdf_pages_incomplete"}>
+                <div class={DIALOG_NOTE_CLASS}>{savedCount(attempt())}</div>
+              </Show>
+              <div class="text-amber-800">{failure(attempt())}</div>
+              <Show when={attempt().model && attempt().model !== model()}>
+                <div class={DIALOG_NOTE_CLASS}>Last attempt · {attempt().model}</div>
+              </Show>
+            </Show>
+            <UnresolvedPages job={attempt()} />
+            <Warnings warnings={attempt().warnings} />
+            <Show when={!row.readError() && !row.busy() && !!attempt().savedPages?.length && attempt().requestId} keyed>
+              {requestId => <PagePreview item={row.item} requestId={requestId} pages={attempt().savedPages} />}
+            </Show>
+          </>}</Show>
           <Show when={model() && (running() || model() !== info().published?.model)}>
             <div class={DIALOG_NOTE_CLASS}>{running() ? "Running with " : "Model · "}{model()}</div>
           </Show>
@@ -266,7 +364,7 @@ const PdfDetails: Component<{ row: Row, signal: AbortSignal }> = props => {
           <button type="button" class={`self-start mt-1 ${dialogButtonClass()}`}
             disabled={row.busy() || !!row.readError() || (!running() && !!(info().publicationError || info().unavailable))}
             onClick={() => void row.run(props.signal, false)}>
-            {row.busy() ? "Sending…" : running() ? "Cancel" : retryable(job()) ? "Retry" :
+            {row.busy() ? "Sending…" : running() ? "Cancel" : retryable(job()) ? retryLabel(job()!) :
               info().published ? "Run again" : "Run high-quality extraction"}
           </button>
         </>;

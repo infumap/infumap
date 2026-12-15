@@ -104,6 +104,12 @@ reports `page_errors` by physical page number and `current_page` separately.
 `resumed_pages`. A pass with gaps ends with `pdf_pages_incomplete`. Its
 successful pages remain available individually until deletion or expiry.
 
+In Infumap, the owner can open **ⓘ → Unpublished preview** to inspect any
+saved page, including pages after a gap. The browser reads validated pages
+from Infumap using the owner's session. The gateway can release the job
+without losing these previews. Expand **Unresolved pages** to see errors
+and choose **Retry missing pages** after the pass ends to reuse valid pages.
+
 To resume, upload the same PDF with a fresh idempotency key, the previous
 `resume_token` query parameter and an `X-PDF-Saved-Pages` header listing
 validated one-based numbers or inclusive ranges. For example, `1,3-52`

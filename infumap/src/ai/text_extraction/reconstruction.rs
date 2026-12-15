@@ -351,6 +351,36 @@ async fn remove_dir(path: PathBuf) -> InfuResult<()> {
   }
 }
 
+/// Only the owner can read unpublished pages. Keep the request and checkpoint
+/// together under the writer lock so a retry cannot substitute another page.
+pub(crate) async fn preview_page(owner: &str, id: &str, request_id: &str, number: usize) -> Option<Value> {
+  let runner = RUNNER.get()?;
+  let _guard = runner.writes.lock().await;
+  let source = runner.source(owner, id).await.ok()?;
+  let job = runner.load(&source).await.ok()??;
+  if job.source != source
+    || job.request_id != request_id
+    || !(job.active() || job.status == State::Failed)
+    || !(1..=job.page_count).contains(&number)
+    || !job.saved_pages.contains(&number)
+    || !job.page_hashes.contains_key(&number)
+    || job.page_errors.contains_key(&number)
+  {
+    return None;
+  }
+  // The item identifies an immutable PDF. Check the page against the
+  // upload digest without fetching the entire PDF for each selection.
+  let bytes = runner.read_checkpoint(&job, number).await.ok()?;
+  let page = validate_page(&bytes, &job, number).ok()?;
+  // Item deletion and moves to trash can race the disk read outside writes.
+  if runner.source(owner, id).await.ok()? != source {
+    return None;
+  }
+  // The zero-based separator is for assembling documents, not page content.
+  let (_, markdown) = page.markdown.split_once("\n\n")?;
+  Some(json!({ "requestId": request_id, "pageNumber": number, "markdown": markdown }))
+}
+
 /// The file route has already checked read permission. Readers can inspect
 /// both extracts, but only the owner may see request details or run jobs.
 pub(crate) async fn extraction_info(

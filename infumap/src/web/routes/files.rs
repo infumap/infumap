@@ -42,7 +42,7 @@ use crate::ai::fragment::sources::{is_local_text_copy_item, read_or_create_local
 use crate::ai::image_tagging::is_supported_image_tagging_mime_type;
 use crate::ai::search_processing::SearchContentKind;
 use crate::ai::search_processing_activity::{Phase, item_activity, user_summary};
-use crate::ai::text_extraction::{PdfVersion, read_pdf_text};
+use crate::ai::text_extraction::{PdfVersion, read_pdf_text, reconstruction};
 use crate::config::{
   CONFIG_BROWSER_CACHE_MAX_AGE_SECONDS, CONFIG_MAX_SCALE_IMAGE_DOWN_PERCENT, CONFIG_MAX_SCALE_IMAGE_UP_PERCENT,
 };
@@ -280,7 +280,7 @@ pub async fn serve_files_route(
     // which changes as it runs and is served uncached. Its id never names a stored object (keeping it makes a new
     // item), so no cached object response can be confused with it.
     super::command::serve_live_chat_json_file(db, &session_user_id_maybe, &name.to_owned()).await
-  } else if let Some(uid) = name.strip_suffix("/pdf-extraction") {
+  } else if let Some((uid, suffix)) = name.split_once("/pdf-extraction") {
     if !is_uid(uid) {
       return not_found_response();
     }
@@ -300,15 +300,25 @@ pub async fn serve_files_route(
         item.file_size_bytes,
       )
     };
-    let info = crate::ai::text_extraction::reconstruction::extraction_info(
-      &data_dir,
-      &owner,
-      uid,
-      session_user_id_maybe.as_ref() == Some(&owner),
-      in_trash,
-      size,
-    )
-    .await;
+    let is_owner = session_user_id_maybe.as_ref() == Some(&owner);
+    let info = if suffix.is_empty() {
+      reconstruction::extraction_info(&data_dir, &owner, uid, is_owner, in_trash, size).await
+    } else {
+      if !is_owner {
+        return forbidden_response();
+      }
+      let Some((request, page)) = suffix.strip_prefix('/').and_then(|s| s.split_once('/')) else {
+        return not_found_response();
+      };
+      let Ok(number) = page.parse::<usize>() else { return not_found_response() };
+      if req.method() != "GET" || !is_uid(request) || page != number.to_string() {
+        return not_found_response();
+      }
+      let Some(preview) = reconstruction::preview_page(&owner, uid, request, number).await else {
+        return not_found_response();
+      };
+      preview
+    };
     Response::builder()
       .header(hyper::header::CONTENT_TYPE, "application/json")
       .header(hyper::header::CACHE_CONTROL, "private, no-store")
