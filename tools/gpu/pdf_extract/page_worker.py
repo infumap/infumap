@@ -10,6 +10,7 @@ import io
 import json
 import math
 import sys
+import time
 from contextlib import closing
 from typing import Any
 
@@ -139,11 +140,8 @@ def render_views(page: pdfium.PdfPage, metadata: dict[str, Any]) -> tuple[list[P
     return views, hints
 
 
-def reconstruct(data: bytes, number: int, deadline: float) -> dict[str, Any]:
-    metadata: dict[str, Any] = {
-        "page_number": number, "backend": "pdfium_vlm", "prompt_version": PROMPT_VERSION,
-        "warnings": [], "attempts": 0, "decorative": False,
-    }
+def reconstruct(data: bytes, number: int, deadline: float, metadata: dict[str, Any]) -> dict[str, Any]:
+    started = time.monotonic()
     try:
         with pdfium.PdfDocument(data) as pdf:
             metadata["page_count"] = len(pdf)
@@ -158,21 +156,35 @@ def reconstruct(data: bytes, number: int, deadline: float) -> dict[str, Any]:
             raise BackendUnavailableError(f"PDFium failed: {exc}") from exc
         rejection = classify_document_rejection(exc) or (PDF_UNREADABLE_ERROR_CODE, f"Cannot render page {number}: {exc}")
         raise DocumentRejectedError(*rejection) from exc
+    finally:
+        metadata["render_ms"] = round((time.monotonic() - started) * 1000)
 
     metadata["blank"] = not views
+    metadata["views"] = [{"label": v.label, "width": v.width, "height": v.height} for v in views]
     markdown = ""
     if views:
-        markdown, diagnostics = transcribe(number, views, hints, deadline)
+        calls = metadata["calls"]
+        try:
+            markdown, diagnostics = transcribe(number, views, hints, deadline, calls)
+        finally:
+            metadata["attempts"] = calls[-1]["attempt"] if calls else 0
         metadata.update(diagnostics)
     metadata["complete"] = True
     return {"markdown": page_section(number, markdown), "metadata": metadata}
 
 
 if __name__ == "__main__":
+    number = int(sys.argv[1])
+    # Keep measurements outside the attempt so the parent can report failures
+    # without retaining any partial Markdown or model replies.
+    metadata = {
+        "page_number": number, "backend": "pdfium_vlm", "prompt_version": PROMPT_VERSION,
+        "warnings": [], "attempts": 0, "decorative": False, "calls": [],
+    }
     try:
-        result = reconstruct(sys.stdin.buffer.read(), int(sys.argv[1]), float(sys.argv[2]))
+        result = reconstruct(sys.stdin.buffer.read(), number, float(sys.argv[2]), metadata)
     except DocumentRejectedError as exc:
-        result = {"error_code": exc.error_code, "message": exc.message}
+        result = {"error_code": exc.error_code, "message": exc.message, "metadata": metadata}
     except BackendUnavailableError as exc:
-        result = {"backend_error": str(exc)}
+        result = {"backend_error": str(exc), "metadata": metadata}
     print(json.dumps(result))

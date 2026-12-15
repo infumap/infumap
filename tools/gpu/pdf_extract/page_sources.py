@@ -22,6 +22,7 @@ from extraction_errors import (
     BackendUnavailableError, DocumentRejectedError, PDF_CONVERSION_TIMEOUT_ERROR_CODE, PDF_TOO_LARGE_ERROR_CODE,
 )
 from extractor import PdfExtractor
+from page_metrics import PageTimer
 from page_vision import PROMPT_VERSION, server_url, shared_model
 
 MAX_PAGES = 2000
@@ -138,21 +139,26 @@ class PageSources:
         finally:
             self.uploading = False
 
-    async def page(self, key: str, number: int, semaphore: asyncio.Semaphore, seconds: float) -> dict:
+    async def page(
+        self, key: str, number: int, semaphore: asyncio.Semaphore, seconds: float, *, gateway_wait_ms: int = 0,
+    ) -> dict:
         source = self.sources.get(key)
         if not source:
             raise HTTPException(404, "Reconstruction source expired.")
         if not 1 <= number <= source.count or source.task:
             raise HTTPException(409, "Invalid page or source already in use.")
         budget = min(seconds, PAGE_SECONDS)
+        timer = PageTimer(number, gateway_wait_ms=gateway_wait_ms)
+        timer.metadata["page_count"] = source.count
 
         async def convert():
             started = time.monotonic()
             async with semaphore:
+                timer.start_processing()
                 if await available_model() != source.backend:
                     raise HTTPException(409, "Vision model changed or is unavailable.")
                 result = await run_worker(source.data, number, budget)
-                markdown, metadata = PdfExtractor.page_result(result, number)
+                markdown, metadata = PdfExtractor.page_result(result, number, timer)
                 if (metadata.get("model", source.backend.model) != source.backend.model
                         or metadata["prompt_version"] != PROMPT_VERSION or metadata["page_count"] != source.count
                         or await available_model() != source.backend):
@@ -164,13 +170,15 @@ class PageSources:
 
         source.task = asyncio.create_task(convert())
         try:
-            return await asyncio.wait_for(source.task, budget)
+            with timer:
+                try:
+                    return await asyncio.wait_for(source.task, budget)
+                except asyncio.TimeoutError as exc:
+                    raise DocumentRejectedError(PDF_CONVERSION_TIMEOUT_ERROR_CODE, f"Page {number} timed out.") from exc
         except asyncio.CancelledError:
             if key not in self.sources:
                 raise HTTPException(409, "PDF reconstruction cancelled.")
             raise
-        except asyncio.TimeoutError as exc:
-            raise DocumentRejectedError(PDF_CONVERSION_TIMEOUT_ERROR_CODE, f"Page {number} timed out.") from exc
         finally:
             source.task = None
             source.last_used = time.monotonic()

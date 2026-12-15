@@ -221,6 +221,29 @@ while the gateway is accepting chat requests.
   for seven days. A completed publication survives service restarts and
   model changes.
 
+### Reading reconstruction timings
+
+Look for one `PDF page` line per processed page in the GPU tools log.
+`elapsed_ms` includes the waits for the gateway GPU lock and the PDF worker
+slot. `processing_ms` excludes both waits. `render_ms` covers opening the
+PDF, preparing native text and encoding the views. View sizes are in pixels.
+
+Each entry in `calls` gives the attempt number, purpose, outcome, wall time,
+input/output tokens and server prompt/generation milliseconds, in that order.
+A `review` lists the checks that triggered it. An optional `probe` measures
+the separate request to estimate image tokens. A question mark means the
+server did not report a value. Successful page responses include the same
+details in `metadata.calls`, including earlier failed attempts. If the worker
+is killed before it can reply, only the parent process timings are available.
+
+For comparisons across machines, run the same document and model from page
+one. Compare the final `PDF reconstruction` log lines for `elapsed_ms`,
+`usable_pages` and `ms_per_usable_page`. The gateway measures from upload
+through completion, failure or cancellation. The average includes time spent
+on failed attempts and counts only pages completed during this run. It is
+unavailable until the first new page succeeds. Resumed pages are listed
+separately.
+
 ### Memory and time limits
 
 Infumap runs one document at a time, up to 128 MiB and 2,000 pages.

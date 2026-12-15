@@ -285,6 +285,7 @@ def reject_unprocessable_pdf(file_bytes: bytes) -> None:
 def convert_file_bytes(
     file_bytes: bytes, file_name: str, deadline: float, *,
     native_only: bool = False, reconstruction: int | Literal["all"] | None = None,
+    worker_wait_ms: int = 0,
 ) -> ConvertResponse:
     started_at = time.perf_counter()
     file_size_bytes = len(file_bytes)
@@ -295,12 +296,19 @@ def convert_file_bytes(
         extractor: PdfExtractor = APP_STATE["extractor"]
         if reconstruction == "all":
             markdown, metadata = extractor.reconstruct_document(file_bytes, deadline=deadline)
+            # One slot covers the whole direct request, regardless of page count.
+            metadata["worker_wait_ms"] = worker_wait_ms
         elif reconstruction is not None:
-            markdown, metadata = extractor.reconstruct_page(file_bytes, reconstruction, deadline=deadline)
+            markdown, metadata = extractor.reconstruct_page(
+                file_bytes, reconstruction, deadline=deadline, worker_wait_ms=worker_wait_ms,
+            )
         else:
             convert = extractor.convert_native if native_only else extractor.convert
             markdown, metadata = convert(file_bytes, file_name, deadline=deadline)
         duration_ms = int((time.perf_counter() - started_at) * 1000)
+        if reconstruction == "all":
+            metadata["elapsed_ms"] = duration_ms + worker_wait_ms
+            metadata["ms_per_usable_page"] = round(metadata["elapsed_ms"] / metadata["page_count"])
         page_count = metadata.get("page_count")
         page_stats = metadata.get("page_stats")
         if isinstance(page_stats, list):
@@ -549,8 +557,10 @@ async def reconstruct_source_page(key: str, number: int, request: Request):
 
     watcher = asyncio.create_task(watch_gateway())
     try:
+        wait = request.headers.get("x-pdf-gateway-wait-ms", "")
         return await sources.page(
-            key, number, CONVERT_SEMAPHORE, conversion_timeout_secs_for_request(request)
+            key, number, CONVERT_SEMAPHORE, conversion_timeout_secs_for_request(request),
+            gateway_wait_ms=int(wait) if len(wait) <= 9 and wait.isascii() and wait.isdigit() else 0,
         )
     except DocumentRejectedError as exc:
         return document_error_response(exc)
@@ -659,6 +669,7 @@ async def handle_convert_upload(
                         time.monotonic() + conversion_timeout,
                         native_only=native_only,
                         reconstruction=reconstruction,
+                        worker_wait_ms=semaphore_wait_ms,
                     ),
                     timeout=conversion_timeout + CONVERSION_BACKSTOP_GRACE_SECS,
                 )

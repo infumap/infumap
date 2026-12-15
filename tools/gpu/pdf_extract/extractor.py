@@ -26,6 +26,7 @@ from typing import Any
 
 from docling_backend import DoclingBackend
 from page_markdown import page_section
+from page_metrics import PageTimer
 from extraction_errors import (
     BackendUnavailableError,
     DoclingConversionError,
@@ -97,30 +98,34 @@ class PdfExtractor:
         self.docling.load()
 
     def reconstruct_page(
-        self, file_bytes: bytes, page_number: int, *, deadline: float
+        self, file_bytes: bytes, page_number: int, *, deadline: float, worker_wait_ms: int = 0
     ) -> tuple[str, dict[str, Any]]:
-        # Keep PDFium and the blocking model call in one killable process. Only
-        # the PDF goes in and Markdown comes back, never the enlarged bitmaps.
-        remaining = deadline - time.monotonic()
-        if remaining <= 0:
-            raise ExtractionTimeoutError("PDF reconstruction deadline expired.")
-        try:
-            worker = subprocess.run(
-                [sys.executable, str(Path(__file__).with_name("page_worker.py")), str(page_number), str(deadline)],
-                input=file_bytes,
-                stdout=subprocess.PIPE,
-                timeout=remaining,
-                check=True,
-            )
-            result = json.loads(worker.stdout)
-        except subprocess.TimeoutExpired as exc:
-            raise ExtractionTimeoutError("PDF reconstruction deadline expired.") from exc
-        except (OSError, subprocess.CalledProcessError, ValueError) as exc:
-            raise BackendUnavailableError(f"PDF reconstruction worker failed: {exc}") from exc
-        return self.page_result(result, page_number)
+        with PageTimer(page_number, worker_wait_ms=worker_wait_ms) as timer:
+            timer.start_processing()
+            # Keep PDFium and the blocking model call in one killable process. Only
+            # the PDF goes in and Markdown comes back, never the enlarged bitmaps.
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                raise ExtractionTimeoutError("PDF reconstruction deadline expired.")
+            try:
+                worker = subprocess.run(
+                    [sys.executable, str(Path(__file__).with_name("page_worker.py")), str(page_number), str(deadline)],
+                    input=file_bytes,
+                    stdout=subprocess.PIPE,
+                    timeout=remaining,
+                    check=True,
+                )
+                result = json.loads(worker.stdout)
+            except subprocess.TimeoutExpired as exc:
+                raise ExtractionTimeoutError("PDF reconstruction deadline expired.") from exc
+            except (OSError, subprocess.CalledProcessError, ValueError) as exc:
+                raise BackendUnavailableError(f"PDF reconstruction worker failed: {exc}") from exc
+            return self.page_result(result, page_number, timer)
 
     @staticmethod
-    def page_result(result: dict[str, Any], page_number: int) -> tuple[str, dict[str, Any]]:
+    def page_result(result: dict[str, Any], page_number: int, timer: PageTimer) -> tuple[str, dict[str, Any]]:
+        if isinstance(result.get("metadata"), dict):
+            timer.metadata = result["metadata"]
         if "error_code" in result:
             raise DocumentRejectedError(result["error_code"], result["message"])
         if "backend_error" in result:

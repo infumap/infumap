@@ -8,6 +8,7 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import json
+import logging
 import time
 import uuid
 from dataclasses import dataclass, field
@@ -16,6 +17,7 @@ import httpx
 from fastapi import APIRouter, HTTPException, Query, Request
 from fastapi.responses import JSONResponse, Response
 
+LOGGER = logging.getLogger("uvicorn.error")
 PATH = "/pdf-reconstruct/jobs"
 SOURCES = "/pdf-reconstruct/sources"
 router = APIRouter(prefix=PATH)
@@ -32,6 +34,8 @@ class Job:
     source_id: str
     info: dict
     resumed: int
+    started: float
+    gateway_wait_ms: int = 0
     status: str = "queued"
     pages: list[bytes] = field(default_factory=list)
     size: int = 0
@@ -41,7 +45,12 @@ class Job:
     ended: float | None = None
 
     def payload(self):
+        elapsed_ms = round(((self.ended or time.monotonic()) - self.started) * 1000)
+        # Charge retries and failed work to this run, without credit for pages
+        # already saved by the caller before the upload.
         return dict(self.info, job_id=self.job_id, status=self.status, resumed_pages=self.resumed,
+                    elapsed_ms=elapsed_ms, gateway_wait_ms=self.gateway_wait_ms,
+                    ms_per_usable_page=round(elapsed_ms / len(self.pages)) if self.pages else None,
                     completed_pages=self.resumed + len(self.pages), error=self.error, error_code=self.error_code)
 
     def fail(self, error: str, code: str = "pdf_extraction_failed"):
@@ -96,17 +105,32 @@ class ReconstructionJobs:
             pass  # The source also has an idle expiry if the gateway disappears.
 
     async def page(self, job: Job, number: int):
-        lease = await self.lock.acquire(
-            service_name="pdf_extract", path=PATH, method="POST", job_id=job.job_id,
-            timeout_secs=self.wait_seconds, lease_secs=PAGE_SECONDS + 60,
-        )
+        queued = time.monotonic()
         try:
+            lease = await self.lock.acquire(
+                service_name="pdf_extract", path=PATH, method="POST", job_id=job.job_id,
+                timeout_secs=self.wait_seconds, lease_secs=PAGE_SECONDS + 60,
+            )
+        except (Exception, asyncio.CancelledError) as exc:
+            # Nothing reached the PDF service to emit a page summary.
+            wait_ms = round((time.monotonic() - queued) * 1000)
+            job.gateway_wait_ms += wait_ms
+            LOGGER.info(
+                "PDF page %d/%d outcome=%s warnings=0 elapsed_ms=%d gateway_wait_ms=%d worker_wait_ms=0 "
+                "processing_ms=0 render_ms=- views=- calls=-",
+                number, job.info["page_count"], type(exc).__name__, wait_ms, wait_ms,
+            )
+            raise
+        try:
+            job.gateway_wait_ms += lease.wait_ms
             if job.status == "cancelled":
                 return
             job.status = "running"
             url = f"{self.base}{SOURCES}/{job.source_id}/pages/{number}"
-            response = await self.client.post(url, headers={"x-pdf-conversion-timeout-secs": str(PAGE_SECONDS)},
-                                              timeout=PAGE_SECONDS + 15)
+            response = await self.client.post(url, headers={
+                "x-pdf-conversion-timeout-secs": str(PAGE_SECONDS),
+                "x-pdf-gateway-wait-ms": str(lease.wait_ms),
+            }, timeout=PAGE_SECONDS + 15)
             if job.status == "cancelled":
                 return
             if not response.is_success:
@@ -153,11 +177,21 @@ class ReconstructionJobs:
             job.fail("Reconstruction deadline expired.", "pdf_conversion_timeout")
         except httpx.TransportError:
             job.fail("PDF service connection lost.", "source_lost")
+        except asyncio.CancelledError:
+            job.status = "cancelled"
+            raise
         except Exception as exc:
             job.fail(f"Reconstruction failed on page {number}: {exc}")
         finally:
+            job.ended = job.ended or time.monotonic()
+            stats = job.payload()
+            LOGGER.info(
+                "PDF reconstruction job=%s outcome=%s usable_pages=%d resumed_pages=%d total_pages=%d "
+                "elapsed_ms=%d gateway_wait_ms=%d ms_per_usable_page=%s",
+                job.job_id, job.status, len(job.pages), job.resumed, job.info["page_count"],
+                stats["elapsed_ms"], job.gateway_wait_ms, stats["ms_per_usable_page"],
+            )
             await self.drop_source(job)
-            job.ended = time.monotonic()
 
     def find(self, job_id: str) -> Job:
         if job_id not in self.jobs:
@@ -176,6 +210,7 @@ async def limited_body(request: Request):
 
 @router.post("")
 async def submit(request: Request, resume_after: int = Query(0, ge=0), resume_token: str = ""):
+    started = time.monotonic()
     service: ReconstructionJobs = request.app.state.reconstruction
     key = request.headers.get("idempotency-key", "")
     if key:
@@ -197,7 +232,7 @@ async def submit(request: Request, resume_after: int = Query(0, ge=0), resume_to
         token = hashlib.sha256(json.dumps(info, sort_keys=True).encode()).hexdigest()
         resumed = resume_after if resume_token == token and resume_after <= info["page_count"] else 0
         info["resume_token"] = token
-        job = Job(uuid.uuid4().hex, key, source_id, info, resumed)
+        job = Job(uuid.uuid4().hex, key, source_id, info, resumed, started)
         service.jobs[job.job_id] = job
         job.task = asyncio.create_task(service.run(job))
         return JSONResponse(job.payload(), status_code=202)
@@ -235,10 +270,10 @@ async def cancel(request: Request, job_id: str):
     job = service.find(job_id)
     if job.status in ("queued", "running"):
         job.status = "cancelled"
+        job.ended = time.monotonic()
         await service.drop_source(job)
         if job.task:
             job.task.cancel()
-        job.ended = time.monotonic()
     # The owner has either cancelled or durably saved all available pages.
     service.jobs.pop(job_id, None)
     return job.payload()

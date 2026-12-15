@@ -6,6 +6,7 @@
 from __future__ import annotations
 
 import json
+import math
 import os
 import re
 import time
@@ -172,15 +173,16 @@ def messages(
 
 def image_usage(
     client: httpx.Client, model: str, number: int, views: list[PageView], hints: str, usage: dict[str, Any],
-    *, retry: bool,
+    *, retry: bool, call: dict,
 ) -> dict[str, Any]:
     # Image dimensions alone cannot tell us if the vision encoder downsampled.
     # Some servers expose image tokens, others only total prompt tokens. Count
     # the same text without images to estimate the difference without re-encoding.
-    details = usage.get("prompt_tokens_details") or {}
-    tokens = details.get("image_tokens")
+    details = usage.get("prompt_tokens_details")
+    tokens = details.get("image_tokens") if isinstance(details, dict) else None
     source = "reported"
     if tokens is None and isinstance(usage.get("prompt_tokens"), int):
+        started = time.monotonic()
         try:
             baseline = client.post("/v1/chat/completions/input_tokens", timeout=10, json={
                 "model": model, "messages": messages(number, views, hints, images=False, retry=retry),
@@ -189,6 +191,10 @@ def image_usage(
             source = "estimated"
         except (httpx.HTTPError, ValueError, KeyError, TypeError):
             pass
+        finally:
+            # This optional tokenizer request does no inference. Keep its
+            # time separate from the transcription and its token counts.
+            call["token_probe_ms"] = round((time.monotonic() - started) * 1000)
     if not isinstance(tokens, int) or tokens < 0:
         return {"image_tokens": None, "resolution_check": "unavailable"}
     if tokens == 0:
@@ -205,40 +211,73 @@ def image_usage(
     return info
 
 
+def record_usage(call: dict, response: dict) -> dict:
+    # Save the cost before parsing the answer. Truncated and malformed
+    # readings can cost more than the successful retry.
+    usage = response.get("usage")
+    timings = response.get("timings")
+    usage = usage if isinstance(usage, dict) else {}
+    timings = timings if isinstance(timings, dict) else {}
+    for key, fallback in (("prompt_tokens", "prompt_n"), ("completion_tokens", "predicted_n")):
+        value = usage.get(key)
+        if type(value) is not int or value < 0:
+            value = timings.get(fallback)
+        if type(value) is int and value >= 0:
+            call[key] = value
+    for key in ("prompt_ms", "predicted_ms"):
+        value = timings.get(key)
+        if type(value) in (int, float) and 0 <= value < math.inf:
+            call[key] = round(value, 2)
+    return usage
+
+
 def read_page(
     client: httpx.Client, model: str, number: int, views: list[PageView], hints: str,
-    prompt: str, *, retry: bool, evidence: str = "",
+    prompt: str, *, retry: bool, calls: list[dict], reason: str, evidence: str = "",
 ) -> tuple[Reading, dict[str, Any]]:
-    completion = client.post("/v1/chat/completions", json={
-        "model": model,
-        "messages": messages(number, views, hints, images=True, prompt=prompt, evidence=evidence, retry=retry),
-        "response_format": {"type": "json_object"},
-        "temperature": 0,
-        "max_tokens": 16384 if retry else 12288,
-        "stream": False,
-    }).raise_for_status()
+    call = {"attempt": 2 if retry else 1, "reason": reason, "outcome": "failed"}
+    calls.append(call)
+    started = time.monotonic()
     try:
-        response = completion.json()
-        choice = response["choices"][0]
-        body = choice["message"].get("content")
-    except (ValueError, KeyError, IndexError, TypeError, AttributeError) as exc:
-        raise IncompletePage("Invalid or truncated completion response.") from exc
-    if response.get("model") and response["model"] != model:
-        raise BackendUnavailableError("The shared model changed during page reconstruction.")
-    if choice.get("finish_reason") != "stop" or not isinstance(body, str):
-        raise IncompletePage("Empty or truncated model response.")
-    reading = Reading.parse(body.rsplit("</think>", 1)[-1].strip(), blind=prompt == BLIND_PROMPT)
-    return reading, response.get("usage") or {}
+        completion = client.post("/v1/chat/completions", json={
+            "model": model,
+            "messages": messages(number, views, hints, images=True, prompt=prompt, evidence=evidence, retry=retry),
+            "response_format": {"type": "json_object"},
+            "temperature": 0,
+            "max_tokens": 16384 if retry else 12288,
+            "stream": False,
+        }).raise_for_status()
+        try:
+            response = completion.json()
+            usage = record_usage(call, response)
+            choice = response["choices"][0]
+            body = choice["message"].get("content")
+        except (ValueError, KeyError, IndexError, TypeError, AttributeError) as exc:
+            raise IncompletePage("Invalid or truncated completion response.") from exc
+        if response.get("model") and response["model"] != model:
+            raise BackendUnavailableError("The shared model changed during page reconstruction.")
+        if choice.get("finish_reason") != "stop" or not isinstance(body, str):
+            raise IncompletePage("Empty or truncated model response.")
+        reading = Reading.parse(body.rsplit("</think>", 1)[-1].strip(), blind=prompt == BLIND_PROMPT)
+        call["outcome"] = "ok"
+        return reading, usage
+    except (httpx.HTTPError, IncompletePage, BackendUnavailableError) as exc:
+        call["outcome"] = type(exc).__name__
+        raise
+    finally:
+        call["elapsed_ms"] = round((time.monotonic() - started) * 1000)
 
 
 def verify(
-    client: httpx.Client, model: str, number: int, views: list[PageView], hints: str, *, retry: bool
+    client: httpx.Client, model: str, number: int, views: list[PageView], hints: str, *, retry: bool, calls: list[dict]
 ) -> tuple[str, dict[str, Any]]:
-    draft, usage = read_page(client, model, number, views, hints, SYSTEM_PROMPT, retry=retry)
-    resolution = image_usage(client, model, number, views, hints, usage, retry=retry)
+    draft, usage = read_page(client, model, number, views, hints, SYSTEM_PROMPT,
+                             retry=retry, calls=calls, reason="transcription")
+    resolution = image_usage(client, model, number, views, hints, usage, retry=retry, call=calls[-1])
     # Fresh conversation. No draft, native text, computed values or corrections
     # can anchor this reading. Include the overview with the crops for legends.
-    blind, blind_usage = read_page(client, model, number, views, "", BLIND_PROMPT, retry=retry)
+    blind, blind_usage = read_page(client, model, number, views, "", BLIND_PROMPT,
+                                   retry=retry, calls=calls, reason="independent")
     differences = compare_figures(draft, blind)
     native = {"draft": native_disagreements(draft, hints), "independent": native_disagreements(blind, hints)}
     arithmetic = []
@@ -261,10 +300,12 @@ def verify(
     review_usage = {}
     # Even agreement between two side records does not establish that their
     # values ended up under the right column headings in the actual Markdown.
-    review = bool(
-        draft.figures or blind.figures or anchors or body_issue or arithmetic or any(native.values())
-        or draft.warnings or blind.warnings or draft.decorative or blind.decorative
-    )
+    triggers = {
+        "figures": draft.figures or blind.figures, "coverage": anchors, "body": body_issue,
+        "arithmetic": arithmetic, "native": any(native.values()), "warnings": draft.warnings or blind.warnings,
+        "decorative": draft.decorative or blind.decorative,
+    }
+    review = any(triggers.values())
     if review:
         evidence = json.dumps({
             "draft": draft.raw, "independent": blind.raw, "coverage": anchors,
@@ -273,6 +314,7 @@ def verify(
         }, ensure_ascii=False, separators=(",", ":"))
         result, review_usage = read_page(
             client, model, number, views, hints, SYSTEM_PROMPT + REVIEW_PROMPT, retry=retry, evidence=evidence,
+            calls=calls, reason="review:" + ",".join(key for key, value in triggers.items() if value),
         )
         if result.decorative and not (draft.decorative and blind.decorative):
             raise IncompletePage("Readers disagree about an apparently empty page.")
@@ -283,7 +325,6 @@ def verify(
     metadata = {
         "model": model,
         "prompt_version": PROMPT_VERSION,
-        "views": [{"label": v.label, "width": v.width, "height": v.height} for v in views],
         "prompt_tokens": usage.get("prompt_tokens"),
         "completion_tokens": usage.get("completion_tokens"),
         **resolution,
@@ -300,7 +341,9 @@ def verify(
     return result.markdown, metadata
 
 
-def transcribe(number: int, views: list[PageView], hints: str, deadline: float) -> tuple[str, dict[str, Any]]:
+def transcribe(
+    number: int, views: list[PageView], hints: str, deadline: float, calls: list[dict],
+) -> tuple[str, dict[str, Any]]:
     # The parent kills the process at the shared deadline. Reserve time for a
     # fresh attempt after a stalled inference and never retry an entire deck.
     try:
@@ -312,10 +355,11 @@ def transcribe(number: int, views: list[PageView], hints: str, deadline: float) 
                     raise httpx.ReadTimeout("Page deadline expired.")
                 client.timeout = httpx.Timeout(remaining / (3 - attempt), connect=min(10, remaining))
                 try:
-                    body, diagnostics = verify(client, model, number, views, hints, retry=attempt == 2)
-                    diagnostics["attempts"] = attempt
-                    return body, diagnostics
+                    return verify(client, model, number, views, hints, retry=attempt == 2, calls=calls)
                 except (IncompletePage, httpx.TimeoutException, httpx.RemoteProtocolError):
+                    # A valid reply can still fail a cross-reading check.
+                    if calls and calls[-1]["outcome"] == "ok":
+                        calls[-1]["outcome"] = "validation_failed"
                     if attempt == 2:
                         raise
     except IncompletePage as exc:
