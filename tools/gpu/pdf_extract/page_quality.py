@@ -44,14 +44,12 @@ class Reading:
     decorative: bool
     warnings: list[str]
     regions: list[str]
+    incomplete: bool = False
 
     @classmethod
-    def parse(cls, content: str) -> Reading:
-        try:
-            data = json.loads(content)
-        except ValueError as exc:
-            raise IncompletePage("Malformed page reading.") from exc
-        if not isinstance(data, dict) or data.get("status") not in ("complete", "decorative"):
+    def parse(cls, data: dict, *, allow_partial: bool = False) -> Reading:
+        partial = allow_partial and data.get("status") == "incomplete"
+        if not partial and data.get("status") not in ("complete", "decorative"):
             raise IncompletePage("Missing content or unreadable page.")
         decorative = data["status"] == "decorative"
         body = data.get("markdown")
@@ -63,4 +61,16 @@ class Reading:
             raise IncompletePage("Unresolved content on a page marked decorative.")
         if not warnings and not regions and "[unclear]" in body.casefold():
             warnings.append("Check the passage marked [unclear] against the original page.")
-        return cls(body.strip(), decorative, warnings, regions)
+        if partial and not (regions or warnings):
+            raise IncompletePage("Incomplete reading without a repair location.")
+        return cls(body.strip(), decorative, warnings, regions, partial)
+
+
+def parse_reply(content: str) -> dict:
+    try:
+        data = json.loads(content)
+    except ValueError as exc:
+        raise IncompletePage("Malformed page reading.") from exc
+    if not isinstance(data, dict):
+        raise IncompletePage("Expected a JSON object in the page reading.")
+    return data

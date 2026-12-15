@@ -224,11 +224,14 @@ The managed server defaults to one slot and a 65,536-token context
 (`IMAGE_TAGGING_LLAMA_CTX`). Allow memory for weights, projector, context
 cache and image processing. A smaller context saves memory but can cut off
 a transcription. Each call needs space for the image, instructions, page
-text and up to 12,288 output tokens (16,384 on retry).
+text and up to 12,288 output tokens (16,384 on a second call).
 
 The PDF worker normally reads each nonblank page in one call with one
 full-page image. Simple layouts can use a 1,600-pixel overview. Detailed
 pages get up to 2,880 pixels on the long edge and 5.4 megapixels.
+A second call can check a chart or repair a gap using a smaller overview
+and one enlarged detail. An unusable first reading can instead receive a
+full reread. The worker makes at most two model calls per page per pass.
 The image tagging service's 2,048-pixel resize limit applies separately.
 The managed launcher sets a minimum of 1,024 tokens per image to help Qwen
 locate labels and values. Override it with `IMAGE_TAGGING_LLAMA_IMAGE_MIN_TOKENS`

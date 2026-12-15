@@ -162,17 +162,33 @@ curl -sS --fail-with-body -F 'file=@/path/to/slides.pdf' \
 
 The response contains one Markdown section. Page 15 starts with
 `{14}--------`. A uniform blank page gets only its marker and skips inference.
-Prompt version 3 normally uses one model call per nonblank page. The model
-sees the full page and any positioned native text. A stalled, incomplete or
-malformed response can trigger one retry. Only a confirmed blank or purely
-decorative page can have an empty body.
+Prompt version 3 starts with one model call per nonblank page. The model
+sees the full page and any positioned native text. Covers, contents and
+section dividers normally finish here. Each page gets at most one more
+model call within its deadline. Only a confirmed blank or purely decorative
+page can have an empty body.
+
+- Dense financial charts can get an independent reading of the images.
+  The second reader sees no draft or native text. Infumap checks the
+  printed amounts against their Markdown rows, columns, periods and units.
+  A conflicting assignment can block publication even when the amounts
+  appear elsewhere on the page.
+- Small print, a possible omission, a short draft or a flagged uncertainty
+  can trigger a focused repair. The model sees a page overview, an enlarged
+  detail and the numbered draft. It can replace specific lines and insert
+  missing text beside them. Other lines stay unchanged.
+- A stalled, truncated or unusable response can receive a full reread.
+  An unresolved failure ends the request without a third call.
 
 Inspect `metadata.warnings` for uncertainties and `metadata.verification.regions`
 for areas the model flagged for closer inspection. `uniform_blank` records
 the pixel check and `markdown_checked` records structural validation of a
-model reading. These checks cannot confirm that every figure is in the
-correct column. The worker does no independent reading or arithmetic
-verification. Check important figures against the original PDF.
+model reading. `action` and `reasons` explain any follow-up.
+`independent_reading` distinguishes a fresh chart reading from a correction.
+`calculations` records checks of explicitly exhaustive, same-scope sums
+with matching units and an allowance for printed rounding. Calculated
+values stay out of the Markdown. Both readings use the same model and can
+share mistakes. Check important figures against the original PDF.
 
 The worker sends the rendered page and any positioned native text to the
 same `llama-server` used for chat. If you run the PDF service by itself,
@@ -184,8 +200,10 @@ For nonblank pages, inspect `metadata.model`, `metadata.views` and
 `metadata.resolution_check`. The worker renders up to 2,880 pixels on
 the long edge and 5.4 megapixels. It reduces the view to 1,600 pixels
 only for sparse, large text with little detail outside the word boxes.
-Scans without native text keep the full rendering budget. The resolution
-check compares reported or estimated image tokens with an
+Scans without native text keep the full rendering budget. For a focused
+review the worker renders a smaller overview and a new crop directly from
+the PDF. Each call records its own view sizes. The resolution check
+compares reported or estimated image tokens with an
 approximate budget for the bundled Qwen models. `possible_downsampling`
 means the model may have reduced the detail. Check the server's image
 token limit. `unavailable` means the server supplied too little information
@@ -230,7 +248,8 @@ PDF, preparing native text and encoding the views. View sizes are in pixels.
 
 Each entry in `calls` gives the attempt number, purpose, outcome, wall time,
 input/output tokens and server prompt/generation milliseconds, in that order.
-A `retry` is a new attempt at transcription. An optional `probe` measures
+The second call is labelled `independent`, `repair` or `reread` with its
+triggers. An optional `probe` measures
 the separate request to estimate image tokens. A question mark means the
 server did not report a value. Successful page responses include the same
 details in `metadata.calls`, including earlier failed attempts. If the worker
@@ -272,8 +291,8 @@ curl -sS --fail-with-body -F 'file=@/path/to/slides.pdf' \
 This synchronous request occupies the PDF worker until it finishes. Both
 reconstruction endpoints bypass the gateway queue and leave Infumap's stored
 text, chat and search unchanged. The document shares one conversion deadline
-(one hour by default). A page can get one further attempt within that budget
-for a stalled, truncated or incomplete reading. An unresolved missing panel,
+(one hour by default). Each page uses the same two-call limit and selective
+review as the single-page endpoint. An unresolved missing panel,
 unreadable page, model change or timeout fails the request without returning
 partial Markdown. There is no checkpoint on this endpoint.
 

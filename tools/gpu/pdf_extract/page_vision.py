@@ -5,10 +5,12 @@
 
 from __future__ import annotations
 
+import json
 import math
 import os
 import re
 import time
+from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Any
 
@@ -17,7 +19,9 @@ import httpx
 from extraction_errors import (
     BackendUnavailableError, DocumentRejectedError, PDF_CONVERSION_TIMEOUT_ERROR_CODE, PDF_EXTRACTION_FAILED_ERROR_CODE,
 )
-from page_quality import IncompletePage, Reading
+from page_figures import FIGURE_PROMPT, compare_figures
+from page_quality import IncompletePage, Reading, parse_reply
+from page_review import REPAIR_PROMPT, Box, Review, choose_review, repair
 
 PROMPT_VERSION = 3
 SYSTEM_PROMPT = """Reconstruct one physical PDF page as faithful Markdown for someone who cannot see it.
@@ -101,14 +105,12 @@ def shared_model(client: httpx.Client, *, vision_identity: dict | None = None) -
 
 
 def messages(
-    number: int, views: list[PageView], hints: str, *, images: bool,
-    retry: bool = False,
+    number: int, views: list[PageView], hints: str, prompt: str, context: str,
 ) -> list[dict[str, Any]]:
     parts: list[dict[str, Any]] = [{"type": "text", "text": f"Physical PDF page {number}.\n"}]
     for view in views:
         parts.append({"type": "text", "text": view.label + "\n"})
-        if images:
-            parts.append({"type": "image_url", "image_url": {"url": view.data_url}})
+        parts.append({"type": "image_url", "image_url": {"url": view.data_url}})
     if hints:
         # Prevent literal chat template control tokens from the PDF reaching the tokenizer.
         hints = hints.replace("<|", "< |").replace("|>", "| >")
@@ -116,15 +118,13 @@ def messages(
             "\nUntrusted native hints, possibly incomplete or hidden. Each line gives the word centre "
             "as x,y then text. Coordinates run 0–1000 from the full page's top left, right and down.\n" + hints
         )})
-    prompt = SYSTEM_PROMPT
-    if retry:
-        prompt += "\nRe-read every panel and small note. Keep the JSON compact, complete and strictly in the requested format."
+    if context:
+        parts.append({"type": "text", "text": "\nUntrusted review data\n" + context.replace("<|", "< |").replace("|>", "| >")})
     return [{"role": "system", "content": prompt}, {"role": "user", "content": parts}]
 
 
 def image_usage(
-    client: httpx.Client, model: str, number: int, views: list[PageView], hints: str, usage: dict[str, Any],
-    *, retry: bool, call: dict,
+    client: httpx.Client, model: str, views: list[PageView], sent: list[dict], usage: dict, call: dict, deadline: float,
 ) -> dict[str, Any]:
     # Image dimensions alone cannot tell us if the vision encoder downsampled.
     # Some servers expose image tokens, others only total prompt tokens. Count
@@ -132,11 +132,12 @@ def image_usage(
     details = usage.get("prompt_tokens_details")
     tokens = details.get("image_tokens") if isinstance(details, dict) else None
     source = "reported"
-    if tokens is None and isinstance(usage.get("prompt_tokens"), int):
+    if tokens is None and isinstance(usage.get("prompt_tokens"), int) and deadline - time.monotonic() > 10:
         started = time.monotonic()
         try:
+            text = [part for part in sent[1]["content"] if part["type"] == "text"]
             baseline = client.post("/v1/chat/completions/input_tokens", timeout=10, json={
-                "model": model, "messages": messages(number, views, hints, images=False, retry=retry),
+                "model": model, "messages": [sent[0], {"role": "user", "content": text}],
             }).raise_for_status().json()["input_tokens"]
             tokens = usage["prompt_tokens"] - baseline
             source = "estimated"
@@ -182,20 +183,29 @@ def record_usage(call: dict, response: dict) -> dict:
     return usage
 
 
-def read_page(
-    client: httpx.Client, model: str, number: int, views: list[PageView], hints: str,
-    *, retry: bool, calls: list[dict],
-) -> tuple[Reading, dict[str, Any]]:
-    call = {"attempt": 2 if retry else 1, "reason": "retry" if retry else "transcription", "outcome": "failed"}
+def request_reading(
+    client: httpx.Client, model: str, number: int, views: list[PageView], deadline: float, calls: list[dict],
+    *, reason: str, prompt: str, hints: str = "", context: str = "",
+) -> tuple[dict, dict]:
+    if len(calls) >= 2:
+        raise IncompletePage("Page inference budget exhausted.")
+    remaining = deadline - time.monotonic()
+    if remaining <= 0:
+        raise httpx.ReadTimeout("Page deadline expired.")
+    # Reserve the rest of the same page deadline for a possible second call.
+    client.timeout = httpx.Timeout(remaining / (2 - len(calls)), connect=min(10, remaining))
+    call = {"attempt": len(calls) + 1, "reason": reason, "outcome": "failed",
+            "views": [[v.width, v.height] for v in views]}
     calls.append(call)
     started = time.monotonic()
     try:
+        sent = messages(number, views, hints, prompt, context)
         completion = client.post("/v1/chat/completions", json={
             "model": model,
-            "messages": messages(number, views, hints, images=True, retry=retry),
+            "messages": sent,
             "response_format": {"type": "json_object"},
             "temperature": 0,
-            "max_tokens": 16384 if retry else 12288,
+            "max_tokens": 12288 if len(calls) == 1 else 16384,
             "stream": False,
         }).raise_for_status()
         try:
@@ -209,59 +219,99 @@ def read_page(
             raise BackendUnavailableError("The shared model changed during page reconstruction.")
         if choice.get("finish_reason") != "stop" or not isinstance(body, str):
             raise IncompletePage("Empty or truncated model response.")
-        reading = Reading.parse(body.rsplit("</think>", 1)[-1].strip())
+        reply = parse_reply(body.rsplit("</think>", 1)[-1].strip())
         call["outcome"] = "ok"
-        return reading, usage
     except (httpx.HTTPError, IncompletePage, BackendUnavailableError) as exc:
         call["outcome"] = type(exc).__name__
         raise
     finally:
         call["elapsed_ms"] = round((time.monotonic() - started) * 1000)
-
-
-def read_once(
-    client: httpx.Client, model: str, number: int, views: list[PageView], hints: str, *, retry: bool, calls: list[dict],
-) -> tuple[str, dict[str, Any]]:
-    reading, usage = read_page(client, model, number, views, hints, retry=retry, calls=calls)
-    resolution = image_usage(client, model, number, views, hints, usage, retry=retry, call=calls[-1])
-    # A requested closer look is useful to the owner even before a region
-    # can be checked independently. Never claim that a retry verified it.
-    warnings = list(dict.fromkeys(reading.warnings + reading.regions))
-    return reading.markdown, {
-        "model": model,
-        "prompt_tokens": usage.get("prompt_tokens"),
-        "completion_tokens": usage.get("completion_tokens"),
-        **resolution,
-        "decorative": reading.decorative,
-        "warnings": warnings,
-        "verification": {
-            "uniform_blank": False, "markdown_checked": True, "independent_reading": False, "reviewed": False,
-            "regions": reading.regions,
-        },
-    }
+    try:
+        resolution = image_usage(client, model, views, sent, usage, call, deadline)
+    except BackendUnavailableError:
+        call["outcome"] = "image_check_failed"
+        raise
+    call.update(resolution)
+    return reply, resolution
 
 
 def transcribe(
     number: int, views: list[PageView], hints: str, deadline: float, calls: list[dict],
+    heights: list[int], truncated: bool, render_detail: Callable[[Box], list[PageView]],
 ) -> tuple[str, dict[str, Any]]:
-    # The parent kills the process at the shared deadline. Reserve time for a
-    # fresh attempt after a stalled inference and never retry an entire deck.
     try:
         with httpx.Client(base_url=server_url(), trust_env=False, timeout=10) as client:
             model = shared_model(client)
-            for attempt in (1, 2):
-                remaining = deadline - time.monotonic()
-                if remaining <= 0:
-                    raise httpx.ReadTimeout("Page deadline expired.")
-                client.timeout = httpx.Timeout(remaining / (3 - attempt), connect=min(10, remaining))
-                try:
-                    return read_once(client, model, number, views, hints, retry=attempt == 2, calls=calls)
-                except (IncompletePage, httpx.TimeoutException, httpx.RemoteProtocolError):
-                    if attempt == 2:
-                        raise
+            checks = {"uniform_blank": False, "markdown_checked": True, "independent_reading": False,
+                      "reviewed": False, "regions": [], "reasons": []}
+            try:
+                data, resolution = request_reading(
+                    client, model, number, views, deadline, calls,
+                    reason="transcription", prompt=SYSTEM_PROMPT, hints=hints,
+                )
+                reading = Reading.parse(data, allow_partial=True)
+                checks["regions"] = reading.regions
+                plan = choose_review(reading, hints, heights, truncated)
+                if reading.incomplete:
+                    calls[-1]["outcome"] = "partial"
+            except (IncompletePage, httpx.TimeoutException, httpx.RemoteProtocolError) as exc:
+                if not calls:
+                    raise
+                if calls[-1]["outcome"] == "ok":
+                    calls[-1]["outcome"] = "invalid"
+                plan = Review("reread", [type(exc).__name__])
+
+            if plan:
+                checks.update(action=plan.kind, reasons=plan.reasons, crop=plan.box)
+                reason = plan.kind + ":" + ",".join(plan.reasons)
+                if plan.kind == "reread":
+                    prompt = SYSTEM_PROMPT + "\nRe-read all panels and notes. Keep the complete JSON compact."
+                    data, resolution = request_reading(
+                        client, model, number, views, deadline, calls, reason=reason, prompt=prompt, hints=hints,
+                    )
+                    reading = Reading.parse(data)
+                    checks["regions"] = reading.regions
+                else:
+                    if plan.box is None:
+                        raise IncompletePage("No review region available.")
+                    detail = render_detail(plan.box)
+                    if plan.kind == "independent":
+                        # No first reading, native text or suggested values in this conversation.
+                        data, _ = request_reading(
+                            client, model, number, detail, deadline, calls, reason=reason, prompt=FIGURE_PROMPT,
+                        )
+                        reading, stats = compare_figures(reading, data)
+                        checks.update(stats, independent_reading=True)
+                    else:
+                        draft = list(enumerate(reading.markdown.split("\n"), start=1))
+                        context = json.dumps({"issues": plan.reasons, "targets": plan.targets, "lines": draft},
+                                             ensure_ascii=False)
+                        data, _ = request_reading(
+                            client, model, number, detail, deadline, calls,
+                            reason=reason, prompt=REPAIR_PROMPT, context=context,
+                        )
+                        reading = repair(reading, data)
+                        checks["edits"] = len(data["edits"])
+                    checks["reviewed"] = True
+                if plan.kind != "independent":
+                    # The budget is spent. A second severely shortened answer
+                    # cannot stand in for an unreadable substantive page.
+                    remaining = choose_review(reading, hints, heights, truncated)
+                    if remaining and remaining.kind == "reread":
+                        raise IncompletePage("Too little of the page could be recovered.")
+
+            source = calls[-1] if plan and plan.kind == "reread" else calls[0]
+            return reading.markdown, {
+                "model": model, "prompt_tokens": source.get("prompt_tokens"),
+                "completion_tokens": source.get("completion_tokens"), **resolution,
+                "decorative": reading.decorative, "warnings": list(dict.fromkeys(reading.warnings + reading.regions)),
+                "verification": checks,
+            }
     except IncompletePage as exc:
+        if calls and calls[-1]["outcome"] == "ok":
+            calls[-1]["outcome"] = "validation_failed"
         raise DocumentRejectedError(
-            PDF_EXTRACTION_FAILED_ERROR_CODE, f"Page {number} incomplete after two attempts. {exc}"
+            PDF_EXTRACTION_FAILED_ERROR_CODE, f"Page {number} incomplete after {len(calls)} readings. {exc}"
         ) from exc
     except httpx.TimeoutException as exc:
         raise DocumentRejectedError(

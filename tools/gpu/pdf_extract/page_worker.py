@@ -26,6 +26,7 @@ from extraction_errors import (
     is_resource_failure,
 )
 from page_markdown import page_section
+from page_review import Box
 from page_vision import PROMPT_VERSION, PageView, transcribe
 
 MAX_EDGE = 2880
@@ -126,26 +127,57 @@ def encode_view(label: str, image: Image.Image) -> PageView:
     raise DocumentRejectedError(PDF_EXTRACTION_FAILED_ERROR_CODE, "The rendered page exceeds the image budget.")
 
 
-def render_views(page: pdfium.PdfPage, metadata: dict[str, Any]) -> tuple[list[PageView], str]:
-    width, height = page.get_size()
+def render_scale(width: float, height: float, edge: int = MAX_EDGE) -> float:
     if not all(math.isfinite(d) and d > 0 for d in (width, height)):
         raise DocumentRejectedError(PDF_UNREADABLE_ERROR_CODE, "Invalid PDF page dimensions.")
 
     # PDFium rounds each dimension up. Leave room for that rounding.
-    scale = min(MAX_EDGE / max(width, height), math.sqrt((MAX_PIXELS - 2 * MAX_EDGE - 1) / (width * height)))
+    scale = min(edge / max(width, height), math.sqrt((MAX_PIXELS - 2 * edge - 1) / (width * height)))
     if min(width, height) * scale < 32:
         raise DocumentRejectedError(PDF_UNREADABLE_ERROR_CODE, "Extreme PDF page aspect ratio.")
+    return scale
 
-    with closing(page.render(scale=scale)) as bitmap, bitmap.to_pil() as image:
+
+def render_views(page: pdfium.PdfPage, metadata: dict[str, Any]) -> tuple[list[PageView], str, list[int]]:
+    with closing(page.render(scale=render_scale(*page.get_size()))) as bitmap, bitmap.to_pil() as image:
         metadata["page_pixels"] = [image.width, image.height]
         if all(low == high for low, high in image.getextrema()):
-            return [], ""
+            return [], "", []
         hints, truncated, boxes = positioned_text(page, bitmap)
         metadata["native_hints_truncated"] = truncated
         metadata["native_hint_words"] = len(boxes)
         if not truncated and simple_layout(image, boxes):
             image.thumbnail((SIMPLE_EDGE, SIMPLE_EDGE), Image.Resampling.LANCZOS)
-        return [encode_view("Full page", image)], hints
+        return [encode_view("Full page", image)], hints, [bottom - top for _, top, _, bottom in boxes]
+
+
+def render_detail(data: bytes, number: int, box: Box, metadata: dict) -> list[PageView]:
+    # Reopen the source only on demand. Rendering from PDFium retains small
+    # vector labels that enlarging the first encoded image cannot recover.
+    started = time.monotonic()
+    try:
+        with pdfium.PdfDocument(data) as pdf, closing(pdf[number - 1]) as page:
+            width, height = page.get_size()
+            left, top, right, bottom = box
+            # PDFium crops the displayed page in left, bottom, right, top order.
+            crop = (width * left / 1000, height * (1000 - bottom) / 1000,
+                    width * (1000 - right) / 1000, height * top / 1000)
+            scale = render_scale(width * (right - left) / 1000, height * (bottom - top) / 1000)
+            overview_scale = max(render_scale(width, height) * 0.5, 32 / min(width, height))
+            with closing(page.render(scale=overview_scale)) as bitmap, bitmap.to_pil() as image:
+                overview = encode_view("Full page for context", image)
+            with closing(page.render(scale=scale, crop=crop)) as bitmap, bitmap.to_pil() as image:
+                detail = encode_view(f"Detail {box} (left, top, right, bottom on a 0–1000 grid)", image)
+            views = [overview, detail]
+            metadata["views"].extend({"label": v.label, "width": v.width, "height": v.height} for v in views)
+            return views
+    except pdfium.PdfiumError as exc:
+        if is_resource_failure(str(exc)):
+            raise BackendUnavailableError(f"PDFium failed: {exc}") from exc
+        raise DocumentRejectedError(PDF_UNREADABLE_ERROR_CODE, f"Cannot render detail on page {number}.") from exc
+    finally:
+        metadata["review_render_ms"] = round((time.monotonic() - started) * 1000)
+        metadata["render_ms"] += metadata["review_render_ms"]
 
 
 def reconstruct(data: bytes, number: int, deadline: float, metadata: dict[str, Any]) -> dict[str, Any]:
@@ -158,7 +190,7 @@ def reconstruct(data: bytes, number: int, deadline: float, metadata: dict[str, A
             if not 1 <= number <= len(pdf):
                 raise DocumentRejectedError("pdf_page_out_of_range", f"Page {number} outside PDF of {len(pdf)} pages.")
             with closing(pdf[number - 1]) as page:
-                views, hints = render_views(page, metadata)
+                views, hints, heights = render_views(page, metadata)
     except pdfium.PdfiumError as exc:
         if is_resource_failure(str(exc)):
             raise BackendUnavailableError(f"PDFium failed: {exc}") from exc
@@ -173,7 +205,10 @@ def reconstruct(data: bytes, number: int, deadline: float, metadata: dict[str, A
     if views:
         calls = metadata["calls"]
         try:
-            markdown, diagnostics = transcribe(number, views, hints, deadline, calls)
+            markdown, diagnostics = transcribe(
+                number, views, hints, deadline, calls, heights, metadata["native_hints_truncated"],
+                lambda box: render_detail(data, number, box, metadata),
+            )
         finally:
             metadata["attempts"] = calls[-1]["attempt"] if calls else 0
         metadata.update(diagnostics)

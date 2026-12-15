@@ -318,7 +318,8 @@ with the chat, including when you keep it as a `.chat` item, and copied when you
 For a slide deck with charts, tables or small footnotes, check **Standard text** first. If it loses
 which figures belong to which labels, high-quality extraction can help. A vision model reads each
 page as an image alongside any embedded text and reconstructs the page in Markdown. A nonblank
-page normally takes one model call. An incomplete reading can trigger a retry. The original PDF stays intact.
+page normally takes one model call. The model can take a second look to check a chart, repair an
+omission or repeat an unusable reading. The original PDF stays intact.
 
 1. Select a PDF or a link to it and open **ⓘ** in the toolbar. Open any available text to inspect it.
    The PDF owner can choose **Run high-quality extraction** even if standard extraction failed.
