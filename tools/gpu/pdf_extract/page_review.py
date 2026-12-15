@@ -78,7 +78,8 @@ def _number_gaps(spans: list[Span], body: str) -> list[Concern]:
             reason = "ambiguous_format"
         else:
             reason = "number_mismatch"
-        gaps.append(Concern("discrepancy", reason, span.extent, span.text, printed))
+        gaps.append(Concern("discrepancy", reason, span.extent, span.text, printed,
+                            evidence="both_parsers" if span.agreed else ""))
     return gaps
 
 
@@ -145,6 +146,10 @@ def inspect_page(reading: Reading, layout: Layout) -> Inspection:
     """Whole-page evidence only. Native text cannot establish a visible omission."""
     body = reading.markdown
     concerns = []
+    for conflict in layout.conflicts:
+        x, y, r, b = conflict.box
+        concerns.append(Concern("risk", "native_conflict", ((x, y), (r, b)),
+                                f"A: {conflict.pdfium} | B: {conflict.docling}"))
     spans = []
     row_sizes = Counter(span.row for span in layout.spans)
     for span in layout.spans:
@@ -157,8 +162,12 @@ def inspect_page(reading: Reading, layout: Layout) -> Inspection:
             concerns.append(Concern("risk", "possible_page_number", (span.centre,), span.text))
         else:
             spans.append(span)
+    # Lead with a specific corroborated value instead of a generic missing
+    # passage from the same row. The two parsers can still share an error.
+    numbers = _number_gaps(spans, body)
+    concerns.extend(c for c in numbers if c.evidence == "both_parsers")
     concerns.extend(_span_gaps(spans, body))
-    concerns.extend(_number_gaps(spans, body))
+    concerns.extend(c for c in numbers if c.evidence != "both_parsers")
     native = sum(c.isalnum() for span in spans for c in span.text)
     visible = sum(c.isalnum() for c in body)
     if native >= 150 and visible < 0.42 * native:
@@ -227,9 +236,10 @@ def choose_review(inspection: Inspection) -> Review | None:
     # A blind reader cannot repair unrelated omissions. Use the single
     # draft-aware review when the page already needs a correction.
     corrections = [c for c in issues if c.kind != "risk" or c.reason in (
-        "uncertain", "unclear_marker", "row_context", "truncated_hints", "table_header",
+        "uncertain", "unclear_marker", "row_context", "truncated_hints", "table_header", "native_conflict",
     )]
-    if "complex_figure" in reasons and "incomplete" not in reasons and all(
+    # A blind reading cannot explicitly settle conflicting native candidates.
+    if "complex_figure" in reasons and not {"incomplete", "native_conflict"}.intersection(reasons) and all(
         _inside_figure(c, figures) for c in corrections
     ):
         return Review("figures", reasons, review_box(figures))
@@ -248,6 +258,10 @@ all words and digits are present. Preserve reading order, language and indentati
 For a table_header issue, check for merged headings, missing column labels or
 units, and header information left in body rows. Flatten the headers even if the
 data cells are correct. Keep genuinely unlabelled columns unlabelled.
+For "native_conflict", two parsers disagree at the indicated location. Read
+the image directly. Check signs, digits and column boundaries. Either or both
+candidates may be wrong. Include the visible evidence in "checked" for the
+issue ID even when the draft is unchanged. Never copy both alternatives.
 """ + FIGURE_GUIDANCE + """
 Return only a JSON object. If the entire draft is correct, return
 {"status":"unchanged","warnings":[]}
@@ -297,8 +311,12 @@ def review_issues(inspection: Inspection) -> list[Concern]:
 
 
 def review_context(draft: Reading, inspection: Inspection, alternative: FigureReading | None = None) -> str:
-    issues = [{"id": i, "reason": c.reason, "points": c.points[:4], "text": c.text[:240], "value": c.value[:60]}
-              for i, c in enumerate(review_issues(inspection), 1)]
+    issues = []
+    for i, c in enumerate(review_issues(inspection), 1):
+        issue = {"id": i, "reason": c.reason, "points": c.points[:4], "text": c.text[:240], "value": c.value[:60]}
+        if c.evidence == "both_parsers":
+            issue["both_parsers_agree"] = True
+        issues.append(issue)
     data = {"issues": issues, "draft": draft.markdown}
     if alternative is not None:
         data["independent_reading"] = alternative.context()
@@ -470,6 +488,12 @@ def final_warnings(
     if final.severely_short and not native_explanation:
         raise IncompletePage("Too little of the page could be recovered.", "short_reading")
     warnings = list(reading.warnings + reading.regions)
+    unresolved = [c for c in final.concerns if c.reason == "native_conflict" and c not in checked]
+    if unresolved:
+        x, y = unresolved[0].points[0]
+        regions = "one region" if len(unresolved) == 1 else f"{len(unresolved)} regions"
+        warnings.append(f"Native text parsers disagree on numbers in {regions}. "
+                        f"Check the page image starting near {x / 10:g}% from the left and {y / 10:g}% from the top.")
     for concern in final.concerns:
         if concern.reason == "table_header":
             warnings.append(f"Check the column labels and units in the table starting with {concern.text[:100]!r}.")

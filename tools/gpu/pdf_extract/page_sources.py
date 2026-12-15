@@ -8,7 +8,9 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import json
+import os
 import re
+import signal
 import sys
 import time
 import uuid
@@ -62,7 +64,7 @@ async def run_worker(data: bytes, page: int, seconds: float) -> dict:
     deadline = time.monotonic() + seconds
     process = await asyncio.create_subprocess_exec(
         sys.executable, str(Path(__file__).with_name("page_worker.py")), str(page), str(deadline),
-        stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE,
+        stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE, start_new_session=True,
     )
     try:
         output, _ = await asyncio.wait_for(process.communicate(data), seconds)
@@ -74,7 +76,9 @@ async def run_worker(data: bytes, page: int, seconds: float) -> dict:
     finally:
         if process.returncode is None:
             try:
-                process.kill()
+                # A cancellation during native parsing must stop the Docling
+                # helper as well as the page worker waiting for its output.
+                os.killpg(process.pid, signal.SIGKILL)
             except ProcessLookupError:
                 pass
             # Drain any output already in the pipe after cancelling communicate().

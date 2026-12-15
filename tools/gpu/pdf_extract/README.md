@@ -167,6 +167,22 @@ sees the full page and any positioned native text. It keeps printed content
 and **Visual observations** together for each substantive figure. Only a
 confirmed blank or purely decorative page can have an empty body.
 
+PDFium renders the page. For each nonblank page the worker compares its
+positioned text with word cells from `docling-parse` in the existing Docling
+environment. This runs automatically. It uses the original PDF, skips
+Docling's model pipeline and does not read the standard Markdown. Both
+parsers read the same embedded text, so both can be wrong. Pages with no
+embedded text rely on the vision model alone.
+
+The worker matches words by position and sends one set of hints. It can
+recover missing words over areas with visible detail. If the parsers disagree
+on a number, the initial reading gets neither candidate at that location.
+The reviewer can check the alternatives against the image. A `native_conflict`
+warning points to a region that still needs checking. Existing v5 checkpoints
+are reused on retry. Run high-quality extraction again to reread a published PDF.
+
+The worker chooses a follow-up within the page's inference budget.
+
 - Small print, a possible omission or an uncertainty can trigger a correction.
   The model checks the draft against the image. It can confirm the draft
   unchanged or return the entire corrected page. For a local issue it can
@@ -287,6 +303,22 @@ slot. `processing_ms` excludes both waits. `render_ms` covers opening the
 PDF, preparing native text and encoding the views. View sizes are in pixels.
 `numeric_joins` counts boundaries removed between numeric parts close
 together on the page, such as a decimal point separated from its digits.
+
+Look for `docling_parse=ok` to confirm the second parser contributed.
+The bracketed counts are also in `metadata.native_comparison`. Its
+`elapsed_ms` includes helper startup and matching, within `render_ms`.
+`agreed` counts matching groups, `different` records differences in wording,
+`added` counts extra words, `replaced` counts repaired groups and
+`conflicts` counts regions with competing numeric readings. `invisible`
+counts matched groups with invisible text such as an existing OCR layer.
+
+`empty` means the parser returned no usable words. On `geometry`,
+`misaligned` or `comparison_limit`, the worker could not safely compare
+the word boxes. In these cases and on parser failures it keeps PDFium's
+evidence. The helper gets up to ten seconds or a tenth of the remaining
+page time, whichever is shorter. If `unavailable` or `failed` repeats,
+check the Docling Python path printed at startup and the installation in
+`TEXT_EXTRACTION_DOCLING_VENV_DIR`.
 
 Each entry in `calls` gives the attempt number, purpose, outcome, wall time,
 input/output tokens and server prompt/generation milliseconds, in that order.

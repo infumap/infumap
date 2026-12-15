@@ -20,6 +20,8 @@ class Word:
     text: str = field(repr=False)
     box: Box  # Rendered pixels, before any thumbnail reduction.
     space_before: str = " "
+    weak: bool = False
+    agreed: bool = field(default=False, compare=False)
 
 
 def join_numeric_words(words: list[Word]) -> list[Word]:
@@ -45,7 +47,7 @@ def join_numeric_words(words: list[Word]) -> list[Word]:
                 if (-2 <= left - x1 <= max(2, gap) and overlap >= 0.65 * min(y1 - y0, bottom - top)
                         and len(a) + len(b) <= 100):
                     box = (x0, min(y0, top), max(x1, right), max(y1, bottom))
-                    result[-1] = Word(a + b, box, previous.space_before)
+                    result[-1] = Word(a + b, box, previous.space_before, previous.weak or word.weak)
                     continue
         result.append(word)
     return result
@@ -57,6 +59,7 @@ class Span:
     box: Box  # Top-left origin, normalized to 0–1000 on each axis.
     uncertain: bool
     row: int
+    agreed: bool = False
 
     @property
     def centre(self) -> Point:
@@ -72,6 +75,13 @@ class Span:
 
 
 @dataclass(frozen=True)
+class NativeConflict:
+    box: Box  # Normalized, like Span.box.
+    pdfium: str = field(repr=False)
+    docling: str = field(repr=False)
+
+
+@dataclass(frozen=True)
 class Layout:
     spans: tuple[Span, ...]
     small: tuple[Point, ...]
@@ -79,6 +89,7 @@ class Layout:
     dense: tuple[Point, ...]
     unexplained: tuple[Point, ...]
     truncated: bool
+    conflicts: tuple[NativeConflict, ...] = ()
 
 
 def _rows(words: list[Word]):
@@ -106,7 +117,8 @@ def _spans(words: list[Word], image: Image.Image):
         groups = []
         for word in row:
             left, top, right, bottom = word.box
-            if not groups or left - groups[-1][-1].box[2] > 3 * (bottom - top):
+            if (not groups or left - groups[-1][-1].box[2] > 3 * (bottom - top)
+                    or word.weak != groups[-1][-1].weak):
                 groups.append([])
             groups[-1].append(word)
         for group in groups:
@@ -123,11 +135,11 @@ def _spans(words: list[Word], image: Image.Image):
             text = "".join(w.space_before + w.text for w in group).strip()
             with image.crop(box) as region:
                 lo, hi = region.getextrema()
-            uncertain = duplicate or overlap or hi - lo < 8 or (rtl and "L" in order)
+            uncertain = group[0].weak or duplicate or overlap or hi - lo < 8 or (rtl and "L" in order)
             x0, y0, x1, y1 = box
             normalized = (round(x0 * 1000 / width), round(y0 * 1000 / height),
                           round(x1 * 1000 / width), round(y1 * 1000 / height))
-            yield Span(text, normalized, uncertain, index)
+            yield Span(text, normalized, uncertain, index, all(w.agreed for w in group))
 
 
 def _visual_layout(gray: Image.Image, words: list[Word]):
@@ -176,7 +188,9 @@ def _busy_tiles(mask: Image.Image) -> list[Point]:
                 for i, value in enumerate(grid.tobytes()) if value >= 24]
 
 
-def page_layout(image: Image.Image, words: list[Word], truncated: bool) -> Layout:
+def page_layout(
+    image: Image.Image, words: list[Word], truncated: bool, conflicts: tuple[NativeConflict, ...] = (),
+) -> Layout:
     with image.convert("L") as gray:
         spans = tuple(_spans(words, gray))
         small, columns, dense, residual = _visual_layout(gray, words)
@@ -184,4 +198,4 @@ def page_layout(image: Image.Image, words: list[Word], truncated: bool) -> Layou
         left, top, right, bottom = word.box
         if bottom - top < 17 and len(word.text) >= 2:
             small.append((round(500 * (left + right) / image.width), round(500 * (top + bottom) / image.height)))
-    return Layout(spans, tuple(small), tuple(columns), tuple(dense), tuple(residual), truncated)
+    return Layout(spans, tuple(small), tuple(columns), tuple(dense), tuple(residual), truncated, conflicts)

@@ -1,7 +1,7 @@
 # Copyright (C) The Infumap Authors
 # SPDX-License-Identifier: AGPL-3.0-or-later
 
-"""Reconstruct one physical PDF page in the service environment, without Docling."""
+"""Reconstruct a physical page with PDFium, native word evidence and a vision model."""
 
 from __future__ import annotations
 
@@ -11,6 +11,7 @@ import json
 import math
 import sys
 import time
+import unicodedata
 from contextlib import closing
 from typing import Any
 
@@ -29,19 +30,18 @@ from page_debug import PageDebug
 from page_layout import Box, Layout, Word, join_numeric_words, page_layout
 from page_links import page_links, restore_links
 from page_markdown import page_section
+from page_native import MAX_NATIVE_CHARS, consolidate
 from page_vision import PROMPT_VERSION, REVIEW_POLICY, PageView, transcribe
 
 MAX_EDGE = 2880
 MAX_PIXELS = 5_400_000
 SIMPLE_EDGE = 1600
-MAX_NATIVE_CHARS = 24_000
 MAX_HINT_CHARS = 16_000
 
 
-def positioned_text(
+def pdfium_words(
     page: pdfium.PdfPage, bitmap: pdfium.PdfBitmap, metadata: dict,
-) -> tuple[str, bool, list[Box], list[Word]]:
-    """Keep the prompt bounded separately from the local geometry inspection."""
+) -> tuple[list[Word], bool]:
     transform = bitmap.get_posconv(page)
     native = []
     word = ""
@@ -53,7 +53,7 @@ def positioned_text(
         if not word:
             return
         box = (left, top, right, bottom)
-        native.append(Word(word, box, space_before))
+        native.append(Word(word, box, space_before, weak="\ufffd" in word))
         space_before = " "
         word = ""
 
@@ -64,7 +64,11 @@ def positioned_text(
                 # The string from get_text_range can omit or insert characters.
                 # Read Unicode and geometry using the same PDFium character index.
                 char = chr(pdfium.raw.FPDFText_GetUnicode(text, index))
-                if not char.isprintable() or char.isspace() or char == "\ufffd":
+                # Preserve the location of undecodable glyphs until we can
+                # look for a clean word at the same place in Docling.
+                if unicodedata.category(char) == "Co":
+                    char = "\ufffd"
+                if not char.isprintable() or char.isspace():
                     flush()
                     if char in "\u00a0\u2009\u202f":
                         space_before = char
@@ -89,26 +93,31 @@ def positioned_text(
             flush()
     except (pdfium.PdfiumError, ValueError, OverflowError):
         # A damaged or absent text layer must not prevent reading a scan.
-        return "", False, [], []
+        return [], False
 
     # Supply the same numeric tokens to the model and to coverage checks.
     joined = join_numeric_words(native)
     metadata["numeric_joins"] = len(native) - len(joined)
+    return joined, count > MAX_NATIVE_CHARS
+
+
+def positioned_text(native: list[Word], image: Image.Image) -> tuple[str, bool, list[Box]]:
+    """Keep the prompt bounded separately from the local geometry inspection."""
     words, boxes = [], []
     length = 0
-    truncated = count > MAX_NATIVE_CHARS
-    for token in joined:
+    for token in native:
+        if "\ufffd" in token.text:
+            continue
         left, top, right, bottom = token.box
-        x = round(500 * (left + right) / bitmap.width)
-        y = round(500 * (top + bottom) / bitmap.height)
+        x = round(500 * (left + right) / image.width)
+        y = round(500 * (top + bottom) / image.height)
         hint = f"{x},{y} {token.text}"
         length += len(hint) + 1
         if length > MAX_HINT_CHARS:
-            truncated = True
-            break
+            return "\n".join(words), True, boxes
         words.append(hint)
         boxes.append(token.box)
-    return "\n".join(words), truncated, boxes, joined
+    return "\n".join(words), False, boxes
 
 
 def simple_layout(image: Image.Image, boxes: list[Box]) -> bool:
@@ -156,17 +165,21 @@ def render_scale(width: float, height: float, edge: int = MAX_EDGE) -> float:
 
 
 def render_views(
-    page: pdfium.PdfPage, metadata: dict[str, Any],
+    page: pdfium.PdfPage, data: bytes, number: int, deadline: float, metadata: dict[str, Any],
 ) -> tuple[list[PageView], str, Layout | None]:
     with closing(page.render(scale=render_scale(*page.get_size()))) as bitmap, bitmap.to_pil() as image:
         metadata["page_pixels"] = [image.width, image.height]
         if all(low == high for low, high in image.getextrema()):
             return [], "", None
-        hints, truncated, boxes, native = positioned_text(page, bitmap, metadata)
-        layout = page_layout(image, native, truncated)
+        primary, limited = pdfium_words(page, bitmap, metadata)
+        native, conflicts = consolidate(data, number, image, primary, deadline, metadata)
+        hints, truncated, boxes = positioned_text(native, image)
+        comparison = metadata["native_comparison"]
+        truncated = limited or truncated or (comparison["status"] == "ok" and comparison["truncated"])
+        layout = page_layout(image, native, truncated, conflicts)
         metadata["native_hints_truncated"] = truncated
         metadata["native_hint_words"] = len(boxes)
-        if not truncated and simple_layout(image, boxes):
+        if not truncated and not conflicts and simple_layout(image, boxes):
             image.thumbnail((SIMPLE_EDGE, SIMPLE_EDGE), Image.Resampling.LANCZOS)
         return [encode_view("Full page", image)], hints, layout
 
@@ -210,7 +223,7 @@ def reconstruct(data: bytes, number: int, deadline: float, metadata: dict[str, A
             if not 1 <= number <= len(pdf):
                 raise DocumentRejectedError("pdf_page_out_of_range", f"Page {number} outside PDF of {len(pdf)} pages.")
             with closing(pdf[number - 1]) as page:
-                views, hints, layout = render_views(page, metadata)
+                views, hints, layout = render_views(page, data, number, deadline, metadata)
                 try:
                     links = page_links(page) if views else {}
                 except (pdfium.PdfiumError, ValueError, OverflowError):

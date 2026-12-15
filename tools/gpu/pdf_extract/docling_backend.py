@@ -36,6 +36,12 @@ from extraction_errors import (
 STARTUP_CHECK_TIMEOUT_SECS = 300.0
 
 
+def docling_python() -> Path:
+    root = Path(__file__).resolve().parent
+    venv = Path(os.environ.get("TEXT_EXTRACTION_DOCLING_VENV_DIR") or root / ".venv-docling")
+    return venv.resolve() / "bin" / "python"
+
+
 def describe_exit(returncode: int) -> str:
     if returncode < 0:
         return f"was terminated by signal {-returncode}"
@@ -52,8 +58,7 @@ class DoclingBackend:
 
     def __init__(self) -> None:
         self.root = Path(__file__).resolve().parent
-        venv = Path(os.environ.get("TEXT_EXTRACTION_DOCLING_VENV_DIR") or self.root / ".venv-docling")
-        self.python = venv.resolve() / "bin" / "python"
+        self.python = docling_python()
         self._lock = threading.Lock()
         self._process: subprocess.Popen | None = None
         self._cancelled = False

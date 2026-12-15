@@ -87,12 +87,18 @@ class PageTimer:
         # Consume private worker diagnostics before the parent returns metadata.calls.
         calls = " ".join(call_summary(call, call.pop("_inspection", "")) for call in meta.get("calls", []))
         report = meta.pop("_debug_report", None)
+        native = meta.get("native_comparison", {})
+        comparison = " ".join(f"{key}={native[key]}" for key in (
+            "elapsed_ms", "pdfium_words", "docling_words", "agreed", "different", "replaced",
+            "added", "conflicts", "invisible", "exit_code",
+        ) if key in native)
         LOGGER.info(
             "PDF page %d/%s outcome=%s warnings=%d elapsed_ms=%d gateway_wait_ms=%d worker_wait_ms=%d "
-            "processing_ms=%d render_ms=%s views=%s reviewer=%s numeric_joins=%d web_links=%d calls=%s%s",
+            "processing_ms=%d render_ms=%s views=%s reviewer=%s numeric_joins=%d web_links=%d "
+            "docling_parse=%s[%s] calls=%s%s",
             self.number, meta.get("page_count", "?"), outcome, len(meta.get("warnings") or []),
             elapsed_ms, self.gateway_wait_ms, worker_wait_ms, processing_ms, meta.get("render_ms", "?"),
             views or "-", meta.get("review_policy", "-"), meta.get("numeric_joins", 0),
-            meta.get("web_links", 0), calls or "-",
+            meta.get("web_links", 0), native.get("status", "skipped"), comparison, calls or "-",
             f" debug={report}" if report else "",
         )
