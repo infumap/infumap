@@ -382,12 +382,14 @@ pub(super) async fn handle_work_item_info(
   Ok(Some(serde_json::to_string(&response)?))
 }
 
-/// Names work items: by id, or as everything under a container.
+/// Names work items by id, container or recipe.
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct WorkItemsRequest {
   ids: Option<Vec<Uid>>,
   container_id: Option<Uid>,
+  /// Limit a container selection to this field on its direct rows.
+  field: Option<String>,
   /// The work items using this recipe, wherever they are, picked as those under a container are.
   recipe_id: Option<Uid>,
   /// With `containerId` or `recipeId`, for run-work-items: the stale work items, in place of those never run.
@@ -411,8 +413,8 @@ struct CountResponse {
   count: usize,
 }
 
-/// The UI's recursive operation includes nested containers. Chat's "children" stops at the
-/// first level, just as applying a recipe does. Both include work attached to a row and skip links.
+/// Container-wide actions include nested containers. Column actions and chat's "children"
+/// stop at the first level, just as filling a column does.
 pub(super) fn work_items_under<'a>(
   db: &'a Db,
   access: &Access,
@@ -455,6 +457,10 @@ async fn requested_work_items(
   under: impl Fn(&Db, &Item, Picking) -> bool,
 ) -> InfuResult<Vec<Uid>> {
   let request: WorkItemsRequest = serde_json::from_str(json_data)?;
+  let field = request.field.as_deref().map(str::trim);
+  if field.is_some_and(|name| name.is_empty() || request.container_id.is_none()) {
+    return Err("Give a nonempty 'field' with 'containerId'.".into());
+  }
   let picking = match (request.stale, request.failed) {
     (false, false) => Picking::Unrun,
     (true, false) => Picking::Stale,
@@ -488,7 +494,12 @@ async fn requested_work_items(
         .ok_or(format!("Container '{}' was not found.", container_id))?;
       let access = Access { user_id, scope: None, granted: None };
       let mut found = Vec::new();
-      work_items_under(&db, &access, container, &mut found)?;
+      if let Some(field) = field {
+        collect_work_items(&db, &access, container, false, &mut found)?;
+        found.retain(|item| item.field.as_ref().is_some_and(|name| name.eq_ignore_ascii_case(field)));
+      } else {
+        work_items_under(&db, &access, container, &mut found)?;
+      }
       Ok(picked(found))
     }
     (None, None, Some(recipe_id)) => {

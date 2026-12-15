@@ -209,9 +209,13 @@ To try the recipe yourself, Shift-drag it into Toyota’s empty **Summary** cell
 work item. Shift-dragging the recipe onto a page also creates a work item linked to the recipe.
 It starts without an output field.
 
-To fill the remaining rows, open the **Summary** column menu. Recipes attached to the table
-appear by name. For a recipe stored elsewhere, choose **Apply recipe…** and paste its UID or
-Infumap link. Click the label to create work items or the play button to create and run them.
+To fill the remaining rows, open the **Summary** column menu. If you attached a recipe named
+Summarize to the table, choose **Fill “Summarize”**. For a recipe stored elsewhere, choose
+**Fill recipe…** and paste its UID or Infumap link. Filling creates work items in empty cells
+without running them.
+
+Choose **Run all unrun work items** from the same menu to queue every work item in the column
+that has never run, including those from other recipes. It skips linked rows and nested contents.
 
 You can ask the chat which fields appear on the companies and how many rows use each one, even
 when a field has no visible column. The counts include readable linked rows. You can also ask

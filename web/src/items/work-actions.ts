@@ -92,22 +92,30 @@ export async function fillLikeWorkItem(store: StoreContextModel, work: WorkItem,
   }
 }
 
-/**
- * Applies a recipe to a target, running what it made if asked, and says how many were added. Making and running are
- * separate steps on the server; `run` asks for both. Returns the new work item ids on success.
- */
-export async function applyRecipe(store: StoreContextModel, recipeId: Uid, target: ApplyRecipeTarget, run: boolean): Promise<Uid[] | null> {
+/** Fills missing values with work items. Running the column is a separate menu action. */
+export async function fillFromRecipe(store: StoreContextModel, recipeId: Uid, target: ApplyRecipeTarget): Promise<void> {
   try {
     const preview = await server.previewApplyRecipe(recipeId, target);
-    if (!confirmPlacement(store, preview, run)) { return null; }
-    const result = await server.applyRecipe({ recipeId, target, run });
+    if (!confirmPlacement(store, preview, false)) { return; }
+    const result = await server.applyRecipe({ recipeId, target });
     requestContainerSyncSoon(store);
     showWorkItemMessage(store, madeMessage(result, target.field), TransientMessageType.Info);
-    return result.ids;
   } catch (e: any) {
-    console.error("Could not apply a recipe:", e);
-    showWorkItemMessage(store, `Could not apply the recipe${e?.message ? `: ${e.message}` : "."}`, TransientMessageType.Error);
-    return null;
+    console.error("Could not fill the column:", e);
+    showWorkItemMessage(store, `Could not fill the column${e?.message ? `: ${e.message}` : "."}`, TransientMessageType.Error);
+  }
+}
+
+/** Without a status filter the server selects only work items that have never run. */
+export async function runColumnWorkItems(store: StoreContextModel, containerId: Uid, field: string): Promise<void> {
+  try {
+    const { count } = await server.runWorkItems({ containerId, field });
+    requestContainerSyncSoon(store);
+    const message = count == 0 ? `Nothing to run in “${field}”.` : `Queued ${count} work item${count == 1 ? "" : "s"} in “${field}”.`;
+    showWorkItemMessage(store, message, TransientMessageType.Info);
+  } catch (e) {
+    console.error("Could not run the column's work items:", e);
+    showWorkItemMessage(store, e instanceof Error ? e.message : "Could not run the column's work items.", TransientMessageType.Error);
   }
 }
 

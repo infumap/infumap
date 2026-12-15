@@ -38,7 +38,7 @@ import { itemState } from "../../store/ItemState";
 import { serverOrRemote } from "../../server";
 import { answerVeMaybe, offerDetach, replacementPathMaybe } from "../../input/answer_detach";
 import { answerHolderMaybe } from "../../items/work-item";
-import { applyRecipe, attachedRecipes, recipeName } from "../../items/work-actions";
+import { attachedRecipes, fillFromRecipe, recipeName, runColumnWorkItems } from "../../items/work-actions";
 import { InfuIconButton } from "../library/InfuIconButton";
 import { DIALOG_INPUT_CLASS, dialogButtonClass, MENU_SEPARATOR_CLASS, MENU_SURFACE_CLASS, menuItemClass } from "../library/dialogStyle";
 
@@ -108,7 +108,7 @@ export const TableColumnContextMenu: Component = () => {
   };
 
   const menuWidth = () => Math.min(store.desktopBoundsPx().w - 20, editing() == "rename" ? 400 : editing() ? 330 : 238);
-  const [editing, setEditing] = createSignal<"heading" | "insert" | "rename" | "recipe" | "recipeRun" | null>(null);
+  const [editing, setEditing] = createSignal<"heading" | "insert" | "rename" | "recipe" | null>(null);
   const [draft, setDraft] = createSignal("");
   const editRowHeading = () => {
     setDraft(tableItemShown().tableColumns[0].name);
@@ -146,27 +146,20 @@ export const TableColumnContextMenu: Component = () => {
 
   // Attached recipes are shortcuts. Pasting a reference uses the same preview and placement rules.
   const recipes = createMemo(() => colNum() == 0 ? [] : attachedRecipes(tableItemShown()));
-  const editingRecipe = () => editing() == "recipe" || editing() == "recipeRun";
-  const pastedRecipe = createMemo(() => editingRecipe() && draft().trim() ? pastedItemId(draft()) : null);
-  const askForRecipe = (run: boolean) => {
+  const pastedRecipe = createMemo(() => editing() == "recipe" && draft().trim() ? pastedItemId(draft()) : null);
+  const askForRecipe = () => {
     setDraft("");
-    setEditing(run ? "recipeRun" : "recipe");
+    setEditing("recipe");
   };
-  const recipeEntry = (label: string, choose: (run: boolean) => void) =>
-    <div class="grid grid-cols-[minmax(0,1fr)_26px]">
-      <button type="button" class={`truncate ${menuItemClass()}`}
-        title="Add work items without running them" onClick={() => choose(false)}>{label}</button>
-      <button type="button" class={`flex items-center justify-center ${menuItemClass()}`}
-        title="Apply and run" aria-label={`${label} and run`} onClick={() => choose(true)}>
-        <i class="bi-play-fill text-[14px] text-neutral-800" />
-      </button>
-    </div>;
-  const applyHere = (recipeId: string, run: boolean) => entry(t => {
+  const fieldEntry = (action: (containerId: string, field: string) => Promise<void>) => entry(t => {
     store.overlay.tableColumnContextMenuInfo.set(null);
     const table = tableItemOf(t);
     const field = table.tableColumns[t.colNum]?.name;
-    if (t.colNum > 0 && field) { void applyRecipe(store, recipeId, { containerId: table.id, field }, run); }
-  })();
+    if (t.colNum > 0 && field) { return action(table.id, field); }
+  });
+  const fillHere = (recipeId: string) => fieldEntry((containerId, field) =>
+    fillFromRecipe(store, recipeId, { containerId, field }));
+  const runColumn = fieldEntry((containerId, field) => runColumnWorkItems(store, containerId, field));
 
   const columnSort = () => columnSortDirection(asContainerItem(tableItemShown()).orderChildrenBy, colNum());
   const setColumnSort = (descending: boolean) => entry(t => {
@@ -208,11 +201,11 @@ export const TableColumnContextMenu: Component = () => {
         <Show when={editing() == "rename"}>
           <RenameTableField table={tableItemShown()} column={colNum()} cancel={() => setEditing(null)} />
         </Show>
-        <Show when={editingRecipe()}>
+        <Show when={editing() == "recipe"}>
           <form class="p-2 text-[13px] space-y-2" onSubmit={ev => {
             ev.preventDefault();
             const id = pastedRecipe();
-            if (id) { applyHere(id, editing() == "recipeRun"); }
+            if (id) { fillHere(id)(); }
           }} on:keydown={ev => { ev.stopPropagation(); if (ev.key == "Escape") { setEditing(null); } }}>
             <label class="block">Fill missing “{tableItemShown().tableColumns[colNum()].name}” values
               <input ref={el => queueMicrotask(() => el.focus())} class={`block mt-1 w-full ${DIALOG_INPUT_CLASS}`}
@@ -224,9 +217,7 @@ export const TableColumnContextMenu: Component = () => {
             </Show>
             <div class="flex justify-end gap-2">
               <button type="button" class={dialogButtonClass()} onClick={() => setEditing(null)}>Cancel</button>
-              <button type="submit" class={dialogButtonClass(true)} disabled={!pastedRecipe()}>
-                {editing() == "recipeRun" ? "Apply and run" : "Apply"}
-              </button>
+              <button type="submit" class={dialogButtonClass(true)} disabled={!pastedRecipe()}>Fill</button>
             </div>
           </form>
         </Show>
@@ -281,9 +272,12 @@ export const TableColumnContextMenu: Component = () => {
             <button type="button" class={menuItemClass()} onClick={() => change({ kind: "hide", index: colNum() })}>Hide column</button>
             <div class={MENU_SEPARATOR_CLASS} />
             <For each={recipes()}>{recipe =>
-              recipeEntry(`Apply “${recipeName(recipe)}”`, run => applyHere(recipe.id, run))
+              <button type="button" class={`truncate ${menuItemClass()}`} onClick={fillHere(recipe.id)}>
+                Fill “{recipeName(recipe)}”
+              </button>
             }</For>
-            {recipeEntry("Apply recipe…", askForRecipe)}
+            <button type="button" class={menuItemClass()} onClick={askForRecipe}>Fill recipe…</button>
+            <button type="button" class={menuItemClass()} onClick={runColumn}>Run all unrun work items</button>
           </Show>
         </Show>
       </div>
