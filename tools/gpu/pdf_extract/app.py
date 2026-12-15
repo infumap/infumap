@@ -34,7 +34,8 @@ from python_multipart import MultipartParser
 from python_multipart.multipart import parse_options_header
 
 from extractor import NATIVE_ONLY_POLICY_VERSION, SERVICE_VERSION, PdfExtractor
-from page_debug import DEBUG_DIR
+from page_debug import DEBUG_ALL, DEBUG_DIR, capture_all
+from page_metrics import REVIEW_REVISION
 from page_sources import JOB_PROTOCOL, PAGE_SECONDS, PROMPT_VERSION, PageFailure, PageSources, available_model
 from page_vision import REVIEW_POLICY
 from extraction_errors import (
@@ -164,6 +165,7 @@ def build_runtime_summary() -> list[str]:
         f"worker_slot_wait_timeout_secs={worker_slot_wait_timeout_secs()}",
         f"pdf_prompt={PROMPT_VERSION}",
         f"reviewer={REVIEW_POLICY}",
+        f"revision={REVIEW_REVISION}",
         f"conversion_timeout_secs={conversion_timeout_secs()}",
         f"ocr_lang={os.environ.get('TEXT_EXTRACTION_OCR_LANG') or 'english'}",
         f"max_upload_bytes={max_upload_bytes()}",
@@ -206,8 +208,10 @@ async def lifespan(_: FastAPI):
     extractor = PdfExtractor()
     LOGGER.info("Text extraction startup: %s", " ".join(build_runtime_summary()))
     if os.environ.get(DEBUG_DIR, "").strip():
-        LOGGER.warning("%s enabled. Failed and flagged PDF readings will save private document content on this host.",
-                       DEBUG_DIR)
+        scope = "All PDF readings, including clean successes," if capture_all() else "Failed and flagged PDF readings"
+        LOGGER.warning("%s enabled. %s will save private document content on this host.", DEBUG_DIR, scope)
+    elif capture_all():
+        LOGGER.warning("%s ignored. Set %s to enable private PDF reports.", DEBUG_ALL, DEBUG_DIR)
     try:
         extractor.load()
         APP_STATE["extractor"] = extractor
@@ -296,7 +300,8 @@ def convert_file_bytes(
 ) -> ConvertResponse:
     started_at = time.perf_counter()
     file_size_bytes = len(file_bytes)
-    LOGGER.info("Starting conversion: file=%s size_bytes=%d", file_name, file_size_bytes)
+    log_name = file_name if reconstruction is None else "<reconstruction>"
+    LOGGER.info("Starting conversion: file=%s size_bytes=%d", log_name, file_size_bytes)
     if reconstruction is None:
         reject_unprocessable_pdf(file_bytes)
     try:
@@ -322,7 +327,7 @@ def convert_file_bytes(
             page_count = len(page_stats)
         LOGGER.info(
             "Completed conversion: file=%s size_bytes=%d duration_ms=%d markdown_chars=%d page_count=%s",
-            file_name,
+            log_name,
             file_size_bytes,
             duration_ms,
             len(markdown),
@@ -340,12 +345,12 @@ def convert_file_bytes(
         duration_ms = int((time.perf_counter() - started_at) * 1000)
         LOGGER.warning(
             "Rejected PDF: file=%s size_bytes=%d duration_ms=%d error_code=%s reason=%s",
-            file_name,
+            log_name,
             file_size_bytes,
             duration_ms,
             exc.error_code,
-            exc.message,
-            exc_info=exc.error_code == PDF_EXTRACTION_FAILED_ERROR_CODE,
+            exc.message if reconstruction is None else "<private>",
+            exc_info=reconstruction is None and exc.error_code == PDF_EXTRACTION_FAILED_ERROR_CODE,
         )
         raise
     except Exception as exc:
@@ -355,18 +360,19 @@ def convert_file_bytes(
             error_code, rejection_reason = rejection
             LOGGER.warning(
                 "Skipping unprocessable PDF: file=%s size_bytes=%d duration_ms=%d error_code=%s reason=%s",
-                file_name,
+                log_name,
                 file_size_bytes,
                 duration_ms,
                 error_code,
-                rejection_reason,
+                rejection_reason if reconstruction is None else "<private>",
             )
             raise DocumentRejectedError(error_code, rejection_reason) from exc
-        LOGGER.exception(
+        LOGGER.error(
             "Conversion failed: file=%s size_bytes=%d duration_ms=%d",
-            file_name,
+            log_name,
             file_size_bytes,
             duration_ms,
+            exc_info=reconstruction is None,
         )
         raise exc
 
@@ -633,12 +639,13 @@ async def handle_convert_upload(
             return await handle_native_with_deadline(request, conversion_timeout)
         upload_started_at = time.perf_counter()
         file_name, content_type, upload_bytes = await read_multipart_upload(request)
+        log_name = file_name if reconstruction is None else "<reconstruction>"
         upload_size_bytes = len(upload_bytes)
         upload_duration_ms = int((time.perf_counter() - upload_started_at) * 1000)
         LOGGER.info(
             "Received in-memory text extraction upload: file=%s content_type=%s size_bytes=%d upload_ms=%d",
-            file_name,
-            content_type or "<unset>",
+            log_name,
+            (content_type or "<unset>") if reconstruction is None else "<private>",
             upload_size_bytes,
             upload_duration_ms,
         )
@@ -649,7 +656,7 @@ async def handle_convert_upload(
         if semaphore.locked():
             LOGGER.info(
                 "Text extraction request waiting for worker slot: file=%s size_bytes=%d",
-                file_name,
+                log_name,
                 upload_size_bytes,
             )
         slot_wait_timeout_secs = worker_slot_wait_timeout_secs()
@@ -670,7 +677,7 @@ async def handle_convert_upload(
             LOGGER.info(
                 "Dispatching text extraction conversion: file=%s size_bytes=%d request_age_ms=%d semaphore_wait_ms=%d "
                 "conversion_timeout_secs=%g",
-                file_name,
+                log_name,
                 upload_size_bytes,
                 request_age_ms,
                 semaphore_wait_ms,
@@ -694,7 +701,7 @@ async def handle_convert_upload(
             except ExtractionTimeoutError as exc:
                 raise conversion_timeout_rejection(conversion_timeout) from exc
             except asyncio.TimeoutError as exc:
-                schedule_stuck_conversion_exit(file_name, conversion_timeout)
+                schedule_stuck_conversion_exit(log_name, conversion_timeout)
                 raise conversion_timeout_rejection(conversion_timeout) from exc
         finally:
             semaphore.release()

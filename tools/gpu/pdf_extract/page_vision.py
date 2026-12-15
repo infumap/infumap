@@ -292,8 +292,13 @@ def read_visual_page(
             calls[-1]["validation"] = exc.code
         original = Inspection.failed(exc)
 
-    debug.inspect("draft", original)
+    debug.original = original
+    debug.draft = draft.markdown if draft else None
     plan = choose_review(original)
+    # Keep the selected path even if a follow-up fails before verification
+    # can be returned. This also tracks crop fallback and reconciliation.
+    debug.plan = plan
+    debug.decision = checks
     if plan:
         record_inspection(calls[-1], original, action=plan.kind, figure_blocker=plan.figure_blocker)
         checks.update(action=plan.kind, reasons=plan.reasons, crop=plan.box)
@@ -350,7 +355,9 @@ evidence in "native_explanation". Keep JSON compact.""",
     # All paths converge here. Reuse the inspection only for an unchanged
     # first reading. Checking a correction never schedules more inference.
     final = inspect_page(reading, layout) if plan else original
-    debug.inspect("final", final, original)
+    debug.final = final
+    debug.candidate = reading.markdown
+    debug.checked = correction.checked if correction else ()
     try:
         warnings = final_warnings(reading, original, final, draft=draft, correction=correction,
                                   alternative=alternative, native_explanation=native_explanation)

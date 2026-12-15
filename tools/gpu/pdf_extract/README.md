@@ -407,28 +407,83 @@ on the GPU host from the repository root with a private diagnostics directory.
 PDF_RECONSTRUCT_DEBUG_DIR="$HOME/infumap-pdf-debug" ./tools/gpu/run.sh qwen35b
 ```
 
-Check for `pdf_prompt=5 reviewer=whole_page` and a diagnostics warning in
-the startup log. Run **Retry missing pages** in Infumap with the same PDF
-and model. Each failed
-or warning-bearing reading writes a new owner-only JSON file on the GPU
-host. Look for `debug=` in the page log. The filename includes the first
-12 digits of the PDF's SHA-256 hash and the physical page number. For example,
-list reports for page 2 with
+With just this setting, **Retry missing pages** writes a report for each
+failed reading and each page with warnings. Previously saved pages are
+reused. Check the startup log for `pdf_prompt=5 reviewer=whole_page`,
+`revision=visual_review_1` and the diagnostics warning.
+
+To include **every new reading**, including clean and blank pages, use
+a fresh directory for each run and set both variables on the GPU host.
 
 ```bash
-ls "$HOME/infumap-pdf-debug/"*-page-0002-*.json
+PDF_RECONSTRUCT_DEBUG_DIR="$HOME/infumap-pdf-debug/run-01" \
+PDF_RECONSTRUCT_DEBUG_ALL=1 ./tools/gpu/run.sh qwen35b
 ```
 
-The report contains the failure or warnings, call timings, draft and final
-inspection samples, and model replies capped at 128,000 characters each.
-The draft issues follow the order used for the reviewer's issue IDs.
-An interrupted worker may exit before it can save a report. A log entry such
-as `debug=write_failed_PermissionError` means the worker could not write it.
+Check for “All PDF readings, including clean successes” at startup.
+Choose **ⓘ → Run high-quality extraction** or **Run again** on a completed
+PDF to capture the whole document. A retry only captures pages read again.
+`PDF_RECONSTRUCT_DEBUG_ALL=1` alone saves nothing.
 
-**Treat reports as private document content.** This setting covers every
-PDF read by that service while enabled. Review and redact files before
-sharing. Restart without the variable to disable capture and remove saved
-files when finished. They remain on the GPU host until you delete them.
+**Treat reports as private document content.** Capture covers every PDF
+reconstructed by this service while enabled. Restart without both settings
+to stop capture. Reports and any archives remain on the GPU host until
+you delete them. Review and redact them before sharing.
+
+#### Summarize or collect one PDF
+
+In a second terminal on the GPU host, from the repository root, run
+
+```bash
+dir="$HOME/infumap-pdf-debug/run-01"
+python3 tools/gpu/pdf_extract/summarize_reviews.py "$dir"
+```
+
+The summary omits document text. It lists each attempt, flags missing
+coverage and repeated pages, and totals calls and review costs. A `?`
+means a measurement was unavailable. `blind` counts independent figure
+calls and `third_calls` counts reconciliations. Worker time includes failed
+attempts and divides by distinct pages accepted by the worker. It excludes
+queueing, process startup, report writing and publication. Use the gateway
+log above for end-to-end timing.
+
+If the directory contains several PDFs, copy the 12 hex digits before
+`-page-` from the page log's `debug=` filename. This is the start of the
+PDF's SHA-256 hash. Replace the example prefix below to summarize one PDF
+or bundle just its reports into one private archive for remote review.
+
+```bash
+prefix=fbb866ad7d90
+python3 tools/gpu/pdf_extract/summarize_reviews.py "$dir" "$prefix"
+(cd "$dir" && umask 077 && tar -czf "$prefix-reports.tar.gz" "$prefix"-page-*.json)
+```
+
+Each reading gets a unique owner-only JSON file, including on retries.
+`debug=write_failed_PermissionError` indicates a write failure. An
+interrupted worker may leave no report. Reports are capped at 4 MiB each.
+Each reply and Markdown version is capped at 128,000 characters. Check
+`truncated` for clipped or omitted fields.
+
+#### Inspect a review
+
+- `summary` records the selected action and reasons, parser status,
+  requested and actual crop, and review costs. Crop coordinates run from
+  0 to 1000 from the top left. Costs sum calls after transcription,
+  including rereads. Separate image token probes have their own timings.
+- `metadata` contains individual calls, parser measurements and remaining
+  warnings. `inspections.draft` follows the reviewer's issue IDs.
+  `replies` holds the model's responses, including proposed edits.
+- Compare `markdown.draft` and `markdown.accepted` with the rendered PDF.
+  `candidate` is included when the reviewed text differs from the accepted
+  version, including a rejected candidate or later hyperlink restoration.
+  `change` compares the draft with the candidate before restoring links.
+  `commentary_only` means only labelled visual observations changed.
+  `substantive` includes edits elsewhere, even formatting.
+- `resolved` counts signals that disappeared. Of the signals still present,
+  `checked` counts explicit confirmations and `remaining` counts the rest.
+  `new` counts signals first found on reinspection. These counts cannot
+  establish correctness. Check clean pages too for missed relationships,
+  errors introduced or corrected, and mistakes without warnings.
 
 ### Memory and time limits
 

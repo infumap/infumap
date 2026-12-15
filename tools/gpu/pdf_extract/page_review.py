@@ -564,7 +564,7 @@ def _apply_edits(draft: str, edits: object) -> str:
     return "".join(parts)
 
 
-def _without_observations(markdown: str, observations: list[Observation]) -> str:
+def without_observations(markdown: str, observations: list[Observation]) -> str:
     parts = []
     cursor = 0
     for obs in observations:
@@ -610,7 +610,7 @@ def repair(draft: Reading, original: Inspection, data: dict) -> Correction:
         if added:
             # Keep the original if the only change is unsupported commentary.
             # Never guess how to undo a mixed correction.
-            if _without_observations(body, added) != draft.markdown or any(
+            if without_observations(body, added) != draft.markdown or any(
                 "[unclear]" in obs.text.casefold() for obs in added
             ):
                 raise IncompletePage("Review did not substantiate a new visual observation.", "unresolved_figures")
@@ -728,7 +728,7 @@ def _check_losses(
             obs for obs in visual_observations(draft.markdown)
             if "|" not in obs.text and _consume(quotes, obs.text)
         ]
-        if removed and _without_observations(draft.markdown, removed) == reading.markdown:
+        if removed and without_observations(draft.markdown, removed) == reading.markdown:
             return set()
 
     # Compare against the draft so adding a visual description cannot

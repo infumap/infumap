@@ -1,7 +1,7 @@
 # Copyright (C) The Infumap Authors
 # SPDX-License-Identifier: AGPL-3.0-or-later
 
-"""One page summary from the parent, including when the worker is killed."""
+"""Content-free review measurements and parent timings, including killed workers."""
 
 from __future__ import annotations
 
@@ -11,9 +11,90 @@ import time
 from collections import Counter
 from typing import Any
 
-from page_review import Inspection
+from page_markdown import visual_observations
+from page_review import Concern, Inspection, Review, without_observations
 
 LOGGER = logging.getLogger("uvicorn.error")
+# The prompt and checkpoint identity are shared with the dual-parser baseline.
+# Identify this reading policy separately for offline comparisons.
+REVIEW_REVISION = "visual_review_1"
+
+
+def markdown_change(draft: str | None, candidate: str | None) -> str:
+    if draft is None or candidate is None:
+        return "unavailable"
+    if draft == candidate:
+        return "unchanged"
+    before = list(visual_observations(draft))
+    after = list(visual_observations(candidate))
+    if (before or after) and without_observations(draft, before) == without_observations(candidate, after):
+        return "commentary_only"
+    return "substantive"
+
+
+def concern_counts(concerns: Counter[Concern]) -> dict[str, int]:
+    counts = Counter()
+    for concern, count in concerns.items():
+        counts[concern.reason] += count
+    return dict(counts)
+
+
+def review_summary(
+    metadata: dict, original: Inspection | None, final: Inspection | None, checked: tuple[Concern, ...],
+    plan: Review | None, decision: dict, draft: str | None, candidate: str | None, worker_ms: int,
+) -> dict:
+    action, reasons = "unavailable", []
+    if metadata.get("blank"):
+        action, reasons = "blank", ["uniform_blank"]
+    elif plan:
+        action, reasons = decision["action"], list(plan.reasons)
+        if action == "reconcile":
+            reasons.append("figure_disagreement")
+    elif original is not None:
+        action = "accept"
+        reasons = ["no_actionable_concerns" if original.concerns else "no_concerns"]
+        if original.masked_photos:
+            reasons.append("decorative_photo_masked")
+
+    reviews = metadata["calls"][1:]
+    summary = {
+        "revision": REVIEW_REVISION, "worker_ms": worker_ms,
+        "parser_status": metadata.get("native_comparison", {}).get("status", "skipped"),
+        "action": action, "reasons": reasons, "figure_blocker": plan.figure_blocker if plan else None,
+        "requested_crop": plan.box if plan else None, "crop": decision.get("crop"),
+        "change": markdown_change(draft, candidate), "review_calls": len(reviews),
+    }
+    for key in ("prompt_tokens", "completion_tokens", "elapsed_ms"):
+        # An interrupted call with unknown usage must not look like a free call.
+        summary[f"review_{key}"] = sum(c[key] for c in reviews) if all(key in c for c in reviews) else None
+    if original is not None:
+        before = Counter(original.concerns)
+        summary["draft_concerns"] = concern_counts(before)
+        summary["masked_photos"] = original.masked_photos
+        if final is not None:
+            after = Counter(final.concerns)
+            # A reviewer can confirm a printed value even when the parser
+            # still disagrees. Keep these separate from vanished signals.
+            shared = before & after
+            confirmed = shared & Counter(checked)
+            summary.update(resolved=concern_counts(before - after), checked=concern_counts(confirmed),
+                           remaining=concern_counts(shared - confirmed), new=concern_counts(after - before))
+    return summary
+
+
+def review_log(review: dict) -> str:
+    def cost(key: str) -> str:
+        value = review[f"review_{key}"]
+        return str(value) if value is not None else "?"
+
+    line = (
+        f" selected={review['action']} reasons={','.join(review['reasons']) or '-'}"
+        f" crop={review['crop'] or '-'} change={review['change']}"
+        f" review_tokens={cost('prompt_tokens')}/{cost('completion_tokens')} review_ms={cost('elapsed_ms')}"
+    )
+    if "resolved" in review:
+        line += f" resolved={sum(review['resolved'].values())} checked={sum(review['checked'].values())}"
+    return line
 
 
 def record_inspection(
@@ -92,6 +173,7 @@ class PageTimer:
         # Consume private worker diagnostics before the parent returns metadata.calls.
         calls = " ".join(call_summary(call, call.pop("_inspection", "")) for call in meta.get("calls", []))
         report = meta.pop("_debug_report", None)
+        decision = meta.pop("_review_log", "")
         native = meta.get("native_comparison", {})
         comparison = " ".join(f"{key}={native[key]}" for key in (
             "elapsed_ms", "pdfium_words", "docling_words", "agreed", "different", "replaced",
@@ -100,10 +182,10 @@ class PageTimer:
         LOGGER.info(
             "PDF page %d/%s outcome=%s warnings=%d elapsed_ms=%d gateway_wait_ms=%d worker_wait_ms=%d "
             "processing_ms=%d render_ms=%s views=%s reviewer=%s numeric_joins=%d web_links=%d "
-            "docling_parse=%s[%s] calls=%s%s",
+            "docling_parse=%s[%s] revision=%s%s calls=%s%s",
             self.number, meta.get("page_count", "?"), outcome, len(meta.get("warnings") or []),
             elapsed_ms, self.gateway_wait_ms, worker_wait_ms, processing_ms, meta.get("render_ms", "?"),
             views or "-", meta.get("review_policy", "-"), meta.get("numeric_joins", 0),
-            meta.get("web_links", 0), native.get("status", "skipped"), comparison, calls or "-",
+            meta.get("web_links", 0), native.get("status", "skipped"), comparison, REVIEW_REVISION, decision, calls or "-",
             f" debug={report}" if report else "",
         )

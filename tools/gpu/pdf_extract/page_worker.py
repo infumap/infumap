@@ -233,6 +233,24 @@ def render_detail(data: bytes, number: int, box: Box, metadata: dict) -> list[Pa
 
 
 def reconstruct(data: bytes, number: int, deadline: float, metadata: dict[str, Any]) -> dict[str, Any]:
+    debug = PageDebug()
+    started = time.monotonic()
+    failure = None
+    try:
+        return read_page(data, number, deadline, metadata, debug)
+    except Exception as exc:
+        failure = exc.message if isinstance(exc, DocumentRejectedError) else type(exc).__name__
+        raise
+    finally:
+        if number > 0:  # A count-only request has no page to evaluate.
+            calls = metadata["calls"]
+            metadata["attempts"] = calls[-1]["attempt"] if calls else 0
+            debug.finish(data, metadata, failure, round((time.monotonic() - started) * 1000))
+
+
+def read_page(
+    data: bytes, number: int, deadline: float, metadata: dict[str, Any], debug: PageDebug,
+) -> dict[str, Any]:
     started = time.monotonic()
     try:
         with pdfium.PdfDocument(data) as pdf:
@@ -262,35 +280,26 @@ def reconstruct(data: bytes, number: int, deadline: float, metadata: dict[str, A
     markdown = ""
     if layout is not None:
         calls = metadata["calls"]
-        debug = PageDebug()
-        failure = None
-        try:
-            markdown, diagnostics = transcribe(
-                number, views, hints, deadline, calls, layout,
-                lambda box: render_detail(data, number, box, metadata), debug,
-            )
-            metadata.update(diagnostics)
-            # URI targets can contain numbers absent from the image. Restore
-            # them only after reviewing the visible text and printed values.
-            if not metadata["decorative"]:
-                markdown = restore_links(markdown, links)
-                metadata["web_links"] = len(links)
-                if metadata.get("link_read_failed"):
-                    metadata["warnings"].append("Some PDF hyperlinks could not be read.")
-            metadata["complete"] = True
-        except (DocumentRejectedError, BackendUnavailableError) as exc:
-            failure = exc.message if isinstance(exc, DocumentRejectedError) else type(exc).__name__
-            raise
-        finally:
-            metadata["attempts"] = calls[-1]["attempt"] if calls else 0
-            if report := debug.save(data, metadata, failure):
-                metadata["_debug_report"] = report
+        markdown, diagnostics = transcribe(
+            number, views, hints, deadline, calls, layout,
+            lambda box: render_detail(data, number, box, metadata), debug,
+        )
+        metadata.update(diagnostics)
+        # URI targets can contain numbers absent from the image. Restore
+        # them only after reviewing the visible text and printed values.
+        if not metadata["decorative"]:
+            markdown = restore_links(markdown, links)
+            metadata["web_links"] = len(links)
+            if metadata.get("link_read_failed"):
+                metadata["warnings"].append("Some PDF hyperlinks could not be read.")
+        metadata["complete"] = True
     else:
         metadata["verification"] = {
             "uniform_blank": True, "markdown_checked": False, "independent_reading": False,
             "reviewed": False, "regions": [], "reasons": [], "action": "blank", "final_checked": True,
         }
         metadata["complete"] = True
+    debug.accepted = markdown
     return {"markdown": page_section(number, markdown), "metadata": metadata}
 
 

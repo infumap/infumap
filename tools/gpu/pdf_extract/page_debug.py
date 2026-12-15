@@ -12,55 +12,109 @@ import tempfile
 from collections import Counter
 from pathlib import Path
 
-from page_review import Inspection
+from page_metrics import review_log, review_summary
+from page_review import Concern, Inspection, Review
 
 DEBUG_DIR = "PDF_RECONSTRUCT_DEBUG_DIR"
+DEBUG_ALL = "PDF_RECONSTRUCT_DEBUG_ALL"
+TEXT_LIMIT = 128_000
+REPORT_LIMIT = 4 * 1024 * 1024
+
+
+def capture_all() -> bool:
+    return os.environ.get(DEBUG_ALL, "").strip() == "1"
 
 
 class PageDebug:
     def __init__(self):
         self.directory = os.environ.get(DEBUG_DIR, "").strip()
         self.replies = {}
-        self.inspections = {}
+        self.truncated = []
         self.model = None
+        self.plan: Review | None = None
+        self.decision = {}
+        self.original: Inspection | None = None
+        self.final: Inspection | None = None
+        self.checked: tuple[Concern, ...] = ()
+        self.draft: str | None = None
+        self.candidate: str | None = None
+        self.accepted: str | None = None
 
     def reply(self, purpose: str, content: str) -> None:
         if self.directory:
             # Capture malformed JSON too. Never store the images, messages,
             # hidden reasoning field or the HTTP request/response envelope.
-            self.replies[purpose] = content[:128_000]
+            self.replies[purpose] = self.clip(purpose, content)
 
-    def inspect(self, stage: str, inspection: Inspection, original: Inspection | None = None) -> None:
-        if not self.directory:
-            return
-        if original is None:
-            self.inspections[stage] = [issue.prompt(i) for i, issue in enumerate(inspection.issues, 1)]
-            return
-        issues = [issue.primary for issue in inspection.issues]
+    def clip(self, field: str, value: str | None) -> str | None:
+        if value is None:
+            return None
+        if len(value) > TEXT_LIMIT:
+            self.truncated.append(field)
+        return value[:TEXT_LIMIT]
+
+    def inspections(self) -> dict:
+        if self.original is None:
+            return {}
+        samples = {"draft": [issue.prompt(i) for i, issue in enumerate(self.original.issues, 1)]}
+        if self.final is None:
+            return samples
+        issues = [issue.primary for issue in self.final.issues]
         # A newly lost passage can be well beyond the prompt's issue cap.
-        new = Counter(inspection.concerns) - Counter(original.concerns)
+        new = Counter(self.final.concerns) - Counter(self.original.concerns)
         issues = list(dict.fromkeys([c for c in new if c.kind != "risk"] + issues))[:32]
-        self.inspections[stage] = [
+        samples["final"] = [
             {"reason": c.reason, "points": c.points[:4], "text": c.text[:240], "value": c.value[:60]}
             for c in issues
         ]
+        return samples
 
-    def save(self, source: bytes, metadata: dict, failure: str | None) -> str | None:
-        if not self.directory or not (failure or metadata.get("warnings")):
-            return None
+    def finish(self, source: bytes, metadata: dict, failure: str | None, worker_ms: int) -> None:
+        # Derive diagnostics after extraction, even on rejection. Neither
+        # inspection formatting nor the filesystem should affect the result.
         try:
-            directory = Path(self.directory).expanduser()
-            directory.mkdir(mode=0o700, parents=True, exist_ok=True)
-            digest = hashlib.sha256(source).hexdigest()[:12]
-            prefix = f"{digest}-page-{metadata['page_number']:04d}-"
-            report = {"failure": failure, "model": self.model, "metadata": metadata,
-                      "inspections": self.inspections, "replies": self.replies}
-            # Unique names prevent parallel requests or retries overwriting
-            # one another. NamedTemporaryFile creates owner-only files.
-            with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", prefix=prefix, suffix=".json",
-                                             dir=directory, delete=False) as handle:
-                json.dump(report, handle, indent=2, ensure_ascii=False)
-                return Path(handle.name).name
-        except (OSError, ValueError, TypeError, RuntimeError) as exc:
-            # A full disk or unwritable directory must not change page success.
-            return f"write_failed_{type(exc).__name__}"
+            summary = review_summary(metadata, self.original, self.final, self.checked, self.plan,
+                                     self.decision, self.draft, self.candidate, worker_ms)
+            metadata["_review_log"] = review_log(summary)
+            if self.directory and (capture_all() or failure or metadata.get("warnings")):
+                metadata["_debug_report"] = self.save(source, metadata, failure, summary)
+        except Exception as exc:
+            metadata["_debug_report"] = f"write_failed_{type(exc).__name__}"
+
+    def save(self, source: bytes, metadata: dict, failure: str | None, summary: dict) -> str:
+        directory = Path(self.directory).expanduser()
+        directory.mkdir(mode=0o700, parents=True, exist_ok=True)
+        digest = hashlib.sha256(source).hexdigest()[:12]
+        prefix = f"{digest}-page-{metadata['page_number']:04d}-"
+        # Compare before link restoration. Save the actual accepted text too
+        # so a patch reply never has to be applied again to inspect the page.
+        markdown = {"draft": self.clip("draft", self.draft), "accepted": self.clip("accepted", self.accepted)}
+        if self.candidate != self.accepted:
+            markdown["candidate"] = self.clip("candidate", self.candidate)
+        report = {
+            "failure": self.clip("failure", failure), "model": self.model,
+            "metadata": {k: v for k, v in metadata.items() if k != "_review_log"},
+            "summary": summary, "markdown": markdown, "inspections": self.inspections(),
+            "replies": self.replies, "truncated": self.truncated,
+        }
+        # Bound encoded bytes too, including escaping and private metadata.
+        encoded = json.dumps(report, indent=2, ensure_ascii=False).encode("utf-8", "backslashreplace")
+        if len(encoded) > REPORT_LIMIT:
+            report.pop("replies")
+            self.truncated.append("replies")
+            encoded = json.dumps(report, ensure_ascii=False).encode("utf-8", "backslashreplace")
+        if len(encoded) > REPORT_LIMIT:
+            raise ValueError("Debug report exceeds size limit")
+        # Publish only complete files. NamedTemporaryFile creates owner-only
+        # files and gives concurrent requests and retries distinct names.
+        handle = tempfile.NamedTemporaryFile(prefix=prefix, dir=directory, delete=False)
+        path = Path(handle.name)
+        try:
+            with handle:
+                handle.write(encoded)
+            destination = path.with_name(path.name + ".json")
+            path.rename(destination)
+            return destination.name
+        except Exception:
+            path.unlink(missing_ok=True)
+            raise
