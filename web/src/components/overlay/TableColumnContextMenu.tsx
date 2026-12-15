@@ -17,6 +17,7 @@
 */
 
 import { changeTableColumns, ColumnChange } from "../../input/table_columns";
+import { selectTableColumn } from "../../input/row_selection";
 import { TableFieldChoices } from "./TableFieldChoices";
 import { RenameTableField } from "./RenameTableField";
 import { fieldName } from "../../items/base/table-row";
@@ -55,6 +56,16 @@ export const TableColumnContextMenu: Component = () => {
   const posPx = () => store.overlay.tableColumnContextMenuInfo.get()!.posPx;
   const colNum = () => store.overlay.tableColumnContextMenuInfo.get()!.colNum;
   const tableItemShown = () => asTabularItem(itemState.get(VeFns.veidFromPath(store.overlay.tableColumnContextMenuInfo.get()!.tablePath).itemId)!);
+
+  const selectColumn = () => {
+    const info = store.overlay.tableColumnContextMenuInfo.get();
+    if (!info) { return; }
+    store.overlay.tableColumnContextMenuInfo.set(null);
+    const tableVe = VesCache.current.readNode(info.tablePath);
+    if (!tableVe || !isTableView(tableVe)) { return; }
+    selectTableColumn(store, tableVe, info.colNum);
+    requestArrange(store, "select-table-column");
+  };
 
   /**
    * The table and column an entry acts on: taken when it's chosen, as what's shown, except that a table answer is acted
@@ -244,6 +255,7 @@ export const TableColumnContextMenu: Component = () => {
           </form>
         </Show>
         <Show when={!editing()}>
+          <button type="button" class={menuItemClass()} onClick={selectColumn}>Select column</button>
           <div class="flex h-[26px] items-center px-[3px] text-[13px] text-neutral-600">
             <span class="mr-auto">Sort</span>
             <InfuIconButton icon="bi-arrow-up" highlighted={columnSort() == "asc"} clickHandler={() => setColumnSort(false)}

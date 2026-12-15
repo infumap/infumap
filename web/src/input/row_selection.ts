@@ -16,7 +16,10 @@
   along with this program.  If not, see <https://www.gnu.org/licenses/>.
 */
 
-import { VeFns, Veid } from "../layout/visual-element";
+import { TableFns, TableVisibleRowInfo, tabularViewItem } from "../items/table-item";
+import { getVePropertiesForItem } from "../layout/arrange/util";
+import { tabularAttachmentAt } from "../layout/tabular";
+import { VeFns, Veid, VisualElement, VisualElementPath } from "../layout/visual-element";
 import { StoreContextModel } from "../store/StoreProvider";
 import { Uid } from "../util/uid";
 
@@ -76,8 +79,54 @@ export function extendRowRangeSelection(
 }
 
 /** Clear a selection made with shift + up/down, when up/down moves on without shift. */
-export function clearRowRangeSelectionMaybe(store: StoreContextModel): void {
-  if (store.overlay.selectedVeids.get().length > 0) {
-    store.overlay.selectedVeids.set([]);
+export function clearRowRangeSelectionMaybe(store: StoreContextModel): boolean {
+  if (store.overlay.selectedVeids.get().length == 0) { return false; }
+  store.overlay.selectedVeids.set([]);
+  return true;
+}
+
+/** Use the same field mapping and link resolution as the rendered cells, including for rows outside the viewport. */
+export function tableCellVeid(
+  store: StoreContextModel, tableVe: VisualElement, row: TableVisibleRowInfo, column: number,
+): Veid | null {
+  if (column == 0) { return VeFns.veidFromPath(row.path); }
+  const item = tabularAttachmentAt(tabularViewItem(tableVe), row, column);
+  if (!item) { return null; }
+  const { displayItem, linkItemMaybe } = getVePropertiesForItem(store, item);
+  return VeFns.veidFromItems(displayItem, linkItemMaybe);
+}
+
+export function selectTableColumn(
+  store: StoreContextModel, tableVe: VisualElement, column: number,
+  rows = TableFns.tableVisibleRows(store, tableVe),
+): void {
+  // Two links to the same row show the same attachment. Select that placement only once.
+  const selected = new Map<Uid, Veid>();
+  for (const row of rows) {
+    const veid = tableCellVeid(store, tableVe, row, column);
+    if (veid) { selected.set(veid.linkIdMaybe ?? veid.itemId, veid); }
   }
+  store.overlay.selectionRootPath.set(VeFns.veToPath(tableVe));
+  store.overlay.selectedVeids.set([...selected.values()]);
+}
+
+// A cell can occur in multiple linked rows, so the selected ids alone can't identify the anchor row.
+// As for shift-click, replacing the selection array ends the range.
+let cellRange: { anchor: VisualElementPath, cursor: VisualElementPath, selection: Veid[] } | null = null;
+
+export function extendTableCellSelection(
+  store: StoreContextModel, tableVe: VisualElement, rows: TableVisibleRowInfo[], column: number,
+  cursorPath: VisualElementPath, targetPath: VisualElementPath, targetRow: number,
+): void {
+  const anchor = cellRange?.selection === store.overlay.selectedVeids.get() && cellRange.cursor == cursorPath
+    ? cellRange.anchor : cursorPath;
+  const anchorRowPath = VeFns.parentPath(anchor);
+  const anchorRow = rows.findIndex(row => row.path == anchorRowPath);
+  if (anchorRow < 0 || anchorRow == targetRow) {
+    clearRowRangeSelectionMaybe(store);
+    cellRange = null;
+    return;
+  }
+  selectTableColumn(store, tableVe, column, rows.slice(Math.min(anchorRow, targetRow), Math.max(anchorRow, targetRow) + 1));
+  cellRange = { anchor, cursor: targetPath, selection: store.overlay.selectedVeids.get() };
 }

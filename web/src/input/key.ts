@@ -49,7 +49,7 @@ import { serverOrRemote } from "../server";
 import { Item, ItemType } from "../items/base/item";
 import { HitInfoFns } from "./hit";
 import { EMPTY_UID, UMBRELLA_PAGE_UID, type Uid } from "../util/uid";
-import { clearRowRangeSelectionMaybe, extendRowRangeSelection } from "./row_selection";
+import { clearRowRangeSelectionMaybe, extendRowRangeSelection, extendTableCellSelection, selectTableColumn, tableCellVeid } from "./row_selection";
 import { asContainerItem, isContainer } from "../items/base/container-item";
 import { MOUSE_RIGHT, focusPathInPopupForBackMaybe, mouseDownHandler } from "./mouse_down";
 import { CompositeFns, isComposite } from "../items/composite-item";
@@ -1016,6 +1016,10 @@ export function keyDownHandler(store: StoreContextModel, ev: KeyboardEvent): voi
   }
 
   else if (ev.code == "Space") {
+    if (ev.ctrlKey && !ev.shiftKey && !ev.metaKey && !ev.altKey && handleTableColumnKeyMaybe(store, ev)) {
+      ev.preventDefault();
+      return;
+    }
     const focusPath = store.history.getFocusPath();
     const focusVe = VesCache.current.readNode(focusPath);
     if (focusVe && !store.overlay.textEditInfo() && openPopupForFocusedItemMaybe(store, focusVe, true)) {
@@ -1781,7 +1785,7 @@ function arrowKeyHandler(store: StoreContextModel, ev: KeyboardEvent): void {
     return;
   }
 
-  if (handleTableRowRangeSelectionMaybe(store, ev)) { return; }
+  if ((ev.code == "ArrowUp" || ev.code == "ArrowDown") && handleTableColumnKeyMaybe(store, ev)) { return; }
   if (focusedPageIsRoot && handleTableRootPageHorizontalNavigationMaybe(store, ev)) { return; }
   if (focusedPageIsRoot && handleArrowKeyCalendarPageMaybe(store, ev)) { return; }
   if (focusedPageIsRoot && handleArrowKeyListPageChangeMaybe(store, ev)) { return; }
@@ -1799,7 +1803,6 @@ function arrowKeyHandler(store: StoreContextModel, ev: KeyboardEvent): void {
     if (focusVe) {
       // Navigate to closest item from current focus
       const direction = findDirectionFromKeyCode(ev.code);
-      if (handleVirtualizedTableVerticalNavigationMaybe(store, focusPath, focusVe, direction)) { return; }
       if (handleTableItemFocusHorizontalNavigation(store, focusPath, direction)) { return; }
       const closest = findClosest(VesCache.current, focusPath, direction, true);
       if (closest != null) {
@@ -1958,103 +1961,69 @@ function arrowKeyHandler(store: StoreContextModel, ev: KeyboardEvent): void {
   }
 }
 
-/**
- * Shift + up/down from a table row (of a table or table page) with the focus ring: select a range of rows, moving
- * focus with it. A row has the focus ring when focused, and also when open in a popup, which this closes.
- */
-function handleTableRowRangeSelectionMaybe(store: StoreContextModel, ev: KeyboardEvent): boolean {
-  if (!ev.shiftKey || (ev.code != "ArrowUp" && ev.code != "ArrowDown")) { return false; }
-  const popupSpec = store.history.currentPopupSpec();
-  const focusPath = popupSpec != null ? popupSpec.vePath : store.history.getFocusPath();
-  if (focusPath == null) { return false; }
+/** Up/down moves through occupied cells, Shift extends the range, and Ctrl+Space selects the column. */
+function handleTableColumnKeyMaybe(store: StoreContextModel, ev: KeyboardEvent): boolean {
+  const wholeColumn = ev.code == "Space";
+  // Selection starts at the source of a popup, unless focus has moved inside it (e.g. into a popped-up table).
+  const popup = focusPathInPopupForBackMaybe(store) == null ? store.history.currentPopupSpec() : null;
+  if (popup && !ev.shiftKey && !wholeColumn) { return false; }
+  const focusPath = popup ? popup.vePath : store.history.getFocusPathMaybe();
+  if (!focusPath) { return false; }
   const focusVe = VesCache.current.readNode(focusPath);
-  if (!focusVe) { return false; }
-  if (!(focusVe.flags & VisualElementFlags.InsideTable)) { return false; }
-  if (focusVe.flags & VisualElementFlags.Attachment) { return false; }
-  if (focusVe.row == null || focusVe.parentPath == null) { return false; }
-  const tableVe = VesCache.current.readNode(focusVe.parentPath);
+  if (!focusVe || !(focusVe.flags & VisualElementFlags.InsideTable) || focusVe.row == null ||
+      focusVe.col == null || !focusVe.parentPath) { return false; }
+
+  const column = focusVe.col;
+  const rowVe = column == 0 ? focusVe : VesCache.current.readNode(focusVe.parentPath);
+  if (!rowVe?.parentPath) { return false; }
+  const tableVe = VesCache.current.readNode(rowVe.parentPath);
   if (!tableVe || !isTableView(tableVe)) { return false; }
 
-  if (popupSpec != null) {
+  if (popup) {
     store.history.popPopup();
     store.history.setFocus(focusPath);
   }
-
-  const rows = TableFns.tableVisibleRows(store, tableVe);
-  const cursorRow = extendRowRangeSelection(
-    store,
-    rows.map(row => ({ veid: VeFns.veidFromPath(row.path), parentId: row.item.parentId })),
-    VeFns.veidFromPath(focusPath),
-    ev.code == "ArrowUp" ? -1 : 1);
-  if (cursorRow != null) {
-    const targetRow = rows.findIndex(row => VeFns.compareVeids(VeFns.veidFromPath(row.path), cursorRow.veid) == 0);
-    const tableVeid = VeFns.veidFromVe(tableVe);
-    const nextScrollYPos = TableFns.scrollYPosToIncludeRow(store, tableVe, targetRow);
-    if (nextScrollYPos !== store.perItem.getTableScrollYPos(tableVeid)) {
-      store.perItem.setTableScrollYPos(tableVeid, nextScrollYPos);
-      arrangeNow(store, "key-table-extend-row-selection-scroll");
-    }
-    store.history.setFocus(rows[targetRow].path);
+  if (wholeColumn) {
+    selectTableColumn(store, tableVe, column);
+    arrangeNow(store, "key-select-table-column");
+    return true;
   }
-  // At either end, this does nothing, rather than navigating out of the table as up/down does.
-  arrangeNow(store, "key-table-extend-row-selection");
-  return true;
-}
+  const clearedSelection = !ev.shiftKey && clearRowRangeSelectionMaybe(store);
 
-function handleVirtualizedTableVerticalNavigationMaybe(
-  store: StoreContextModel,
-  focusPath: string,
-  focusVe: VisualElement,
-  direction: FindDirection
-): boolean {
-  if (direction != FindDirection.Up && direction != FindDirection.Down) { return false; }
-  if (!(focusVe.flags & VisualElementFlags.InsideTable)) { return false; }
-  if (focusVe.row == null) { return false; }
-  clearRowRangeSelectionMaybe(store);
-
-  const isAttachment = !!(focusVe.flags & VisualElementFlags.Attachment);
-  const rowPath = isAttachment ? focusVe.parentPath : focusPath;
-  if (!rowPath) { return false; }
-
-  const rowVe = isAttachment ? VesCache.current.readNode(rowPath) : focusVe;
-  if (!rowVe) { return false; }
-
-  const tablePath = rowVe.parentPath;
-  if (!tablePath) { return false; }
-
-  const tableVe = VesCache.current.readNode(tablePath);
-  if (!tableVe || !isTableView(tableVe) || !(tableVe.tableRowBlockSizePx ?? tableVe.blockSizePx)) { return false; }
-
-  const tableVeid = VeFns.veidFromVe(tableVe);
   const rows = TableFns.tableVisibleRows(store, tableVe);
-  const delta = direction == FindDirection.Up ? -1 : 1;
-
+  const delta = ev.code == "ArrowUp" ? -1 : 1;
+  let targetRow = focusVe.row + delta;
   let targetPath: string | null = null;
-  let targetRow = focusVe.row;
-
-  if (!isAttachment) {
-    targetRow = focusVe.row + delta;
-    if (targetRow < 0 || targetRow >= rows.length) { return false; }
-
-    targetPath = rows[targetRow].path;
+  if (column == 0 && ev.shiftKey) {
+    // Row ranges stay within one parent so they can be dragged together.
+    const cursor = extendRowRangeSelection(store,
+      rows.map(row => ({ veid: VeFns.veidFromPath(row.path), parentId: row.item.parentId })),
+      VeFns.veidFromPath(focusPath), delta);
+    if (cursor) {
+      targetRow = rows.findIndex(row => VeFns.compareVeids(VeFns.veidFromPath(row.path), cursor.veid) == 0);
+      targetPath = rows[targetRow].path;
+    }
+  } else if (column == 0) {
+    targetPath = rows[targetRow]?.path ?? null;
   } else {
-    if (focusVe.col == null || focusVe.col < 1) { return false; }
-    const table = asTabularItem(tableVe.displayItem);
-
-    for (let rowIdx = focusVe.row + delta; rowIdx >= 0 && rowIdx < rows.length; rowIdx += delta) {
-      const rowTargetPath = rows[rowIdx].path;
-      const attachmentItem = tabularAttachmentAt(table, rows[rowIdx], focusVe.col);
-      if (!attachmentItem) { continue; }
-
-      const { displayItem, linkItemMaybe } = getVePropertiesForItem(store, attachmentItem);
-      targetPath = VeFns.addVeidToPath(VeFns.veidFromItems(displayItem, linkItemMaybe), rowTargetPath);
-      targetRow = rowIdx;
+    for (; targetRow >= 0 && targetRow < rows.length; targetRow += delta) {
+      const veid = tableCellVeid(store, tableVe, rows[targetRow], column);
+      if (!veid) { continue; }
+      targetPath = VeFns.addVeidToPath(veid, rows[targetRow].path);
+      if (ev.shiftKey) {
+        extendTableCellSelection(store, tableVe, rows, column, focusPath, targetPath, targetRow);
+      }
       break;
     }
   }
 
-  if (!targetPath) { return false; }
+  // Only an unmodified arrow can navigate out of the table at the end of the column.
+  if (!targetPath) {
+    if (popup || clearedSelection) { arrangeNow(store, "key-table-column-edge"); }
+    return ev.shiftKey;
+  }
 
+  const tableVeid = VeFns.veidFromVe(tableVe);
   const scrollYPos = store.perItem.getTableScrollYPos(tableVeid);
   const nextScrollYPos = TableFns.scrollYPosToIncludeRow(store, tableVe, targetRow);
 

@@ -66,7 +66,8 @@ export function highlightStyle(flags: VisualElementFlags): string {
 
 export const createHighlightBoundsPxFn = (veFn: () => VisualElement) => {
   return (() => {
-    if (veFn().displayItem.relationshipToParent == RelationshipToParent.Child &&
+    // A link in an attachment column can point to a child. Only the row heading spans the table.
+    if (veFn().col == 0 &&
         veFn().tableDimensionsPx &&
         veFn().blockSizePx &&
         veFn().indentBl != null) { // not set if not in table.

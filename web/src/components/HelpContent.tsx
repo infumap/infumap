@@ -85,6 +85,8 @@ const SECTIONS: Array<HelpSection> = [
       { keys: [["Ctrl", "Drag"]], text: "Make a link to the item" },
       { keys: [["Shift", "Drag"]], text: "Clone the item (its children are not cloned)" },
       { keys: [["Drag background"]], text: "Select several items" },
+      { keys: [["Shift", "↑"], ["Shift", "↓"]], text: "Extend a selection in a list or table column" },
+      { keys: [["Ctrl", "Space"]], text: "Select all items in the focused table column" },
     ],
   },
   {

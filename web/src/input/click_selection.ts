@@ -57,11 +57,19 @@ export function veIsSelected(store: StoreContextModel, ve: VisualElement): boole
   return indexOfVeid(store.overlay.selectedVeids.get(), VeFns.veidFromVe(ve)) >= 0;
 }
 
+/** Column selections can span parents, but a click can extend or a drag can move only sibling children. */
+export function selectionContainsOnlyChildrenOf(selection: Veid[], parentId: Uid): boolean {
+  return selection.length > 0 && selection.every(veid => {
+    const item = VeFns.treeItemFromVeid(veid);
+    return item?.parentId == parentId && item.relationshipToParent == RelationshipToParent.Child;
+  });
+}
+
 /**
  * Change the selection for a click on hitVe made with a selection modifier held. Returns false if nothing there can be
  * selected, and the click should be handled as one without the modifier.
  *
- * A selection is only ever of children of one container, as a group move takes its items from a single parent, so a
+ * Clicks select children of one container, as a group move takes its items from a single parent, so a
  * click in another container starts a new selection there.
  */
 export function applySelectionClick(store: StoreContextModel, hitVe: VisualElement, selectionClick: SelectionClick): boolean {
@@ -74,9 +82,7 @@ export function applySelectionClick(store: StoreContextModel, hitVe: VisualEleme
   const clickedVeid = VeFns.veidFromVe(ve);
   if (ordered && indexOfVeid(siblings, clickedVeid) < 0) { return false; }
 
-  const containerId = containerVe.displayItem.id;
-  const sameContainer = current.length > 0 &&
-    current.every(veid => itemState.get(veid.linkIdMaybe ?? veid.itemId)?.parentId == containerId);
+  const sameContainer = selectionContainsOnlyChildrenOf(current, containerVe.displayItem.id);
   // The row a list page shows is drawn as selected, so the selection starts with it, as it would in other systems.
   const start = sameContainer ? current : listPageCursorVeids(store, containerVe, siblings);
 
@@ -162,8 +168,7 @@ function selectionIsInComposite(current: Array<Veid>, compositeVe: VisualElement
   if (current.length == 0) { return false; }
   const compositeVeid = VeFns.veidFromVe(compositeVe);
   if (current.length == 1 && VeFns.compareVeids(current[0], compositeVeid) == 0) { return true; }
-  const compositeId = compositeVe.displayItem.id;
-  return current.every(veid => itemState.get(veid.linkIdMaybe ?? veid.itemId)?.parentId == compositeId);
+  return selectionContainsOnlyChildrenOf(current, compositeVe.displayItem.id);
 }
 
 /**

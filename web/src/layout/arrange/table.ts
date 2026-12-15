@@ -790,16 +790,18 @@ function buildTableRowRenderPlan(
         !!(flags & ArrangeItemFlags.ParentIsPopup), false, false, true, true);
       if (isNote(displayItem_attachment)) { geometry = stretchToRowHeight(geometry, heightBl * blockSizePx.h); }
 
-      const tableChildAttachmentVePath = VeFns.addVeidToPath(VeFns.veidFromItems(displayItem_attachment, linkItemMaybe_attachment), tableChildVePath);
+      const tableChildAttachmentVePath = VeFns.addVeidToPath(attachment_veid, tableChildVePath);
 
       const attachmentIsHighlighted = highlightedPath !== null && highlightedPath === tableChildAttachmentVePath;
+      const attachmentIsSelected = arrangedItemIsInOverlaySelection(store, attachment_veid, linkItemMaybe_attachment);
 
       const tableChildAttachmentVeSpec: VisualElementSpec = {
         displayItem: displayItem_attachment,
         linkItemMaybe: linkItemMaybe_attachment,
         actualLinkItemMaybe: linkItemMaybe_attachment,
         flags: VisualElementFlags.InsideTable | VisualElementFlags.Attachment | rowFlags |
-          (attachmentIsHighlighted ? VisualElementFlags.FindHighlighted : VisualElementFlags.None),
+          (attachmentIsHighlighted ? VisualElementFlags.FindHighlighted : VisualElementFlags.None) |
+          (attachmentIsSelected ? VisualElementFlags.SelectionHighlighted : VisualElementFlags.None),
         _arrangeFlags_useForPartialRearrangeOnly: ArrangeItemFlags.None,
         boundsPx: geometry.boundsPx,
         tableDimensionsPx,

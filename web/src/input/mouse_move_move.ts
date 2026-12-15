@@ -56,7 +56,7 @@ import { HitInfoFns } from "./hit";
 import { dockListPageIconMoveTargetMaybe, moveTargetWouldCreateRelationshipCycle, resolveInternalMoveTarget, resolveMoveTargetPageVe } from "./move_target";
 import { CursorEventState, ItemCopyMoveState, MouseAction, MouseActionState, MoveSourceSlots, itemCopyMovePendingIds } from "./state";
 import { ReadOnlyDocumentHandlePress } from "./document_move_out";
-import { veIsSelected } from "./click_selection";
+import { selectionContainsOnlyChildrenOf, veIsSelected } from "./click_selection";
 import { dockInsertIndexAndPositionFromDockChildAreaY, getDockScrollYPx } from "../layout/arrange/dock";
 import { asContainerItem, isContainer } from "../items/base/container-item";
 import { markChildrenLoadAsInitiatedOrComplete } from "../layout/load";
@@ -616,9 +616,10 @@ export function moving_initiate(store: StoreContextModel, activeItem: Positional
   if (!itemCanMove(activeItem) && !materializeTextDocument && !copyOnlyMove) {
     return;
   }
-  // With a selection modifier held, mouse down didn't clear the selection, since the press might have been a click
-  // adding to it (see mouseLeftDownHandler). Dragging an item that isn't in it does.
-  if (!veIsSelected(store, activeVisualElement) && store.overlay.selectedVeids.get().length > 0) {
+  // A column can contain attachments or rows from several parents. Only sibling children can be
+  // moved or copied as a group. Clear other selections before capturing the drag's rollback state.
+  const selection = store.overlay.selectedVeids.get();
+  if (selection.length > 0 && (!veIsSelected(store, activeVisualElement) || !selectionContainsOnlyChildrenOf(selection, activeItem.parentId))) {
     store.overlay.selectedVeids.set([]);
   }
   captureMoveRollbackSnapshot(store, activeVisualElement, activeItem);
