@@ -16,8 +16,8 @@ from page_figures import FIGURE_GUIDANCE, FigureReading
 from page_layout import Box, Layout, Point, Span
 from page_markdown import Observation, incomplete_table_headers, table_rows, visual_observations
 from page_quality import (
-    IncompletePage, Reading, Region, descriptions, number_key, number_shape,
-    printed_numbers, span_key, valid_body,
+    IncompletePage, Reading, Region, number_key, number_shape, page_location,
+    printed_numbers, span_key, valid_body, warning_regions,
 )
 
 
@@ -154,23 +154,31 @@ def _region_concern(reason: str, region: Region) -> Concern:
     if region.box:
         left, top, right, bottom = region.box
         points = ((left, top), (right, bottom))
-    return Concern("failure" if reason == "incomplete" else "risk", reason, points, region.warning)
+    return Concern("failure" if reason == "incomplete" else "risk", reason, points, region.label)
+
+
+def _unclear_passages(markdown: str) -> list[str]:
+    # Include the local text even on a long row where the marker may
+    # occur far beyond the start of the line.
+    passages = []
+    for line in markdown.splitlines():
+        for mark in re.finditer(r"\[unclear\]", line, re.I):
+            passages.append(line[max(0, mark.start() - 40):mark.end() + 40].strip())
+    return passages
 
 
 def _reading_concerns(reading: Reading) -> list[Concern]:
     # If a partial reading supplied only warnings, those are the only
     # descriptions we have of what needs restoring.
-    if reading.incomplete and not reading.areas:
-        concerns = [Concern("failure", "incomplete", text=flag) for flag in reading.warnings]
-    else:
-        concerns = [Concern("risk", "uncertain", text=flag) for flag in reading.warnings]
-    area_reason = "incomplete" if reading.incomplete else "uncertain"
+    warning_reason = "incomplete" if reading.incomplete and not reading.areas else "uncertain"
+    concerns = [_region_concern(warning_reason, flag) for flag in reading.warnings]
+    area_reason = "incomplete" if reading.incomplete else "review_area"
     concerns.extend(_region_concern(area_reason, area) for area in reading.areas)
     concerns.extend(_region_concern("complex_figure" if f.complex else "figure", f) for f in reading.figures)
     for header in incomplete_table_headers(reading.markdown):
         concerns.append(Concern("risk", "table_header", text=header))
-    if not reading.warnings and not reading.areas and "[unclear]" in reading.markdown.casefold():
-        concerns.append(Concern("risk", "unclear_marker", text="[unclear]"))
+    if not reading.warnings:
+        concerns.extend(Concern("risk", "unclear_marker", text=text) for text in _unclear_passages(reading.markdown))
     return concerns
 
 
@@ -337,7 +345,11 @@ When draft text is hidden behind other content or duplicated only in the PDF
 text layer, keep only what the image shows. For each disputed removal include
 proof in a "removal" list, quoting the omitted draft text exactly and explaining
 the visual reason. Preserve faint text and every visible occurrence of a row.
-For local uncertainty mark [unclear] and add a specific entry in "warnings".
+Keep confirmations and explanations in "checked", never in "warnings".
+Figure inventory and review areas are inspection hints. An unchanged decision
+alone leaves uncertainties open. Keep [unclear] until you can supply proof
+in "checked" for that uncertainty and replace it with the visible text.
+For remaining local uncertainty keep [unclear] and report what to verify once.
 For missing, unreadable or disputed substance return {"status":"incomplete"}."""
 
 RECONCILE_PROMPT = REPAIR_PROMPT + """
@@ -363,7 +375,7 @@ class ReviewIssue:
     @property
     def numbered(self) -> bool:
         c = self.primary
-        return c.kind != "risk" or c.reason in ("native_conflict", "uncertain")
+        return c.kind != "risk" or c.reason in ("native_conflict", "uncertain", "unclear_marker")
 
     def prompt(self, index: int) -> dict:
         c = self.primary
@@ -578,6 +590,7 @@ def repair(draft: Reading, original: Inspection, data: dict) -> Correction:
     evidence = data.get("checked")
     checked = []
     restored = Counter()
+    replacements = Counter()
     for index, issue in enumerate(original.issues, 1):
         if not issue.numbered:
             continue
@@ -590,11 +603,14 @@ def repair(draft: Reading, original: Inspection, data: dict) -> Correction:
             if (not quote or "[unclear]" in quote.casefold()
                     or body.count(quote) - draft.markdown.count(quote) < restored[quote]):
                 raise IncompletePage(f"Review could not verify restored content for issue {index}.", "unverified_restoration")
-        elif not _proof(answer, body):
-            continue
+        else:
+            quote = _proof(answer, body)
+            if not quote:
+                continue
+        if issue.primary.reason in ("uncertain", "unclear_marker", "incomplete"):
+            replacements[quote] += 1
         checked.extend(issue.concerns)
 
-    warnings = descriptions(data.get("warnings"))
     removals = data.get("removal", [])
     if not isinstance(removals, list):
         removals = [removals]
@@ -602,11 +618,24 @@ def repair(draft: Reading, original: Inspection, data: dict) -> Correction:
         quote for item in removals
         if (quote := _proof(item, draft.markdown)) and body.count(quote) < draft.markdown.count(quote)
     )
+    markers = body.casefold().count("[unclear]")
+    removed_markers = draft.markdown.casefold().count("[unclear]") - markers
+    # A confirmation quoting unchanged text cannot justify removing a
+    # marker elsewhere. Each replacement needs newly present text.
+    resolved = sum(min(count, max(0, body.count(quote) - draft.markdown.count(quote)))
+                   for quote, count in replacements.items())
+    if removed_markers > resolved:
+        raise IncompletePage("Review removed an uncertainty marker without evidence.", "unverified_uncertainty")
+    # Status alone says nothing about an uncertainty. Retain the original
+    # description and box unless the reviewer supplied matching proof.
+    inherited = []
     verified = Counter(checked)
-    for concern in original.concerns:
-        if concern.reason == "uncertain" and not _consume(verified, concern):
-            warnings.append(concern.text)
-    reading = Reading(body, False, list(dict.fromkeys(warnings)), Region.parse_many(data.get("regions")),
+    if not draft.incomplete or draft.areas:
+        for warning in draft.warnings:
+            if (markers and body == draft.markdown) or not _consume(verified, _region_concern("uncertain", warning)):
+                inherited.append(warning)
+    warnings = warning_regions(data.get("warnings"), tuple(inherited))
+    reading = Reading(body, False, warnings, Region.parse_many(data.get("regions")),
                       figures=draft.figures)
     return Correction(reading, tuple(checked), resolution, removal_evidence)
 
@@ -722,6 +751,42 @@ def _check_losses(
     return accounted
 
 
+def _native_warnings(issues: list[Concern]) -> list[str]:
+    # A single line can trigger a text gap and several value gaps. Point
+    # to the actual values once rather than emitting a warning per check.
+    regions = defaultdict(list)
+    warnings = []
+    for issue in issues:
+        if issue.reason == "span_mismatch" and issue.evidence == "words_covered" and "–" not in issue.value:
+            # Different wrapping or reading order alone is diagnostic.
+            # Keep range discrepancies. Both endpoints could be present
+            # as separate values even if the range itself was lost.
+            continue
+        if issue.reason == "short_output":
+            warnings.append("Compare the page with the PDF for missing passages or captions. "
+                            "The reading is much shorter than the embedded text.")
+            continue
+        regions[issue.points].append(issue)
+
+    for points, group in regions.items():
+        location = ""
+        if len(points) == 2:
+            (x, y), (right, bottom) = points
+            location = " " + page_location((x, y, right, bottom))
+        conflict = next((c for c in group if c.reason == "native_conflict"), None)
+        values = [c.value for c in group if c.reason in ("number_mismatch", "ambiguous_format")]
+        if conflict:
+            warnings.append(f"Check the printed value{location}. The two readings disagree ({conflict.text}).")
+        elif values:
+            detail = ", ".join(repr(value) for value in dict.fromkeys(values))
+            warnings.append(f"Check the numbers and separators{location}. The embedded text gives {detail}.")
+        elif any("–" in c.value for c in group):
+            warnings.append(f"Check the range and its endpoints{location} against {group[0].text[:80]!r}.")
+        else:
+            warnings.append(f"Check whether {group[0].text[:80]!r} appears{location} in the PDF.")
+    return warnings
+
+
 def final_warnings(
     reading: Reading, original: Inspection, final: Inspection, *, draft: Reading | None,
     correction: Correction | None, alternative: FigureReading | None, native_explanation: str,
@@ -742,18 +807,17 @@ def final_warnings(
     checked = Counter(correction.checked) if correction else Counter()
     if final.severely_short and not native_explanation:
         raise IncompletePage("Too little of the page could be recovered.", "short_reading")
-    warnings = list(reading.warnings + reading.regions)
+    warnings = [region.warning for region in reading.warnings]
+    if len(warnings) == 1 and not reading.warnings[0].box:
+        passages = _unclear_passages(reading.markdown)
+        if len(passages) == 1 and "[unclear]" not in warnings[0].casefold():
+            warnings[0] += f" See {passages[0]!r}."
     unresolved = [c for c in final.concerns if c.reason == "native_conflict" and not _consume(checked, c)]
-    if unresolved:
-        x, y = unresolved[0].points[0]
-        regions = "one region" if len(unresolved) == 1 else f"{len(unresolved)} regions"
-        warnings.append(f"Native text parsers disagree on numbers in {regions}. "
-                        f"Check the page image starting near {x / 10:g}% from the left and {y / 10:g}% from the top.")
     for concern in final.concerns:
         if concern.reason == "table_header":
             warnings.append(f"Check the column labels and units in the table starting with {concern.text[:100]!r}.")
-    if "[unclear]" in reading.markdown.casefold() and not warnings:
-        warnings.append("Check the passage marked [unclear] against the original page.")
+        elif concern.reason == "unclear_marker":
+            warnings.append(f"Check the passage marked [unclear] in {concern.text!r}.")
 
     # A native hint by itself may be hidden or misordered. Losing a passage
     # that both the image reader and native layer previously contained is
@@ -770,7 +834,9 @@ def final_warnings(
                 continue
         else:
             new_gaps.append(concern)
-        if not native_explanation:
+        # A reread can explain hidden prose. A general explanation does
+        # not settle a specific disagreement about a printed number.
+        if not native_explanation or concern.reason in ("number_mismatch", "ambiguous_format"):
             unexplained.append(concern)
 
     if correction and draft:
@@ -782,10 +848,5 @@ def final_warnings(
         if (draft and not draft.decorative) or (unexplained and not draft):
             raise IncompletePage("Could not confirm that the page is purely decorative.", "unconfirmed_decorative")
         return []
-    if unexplained:
-        issue = unexplained[0]
-        location = f" near {issue.text[:80]!r}" if issue.text else ""
-        numeric = issue.reason in ("number_mismatch", "ambiguous_format")
-        detail = f"the printed value {issue.value!r}" if numeric else "the text"
-        warnings.append(f"Check {detail}{location} against the original page. The embedded text differs from the reading.")
+    warnings.extend(_native_warnings(unresolved + unexplained))
     return list(dict.fromkeys(warnings))

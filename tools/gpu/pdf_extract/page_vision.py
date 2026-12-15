@@ -51,13 +51,13 @@ figures as {"description":"short identifier","complex":true,"box":[left,top,righ
 Set complex true for multi-part figures or where series, paths, labels or spatial
 relationships are easy to confuse, including diagrams without numbers. Use false
 for straightforward visuals. Do not duplicate their content in this list.
-For uncertainty mark [unclear] inline and give a specific warning. Identify regions
-to check as {"description":"issue","box":[left,top,right,bottom]}. Boxes are optional
-integer coordinates on a 0–1000 grid from the full page's top left, right and down.
+Use "regions" only to suggest areas for closer inspection, as
+{"description":"detail to inspect","box":[left,top,right,bottom]}.
+An area of interest is not an error. Put actual uncertainty in "warnings".
 Use "incomplete" for missing material, disputed assignments or unreadable substantive
 content. In that case list each missing or disputed part in regions and keep unrelated
-uncertainty in warnings. Use "decorative" with empty markdown and lists only if there is no substantive
-text, data or visual information."""
+uncertainty in warnings. Use "decorative" with empty markdown and lists only
+if there is no substantive text, data or visual information."""
 
 
 @dataclass(frozen=True)

@@ -244,8 +244,19 @@ original warnings. Newly read pages have `metadata.review_policy` set to
 `whole_page`. After a correction, `metadata.verification.changed` indicates
 whether the Markdown changed.
 
-Inspect `metadata.warnings` for uncertainties and `metadata.verification.regions`
-for areas the model flagged for closer inspection. `uniform_blank` records
+Inspect `metadata.warnings` for details that still need checking. When
+available, a warning includes nearby text or an approximate position measured
+from the upper left of the page. An unchanged review keeps unresolved warnings.
+Resolving an inline `[unclear]` marker requires evidence for its replacement.
+
+The model can suggest areas for closer inspection in
+`metadata.verification.regions`. These suggestions and the figure inventory
+do not generate owner warnings on their own. The inspection log still counts
+text-order differences when all words are present. The worker checks numbers
+separately. Review explanations are in the model replies in private debug
+reports when those reports are enabled and saved.
+
+`uniform_blank` records
 the pixel check and `markdown_checked` records structural validation of a
 model reading. `final_checked` records that the worker accepted the page.
 `action` and `reasons` explain any follow-up. `independent_reading` records

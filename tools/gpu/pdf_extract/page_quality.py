@@ -94,16 +94,6 @@ def valid_body(body: str, *, empty: bool) -> bool:
     )
 
 
-def descriptions(value: Any) -> list[str]:
-    # A single description is as useful as a one-element list. Optional
-    # review hints must not invalidate an otherwise complete transcription.
-    if isinstance(value, str):
-        value = [value]
-    if not isinstance(value, list):
-        return []
-    return list(dict.fromkeys(s.strip() for s in value if isinstance(s, str) and s.strip()))
-
-
 def region_box(value: Any) -> Box | None:
     if not isinstance(value, list) or len(value) != 4 or any(type(v) is not int for v in value):
         return None
@@ -113,6 +103,11 @@ def region_box(value: Any) -> Box | None:
     return None
 
 
+def page_location(box: Box) -> str:
+    left, top, right, bottom = box
+    return f"near {round((left + right) / 20)}% across and {round((top + bottom) / 20)}% down the page"
+
+
 @dataclass(frozen=True)
 class Region:
     description: str
@@ -120,11 +115,16 @@ class Region:
     complex: bool = False
 
     @property
-    def warning(self) -> str:
+    def label(self) -> str:
         if self.description or not self.box:
             return self.description
-        left, top, right, bottom = self.box
-        return f"Check the area {round((left + right) / 20)}% across and {round((top + bottom) / 20)}% down the page."
+        return f"Check the area {page_location(self.box)}."
+
+    @property
+    def warning(self) -> str:
+        if not self.description or not self.box:
+            return self.label
+        return f"{self.description.rstrip('.')} ({page_location(self.box)})."
 
     @staticmethod
     def parse_many(value: Any) -> tuple[Region, ...]:
@@ -135,7 +135,7 @@ class Region:
                 entry = {"description": entry}
             if not isinstance(entry, dict):
                 continue
-            text = entry.get("description")
+            text = entry.get("description") or entry.get("message")
             text = text.strip() if isinstance(text, str) else ""
             box = region_box(entry.get("box"))
             if text or box:
@@ -143,18 +143,35 @@ class Region:
         return tuple(result)
 
 
+def warning_regions(value: Any, inherited: tuple[Region, ...] = ()) -> tuple[Region, ...]:
+    # Only the warnings field declares unresolved uncertainty. Verification
+    # details and figure descriptions belong to separate fields, regardless
+    # of how the model phrases them.
+    # Prefer a located warning over an identical unlocated one, but keep
+    # the same problem at two different positions separately addressable.
+    grouped = {}
+    for region in (*Region.parse_many(value), *inherited):
+        key = " ".join(region.description.split()).rstrip(".").casefold()
+        locations = grouped.setdefault(key, {})
+        if region.box:
+            locations.pop(None, None)
+        if region.box or not locations:
+            locations.setdefault(region.box, region)
+    return tuple(region for locations in grouped.values() for region in locations.values())
+
+
 @dataclass(frozen=True)
 class Reading:
     markdown: str
     decorative: bool
-    warnings: list[str]
+    warnings: tuple[Region, ...]
     areas: tuple[Region, ...] = ()
     incomplete: bool = False
     figures: tuple[Region, ...] = ()
 
     @property
     def regions(self) -> list[str]:
-        return [area.warning for area in self.areas]
+        return [area.label for area in self.areas]
 
     @classmethod
     def parse(cls, data: dict, *, allow_partial: bool = False) -> Reading:
@@ -165,13 +182,11 @@ class Reading:
         body = data.get("markdown")
         if not isinstance(body, str) or not valid_body(body, empty=decorative):
             raise IncompletePage("Missing or invalid page body, or extra page separator.")
-        warnings = descriptions(data.get("warnings"))
+        warnings = warning_regions(data.get("warnings"))
         areas = Region.parse_many(data.get("regions"))
         figures = Region.parse_many(data.get("figures"))
         if decorative and (warnings or areas or figures):
             raise IncompletePage("Unresolved content on a page marked decorative.")
-        if not warnings and not areas and "[unclear]" in body.casefold():
-            warnings.append("Check the passage marked [unclear] against the original page.")
         if partial and not (areas or warnings):
             raise IncompletePage("Incomplete reading without a repair location.")
         return cls(body.strip(), decorative, warnings, areas, partial, figures)

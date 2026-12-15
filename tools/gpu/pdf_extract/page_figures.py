@@ -8,7 +8,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 
 from page_markdown import figure_comparison_text, visual_observations
-from page_quality import IncompletePage, Reading, descriptions, valid_body
+from page_quality import IncompletePage, Reading, valid_body, warning_regions
 
 FIGURE_GUIDANCE = """Read each substantive visual, including those without numbers. Keep its printed
 text, captions, legends, axes, scales, sources and qualifying notes together. Make
@@ -47,8 +47,12 @@ or endpoints. Unequal category intervals or bar spacing cannot establish a
 change in rate. Never infer a trend just to describe a table.
 Cross-check observations against the image and the rest of the Markdown,
 especially group membership, step order, branches and series assignments.
-Mark local uncertainty [unclear] with a warning. Use "incomplete" for an
-unresolved substantive relationship.
+Use "incomplete" for unresolved substantive relationships. For local uncertainty
+mark [unclear] inline. Reserve "warnings" for unresolved details the reader needs
+to verify. Give each as {"description":"what to check beside a nearby label",
+"box":[left,top,right,bottom]}. Boxes are optional integers on the full page's
+0–1000 grid from top left, right and down. Omit confirmations, explanations of
+successful checks and lists of visible objects from warnings.
 Describe relevant photographs in plain text. Never invent a Markdown image
 destination. Do not guess identities or intent. Skip decorative imagery."""
 
@@ -81,7 +85,8 @@ class FigureReading:
             not isinstance(p, str) or not valid_body(p, empty=False) for p in passages
         ):
             raise IncompletePage("Missing or invalid evidence in the independent figure reading.")
-        return cls(tuple(passages), tuple(descriptions(data.get("warnings"))), status)
+        warnings = tuple(region.warning for region in warning_regions(data.get("warnings")))
+        return cls(tuple(passages), warnings, status)
 
     def needs_reconciliation(self, draft: Reading) -> bool:
         # Only accept agreement we can establish mechanically. Matching
