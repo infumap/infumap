@@ -3,7 +3,7 @@ pub(super) struct PdfFragmentBlock {
   pub(super) page_number: usize,
   pub(super) headings: Vec<String>,
   pub(super) text: String,
-  pub(super) table: bool,
+  pub(super) standalone: bool,
 }
 
 pub(super) struct PdfPage {

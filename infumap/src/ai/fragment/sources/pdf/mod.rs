@@ -7,6 +7,7 @@ use log::{debug, warn};
 use reqwest::multipart::{Form, Part};
 use serde::Deserialize;
 
+use crate::ai::text_extraction::{PdfVersion, read_pdf_text};
 use crate::ai::user_id_for_log;
 use crate::storage::object::{self as storage_object, ObjectStore};
 
@@ -15,6 +16,7 @@ use super::{FragmentSource, FragmentSourceKind, write_fragment_source_artifact};
 
 mod blocks;
 mod chunking;
+mod code;
 mod loader;
 mod pages;
 mod rendering;
@@ -51,7 +53,9 @@ struct PdfCaptionResponse {
 }
 
 pub async fn pdf_fragment_source_for_item(data_dir: &str, item: &Item) -> InfuResult<Option<FragmentSource>> {
-  let Some(markdown) = load_pdf_markdown_artifact(data_dir, &item.owner_id, &item.id).await? else {
+  // Keep first-line indentation until block parsing. The page splitter
+  // already normalizes line endings.
+  let Some(markdown) = read_pdf_text(data_dir, &item.owner_id, &item.id, PdfVersion::Active).await? else {
     return Ok(None);
   };
 

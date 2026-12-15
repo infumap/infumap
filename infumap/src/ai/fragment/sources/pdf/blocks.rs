@@ -1,6 +1,10 @@
+use std::collections::BTreeMap;
+
 use reqwest::Url;
 
 use super::super::normalized_text;
+use super::code::code_at;
+use super::tables::{definition_at, table_at};
 use super::types::{PdfFragmentBlock, ResolvedPdfPage};
 
 pub(super) fn build_pdf_text_blocks(pages: &[ResolvedPdfPage]) -> Vec<PdfFragmentBlock> {
@@ -12,16 +16,54 @@ pub(super) fn build_pdf_text_blocks(pages: &[ResolvedPdfPage]) -> Vec<PdfFragmen
     let first_block = blocks.len();
     let mut page_headings = Vec::new();
     let mut paragraph_lines = Vec::<String>::new();
-    let lines = page.text.lines().map(str::trim).collect::<Vec<_>>();
+    let lines = page.text.lines().collect::<Vec<_>>();
+    // Definitions can follow several tables. Index them once per page,
+    // excluding examples of Markdown inside code.
+    let mut code = BTreeMap::new();
+    let mut definitions = BTreeMap::new();
     let mut index = 0;
     while index < lines.len() {
-      let trimmed = lines[index];
-      if let Some((table, next)) = super::tables::table_at(&lines, index, page.page_number, &heading_stack) {
+      if let Some((example, next)) = code_at(&lines, index) {
+        code.insert(index, (example, next));
+        index = next;
+      } else if let Some(note) = definition_at(&lines, index) {
+        let next = note.end;
+        definitions.insert(index, note);
+        index = next;
+      } else {
+        index += 1;
+      }
+    }
+    let mut index = 0;
+    while index < lines.len() {
+      if let Some((example, next)) = code.remove(&index) {
+        flush_pdf_paragraph_block(&mut blocks, &mut paragraph_lines, page.page_number, &heading_stack);
+        blocks.extend(example.fragments(page.page_number, &heading_stack));
+        index = next;
+        continue;
+      }
+      if let Some(note) = definitions.get(&index) {
+        flush_pdf_paragraph_block(&mut blocks, &mut paragraph_lines, page.page_number, &heading_stack);
+        if !note.attached {
+          blocks.push(PdfFragmentBlock {
+            page_number: page.page_number,
+            headings: heading_stack.clone(),
+            text: note.text.clone(),
+            standalone: false,
+          });
+        }
+        index = note.end;
+        continue;
+      }
+      let limit = code.first_key_value().map_or(lines.len(), |(&start, _)| start);
+      if let Some((table, next)) = table_at(&lines[..limit], index, page.page_number, &heading_stack, &mut definitions)
+      {
         flush_pdf_paragraph_block(&mut blocks, &mut paragraph_lines, page.page_number, &heading_stack);
         blocks.extend(table);
         index = next;
         continue;
       }
+      let trimmed = lines[index].trim();
       index += 1;
       if trimmed.is_empty() {
         flush_pdf_paragraph_block(&mut blocks, &mut paragraph_lines, page.page_number, &heading_stack);
@@ -50,7 +92,7 @@ pub(super) fn build_pdf_text_blocks(pages: &[ResolvedPdfPage]) -> Vec<PdfFragmen
           page_number: page.page_number,
           headings: heading_stack.clone(),
           text: list_item,
-          table: false,
+          standalone: false,
         });
         continue;
       }
@@ -69,7 +111,7 @@ pub(super) fn build_pdf_text_blocks(pages: &[ResolvedPdfPage]) -> Vec<PdfFragmen
         page_number: page.page_number,
         headings: vec![],
         text: page_headings.join("\n"),
-        table: false,
+        standalone: false,
       });
     }
   }
@@ -88,7 +130,7 @@ fn flush_pdf_paragraph_block(
   let Some(text) = normalized_multiline_text(&text) else {
     return;
   };
-  blocks.push(PdfFragmentBlock { page_number, headings: headings.to_vec(), text, table: false });
+  blocks.push(PdfFragmentBlock { page_number, headings: headings.to_vec(), text, standalone: false });
 }
 
 fn sanitize_markdown_inline(text: &str) -> String {

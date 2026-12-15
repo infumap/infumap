@@ -1,10 +1,11 @@
 // Copyright (C) The Infumap Authors
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
-use super::rendering::render_pdf_fragment_text;
-use super::splitting::estimate_fragment_token_count;
+use std::collections::BTreeMap;
+
+use super::PDF_FRAGMENT_HARD_LIMIT_CHARS;
+use super::splitting::StructuredFragments;
 use super::types::PdfFragmentBlock;
-use super::{PDF_FRAGMENT_HARD_LIMIT_CHARS, PDF_FRAGMENT_HARD_LIMIT_TOKENS};
 use crate::util::str::split_markdown_table_row as cells;
 
 fn separator(line: &str) -> bool {
@@ -17,18 +18,119 @@ fn separator(line: &str) -> bool {
     })
 }
 
-fn note(line: &str) -> bool {
-  let text = line.trim_start_matches(['#', '>', '-', ' ', '*', '_']).to_ascii_lowercase();
-  let label = text.split([':', ' ', '*', '_']).next().unwrap_or("");
-  matches!(label, "note" | "notes" | "source" | "sources" | "footnote" | "footnotes")
-    || text.starts_with("[^")
-    || text.starts_with(['¹', '²', '³', '⁴', '⁵', '⁶', '⁷', '⁸', '⁹', '†', '‡'])
-    || line.starts_with("* ")
-    || line.starts_with('*') && !line.starts_with("**")
-    || text
-      .trim_start_matches(['(', '['])
-      .split_once([')', ']', '.'])
-      .is_some_and(|(n, rest)| n.parse::<u16>().is_ok() && rest.starts_with(' '))
+pub(super) struct Note {
+  marker: Option<String>,
+  pub(super) text: String,
+  pub(super) end: usize,
+  pub(super) attached: bool,
+}
+
+impl Note {
+  fn applies(&self, text: &str) -> bool {
+    self.marker.as_ref().is_none_or(|marker| text.contains(marker))
+  }
+
+  fn referenced_by(&self, table: &[&str]) -> bool {
+    // Leave definitions longer than a whole fragment at their original
+    // position, even if many tables use the same marker.
+    self.text.len() <= PDF_FRAGMENT_HARD_LIMIT_CHARS && table.iter().any(|line| self.applies(line))
+  }
+}
+
+fn note(lines: &[&str], start: usize, marker: Option<&str>) -> Note {
+  // Only indented continuations belong to the definition. A following
+  // paragraph or list at the same level is separate content.
+  let mut end = start + 1;
+  while end < lines.len() {
+    let line = lines[end];
+    if line.trim().is_empty() || !(line.starts_with("  ") || line.starts_with('\t')) {
+      break;
+    }
+    end += 1;
+  }
+  Note { marker: marker.map(str::to_owned), text: lines[start..end].join("\n"), end, attached: false }
+}
+
+pub(super) fn definition_at(lines: &[&str], index: usize) -> Option<Note> {
+  let line = lines[index].trim();
+  let (label, _) = line.strip_prefix("[^")?.split_once("]:")?;
+  if label.is_empty() || label.contains([']', '[']) {
+    return None;
+  }
+  let marker = &line[..label.len() + "[^]".len()];
+  Some(note(lines, index, Some(marker)))
+}
+
+fn adjacent_note(lines: &[&str], index: usize, table: &[&str]) -> Option<Note> {
+  let line = lines[index].trim();
+  let first = line.split_whitespace().next()?.trim_end_matches(':');
+  // A printed marker must actually occur in this table. In particular,
+  // "1. ..." and "* ..." are usually the start of another list.
+  let paired = (first.starts_with('[') && first.ends_with(']')) || (first.starts_with('(') && first.ends_with(')'));
+  let symbol = first.chars().all(|c| "⁰¹²³⁴⁵⁶⁷⁸⁹†‡".contains(c));
+  if !first.is_empty() && (paired || symbol) && table.iter().any(|row| row.contains(first)) {
+    return Some(note(lines, index, Some(first)));
+  }
+  // Accept an adjacent caption-style label only with explicit punctuation.
+  let (label, _) = line.trim_start_matches(['>', ' ']).split_once(':')?;
+  let label = label.trim_matches(['*', '_', ' ']).to_ascii_lowercase();
+  matches!(label.as_str(), "note" | "notes" | "source" | "sources" | "footnote" | "footnotes")
+    .then(|| note(lines, index, None))
+}
+
+// Limit repetition to notes that fit beside the data they qualify. A
+// very long note must not be copied into every row or every column slice.
+#[derive(Default)]
+struct TableNotes<'a> {
+  inline: Vec<&'a Note>,
+  separate: BTreeMap<usize, &'a Note>,
+}
+
+impl<'a> TableNotes<'a> {
+  fn add(&mut self, note: &'a Note) {
+    if note.text.len() > PDF_FRAGMENT_HARD_LIMIT_CHARS {
+      self.separate.insert(note.end, note);
+    } else {
+      self.inline.push(note);
+    }
+  }
+
+  fn suffix(&self, text: &str) -> String {
+    let mut result = String::new();
+    for note in &self.inline {
+      if note.applies(text) {
+        result.push_str(if result.is_empty() { "\n\n" } else { "\n" });
+        result.push_str(&note.text);
+        if result.len() > PDF_FRAGMENT_HARD_LIMIT_CHARS {
+          break;
+        }
+      }
+    }
+    result
+  }
+
+  fn fits(&self, out: &StructuredFragments, text: &str) -> bool {
+    out.fits(text) && out.fits(&format!("{text}{}", self.suffix(text)))
+  }
+
+  // Reserve room for the value when splitting a field. A long note that
+  // doesn't fit here might still fit beside another reference to it.
+  fn push_field(&mut self, out: &mut StructuredFragments, prefix: &str, value: &str) {
+    let fixed = format!("{prefix}{}", &value[..value.floor_char_boundary(PDF_FRAGMENT_HARD_LIMIT_CHARS / 4)]);
+    let mut suffix = String::new();
+    for note in &self.inline {
+      if !note.applies(prefix) && !note.applies(value) {
+        continue;
+      }
+      let candidate = format!("{suffix}\n\n{}", note.text);
+      if out.fits(&format!("{fixed}{candidate}")) {
+        suffix = candidate;
+      } else {
+        self.separate.insert(note.end, note);
+      }
+    }
+    out.push(prefix, value, &suffix);
+  }
 }
 
 pub(super) fn table_at(
@@ -36,6 +138,7 @@ pub(super) fn table_at(
   start: usize,
   page_number: usize,
   headings: &[String],
+  definitions: &mut BTreeMap<usize, Note>,
 ) -> Option<(Vec<PdfFragmentBlock>, usize)> {
   if !lines[start].contains('|') || !separator(lines.get(start + 1)?) {
     return None;
@@ -43,7 +146,7 @@ pub(super) fn table_at(
   let columns = cells(lines[start])?;
   let mut end = start + 2;
   while end < lines.len() && lines[end].contains('|') && cells(lines[end]).is_some() {
-    if lines.get(end + 1).is_some_and(|line| separator(line)) {
+    if definitions.contains_key(&end) || lines.get(end + 1).is_some_and(|line| separator(line)) {
       break;
     }
     end += 1;
@@ -53,110 +156,99 @@ pub(super) fn table_at(
   if rows.is_empty() {
     return None;
   }
-
-  // Only take adjacent, explicitly labelled notes on this physical page.
-  // Do not attach the next table's qualifiers to every earlier table.
-  let mut notes = Vec::new();
-  let mut continuation = false;
-  while end < lines.len() {
-    if lines[end].is_empty() {
-      continuation = false;
-    } else if !lines[end].contains('|')
-      && (note(lines[end])
-        || continuation && !lines[end].starts_with(['#', '*', '-'])
-        || !notes.is_empty() && lines[end].starts_with("- "))
-    {
-      notes.push(lines[end]);
-      continuation = true;
+  let mut adjacent = Vec::new();
+  let mut next = end;
+  while next < lines.len() {
+    if let Some(definition) = definitions.get(&next) {
+      if !definition.referenced_by(table) {
+        break;
+      }
+      next = definition.end;
+    } else if lines[next].trim().is_empty() {
+      next += 1;
+    } else if lines.get(next + 1).is_some_and(|line| separator(line)) {
+      break;
+    } else if let Some(note) = adjacent_note(lines, next, table) {
+      next = note.end;
+      adjacent.push(note);
     } else {
       break;
     }
-    end += 1;
-  }
-  // A page can collect Markdown footnotes below several panels. Include
-  // only the definitions actually referenced by this table.
-  if table.iter().any(|line| line.contains("[^")) {
-    for line in lines {
-      if let Some((marker, _)) = line.split_once("]:")
-        && marker.starts_with("[^")
-        && !notes.contains(line)
-        && table.iter().any(|row| row.contains(&line[..marker.len() + 1]))
-      {
-        notes.push(*line);
-      }
-    }
-  }
-  let header = lines[start..start + 2].join("\n");
-  let notes = if notes.is_empty() { String::new() } else { format!("\n\n{}", notes.join("\n")) };
-  let mut out = Vec::new();
-  let block = |text| PdfFragmentBlock { page_number, headings: headings.to_vec(), text, table: true };
-  let fits = |text: &str| {
-    if text.len() > PDF_FRAGMENT_HARD_LIMIT_CHARS {
-      return false;
-    }
-    let rendered = render_pdf_fragment_text(page_number, page_number, &[block(text.to_owned())]);
-    rendered.len() <= PDF_FRAGMENT_HARD_LIMIT_CHARS
-      && estimate_fragment_token_count(&rendered) <= PDF_FRAGMENT_HARD_LIMIT_TOKENS
-  };
-  // A long notes section may itself need several fragments. Keep it once
-  // on the same page if repeating it would crowd out the rows.
-  let repeat = notes.is_empty()
-    || fits(&format!("{header}\n{}{notes}", rows[0]))
-    || notes.len() <= PDF_FRAGMENT_HARD_LIMIT_CHARS / 4 && fits(&notes);
-  let suffix = if repeat { notes.as_str() } else { "" };
-  let mut body = String::new();
-  for row in rows {
-    if !body.is_empty() && !fits(&format!("{header}{body}\n{row}{suffix}")) {
-      out.push(block(format!("{header}{body}{suffix}")));
-      body.clear();
-    }
-    if body.is_empty() && !fits(&format!("{header}\n{row}{suffix}")) {
-      // A single wide row won't fit. Pair each value with its own column
-      // and repeat the row key so a number never changes columns on split.
-      let values = cells(row)?;
-      let field = |i: usize| {
-        format!("{} = {}", columns.get(i).map_or("", String::as_str), values.get(i).map_or("", String::as_str))
-      };
-      let mut key = field(0);
-      if !fits(&key) {
-        // A giant first cell must not be copied once per remaining column.
-        out.push(block(std::mem::take(&mut key)));
-      }
-      let mut slice = key.clone();
-      for i in 1..values.len().max(columns.len()) {
-        let value = field(i);
-        if slice != key && !fits(&format!("{slice}\n{value}{suffix}")) {
-          out.push(block(format!("{slice}{suffix}")));
-          slice.clone_from(&key);
-        }
-        slice.push('\n');
-        slice.push_str(&value);
-      }
-      out.push(block(format!("{slice}{suffix}")));
-    } else {
-      body.push('\n');
-      body.push_str(row);
-    }
-  }
-  if !body.is_empty() {
-    out.push(block(format!("{header}{body}{suffix}")));
-  }
-  if !repeat {
-    out.push(block(notes.trim().to_owned()));
   }
 
-  // An individual cell or footnote can exceed even the hard limit. Preserve
-  // all of its text and split on UTF-8 boundaries after rendering headings.
-  let mut result = Vec::new();
-  for part in out {
-    if fits(&part.text) {
-      result.push(part);
-      continue;
-    }
-    let text = render_pdf_fragment_text(page_number, page_number, &[part]);
-    for text in super::splitting::split_pdf_block_text(&text) {
-      result.push(PdfFragmentBlock { page_number, headings: vec![], text, table: true });
+  let mut notes = TableNotes::default();
+  if table.iter().any(|line| line.contains("[^")) {
+    for definition in definitions.values_mut() {
+      if definition.referenced_by(table) {
+        definition.attached = true;
+        notes.add(definition);
+      }
     }
   }
-  Some((result, end))
+  for note in &adjacent {
+    notes.add(note);
+  }
+  let header = lines[start..start + 2].join("\n");
+  let mut out = StructuredFragments::new(page_number, headings);
+  let mut body = header.clone();
+  for row in rows {
+    let candidate = format!("{body}\n{row}");
+    if notes.fits(&out, &candidate) {
+      body = candidate;
+      continue;
+    }
+    if body.len() > header.len() {
+      out.push("", &body, &notes.suffix(&body));
+      body.clone_from(&header);
+    }
+    let single = format!("{header}\n{row}");
+    if notes.fits(&out, &single) {
+      body = single;
+    } else {
+      wide_row(&mut out, &columns, &cells(row)?, &mut notes);
+    }
+  }
+  if body.len() > header.len() {
+    out.push("", &body, &notes.suffix(&body));
+  }
+  for note in notes.separate.values() {
+    out.push("", &note.text, "");
+  }
+  Some((out.blocks, next))
+}
+
+fn wide_row(out: &mut StructuredFragments, columns: &[String], values: &[String], notes: &mut TableNotes<'_>) {
+  // A wide row must carry its first field and the relevant column labels
+  // even when a value alone takes several fragments.
+  let field = |i: usize| format!("{} = ", columns.get(i).map_or("", String::as_str));
+  let mut key = format!("{}{}", field(0), values[0]);
+  if key.len() > PDF_FRAGMENT_HARD_LIMIT_CHARS / 4 {
+    notes.push_field(out, &field(0), &values[0]);
+    key.truncate(key.floor_char_boundary(120));
+    key.push('…');
+  }
+  let mut slice = key.clone();
+  for i in 1..values.len().max(columns.len()) {
+    let label = field(i);
+    let value = values.get(i).map_or("", String::as_str);
+    let candidate = format!("{slice}\n{label}{value}");
+    if notes.fits(out, &candidate) {
+      slice = candidate;
+      continue;
+    }
+    if slice != key {
+      out.push("", &slice, &notes.suffix(&slice));
+      slice.clone_from(&key);
+    }
+    let prefix = format!("{key}\n{label}");
+    let single = format!("{prefix}{value}");
+    if notes.fits(out, &single) {
+      slice = single;
+    } else {
+      notes.push_field(out, &prefix, value);
+    }
+  }
+  if slice != key {
+    out.push("", &slice, &notes.suffix(&slice));
+  }
 }

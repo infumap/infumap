@@ -65,6 +65,10 @@ fn render_pdf_body_block(block: &RenderablePdfBlock, shared_heading_path: &[Stri
   }
 }
 
+pub(super) fn section_heading(headings: &[String]) -> String {
+  labeled_sentence("Section", &normalized_heading_path(headings).join(" > "))
+}
+
 fn normalized_heading_path(headings: &[String]) -> Vec<String> {
   let mut out = Vec::new();
 

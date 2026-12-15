@@ -18,7 +18,7 @@ pub(super) fn build_pdf_fragment_inputs(markdown: &str) -> Vec<FragmentInput> {
   let prepared_blocks = blocks
     .into_iter()
     .flat_map(|block| {
-      if block.table {
+      if block.standalone {
         return vec![block];
       }
       split_pdf_block_text(&block.text)
@@ -27,7 +27,7 @@ pub(super) fn build_pdf_fragment_inputs(markdown: &str) -> Vec<FragmentInput> {
           page_number: block.page_number,
           headings: block.headings.clone(),
           text,
-          table: false,
+          standalone: false,
         })
         .collect()
     })
@@ -37,13 +37,12 @@ pub(super) fn build_pdf_fragment_inputs(markdown: &str) -> Vec<FragmentInput> {
   let mut current: Option<PdfFragmentAccumulator> = None;
 
   for (index, next_block) in prepared_blocks.iter().enumerate() {
-    // A table slice already includes its headings, column labels and notes.
-    // Keep its citation on the exact physical page, even for a short last slice.
-    if next_block.table {
+    // Tables and code have already been split with their own context.
+    // Keep the citation on the exact physical page, even for a short last slice.
+    if next_block.standalone {
       push_pdf_fragment_input(&mut fragments, current.take());
-      let mut table = PdfFragmentAccumulator::new(next_block.page_number);
-      table.push(next_block.clone());
-      push_pdf_fragment_input(&mut fragments, Some(table));
+      let page = Some(next_block.page_number);
+      fragments.push(FragmentInput::new(next_block.text.clone()).with_page_range(page, page));
       continue;
     }
     let should_flush =
@@ -145,7 +144,10 @@ fn consecutive_heading_run_len(blocks: &[PdfFragmentBlock]) -> usize {
   let Some(first_block) = blocks.first() else {
     return 0;
   };
-  blocks.iter().take_while(|block| heading_paths_equal(&block.headings, &first_block.headings)).count()
+  blocks
+    .iter()
+    .take_while(|block| !block.standalone && heading_paths_equal(&block.headings, &first_block.headings))
+    .count()
 }
 
 fn rendered_pdf_fragment_len(
