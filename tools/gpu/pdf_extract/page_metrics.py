@@ -11,13 +11,13 @@ import time
 from collections import Counter
 from typing import Any
 
-from page_markdown import visual_observations
-from page_review import Concern, Inspection, Review, without_observations
+from page_markdown import source_text
+from page_review import Concern, Inspection, Review
 
 LOGGER = logging.getLogger("uvicorn.error")
 # The prompt and checkpoint identity are shared with the dual-parser baseline.
 # Identify this reading policy separately for offline comparisons.
-REVIEW_REVISION = "visual_review_4"
+REVIEW_REVISION = "visual_review_5"
 
 
 def markdown_change(draft: str | None, candidate: str | None) -> str:
@@ -25,9 +25,7 @@ def markdown_change(draft: str | None, candidate: str | None) -> str:
         return "unavailable"
     if draft == candidate:
         return "unchanged"
-    before = list(visual_observations(draft))
-    after = list(visual_observations(candidate))
-    if (before or after) and without_observations(draft, before) == without_observations(candidate, after):
+    if source_text(draft) == source_text(candidate):
         return "commentary_only"
     return "substantive"
 
@@ -42,25 +40,34 @@ def concern_counts(concerns: Counter[Concern]) -> dict[str, int]:
 def review_summary(
     metadata: dict, original: Inspection | None, final: Inspection | None, checked: tuple[Concern, ...],
     plan: Review | None, decision: dict, draft: str | None, candidate: str | None, worker_ms: int,
+    fallback: str | None,
 ) -> dict:
     action, reasons = "unavailable", []
     if metadata.get("blank"):
         action, reasons = "blank", ["uniform_blank"]
     elif plan:
-        action, reasons = decision["action"], list(plan.reasons)
-        if action == "reconcile":
-            reasons.append("figure_disagreement")
+        action, reasons = plan.kind, plan.reasons
     elif original is not None:
         action = "accept"
         reasons = ["no_actionable_concerns" if original.concerns else "no_concerns"]
         if original.masked_photos:
             reasons.append("decorative_photo_masked")
 
+    if not metadata.get("complete"):
+        outcome = "failed"
+    elif action == "repair":
+        if fallback:
+            outcome = "retained_draft" if draft == candidate else "partial_correction"
+        else:
+            outcome = "confirmed" if draft == candidate else "corrected"
+    else:
+        outcome = {"accept": "accepted_draft", "reread": "reread", "blank": "blank"}[action]
+
     reviews = metadata["calls"][1:]
     summary = {
         "revision": REVIEW_REVISION, "worker_ms": worker_ms,
         "parser_status": metadata.get("native_comparison", {}).get("status", "skipped"),
-        "action": action, "reasons": reasons, "figure_blocker": plan.figure_blocker if plan else None,
+        "action": action, "reasons": reasons, "decision": outcome, "fallback": fallback,
         "requested_crop": plan.box if plan else None, "crop": decision.get("crop"),
         "change": markdown_change(draft, candidate), "review_calls": len(reviews),
     }
@@ -89,6 +96,7 @@ def review_log(review: dict) -> str:
 
     line = (
         f" selected={review['action']} reasons={','.join(review['reasons']) or '-'}"
+        f" decision={review['decision']} fallback={review['fallback'] or '-'}"
         f" crop={review['crop'] or '-'} change={review['change']}"
         f" review_tokens={cost('prompt_tokens')}/{cost('completion_tokens')} review_ms={cost('elapsed_ms')}"
     )
@@ -99,7 +107,6 @@ def review_log(review: dict) -> str:
 
 def record_inspection(
     call: dict, inspection: Inspection, *, action: str, original: Inspection | None = None,
-    figure_blocker: str | None = None,
 ) -> None:
     # Only counts and fixed reason codes go in the log. Evidence can contain document
     # text, draft warnings and error messages.
@@ -107,8 +114,6 @@ def record_inspection(
     summary = f"risks={counts['risk']},discrepancies={counts['discrepancy']},failures={counts['failure']}"
     if inspection.masked_photos:
         summary += f",photo_masks={inspection.masked_photos}"
-    if figure_blocker:
-        summary += f",figure_blocker={figure_blocker}"
     if original is not None:
         remaining = len(inspection.remaining_from(original))
         summary += f",remaining={remaining},new={len(inspection.concerns) - remaining}"

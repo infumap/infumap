@@ -13,9 +13,8 @@ from collections import Counter
 from pathlib import Path
 
 from page_edits import Recovery
-from page_figures import FigureDispute
 from page_metrics import review_log, review_summary
-from page_review import MAX_ISSUES, Concern, FigureEvidence, Inspection, Review
+from page_review import Concern, Inspection, Review
 
 DEBUG_DIR = "PDF_RECONSTRUCT_DEBUG_DIR"
 DEBUG_ALL = "PDF_RECONSTRUCT_DEBUG_ALL"
@@ -38,8 +37,6 @@ class PageDebug:
         self.original: Inspection | None = None
         self.final: Inspection | None = None
         self.checked: tuple[Concern, ...] = ()
-        self.figure_evidence: FigureEvidence | None = None
-        self.disputes: tuple[FigureDispute, ...] = ()
         self.recovery = Recovery()
         self.failure_code: str | None = None
         self.draft: str | None = None
@@ -80,9 +77,9 @@ class PageDebug:
         # inspection formatting nor the filesystem should affect the result.
         try:
             summary = review_summary(metadata, self.original, self.final, self.checked, self.plan,
-                                     self.decision, self.draft, self.candidate, worker_ms)
+                                     self.decision, self.draft, self.candidate, worker_ms, self.recovery.fallback)
             metadata["_review_log"] = review_log(summary)
-            if self.directory and (capture_all() or failure or metadata.get("warnings")):
+            if self.directory and (capture_all() or failure or self.recovery.fallback or metadata.get("warnings")):
                 metadata["_debug_report"] = self.save(source, metadata, failure, summary)
         except Exception as exc:
             metadata["_debug_report"] = f"write_failed_{type(exc).__name__}"
@@ -95,6 +92,8 @@ class PageDebug:
         # Compare before link restoration. Save the actual accepted text too
         # so a patch reply never has to be applied again to inspect the page.
         markdown = {"draft": self.clip("draft", self.draft), "accepted": self.clip("accepted", self.accepted)}
+        if self.recovery.proposed is not None:
+            markdown["proposed"] = self.clip("proposed", self.recovery.proposed)
         if self.candidate != self.accepted:
             markdown["candidate"] = self.clip("candidate", self.candidate)
         if failure is not None:
@@ -106,23 +105,8 @@ class PageDebug:
             "summary": summary, "markdown": markdown, "inspections": self.inspections(),
             "replies": self.replies, "truncated": self.truncated,
         }
-        if self.recovery.edits or self.recovery.omitted or self.recovery.warnings:
+        if self.recovery.edits or self.recovery.fallback or self.recovery.warnings:
             report["recovery"] = self.recovery.report()
-        if self.figure_evidence is not None:
-            evidence = self.figure_evidence
-            # Keep the original order, including malformed items, so the
-            # reviewer can locate the full entry in the corresponding reply.
-            report["figure_evidence"] = {
-                "status": evidence.status, "supplied": evidence.supplied,
-                "claim_count": len(self.disputes),
-                "claims": [d.prompt(i) for i, d in enumerate(self.disputes[:MAX_ISSUES], 1)],
-                "unresolved": evidence.unresolved,
-                "entries": [
-                    {"index": i, "status": entry.status, "claim": entry.claim, "quote": entry.quote[:512],
-                     "visual": entry.visual[:512], "context": entry.context[:512], "offset": entry.start}
-                    for i, entry in enumerate(evidence.entries, 1)
-                ],
-            }
         # Bound encoded bytes too, including escaping and private metadata.
         encoded = json.dumps(report, indent=2, ensure_ascii=False).encode("utf-8", "backslashreplace")
         if len(encoded) > REPORT_LIMIT:

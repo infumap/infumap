@@ -336,10 +336,9 @@ def visual_signals(layout: Layout, photos: tuple[Box, ...]) -> VisualSignals:
         for box in layout.word_boxes:
             mask.paste(0, box)
         residual = _busy_tiles(mask)
-        # A short raster caption outside the photo can fall below the
-        # usual threshold for unexplained tiles once texture is gone.
-        if exclusions and _possible_print(mask):
-            possible_print = True
+        # Look for raster captions left after removing native words, even
+        # on pages where the reader did not identify a photograph.
+        possible_print = possible_print or _possible_print(mask)
     # A busy patch in one corner does not imply a dense page.
     return VisualSignals(tuple(small) + layout.small_words, tuple(columns),
                          tuple(dense) if len(dense) >= 16 else (), tuple(residual), possible_print, len(exclusions))

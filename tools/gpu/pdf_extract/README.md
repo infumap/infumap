@@ -185,32 +185,21 @@ The reviewer can check the alternatives against the image. A `native_conflict`
 warning points to a region that still needs checking. Existing v5 checkpoints
 are reused on retry. Run high-quality extraction again to reread a published PDF.
 
-The worker chooses a follow-up within the page's inference budget.
+Each page gets at most two model calls within one deadline.
 
-- A clear title with a purely decorative photograph can finish in one
-  reading. The model must identify a text-free photo on a non-scanned page
-  and the worker must find matching native text outside it. The worker
-  discounts texture inside the photo when checking the layout. Native text
-  overlapping the photo, signs of embedded print, substantive figures or
-  unresolved details still trigger review. The model always sees the full
-  original page on the first reading.
-- Small print, a possible omission or an uncertainty can trigger a correction.
-  The model checks the draft against the image. It can confirm the draft
-  unchanged, replace a few uniquely identifiable passages or return a full
-  corrected page. For a local issue it can see an overview and an enlarged
-  detail. Overlapping edits or ambiguous matches leave the page unresolved.
-- Complex figures, including diagrams without numbers, get an independent
-  reading from the images alone even when there are weak layout concerns
-  elsewhere. A crop includes a page overview. The worker compares complete
-  Markdown blocks, preserving indentation, arrows and cell order. A third
-  call checks disagreements against the image, including when the independent
-  reading matches a table but omits an accompanying observation. Ambiguous
-  matches and differences in wording can also trigger this check.
-- When the draft reports missing material, the native parsers disagree on
-  a value or there is evidence of missing content outside the figures,
-  the worker checks the draft and figures together in the second call.
-- A stalled, truncated or unusable first response can receive a full reread.
-  All calls share the same page deadline.
+- A complete reading can finish in one call. Small print, dense layout,
+  image texture, a straightforward figure or truncated hints alone do
+  not require another reading.
+- Complex figures, including diagrams without numbers, get a second look.
+  The reviewer sees the image and draft together. It checks paths, groups,
+  legends and assignments against the image. A local review can use a
+  full-page overview and an enlarged detail.
+- Scans, signs of embedded print, suspected omissions, uncertain passages,
+  table structure problems and conflicting values also trigger review.
+  The model can confirm the draft, edit individual passages or supply the
+  entire corrected page.
+- An unusable first response or a possible false blank can receive a fresh
+  full-page reading without the draft.
 
 For tables, the reader combines grouped headings, dates, units and footnote
 markers into one header row so that each column keeps its meaning when a
@@ -227,23 +216,18 @@ the count. The page log omits the addresses.
 
 The worker groups related hints before selecting up to 16 review issues.
 The draft inspection in an opt-in debug report shows the same issue IDs
-as the reviewer's `checked` answers. Layout hints need no written reply.
-Each explicit omission needs a new quote from the corrected page. To
-settle a figure disagreement, the reviewer quotes the result and describes
-the visible evidence.
+as the reviewer's `checked` answers. Each explicit omission needs a new
+quote from the corrected page. The model checks printed values, ranges
+and qualifiers against the image. The worker counts source occurrences
+separately from visual commentary. It cannot verify a model's interpretation
+of a chart from the wording of its description.
 
-The reader prefers printed values over estimates from graphical marks.
-For a labelled numeric observation it can check a nearby two-column table,
-caption or legend when the category, units and scale are unambiguous.
-An isolated contradictory estimate can be omitted while keeping the
-printed record. A remaining contradiction blocks the page. A warning about
-symbol counts means you should check how those marks map to the printed
-percentages. The reader cannot verify arbitrary charts from text alone.
-
-The worker locates all local edits in the original draft. If an optional
-annotation fails, independent corrections can still be used. A failed edit
-needed to restore text or resolve a disputed relationship leaves the page
-unresolved. The worker checks the resulting Markdown again before acceptance.
+The worker matches local edits against the original draft. If an optional
+addition cannot be placed, independent corrections can survive. A failed
+required edit or unresolved substantive relationship blocks the page.
+If a precautionary correction fails validation, the worker can retain the
+draft after checking it again. This preserves outstanding local warnings.
+A timeout or service error cannot be cleared by retaining a draft.
 
 The worker checks the assembled Markdown for remaining gaps and content lost
 during correction. Embedded text can be duplicated or hidden behind an
@@ -279,10 +263,9 @@ reports when those reports are enabled and saved.
 `uniform_blank` records
 the pixel check and `markdown_checked` records structural validation of a
 model reading. `final_checked` records that the worker accepted the page.
-`action` and `reasons` explain any follow-up. `independent_reading` records
-whether the model read figures from the images alone, and `figure_count`
-counts passages in that reading. Both readings use the same model and can
-share mistakes. Check important figures against the original PDF.
+`action` and `reasons` explain any follow-up. New reviews set
+`independent_reading` to false. Seeing the draft can lead the model
+to repeat a mistake. Check important figures against the original PDF.
 
 The worker sends the rendered page and any positioned native text to the
 same `llama-server` used for chat. If you run the PDF service by itself,
@@ -370,8 +353,7 @@ check the Docling Python path printed at startup and the installation in
 
 Each entry in `calls` gives the attempt number, purpose, outcome, wall time,
 input/output tokens and server prompt/generation milliseconds, in that order.
-The second call is labelled `figures`, `repair` or `reread`. Only a `figures`
-call ending in `disagreement` can lead to `reconcile`. An optional `probe` measures
+The second call is labelled `repair` or `reread`. An optional `probe` measures
 the separate request to estimate image tokens. A question mark means the
 server did not report a value. Successful page responses include these
 timings in `metadata.calls`, including earlier failed attempts. If the worker
@@ -379,14 +361,15 @@ is killed before it can reply, only the parent process timings are available.
 For a response with Markdown, `markdown_chars` gives its length. A review
 can report `review=unchanged` or `review=rewritten`. A validation failure
 includes a short reason such as `malformed_json`, `missing_markdown`,
-`lost_text`, `lost_passage`, `lost_value` or `unresolved_figures`.
+`lost_text`, `lost_passage`, `lost_value` or `unresolved_review`.
 
 The log also shows the inspection counts and the `action` chosen after each
 reading. When present, `photo_masks` counts decorative photo boxes excluded
 from the layout measurements. Check `action=accept` on the first call to
 identify pages that skipped review.
-For a complex figure sent to draft review, `figure_blocker` identifies
-the reason, such as `incomplete` or `native_conflict`.
+The page log's `decision` distinguishes a confirmed draft from a correction
+or fallback. The `fallback` code explains why the worker kept all or part
+of the original reading.
 `risks` include small print and dense layouts. `discrepancies`
 include differences between native text and Markdown. `failures` count
 unusable readings or explicitly missing parts. After a follow-up,
@@ -421,9 +404,9 @@ PDF_RECONSTRUCT_DEBUG_DIR="$HOME/infumap-pdf-debug" ./tools/gpu/run.sh qwen35b
 ```
 
 With just this setting, **Retry missing pages** writes a report for each
-failed reading and each page with warnings. Previously saved pages are
+failed reading, fallback or page with warnings. Valid saved pages are
 reused. Check the startup log for `pdf_prompt=5 reviewer=whole_page`,
-`revision=visual_review_4` and the diagnostics warning.
+`revision=visual_review_5` and the diagnostics warning.
 
 To include **every new reading**, including clean and blank pages, use
 a fresh directory for each run and set both variables on the GPU host.
@@ -454,9 +437,13 @@ python3 tools/gpu/pdf_extract/summarize_reviews.py "$dir"
 
 The summary omits document text. It lists each attempt, shows the
 `failure_code` for rejected pages, flags missing coverage and repeated
-pages, and totals calls and review costs. A `?`
-means a measurement was unavailable. `blind` counts independent figure
-calls and `third_calls` counts reconciliations. Worker time includes failed
+pages, and totals calls and review costs. Check `decision` for each page.
+`accepted_draft` skips review. `confirmed` means the review accepted the
+original. `corrected` means it changed the Markdown. `retained_draft` and
+`partial_correction` indicate fallback. Check the adjacent `fallback` code
+and the skipped edits in the private report. A `?` means a measurement
+was unavailable. Older reports may lack decisions and show separate
+`blind` and `third_calls` counts. Worker time includes failed
 attempts and divides by distinct pages accepted by the worker. It excludes
 queueing, process startup, report writing and publication. Use the gateway
 log above for end-to-end timing.
@@ -487,30 +474,17 @@ Each reply and Markdown version is capped at 128,000 characters. Check
 - `metadata` contains individual calls, parser measurements and remaining
   warnings. `inspections.draft` follows the reviewer's issue IDs.
   `replies` holds the model's responses, including proposed edits.
-- For `unresolved_figures`, inspect `figure_evidence`. Each numbered entry
-  gives the result of checking one quote and explanation, with a preview
-  of up to 512 characters each. The index starts at 1 in the original
-  `figure_resolution` reply. A single object counts as one entry.
-  The reader checks up to 16 entries. An oversized list cannot establish
-  resolution. `missing` means no evidence was supplied and `not_checked`
-  means the repair failed before evidence validation. A valid entry alone
-  cannot establish that the model read the image correctly.
-- For an independent figure review, `claims` lists the original questions
-  sent to the reviewer. Each `claim` number identifies a disputed passage.
-  Compare the exact quote at the recorded character `offset` in the reviewed
-  Markdown with its `context` and the rendered figure. A repeated quote
-  needs unique surrounding text. `uncovered_claim` lists the missing or
-  mismatched IDs under `unresolved`. If more than 16 claims need evidence,
-  `too_many_claims` leaves the page unresolved before a third call.
 - `recovery.edits` shows which local edits were applied or skipped.
   `missing_anchor` and `repeated_anchor` mean the original passage could
   not be identified uniquely. `overlap` and `dependent_edit` identify
   edits that could not safely be applied separately. `open_issues` links
   skipped changes to the draft inspection. Check `recovery.blocked` for
-  required edits and `recovery.omitted` for omitted observations.
+  required edits.
 - Compare `markdown.draft` and `markdown.accepted` with the rendered PDF.
-  `candidate` is included when the reviewed text differs from the accepted
-  version, including a rejected candidate or later hyperlink restoration.
+  `proposed` records the assembled correction when available, even if the
+  worker went back to the draft. `candidate` is included when the reviewed
+  text differs from the accepted version, including a rejected candidate
+  or later hyperlink restoration.
   `change` compares the draft with the candidate before restoring links.
   `commentary_only` means only labelled visual observations changed.
   `substantive` includes edits elsewhere, even formatting.

@@ -248,10 +248,10 @@ text and up to 12,288 output tokens (16,384 on follow-up calls).
 The PDF worker normally reads each nonblank page in one call with one
 full-page image. Simple layouts can use a 1,600-pixel overview. Detailed
 pages get up to 2,880 pixels on the long edge and 5.4 megapixels.
-A second call can check a figure or repair a gap using a smaller overview
-and one enlarged detail. An unusable first reading can receive a full
-reread. Only a disagreement after an independent reading of complex figures
-can trigger a third call. All calls share the page deadline.
+A second call can check the draft against the image for complex figures
+or suspected gaps, using a smaller overview and one enlarged detail when
+appropriate. An unusable first reading can receive a full reread. Each page
+gets at most two calls under the same deadline.
 The image tagging service's 2,048-pixel resize limit applies separately.
 The managed launcher sets a minimum of 1,024 tokens per image to help Qwen
 locate labels and values. Override it with `IMAGE_TAGGING_LLAMA_IMAGE_MIN_TOKENS`

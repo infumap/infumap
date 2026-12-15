@@ -5,21 +5,9 @@
 
 from __future__ import annotations
 
-import re
 from dataclasses import dataclass, field
 
-from page_quality import IncompletePage
-
-
-def optional_description(text: str) -> bool:
-    # The reviewer must explicitly classify an addition as optional.
-    # Even then, do not discard quantities, assignments or uncertainty.
-    return bool(text.strip()) and not re.search(
-        r"\d|\[unclear\]|[|%<>=←-⇿▲▼]|(?:->)|\b(?:arrows?|connects?|links?|feeds?|branches?|merges?|"
-        r"flows?|paths?|series|legends?|axes|axis|scales?|rows?|columns?|represents?|corresponds?|"
-        r"increases?|decreases?|greater|less|higher|lower|missing|uncertain|unreadable)\b",
-        text, re.I,
-    )
+from page_quality import IncompletePage, printed_numbers
 
 
 @dataclass
@@ -55,7 +43,8 @@ class Edit:
 @dataclass
 class Recovery:
     edits: list[Edit] = field(default_factory=list)
-    omitted: list[dict] = field(default_factory=list)
+    proposed: str | None = field(default=None, repr=False)
+    fallback: str | None = None
     warnings: list[str] = field(default_factory=list)
     blocked: list[int] = field(default_factory=list)
 
@@ -70,7 +59,11 @@ class Recovery:
                 continue
             if addition.casefold() == "[unclear]":
                 self.warnings.append(f"Check the unclear detail near {edit.before[:96]!r} in the PDF.")
-            elif not (edit.optional and optional_description(addition)):
+            # An optional addition must leave the original passage intact.
+            # Keep replacements, dependencies and outstanding checks binding.
+            elif (not edit.optional or not addition or edit.open_issues or edit.related
+                  or "[unclear]" in addition.casefold() or printed_numbers(addition)
+                  or "|" in edit.before or "|" in addition):
                 self.blocked.append(edit.index)
 
     def assemble(self, draft: str) -> str:
@@ -97,7 +90,7 @@ class Recovery:
                  "open_issues": e.open_issues, "before": e.before[:160], "after": e.after[:160]}
                 for e in self.edits
             ],
-            "blocked": self.blocked, "omitted": self.omitted, "warnings": self.warnings,
+            "blocked": self.blocked, "warnings": self.warnings, "fallback": self.fallback,
         }
 
 

@@ -319,9 +319,9 @@ Check **Standard text** first. If it loses table headers, diagram connections or
 high-quality extraction can help. A vision model reads each page as an image alongside any embedded
 text and reconstructs it in Markdown. A table or labelled sequence can capture the whole figure.
 The model describes additional visual details under **Visual observations** beside the figure.
-Each nonblank page starts with one model call. A second call can correct the draft, read complex
-figures independently or repeat an unusable reading. Only conflicting figure readings can trigger a
-third call. The original PDF stays intact.
+Each nonblank page starts with one model call. For complex figures, scans or specific concerns,
+the model checks the draft against the image. It can also reread a page if the first response was
+unusable. Each page gets at most two calls. The original PDF stays intact.
 
 1. Select a PDF or a link to it and open **ⓘ** in the toolbar. Open any available text to inspect it.
    The PDF owner can choose **Run high-quality extraction** even if standard extraction failed.

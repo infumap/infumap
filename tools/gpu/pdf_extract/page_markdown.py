@@ -56,7 +56,10 @@ def visual_observations(markdown: str) -> Iterator[Observation]:
         label = _OBSERVATIONS.match(line)
         # A gap in content_lines crosses code. Never interpret code as
         # commentary, even when it contains an example of the heading.
-        if offset != end or label or line.startswith("#") or (body is not None and not line.strip()):
+        # A missing blank line before a table must not hide its printed
+        # values from the source comparison.
+        if (offset != end or label or line.startswith("#") or "|" in line
+                or (body is not None and not line.strip())):
             if body is not None:
                 yield Observation(start, end, markdown[body:end].strip())
             start = body = None
@@ -71,45 +74,17 @@ def visual_observations(markdown: str) -> Iterator[Observation]:
         yield Observation(start, end, markdown[body:end].strip())
 
 
-def figure_comparison_text(markdown: str) -> str:
-    """Preserve whole Markdown blocks, including list nesting and diagram spacing."""
-    plain = {start for start, _ in content_lines(markdown)}
-    normalized = []
-    previous = []
-    columns = 0
-    offset = 0
-    skip_blank = False
-    for line in markdown.splitlines(keepends=True):
-        is_content = offset in plain
-        offset += len(line)
-        # The optional label can occupy its own paragraph. Ignore only
-        # that label and its extra blank line, never the observation itself.
-        if is_content and _OBSERVATIONS.fullmatch(line.rstrip()):
-            skip_blank = not normalized or not normalized[-1]
-            previous = []
-            columns = 0
-            continue
-        if skip_blank:
-            skip_blank = False
-            if not line.strip():
-                continue
-        # Pipes and dashes can also be connectors in a preformatted diagram.
-        simple = is_content and "|" in line and "\\|" not in line and "`" not in line
-        cells = _cells(line) if simple else []
-        if len(cells) != columns:
-            columns = 0
-        if not columns and len(previous) == len(cells) and _separator(cells):
-            columns = len(cells)
-            normalized[-1] = _comparison_row(normalized[-1], previous)
-            cells = ["---"] * columns
-        normalized.append(_comparison_row(line, cells) if columns else line.rstrip("\r\n"))
-        previous = cells
-    return "\n\n" + "\n".join(normalized).strip("\n") + "\n\n"
-
-
-def _comparison_row(line: str, cells: list[str]) -> str:
-    indent = line[:len(line) - len(line.lstrip())]
-    return indent + "|" + "|".join(cells) + "|"
+def source_text(markdown: str) -> str:
+    """Compare source occurrences separately from generated observations."""
+    parts = []
+    cursor = 0
+    for obs in visual_observations(markdown):
+        parts.append(markdown[cursor:obs.start])
+        cursor = obs.end
+        if markdown.startswith("\n", cursor):
+            cursor += 1
+    parts.append(markdown[cursor:])
+    return "".join(parts).rstrip()
 
 
 def table_rows(markdown: str) -> Iterator[tuple[int, list[str]]]:

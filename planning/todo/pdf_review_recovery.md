@@ -1,5 +1,9 @@
 # Recover useful PDF readings when review fails
 
+Continue with [Simplify high-quality PDF review](pdf_review_simplification.md).
+It replaces the approach below for future work. Keep this plan as a record
+of the recovery changes and the evidence that motivated them.
+
 Follow up on [visual review, step 8](pdf_visual_review.md#8-capture-successful-readings-and-evaluate-the-changes).
 Preserve useful figure interpretation while preventing a failed optional
 edit from discarding an otherwise complete page.

@@ -33,10 +33,12 @@ def main() -> None:
     seen = Counter()
     accepted = set()
     changes = Counter()
+    decisions = Counter()
+    failures = Counter()
     models, revisions, page_counts = set(), set(), set()
     calls = blind = third = worker_ms = truncated = 0
     totals = {"review_prompt_tokens": 0, "review_completion_tokens": 0, "review_elapsed_ms": 0}
-    print("page result failure_code warnings parser action change calls review_in/out worker_ms reasons")
+    print("page result failure_code warnings parser action decision fallback change calls review_in/out worker_ms reasons")
     for position, path in enumerate(files, 1):
         try:
             report = json.loads(path.read_bytes())
@@ -69,8 +71,13 @@ def main() -> None:
             if not ok:
                 last = meta["calls"][-1] if meta["calls"] else {}
                 failure_code = summary.get("failure_code") or last.get("validation") or "?"
+                failures[failure_code] += 1
+            decision = summary.get("decision", "-")
+            if decision != "-":
+                decisions[decision] += 1
             print(number, "ok" if ok else "failed", failure_code, len(meta["warnings"]), summary["parser_status"],
-                  summary["action"], summary["change"], len(purposes), tokens, summary["worker_ms"],
+                  summary["action"], decision, summary.get("fallback") or "-", summary["change"],
+                  len(purposes), tokens, summary["worker_ms"],
                   ",".join(summary["reasons"]) or "-")
         except (OSError, ValueError, KeyError, TypeError, AttributeError):
             parser.error(f"Unreadable or unsupported report at position {position}. Check the run directory.")
@@ -84,7 +91,12 @@ def main() -> None:
         print("Incomplete coverage. Totals describe captured reports only.")
     if len(seen) != len(files):
         print("Repeated pages. Costs include every attempt. Each usable page counts once.")
-    print(f"calls={calls} calls_per_page={calls / len(seen):.2f} blind={blind} third_calls={third}")
+    historical = f" blind={blind} third_calls={third}" if blind or third else ""
+    print(f"calls={calls} calls_per_page={calls / len(seen):.2f}{historical}")
+    if decisions:
+        print("Decisions", dict(decisions))
+    if failures:
+        print("Failures", dict(failures))
     print(" ".join(f"{key}={value if value is not None else '?'}" for key, value in totals.items()))
     print("worker_ms_per_usable_page=", round(worker_ms / len(accepted)) if accepted else "?", sep="")
     print("Accepted readings by change", dict(changes))

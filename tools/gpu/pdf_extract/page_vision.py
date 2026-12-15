@@ -10,7 +10,7 @@ import os
 import re
 import time
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Any
 
 import httpx
@@ -19,13 +19,12 @@ from extraction_errors import (
     BackendUnavailableError, DocumentRejectedError, PDF_CONVERSION_TIMEOUT_ERROR_CODE, PDF_EXTRACTION_FAILED_ERROR_CODE,
 )
 from page_debug import PageDebug
-from page_figures import FIGURE_GUIDANCE, FIGURE_PROMPT, FigureReading
+from page_figures import FIGURE_GUIDANCE
 from page_layout import Box, Layout
 from page_metrics import record_failed_inspection, record_inspection
-from page_quality import IncompletePage, Reading, parse_reply
+from page_quality import IncompletePage, Reading, parse_reply, warning_regions
 from page_review import (
-    MAX_ISSUES, RECONCILE_PROMPT, REPAIR_PROMPT, FigureEvidence, Inspection, choose_review, final_warnings, inspect_page,
-    repair, review_context,
+    REPAIR_PROMPT, Inspection, can_retain_draft, choose_review, final_warnings, inspect_page, repair, review_context,
 )
 
 # The saved page contract and resume identity stay at v5. Track the
@@ -45,8 +44,6 @@ Return only JSON of the form
 {"status":"complete","markdown":"...","warnings":[],"regions":[],"figures":[],"decorative_photos":[],"scan":false}
 Write the complete page in "markdown" in reading order. At each visual, include
 its printed content and the relationships you can see beside the relevant passage.
-Transcribe labelled values first. Before returning the page, compare any numeric
-commentary with those labels. Do not recount a breakdown that is already printed.
 Check that the Markdown alone tells the reader which labels, paths and values
 belong together. The "figures" list is only an index for review.
 Never add page separators or an outer code fence. List each substantive figure in
@@ -206,16 +203,12 @@ def request_reading(
     client: httpx.Client, model: str, number: int, views: list[PageView], deadline: float, calls: list[dict],
     *, debug: PageDebug, reason: str, prompt: str, hints: str = "", context: str = "",
 ) -> tuple[dict, dict]:
-    if reason == "reconcile":
-        if len(calls) != 2 or calls[-1]["reason"] != "figures" or calls[-1]["outcome"] != "disagreement":
-            raise IncompletePage("Reconciliation requires conflicting independent figure evidence.")
-    elif len(calls) >= 2:
+    if len(calls) >= 2:
         raise IncompletePage("Page inference budget exhausted.")
     remaining = deadline - time.monotonic()
     if remaining <= 0:
         raise httpx.ReadTimeout("Page deadline expired.")
-    # Only the blind figure pass needs to reserve time for reconciliation.
-    budget = remaining / 2 if not calls or reason == "figures" else remaining
+    budget = remaining / 2 if not calls else remaining
     client.timeout = httpx.Timeout(budget, connect=min(10, remaining))
     call = {"attempt": len(calls) + 1, "reason": reason, "outcome": "failed",
             "views": [[v.width, v.height] for v in views]}
@@ -274,8 +267,8 @@ def read_visual_page(
 ) -> tuple[str, dict[str, Any]]:
     checks = {"uniform_blank": False, "action": "accept", "independent_reading": False,
               "reviewed": False, "regions": [], "reasons": []}
-    draft = correction = alternative = None
-    disputes = ()
+    draft = correction = None
+    review = None
     native_explanation = ""
     try:
         data, resolution = request_reading(
@@ -300,11 +293,11 @@ def read_visual_page(
     debug.draft = draft.markdown if draft else None
     plan = choose_review(original)
     # Keep the selected path even if a follow-up fails before verification
-    # can be returned. This also tracks crop fallback and reconciliation.
+    # can be returned. This also tracks crop fallback.
     debug.plan = plan
     debug.decision = checks
     if plan:
-        record_inspection(calls[-1], original, action=plan.kind, figure_blocker=plan.figure_blocker)
+        record_inspection(calls[-1], original, action=plan.kind)
         checks.update(action=plan.kind, reasons=plan.reasons, crop=plan.box)
         if plan.kind == "reread":
             data, resolution = request_reading(
@@ -316,6 +309,10 @@ If substantial native text is hidden or duplicated, briefly explain the visual
 evidence in "native_explanation". Keep JSON compact.""",
             )
             reading = Reading.parse(data)
+            # A fresh reading has no issue IDs with which to clear earlier
+            # uncertainty. Warnings used as missing-part labels are separate.
+            if draft and draft.warnings and (not draft.incomplete or draft.areas):
+                reading = replace(reading, warnings=warning_regions(data.get("warnings"), draft.warnings))
             explanation = data.get("native_explanation")
             if isinstance(explanation, str):
                 native_explanation = explanation.strip()
@@ -329,57 +326,47 @@ evidence in "native_explanation". Keep JSON compact.""",
                     # Optional close-ups can exceed image or aspect limits
                     # even though the full page has already rendered.
                     checks["crop"] = None
-            correct = plan.kind == "repair"
-            if plan.kind == "figures":
-                # Fresh messages with only the images. No draft, hints, figure
-                # descriptions, suspected errors or suggested values.
-                data, _ = request_reading(
-                    client, model, number, review_views, deadline, calls, debug=debug,
-                    reason="figures", prompt=FIGURE_PROMPT,
-                )
-                alternative = FigureReading.parse(data)
-                checks.update(independent_reading=True, figure_count=len(alternative.passages))
-                # Keep the original targets fixed. A later rewrite cannot
-                # make a disagreement disappear by copying the second reading.
-                disputes = alternative.disputes(reading)
-                correct = bool(disputes)
-                if correct:
-                    calls[-1]["outcome"] = "disagreement"
-                    checks["action"] = "reconcile"
-            if correct:
-                debug.disputes = disputes
-                debug.figure_evidence = FigureEvidence()
-                if len(disputes) > MAX_ISSUES:
-                    # Do not ask for a reconciliation that cannot fit in
-                    # the evidence list or silently drop claims at the cap.
-                    debug.figure_evidence.status = "too_many_claims"
-                    raise IncompletePage("Too many figure disagreements to verify.", "unresolved_figures")
-                data, _ = request_reading(
-                    client, model, number, review_views, deadline, calls, debug=debug,
-                    reason="reconcile" if alternative else "repair",
-                    prompt=RECONCILE_PROMPT if alternative else REPAIR_PROMPT,
-                    context=review_context(reading, original, alternative, disputes),
-                )
-                correction = repair(reading, original, data, figure_evidence=debug.figure_evidence,
-                                    recovery=debug.recovery)
-                checks["changed"] = correction.reading.markdown != reading.markdown
-                calls[-1]["review"] = "rewritten" if checks["changed"] else "unchanged"
-                reading = correction.reading
+            review, _ = request_reading(
+                client, model, number, review_views, deadline, calls, debug=debug, reason="repair",
+                prompt=REPAIR_PROMPT, context=review_context(draft, original),
+            )
             checks["reviewed"] = True
 
-    # All paths converge here. Reuse the inspection only for an unchanged
-    # first reading. Checking a correction never schedules more inference.
-    final = inspect_page(reading, layout) if plan else original
-    debug.final = final
-    debug.candidate = reading.markdown
-    debug.checked = correction.checked if correction else ()
+    # Keep the original intact until the complete proposal has passed the
+    # same checks as a first reading. Service errors never reach recovery.
+    def validate(result: Reading) -> list[str]:
+        final = inspect_page(result, layout) if plan else original
+        debug.final = final
+        debug.candidate = result.markdown
+        debug.checked = correction.checked if correction else ()
+        try:
+            warnings = final_warnings(result, original, final, draft=draft, correction=correction,
+                                      native_explanation=native_explanation)
+        except IncompletePage:
+            record_inspection(calls[-1], final, action="reject", original=original if plan else None)
+            raise
+        record_inspection(calls[-1], final, action="accept", original=original if plan else None)
+        return warnings
+
     try:
-        warnings = final_warnings(reading, original, final, draft=draft, correction=correction,
-                                  disputes=disputes, native_explanation=native_explanation)
-    except IncompletePage:
-        record_inspection(calls[-1], final, action="reject", original=original if plan else None)
-        raise
-    record_inspection(calls[-1], final, action="accept", original=original if plan else None)
+        if review is not None:
+            correction = repair(draft, original, review, debug.recovery)
+            reading = correction.reading
+        warnings = validate(reading)
+    except IncompletePage as exc:
+        if review is None or not can_retain_draft(original, exc):
+            raise
+        correction = None
+        debug.recovery.fallback = exc.code
+        reading = replace(draft, warnings=warning_regions(review.get("warnings"), draft.warnings))
+        warnings = validate(reading)
+        warnings.extend(debug.recovery.warnings)
+
+    if review is not None:
+        checks["changed"] = reading.markdown != draft.markdown
+        if debug.recovery.skipped and not debug.recovery.fallback:
+            debug.recovery.fallback = debug.recovery.skipped[0].skipped
+        calls[-1]["review"] = "rewritten" if checks["changed"] else "unchanged"
     checks.update(markdown_checked=True, final_checked=True)
 
     source = calls[-1] if plan and plan.kind == "reread" else calls[0]
