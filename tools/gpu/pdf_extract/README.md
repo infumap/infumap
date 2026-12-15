@@ -259,9 +259,18 @@ input/output tokens and server prompt/generation milliseconds, in that order.
 The second call is labelled `independent`, `repair` or `reread` with its
 triggers. An optional `probe` measures
 the separate request to estimate image tokens. A question mark means the
-server did not report a value. Successful page responses include the same
-details in `metadata.calls`, including earlier failed attempts. If the worker
+server did not report a value. Successful page responses include these
+timings in `metadata.calls`, including earlier failed attempts. If the worker
 is killed before it can reply, only the parent process timings are available.
+
+The log also shows the inspection counts and the `action` chosen after each
+reading. `risks` include small print and dense layouts. `discrepancies`
+include differences between native text and Markdown. `failures` count
+unusable or explicitly incomplete readings. When a second reading produces
+a result, `remaining` counts observations shared with the first inspection
+and `new` counts observations first seen in the second. A dense layout can
+remain visible after a successful correction. Use the page outcome to tell
+whether the result was accepted.
 
 For comparisons across machines, run the same document and model from page
 one. Compare the final `PDF reconstruction` log lines for `elapsed_ms`,

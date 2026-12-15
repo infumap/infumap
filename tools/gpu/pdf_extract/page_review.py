@@ -1,13 +1,14 @@
 # Copyright (C) The Infumap Authors
 # SPDX-License-Identifier: AGPL-3.0-or-later
 
-"""Choose at most one follow-up reading and preserve unrelated Markdown."""
+"""Inspect a reading, choose a follow-up if needed and apply localized edits."""
 
 from __future__ import annotations
 
 import re
 from collections import Counter
-from dataclasses import dataclass
+from dataclasses import dataclass, field
+from typing import Literal
 
 from page_quality import IncompletePage, Reading, descriptions, is_amount, numbers, valid_body
 
@@ -17,6 +18,39 @@ Point = tuple[int, int]
 # Running heads, footers and page numbers sit in this band. Readers often
 # omit them on purpose, so they are no evidence of a gap.
 FOOTER = 965
+
+
+@dataclass(frozen=True)
+class Concern:
+    # Text, individual values and locations identify the same observation
+    # across readings. Changing measurements alone do not make it a new one.
+    kind: Literal["risk", "discrepancy", "failure"]
+    reason: str
+    points: tuple[Point, ...] = ()
+    text: str = field(default="", repr=False)
+    value: str = field(default="", repr=False)
+    evidence: str = field(default="", compare=False, repr=False)
+
+
+@dataclass(frozen=True)
+class Inspection:
+    concerns: tuple[Concern, ...]
+    decorative: bool = False
+    # Even below the small-print threshold these locations can help
+    # focus a review triggered by another observation.
+    small_points: tuple[Point, ...] = ()
+
+    @classmethod
+    def failed(cls, exc: Exception) -> Inspection:
+        return cls((Concern("failure", "unusable_response", text=type(exc).__name__, evidence=str(exc)),))
+
+    def remaining_from(self, original: Inspection) -> tuple[Concern, ...]:
+        # The same native word may contain several occurrences of a value.
+        return tuple((Counter(self.concerns) & Counter(original.concerns)).elements())
+
+    @property
+    def severely_short(self) -> bool:
+        return any(c.reason == "insufficient_output" for c in self.concerns)
 
 
 @dataclass(frozen=True)
@@ -46,7 +80,8 @@ def window(points: list[Point], description: str = "") -> Box:
     return left, top, right, bottom
 
 
-def choose_review(reading: Reading, hints: str, heights: list[int], truncated: bool) -> Review | None:
+def inspect_page(reading: Reading, hints: str, heights: list[int], truncated: bool) -> Inspection:
+    """Collect evidence from any reading, even after the inference budget is spent."""
     body = reading.markdown
     words = []
     for line, height in zip(hints.splitlines(), heights):
@@ -55,12 +90,12 @@ def choose_review(reading: Reading, hints: str, heights: list[int], truncated: b
         words.append((text, (x, y), height))
     # Hidden template text and page furniture are common. Native text
     # selects a location to inspect, never content to insert automatically.
-    # Nothing here depends on the document's language or subject.
     content = [word for word in words if word[1][1] < FOOTER]
     native = " ".join(text for text, _, _ in content)
     visible = "".join(c for c in body.casefold() if c.isalnum())
     found = Counter(numbers(body))
-    amounts, numeric, small, missing = [], [], [], []
+    amounts, numeric, small = [], [], []
+    gaps: list[Concern] = []
     for text, point, height in content:
         if height < 17 and len(text) >= 3:
             small.append(point)
@@ -77,10 +112,7 @@ def choose_review(reading: Reading, hints: str, heights: list[int], truncated: b
             # Single digits are mostly footnote markers and list numbers that
             # a reader may restyle. Page references and quantities are longer.
             elif amount or len(value) >= 2:
-                missing.append((text, point))
-    # A missing number merits a targeted repair. Missing prose alone should
-    # not displace an independent reading of a page full of numbers.
-    targeted = bool(missing)
+                gaps.append(Concern("discrepancy", "missing_number", (point,), text, value))
     # Look for contiguous runs, rather than isolated spelling differences.
     run = []
     for text, point, _ in content:
@@ -88,25 +120,29 @@ def choose_review(reading: Reading, hints: str, heights: list[int], truncated: b
         if token and token not in visible:
             run.append((text, point))
             if len(run) == 5:
-                missing.append((" ".join(t for t, _ in run), run[2][1]))
+                phrase = " ".join(t for t, _ in run)
+                gaps.append(Concern("discrepancy", "missing_text", (run[2][1],), phrase))
         else:
             run = []
 
     length = sum(c.isalnum() for c in native)
     short = length >= 150 and len(visible) < 0.42 * length
-    if (reading.decorative and (length >= 70 or missing)) or (short and len(visible) < 0.15 * length):
-        return Review("reread", ["short_output"])
+    severe = (reading.decorative and (length >= 70 or bool(gaps))) or (short and len(visible) < 0.15 * length)
+    concerns = list(gaps)
+    if short or severe:
+        concerns.append(Concern(
+            "discrepancy", "insufficient_output" if severe else "short_output",
+            evidence=f"native={length} visible={len(visible)} decorative={reading.decorative}",
+        ))
 
     flags = reading.regions + reading.warnings
-    reasons = []
-    if flags or reading.incomplete or "[unclear]" in body.casefold():
-        reasons.append("uncertain")
-    if missing:
-        reasons.append("native_gap")
-    if short:
-        reasons.append("short_output")
+    concerns.extend(Concern("risk", "uncertain", text=flag) for flag in flags)
+    if not flags and "[unclear]" in body.casefold():
+        concerns.append(Concern("risk", "unclear_marker", text="[unclear]"))
+    if reading.incomplete:
+        concerns.append(Concern("failure", "incomplete", evidence="Reader reported an incomplete draft."))
     if truncated:
-        reasons.append("truncated_hints")
+        concerns.append(Concern("risk", "truncated_hints", evidence=f"hint_chars={len(hints)}"))
 
     # Demand quantities or an array of numerical cells. The Markdown count
     # also works when the page is a scan with no usable text layer.
@@ -115,18 +151,44 @@ def choose_review(reading: Reading, hints: str, heights: list[int], truncated: b
     columns = len({x // 160 for x, _ in numeric})
     dense = count >= 6 or (len(rows) >= 3 and sum(len(numbers(row)) for row in rows) >= 10)
     dense |= len(numeric) >= 14 and columns >= 3
+    if dense:
+        concerns.append(Concern(
+            "risk", "numeric_layout", tuple(amounts or numeric),
+            evidence=f"amounts={count} rows={len(rows)} columns={columns}",
+        ))
     if len(small) >= 6 and (len(content) >= 65 or count >= 2 or any(y > 800 for _, y in small)):
-        reasons.append("small_text")
-    # A known omission needs an edit in context. When the issue is the
-    # chart itself, do not show that chart's draft values to the second reader.
-    if dense and not short and not targeted and "uncertain" not in reasons:
-        return Review("independent", ["numeric_layout", *reasons], window(amounts or numeric))
-    if not reasons or reading.decorative:
+        concerns.append(Concern("risk", "small_text", tuple(small), evidence=f"words={len(small)}"))
+    return Inspection(tuple(concerns), reading.decorative, tuple(small))
+
+
+def choose_review(inspection: Inspection) -> Review | None:
+    """Apply the v4 call policy only to the first inspection."""
+    concerns = inspection.concerns
+    for concern in concerns:
+        if concern.reason == "unusable_response":
+            return Review("reread", [concern.text])
+    if inspection.severely_short:
+        return Review("reread", ["short_output"])
+
+    # Preserve the order and vocabulary of the reasons sent to the reader.
+    observed = {c.reason for c in concerns}
+    reasons = []
+    if observed.intersection(("uncertain", "unclear_marker", "incomplete")):
+        reasons.append("uncertain")
+    missing = [c for c in concerns if c.reason in ("missing_number", "missing_text")]
+    if missing:
+        reasons.append("native_gap")
+    reasons.extend(reason for reason in ("short_output", "truncated_hints", "small_text") if reason in observed)
+    layout = next((c for c in concerns if c.reason == "numeric_layout"), None)
+    if layout and "short_output" not in observed and "missing_number" not in observed and "uncertain" not in reasons:
+        return Review("independent", ["numeric_layout", *reasons], window(list(layout.points)))
+    if not reasons or inspection.decorative:
         return None
-    targets = [f"{x},{y} {text}" for text, (x, y) in missing[:12]]
-    points = [point for _, point in missing[:12]]
-    if not points and not flags and small:
-        points = small
+    flags = [c.text for c in concerns if c.reason == "uncertain"]
+    points = [c.points[0] for c in missing[:12]]
+    targets = [f"{x},{y} {c.text}" for c, (x, y) in zip(missing, points)]
+    if not points and not flags:
+        points = list(inspection.small_points)
     return Review("repair", reasons, window(points, " ".join(flags)), tuple(flags[:8] + targets))
 
 

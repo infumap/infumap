@@ -8,17 +8,40 @@ from __future__ import annotations
 import asyncio
 import logging
 import time
+from collections import Counter
 from typing import Any
+
+from page_review import Inspection
 
 LOGGER = logging.getLogger("uvicorn.error")
 
 
-def call_summary(call: dict) -> str:
+def record_inspection(
+    call: dict, inspection: Inspection, *, action: str, original: Inspection | None = None,
+) -> None:
+    # Only counts cross the worker boundary. Evidence can contain document
+    # text, draft warnings and error messages.
+    counts = Counter(c.kind for c in inspection.concerns)
+    summary = f"risks={counts['risk']},discrepancies={counts['discrepancy']},failures={counts['failure']}"
+    if original is not None:
+        remaining = len(inspection.remaining_from(original))
+        summary += f",remaining={remaining},new={len(inspection.concerns) - remaining}"
+    call["_inspection"] = f"{summary},action={action}"
+
+
+def record_failed_inspection(calls: list[dict], exc: Exception) -> None:
+    # A timeout before the next call starts must not overwrite the draft.
+    if calls and "_inspection" not in calls[-1]:
+        record_inspection(calls[-1], Inspection.failed(exc), action="reject")
+
+
+def call_summary(call: dict, inspection: str) -> str:
     # Never log a prompt, a model reply, or text from a validation error.
     cost = f"{call.get('prompt_tokens', '?')}/{call.get('completion_tokens', '?')}tok"
     server = f"{call.get('prompt_ms', '?')}/{call.get('predicted_ms', '?')}ms"
     probe = f",probe={call['token_probe_ms']}ms" if "token_probe_ms" in call else ""
-    return f"{call['attempt']}:{call['reason']}={call['outcome']}({call['elapsed_ms']}ms,{cost},{server}{probe})"
+    details = f",{inspection}" if inspection else ""
+    return f"{call['attempt']}:{call['reason']}={call['outcome']}({call['elapsed_ms']}ms,{cost},{server}{probe}{details})"
 
 
 class PageTimer:
@@ -57,7 +80,8 @@ class PageTimer:
         elif meta.get("decorative"):
             outcome = "decorative"
         views = ",".join(f"{v['width']}x{v['height']}" for v in meta.get("views", []))
-        calls = " ".join(call_summary(call) for call in meta.get("calls", []))
+        # Consume private worker diagnostics before the parent returns metadata.calls.
+        calls = " ".join(call_summary(call, call.pop("_inspection", "")) for call in meta.get("calls", []))
         LOGGER.info(
             "PDF page %d/%s outcome=%s warnings=%d elapsed_ms=%d gateway_wait_ms=%d worker_wait_ms=%d "
             "processing_ms=%d render_ms=%s views=%s calls=%s",

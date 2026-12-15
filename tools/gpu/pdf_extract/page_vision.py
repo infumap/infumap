@@ -20,8 +20,9 @@ from extraction_errors import (
     BackendUnavailableError, DocumentRejectedError, PDF_CONVERSION_TIMEOUT_ERROR_CODE, PDF_EXTRACTION_FAILED_ERROR_CODE,
 )
 from page_figures import FIGURE_PROMPT, compare_figures
+from page_metrics import record_failed_inspection, record_inspection
 from page_quality import IncompletePage, Reading, parse_reply
-from page_review import REPAIR_PROMPT, Box, Review, choose_review, repair
+from page_review import REPAIR_PROMPT, Box, Inspection, choose_review, inspect_page, repair
 
 PROMPT_VERSION = 4
 # Keep this prompt free of rules for particular documents, subjects or
@@ -251,7 +252,7 @@ def transcribe(
                 )
                 reading = Reading.parse(data, allow_partial=True)
                 checks["regions"] = reading.regions
-                plan = choose_review(reading, hints, heights, truncated)
+                original = inspect_page(reading, hints, heights, truncated)
                 if reading.incomplete:
                     calls[-1]["outcome"] = "partial"
             except (IncompletePage, httpx.TimeoutException, httpx.RemoteProtocolError) as exc:
@@ -259,8 +260,10 @@ def transcribe(
                     raise
                 if calls[-1]["outcome"] == "ok":
                     calls[-1]["outcome"] = "invalid"
-                plan = Review("reread", [type(exc).__name__])
+                original = Inspection.failed(exc)
 
+            plan = choose_review(original)
+            record_inspection(calls[-1], original, action=plan.kind if plan else "accept")
             if plan:
                 checks.update(action=plan.kind, reasons=plan.reasons, crop=plan.box)
                 reason = plan.kind + ":" + ",".join(plan.reasons)
@@ -293,12 +296,13 @@ def transcribe(
                         reading = repair(reading, data)
                         checks["edits"] = len(data["edits"])
                     checks["reviewed"] = True
-                if plan.kind != "independent":
-                    # The budget is spent. A second severely shortened answer
-                    # cannot stand in for an unreadable substantive page.
-                    remaining = choose_review(reading, hints, heights, truncated)
-                    if remaining and remaining.kind == "reread":
-                        raise IncompletePage("Too little of the page could be recovered.")
+                final = inspect_page(reading, hints, heights, truncated)
+                # The budget is spent. Keep the v4 acceptance rule for
+                # rewritten pages. An independent check leaves the body intact.
+                reject = plan.kind != "independent" and final.severely_short
+                record_inspection(calls[-1], final, action="reject" if reject else "accept", original=original)
+                if reject:
+                    raise IncompletePage("Too little of the page could be recovered.")
 
             source = calls[-1] if plan and plan.kind == "reread" else calls[0]
             return reading.markdown, {
@@ -310,10 +314,12 @@ def transcribe(
     except IncompletePage as exc:
         if calls and calls[-1]["outcome"] == "ok":
             calls[-1]["outcome"] = "validation_failed"
+        record_failed_inspection(calls, exc)
         raise DocumentRejectedError(
             PDF_EXTRACTION_FAILED_ERROR_CODE, f"Page {number} incomplete after {len(calls)} readings. {exc}"
         ) from exc
     except httpx.TimeoutException as exc:
+        record_failed_inspection(calls, exc)
         raise DocumentRejectedError(
             PDF_CONVERSION_TIMEOUT_ERROR_CODE, f"Page {number} exceeded its inference timeout."
         ) from exc
