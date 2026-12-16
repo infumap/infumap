@@ -40,6 +40,8 @@ from interpretation. For additional visible information only, put
 Preserve printed values, units, scales, dates, signs, precision and qualifiers.
 Never invent or calculate values. Copy link text and printed URLs exactly.
 Leave link labels as plain text. Never guess a link destination.
+Never generate Markdown image syntax or invent image paths, URLs or placeholders.
+Represent logos using their visible text.
 Use Markdown tables with one header row and separator. Combine each column's
 spanning labels, dates, units and footnote markers. Preserve column order,
 empty cells and one row per record, including unlabelled rows and totals.
