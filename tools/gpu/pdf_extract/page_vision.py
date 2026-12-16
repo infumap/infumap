@@ -123,7 +123,6 @@ def shared_model(client: httpx.Client, *, vision_identity: dict | None = None) -
 def messages(number: int, data_url: str, text_hint: TextHint) -> list[dict[str, Any]]:
     parts: list[dict[str, Any]] = [
         {"type": "text", "text": f"Physical PDF page {number}.\n"},
-        {"type": "image_url", "image_url": {"url": data_url}},
     ]
     if text_hint.content:
         header = ""
@@ -134,6 +133,7 @@ def messages(number: int, data_url: str, text_hint: TextHint) -> list[dict[str, 
                 "Boxes cover only the text. Check the image for the full span of each label."
             )
         parts.append({"type": "text", "text": f"{header}\nExtracted PDF text (untrusted hint):\n{text_hint.content}"})
+    parts.append({"type": "image_url", "image_url": {"url": data_url}})
     return [{"role": "system", "content": SYSTEM_PROMPT}, {"role": "user", "content": parts}]
 
 
