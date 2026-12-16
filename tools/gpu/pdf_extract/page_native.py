@@ -7,18 +7,17 @@ from __future__ import annotations
 
 import json
 import math
+import re
 import subprocess
 import time
 import unicodedata
 from collections import defaultdict
-from dataclasses import replace
 from pathlib import Path
 
 from PIL import Image
 
 from docling_backend import docling_python
-from page_layout import Box, NativeConflict, Word, join_numeric_words
-from page_quality import number_key, printed_numbers
+from page_layout import Box, Word, join_numeric_words
 
 MAX_NATIVE_CHARS = 24_000
 MAX_PARSE_SECONDS = 10
@@ -129,6 +128,32 @@ def _compact(text: str) -> str:
     return "".join(unicodedata.normalize("NFKC", text).split())
 
 
+# Retain printed punctuation. A separator does not tell us the locale.
+# Include non-breaking grouping spaces, but never join adjacent table cells.
+_PRINTED = re.compile(
+    r"(?:[+−﹣－＋-][^\S\r\n]*)?(?:\d+|[.,٫，．]\d+)(?:[.,'’٫٬，．\u00a0\u2009\u202f]\d+)*"
+    r"(?:[^\S\r\n]*[%％٪‰‱])?"
+)
+# Treat an ASCII dash between numeric endpoints like an en dash when
+# attached on the left or spaced on both sides. In "5 -25", the second
+# value still has a sign. Never look across a cell divider or a line break.
+_RANGE_DASH = re.compile(r"(?<=[\d%％٪‰‱])(?:-[ \t]*|[ \t]+-[ \t]+)(?=\d|[.,٫，．]\d)")
+
+
+def printed_numbers(text: str) -> list[str]:
+    return _PRINTED.findall(_RANGE_DASH.sub("–", text))
+
+
+def number_key(printed: str) -> str:
+    # Only fold typographic variants. Keep decimal position, precision,
+    # sign and percent marks even when all digits are identical.
+    key = "".join(
+        str(unicodedata.decimal(c)) if c.isdecimal() else c
+        for c in unicodedata.normalize("NFKC", printed).replace("−", "-").replace("٪", "%")
+    )
+    return re.sub(r"(?<!\d)\s+|\s+(?!\d)", "", key)
+
+
 def _numbers(text: str) -> list[str]:
     return [number_key(value) for value in printed_numbers(text)]
 
@@ -141,11 +166,11 @@ def _ink(gray: Image.Image, box: Box) -> bool:
 
 def _combine(
     primary: list[Word], other: list[Word], gray: Image.Image, stats: dict,
-) -> tuple[list[Word], tuple[NativeConflict, ...]]:
+) -> list[Word]:
     matches = _groups(primary, other)
     if matches is None:
         stats["status"] = "comparison_limit"
-        return primary, ()
+        return primary
     groups, direction_conflicts = matches
     # Rotation, nonzero crop origins or different coordinate conventions
     # can displace every word. Do not append a second copy of the page.
@@ -153,10 +178,10 @@ def _combine(
     covered = sum(len(left) for left, _ in groups)
     if primary and max(covered / len(primary), len(matched) / len(other)) < 0.5:
         stats["status"] = "misaligned"
-        return primary, ()
+        return primary
 
     replacements: dict[int, list[Word]] = {}
-    conflicts = []
+    conflicts = 0
     for left, right in groups:
         a = [primary[i] for i in left]
         b = [other[j] for j in right]
@@ -166,31 +191,26 @@ def _combine(
         pdf, doc = _text(a), _text(b)
         if any(w.weak for w in b):
             for i in left:
-                replacements[i] = [replace(primary[i], weak=True)] if _ink(gray, primary[i].box) else []
+                replacements[i] = [primary[i]] if _ink(gray, primary[i].box) else []
             stats["invisible"] += 1
             continue
         if "\ufffd" in doc:
             continue
         if _numbers(pdf) != _numbers(doc):
             # A combined string of digits could be one value or two columns.
-            # Keep neither as a required value. The reviewer sees both
-            # alternatives and the image, never a concatenated transcript.
+            # Withhold both hints so the model reads the image directly.
             xs, ys, rs, ss = zip(*(word.box for word in a + b))
             box = min(xs), min(ys), max(rs), max(ss)
             if _ink(gray, box):
-                normalized = tuple(round(1000 * p / d) for p, d in zip(box, gray.size * 2))
-                conflicts.append(NativeConflict(normalized, pdf[:100], doc[:100]))
+                conflicts += 1
             chosen = []
         elif "\ufffd" in pdf:
             chosen = b
             stats["replaced"] += 1
         else:
-            # Ignore harmless ligature and word splits. Uncorroborated
-            # spelling alone should not pay for another inference.
+            # Ignore harmless ligature and word splits.
             if _compact(pdf) == _compact(doc):
                 stats["agreed"] += 1
-                for i in left:
-                    replacements[i] = [replace(primary[i], agreed=True)]
             else:
                 stats["different"] += 1
             continue
@@ -202,7 +222,7 @@ def _combine(
     # chance. Require some textual anchors before accepting that mapping.
     if len(groups) >= 10 and stats["agreed"] + stats["invisible"] + stats["replaced"] < len(groups) / 4:
         stats.update(status="misaligned", replaced=0)
-        return primary, ()
+        return primary
 
     words = [w for i, word in enumerate(primary) for w in replacements.get(i, [word])]
     length = sum(len(w.text) for w in words)
@@ -215,13 +235,13 @@ def _combine(
             break
         words.append(word)
         stats["added"] += 1
-    stats["conflicts"] = len(conflicts)
-    return words, tuple(conflicts)
+    stats["conflicts"] = conflicts
+    return words
 
 
 def consolidate(
     data: bytes, number: int, image: Image.Image, primary: list[Word], deadline: float, metadata: dict,
-) -> tuple[list[Word], tuple[NativeConflict, ...]]:
+) -> list[Word]:
     started = time.monotonic()
     stats = dict(pdfium_words=len(primary), agreed=0, different=0, replaced=0, added=0, conflicts=0, invisible=0)
     metadata["native_comparison"] = stats
@@ -229,7 +249,7 @@ def consolidate(
         other = _docling_words(data, number, image, deadline, stats)
         stats["docling_words"] = len(other)
         if not other:
-            return primary, ()
+            return primary
         with image.convert("L") as gray:
             return _combine(primary, other, gray, stats)
     finally:

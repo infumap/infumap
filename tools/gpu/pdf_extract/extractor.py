@@ -146,25 +146,21 @@ class PdfExtractor:
         ):
             raise BackendUnavailableError(f"Invalid reconstruction worker result for page {page_number}.")
         blank, decorative = metadata.get("blank"), metadata.get("decorative")
-        checks = metadata.get("verification")
+        calls = metadata.get("calls")
         model = metadata.get("model")
         body = markdown[len(prefix):]
-        # Mirror the structural checks in Infumap. Only the worker has the
-        # rendered page and can decide whether an omission was resolved.
-        action = checks.get("action") if isinstance(checks, dict) else None
-        attempts = {"blank": 0, "accept": 1, "reread": 2, "repair": 2, "figures": 2, "reconcile": 3}
-        needs_reading = not blank
         if (
             type(blank) is not bool or type(decorative) is not bool or (blank and decorative)
-            or not isinstance(action, str) or action not in attempts
-            or type(metadata.get("attempts")) is not int or metadata["attempts"] != attempts[action]
-            or checks.get("final_checked") is not True
-            or checks.get("uniform_blank") is not blank or blank != (action == "blank")
-            or checks.get("markdown_checked") is not needs_reading
-            or checks.get("reviewed") is not (action in ("repair", "figures", "reconcile"))
-            or checks.get("independent_reading") is not (action in ("figures", "reconcile"))
-            or (needs_reading and (not isinstance(model, str) or not model.strip()))
-            or (decorative and action not in ("accept", "reread"))
+            or not isinstance(calls, list) or not all(isinstance(c, dict) for c in calls)
+            or type(metadata.get("attempts")) is not int or metadata["attempts"] != len(calls)
+            or blank != (not calls) or len(calls) > 2
+            or (calls and (calls[0].get("reason") != "transcription" or calls[-1].get("outcome") != "ok"))
+            or (len(calls) == 2 and (
+                calls[1].get("reason") != "reread"
+                or not isinstance(calls[0].get("outcome"), str) or calls[0]["outcome"] in ("", "ok")
+                or not isinstance(calls[0].get("validation"), str) or not calls[0]["validation"]
+            ))
+            or (not blank and (not isinstance(model, str) or not model.strip()))
             or ((blank or decorative) and metadata["warnings"])
             or ("[unclear]" in body.casefold() and not metadata["warnings"])
             or not valid_body(body, empty=blank or decorative)

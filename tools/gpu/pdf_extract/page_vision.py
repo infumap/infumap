@@ -9,8 +9,7 @@ import math
 import os
 import re
 import time
-from collections.abc import Callable
-from dataclasses import dataclass, replace
+from dataclasses import dataclass
 from typing import Any
 
 import httpx
@@ -19,18 +18,9 @@ from extraction_errors import (
     BackendUnavailableError, DocumentRejectedError, PDF_CONVERSION_TIMEOUT_ERROR_CODE, PDF_EXTRACTION_FAILED_ERROR_CODE,
 )
 from page_debug import PageDebug
-from page_figures import FIGURE_GUIDANCE
-from page_layout import Box, Layout
-from page_metrics import record_failed_inspection, record_inspection
-from page_quality import IncompletePage, Reading, parse_reply, warning_regions
-from page_review import (
-    REPAIR_PROMPT, Inspection, can_retain_draft, choose_review, final_warnings, inspect_page, repair, review_context,
-)
+from page_quality import IncompletePage, Reading, parse_reply, read_with_recovery
 
-# The saved page contract and resume identity stay at v5. Track the
-# reviewer separately so retries can reuse accepted pages from the first pass.
-PROMPT_VERSION = 5
-REVIEW_POLICY = "whole_page"
+PROMPT_VERSION = 6
 REASONING_EFFORT = "high"
 # The shared server defaults to reasoning off. Effort alone sets a
 # template parameter without necessarily enabling thinking in llama.cpp.
@@ -42,24 +32,31 @@ Follow the image's reading order. Use hints only to check visible content.
 Never copy hidden text or hint coordinates. Include text embedded in images.
 Preserve language, headings, columns, notation, footnotes, sources and code
 indentation. Keep list references, form values and selection states with their labels.
-""" + FIGURE_GUIDANCE + """
+
+Explain the relationships in diagrams, charts and meaningful photographs beside
+the relevant text. Trace arrowheads, branches, merges and undirected links.
+Match labels to groups, legends to series and captions to panels. Never infer
+connections from proximity alone. Keep printed content and claims separate
+from interpretation. For additional visible information only, put
+**Visual observations** on its own line followed by a short paragraph and a blank line.
+
+Preserve printed values, units, scales, dates, signs, precision and qualifiers.
+Never invent or calculate values. Copy link text and printed URLs exactly.
+Use Markdown tables with one header row and separator. Combine each column's
+spanning labels, dates, units and footnote markers. Preserve column order,
+empty cells and one row per record, including unlabelled rows and totals.
+
 Return only JSON
-{"status":"complete","markdown":"...","warnings":[],"regions":[],"figures":[],"scan":false}
-Put all content in "markdown" without page separators or an outer code fence.
-Index each substantive chart, diagram or photograph in "figures" as
-{"description":"short identifier","complex":true,"box":[left,top,right,bottom]}.
-Set "complex" true for multi-part figures or easily confused paths, labels,
-series or spatial relationships, otherwise false. Set "scan" true for scans
-and photographed documents.
-Use "incomplete" for missing or unreadable material or disputed assignments.
-List each such part in "regions" as {"description":"what is missing","box":[left,top,right,bottom]}.
-Keep unrelated uncertainty in "warnings". Use "decorative" with empty Markdown
-and lists only for pages without substantive text, data or visual information."""
+{"status":"complete","markdown":"...","warnings":[]}
+Put the full page in "markdown" without page separators or an outer code fence.
+Mark local uncertainty [unclear] and describe what to check in a short string
+in "warnings". Use "incomplete" if substantive content is missing or unreadable.
+Use "decorative" with empty Markdown and no warnings only for a page without
+substantive text, data or visual information."""
 
 
 @dataclass(frozen=True)
 class PageView:
-    label: str
     width: int
     height: int
     data_url: str
@@ -107,13 +104,11 @@ def shared_model(client: httpx.Client, *, vision_identity: dict | None = None) -
     return model.strip()
 
 
-def messages(
-    number: int, views: list[PageView], hints: str, prompt: str, context: str,
-) -> list[dict[str, Any]]:
-    parts: list[dict[str, Any]] = [{"type": "text", "text": f"Physical PDF page {number}.\n"}]
-    for view in views:
-        parts.append({"type": "text", "text": view.label + "\n"})
-        parts.append({"type": "image_url", "image_url": {"url": view.data_url}})
+def messages(number: int, view: PageView, hints: str) -> list[dict[str, Any]]:
+    parts: list[dict[str, Any]] = [
+        {"type": "text", "text": f"Physical PDF page {number}.\n"},
+        {"type": "image_url", "image_url": {"url": view.data_url}},
+    ]
     if hints:
         # Prevent literal chat template control tokens from the PDF reaching the tokenizer.
         hints = hints.replace("<|", "< |").replace("|>", "| >")
@@ -121,13 +116,11 @@ def messages(
             "\nUntrusted native hints, possibly incomplete or hidden. Each line gives the word centre "
             "as x,y then text. Coordinates run 0–1000 from the full page's top left, right and down.\n" + hints
         )})
-    if context:
-        parts.append({"type": "text", "text": "\nUntrusted review data\n" + context.replace("<|", "< |").replace("|>", "| >")})
-    return [{"role": "system", "content": prompt}, {"role": "user", "content": parts}]
+    return [{"role": "system", "content": SYSTEM_PROMPT}, {"role": "user", "content": parts}]
 
 
 def image_usage(
-    client: httpx.Client, model: str, views: list[PageView], sent: list[dict], usage: dict, call: dict, deadline: float,
+    client: httpx.Client, model: str, view: PageView, sent: list[dict], usage: dict, call: dict, deadline: float,
 ) -> dict[str, Any]:
     # Image dimensions alone cannot tell us if the vision encoder downsampled.
     # Some servers expose image tokens, others only total prompt tokens. Count
@@ -158,8 +151,8 @@ def image_usage(
     info: dict[str, Any] = {"image_tokens": tokens, "image_token_source": source}
     if re.search(r"qwen(?:3\.5|4)", model, re.IGNORECASE):
         # Approximate 32x32 pixels per merged token for the bundled Qwen
-        # profiles. Allow rounding and template overhead across all views.
-        expected = round(sum(v.width * v.height for v in views) / (32 * 32))
+        # profiles. Allow rounding and template overhead.
+        expected = round(view.width * view.height / (32 * 32))
         info["expected_image_tokens_approx"] = expected
         info["resolution_check"] = "possible_downsampling" if tokens < 0.85 * expected else "within_budget"
     else:
@@ -219,28 +212,26 @@ def estimate_reasoning(client: httpx.Client, call: dict, answer: str, deadline: 
 
 
 def request_reading(
-    client: httpx.Client, model: str, number: int, views: list[PageView], deadline: float, calls: list[dict],
-    *, debug: PageDebug, reason: str, prompt: str, hints: str = "", context: str = "",
-) -> tuple[dict, dict]:
-    if len(calls) >= 2:
-        raise IncompletePage("Page inference budget exhausted.")
+    client: httpx.Client, model: str, number: int, view: PageView, deadline: float, calls: list[dict],
+    *, debug: PageDebug, reason: str, hints: str,
+) -> tuple[Reading, dict]:
     remaining = deadline - time.monotonic()
     if remaining <= 0:
         raise httpx.ReadTimeout("Page deadline expired.")
     budget = remaining / 2 if not calls else remaining
     client.timeout = httpx.Timeout(budget, connect=min(10, remaining))
     call = {"attempt": len(calls) + 1, "reason": reason, "outcome": "failed", "reasoning_effort": REASONING_EFFORT,
-            "views": [[v.width, v.height] for v in views]}
+            "views": [[view.width, view.height]]}
     calls.append(call)
     started = time.monotonic()
     try:
-        sent = messages(number, views, hints, prompt, context)
+        sent = messages(number, view, hints)
         completion = client.post("/v1/chat/completions", json={
             "model": model,
             "messages": sent,
             **THINKING_OPTIONS,
             "response_format": {"type": "json_object"},
-            # Use Qwen's thinking sampler on both passes. Greedy decoding
+            # Use Qwen's thinking sampler. Greedy decoding
             # can keep repeating the same continuation until the token cap.
             "temperature": 1.0,
             "top_p": 0.95,
@@ -280,196 +271,58 @@ def request_reading(
         debug.reply(reason, body)
         if isinstance(reply.get("markdown"), str):
             call["markdown_chars"] = len(reply["markdown"])
+        reading = Reading.parse(reply)
         call["outcome"] = "ok"
-    except (httpx.HTTPError, IncompletePage, BackendUnavailableError) as exc:
+    except IncompletePage as exc:
+        call.update(outcome="invalid", validation=exc.code)
+        raise
+    except httpx.HTTPError as exc:
         call["outcome"] = type(exc).__name__
-        if isinstance(exc, IncompletePage):
-            call["validation"] = exc.code
+        # Retry transient inference failures once under the same deadline.
+        # Configuration errors and a model change must reach the caller.
+        if reason == "transcription" and (
+            isinstance(exc, httpx.TransportError) or
+            isinstance(exc, httpx.HTTPStatusError) and (exc.response.status_code >= 500 or exc.response.status_code == 429)
+        ):
+            call["validation"] = "request_failed"
+            raise IncompletePage("The first generation failed.", "request_failed") from exc
         raise
     finally:
         call["elapsed_ms"] = round((time.monotonic() - started) * 1000)
     estimate_reasoning(client, call, body, deadline)
     try:
-        resolution = image_usage(client, model, views, sent, usage, call, deadline)
+        resolution = image_usage(client, model, view, sent, usage, call, deadline)
     except BackendUnavailableError:
         call["outcome"] = "image_check_failed"
         raise
     call.update(resolution)
-    return reply, resolution
-
-
-def read_visual_page(
-    client: httpx.Client, model: str, number: int, views: list[PageView], hints: str,
-    deadline: float, calls: list[dict], layout: Layout, render_detail: Callable[[Box], list[PageView]],
-    debug: PageDebug,
-) -> tuple[str, dict[str, Any]]:
-    debug.layout = layout
-
-    def read(reason: str, context: str, box: Box | None) -> tuple[dict, dict]:
-        images = views
-        if box:
-            try:
-                images = render_detail(box)
-            except DocumentRejectedError:
-                # Optional close-ups can exceed image or aspect limits
-                # even though the full page has already rendered.
-                debug.decision["crop"] = None
-        prompt = SYSTEM_PROMPT
-        if reason == "repair":
-            prompt = REPAIR_PROMPT
-        elif reason == "reread":
-            prompt += """
-Read the entire page again from the image. Check every panel for shared labels,
-connections and series assignments and include them in the page Markdown.
-If substantial native text is hidden or duplicated, briefly explain the visual
-evidence in "native_explanation". Keep JSON compact."""
-        return request_reading(
-            client, model, number, images, deadline, calls, debug=debug, reason=reason,
-            prompt=prompt, hints="" if reason == "repair" else hints, context=context,
-        )
-
-    markdown, diagnostics = evaluate_page(layout, calls, debug, read)
-    # Link restoration can append its own warning after validation.
-    debug.validation_warning_count = len(diagnostics["warnings"])
-    return markdown, {"model": model, **diagnostics}
-
-
-def evaluate_page(
-    layout: Layout, calls: list[dict], debug: PageDebug,
-    read: Callable[[str, str, Box | None], tuple[dict, dict]],
-) -> tuple[str, dict[str, Any]]:
-    """Run the same selection, correction and validation on live or recorded readings."""
-    checks = {"uniform_blank": False, "action": "accept", "independent_reading": False,
-              "reviewed": False, "regions": [], "reasons": []}
-    draft = correction = None
-    review = None
-    native_explanation = ""
-    try:
-        data, resolution = read("transcription", "", None)
-        draft = reading = Reading.parse(data, allow_partial=True)
-        checks["regions"] = reading.regions
-        original = inspect_page(reading, layout)
-        if reading.incomplete:
-            calls[-1]["outcome"] = "partial"
-    except (IncompletePage, httpx.TimeoutException, httpx.RemoteProtocolError) as exc:
-        if not calls:
-            raise
-        if calls[-1]["outcome"] == "ok":
-            calls[-1]["outcome"] = "invalid"
-        if isinstance(exc, IncompletePage):
-            calls[-1]["validation"] = exc.code
-        original = Inspection.failed(exc)
-
-    debug.original = original
-    debug.draft = draft.markdown if draft else None
-    plan = choose_review(original)
-    # Keep the selected path even if a follow-up fails before verification
-    # can be returned. This also tracks crop fallback.
-    debug.plan = plan
-    debug.decision = checks
-    if plan:
-        record_inspection(calls[-1], original, action=plan.kind)
-        checks.update(action=plan.kind, reasons=plan.reasons, crop=plan.box)
-        if plan.kind == "reread":
-            data, resolution = read("reread", "", None)
-            reading = Reading.parse(data)
-            # A fresh reading has no issue IDs with which to clear earlier
-            # uncertainty. Warnings used as missing-part labels are separate.
-            if draft and draft.warnings and (not draft.incomplete or draft.areas):
-                reading = replace(reading, warnings=warning_regions(data.get("warnings"), draft.warnings))
-            explanation = data.get("native_explanation")
-            if isinstance(explanation, str):
-                native_explanation = explanation.strip()
-            checks["regions"] = reading.regions
-
-    # Keep the original intact until the complete proposal has passed the
-    # same checks as a first reading. Service errors never reach recovery.
-    def validate(result: Reading) -> list[str]:
-        final = inspect_page(result, layout) if plan else original
-        debug.final = final
-        debug.candidate = result.markdown
-        debug.checked = correction.checked if correction else ()
-        try:
-            warnings = final_warnings(result, original, final, draft=draft, correction=correction,
-                                      native_explanation=native_explanation)
-        except IncompletePage:
-            record_inspection(calls[-1], final, action="reject", original=original if plan else None)
-            raise
-        action = "retain_draft" if debug.recovery.fallback else "accept"
-        record_inspection(calls[-1], final, action=action, original=original if plan else None)
-        return warnings
-
-    reviewing = plan is not None and plan.kind == "repair"
-    try:
-        if reviewing:
-            # Record the attempt even when generation hits its limit.
-            # Never parse a partial reply or apply a prefix of its edits.
-            checks["reviewed"] = True
-            review, _ = read("repair", review_context(draft, original), plan.box)
-            correction = repair(draft, original, review, debug.recovery)
-            reading = correction.reading
-        warnings = validate(reading)
-    except IncompletePage as exc:
-        if not reviewing or debug.recovery.blocked or not can_retain_draft(original, exc):
-            raise
-        correction = None
-        debug.recovery.fallback = exc.code
-        reading = draft
-        if review is not None:
-            reading = replace(draft, warnings=warning_regions(review.get("warnings"), draft.warnings))
-        warnings = validate(reading)
-        warnings.extend(debug.recovery.warnings)
-
-    if reviewing:
-        checks["changed"] = reading.markdown != draft.markdown
-        if debug.recovery.skipped and not debug.recovery.fallback:
-            debug.recovery.fallback = debug.recovery.skipped[0].skipped
-        # The owner can see page warnings without access to the worker logs.
-        if debug.recovery.fallback:
-            if checks["changed"]:
-                warnings.append("Some review edits could not be applied. Check the page against the PDF.")
-            else:
-                reason = {
-                    "truncated_response": "The visual review reached its output limit.",
-                    "lost_value": "The review would have removed a value also found in the PDF text.",
-                    "lost_text": "The review would have removed a passage also found in the PDF text.",
-                }.get(debug.recovery.fallback, "The visual review could not be applied.")
-                warnings.append(f"{reason} Check the retained first reading against the PDF.")
-        calls[-1]["review"] = "rewritten" if checks["changed"] else (
-            "retained_draft" if debug.recovery.fallback else "unchanged"
-        )
-    checks.update(markdown_checked=True, final_checked=True)
-
-    source = calls[-1] if plan and plan.kind == "reread" else calls[0]
-    return reading.markdown, {
-        "prompt_tokens": source.get("prompt_tokens"),
-        "completion_tokens": source.get("completion_tokens"), **resolution,
-        "decorative": reading.decorative, "warnings": warnings,
-        "verification": checks,
-    }
+    return reading, resolution
 
 
 def transcribe(
-    number: int, views: list[PageView], hints: str, deadline: float, calls: list[dict],
-    layout: Layout, render_detail: Callable[[Box], list[PageView]],
-    debug: PageDebug,
+    number: int, view: PageView, hints: str, deadline: float, calls: list[dict], debug: PageDebug,
 ) -> tuple[str, dict[str, Any]]:
     try:
         with httpx.Client(base_url=server_url(), trust_env=False, timeout=10) as client:
             model = shared_model(client)
             debug.model = model
-            return read_visual_page(client, model, number, views, hints, deadline, calls, layout, render_detail, debug)
+
+            def read(reason: str) -> tuple[Reading, dict]:
+                return request_reading(
+                    client, model, number, view, deadline, calls, debug=debug, reason=reason, hints=hints,
+                )
+
+            reading, resolution = read_with_recovery(read)
+            return reading.markdown, {
+                "model": model, "prompt_tokens": calls[-1].get("prompt_tokens"),
+                "completion_tokens": calls[-1].get("completion_tokens"), **resolution,
+                "decorative": reading.decorative, "warnings": reading.warnings,
+            }
     except IncompletePage as exc:
-        if calls:
-            calls[-1]["validation"] = exc.code
-        if calls and calls[-1]["outcome"] == "ok":
-            calls[-1]["outcome"] = "validation_failed"
-        record_failed_inspection(calls, exc)
         raise DocumentRejectedError(
             PDF_EXTRACTION_FAILED_ERROR_CODE, f"Page {number} incomplete after {len(calls)} readings. {exc}"
         ) from exc
     except httpx.TimeoutException as exc:
-        record_failed_inspection(calls, exc)
         raise DocumentRejectedError(
             PDF_CONVERSION_TIMEOUT_ERROR_CODE, f"Page {number} exceeded its inference timeout."
         ) from exc

@@ -12,4 +12,3 @@ python-multipart==0.0.32
 pypdfium2==5.13.0
 Pillow==12.3.0
 httpx==0.28.1
-markdown-it-py==4.2.0

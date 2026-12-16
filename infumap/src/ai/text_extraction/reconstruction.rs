@@ -610,16 +610,20 @@ fn validate_page(bytes: &[u8], job: &Job, number: usize) -> InfuResult<Validated
   let body = page["markdown"].as_str().and_then(|m| m.strip_prefix(&prefix)).ok_or("Missing PDF page marker.")?;
   let blank = meta["blank"].as_bool().ok_or("Missing PDF blank page check.")?;
   let decorative = meta["decorative"].as_bool().ok_or("Missing PDF decorative page status.")?;
-  let checks = &meta["verification"];
-  // The worker checks content against the image. Verify its final decision
-  // and the call budget here, including on resume and unpublished previews.
-  let action = checks["action"].as_str().unwrap_or_default();
-  let attempts = match action {
-    "blank" => 0,
-    "accept" => 1,
-    "reread" | "repair" | "figures" => 2,
-    "reconcile" => 3,
-    _ => return Err(format!("Missing or unknown review action on PDF page {number}.").into()),
+  // Only a failed transcription can be followed by a fresh reading.
+  let calls = meta["calls"].as_array().ok_or("Missing PDF reading history.")?;
+  let valid_calls = match calls.as_slice() {
+    [] => blank,
+    [first] => !blank && first["reason"] == "transcription" && first["outcome"] == "ok",
+    [first, retry] => {
+      !blank
+        && first["reason"] == "transcription"
+        && first["outcome"].as_str().is_some_and(|v| !v.is_empty() && v != "ok")
+        && first["validation"].as_str().is_some_and(|v| !v.is_empty())
+        && retry["reason"] == "reread"
+        && retry["outcome"] == "ok"
+    }
+    _ => false,
   };
   if page["success"] != true
     || meta["complete"] != true
@@ -632,14 +636,8 @@ fn validate_page(bytes: &[u8], job: &Job, number: usize) -> InfuResult<Validated
     || job.prompt_version != Some(PDF_RECONSTRUCTION_PROMPT_VERSION)
     || meta["prompt_version"] != PDF_RECONSTRUCTION_PROMPT_VERSION
     || (blank && decorative)
-    || blank != (action == "blank")
-    || (decorative && !matches!(action, "accept" | "reread"))
-    || meta["attempts"] != attempts
-    || checks["final_checked"] != true
-    || checks["reviewed"] != matches!(action, "repair" | "figures" | "reconcile")
-    || checks["independent_reading"] != matches!(action, "figures" | "reconcile")
-    || checks["uniform_blank"] != blank
-    || checks["markdown_checked"] != !blank
+    || !valid_calls
+    || meta["attempts"] != calls.len()
     || body.trim().is_empty() != (blank || decorative)
     || ["[UNREADABLE]", "[DECORATIVE]", "[BLANK]", "[UNCLEAR]"].iter().any(|s| body.trim().eq_ignore_ascii_case(s))
   {

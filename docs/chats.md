@@ -319,9 +319,8 @@ Check **Standard text** first. If it loses table headers, diagram connections or
 high-quality extraction can help. A vision model reads each page as an image alongside any embedded
 text and reconstructs it in Markdown. A table or labelled sequence can capture the whole figure.
 The model describes additional visual details under **Visual observations** beside the figure.
-Each nonblank page starts with one model call. For complex figures, scans or specific concerns,
-the model checks the draft against the image. It can also reread a page if the first response was
-unusable. Each page gets at most two calls. The original PDF stays intact.
+The model reads each nonblank page once. If the response is unusable or the request fails
+temporarily, the worker can try once more. The original PDF stays intact.
 
 1. Select a PDF or a link to it and open **ⓘ** in the toolbar. Open any available text to inspect it.
    The PDF owner can choose **Run high-quality extraction** even if standard extraction failed.
@@ -346,9 +345,9 @@ up. Open **Fragments** to inspect the sections used for search. If the active te
 attachment limit, use search or copy the relevant sections into chat.
 
 **Page warnings** flag uncertainties such as a hard-to-read unit or a disputed value. Check the
-indicated page in the original, counting the cover as page 1. Positions are approximate and measured
-from the top left. Look for `[unclear]` in the extracted text. Check important figures even if there
-are no warnings. A review can confirm the original reading or change just the visual commentary.
+indicated page in the original, counting the cover as page 1. Look for `[unclear]` in the extracted text.
+Check important figures even if there are no warnings. A complete reading can still assign a
+value to the wrong column or miss a connection in a diagram.
 The **Visual observations** heading separates the model's interpretation of an image
 from the author's printed figures and claims. For example, a line might rise across a chart even
 though the PDF gives no exact values for the points.

@@ -42,7 +42,7 @@ and installs:
 - `uvicorn`
 - `python-multipart`
 - `pypdfium2`
-- `Pillow`, `httpx` and `markdown-it-py` for page reconstruction
+- `Pillow` and `httpx` for page reconstruction
 
 It also creates `tools/gpu/pdf_extract/.venv-docling` using
 `requirements-docling.txt`: Docling with PyTorch and RapidOCR. Ordinary extraction
@@ -162,7 +162,7 @@ curl -sS --fail-with-body -F 'file=@/path/to/slides.pdf' \
 
 The response contains one Markdown section. Page 15 starts with
 `{14}--------`. A uniform blank page gets only its marker and skips inference.
-Prompt version 5 starts with one model call per nonblank page. The model
+Prompt version 6 starts with one model call per nonblank page. The model
 sees the full page and any positioned native text. The first reading asks
 the model to show which items share a label, where paths split or merge
 and which series each value belongs to. A table or labelled sequence can
@@ -171,8 +171,8 @@ the figure. The model is asked to preserve the author's calculations and
 forecasts and leave further analysis to the chat. Only a confirmed blank
 or purely decorative page can have an empty body.
 
-High-quality extraction requests high reasoning effort for transcription,
-review and rereads. The PDF worker sends `reasoning_effort=high` and
+High-quality extraction requests high reasoning effort for every reading.
+The PDF worker sends `reasoning_effort=high` and
 `chat_template_kwargs.enable_thinking=true` on each request. The launcher's
 `llama reasoning: off` line describes the shared default. Chat and image
 tagging keep their own settings. Actual reasoning depends on the server and
@@ -189,111 +189,27 @@ parsers read the same embedded text, so both can be wrong. Pages with no
 embedded text rely on the vision model alone.
 
 The worker matches words by position and sends one set of hints. It can
-recover missing words over areas with visible detail. If the parsers disagree
-on a number, the initial reading gets neither candidate at that location.
-The reviewer can check the alternatives against the image. A `native_conflict`
-warning points to a region that still needs checking. Existing v5 checkpoints
-are reused on retry. Run high-quality extraction again to reread a published PDF.
+recover missing words over areas with visible detail. When the parsers
+disagree on a number, the worker withholds both candidates at that location.
 
-Each page gets at most two model calls within one deadline.
+The model returns a page status, Markdown and a list of warnings. A complete
+reading finishes in one call, including on scans, tables and complex figures.
+The worker checks the response format and page boundaries. It accepts empty
+Markdown only for an explicitly decorative page without warnings. Check
+`metadata.warnings` and inline `[unclear]` passages against the original.
+The worker does no independent review of the content. A page can pass with
+a missing label or a value in the wrong column.
 
-- A complete reading can finish in one call. Small print, dense layout,
-  image texture, a straightforward figure, suggested inspection areas or
-  truncated hints alone do not require another reading. Signs of embedded
-  print (`possible_print`) remain in the coverage log. They trigger a reread
-  only when the model marked the page decorative and returned no text.
-- Complex figures, including diagrams without numbers, get a second look.
-  The reviewer sees the image and draft together. It checks paths, groups,
-  legends and assignments against the image. A local review can use a
-  full-page overview and an enlarged detail.
-- The reader includes photographs that convey information. The worker
-  measures layout once per page, including all photographs, and uses the
-  same measurements for both readings.
-- Scans, suspected omissions, uncertain passages, table structure problems
-  and conflicting values also trigger review.
-  The model can confirm the draft, edit individual passages or supply the
-  entire corrected page.
-- An unusable or grossly short first response or a possible false blank can
-  receive a fresh full-page reading without the draft. A less severe length
-  discrepancy alone produces a warning.
+An unusable response, including a truncated answer or an explicit
+`incomplete` status, gets one fresh reading under the same deadline. A
+transient inference request failure can also trigger this retry. The model
+sees the same page and hints again without the first answer. If both attempts
+fail, the page remains unresolved.
 
-For tables, the reader combines grouped headings, dates, units and footnote
-markers into one header row so that each column keeps its meaning when a
-long table is split into search fragments. A gap in the column headings or
-a suspected second header row can trigger a `table_header` review. Check the
-page warning against the PDF if the structure remains ambiguous. When two
-cells appear in the same Markdown table but their pairing differs from the
-PDF layout, a `table_row` review checks the image. Alignment alone outside
-the table is diagnostic (`row_context`).
-
-After reviewing the printed text, the worker restores HTTP and HTTPS links
-from PDF annotations without visiting them. It attaches a destination to a
-unique matching label or lists it under **PDF links** on the same page.
-The worker examines up to 1,024 annotations and keeps up to 64 distinct
-web destinations per page. The page log and `metadata.web_links` report
-the count. The page log omits the addresses.
-
-The worker groups related hints before selecting up to 16 review issues.
-The draft inspection in an opt-in debug report shows the same issue IDs
-as the reviewer's `checked` answers. A reviewer can confirm the draft by
-quoting it and describing the visible evidence for a numbered issue. If
-the reply says `complete` and supplies only checks, at least one check must
-validate before the worker treats it as `unchanged`. Other issues still
-undergo the usual checks. Each explicit omission needs a new quote from
-the corrected page. The model checks printed values, ranges
-and qualifiers against the image. The worker counts source occurrences
-separately from visual commentary. It cannot verify a model's interpretation
-of a chart from the wording of its description.
-
-For coverage and loss checks the worker reads the visible text of the
-Markdown. List markers, formatting and link destinations do not count as
-printed content. For example, `- 25 participants` contributes 25, while
-`-25` keeps its minus sign. Code stays literal and table cells stay
-separate. Exact quotes, edits and publication use the original Markdown.
-
-The worker matches local edits against the original draft. If an optional
-addition cannot be placed, independent corrections can survive. A failed
-required edit or unresolved substantive relationship blocks the page.
-If an optional review is malformed, truncated or loses supported content,
-the worker discards the proposal and checks the original draft again.
-Keeping the draft adds a warning and preserves outstanding issues, including
-disagreements with the embedded text. Explicitly missing content or a
-required reread still needs a complete response. A timeout or service error
-cannot be cleared by retaining a draft.
-
-The worker rejects a correction that removes a value or whole passage
-present in the draft and creates a new gap against the embedded text.
-For prose the reviewer can explain a removal by quoting the omitted text
-and describing the visible evidence. Both parsers can agree on duplicated
-or hidden text. Agreement alone cannot establish a visible omission.
-Unexplained drops in word or number counts alone warrant a warning. A
-grossly shortened rewrite can still be rejected even on a scan. Check
-flagged passages and table assignments against the rendered PDF.
-
-The whole-page reviewer retains the v5 checkpoint format. **Retry missing
-pages** can reuse valid v5 pages from the earlier reviewer, including their
-original warnings. Newly read pages have `metadata.review_policy` set to
-`whole_page`. After a correction, `metadata.verification.changed` indicates
-whether the Markdown changed.
-
-Inspect `metadata.warnings` for details that still need checking. When
-available, a warning includes nearby text or an approximate position measured
-from the upper left of the page. An unchanged review keeps unresolved warnings.
-Resolving an inline `[unclear]` marker requires evidence for its replacement.
-
-On an incomplete page, `metadata.verification.regions` identifies missing
-or disputed content that needs restoring. On a complete page, any suggested
-regions are diagnostic only (`review_area`). The inspection log still counts
-text-order differences when all words are present. The worker checks numbers
-separately. Review explanations are in the model replies in private debug
-reports when those reports are enabled and saved.
-
-`uniform_blank` records
-the pixel check and `markdown_checked` records structural validation of a
-model reading. `final_checked` records that the worker accepted the page.
-`action` and `reasons` explain any follow-up. New reviews set
-`independent_reading` to false. Seeing the draft can lead the model
-to repeat a mistake. Check important figures against the original PDF.
+After a successful reading the worker restores HTTP and HTTPS links from PDF
+annotations where possible. It lists remaining destinations under **PDF links**.
+It examines up to 1,024 annotations and keeps up to 64 destinations per page.
+The worker never visits those addresses.
 
 The worker sends the rendered page and any positioned native text to the
 same `llama-server` used for chat. If you run the PDF service by itself,
@@ -305,11 +221,9 @@ For nonblank pages, inspect `metadata.model`, `metadata.views` and
 `metadata.resolution_check`. The worker renders up to 2,880 pixels on
 the long edge and 5.4 megapixels. It reduces the view to 1,600 pixels
 only for sparse, large text with little detail outside the word boxes.
-Scans without native text keep the full rendering budget. For a focused
-review the worker renders a smaller overview and a new crop directly from
-the PDF. Each call records its own view sizes. The resolution check
-compares reported or estimated image tokens with an
-approximate budget for the bundled Qwen models. `possible_downsampling`
+Scans without native text keep the full rendering budget.
+The resolution check compares reported or estimated image tokens with
+an approximate budget for the bundled Qwen models. `possible_downsampling`
 means the model may have reduced the detail. Check the server's image
 token limit. `unavailable` means the server supplied too little information
 to check. Token counts cannot establish whether the model read a label
@@ -350,7 +264,7 @@ while the gateway is accepting chat requests.
   and requests only missing or invalid ones when the token still matches.
   Publication waits until every page validates. Infumap retains failed checkpoints
   for seven days. A completed publication survives service restarts and
-  model changes. After upgrading to prompt version 5, choose **Retry** to restart
+  model changes. After upgrading to prompt version 6, choose **Retry** to restart
   an unfinished request from an earlier prompt version from page 1. This also applies to complete
   results that had yet to be published.
 
@@ -381,7 +295,7 @@ check the Docling Python path printed at startup and the installation in
 
 Each entry in `calls` gives the attempt number, purpose, outcome, wall time,
 input/output tokens and server prompt/generation milliseconds, in that order.
-The second call is labelled `repair` or `reread`. An optional `probe` measures
+A second call is labelled `reread`. An optional `probe` measures
 the separate request to estimate image tokens. A question mark means the
 server did not report a value. Successful page responses include these
 timings in `metadata.calls`, including earlier failed attempts. If the worker
@@ -395,33 +309,9 @@ total. This can include delimiters and stop tokens. The optional `/tokenize`
 request sends only the final answer to the same server and runs no inference.
 Its duration is recorded separately in `reasoning_probe_ms`.
 
-For a response with Markdown, `markdown_chars` gives its length. A review
-can report `review=unchanged`, `review=rewritten` or `review=retained_draft`.
-For `decision=retained_draft fallback=truncated_response`, the page passed
-using the original reading after the review ran out of tokens. A validation failure
-includes a short reason such as `malformed_json`, `missing_markdown`,
-`lost_text`, `short_reading`, `lost_value` or `unresolved_review`.
-
-The log also shows the inspection counts and the `action` chosen after each
-reading. Check `action=accept` on the first call to identify pages that
-skipped review.
-The page log's `decision` distinguishes a confirmed draft from a correction
-or fallback. The `fallback` code explains why the worker kept all or part
-of the original reading.
-`risks` include small print and dense layouts. `discrepancies`
-include differences between native text and Markdown. `failures` count
-unusable readings or explicitly missing parts. After a follow-up,
-`remaining` counts observations shared with the first inspection
-and `new` counts observations first seen in the final reading. A dense layout can
-remain visible after a successful correction. Use the page outcome to tell
-whether the result was accepted.
-
-The `coverage` counts break down the inspection by reason.
-`span_mismatch` counts unmatched passages and `number_mismatch` counts
-unmatched printed values. `ambiguous_format` means the separators may have
-changed. Layout signals such as `unexplained_detail` can appear on a photo
-or scan even when the reading is complete. Counts can overlap and cannot
-establish accuracy on their own.
+For a response with Markdown, `markdown_chars` gives its length. If a page
+took two calls, check `validation` on the first call for the reason, such
+as `truncated_response`, `incomplete` or `request_failed`.
 
 For comparisons across machines, run the same document and model from page
 one. Compare the final `PDF reconstruction` log lines for `elapsed_ms`,
@@ -434,17 +324,17 @@ separately.
 ### Debugging a remote PDF reading
 
 Start with the `PDF page` log lines for the affected pages. These contain
-counts and decisions. To inspect the actual model replies, start GPU tools
+timings and outcomes. To inspect parsed model replies, start GPU tools
 on the GPU host from the repository root with a private diagnostics directory.
 
 ```bash
 PDF_RECONSTRUCT_DEBUG_DIR="$HOME/infumap-pdf-debug" ./tools/gpu/run.sh qwen35b
 ```
 
-With just this setting, **Retry missing pages** writes a report for each
-failed reading, fallback or page with warnings. Valid saved pages are
-reused. Check the startup log for `pdf_prompt=5 reviewer=whole_page`,
-`revision=visual_review_12 pdf_reasoning_effort=high` and the diagnostics warning.
+With just this setting, the worker writes a report for each failure, page
+with warnings or page that took two calls. Check the startup log for
+`pdf_prompt=6 revision=single_pass_1 pdf_reasoning_effort=high` and the
+diagnostics warning.
 
 To include **every new reading**, including clean and blank pages, use
 a fresh directory for each run and set both variables on the GPU host.
@@ -454,13 +344,13 @@ PDF_RECONSTRUCT_DEBUG_DIR="$HOME/infumap-pdf-debug/run-01" \
 PDF_RECONSTRUCT_DEBUG_ALL=1 ./tools/gpu/run.sh qwen35b
 ```
 
-Check for `replay=1` and “All PDF readings, including clean successes” at startup.
+Check for `replay=2` and “All PDF readings, including clean successes” at startup.
 Choose **ⓘ → Run high-quality extraction** or **Run again** on a completed
 PDF to capture the whole document. A retry only captures pages read again.
 `PDF_RECONSTRUCT_DEBUG_ALL=1` alone saves nothing.
 
-**Treat reports as private document content.** The replay evidence includes
-embedded text that may be hidden or obscured in the PDF. Capture covers every PDF
+**Treat reports as private document content.** They can include the model's
+final answers and the accepted Markdown. Capture covers every PDF
 reconstructed by this service while enabled. Restart without both settings
 to stop capture. Reports and any archives remain on the GPU host until
 you delete them. Review and redact them before sharing.
@@ -474,21 +364,13 @@ dir="$HOME/infumap-pdf-debug/run-01"
 python3 tools/gpu/pdf_extract/summarize_reviews.py "$dir"
 ```
 
-The summary omits document text. It lists each attempt, shows the
-`failure_code` for rejected pages, flags missing coverage and repeated
-pages, and totals calls and review costs. `reasoning_by_call` shows the
-transcription first, then any review or reread. A bare number is reported,
-`~` marks an estimate, `seen` means reasoning was observed without a count,
-and `?` means unknown. A blank page has `-`. Check `decision` for each page.
-`accepted_draft` skips review. `confirmed` means the review accepted the
-original. `corrected` means it changed the Markdown. `retained_draft` and
-`partial_correction` indicate fallback. Check the adjacent `fallback` code
-and the skipped edits in the private report. A `?` means a measurement
-was unavailable. Older reports may lack decisions and show separate
-`blind` and `third_calls` counts. Worker time includes failed
-attempts and divides by distinct pages accepted by the worker. It excludes
-queueing, process startup, report writing and publication. Use the gateway
-log above for end-to-end timing.
+The summary omits document text. Each row shows the page result, warning
+count, native parser status, call count, reasoning tokens per call, worker
+time in milliseconds and any retry reason. A `~` marks an estimate, `seen`
+means reasoning was present without a count and `?` means unavailable.
+Total worker time includes failed attempts. Each usable page counts once.
+Check the page count before comparing runs. Partial captures only describe
+the pages with reports.
 
 If the directory contains several PDFs, copy the 12 hex digits before
 `-page-` from the page log's `debug=` filename. This is the start of the
@@ -509,73 +391,21 @@ Each reply and Markdown version is capped at 128,000 characters. Check
 
 #### Replay validation offline
 
-Capture a run with both debug settings above before changing validation.
-After a change, use the PDF service's Python environment from the repository
-root. The service can be stopped. The replay reads local JSON files only and
-needs no PDF, model, GPU or network connection. It leaves the reports,
-checkpoints and published pages untouched.
+Run the structural checks on saved responses without the PDF, a model or
+network access. Use a report file or a directory. For a directory you can
+optionally specify the PDF hash prefix.
 
-~~~bash
-pdf=tools/gpu/pdf_extract
-dir="$HOME/infumap-pdf-debug/run-01"
-"$pdf/.venv/bin/python" "$pdf/replay_reviews.py" "$dir"
-~~~
+```bash
+python3 tools/gpu/pdf_extract/replay_reviews.py "$dir"
+```
 
-Pass a single report path in place of the directory to inspect one attempt.
-For a directory containing several PDFs, optionally append one PDF's
-12-digit hash prefix. Each report counts once, including retries. Only
-captured attempts appear in the totals. Use `summarize_reviews.py` to check
-page coverage and recorded costs.
-
-The command checks the saved model answers against the recorded text spans,
-parser conflicts and layout measurements. It compares the recorded revision
-with the current validator and prints changes from old to new without page
-text. Markdown and warnings are compared before PDF link restoration.
-
-- `same` and `changed` compare draft concern counts, review selection,
-  decision, fallback, failure code, warnings and accepted Markdown.
-  A changed decision can still be wrong. Inspect the PDF to judge accuracy.
-- `needs_model` means a different follow-up, crop or set of review issues
-  requires a new answer. A newly skipped review can be evaluated directly
-  from the saved draft.
-- `unavailable` flags missing or clipped evidence, unsupported reports or
-  service errors. Earlier reports without a `replay` section contain only
-  samples of the original evidence.
-- `blank` identifies uniform pages that bypassed the model.
-
-Replay holds the original readings and PDF evidence fixed. Changes to prompts,
-models, rendering, native extraction or layout measurement need a fresh run
-to evaluate their effects.
-
-#### Inspect a review
-
-- `summary` records the selected action and reasons, parser status,
-  requested and actual crop, and review costs. Crop coordinates run from
-  0 to 1000 from the top left. Costs sum calls after transcription,
-  including rereads. Separate image token probes have their own timings.
-- `metadata` contains individual calls, parser measurements and remaining
-  warnings. `inspections.draft` follows the reviewer's issue IDs.
-  `replies` holds parsed final answers, including proposed edits. Reasoning
-  text and malformed or truncated replies are excluded.
-- `recovery.edits` shows which local edits were applied or skipped.
-  `missing_anchor` and `repeated_anchor` mean the original passage could
-  not be identified uniquely. `overlap` and `dependent_edit` identify
-  edits that could not safely be applied separately. `open_issues` links
-  skipped changes to the draft inspection. Check `recovery.blocked` for
-  required edits.
-- Compare `markdown.draft` and `markdown.accepted` with the rendered PDF.
-  `proposed` records the assembled correction when available, even if the
-  worker went back to the draft. `candidate` is included when the reviewed
-  text differs from the accepted version, including a rejected candidate
-  or later hyperlink restoration.
-  `change` compares the draft with the candidate before restoring links.
-  `commentary_only` means only labelled visual observations changed.
-  `substantive` includes edits elsewhere, even formatting.
-- `resolved` counts signals that disappeared. Of the signals still present,
-  `checked` counts explicit confirmations and `remaining` counts the rest.
-  `new` counts signals first found on reinspection. These counts cannot
-  establish correctness. Check clean pages too for missed relationships,
-  errors introduced or corrected, and mistakes without warnings.
+Replay requires version 2 reports. It compares the number of attempts,
+outcome, Markdown and warnings before link restoration. It uses recorded
+failure codes for malformed or truncated answers. `needs_model` means a
+required second reading was never captured. Clipped reports and unsupported
+formats are unavailable. Replay cannot assess accuracy or predict the result
+of a prompt change. For that, run extraction again and compare the saved
+Markdown against the original pages.
 
 ### Memory and time limits
 
@@ -605,10 +435,10 @@ curl -sS --fail-with-body -F 'file=@/path/to/slides.pdf' \
 This synchronous request occupies the PDF worker until it finishes. Both
 reconstruction endpoints bypass the gateway queue and leave Infumap's stored
 text, chat and search unchanged. The document shares one conversion deadline
-(one hour by default). Each page uses the same two-call limit and selective
-review as the single-page endpoint. An unresolved missing panel,
-unreadable page, model change or timeout fails the request without returning
-partial Markdown. There is no checkpoint on this endpoint.
+(one hour by default). Each page uses the same reading and retry
+rules as the single-page endpoint. An unresolved page, model change or
+timeout fails the request without returning partial Markdown. There is no
+checkpoint on this endpoint.
 
 On success, `metadata.complete` is true. `metadata.page_stats` gives the
 individual page results and `metadata.warnings` lists each warning with its

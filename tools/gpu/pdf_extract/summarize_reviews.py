@@ -40,55 +40,36 @@ def main() -> None:
 
     seen = Counter()
     accepted = set()
-    changes = Counter()
-    decisions = Counter()
     failures = Counter()
     models, revisions, page_counts = set(), set(), set()
-    calls = blind = third = worker_ms = truncated = 0
-    totals = {"review_prompt_tokens": 0, "review_completion_tokens": 0, "review_elapsed_ms": 0}
-    print("page result failure_code warnings parser action decision fallback change calls reasoning_by_call "
-          "review_in/out worker_ms reasons")
+    calls = retries = worker_ms = clipped = 0
+    print("page result warnings parser calls reasoning_by_call worker_ms retry_reason")
     for position, path in enumerate(files, 1):
         try:
             report = json.loads(path.read_bytes())
-            meta, summary = report["metadata"], report["summary"]
+            meta = report["metadata"]
             number = meta["page_number"]
             seen[number] += 1
             if "page_count" in meta:
                 page_counts.add(meta["page_count"])
             if report.get("model"):
                 models.add(report["model"])
-            revisions.add(summary["revision"])
-            ok = meta.get("complete") and report["failure"] is None
-            if ok:
+            revisions.add(report["revision"])
+            if meta.get("complete") and report["failure"] is None:
                 accepted.add(number)
-                changes[summary["change"]] += 1
-            truncated += bool(report.get("truncated"))
-            purposes = [call["reason"] for call in meta["calls"]]
-            reasoning = "/".join(reasoning_count(call) for call in meta["calls"]) or "-"
-            calls += len(purposes)
-            blind += "figures" in purposes
-            third += "reconcile" in purposes
-            worker_ms += summary["worker_ms"]
-            for key, total in totals.items():
-                value = summary[key]
-                totals[key] = None if total is None or value is None else total + value
-            tokens = "/".join(str(summary[k]) if summary[k] is not None else "?" for k in
-                              ("review_prompt_tokens", "review_completion_tokens"))
-            # A failed transcription may have recovered on a reread. Only
-            # the last call can supply the terminal validation code.
-            failure_code = "-"
-            if not ok:
-                last = meta["calls"][-1] if meta["calls"] else {}
-                failure_code = summary.get("failure_code") or last.get("validation") or "?"
-                failures[failure_code] += 1
-            decision = summary.get("decision", "-")
-            if decision != "-":
-                decisions[decision] += 1
-            print(number, "ok" if ok else "failed", failure_code, len(meta["warnings"]), summary["parser_status"],
-                  summary["action"], decision, summary.get("fallback") or "-", summary["change"],
-                  len(purposes), reasoning, tokens, summary["worker_ms"],
-                  ",".join(summary["reasons"]) or "-")
+                result = "blank" if meta["blank"] else "decorative" if meta["decorative"] else "ok"
+            else:
+                result = report["failure_code"] or "failed"
+                failures[result] += 1
+            attempts = meta["calls"]
+            calls += len(attempts)
+            retries += len(attempts) > 1
+            worker_ms += report["worker_ms"]
+            clipped += bool(report["truncated"])
+            reasoning = "/".join(reasoning_count(call) for call in attempts) or "-"
+            print(number, result, len(meta["warnings"]), meta.get("native_comparison", {}).get("status", "-"),
+                  len(attempts), reasoning, report["worker_ms"],
+                  attempts[0].get("validation", "-") if len(attempts) > 1 else "-")
         except (OSError, ValueError, KeyError, TypeError, AttributeError):
             parser.error(f"Unreadable or unsupported report at position {position}. Check the run directory.")
 
@@ -96,20 +77,15 @@ def main() -> None:
         parser.error("Mixed runs. Use a fresh directory for each model and revision.")
     count = next(iter(page_counts), None)
     print(f"revision={revisions.pop()} reports={len(files)} pages={len(seen)}/{count or '?'} "
-          f"usable={len(accepted)} truncated={truncated}")
+          f"usable={len(accepted)} clipped={clipped}")
     if len(seen) != count:
         print("Incomplete coverage. Totals describe captured reports only.")
     if len(seen) != len(files):
         print("Repeated pages. Costs include every attempt. Each usable page counts once.")
-    historical = f" blind={blind} third_calls={third}" if blind or third else ""
-    print(f"calls={calls} calls_per_page={calls / len(seen):.2f}{historical}")
-    if decisions:
-        print("Decisions", dict(decisions))
+    print(f"calls={calls} rereads={retries} calls_per_page={calls / len(seen):.2f}")
     if failures:
         print("Failures", dict(failures))
-    print(" ".join(f"{key}={value if value is not None else '?'}" for key, value in totals.items()))
     print("worker_ms_per_usable_page=", round(worker_ms / len(accepted)) if accepted else "?", sep="")
-    print("Accepted readings by change", dict(changes))
 
 
 if __name__ == "__main__":

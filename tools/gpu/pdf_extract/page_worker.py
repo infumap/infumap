@@ -28,11 +28,11 @@ from extraction_errors import (
     is_resource_failure,
 )
 from page_debug import PageDebug
-from page_layout import Box, Layout, Word, join_numeric_words, page_layout
+from page_layout import Box, Word, join_numeric_words
 from page_links import page_links, restore_links
 from page_markdown import page_section
 from page_native import MAX_NATIVE_CHARS, consolidate
-from page_vision import PROMPT_VERSION, REVIEW_POLICY, PageView, transcribe
+from page_vision import PROMPT_VERSION, PageView, transcribe
 
 MAX_EDGE = 2880
 MAX_PIXELS = 5_400_000
@@ -114,14 +114,13 @@ def pdfium_words(
         # A damaged or absent text layer must not prevent reading a scan.
         return [], False
 
-    # Supply the same numeric tokens to the model and to coverage checks.
     joined = join_numeric_words(native)
     metadata["numeric_joins"] = len(native) - len(joined)
     return joined, count > MAX_NATIVE_CHARS
 
 
 def positioned_text(native: list[Word], image: Image.Image) -> tuple[str, bool, list[Box]]:
-    """Keep the prompt bounded separately from the local geometry inspection."""
+    """Limit the prompt size while retaining the position of each word."""
     words, boxes = [], []
     length = 0
     for token in native:
@@ -155,7 +154,7 @@ def simple_layout(image: Image.Image, boxes: list[Box]) -> bool:
             return sum(interior.histogram()[64:]) < 0.002 * image.width * image.height
 
 
-def encode_view(label: str, image: Image.Image) -> PageView:
+def encode_view(image: Image.Image) -> PageView:
     # Prefer lossless edges for chart labels. For photos and noisy scans
     # use JPEG without colour subsampling to bound the request.
     for quality in (None, 95, 85, 70, 50):
@@ -168,68 +167,38 @@ def encode_view(label: str, image: Image.Image) -> PageView:
             mime = "image/jpeg"
         if buffer.tell() <= 2 * 1024 * 1024:
             encoded = base64.b64encode(buffer.getbuffer()).decode("ascii")
-            return PageView(label, image.width, image.height, f"data:{mime};base64,{encoded}")
+            return PageView(image.width, image.height, f"data:{mime};base64,{encoded}")
     raise DocumentRejectedError(PDF_EXTRACTION_FAILED_ERROR_CODE, "The rendered page exceeds the image budget.")
 
 
-def render_scale(width: float, height: float, edge: int = MAX_EDGE) -> float:
+def render_scale(width: float, height: float) -> float:
     if not all(math.isfinite(d) and d > 0 for d in (width, height)):
         raise DocumentRejectedError(PDF_UNREADABLE_ERROR_CODE, "Invalid PDF page dimensions.")
 
     # PDFium rounds each dimension up. Leave room for that rounding.
-    scale = min(edge / max(width, height), math.sqrt((MAX_PIXELS - 2 * edge - 1) / (width * height)))
+    scale = min(MAX_EDGE / max(width, height), math.sqrt((MAX_PIXELS - 2 * MAX_EDGE - 1) / (width * height)))
     if min(width, height) * scale < 32:
         raise DocumentRejectedError(PDF_UNREADABLE_ERROR_CODE, "Extreme PDF page aspect ratio.")
     return scale
 
 
-def render_views(
+def render_page(
     page: pdfium.PdfPage, data: bytes, number: int, deadline: float, metadata: dict[str, Any],
-) -> tuple[list[PageView], str, Layout | None]:
+) -> tuple[PageView | None, str]:
     with closing(page.render(scale=render_scale(*page.get_size()))) as bitmap, bitmap.to_pil() as image:
         metadata["page_pixels"] = [image.width, image.height]
         if all(low == high for low, high in image.getextrema()):
-            return [], "", None
+            return None, ""
         primary, limited = pdfium_words(page, bitmap, metadata)
-        native, conflicts = consolidate(data, number, image, primary, deadline, metadata)
+        native = consolidate(data, number, image, primary, deadline, metadata)
         hints, truncated, boxes = positioned_text(native, image)
         comparison = metadata["native_comparison"]
         truncated = limited or truncated or (comparison["status"] == "ok" and comparison["truncated"])
-        layout = page_layout(image, native, truncated, conflicts)
         metadata["native_hints_truncated"] = truncated
         metadata["native_hint_words"] = len(boxes)
-        if not truncated and not conflicts and simple_layout(image, boxes):
+        if not truncated and not comparison["conflicts"] and simple_layout(image, boxes):
             image.thumbnail((SIMPLE_EDGE, SIMPLE_EDGE), Image.Resampling.LANCZOS)
-        return [encode_view("Full page", image)], hints, layout
-
-
-def render_detail(data: bytes, number: int, box: Box, metadata: dict) -> list[PageView]:
-    # Reopen the source only on demand. Rendering from PDFium retains small
-    # vector labels that enlarging the first encoded image cannot recover.
-    started = time.monotonic()
-    try:
-        with pdfium.PdfDocument(data) as pdf, closing(pdf[number - 1]) as page:
-            width, height = page.get_size()
-            left, top, right, bottom = box
-            # PDFium crops the displayed page in left, bottom, right, top order.
-            crop = (width * left / 1000, height * (1000 - bottom) / 1000,
-                    width * (1000 - right) / 1000, height * top / 1000)
-            scale = render_scale(width * (right - left) / 1000, height * (bottom - top) / 1000)
-            overview_scale = max(render_scale(width, height) * 0.5, 32 / min(width, height))
-            with closing(page.render(scale=overview_scale)) as bitmap, bitmap.to_pil() as image:
-                overview = encode_view("Full page for context", image)
-            with closing(page.render(scale=scale, crop=crop)) as bitmap, bitmap.to_pil() as image:
-                detail = encode_view(f"Detail {box} (left, top, right, bottom on a 0–1000 grid)", image)
-            views = [overview, detail]
-            metadata["views"].extend({"label": v.label, "width": v.width, "height": v.height} for v in views)
-            return views
-    except pdfium.PdfiumError as exc:
-        if is_resource_failure(str(exc)):
-            raise BackendUnavailableError(f"PDFium failed: {exc}") from exc
-        raise DocumentRejectedError(PDF_UNREADABLE_ERROR_CODE, f"Cannot render detail on page {number}.") from exc
-    finally:
-        metadata["review_render_ms"] = round((time.monotonic() - started) * 1000)
-        metadata["render_ms"] += metadata["review_render_ms"]
+        return encode_view(image), hints
 
 
 def reconstruct(data: bytes, number: int, deadline: float, metadata: dict[str, Any]) -> dict[str, Any]:
@@ -244,8 +213,7 @@ def reconstruct(data: bytes, number: int, deadline: float, metadata: dict[str, A
         raise
     finally:
         if number > 0:  # A count-only request has no page to evaluate.
-            calls = metadata["calls"]
-            metadata["attempts"] = calls[-1]["attempt"] if calls else 0
+            metadata["attempts"] = len(metadata["calls"])
             debug.finish(data, metadata, failure, round((time.monotonic() - started) * 1000))
 
 
@@ -261,9 +229,9 @@ def read_page(
             if not 1 <= number <= len(pdf):
                 raise DocumentRejectedError("pdf_page_out_of_range", f"Page {number} outside PDF of {len(pdf)} pages.")
             with closing(pdf[number - 1]) as page:
-                views, hints, layout = render_views(page, data, number, deadline, metadata)
+                view, hints = render_page(page, data, number, deadline, metadata)
                 try:
-                    links = page_links(page) if views else {}
+                    links = page_links(page) if view else {}
                 except (pdfium.PdfiumError, ValueError, OverflowError):
                     # A broken annotation must not make the printed page unreadable.
                     links = {}
@@ -276,30 +244,20 @@ def read_page(
     finally:
         metadata["render_ms"] = round((time.monotonic() - started) * 1000)
 
-    metadata["blank"] = not views
-    metadata["views"] = [{"label": v.label, "width": v.width, "height": v.height} for v in views]
+    metadata["blank"] = view is None
+    metadata["views"] = [{"label": "Full page", "width": view.width, "height": view.height}] if view else []
     markdown = ""
-    if layout is not None:
-        calls = metadata["calls"]
-        markdown, diagnostics = transcribe(
-            number, views, hints, deadline, calls, layout,
-            lambda box: render_detail(data, number, box, metadata), debug,
-        )
+    if view:
+        markdown, diagnostics = transcribe(number, view, hints, deadline, metadata["calls"], debug)
         metadata.update(diagnostics)
-        # URI targets can contain numbers absent from the image. Restore
-        # them only after reviewing the visible text and printed values.
+        debug.reading = markdown
+        debug.warning_count = len(metadata["warnings"])
         if not metadata["decorative"]:
             markdown = restore_links(markdown, links)
             metadata["web_links"] = len(links)
             if metadata.get("link_read_failed"):
                 metadata["warnings"].append("Some PDF hyperlinks could not be read.")
-        metadata["complete"] = True
-    else:
-        metadata["verification"] = {
-            "uniform_blank": True, "markdown_checked": False, "independent_reading": False,
-            "reviewed": False, "regions": [], "reasons": [], "action": "blank", "final_checked": True,
-        }
-        metadata["complete"] = True
+    metadata["complete"] = True
     debug.accepted = markdown
     return {"markdown": page_section(number, markdown), "metadata": metadata}
 
@@ -310,7 +268,7 @@ if __name__ == "__main__":
     # without retaining any partial Markdown or model replies.
     metadata = {
         "page_number": number, "backend": "pdfium_vlm", "prompt_version": PROMPT_VERSION,
-        "warnings": [], "attempts": 0, "decorative": False, "calls": [], "review_policy": REVIEW_POLICY,
+        "warnings": [], "attempts": 0, "decorative": False, "calls": [],
     }
     try:
         result = reconstruct(sys.stdin.buffer.read(), number, float(sys.argv[2]), metadata)

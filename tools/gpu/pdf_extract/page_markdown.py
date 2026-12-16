@@ -3,7 +3,6 @@
 
 import re
 from collections.abc import Iterator
-from dataclasses import dataclass
 
 
 def page_section(number: int, markdown: str) -> str:
@@ -28,100 +27,3 @@ def content_lines(markdown: str) -> Iterator[tuple[int, str]]:
             fence = match[0]
         else:
             yield start, line
-
-
-def _cells(line: str) -> list[str]:
-    return [cell.strip() for cell in re.split(r"(?<!\\)\|", line.strip().removeprefix("|").removesuffix("|"))]
-
-
-def _separator(cells: list[str]) -> bool:
-    return len(cells) >= 2 and all(re.fullmatch(r":?-+:?", cell) for cell in cells)
-
-
-_OBSERVATIONS = re.compile(r"(?:\*\*Visual observations:?\*\*:?|#{1,6} +Visual observations:?)(?=\s|$)", re.I)
-
-
-@dataclass(frozen=True)
-class Observation:
-    start: int  # Includes the heading.
-    end: int
-    text: str   # Excludes the heading.
-
-
-def visual_observations(markdown: str) -> Iterator[Observation]:
-    """Locate the labelled paragraph without absorbing later page content."""
-    start = body = None
-    end = 0
-    for offset, line in content_lines(markdown):
-        label = _OBSERVATIONS.match(line)
-        # A gap in content_lines crosses code. Never interpret code as
-        # commentary, even when it contains an example of the heading.
-        # A missing blank line before a table must not hide its printed
-        # values from the source comparison.
-        if (offset != end or label or line.startswith("#") or "|" in line
-                or (body is not None and not line.strip())):
-            if body is not None:
-                yield Observation(start, end, markdown[body:end].strip())
-            start = body = None
-        if label:
-            start = offset
-        if start is not None and body is None:
-            pos = label.end() if label else 0
-            if line[pos:].strip():
-                body = offset + pos
-        end = offset + len(line)
-    if body is not None:
-        yield Observation(start, end, markdown[body:end].strip())
-
-
-def source_text(markdown: str) -> str:
-    """Compare source occurrences separately from generated observations."""
-    parts = []
-    cursor = 0
-    for obs in visual_observations(markdown):
-        parts.append(markdown[cursor:obs.start])
-        cursor = obs.end
-        if markdown.startswith("\n", cursor):
-            cursor += 1
-    parts.append(markdown[cursor:])
-    return "".join(parts).rstrip()
-
-
-def table_rows(markdown: str) -> Iterator[tuple[int, list[str]]]:
-    """Pair each body row with the offset of its table's separator."""
-    table = None
-    columns = 0
-    end = 0
-    for start, line in content_lines(markdown):
-        if start != end or "|" not in line:
-            table = None
-            columns = 0
-        end = start + len(line)
-        if "|" in line:
-            cells = _cells(line)
-            if len(cells) == columns and _separator(cells):
-                table = start
-            elif table is not None:
-                yield table, cells
-            columns = len(cells)
-
-
-def incomplete_table_headers(markdown: str) -> Iterator[str]:
-    # Blank stub headings are common. Gaps among data columns or a
-    # repeated parent above a second tier merit checking against the image.
-    # Never promote a possible data row into the header by guessing.
-    previous = header = ""
-    end = 0
-    for start, line in content_lines(markdown):
-        if start != end:
-            previous = header = ""
-        end = start + len(line)
-        if "|" in header and "|" in previous and "|" in line:
-            rule = _cells(previous)
-            if _separator(rule):
-                labels, row = _cells(header), _cells(line)
-                data = labels[1:]
-                if (len(labels) != len(rule) or not all(data)
-                        or (not row[0] and len(set(data)) < len(data) and sum(map(bool, row)) >= 2)):
-                    yield header.strip()
-        header, previous = previous, line
