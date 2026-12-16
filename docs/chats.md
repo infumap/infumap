@@ -327,10 +327,10 @@ temporarily, the worker can try once more. The original PDF stays intact.
 1. Select a PDF or a link to it and open **ⓘ** in the toolbar. Open any available text to inspect it.
    The PDF owner can choose **Run high-quality extraction** even if standard extraction failed.
    If the button is disabled, the popup explains why.
-2. Close the popup and keep working. Reopen **ⓘ** to see the current page, saved count and warnings.
-   As the owner, choose a saved page under **Unpublished preview** to read its Markdown during
-   extraction or after a failure. Count the cover as page 1. For wide tables, choose **Open Markdown
-   in new tab**. The version marked **In use** stays active until the entire PDF succeeds.
+2. Close the popup and keep working. Reopen **ⓘ** to see the current page and saved count.
+   During extraction or after a failure, the owner can choose a saved page under **Unpublished
+   preview** and click **Open Markdown in new tab**. Count the cover as page 1.
+   The version marked **In use** stays active until the entire PDF succeeds.
 3. Expand **Unresolved pages** to see what went wrong. If page 2 fails, later pages can still finish
    and appear in the selector. After the run stops, choose **Retry missing pages**. Infumap rechecks
    the saved pages and reuses valid ones if the PDF and model configuration still match.
@@ -346,10 +346,8 @@ only high-quality text. **Updating search** means the new text is ready for chat
 up. Open **Fragments** to inspect the sections used for search. If the active text exceeds the 1 MB
 attachment limit, use search or copy the relevant sections into chat.
 
-**Page warnings** flag uncertainties such as a hard-to-read unit or a disputed value. Check the
-indicated page in the original, counting the cover as page 1. Look for `[unclear]` in the extracted text.
-Check important figures even if there are no warnings. A complete reading can still assign a
-value to the wrong column or miss a connection in a diagram.
+Check important figures and passages marked `[unclear]` against the original PDF.
+A complete reading can still assign a value to the wrong column or miss a connection in a diagram.
 The **Visual observations** heading separates the model's interpretation of an image
 from the author's printed figures and claims. For example, a line might rise across a chart even
 though the PDF gives no exact values for the points.

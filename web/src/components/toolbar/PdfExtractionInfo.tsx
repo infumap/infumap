@@ -8,16 +8,11 @@ import { CommandFailedError, serverOrRemote } from "../../server";
 import { itemState } from "../../store/ItemState";
 import { StoreContextModel } from "../../store/StoreProvider";
 import {
-  PdfTextVersion, fetchPdfExtractionInfo, fetchPdfPagePreview, openPdfPagePreview,
+  PdfTextVersion, fetchPdfExtractionInfo, openPdfPagePreview,
   openRemoteItemFragmentsInNewTab, openRemoteItemTextInNewTab,
 } from "../../util/remoteFile";
 import { DIALOG_INPUT_CLASS, DIALOG_LINK_CLASS, DIALOG_NOTE_CLASS, dialogButtonClass } from "../library/dialogStyle";
 import { toolbarDialogContentRef } from "./toolbarDialog";
-
-interface PageWarning {
-  pageNumber: number;
-  message: string;
-}
 
 interface RequestInfo {
   requestId: string;
@@ -28,7 +23,6 @@ interface RequestInfo {
   savedPages: number[];
   pageErrors: Record<string, { errorCode: string, error: string }>;
   currentPage: number | null;
-  warnings: PageWarning[];
   lastError: string | null;
   errorCode: string | null;
 }
@@ -41,7 +35,6 @@ interface ExtractionInfo {
     quantization: string | null;
     pageCount: number;
     publishedAt: number;
-    warnings: PageWarning[];
   } | null;
   publicationError: string | null;
   job: RequestInfo | null;
@@ -123,8 +116,8 @@ function createRow(item: FileItem) {
       const result: ExtractionInfo = await fetchPdfExtractionInfo(item.origin, item.id, bounded);
       if (signal.aborted || request !== revision) { return; }
       if (typeof result?.standardAvailable !== "boolean" ||
-        (result.published && (typeof result.published.model !== "string" || !Array.isArray(result.published.warnings))) ||
-        (result.job && (!result.job.requestId || !Array.isArray(result.job.warnings) ||
+        (result.published && typeof result.published.model !== "string") ||
+        (result.job && (!result.job.requestId ||
           !Number.isInteger(result.job.pageCount) || result.job.pageCount < 0 || result.job.pageCount > 2000 ||
           (result.job.savedPages != null && !Array.isArray(result.job.savedPages))))) {
         throw new Error("Invalid PDF information.");
@@ -187,19 +180,6 @@ function createRow(item: FileItem) {
 
 type Row = ReturnType<typeof createRow>;
 
-const Warnings: Component<{ warnings: PageWarning[] }> = props => (
-  <Show when={props.warnings.length}>
-    <details class="text-[11px] leading-4 text-amber-800">
-      <summary class="cursor-pointer">Page warnings ({props.warnings.length})</summary>
-      <div class="max-h-32 overflow-y-auto select-text">
-        <For each={props.warnings}>{warning =>
-          <div class="mt-1"><strong>Page {warning.pageNumber}</strong> · {warning.message}</div>
-        }</For>
-      </div>
-    </details>
-  </Show>
-);
-
 const UnresolvedPages: Component<{ job: RequestInfo }> = props => {
   const missing = createMemo(() => {
     const job = props.job;
@@ -226,22 +206,16 @@ const UnresolvedPages: Component<{ job: RequestInfo }> = props => {
 
 const PagePreview: Component<{ item: FileItem, requestId: string, pages: number[] }> = props => {
   const [selected, setSelected] = createSignal(0);
-  const [markdown, setMarkdown] = createSignal<string>();
-  const [failed, setFailed] = createSignal(false);
-  const [reload, setReload] = createSignal(0);
-  // Status polling replaces the array. Fetch only when the selected page changes.
+  const [failedPage, setFailedPage] = createSignal<number>();
   const page = createMemo(() => props.pages.includes(selected()) ? selected() : 0);
-  createEffect(on([page, reload], ([number]) => {
-    setMarkdown(undefined);
-    setFailed(false);
-    if (!number) { return; }
-    const controller = new AbortController();
-    onCleanup(() => controller.abort());
-    const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(15000)]);
-    void fetchPdfPagePreview(props.item.origin, props.item.id, props.requestId, number, signal)
-      .then(text => { if (!controller.signal.aborted) { setMarkdown(text); } })
-      .catch(() => { if (!controller.signal.aborted) { setFailed(true); } });
-  }));
+  const open = async (number: number) => {
+    setFailedPage(undefined);
+    try {
+      await openPdfPagePreview(props.item.origin, props.item.id, props.requestId, number);
+    } catch {
+      setFailedPage(number);
+    }
+  };
 
   return <>
     <label class="flex items-center justify-between gap-2">
@@ -253,19 +227,11 @@ const PagePreview: Component<{ item: FileItem, requestId: string, pages: number[
       </select>
     </label>
     <Show when={page()}>
-      <Show when={!failed()} fallback={
-        <div role="alert" class="text-red-700">Preview unavailable.{" "}
-          <button type="button" class={DIALOG_LINK_CLASS} onClick={() => setReload(n => n + 1)}>Reload preview</button>
-        </div>
-      }>
-        <Show when={markdown() !== undefined} fallback={<span role="status">Loading preview…</span>}>
-          <Show when={markdown()?.trim()} fallback={<span class={DIALOG_NOTE_CLASS}>Blank or decorative page.</span>}>
-            <pre class="max-h-48 overflow-auto select-text whitespace-pre-wrap rounded-control bg-neutral-100 p-2 font-mono text-[11px] leading-4">{markdown()}</pre>
-            <button type="button" class={`self-start ${DIALOG_LINK_CLASS}`} onClick={() => openPdfPagePreview(page(), markdown()!)}>
-              Open Markdown in new tab
-            </button>
-          </Show>
-        </Show>
+      <button type="button" class={`self-start ${DIALOG_LINK_CLASS}`} onClick={() => void open(page())}>
+        Open Markdown in new tab
+      </button>
+      <Show when={failedPage() === page()}>
+        <div role="alert" class="text-red-700">Could not open this page. Check access and allow new tabs.</div>
       </Show>
     </Show>
   </>;
@@ -316,7 +282,6 @@ const PdfDetails: Component<{ row: Row, signal: AbortSignal }> = props => {
               {" · "}{published().pageCount} {published().pageCount === 1 ? "page" : "pages"}
               {" · "}{new Date(published().publishedAt * 1000).toLocaleDateString()}
             </div>
-            <Warnings warnings={published().warnings} />
           </>}</Show>
           <Show when={info().standardAvailable}>
             {textLink("standard", !info().published && !info().publicationError)}
@@ -352,7 +317,6 @@ const PdfDetails: Component<{ row: Row, signal: AbortSignal }> = props => {
               </Show>
             </Show>
             <UnresolvedPages job={attempt()} />
-            <Warnings warnings={attempt().warnings} />
             <Show when={!row.readError() && !row.busy() && !!attempt().savedPages?.length && attempt().requestId} keyed>
               {requestId => <PagePreview item={row.item} requestId={requestId} pages={attempt().savedPages} />}
             </Show>

@@ -7,7 +7,6 @@ use std::path::{Path, PathBuf};
 
 use infusdk::util::{infu::InfuResult, uid::is_uid};
 use serde::{Deserialize, Serialize};
-use serde_json::Value;
 use tokio::{fs, sync::RwLock};
 
 use crate::ai::artifact_io::{atomic_write, sha256};
@@ -33,7 +32,6 @@ pub(crate) struct Publication {
   pub prompt_version: u32,
   pub published_at: i64,
   pub page_count: usize,
-  pub warnings: Vec<Value>,
   pub markdown_sha256: String,
 }
 

@@ -113,35 +113,30 @@ export async function fetchPdfExtractionInfo(host: string | null, itemId: string
   return response.json();
 }
 
-export async function fetchPdfPagePreview(host: string | null, itemId: string, requestId: string, page: number, signal: AbortSignal): Promise<string> {
+export async function openPdfPagePreview(host: string | null, itemId: string, requestId: string, page: number): Promise<void> {
   if (!/^[0-9a-f]{32}$/i.test(requestId) || !Number.isSafeInteger(page) || page < 1) {
     throw new Error("Invalid PDF preview request.");
   }
-  const response = await fetchGeneratedItem(host, itemId, `pdf-extraction/${requestId}/${page}`, signal);
-  const preview = await response.json();
-  if (preview?.requestId !== requestId || preview.pageNumber !== page || typeof preview.markdown !== "string") {
-    throw new Error("Invalid PDF preview.");
-  }
-  return preview.markdown;
+  return openPlainTextInNewTab(async () => {
+    const response = await fetchGeneratedItem(host, itemId, `pdf-extraction/${requestId}/${page}`, AbortSignal.timeout(15000));
+    const preview = await response.json();
+    if (preview?.requestId !== requestId || preview.pageNumber !== page || typeof preview.markdown !== "string") {
+      throw new Error("Invalid PDF preview.");
+    }
+    const text = preview.markdown.trim() ? preview.markdown : "Blank or decorative page.";
+    return `Unpublished preview · Page ${page}\n\n${text}`;
+  });
 }
 
-export function openPdfPagePreview(page: number, markdown: string): void {
-  const text = `Unpublished preview · Page ${page}\n\n${markdown}`;
-  const url = URL.createObjectURL(new Blob([text], { type: "text/plain;charset=utf-8" }));
-  cleanupObjectUrl(url);
-  window.open(url, "_blank", "noopener");
-}
-
-async function openRemoteGeneratedItemInNewTab(host: string, itemId: string, suffix: string): Promise<void> {
+async function openPlainTextInNewTab(load: () => Promise<string | Blob>): Promise<void> {
   // Reserve a single tab during the click. Passing noopener to window.open
   // returns null even on success, leaving a second open after fetch blocked.
   const popup = window.open("about:blank", "_blank");
   if (!popup) { throw new Error("Allow Infumap to open the text in a new tab."); }
   popup.opener = null;
   try {
-    const response = await fetchGeneratedItem(host, itemId, suffix);
     // Never execute remote markup as a blob on the local origin.
-    const blob = new Blob([await response.blob()], { type: "text/plain;charset=utf-8" });
+    const blob = new Blob([await load()], { type: "text/plain;charset=utf-8" });
     const objectUrl = URL.createObjectURL(blob);
     cleanupObjectUrl(objectUrl);
     popup.location.replace(objectUrl);
@@ -149,6 +144,10 @@ async function openRemoteGeneratedItemInNewTab(host: string, itemId: string, suf
     popup.close();
     throw e;
   }
+}
+
+function openRemoteGeneratedItemInNewTab(host: string, itemId: string, suffix: string): Promise<void> {
+  return openPlainTextInNewTab(async () => (await fetchGeneratedItem(host, itemId, suffix)).blob());
 }
 
 export type PdfTextVersion = "standard" | "high-quality";

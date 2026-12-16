@@ -172,7 +172,8 @@ export const HelpContent: Component = () => {
         for viewing only.
       </p>
       <p class="mt-2 leading-snug">
-        Page warnings flag uncertain details such as units or labels. Check them against the original PDF.
+        Under <strong>Unpublished preview</strong>, select a saved page and open its Markdown in a new tab.
+        Check important figures and units against the original PDF.
         The <strong>Visual observations</strong> heading separates the model’s reading of diagrams or trends from printed claims.
         Changing models leaves saved text unchanged. Choose <strong>Run again</strong> to update it.
       </p>

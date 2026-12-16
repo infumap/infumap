@@ -237,9 +237,10 @@ The PDF service uses the same vision model as chat. The gateway takes the
 extraction lock for one page at a time. Chat can wait for a model call even
 while the gateway is accepting chat requests.
 
-- **Progress.** Reopen **ⓘ** to see the current physical page, saved count,
-  warnings and **Unresolved pages**. The owner can choose a saved page under
-  **Unpublished preview** during a run or after failure. Infumap reads the
+- **Progress.** Reopen **ⓘ** to see the current physical page, saved count
+  and **Unresolved pages**. During a run or after a failure, the owner can
+  select a saved page under **Unpublished preview** and click
+  **Open Markdown in new tab**. Infumap reads the
   saved Markdown from disk without making another model call.
   Closing the popup leaves the job running. For direct clients, poll
   [the gateway job](../README.md#background-pdf-reconstruction) and compare

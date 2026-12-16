@@ -109,7 +109,6 @@ struct Job {
   attempted_pages: usize,
   #[serde(skip)]
   saved_bytes: usize,
-  warnings: Vec<Value>,
   last_error: Option<String>,
   error_code: Option<String>,
   restarts: u32,
@@ -136,7 +135,6 @@ impl Job {
       current_page: None,
       attempted_pages: 0,
       saved_bytes: 0,
-      warnings: Vec::new(),
       last_error: None,
       error_code: None,
       restarts: 0,
@@ -153,7 +151,6 @@ impl Job {
     self.page_hashes.clear();
     self.saved_bytes = 0;
     self.clear_pass();
-    self.warnings.clear();
     self.resume_token = None;
     self.page_count = 0;
     self.model = None;
@@ -170,7 +167,7 @@ impl Job {
     self.page_count > 0 && self.page_errors.is_empty() && self.saved_pages.iter().copied().eq(1..=self.page_count)
   }
 
-  fn record_page(&mut self, number: usize, bytes: &[u8], page: ValidatedPage) -> InfuResult<()> {
+  fn record_page(&mut self, number: usize, bytes: &[u8]) -> InfuResult<()> {
     if self.saved_bytes + bytes.len() > RESULT_LIMIT {
       self.error_code = Some(PDF_TOO_LARGE_ERROR_CODE.to_owned());
       return Err("PDF reconstruction exceeds the 32 MiB result limit.".into());
@@ -180,7 +177,6 @@ impl Job {
     self.page_hashes.insert(number, sha256(bytes));
     self.completed_pages = self.saved_pages.len();
     self.page_errors.remove(&number);
-    self.warnings.extend(page.warnings);
     Ok(())
   }
 
@@ -422,7 +418,7 @@ pub(crate) async fn extraction_info(
               "pageCount": j.page_count, "completedPages": j.completed_pages,
               "currentPage": j.current_page, "attemptedPages": j.attempted_pages,
               "savedPages": j.saved_pages, "pageErrors": j.page_errors,
-              "warnings": j.warnings, "lastError": j.last_error, "errorCode": j.error_code,
+              "lastError": j.last_error, "errorCode": j.error_code,
             })
           });
           capability
@@ -440,7 +436,6 @@ pub(crate) async fn extraction_info(
         json!({
           "model": p.manifest.model, "quantization": p.manifest.quantization,
           "pageCount": p.manifest.page_count, "publishedAt": p.manifest.published_at,
-          "warnings": p.manifest.warnings,
         })
       }),
       None,
@@ -596,7 +591,6 @@ async fn fetch(request: RequestBuilder, job: &mut Job) -> InfuResult<Option<Vec<
 
 struct ValidatedPage {
   markdown: String,
-  warnings: Vec<Value>,
   quantization: Option<String>,
 }
 
@@ -662,7 +656,6 @@ fn validate_page(bytes: &[u8], job: &Job, number: usize) -> InfuResult<Validated
   }
   Ok(ValidatedPage {
     markdown: format!("{prefix}{body}"),
-    warnings: warnings.iter().map(|warning| json!({"pageNumber": number, "message": warning})).collect(),
     quantization: meta["quantization"].as_str().filter(|s| !s.is_empty()).map(str::to_owned),
   })
 }
@@ -812,11 +805,11 @@ impl Runner {
     job.saved_pages.clear();
     job.completed_pages = 0;
     job.saved_bytes = 0;
-    job.warnings.clear();
     for number in 1..=job.page_count {
       let Ok(bytes) = self.read_checkpoint(job, number).await else { continue };
-      let Ok(page) = validate_page(&bytes, job, number) else { continue };
-      job.record_page(number, &bytes, page)?;
+      if validate_page(&bytes, job, number).is_ok() {
+        job.record_page(number, &bytes)?;
+      }
     }
     job.page_hashes.retain(|n, _| job.saved_pages.contains(n));
     if job.status == State::Staged && !job.complete() {
@@ -899,8 +892,8 @@ impl Runner {
           }
           Err(e) => return Err(e),
         };
-        let page = validate_page(&bytes, job, number)?;
-        job.record_page(number, &bytes, page)?;
+        validate_page(&bytes, job, number)?;
+        job.record_page(number, &bytes)?;
         self.save(job, Some((number, &bytes))).await?;
       }
       // A file the live gateway skipped may have been damaged during a
@@ -995,7 +988,6 @@ impl Runner {
     {
       job.status = State::Published;
       job.page_hashes.clear();
-      job.warnings = pdf.manifest.warnings;
       job.last_error = None;
       job.error_code = None;
     } else {
@@ -1148,7 +1140,6 @@ impl Runner {
     // Re-read the checkpoints from disk, including their individual source
     // page positions, instead of trusting a job's completed-page counter.
     let mut markdown = String::new();
-    let mut warnings = Vec::new();
     let mut quantization = None;
     let mut total_bytes = 0;
     for number in 1..=job.page_count {
@@ -1168,7 +1159,6 @@ impl Runner {
         markdown.push_str("\n\n");
       }
       markdown.push_str(&page.markdown);
-      warnings.extend(page.warnings);
     }
     let model = job.model.clone().filter(|m| !m.is_empty()).ok_or("Missing reconstruction model.")?;
     let manifest = Publication {
@@ -1184,7 +1174,6 @@ impl Runner {
       prompt_version: PDF_RECONSTRUCTION_PROMPT_VERSION,
       published_at: unix_now_secs_i64()?,
       page_count: job.page_count,
-      warnings,
       markdown_sha256: sha256(markdown.as_bytes()),
     };
     // Serialize against cancellation and later requests. Keep the original
@@ -1234,7 +1223,6 @@ impl Runner {
       }
       job.status = State::Published;
       job.page_hashes.clear();
-      job.warnings = manifest.warnings;
       // The active manifest is authoritative. A crash here leaves a staged
       // request which can finish this same generation without GPU work.
       let committed = match publication {
