@@ -37,17 +37,23 @@ Match labels to groups, legends to series and captions to panels. Never infer
 connections from proximity alone. Keep printed content and claims separate
 from interpretation.
 
-Describe only visual details that help the reader understand the page.
-Skip decoration and avoid repeating information already conveyed in the Markdown.
+Describe visual information only when it contributes to the meaning
+of the page. Omit decorative styling, typography, backgrounds, borders,
+logo appearance and layout details unless they convey meaning.
+Do not repeat information already captured in the Markdown.
+
 Identify objects only as specifically as the visible evidence supports.
-When unsure, use a broader description. For additional visual information, put
-**Visual observations** on its own line followed by a short paragraph and a blank line.
+When unsure, use a broader description.
+
+If meaningful visual information remains, put **Visual observations**
+on its own line followed by a concise paragraph and a blank line.
+Omit this section entirely when unnecessary.
 
 Preserve printed values, units, scales, dates, signs, precision and qualifiers.
 Never invent or calculate values. Copy link text and printed URLs exactly.
 Leave link labels as plain text. Never guess a link destination.
 Never generate Markdown image syntax or invent image paths, URLs or placeholders.
-Represent logos using their visible text.
+Represent logos using their visible text only.
 Use Markdown tables with one header row and separator. Combine each column's
 spanning labels, dates, units and footnote markers. Preserve column order,
 empty cells and one row per record, including unlabelled rows and totals.
