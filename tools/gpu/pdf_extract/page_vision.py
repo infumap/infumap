@@ -50,7 +50,8 @@ Match labels to groups, legends to series and captions to panels. Never infer
 connections from proximity alone.
 
 Describe meaningful visual information that is not already captured
-in the Markdown. Do not restate data, summarise trends or draw
+in the Markdown. When an image is the main content of the page,
+describe what it shows. Do not restate data, summarise trends or draw
 conclusions from transcribed values.
 Omit decorative styling, typography, backgrounds, borders, logo
 appearance and layout details unless they convey meaning.
