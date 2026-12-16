@@ -113,24 +113,22 @@ def _span_gaps(spans: list[Span], body: str) -> list[Concern]:
     previous_key = ""
     for span in spans:
         key = span_key(span.text)
-        # Even repeated alignment occurs across columns of prose. Require
-        # a recurring value column or evidence of actual Markdown cells.
-        # Count ordered pairs within rows: two adjacent rows can otherwise
+        # Even repeated alignment occurs across columns of prose. Only
+        # request review for cells in the same Markdown table.
+        # Count ordered pairs within rows. Two adjacent rows can otherwise
         # appear to confirm a swapped pair when flattened to plain text.
         if (previous and previous.row == span.row and span.left_relation
                 and 0 < len(previous_key) <= 32 and 0 < len(key) <= 32):
             pair = previous_key, key
-            misplaced = False
             if pairs[pair]:
                 pairs[pair] -= 1
-            elif previous_key in tables and key in tables:
-                # A persistent gutter can separate two entire tables.
-                misplaced = not tables[previous_key].isdisjoint(tables[key])
-            elif span.left_relation == "values":
-                misplaced = previous_key + key not in visible
-            if misplaced:
-                gaps.append(Concern("risk", "row_context", (previous.centre, span.centre),
+            elif previous_key in tables and key in tables and not tables[previous_key].isdisjoint(tables[key]):
+                gaps.append(Concern("risk", "table_row", (previous.centre, span.centre),
                                     f"{previous.text} | {span.text}"))
+            elif span.left_relation == "values" and previous_key + key not in visible:
+                # Chart labels can align with unrelated prose. Keep that
+                # observation in the diagnostics without requesting a review.
+                gaps.append(Concern("risk", "row_context", (previous.centre, span.centre)))
         previous, previous_key = span, key
         if not key or re.fullmatch(r"\[[^\]]+\]", key):
             continue
@@ -189,7 +187,8 @@ def _photo_exclusions(reading: Reading, layout: Layout, spans: list[Span], conce
     # Only discount texture when it would be the sole reason to review.
     # Preserve the original layout for any actual correction or figure check.
     if not reading.decorative_photos or any(
-        c.reason not in ("possible_page_number", "uncertain_native", "review_area") for c in concerns
+        c.reason not in ("possible_page_number", "uncertain_native", "review_area", "row_context", "short_output")
+        for c in concerns
     ):
         return ()
     # A scan with no reliable text layer cannot corroborate this reading.
@@ -205,6 +204,10 @@ def _photo_exclusions(reading: Reading, layout: Layout, spans: list[Span], conce
                 concerns.append(_region_concern("possible_print", Region("Check text in the photograph.", box)))
                 return ()
     return reading.decorative_photos
+
+
+def _grossly_short(length: int, reference: int) -> bool:
+    return reference >= 150 and length < 0.15 * reference
 
 
 def inspect_page(reading: Reading, layout: Layout) -> Inspection:
@@ -236,7 +239,7 @@ def inspect_page(reading: Reading, layout: Layout) -> Inspection:
     native = sum(c.isalnum() for span in spans for c in span.text)
     visible = sum(c.isalnum() for c in body)
     if native >= 150 and visible < 0.42 * native:
-        reason = "insufficient_output" if visible < 0.15 * native else "short_output"
+        reason = "insufficient_output" if _grossly_short(visible, native) else "short_output"
         concerns.append(Concern("discrepancy", reason, evidence=f"native={native} visible={visible}"))
     if layout.truncated:
         concerns.append(Concern("risk", "truncated_hints"))
@@ -271,25 +274,28 @@ def actionable(c: Concern) -> bool:
     # every word survived. Keep actual ranges and value mismatches.
     if c.reason == "span_mismatch" and c.evidence == "words_covered":
         return "–" in c.value
+    if c.reason == "short_output":
+        return False
     # A complete reading can suggest incidental details for inspection.
     # Reported omissions, uncertainty and independent signs of embedded
     # print have separate signals and still warrant another look.
     return c.kind != "risk" or c.reason in (
         "complex_figure", "scan", "possible_print", "uncertain",
-        "unclear_marker", "native_conflict", "row_context", "table_header",
+        "unclear_marker", "native_conflict", "table_row", "table_header",
     )
 
 
 def can_retain_draft(inspection: Inspection, error: IncompletePage) -> bool:
-    # Only a precautionary review can fail without leaving material work
-    # outstanding. A warning already present on the draft stays visible.
-    if inspection.decorative or error.code not in {
-        "truncated_response", "invalid_edits", "missing_markdown", "conflicting_review",
-        "lost_text", "lost_passage", "lost_value", "short_reading", "unverified_uncertainty",
-    }:
+    # The draft still has to pass final_warnings on its own. Parser
+    # disagreements stay visible there, even when both parsers agree
+    # with each other against the image reading.
+    if inspection.decorative or inspection.severely_short or any(c.kind == "failure" for c in inspection.concerns):
         return False
-    return all(c.reason in ("complex_figure", "uncertain", "unclear_marker") or not actionable(c)
-               for c in inspection.concerns)
+    return error.code in {
+        "truncated_response", "malformed_json", "empty_response", "invalid_review_status",
+        "invalid_edits", "missing_markdown", "conflicting_review",
+        "lost_text", "lost_value", "short_reading", "unverified_uncertainty",
+    }
 
 
 def choose_review(inspection: Inspection) -> Review | None:
@@ -372,11 +378,7 @@ class ReviewIssue:
             item["value"] = c.value[:60]
         if c.evidence == "both_parsers":
             item["both_parsers_agree"] = True
-        if len(self.concerns) > 1 and c.reason == "row_context":
-            item["points"] = (c.points[0], self.concerns[-1].points[-1])
-            tail = [part.text.rsplit(" | ", 1)[-1] for part in self.concerns[1:]]
-            item["text"] = " | ".join([c.text, *tail])[:240]
-        elif len(self.concerns) > 1:
+        if len(self.concerns) > 1:
             item["also"] = [part.reason for part in self.concerns[1:]]
         return item
 
@@ -384,7 +386,6 @@ class ReviewIssue:
 def review_issues(inspection: Inspection) -> tuple[ReviewIssue, ...]:
     groups: list[list[Concern]] = []
     passages = {}
-    rows = {}
     for c in inspection.concerns:
         if not actionable(c):
             continue
@@ -402,16 +403,6 @@ def review_issues(inspection: Inspection) -> tuple[ReviewIssue, ...]:
                 continue
             passages[key] = [c]
             groups.append(passages[key])
-        elif c.reason == "row_context" and len(c.points) == 2:
-            # Adjacent pair checks share the exact middle cell. Do not
-            # join distinct rows or infer a row from vertical proximity.
-            left, _, right = c.text.partition(" | ")
-            group = rows.pop((c.points[0], left), None)
-            if group is None:
-                group = []
-                groups.append(group)
-            group.append(c)
-            rows[c.points[1], right] = group
         else:
             groups.append([c])
 
@@ -423,7 +414,7 @@ def review_issues(inspection: Inspection) -> tuple[ReviewIssue, ...]:
             return 1
         if c.reason in ("table_header", "complex_figure"):
             return 2
-        if issue.numbered or c.reason == "row_context":
+        if issue.numbered or c.reason == "table_row":
             return 3
         return 4
 
@@ -585,96 +576,61 @@ def _phrase(text: str) -> str:
     return " " + " ".join(re.findall(r"\w+", text.casefold())) + " "
 
 
-def _lost_lines(draft: str, final: str, missing: Counter) -> list[tuple[int, str]]:
-    # Ignore lines still present, including reordered rows. Otherwise a
-    # common word lost once could implicate every unchanged line using it.
-    remaining = Counter(line.strip() for line in final.splitlines())
-    affected = []
-    for index, line in enumerate(draft.splitlines(), 1):
-        line = line.strip()
-        if remaining[line]:
-            remaining[line] -= 1
-            continue
-        words = _words(line)
-        if (words & missing).total() * 2 > words.total():
-            affected.append((index, line))
-    return affected
-
-
 def _check_losses(
     gaps: list[Concern], draft: Reading, correction: Correction, warnings: list[str],
 ) -> set[Concern]:
-    """Return native gaps already accounted for by this review."""
-    reading = correction.reading
-    if reading.markdown == draft.markdown:
+    """Reject newly lost source content. Return gaps explained by a quoted removal."""
+    if correction.reading.markdown == draft.markdown:
+        return set()
+    before = source_text(draft.markdown)
+    after = source_text(correction.reading.markdown)
+    if before == after:
+        # An observation can be the only description of a diagram.
+        if not any(visual_observations(correction.reading.markdown)):
+            for obs in visual_observations(draft.markdown):
+                if not any(obs.text in quote for quote in correction.removal_evidence):
+                    warnings.append(f"Check the visual detail omitted during review near {obs.text[:80]!r}.")
+                    break
         return set()
 
-    # A number in commentary cannot fill a missing cell, and removing
-    # a mistaken estimate must not count as deleting a printed value.
-    original_text = source_text(draft.markdown)
-    final_text = source_text(reading.markdown)
-    before = Counter(map(number_key, printed_numbers(original_text)))
-    after = Counter(map(number_key, printed_numbers(final_text)))
-    lost_numbers = before - after
-    if before.total() > after.total():
-        raise IncompletePage("A correction removed a previously covered printed value.", "lost_value")
-    if any(c.reason == "number_mismatch" and number_key(c.value) in lost_numbers for c in gaps):
-        raise IncompletePage("A correction removed a value supported by the PDF text.", "lost_value")
+    # Scans may have no usable embedded text for the ordinary length check.
+    if _grossly_short(sum(c.isalnum() for c in after), sum(c.isalnum() for c in before)):
+        raise IncompletePage("The correction retained too little of the draft.", "short_reading")
 
-    # A labelled observation can carry the only description of a diagram.
-    # Flag a wholesale removal without trying to interpret its meaning.
-    if original_text == final_text and not any(visual_observations(reading.markdown)):
-        for obs in visual_observations(draft.markdown):
-            if not any(obs.text in quote for quote in correction.removal_evidence):
-                warnings.append(f"Check the visual detail omitted during review near {obs.text[:80]!r}.")
+    # An invented list number or duplicate can disappear legitimately. Require
+    # a new gap in the PDF text as well as a lost occurrence in the draft.
+    # Keep commentary out of both counts so it cannot replace a missing cell.
+    lost_numbers = Counter(map(number_key, printed_numbers(before))) - Counter(map(number_key, printed_numbers(after)))
+    missing = _words(before) - _words(after)
+    draft_phrase = _phrase(before)
+    evidence = [_phrase(quote) for quote in correction.removal_evidence]
+    accounted = set()
+    for gap in gaps:
+        if gap.reason == "number_mismatch" and lost_numbers[number_key(gap.value)]:
+            raise IncompletePage("A correction removed a value supported by the PDF text.", "lost_value")
+        if gap.reason != "span_mismatch" or gap.evidence == "words_covered":
+            continue
+        # A fragment of a wrapped line is weak evidence. Only a whole
+        # source passage present in the draft can veto a correction.
+        phrase = _phrase(gap.text)
+        if any(phrase in quote for quote in evidence):
+            accounted.add(gap)
+            continue
+        words = _words(gap.text)
+        if words and phrase in draft_phrase and all(missing[word] >= count for word, count in words.items()):
+            raise IncompletePage("A correction removed a passage supported by the PDF text.", "lost_text")
+
+    # Give the reader a place to check without inferring importance from
+    # word counts, the distance between lines or Markdown table syntax.
+    if missing or lost_numbers:
+        remaining = Counter(line.strip() for line in after.splitlines())
+        for line in before.splitlines():
+            line = line.strip()
+            if not line or _consume(remaining, line) or any(_phrase(line) in quote for quote in evidence):
+                continue
+            if missing.keys() & _words(line).keys() or any(lost_numbers[number_key(n)] for n in printed_numbers(line)):
+                warnings.append(f"Check the PDF for content changed during review near {line[:100]!r}.")
                 break
-
-    # Compare against the draft so adding a visual description cannot
-    # compensate for losing a paragraph. Count repeated words separately.
-    original = _words(original_text)
-    missing = original - _words(final_text)
-    if not missing:
-        return set()
-    affected = _lost_lines(original_text, final_text, missing)
-    conflicts = {c for c in gaps if c.reason == "span_mismatch" and missing.keys() & _words(c.text).keys()}
-
-    # Even a short loss can gut a sparse page. Reject rewrites missing
-    # over a quarter of the original tokens, and cap the exception for
-    # missing passages at roughly one sentence on longer pages.
-    if missing.total() * 4 > original.total() + before.total():
-        raise IncompletePage("Review removed a substantial part of the draft.", "lost_passage")
-    if not affected and not conflicts:
-        return set()
-    if missing.total() > 24:
-        raise IncompletePage("Review removed a substantial passage.", "lost_passage")
-
-    # A blanket claim about hidden text cannot clear unrelated omissions.
-    evidence = [_phrase(text) for text in correction.removal_evidence]
-
-    def explained(text: str) -> bool:
-        quote = _phrase(text)
-        return bool(quote.strip()) and any(quote in reason for reason in evidence)
-
-    accounted = {c for c in conflicts if explained(c.text)}
-    if affected:
-        first, last = affected[0][0], affected[-1][0]
-        if last - first > 2 or any(line.count("|") >= 2 for _, line in affected):
-            raise IncompletePage(f"Review lost separate passages or a table row near draft line {first}.",
-                                 "lost_passage")
-        passage = " ".join(line for _, line in affected)
-        # The embedded layer may split a single removed line into many
-        # spans, or contain several copies of text at the same position.
-        phrase = _phrase(passage)
-        for c in conflicts - accounted:
-            span = _phrase(c.text)
-            if span in phrase:
-                accounted.add(c)
-            elif phrase not in span:
-                raise IncompletePage("A correction removed text in multiple regions.", "lost_text")
-        if not explained(passage) and not all(explained(line) for _, line in affected):
-            warnings.append(f"Check the original page. The review omitted text near {passage[:80]!r}.")
-    elif len({c.points for c in conflicts - accounted}) > 1:
-        raise IncompletePage("A correction removed text in multiple regions.", "lost_text")
     return accounted
 
 

@@ -412,7 +412,7 @@ evidence in "native_explanation". Keep JSON compact.""",
             reading = correction.reading
         warnings = validate(reading)
     except IncompletePage as exc:
-        if review_views is None or not can_retain_draft(original, exc):
+        if review_views is None or debug.recovery.blocked or not can_retain_draft(original, exc):
             raise
         correction = None
         debug.recovery.fallback = exc.code
@@ -421,13 +421,22 @@ evidence in "native_explanation". Keep JSON compact.""",
             reading = replace(draft, warnings=warning_regions(review.get("warnings"), draft.warnings))
         warnings = validate(reading)
         warnings.extend(debug.recovery.warnings)
-        if exc.code == "truncated_response":
-            warnings.append("The visual review reached its output limit. Check the first reading against the PDF.")
 
     if review_views is not None:
         checks["changed"] = reading.markdown != draft.markdown
         if debug.recovery.skipped and not debug.recovery.fallback:
             debug.recovery.fallback = debug.recovery.skipped[0].skipped
+        # The owner can see page warnings without access to the worker logs.
+        if debug.recovery.fallback:
+            if checks["changed"]:
+                warnings.append("Some review edits could not be applied. Check the page against the PDF.")
+            else:
+                reason = {
+                    "truncated_response": "The visual review reached its output limit.",
+                    "lost_value": "The review would have removed a value also found in the PDF text.",
+                    "lost_text": "The review would have removed a passage also found in the PDF text.",
+                }.get(debug.recovery.fallback, "The visual review could not be applied.")
+                warnings.append(f"{reason} Check the retained first reading against the PDF.")
         calls[-1]["review"] = "rewritten" if checks["changed"] else (
             "retained_draft" if debug.recovery.fallback else "unchanged"
         )

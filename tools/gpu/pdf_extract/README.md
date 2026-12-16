@@ -208,14 +208,18 @@ Each page gets at most two model calls within one deadline.
   table structure problems and conflicting values also trigger review.
   The model can confirm the draft, edit individual passages or supply the
   entire corrected page.
-- An unusable first response or a possible false blank can receive a fresh
-  full-page reading without the draft.
+- An unusable or grossly short first response or a possible false blank can
+  receive a fresh full-page reading without the draft. A less severe length
+  discrepancy alone produces a warning.
 
 For tables, the reader combines grouped headings, dates, units and footnote
 markers into one header row so that each column keeps its meaning when a
 long table is split into search fragments. A gap in the column headings or
 a suspected second header row can trigger a `table_header` review. Check the
-page warning against the PDF if the structure remains ambiguous.
+page warning against the PDF if the structure remains ambiguous. When two
+cells appear in the same Markdown table but their pairing differs from the
+PDF layout, a `table_row` review checks the image. Alignment alone outside
+the table is diagnostic (`row_context`).
 
 After reviewing the printed text, the worker restores HTTP and HTTPS links
 from PDF annotations without visiting them. It attaches a destination to a
@@ -239,26 +243,21 @@ of a chart from the wording of its description.
 The worker matches local edits against the original draft. If an optional
 addition cannot be placed, independent corrections can survive. A failed
 required edit or unresolved substantive relationship blocks the page.
-If a precautionary correction fails validation, the worker can retain the
-draft after checking it again. This preserves outstanding local warnings.
-A review that reaches the generation limit is discarded in full. If the
-original reading passes the checks and no material concern remains, the
-worker keeps it with a warning. Missing content, conflicting values or a
-required reread still need a complete response.
-A timeout or service error cannot be cleared by retaining a draft.
+If an optional review is malformed, truncated or loses supported content,
+the worker discards the proposal and checks the original draft again.
+Keeping the draft adds a warning and preserves outstanding issues, including
+disagreements with the embedded text. Explicitly missing content or a
+required reread still needs a complete response. A timeout or service error
+cannot be cleared by retaining a draft.
 
-The worker checks the assembled Markdown for remaining gaps and content lost
-during correction. Embedded text can be duplicated or hidden behind an
-image. For a short, isolated removal the reviewer can quote the omitted
-text and explain what is visible in that region. An unexplained local
-discrepancy leaves a page warning. Check the indicated passage against the
-rendered PDF. A warning from the reviewer stays visible. It cannot serve as
-proof of a disputed removal.
-
-This allowance covers text only. A drop in the number of printed values,
-a newly missing value corroborated by embedded text, a lost table row,
-substantial omissions or unresolved figure assignments can still block
-publication. Background jobs continue with later pages.
+The worker rejects a correction that removes a value or whole passage
+present in the draft and creates a new gap against the embedded text.
+For prose the reviewer can explain a removal by quoting the omitted text
+and describing the visible evidence. Both parsers can agree on duplicated
+or hidden text. Agreement alone cannot establish a visible omission.
+Unexplained drops in word or number counts alone warrant a warning. A
+grossly shortened rewrite can still be rejected even on a scan. Check
+flagged passages and table assignments against the rendered PDF.
 
 The whole-page reviewer retains the v5 checkpoint format. **Retry missing
 pages** can reuse valid v5 pages from the earlier reviewer, including their
@@ -391,7 +390,7 @@ can report `review=unchanged`, `review=rewritten` or `review=retained_draft`.
 For `decision=retained_draft fallback=truncated_response`, the page passed
 using the original reading after the review ran out of tokens. A validation failure
 includes a short reason such as `malformed_json`, `missing_markdown`,
-`lost_text`, `lost_passage`, `lost_value` or `unresolved_review`.
+`lost_text`, `short_reading`, `lost_value` or `unresolved_review`.
 
 The log also shows the inspection counts and the `action` chosen after each
 reading. When present, `photo_masks` counts decorative photo boxes excluded
@@ -436,7 +435,7 @@ PDF_RECONSTRUCT_DEBUG_DIR="$HOME/infumap-pdf-debug" ./tools/gpu/run.sh qwen35b
 With just this setting, **Retry missing pages** writes a report for each
 failed reading, fallback or page with warnings. Valid saved pages are
 reused. Check the startup log for `pdf_prompt=5 reviewer=whole_page`,
-`revision=visual_review_8 pdf_reasoning_effort=high` and the diagnostics warning.
+`revision=visual_review_9 pdf_reasoning_effort=high` and the diagnostics warning.
 
 To include **every new reading**, including clean and blank pages, use
 a fresh directory for each run and set both variables on the GPU host.
