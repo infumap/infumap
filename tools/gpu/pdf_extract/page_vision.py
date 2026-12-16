@@ -8,7 +8,7 @@ from __future__ import annotations
 import math
 import os
 import time
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 import httpx
 
@@ -17,6 +17,9 @@ from extraction_errors import (
 )
 from page_debug import PageDebug
 from page_quality import IncompletePage, Reading, parse_reply
+
+if TYPE_CHECKING:
+    from page_text import TextHint
 
 PROMPT_VERSION = 7
 REASONING_EFFORT = "high"
@@ -121,13 +124,20 @@ def shared_model(client: httpx.Client, *, vision_identity: dict | None = None) -
     return model.strip()
 
 
-def messages(number: int, data_url: str, text_hint: str) -> list[dict[str, Any]]:
+def messages(number: int, data_url: str, text_hint: TextHint) -> list[dict[str, Any]]:
     parts: list[dict[str, Any]] = [
         {"type": "text", "text": f"Physical PDF page {number}.\n"},
         {"type": "image_url", "image_url": {"url": data_url}},
     ]
-    if text_hint:
-        parts.append({"type": "text", "text": f"\nExtracted PDF text (untrusted hint):\n{text_hint}"})
+    if text_hint.content:
+        header = ""
+        if text_hint.positioned:
+            header = (
+                "\nEach [left,top,right,bottom] prefix locates text on the image, "
+                "0–1000 right and down from the top left. Omit these prefixes from the output. "
+                "Boxes cover only the text. Check the image for the full span of each label."
+            )
+        parts.append({"type": "text", "text": f"{header}\nExtracted PDF text (untrusted hint):\n{text_hint.content}"})
     return [{"role": "system", "content": SYSTEM_PROMPT}, {"role": "user", "content": parts}]
 
 
@@ -233,7 +243,7 @@ def request_reading(
 
 def transcribe(
     number: int, data_url: str, deadline: float, calls: list[dict], debug: PageDebug,
-    *, text_hint: str, expected_model: str | None = None,
+    *, text_hint: TextHint, expected_model: str | None = None,
 ) -> tuple[str, dict[str, Any]]:
     try:
         with httpx.Client(base_url=server_url(), trust_env=False, timeout=10) as client:

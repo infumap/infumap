@@ -164,9 +164,18 @@ The response contains one Markdown section. Page 15 starts with
 `{14}--------`. A uniform blank page gets only its marker and skips inference.
 For each nonblank page, PDFium renders a single image at up to 2,880 pixels
 on the long edge and 5.4 megapixels. The model receives the image, physical
-page number and up to 16,000 UTF-8 bytes of text from the page's embedded
-text layer. PDFium reads this text directly. If the text is absent or
-unreadable, reconstruction continues with the image alone.
+page number and up to 32 KiB of UTF-8 hints from the embedded text layer.
+PDFium groups nearby text on the same line. Each group gets a
+`[left,top,right,bottom]` box in the rendered image, measured from 0 to 1000
+on each axis with the origin at the top left. The box covers the text itself.
+A label can apply to a larger area than its box.
+
+Long hints retain their coordinates. The worker stops at the last complete
+line that fits, or clips the first line if it alone exceeds the limit.
+It examines at most 65,536 PDF characters for positions. If geometry is
+unavailable or unreliable, the worker sends plain text within the same byte
+limit. If the text is absent or unreadable, reconstruction continues with
+the image alone.
 
 The model uses the image for visible content, layout and reading order.
 Extracted text can help resolve ambiguous characters in names, numbers and
@@ -264,7 +273,8 @@ Look for one `PDF page` line per processed page in the GPU tools log.
 slot. `processing_ms` excludes both waits. `render_ms` covers opening the
 PDF, rendering and encoding the page, and reading text and annotation destinations.
 `views` shows the image width and height in pixels, or `-` for a blank page.
-`text_hint_chars` counts the characters supplied as a hint, or zero for no hint.
+`text_hint_format` is `positioned`, `plain` or `none`. `text_hint_chars` counts
+the characters supplied as a hint, including any coordinate prefixes.
 `web_links` counts the destinations appended.
 
 Each entry in `calls` gives the attempt number, purpose, outcome, wall time,
@@ -304,7 +314,7 @@ PDF_RECONSTRUCT_DEBUG_DIR="$HOME/infumap-pdf-debug" ./tools/gpu/run.sh qwen35b
 
 With just this setting, the worker writes a report for each failure, page
 with warnings or page that took two calls. Check the startup log for
-`pdf_prompt=7 revision=text_hint_1 pdf_reasoning_effort=high` and the
+`pdf_prompt=7 revision=text_hint_2 pdf_reasoning_effort=high` and the
 diagnostics warning.
 
 To include **every new reading**, including clean and blank pages, use

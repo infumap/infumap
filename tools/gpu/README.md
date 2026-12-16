@@ -247,8 +247,8 @@ PDF text hint and up to 12,288 output tokens (16,384 on a retry).
 
 The PDF worker normally reads each nonblank page in one call. It sends
 one full-page image at up to 2,880 pixels on the long edge and 5.4 megapixels.
-It also sends up to 16,000 bytes of embedded page text when available to help
-the model distinguish similar characters.
+It also sends up to 32 KiB of embedded text hints when available.
+Long hints retain their text positions when truncated.
 An unusable response or transient request failure can trigger one fresh
 reading of the same inputs under the same deadline.
 High-quality PDF requests enable thinking and request high reasoning effort

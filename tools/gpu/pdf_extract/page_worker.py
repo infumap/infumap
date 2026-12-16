@@ -28,11 +28,11 @@ from extraction_errors import (
 from page_debug import PageDebug
 from page_links import page_links
 from page_markdown import page_section
+from page_text import TextHint, page_text_hint
 from page_vision import PROMPT_VERSION, transcribe
 
 MAX_EDGE = 2880
 MAX_PIXELS = 5_400_000
-MAX_TEXT_HINT_BYTES = 16_000
 
 
 def encode_image(image: Image.Image) -> str:
@@ -63,33 +63,12 @@ def render_scale(width: float, height: float) -> float:
     return scale
 
 
-def render_page(page: pdfium.PdfPage, metadata: dict) -> str | None:
+def render_page(page: pdfium.PdfPage, metadata: dict) -> tuple[str | None, TextHint]:
     with closing(page.render(scale=render_scale(*page.get_size()))) as bitmap, bitmap.to_pil() as image:
         metadata["page_pixels"] = [image.width, image.height]
         if all(low == high for low, high in image.getextrema()):
-            return None
-        return encode_image(image)
-
-
-def page_text_hint(page: pdfium.PdfPage) -> str:
-    try:
-        with closing(page.get_textpage()) as text:
-            content = text.get_text_bounded(errors="replace")
-    except (pdfium.PdfiumError, ValueError, OverflowError):
-        # A damaged text layer must not prevent a visual reading.
-        return ""
-
-    # A byte budget also bounds the cost of text with many multibyte characters.
-    content = content.replace("\r\n", "\n").replace("\x00", " ").strip()
-    encoded = content[:MAX_TEXT_HINT_BYTES + 1].encode("utf-8")
-    if len(encoded) <= MAX_TEXT_HINT_BYTES:
-        return content
-    # Don't offer a partial number or identifier as a spelling hint.
-    prefix = encoded[:MAX_TEXT_HINT_BYTES].decode("utf-8", errors="ignore")
-    end = len(prefix)
-    while end and not prefix[end - 1].isspace():
-        end -= 1
-    return prefix[:end].rstrip() if end else prefix
+            return None, TextHint()
+        return encode_image(image), page_text_hint(page, bitmap)
 
 
 def reconstruct(
@@ -122,9 +101,9 @@ def read_page(
             if not 1 <= number <= len(pdf):
                 raise DocumentRejectedError("pdf_page_out_of_range", f"Page {number} outside PDF of {len(pdf)} pages.")
             with closing(pdf[number - 1]) as page:
-                data_url = render_page(page, metadata)
-                text_hint = page_text_hint(page) if data_url else ""
-                metadata["text_hint_chars"] = len(text_hint)
+                data_url, text_hint = render_page(page, metadata)
+                metadata["text_hint_chars"] = len(text_hint.content)
+                metadata["text_hint_format"] = text_hint.format
                 link_read_failed = False
                 try:
                     links = page_links(page) if data_url else []
