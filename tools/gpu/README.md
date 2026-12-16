@@ -251,7 +251,7 @@ It also sends up to 32 KiB of embedded text hints when available.
 Long hints retain their text positions when truncated.
 An unusable response or transient request failure can trigger one fresh
 reading of the same inputs under the same deadline.
-High-quality PDF requests enable thinking and request high reasoning effort
+High-quality PDF requests enable thinking and request low reasoning effort
 on each call. See the [PDF timing guide](pdf_extract/README.md#reading-reconstruction-timings)
 to check reasoning usage. The image tagging service's 2,048-pixel resize
 limit applies separately.

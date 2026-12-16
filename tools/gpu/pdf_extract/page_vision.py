@@ -22,7 +22,7 @@ if TYPE_CHECKING:
     from page_text import TextHint
 
 PROMPT_VERSION = 7
-REASONING_EFFORT = "high"
+REASONING_EFFORT = "low"
 # The shared server defaults to reasoning off. Effort alone sets a
 # template parameter without necessarily enabling thinking in llama.cpp.
 THINKING_OPTIONS = {"reasoning_effort": REASONING_EFFORT, "chat_template_kwargs": {"enable_thinking": True}}

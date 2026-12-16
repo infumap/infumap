@@ -192,8 +192,7 @@ beside the figure. The model is asked to preserve the author's calculations
 and forecasts and leave further analysis to the chat. Only a confirmed blank
 or purely decorative page can have an empty body.
 
-High-quality extraction requests high reasoning effort for every reading.
-The PDF worker sends `reasoning_effort=high` and
+For high-quality extraction, the PDF worker sends `reasoning_effort=low` and
 `chat_template_kwargs.enable_thinking=true` on each request. The launcher's
 `llama reasoning: off` line describes the shared default. Chat and image
 tagging keep their own settings. Actual reasoning depends on the server and
@@ -288,7 +287,7 @@ not report a value. Successful page responses include these timings in
 and `completion_tokens` from each call to account for retries. If the worker
 is killed before it can reply, only the parent process timings are available.
 
-`reasoning_effort=high` records the request. The worker includes
+`reasoning_effort=low` records the request. The worker includes
 `image_tokens` and `reasoning_tokens` in the call details only when the
 server reports them. Missing counts give no information about the amount
 of reasoning or the image resolution the model used.
@@ -317,7 +316,7 @@ PDF_RECONSTRUCT_DEBUG_DIR="$HOME/infumap-pdf-debug" ./tools/gpu/run.sh qwen35b
 
 With just this setting, the worker writes a report for each failure, page
 with warnings or page that took two calls. Check the startup log for
-`pdf_prompt=7 revision=text_hint_3 pdf_reasoning_effort=high` and the
+`pdf_prompt=7 revision=text_hint_3 pdf_reasoning_effort=low` and the
 diagnostics warning.
 
 To include **every new reading**, including clean and blank pages, use
