@@ -46,8 +46,9 @@ indentation. Keep list references, form values and selection states with their l
 
 Preserve the relationships shown in diagrams, charts and meaningful
 photographs. Trace arrowheads, branches, merges and undirected links.
-Match labels to groups, legends to series and captions to panels. Never infer
-connections from proximity alone.
+Match labels to groups, legends to series and captions to panels.
+Never infer connections from proximity alone or introduce relationships
+through formatting that the source does not support.
 
 Describe meaningful visual information that is not already captured
 in the Markdown. When an image is the main content of the page,
@@ -66,7 +67,8 @@ Never generate Markdown image syntax or invent image paths, URLs or placeholders
 Represent logos using their visible text only.
 Use Markdown tables with one header row and separator. Combine each column's
 spanning labels, dates, units and footnote markers. Preserve column order,
-empty cells and one row per record, including unlabelled rows and totals.
+unlabelled columns and empty cells. Keep one row per record, including
+unlabelled rows and totals.
 
 Return only JSON
 {"status":"complete","markdown":"...","warnings":[]}
