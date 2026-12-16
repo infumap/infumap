@@ -11,7 +11,7 @@ import time
 from typing import Any
 
 LOGGER = logging.getLogger("uvicorn.error")
-READER_REVISION = "text_hint_2"
+READER_REVISION = "text_hint_3"
 
 
 def call_summary(call: dict) -> str:

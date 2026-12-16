@@ -165,7 +165,10 @@ The response contains one Markdown section. Page 15 starts with
 For each nonblank page, PDFium renders a single image at up to 2,880 pixels
 on the long edge and 5.4 megapixels. The model receives the image, physical
 page number and up to 32 KiB of UTF-8 hints from the embedded text layer.
-PDFium groups nearby text on the same line. Each group gets a
+The worker uses PDFium glyph positions to reconnect fragments of the same
+value and restores hyphens marked by PDFium. It groups consecutive lines of
+horizontal prose when alignment, spacing and typography indicate a wrap.
+Short labels and numeric entries retain separate positions. Each group gets a
 `[left,top,right,bottom]` box in the rendered image, measured from 0 to 1000
 on each axis with the origin at the top left. The box covers the text itself.
 A label can apply to a larger area than its box.
@@ -314,7 +317,7 @@ PDF_RECONSTRUCT_DEBUG_DIR="$HOME/infumap-pdf-debug" ./tools/gpu/run.sh qwen35b
 
 With just this setting, the worker writes a report for each failure, page
 with warnings or page that took two calls. Check the startup log for
-`pdf_prompt=7 revision=text_hint_2 pdf_reasoning_effort=high` and the
+`pdf_prompt=7 revision=text_hint_3 pdf_reasoning_effort=high` and the
 diagnostics warning.
 
 To include **every new reading**, including clean and blank pages, use
