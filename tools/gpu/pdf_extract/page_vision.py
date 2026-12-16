@@ -213,10 +213,12 @@ def request_reading(
 
 def transcribe(
     number: int, view: PageView, deadline: float, calls: list[dict], debug: PageDebug,
+    *, expected_model: str | None = None,
 ) -> tuple[str, dict[str, Any]]:
     try:
         with httpx.Client(base_url=server_url(), trust_env=False, timeout=10) as client:
-            model = shared_model(client)
+            # Gateway jobs verify the backend before and after each page. Direct requests discover it here.
+            model = expected_model or shared_model(client)
             debug.model = model
 
             def read(reason: str) -> Reading:

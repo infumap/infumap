@@ -149,7 +149,7 @@ class PageSources:
                 timer.start_processing()
                 await source.check_backend()
                 reading = True
-                result = await run_worker(source.data, number, budget)
+                result = await run_worker(source.data, number, budget, expected_model=source.backend.model)
                 reading = False
                 await source.check_backend()
                 markdown, metadata = page_result(result, number, timer)

@@ -70,12 +70,14 @@ def render_page(page: pdfium.PdfPage, metadata: dict) -> PageView | None:
         return encode_view(image)
 
 
-def reconstruct(data: bytes, number: int, deadline: float, metadata: dict[str, Any]) -> dict[str, Any]:
+def reconstruct(
+    data: bytes, number: int, deadline: float, metadata: dict[str, Any], *, expected_model: str | None = None,
+) -> dict[str, Any]:
     debug = PageDebug()
     started = time.monotonic()
     failure = None
     try:
-        return read_page(data, number, deadline, metadata, debug)
+        return read_page(data, number, deadline, metadata, debug, expected_model=expected_model)
     except Exception as exc:
         failure = exc.message if isinstance(exc, DocumentRejectedError) else type(exc).__name__
         debug.failure_code = exc.error_code if isinstance(exc, DocumentRejectedError) else type(exc).__name__
@@ -88,6 +90,7 @@ def reconstruct(data: bytes, number: int, deadline: float, metadata: dict[str, A
 
 def read_page(
     data: bytes, number: int, deadline: float, metadata: dict[str, Any], debug: PageDebug,
+    *, expected_model: str | None = None,
 ) -> dict[str, Any]:
     started = time.monotonic()
     try:
@@ -117,7 +120,9 @@ def read_page(
     metadata["views"] = [{"label": "Full page", "width": view.width, "height": view.height}] if view else []
     markdown = ""
     if view:
-        markdown, diagnostics = transcribe(number, view, deadline, metadata["calls"], debug)
+        markdown, diagnostics = transcribe(
+            number, view, deadline, metadata["calls"], debug, expected_model=expected_model,
+        )
         metadata.update(diagnostics)
         if not metadata["decorative"]:
             if links:
@@ -132,6 +137,7 @@ def read_page(
 
 if __name__ == "__main__":
     number = int(sys.argv[1])
+    expected_model = sys.argv[3] if len(sys.argv) > 3 else None
     # Keep measurements outside the attempt so the parent can report failures
     # without retaining any partial Markdown or model replies.
     metadata = {
@@ -139,7 +145,9 @@ if __name__ == "__main__":
         "warnings": [], "attempts": 0, "decorative": False, "calls": [],
     }
     try:
-        result = reconstruct(sys.stdin.buffer.read(), number, float(sys.argv[2]), metadata)
+        result = reconstruct(
+            sys.stdin.buffer.read(), number, float(sys.argv[2]), metadata, expected_model=expected_model,
+        )
     except DocumentRejectedError as exc:
         result = {"error_code": exc.error_code, "message": exc.message, "metadata": metadata}
     except BackendUnavailableError as exc:

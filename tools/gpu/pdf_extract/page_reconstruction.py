@@ -26,11 +26,13 @@ from page_quality import valid_body
 from page_vision import PROMPT_VERSION
 
 
-async def run_worker(data: bytes, page: int, seconds: float) -> dict:
+async def run_worker(data: bytes, page: int, seconds: float, *, expected_model: str | None = None) -> dict:
     deadline = time.monotonic() + seconds
+    args = [sys.executable, str(Path(__file__).with_name("page_worker.py")), str(page), str(deadline)]
+    if expected_model is not None:
+        args.append(expected_model)
     process = await asyncio.create_subprocess_exec(
-        sys.executable, str(Path(__file__).with_name("page_worker.py")), str(page), str(deadline),
-        stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE,
+        *args, stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE,
     )
     try:
         output, _ = await asyncio.wait_for(process.communicate(data), seconds)
