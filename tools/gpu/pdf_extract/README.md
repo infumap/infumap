@@ -206,8 +206,10 @@ per page. It never visits those addresses.
 The worker uses the same `llama-server` as chat. If you run the PDF service
 by itself, `IMAGE_TAGGING_LLAMA_SERVER_URL` selects that server (default
 `http://127.0.0.1:18080`). With an external server, page images leave the PDF
-host. Check `metadata.model` and `metadata.views` for the model and image
-dimensions sent. The server may reduce the image further.
+host. Check `metadata.model` for the model used and `metadata.page_pixels`
+for the rendered image dimensions in pixels, ordered as `[width, height]`.
+Blank pages skip inference. For other pages, each attempt sends the same
+image. The server may reduce it further.
 
 ## Background jobs in Infumap
 
@@ -254,14 +256,16 @@ Look for one `PDF page` line per processed page in the GPU tools log.
 `elapsed_ms` includes the waits for the gateway GPU lock and the PDF worker
 slot. `processing_ms` excludes both waits. `render_ms` covers opening the
 PDF, rendering and encoding the page, and reading annotation destinations.
-View sizes are in pixels. `web_links` counts the destinations appended.
+`views` shows the image width and height in pixels, or `-` for a blank page.
+`web_links` counts the destinations appended.
 
 Each entry in `calls` gives the attempt number, purpose, outcome, wall time,
 input/output tokens and server prompt/generation milliseconds, in that order.
 A second call is labelled `reread`. A question mark means the server did
 not report a value. Successful page responses include these timings in
-`metadata.calls`, including earlier failed attempts. If the worker is killed
-before it can reply, only the parent process timings are available.
+`metadata.calls`, including earlier failed attempts. Read `prompt_tokens`
+and `completion_tokens` from each call to account for retries. If the worker
+is killed before it can reply, only the parent process timings are available.
 
 `reasoning_effort=high` records the request. The worker includes
 `image_tokens` and `reasoning_tokens` in the call details only when the
@@ -353,7 +357,7 @@ Infumap runs one document at a time, up to 128 MiB and 2,000 pages.
 The PDF service can retain four uploads at once, so allow up to 512 MiB
 at the default upload limit for source bytes alone. Each page runs in a
 separate worker. Allow extra RAM for the worker's PDF copy, decoded images
-and encoded views (up to 2 MiB each before base64 encoding). Model weights,
+and the encoded page image (up to 2 MiB before base64 encoding). Model weights,
 the projector and the context cache occupy additional memory on the
 [shared server](../image_extract/README.md#sharing-the-model-with-chat-and-pdfs).
 

@@ -28,13 +28,13 @@ from extraction_errors import (
 from page_debug import PageDebug
 from page_links import page_links
 from page_markdown import page_section
-from page_vision import PROMPT_VERSION, PageView, transcribe
+from page_vision import PROMPT_VERSION, transcribe
 
 MAX_EDGE = 2880
 MAX_PIXELS = 5_400_000
 
 
-def encode_view(image: Image.Image) -> PageView:
+def encode_image(image: Image.Image) -> str:
     # Prefer lossless edges for chart labels. For photos and noisy scans
     # use JPEG without colour subsampling to bound the request.
     for quality in (None, 95, 85, 70, 50):
@@ -47,7 +47,7 @@ def encode_view(image: Image.Image) -> PageView:
             mime = "image/jpeg"
         if buffer.tell() <= 2 * 1024 * 1024:
             encoded = base64.b64encode(buffer.getbuffer()).decode("ascii")
-            return PageView(image.width, image.height, f"data:{mime};base64,{encoded}")
+            return f"data:{mime};base64,{encoded}"
     raise DocumentRejectedError(PDF_EXTRACTION_FAILED_ERROR_CODE, "The rendered page exceeds the image budget.")
 
 
@@ -62,12 +62,12 @@ def render_scale(width: float, height: float) -> float:
     return scale
 
 
-def render_page(page: pdfium.PdfPage, metadata: dict) -> PageView | None:
+def render_page(page: pdfium.PdfPage, metadata: dict) -> str | None:
     with closing(page.render(scale=render_scale(*page.get_size()))) as bitmap, bitmap.to_pil() as image:
         metadata["page_pixels"] = [image.width, image.height]
         if all(low == high for low, high in image.getextrema()):
             return None
-        return encode_view(image)
+        return encode_image(image)
 
 
 def reconstruct(
@@ -101,13 +101,14 @@ def read_page(
             if not 1 <= number <= len(pdf):
                 raise DocumentRejectedError("pdf_page_out_of_range", f"Page {number} outside PDF of {len(pdf)} pages.")
             with closing(pdf[number - 1]) as page:
-                view = render_page(page, metadata)
+                data_url = render_page(page, metadata)
+                link_read_failed = False
                 try:
-                    links = page_links(page) if view else []
+                    links = page_links(page) if data_url else []
                 except (pdfium.PdfiumError, ValueError, OverflowError):
                     # A broken annotation must not make the printed page unreadable.
                     links = []
-                    metadata["link_read_failed"] = True
+                    link_read_failed = True
     except pdfium.PdfiumError as exc:
         if is_resource_failure(str(exc)):
             raise BackendUnavailableError(f"PDFium failed: {exc}") from exc
@@ -116,19 +117,18 @@ def read_page(
     finally:
         metadata["render_ms"] = round((time.monotonic() - started) * 1000)
 
-    metadata["blank"] = view is None
-    metadata["views"] = [{"label": "Full page", "width": view.width, "height": view.height}] if view else []
+    metadata["blank"] = data_url is None
     markdown = ""
-    if view:
+    if data_url:
         markdown, diagnostics = transcribe(
-            number, view, deadline, metadata["calls"], debug, expected_model=expected_model,
+            number, data_url, deadline, metadata["calls"], debug, expected_model=expected_model,
         )
         metadata.update(diagnostics)
         if not metadata["decorative"]:
             if links:
                 markdown += "\n\n**PDF links**\n\n" + "\n".join(f"- <{url}>" for url in links)
             metadata["web_links"] = len(links)
-            if metadata.get("link_read_failed"):
+            if link_read_failed:
                 metadata["warnings"].append("Some PDF hyperlinks could not be read.")
     metadata["complete"] = True
     debug.accepted = markdown

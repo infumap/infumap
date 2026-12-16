@@ -6,8 +6,9 @@
 from __future__ import annotations
 
 import json
-import re
 from dataclasses import dataclass
+
+from page_markdown import MARKER
 
 
 class IncompletePage(ValueError):
@@ -17,9 +18,6 @@ class IncompletePage(ValueError):
         super().__init__(message)
         # Only static identifiers go to the normal GPU tools log.
         self.code = code
-
-
-MARKER = re.compile(r"\{\+?[0-9]+\}\s*-{8,}")
 
 
 def valid_body(body: str, *, empty: bool) -> bool:

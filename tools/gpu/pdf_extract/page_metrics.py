@@ -59,7 +59,8 @@ class PageTimer:
             outcome = "blank"
         elif meta.get("decorative"):
             outcome = "decorative"
-        views = ",".join(f"{v['width']}x{v['height']}" for v in meta.get("views", []))
+        pixels = meta.get("page_pixels") if meta.get("blank") is False else None
+        view_size = f"{pixels[0]}x{pixels[1]}" if pixels else "-"
         calls = " ".join(call_summary(call) for call in meta.get("calls", []))
         report = meta.pop("_debug_report", None)
         LOGGER.info(
@@ -67,6 +68,6 @@ class PageTimer:
             "processing_ms=%d render_ms=%s views=%s web_links=%d revision=%s calls=%s%s",
             self.number, meta.get("page_count", "?"), outcome, len(meta.get("warnings") or []),
             elapsed_ms, self.gateway_wait_ms, worker_wait_ms, processing_ms, meta.get("render_ms", "?"),
-            views or "-", meta.get("web_links", 0), READER_REVISION, calls or "-",
+            view_size, meta.get("web_links", 0), READER_REVISION, calls or "-",
             f" debug={report}" if report else "",
         )

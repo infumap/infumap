@@ -8,7 +8,6 @@ from __future__ import annotations
 import math
 import os
 import time
-from dataclasses import dataclass
 from typing import Any
 
 import httpx
@@ -54,13 +53,6 @@ Use "decorative" with empty Markdown and no warnings only for a page without
 substantive text, data or visual information."""
 
 
-@dataclass(frozen=True)
-class PageView:
-    width: int
-    height: int
-    data_url: str
-
-
 def server_url() -> str:
     configured = os.environ.get("IMAGE_TAGGING_LLAMA_SERVER_URL", "").strip()
     if configured:
@@ -102,10 +94,10 @@ def shared_model(client: httpx.Client, *, vision_identity: dict | None = None) -
     return model.strip()
 
 
-def messages(number: int, view: PageView) -> list[dict[str, Any]]:
+def messages(number: int, data_url: str) -> list[dict[str, Any]]:
     parts: list[dict[str, Any]] = [
         {"type": "text", "text": f"Physical PDF page {number}.\n"},
-        {"type": "image_url", "image_url": {"url": view.data_url}},
+        {"type": "image_url", "image_url": {"url": data_url}},
     ]
     return [{"role": "system", "content": SYSTEM_PROMPT}, {"role": "user", "content": parts}]
 
@@ -135,7 +127,7 @@ def record_usage(call: dict, response: dict) -> None:
 
 
 def request_reading(
-    client: httpx.Client, model: str, number: int, view: PageView, deadline: float, calls: list[dict],
+    client: httpx.Client, model: str, number: int, data_url: str, deadline: float, calls: list[dict],
     *, debug: PageDebug, reason: str,
 ) -> Reading:
     remaining = deadline - time.monotonic()
@@ -143,14 +135,13 @@ def request_reading(
         raise httpx.ReadTimeout("Page deadline expired.")
     budget = remaining / 2 if not calls else remaining
     client.timeout = httpx.Timeout(budget, connect=min(10, remaining))
-    call = {"attempt": len(calls) + 1, "reason": reason, "outcome": "failed", "reasoning_effort": REASONING_EFFORT,
-            "views": [[view.width, view.height]]}
+    call = {"attempt": len(calls) + 1, "reason": reason, "outcome": "failed", "reasoning_effort": REASONING_EFFORT}
     calls.append(call)
     started = time.monotonic()
     try:
         completion = client.post("/v1/chat/completions", json={
             "model": model,
-            "messages": messages(number, view),
+            "messages": messages(number, data_url),
             **THINKING_OPTIONS,
             "response_format": {"type": "json_object"},
             # Use Qwen's thinking sampler. Greedy decoding
@@ -212,7 +203,7 @@ def request_reading(
 
 
 def transcribe(
-    number: int, view: PageView, deadline: float, calls: list[dict], debug: PageDebug,
+    number: int, data_url: str, deadline: float, calls: list[dict], debug: PageDebug,
     *, expected_model: str | None = None,
 ) -> tuple[str, dict[str, Any]]:
     try:
@@ -223,7 +214,7 @@ def transcribe(
 
             def read(reason: str) -> Reading:
                 return request_reading(
-                    client, model, number, view, deadline, calls, debug=debug, reason=reason,
+                    client, model, number, data_url, deadline, calls, debug=debug, reason=reason,
                 )
 
             try:
@@ -231,9 +222,7 @@ def transcribe(
             except IncompletePage:
                 reading = read("reread")
             return reading.markdown, {
-                "model": model, "prompt_tokens": calls[-1].get("prompt_tokens"),
-                "completion_tokens": calls[-1].get("completion_tokens"), "image_tokens": calls[-1].get("image_tokens"),
-                "decorative": reading.decorative, "warnings": reading.warnings,
+                "model": model, "decorative": reading.decorative, "warnings": reading.warnings,
             }
     except IncompletePage as exc:
         raise DocumentRejectedError(
