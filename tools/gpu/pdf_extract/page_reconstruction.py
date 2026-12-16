@@ -75,6 +75,30 @@ def reconstruct_page(
         return page_result(result, page_number, timer)
 
 
+def valid_calls(metadata: dict[str, Any]) -> bool:
+    calls = metadata.get("calls")
+    attempts = metadata.get("attempts")
+    if not isinstance(calls, list) or type(attempts) is not int or attempts != len(calls):
+        return False
+    if metadata.get("blank") is True:
+        return not calls
+    if attempts not in (1, 2) or not all(isinstance(call, dict) for call in calls):
+        return False
+    if calls[0].get("reason") != "transcription" or calls[-1].get("outcome") != "ok":
+        return False
+    if attempts == 1:
+        return True
+
+    # Only a failed transcription with a recorded reason can trigger a reread.
+    outcome = calls[0].get("outcome")
+    validation = calls[0].get("validation")
+    return (
+        calls[1].get("reason") == "reread"
+        and isinstance(outcome, str) and outcome not in ("", "ok")
+        and isinstance(validation, str) and bool(validation)
+    )
+
+
 def page_result(result: dict[str, Any], page_number: int, timer: PageTimer) -> tuple[str, dict[str, Any]]:
     if isinstance(result.get("metadata"), dict):
         timer.metadata = result["metadata"]
@@ -96,20 +120,11 @@ def page_result(result: dict[str, Any], page_number: int, timer: PageTimer) -> t
     ):
         raise BackendUnavailableError(f"Invalid reconstruction worker result for page {page_number}.")
     blank, decorative = metadata.get("blank"), metadata.get("decorative")
-    calls = metadata.get("calls")
     model = metadata.get("model")
     body = markdown[len(prefix):]
     if (
         type(blank) is not bool or type(decorative) is not bool or (blank and decorative)
-        or not isinstance(calls, list) or not all(isinstance(c, dict) for c in calls)
-        or type(metadata.get("attempts")) is not int or metadata["attempts"] != len(calls)
-        or blank != (not calls) or len(calls) > 2
-        or (calls and (calls[0].get("reason") != "transcription" or calls[-1].get("outcome") != "ok"))
-        or (len(calls) == 2 and (
-            calls[1].get("reason") != "reread"
-            or not isinstance(calls[0].get("outcome"), str) or calls[0]["outcome"] in ("", "ok")
-            or not isinstance(calls[0].get("validation"), str) or not calls[0]["validation"]
-        ))
+        or not valid_calls(metadata)
         or (not blank and (not isinstance(model, str) or not model.strip()))
         or ((blank or decorative) and metadata["warnings"])
         or ("[unclear]" in body.casefold() and not metadata["warnings"])
