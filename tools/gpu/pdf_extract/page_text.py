@@ -18,6 +18,7 @@ MAX_TEXT_HINT_BYTES = 32 * 1024
 # PDFium counts whitespace and characters outside the crop as well.
 MAX_GEOMETRY_CHARS = 65_536
 Box = tuple[float, float, float, float]
+_Glyph = tuple[int, int, Box]  # PDFium index, bounded text offset, character box
 
 
 @dataclass(frozen=True)
@@ -65,9 +66,10 @@ def _adjacent(a: Box, b: Box, vertical: bool, whitespace: str) -> bool:
     return overlap >= 0.5 * min(top - bottom, y1 - y0) and gap <= max(top - bottom, y1 - y0)
 
 
-def _align(text: pdfium.PdfTextPage, content: str) -> tuple[str, list[tuple[int, int]]]:
+def _align(text: pdfium.PdfTextPage, content: str, page_box: Box) -> tuple[str, list[_Glyph]]:
     # Bounded text and character indices need not agree, even about newlines.
     # Retain the bounded text's spacing and only use matching glyph positions.
+    left, bottom, right, top = page_box
     count = text.count_chars()
     positions = []
     pieces = []
@@ -75,6 +77,14 @@ def _align(text: pdfium.PdfTextPage, content: str) -> tuple[str, list[tuple[int,
     for index in range(min(count, MAX_GEOMETRY_CHARS)):
         char = chr(pdfium.raw.FPDFText_GetUnicode(text, index))
         if char.isspace() or char == "\x00":
+            continue
+        # PDFium indexes off-page template text that get_text_bounded omits.
+        # Skip it before matching, even if it happens to match the next letter.
+        box = text.get_charbox(index, loose=True)
+        if not all(map(math.isfinite, box)):
+            raise ValueError("Invalid PDF text position.")
+        x0, y0, x1, y1 = box
+        if x1 <= left or x0 >= right or y1 <= bottom or y0 >= top:
             continue
         while pos < len(content) and content[pos].isspace():
             pos += 1
@@ -86,7 +96,7 @@ def _align(text: pdfium.PdfTextPage, content: str) -> tuple[str, list[tuple[int,
         if char == "\x02" and pdfium.raw.FPDFText_IsHyphen(text, index) == 1:
             pieces.extend((content[start:pos], "-"))
             start = pos + 1
-        positions.append((index, pos))
+        positions.append((index, pos, box))
         pos += 1
 
     if pos != len(content) and count <= MAX_GEOMETRY_CHARS:
@@ -97,9 +107,7 @@ def _align(text: pdfium.PdfTextPage, content: str) -> tuple[str, list[tuple[int,
     return content, positions
 
 
-def _read_lines(
-    text: pdfium.PdfTextPage, content: str, positions: list[tuple[int, int]],
-) -> Iterator[_Line]:
+def _read_lines(text: pdfium.PdfTextPage, content: str, positions: list[_Glyph]) -> Iterator[_Line]:
     def finish(gap: str) -> _Line:
         return _Line(
             bounds, content[start:end].replace("\n", ""), direction,
@@ -110,10 +118,7 @@ def _read_lines(
     previous = None
     end = 0
     emitted = False
-    for index, pos in positions:
-        box = text.get_charbox(index, loose=True)
-        if not all(map(math.isfinite, box)):
-            raise ValueError("Invalid PDF text position.")
+    for index, pos, box in positions:
         turn = round(pdfium.raw.FPDFText_GetCharAngle(text, index) / (math.pi / 2)) % 4
         gap = content[end:pos]
         if (previous is None or turn != direction
@@ -219,9 +224,11 @@ def page_text_hint(page: pdfium.PdfPage, bitmap: pdfium.PdfBitmap) -> TextHint:
     positioned = ""
     try:
         with closing(page.get_textpage()) as text:
-            content = text.get_text_bounded(errors="replace").replace("\r\n", "\n").replace("\x00", " ").strip()
+            page_box = page.get_bbox()
+            raw_text = text.get_text_bounded(*page_box, errors="replace")
+            content = raw_text.replace("\r\n", "\n").replace("\x00", " ").strip()
             if content:
-                content, positions = _align(text, content)
+                content, positions = _align(text, content, page_box)
                 if positions:
                     positioned = _positioned(_read_lines(text, content, positions), page, bitmap)
     except (pdfium.PdfiumError, ValueError, OverflowError):
