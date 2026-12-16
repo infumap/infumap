@@ -206,6 +206,9 @@ Each page gets at most two model calls within one deadline.
   The reviewer sees the image and draft together. It checks paths, groups,
   legends and assignments against the image. A local review can use a
   full-page overview and an enlarged detail.
+- The reader includes photographs that convey information. The worker
+  measures layout once per page, including all photographs, and uses the
+  same measurements for both readings.
 - Scans, suspected omissions, uncertain passages, table structure problems
   and conflicting values also trigger review.
   The model can confirm the draft, edit individual passages or supply the
@@ -278,10 +281,9 @@ available, a warning includes nearby text or an approximate position measured
 from the upper left of the page. An unchanged review keeps unresolved warnings.
 Resolving an inline `[unclear]` marker requires evidence for its replacement.
 
-The model can suggest areas for closer inspection in
-`metadata.verification.regions`. On a complete page, `review_area` counts
-these suggestions. On an incomplete page, each reported region identifies
-missing or disputed content that needs restoring. The inspection log still counts
+On an incomplete page, `metadata.verification.regions` identifies missing
+or disputed content that needs restoring. On a complete page, any suggested
+regions are diagnostic only (`review_area`). The inspection log still counts
 text-order differences when all words are present. The worker checks numbers
 separately. Review explanations are in the model replies in private debug
 reports when those reports are enabled and saved.
@@ -401,9 +403,8 @@ includes a short reason such as `malformed_json`, `missing_markdown`,
 `lost_text`, `short_reading`, `lost_value` or `unresolved_review`.
 
 The log also shows the inspection counts and the `action` chosen after each
-reading. When present, `photo_masks` counts decorative photo boxes excluded
-from the layout measurements. Check `action=accept` on the first call to
-identify pages that skipped review.
+reading. Check `action=accept` on the first call to identify pages that
+skipped review.
 The page log's `decision` distinguishes a confirmed draft from a correction
 or fallback. The `fallback` code explains why the worker kept all or part
 of the original reading.
@@ -443,7 +444,7 @@ PDF_RECONSTRUCT_DEBUG_DIR="$HOME/infumap-pdf-debug" ./tools/gpu/run.sh qwen35b
 With just this setting, **Retry missing pages** writes a report for each
 failed reading, fallback or page with warnings. Valid saved pages are
 reused. Check the startup log for `pdf_prompt=5 reviewer=whole_page`,
-`revision=visual_review_11 pdf_reasoning_effort=high` and the diagnostics warning.
+`revision=visual_review_12 pdf_reasoning_effort=high` and the diagnostics warning.
 
 To include **every new reading**, including clean and blank pages, use
 a fresh directory for each run and set both variables on the GPU host.

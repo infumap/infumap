@@ -117,12 +117,7 @@ class Layout:
     spans: tuple[Span, ...]
     truncated: bool
     conflicts: tuple[NativeConflict, ...]
-    # The full render is released before inference. Retain only its
-    # downsampled edge mask and the word rectangles in mask coordinates.
-    size: tuple[int, int]
-    edges: bytes = field(repr=False)
-    word_boxes: tuple[Box, ...] = field(repr=False)
-    small_words: tuple[Point, ...]
+    signals: VisualSignals
 
 
 @dataclass(frozen=True)
@@ -132,7 +127,6 @@ class VisualSignals:
     dense: tuple[Point, ...]
     unexplained: tuple[Point, ...]
     possible_print: bool
-    masked_photos: int
 
 
 def _height(word: Word) -> int:
@@ -258,7 +252,7 @@ def _spans(words: list[Word], image: Image.Image):
             yield Span(text, normalized, uncertain, index, all(w.agreed for w in group), relation)
 
 
-def _edge_mask(gray: Image.Image, size: tuple[int, int]) -> bytes:
+def _edge_mask(gray: Image.Image, size: tuple[int, int]) -> Image.Image:
     # Use projections of rendered edges so the same signals work on scans.
     with gray.resize(size, Image.Resampling.BOX) as reduced, reduced.filter(ImageFilter.FIND_EDGES) as edges:
         width, height = size
@@ -266,8 +260,7 @@ def _edge_mask(gray: Image.Image, size: tuple[int, int]) -> bytes:
         edges.paste(0, (0, height - 1, width, height))
         edges.paste(0, (0, 0, 1, height))
         edges.paste(0, (width - 1, 0, width, height))
-        with edges.point(lambda p: 255 if p >= 48 else 0) as mask:
-            return mask.tobytes()
+        return edges.point(lambda p: 255 if p >= 48 else 0)
 
 
 def _possible_print(image: Image.Image) -> bool:
@@ -294,27 +287,13 @@ def _possible_print(image: Image.Image) -> bool:
     return False
 
 
-def visual_signals(layout: Layout, photos: tuple[Box, ...]) -> VisualSignals:
-    width, height = layout.size
-    possible_print = False
-    with Image.frombytes("L", layout.size, layout.edges) as mask:
-        # A band can span a quarter of the page. Mask only the photo
-        # pixels before projection so neighbouring detail still counts
-        # even when the centre of its band or tile falls inside a photo.
-        exclusions = []
-        for left, top, right, bottom in photos:
-            box = (round(left * width / 1000), round(top * height / 1000),
-                   round(right * width / 1000), round(bottom * height / 1000))
-            if box[0] >= box[2] or box[1] >= box[3]:
-                continue
-            with mask.crop(box) as region:
-                if _possible_print(region):
-                    possible_print = True
-                    exclusions.clear()
-                    break
-            exclusions.append(box)
-        for box in exclusions:
-            mask.paste(0, box)
+def _visual_signals(gray: Image.Image, words: list[Word]) -> VisualSignals:
+    # Measure the same page once for both readings. A model's interpretation
+    # of a photograph should never hide pixels from the blank-page check.
+    scale = min(1.0, 1200 / max(gray.size))
+    size = round(gray.width * scale), round(gray.height * scale)
+    with _edge_mask(gray, size) as mask:
+        height = mask.height
         # Repeated short bands separated by whitespace suggest small type.
         small, columns = [], []
         with mask.resize((4, height), Image.Resampling.BOX) as bands:
@@ -333,15 +312,18 @@ def visual_signals(layout: Layout, photos: tuple[Box, ...]) -> VisualSignals:
                 if len(ys) >= 4:
                     columns.extend((round((x + 0.5) * 1000 / 32), 62 + y * 125) for y in ys)
         dense = _busy_tiles(mask)
-        for box in layout.word_boxes:
-            mask.paste(0, box)
+        # Look for raster captions after removing the native words.
+        for word in words:
+            left, top, right, bottom = word.box
+            mask.paste(0, (int(left * scale) - 1, int(top * scale) - 1,
+                           int(right * scale) + 2, int(bottom * scale) + 2))
+            if _height(word) < 17 and len(word.text) >= 2:
+                small.append((round(500 * (left + right) / gray.width), round(500 * (top + bottom) / gray.height)))
         residual = _busy_tiles(mask)
-        # Look for raster captions left after removing native words, even
-        # on pages where the reader did not identify a photograph.
-        possible_print = possible_print or _possible_print(mask)
+        possible_print = _possible_print(mask)
     # A busy patch in one corner does not imply a dense page.
-    return VisualSignals(tuple(small) + layout.small_words, tuple(columns),
-                         tuple(dense) if len(dense) >= 16 else (), tuple(residual), possible_print, len(exclusions))
+    return VisualSignals(tuple(small), tuple(columns), tuple(dense) if len(dense) >= 16 else (),
+                         tuple(residual), possible_print)
 
 
 def _busy_tiles(mask: Image.Image) -> list[Point]:
@@ -353,16 +335,6 @@ def _busy_tiles(mask: Image.Image) -> list[Point]:
 def page_layout(
     image: Image.Image, words: list[Word], truncated: bool, conflicts: tuple[NativeConflict, ...] = (),
 ) -> Layout:
-    scale = min(1.0, 1200 / max(image.size))
-    size = tuple(round(d * scale) for d in image.size)
     with image.convert("L") as gray:
         spans = tuple(_spans(words, gray))
-        edges = _edge_mask(gray, size)
-    boxes, small = [], []
-    for word in words:
-        left, top, right, bottom = word.box
-        boxes.append((int(left * scale) - 1, int(top * scale) - 1,
-                      int(right * scale) + 2, int(bottom * scale) + 2))
-        if _height(word) < 17 and len(word.text) >= 2:
-            small.append((round(500 * (left + right) / image.width), round(500 * (top + bottom) / image.height)))
-    return Layout(spans, truncated, conflicts, size, edges, tuple(boxes), tuple(small))
+        return Layout(spans, truncated, conflicts, _visual_signals(gray, words))

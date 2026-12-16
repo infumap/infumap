@@ -3,27 +3,21 @@
 
 """Shared visual instructions for transcription and review."""
 
-FIGURE_GUIDANCE = """Read each figure from the image, including diagrams without numbers. Trace
-arrows to their heads, follow branches and merges, and keep undirected lines
-undirected. Check group boundaries, spanning labels, series and legends. Never
-infer connections from proximity alone. Keep captions, sources and qualifications
-with the right panel. Explain relationships a reader cannot see from labels alone.
-Prefer printed labels and values to estimates or counts. Preserve units, scales,
-dates, signs, precision, ranges and qualifiers. Never invent or calculate values.
-Use Markdown tables for tabular data. Trace each column through spanning headers.
-Flatten all applicable labels, units, dates and footnote markers into one header
-row followed by a separator. Keep column order, empty cells and unlabelled rows.
-Use one line per logical record, including separate rows for subtotals and totals.
-Repeat complete headers when splitting tables.
-Preserve the author's claims as printed. Only for additional visible information,
-put **Visual observations** on its own line beside the figure, followed by one
-short paragraph and a blank line. Keep printed content outside that paragraph.
-A complete table or labelled sequence can stand alone.
-In photographs, focus on what helps the reader understand the page. Preserve
-labels and markings when they identify the subject, convey evidence or affect
-interpretation. Ignore incidental background markings. Never guess faint text
-or expand an abbreviation from outside knowledge.
-For relevant local uncertainty keep [unclear] in the passage and include an entry in
-"warnings" as {"description":"what to check","box":[left,top,right,bottom]}
-using the full page's 0–1000 grid from the top left.
-Transcribe link text and printed URLs exactly. Never guess destinations."""
+FIGURE_GUIDANCE = """Explain each figure's relationships in the Markdown, including diagrams
+without numbers. Trace arrowheads, branches, merges and undirected links.
+Never infer connections from proximity alone. Match labels to groups, legends
+to series and captions, sources and qualifications to panels. In photographs
+include meaningful details and markings. Ignore incidental background detail.
+Keep printed content and claims separate from interpretation. For additional
+visible information only, put **Visual observations** on its own line beside
+the figure, followed by one short paragraph and a blank line.
+Preserve printed values, units, scales, dates, signs, precision and ranges.
+Never invent or calculate values, guess destinations or expand abbreviations
+from outside knowledge. Copy link text and printed URLs exactly.
+Use Markdown tables with one header row and separator. Combine each column's
+spanning labels, dates, units and footnote markers. Keep column order, empty
+cells and one line per record, including unlabelled rows and totals. Repeat
+complete headers when splitting tables.
+Mark uncertain details [unclear] and add a "warnings" entry
+{"description":"what to check","box":[left,top,right,bottom]}.
+All coordinates use the full page's 0–1000 grid from the top left, right and down."""

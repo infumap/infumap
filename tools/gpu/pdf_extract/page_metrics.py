@@ -17,7 +17,7 @@ from page_review import Concern, Inspection, Review
 LOGGER = logging.getLogger("uvicorn.error")
 # The prompt and checkpoint identity are shared with the dual-parser baseline.
 # Identify this reading policy separately for offline comparisons.
-REVIEW_REVISION = "visual_review_11"
+REVIEW_REVISION = "visual_review_12"
 
 
 def markdown_change(draft: str | None, candidate: str | None) -> str:
@@ -50,8 +50,6 @@ def review_summary(
     elif original is not None:
         action = "accept"
         reasons = ["no_actionable_concerns" if original.concerns else "no_concerns"]
-        if original.masked_photos:
-            reasons.append("decorative_photo_masked")
 
     if not metadata.get("complete"):
         outcome = "failed"
@@ -77,7 +75,6 @@ def review_summary(
     if original is not None:
         before = Counter(original.concerns)
         summary["draft_concerns"] = concern_counts(before)
-        summary["masked_photos"] = original.masked_photos
         if final is not None:
             after = Counter(final.concerns)
             # A reviewer can confirm a printed value even when the parser
@@ -112,8 +109,6 @@ def record_inspection(
     # text, draft warnings and error messages.
     counts = Counter(c.kind for c in inspection.concerns)
     summary = f"risks={counts['risk']},discrepancies={counts['discrepancy']},failures={counts['failure']}"
-    if inspection.masked_photos:
-        summary += f",photo_masks={inspection.masked_photos}"
     if original is not None:
         remaining = len(inspection.remaining_from(original))
         summary += f",remaining={remaining},new={len(inspection.concerns) - remaining}"

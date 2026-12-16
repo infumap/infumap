@@ -202,7 +202,6 @@ class Reading:
     areas: tuple[Region, ...] = ()
     incomplete: bool = False
     figures: tuple[Region, ...] = ()
-    decorative_photos: tuple[Box, ...] = ()
     scan: bool = False
 
     @property
@@ -221,24 +220,11 @@ class Reading:
         warnings = warning_regions(data.get("warnings"))
         areas = Region.parse_many(data.get("regions"))
         figures = Region.parse_many(data.get("figures"))
-        # A photo can explain texture only within an explicitly located
-        # rectangle. A page-level decorative decision still has to survive
-        # the full false-blank checks.
-        photos = data.get("decorative_photos")
-        boxes = ()
-        scan = data.get("scan") is True
-        if not (decorative or partial) and data.get("scan") is False and isinstance(photos, list):
-            boxes = tuple(dict.fromkeys(box for entry in photos if (box := region_box(entry))))
-            # Do at most one page's worth of extra pixel inspection.
-            # Overlapping proposals can otherwise rescan the same image
-            # arbitrarily many times.
-            if sum((r - x) * (b - y) for x, y, r, b in boxes) > 1000 * 1000:
-                boxes = ()
         if decorative and (warnings or areas or figures):
             raise IncompletePage("Unresolved content on a page marked decorative.")
         if partial and not (areas or warnings):
             raise IncompletePage("Incomplete reading without a repair location.")
-        return cls(body.strip(), decorative, warnings, areas, partial, figures, boxes, scan)
+        return cls(body.strip(), decorative, warnings, areas, partial, figures, scan=data.get("scan") is True)
 
 
 def parse_reply(content: str) -> dict:
