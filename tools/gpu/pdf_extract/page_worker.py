@@ -84,7 +84,6 @@ def reconstruct(
         raise
     finally:
         if number > 0:  # A count-only request has no page to evaluate.
-            metadata["attempts"] = len(metadata["calls"])
             debug.finish(data, metadata, failure, round((time.monotonic() - started) * 1000))
 
 
@@ -142,7 +141,7 @@ if __name__ == "__main__":
     # without retaining any partial Markdown or model replies.
     metadata = {
         "page_number": number, "backend": "pdfium_vlm", "prompt_version": PROMPT_VERSION,
-        "warnings": [], "attempts": 0, "decorative": False, "calls": [],
+        "warnings": [], "decorative": False, "calls": [],
     }
     try:
         result = reconstruct(

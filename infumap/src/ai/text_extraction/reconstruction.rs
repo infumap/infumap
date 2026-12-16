@@ -637,7 +637,6 @@ fn validate_page(bytes: &[u8], job: &Job, number: usize) -> InfuResult<Validated
     || meta["prompt_version"] != PDF_RECONSTRUCTION_PROMPT_VERSION
     || (blank && decorative)
     || !valid_calls
-    || meta["attempts"] != calls.len()
     || body.trim().is_empty() != (blank || decorative)
     || ["[UNREADABLE]", "[DECORATIVE]", "[BLANK]", "[UNCLEAR]"].iter().any(|s| body.trim().eq_ignore_ascii_case(s))
   {

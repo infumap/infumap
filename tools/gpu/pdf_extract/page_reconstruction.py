@@ -79,16 +79,15 @@ def reconstruct_page(
 
 def valid_calls(metadata: dict[str, Any]) -> bool:
     calls = metadata.get("calls")
-    attempts = metadata.get("attempts")
-    if not isinstance(calls, list) or type(attempts) is not int or attempts != len(calls):
+    if not isinstance(calls, list):
         return False
     if metadata.get("blank") is True:
         return not calls
-    if attempts not in (1, 2) or not all(isinstance(call, dict) for call in calls):
+    if len(calls) not in (1, 2) or not all(isinstance(call, dict) for call in calls):
         return False
     if calls[0].get("reason") != "transcription" or calls[-1].get("outcome") != "ok":
         return False
-    if attempts == 1:
+    if len(calls) == 1:
         return True
 
     # Only a failed transcription with a recorded reason can trigger a reread.
