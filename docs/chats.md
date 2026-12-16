@@ -316,9 +316,10 @@ with the chat, including when you keep it as a `.chat` item, and copied when you
 ### High-quality PDF extraction
 
 Check **Standard text** first. If it loses table headers, diagram connections or small footnotes,
-high-quality extraction can help. A vision model reads each page as an image alongside any embedded
-text and reconstructs it in Markdown. A table or labelled sequence can capture the whole figure.
+high-quality extraction can help. A vision model reconstructs each page in Markdown from its
+image alone. A table or labelled sequence can capture the whole figure.
 The model describes additional visual details under **Visual observations** beside the figure.
+Web addresses stored in PDF annotations appear under **PDF links** at the end of the page.
 The model reads each nonblank page once. If the response is unusable or the request fails
 temporarily, the worker can try once more. The original PDF stays intact.
 

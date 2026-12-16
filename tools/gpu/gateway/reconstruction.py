@@ -20,7 +20,7 @@ from fastapi.responses import JSONResponse, Response
 LOGGER = logging.getLogger("uvicorn.error")
 PATH = "/pdf-reconstruct/jobs"
 SOURCES = "/pdf-reconstruct/sources"
-PROMPT_VERSION = 6
+PROMPT_VERSION = 7
 JOB_PROTOCOL = 2
 MAX_PAGES = 2000
 router = APIRouter(prefix=PATH)

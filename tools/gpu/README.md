@@ -79,15 +79,15 @@ service can confirm a healthy vision model through the shared server's
 discovery for a minute.
 
 Update the Infumap server, gateway and PDF service together. All three
-must support prompt version 6 and job protocol 2. Restart both Infumap and
+must support prompt version 7 and job protocol 2. Restart both Infumap and
 GPU tools after updating. Existing published PDFs stay in use. Infumap
-rechecks saved prompt v6 pages for reuse. For unfinished requests from an
+rechecks saved prompt v7 pages for reuse. For unfinished requests from an
 earlier prompt version, including staged results, choose **Retry** in **ⓘ** to start
 from page 1. Infumap waits for the owner to do this.
 
 | Gateway request | Result |
 | --- | --- |
-| `POST /pdf-reconstruct/jobs?prompt_version=6&job_protocol=2` | Upload one multipart `file`. Use a unique `Idempotency-Key` per submission. Returns the job ID and initial status. |
+| `POST /pdf-reconstruct/jobs?prompt_version=7&job_protocol=2` | Upload one multipart `file`. Use a unique `Idempotency-Key` per submission. Returns the job ID and initial status. |
 | `GET /pdf-reconstruct/jobs/{id}` | Read status, page count, completed pages, model, prompt version, resume token and any error. |
 | `GET /pdf-reconstruct/jobs/{id}/pages/{n}` | Fetch a completed physical page, counting from 1, including its Markdown and warnings. |
 | `GET /pdf-reconstruct/jobs/{id}/result` | Fetch this job's newly produced pages in physical order after success. Previously saved pages stay on the caller. |
@@ -242,12 +242,11 @@ IMAGE_TAGGING_LLAMA_SERVER_URL=http://127.0.0.1:18080 \
 The managed server defaults to one slot and a 65,536-token context
 (`IMAGE_TAGGING_LLAMA_CTX`). Allow memory for weights, projector, context
 cache and image processing. A smaller context saves memory but can cut off
-a transcription. Each call needs space for the image, instructions, page
-text and up to 12,288 output tokens (16,384 on follow-up calls).
+a transcription. Each call needs space for the image, instructions and
+up to 12,288 output tokens (16,384 on a retry).
 
-The PDF worker normally reads each nonblank page in one call with one
-full-page image. Simple layouts can use a 1,600-pixel overview. Detailed
-pages get up to 2,880 pixels on the long edge and 5.4 megapixels.
+The PDF worker normally reads each nonblank page in one call. It sends
+one full-page image at up to 2,880 pixels on the long edge and 5.4 megapixels.
 An unusable response or transient request failure can trigger one fresh
 reading of the same image under the same deadline.
 High-quality PDF requests enable thinking and request high reasoning effort
@@ -258,7 +257,7 @@ The managed launcher sets a minimum of 1,024 tokens per image to help Qwen
 locate labels and values. Override it with `IMAGE_TAGGING_LLAMA_IMAGE_MIN_TOKENS`
 or set it to an empty string to use the server's own minimum. The launcher
 leaves `IMAGE_TAGGING_LLAMA_IMAGE_MAX_TOKENS` unset. If small labels are lost, check the
-[page resolution diagnostics](pdf_extract/README.md#reconstruct-one-page)
+[image dimensions sent by the worker](pdf_extract/README.md#reconstruct-one-page)
 before adjusting those limits. External servers manage their own settings.
 
 ### Check the active model

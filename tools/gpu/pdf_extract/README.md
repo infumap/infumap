@@ -162,13 +162,15 @@ curl -sS --fail-with-body -F 'file=@/path/to/slides.pdf' \
 
 The response contains one Markdown section. Page 15 starts with
 `{14}--------`. A uniform blank page gets only its marker and skips inference.
-Prompt version 6 starts with one model call per nonblank page. The model
-sees the full page and any positioned native text. The first reading asks
-the model to show which items share a label, where paths split or merge
-and which series each value belongs to. A table or labelled sequence can
-stand alone. Extra visual detail goes under **Visual observations** beside
-the figure. The model is asked to preserve the author's calculations and
-forecasts and leave further analysis to the chat. Only a confirmed blank
+For each nonblank page, PDFium renders a single image at up to 2,880 pixels
+on the long edge and 5.4 megapixels. The model receives the image and
+physical page number. The worker skips the embedded text layer and Docling.
+
+The prompt asks the model to show which items share a label, where paths
+split or merge and which series each value belongs to. A table or labelled
+sequence can stand alone. Extra visual detail goes under **Visual observations**
+beside the figure. The model is asked to preserve the author's calculations
+and forecasts and leave further analysis to the chat. Only a confirmed blank
 or purely decorative page can have an empty body.
 
 High-quality extraction requests high reasoning effort for every reading.
@@ -181,17 +183,6 @@ and `min_p=0.0`. Readings can vary between runs. Thinking shares the output
 budget with the final answer (12,288 tokens on the first call and 16,384
 on the second).
 
-PDFium renders the page. For each nonblank page the worker compares its
-positioned text with word cells from `docling-parse` in the existing Docling
-environment. This runs automatically. It uses the original PDF, skips
-Docling's model pipeline and does not read the standard Markdown. Both
-parsers read the same embedded text, so both can be wrong. Pages with no
-embedded text rely on the vision model alone.
-
-The worker matches words by position and sends one set of hints. It can
-recover missing words over areas with visible detail. When the parsers
-disagree on a number, the worker withholds both candidates at that location.
-
 The model returns a page status, Markdown and a list of warnings. A complete
 reading finishes in one call, including on scans, tables and complex figures.
 The worker checks the response format and page boundaries. It accepts empty
@@ -203,31 +194,20 @@ a missing label or a value in the wrong column.
 An unusable response, including a truncated answer or an explicit
 `incomplete` status, gets one fresh reading under the same deadline. A
 transient inference request failure can also trigger this retry. The model
-sees the same page and hints again without the first answer. If both attempts
+sees the same image again without the first answer. If both attempts
 fail, the page remains unresolved.
 
-After a successful reading the worker restores HTTP and HTTPS links from PDF
-annotations where possible. It lists remaining destinations under **PDF links**.
-It examines up to 1,024 annotations and keeps up to 64 destinations per page.
-The worker never visits those addresses.
+On pages with substantive content the worker appends distinct HTTP and
+HTTPS destinations from PDF annotations under **PDF links**. It leaves
+the transcribed text intact, so a printed URL can also appear in this list.
+The worker examines up to 1,024 annotations and keeps up to 64 destinations
+per page. It never visits those addresses.
 
-The worker sends the rendered page and any positioned native text to the
-same `llama-server` used for chat. If you run the PDF service by itself,
-`IMAGE_TAGGING_LLAMA_SERVER_URL` selects that server (default
-`http://127.0.0.1:18080`). With an external server, the selected page's
-images and text leave the PDF host.
-
-For nonblank pages, inspect `metadata.model`, `metadata.views` and
-`metadata.resolution_check`. The worker renders up to 2,880 pixels on
-the long edge and 5.4 megapixels. It reduces the view to 1,600 pixels
-only for sparse, large text with little detail outside the word boxes.
-Scans without native text keep the full rendering budget.
-The resolution check compares reported or estimated image tokens with
-an approximate budget for the bundled Qwen models. `possible_downsampling`
-means the model may have reduced the detail. Check the server's image
-token limit. `unavailable` means the server supplied too little information
-to check. Token counts cannot establish whether the model read a label
-correctly.
+The worker uses the same `llama-server` as chat. If you run the PDF service
+by itself, `IMAGE_TAGGING_LLAMA_SERVER_URL` selects that server (default
+`http://127.0.0.1:18080`). With an external server, page images leave the PDF
+host. Check `metadata.model` and `metadata.views` for the model and image
+dimensions sent. The server may reduce the image further.
 
 ## Background jobs in Infumap
 
@@ -264,50 +244,29 @@ while the gateway is accepting chat requests.
   and requests only missing or invalid ones when the token still matches.
   Publication waits until every page validates. Infumap retains failed checkpoints
   for seven days. A completed publication survives service restarts and
-  model changes. After upgrading to prompt version 6, choose **Retry** to restart
-  an unfinished request from an earlier prompt version from page 1. This also applies to complete
-  results that had yet to be published.
+  model changes. After upgrading to prompt version 7, choose **Retry** to
+  restart an unfinished request from an earlier prompt version at page 1.
+  This also applies to complete results that had yet to be published.
 
 ### Reading reconstruction timings
 
 Look for one `PDF page` line per processed page in the GPU tools log.
 `elapsed_ms` includes the waits for the gateway GPU lock and the PDF worker
 slot. `processing_ms` excludes both waits. `render_ms` covers opening the
-PDF, preparing native text and encoding the views. View sizes are in pixels.
-`numeric_joins` counts boundaries removed between numeric parts close
-together on the page, such as a decimal point separated from its digits.
-
-Look for `docling_parse=ok` to confirm the second parser contributed.
-The bracketed counts are also in `metadata.native_comparison`. Its
-`elapsed_ms` includes helper startup and matching, within `render_ms`.
-`agreed` counts matching groups, `different` records differences in wording,
-`added` counts extra words, `replaced` counts repaired groups and
-`conflicts` counts regions with competing numeric readings. `invisible`
-counts matched groups with invisible text such as an existing OCR layer.
-
-`empty` means the parser returned no usable words. On `geometry`,
-`misaligned` or `comparison_limit`, the worker could not safely compare
-the word boxes. In these cases and on parser failures it keeps PDFium's
-evidence. The helper gets up to ten seconds or a tenth of the remaining
-page time, whichever is shorter. If `unavailable` or `failed` repeats,
-check the Docling Python path printed at startup and the installation in
-`TEXT_EXTRACTION_DOCLING_VENV_DIR`.
+PDF, rendering and encoding the page, and reading annotation destinations.
+View sizes are in pixels. `web_links` counts the destinations appended.
 
 Each entry in `calls` gives the attempt number, purpose, outcome, wall time,
 input/output tokens and server prompt/generation milliseconds, in that order.
-A second call is labelled `reread`. An optional `probe` measures
-the separate request to estimate image tokens. A question mark means the
-server did not report a value. Successful page responses include these
-timings in `metadata.calls`, including earlier failed attempts. If the worker
-is killed before it can reply, only the parent process timings are available.
+A second call is labelled `reread`. A question mark means the server did
+not report a value. Successful page responses include these timings in
+`metadata.calls`, including earlier failed attempts. If the worker is killed
+before it can reply, only the parent process timings are available.
 
-`effort=high` records the request. Check `reasoning_tokens` to see what
-the server returned. The worker prefers a reported count. When reasoning
-is visible but the server provides only total completion tokens, the worker
-can estimate the count by subtracting the tokenized final JSON from the
-total. This can include delimiters and stop tokens. The optional `/tokenize`
-request sends only the final answer to the same server and runs no inference.
-Its duration is recorded separately in `reasoning_probe_ms`.
+`reasoning_effort=high` records the request. The worker includes
+`image_tokens` and `reasoning_tokens` in the call details only when the
+server reports them. Missing counts give no information about the amount
+of reasoning or the image resolution the model used.
 
 For a response with Markdown, `markdown_chars` gives its length. If a page
 took two calls, check `validation` on the first call for the reason, such
@@ -333,7 +292,7 @@ PDF_RECONSTRUCT_DEBUG_DIR="$HOME/infumap-pdf-debug" ./tools/gpu/run.sh qwen35b
 
 With just this setting, the worker writes a report for each failure, page
 with warnings or page that took two calls. Check the startup log for
-`pdf_prompt=6 revision=single_pass_1 pdf_reasoning_effort=high` and the
+`pdf_prompt=7 revision=image_only_1 pdf_reasoning_effort=high` and the
 diagnostics warning.
 
 To include **every new reading**, including clean and blank pages, use
@@ -344,7 +303,7 @@ PDF_RECONSTRUCT_DEBUG_DIR="$HOME/infumap-pdf-debug/run-01" \
 PDF_RECONSTRUCT_DEBUG_ALL=1 ./tools/gpu/run.sh qwen35b
 ```
 
-Check for `replay=2` and “All PDF readings, including clean successes” at startup.
+Check for “All PDF readings, including clean successes” at startup.
 Choose **ⓘ → Run high-quality extraction** or **Run again** on a completed
 PDF to capture the whole document. A retry only captures pages read again.
 `PDF_RECONSTRUCT_DEBUG_ALL=1` alone saves nothing.
@@ -365,9 +324,8 @@ python3 tools/gpu/pdf_extract/summarize_reviews.py "$dir"
 ```
 
 The summary omits document text. Each row shows the page result, warning
-count, native parser status, call count, reasoning tokens per call, worker
-time in milliseconds and any retry reason. A `~` marks an estimate, `seen`
-means reasoning was present without a count and `?` means unavailable.
+count, call count, reasoning tokens per call, worker time in milliseconds
+and any retry reason. A `?` means the count was unavailable.
 Total worker time includes failed attempts. Each usable page counts once.
 Check the page count before comparing runs. Partial captures only describe
 the pages with reports.
@@ -388,24 +346,6 @@ Each reading gets a unique owner-only JSON file, including on retries.
 interrupted worker may leave no report. Reports are capped at 4 MiB each.
 Each reply and Markdown version is capped at 128,000 characters. Check
 `truncated` for clipped or omitted fields.
-
-#### Replay validation offline
-
-Run the structural checks on saved responses without the PDF, a model or
-network access. Use a report file or a directory. For a directory you can
-optionally specify the PDF hash prefix.
-
-```bash
-python3 tools/gpu/pdf_extract/replay_reviews.py "$dir"
-```
-
-Replay requires version 2 reports. It compares the number of attempts,
-outcome, Markdown and warnings before link restoration. It uses recorded
-failure codes for malformed or truncated answers. `needs_model` means a
-required second reading was never captured. Clipped reports and unsupported
-formats are unavailable. Replay cannot assess accuracy or predict the result
-of a prompt change. For that, run extraction again and compare the saved
-Markdown against the original pages.
 
 ### Memory and time limits
 

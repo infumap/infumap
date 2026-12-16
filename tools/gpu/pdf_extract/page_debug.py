@@ -17,7 +17,6 @@ DEBUG_DIR = "PDF_RECONSTRUCT_DEBUG_DIR"
 DEBUG_ALL = "PDF_RECONSTRUCT_DEBUG_ALL"
 TEXT_LIMIT = 128_000
 REPORT_LIMIT = 4 * 1024 * 1024
-REPLAY_VERSION = 2
 
 
 def capture_all() -> bool:
@@ -30,8 +29,6 @@ class PageDebug:
         self.replies = {}
         self.truncated = []
         self.model = None
-        self.reading: str | None = None
-        self.warning_count = 0
         self.accepted: str | None = None
         self.failure_code: str | None = None
 
@@ -67,15 +64,12 @@ class PageDebug:
         calls = metadata["calls"]
         last = calls[-1] if calls else {}
         report = {
-            "replay_version": REPLAY_VERSION, "revision": READER_REVISION, "worker_ms": worker_ms,
+            "revision": READER_REVISION, "worker_ms": worker_ms,
             "failure": self.clip("failure", failure), "model": self.model,
             "failure_code": last.get("validation") or self.failure_code if failure else None,
             "metadata": metadata, "replies": self.replies, "truncated": self.truncated,
-            "warning_count": self.warning_count, "accepted": self.clip("accepted", self.accepted),
+            "accepted": self.clip("accepted", self.accepted),
         }
-        # Replay checks the model response before PDF annotation links are restored.
-        if self.reading != self.accepted:
-            report["reading"] = self.clip("reading", self.reading)
         encoded = json.dumps(report, indent=2, ensure_ascii=False).encode("utf-8", "backslashreplace")
         if len(encoded) > REPORT_LIMIT:
             report.pop("replies")

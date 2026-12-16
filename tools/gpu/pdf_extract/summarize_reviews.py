@@ -14,10 +14,10 @@ from pathlib import Path
 
 def reasoning_count(call: dict) -> str:
     count = call.get("reasoning_tokens")
-    source = call.get("reasoning_token_source")
-    if type(count) is int and count >= 0:
-        return f"~{count}" if source == "estimated" else str(count)
-    return "seen" if source == "observed" else "?"
+    # Earlier reports can include estimates from a separate tokenizer request.
+    if type(count) is int and count >= 0 and call.get("reasoning_token_source") != "estimated":
+        return str(count)
+    return "?"
 
 
 def main() -> None:
@@ -43,7 +43,7 @@ def main() -> None:
     failures = Counter()
     models, revisions, page_counts = set(), set(), set()
     calls = retries = worker_ms = clipped = 0
-    print("page result warnings parser calls reasoning_by_call worker_ms retry_reason")
+    print("page result warnings calls reasoning_by_call worker_ms retry_reason")
     for position, path in enumerate(files, 1):
         try:
             report = json.loads(path.read_bytes())
@@ -67,8 +67,7 @@ def main() -> None:
             worker_ms += report["worker_ms"]
             clipped += bool(report["truncated"])
             reasoning = "/".join(reasoning_count(call) for call in attempts) or "-"
-            print(number, result, len(meta["warnings"]), meta.get("native_comparison", {}).get("status", "-"),
-                  len(attempts), reasoning, report["worker_ms"],
+            print(number, result, len(meta["warnings"]), len(attempts), reasoning, report["worker_ms"],
                   attempts[0].get("validation", "-") if len(attempts) > 1 else "-")
         except (OSError, ValueError, KeyError, TypeError, AttributeError):
             parser.error(f"Unreadable or unsupported report at position {position}. Check the run directory.")

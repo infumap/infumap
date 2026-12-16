@@ -1,15 +1,13 @@
 # Copyright (C) The Infumap Authors
 # SPDX-License-Identifier: AGPL-3.0-or-later
 
-"""Structural checks shared by the PDF reader and offline replay."""
+"""Structural checks for the model's page reading."""
 
 from __future__ import annotations
 
 import json
 import re
-from collections.abc import Callable
 from dataclasses import dataclass
-from typing import TypeVar
 
 
 class IncompletePage(ValueError):
@@ -72,15 +70,3 @@ def parse_reply(content: str) -> dict:
     if not isinstance(data, dict):
         raise IncompletePage("Expected a JSON object in the page reading.")
     return data
-
-
-T = TypeVar("T")
-
-
-def read_with_recovery(read: Callable[[str], T]) -> T:
-    """Only an unusable answer warrants spending another generation."""
-    try:
-        return read("transcription")
-    except IncompletePage:
-        pass
-    return read("reread")
