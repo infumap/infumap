@@ -237,7 +237,7 @@ app = FastAPI(
 
 
 def max_upload_bytes() -> int:
-    return max(1, env_int("TEXT_EXTRACTION_MAX_UPLOAD_BYTES", DEFAULT_MAX_UPLOAD_BYTES))
+    return env_int("TEXT_EXTRACTION_MAX_UPLOAD_BYTES", DEFAULT_MAX_UPLOAD_BYTES)
 
 
 def rooted_path(request: Request, suffix: str) -> str:
@@ -258,30 +258,15 @@ def decode_header_value(value: bytes | str | None) -> str | None:
     return normalized or None
 
 
-def close_pdfium_object(value: Any) -> None:
-    if value is None:
-        return
-    close = getattr(value, "close", None) or getattr(value, "__exit__", None)
-    if not callable(close):
-        return
-    try:
-        if getattr(close, "__name__", "") == "__exit__":
-            close(None, None, None)
-        else:
-            close()
-    except Exception:
-        pass
-
-
 def reject_unprocessable_pdf(file_bytes: bytes) -> None:
     try:
         import pypdfium2 as pdfium
     except (ImportError, OSError) as exc:
         raise BackendUnavailableError(f"PDFium is unavailable: {exc}") from exc
 
-    pdf = None
     try:
-        pdf = pdfium.PdfDocument(file_bytes)
+        with pdfium.PdfDocument(file_bytes):
+            pass
     except Exception as exc:
         if is_resource_failure(str(exc)):
             raise BackendUnavailableError(f"PDFium failed: {exc}") from exc
@@ -290,8 +275,6 @@ def reject_unprocessable_pdf(file_bytes: bytes) -> None:
             return
         error_code, message = rejection
         raise DocumentRejectedError(error_code, message) from exc
-    finally:
-        close_pdfium_object(pdf)
 
 
 def convert_file_bytes(
