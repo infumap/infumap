@@ -36,6 +36,7 @@ from python_multipart.multipart import parse_options_header
 from extractor import NATIVE_ONLY_POLICY_VERSION, SERVICE_VERSION, PdfExtractor
 from page_debug import DEBUG_ALL, DEBUG_DIR, capture_all
 from page_metrics import READER_REVISION
+from page_reconstruction import reconstruct_document, reconstruct_page
 from page_sources import JOB_PROTOCOL, PAGE_SECONDS, PROMPT_VERSION, PageFailure, PageSources, available_model
 from page_vision import REASONING_EFFORT
 from extraction_errors import (
@@ -305,16 +306,16 @@ def convert_file_bytes(
     if reconstruction is None:
         reject_unprocessable_pdf(file_bytes)
     try:
-        extractor: PdfExtractor = APP_STATE["extractor"]
         if reconstruction == "all":
-            markdown, metadata = extractor.reconstruct_document(file_bytes, deadline=deadline)
+            markdown, metadata = reconstruct_document(file_bytes, deadline=deadline)
             # One slot covers the whole direct request, regardless of page count.
             metadata["worker_wait_ms"] = worker_wait_ms
         elif reconstruction is not None:
-            markdown, metadata = extractor.reconstruct_page(
+            markdown, metadata = reconstruct_page(
                 file_bytes, reconstruction, deadline=deadline, worker_wait_ms=worker_wait_ms,
             )
         else:
+            extractor: PdfExtractor = APP_STATE["extractor"]
             convert = extractor.convert_native if native_only else extractor.convert
             markdown, metadata = convert(file_bytes, file_name, deadline=deadline)
         duration_ms = int((time.perf_counter() - started_at) * 1000)

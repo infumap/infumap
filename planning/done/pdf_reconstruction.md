@@ -70,7 +70,7 @@ Never fill a gap with standard text, a guessed value or an empty page marker.
 - Preserve headings, units, signs, periods, table relationships, footnotes and
   reporting basis. Label qualitative **Visual observations** separately. Keep
   unknown values explicit.
-- Change [the Python validator](../../tools/gpu/pdf_extract/extractor.py) and
+- Change [the Python validator](../../tools/gpu/pdf_extract/page_reconstruction.py) and
   [the Rust validator](../../infumap/src/ai/text_extraction/reconstruction.rs)
   together. Both currently require an independent reading for every nonblank page.
   Record which checks actually ran. Retain page identity, completeness, model,

@@ -132,7 +132,7 @@ unrelated passages. An empty edit list cannot resolve a known omission by itself
 | A localized uncertainty remains in otherwise usable content | Preserve the visible text, mark uncertainty inline where appropriate and show a specific page warning in ⓘ. |
 | Material is missing, a substantive assignment remains disputed, or the result is unusable | Return a page failure with a useful reason. Continue the background pass and withhold publication. |
 
-Keep [service validation](../../tools/gpu/pdf_extract/extractor.py) and
+Keep [service validation](../../tools/gpu/pdf_extract/page_reconstruction.py) and
 [Infumap checkpoint validation](../../infumap/src/ai/text_extraction/reconstruction.rs)
 consistent. Preserve source, model, physical page, completeness and separator
 checks. Keep semantic review in the worker. Never substitute standard text

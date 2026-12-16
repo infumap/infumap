@@ -174,7 +174,7 @@ reader gets, where it causes harm, and what the extra inference costs.
 
 ## Rollout
 
-The proposed actions already exist in the [GPU worker response checks](../../tools/gpu/pdf_extract/extractor.py)
+The proposed actions already exist in the [GPU worker response checks](../../tools/gpu/pdf_extract/page_reconstruction.py)
 and [Infumap validation](../../infumap/src/ai/text_extraction/reconstruction.rs).
 Changing which actions new requests take does not require deleting the
 validation paths used by saved pages. Confirm any compatibility decision

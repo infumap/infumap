@@ -9,7 +9,6 @@ import asyncio
 import hashlib
 import json
 import re
-import sys
 import time
 import uuid
 from dataclasses import dataclass
@@ -22,8 +21,8 @@ from extraction_errors import (
     BackendUnavailableError, DocumentRejectedError, PDF_CONVERSION_TIMEOUT_ERROR_CODE, PDF_TOO_LARGE_ERROR_CODE,
     PDF_EXTRACTION_FAILED_ERROR_CODE, PDF_UNREADABLE_ERROR_CODE,
 )
-from extractor import PdfExtractor
 from page_metrics import PageTimer
+from page_reconstruction import page_result, run_worker
 from page_vision import PROMPT_VERSION, server_url, shared_model
 
 MAX_PAGES = 2000
@@ -56,29 +55,6 @@ async def available_model() -> VisionBackend | None:
         return await asyncio.wait_for(asyncio.to_thread(vision_model), 3)
     except (BackendUnavailableError, asyncio.TimeoutError, httpx.HTTPError, ValueError, TypeError, KeyError, AttributeError):
         return None
-
-
-async def run_worker(data: bytes, page: int, seconds: float) -> dict:
-    deadline = time.monotonic() + seconds
-    process = await asyncio.create_subprocess_exec(
-        sys.executable, str(Path(__file__).with_name("page_worker.py")), str(page), str(deadline),
-        stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE,
-    )
-    try:
-        output, _ = await asyncio.wait_for(process.communicate(data), seconds)
-        if process.returncode:
-            raise BackendUnavailableError("PDF reconstruction worker failed.")
-        return json.loads(output)
-    except asyncio.TimeoutError as exc:
-        raise DocumentRejectedError(PDF_CONVERSION_TIMEOUT_ERROR_CODE, f"PDF page {page} timed out.") from exc
-    finally:
-        if process.returncode is None:
-            try:
-                process.kill()
-            except ProcessLookupError:
-                pass
-            # Drain any output already in the pipe after cancelling communicate().
-            await process.communicate()
 
 
 @dataclass
@@ -176,7 +152,7 @@ class PageSources:
                 result = await run_worker(source.data, number, budget)
                 reading = False
                 await source.check_backend()
-                markdown, metadata = PdfExtractor.page_result(result, number, timer)
+                markdown, metadata = page_result(result, number, timer)
                 if (metadata.get("model", source.backend.model) != source.backend.model
                         or metadata["prompt_version"] != PROMPT_VERSION or metadata["page_count"] != source.count):
                     raise HTTPException(409, "PDF reconstruction identity changed.")
