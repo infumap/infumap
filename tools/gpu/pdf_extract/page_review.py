@@ -17,7 +17,7 @@ from page_figures import FIGURE_GUIDANCE
 from page_layout import Box, Layout, Point, Span, visual_signals
 from page_markdown import incomplete_table_headers, source_text, table_rows, visual_observations
 from page_quality import (
-    IncompletePage, Reading, Region, number_key, number_shape, page_location,
+    IncompletePage, Reading, Region, comparison_text, number_key, number_shape, page_location,
     printed_numbers, span_key, valid_body, warning_regions,
 )
 
@@ -92,7 +92,7 @@ def _number_gaps(spans: list[Span], body: str) -> list[Concern]:
     return gaps
 
 
-def _span_gaps(spans: list[Span], body: str) -> list[Concern]:
+def _span_gaps(spans: list[Span], body: str, markdown: str) -> list[Concern]:
     # Short overlapping windows tolerate wrapping and work without word
     # boundaries. Count occurrences so repeated rows must each be represented.
     visible = span_key(body)
@@ -102,8 +102,9 @@ def _span_gaps(spans: list[Span], body: str) -> list[Concern]:
     missing_words = _words(" ".join(span.text for span in spans)) - _words(body)
     tables = defaultdict(set)
     pairs = Counter()
-    for table, row in table_rows(body):
-        keys = [span_key(cell) for cell in row]
+    # Identify rows before removing code fences or unescaping literal pipes.
+    for table, row in table_rows(markdown):
+        keys = [span_key(comparison_text(cell, inline=True)) for cell in row]
         for key in keys:
             tables[key].add(table)
         pairs.update(zip(keys, keys[1:]))
@@ -212,7 +213,8 @@ def _grossly_short(length: int, reference: int) -> bool:
 
 def inspect_page(reading: Reading, layout: Layout) -> Inspection:
     """Whole-page evidence only. Native text cannot establish a visible omission."""
-    body = source_text(reading.markdown)
+    markdown = source_text(reading.markdown)
+    body = comparison_text(markdown)
     concerns = []
     for conflict in layout.conflicts:
         x, y, r, b = conflict.box
@@ -234,7 +236,7 @@ def inspect_page(reading: Reading, layout: Layout) -> Inspection:
     # passage from the same row. The two parsers can still share an error.
     numbers = _number_gaps(spans, body)
     concerns.extend(c for c in numbers if c.evidence == "both_parsers")
-    concerns.extend(_span_gaps(spans, body))
+    concerns.extend(_span_gaps(spans, body, markdown))
     concerns.extend(c for c in numbers if c.evidence != "both_parsers")
     native = sum(c.isalnum() for span in spans for c in span.text)
     visible = sum(c.isalnum() for c in body)
@@ -582,8 +584,8 @@ def _check_losses(
     """Reject newly lost source content. Return gaps explained by a quoted removal."""
     if correction.reading.markdown == draft.markdown:
         return set()
-    before = source_text(draft.markdown)
-    after = source_text(correction.reading.markdown)
+    before = comparison_text(source_text(draft.markdown))
+    after = comparison_text(source_text(correction.reading.markdown))
     if before == after:
         # An observation can be the only description of a diagram.
         if not any(visual_observations(correction.reading.markdown)):
@@ -603,7 +605,7 @@ def _check_losses(
     lost_numbers = Counter(map(number_key, printed_numbers(before))) - Counter(map(number_key, printed_numbers(after)))
     missing = _words(before) - _words(after)
     draft_phrase = _phrase(before)
-    evidence = [_phrase(quote) for quote in correction.removal_evidence]
+    evidence = [_phrase(comparison_text(quote)) for quote in correction.removal_evidence]
     accounted = set()
     for gap in gaps:
         if gap.reason == "number_mismatch" and lost_numbers[number_key(gap.value)]:

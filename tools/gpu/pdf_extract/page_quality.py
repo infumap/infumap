@@ -11,6 +11,9 @@ import unicodedata
 from dataclasses import dataclass
 from typing import Any
 
+from markdown_it import MarkdownIt
+from markdown_it.token import Token
+
 from page_layout import Box
 
 
@@ -21,6 +24,37 @@ class IncompletePage(ValueError):
         super().__init__(message)
         # Only static identifiers go to the normal GPU tools log.
         self.code = code
+
+
+# Keep pipe tables as text. A table renderer can discard cells beyond the
+# header width, and we need every value and the boundaries between them.
+_MARKDOWN = MarkdownIt("commonmark", {"html": False})
+
+
+def _inline_text(tokens: list[Token]) -> str:
+    parts = []
+    for token in tokens:
+        if token.type in ("text", "text_special", "code_inline"):
+            parts.append(token.content)
+        elif token.type in ("softbreak", "hardbreak"):
+            parts.append("\n")
+        elif token.type == "image":
+            parts.append(_inline_text(token.children or []))
+    return "".join(parts)
+
+
+def comparison_text(markdown: str, *, inline: bool = False) -> str:
+    """Visible text for coverage checks. Keep exact Markdown for quotes and edits."""
+    # Block parsing distinguishes a list marker in "- 25" from a sign in
+    # "-25". A cell or edit fragment has no such block context.
+    tokens = _MARKDOWN.parseInline(markdown) if inline else _MARKDOWN.parse(markdown)
+    lines = []
+    for token in tokens:
+        if token.type == "inline":
+            lines.append(_inline_text(token.children or []))
+        elif token.type in ("fence", "code_block"):
+            lines.append(token.content.rstrip("\n"))
+    return "\n".join(lines)
 
 
 MARKER = re.compile(r"\{\+?[0-9]+\}\s*-{8,}")

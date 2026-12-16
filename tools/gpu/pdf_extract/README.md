@@ -42,7 +42,7 @@ and installs:
 - `uvicorn`
 - `python-multipart`
 - `pypdfium2`
-- `Pillow` and `httpx` for page reconstruction
+- `Pillow`, `httpx` and `markdown-it-py` for page reconstruction
 
 It also creates `tools/gpu/pdf_extract/.venv-docling` using
 `requirements-docling.txt`: Docling with PyTorch and RapidOCR. Ordinary extraction
@@ -240,6 +240,12 @@ and qualifiers against the image. The worker counts source occurrences
 separately from visual commentary. It cannot verify a model's interpretation
 of a chart from the wording of its description.
 
+For coverage and loss checks the worker reads the visible text of the
+Markdown. List markers, formatting and link destinations do not count as
+printed content. For example, `- 25 participants` contributes 25, while
+`-25` keeps its minus sign. Code stays literal and table cells stay
+separate. Exact quotes, edits and publication use the original Markdown.
+
 The worker matches local edits against the original draft. If an optional
 addition cannot be placed, independent corrections can survive. A failed
 required edit or unresolved substantive relationship blocks the page.
@@ -435,7 +441,7 @@ PDF_RECONSTRUCT_DEBUG_DIR="$HOME/infumap-pdf-debug" ./tools/gpu/run.sh qwen35b
 With just this setting, **Retry missing pages** writes a report for each
 failed reading, fallback or page with warnings. Valid saved pages are
 reused. Check the startup log for `pdf_prompt=5 reviewer=whole_page`,
-`revision=visual_review_9 pdf_reasoning_effort=high` and the diagnostics warning.
+`revision=visual_review_10 pdf_reasoning_effort=high` and the diagnostics warning.
 
 To include **every new reading**, including clean and blank pages, use
 a fresh directory for each run and set both variables on the GPU host.

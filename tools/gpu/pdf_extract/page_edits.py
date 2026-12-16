@@ -7,7 +7,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 
-from page_quality import IncompletePage, printed_numbers
+from page_quality import IncompletePage, comparison_text, printed_numbers
 
 
 @dataclass
@@ -62,7 +62,7 @@ class Recovery:
             # An optional addition must leave the original passage intact.
             # Keep replacements, dependencies and outstanding checks binding.
             elif (not edit.optional or not addition or edit.open_issues or edit.related
-                  or "[unclear]" in addition.casefold() or printed_numbers(addition)
+                  or "[unclear]" in addition.casefold() or printed_numbers(comparison_text(addition, inline=True))
                   or "|" in edit.before or "|" in addition):
                 self.blocked.append(edit.index)
 
