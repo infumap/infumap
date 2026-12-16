@@ -242,13 +242,15 @@ IMAGE_TAGGING_LLAMA_SERVER_URL=http://127.0.0.1:18080 \
 The managed server defaults to one slot and a 65,536-token context
 (`IMAGE_TAGGING_LLAMA_CTX`). Allow memory for weights, projector, context
 cache and image processing. A smaller context saves memory but can cut off
-a transcription. Each call needs space for the image, instructions and
-up to 12,288 output tokens (16,384 on a retry).
+a transcription. Each call needs space for the image, instructions, any
+PDF text hint and up to 12,288 output tokens (16,384 on a retry).
 
 The PDF worker normally reads each nonblank page in one call. It sends
 one full-page image at up to 2,880 pixels on the long edge and 5.4 megapixels.
+It also sends up to 16,000 bytes of embedded page text when available to help
+the model distinguish similar characters.
 An unusable response or transient request failure can trigger one fresh
-reading of the same image under the same deadline.
+reading of the same inputs under the same deadline.
 High-quality PDF requests enable thinking and request high reasoning effort
 on each call. See the [PDF timing guide](pdf_extract/README.md#reading-reconstruction-timings)
 to check reasoning usage. The image tagging service's 2,048-pixel resize

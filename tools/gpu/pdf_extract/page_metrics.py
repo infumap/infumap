@@ -11,7 +11,7 @@ import time
 from typing import Any
 
 LOGGER = logging.getLogger("uvicorn.error")
-READER_REVISION = "image_only_1"
+READER_REVISION = "text_hint_1"
 
 
 def call_summary(call: dict) -> str:
@@ -65,9 +65,9 @@ class PageTimer:
         report = meta.pop("_debug_report", None)
         LOGGER.info(
             "PDF page %d/%s outcome=%s warnings=%d elapsed_ms=%d gateway_wait_ms=%d worker_wait_ms=%d "
-            "processing_ms=%d render_ms=%s views=%s web_links=%d revision=%s calls=%s%s",
+            "processing_ms=%d render_ms=%s views=%s text_hint_chars=%d web_links=%d revision=%s calls=%s%s",
             self.number, meta.get("page_count", "?"), outcome, len(meta.get("warnings") or []),
             elapsed_ms, self.gateway_wait_ms, worker_wait_ms, processing_ms, meta.get("render_ms", "?"),
-            view_size, meta.get("web_links", 0), READER_REVISION, calls or "-",
+            view_size, meta.get("text_hint_chars", 0), meta.get("web_links", 0), READER_REVISION, calls or "-",
             f" debug={report}" if report else "",
         )

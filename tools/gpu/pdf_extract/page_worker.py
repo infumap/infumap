@@ -32,6 +32,7 @@ from page_vision import PROMPT_VERSION, transcribe
 
 MAX_EDGE = 2880
 MAX_PIXELS = 5_400_000
+MAX_TEXT_HINT_BYTES = 16_000
 
 
 def encode_image(image: Image.Image) -> str:
@@ -70,6 +71,27 @@ def render_page(page: pdfium.PdfPage, metadata: dict) -> str | None:
         return encode_image(image)
 
 
+def page_text_hint(page: pdfium.PdfPage) -> str:
+    try:
+        with closing(page.get_textpage()) as text:
+            content = text.get_text_bounded(errors="replace")
+    except (pdfium.PdfiumError, ValueError, OverflowError):
+        # A damaged text layer must not prevent a visual reading.
+        return ""
+
+    # A byte budget also bounds the cost of text with many multibyte characters.
+    content = content.replace("\r\n", "\n").replace("\x00", " ").strip()
+    encoded = content[:MAX_TEXT_HINT_BYTES + 1].encode("utf-8")
+    if len(encoded) <= MAX_TEXT_HINT_BYTES:
+        return content
+    # Don't offer a partial number or identifier as a spelling hint.
+    prefix = encoded[:MAX_TEXT_HINT_BYTES].decode("utf-8", errors="ignore")
+    end = len(prefix)
+    while end and not prefix[end - 1].isspace():
+        end -= 1
+    return prefix[:end].rstrip() if end else prefix
+
+
 def reconstruct(
     data: bytes, number: int, deadline: float, metadata: dict[str, Any], *, expected_model: str | None = None,
 ) -> dict[str, Any]:
@@ -101,6 +123,8 @@ def read_page(
                 raise DocumentRejectedError("pdf_page_out_of_range", f"Page {number} outside PDF of {len(pdf)} pages.")
             with closing(pdf[number - 1]) as page:
                 data_url = render_page(page, metadata)
+                text_hint = page_text_hint(page) if data_url else ""
+                metadata["text_hint_chars"] = len(text_hint)
                 link_read_failed = False
                 try:
                     links = page_links(page) if data_url else []
@@ -120,7 +144,7 @@ def read_page(
     markdown = ""
     if data_url:
         markdown, diagnostics = transcribe(
-            number, data_url, deadline, metadata["calls"], debug, expected_model=expected_model,
+            number, data_url, deadline, metadata["calls"], debug, text_hint=text_hint, expected_model=expected_model,
         )
         metadata.update(diagnostics)
         if not metadata["decorative"]:

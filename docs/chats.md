@@ -317,7 +317,8 @@ with the chat, including when you keep it as a `.chat` item, and copied when you
 
 Check **Standard text** first. If it loses table headers, diagram connections or small footnotes,
 high-quality extraction can help. A vision model reconstructs each page in Markdown from its
-image alone. A table or labelled sequence can capture the whole figure.
+image. When available, the PDF's text layer helps the model read exact wording, numbers
+and identifiers. A table or labelled sequence can capture the whole figure.
 The model describes additional visual details under **Visual observations** beside the figure.
 Web addresses stored in PDF annotations appear under **PDF links** at the end of the page.
 The model reads each nonblank page once. If the response is unusable or the request fails

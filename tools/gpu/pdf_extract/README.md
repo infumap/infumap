@@ -163,8 +163,15 @@ curl -sS --fail-with-body -F 'file=@/path/to/slides.pdf' \
 The response contains one Markdown section. Page 15 starts with
 `{14}--------`. A uniform blank page gets only its marker and skips inference.
 For each nonblank page, PDFium renders a single image at up to 2,880 pixels
-on the long edge and 5.4 megapixels. The model receives the image and
-physical page number. The worker skips the embedded text layer and Docling.
+on the long edge and 5.4 megapixels. The model receives the image, physical
+page number and up to 16,000 UTF-8 bytes of text from the page's embedded
+text layer. PDFium reads this text directly. If the text is absent or
+unreadable, reconstruction continues with the image alone.
+
+The model uses the image for visible content, layout and reading order.
+Extracted text can help resolve ambiguous characters in names, numbers and
+identifiers. It may also be hidden, garbled or out of order. The worker
+does not require a match or replace anything in the model's answer.
 
 The prompt asks the model to show which items share a label, where paths
 split or merge and which series each value belongs to. A table or labelled
@@ -194,8 +201,8 @@ a missing label or a value in the wrong column.
 An unusable response, including a truncated answer or an explicit
 `incomplete` status, gets one fresh reading under the same deadline. A
 transient inference request failure can also trigger this retry. The model
-sees the same image again without the first answer. If both attempts
-fail, the page remains unresolved.
+receives the same image and text hint without the first answer. If both
+attempts fail, the page remains unresolved.
 
 On pages with substantive content the worker appends distinct HTTP and
 HTTPS destinations from PDF annotations under **PDF links**. It leaves
@@ -205,11 +212,11 @@ per page. It never visits those addresses.
 
 The worker uses the same `llama-server` as chat. If you run the PDF service
 by itself, `IMAGE_TAGGING_LLAMA_SERVER_URL` selects that server (default
-`http://127.0.0.1:18080`). With an external server, page images leave the PDF
-host. Check `metadata.model` for the model used and `metadata.page_pixels`
+`http://127.0.0.1:18080`). With an external server, page images and text hints
+leave the PDF host. Hints may include text hidden from view in the PDF.
+Check `metadata.model` for the model used and `metadata.page_pixels`
 for the rendered image dimensions in pixels, ordered as `[width, height]`.
-Blank pages skip inference. For other pages, each attempt sends the same
-image. The server may reduce it further.
+Blank pages skip inference. The server may reduce the image further.
 
 ## Background jobs in Infumap
 
@@ -255,8 +262,9 @@ while the gateway is accepting chat requests.
 Look for one `PDF page` line per processed page in the GPU tools log.
 `elapsed_ms` includes the waits for the gateway GPU lock and the PDF worker
 slot. `processing_ms` excludes both waits. `render_ms` covers opening the
-PDF, rendering and encoding the page, and reading annotation destinations.
+PDF, rendering and encoding the page, and reading text and annotation destinations.
 `views` shows the image width and height in pixels, or `-` for a blank page.
+`text_hint_chars` counts the characters supplied as a hint, or zero for no hint.
 `web_links` counts the destinations appended.
 
 Each entry in `calls` gives the attempt number, purpose, outcome, wall time,
@@ -296,7 +304,7 @@ PDF_RECONSTRUCT_DEBUG_DIR="$HOME/infumap-pdf-debug" ./tools/gpu/run.sh qwen35b
 
 With just this setting, the worker writes a report for each failure, page
 with warnings or page that took two calls. Check the startup log for
-`pdf_prompt=7 revision=image_only_1 pdf_reasoning_effort=high` and the
+`pdf_prompt=7 revision=text_hint_1 pdf_reasoning_effort=high` and the
 diagnostics warning.
 
 To include **every new reading**, including clean and blank pages, use
