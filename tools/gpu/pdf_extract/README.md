@@ -199,13 +199,15 @@ Each page gets at most two model calls within one deadline.
 
 - A complete reading can finish in one call. Small print, dense layout,
   image texture, a straightforward figure, suggested inspection areas or
-  truncated hints alone do not require another reading.
+  truncated hints alone do not require another reading. Signs of embedded
+  print (`possible_print`) remain in the coverage log. They trigger a reread
+  only when the model marked the page decorative and returned no text.
 - Complex figures, including diagrams without numbers, get a second look.
   The reviewer sees the image and draft together. It checks paths, groups,
   legends and assignments against the image. A local review can use a
   full-page overview and an enlarged detail.
-- Scans, signs of embedded print, suspected omissions, uncertain passages,
-  table structure problems and conflicting values also trigger review.
+- Scans, suspected omissions, uncertain passages, table structure problems
+  and conflicting values also trigger review.
   The model can confirm the draft, edit individual passages or supply the
   entire corrected page.
 - An unusable or grossly short first response or a possible false blank can
@@ -441,7 +443,7 @@ PDF_RECONSTRUCT_DEBUG_DIR="$HOME/infumap-pdf-debug" ./tools/gpu/run.sh qwen35b
 With just this setting, **Retry missing pages** writes a report for each
 failed reading, fallback or page with warnings. Valid saved pages are
 reused. Check the startup log for `pdf_prompt=5 reviewer=whole_page`,
-`revision=visual_review_10 pdf_reasoning_effort=high` and the diagnostics warning.
+`revision=visual_review_11 pdf_reasoning_effort=high` and the diagnostics warning.
 
 To include **every new reading**, including clean and blank pages, use
 a fresh directory for each run and set both variables on the GPU host.

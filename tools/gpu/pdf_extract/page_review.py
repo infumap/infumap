@@ -185,8 +185,7 @@ def _reading_concerns(reading: Reading) -> list[Concern]:
 
 
 def _photo_exclusions(reading: Reading, layout: Layout, spans: list[Span], concerns: list[Concern]) -> tuple[Box, ...]:
-    # Only discount texture when it would be the sole reason to review.
-    # Preserve the original layout for any actual correction or figure check.
+    # Keep the original layout measurements for corrections and figure checks.
     if not reading.decorative_photos or any(
         c.reason not in ("possible_page_number", "uncertain_native", "review_area", "row_context", "short_output")
         for c in concerns
@@ -278,11 +277,11 @@ def actionable(c: Concern) -> bool:
         return "–" in c.value
     if c.reason == "short_output":
         return False
-    # A complete reading can suggest incidental details for inspection.
-    # Reported omissions, uncertainty and independent signs of embedded
-    # print have separate signals and still warrant another look.
+    # Marks that resemble print can be texture or text already transcribed.
+    # Keep possible_print in diagnostics without requesting a second call
+    # or widening the crop for an unrelated issue on a complete page.
     return c.kind != "risk" or c.reason in (
-        "complex_figure", "scan", "possible_print", "uncertain",
+        "complex_figure", "scan", "uncertain",
         "unclear_marker", "native_conflict", "table_row", "table_header",
     )
 
@@ -306,7 +305,7 @@ def choose_review(inspection: Inspection) -> Review | None:
     # without priming the reader with a claim that the page is empty.
     if inspection.decorative:
         issues.extend(c for c in inspection.concerns if c.reason in (
-            "dense_layout", "small_text", "columns", "unexplained_detail", "truncated_hints",
+            "dense_layout", "small_text", "columns", "unexplained_detail", "truncated_hints", "possible_print",
         ))
     if not issues:
         return None
