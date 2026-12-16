@@ -226,8 +226,12 @@ the count. The page log omits the addresses.
 
 The worker groups related hints before selecting up to 16 review issues.
 The draft inspection in an opt-in debug report shows the same issue IDs
-as the reviewer's `checked` answers. Each explicit omission needs a new
-quote from the corrected page. The model checks printed values, ranges
+as the reviewer's `checked` answers. A reviewer can confirm the draft by
+quoting it and describing the visible evidence for a numbered issue. If
+the reply says `complete` and supplies only checks, at least one check must
+validate before the worker treats it as `unchanged`. Other issues still
+undergo the usual checks. Each explicit omission needs a new quote from
+the corrected page. The model checks printed values, ranges
 and qualifiers against the image. The worker counts source occurrences
 separately from visual commentary. It cannot verify a model's interpretation
 of a chart from the wording of its description.
@@ -432,7 +436,7 @@ PDF_RECONSTRUCT_DEBUG_DIR="$HOME/infumap-pdf-debug" ./tools/gpu/run.sh qwen35b
 With just this setting, **Retry missing pages** writes a report for each
 failed reading, fallback or page with warnings. Valid saved pages are
 reused. Check the startup log for `pdf_prompt=5 reviewer=whole_page`,
-`revision=visual_review_7 pdf_reasoning_effort=high` and the diagnostics warning.
+`revision=visual_review_8 pdf_reasoning_effort=high` and the diagnostics warning.
 
 To include **every new reading**, including clean and blank pages, use
 a fresh directory for each run and set both variables on the GPU host.

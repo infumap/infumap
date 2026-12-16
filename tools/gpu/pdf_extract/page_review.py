@@ -319,6 +319,11 @@ hidden or misordered. For conflicting readings check the image directly.
 """ + FIGURE_GUIDANCE + """
 Return one compact JSON object. Correct only errors or omissions that affect
 meaning. If the draft is accurate and complete, return {"status":"unchanged"}.
+When confirming a numbered issue without changing the draft, keep "unchanged"
+and include the evidence in the same response, for example
+{"status":"unchanged","checked":{"1":{"quote":"exact draft excerpt","visual":"specific visible evidence"}}}
+Use only IDs supplied in the issues. Reserve "complete" for a correction
+with either "edits" or "markdown".
 Avoid purely stylistic edits and redundant commentary.
 For local corrections use up to 16 non-overlapping edits, each anchored once
 in the ORIGINAL draft. Include enough exact context to identify the passage.
@@ -466,9 +471,16 @@ class Correction:
 
 def repair(draft: Reading, original: Inspection, data: dict, recovery: Recovery) -> Correction:
     status = data.get("status")
+    # Some reviewers use "complete" to mean they finished checking the
+    # draft. Only interpret that as unchanged if a numbered check below
+    # actually validates. Never ignore a proposed change to do so.
+    verification_only = (
+        status == "complete" and "checked" in data
+        and data.keys() <= {"status", "checked", "warnings", "regions"}
+    )
     if isinstance(data.get("markdown"), str):
         recovery.proposed = data["markdown"]
-    if status == "unchanged":
+    if status == "unchanged" or verification_only:
         if data.get("markdown") not in (None, "", draft.markdown) or data.get("edits"):
             raise IncompletePage("Review returned conflicting instructions for an unchanged draft.", "conflicting_review")
         body = draft.markdown
@@ -521,6 +533,10 @@ def repair(draft: Reading, original: Inspection, data: dict, recovery: Recovery)
         if issue.primary.reason in ("uncertain", "unclear_marker", "incomplete"):
             replacements[quote] += 1
         checked.extend(issue.concerns)
+
+    if verification_only and not checked:
+        raise IncompletePage("Review supplied neither a correction nor valid evidence for a numbered issue.",
+                             "missing_markdown")
 
     recovery.classify_skipped()
     removals = data.get("removal", [])
