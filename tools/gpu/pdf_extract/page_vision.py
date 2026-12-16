@@ -44,20 +44,19 @@ Ignore incidental background text unless it helps explain the page.
 Preserve language, headings, columns, notation, footnotes, sources and code
 indentation. Keep list references, form values and selection states with their labels.
 
-Explain the relationships in diagrams, charts and meaningful photographs beside
-the relevant text. Trace arrowheads, branches, merges and undirected links.
+Preserve the relationships shown in diagrams, charts and meaningful
+photographs. Trace arrowheads, branches, merges and undirected links.
 Match labels to groups, legends to series and captions to panels. Never infer
-connections from proximity alone. Keep printed content and claims separate
-from interpretation.
+connections from proximity alone.
 
-Describe visual information only when it contributes to the meaning
-of the page. Omit decorative styling, typography, backgrounds, borders,
-logo appearance and layout details unless they convey meaning.
-Do not repeat information already captured in the Markdown.
+Describe meaningful visual information that is not already captured
+in the Markdown. Do not restate data, summarise trends or draw
+conclusions from transcribed values.
+Omit decorative styling, typography, backgrounds, borders, logo
+appearance and layout details unless they convey meaning.
 
-If meaningful visual information remains, put **Visual observations**
-on its own line followed by a concise paragraph and a blank line.
-Omit this section entirely when unnecessary.
+Put any remaining visual information under **Visual observations**
+in a concise paragraph. Omit this section when unnecessary.
 
 Preserve printed values, units, scales, dates, signs, precision and qualifiers.
 Never invent or calculate values. Copy link text and printed URLs exactly.
