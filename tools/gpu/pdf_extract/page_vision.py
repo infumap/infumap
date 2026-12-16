@@ -303,16 +303,49 @@ def read_visual_page(
     deadline: float, calls: list[dict], layout: Layout, render_detail: Callable[[Box], list[PageView]],
     debug: PageDebug,
 ) -> tuple[str, dict[str, Any]]:
+    debug.layout = layout
+
+    def read(reason: str, context: str, box: Box | None) -> tuple[dict, dict]:
+        images = views
+        if box:
+            try:
+                images = render_detail(box)
+            except DocumentRejectedError:
+                # Optional close-ups can exceed image or aspect limits
+                # even though the full page has already rendered.
+                debug.decision["crop"] = None
+        prompt = SYSTEM_PROMPT
+        if reason == "repair":
+            prompt = REPAIR_PROMPT
+        elif reason == "reread":
+            prompt += """
+Read the entire page again from the image. Check every panel for shared labels,
+connections and series assignments and include them in the page Markdown.
+If substantial native text is hidden or duplicated, briefly explain the visual
+evidence in "native_explanation". Keep JSON compact."""
+        return request_reading(
+            client, model, number, images, deadline, calls, debug=debug, reason=reason,
+            prompt=prompt, hints="" if reason == "repair" else hints, context=context,
+        )
+
+    markdown, diagnostics = evaluate_page(layout, calls, debug, read)
+    # Link restoration can append its own warning after validation.
+    debug.validation_warning_count = len(diagnostics["warnings"])
+    return markdown, {"model": model, **diagnostics}
+
+
+def evaluate_page(
+    layout: Layout, calls: list[dict], debug: PageDebug,
+    read: Callable[[str, str, Box | None], tuple[dict, dict]],
+) -> tuple[str, dict[str, Any]]:
+    """Run the same selection, correction and validation on live or recorded readings."""
     checks = {"uniform_blank": False, "action": "accept", "independent_reading": False,
               "reviewed": False, "regions": [], "reasons": []}
     draft = correction = None
-    review = review_views = None
+    review = None
     native_explanation = ""
     try:
-        data, resolution = request_reading(
-            client, model, number, views, deadline, calls, debug=debug, reason="transcription",
-            prompt=SYSTEM_PROMPT, hints=hints,
-        )
+        data, resolution = read("transcription", "", None)
         draft = reading = Reading.parse(data, allow_partial=True)
         checks["regions"] = reading.regions
         original = inspect_page(reading, layout)
@@ -338,14 +371,7 @@ def read_visual_page(
         record_inspection(calls[-1], original, action=plan.kind)
         checks.update(action=plan.kind, reasons=plan.reasons, crop=plan.box)
         if plan.kind == "reread":
-            data, resolution = request_reading(
-                client, model, number, views, deadline, calls, debug=debug, reason="reread", hints=hints,
-                prompt=SYSTEM_PROMPT + """
-Read the entire page again from the image. Check every panel for shared labels,
-connections and series assignments and include them in the page Markdown.
-If substantial native text is hidden or duplicated, briefly explain the visual
-evidence in "native_explanation". Keep JSON compact.""",
-            )
+            data, resolution = read("reread", "", None)
             reading = Reading.parse(data)
             # A fresh reading has no issue IDs with which to clear earlier
             # uncertainty. Warnings used as missing-part labels are separate.
@@ -355,15 +381,6 @@ evidence in "native_explanation". Keep JSON compact.""",
             if isinstance(explanation, str):
                 native_explanation = explanation.strip()
             checks["regions"] = reading.regions
-        else:
-            review_views = views
-            if plan.box:
-                try:
-                    review_views = render_detail(plan.box)
-                except DocumentRejectedError:
-                    # Optional close-ups can exceed image or aspect limits
-                    # even though the full page has already rendered.
-                    checks["crop"] = None
 
     # Keep the original intact until the complete proposal has passed the
     # same checks as a first reading. Service errors never reach recovery.
@@ -382,20 +399,18 @@ evidence in "native_explanation". Keep JSON compact.""",
         record_inspection(calls[-1], final, action=action, original=original if plan else None)
         return warnings
 
+    reviewing = plan is not None and plan.kind == "repair"
     try:
-        if review_views is not None:
+        if reviewing:
             # Record the attempt even when generation hits its limit.
             # Never parse a partial reply or apply a prefix of its edits.
             checks["reviewed"] = True
-            review, _ = request_reading(
-                client, model, number, review_views, deadline, calls, debug=debug, reason="repair",
-                prompt=REPAIR_PROMPT, context=review_context(draft, original),
-            )
+            review, _ = read("repair", review_context(draft, original), plan.box)
             correction = repair(draft, original, review, debug.recovery)
             reading = correction.reading
         warnings = validate(reading)
     except IncompletePage as exc:
-        if review_views is None or debug.recovery.blocked or not can_retain_draft(original, exc):
+        if not reviewing or debug.recovery.blocked or not can_retain_draft(original, exc):
             raise
         correction = None
         debug.recovery.fallback = exc.code
@@ -405,7 +420,7 @@ evidence in "native_explanation". Keep JSON compact.""",
         warnings = validate(reading)
         warnings.extend(debug.recovery.warnings)
 
-    if review_views is not None:
+    if reviewing:
         checks["changed"] = reading.markdown != draft.markdown
         if debug.recovery.skipped and not debug.recovery.fallback:
             debug.recovery.fallback = debug.recovery.skipped[0].skipped
@@ -427,7 +442,7 @@ evidence in "native_explanation". Keep JSON compact.""",
 
     source = calls[-1] if plan and plan.kind == "reread" else calls[0]
     return reading.markdown, {
-        "model": model, "prompt_tokens": source.get("prompt_tokens"),
+        "prompt_tokens": source.get("prompt_tokens"),
         "completion_tokens": source.get("completion_tokens"), **resolution,
         "decorative": reading.decorative, "warnings": warnings,
         "verification": checks,

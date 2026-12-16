@@ -10,9 +10,11 @@ import json
 import os
 import tempfile
 from collections import Counter
+from dataclasses import asdict
 from pathlib import Path
 
 from page_edits import Recovery
+from page_layout import Layout
 from page_metrics import review_log, review_summary
 from page_review import Concern, Inspection, Review
 
@@ -20,6 +22,7 @@ DEBUG_DIR = "PDF_RECONSTRUCT_DEBUG_DIR"
 DEBUG_ALL = "PDF_RECONSTRUCT_DEBUG_ALL"
 TEXT_LIMIT = 128_000
 REPORT_LIMIT = 4 * 1024 * 1024
+REPLAY_VERSION = 1
 
 
 def capture_all() -> bool:
@@ -32,6 +35,8 @@ class PageDebug:
         self.replies = {}
         self.truncated = []
         self.model = None
+        self.layout: Layout | None = None
+        self.validation_warning_count = 0
         self.plan: Review | None = None
         self.decision = {}
         self.original: Inspection | None = None
@@ -107,11 +112,21 @@ class PageDebug:
         }
         if self.recovery.edits or self.recovery.fallback or self.recovery.warnings:
             report["recovery"] = self.recovery.report()
+        if self.layout is not None:
+            # Only private reports may contain the embedded text. Inspection
+            # samples alone omit the spans that matched the original reading.
+            report["replay"] = {
+                "version": REPLAY_VERSION, "layout": asdict(self.layout),
+                "warning_count": self.validation_warning_count,
+            }
         # Bound encoded bytes too, including escaping and private metadata.
         encoded = json.dumps(report, indent=2, ensure_ascii=False).encode("utf-8", "backslashreplace")
-        if len(encoded) > REPORT_LIMIT:
-            report.pop("replies")
-            self.truncated.append("replies")
+        for key in (None, "replay", "replies"):
+            if len(encoded) <= REPORT_LIMIT:
+                break
+            if key and key in report:
+                report.pop(key)
+                self.truncated.append(key)
             encoded = json.dumps(report, ensure_ascii=False).encode("utf-8", "backslashreplace")
         if len(encoded) > REPORT_LIMIT:
             raise ValueError("Debug report exceeds size limit")

@@ -454,12 +454,13 @@ PDF_RECONSTRUCT_DEBUG_DIR="$HOME/infumap-pdf-debug/run-01" \
 PDF_RECONSTRUCT_DEBUG_ALL=1 ./tools/gpu/run.sh qwen35b
 ```
 
-Check for “All PDF readings, including clean successes” at startup.
+Check for `replay=1` and “All PDF readings, including clean successes” at startup.
 Choose **ⓘ → Run high-quality extraction** or **Run again** on a completed
 PDF to capture the whole document. A retry only captures pages read again.
 `PDF_RECONSTRUCT_DEBUG_ALL=1` alone saves nothing.
 
-**Treat reports as private document content.** Capture covers every PDF
+**Treat reports as private document content.** The replay evidence includes
+embedded text that may be hidden or obscured in the PDF. Capture covers every PDF
 reconstructed by this service while enabled. Restart without both settings
 to stop capture. Reports and any archives remain on the GPU host until
 you delete them. Review and redact them before sharing.
@@ -505,6 +506,46 @@ Each reading gets a unique owner-only JSON file, including on retries.
 interrupted worker may leave no report. Reports are capped at 4 MiB each.
 Each reply and Markdown version is capped at 128,000 characters. Check
 `truncated` for clipped or omitted fields.
+
+#### Replay validation offline
+
+Capture a run with both debug settings above before changing validation.
+After a change, use the PDF service's Python environment from the repository
+root. The service can be stopped. The replay reads local JSON files only and
+needs no PDF, model, GPU or network connection. It leaves the reports,
+checkpoints and published pages untouched.
+
+~~~bash
+pdf=tools/gpu/pdf_extract
+dir="$HOME/infumap-pdf-debug/run-01"
+"$pdf/.venv/bin/python" "$pdf/replay_reviews.py" "$dir"
+~~~
+
+Pass a single report path in place of the directory to inspect one attempt.
+For a directory containing several PDFs, optionally append one PDF's
+12-digit hash prefix. Each report counts once, including retries. Only
+captured attempts appear in the totals. Use `summarize_reviews.py` to check
+page coverage and recorded costs.
+
+The command checks the saved model answers against the recorded text spans,
+parser conflicts and layout measurements. It compares the recorded revision
+with the current validator and prints changes from old to new without page
+text. Markdown and warnings are compared before PDF link restoration.
+
+- `same` and `changed` compare draft concern counts, review selection,
+  decision, fallback, failure code, warnings and accepted Markdown.
+  A changed decision can still be wrong. Inspect the PDF to judge accuracy.
+- `needs_model` means a different follow-up, crop or set of review issues
+  requires a new answer. A newly skipped review can be evaluated directly
+  from the saved draft.
+- `unavailable` flags missing or clipped evidence, unsupported reports or
+  service errors. Earlier reports without a `replay` section contain only
+  samples of the original evidence.
+- `blank` identifies uniform pages that bypassed the model.
+
+Replay holds the original readings and PDF evidence fixed. Changes to prompts,
+models, rendering, native extraction or layout measurement need a fresh run
+to evaluate their effects.
 
 #### Inspect a review
 

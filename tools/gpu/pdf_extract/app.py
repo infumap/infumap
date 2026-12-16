@@ -34,7 +34,7 @@ from python_multipart import MultipartParser
 from python_multipart.multipart import parse_options_header
 
 from extractor import NATIVE_ONLY_POLICY_VERSION, SERVICE_VERSION, PdfExtractor
-from page_debug import DEBUG_ALL, DEBUG_DIR, capture_all
+from page_debug import DEBUG_ALL, DEBUG_DIR, REPLAY_VERSION, capture_all
 from page_metrics import REVIEW_REVISION
 from page_sources import JOB_PROTOCOL, PAGE_SECONDS, PROMPT_VERSION, PageFailure, PageSources, available_model
 from page_vision import REASONING_EFFORT, REVIEW_POLICY
@@ -210,7 +210,8 @@ async def lifespan(_: FastAPI):
     LOGGER.info("Text extraction startup: %s", " ".join(build_runtime_summary()))
     if os.environ.get(DEBUG_DIR, "").strip():
         scope = "All PDF readings, including clean successes," if capture_all() else "Failed and flagged PDF readings"
-        LOGGER.warning("%s enabled. %s will save private document content on this host.", DEBUG_DIR, scope)
+        LOGGER.warning("%s enabled (replay=%d). %s will save private document content, including potentially "
+                       "hidden PDF text, on this host.", DEBUG_DIR, REPLAY_VERSION, scope)
     elif capture_all():
         LOGGER.warning("%s ignored. Set %s to enable private PDF reports.", DEBUG_ALL, DEBUG_DIR)
     try:
