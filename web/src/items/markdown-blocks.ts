@@ -88,8 +88,8 @@ type MarkdownCodeBlockParse = {
   listLevel: number | null,
 };
 
-type MarkdownFrontMatterTableParse = {
-  block: TextDocumentTableBlock,
+type MarkdownTableParse = {
+  block: TextDocumentTableBlock | TextDocumentTextBlock,
   endIndex: number,
 };
 
@@ -857,58 +857,62 @@ function isMarkdownTableSeparatorRow(cells: Array<string>): boolean {
   return markdownTableSeparatorAlignments(cells) != null;
 }
 
-function normalizeMarkdownTableCells(cells: Array<string>, columnCount: number): Array<string> {
-  const result = cells.slice(0, columnCount);
-  while (result.length < columnCount) {
-    result.push("");
-  }
-  return result;
-}
-
-function normalizeMarkdownTableInlineCells(cells: Array<string>, columnCount: number): Array<TextDocumentInlineText> {
-  return normalizeMarkdownTableCells(cells, columnCount).map(parseMarkdownInline);
-}
-
 function plainInlineText(title: string): TextDocumentInlineText {
   return { title: normalizeMarkdownDocumentText(title), inlineMarks: [], urls: [], linkIconHints: [] };
 }
 
-function parseMarkdownTableAt(lines: Array<TextLine>, index: number): TextDocumentTableBlock | null {
+function parseMarkdownTableAt(lines: Array<TextLine>, index: number): MarkdownTableParse | null {
   if (index + 1 >= lines.length) { return null; }
 
   const headerCells = splitMarkdownTableRow(lines[index].text);
   const separatorCells = splitMarkdownTableRow(lines[index + 1].text);
   if (headerCells == null || separatorCells == null) { return null; }
-  if (separatorCells.length < headerCells.length) { return null; }
   const separatorAlignments = markdownTableSeparatorAlignments(separatorCells);
   if (separatorAlignments == null) { return null; }
 
   const columnCount = headerCells.length;
-  const alignments = separatorAlignments.slice(0, columnCount);
-  const rows: Array<TextDocumentTableRow> = [];
-  let end = lines[index + 1].end;
-  let rowIndex = index + 2;
-  while (rowIndex < lines.length) {
+  const rows: Array<Array<string>> = [];
+  let showSource = separatorCells.length < columnCount;
+  for (let rowIndex = index + 2; rowIndex < lines.length; ++rowIndex) {
     const rowCells = splitMarkdownTableRow(lines[rowIndex].text);
     if (rowCells == null || isMarkdownTableSeparatorRow(rowCells)) { break; }
-    rows.push({
-      cells: normalizeMarkdownTableInlineCells(rowCells, columnCount),
-      start: lines[rowIndex].start,
-      end: lines[rowIndex].end,
-      ordinal: rows.length,
-    });
-    end = lines[rowIndex].end;
-    rowIndex += 1;
+    while (rowCells.length > columnCount && rowCells[rowCells.length - 1] == "") { rowCells.pop(); }
+    if (rowCells.length > columnCount) { showSource = true; }
+    rows.push(rowCells);
+  }
+
+  const endIndex = index + 1 + rows.length;
+  const start = lines[index].start;
+  const end = lines[endIndex].end;
+  // A short header can represent grouped columns. Widening it could put values
+  // under the wrong labels, so show the original lines instead of dropping cells.
+  if (showSource) {
+    const source = lines.slice(index, endIndex + 1).map(line => line.text).join("\n");
+    return {
+      block: {
+        kind: "paragraph",
+        ...plainInlineText(source),
+        headingLevel: null,
+        noteFlags: NoteFlags.Code,
+        start, end, ordinal: 0,
+      },
+      endIndex,
+    };
   }
 
   return {
-    kind: "table",
-    columns: normalizeMarkdownTableCells(headerCells, columnCount).map(cell => parseMarkdownInline(cell).title),
-    alignments,
-    rows,
-    start: lines[index].start,
-    end,
-    ordinal: 0,
+    block: {
+      kind: "table",
+      columns: headerCells.map(cell => parseMarkdownInline(cell).title),
+      alignments: separatorAlignments.slice(0, columnCount),
+      rows: rows.map((cells, ordinal) => {
+        while (cells.length < columnCount) { cells.push(""); }
+        const line = lines[index + 2 + ordinal];
+        return { cells: cells.map(parseMarkdownInline), start: line.start, end: line.end, ordinal };
+      }),
+      start, end, ordinal: 0,
+    },
+    endIndex,
   };
 }
 
@@ -1008,7 +1012,7 @@ function appendMarkdownFrontMatterRowValue(row: MarkdownFrontMatterRawRow, value
   row.end = line.end;
 }
 
-function parseMarkdownFrontMatterAt(lines: Array<TextLine>, index: number): MarkdownFrontMatterTableParse | null {
+function parseMarkdownFrontMatterAt(lines: Array<TextLine>, index: number): MarkdownTableParse | null {
   if (index != 0 || lines.length < 3 || !isMarkdownFrontMatterDelimiterLine(lines[index].text, true)) {
     return null;
   }
@@ -1325,9 +1329,9 @@ export function parseTextDocumentBlocks(
     if (table != null) {
       flushParagraph();
       listStack = [];
-      table.ordinal = blocks.length;
-      blocks.push(table);
-      i += table.rows.length + 1;
+      table.block.ordinal = blocks.length;
+      blocks.push(table.block);
+      i = table.endIndex;
       continue;
     }
 
