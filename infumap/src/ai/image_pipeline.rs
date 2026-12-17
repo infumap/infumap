@@ -20,7 +20,9 @@ use crate::ai::geo::{
   geoapify_api_key_from_config, geoapify_max_requests_per_minute_from_config, geoapify_url_from_config,
   reverse_geocode_candidate_if_needed,
 };
-use crate::ai::gpu_tools::{GPU_TOOL_IMAGE_EXTRACT, gpu_tools_url_from_config, resolve_gpu_tool_url};
+use crate::ai::gpu_tools::{
+  GPU_TOOL_IMAGE_EXTRACT, gpu_tool_recovered, gpu_tools_url_from_config, gpu_unavailable, resolve_gpu_tool_url,
+};
 use crate::ai::image_tagging::{
   ImageTagArtifactPolicy, ImageTagArtifactState, WebImageTagArtifactReadiness, image_tagging_artifact_state,
   image_tagging_manifest_is_successful, load_image_for_tagging, prepare_image_tag_artifacts_for_web_background,
@@ -233,6 +235,16 @@ async fn run_source_image_loop(
   state: Arc<Mutex<ImageBackgroundPipelineState>>,
 ) {
   loop {
+    let waiting = state.lock().await.source.retries.gpu_wait_since();
+    if let Some(since) = waiting
+      && gpu_tool_recovered(config.gpu_tools_url.as_deref(), GPU_TOOL_IMAGE_EXTRACT, since).await
+    {
+      let mut state = state.lock().await;
+      state.source.retries.wake_gpu_waiters();
+      for candidate in state.source.queue.iter().filter(|c| state.source.retries.waiting_for_gpu(&c.item_id)) {
+        activity::due(&candidate.user_id, &candidate.item_id, Stage::ImageExtraction);
+      }
+    }
     let candidate = { pop_candidate(&mut *state.lock().await, PipelineStage::Source) };
     let Some(candidate) = candidate else {
       sleep(Duration::from_millis(EMPTY_QUEUE_WAIT_MILLIS)).await;
@@ -325,11 +337,15 @@ async fn retry_image(
   reason: &str,
   minimum_delay: Duration,
 ) {
+  let waiting_for_gpu = stage == PipelineStage::Source && gpu_unavailable(reason);
   let (delay, attempt) = {
     let mut state = state.lock().await;
     let queue = queue_for_stage_mut(&mut state, stage);
     let delay = queue.retries.failed(candidate.item_id.clone()).max(minimum_delay);
     queue.retries.defer(candidate.item_id.clone(), delay);
+    if waiting_for_gpu {
+      queue.retries.wait_for_gpu(candidate.item_id.clone());
+    }
     let attempt = queue.retries.attempts(&candidate.item_id);
     enqueue_candidate(&mut state, stage, candidate.clone());
     (delay, attempt)
@@ -340,7 +356,7 @@ async fn retry_image(
     PipelineStage::Geo => Some(item_geo_manifest_path(&config.data_dir, &candidate.user_id, &candidate.item_id)),
     PipelineStage::Fragment => None,
   };
-  if let Some(Ok(path)) = path {
+  if !waiting_for_gpu && let Some(Ok(path)) = path {
     if let Err(error) = record_manifest_retry(&path, delay).await {
       error!("Could not save image retry hint for '{}': {}", candidate.item_id, error);
     }

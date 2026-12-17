@@ -25,7 +25,15 @@ const DISCOVERY_PATH: &str = "/gpu-tools";
 const DISCOVERY_REQUEST_TIMEOUT_SECS: u64 = 10;
 
 const DISCOVERY_CACHE_SECS: u64 = 60;
-type CachedDiscovery = (Instant, Result<Arc<GpuToolsDocument>, String>);
+
+// The UI may show the category, but never the configured URL or an upstream response body.
+#[derive(Clone)]
+struct DiscoveryFailure {
+  public: &'static str,
+  detail: String,
+}
+
+type CachedDiscovery = (Instant, Result<Arc<GpuToolsDocument>, DiscoveryFailure>);
 static GPU_TOOLS_DISCOVERY_CACHE: OnceCell<Mutex<HashMap<String, CachedDiscovery>>> = OnceCell::new();
 
 #[derive(Clone, Deserialize)]
@@ -51,9 +59,7 @@ struct GpuToolEndpoint {
 pub(crate) async fn pdf_reconstruction_endpoint(gpu: Option<&str>) -> Result<(Url, Option<String>), &'static str> {
   let gpu = gpu.ok_or("Configure gpu_tools_url on the PDF's server to enable high-quality extraction.")?;
   let base = normalized_gpu_tools_base_url(gpu).map_err(|_| "Check gpu_tools_url on the PDF's server.")?;
-  let doc = cached_gpu_tools_discovery(&base)
-    .await
-    .map_err(|_| "Cannot reach GPU tools. Check the service and gpu_tools_url. Discovery refreshes within a minute.")?;
+  let doc = cached_gpu_tools_discovery(&base).await.1.map_err(|failure| failure.public)?;
   let endpoint = doc
     .endpoints
     .iter()
@@ -96,14 +102,52 @@ pub async fn resolve_gpu_tool_url(gpu_tools_url: Option<&str>, endpoint_id: &str
     return Ok(None);
   };
   let base_url = normalized_gpu_tools_base_url(gpu_tools_url)?;
-  let discovery = cached_gpu_tools_discovery(&base_url).await?;
+  let discovery = cached_gpu_tools_discovery(&base_url).await.1.map_err(|failure| failure.detail)?;
   let Some(endpoint_path) = discovery.endpoint_path(endpoint_id) else {
     return Ok(None);
   };
   Ok(Some(endpoint_url(&base_url, endpoint_path)?))
 }
 
-async fn cached_gpu_tools_discovery(base_url: &Url) -> InfuResult<Arc<GpuToolsDocument>> {
+/// Only match errors produced by discovery and the extraction clients.
+/// Generic timeouts can also come from reading the source object.
+pub(super) fn gpu_unavailable(reason: &str) -> bool {
+  let reason = reason.strip_prefix("Could not discover PDF first-page caption fallback endpoint: ").unwrap_or(reason);
+  if let Some(detail) = reason
+    .strip_prefix("Text extraction endpoint unavailable: ")
+    .or_else(|| reason.strip_prefix("Image tagging endpoint unavailable: "))
+  {
+    // These clients also use EndpointUnavailable for malformed responses
+    // and expired jobs. Retrying those on every discovery can repeat costly work.
+    return detail.starts_with("error sending request")
+      || detail.starts_with("Could not submit async job:")
+      || detail.starts_with("Could not poll async job:")
+      || detail.starts_with("Could not fetch async job result:")
+      || detail.starts_with("Could not read ")
+      || detail.starts_with("HTTP 5")
+      || detail.starts_with("Async submit returned HTTP 5")
+      || detail.starts_with("Async poll returned HTTP 5");
+  }
+  [
+    "Could not call GPU tools discovery endpoint",
+    "Could not read GPU tools discovery response",
+    "Could not parse GPU tools discovery response",
+    "GPU tools discovery endpoint",
+    "Configured GPU service does not advertise",
+  ]
+  .iter()
+  .any(|prefix| reason.starts_with(prefix))
+}
+
+/// A cached success from before the outage cannot confirm recovery. Waiting
+/// workers share this check with the PDF popup, even when nobody opens it.
+pub(super) async fn gpu_tool_recovered(gpu: Option<&str>, endpoint: &str, since: Instant) -> bool {
+  let Some(base) = gpu.and_then(|url| normalized_gpu_tools_base_url(url).ok()) else { return false };
+  let (fetched, result) = cached_gpu_tools_discovery(&base).await;
+  fetched > since && result.is_ok_and(|doc| doc.endpoint_path(endpoint).is_some())
+}
+
+async fn cached_gpu_tools_discovery(base_url: &Url) -> CachedDiscovery {
   let cache_key = base_url.as_str().trim_end_matches('/').to_owned();
   let cache = GPU_TOOLS_DISCOVERY_CACHE.get_or_init(|| Mutex::new(HashMap::new()));
   // Also cache failures briefly and serialize refreshes to avoid one discovery
@@ -111,43 +155,68 @@ async fn cached_gpu_tools_discovery(base_url: &Url) -> InfuResult<Arc<GpuToolsDo
   let mut cache = cache.lock().await;
   if let Some((fetched, result)) = cache.get(&cache_key) {
     if fetched.elapsed() < Duration::from_secs(DISCOVERY_CACHE_SECS) {
-      return result.clone().map_err(Into::into);
+      return (*fetched, result.clone());
     }
   }
-  let result = fetch_gpu_tools_discovery(base_url).await.map(Arc::new).map_err(|error| error.to_string());
-  cache.insert(cache_key, (Instant::now(), result.clone()));
-  result.map_err(Into::into)
+  let result = fetch_gpu_tools_discovery(base_url).await.map(Arc::new);
+  let previous = cache.get(&cache_key).and_then(|(_, result)| result.as_ref().err());
+  match &result {
+    Err(failure) if previous.is_none_or(|old| old.public != failure.public) => {
+      log::warn!("GPU tools discovery failed. {}", failure.public);
+    }
+    Ok(_) if previous.is_some() => log::info!("GPU tools discovery succeeded again."),
+    _ => {}
+  }
+  let entry = (Instant::now(), result);
+  cache.insert(cache_key, entry.clone());
+  entry
 }
 
-async fn fetch_gpu_tools_discovery(base_url: &Url) -> InfuResult<GpuToolsDocument> {
-  let discovery_url = endpoint_url(base_url, DISCOVERY_PATH)?;
+async fn fetch_gpu_tools_discovery(base_url: &Url) -> Result<GpuToolsDocument, DiscoveryFailure> {
+  let discovery_url = endpoint_url(base_url, DISCOVERY_PATH)
+    .map_err(|e| DiscoveryFailure { public: "Check gpu_tools_url on the PDF's server.", detail: e.to_string() })?;
   let client = reqwest::ClientBuilder::new()
     .timeout(Duration::from_secs(DISCOVERY_REQUEST_TIMEOUT_SECS))
     .build()
-    .map_err(|e| format!("Could not build GPU tools discovery HTTP client: {}", e))?;
-  let response = client
-    .get(discovery_url.clone())
-    .send()
-    .await
-    .map_err(|e| format!("Could not call GPU tools discovery endpoint '{}': {}", discovery_url, e))?;
+    .map_err(|e| DiscoveryFailure {
+      public: "Could not initialize GPU tools discovery on the PDF's server.",
+      detail: format!("Could not build GPU tools discovery HTTP client: {e}"),
+    })?;
+  let response = client.get(discovery_url.clone()).send().await.map_err(|e| DiscoveryFailure {
+    public: if e.is_timeout() {
+      "GPU tools discovery timed out. Check connectivity from the PDF's server to the gateway."
+    } else {
+      "The PDF's server could not connect to GPU tools. Check gpu_tools_url and gateway access from that server."
+    },
+    detail: format!("Could not call GPU tools discovery endpoint '{discovery_url}': {e}"),
+  })?;
   let status = response.status();
-  let body = response
-    .text()
-    .await
-    .map_err(|e| format!("Could not read GPU tools discovery response body from '{}': {}", discovery_url, e))?;
+  let body = response.text().await.map_err(|e| DiscoveryFailure {
+    public: "The PDF's server could not read the GPU tools discovery response.",
+    detail: format!("Could not read GPU tools discovery response body from '{discovery_url}': {e}"),
+  })?;
   if !status.is_success() {
-    return Err(format!("GPU tools discovery endpoint '{}' returned HTTP {}: {}", discovery_url, status, body).into());
+    return Err(DiscoveryFailure {
+      public: match status.as_u16() {
+        401 | 403 => "The gateway denied the PDF server access to /gpu-tools.",
+        404 => "The gateway could not find /gpu-tools. Check gpu_tools_url on the PDF's server.",
+        _ => "GPU tools discovery returned an HTTP error. Check the gateway and Infumap server logs.",
+      },
+      detail: format!("GPU tools discovery endpoint '{discovery_url}' returned HTTP {status}: {body}"),
+    });
   }
-  let discovery = serde_json::from_str::<GpuToolsDocument>(&body)
-    .map_err(|e| format!("Could not parse GPU tools discovery response from '{}': {}", discovery_url, e))?;
+  let discovery = serde_json::from_str::<GpuToolsDocument>(&body).map_err(|e| DiscoveryFailure {
+    public: "Invalid GPU tools discovery response. Check that gpu_tools_url points to the gateway.",
+    detail: format!("Could not parse GPU tools discovery response from '{discovery_url}': {e}"),
+  })?;
   if discovery.schema_version != 1 {
-    return Err(
-      format!(
-        "GPU tools discovery endpoint '{}' returned unsupported schema_version {}.",
-        discovery_url, discovery.schema_version
-      )
-      .into(),
-    );
+    return Err(DiscoveryFailure {
+      public: "Unsupported GPU tools discovery version. Check the gateway and Infumap versions.",
+      detail: format!(
+        "GPU tools discovery endpoint '{discovery_url}' returned unsupported schema_version {}.",
+        discovery.schema_version
+      ),
+    });
   }
   Ok(discovery)
 }

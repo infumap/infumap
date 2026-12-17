@@ -19,7 +19,10 @@ use crate::ai::fragment::sources::{
 };
 use crate::ai::fragment::{FragmentBuildOutcome, item_fragment_artifact_files_exist};
 use crate::ai::fragment_indexing::enqueue_fragment_lexical_index_update;
-use crate::ai::gpu_tools::{GPU_TOOL_PDF_EXTRACT_CAPTION_ONLY, gpu_tools_url_from_config, resolve_gpu_tool_url};
+use crate::ai::gpu_tools::{
+  GPU_TOOL_PDF_EXTRACT_CAPTION_ONLY, gpu_tool_recovered, gpu_tools_url_from_config, gpu_unavailable,
+  resolve_gpu_tool_url,
+};
 use crate::ai::metrics::{METRIC_AI_DOCUMENT_FRAGMENT_PROCESSED_TOTAL, METRIC_AI_DOCUMENT_FRAGMENT_QUEUE_DEPTH};
 use crate::ai::processing_retry::RetrySchedule;
 use crate::ai::search_processing_activity::{self as activity, Stage};
@@ -253,6 +256,18 @@ async fn run_document_fragment_loop(
   caption_worker: bool,
 ) {
   loop {
+    if caption_worker {
+      let waiting = state.lock().await.retries.gpu_wait_since();
+      if let Some(since) = waiting
+        && gpu_tool_recovered(config.gpu_tools_url.as_deref(), GPU_TOOL_PDF_EXTRACT_CAPTION_ONLY, since).await
+      {
+        let mut state = state.lock().await;
+        state.retries.wake_gpu_waiters();
+        for candidate in state.queue.iter().filter(|c| state.retries.waiting_for_gpu(&c.key())) {
+          activity::due(&candidate.user_id, &candidate.item_id, Stage::PdfCaption);
+        }
+      }
+    }
     let candidate = {
       let mut state = state.lock().await;
       pop_candidate(&mut state, caption_worker)
@@ -294,6 +309,13 @@ async fn run_document_fragment_loop(
         let (delay, attempt) = {
           let mut state = state.lock().await;
           let delay = state.retries.failed(candidate.key());
+          if caption_worker
+            && (gpu_unavailable(e.message())
+              || e.message().starts_with("Request failed:")
+              || e.message().starts_with("HTTP 5"))
+          {
+            state.retries.wait_for_gpu(candidate.key());
+          }
           let attempt = state.retries.attempts(&candidate.key());
           enqueue_candidate(&mut state, candidate.clone());
           (delay, attempt)
@@ -376,11 +398,12 @@ async fn reconcile_document_fragment_item(
   if needs_caption && !candidate.caption_fallback {
     return Ok(DocumentFragmentReconcileOutcome::NeedsCaption);
   }
-  let pdf_caption_url = if needs_caption {
-    resolve_gpu_tool_url(config.gpu_tools_url.as_deref(), GPU_TOOL_PDF_EXTRACT_CAPTION_ONLY)
+  let pdf_caption_url = if needs_caption && config.gpu_tools_url.is_some() {
+    let url = resolve_gpu_tool_url(config.gpu_tools_url.as_deref(), GPU_TOOL_PDF_EXTRACT_CAPTION_ONLY)
       .await
       .map_err(|e| format!("Could not discover PDF first-page caption fallback endpoint: {}", e))?
-      .map(|url| url.to_string())
+      .ok_or("Configured GPU service does not advertise PDF first-page captions.")?;
+    Some(url.to_string())
   } else {
     None
   };

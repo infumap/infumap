@@ -34,7 +34,8 @@ use tokio::{task, time};
 use crate::ai::artifact_paths::item_text_manifest_path;
 use crate::ai::document_pipeline::enqueue_pdf_fragment_ids_if_active;
 use crate::ai::gpu_tools::{
-  GPU_TOOL_PDF_EXTRACT, GPU_TOOL_PDF_EXTRACT_JOBS, gpu_tools_url_from_config, resolve_gpu_tool_url,
+  GPU_TOOL_PDF_EXTRACT, GPU_TOOL_PDF_EXTRACT_JOBS, gpu_tool_recovered, gpu_tools_url_from_config, gpu_unavailable,
+  resolve_gpu_tool_url,
 };
 use crate::ai::metrics::{METRIC_AI_PDF_TEXT_EXTRACTION_PROCESSED_TOTAL, METRIC_AI_PDF_TEXT_EXTRACTION_QUEUE_DEPTH};
 use crate::ai::processing_retry::{RetrySchedule, manifest_retry_delay, manifest_retry_reason, record_manifest_retry};
@@ -588,6 +589,16 @@ async fn run_text_extraction_loop(
 ) {
   populate_initial_pdf_queue(&data_dir, db.clone(), state.clone(), &startup_work).await;
   loop {
+    let waiting = state.lock().await.retries.gpu_wait_since();
+    if let Some(since) = waiting
+      && gpu_tool_recovered(Some(&gpu_tools_url), GPU_TOOL_PDF_EXTRACT, since).await
+    {
+      let mut state = state.lock().await;
+      state.retries.wake_gpu_waiters();
+      for candidate in state.queue.iter().filter(|c| state.retries.waiting_for_gpu(&c.item_id)) {
+        activity::due(&candidate.user_id, &candidate.item_id, Stage::PdfExtraction);
+      }
+    }
     let (candidate, manual) = {
       let mut state = state.lock().await;
       let candidate = pop_candidate(&mut state).0;
@@ -698,20 +709,28 @@ async fn run_text_extraction_loop(
         });
       }
       Err(error) if !matches!(published_pdf(&data_dir, &candidate.user_id, &candidate.item_id).await, Ok(None)) => {
+        state.lock().await.retries.clear(&candidate.item_id);
         activity::stopped(&candidate.user_id, &candidate.item_id, Stage::PdfExtraction, &error.to_string());
         record_pdf_text_extraction_processed("stopped");
       }
       Err(error) => {
+        let waiting_for_gpu = gpu_unavailable(error.message());
         let (delay, attempt) = {
           let mut state = state.lock().await;
           let delay = state.retries.failed(candidate.item_id.clone());
+          if waiting_for_gpu {
+            state.retries.wait_for_gpu(candidate.item_id.clone());
+          }
           enqueue_candidate(&mut state, candidate.clone());
           (delay, state.retries.attempts(&candidate.item_id))
         };
         let reason = error.to_string();
         activity::retry(&candidate.user_id, &candidate.item_id, Stage::PdfExtraction, &reason, delay);
         let db = db.lock().await;
-        if candidate_still_current(&db, &candidate)
+        // A service outage must not extend a previous document failure's
+        // on-disk deadline past the moment discovery wakes this item.
+        if !waiting_for_gpu
+          && candidate_still_current(&db, &candidate)
           && let Ok(path) = item_text_manifest_path(&data_dir, &candidate.user_id, &candidate.item_id)
         {
           if let Err(error) = record_manifest_retry(&path, delay).await {

@@ -2,13 +2,13 @@
 //! attempt counts may reset after a restart, which only repeats some work.
 //!
 //! Deliberate trade-off: there is no retry limit. Failures, including ones
-//! unlikely to resolve themselves, are retried at most hourly forever, so
-//! unfinished work is never dropped. The occasional wasted attempt is accepted.
+//! unlikely to resolve themselves, back off to hourly retries. GPU outages
+//! can end the wait early when the required endpoint is rediscovered.
 //! The exception is a PDF the extraction service rejects with an error code
 //! (e.g. password protected, timed out, too large): retrying would fail the same
 //! way, so it is blocked until reprocessed manually. Queues and attempt counts
 //! are deliberately not persisted; there is no processing database.
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::hash::Hash;
 use std::path::Path;
 use std::time::{Duration, Instant};
@@ -24,17 +24,20 @@ const MAX_RETRY_SECS: u64 = 3600;
 
 pub struct RetrySchedule<K> {
   entries: HashMap<K, (u32, Instant)>,
+  gpu_waiters: HashSet<K>,
+  gpu_failure: Option<Instant>,
 }
 
 impl<K> Default for RetrySchedule<K> {
   fn default() -> Self {
-    Self { entries: HashMap::new() }
+    Self { entries: HashMap::new(), gpu_waiters: HashSet::new(), gpu_failure: None }
   }
 }
 
 impl<K: Eq + Hash> RetrySchedule<K> {
   pub fn ready(&self, key: &K) -> bool {
     self.entries.get(key).is_none_or(|(_, due)| Instant::now() >= *due)
+      || (self.gpu_failure.is_none() && self.gpu_waiters.contains(key))
   }
 
   /// Consecutive failures recorded for the key since it last succeeded.
@@ -44,14 +47,39 @@ impl<K: Eq + Hash> RetrySchedule<K> {
 
   pub fn clear(&mut self, key: &K) {
     self.entries.remove(key);
+    self.gpu_waiters.remove(key);
+  }
+
+  // Only a dependency failure is eligible for early retry. In particular,
+  // a successful discovery says nothing about a rejected document or a disk error.
+  pub fn wait_for_gpu(&mut self, key: K) {
+    self.gpu_waiters.insert(key);
+    self.gpu_failure = Some(Instant::now());
+  }
+
+  pub fn gpu_wait_since(&self) -> Option<Instant> {
+    self.gpu_failure.filter(|_| !self.gpu_waiters.is_empty())
+  }
+
+  pub fn wake_gpu_waiters(&mut self) {
+    // The gateway can advertise an endpoint while its worker is still down.
+    // Keep the original deadlines. If the next request fails, wait_for_gpu
+    // pauses early retries for the whole queue until the next discovery.
+    self.gpu_failure = None;
+  }
+
+  pub fn waiting_for_gpu(&self, key: &K) -> bool {
+    self.gpu_waiters.contains(key)
   }
 
   pub fn defer(&mut self, key: K, delay: Duration) {
+    self.gpu_waiters.remove(&key);
     let entry = self.entries.entry(key).or_insert((0, Instant::now()));
     entry.1 = Instant::now() + delay;
   }
 
   pub fn failed(&mut self, key: K) -> Duration {
+    self.gpu_waiters.remove(&key);
     let entry = self.entries.entry(key).or_insert((0, Instant::now()));
     let delay = Duration::from_secs((INITIAL_RETRY_SECS * (1 << entry.0.min(4))).min(MAX_RETRY_SECS));
     entry.0 = entry.0.saturating_add(1);
