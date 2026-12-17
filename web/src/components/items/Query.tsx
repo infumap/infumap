@@ -59,8 +59,6 @@ import {
   chatPersistPreview,
   QUERY_WORKSPACE_CONTROLS_GAP_PX,
   QUERY_WORKSPACE_CONTROLS_HEIGHT_PX,
-  QUERY_RESEARCH_ROW_HEIGHT_PX,
-  QUERY_RESEARCH_ROW_GAP_PX,
   QUERY_WORKSPACE_SETTINGS_ROW_GAP_PX,
   QUERY_WORKSPACE_SETTINGS_ROW_HEIGHT_PX,
   QUERY_WORKSPACE_MATERIALIZE_BUTTON_WIDTH_PX,
@@ -85,7 +83,6 @@ import {
   getQueryRuntime,
   getQueryText,
   queryIconClass,
-  isQueryResearchRun,
   querySearchResultsFooterHostId,
   registerQuerySearchLoadMoreHandler,
   setQuerySearchArrangeAlgorithm,
@@ -103,8 +100,6 @@ import {
   isQueryChatHistoryEntry,
   runQuerySearch,
   startQueryChat,
-  chatAboutResearchReport,
-  takePendingReport,
 } from "../../items/query";
 import {
   cancelQueryChatRequest,
@@ -153,14 +148,6 @@ const QUERY_SEARCH_ARRANGE_OPTIONS = [
   { arrangeAlgorithm: ArrangeAlgorithm.Catalog, label: "catalog" },
   { arrangeAlgorithm: ArrangeAlgorithm.Grid, label: "grid" },
 ] as const;
-/** The standard research strategy's stages, as the server names them. */
-const RESEARCH_STAGES = [
-  { name: "research", label: "Research" },
-  { name: "review", label: "Review" },
-  { name: "report", label: "Report" },
-] as const;
-const RESEARCH_ACTION_CLASS = "flex shrink-0 cursor-pointer items-center gap-1.5 rounded-xs border border-[#999] bg-white px-3 text-[13px] text-black hover:bg-control-hover";
-const RESEARCH_SETUP_FIXED = "A research run's setup is fixed.";
 const QUERY_INPUT_MODE_OPTIONS = [
   { value: "search", label: "Search", icon: "bi-search" },
   { value: "chat", label: "Chat", icon: "far fa-comments" },
@@ -213,18 +200,6 @@ const QueryView: Component<VisualElementProps> = (props: VisualElementProps) => 
   });
   const implicitPageId = () => sharedDraft && expandedChatPageId(queryItem().id) != null
     ? chatPanelImplicitPageId(store) : null;
-  /** A research run shows its stages and status where a chat has its input: it can't be continued. */
-  const researchState = () => getQueryRuntime(store, queryItem()).chat.research;
-  const isResearchRun = () => isQueryResearchRun(queryItem()) || researchState() != null;
-  // Chat about report fills New Query from another view.
-  createEffect(() => {
-    const report = takePendingReport(queryItem().id);
-    if (report != null) { setDraftAttachments([report]); }
-  });
-  const chatAboutReport = () => {
-    void chatAboutResearchReport(store, queryItem()).catch(error =>
-      showTransientMessage(error instanceof Error ? error.message : String(error), TransientMessageType.Error));
-  };
   const [isSendingChat, setIsSendingChat] = createSignal(false);
   const [queryTextareaHeightPx, setQueryTextareaHeightPx] = createSignal(QUERY_WORKSPACE_CONTROLS_HEIGHT_PX);
   const [chatTextareaHeightPx, setChatTextareaHeightPx] = createSignal(QUERY_WORKSPACE_CONTROLS_HEIGHT_PX);
@@ -261,7 +236,6 @@ const QueryView: Component<VisualElementProps> = (props: VisualElementProps) => 
   const draftAttachmentsRowPx = () => hasDraftAttachmentRow()
     ? QUERY_DRAFT_ATTACHMENTS_ROW_HEIGHT_PX + QUERY_DRAFT_ATTACHMENTS_ROW_GAP_PX
     : 0;
-  const researchRowPx = () => isResearchRun() ? QUERY_RESEARCH_ROW_HEIGHT_PX + QUERY_RESEARCH_ROW_GAP_PX : 0;
   const chatActivityHeaderVisible = () => liveChatActivity() != null && chatActivityPanelHeightPx() > 0;
   const chatActivityContentRevision = createMemo(() => {
     const live = liveChatActivity();
@@ -283,7 +257,6 @@ const QueryView: Component<VisualElementProps> = (props: VisualElementProps) => 
     const headersPx = QUERY_CHAT_ACTIVITY_HEADER_HEIGHT_PX;
     if (chatActivityExpanded()) {
       const activityBottomPx = QUERY_CHAT_COMPOSER_BOTTOM_PX +
-        researchRowPx() +
         QUERY_CHAT_SETTINGS_HEIGHT_PX +
         chatTextareaHeightPx() +
         draftAttachmentsRowPx() +
@@ -294,7 +267,6 @@ const QueryView: Component<VisualElementProps> = (props: VisualElementProps) => 
       );
     }
     const reservedWithoutActivityPx = QUERY_CHAT_COMPOSER_BOTTOM_PX +
-      researchRowPx() +
       QUERY_CHAT_SETTINGS_HEIGHT_PX +
       chatTextareaHeightPx() +
       draftAttachmentsRowPx() +
@@ -1039,12 +1011,10 @@ const QueryView: Component<VisualElementProps> = (props: VisualElementProps) => 
   });
 
   createEffect(() => {
-    // The transcript ends above the composer: the input, any attachments of the message being written, and a
-    // research run's stages.
     if (!isChatMode()) {
       return;
     }
-    const nextHeightPx = chatTextareaHeightPx() + draftAttachmentsRowPx() + researchRowPx();
+    const nextHeightPx = chatTextareaHeightPx() + draftAttachmentsRowPx();
     if (getQueryRuntime(store, queryItem()).chat.composerHeightPx == nextHeightPx) {
       return;
     }
@@ -1290,8 +1260,7 @@ const QueryView: Component<VisualElementProps> = (props: VisualElementProps) => 
       960,
     );
     const contentLeftPx = () => Math.max(0, Math.round((boundsPx().w - contentWidthPx()) / 2));
-    const wrapperHeightPx = () => researchRowPx() +
-      chatTextareaHeightPx() + draftAttachmentsRowPx() + QUERY_CHAT_SETTINGS_HEIGHT_PX;
+    const wrapperHeightPx = () => chatTextareaHeightPx() + draftAttachmentsRowPx() + QUERY_CHAT_SETTINGS_HEIGHT_PX;
     const activityBottomPx = () =>
       QUERY_CHAT_COMPOSER_BOTTOM_PX + wrapperHeightPx() + QUERY_CHAT_TRANSCRIPT_COMPOSER_GAP_PX / 2;
     const activityIsRunning = () => {
@@ -1299,7 +1268,7 @@ const QueryView: Component<VisualElementProps> = (props: VisualElementProps) => 
       return phase != null && queryChatActivityIsRunning(phase);
     };
     const chatRequestActive = queryRequestActive;
-    const chatSettingsDisabled = () => chatRequestActive() || queryProfileBlockedReason() != null || isResearchRun();
+    const chatSettingsDisabled = () => chatRequestActive() || queryProfileBlockedReason() != null;
     const chatRequestCanCancel = () => getQueryRuntime(store, queryItem()).chat.requestId != null && activityIsRunning();
     const stopPending = () => activityIsRunning() && liveChatActivity()?.cancellationRequested == true;
     const stop = (ev: Event) => {
@@ -1420,48 +1389,12 @@ const QueryView: Component<VisualElementProps> = (props: VisualElementProps) => 
           onClick={stop}
           onKeyDown={stop}
           onKeyUp={stop}>
-          <Show when={isResearchRun()}>
-            <div style={`height: ${QUERY_RESEARCH_ROW_HEIGHT_PX}px; margin-bottom: ${QUERY_RESEARCH_ROW_GAP_PX}px;`}>
-              {renderResearchStages()}
-            </div>
-          </Show>
           <Show when={hasDraftAttachmentRow()}>
             <div style={`margin-bottom: ${QUERY_DRAFT_ATTACHMENTS_ROW_GAP_PX}px;`}>
               {renderDraftAttachments()}
             </div>
           </Show>
-          <Show when={isResearchRun()}>
-            <div class="flex items-end"
-              style={`height: ${chatTextareaHeightPx()}px; gap: ${QUERY_WORKSPACE_CONTROLS_GAP_PX}px;`}>
-              <div class="flex min-w-0 grow items-center rounded-xs border border-[#ccc] bg-neutral-50 px-2.5 text-neutral-600"
-                style={`height: ${QUERY_WORKSPACE_CONTROLS_HEIGHT_PX}px; font-size: 14px;`}
-                role="status">
-                <span class="min-w-0 truncate">{researchStatusText()}</span>
-              </div>
-              <Show when={researchState()?.status == "completed"}>
-                <button type="button" class={RESEARCH_ACTION_CLASS}
-                  style={`height: ${QUERY_WORKSPACE_CONTROLS_HEIGHT_PX}px;`}
-                  title="Start a chat with this report attached"
-                  onClick={chatAboutReport}>
-                  <i class="far fa-comments" />Chat about report
-                </button>
-              </Show>
-              <Show when={chatRequestCanCancel()}>
-                <button
-                  class="flex shrink-0 cursor-pointer items-center justify-center rounded-xs border border-[#999] bg-white text-black disabled:cursor-default disabled:opacity-40"
-                  style={`width: ${QUERY_CHAT_SEND_BUTTON_WIDTH_PX}px; height: ${QUERY_WORKSPACE_CONTROLS_HEIGHT_PX}px;`}
-                  type="button"
-                  title={stopPending() ? "Waiting for the server to confirm Stop" : "Stop research"}
-                  aria-label={stopPending() ? "Stopping" : "Stop research"}
-                  disabled={stopPending()}
-                  onClick={() => cancelQueryChatRequest(queryItem().id)}>
-                  <i class="fa fa-stop" />
-                </button>
-              </Show>
-            </div>
-          </Show>
           <div class="flex items-end"
-            classList={{ hidden: isResearchRun() }}
             style={`height: ${chatTextareaHeightPx()}px; gap: ${QUERY_WORKSPACE_CONTROLS_GAP_PX}px;`}>
             <QuerySkillSuggestionList suggestions={chatSkillSuggestions} anchor={() => chatTextarea} onChoose={chooseChatSkill} />
             <div
@@ -1517,12 +1450,9 @@ const QueryView: Component<VisualElementProps> = (props: VisualElementProps) => 
           <div
             class="flex items-center gap-3 text-control-text"
             style={`height: ${QUERY_CHAT_SETTINGS_HEIGHT_PX}px;`}>
-            {/* The profile at the left end, as on New Query. A research run's setup is fixed, so it has none. */}
-            <Show when={!isResearchRun()}>
-              <div class="flex shrink-0">
-                <QueryProfilePicker queryItem={queryItem} disabled={chatRequestActive} blockedReason={queryProfileBlockedReason} />
-              </div>
-            </Show>
+            <div class="flex shrink-0">
+              <QueryProfilePicker queryItem={queryItem} disabled={chatRequestActive} blockedReason={queryProfileBlockedReason} />
+            </div>
             <Show when={!chatActivityHeaderVisible() && chatContextTokens()}>
               {(display) =>
                 <span
@@ -1547,7 +1477,7 @@ const QueryView: Component<VisualElementProps> = (props: VisualElementProps) => 
               </div>
             </Show>
             <div class="ml-auto flex min-w-0 items-center gap-2 pl-2">
-              <Show when={!isResearchRun() && isLiveQueryChat(store, queryItem())}>
+              <Show when={isLiveQueryChat(store, queryItem())}>
                 <ChatContextPicker queryItem={queryItem} />
               </Show>
               {/* Pinned, the chat stays with the user on other pages, in the chat panel. Here, beside the chat's own
@@ -1584,53 +1514,13 @@ const QueryView: Component<VisualElementProps> = (props: VisualElementProps) => 
                 queryItem={queryItem} disabled={chatSettingsDisabled} inUse={() => queryChatUsesInfumapData(store, queryItem())} note={chatSettingsNote} />
               <QueryModelPicker queryItem={queryItem} disabled={chatSettingsDisabled} note={chatSettingsNote} />
               <QueryToolsPicker queryItem={queryItem} locked={chatSettingsDisabled} note={chatSettingsNote}
-                lockedReason={isResearchRun() ? RESEARCH_SETUP_FIXED
-                  : queryProfileBlockedReason() ?? "Wait for the current response to finish."} />
+                lockedReason={queryProfileBlockedReason() ?? "Wait for the current response to finish."} />
             </div>
           </div>
         </div>
       </div>
     );
   };
-
-  const researchStageStates = () => {
-    const research = researchState();
-    const status = research?.status ?? "running";
-    const reached = Math.max(-1, ...(research?.stages ?? []).map(name => RESEARCH_STAGES.findIndex(stage => stage.name == name)));
-    return RESEARCH_STAGES.map((stage, index) => ({
-      ...stage,
-      state: status == "completed" || index < reached ? "done"
-        : index == reached ? (status == "running" ? "active" : "stopped")
-        : "pending",
-    }));
-  };
-  const researchStatusText = () => {
-    switch (researchState()?.status ?? "running") {
-      case "running": return "Researching in the background. You can leave; the run continues.";
-      case "completed": return "Research complete. Drag it out of the Queries page to keep the report.";
-      case "cancelled": return "Research stopped.";
-      case "error": return "Research failed.";
-      case "interrupted": return "The server stopped before this research run finished.";
-    }
-  };
-  const renderResearchStages = () =>
-    <div class="flex h-full min-w-0 items-center gap-2 text-[12px] text-control-text" role="list" aria-label="Research stages">
-      <span class="flex shrink-0 items-center gap-1.5 font-medium text-neutral-700"><i class="bi-binoculars" />Deep research</span>
-      <For each={researchStageStates()}>{(stage, index) => <>
-        <Show when={index() > 0}><i class="bi-chevron-right shrink-0 text-[9px] text-neutral-400" aria-hidden="true" /></Show>
-        <span role="listitem" class="flex shrink-0 items-center gap-1"
-          classList={{ "text-neutral-400": stage.state == "pending", "text-neutral-800": stage.state == "active" }}
-          aria-label={`${stage.label}: ${stage.state}`}>
-          <i class={{
-            done: "bi-check-circle text-[11px]",
-            active: "fa fa-circle-notch fa-spin text-[10px]",
-            stopped: "bi-x-circle text-[11px]",
-            pending: "bi-circle text-[11px]",
-          }[stage.state]} />
-          {stage.label}
-        </span>
-      </>}</For>
-    </div>;
 
   const renderSearchWorkspace = () => {
     const showDiscardButton = () => hasSubmittedQuery();

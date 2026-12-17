@@ -152,7 +152,7 @@ The standalone IMWebSearch MCP server exposes `web_search` at `/mcp/search` and
 and fetch can each be selected or replaced independently. Each entry's stable `id` also serves as its
 display label; omit either entry if it is not needed.
 
-Infumap requests up to 5 web-search results in Chat and 10 in Deep research through the tool's
+Infumap requests up to 5 web-search results in Chat through the tool's
 advertised `maxResults` argument. Infumap supplies this argument itself; the model does not choose
 the result count. In Chat, Infumap adds a reminder after four web searches in a user turn, without
 enforcing a search limit. Call counts, mode and model stay in Infumap; no Infumap-specific MCP metadata
@@ -164,8 +164,6 @@ IMWebSearch is a separate project, typically checked out alongside Infumap. Star
 and native PDF extraction are configured in `~/.imwebsearch/config.toml`. Set Infumap's fetch
 `timeout_secs` above the whole IMWebSearch fetch budget, for example 330 seconds for a
 300-second sidecar budget.
-
-Deep research only receives MCP tools declaring `annotations.readOnlyHint: true`.
 
 Tool execution follows the query profile's **Tool approvals** policy. `automatic` asks before
 external requests when Infumap tools are enabled or the chat contains attachments;

@@ -64,15 +64,6 @@ A Shift-drag makes a copy, which can't be attached.
 Attachments are read whatever the chat's scope. The draft and its attachments stay as you move between pages, but a
 reload clears them. To select skills with `/`, open the chat in Queries.
 
-## Existing research runs
-
-Earlier research runs appear in Queries with a binoculars icon. Open one to see its question, activity
-and report. You can stop a run that's still in progress. Queries no longer starts or repeats research runs.
-
-- **Chat about report** opens New Query with the finished report attached.
-- Drag a finished report out of Queries to keep it as a `.run` item with its full log. You can drag it
-  back into Queries. A stopped or failed run has no report to keep.
-
 ## Chat history and activity
 
 If you send a message in a chat that changed elsewhere since you last loaded it, for example in another tab, the
@@ -80,7 +71,7 @@ chat is reloaded and your message is put back in the input for you to send again
 at a time.
 
 To open a chat's transcript as text, select the chat and click **Open text file** in the toolbar. This works directly
-in the Queries page, without keeping the chat as a `.chat` item first. Chat transcripts and research run logs open
+in the Queries page, without keeping the chat as a `.chat` item first. Chat transcripts open
 as indented JSON arrays in plain text. They show everything the model was sent and returned, request by request.
 While a response runs, the view includes only records saved so far. See [Data](data.md#chats) for its records.
 

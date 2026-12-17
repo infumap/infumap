@@ -22,8 +22,8 @@ use serde_json::Value;
 
 use super::backend::{ChatModelSelection, resolve_chat_endpoint};
 use super::{
-  ChatProgressReporter, OpenAiChatMessage, OpenAiToolFunctionSpec, OpenAiToolSpec, chat_completion_payload,
-  completed_model_round, new_chat_request_id, send_chat_completion, tool_call_arguments_value, without_thinking,
+  OpenAiChatMessage, OpenAiToolFunctionSpec, OpenAiToolSpec, Unobserved, chat_completion_payload,
+  completed_model_round, send_chat_completion, tool_call_arguments_value, without_thinking,
 };
 
 pub struct OneShotRequest {
@@ -102,7 +102,7 @@ async fn send(
   }];
   let payload = chat_completion_payload(&endpoint, &messages, &tools, Some("required"));
   let logged_request = serde_json::to_value(&payload).ok();
-  let progress = ChatProgressReporter::unobserved(new_chat_request_id());
+  let progress = Unobserved::new();
   let reply = async {
     let message = send_chat_completion(&endpoint, &payload, 0, &progress).await.map_err(|e| e.to_string())?;
     let raw = serde_json::to_value(&message).unwrap_or(Value::Null);

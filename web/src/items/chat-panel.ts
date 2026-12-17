@@ -61,7 +61,7 @@ import {
 } from "./chat-attachment";
 import { chatAttachedItemIds } from "./chat-context";
 import { asPageItem, isPage } from "./page-item";
-import { asQueryItem, getQueryMode, getQueryRuntime, isQueryItem, isQueryResearchRun, setQueryMode, type QueryItem } from "./query-item";
+import { asQueryItem, getQueryMode, getQueryRuntime, isQueryItem, setQueryMode, type QueryItem } from "./query-item";
 import { asCompositeItem, isComposite } from "./composite-item";
 import { asNoteItem, isNote } from "./note-item";
 import { ensureQueryConfigurationReady } from "./query-configuration-state";
@@ -150,8 +150,8 @@ function saveChatPanelState(): void {
 // ---- The pinned chat ----------------------------------------------------------------------------------------------
 
 /**
- * The pinned chat, while it is still a chat in the Queries page. Kept chats (`.chat` items) and research runs are not;
- * the panel then offers a new chat. A chat started in the panel is New Query until its first answer, and is shown.
+ * The pinned chat, while it is still a chat in the Queries page. For a kept chat (`.chat` item), the panel
+ * offers a new chat. A chat started in the panel is New Query until its first answer, and is shown.
  */
 export function chatPanelChatItem(store: StoreContextModel): QueryItem | null {
   store.touchToolbarDependency();
@@ -161,7 +161,7 @@ export function chatPanelChatItem(store: StoreContextModel): QueryItem | null {
   const item = id == null ? null : itemState.get(id);
   if (item == null || !isQueryItem(item)) { return null; }
   const queryItem = asQueryItem(item);
-  if (!isLiveQueryChat(store, queryItem) || isQueryResearchRun(queryItem)) { return null; }
+  if (!isLiveQueryChat(store, queryItem)) { return null; }
   return queryItem;
 }
 
@@ -196,11 +196,10 @@ export function chatPanelChatTitle(store: StoreContextModel): string {
 }
 
 /**
- * Whether a chat can be pinned: a chat in the Queries page, not a research run. An earlier chat is one whatever is
- * loaded of it; New Query is one once it has a message.
+ * Earlier chats in Queries can always be pinned. New Query can be pinned once it has a message.
  */
 export function canPinChat(store: StoreContextModel, queryItem: QueryItem): boolean {
-  return isLiveQueryChat(store, queryItem) && !isQueryResearchRun(queryItem) &&
+  return isLiveQueryChat(store, queryItem) &&
     (queryItem.pinnedTo != PinnedTo.Top || queryChatHasContent(store, queryItem));
 }
 
@@ -326,8 +325,7 @@ export async function openFullChat(store: StoreContextModel): Promise<void> {
   const page = store.history.currentPageVeid();
   if (page?.itemId == user.queriesPageId && store.history.currentPopupSpec() == null) {
     const item = itemState.get(store.perItem.getSelectedListPageItem(page).itemId);
-    if (item != null && isQueryItem(item) && !isQueryResearchRun(item) && getQueryRuntime(store, item).chat.research == null &&
-        getQueryMode(store, item) != "search") {
+    if (item != null && isQueryItem(item) && getQueryMode(store, item) != "search") {
       store.overlay.autoFocusChatInput.set(true);
       return;
     }

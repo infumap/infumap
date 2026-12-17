@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
 //! Shared resource configuration for query profiles, requests and transcript turns.
-//! Search/chat/deep-research mode is deliberately stored separately.
+//! Search/chat mode is deliberately stored separately.
 //!
 //! These types are persisted in two places with different compatibility rules. Profiles are in the
 //! user log: changes requiring record conversion need a new user log version and a migration.

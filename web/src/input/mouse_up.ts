@@ -37,7 +37,7 @@ import { asFileItem, isFile } from "../items/file-item";
 import { TextFns, asTextItem, isText } from "../items/text-item";
 import { continuePersistedChat } from "../items/query";
 import { clearQueryChat } from "../items/chat";
-import { CHAT_TRANSCRIPT_MIME_TYPE, RESEARCH_RUN_MIME_TYPE, clientTextCopyData, isChatTextItem } from "../items/text-document";
+import { CHAT_TRANSCRIPT_MIME_TYPE, clientTextCopyData, isChatTextItem } from "../items/text-document";
 import { openQueryChatTurnMarkdownPopup } from "../items/chat-turn-markdown";
 import { LinkFns, asLinkItem, isLink, isStandInType } from "../items/link-item";
 import { attachItemsToChatPanel, chatPanelContainsClientPoint } from "../items/chat-panel";
@@ -47,7 +47,7 @@ import { NoteFns, asNoteItem, isNote } from "../items/note-item";
 import { asPasswordItem, isPassword } from "../items/password-item";
 import { NoteFlags } from "../items/base/flags-item";
 import { isPlaceholder, PlaceholderFns } from "../items/placeholder-item";
-import { asQueryItem, isQueryItem, isQueryResearchRun, isQuerySearchResultsPage, setChatPersistPreview, setTranscriptMoveInFlight } from "../items/query-item";
+import { asQueryItem, isQueryItem, isQuerySearchResultsPage, setChatPersistPreview, setTranscriptMoveInFlight } from "../items/query-item";
 import { TableFns, asTableItem, isTable } from "../items/table-item";
 import { newOrderingAtBeginning, newOrderingAtEnd, newOrderingBetween } from "../util/ordering";
 import { arrangeNow, requestArrange } from "../layout/arrange";
@@ -570,8 +570,6 @@ function enqueueChatPersistIfDropped(ops: Array<MovePersistOperation>, store: St
   }
 
   const queryItem = asQueryItem(item);
-  // A research run is kept as a run: a `.run` item holding its log, which opens as the run.
-  const research = isQueryResearchRun(queryItem);
   const chatItem = TextFns.create(item.ownerId, item.parentId, item.relationshipToParent, ".chat", new Uint8Array(item.ordering));
   chatItem.spatialPositionGr = { ...queryItem.spatialPositionGr };
   chatItem.dateTime = item.dateTime;
@@ -579,10 +577,8 @@ function enqueueChatPersistIfDropped(ops: Array<MovePersistOperation>, store: St
   chatItem.pinnedTo = item.pinnedTo;
   const chatItemObject = ItemFns.toObject(chatItem);
   // Until the server replies, the chat is drawn as this item: the title is the server's unless it generates one now.
-  chatItem.title = research
-    ? `${queryItem.title.trim() == "" ? "Research" : queryItem.title}.run`
-    : `${queryItem.title.trim() == "" ? "Chat" : queryItem.title}.chat`;
-  chatItem.mimeType = research ? RESEARCH_RUN_MIME_TYPE : CHAT_TRANSCRIPT_MIME_TYPE;
+  chatItem.title = `${queryItem.title.trim() == "" ? "Chat" : queryItem.title}.chat`;
+  chatItem.mimeType = CHAT_TRANSCRIPT_MIME_TYPE;
   setChatPersistPreview(queryItem.id, chatItem);
   setTranscriptMoveInFlight(queryItem.id, true);
   setTranscriptMoveInFlight(chatItem.id, true);
@@ -593,8 +589,7 @@ function enqueueChatPersistIfDropped(ops: Array<MovePersistOperation>, store: St
       try {
         response = await server.persistChat(queryItem.id, chatItemObject);
       } catch (e) {
-        throw new MoveRejectedError(e instanceof Error ? e.message
-          : research ? "Couldn't keep the research run" : "Couldn't keep the chat");
+        throw new MoveRejectedError(e instanceof Error ? e.message : "Couldn't keep the chat");
       } finally {
         setChatPersistPreview(queryItem.id, null);
         setTranscriptMoveInFlight(queryItem.id, false);

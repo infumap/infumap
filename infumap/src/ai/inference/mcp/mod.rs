@@ -22,6 +22,7 @@ use std::collections::{HashMap, HashSet};
 use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
+use super::{OpenAiToolFunctionSpec, OpenAiToolSpec};
 use ::config::Config;
 use futures_util::future::join_all;
 use infusdk::util::infu::InfuResult;
@@ -50,13 +51,6 @@ pub struct ChatToolServerInfo {
   #[serde(rename = "externalRequests")]
   pub external_requests: bool,
   pub tools: Vec<client::McpTool>,
-}
-
-pub struct MappedMcpTool {
-  pub openai_name: String,
-  pub description: String,
-  pub parameters: Value,
-  pub read_only: bool,
 }
 
 /// How a tool offered to the model is called. Saved with a chat's fixed setup, so a later turn calls the same tool
@@ -184,7 +178,7 @@ pub async fn mapped_tools_for_capabilities(
   config: &Config,
   plugin_ids: &[String],
   reserved_openai_names: &[&str],
-) -> InfuResult<(Vec<MappedMcpTool>, HashMap<String, MappedMcpToolTarget>)> {
+) -> InfuResult<(Vec<OpenAiToolSpec>, HashMap<String, MappedMcpToolTarget>)> {
   if plugin_ids.is_empty() {
     return Ok((Vec::new(), HashMap::new()));
   }
@@ -237,22 +231,50 @@ pub async fn mapped_tools_for_capabilities(
           argument_overrides: serde_json::Map::new(),
         },
       );
-      mapped.push(MappedMcpTool { openai_name, description, parameters, read_only });
+      mapped.push(OpenAiToolSpec {
+        tool_type: "function".to_owned(),
+        function: OpenAiToolFunctionSpec { name: openai_name, description, parameters },
+      });
     }
   }
   Ok((mapped, name_map))
 }
 
-pub fn reserved_openai_names(uses_infumap_data: bool, uses_infumap_write: bool) -> Vec<&'static str> {
-  let mut names = Vec::new();
-  if uses_infumap_data {
-    names.extend(["infumap_search", "infumap_get_fragment"]);
+pub fn configure_web_search_tools(
+  tools: &mut [OpenAiToolSpec],
+  name_map: &mut HashMap<String, MappedMcpToolTarget>,
+  max_results: i64,
+) {
+  for tool in tools {
+    let Some(target) = name_map.get_mut(&tool.function.name) else { continue };
+    if target.mcp_name != "web_search" {
+      continue;
+    }
+    let Some(schema) = tool.function.parameters.get("properties").and_then(|properties| properties.get("maxResults"))
+    else {
+      continue;
+    };
+    // Only supply arguments advertised by this server and within its declared bounds.
+    if schema.get("type").and_then(Value::as_str) != Some("integer")
+      || schema.get("minimum").and_then(Value::as_f64).is_some_and(|min| (max_results as f64) < min)
+      || schema.get("maximum").and_then(Value::as_f64).is_some_and(|max| (max_results as f64) > max)
+      || schema
+        .get("enum")
+        .and_then(Value::as_array)
+        .is_some_and(|values| !values.contains(&serde_json::json!(max_results)))
+      || schema.get("const").is_some_and(|value| value != &serde_json::json!(max_results))
+    {
+      continue;
+    }
+    target.argument_overrides.insert("maxResults".to_owned(), serde_json::json!(max_results));
+    // Infumap chooses search effort. Hiding this argument keeps the model from requesting the cap on every call.
+    if let Some(properties) = tool.function.parameters.get_mut("properties").and_then(Value::as_object_mut) {
+      properties.remove("maxResults");
+    }
+    if let Some(required) = tool.function.parameters.get_mut("required").and_then(Value::as_array_mut) {
+      required.retain(|name| name.as_str() != Some("maxResults"));
+    }
   }
-  if uses_infumap_write {
-    names.extend(crate::ai::write_contract::TOOLS);
-    names.push(super::help::TOOL_NAME);
-  }
-  names
 }
 
 pub fn server_requires_approval(config: &Config, server_id: &str, private_sources_enabled: bool) -> bool {

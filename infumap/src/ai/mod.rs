@@ -9,6 +9,7 @@ pub mod geo;
 pub mod gpu_tools;
 pub mod image_pipeline;
 pub mod image_tagging;
+pub(crate) mod inference;
 pub mod lexical_index;
 pub mod metrics;
 pub mod processing_retry;

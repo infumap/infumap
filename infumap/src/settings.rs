@@ -375,7 +375,7 @@ fn save(
 async fn check_provider(provider: ProviderSettings) -> InfuResult<Json> {
   validate_providers(std::slice::from_ref(&provider))?;
   let config = config_from_settings_text(&provider_document(std::slice::from_ref(&provider))?.to_string(), false)?;
-  let parsed = crate::web::routes::command::chat_providers_from_config(&config)?.remove(0);
+  let parsed = crate::ai::inference::backend::chat_providers_from_config(&config)?.remove(0);
   let client = reqwest::Client::builder()
     .connect_timeout(Duration::from_secs(10))
     .timeout(Duration::from_secs(45))

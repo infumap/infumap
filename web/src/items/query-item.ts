@@ -25,7 +25,6 @@ import { ArrangeAlgorithm, type ArrangeAlgorithm as ArrangeAlgorithmType } from 
 import type { SearchItem, SearchMeasurable } from "./search-item";
 import type { TextItem } from "./text-item";
 import { PinnedTo, type ItemTypeMixin } from "./base/item";
-import { SearchFlags } from "./base/flags-item";
 import {
   SearchFns,
   asSearchItem,
@@ -104,13 +103,7 @@ export function setTranscriptMoveInFlight(itemId: Uid, inFlight: boolean): void 
 }
 
 export function queryIconClass(queryItem: QueryItem): string {
-  if (isQueryResearchRun(queryItem)) { return "bi-binoculars"; }
   return queryItem.pinnedTo == PinnedTo.Top ? "fas fa-search" : "far fa-comment";
-}
-
-/** Whether a query item holds a deep research run rather than a chat. The server sets the flag when a run starts. */
-export function isQueryResearchRun(queryItem: QueryItem): boolean {
-  return ((queryItem.flags ?? 0) & SearchFlags.ResearchRun) != 0;
 }
 
 export function asQueryItem(item: ItemTypeMixin): QueryItem {
@@ -133,9 +126,6 @@ export {
 export const QUERY_WORKSPACE_TOP_INSET_PX = SEARCH_WORKSPACE_TOP_INSET_PX;
 export const QUERY_WORKSPACE_SIDE_INSET_PX = SEARCH_WORKSPACE_SIDE_INSET_PX;
 export const QUERY_WORKSPACE_CONTROLS_HEIGHT_PX = SEARCH_WORKSPACE_CONTROLS_HEIGHT_PX;
-/** The row above the composer showing a research run's stages. Other chats have nothing there. */
-export const QUERY_RESEARCH_ROW_HEIGHT_PX = 26;
-export const QUERY_RESEARCH_ROW_GAP_PX = 8;
 export const QUERY_WORKSPACE_SETTINGS_ROW_GAP_PX = SEARCH_WORKSPACE_SETTINGS_ROW_GAP_PX;
 export const QUERY_WORKSPACE_SETTINGS_ROW_HEIGHT_PX = SEARCH_WORKSPACE_SETTINGS_ROW_HEIGHT_PX;
 export const QUERY_WORKSPACE_RESULTS_TOP_GAP_PX = SEARCH_WORKSPACE_RESULTS_TOP_GAP_PX;
@@ -163,7 +153,7 @@ export const calcQueryWorkspaceResultsTopPx = calcSearchWorkspaceResultsTopPx;
 export const calcQueryWorkspaceResultsFooterHeightPx = calcSearchWorkspaceResultsFooterHeightPx;
 export const calcQueryWorkspaceMoreButtonTopPx = calcSearchWorkspaceMoreButtonTopPx;
 
-/** `composerHeightPx` is everything above the settings row: the input, draft attachments and a research run's stages. */
+/** `composerHeightPx` is everything above the settings row: the input and draft attachments. */
 export function calcQueryChatTranscriptBoundsPx(
   boundsPx: BoundingBox,
   composerHeightPx: number = QUERY_WORKSPACE_CONTROLS_HEIGHT_PX,

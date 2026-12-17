@@ -276,7 +276,7 @@ pub async fn serve_files_route(
     }
     super::command::serve_live_chat_file(db, &session_user_id_maybe, &uid.to_owned()).await
   } else if is_query_item(db, name).await {
-    // A chat or research run in the Queries page has no stored object: its file is its live transcript or run log,
+    // A chat in the Queries page has no stored object. Its file is its live transcript,
     // which changes as it runs and is served uncached. Its id never names a stored object (keeping it makes a new
     // item), so no cached object response can be confused with it.
     super::command::serve_live_chat_json_file(db, &session_user_id_maybe, &name.to_owned()).await

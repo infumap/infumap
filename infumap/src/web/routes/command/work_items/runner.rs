@@ -31,9 +31,7 @@ use log::{debug, info, warn};
 use serde_json::{Value, json};
 use tokio::sync::Notify;
 
-use super::super::chat::{
-  Access, Grant, OneShotReply, OneShotRequest, default_model_selection, markdown_answer_notes, one_shot, one_shot_retry,
-};
+use super::super::chat::{Access, Grant, markdown_answer_notes};
 use super::super::flush_container_sync_changes;
 use super::super::item_ops::{item_added, write_item_update};
 use super::super::scope::ResolvedScope;
@@ -42,6 +40,7 @@ use super::inputs::{ACCESS_DENIED, ResolvedReference, input_text_with_access, ru
 use super::stale::{StalenessWatch, ran_with, recipe_stamp};
 use super::work_answer;
 use crate::ai::fragment_indexing::enqueue_item_search_index_removal;
+use crate::ai::inference::{OneShotReply, OneShotRequest, backend::default_model_selection, one_shot, one_shot_retry};
 use crate::ai::search_eligibility::is_in_trash;
 use crate::config::CONFIG_WORK_ITEM_CONCURRENCY;
 use crate::query_configuration::ChatModelSelection;

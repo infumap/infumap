@@ -33,7 +33,7 @@ import { getPageCalendarDisplayMode, PageCalendarDisplayMode, PageFlags } from "
 import { ClickState } from "../../../input/state";
 import { TransientMessageType } from "../../../store/StoreProvider_Overlay";
 import { ItemType } from "../../../items/base/item";
-import { isChatTextItem, isResearchRunTextItem, isVirtualTextDocumentPage, openTextItemFileInNewTab, persistVirtualTextDocumentPageOptions, sourceTextItemForVirtualTextDocumentPage } from "../../../items/text-document";
+import { isChatTextItem, isVirtualTextDocumentPage, openTextItemFileInNewTab, persistVirtualTextDocumentPageOptions, sourceTextItemForVirtualTextDocumentPage } from "../../../items/text-document";
 import { continuePersistedChat } from "../../../items/query";
 import { Toolbar_ItemActions } from "./Toolbar_ItemActions";
 import { VeFns, VisualElementFlags } from "../../../layout/visual-element";
@@ -534,8 +534,7 @@ export const Toolbar_Page: Component = () => {
   const sourceChatItem = () => {
     store.touchToolbarDependency();
     const source = sourceTextItemForVirtualTextDocumentPage(pageItem().id);
-    // A kept research run can be moved back to the Queries page, but not continued.
-    return source != null && isChatTextItem(source) && !isResearchRunTextItem(source) && source.origin == null
+    return source != null && isChatTextItem(source) && source.origin == null
       ? source : null;
   };
   const handleContinueChat = () => {

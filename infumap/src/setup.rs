@@ -300,7 +300,7 @@ pub async fn init_fs_maybe_and_get_config(settings_path_maybe: Option<&String>) 
       info!(" {} = {}", CONFIG_GPU_TOOLS_URL, "<not set>");
     }
   }
-  let chat_providers = crate::web::routes::command::chat_providers_from_config(&config)?;
+  let chat_providers = crate::ai::inference::backend::chat_providers_from_config(&config)?;
   if chat_providers.is_empty() {
     info!(" {} = {}", CONFIG_CHAT_PROVIDERS, "<not set>");
   } else {
@@ -321,7 +321,7 @@ pub async fn init_fs_maybe_and_get_config(settings_path_maybe: Option<&String>) 
   }
   let work_item_concurrency = crate::web::routes::command::work_item_concurrency(&config)?;
   info!(" {} = {}", CONFIG_WORK_ITEM_CONCURRENCY, work_item_concurrency);
-  let chat_tool_servers = crate::web::routes::command::chat_tool_servers_from_config(&config)?;
+  let chat_tool_servers = crate::ai::inference::mcp::chat_tool_servers_from_config(&config)?;
   if chat_tool_servers.is_empty() {
     info!(" {} = {}", CONFIG_CHAT_TOOL_SERVERS, "<not set>");
   } else {
@@ -571,9 +571,9 @@ fn finish_config(config_builder: ConfigBuilder<DefaultState>) -> InfuResult<Conf
   if result.get_int(CONFIG_BROWSER_CACHE_MAX_AGE_SECONDS).map_err(|e| e.to_string())? < 0 {
     return Err(format!("{} must be greater than or equal to zero.", CONFIG_BROWSER_CACHE_MAX_AGE_SECONDS).into());
   }
-  crate::web::routes::command::validate_chat_backend_config(&result)?;
+  crate::ai::inference::backend::validate_chat_backend_config(&result)?;
   startup_compact_min_savings_bytes(&result)?;
-  crate::web::routes::command::chat_tool_servers_from_config(&result)?;
+  crate::ai::inference::mcp::chat_tool_servers_from_config(&result)?;
   crate::web::routes::command::web_download_url_from_config(&result)?;
   crate::web::routes::command::work_item_concurrency(&result)?;
   return Ok(result);

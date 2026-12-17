@@ -556,8 +556,6 @@ export interface LoadChatResponse {
   /** Null before the first turn, and in a chat started before setups were fixed. */
   setup: QueryChatFixedSetup | null,
   turns: Array<LoadChatTurn>,
-  /** Set for a research run, which loads as a chat of one turn: its question, then its report. */
-  research?: { strategy: string, stages: Array<{ name: string, startedAt: number }> },
 }
 
 export interface ContinueChatResponse {

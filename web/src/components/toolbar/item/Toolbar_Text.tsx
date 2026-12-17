@@ -26,7 +26,7 @@ import { ClickState } from "../../../input/state";
 import { TextFns, asTextItem } from "../../../items/text-item";
 import { Toolbar_ItemActions } from "./Toolbar_ItemActions";
 import { getToolbarFocusItem } from "../toolbarFocus";
-import { isChatTextItem, isResearchRunTextItem, openTextItemFileInNewTab } from "../../../items/text-document";
+import { isChatTextItem, openTextItemFileInNewTab } from "../../../items/text-document";
 import { continuePersistedChat } from "../../../items/query";
 import { TransientMessageType } from "../../../store/StoreProvider_Overlay";
 
@@ -85,7 +85,7 @@ export const Toolbar_Text: Component = () => {
           </div>
         </Show>
 
-        <Show when={isChatTextItem(textItem()) && !isResearchRunTextItem(textItem()) && textItem().origin == null}>
+        <Show when={isChatTextItem(textItem()) && textItem().origin == null}>
           <div ref={continueDiv} class="inline-block pl-[2px]" onMouseDown={handleContinueChatDown}>
             <InfuIconButton icon="bi-chat-dots" highlighted={false} clickHandler={handleContinueChat} title="Continue chat" />
           </div>

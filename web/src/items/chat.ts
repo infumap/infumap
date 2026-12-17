@@ -40,7 +40,7 @@ import {
   updateQueryConfiguration,
 } from "./query-configuration-state";
 import { clearQueryChatCompletedActivityUi } from "./query-chat-activity-ui";
-import type { QueryChatFixedSetup, QueryResearchState } from "./query-configuration";
+import type { QueryChatFixedSetup } from "./query-configuration";
 import { queryConfigurationUnavailableReason, refreshQueryConfigurationAvailability } from "./query-configuration-availability";
 import {
   ChatStreamControl,
@@ -1156,17 +1156,16 @@ function addQueryChatOutcomeNote(store: StoreContextModel, queryItem: QueryItem,
   }));
 }
 
-/** `subject` is "Response" for a chat's turn and "Research" for a research run. */
 export function queryChatOutcomeText(
-  status: LoadChatTurn["status"], error: string | null, subject: "Response" | "Research" = "Response",
+  status: LoadChatTurn["status"], error: string | null,
 ): string | null {
   switch (status) {
     case "cancelled":
-      return `${subject} stopped.`;
+      return "Response stopped.";
     case "error":
-      return error == null || error.trim() == "" ? `${subject} failed.` : `${subject} failed: ${error}`;
+      return error == null || error.trim() == "" ? "Response failed." : `Response failed: ${error}`;
     case "interrupted":
-      return `${subject} interrupted: the server stopped while it was running.`;
+      return "Response interrupted: the server stopped while it was running.";
     case "running":
       return "A response is still running, in another window or tab. Reopen this chat to see it.";
     case "completed":
@@ -1445,7 +1444,6 @@ async function followQueryChatRun(
       if (event.type == "context_tokens") {
         setQueryChatContextTokens(store, queryItem, event.tokens, event.exact);
       }
-      if (event.type == "status") { noteQueryResearchStage(store, queryItem, event.text); }
       // The server wrote items without a command from this client, so open views learn of them by a container sync.
       if (event.type == "tool_call_finished" && ["infumap_add", "infumap_update", "infumap_apply", "infumap_work"].includes(event.name)) {
         requestContainerSyncSoon(store);
@@ -1477,7 +1475,6 @@ async function followQueryChatRun(
       startedAt: finalStreamingState.startedAt,
       completedAt: finalStreamingState.endedAt ?? Date.now(),
     });
-    setQueryResearchStatus(store, queryItem, "completed");
     requestArrange(store, "query-chat-assistant-turn");
     return true;
   } catch (e) {
@@ -1493,8 +1490,7 @@ async function followQueryChatRun(
     const current = chatStreamingStateByQueryId.get(queryItem.id);
     if (current?.requestId == requestId && current.phase == "cancelled") {
       clearStreamingStateOnExit = false;
-      setQueryResearchStatus(store, queryItem, "cancelled");
-      addQueryChatOutcomeNote(store, queryItem, queryChatOutcomeText("cancelled", null, outcomeSubject(store, queryItem))!);
+      addQueryChatOutcomeNote(store, queryItem, queryChatOutcomeText("cancelled", null)!);
       return true;
     }
     const message = e instanceof Error ? e.message : String(e);
@@ -1524,8 +1520,7 @@ async function followQueryChatRun(
       }
       clearStreamingStateOnExit = false;
     }
-    setQueryResearchStatus(store, queryItem, "error");
-    addQueryChatOutcomeNote(store, queryItem, queryChatOutcomeText("error", message, outcomeSubject(store, queryItem))!);
+    addQueryChatOutcomeNote(store, queryItem, queryChatOutcomeText("error", message)!);
     return true;
   } finally {
     controller.abort();
@@ -1542,37 +1537,6 @@ async function followQueryChatRun(
       updateQueryRuntime(store, queryItem, runtime => ({ ...runtime, chat: { ...runtime.chat, requestId: null } }));
     }
   }
-}
-
-function outcomeSubject(store: StoreContextModel, queryItem: QueryItem): "Response" | "Research" {
-  return getQueryRuntime(store, queryItem).chat.research == null ? "Response" : "Research";
-}
-
-function setQueryResearchStatus(
-  store: StoreContextModel, queryItem: QueryItem, status: QueryResearchState["status"],
-): void {
-  updateQueryRuntime(store, queryItem, current => current.chat.research == null ? current
-    : { ...current, chat: { ...current.chat, research: { ...current.chat.research, status } } });
-}
-
-/**
- * The stage a run's status text announces. These are the texts the standard strategy sends as each stage starts
- * (`run_standard_strategy` in the server's `research.rs`); the run's load response names its stages directly.
- */
-const RESEARCH_STAGE_BY_STATUS: Record<string, string> = {
-  "Researching sources": "research",
-  "Reviewing evidence": "review",
-  "Writing research report": "report",
-};
-
-function noteQueryResearchStage(store: StoreContextModel, queryItem: QueryItem, statusText: string): void {
-  const stage = RESEARCH_STAGE_BY_STATUS[statusText];
-  if (stage == null) { return; }
-  updateQueryRuntime(store, queryItem, current => {
-    const research = current.chat.research;
-    if (research == null || research.stages.includes(stage)) { return current; }
-    return { ...current, chat: { ...current.chat, research: { ...research, stages: [...research.stages, stage] } } };
-  });
 }
 
 const queryChatLoads = new Map<Uid, Promise<void>>();
@@ -1675,10 +1639,6 @@ function applyLoadedQueryChat(
         contextTokens: response.contextTokens?.tokens ?? null,
         contextTokensExact: response.contextTokens?.exact ?? false,
         fixedSetup: response.setup,
-        research: response.research == null ? null : {
-          stages: response.research.stages.map(stage => stage.name),
-          status: response.turns[0]?.status ?? "interrupted",
-        },
       },
     }));
     if (response.turns.length == 0) {
@@ -1696,7 +1656,7 @@ function applyLoadedQueryChat(
           completedAt: turn.endedAt ?? turn.startedAt,
         });
       } else if (turn.status != "running") {
-        const outcome = queryChatOutcomeText(turn.status, turn.error, outcomeSubject(store, queryItem));
+        const outcome = queryChatOutcomeText(turn.status, turn.error);
         if (outcome != null) {
           addQueryChatOutcomeNote(store, queryItem, outcome);
         }
@@ -1770,7 +1730,6 @@ export function clearQueryChat(store: StoreContextModel, queryItem: QueryItem): 
       contextTokens: null,
       contextTokensExact: false,
       fixedSetup: null,
-      research: null,
     },
   }));
   clearQueryChatStreamingState(queryItem.id);

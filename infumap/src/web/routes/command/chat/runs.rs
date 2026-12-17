@@ -168,8 +168,6 @@ pub(super) struct RunState {
   subscribers: HashMap<u64, mpsc::Sender<StreamFrame>>,
   next_subscriber_id: u64,
   detached_since: Option<Instant>,
-  /// A chat turn stops after a while without a viewer. A research run is a background job and does not.
-  cancel_when_detached: bool,
   cancellation: Option<RunCancellation>,
   changed: Arc<Notify>,
 }
@@ -185,14 +183,9 @@ impl RunState {
       subscribers: HashMap::new(),
       next_subscriber_id: 0,
       detached_since: Some(Instant::now()),
-      cancel_when_detached: true,
       cancellation: None,
       changed: Arc::new(Notify::new()),
     }
-  }
-
-  pub(super) fn without_detach_timeout(self) -> Self {
-    Self { cancel_when_detached: false, ..self }
   }
 
   pub(super) fn apply(&mut self, event: &ChatStreamEventKind) {
@@ -323,7 +316,7 @@ impl ChatRun {
         if let Some(reason) = state.cancellation {
           return reason;
         }
-        state.detached_since.filter(|_| state.cancel_when_detached).map(|since| since + DETACH_GRACE)
+        state.detached_since.map(|since| since + DETACH_GRACE)
       };
       match deadline {
         Some(deadline) => {

@@ -204,7 +204,8 @@ pub(super) async fn run_search(
         ScopeRef::Everything => None,
         scope => Some(resolve_scope_ref(&*db.lock().await, &session.user_id, scope)?),
       };
-      let (data_dir, bounds) = resolve_search_bounds(db, page_id.as_ref(), scope.as_ref(), false, session).await?;
+      let (data_dir, bounds) =
+        resolve_search_bounds(db, page_id.as_ref(), scope.as_ref(), false, &session.user_id).await?;
       indexed_search_results(db, &data_dir, &session.user_id, &bounds, &request.text, start_result, end_result, false)
         .await?
     }
@@ -216,18 +217,18 @@ pub(super) async fn run_search(
 pub(super) async fn run_lexical_search(
   db: &Arc<tokio::sync::Mutex<Db>>,
   request: SearchRequest,
-  session: &Session,
+  user_id: &Uid,
   scope: Option<&ResolvedScope>,
 ) -> InfuResult<SearchResponse> {
   let start_result = if let Some(page_num) = request.page_num { (page_num - 1) * request.num_results } else { 0 };
   let end_result = start_result + request.num_results + 1;
   // The chat reads a page with its linked items, so searching within it covers them too.
-  let (data_dir, bounds) = resolve_search_bounds(db, request.page_id.as_ref(), scope, true, session).await?;
+  let (data_dir, bounds) = resolve_search_bounds(db, request.page_id.as_ref(), scope, true, user_id).await?;
 
   let results = indexed_search_results(
     db,
     &data_dir,
-    &session.user_id,
+    user_id,
     &bounds,
     &request.text,
     start_result,
@@ -244,18 +245,13 @@ async fn resolve_search_bounds(
   page_id: Option<&Uid>,
   scope: Option<&ResolvedScope>,
   with_linked_items: bool,
-  session: &Session,
+  user_id: &Uid,
 ) -> InfuResult<(String, SearchBounds)> {
   let db = db.lock().await;
   let started = Instant::now();
-  let bounds = search_bounds(&db, page_id, scope, with_linked_items, &session.user_id)?;
+  let bounds = search_bounds(&db, page_id, scope, with_linked_items, user_id)?;
   if let SearchBounds::Items(item_ids) = &bounds {
-    debug!(
-      "Resolved search bounds for user '{}' to {} item(s) in {:?}.",
-      session.user_id,
-      item_ids.len(),
-      started.elapsed()
-    );
+    debug!("Resolved search bounds for user '{}' to {} item(s) in {:?}.", user_id, item_ids.len(), started.elapsed());
   }
   Ok((db.item.data_dir().to_owned(), bounds))
 }

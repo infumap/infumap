@@ -24,8 +24,6 @@ import { server, type ChatSkillMention, type ContinueChatResponse } from "../ser
 import { itemState } from "../store/ItemState";
 import { StoreContextModel } from "../store/StoreProvider";
 import type { ChatDraftAttachment } from "./chat-attachment";
-import { createSignal } from "solid-js";
-import { newUid } from "../util/uid";
 import { asContainerItem, isContainer } from "./base/container-item";
 import type { Uid } from "../util/uid";
 import { ensureQueryItemUnderQueries, navigateToQueries } from "../layout/navigation";
@@ -286,40 +284,4 @@ async function applyContinuedChat(
 /** Whether a query item is a chat in the Queries history rather than New Query. */
 export function isQueryChatHistoryEntry(store: StoreContextModel, queryItem: QueryItem): boolean {
   return isLiveQueryChat(store, queryItem) && queryItem.pinnedTo != PinnedTo.Top;
-}
-
-// The New Query component picks up the report attachment when it next renders.
-const [pendingReport, setPendingReport] = createSignal<{ queryItemId: Uid, attachment: ChatDraftAttachment } | null>(null);
-
-export function takePendingReport(queryItemId: Uid): ChatDraftAttachment | null {
-  const pending = pendingReport();
-  if (pending == null || pending.queryItemId != queryItemId) { return null; }
-  setPendingReport(null);
-  return pending.attachment;
-}
-
-/** A finished research run's report as an attachment of a new chat, in New Query. */
-export async function chatAboutResearchReport(store: StoreContextModel, runItem: QueryItem): Promise<void> {
-  const turn = (await server.loadChat(runItem.id)).turns[0];
-  if (turn?.assistantText == null) { throw new Error("This research run has no report."); }
-  const title = runItem.title.trim() == "" ? "Research report" : runItem.title;
-  const user = store.user.getUserMaybe();
-  if (user == null) { return; }
-  if (store.history.currentPageVeid()?.itemId != user.queriesPageId) {
-    await navigateToQueries(store);
-  }
-  const queryItemId = await ensureQueryItemUnderQueries(store, user.queriesPageId);
-  const item = queryItemId == null ? null : itemState.get(queryItemId);
-  if (queryItemId == null || item == null || !isQueryItem(item)) { throw new Error("Could not open New Query."); }
-  store.perItem.setSearchQuery(queryItemId, "");
-  store.general.setQueryInputMode("chat");
-  setPendingReport({
-    queryItemId,
-    attachment: { id: newUid(), title: `${title}.md`, mimeType: "text/markdown", text: turn.assistantText },
-  });
-  store.perItem.setSelectedListPageItem(
-    { itemId: user.queriesPageId, linkIdMaybe: null },
-    { itemId: queryItemId, linkIdMaybe: null },
-  );
-  arrangeNow(store, "query-new-query-filled");
 }
