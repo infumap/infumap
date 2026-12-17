@@ -1138,7 +1138,6 @@ async function streamChatCommand(
   onConnectionChange?: (state: ChatStreamConnectionState) => void,
   control?: ChatStreamControl,
   resumeOnly = false,
-  startPath = "/chat/stream",
 ): Promise<ChatResponse> {
   // Serialize once: profile edits and attachment changes while reconnecting must not change the operation.
   const startBody = JSON.stringify({ ...payload, version: COMMAND_VERSION });
@@ -1194,7 +1193,7 @@ async function streamChatCommand(
       try {
         connectionChanged(failures == 0 ? "connecting" : "reconnecting");
         await sendChatStream(
-          cancelling ? "/chat/cancel" : accepted && queryItemId != null ? "/chat/resume" : startPath,
+          cancelling ? "/chat/cancel" : accepted && queryItemId != null ? "/chat/resume" : "/chat/stream",
           accepted && queryItemId != null ? resumeBody : startBody,
           requestId,
           queryItemId,
@@ -1804,17 +1803,6 @@ export const server = {
     control?: ChatStreamControl,
   ): Promise<ChatResponse> => {
     return streamChatCommand(payload, onEvent, signal, onConnectionChange, control);
-  },
-
-  /** Starts a research run on a fresh query item. Following and stopping it use the chat routes. */
-  researchStream: async (
-    payload: ChatRequest,
-    onEvent: (event: ChatStreamEvent) => void,
-    signal?: AbortSignal,
-    onConnectionChange?: (state: ChatStreamConnectionState) => void,
-    control?: ChatStreamControl,
-  ): Promise<ChatResponse> => {
-    return streamChatCommand(payload, onEvent, signal, onConnectionChange, control, false, "/research/start");
   },
 
   resumeChatStream: async (

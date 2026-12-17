@@ -104,8 +104,7 @@ import {
   runQuerySearch,
   startQueryChat,
   chatAboutResearchReport,
-  runResearchAgain,
-  takePendingNewQueryDraft,
+  takePendingReport,
 } from "../../items/query";
 import {
   cancelQueryChatRequest,
@@ -161,17 +160,11 @@ const RESEARCH_STAGES = [
   { name: "report", label: "Report" },
 ] as const;
 const RESEARCH_ACTION_CLASS = "flex shrink-0 cursor-pointer items-center gap-1.5 rounded-xs border border-[#999] bg-white px-3 text-[13px] text-black hover:bg-control-hover";
-const RESEARCH_SETUP_FIXED = "A research run's setup is fixed. Use Deep research in New Query to start another.";
-/**
- * Deep research is a third entry here rather than a separate toggle: it is a choice about what the
- * send does, which is what this selector already expresses.
- */
+const RESEARCH_SETUP_FIXED = "A research run's setup is fixed.";
 const QUERY_INPUT_MODE_OPTIONS = [
   { value: "search", label: "Search", icon: "bi-search" },
   { value: "chat", label: "Chat", icon: "far fa-comments" },
-  { value: "deep-research", label: "Deep research", icon: "bi-binoculars" },
 ] as const;
-type QueryInputModeOption = typeof QUERY_INPUT_MODE_OPTIONS[number]["value"];
 /** Square buttons whose adjacent borders overlap by 1px. */
 const QUERY_WORKSPACE_MODE_SELECTOR_WIDTH_PX =
   QUERY_INPUT_MODE_OPTIONS.length * QUERY_WORKSPACE_CONTROLS_HEIGHT_PX - (QUERY_INPUT_MODE_OPTIONS.length - 1);
@@ -220,20 +213,16 @@ const QueryView: Component<VisualElementProps> = (props: VisualElementProps) => 
   });
   const implicitPageId = () => sharedDraft && expandedChatPageId(queryItem().id) != null
     ? chatPanelImplicitPageId(store) : null;
-  const [deepResearch, setDeepResearch] = createSignal(false);
-  /** Deep research is chosen in New Query, where it starts a research run rather than a chat. */
   /** A research run shows its stages and status where a chat has its input: it can't be continued. */
   const researchState = () => getQueryRuntime(store, queryItem()).chat.research;
   const isResearchRun = () => isQueryResearchRun(queryItem()) || researchState() != null;
-  // Run again and Chat about this report fill New Query from another view.
+  // Chat about report fills New Query from another view.
   createEffect(() => {
-    const draft = takePendingNewQueryDraft(queryItem().id);
-    if (draft == null) { return; }
-    setDraftAttachments(draft.attachments);
-    setDeepResearch(draft.deepResearch);
+    const report = takePendingReport(queryItem().id);
+    if (report != null) { setDraftAttachments([report]); }
   });
-  const researchAction = (action: typeof runResearchAgain) => {
-    void action(store, queryItem()).catch(error =>
+  const chatAboutReport = () => {
+    void chatAboutResearchReport(store, queryItem()).catch(error =>
       showTransientMessage(error instanceof Error ? error.message : String(error), TransientMessageType.Error));
   };
   const [isSendingChat, setIsSendingChat] = createSignal(false);
@@ -251,7 +240,7 @@ const QueryView: Component<VisualElementProps> = (props: VisualElementProps) => 
   const [queryInputText, setQueryInputText] = createSignal("");
   let queryInput: HTMLTextAreaElement | undefined;
   let queryInputShell: HTMLDivElement | undefined;
-  const queryModeButtons: Partial<Record<QueryInputModeOption, HTMLButtonElement>> = {};
+  const queryModeButtons: Partial<Record<QueryInputMode, HTMLButtonElement>> = {};
   let querySendButton: HTMLButtonElement | undefined;
   let queryDiscardButton: HTMLButtonElement | undefined;
   let queryScopeButton: HTMLButtonElement | undefined;
@@ -375,9 +364,7 @@ const QueryView: Component<VisualElementProps> = (props: VisualElementProps) => 
         store, runtime.configuration, selectedInputMode(), runtime.scopeItemIds, runtime.chat.fixedSetup != null,
       ) : null;
   };
-  const sendButtonTitle = () => selectedInputMode() == "chat"
-    ? (!isChatHistoryEntry() && deepResearch() ? "Start deep research" : "Send chat")
-    : "Run search";
+  const sendButtonTitle = () => selectedInputMode() == "chat" ? "Send chat" : "Run search";
   const searchArrangeAlgorithm = () =>
     getQuerySearchArrangeAlgorithm(store, queryItem()) == ArrangeAlgorithm.Grid
       ? ArrangeAlgorithm.Grid
@@ -508,12 +495,11 @@ const QueryView: Component<VisualElementProps> = (props: VisualElementProps) => 
       return;
     }
 
-    const useDeepResearch = first && deepResearch();
     const page = implicitPageId() != null ? await readImplicitPage(store) : null;
     // The user can edit or leave while the page is being read. Never send a different draft on their behalf.
     if (page === false || disposed || queryRequestActive() || pendingItemAttachments() > 0 ||
         attachments != draftAttachments() || (sharedDraft && value != chatText()) ||
-        (first && (isChatMode() || selectedInputMode() != "chat" || useDeepResearch != deepResearch()))) { return; }
+        (first && (isChatMode() || selectedInputMode() != "chat"))) { return; }
     const outgoing = page == null ? attachments : [page, ...attachments];
     const skillDraft = updateDraftSkillSelection(draftSkillSelection(), value);
     const skills = selectedDraftSkills(skillDraft);
@@ -521,7 +507,7 @@ const QueryView: Component<VisualElementProps> = (props: VisualElementProps) => 
     if (first) {
       activeSearchRequestSerial++;
       setSearchingSerial(null);
-      if (sharedDraft && !useDeepResearch) { startExpandedChat(item.id); }
+      if (sharedDraft) { startExpandedChat(item.id); }
     }
     setIsSendingChat(true);
     draft.reset();
@@ -529,12 +515,11 @@ const QueryView: Component<VisualElementProps> = (props: VisualElementProps) => 
     const accountId = store.user.getUserMaybe()?.userId;
     try {
       const recorded = first
-        ? await startQueryChat(store, item, text, vePath(), useDeepResearch, outgoing, skills, sentFrom)
-        : await submitQueryChatMessage(store, item, text, false, outgoing, skills, sentFrom);
+        ? await startQueryChat(store, item, text, vePath(), outgoing, skills, sentFrom)
+        : await submitQueryChatMessage(store, item, text, outgoing, skills, sentFrom);
       if (accountId != store.user.getUserMaybe()?.userId) { return; }
       if (recorded) {
         if (sharedDraft && !disposed) { clearExpandedChatPage(item.id); }
-        setDeepResearch(false);
         return;
       }
       if (chatText() == "") {
@@ -568,7 +553,7 @@ const QueryView: Component<VisualElementProps> = (props: VisualElementProps) => 
   };
 
   const focusModeSelector = () => {
-    const button = queryModeButtons[selectedInputModeOption()];
+    const button = queryModeButtons[selectedInputMode()];
     if (!button || button.disabled) {
       focusQueryInputControl();
       return;
@@ -597,7 +582,7 @@ const QueryView: Component<VisualElementProps> = (props: VisualElementProps) => 
   const queryControlButton = (control: QueryControlName): HTMLButtonElement | undefined => {
     switch (control) {
       case "profile": return queryProfileButton;
-      case "mode": return queryModeButtons[selectedInputModeOption()];
+      case "mode": return queryModeButtons[selectedInputMode()];
       case "send": return querySendButton;
       case "discard": return queryDiscardButton;
       case "scope": return queryScopeButton;
@@ -653,16 +638,6 @@ const QueryView: Component<VisualElementProps> = (props: VisualElementProps) => 
     focusAdjacentQueryControl(currentControl, ev.shiftKey ? -1 : 1);
   };
 
-  /** Deep research is chat plus a flag, so the three selector entries map onto two pieces of state. */
-  const selectedInputModeOption = (): QueryInputModeOption =>
-    selectedInputMode() == "chat" && deepResearch() ? "deep-research" : selectedInputMode();
-
-  const setSelectedInputModeOption = (option: QueryInputModeOption) => {
-    const mode: QueryInputMode = option == "search" ? "search" : "chat";
-    store.general.setQueryInputMode(mode);
-    setDeepResearch(option == "deep-research");
-  };
-
   const submitQueryInput = (editingElMaybe?: HTMLElement | null) => {
     if (selectedInputMode() == "chat") {
       void sendChatMessage(editingElMaybe);
@@ -698,7 +673,6 @@ const QueryView: Component<VisualElementProps> = (props: VisualElementProps) => 
     setSearchingSerial(null);
     setMoreButtonHost(null);
     if (!sharedDraft) { draft.reset(); }
-    setDeepResearch(false);
     setChatTextareaHeightPx(QUERY_WORKSPACE_CONTROLS_HEIGHT_PX);
     store.overlay.autoFocusSearchInput.set(false);
     store.overlay.autoFocusChatInput.set(false);
@@ -716,7 +690,7 @@ const QueryView: Component<VisualElementProps> = (props: VisualElementProps) => 
     }
     exitEditMode();
     resetLocalQuerySessionUi();
-    // Keeps the query text, so switching to chat or deep research doesn't mean retyping it.
+    // Keeps the query text, so switching to chat doesn't mean retyping it.
     clearQuerySearch(store, queryItem(), "query-search-discard");
     focusNewQueryInput();
   };
@@ -1171,7 +1145,7 @@ const QueryView: Component<VisualElementProps> = (props: VisualElementProps) => 
     if (!isListPageMainRoot() || !store.overlay.autoFocusChatInput.get()) { return; }
     if (!isChatMode()) {
       store.overlay.autoFocusChatInput.set(false);
-      setSelectedInputModeOption("chat");
+      store.general.setQueryInputMode("chat");
       requestEditMode(queryInput?.value.length ?? queryText().length);
       return;
     }
@@ -1468,16 +1442,8 @@ const QueryView: Component<VisualElementProps> = (props: VisualElementProps) => 
                 <button type="button" class={RESEARCH_ACTION_CLASS}
                   style={`height: ${QUERY_WORKSPACE_CONTROLS_HEIGHT_PX}px;`}
                   title="Start a chat with this report attached"
-                  onClick={() => researchAction(chatAboutResearchReport)}>
+                  onClick={chatAboutReport}>
                   <i class="far fa-comments" />Chat about report
-                </button>
-              </Show>
-              <Show when={researchState() != null && researchState()!.status != "running" && !chatRequestCanCancel()}>
-                <button type="button" class={RESEARCH_ACTION_CLASS}
-                  style={`height: ${QUERY_WORKSPACE_CONTROLS_HEIGHT_PX}px;`}
-                  title="Fill New Query with this question, scope, model and tools"
-                  onClick={() => researchAction(runResearchAgain)}>
-                  <i class="bi-arrow-repeat" />Run again
                 </button>
               </Show>
               <Show when={chatRequestCanCancel()}>
@@ -1716,7 +1682,7 @@ const QueryView: Component<VisualElementProps> = (props: VisualElementProps) => 
             role="radiogroup"
             aria-label="Query mode">
             <For each={QUERY_INPUT_MODE_OPTIONS}>{(option, idx) => {
-              const selected = () => selectedInputModeOption() == option.value;
+              const selected = () => selectedInputMode() == option.value;
               return (
                 <button
                   ref={(el) => { queryModeButtons[option.value] = el; }}
@@ -1738,7 +1704,7 @@ const QueryView: Component<VisualElementProps> = (props: VisualElementProps) => 
                   onMouseDown={(ev) => {
                     ev.preventDefault();
                     ev.stopPropagation();
-                    setSelectedInputModeOption(option.value);
+                    store.general.setQueryInputMode(option.value);
                   }}
                   onMouseUp={(ev) => {
                     ev.preventDefault();
@@ -1755,7 +1721,7 @@ const QueryView: Component<VisualElementProps> = (props: VisualElementProps) => 
                       ev.preventDefault();
                       const n = QUERY_INPUT_MODE_OPTIONS.length;
                       const next = QUERY_INPUT_MODE_OPTIONS[(idx() + (ev.key == "ArrowLeft" ? n - 1 : 1)) % n].value;
-                      setSelectedInputModeOption(next);
+                      store.general.setQueryInputMode(next);
                       queryModeButtons[next]?.focus();
                     }
                   }}>
@@ -1766,7 +1732,7 @@ const QueryView: Component<VisualElementProps> = (props: VisualElementProps) => 
             <div
               class="pointer-events-none absolute left-0 w-full text-center text-control-text"
               style={`top: ${QUERY_WORKSPACE_CONTROLS_HEIGHT_PX + 4}px; font-size: 12px; line-height: 16px;`}>
-              {QUERY_INPUT_MODE_OPTIONS.find(o => o.value == selectedInputModeOption())!.label}
+              {QUERY_INPUT_MODE_OPTIONS.find(o => o.value == selectedInputMode())!.label}
             </div>
           </div>
         </Show>

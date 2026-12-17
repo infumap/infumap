@@ -564,7 +564,7 @@ export async function submitChatPanelMessage(store: StoreContextModel): Promise<
   const skills = updateDraftSkillSelection(panelDraft.skills(), text);
   const expansionAtSend = expanded();
   panelDraft.reset();
-  const recorded = await submitQueryChatMessage(store, queryItem, text, false, attachments, selectedDraftSkills(skills), sentFromPageId);
+  const recorded = await submitQueryChatMessage(store, queryItem, text, attachments, selectedDraftSkills(skills), sentFromPageId);
   // An expansion during streaming can have a different page and a new draft of its own.
   if (recorded && expansionAtSend != null && expansionAtSend == expanded()) { clearExpandedChatPage(queryItem.id); }
   // The implicit page is not given back as an attachment: it is offered again, as the page the user is on.

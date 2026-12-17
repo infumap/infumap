@@ -41,7 +41,6 @@ import {
 } from "./query-configuration-state";
 import { clearQueryChatCompletedActivityUi } from "./query-chat-activity-ui";
 import type { QueryChatFixedSetup, QueryResearchState } from "./query-configuration";
-import { SearchFlags } from "./base/flags-item";
 import { queryConfigurationUnavailableReason, refreshQueryConfigurationAvailability } from "./query-configuration-availability";
 import {
   ChatStreamControl,
@@ -1228,7 +1227,6 @@ export async function submitQueryChatMessage(
   store: StoreContextModel,
   queryItem: QueryItem,
   rawText: string,
-  deepResearch: boolean = false,
   attachments: Array<ChatDraftAttachment> = [],
   skillMentions: Array<ChatSkillMention> = [],
   sentFromPageId: Uid | null = null,
@@ -1245,7 +1243,7 @@ export async function submitQueryChatMessage(
   updateQueryRuntime(store, queryItem, current => ({ ...current, chat: { ...current.chat, requestId } }));
   try {
     return await submitQueryChatTurn(
-      store, queryItem, requestId, rawText, deepResearch, attachments, skillMentions, sentFromPageId,
+      store, queryItem, requestId, rawText, attachments, skillMentions, sentFromPageId,
     );
   } finally {
     if ((store.user.getUserMaybe()?.userId ?? null) == accountId &&
@@ -1285,7 +1283,6 @@ async function submitQueryChatTurn(
   queryItem: QueryItem,
   requestId: Uid,
   rawText: string,
-  deepResearch: boolean,
   attachments: Array<ChatDraftAttachment>,
   skillMentions: Array<ChatSkillMention>,
   sentFromPageId: Uid | null,
@@ -1311,7 +1308,7 @@ async function submitQueryChatTurn(
     return false;
   }
   if (!isCurrent()) { return false; }
-  const settings = snapshotQueryChatSettings(store, queryItem, deepResearch ? "deep_research" : "chat");
+  const settings = snapshotQueryChatSettings(store, queryItem);
   const unavailable = queryConfigurationUnavailableReason(
     store, settings.configuration, "chat", settings.scopeItemIds, getQueryRuntime(store, queryItem).chat.fixedSetup != null,
   );
@@ -1320,18 +1317,11 @@ async function submitQueryChatTurn(
     return false;
   }
   const expectedRevision = getQueryRuntime(store, queryItem).chat.revision;
-  // Deep research starts a research run, which is not a chat: it is only offered in New Query, before a first message.
-  const research = deepResearch;
-  if (research && (expectedRevision != 0 || getQueryRuntime(store, queryItem).chat.fixedSetup != null)) {
-    showChatMessage(store, "Deep research isn't part of a chat. Start it from New Query.", TransientMessageType.Error);
-    return false;
-  }
-  if (research) { markQueryResearchRun(store, queryItem, { stages: [], status: "running" }); }
   // The server has the attachments only once the turn is accepted; until then, and after, they open from here.
   for (const attachment of attachments) {
     seedChatAttachmentContent({ chat: { queryItemId: queryItem.id }, attachmentId: attachment.id }, attachment.text);
   }
-  const sentFrom = research ? null : localSentFrom(store, queryItem, settings, attachments, sentFromPageId);
+  const sentFrom = localSentFrom(store, queryItem, settings, attachments, sentFromPageId);
   const [userTurnRoot] = addLocalQueryUserTurn(store, queryItem, text, attachments.map(attachment => ({
     id: attachment.id,
     itemId: attachment.itemId,
@@ -1349,7 +1339,6 @@ async function submitQueryChatTurn(
   return followQueryChatRun(store, queryItem, requestId, {
     submission: {
       userTurnRootId: userTurnRoot.id,
-      research,
       payload: {
         requestId, queryItemId: queryItem.id, expectedRevision, text,
         attachments: attachments.length > 0
@@ -1369,7 +1358,7 @@ async function followQueryChatRun(
   queryItem: QueryItem,
   requestId: Uid,
   options: {
-    submission?: { payload: ChatRequest, userTurnRootId: Uid, research?: boolean },
+    submission?: { payload: ChatRequest, userTurnRootId: Uid },
     turn?: LoadChatTurn,
     cancellationRequested?: boolean,
   },
@@ -1470,11 +1459,9 @@ async function followQueryChatRun(
         setQueryChatStreamingState(queryItem.id, { ...current, connectionState });
       }
     };
-    const response = options.submission?.research == true
-      ? await server.researchStream(options.submission.payload, onEvent, controller.signal, onConnectionChange, control)
-      : options.submission != null
-        ? await server.chatStream(options.submission.payload, onEvent, controller.signal, onConnectionChange, control)
-        : await server.resumeChatStream(queryItem.id, requestId, onEvent, controller.signal, onConnectionChange, control);
+    const response = options.submission != null
+      ? await server.chatStream(options.submission.payload, onEvent, controller.signal, onConnectionChange, control)
+      : await server.resumeChatStream(queryItem.id, requestId, onEvent, controller.signal, onConnectionChange, control);
     if (!isCurrent()) { return true; }
 
     flushBufferedChatTextDeltas(queryItem.id, requestId);
@@ -1514,7 +1501,6 @@ async function followQueryChatRun(
     if (!accepted && options.submission != null && e instanceof ChatSubmissionRejectedError) {
       // The server refused the turn before recording it, for example because another response is running.
       console.warn("Chat message was not recorded:", message);
-      if (options.submission.research == true) { unmarkQueryResearchRun(store, queryItem); }
       removeQueryChatRoot(store, queryItem, options.submission.userTurnRootId);
       showChatMessage(store, message, TransientMessageType.Error);
       void refreshQueryConfigurationAvailability(store);
@@ -1556,22 +1542,6 @@ async function followQueryChatRun(
       updateQueryRuntime(store, queryItem, runtime => ({ ...runtime, chat: { ...runtime.chat, requestId: null } }));
     }
   }
-}
-
-/**
- * The server sets the item's research flag when a run starts; setting it here too shows the run as one at once.
- * A run that is refused before it starts is unmarked again.
- */
-function markQueryResearchRun(store: StoreContextModel, queryItem: QueryItem, research: QueryResearchState): void {
-  const item = itemState.get(queryItem.id);
-  if (item != null && isQueryItem(item)) { item.flags |= SearchFlags.ResearchRun; }
-  updateQueryRuntime(store, queryItem, current => ({ ...current, chat: { ...current.chat, research } }));
-}
-
-function unmarkQueryResearchRun(store: StoreContextModel, queryItem: QueryItem): void {
-  const item = itemState.get(queryItem.id);
-  if (item != null && isQueryItem(item)) { item.flags &= ~SearchFlags.ResearchRun; }
-  updateQueryRuntime(store, queryItem, current => ({ ...current, chat: { ...current.chat, research: null } }));
 }
 
 function outcomeSubject(store: StoreContextModel, queryItem: QueryItem): "Response" | "Research" {

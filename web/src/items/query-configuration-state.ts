@@ -10,7 +10,6 @@ import {
   queryConfigurationsEqual,
   scopeRefCollectionId,
   snapshotQueryProfile,
-  type ChatRunMode,
   type InitialQuerySetup,
   type QueryChatSettings,
   type QueryConfiguration,
@@ -168,7 +167,6 @@ export function restoreQueryConfiguration(
 export function snapshotQueryChatSettings(
   store: StoreContextModel,
   queryItem: QueryItem,
-  mode: ChatRunMode,
 ): QueryChatSettings {
   if (!initializeQueryConfiguration(store, queryItem)) {
     throw new Error("The default query settings have not loaded yet.");
@@ -179,6 +177,6 @@ export function snapshotQueryChatSettings(
     appliedProfile: runtime.appliedProfile == null ? null : snapshotQueryProfile(runtime.appliedProfile),
     // Turns with Infumap off retain the old limit so re-enabling the tools still requires a collection choice.
     scopeItemIds: [...runtime.scopeItemIds],
-    mode,
+    mode: "chat",
   };
 }

@@ -9,7 +9,7 @@ lose it, and you can keep a chat in your item tree, continue it later, or copy p
 
 - **Starting a chat** moves it down into the list, as the newest earlier chat, as soon as your first message is
   accepted. The chat stays open while its response runs, and a new, empty New Query takes its place at the top. To
-  start another search, chat or research run while the response is still running, select New Query. In **Model**,
+  start another search or chat while the response is still running, select New Query. In **Model**,
   you can choose a different configured provider for the new query.
 - **Earlier chats** are listed below New Query, newest first. Select one to read it, and send a message to
   continue it. Earlier chats are only for chatting: their search mode is not offered.
@@ -64,29 +64,16 @@ A Shift-drag makes a copy, which can't be attached.
 Attachments are read whatever the chat's scope. The draft and its attachments stay as you move between pages, but a
 reload clears them. To select skills with `/`, open the chat in Queries.
 
-## Deep research
+## Existing research runs
 
-Choosing **Deep research** in New Query starts a research run instead of a chat. The model researches your question
-with the selected scope and tools, reviews what it found, and writes a report. A run is listed with the earlier
-chats, marked with binoculars, and named the same way.
+Earlier research runs appear in Queries with a binoculars icon. Open one to see its question, activity
+and report. You can stop a run that's still in progress. Queries no longer starts or repeats research runs.
 
-- **A run keeps going without you.** You can leave the page or close the browser; it continues on the server and is
-  there when you come back. It stops on its own after an hour. **Stop** ends it early.
-- **Its view shows the stages** (Research › Review › Report) and the activity, as for a chat response, then the
-  report.
-- **A run can't be continued.** Its question, scope, tools and model are fixed. To ask something else, start a new
-  run or chat from New Query.
+- **Chat about report** opens New Query with the finished report attached.
+- Drag a finished report out of Queries to keep it as a `.run` item with its full log. You can drag it
+  back into Queries. A stopped or failed run has no report to keep.
 
-When a run has finished:
-
-- **Keep it** by dragging it out of the Queries page, as you would a chat. It becomes a `.run` item where you drop it,
-  which opens as the run: the question, the activity and the report. It holds the run's whole log, a record of
-  everything the model was given. Drag it back into the Queries page to move it there again; a run can't be
-  continued, so unlike a chat it has no Continue. A run that was stopped or failed has no report to keep; delete it
-  instead.
-- **Chat about report** opens New Query in Chat with the report attached, for follow-up questions.
-- **Run again** fills New Query with the same question, your own attachments, scope, model and tools, ready to change
-  and send. Items read from the scope are read again when it runs.
+## Chat history and activity
 
 If you send a message in a chat that changed elsewhere since you last loaded it, for example in another tab, the
 chat is reloaded and your message is put back in the input for you to send again. Only one response runs in a chat
@@ -109,7 +96,7 @@ reads no workspace data, makes no changes and sends no external request.
 A profile saves **Scope**, **Model** (with its reasoning effort), **Tools** and **Tool approvals** under a
 name. The profile control is the first of the controls under the input: click it and choose a profile to
 apply its complete setup, which the Scope, Model and Tools controls beside it then show. Selecting a profile
-leaves the draft, attachments and Chat / Deep research mode unchanged. Search uses only a scope, and
+leaves the draft and attachments unchanged. Search uses only a scope, and
 remembers its own ([Choosing a scope](scopes.md#choosing-a-scope)), so the profile control is hidden there.
 
 Profiles are optional. New queries start with the first profile in **Manage profiles…**, or, if you have
@@ -145,8 +132,8 @@ In **Tools → Tool approvals**, choose **Automatic** to run tools automatically
 external requests when the chat uses Infumap tools, attachments or skills. Choose
 **Always ask** to approve every tool call. Some tool sources always require approval. Prompts show
 the tool source and full arguments; **Deny request** lets the model continue without that call.
-These rules apply to both Chat and Deep research, using the current Infumap setting without tracking
-earlier retrieval after tools are disabled. Retained attachments and skill instructions still require external approval.
+Chat uses the current Infumap setting without tracking earlier retrieval after tools are disabled.
+Retained attachments and skill instructions still require external approval.
 For sensitive text pasted directly into a message, select Always ask. Existing profiles and older
 chats retain Always ask after upgrading.
 
@@ -274,7 +261,7 @@ Skills give the model reusable instructions. Open **Skills** at the bottom of **
 with the **Document** arrangement directly inside it. The page title is the skill's name. Write the instructions
 in the document body. Existing notes and composites from the former Prompts page stay where they are.
 
-In Chat or Deep research, type `/` at the start of the message or after a space in your draft, then type part
+In Chat, type `/` at the start of the message or after a space in your draft, then type part
 of a skill name. Use ↑ and ↓ to choose, Enter to insert the mention, or Esc to dismiss the picker. You can also
 click a result. The mention stays in your message. Delete it to remove the skill from the draft.
 
@@ -299,7 +286,7 @@ attachment is shown above the input, with its size and an estimate of its tokens
   descriptions. A page, table or composite attaches a listing of its direct contents, with nested pages and tables
   shown as references. An item you cannot read or whose text is unavailable shows an error above the input.
 
-You can attach in the chat input, and in New Query when Chat or Deep research is selected. A message can be
+You can attach in the chat input, and in New Query when Chat is selected. A message can be
 attachments alone, with no text.
 
 A message can have up to 10 attachments, of up to 1 MB each. If the model reports its context limit and the

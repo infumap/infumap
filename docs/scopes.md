@@ -1,6 +1,6 @@
 # Scopes
 
-A scope limits which of your items search, chat and deep research can see. For example, you can
+A scope limits which of your items search and chat can see. For example, you can
 keep a journal out of chat, or search only a project's key sources. A scope is **Everything**, a
 [collection](#collections), or everything except a collection.
 
