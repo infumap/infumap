@@ -204,7 +204,10 @@ on the second).
 The model returns a page status, Markdown and a list of warnings. A complete
 reading finishes in one call, including on scans, tables and complex figures.
 The worker checks the response format and page boundaries. It accepts empty
-Markdown only for an explicitly decorative page without warnings. Check
+Markdown from the model only for an explicitly decorative page without
+warnings. If the embedded text contains more than 200 non-whitespace
+characters, the worker rejects a decorative reading (`decorative_with_text`).
+The count excludes bounding box coordinates. Check
 `metadata.warnings` and inline `[unclear]` passages against the original.
 The worker does no independent review of the content. A page can pass with
 a missing label or a value in the wrong column.

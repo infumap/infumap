@@ -9,6 +9,9 @@ belong together.
 The [figure interpretation and review plan](pdf_visual_review.md) covers
 the next improvements to layout, review decisions, warnings and diagnostics.
 
+See [durable HQ Markdown and selective re-extraction](pdf_hq_storage.md)
+for object storage, desktop status and model-initiated upgrades.
+
 ## What to keep
 
 - One shared vision and chat model. Support both the 9B and 35B profiles.

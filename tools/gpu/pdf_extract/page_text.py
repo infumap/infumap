@@ -25,6 +25,7 @@ _Glyph = tuple[int, int, Box]  # PDFium index, bounded text offset, character bo
 class TextHint:
     content: str = ""
     positioned: bool = False
+    nonspace_chars: int = 0
 
     @property
     def format(self) -> str:
@@ -235,9 +236,11 @@ def page_text_hint(page: pdfium.PdfPage, bitmap: pdfium.PdfBitmap) -> TextHint:
         # Geometry is optional. Keep plain text if it was available.
         pass
 
-    if positioned:
-        return TextHint(_limit_hint(positioned), positioned=True)
-    return TextHint(_limit_hint(content))
+    return TextHint(
+        _limit_hint(positioned or content),
+        positioned=bool(positioned),
+        nonspace_chars=sum(not char.isspace() for char in content),
+    )
 
 
 def _limit_hint(content: str) -> str:

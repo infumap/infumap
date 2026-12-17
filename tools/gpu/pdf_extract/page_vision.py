@@ -165,7 +165,7 @@ def record_usage(call: dict, response: dict) -> None:
 
 def request_reading(
     client: httpx.Client, model: str, prompt: list[dict[str, Any]], deadline: float, calls: list[dict],
-    *, debug: PageDebug, reason: str,
+    *, debug: PageDebug, reason: str, text_hint: TextHint,
 ) -> Reading:
     remaining = deadline - time.monotonic()
     if remaining <= 0:
@@ -218,7 +218,7 @@ def request_reading(
         debug.reply(reason, body)
         if isinstance(reply.get("markdown"), str):
             call["markdown_chars"] = len(reply["markdown"])
-        reading = Reading.parse(reply)
+        reading = Reading.parse(reply, nonspace_chars=text_hint.nonspace_chars)
         call["outcome"] = "ok"
         return reading
     except IncompletePage as exc:
@@ -252,7 +252,7 @@ def transcribe(
 
             def read(reason: str) -> Reading:
                 return request_reading(
-                    client, model, prompt, deadline, calls, debug=debug, reason=reason,
+                    client, model, prompt, deadline, calls, debug=debug, reason=reason, text_hint=text_hint,
                 )
 
             try:

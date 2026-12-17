@@ -37,7 +37,7 @@ class Reading:
     warnings: list[str]
 
     @classmethod
-    def parse(cls, data: dict) -> Reading:
+    def parse(cls, data: dict, *, nonspace_chars: int) -> Reading:
         status = data.get("status")
         if status == "incomplete":
             raise IncompletePage("The model reported missing or unreadable content.", "incomplete")
@@ -52,6 +52,13 @@ class Reading:
             raise IncompletePage("Invalid page warnings.", "invalid_warnings")
         if decorative and warnings:
             raise IncompletePage("Unresolved content on a page marked decorative.", "invalid_status")
+        # The model once marked an entire financial table decorative, then
+        # transcribed it correctly on a fresh reading. Allow short template
+        # text, but retry before silently dropping a page with substantial text.
+        if decorative and nonspace_chars > 200:
+            raise IncompletePage(
+                "Page marked decorative despite substantial embedded text.", "decorative_with_text"
+            )
         # Keep the uncertainty visible in Infumap even if the model marked
         # the passage inline and forgot to include a separate warning.
         if "[unclear]" in body.casefold() and not warnings:
