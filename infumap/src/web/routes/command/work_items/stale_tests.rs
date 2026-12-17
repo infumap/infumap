@@ -44,16 +44,16 @@ pub(super) async fn answer(db: &mut Db, id: &Uid, text: &str) {
   }
   give_note(db, id, text).await;
   let mut item = db.item.get(id).unwrap().clone();
-  let recipe = effective_recipe(db, &item);
+  let recipe = definition_item(db, &item).unwrap().work.as_ref().unwrap();
   let access = Access { user_id: &item.owner_id, scope: None, granted: None };
-  let inputs = recipe.inputs.as_ref().map(|inputs| inputs.value.clone()).unwrap_or_default();
-  let read = ran_with(db, &access, id, &resolve_references(db, &access, &item, &inputs));
+  let inputs = recipe.inputs.as_deref().unwrap_or_default();
+  let read = ran_with(db, &access, id, &resolve_references(db, &access, &item, inputs));
   item.work.as_mut().unwrap().run = Some(WorkRun {
     status: WorkStatus::Done,
     error: None,
     ran_at: Some(1),
     ran_with: Some(read),
-    recipe: Some(recipe_stamp(&recipe)),
+    recipe: Some(recipe_stamp(recipe)),
     model: None,
   });
   // As the runner does on a new answer.
@@ -105,7 +105,7 @@ async fn an_edit_to_an_input_makes_the_answer_stale_and_a_move_does_not() {
 }
 
 #[tokio::test]
-async fn an_edit_to_a_recipe_makes_the_work_items_using_it_stale_unless_they_set_the_field() {
+async fn a_recipe_edit_makes_instances_stale_and_leaves_independent_work_current() {
   let mut t = TestDb::new().await;
   let home = t.home_id.clone();
   let second = t.note(&home, "Second filing.", RelationshipToParent::Child).await;
@@ -113,29 +113,29 @@ async fn an_edit_to_a_recipe_makes_the_work_items_using_it_stale_unless_they_set
   let recipe = WorkFields { recipe: true, ..asks("Ask.", vec![WorkInput::Attached]) };
   let recipe = work(&mut t, &home, RelationshipToParent::Attachment, recipe).await;
   let inherits = WorkFields { archetype_id: Some(recipe.clone()), ..WorkFields::default() };
-  let inheritor = work(&mut t, &second, RelationshipToParent::Attachment, inherits.clone()).await;
-  let overrides = WorkFields { instruction: Some("Summarize.".to_owned()), ..inherits };
-  let overrider = work(&mut t, &third, RelationshipToParent::Attachment, overrides).await;
-  for id in [&inheritor, &overrider] {
+  let inheritor = work(&mut t, &second, RelationshipToParent::Attachment, inherits).await;
+  let own = asks("Summarize.", vec![WorkInput::Attached]);
+  let independent = work(&mut t, &third, RelationshipToParent::Attachment, own).await;
+  for id in [&inheritor, &independent] {
     answer(&mut t.db, id, "an answer").await;
   }
   assert!(!stale(&t.db, &recipe), "a recipe never runs, so it is never out of date");
 
   edit(&mut t.db, &recipe, |item| item.work.as_mut().unwrap().instruction = Some("Ask more.".to_owned())).await;
   assert!(stale(&t.db, &inheritor), "inherits the instruction");
-  assert!(!stale(&t.db, &overrider), "sets its own instruction");
+  assert!(!stale(&t.db, &independent), "sets its own instruction");
   assert!(!stale(&t.db, &recipe));
 
-  edit(&mut t.db, &overrider, |item| item.work.as_mut().unwrap().instruction = Some("Summarize briefly.".to_owned()))
+  edit(&mut t.db, &independent, |item| item.work.as_mut().unwrap().instruction = Some("Summarize briefly.".to_owned()))
     .await;
-  assert!(stale(&t.db, &overrider), "its own recipe changed");
+  assert!(stale(&t.db, &independent), "its own recipe changed");
 }
 
 #[tokio::test]
 async fn a_row_added_to_a_column_input_makes_the_answer_stale() {
   let mut t = TestDb::new().await;
   let home = t.home_id.clone();
-  let columns = vec![TableColumn { width_gr: 240, name: "Filing".to_owned(), field: None, align: None }];
+  let columns = vec![TableColumn { width_gr: 240, name: "Filing".to_owned(), align: None }];
   let table = Item::new_table(
     &home,
     vec![],
@@ -150,8 +150,10 @@ async fn a_row_added_to_a_column_input_makes_the_answer_stale() {
     "",
   );
   let table = t.add(table).await;
-  t.note(&table, "First filing.", RelationshipToParent::Child).await;
-  let column = WorkInput::Column { table_id: table.clone(), index: 0 };
+  let first = t.note(&table, "First filing.", RelationshipToParent::Child).await;
+  let value = t.note(&first, "First", RelationshipToParent::Attachment).await;
+  t.set_field(&value, "Summary").await;
+  let column = WorkInput::ChildrenField { container_id: table.clone(), field: "Summary".to_owned() };
   let summary = work(&mut t, &home, RelationshipToParent::Child, asks("Summarize.", vec![column])).await;
   answer(&mut t.db, &summary, "One filing.").await;
   assert!(!stale(&t.db, &summary));

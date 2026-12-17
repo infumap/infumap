@@ -160,17 +160,13 @@ async fn a_composite_answer_inside_a_composite_becomes_notes_in_its_place() {
 }
 
 #[tokio::test]
-async fn nothing_is_detached_without_an_answer_while_running_or_while_inherited_from() {
+async fn nothing_is_detached_without_an_answer_or_while_running() {
   let mut t = TestDb::new().await;
   let home = t.home_id.clone();
   let unrun = work(&mut t, &home, RelationshipToParent::Child, WorkFields::default()).await;
   let irrelevant = work(&mut t, &home, RelationshipToParent::Child, ran(WorkStatus::Irrelevant)).await;
   let running = work(&mut t, &home, RelationshipToParent::Child, ran(WorkStatus::Running)).await;
   give_note(&mut t.db, &running, "Old").await;
-  let archetype = work(&mut t, &home, RelationshipToParent::Child, ran(WorkStatus::Done)).await;
-  give_note(&mut t.db, &archetype, "Q").await;
-  let inheriting = WorkFields { archetype_id: Some(archetype.clone()), ..WorkFields::default() };
-  work(&mut t, &home, RelationshipToParent::Child, inheriting).await;
   let note = t.note(&home, "Not a work item", RelationshipToParent::Child).await;
   let user_id = t.user_id.clone();
   let db = tokio::sync::Mutex::new(t.db);
@@ -182,9 +178,8 @@ async fn nothing_is_detached_without_an_answer_while_running_or_while_inherited_
   assert!(refusal(&mut db, &unrun).await.contains("no answer"));
   assert!(refusal(&mut db, &irrelevant).await.contains("no answer"));
   assert!(refusal(&mut db, &running).await.contains("running"));
-  assert!(refusal(&mut db, &archetype).await.contains("1 work item inherits"));
   assert!(detach(&mut db, &user_id, &note).await.unwrap_err().message().contains("not found"));
-  for id in [&unrun, &irrelevant, &running, &archetype] {
+  for id in [&unrun, &irrelevant, &running] {
     assert_eq!(db.item.get(id).unwrap().item_type, ItemType::Work);
   }
 }

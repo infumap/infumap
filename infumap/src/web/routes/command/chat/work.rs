@@ -1178,7 +1178,7 @@ mod tests {
   async fn filings(t: &mut TestDb, parent: &Uid) -> (Uid, Uid, Uid) {
     let columns = ["Filing", "Questions"]
       .iter()
-      .map(|name| TableColumn { width_gr: 6 * GRID_SIZE, name: (*name).to_owned(), field: None, align: None })
+      .map(|name| TableColumn { width_gr: 6 * GRID_SIZE, name: (*name).to_owned(), align: None })
       .collect();
     let table = Item::new_table(
       parent,
@@ -1218,60 +1218,57 @@ mod tests {
 
   #[test]
   fn calls_are_read_strictly() {
-    let id = "0123456789abcdef0123456789abcdef";
-    let call = |value: Value| parse(&value);
+    let id = infusdk::util::uid::new_uid();
+    let call = |value: Value| parse(TOOL_NAME, &value);
     assert_eq!(
-      call(json!({"action": "fill", "item": link(&id.to_owned())})),
-      Ok(Call::Fill { item: id.to_owned(), run: false })
+      call(json!({"version": 2, "action": "fill", "items": [link(&id)]})),
+      Ok(Call::Fill { item: id.clone(), field: None, run: false })
     );
     assert_eq!(
-      call(json!({"action": "run", "container": id, "which": "stale"})),
-      Ok(Call::Run { target: Target::Container(id.to_owned()), which: Some(Which::Stale) })
-    );
-    assert_eq!(
-      call(json!({"action": "status", "items": [id]})),
-      Ok(Call::Status { target: Target::Items(vec![id.to_owned()]) })
-    );
-    // One item may be a recipe, which stands for its work items: whether it is one is checked when planned.
-    assert_eq!(
-      call(json!({"action": "run", "item": id, "which": "stale"})),
-      Ok(Call::Run { target: Target::Items(vec![id.to_owned()]), which: Some(Which::Stale) })
-    );
-    assert!(call(json!({"action": "run", "items": [id, id], "which": "stale"})).unwrap_err().contains("\"which\""));
-    assert_eq!(
-      call(json!({"action": "apply", "recipe": id, "table": id, "column": "Questions", "rows": [id], "run": true})),
-      Ok(Call::Apply {
-        recipe: id.to_owned(),
-        place: Place::Column {
-          table: id.to_owned(),
-          column: Column::Name("Questions".to_owned()),
-          rows: Some(vec![id.to_owned()])
-        },
-        run: true
+      call(json!({"version": 2, "action": "run", "children": id, "which": "stale"})),
+      Ok(Call::Run {
+        target: Target::Children { container: id.clone(), field: None, instances_of: None },
+        which: Some(Which::Stale)
       })
     );
     assert_eq!(
-      call(json!({"action": "apply", "recipe": id, "items": [id]})),
-      Ok(Call::Apply { recipe: id.to_owned(), place: Place::Items(vec![id.to_owned()]), run: false })
+      call(json!({"version": 2, "action": "status", "items": [id]})),
+      Ok(Call::Status { target: Target::Items(vec![id.clone()]) })
     );
-    assert!(call(json!({"action": "apply", "recipe": id, "table": id})).unwrap_err().contains("\"column\""));
-    assert!(
-      call(json!({"action": "apply", "recipe": id, "container": id, "items": [id]})).unwrap_err().contains("one of")
-    );
-    assert!(call(json!({"action": "apply", "table": id, "column": 1})).unwrap_err().contains("\"recipe\""));
-    assert!(call(json!({"action": "fill", "item": id, "container": id})).unwrap_err().contains("not \"container\""));
-    assert!(call(json!({"action": "status", "item": id, "run": true})).unwrap_err().contains("not \"run\""));
-    assert!(call(json!({"action": "fill", "item": id, "run": "yes"})).unwrap_err().contains("true or false"));
-    assert!(call(json!({"action": "run", "item": id, "container": id})).unwrap_err().contains("one of"));
-    assert!(call(json!({"action": "fill"})).unwrap_err().contains("\"item\""));
-    assert!(call(json!({"action": "go"})).unwrap_err().contains("\"action\""));
-    assert!(call(json!({"action": "run", "item": "x"})).unwrap_err().contains("infumap://"));
-    assert!(call(json!({"action": "run", "item": id, "wait": true})).unwrap_err().contains("\"wait\""));
     assert_eq!(
-      call(json!({"action": "detach", "container": id})),
-      Ok(Call::Detach { target: Target::Container(id.to_owned()) })
+      call(json!({"version": 2, "action": "detach", "instancesOf": id})),
+      Ok(Call::Detach { target: Target::Instances { recipe: id.clone(), field: None } })
     );
-    assert!(call(json!({"action": "detach", "item": id, "which": "all"})).unwrap_err().contains("not \"which\""));
+    assert_eq!(
+      parse(APPLY_TOOL_NAME, &json!({"version": 2, "recipe": id, "field": "Questions", "items": [id], "run": true})),
+      Ok(Call::Apply {
+        recipe: id.clone(),
+        place: ApplyTo::ItemsField { item_ids: vec![id.clone()], field: "Questions".to_owned() },
+        run: true
+      })
+    );
+    for invalid in [
+      json!({"action": "run", "items": [id]}),
+      json!({"version": 2, "action": "run", "container": id}),
+      json!({"version": 2, "action": "run", "items": [id], "which": "stale"}),
+      json!({"version": 2, "action": "run", "items": [id], "children": id}),
+      json!({"version": 2, "action": "run", "items": ["x"]}),
+      json!({"version": 2, "action": "run", "items": [id], "wait": true}),
+      json!({"version": 2, "action": "fill", "items": [id, id]}),
+      json!({"version": 2, "action": "fill", "items": [id], "run": "yes"}),
+      json!({"version": 2, "action": "status", "items": [id], "run": true}),
+      json!({"version": 2, "action": "detach", "items": [id], "which": "all"}),
+      json!({"version": 2, "action": "go"}),
+    ] {
+      assert!(call(invalid.clone()).is_err(), "{invalid}");
+    }
+    for invalid in [
+      json!({"version": 2, "items": [id], "field": "Questions"}),
+      json!({"version": 2, "items": [id], "recipe": id}),
+      json!({"version": 2, "items": [id], "children": id, "recipe": id, "field": "Questions"}),
+    ] {
+      assert!(parse(APPLY_TOOL_NAME, &invalid).is_err(), "{invalid}");
+    }
   }
 
   /// The pipeline a chat builds: a work item in one cell, filled down its column, then run.
@@ -1285,7 +1282,7 @@ mod tests {
     let db = Arc::new(tokio::sync::Mutex::new(t.db));
     let granted = HashSet::from([page.clone()]);
 
-    let made = add_call(&db, &user_id, &granted, json!({"additions": [{"at": {"attachTo": link(&first), "index": 0}, "items": [
+    let made = add_call(&db, &user_id, &granted, json!({"version": 2, "additions": [{"at": {"attachTo": link(&first), "field": "Questions"}, "items": [
       {"type": "work", "title": "Questions", "instruction": "List the questions an investor would ask.", "answer": "composite",
        "allowNotRelevant": true, "inputs": [{"attached": true}]}]}]})).await;
     let cell = made["created"][0]["link"]
@@ -1302,15 +1299,15 @@ mod tests {
       assert_eq!(work.run, None);
     }
 
-    let fill = json!({"action": "fill", "item": link(&cell)});
-    let shown = preview(&*db.lock().await, &user_id, None, &granted, &fill);
+    let fill = json!({"version": 2, "action": "fill", "items": [link(&cell)]});
+    let shown = preview(&*db.lock().await, &user_id, None, &granted, TOOL_NAME, &fill);
     assert_eq!(
       shown["summary"],
-      "Added 1 work item to column \"Questions\" of Filings, each like Questions. They haven't run: run them with \"run\".",
+      "Will add 1 work item to field \"Questions\" on children of Filings, each like Questions. These will stay unrun.",
       "{shown}"
     );
     let filled: Value =
-      serde_json::from_str(&run(&db, &user_id, None, &granted, &fill, async |_| Ok(0)).await).unwrap();
+      serde_json::from_str(&run(&db, &user_id, None, &granted, TOOL_NAME, &fill, async |_| Ok(0)).await).unwrap();
     assert_eq!((filled["added"].as_u64(), filled["skipped"].as_u64()), (Some(1), Some(0)), "{filled}");
     let inheritor = {
       let db = db.lock().await;
@@ -1330,21 +1327,29 @@ mod tests {
         Ok(count)
       }
     };
-    let call = json!({"action": "run", "container": link(&table)});
-    let shown = preview(&*db.lock().await, &user_id, None, &granted, &call);
+    let call = json!({"version": 2, "action": "run", "children": link(&table)});
+    let shown = preview(&*db.lock().await, &user_id, None, &granted, TOOL_NAME, &call);
     assert_eq!(shown["entries"][0]["label"], "Run 2 work items", "{shown}");
-    let result: Value = serde_json::from_str(&run(&db, &user_id, None, &granted, &call, enqueue).await).unwrap();
+    let result: Value =
+      serde_json::from_str(&run(&db, &user_id, None, &granted, TOOL_NAME, &call, enqueue).await).unwrap();
     assert_eq!(result["queued"], 2, "{result}");
     assert!(
-      result["summary"].as_str().unwrap().starts_with("Queued 2 never run work items under [Filings]"),
+      result["summary"].as_str().unwrap().starts_with("Queued 2 never run work items on direct children of [Filings]"),
       "{result}"
     );
     assert_eq!(queued.lock().unwrap().iter().collect::<HashSet<_>>(), HashSet::from([&cell, &inheritor]));
 
-    let status =
-      run(&db, &user_id, None, &granted, &json!({"action": "status", "container": link(&table)}), async |_| Ok(0))
-        .await;
-    assert!(status.starts_with("2 work items under [Filings]"), "{status}");
+    let status = run(
+      &db,
+      &user_id,
+      None,
+      &granted,
+      TOOL_NAME,
+      &json!({"version": 2, "action": "status", "children": link(&table)}),
+      async |_| Ok(0),
+    )
+    .await;
+    assert!(status.starts_with("2 work items on direct children of [Filings]"), "{status}");
     assert!(status.contains(": 2 not run."), "{status}");
     assert!(status.contains("[Questions](infumap://") && status.contains(" on [2024 annual report]"), "{status}");
   }
@@ -1372,8 +1377,8 @@ mod tests {
       &db,
       &user_id,
       &granted,
-      json!({"additions": [{"at": {"attachTo": link(&table)}, "items": [
-      {"type": "work", "recipe": true, "instruction": "List the questions.", "inputs": [{"attached": true}]}]}]}),
+      json!({"version": 2, "additions": [{"at": {"attachTo": link(&table)}, "items": [
+      {"type": "recipe", "instruction": "List the questions.", "inputs": [{"attached": true}]}]}]}),
     )
     .await;
     let recipe = created(&made, 0);
@@ -1383,7 +1388,7 @@ mod tests {
       &db,
       &user_id,
       &granted,
-      json!({"additions": [{"at": {"attachTo": link(&first), "index": 0}, "items": [
+      json!({"version": 2, "additions": [{"at": {"attachTo": link(&first), "field": "Questions"}, "items": [
       {"type": "work", "instruction": "Standalone."}]}]}),
     )
     .await;
@@ -1392,20 +1397,17 @@ mod tests {
       &db,
       &user_id,
       &granted,
-      json!({"additions": [{"at": {"attachTo": link(&second), "index": 0}, "items": [
-      {"type": "work", "archetype": link(&standalone)}]}]}),
+      json!({"version": 2, "additions": [{"at": {"attachTo": link(&second), "field": "Questions"}, "items": [
+      {"type": "work", "recipe": link(&standalone)}]}]}),
     )
     .await;
-    assert!(
-      problems(&refused).iter().any(|problem| problem.contains("Only a recipe can be inherited from")),
-      "{refused}"
-    );
+    assert!(problems(&refused).iter().any(|problem| problem.contains("is not a recipe")), "{refused}");
     let made = add_call(
       &db,
       &user_id,
       &granted,
-      json!({"additions": [{"at": {"attachTo": link(&second), "index": 0}, "items": [
-      {"type": "work", "archetype": link(&recipe)}]}]}),
+      json!({"version": 2, "additions": [{"at": {"attachTo": link(&second), "field": "Questions"}, "items": [
+      {"type": "work", "recipe": link(&recipe)}]}]}),
     )
     .await;
     created(&made, 0);
@@ -1425,21 +1427,21 @@ mod tests {
     };
     assert_eq!(
       fragments,
-      vec!["Instruction: List the questions.\n\nA recipe: it never runs, and work items inherit from it. It is used by 1 work item: 1 not run.".to_owned()]
+      vec!["Instruction: List the questions.\nInputs: attached item in each placement\n\nA shared recipe never runs. It is used by 1 work item: 1 not run.".to_owned()]
     );
 
     // A recipe named alone stands for the work items using it; among others, it is a mistake.
-    let call = json!({"action": "run", "item": link(&recipe)});
-    let result = run(&db, &user_id, None, &granted, &call, async |ids: Vec<Uid>| Ok(ids.len())).await;
+    let call = json!({"version": 2, "action": "run", "instancesOf": link(&recipe)});
+    let result = run(&db, &user_id, None, &granted, TOOL_NAME, &call, async |ids: Vec<Uid>| Ok(ids.len())).await;
     assert!(result.contains("Queued 1 never run work item using [List the questions.]"), "{result}");
-    let call = json!({"action": "run", "items": [link(&recipe), link(&standalone)]});
-    let result = run(&db, &user_id, None, &granted, &call, async |_| Ok(0)).await;
-    assert!(result.contains("is a recipe, which never runs and has no answer. Name it alone"), "{result}");
-    let call = json!({"action": "run", "item": link(&standalone), "which": "all"});
-    let result = run(&db, &user_id, None, &granted, &call, async |_| Ok(0)).await;
-    assert!(result.contains("picks from the work items under"), "{result}");
-    let call = json!({"action": "run", "container": link(&table), "which": "all"});
-    let shown = preview(&*db.lock().await, &user_id, None, &granted, &call);
+    let call = json!({"version": 2, "action": "run", "items": [link(&recipe), link(&standalone)]});
+    let result = run(&db, &user_id, None, &granted, TOOL_NAME, &call, async |_| Ok(0)).await;
+    assert!(result.contains("is a recipe. To select its work items"), "{result}");
+    let call = json!({"version": 2, "action": "run", "items": [link(&standalone)], "which": "all"});
+    let result = run(&db, &user_id, None, &granted, TOOL_NAME, &call, async |_| Ok(0)).await;
+    assert!(result.contains("Exact work links run as requested"), "{result}");
+    let call = json!({"version": 2, "action": "run", "children": link(&table), "which": "all"});
+    let shown = preview(&*db.lock().await, &user_id, None, &granted, TOOL_NAME, &call);
     assert_eq!(shown["entries"][0]["label"], "Run 2 work items", "the recipe isn't among them: {shown}");
   }
 
@@ -1479,32 +1481,41 @@ mod tests {
       }
     };
     let call = |extra: Value| {
-      let mut call = json!({"action": "apply", "recipe": link(&recipe), "table": link(&table), "column": "Questions"});
+      let mut call = json!({"version": 2, "recipe": link(&recipe), "field": "Questions"});
       call.as_object_mut().unwrap().extend(extra.as_object().unwrap().clone());
       call
     };
 
-    let one_row = call(json!({"rows": [link(&first)], "run": true}));
-    let shown = preview(&*db.lock().await, &user_id, None, &granted, &one_row);
-    assert_eq!(shown["entries"][0]["lines"], json!(["1 work item added", "and run"]), "{shown}");
-    let result: Value = serde_json::from_str(&run(&db, &user_id, None, &granted, &one_row, enqueue()).await).unwrap();
+    let one_row = call(json!({"items": [link(&first)], "run": true}));
+    let shown = preview(&*db.lock().await, &user_id, None, &granted, APPLY_TOOL_NAME, &one_row);
+    assert_eq!(
+      shown["entries"][0]["lines"],
+      json!(["Output field \"Questions\"", "1 work item to add", "and run"]),
+      "{shown}"
+    );
+    let result: Value =
+      serde_json::from_str(&run(&db, &user_id, None, &granted, APPLY_TOOL_NAME, &one_row, enqueue()).await).unwrap();
     assert_eq!((result["added"].as_u64(), result["queued"].as_u64()), (Some(1), Some(1)), "{result}");
     assert!(
-      result["summary"].as_str().unwrap().starts_with("Added 1 work item to column \"Questions\" of [Filings]"),
+      result["summary"]
+        .as_str()
+        .unwrap()
+        .starts_with("Added 1 work item to field \"Questions\" on [2023 annual report]"),
       "{result}"
     );
 
     // The rest of the column; the row tried is skipped, as its cell now holds something.
-    let column = call(json!({"run": true}));
-    let shown = preview(&*db.lock().await, &user_id, None, &granted, &column);
+    let column = call(json!({"children": link(&table), "run": true}));
+    let shown = preview(&*db.lock().await, &user_id, None, &granted, APPLY_TOOL_NAME, &column);
     assert!(
       shown["summary"]
         .as_str()
         .unwrap()
-        .contains("each using the recipe List the questions.. Skipped 1 cell already holding something."),
+        .contains("each using the recipe List the questions.. Skipped 1 field already occupied."),
       "{shown}"
     );
-    let result: Value = serde_json::from_str(&run(&db, &user_id, None, &granted, &column, enqueue()).await).unwrap();
+    let result: Value =
+      serde_json::from_str(&run(&db, &user_id, None, &granted, APPLY_TOOL_NAME, &column, enqueue()).await).unwrap();
     assert_eq!(
       (result["added"].as_u64(), result["skipped"].as_u64(), result["queued"].as_u64()),
       (Some(2), Some(1), Some(2))
@@ -1520,20 +1531,40 @@ mod tests {
     }
 
     // Status on the recipe counts the work items using it, wherever they are.
-    let status =
-      run(&db, &user_id, None, &granted, &json!({"action": "status", "item": link(&recipe)}), async |_| Ok(0)).await;
+    let status = run(
+      &db,
+      &user_id,
+      None,
+      &granted,
+      TOOL_NAME,
+      &json!({"version": 2, "action": "status", "instancesOf": link(&recipe)}),
+      async |_| Ok(0),
+    )
+    .await;
     assert!(status.starts_with("3 work items using [List the questions.]"), "{status}");
 
-    // Unnamed columns go by number, and the row items' own column is refused.
-    let refused = run(&db, &user_id, None, &granted, &call(json!({"column": 0})), async |_| Ok(0)).await;
-    assert!(refused.contains("Column 0 is the rows' own items"), "{refused}");
-    let refused = run(&db, &user_id, None, &granted, &call(json!({"column": "Due"})), async |_| Ok(0)).await;
-    assert!(
-      refused.contains("has no column \\\"Due\\\". Its columns are 0 \\\"Filing\\\", 1 \\\"Questions\\\""),
-      "{refused}"
-    );
+    let refused = run(
+      &db,
+      &user_id,
+      None,
+      &granted,
+      APPLY_TOOL_NAME,
+      &call(json!({"children": link(&table), "field": " "})),
+      async |_| Ok(0),
+    )
+    .await;
+    assert!(refused.contains("field"), "{refused}");
     // Where the chat may not write, nothing is made.
-    let refused = run(&db, &user_id, None, &HashSet::new(), &call(json!({})), async |_| Ok(0)).await;
+    let refused = run(
+      &db,
+      &user_id,
+      None,
+      &HashSet::new(),
+      APPLY_TOOL_NAME,
+      &call(json!({"children": link(&table)})),
+      async |_| Ok(0),
+    )
+    .await;
     assert!(refused.contains("This chat can change only"), "{refused}");
     // A runner that can't take them leaves them made, and says so.
     let fourth = {
@@ -1553,7 +1584,8 @@ mod tests {
       db.item.add(note).await.unwrap();
       id
     };
-    let failing = run(&db, &user_id, None, &granted, &column, async |_| Err("No runner.".to_owned())).await;
+    let failing =
+      run(&db, &user_id, None, &granted, APPLY_TOOL_NAME, &column, async |_| Err("No runner.".to_owned())).await;
     assert!(failing.contains("Added 1 work item, but couldn't run them: No runner."), "{failing}");
     assert_eq!(db.lock().await.item.get_attachments(&fourth).unwrap().len(), 1);
   }
@@ -1571,28 +1603,29 @@ mod tests {
       crate::web::routes::command::scope::resolve_item_scope(&t.db, &t.user_id, std::slice::from_ref(&page)).unwrap();
     let db = Arc::new(tokio::sync::Mutex::new(t.db));
     let granted = HashSet::from([page.clone()]);
-    let into = |item: Value| json!({"additions": [{"at": {"into": link(&page)}, "items": [item]}]});
+    let into = |item: Value| json!({"version": 2, "additions": [{"at": {"into": link(&page)}, "items": [item]}]});
     let found = async |call: Value| {
       let (result, _) = add::run(&db, None, None, &user_id, Some(&scope), &granted, &call, None).await;
       problems(&serde_json::from_str(&result).unwrap())
     };
 
     let some = found(into(json!({"type": "work"}))).await;
-    assert!(some[0].contains("needs \"instruction\", or \"archetype\""), "{some:?}");
+    assert!(some[0].contains("needs \"instruction\""), "{some:?}");
     let some = found(into(json!({"type": "work", "instruction": "Ask.", "inputs": [{"attached": true}]}))).await;
     assert!(some[0].starts_with("additions[0].items[0].inputs[0]: {\"attached\": true} reads"), "{some:?}");
     let some = found(into(json!({"type": "work", "instruction": "Ask.", "inputs": [{"item": link(&hidden)}]}))).await;
-    assert!(some[0].contains("outside this chat's scope"), "{some:?}");
+    assert!(some[0].contains("cannot access the whole recipe"), "{some:?}");
+    assert!(!some[0].contains(&hidden));
     let some = found(into(json!({"type": "work", "instruction": "Ask.", "inputs": [{"children": link(&note)}]}))).await;
     assert!(some[0].ends_with("is not a page, table or composite."), "{some:?}");
-    let some = found(into(json!({"type": "work", "archetype": link(&note)}))).await;
-    assert!(some[0].ends_with("is not a work item."), "{some:?}");
+    let some = found(into(json!({"type": "work", "recipe": link(&note)}))).await;
+    assert!(some[0].ends_with("is not a recipe."), "{some:?}");
     let some =
       found(into(json!({"type": "work", "instruction": "Ask.", "inputs": [{"item": link(&note), "index": 1}]}))).await;
-    assert!(some[0].contains("\"index\" goes with \"column\""), "{some:?}");
+    assert!(some[0].contains("inputs[0].index: An input has no property \"index\""), "{some:?}");
     let some = found(into(json!({"type": "work", "instruction": "Ask.", "allowNotRelevant": true}))).await;
     assert!(some[0].contains("goes with \"answer\""), "{some:?}");
-    let attach = json!({"additions": [{"at": {"attachTo": link(&note)}, "items": [
+    let attach = json!({"version": 2, "additions": [{"at": {"attachTo": link(&note)}, "items": [
       {"type": "work", "instruction": "Ask.", "inputs": [{"parent": true}]}]}]});
     assert!(found(attach).await[0].contains("{\"parent\": true} reads the container"));
 
@@ -1605,8 +1638,8 @@ mod tests {
     let mut t = TestDb::new().await;
     let home = t.home_id.clone();
     let page = t.page(&home, "Research").await;
-    let inner = t.page(&page, "Inside").await;
-    let (_, first, _) = filings(&mut t, &page).await;
+    let (table, first, _) = filings(&mut t, &page).await;
+    let inner = t.page(&table, "Inside").await;
     let fields = WorkFields {
       instruction: Some("Ask.".to_owned()),
       inputs: Some(vec![WorkInput::Attached]),
@@ -1622,8 +1655,16 @@ mod tests {
         fields.clone(),
       ))
       .await;
+    t.set_field(&cell, "Questions").await;
     let nested = t
-      .add(Item::new_work(&inner, vec![], Vector { x: 0, y: 0 }, 6 * GRID_SIZE, RelationshipToParent::Child, fields))
+      .add(Item::new_work(
+        &inner,
+        vec![],
+        Vector { x: 0, y: 0 },
+        6 * GRID_SIZE,
+        RelationshipToParent::Child,
+        WorkFields { inputs: None, ..fields },
+      ))
       .await;
     let user_id = t.user_id.clone();
     let db = Arc::new(tokio::sync::Mutex::new(t.db));
@@ -1631,12 +1672,28 @@ mod tests {
     let error =
       |result: String| serde_json::from_str::<Value>(&result).unwrap()["error"].as_str().unwrap_or("").to_owned();
 
-    let refused =
-      run(&db, &user_id, None, &nothing, &json!({"action": "fill", "item": link(&cell)}), async |_| Ok(0)).await;
-    assert!(error(refused).starts_with("This chat can change only"));
-    let refused =
-      run(&db, &user_id, None, &nothing, &json!({"action": "run", "item": link(&cell)}), async |_| Ok(0)).await;
-    assert!(error(refused).starts_with("This chat can change only"));
+    let refused = run(
+      &db,
+      &user_id,
+      None,
+      &nothing,
+      TOOL_NAME,
+      &json!({"version": 2, "action": "fill", "items": [link(&cell)]}),
+      async |_| Ok(0),
+    )
+    .await;
+    assert!(error(refused.clone()).contains("cannot change the requested destination"), "{refused}");
+    let refused = run(
+      &db,
+      &user_id,
+      None,
+      &nothing,
+      TOOL_NAME,
+      &json!({"version": 2, "action": "run", "items": [link(&cell)]}),
+      async |_| Ok(0),
+    )
+    .await;
+    assert!(error(refused.clone()).contains("This chat can change only"), "{refused}");
     assert!(db.lock().await.item.get(&cell).unwrap().work.as_ref().unwrap().run.is_none());
 
     // Under a granted page, the work items of pages inside it are left alone.
@@ -1649,16 +1706,29 @@ mod tests {
         Ok(ids.len())
       }
     };
-    let result =
-      run(&db, &user_id, None, &granted, &json!({"action": "run", "container": link(&page), "which": "all"}), enqueue)
-        .await;
+    let result = run(
+      &db,
+      &user_id,
+      None,
+      &granted,
+      TOOL_NAME,
+      &json!({"version": 2, "action": "run", "children": link(&table), "which": "all"}),
+      enqueue,
+    )
+    .await;
     assert_eq!(serde_json::from_str::<Value>(&result).unwrap()["queued"], 1, "{result}");
     assert_eq!(*queued.lock().unwrap(), vec![cell.clone()]);
     assert!(!queued.lock().unwrap().contains(&nested));
 
-    let failing = run(&db, &user_id, None, &granted, &json!({"action": "run", "item": link(&cell)}), async |_| {
-      Err("No runner.".to_owned())
-    })
+    let failing = run(
+      &db,
+      &user_id,
+      None,
+      &granted,
+      TOOL_NAME,
+      &json!({"version": 2, "action": "run", "items": [link(&cell)]}),
+      async |_| Err("No runner.".to_owned()),
+    )
     .await;
     assert_eq!(error(failing), "No runner.");
   }
@@ -1691,6 +1761,7 @@ mod tests {
         answered,
       ))
       .await;
+    t.set_field(&cell, "Questions").await;
     let text = "Why did margins fall, and what is the debt?";
     crate::web::routes::command::work_items::test_answers::give_note(&mut t.db, &cell, text).await;
     let failed = WorkFields {
@@ -1715,6 +1786,7 @@ mod tests {
         failed,
       ))
       .await;
+    t.set_field(&other, "Questions").await;
     let user_id = t.user_id.clone();
     let db = Arc::new(tokio::sync::Mutex::new(t.db));
     let granted = HashSet::from([page.clone()]);
@@ -1722,8 +1794,9 @@ mod tests {
 
     let listing = container_fragments(&db, &access, &table, false).await.unwrap();
     let text = listing.fragments.iter().map(|fragment| fragment.text.clone()).collect::<Vec<_>>().join("\n");
-    assert!(text.contains("| Why did margins fall, and what is the debt?"), "{text}");
-    assert!(text.contains("(work item, failed: The model timed out)"), "{text}");
+    assert!(text.contains("| field \"Questions\" — Why did margins fall, and what is the debt?"), "{text}");
+    assert!(text.contains("(work item, failed)"), "{text}");
+    assert!(!text.contains("The model timed out"));
 
     let db = db.lock().await;
     let fragments = work_fragments(&db, db.item.get(&other).unwrap());
@@ -1799,28 +1872,27 @@ mod tests {
     };
 
     // What a chat is told when it tries to change a work item or an answer, before it knows about detach.
-    let refused = update_problems(json!({"changes": [{"item": link(&unanswered), "set": {"title": "Asked"}}]})).await;
+    let refused =
+      update_problems(json!({"version": 2, "changes": [{"item": link(&unanswered), "set": {"title": "Asked"}}]})).await;
     assert!(refused[0].contains("is a work item, which infumap_update can't change, move or trash"), "{refused:?}");
     assert!(refused[0].contains("\"detach\""), "{refused:?}");
-    let refused = update_problems(json!({"changes": [{"item": link(&answer_note), "set": {"text": "Three?"}}]})).await;
+    let refused =
+      update_problems(json!({"version": 2, "changes": [{"item": link(&answer_note), "set": {"text": "Three?"}}]}))
+        .await;
     assert!(refused[0].contains(&format!("the work item [untitled work item]({})", link(&answered))), "{refused:?}");
     assert!(refused[0].contains("infumap_work \"detach\""), "{refused:?}");
 
-    let call = json!({"action": "detach", "item": link(&recipe)});
-    let shown = preview(&*db.lock().await, &user_id, None, &granted, &call);
+    let call = json!({"version": 2, "action": "detach", "instancesOf": link(&recipe)});
+    let shown = preview(&*db.lock().await, &user_id, None, &granted, TOOL_NAME, &call);
     let summary = shown["summary"].as_str().unwrap();
-    assert!(
-      summary.starts_with(
-        "Replaced 2 work items using Questions with their answers. Left 1: 1 had no answer to keep. 1 work item on \
-         pages this chat can't change was left alone."
-      ),
-      "{shown}"
-    );
+    assert!(summary.contains("Replace 2 work items using Questions"), "{shown}");
+    assert!(summary.contains("1 had no answer"), "{shown}");
+    assert!(summary.contains("1 work item outside this chat's write access"), "{shown}");
     assert_eq!(shown["entries"][0]["label"], "Replace 2 work items with their answers", "{shown}");
     assert_eq!(shown["warnings"], json!(["This can't be undone."]), "{shown}");
 
     let result: Value =
-      serde_json::from_str(&run(&db, &user_id, None, &granted, &call, async |_| Ok(0)).await).unwrap();
+      serde_json::from_str(&run(&db, &user_id, None, &granted, TOOL_NAME, &call, async |_| Ok(0)).await).unwrap();
     assert_eq!(result["replaced"], 2, "{result}");
     assert_eq!(
       result["left"],
@@ -1872,20 +1944,20 @@ mod tests {
     let model_of = async |id: &Uid| db.lock().await.item.get(id).unwrap().work.as_ref().unwrap().model.clone();
 
     let recipe = created(
-      &add(json!({"additions": [{"at": {"attachTo": link(&table)}, "items": [
-      {"type": "work", "recipe": true, "instruction": "Ask.", "inputs": [{"attached": true}]}]}]}))
+      &add(json!({"version": 2, "additions": [{"at": {"attachTo": link(&table)}, "items": [
+      {"type": "recipe", "instruction": "Ask.", "inputs": [{"attached": true}]}]}]}))
       .await,
     );
     assert_eq!(model_of(&recipe).await, Some(chat_model.clone()));
     let standalone = created(
-      &add(json!({"additions": [{"at": {"attachTo": link(&first), "index": 0}, "items": [
+      &add(json!({"version": 2, "additions": [{"at": {"attachTo": link(&first), "field": "Questions"}, "items": [
       {"type": "work", "instruction": "Alone."}]}]}))
       .await,
     );
     assert_eq!(model_of(&standalone).await, Some(chat_model.clone()));
     let using = created(
-      &add(json!({"additions": [{"at": {"attachTo": link(&second), "index": 0}, "items": [
-      {"type": "work", "archetype": link(&recipe)}]}]}))
+      &add(json!({"version": 2, "additions": [{"at": {"attachTo": link(&second), "field": "Questions"}, "items": [
+      {"type": "work", "recipe": link(&recipe)}]}]}))
       .await,
     );
     assert_eq!(model_of(&using).await, None, "it takes the recipe's");

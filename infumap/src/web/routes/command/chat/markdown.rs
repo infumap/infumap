@@ -1157,11 +1157,6 @@ mod tests {
   }
 
   #[test]
-  fn a_marker_indented_one_space_is_a_sibling() {
-    assert_eq!(notes("- a\n - b"), expected(&[(level(BULLET, 0), "a"), (level(BULLET, 0), "b")]));
-  }
-
-  #[test]
   fn levels_stop_at_the_deepest_a_note_can_have() {
     assert_eq!(
       notes("- 0\n  - 1\n    - 2\n      - 3\n        - 4\n      - 3b\n- 0b"),

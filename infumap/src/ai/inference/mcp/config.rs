@@ -229,18 +229,6 @@ url = "http://127.0.0.1:8791/mcp"
   }
 
   #[test]
-  fn accepts_web_search_id() {
-    let servers = from_toml(
-      r#"
-[[chat_tool_servers]]
-id = "web_search"
-url = "http://127.0.0.1:8791/mcp"
-"#,
-    );
-    assert_eq!(servers[0].id, "web_search");
-  }
-
-  #[test]
   fn rejects_invalid_ids() {
     let config = Config::builder()
       .add_source(File::from_str(

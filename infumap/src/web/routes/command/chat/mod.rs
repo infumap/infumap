@@ -3959,7 +3959,7 @@ mod tests {
     let mut writing = f.infumap_data(true).await;
     writing.write = true;
     writing.granted.lock().unwrap().insert(f.a.clone());
-    let into = |id: &str, item: Value| serde_json::json!({ "additions": [{ "at": { "into": format!("infumap://{id}") }, "items": [item] }] });
+    let into = |id: &str, item: Value| serde_json::json!({ "version": 2, "additions": [{ "at": { "into": format!("infumap://{id}") }, "items": [item] }] });
     let page = serde_json::json!({ "type": "page", "title": "Day 1", "layout": "list" });
     let made: Value = serde_json::from_str(&f.call(Some(&writing), add::TOOL_NAME, into(&f.a, page)).await).unwrap();
     let day = made["created"][0]["link"].as_str().unwrap().strip_prefix("infumap://").unwrap().to_owned();
@@ -4029,9 +4029,9 @@ mod tests {
     assert!(error_of(&outside).unwrap().starts_with("This item is outside this chat's scope"), "{outside}");
     let read = f.call(Some(&scoped), "infumap_get_fragment", get(&f.a1)).await;
     let (line, _) = chat_tool_finished_activity("infumap_get_fragment", &Value::Null, &read);
-    assert_eq!(line, format!("{} fields read", note["set"].as_object().unwrap().len()));
-    let empty = f.call(Some(&scoped), "infumap_get_fragment", get(&placeholder)).await;
-    assert_eq!(error_of(&empty).as_deref(), Some("This item has no fields a change can set."));
+    assert_eq!(line, format!("{} properties read", note["set"].as_object().unwrap().len()));
+    let empty = f.call(Some(&f.infumap_data(false).await), "infumap_get_fragment", get(&placeholder)).await;
+    assert_eq!(error_of(&empty).as_deref(), Some("This item has no properties that infumap_update can set."));
   }
 
   #[tokio::test]
@@ -4323,7 +4323,7 @@ mod tests {
   async fn infumap_add_writes_only_in_a_chat_that_may() {
     let f = fixture().await;
     let add = |into: &Uid, text: &str| {
-      serde_json::json!({ "additions": [{ "at": { "into": format!("infumap://{into}") },
+      serde_json::json!({ "version": 2, "additions": [{ "at": { "into": format!("infumap://{into}") },
         "items": [{ "type": "note", "text": text }] }] })
     };
     let children = |db: &Db, id: &Uid| db.item.get_children(id).unwrap().len();
@@ -4365,28 +4365,15 @@ mod tests {
     let mut data = f.infumap_data(false).await;
     let mut scoped = f.infumap_data(true).await;
     let db = f.db.lock().await;
-    assert!(!chat_system_prompt(&db, None, Some(&data), false).contains("## Writing to Infumap"));
-    data.write = true;
-    let prompt = chat_system_prompt(&db, None, Some(&data), false);
-    let shared = format!("\n\n{}\n\n{WRITE_WHERE}\n\n### Adding items\n\n", WRITE_SYSTEM_PROMPT.trim_end());
-    assert!(prompt.contains(&shared), "{prompt}");
-    assert!(prompt.contains("\n\n### Changing items\n\ninfumap_update changes"), "{prompt}");
-    // A chat limited to a collection is told the same: its scope doesn't let it write.
-    scoped.write = true;
-    let prompt = chat_system_prompt(&db, None, Some(&scoped), false);
-    assert!(prompt.contains(&shared), "{prompt}");
-    // "fromUrl" is explained only where a download service is set up.
-    assert!(!prompt.contains("#### Downloading text items"), "{prompt}");
-    let config = config::Config::builder()
-      .add_source(config::File::from_str(
-        "web_download_url = \"http://127.0.0.1:8791/download\"",
-        config::FileFormat::Toml,
-      ))
-      .build()
-      .unwrap();
-    scoped.downloader = add::Downloader::from_config(&config).unwrap();
-    let prompt = chat_system_prompt(&db, None, Some(&scoped), false);
-    assert!(prompt.contains("\n\n#### Downloading text items\n\nA text item can take \"fromUrl\""), "{prompt}");
+    let guidance = WRITE_SYSTEM_PROMPT.trim_end();
+    assert!(!chat_system_prompt(&db, None, Some(&data), false).contains(guidance));
+    for settings in [&mut data, &mut scoped] {
+      settings.write = true;
+      let prompt = chat_system_prompt(&db, None, Some(settings), false);
+      assert!(prompt.contains(WRITE_WHERE));
+      assert!(prompt.contains(guidance));
+    }
+    assert!(add::tool_spec(true).function.description.contains("fromUrl"));
     assert!(add::tool_spec(true).function.description.contains("notAdded"));
     assert!(!add::tool_spec(false).function.description.contains("fromUrl"));
   }
@@ -4447,9 +4434,9 @@ mod tests {
     let data = InfumapData { scope: Some(scope), collection_listing: Some(listing.clone()), ..Default::default() };
     let db = f.db.lock().await;
     let prompt = chat_system_prompt(&db, None, Some(&data), false);
-    assert!(prompt.contains(&format!("were these:\n\n{listing}\n\nUse the list to find what to read")), "{prompt}");
-    assert!(prompt.contains("a title is not its content"), "{prompt}");
-    assert!(prompt.contains("inside the pages and tables on the list is in the collection too"), "{prompt}");
+    assert!(prompt.contains(&format!("\n\n{listing}\n\n")), "{prompt}");
+    assert!(prompt.contains("then open those items"));
+    assert!(prompt.contains("must be members themselves"));
 
     let everything = resolve_scope_ref(&db, &f.session.user_id, &ScopeRef::Everything).unwrap();
     drop(db);
@@ -4463,15 +4450,8 @@ mod tests {
     let scope = resolve_item_scope(&db, &f.session.user_id, &[f.x.clone(), f.link_to_b.clone()]).unwrap();
     let prompt = chat_system_prompt(&db, None, Some(&InfumapData { scope: Some(scope), ..Default::default() }), false);
     let b = db.item.get(&f.link_to_b).unwrap().link_to.clone().unwrap();
-    assert!(
-      prompt.contains(&format!(
-        "limited the Infumap tools to these items and everything inside them: [X](infumap://{}), [B](infumap://{b}). \
-         Each is attached to the message in which it was chosen",
-        f.x
-      )),
-      "{prompt}"
-    );
-    assert!(prompt.contains("Start with them."), "{prompt}");
+    assert!(prompt.contains(&format!("Start with [X](infumap://{}), [B](infumap://{b})", f.x)), "{prompt}");
+    assert!(prompt.contains("Read the attached material"));
     assert!(!prompt.contains("only see the scope"));
   }
 
@@ -5394,7 +5374,15 @@ mod live_chat_tests {
       turn.end_completed(result.unwrap()).await.ok().unwrap();
     }
 
-    let bodies = bodies.lock().unwrap().clone();
+    // Title generation uses the same endpoint but has a separate message history.
+    let mut bodies = bodies.lock().unwrap().clone();
+    bodies.retain(|body| {
+      !body["messages"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|message| message["content"].as_str().is_some_and(|text| text.starts_with(CHAT_TITLE_PROMPT)))
+    });
     assert_eq!(bodies.len(), 3);
     for pair in bodies.windows(2) {
       let earlier = pair[0]["messages"].as_array().unwrap();

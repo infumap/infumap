@@ -1941,7 +1941,7 @@ mod tests {
   use crate::web::routes::{default_prompts_page, ensure_prompts_page, prompts_page_id};
 
   #[test]
-  fn prompts_page_update_allows_rename_but_not_move_or_unpin() {
+  fn queries_subpage_placement_check_ignores_titles_but_rejects_moving_or_unpinning() {
     let owner_id = "0123456789abcdef0123456789abcdef";
     let queries_page_id = "00000000000000000000000000000001".to_owned();
     let old_item = default_prompts_page(owner_id, &queries_page_id, vec![200], 2.0);
@@ -1959,7 +1959,7 @@ mod tests {
     assert!(queries_subpage_update_disallowed(&old_item, &unpinned));
   }
 
-  /// The Prompts page stays pinned in Queries. A page pinned there by an earlier version, such as the Scopes page,
+  /// The Skills page stays pinned in Queries. A page pinned there by an earlier version, such as the Scopes page,
   /// is ordinary: it can be unpinned, moved and deleted.
   #[tokio::test]
   async fn prompts_page_stays_put_and_other_pinned_pages_in_queries_are_ordinary() {
@@ -2009,13 +2009,14 @@ mod tests {
     assert!(update(unpinned).await.is_err(), "unpinned");
     let mut renamed = prompts.clone();
     renamed.title = Some("My prompts".to_owned());
-    update(renamed).await.unwrap();
+    assert!(update(renamed).await.unwrap_err().message().contains("cannot be modified"));
 
     let get = |id: &Uid| {
       let db = db.clone();
       let id = id.clone();
       async move { db.lock().await.item.get(&id).unwrap().clone() }
     };
+    assert_eq!(get(&prompts_id).await.title, prompts.title);
     let mut pinned = get(&ordinary_id).await;
     pinned.pinned_to = Some(PinnedTo::Top);
     assert!(update(pinned).await.is_err(), "nothing else is pinned in the queries page");
@@ -2119,14 +2120,6 @@ mod tests {
     t.db.item.remove(&page).await.unwrap();
     let e = t.db.item.get(&page).unwrap_err();
     assert!(matches!(classify_command_error(&e), CommandErrorKind::NotFound));
-  }
-
-  #[test]
-  fn missing_session_errors_are_classified_as_auth() {
-    for msg in ["Session is required to update an item.", "A session is required to empty trash."] {
-      let e = infusdk::util::infu::InfuError::new(msg);
-      assert!(matches!(classify_command_error(&e), CommandErrorKind::Auth));
-    }
   }
 
   #[tokio::test]

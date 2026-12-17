@@ -4465,19 +4465,22 @@ mod tests {
   }
 
   #[test]
-  fn work_item_round_trips_with_every_field() {
+  fn standalone_work_item_round_trips_with_its_definition_and_run() {
     use work::*;
     let mut item = work_item();
     item.title = Some("Questions".to_owned());
     item.work = Some(WorkFields {
-      archetype_id: Some(new_uid()),
+      archetype_id: None,
       instruction: Some("List the questions an investor would ask.".to_owned()),
       answer: Some(WorkAnswer {
         answer_type: WorkAnswerType::Table,
         columns: Some(vec!["Question".to_owned(), "Asked by".to_owned()]),
         allow_irrelevant: true,
       }),
-      inputs: Some(vec![WorkInput::Attached, WorkInput::Column { table_id: new_uid(), index: 3 }]),
+      inputs: Some(vec![
+        WorkInput::Attached,
+        WorkInput::ChildrenField { container_id: new_uid(), field: "Questions".to_owned() },
+      ]),
       model: Some(WorkModel { backend: "gpu-tools".to_owned(), model: "default".to_owned(), reasoning_effort: None }),
       run: Some(WorkRun {
         status: WorkStatus::Done,
@@ -4488,6 +4491,8 @@ mod tests {
         model: None,
       }),
       recipe: false,
+      sources_changed: true,
+      tools: vec!["web".to_owned()],
     });
     let map = to_json(&item).unwrap();
     assert_eq!(
@@ -4511,27 +4516,26 @@ mod tests {
   }
 
   #[test]
-  fn work_fields_update_sets_and_clears_back_to_inherited() {
-    let old = work_item();
-    let mut new = old.clone();
+  fn work_fields_update_switches_between_standalone_and_inherited() {
+    let mut standalone = work_item();
+    standalone.work.as_mut().unwrap().instruction = Some("Summarize.".to_owned());
     let archetype = new_uid();
-    new.work.as_mut().unwrap().archetype_id = Some(archetype.clone());
-    new.work.as_mut().unwrap().instruction = Some("Summarize.".to_owned());
+    let mut instance = standalone.clone();
+    instance.work = Some(WorkFields { archetype_id: Some(archetype.clone()), ..Default::default() });
 
-    let update = Item::create_json_update(&old, &new).unwrap();
+    let update = Item::create_json_update(&standalone, &instance).unwrap();
     assert_eq!(update.get("archetypeId"), Some(&Value::String(archetype)));
-    assert_eq!(update.get("instruction"), Some(&Value::String("Summarize.".to_owned())));
+    assert_eq!(update.get("instruction"), Some(&Value::Null));
     assert!(!update.contains_key("workAnswer"));
-    let mut applied = old.clone();
+    let mut applied = standalone.clone();
     applied.apply_json_update(&update).unwrap();
-    assert_eq!(applied.work, new.work);
+    assert_eq!(applied.work, instance.work);
 
-    // Clearing the instruction makes it inherited again.
-    let clear = Item::create_json_update(&new, &old).unwrap();
-    assert_eq!(clear.get("instruction"), Some(&Value::Null));
-    assert_eq!(clear.get("archetypeId"), Some(&Value::Null));
-    applied.apply_json_update(&clear).unwrap();
-    assert_eq!(applied.work, Some(WorkFields::default()));
+    let reverse = Item::create_json_update(&instance, &standalone).unwrap();
+    assert_eq!(reverse.get("instruction"), Some(&Value::String("Summarize.".to_owned())));
+    assert_eq!(reverse.get("archetypeId"), Some(&Value::Null));
+    applied.apply_json_update(&reverse).unwrap();
+    assert_eq!(applied.work, standalone.work);
   }
 
   #[test]

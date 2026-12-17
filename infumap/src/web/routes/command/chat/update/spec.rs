@@ -298,7 +298,7 @@ mod tests {
 
   #[test]
   fn changes_are_read_with_their_fields_and_nulls_left_out() {
-    let call = parse_call(&json!({"changes": [
+    let call = parse_call(&json!({"version": 2, "changes": [
       {"item": NOTE, "set": {"text": "Kyoto", "url": null}, "clear": ["h"]},
       {"item": PAGE, "set": {"title": "Trip"}, "clear": null},
     ]}))
@@ -312,70 +312,64 @@ mod tests {
 
   #[test]
   fn a_change_is_shaped_as_the_tool_says() {
+    let found = problems(json!({"version": 2, "changes": [{"item": NOTE, "title": "Trip"}]}));
+    assert_eq!(found.len(), 2);
+    assert_eq!(found[0].0, ProblemCode::InvalidInput);
+    assert_eq!(found[0].1, "changes[0].title");
+    assert!(found[0].2.contains("inside"));
+    assert_eq!(found[1].0, ProblemCode::Unchanged);
+    let found =
+      problems(json!({"version": 2, "changes": [{"item": NOTE, "set": "Trip", "clear": "url", "colour": 3}]}));
     assert_eq!(
-      problems(json!({"changes": [{"item": NOTE, "title": "Trip"}]})),
-      [
-        (
-          ProblemCode::InvalidInput,
-          "changes[0].title".to_owned(),
-          "\"title\" goes inside \"set\": {\"item\": …, \"set\": {\"title\": …}}.".to_owned()
-        ),
-        (
-          ProblemCode::Unchanged,
-          "changes[0]".to_owned(),
-          "This change changes nothing: give the fields to change in \"set\", the fields to remove in \"clear\", where \
-           to move it in \"moveTo\", what to convert it to in \"convertTo\", or \"trash\": true."
-            .to_owned()
-        )
-      ]
+      found.iter().map(|(_, path, _)| path.as_str()).collect::<Vec<_>>(),
+      ["changes[0].set", "changes[0].clear", "changes[0].colour", "changes[0]"]
     );
-    let found = problems(json!({"changes": [{"item": NOTE, "set": "Trip", "clear": "url", "colour": 3}]}));
-    let messages = found.iter().map(|(_, path, message)| format!("{path}: {message}")).collect::<Vec<_>>();
-    assert_eq!(
-      messages,
-      [
-        "changes[0].set: \"set\" is an object of the fields to change and their new values, not a string.",
-        "changes[0].clear: \"clear\" is a list of field names, not a string.",
-        "changes[0].colour: A change has no field \"colour\". Its fields are \"item\", \"set\", \"clear\", \"moveTo\", \"trash\", \"convertTo\".",
-        "changes[0]: This change changes nothing: give the fields to change in \"set\", the fields to remove in \
-         \"clear\", where to move it in \"moveTo\", what to convert it to in \"convertTo\", or \"trash\": true.",
-      ]
-    );
-    assert_eq!(problems(json!({"changes": [{"set": {"title": "T"}}]}))[0].1, "changes[0].item");
-    let call = parse_call(&json!({"changes": [
+    assert_eq!(found[3].0, ProblemCode::Unchanged);
+    assert_eq!(problems(json!({"version": 2, "changes": [{"set": {"title": "T"}}]}))[0].1, "changes[0].item");
+    let call = parse_call(&json!({"version": 2, "changes": [
       {"item": NOTE, "moveTo": {"into": PAGE, "after": NOTE}}, {"item": PAGE, "trash": true}]}))
     .unwrap_or_else(|problems| panic!("{problems:?}"));
     assert!(matches!(&call.changes[0].move_to, Some(Destination::Into { place: Place::After(_), .. })));
     assert!(call.changes[1].trash && call.changes[1].move_to.is_none());
     assert_eq!(
-      problems(json!({"changes": [{"item": NOTE, "trash": true, "moveTo": {"into": PAGE}}]}))[0].2,
+      problems(json!({"version": 2, "changes": [{"item": NOTE, "trash": true, "moveTo": {"into": PAGE}}]}))[0].2,
       "\"trash\" moves the item to the trash, so a change with it has nothing else; leave out \"moveTo\"."
     );
-    assert_eq!(problems(json!({"changes": [{"item": NOTE, "trash": false}]}))[0].0, ProblemCode::Unchanged);
-    assert_eq!(problems(json!({"changes": [{"item": NOTE, "trash": "yes"}]}))[0].1, "changes[0].trash");
     assert_eq!(
-      problems(json!({"changes": [{"item": NOTE, "moveTo": {"below": PAGE, "after": NOTE}}]}))[0].1,
+      problems(json!({"version": 2, "changes": [{"item": NOTE, "trash": false}]}))[0].0,
+      ProblemCode::Unchanged
+    );
+    assert_eq!(problems(json!({"version": 2, "changes": [{"item": NOTE, "trash": "yes"}]}))[0].1, "changes[0].trash");
+    assert_eq!(
+      problems(json!({"version": 2, "changes": [{"item": NOTE, "moveTo": {"below": PAGE, "after": NOTE}}]}))[0].1,
       "changes[0].moveTo.after"
     );
-    let call = parse_call(&json!({"changes": [{"item": NOTE, "convertTo": "page", "set": {"title": "Trip"}}]}))
-      .unwrap_or_else(|problems| panic!("{problems:?}"));
+    let call =
+      parse_call(&json!({"version": 2, "changes": [{"item": NOTE, "convertTo": "page", "set": {"title": "Trip"}}]}))
+        .unwrap_or_else(|problems| panic!("{problems:?}"));
     assert_eq!(call.changes[0].convert_to, Some(ItemType::Page));
-    assert_eq!(problems(json!({"changes": [{"item": NOTE, "convertTo": "note"}]}))[0].1, "changes[0].convertTo");
     assert_eq!(
-      problems(json!({"changes": [{"item": NOTE, "convertTo": "page", "moveTo": {"into": PAGE}}]}))[0].1,
+      problems(json!({"version": 2, "changes": [{"item": NOTE, "convertTo": "note"}]}))[0].1,
+      "changes[0].convertTo"
+    );
+    assert_eq!(
+      problems(json!({"version": 2, "changes": [{"item": NOTE, "convertTo": "page", "moveTo": {"into": PAGE}}]}))[0].1,
       "changes[0].moveTo"
     );
     assert_eq!(
-      problems(json!({"changes": [{"item": NOTE, "convertTo": "page", "trash": true}]}))[0].1,
+      problems(json!({"version": 2, "changes": [{"item": NOTE, "convertTo": "page", "trash": true}]}))[0].1,
       "changes[0].convertTo"
     );
-    assert_eq!(problems(json!({"changes": [{"item": NOTE, "set": {}}]}))[0].0, ProblemCode::Unchanged);
-    assert_eq!(problems(json!({"changes": [{"item": NOTE, "set": {"text": null}}]}))[0].0, ProblemCode::Unchanged);
+    assert_eq!(problems(json!({"version": 2, "changes": [{"item": NOTE, "set": {}}]}))[0].0, ProblemCode::Unchanged);
+    assert_eq!(
+      problems(json!({"version": 2, "changes": [{"item": NOTE, "set": {"text": null}}]}))[0].0,
+      ProblemCode::Unchanged
+    );
   }
 
   #[test]
   fn one_change_per_item_and_at_most_the_limit() {
-    let found = problems(json!({"changes": [
+    let found = problems(json!({"version": 2, "changes": [
       {"item": NOTE, "set": {"text": "a"}}, {"item": PAGE, "set": {"title": "b"}}, {"item": NOTE, "clear": ["url"]}]}));
     assert_eq!(found.len(), 1);
     assert_eq!(found[0].1, "changes[2].item");
@@ -385,10 +379,12 @@ mod tests {
     );
 
     let many = (0..=MAX_CHANGES).map(|_| json!({"item": NOTE, "set": {"text": "a"}})).collect::<Vec<_>>();
-    let found = problems(json!({ "changes": many }));
+    let found = problems(json!({ "version": 2, "changes": many }));
     assert_eq!(found.len(), 1);
     assert_eq!(found[0].0, ProblemCode::Limit);
-    assert_eq!(problems(json!({"changes": []}))[0].2, "\"changes\" is empty: give at least one change.");
-    assert_eq!(problems(json!([]))[0].2, "The arguments are an object, {\"changes\": […]}, not a list.");
+    assert_eq!(problems(json!({"version": 2, "changes": []}))[0].2, "\"changes\" is empty: give at least one change.");
+    let changes = json!([{"item": NOTE, "set": {"text": "Edited"}}]);
+    assert_eq!(problems(json!({"changes": changes}))[0].1, "version");
+    assert_eq!(problems(json!({"version": 1, "changes": changes}))[0].1, "version");
   }
 }

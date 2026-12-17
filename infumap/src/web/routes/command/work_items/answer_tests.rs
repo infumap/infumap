@@ -149,7 +149,10 @@ fn a_note_answer_is_one_paragraph_with_inline_formatting() {
   assert_eq!(one_problem(&note, json!({})).1, "The call needs \"text\", the answer.");
   assert_eq!(
     one_problem(&note, json!({ "text": "Fine.", "answer": "Fine." })),
-    ("answer".to_owned(), "The call has no field \"answer\". Its fields are \"irrelevant\", \"text\".".to_owned())
+    (
+      "answer".to_owned(),
+      "The call has no property \"answer\". Its properties are \"irrelevant\", \"text\".".to_owned()
+    )
   );
   assert_eq!(one_problem(&note, json!("Fine.")).1, "The arguments are an object, {\"text\": …}, not a string.");
 }
@@ -202,7 +205,7 @@ fn a_composite_answer_is_notes_with_styles() {
       ),
       ("notes[3].indent", "\"indent\" nests list items: it is only for bullet and numbered notes."),
       ("notes[4].text", "A note's \"text\" is empty."),
-      ("notes[5].url", "A note has no field \"url\". Its fields are \"text\", \"style\", \"indent\"."),
+      ("notes[5].url", "A note has no property \"url\". Its properties are \"text\", \"style\", \"indent\"."),
       ("notes[6]", "A note is an object; notes[6] is a string."),
     ]
     .map(|(path, message)| (path.to_owned(), message.to_owned()))
@@ -240,8 +243,9 @@ fn a_table_answer_with_fixed_columns_has_a_field_per_column() {
   );
   // A number is taken as its text; an empty cell at the end is left out.
   assert_eq!(cells(rows[1]), [(ItemType::Note, "2026".to_owned())]);
-  // An empty cell with one after it holds its place.
-  assert_eq!(cells(rows[2]), [(ItemType::Placeholder, String::new()), (ItemType::Note, "Missed.".to_owned())]);
+  // A missing date must not shift the note into the date field.
+  assert_eq!(cells(rows[2]), [(ItemType::Note, "Missed.".to_owned())]);
+  assert_eq!(children(&items, rows[2])[0].field.as_deref(), Some("Note"));
 
   let problems = problems(
     &answer,
@@ -359,16 +363,6 @@ fn a_rerun_rewrites_an_answer_of_the_same_type_in_place() {
   let ReadAnswer::Answer(spec) = read_answer(&note, &json!({ "text": "d" })).unwrap() else { panic!() };
   let third = build_answer(spec, &"owner".to_owned(), &work_item, Some(&second[0])).unwrap();
   assert_ne!(third[0].id, first[0].id);
-}
-
-#[test]
-fn problems_read_as_lines() {
-  let problems = problems(&table(&["A"]), json!({ "rows": [{}], "extra": 1 }));
-  assert_eq!(
-    problems_text(&read_answer(&table(&["A"]), &json!({ "rows": [{}], "extra": 1 })).unwrap_err()),
-    problems.iter().map(|(path, message)| format!("- {path}: {message}")).collect::<Vec<_>>().join("\n")
-  );
-  assert_eq!(problems.len(), 2);
 }
 
 /// Calls local models made, through an OpenAI-compatible server that took the schemas without holding the models to

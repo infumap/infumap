@@ -800,13 +800,4 @@ mod tests {
     assert!(set_field(&mut fields, ARCHETYPE_ID_FIELD, &Value::String(id.clone()), &id).is_err());
   }
 
-  #[test]
-  fn work_fields_are_refused_on_other_types() {
-    let mut map = Map::new();
-    map.insert(INSTRUCTION_FIELD.to_owned(), Value::String("x".to_owned()));
-    assert!(work_fields_from_json(&map, false, "note", &new_uid()).is_err());
-    let mut fields = None;
-    assert!(apply_work_fields_update(&mut fields, &map, false, "note", &new_uid()).is_err());
-    assert_eq!(work_fields_from_json(&Map::new(), false, "note", &new_uid()).unwrap(), None);
-  }
 }

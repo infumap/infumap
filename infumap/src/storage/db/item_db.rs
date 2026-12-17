@@ -3347,7 +3347,7 @@ mod tests {
       RelationshipToParent::Child,
       "Releases",
       TableFlags::None,
-      vec![TableColumn { width_gr: 480, name: "Title".to_owned(), field: None, align: None }],
+      vec![TableColumn { width_gr: 480, name: "Title".to_owned(), align: None }],
       2,
       "",
     ));

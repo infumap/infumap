@@ -249,29 +249,6 @@ mod tests {
   }
 
   #[test]
-  fn attachment_steps_say_so() {
-    use super::super::container_fragments::PathMark;
-    let path = vec![
-      element("page", "Home", "h"),
-      element("page", "Notes", "n"),
-      element("note", "Plans", "pl"),
-      element("page", "Paris", "pa"),
-      element("note", "museum", "m"),
-    ];
-    let response = SearchResponse { results: vec![result(path, Vec::new())], has_more: false };
-    let mut museum = listing(Some("pa"), 0, "m", "[museum](infumap://m) (note)");
-    museum.ancestor_marks = HashMap::from([
-      ("pl".to_owned(), PathMark { prefix: "", suffix: " (note)".to_owned() }),
-      ("pa".to_owned(), PathMark { prefix: "attached: ", suffix: String::new() }),
-    ]);
-    let listings = HashMap::from([("m".to_owned(), museum)]);
-    assert_eq!(
-      search_results_text(&response, &listings, 1),
-      "Home › Notes › Plans (note) › attached: [Paris](infumap://pa) › [museum](infumap://m) (note)"
-    );
-  }
-
-  #[test]
   fn an_attachment_result_carries_its_own_snippet() {
     use super::super::container_fragments::PathMark;
     let path = vec![

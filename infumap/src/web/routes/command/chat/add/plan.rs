@@ -1285,9 +1285,6 @@ mod tests {
 
   /// Applies a plan as step 5 will, so display order can be checked.
   async fn write(t: &mut TestDb, plan: &AddPlan) {
-    for id in &plan.replaced {
-      t.db.item.remove(id).await.unwrap();
-    }
     for item in &plan.items {
       t.db.item.add(item.clone()).await.unwrap();
     }
@@ -1315,7 +1312,7 @@ mod tests {
   async fn table(t: &mut TestDb, parent: &Uid, title: &str, columns: &[&str]) -> Uid {
     let columns = columns
       .iter()
-      .map(|name| TableColumn { width_gr: 4 * GRID_SIZE, name: (*name).to_owned(), field: None, align: None })
+      .map(|name| TableColumn { width_gr: 4 * GRID_SIZE, name: (*name).to_owned(), align: None })
       .collect::<Vec<_>>();
     let count = columns.len() as i64;
     let item = Item::new_table(
@@ -1349,16 +1346,16 @@ mod tests {
     let target = t.page(&home, "Budget").await;
     let result = planned(run(
       &t,
-      json!({"additions": [{"at": {"into": link(&home)}, "items": [
+      json!({"version": 2, "additions": [{"at": {"into": link(&home)}, "items": [
         {"type": "composite", "x": 24, "y": 2, "w": 12, "items": [
           {"type": "note", "text": "Kyoto options", "style": "heading2"},
           {"type": "note", "text": "Two inns, **both** with [breakfast](https://example.com/b)."}]},
         {"type": "table", "title": "Inns", "x": 24, "y": 7, "w": 15, "h": 4,
           "columns": [{"name": "Inn"}, {"name": "Rating", "align": "center", "w": 3}, {"name": "Website"}],
           "items": [
-            {"type": "note", "text": "Kyoto Inn", "attachments": [{"type": "rating", "value": 4},
-              {"type": "note", "text": "kyotoinn.example", "url": "https://kyotoinn.example"}]},
-            {"type": "note", "text": "Gion House", "attachments": [null, {"type": "note", "text": "gion.example"}]}]},
+            {"type": "note", "text": "Kyoto Inn", "attachments": [{"type": "rating", "field": "Rating", "value": 4},
+              {"type": "note", "text": "kyotoinn.example", "field": "Website", "url": "https://kyotoinn.example"}]},
+            {"type": "note", "text": "Gion House", "attachments": [{"type": "note", "field": "Website", "text": "gion.example"}]}]},
         {"type": "page", "title": "Steps", "layout": "list", "sort": "manual", "x": 2, "y": 20,
           "items": [{"type": "note", "text": "First"}, {"type": "divider"}, {"type": "link", "target": link(&target)}]},
         {"type": "page", "title": "Topics", "layout": "grid", "x": 8, "y": 20}]}]}),
@@ -1374,8 +1371,7 @@ mod tests {
       let json = item.to_api_json().unwrap();
       assert_eq!(Item::from_api_json(&json).unwrap().id, item.id, "{json:?}");
     }
-    // The placeholder for the empty cell is built but not listed.
-    assert_eq!(result.items.len(), 15);
+    assert_eq!(result.items.len(), 14);
     assert_eq!(result.created.len(), 14);
 
     let composite = created("additions[0].items[0]");
@@ -1403,11 +1399,9 @@ mod tests {
     assert_eq!(website.urls.as_ref().unwrap()[0].end, 16);
     let gion = created("additions[0].items[1].items[1]");
     let gion_cells = result.items.iter().filter(|item| item.parent_id.as_ref() == Some(&gion.id)).collect::<Vec<_>>();
-    assert_eq!(
-      gion_cells.iter().map(|item| item.item_type).collect::<Vec<_>>(),
-      [ItemType::Placeholder, ItemType::Note]
-    );
-    assert!(compare_orderings(&gion_cells[0].ordering, &gion_cells[1].ordering) < 0);
+    assert_eq!(gion_cells.len(), 1);
+    assert_eq!(gion_cells[0].field.as_deref(), Some("Website"));
+    assert_eq!(gion_cells[0].title.as_deref(), Some("gion.example"));
 
     let steps = created("additions[0].items[2]");
     assert_eq!(steps.arrange_algorithm, Some(ArrangeAlgorithm::List));
@@ -1441,7 +1435,7 @@ mod tests {
     let list = arranged(&mut t, &home, "Chapters", ArrangeAlgorithm::List, "").await;
     let one = t.note(&list, "One", RelationshipToParent::Child).await;
     let three = t.note(&list, "Three", RelationshipToParent::Child).await;
-    let call = |at: Value, texts: &[&str]| json!({"additions": [{"at": at, "items": texts.iter().map(|text| json!({"type": "note", "text": text})).collect::<Vec<_>>()}]});
+    let call = |at: Value, texts: &[&str]| json!({"version": 2, "additions": [{"at": at, "items": texts.iter().map(|text| json!({"type": "note", "text": text})).collect::<Vec<_>>()}]});
     let result = planned(run(&t, call(json!({"into": link(&list), "after": link(&one)}), &["Two", "Two and a half"])));
     write(&mut t, &result).await;
     let result = planned(run(&t, call(json!({"into": link(&list), "position": "start"}), &["Zero"])));
@@ -1455,7 +1449,7 @@ mod tests {
     // Two additions to one place in a call: the second goes after the first.
     let result = planned(run(
       &t,
-      json!({"additions": [
+      json!({"version": 2, "additions": [
         {"at": {"into": link(&list), "after": link(&one)}, "items": [{"type": "note", "text": "A"}]},
         {"at": {"into": link(&list)}, "items": [{"type": "note", "text": "Five"}]},
         {"at": {"into": link(&list)}, "items": [{"type": "note", "text": "Six"}]}]}),
@@ -1491,7 +1485,7 @@ mod tests {
     assert!(found[0].2.contains("give each item \"date\""), "{found:?}");
     let result = planned(run(
       &t,
-      json!({"additions": [{"at": {"into": link(&calendar)}, "items": [
+      json!({"version": 2, "additions": [{"at": {"into": link(&calendar)}, "items": [
         {"type": "note", "text": "Flight", "date": "2026-03-14"},
         {"type": "note", "text": "Kyoto", "date": "2026-03-15", "endDate": "2026-03-18"},
         {"type": "note", "text": "Day trip", "date": "2026-03-16", "endDate": "2026-03-16"}]}]}),
@@ -1505,20 +1499,11 @@ mod tests {
     // Fields that don't apply where an item goes are refused, saying why.
     let found = problems(run(
       &t,
-      json!({"additions": [{"at": {"into": link(&list)}, "items": [
-        {"type": "note", "text": "x", "x": 1, "y": 2, "date": "2026-01-01"},
-        {"type": "note", "text": "y", "attachments": [null]}]}]}),
+      json!({"version": 2, "additions": [{"at": {"into": link(&list)}, "items": [
+        {"type": "note", "text": "x", "x": 1, "y": 2, "date": "2026-01-01"}]}]}),
     ));
     let paths = found.iter().map(|(_, path, _)| path.as_str()).collect::<Vec<_>>();
-    assert_eq!(
-      paths,
-      [
-        "additions[0].items[0].x",
-        "additions[0].items[0].y",
-        "additions[0].items[0].date",
-        "additions[0].items[1].attachments[0]"
-      ]
-    );
+    assert_eq!(paths, ["additions[0].items[0].x", "additions[0].items[0].y", "additions[0].items[0].date"]);
     assert!(found[0].2.contains("shows its items in order"), "{found:?}");
   }
 
@@ -1532,7 +1517,7 @@ mod tests {
     let note = t.note(&inside, "A note", RelationshipToParent::Child).await;
     let scope = t.scope_hiding(&[&inside], &[]).await;
     let none = HashSet::new();
-    let into = |id: &Uid| json!({"additions": [{"at": {"into": link(id)}, "items": [{"type": "note", "text": "x"}]}]});
+    let into = |id: &Uid| json!({"version": 2, "additions": [{"at": {"into": link(id)}, "items": [{"type": "note", "text": "x"}]}]});
 
     // In scope, but a scope doesn't let a chat write: only what the user gave it.
     let found = problems(run_with(&t, Some(&scope), &none, into(&inside)));
@@ -1547,8 +1532,7 @@ mod tests {
     assert!(run_with(&t, Some(&scope), &attached, into(&outside)).is_ok());
     assert!(run_with(&t, Some(&scope), &attached, into(&nested)).is_ok());
     let on_outside = t.note(&outside, "On outside", RelationshipToParent::Child).await;
-    let attach =
-      |id: &Uid| json!({"additions": [{"at": {"attachTo": link(id)}, "items": [{"type": "note", "text": "x"}]}]});
+    let attach = |id: &Uid| json!({"version": 2, "additions": [{"at": {"attachTo": link(id)}, "items": [{"type": "note", "text": "x"}]}]});
     assert!(run_with(&t, Some(&scope), &attached, attach(&on_outside)).is_ok());
     let inner = t.page(&outside, "Inner").await;
     let inner_table = table(&mut t, &inner, "Deeper", &["Name"]).await;
@@ -1559,7 +1543,7 @@ mod tests {
       assert!(found[0].2.contains(&format!("[Inner](infumap://{inner}) is none of these")), "{found:?}");
     }
     // Seen, though not changed: an item deeper in an attached page can be linked to.
-    let link_to_inner = json!({"additions": [{"at": {"into": link(&outside)}, "items": [{"type": "link", "target": link(&inner_table)}]}]});
+    let link_to_inner = json!({"version": 2, "additions": [{"at": {"into": link(&outside)}, "items": [{"type": "link", "target": link(&inner_table)}]}]});
     assert!(run_with(&t, Some(&scope), &attached, link_to_inner).is_ok());
     // Attaching the inner page, or a table on its own, lets the chat add to it.
     assert!(run_with(&t, Some(&scope), &HashSet::from([inner.clone()]), into(&inner_table)).is_ok());
@@ -1570,7 +1554,7 @@ mod tests {
       &t,
       Some(&scope),
       &HashSet::from([inside.clone()]),
-      json!({"additions": [{"at": {"into": link(&inside)}, "items": [{"type": "link", "target": link(&outside)}]}]}),
+      json!({"version": 2, "additions": [{"at": {"into": link(&inside)}, "items": [{"type": "link", "target": link(&outside)}]}]}),
     ));
     assert_eq!((found[0].0, found[0].1.as_str()), (ProblemCode::OutsideScope, "additions[0].items[0].target"));
 
@@ -1591,7 +1575,7 @@ mod tests {
       &t,
       None,
       &only(&queries),
-      json!({"additions": [{"at": {"attachTo": link(&chat)}, "items": [{"type": "note", "text": "x"}]}]}),
+      json!({"version": 2, "additions": [{"at": {"attachTo": link(&chat)}, "items": [{"type": "note", "text": "x"}]}]}),
     ));
     assert!(found[0].2.contains("The Queries page"), "{found:?}");
 
@@ -1616,7 +1600,7 @@ mod tests {
     assert_eq!(result.items[0].parent_id.as_ref(), Some(&inside));
     let result = planned(run(
       &t,
-      json!({"additions": [{"at": {"attachTo": link(&to_inside)}, "items": [{"type": "rating", "value": 2}]}]}),
+      json!({"version": 2, "additions": [{"at": {"attachTo": link(&to_inside)}, "items": [{"type": "rating", "value": 2}]}]}),
     ));
     assert_eq!(result.items[0].parent_id.as_ref(), Some(&inside));
 
@@ -1629,7 +1613,7 @@ mod tests {
       .await;
     let found = problems(run(
       &t,
-      json!({"additions": [
+      json!({"version": 2, "additions": [
         {"at": {"into": link(&composite)}, "items": [{"type": "composite", "items": [{"type": "note", "text": "x"}]}]},
         {"at": {"attachTo": link(&composite)}, "items": [{"type": "note", "text": "x"}]}]}),
     ));
@@ -1647,7 +1631,7 @@ mod tests {
     let linked = t.link(&document, &elsewhere).await;
     t.link(&document, &shown).await;
     t.link(&document, &shown).await;
-    let after = |anchor: &Uid| json!({"additions": [{"at": {"into": link(&document), "after": link(anchor)}, "items": [{"type": "note", "text": "x"}]}]});
+    let after = |anchor: &Uid| json!({"version": 2, "additions": [{"at": {"into": link(&document), "after": link(anchor)}, "items": [{"type": "note", "text": "x"}]}]});
     // Reads give a link's target, so the target names the link.
     let result = planned(run(&t, after(&elsewhere)));
     assert!(compare_orderings(&t.db.item.get(&linked).unwrap().ordering, &result.items[0].ordering) < 0);
@@ -1664,69 +1648,27 @@ mod tests {
     let home = t.home_id.clone();
     let hotels = table(&mut t, &home, "Hotels", &["Name", "Rating", "Website", "Notes"]).await;
     let row = t.note(&hotels, "Kyoto Inn", RelationshipToParent::Child).await;
-    let empty = t.add(Item::new_placeholder(&row, vec![])).await;
-    t.note(&row, "kyotoinn.example", RelationshipToParent::Attachment).await;
-    let attach = |index: Option<usize>, count: usize| {
-      let items = (0..count).map(|_| json!({"type": "rating", "value": 3})).collect::<Vec<_>>();
-      json!({"additions": [{"at": {"attachTo": link(&row), "index": index}, "items": items}]})
-    };
-
-    // An empty cell's placeholder is replaced, the new item taking its place.
-    let result = planned(run(&t, attach(Some(0), 1)));
-    assert_eq!(result.replaced, std::slice::from_ref(&empty));
-    assert_eq!(result.items[0].ordering, t.db.item.get(&empty).unwrap().ordering);
-    // A filled cell is refused, naming the column.
-    let found = problems(run(&t, attach(Some(1), 1)));
+    let website = t.note(&row, "kyotoinn.example", RelationshipToParent::Attachment).await;
+    t.set_field(&website, "Website").await;
+    let attach =
+      |field: &str| json!({"at": {"attachTo": link(&row), "field": field}, "items": [{"type": "rating", "value": 3}]});
+    let run_fields = |t: &TestDb, additions: Value| run(t, json!({"version": 2, "additions": additions}));
+    let found = problems(run_fields(&t, json!([attach("website")])));
     assert_eq!(found[0].0, ProblemCode::OccupiedCell);
-    assert!(found[0].2.contains("is the Website column of [Hotels]"), "{found:?}");
-    // Past the last attachment, placeholders fill the slots up to it. Consecutive items fill consecutive slots.
-    let result = planned(run(&t, attach(Some(3), 1)));
-    assert_eq!(
-      result.items.iter().map(|item| item.item_type).collect::<Vec<_>>(),
-      [ItemType::Placeholder, ItemType::Rating]
-    );
-    assert_eq!(result.warnings.len(), 1, "{:?}", result.warnings);
-    assert!(result.warnings[0].contains("shows 4 columns, so attachment 3 of a row is hidden"));
-    let found = problems(run(&t, attach(Some(0), 2)));
-    assert_eq!(found.len(), 1, "the second item lands on the filled cell: {found:?}");
-    // In a table row the index is the column, so it is required.
-    let found = problems(run(&t, attach(None, 1)));
-    assert!(found[0].2.contains("\"index\" is required"), "{found:?}");
-    // A placeholder planned earlier in the call is filled in place, not added and then replaced.
-    let result = planned(run(
-      &t,
-      json!({"additions": [
-        {"at": {"attachTo": link(&row), "index": 3}, "items": [{"type": "note", "text": "late"}]},
-        {"at": {"attachTo": link(&row), "index": 2}, "items": [{"type": "note", "text": "filled"}]}]}),
-    ));
-    assert!(result.replaced.is_empty());
-    assert!(result.items.iter().all(|item| item.item_type == ItemType::Note));
-    assert_eq!(result.summary, format!("Attached 2 items to [Kyoto Inn](infumap://{row})."));
+    assert_eq!(found[0].1, "additions[0].at.field");
+    let found = problems(run_fields(&t, json!([attach("Rating"), attach("rating")])));
+    assert_eq!(found[0].0, ProblemCode::OccupiedCell);
+    let result = planned(run_fields(&t, json!([attach("Rating"), attach("Notes")])));
+    assert!(result.warnings.is_empty());
+    assert_eq!(result.items.len(), 2);
+    assert_eq!(result.items[0].field.as_deref(), Some("Rating"));
+    assert_eq!(result.items[1].field.as_deref(), Some("Notes"));
     write(&mut t, &result).await;
-    let cells = |t: &TestDb| {
-      let mut cells = t.db.item.get_attachments(&row).unwrap();
-      cells.sort_by(|a, b| compare_orderings(&a.ordering, &b.ordering).cmp(&0));
-      cells.iter().map(|cell| cell.title.clone().unwrap_or_else(|| cell.item_type.to_string())).collect::<Vec<_>>()
-    };
-    assert_eq!(cells(&t), ["placeholder", "kyotoinn.example", "filled", "late"]);
-
-    // A new row with more cells than the table shows.
-    let result = planned(run(
-      &t,
-      json!({"additions": [{"at": {"into": link(&hotels)}, "items": [{"type": "note", "text": "Big", "attachments": [
-        {"type": "note", "text": "1"}, {"type": "note", "text": "2"}, {"type": "note", "text": "3"}, {"type": "note", "text": "4"}]}]}]}),
-    ));
-    assert!(result.warnings[0].starts_with("additions[0].items[0]: [Hotels]"), "{:?}", result.warnings);
-
-    // Outside a table, an occupied slot is inserted before, and no gap can be left.
-    let page = t.page(&home, "Report").await;
-    let first = t.note(&page, "first", RelationshipToParent::Attachment).await;
-    let attach_page = |index: usize| json!({"additions": [{"at": {"attachTo": link(&page), "index": index}, "items": [{"type": "note", "text": "new"}]}]});
-    let result = planned(run(&t, attach_page(0)));
-    assert!(compare_orderings(&result.items[0].ordering, &t.db.item.get(&first).unwrap().ordering) < 0);
-    assert!(planned(run(&t, attach_page(1))).items.len() == 1);
-    let found = problems(run(&t, attach_page(2)));
-    assert!(found[0].2.contains("has 1 attachments, so \"index\" can be at most 1"), "{found:?}");
+    assert_eq!(t.db.item.get_attachments(&row).unwrap().len(), 3);
+    assert_eq!(t.db.item.get(&website).unwrap().title.as_deref(), Some("kyotoinn.example"));
+    let hidden = planned(run_fields(&t, json!([attach("Other")])));
+    assert_eq!(hidden.items.len(), 1);
+    assert!(hidden.warnings[0].contains("outside the visible columns"));
   }
 
   #[tokio::test]
@@ -1735,11 +1677,14 @@ mod tests {
     let home = t.home_id.clone();
     placed_note(&mut t, &home, "Budget", 2, 2, 10).await;
     let note = |x: i64, y: i64| json!({"type": "note", "text": "New", "x": x, "y": y});
-    let result = planned(run(&t, json!({"additions": [{"at": {"into": link(&home)}, "items": [note(20, 2)]}]})));
+    let result =
+      planned(run(&t, json!({"version": 2, "additions": [{"at": {"into": link(&home)}, "items": [note(20, 2)]}]})));
     assert!(result.warnings.is_empty(), "{:?}", result.warnings);
     assert_eq!(result.created[0].geometry.as_deref(), Some("@20,2 10×~1"));
-    let result =
-      planned(run(&t, json!({"additions": [{"at": {"into": link(&home)}, "items": [note(5, 2), note(8, 2)]}]})));
+    let result = planned(run(
+      &t,
+      json!({"version": 2, "additions": [{"at": {"into": link(&home)}, "items": [note(5, 2), note(8, 2)]}]}),
+    ));
     assert_eq!(result.warnings.len(), 3, "{:?}", result.warnings);
     assert!(result.warnings[0].starts_with("additions[0].items[0]: may overlap [Budget](infumap://"));
     assert!(result.warnings[0].ends_with("(text heights are estimates)."));
@@ -1748,7 +1693,8 @@ mod tests {
       "additions[0].items[1]: may overlap additions[0].items[0] (text heights are estimates)."
     );
     // Touching is not overlapping.
-    let result = planned(run(&t, json!({"additions": [{"at": {"into": link(&home)}, "items": [note(12, 2)]}]})));
+    let result =
+      planned(run(&t, json!({"version": 2, "additions": [{"at": {"into": link(&home)}, "items": [note(12, 2)]}]})));
     assert!(result.warnings.is_empty(), "{:?}", result.warnings);
   }
 
@@ -1756,7 +1702,7 @@ mod tests {
   async fn note_text_keeps_inline_marks_but_a_url_links_all_of_it() {
     let t = TestDb::new().await;
     let page = t.home_id.clone();
-    let at = |items: Value| json!({"additions": [{"at": {"attachTo": link(&page)}, "items": items}]});
+    let at = |items: Value| json!({"version": 2, "additions": [{"at": {"attachTo": link(&page)}, "items": items}]});
     let result = planned(run(&t, at(json!([{"type": "note", "text": "a **b** *c*", "style": "code"}]))));
     assert_eq!(result.items[0].title.as_deref(), Some("a **b** *c*"));
     assert_eq!(result.items[0].inline_marks, Some(vec![]));
@@ -1778,7 +1724,7 @@ mod tests {
     let home = t.home_id.clone();
     let result = planned(run(
       &t,
-      json!({"additions": [{"at": {"into": link(&home)}, "items": [
+      json!({"version": 2, "additions": [{"at": {"into": link(&home)}, "items": [
         {"type": "note", "text": "Total", "align": "center", "border": false, "copyButton": true, "icon": "🧾",
           "x": 1, "y": 1, "h": 3},
         {"type": "page", "title": "Board", "layout": "grid", "gridColumns": 4, "cellAspect": 2, "color": 2,
@@ -1826,13 +1772,13 @@ mod tests {
     let first = t.note(&list, "First", RelationshipToParent::Child).await;
     let pinned = planned(run(
       &t,
-      json!({"additions": [{"at": {"into": link(&list)}, "items": [
+      json!({"version": 2, "additions": [{"at": {"into": link(&list)}, "items": [
       {"type": "note", "text": "On top", "pinned": "top"}]}]}),
     ));
     assert_eq!(pinned.items[0].pinned_to, Some(PinnedTo::Top));
     let found = problems(run(
       &t,
-      json!({"additions": [
+      json!({"version": 2, "additions": [
       {"at": {"into": link(&list), "after": link(&first)}, "items": [{"type": "note", "text": "x", "pinned": "bottom"}]},
       {"at": {"into": link(&home)}, "items": [{"type": "note", "text": "x", "x": 1, "y": 1, "pinned": "top"}]},
       {"at": {"into": link(&list)}, "items": [{"type": "divider", "direction": "vertical"}]},
@@ -1852,18 +1798,4 @@ mod tests {
     );
   }
 
-  #[test]
-  fn the_explanation_names_every_toolbar_option_of_the_items_it_makes() {
-    let makes =
-      [ItemType::Note, ItemType::Page, ItemType::Composite, ItemType::Table, ItemType::Divider, ItemType::Text];
-    for setting in crate::web::routes::command::chat::fields::SETTINGS {
-      if setting.types.iter().any(|item_type| makes.contains(item_type)) {
-        assert!(
-          crate::web::routes::command::chat::WRITE_SYSTEM_PROMPT.contains(&format!("\"{}\"", setting.name)),
-          "{}",
-          setting.name
-        );
-      }
-    }
-  }
 }

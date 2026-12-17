@@ -14,14 +14,13 @@
 // You should have received a copy of the GNU Affero General Public License
 // along with this program.  If not, see <https://www.gnu.org/licenses/>.
 
-use infusdk::item::work::{WorkAnswer, WorkAnswerType, WorkFields, WorkModel, WorkRun, WorkStatus};
+use infusdk::item::work::{WorkAnswerType, WorkFields, WorkRun, WorkStatus};
 use infusdk::item::{Item, RelationshipToParent, TableColumn};
 use infusdk::util::geometry::{GRID_SIZE, Vector};
 use infusdk::util::uid::new_uid;
 
 use super::super::scope::test_db::TestDb;
 use super::inputs::InputItem;
-use super::recipe::{ChainBreak, MAX_ARCHETYPE_DEPTH, NOT_A_RECIPE};
 use super::*;
 
 async fn work(t: &mut TestDb, parent_id: &Uid, relationship: RelationshipToParent, fields: WorkFields) -> Uid {
@@ -56,167 +55,46 @@ fn answered() -> WorkFields {
   }
 }
 
-/// A work item whose archetype is set without the write check, as an archetype deleted later leaves it.
-async fn work_inheriting_unchecked(t: &mut TestDb, archetype_id: &Uid) -> Uid {
-  let home = t.home_id.clone();
-  work(t, &home, RelationshipToParent::Child, inherit(archetype_id)).await
-}
-
-/// `count` recipes, each inheriting from the one before: the first is returned first.
-async fn chain_of(t: &mut TestDb, count: usize) -> Vec<Uid> {
-  let home = t.home_id.clone();
-  let mut ids = vec![work(t, &home, RelationshipToParent::Child, recipe(instruction("Root."))).await];
-  for _ in 1..count {
-    let previous = ids.last().unwrap().clone();
-    ids.push(work(t, &home, RelationshipToParent::Child, recipe(inherit(&previous))).await);
-  }
-  ids
-}
-
 #[tokio::test]
-async fn each_field_comes_from_the_nearest_work_item_that_sets_it() {
+async fn missing_trashed_and_non_recipe_references_are_reported() {
   let mut t = TestDb::new().await;
   let home = t.home_id.clone();
-  let answer = WorkAnswer { answer_type: WorkAnswerType::Composite, ..WorkAnswer::default() };
-  let grand = work(
-    &mut t,
-    &home,
-    RelationshipToParent::Child,
-    recipe(WorkFields {
-      instruction: Some("Grand.".to_owned()),
-      inputs: Some(vec![WorkInput::Attached]),
-      model: Some(WorkModel { backend: "b".to_owned(), model: "m".to_owned(), reasoning_effort: None }),
-      ..WorkFields::default()
-    }),
-  )
-  .await;
-  let parent = work(
-    &mut t,
-    &home,
-    RelationshipToParent::Child,
-    recipe(WorkFields { answer: Some(answer.clone()), ..inherit(&grand) }),
-  )
-  .await;
-  let own = work(
-    &mut t,
-    &home,
-    RelationshipToParent::Child,
-    WorkFields { instruction: Some("Own.".to_owned()), ..inherit(&parent) },
-  )
-  .await;
-
-  let recipe = effective_recipe(&t.db, t.db.item.get(&own).unwrap());
-  assert_eq!(recipe.instruction, Some(Sourced { value: "Own.".to_owned(), from: own.clone() }));
-  assert_eq!(recipe.answer, Some(Sourced { value: answer, from: parent.clone() }));
-  assert_eq!(recipe.inputs, Some(Sourced { value: vec![WorkInput::Attached], from: grand.clone() }));
-  assert_eq!(recipe.model.map(|model| model.from), Some(grand.clone()));
-  assert_eq!(recipe.chain, vec![parent, grand]);
-  assert_eq!(recipe.broken, None);
-}
-
-#[tokio::test]
-async fn a_broken_chain_keeps_what_was_read_before_it() {
-  let mut t = TestDb::new().await;
-  let home = t.home_id.clone();
-  let missing = new_uid();
-  let orphan = work(
-    &mut t,
-    &home,
-    RelationshipToParent::Child,
-    WorkFields { instruction: Some("Mine.".to_owned()), ..inherit(&missing) },
-  )
-  .await;
-  let recipe = effective_recipe(&t.db, t.db.item.get(&orphan).unwrap());
-  assert_eq!(recipe.broken, Some(ChainBreak::Missing(missing)));
-  assert_eq!(recipe.instruction.map(|instruction| instruction.value), Some("Mine.".to_owned()));
-  assert!(recipe.chain.is_empty());
-
   let trash = t.trash_id.clone();
-  let trashed = work(&mut t, &trash, RelationshipToParent::Child, instruction("Gone.")).await;
-  let inheritor = work_inheriting_unchecked(&mut t, &trashed).await;
-  assert_eq!(effective_recipe(&t.db, t.db.item.get(&inheritor).unwrap()).broken, Some(ChainBreak::InTrash(trashed)));
-
+  let trashed = work(&mut t, &trash, RelationshipToParent::Child, recipe(instruction("Gone."))).await;
   let note = t.note(&home, "Not a recipe", RelationshipToParent::Child).await;
-  let inheritor = work_inheriting_unchecked(&mut t, &note).await;
-  assert_eq!(effective_recipe(&t.db, t.db.item.get(&inheritor).unwrap()).broken, Some(ChainBreak::NotWorkItem(note)));
+  let plain = work(&mut t, &home, RelationshipToParent::Child, instruction("Plain.")).await;
+  let mut item = t.db.item.get(&plain).unwrap().clone();
+  for (id, reason) in [(new_uid(), "missing"), (trashed, "trash"), (note, "not a recipe"), (plain, "not a recipe")] {
+    item.work = Some(inherit(&id));
+    assert!(definition_item(&t.db, &item).unwrap_err().contains(reason));
+  }
 }
 
 #[tokio::test]
-async fn a_cycle_written_around_the_check_is_reported_not_followed() {
-  let mut t = TestDb::new().await;
-  let ids = chain_of(&mut t, 2).await;
-  let mut first = t.db.item.get(&ids[0]).unwrap().clone();
-  first.work.as_mut().unwrap().archetype_id = Some(ids[1].clone());
-  t.db.item.update(&first).await.unwrap();
-  let recipe = effective_recipe(&t.db, t.db.item.get(&ids[1]).unwrap());
-  assert_eq!(recipe.broken, Some(ChainBreak::Cycle(ids[1].clone())));
-}
-
-#[tokio::test]
-async fn writes_refuse_bad_archetypes() {
+async fn instances_cannot_override_settings_and_recipes_cannot_chain() {
   let mut t = TestDb::new().await;
   let home = t.home_id.clone();
-  let ids = chain_of(&mut t, 3).await;
-
-  let mut root = t.db.item.get(&ids[0]).unwrap().clone();
-  root.work.as_mut().unwrap().archetype_id = Some(ids[2].clone());
-  assert!(validate_archetype(&t.db, &root).unwrap_err().message().contains("inherit from itself"));
-
-  root.work.as_mut().unwrap().archetype_id = Some(new_uid());
-  assert!(validate_archetype(&t.db, &root).unwrap_err().message().contains("missing"));
-
-  let note = t.note(&home, "Note", RelationshipToParent::Child).await;
-  root.work.as_mut().unwrap().archetype_id = Some(note);
-  assert!(validate_archetype(&t.db, &root).unwrap_err().message().contains("not a work item"));
-
-  let not_recipe = work(&mut t, &home, RelationshipToParent::Child, instruction("Plain.")).await;
-  root.work.as_mut().unwrap().archetype_id = Some(not_recipe);
-  assert_eq!(validate_archetype(&t.db, &root).unwrap_err().message(), NOT_A_RECIPE);
-
-  let other = work(&mut t, &home, RelationshipToParent::Child, recipe(instruction("Other."))).await;
-  root.work.as_mut().unwrap().archetype_id = Some(other);
-  validate_archetype(&t.db, &root).unwrap();
+  let base = work(&mut t, &home, RelationshipToParent::Child, recipe(instruction("Root."))).await;
+  let id = work(&mut t, &home, RelationshipToParent::Child, inherit(&base)).await;
+  let mut item = t.db.item.get(&id).unwrap().clone();
+  validate_recipe_reference(&t.db, &item).unwrap();
+  item.work.as_mut().unwrap().instruction = Some("Override".to_owned());
+  assert!(validate_recipe_reference(&t.db, &item).unwrap_err().message().contains("cannot change"));
+  item.work = Some(recipe(inherit(&base)));
+  assert!(validate_recipe_reference(&t.db, &item).unwrap_err().message().contains("another recipe"));
 }
 
 #[tokio::test]
-async fn writes_refuse_chains_deeper_than_the_limit_counting_inheritors() {
+async fn instances_exclude_trashed_and_unrelated_work() {
   let mut t = TestDb::new().await;
   let home = t.home_id.clone();
-  // MAX_ARCHETYPE_DEPTH + 1 work items: the last has the most archetypes allowed.
-  let ids = chain_of(&mut t, MAX_ARCHETYPE_DEPTH + 1).await;
-  let deepest = ids.last().unwrap();
-  let fields = inherit(deepest);
-  let one_more = Item::new_work(&home, vec![], Vector { x: 0, y: 0 }, GRID_SIZE, RelationshipToParent::Child, fields);
-  let mut one_more = one_more;
-  one_more.owner_id = t.user_id.clone();
-  assert!(validate_archetype(&t.db, &one_more).unwrap_err().message().contains("more than"));
-
-  // Giving the root an archetype deepens everything below it too.
-  let other = work(&mut t, &home, RelationshipToParent::Child, recipe(instruction("Other."))).await;
-  let mut root = t.db.item.get(&ids[0]).unwrap().clone();
-  root.work.as_mut().unwrap().archetype_id = Some(other);
-  assert!(validate_archetype(&t.db, &root).is_err());
-
-  // One level fewer below fits.
-  let mut second = t.db.item.get(&ids[1]).unwrap().clone();
-  second.work.as_mut().unwrap().archetype_id = Some(t.db.item.get(&ids[0]).unwrap().id.clone());
-  validate_archetype(&t.db, &second).unwrap();
-}
-
-#[tokio::test]
-async fn inheritors_are_counted_through_others_without_the_trashed() {
-  let mut t = TestDb::new().await;
-  let ids = chain_of(&mut t, 3).await;
-  let sibling = work_inheriting_unchecked(&mut t, &ids[0]).await;
   let trash = t.trash_id.clone();
-  work(&mut t, &trash, RelationshipToParent::Child, inherit(&ids[0])).await;
-
-  let mut found = inheritors(&t.db, &t.user_id, &ids[0]).into_iter().map(|item| item.id.clone()).collect::<Vec<_>>();
-  found.sort();
-  let mut expected = vec![ids[1].clone(), ids[2].clone(), sibling];
-  expected.sort();
-  assert_eq!(found, expected);
-  assert!(inheritors(&t.db, &t.user_id, &ids[2]).is_empty());
+  let base = work(&mut t, &home, RelationshipToParent::Child, recipe(instruction("Root."))).await;
+  let sibling = work(&mut t, &home, RelationshipToParent::Child, inherit(&base)).await;
+  work(&mut t, &trash, RelationshipToParent::Child, inherit(&base)).await;
+  work(&mut t, &home, RelationshipToParent::Child, instruction("Plain.")).await;
+  let found = instances(&t.db, t.db.item.get(&base).unwrap());
+  assert_eq!(found.iter().map(|item| &item.id).collect::<Vec<_>>(), [&sibling]);
 }
 
 /// A page used as a table: rows of filings, a Questions column and an Answer column.
@@ -227,7 +105,7 @@ async fn table(t: &mut TestDb) -> Uid {
   item.table_columns = Some(
     ["Filing", "Questions", "Answer"]
       .iter()
-      .map(|name| TableColumn { width_gr: 240, name: (*name).to_owned(), field: None, align: None })
+      .map(|name| TableColumn { width_gr: 240, name: (*name).to_owned(), align: None })
       .collect(),
   );
   t.db.item.update(&item).await.unwrap();
@@ -244,12 +122,11 @@ async fn references_resolve_relative_to_where_the_work_item_is() {
   let table = table(&mut t).await;
   let first = t.note(&table, "First filing", RelationshipToParent::Child).await;
   let second = t.note(&table, "Second filing", RelationshipToParent::Child).await;
-  // First row: a placeholder keeps the Questions cell empty; the work item is the Answer cell.
-  let placeholder = Item::new_placeholder(&first, vec![]);
-  t.add(placeholder).await;
   let in_cell = work(&mut t, &first, RelationshipToParent::Attachment, WorkFields::default()).await;
+  t.set_field(&in_cell, "Answer").await;
   // Second row: a Questions cell, no Answer cell.
   let questions = t.note(&second, "Q for second", RelationshipToParent::Attachment).await;
+  t.set_field(&questions, "Questions").await;
   let in_table = work(&mut t, &table, RelationshipToParent::Child, WorkFields::default()).await;
 
   let home = t.home_id.clone();
@@ -270,15 +147,13 @@ async fn references_resolve_relative_to_where_the_work_item_is() {
   let children = resolve(cell, WorkInput::Children(table.clone())).items;
   assert_eq!(ids(&children), vec![first.clone(), second.clone(), questions.clone(), in_table.clone()]);
   assert_eq!(children[2].attached_to, Some(second.clone()));
-  assert_eq!(children[2].column.as_deref(), Some("Questions"));
-
-  let column = |index| WorkInput::Column { table_id: table.clone(), index };
-  assert_eq!(ids(&resolve(child, column(0)).items), vec![first.clone(), second.clone()], "never itself");
-  let questions_column = resolve(child, column(1)).items;
-  assert_eq!(ids(&questions_column), vec![questions.clone()]);
-  assert_eq!(questions_column[0].attached_to, Some(second.clone()));
-  assert_eq!(ids(&resolve(child, column(2)).items), vec![in_cell.clone()]);
-  assert!(resolve(cell, column(2)).items.is_empty(), "a work item never reads itself");
+  let field = |name: &str| WorkInput::ChildrenField { container_id: table.clone(), field: name.to_owned() };
+  let values = resolve(child, field("Questions")).items;
+  assert_eq!(ids(&values), [first.clone(), questions.clone()]);
+  assert!(values[0].missing_field());
+  assert_eq!(values[1].attached_to, Some(second.clone()));
+  assert_eq!(values[1].field.as_ref().unwrap().name, "Questions");
+  assert!(resolve(cell, field("Answer")).error.unwrap().contains("this work item"));
 
   let resolved = resolve_references(&t.db, &access, cell, &[WorkInput::Children(note)]);
   assert!(resolved[0].error.as_deref().unwrap().contains("not a page"));
@@ -308,6 +183,7 @@ async fn input_text_reads_answers_and_leaves_out_what_has_none() {
   let table = table(&mut t).await;
   let filing = t.note(&table, "Revenue grew 12% in FY25.", RelationshipToParent::Child).await;
   let answered = work(&mut t, &filing, RelationshipToParent::Attachment, answered()).await;
+  t.set_field(&answered, "Questions").await;
   let questions = serde_json::json!({ "notes": [
     { "text": "Why did revenue grow?", "style": "bullet" },
     { "text": "Is it repeatable?", "style": "bullet" },
@@ -332,9 +208,7 @@ async fn input_text_reads_answers_and_leaves_out_what_has_none() {
   let left_out = text.sections.iter().filter(|section| section.left_out.is_some()).map(|section| &section.item.id);
   assert_eq!(left_out.collect::<Vec<_>>(), vec![&unrun]);
   assert!(text.markdown.contains(&format!("](infumap://{filing})\n\nRevenue grew 12% in FY25.")));
-  assert!(
-    text.markdown.contains(&format!("](infumap://{answered}) (column \"Questions\" of [Revenue grew 12% in FY25.]"))
-  );
+  assert!(text.markdown.contains(&format!("](infumap://{answered}) (attached to [Revenue grew 12% in FY25.]")));
   // Read as a composite reads: its notes as Markdown.
   assert!(text.markdown.ends_with("- Why did revenue grow?\n\n- Is it repeatable?"), "{}", text.markdown);
   assert_eq!(text.estimated_tokens, text.markdown.chars().count().div_ceil(4));
@@ -353,7 +227,7 @@ fn session(user_id: &Uid) -> Option<Session> {
 }
 
 #[tokio::test]
-async fn info_says_where_each_field_came_from_who_uses_it_and_what_it_reads() {
+async fn info_shows_the_definition_resolved_inputs_and_recipe_counts() {
   let mut t = TestDb::new().await;
   let home = t.home_id.clone();
   let filing = t.note(&home, "Filing text", RelationshipToParent::Child).await;
@@ -365,7 +239,8 @@ async fn info_says_where_each_field_came_from_who_uses_it_and_what_it_reads() {
   )
   .await;
   let cell = work(&mut t, &filing, RelationshipToParent::Attachment, inherit(&archetype)).await;
-  work_inheriting_unchecked(&mut t, &cell).await;
+  let other = t.note(&home, "Another filing", RelationshipToParent::Child).await;
+  work(&mut t, &other, RelationshipToParent::Attachment, inherit(&archetype)).await;
   let user_id = t.user_id.clone();
   let data_dir = t.db.item.data_dir().to_owned();
   let db = Arc::new(tokio::sync::Mutex::new(t.db));
@@ -376,11 +251,9 @@ async fn info_says_where_each_field_came_from_who_uses_it_and_what_it_reads() {
   let json = serde_json::json!({ "id": cell }).to_string();
   let response = handle_work_item_info(&db, object_store, &json, &session(&user_id)).await.unwrap().unwrap();
   let response: Value = serde_json::from_str(&response).unwrap();
-  assert_eq!(response["recipe"]["instruction"], serde_json::json!({ "value": "Ask.", "from": archetype }));
+  assert_eq!(response["recipe"]["instruction"], "Ask.");
   assert_eq!(response["recipe"]["answer"], Value::Null);
-  assert_eq!(response["chain"][0]["id"], Value::String(archetype.clone()));
   assert_eq!(response["broken"], Value::Null);
-  assert_eq!(response["usedBy"], 1);
   assert_eq!(response["inputs"][0]["reference"], serde_json::json!({ "attached": true }));
   assert_eq!(response["inputs"][0]["items"][0]["id"], Value::String(filing));
   assert!(response["estimatedInputTokens"].as_u64().unwrap() > 0);
@@ -394,7 +267,6 @@ async fn info_says_where_each_field_came_from_who_uses_it_and_what_it_reads() {
   let response = handle_work_item_info(&db, object_store, &json, &session(&user_id)).await.unwrap().unwrap();
   let response: Value = serde_json::from_str(&response).unwrap();
   assert_eq!(response["inputs"], serde_json::json!([]));
-  // The cell, and the work item set to inherit from the cell without the check.
   assert_eq!(response["recipeCounts"]["instances"], 2);
   assert_eq!(response["recipeCounts"]["unrun"], 2);
 
@@ -413,49 +285,19 @@ async fn info_says_where_each_field_came_from_who_uses_it_and_what_it_reads() {
 }
 
 #[tokio::test]
-async fn an_update_making_a_cycle_is_refused() {
+async fn an_update_chaining_recipes_is_refused() {
   let mut t = TestDb::new().await;
-  let ids = chain_of(&mut t, 2).await;
+  let home = t.home_id.clone();
+  let base = work(&mut t, &home, RelationshipToParent::Child, recipe(instruction("Base."))).await;
+  let other = work(&mut t, &home, RelationshipToParent::Child, recipe(instruction("Other."))).await;
   let user_id = t.user_id.clone();
   let db = Arc::new(tokio::sync::Mutex::new(t.db));
-  let mut root = db.lock().await.item.get(&ids[0]).unwrap().clone();
-  root.work.as_mut().unwrap().archetype_id = Some(ids[1].clone());
+  let mut root = db.lock().await.item.get(&base).unwrap().clone();
+  root.work.as_mut().unwrap().archetype_id = Some(other);
   let json = serde_json::Value::Object(infusdk::web::WebApiJsonSerializable::to_api_json(&root).unwrap()).to_string();
   let error = super::super::item_ops::handle_update_item(&db, &json, &session(&user_id)).await.unwrap_err();
-  assert!(error.message().contains("inherit from itself"));
-  assert_eq!(db.lock().await.item.get(&ids[0]).unwrap().work.as_ref().unwrap().archetype_id, None);
-}
-
-#[tokio::test]
-async fn the_editor_can_check_an_archetype_before_saving_it() {
-  let mut t = TestDb::new().await;
-  let ids = chain_of(&mut t, 2).await;
-  let home = t.home_id.clone();
-  let other = work(
-    &mut t,
-    &home,
-    RelationshipToParent::Child,
-    recipe(instruction("List the questions an investor would ask about this filing, one per line.")),
-  )
-  .await;
-  let plain = work(&mut t, &home, RelationshipToParent::Child, instruction("Plain.")).await;
-  let user_id = t.user_id.clone();
-  let db = Arc::new(tokio::sync::Mutex::new(t.db));
-  let check = async |id: &Uid, archetype_id: &str| -> Value {
-    let json = serde_json::json!({ "id": id, "archetypeId": archetype_id }).to_string();
-    let response = handle_check_work_item_archetype(&db, &json, &session(&user_id)).await.unwrap().unwrap();
-    serde_json::from_str(&response).unwrap()
-  };
-
-  let fine = check(&ids[1], &other).await;
-  assert_eq!(fine["error"], Value::Null);
-  assert_eq!(fine["name"], "List the questions an investor would ask about…");
-  assert!(check(&ids[0], &ids[1]).await["error"].as_str().unwrap().contains("inherit from itself"));
-  assert!(check(&ids[0], &new_uid()).await["error"].as_str().unwrap().contains("missing"));
-  assert!(check(&ids[0], "not an id").await["error"].as_str().unwrap().contains("isn't an item id"));
-  assert_eq!(check(&ids[1], &plain).await["error"], NOT_A_RECIPE);
-  // Nothing was written.
-  assert_eq!(db.lock().await.item.get(&ids[1]).unwrap().work.as_ref().unwrap().archetype_id.as_ref(), Some(&ids[0]));
+  assert!(error.message().contains("cannot use another recipe"));
+  assert_eq!(db.lock().await.item.get(&base).unwrap().work.as_ref().unwrap().archetype_id, None);
 }
 
 /// An update of a work item as the client sends one: the whole item.
@@ -490,6 +332,7 @@ async fn only_a_work_item_without_an_answer_becomes_a_recipe_and_a_used_recipe_s
   let get = async |id: &Uid| db.lock().await.item.get(id).unwrap().clone();
   let with_recipe = |mut item: Item, recipe: bool| {
     item.work.as_mut().unwrap().recipe = recipe;
+    item.work.as_mut().unwrap().run = None;
     item
   };
 
@@ -503,7 +346,7 @@ async fn only_a_work_item_without_an_answer_becomes_a_recipe_and_a_used_recipe_s
   assert!(work.recipe && work.run.is_none());
 
   let error = client_update(&db, &user_id, &with_recipe(get(&used).await, false)).await.unwrap_err();
-  assert!(error.message().contains("1 work item inherits from this recipe"), "{}", error.message());
+  assert!(error.message().contains("1 work item uses this recipe"), "{}", error.message());
   client_update(&db, &user_id, &with_recipe(get(&unused).await, false)).await.unwrap();
   assert!(!get(&unused).await.work.unwrap().recipe);
 }
@@ -522,9 +365,8 @@ async fn a_recipe_is_never_run_and_counts_the_work_items_using_it() {
     Some(WorkRun { status: WorkStatus::Done, error: None, ran_at: Some(1), ran_with: None, recipe: None, model: None });
   t.db.item.update(&item).await.unwrap();
   let unrun = work(&mut t, &second, RelationshipToParent::Attachment, inherit(&recipe_id)).await;
-  // A recipe inheriting from it isn't one of the work items using it.
   let home = t.home_id.clone();
-  work(&mut t, &home, RelationshipToParent::Child, recipe(inherit(&recipe_id))).await;
+  work(&mut t, &home, RelationshipToParent::Child, recipe(instruction("Other."))).await;
 
   let counts = recipe_counts(&t.db, t.db.item.get(&recipe_id).unwrap());
   assert_eq!(counts, RecipeCounts { instances: 2, answered: 1, unrun: 1, ..RecipeCounts::default() });

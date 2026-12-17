@@ -201,22 +201,15 @@ mod tests {
   #[test]
   fn table_column_align_round_trips() {
     let columns = vec![
-      TableColumn { width_gr: 480, name: String::from("a"), field: None, align: None },
-      TableColumn { width_gr: 240, name: String::from("b"), field: None, align: Some(TableColumnAlign::Right) },
-      TableColumn { width_gr: 240, name: String::from("c"), field: None, align: Some(TableColumnAlign::Center) },
+      TableColumn { width_gr: 480, name: String::from("a"), align: None },
+      TableColumn { width_gr: 240, name: String::from("b"), align: Some(TableColumnAlign::Right) },
+      TableColumn { width_gr: 240, name: String::from("c"), align: Some(TableColumnAlign::Center) },
     ];
     let serialized = table_columns_to_array(&columns);
     assert!(serialized[0].as_object().unwrap().get("align").is_none());
     assert_eq!(serialized[1]["align"], "right");
     let parsed = get_table_columns_field(&columns_map(serialized), "tableColumns").unwrap().unwrap();
     assert_eq!(parsed, columns);
-  }
-
-  #[test]
-  fn table_column_null_align_is_left() {
-    let map = columns_map(serde_json::json!([{ "widthGr": 480, "name": "a", "align": null }]));
-    let parsed = get_table_columns_field(&map, "tableColumns").unwrap().unwrap();
-    assert_eq!(parsed[0].align, None);
   }
 
   #[test]

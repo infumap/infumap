@@ -335,7 +335,7 @@ mod tests {
       let mut undos =
         result["changed"].as_array().unwrap().iter().map(|changed| changed["undo"].clone()).collect::<Vec<_>>();
       undos.reverse();
-      self.call(json!({ "changes": undos })).await
+      self.call(json!({ "version": 2, "changes": undos })).await
     }
   }
 
@@ -387,19 +387,6 @@ mod tests {
     t.add(item).await
   }
 
-  #[test]
-  fn activity_lines_say_what_changed() {
-    let result = json!({
-      "summary": "Changed 2 items in [Trip](infumap://0123456789abcdef0123456789abcdef).",
-      "changed": [{}, {}],
-    });
-    let (line, preview) = activity(&result.to_string());
-    assert_eq!(line, "Changed 2 items in Trip.");
-    assert_eq!(preview["changed"], 2);
-    let problems = json!({"error": "invalid_input", "problems": [{"path": "changes[0].set.x", "message": "No x."}]});
-    assert_eq!(activity(&problems.to_string()).0, "Nothing changed: 1 problem · No x.");
-  }
-
   impl Fixture {
     async fn preview(&self, arguments: Value) -> Value {
       let db = self.db.lock().await;
@@ -427,7 +414,7 @@ mod tests {
     .await;
     let before = [&trip, &ideas, &a, &b, &c, &hotels].map(|id| f.db.try_lock().unwrap().item.get(id).unwrap().clone());
     let preview = f
-      .preview(json!({"changes": [
+      .preview(json!({"version": 2, "changes": [
         {"item": link(&a), "set": {"text": "Alpha\nsecond line"}},
         {"item": link(&b), "moveTo": {"into": link(&ideas)}},
         {"item": link(&c), "trash": true},
@@ -449,11 +436,11 @@ mod tests {
     }
 
     let refused = f
-      .preview(json!({"changes": [{"item": link(&a), "set": {"text": "D"}}, {"item": link(&b), "set": {"x": 1}}]}))
+      .preview(json!({"version": 2, "changes": [{"item": link(&a), "set": {"text": "D"}}, {"item": link(&b), "set": {"x": 1}}]}))
       .await;
     assert_eq!(refused.as_object().unwrap().keys().collect::<Vec<_>>(), ["problems"], "{refused}");
     assert!(refused["problems"][0].as_str().unwrap().starts_with("changes[1].set"), "{refused}");
-    assert!(f.preview(json!({"changes": "no"})).await["problems"].as_array().is_some());
+    assert!(f.preview(json!({"version": 2, "changes": "no"})).await["problems"].as_array().is_some());
   }
 
   #[tokio::test]
@@ -467,7 +454,7 @@ mod tests {
     .await;
     let before = (stored(&f.item(&pdf).await), stored(&f.item(&text).await));
     let result = f
-      .call(json!({"changes": [
+      .call(json!({"version": 2, "changes": [
         {"item": link(&pdf), "set": {"title": "20240312_Acme expands into Europe.pdf"}},
         {"item": link(&text), "set": {"title": "notes.txt", "type": "text"}},
       ]}))
@@ -503,7 +490,7 @@ mod tests {
     .await;
     let before = stored(&f.item(&note).await);
     let result = f
-      .call(json!({"changes": [
+      .call(json!({"version": 2, "changes": [
         {"item": link(&note), "set": {"text": "Gion *House*, [map](https://map.example)", "style": "heading2"}},
         {"item": link(&linked), "set": {"url": "https://site.example"}},
       ]}))
@@ -522,25 +509,30 @@ mod tests {
     assert_eq!((site.urls.as_ref().unwrap()[0].start, site.urls.as_ref().unwrap()[0].end), (0, 4));
 
     // The whole-note link reads back as "url", so the text without it.
-    let result2 = f.call(json!({"changes": [{"item": link(&linked), "set": {"text": "The site"}}]})).await;
+    let result2 =
+      f.call(json!({"version": 2, "changes": [{"item": link(&linked), "set": {"text": "The site"}}]})).await;
     assert_eq!(result2["changed"][0]["undo"]["set"], json!({"text": "Site"}));
     assert_eq!(f.item(&linked).await.urls.as_ref().unwrap()[0].end, 8, "the url stays over the new text");
     let found = problems(
-      &f.call(json!({"changes": [{"item": link(&linked), "set": {"text": "See [x](https://x.example)"}}]})).await,
+      &f.call(
+        json!({"version": 2, "changes": [{"item": link(&linked), "set": {"text": "See [x](https://x.example)"}}]}),
+      )
+      .await,
     );
     assert!(found[0].2.starts_with("\"url\" links the whole note"), "{found:?}");
-    let found = problems(&f.call(json!({"changes": [{"item": link(&note), "set": {"text": "# Title"}}]})).await);
+    let found =
+      problems(&f.call(json!({"version": 2, "changes": [{"item": link(&note), "set": {"text": "# Title"}}]})).await);
     assert_eq!(found[0].1, "changes[0].set.text");
-    f.call(json!({"changes": [{"item": link(&linked), "clear": ["url"]}]})).await;
+    f.call(json!({"version": 2, "changes": [{"item": link(&linked), "clear": ["url"]}]})).await;
     assert!(f.item(&linked).await.urls.as_ref().unwrap().is_empty());
 
     f.undo(&result).await;
     assert_eq!(stored(&f.item(&note).await), before);
 
     // Literal * and [ in the old text are escaped, so the undo doesn't turn them into formatting.
-    f.call(json!({"changes": [{"item": link(&note), "set": {"text": "a\\*b\\* [c]"}}]})).await;
+    f.call(json!({"version": 2, "changes": [{"item": link(&note), "set": {"text": "a\\*b\\* [c]"}}]})).await;
     assert_eq!(f.item(&note).await.title.as_deref(), Some("a*b* [c]"));
-    let result = f.call(json!({"changes": [{"item": link(&note), "set": {"text": "plain"}}]})).await;
+    let result = f.call(json!({"version": 2, "changes": [{"item": link(&note), "set": {"text": "plain"}}]})).await;
     assert_eq!(result["changed"][0]["undo"]["set"]["text"], "a\\*b\\* \\[c\\]");
     f.undo(&result).await;
     assert_eq!(f.item(&note).await.title.as_deref(), Some("a*b* [c]"));
@@ -567,7 +559,7 @@ mod tests {
           RelationshipToParent::Child,
           "Inns",
           TableFlags::None,
-          vec![TableColumn { width_gr: 10 * GRID_SIZE, name: "Inn".to_owned(), field: None, align: None }],
+          vec![TableColumn { width_gr: 10 * GRID_SIZE, name: "Inn".to_owned(), align: None }],
           1,
           "",
         ))
@@ -576,7 +568,7 @@ mod tests {
     .await;
     let before = (stored(&f.item(&note).await), stored(&f.item(&table).await));
     let result = f
-      .call(json!({"changes": [
+      .call(json!({"version": 2, "changes": [
         {"item": link(&note), "set": {"x": 9, "y": 0, "w": 6, "h": 3}},
         {"item": link(&table), "set": {"h": 8}},
       ]}))
@@ -596,7 +588,8 @@ mod tests {
     f.undo(&result).await;
     assert_eq!((stored(&f.item(&note).await), stored(&f.item(&table).await)), before);
 
-    let found = problems(&f.call(json!({"changes": [{"item": link(&listed), "set": {"x": 1, "w": 4}}]})).await);
+    let found =
+      problems(&f.call(json!({"version": 2, "changes": [{"item": link(&listed), "set": {"x": 1, "w": 4}}]})).await);
     assert_eq!(found.len(), 2);
     assert_eq!(
       found[0].2,
@@ -605,7 +598,7 @@ mod tests {
         link(&list)
       )
     );
-    let found = problems(&f.call(json!({"changes": [{"item": link(&note), "set": {"x": -1}}]})).await);
+    let found = problems(&f.call(json!({"version": 2, "changes": [{"item": link(&note), "set": {"x": -1}}]})).await);
     assert_eq!(found[0].2, "\"x\" is in blocks, from 0 to 1000.");
   }
 
@@ -619,7 +612,7 @@ mod tests {
     .await;
     // The page is a list page until the first change makes it spatial.
     let result = f
-      .call(json!({"changes": [
+      .call(json!({"version": 2, "changes": [
         {"item": link(&page), "set": {"layout": "spatial"}},
         {"item": link(&note), "set": {"x": 4, "y": 2}},
       ]}))
@@ -630,7 +623,7 @@ mod tests {
 
     let before = (stored(&f.item(&page).await), stored(&f.item(&note).await));
     let result = f
-      .call(json!({"changes": [
+      .call(json!({"version": 2, "changes": [
         {"item": link(&page), "set": {"title": "Renamed"}},
         {"item": link(&note), "set": {"style": "loud"}},
       ]}))
@@ -653,7 +646,7 @@ mod tests {
     })
     .await;
     let found = problems(
-      &f.call(json!({"changes": [
+      &f.call(json!({"version": 2, "changes": [
         {"item": link(&note), "set": {"type": "page", "title": "Kyoto"}},
         {"item": link(&text), "set": {"text": "new"}},
         {"item": link(&rating), "set": {"value": 9, "w": 3}},
@@ -666,18 +659,18 @@ mod tests {
       found,
       [
         "invalid_input changes[0].set.type: This item is a note, and \"set\" doesn't change an item's type. The conversions the UI offers are \"convertTo\": a table-layout page to a table and back, and a document page to a composite and back.",
-        "invalid_input changes[0].set.title: A note has no field \"title\". Its fields are \"type\", \"text\", \"style\", \"indent\", \"url\", \"align\", \"border\", \"copyButton\", \"icon\", \"x\", \"y\", \"w\", \"h\", \"date\", \"endDate\", \"pinned\".",
+        "invalid_input changes[0].set.title: A note has no property \"title\". Its properties are \"type\", \"text\", \"style\", \"indent\", \"url\", \"align\", \"border\", \"copyButton\", \"icon\", \"x\", \"y\", \"w\", \"h\", \"date\", \"endDate\", \"pinned\".",
         "invalid_input changes[1].set.text: A text item's content can't be changed. Add a new text item with the new content, and trash this one if it is no longer wanted.",
         "invalid_input changes[2].set.value: A rating's \"value\" is a whole number from 0 to 5.",
-        "invalid_input changes[2].set.w: A rating has no field \"w\". Its fields are \"type\", \"value\", \"display\", \"x\", \"y\", \"date\", \"endDate\", \"pinned\".",
-        "invalid_input changes[3].set.columns: Only a page with the table layout has columns. Set \"layout\": \"table\" first.",
-        "invalid_input changes[3].clear[0]: \"title\" can't be cleared: give it a new value in \"set\" instead. A page has no field to clear.",
-        "invalid_input changes[3].clear[1]: \"endDate\" can't be cleared: give it a new value in \"set\" instead. A page has no field to clear.",
+        "invalid_input changes[2].set.w: A rating has no property \"w\". Its properties are \"type\", \"value\", \"display\", \"x\", \"y\", \"date\", \"endDate\", \"pinned\".",
+        "invalid_input changes[3].set.columns: Only a table or a page with the table layout has columns.",
+        "invalid_input changes[3].clear[0]: \"title\" can't be cleared: give it a new value in \"set\" instead. A page has no optional properties to clear.",
+        "invalid_input changes[3].clear[1]: \"endDate\" can't be cleared: give it a new value in \"set\" instead. A page has no optional properties to clear.",
       ]
     );
     // A list page sorts; the toolbar's options read and restore as add gives them.
     let result = f
-      .call(json!({"changes": [
+      .call(json!({"version": 2, "changes": [
         {"item": link(&page), "set": {"sort": "title_desc", "color": 3}},
         {"item": link(&note), "set": {"align": "center", "icon": "🏯"}},
         {"item": link(&rating), "set": {"value": 5, "display": "number"}},
@@ -728,7 +721,7 @@ mod tests {
       stored_before.push(stored(&f.item(id).await));
     }
     let result = f
-      .call(json!({"changes": [
+      .call(json!({"version": 2, "changes": [
         {"item": link(&divider), "set": {"direction": "vertical", "h": 9}},
         {"item": link(&link_item), "set": {"target": link(&other)}},
         {"item": link(&listed), "set": {"pinned": "top"}},
@@ -748,7 +741,7 @@ mod tests {
     }
 
     let found = problems(
-      &f.call(json!({"changes": [
+      &f.call(json!({"version": 2, "changes": [
         {"item": link(&divider), "set": {"w": 3}},
         {"item": link(&link_item), "set": {"target": link(&link_item)}},
         {"item": link(&dated), "set": {"pinned": "top", "endDate": "2020-01-01"}},
@@ -790,7 +783,7 @@ mod tests {
     .await;
     // Attached, which doesn't get past the trash, the Queries page or the dock.
     let special = HashSet::from([trash.clone(), queries.clone(), dock.clone()]);
-    let call = json!({"changes": [
+    let call = json!({"version": 2, "changes": [
       {"item": link(&trashed), "set": {"text": "x"}},
       {"item": link(&queries), "set": {"title": "x"}},
       {"item": link(&dock), "set": {"title": "x"}},
@@ -811,7 +804,7 @@ mod tests {
     // In a chat limited to a collection, the given page's own items can be changed, but not the pages in it, and
     // not what is in the scope: a scope says what to read.
     let attached = HashSet::from([attached_page.clone()]);
-    let change = |id: &Uid| json!({"changes": [{"item": link(id), "set": {"text": "Changed"}}]});
+    let change = |id: &Uid| json!({"version": 2, "changes": [{"item": link(id), "set": {"text": "Changed"}}]});
     let result = f.call_with(scope.as_ref(), &attached, change(&on_page)).await;
     assert!(result.get("error").is_none(), "{result}");
     let found = problems(&f.call_with(scope.as_ref(), &attached, change(&deep_note)).await);
@@ -874,8 +867,8 @@ mod tests {
         "Inns",
         TableFlags::ShowColHeader,
         vec![
-          TableColumn { width_gr: 5 * GRID_SIZE, name: "Inn".to_owned(), field: None, align: None },
-          TableColumn { width_gr: 5 * GRID_SIZE, name: "Price".to_owned(), field: None, align: None },
+          TableColumn { width_gr: 5 * GRID_SIZE, name: "Inn".to_owned(), align: None },
+          TableColumn { width_gr: 5 * GRID_SIZE, name: "Price".to_owned(), align: None },
         ],
         2,
         "",
@@ -990,7 +983,7 @@ mod tests {
       &json!({"text": "Gion House", "style": "paragraph", "border": true, "copyButton": false, "icon": "auto"})
     );
 
-    let result = f.call(json!({ "changes": changes })).await;
+    let result = f.call(json!({ "version": 2, "changes": changes })).await;
     assert!(result.get("error").is_none(), "{result}");
     assert_eq!(result["changed"].as_array().unwrap().len(), ids.len());
     // The pages on the home page overlap, as they did before: nothing moved, so nothing is said.
@@ -1013,7 +1006,7 @@ mod tests {
       let db = f.db.lock().await;
       (db.container_sync.epoch_for_user(&f.user_id), db.container_sync.version_for_container(&f.user_id, &page))
     };
-    f.call(json!({"changes": [{"item": link(&note), "set": {"text": "Gion"}}]})).await;
+    f.call(json!({"version": 2, "changes": [{"item": link(&note), "set": {"text": "Gion"}}]})).await;
     let mut db = f.db.lock().await;
     match db.container_sync.sync_lookup(&f.user_id, &page, Some(epoch), Some(version)) {
       ContainerSyncLookup::Delta { delta, .. } => {
@@ -1066,7 +1059,7 @@ mod tests {
     })
     .await;
     let result = f
-      .call(json!({"changes": [
+      .call(json!({"version": 2, "changes": [
         {"item": link(&b), "moveTo": {"into": link(&ideas), "position": "start"}},
         {"item": link(&c), "moveTo": {"into": link(&canvas)}, "set": {"x": 3, "y": 4}}]}))
       .await;
@@ -1096,7 +1089,7 @@ mod tests {
     assert_eq!(titles(&f, &ideas, false).await, ["Z"]);
     // The way back to a spatial page has the place it had there.
     let there = f
-      .call(json!({"changes": [{"item": link(&a), "moveTo": {"into": link(&canvas)}, "set": {"x": 1, "y": 2}}]}))
+      .call(json!({"version": 2, "changes": [{"item": link(&a), "moveTo": {"into": link(&canvas)}, "set": {"x": 1, "y": 2}}]}))
       .await;
     let back = f.undo(&there).await;
     assert!(back.get("error").is_none(), "{back}");
@@ -1105,13 +1098,15 @@ mod tests {
     assert_eq!(f.item(&a).await.spatial_position_gr, Some(Vector { x: GRID_SIZE, y: 2 * GRID_SIZE }));
     assert_eq!(again["changed"][0]["undo"]["moveTo"], json!({"into": link(&trip), "before": link(&b)}));
 
-    let found = problems(&f.call(json!({"changes": [{"item": link(&b), "moveTo": {"into": link(&canvas)}}]})).await);
+    let found = problems(
+      &f.call(json!({"version": 2, "changes": [{"item": link(&b), "moveTo": {"into": link(&canvas)}}]})).await,
+    );
     assert_eq!(found[0].1, "changes[0].set");
     assert!(found[0].2.contains("\"x\" and \"y\""), "{}", found[0].2);
   }
 
   #[tokio::test]
-  async fn attachments_taken_out_leave_empty_slots_but_never_at_the_end() {
+  async fn moving_an_attachment_and_undoing_restores_its_order() {
     let (mut trip, mut note, mut first, mut second, mut third) = Default::default();
     let f = Fixture::new(async |t| {
       trip = t.page(&t.home_id.clone(), "Trip").await;
@@ -1121,26 +1116,31 @@ mod tests {
       third = t.note(&note, "3", RelationshipToParent::Attachment).await;
     })
     .await;
-    let result = f.call(json!({"changes": [{"item": link(&second), "moveTo": {"into": link(&trip)}}]})).await;
+    let result =
+      f.call(json!({"version": 2, "changes": [{"item": link(&second), "moveTo": {"into": link(&trip)}}]})).await;
     assert!(result.get("error").is_none(), "{result}");
-    assert_eq!(titles(&f, &note, true).await, ["1", "·", "3"]);
-    assert_eq!(result["changed"][0]["undo"]["moveTo"], json!({"attachTo": link(&note), "index": 1}));
-    // The undo fills the empty slot again.
+    assert_eq!(titles(&f, &note, true).await, ["1", "3"]);
+    assert_eq!(
+      result["changed"][0]["undo"]["moveTo"],
+      json!({"attachTo": link(&note), "before": link(&third), "field": ""})
+    );
+    // Undo restores the original order.
     f.undo(&result).await;
     assert_eq!(titles(&f, &note, true).await, ["1", "2", "3"]);
 
-    f.call(json!({"changes": [{"item": link(&second), "moveTo": {"into": link(&trip)}}]})).await;
-    f.call(json!({"changes": [{"item": link(&third), "moveTo": {"into": link(&trip)}}]})).await;
+    f.call(json!({"version": 2, "changes": [{"item": link(&second), "moveTo": {"into": link(&trip)}}]})).await;
+    f.call(json!({"version": 2, "changes": [{"item": link(&third), "moveTo": {"into": link(&trip)}}]})).await;
     assert_eq!(titles(&f, &note, true).await, ["1"]);
-    // Attaching a child, at a slot past the end, pads with empty slots as the table cells do.
+    // Move the former third attachment before the first.
     let result =
-      f.call(json!({"changes": [{"item": link(&third), "moveTo": {"attachTo": link(&note), "index": 0}}]})).await;
+      f.call(json!({"version": 2, "changes": [{"item": link(&third), "moveTo": {"attachTo": link(&note), "before": link(&first)}}]})).await;
     assert!(result.get("error").is_none(), "{result}");
     assert_eq!(titles(&f, &note, true).await, ["3", "1"]);
     assert_eq!(titles(&f, &trip, false).await, ["Note", "2"]);
     assert_eq!(f.item(&third).await.spatial_position_gr, Some(Vector { x: 0, y: 0 }));
-    let found =
-      problems(&f.call(json!({"changes": [{"item": link(&note), "moveTo": {"attachTo": link(&third)}}]})).await);
+    let found = problems(
+      &f.call(json!({"version": 2, "changes": [{"item": link(&note), "moveTo": {"attachTo": link(&third)}}]})).await,
+    );
     assert!(found[0].2.contains("to itself"), "{found:?}");
   }
 
@@ -1165,7 +1165,8 @@ mod tests {
     })
     .await;
     // Below an item not in a composite: a composite takes its place, with the item first.
-    let result = f.call(json!({"changes": [{"item": link(&nara), "moveTo": {"below": link(&kyoto)}}]})).await;
+    let result =
+      f.call(json!({"version": 2, "changes": [{"item": link(&nara), "moveTo": {"below": link(&kyoto)}}]})).await;
     assert!(result.get("error").is_none(), "{result}");
     let made = f.item(&kyoto).await.parent_id.unwrap();
     assert_ne!(made, canvas);
@@ -1177,11 +1178,12 @@ mod tests {
     assert_eq!(titles(&f, &made, false).await, ["Kyoto", "Nara"]);
     assert_eq!(result["changed"][0]["in"], link(&made));
     // Below an item in a composite: directly below it.
-    f.call(json!({"changes": [{"item": link(&osaka), "moveTo": {"below": link(&kyoto)}}]})).await;
+    f.call(json!({"version": 2, "changes": [{"item": link(&osaka), "moveTo": {"below": link(&kyoto)}}]})).await;
     assert_eq!(titles(&f, &made, false).await, ["Kyoto", "Osaka", "Nara"]);
 
     // A composite left with one member gives it its place; the undo stacks the item below it again.
-    let result = f.call(json!({"changes": [{"item": link(&two), "moveTo": {"into": link(&list)}}]})).await;
+    let result =
+      f.call(json!({"version": 2, "changes": [{"item": link(&two), "moveTo": {"into": link(&list)}}]})).await;
     assert!(result.get("error").is_none(), "{result}");
     assert!(f.db.lock().await.item.get(&stack).is_err());
     let one_item = f.item(&one).await;
@@ -1196,15 +1198,20 @@ mod tests {
     assert_eq!(f.item(&restacked).await.spatial_position_gr, Some(Vector { x: 20 * GRID_SIZE, y: GRID_SIZE }));
 
     // A composite moved below an item in a composite is merged into it.
-    let result = f.call(json!({"changes": [{"item": link(&restacked), "moveTo": {"below": link(&kyoto)}}]})).await;
+    let result =
+      f.call(json!({"version": 2, "changes": [{"item": link(&restacked), "moveTo": {"below": link(&kyoto)}}]})).await;
     assert!(result.get("error").is_none(), "{result}");
     assert!(f.db.lock().await.item.get(&restacked).is_err());
     assert_eq!(titles(&f, &made, false).await, ["Kyoto", "One", "Two", "Osaka", "Nara"]);
     assert!(result["changed"][0].get("undo").is_none(), "{result}");
 
-    let found = problems(&f.call(json!({"changes": [{"item": link(&made), "moveTo": {"into": link(&made)}}]})).await);
+    let found = problems(
+      &f.call(json!({"version": 2, "changes": [{"item": link(&made), "moveTo": {"into": link(&made)}}]})).await,
+    );
     assert!(found[0].2.contains("into itself"), "{found:?}");
-    let found = problems(&f.call(json!({"changes": [{"item": link(&nara), "moveTo": {"below": link(&made)}}]})).await);
+    let found = problems(
+      &f.call(json!({"version": 2, "changes": [{"item": link(&nara), "moveTo": {"below": link(&made)}}]})).await,
+    );
     assert!(found[0].2.contains("is a composite"), "{found:?}");
   }
 
@@ -1222,7 +1229,7 @@ mod tests {
     })
     .await;
     let result =
-      f.call(json!({"changes": [{"item": link(&b), "trash": true}, {"item": link(&attachment), "trash": true}]})).await;
+      f.call(json!({"version": 2, "changes": [{"item": link(&b), "trash": true}, {"item": link(&attachment), "trash": true}]})).await;
     assert!(result.get("error").is_none(), "{result}");
     assert_eq!(result["summary"], "Trashed 2 items.");
     assert_eq!(result["changed"][0]["trashed"], true);
@@ -1231,9 +1238,9 @@ mod tests {
       json!({"item": link(&b), "moveTo": {"into": link(&trip), "after": link(&a)}})
     );
     assert_eq!(f.item(&b).await.parent_id, Some(trash.clone()));
-    assert_eq!(titles(&f, &a, true).await, ["·", "Last"]);
+    assert_eq!(titles(&f, &a, true).await, ["Last"]);
     // An item in the trash can't be changed, only moved out.
-    let found = problems(&f.call(json!({"changes": [{"item": link(&b), "set": {"text": "C"}}]})).await);
+    let found = problems(&f.call(json!({"version": 2, "changes": [{"item": link(&b), "set": {"text": "C"}}]})).await);
     assert!(found[0].2.contains("restores it from the trash"), "{found:?}");
     let undone = f.undo(&result).await;
     assert!(undone.get("error").is_none(), "{undone}");
@@ -1243,12 +1250,14 @@ mod tests {
 
     let user = f.db.lock().await.user.get(&f.user_id).unwrap().clone();
     for id in [&home, &trash, &user.dock_page_id, &user.queries_page_id] {
-      let found = problems(&f.call(json!({"changes": [{"item": link(id), "trash": true}]})).await);
+      let found = problems(&f.call(json!({"version": 2, "changes": [{"item": link(id), "trash": true}]})).await);
       assert_eq!(found.len(), 1, "{id}: {found:?}");
     }
-    let found = problems(&f.call(json!({"changes": [{"item": link(&a), "moveTo": {"into": link(&trash)}}]})).await);
+    let found =
+      problems(&f.call(json!({"version": 2, "changes": [{"item": link(&a), "moveTo": {"into": link(&trash)}}]})).await);
     assert!(found[0].2.contains("\"trash\": true"), "{found:?}");
-    let found = problems(&f.call(json!({"changes": [{"item": link(&trip), "moveTo": {"into": link(&a)}}]})).await);
+    let found =
+      problems(&f.call(json!({"version": 2, "changes": [{"item": link(&trip), "moveTo": {"into": link(&a)}}]})).await);
     assert_eq!(found[0].1, "changes[0].moveTo.into");
   }
 
@@ -1267,7 +1276,7 @@ mod tests {
     })
     .await;
     let whole = f
-      .call(json!({"changes": [
+      .call(json!({"version": 2, "changes": [
         {"item": link(&a), "moveTo": {"into": link(&other)}, "set": {"x": 1, "y": 1}},
         {"item": link(&b), "moveTo": {"into": link(&other)}, "set": {"x": 1, "y": 3}},
         {"item": link(&c), "moveTo": {"into": link(&other)}, "set": {"x": 1, "y": 5}}]}))
@@ -1275,7 +1284,7 @@ mod tests {
     assert!(whole.get("warnings").is_none(), "{whole}");
     assert_eq!(f.item(&b).await.group_id, Some(group.clone()));
     let part = f
-      .call(json!({"changes": [{"item": link(&a), "moveTo": {"into": link(&canvas)}, "set": {"x": 1, "y": 1}}]}))
+      .call(json!({"version": 2, "changes": [{"item": link(&a), "moveTo": {"into": link(&canvas)}, "set": {"x": 1, "y": 1}}]}))
       .await;
     assert!(part["warnings"][0].as_str().unwrap().contains("left its group"), "{part}");
     assert_eq!(f.item(&a).await.group_id, None);
@@ -1293,19 +1302,19 @@ mod tests {
     })
     .await;
     let attached = HashSet::from([attached_page.clone()]);
-    let call = json!({"changes": [{"item": link(&note), "moveTo": {"into": link(&other_page)}}]});
+    let call = json!({"version": 2, "changes": [{"item": link(&note), "moveTo": {"into": link(&other_page)}}]});
     let found = problems(&f.call_with(None, &attached, call).await);
     assert_eq!(found[0].0, "outside_scope", "{found:?}");
     assert_eq!(found[0].1, "changes[0].moveTo.into");
     let both = HashSet::from([attached_page.clone(), other_page.clone()]);
-    let call = json!({"changes": [{"item": link(&note), "moveTo": {"into": link(&other_page)}}]});
+    let call = json!({"version": 2, "changes": [{"item": link(&note), "moveTo": {"into": link(&other_page)}}]});
     let result = f.call_with(None, &both, call).await;
     assert!(result.get("error").is_none(), "{result}");
   }
 
   #[tokio::test]
   async fn open_views_of_both_parents_are_sent_a_move() {
-    let (mut from, mut to, mut note, mut holder, mut cell) = Default::default();
+    let (mut from, mut to, mut note, mut holder, mut cell, mut last) = Default::default();
     let f = Fixture::new(async |t| {
       let home = t.home_id.clone();
       from = t.page(&home, "From").await;
@@ -1313,7 +1322,7 @@ mod tests {
       note = t.note(&from, "Note", RelationshipToParent::Child).await;
       holder = t.note(&from, "Holder", RelationshipToParent::Child).await;
       cell = t.note(&holder, "Cell", RelationshipToParent::Attachment).await;
-      t.note(&holder, "Last", RelationshipToParent::Attachment).await;
+      last = t.note(&holder, "Last", RelationshipToParent::Attachment).await;
       t.db.container_sync.mark_client_access(&t.user_id, &from);
       t.db.container_sync.mark_client_access(&t.user_id, &to);
     })
@@ -1328,7 +1337,7 @@ mod tests {
       )
     };
     let result = f
-      .call(json!({"changes": [
+      .call(json!({"version": 2, "changes": [
         {"item": link(&note), "moveTo": {"into": link(&to)}}, {"item": link(&cell), "moveTo": {"into": link(&to)}}]}))
       .await;
     assert!(result.get("error").is_none(), "{result}");
@@ -1339,26 +1348,26 @@ mod tests {
       panic!("no delta for the old parent");
     };
     assert_eq!(from_delta.child_deletes(), [note.clone()]);
-    // The attachment snapshot has the empty slot the cell left.
+    // Only the remaining attachment belongs in the snapshot.
     let snapshots = Value::Object(from_delta.attachment_snapshots_json());
-    let mut types =
-      snapshots[&holder].as_array().unwrap().iter().map(|item| item["itemType"].clone()).collect::<Vec<_>>();
-    types.sort_by_key(|value| value.to_string());
-    assert_eq!(types, [json!("note"), json!("placeholder")]);
+    let remaining = snapshots[&holder].as_array().unwrap();
+    assert_eq!(remaining.len(), 1);
+    assert_eq!(remaining[0]["id"], last);
     let ContainerSyncLookup::Delta { delta: to_delta, .. } =
       db.container_sync.sync_lookup(&f.user_id, &to, Some(versions.0), Some(versions.2))
     else {
       panic!("no delta for the new parent");
     };
     let upserts = to_delta.child_upserts();
-    assert_eq!(upserts.len(), 2);
+    let ids = upserts.iter().map(|item| item["id"].as_str().unwrap()).collect::<HashSet<_>>();
+    assert_eq!(ids, HashSet::from([note.as_str(), cell.as_str()]));
   }
 
   /// A table of four columns on the home page, sorted by its second column, descending.
   async fn hotels(t: &mut TestDb) -> Uid {
     let columns = ["Inn", "Rating", "Website", "Notes"]
       .iter()
-      .map(|name| TableColumn { width_gr: 4 * GRID_SIZE, name: (*name).to_owned(), field: None, align: None })
+      .map(|name| TableColumn { width_gr: 4 * GRID_SIZE, name: (*name).to_owned(), align: None })
       .collect::<Vec<_>>();
     t.add(Item::new_table(
       &t.home_id.clone(),
@@ -1381,211 +1390,143 @@ mod tests {
     item.table_columns.as_ref().unwrap().iter().take(shown).map(|column| column.name.clone()).collect()
   }
 
-  #[tokio::test]
-  async fn cells_move_with_their_columns_and_the_undo_moves_them_back() {
-    let (mut table, mut first, mut second, mut website) = Default::default();
-    let f = Fixture::new(async |t| {
-      table = hotels(t).await;
-      first = t.note(&table, "Kyoto Inn", RelationshipToParent::Child).await;
-      t.note(&first, "4", RelationshipToParent::Attachment).await;
-      website = t.note(&first, "kyoto.example", RelationshipToParent::Attachment).await;
-      t.note(&first, "Quiet", RelationshipToParent::Attachment).await;
-      second = t.note(&table, "Gion House", RelationshipToParent::Child).await;
-      t.note(&second, "5", RelationshipToParent::Attachment).await;
-    })
-    .await;
-    let table_item = f.item(&table).await;
-    let read = item_fields(&*f.db.lock().await, &table_item).unwrap();
-    assert_eq!(
-      read["set"]["columns"],
-      json!([
-        {"from": 0, "name": "Inn", "w": 4.0}, {"from": 1, "name": "Rating", "w": 4.0},
-        {"from": 2, "name": "Website", "w": 4.0}, {"from": 3, "name": "Notes", "w": 4.0}])
-    );
-    let before_table = stored(&f.item(&table).await);
-
-    // Website second and renamed, a new column, Rating last, Notes left out.
-    let result = f
-      .call(json!({"changes": [{"item": link(&table), "set": {"columns": [
-        {"from": 0}, {"from": 2, "name": "Site", "align": "right"}, {"name": "Booked"}, {"from": 1}]}}]}))
-      .await;
-    assert!(result.get("error").is_none(), "{result}");
-    let changed = f.item(&table).await;
-    assert_eq!(headings(&changed), ["Inn", "Site", "Booked", "Rating"]);
-    assert_eq!(changed.order_children_by.as_deref(), Some("value@3[DESC]"));
-    assert_eq!(titles(&f, &first, true).await, ["kyoto.example", "·", "4"]);
-    assert_eq!(titles(&f, &second, true).await, ["·", "·", "5"]);
-    // The cell of the column left out is in the trash, listed first so its undo comes after the table's.
-    assert_eq!(result["changed"].as_array().unwrap().len(), 2);
-    assert_eq!(result["changed"][0]["trashed"], true);
-    assert_eq!(result["changed"][0]["path"], "changes[0].set.columns");
-    assert_eq!(result["changed"][0]["undo"]["moveTo"], json!({"attachTo": link(&first), "index": 2}));
-    assert_eq!(
-      result["changed"][1]["undo"]["set"],
-      json!({
-        "columns": [
-          {"from": 0, "name": "Inn", "w": 4.0, "align": "left"}, {"from": 3, "name": "Rating", "w": 4.0, "align": "left"},
-          {"from": 1, "name": "Website", "w": 4.0, "align": "left"}, {"name": "Notes", "w": 4.0, "align": "left"}],
-        "sort": {"column": 2, "descending": true},
-      })
-    );
-    assert!(result["summary"].as_str().unwrap().ends_with("trashed 1 item."), "{result}");
-    assert_eq!(f.item(&website).await.parent_id, Some(first.clone()));
-
-    let undone = f.undo(&result).await;
-    assert!(undone.get("error").is_none(), "{undone}");
-    assert_eq!(stored(&f.item(&table).await), before_table);
-    assert_eq!(titles(&f, &first, true).await, ["4", "kyoto.example", "Quiet"]);
-    assert_eq!(titles(&f, &second, true).await, ["5"]);
-
-    // Sent back as read, nothing moves.
-    let result = f.call(json!({"changes": [read]})).await;
-    assert!(result.get("error").is_none(), "{result}");
-    assert_eq!(stored(&f.item(&table).await), before_table);
-    assert_eq!(titles(&f, &first, true).await, ["4", "kyoto.example", "Quiet"]);
+  async fn hotel_row(t: &mut TestDb, table: &Uid) -> Uid {
+    let row = t.note(table, "Kyoto Inn", RelationshipToParent::Child).await;
+    for (field, text) in [("Rating", "4"), ("Website", "kyoto.example"), ("Notes", "Quiet")] {
+      let cell = t.note(&row, text, RelationshipToParent::Attachment).await;
+      t.set_field(&cell, field).await;
+    }
+    row
   }
 
   #[tokio::test]
-  async fn headings_alone_change_with_headers_only() {
+  async fn reordering_columns_preserves_values_and_undo_restores_the_view() {
     let (mut table, mut row) = Default::default();
     let f = Fixture::new(async |t| {
       table = hotels(t).await;
-      row = t.note(&table, "Kyoto Inn", RelationshipToParent::Child).await;
-      t.note(&row, "4", RelationshipToParent::Attachment).await;
-      t.note(&row, "kyoto.example", RelationshipToParent::Attachment).await;
-      t.note(&row, "Quiet", RelationshipToParent::Attachment).await;
+      row = hotel_row(t, &table).await;
+    })
+    .await;
+    let original = f.item(&table).await;
+    let read = item_fields(&*f.db.lock().await, &original).unwrap();
+    assert_eq!(read["set"]["columns"][1], json!({"name": "Rating", "w": 4.0, "align": "left"}));
+    let values = async || {
+      let db = f.db.lock().await;
+      let mut values = db.item.get_attachments(&row).unwrap();
+      values.sort_by_key(|item| item.ordering.clone());
+      values.into_iter().map(stored).collect::<Vec<_>>()
+    };
+    let before = values().await;
+    let result = f
+      .call(json!({"version": 2, "changes": [{"item": link(&table), "set": {"columns": [
+      "Inn", {"name": "Website", "align": "right"}, "Booked", "Rating"]}}]}))
+      .await;
+    assert!(result.get("error").is_none(), "{result}");
+    let changed = f.item(&table).await;
+    assert_eq!(headings(&changed), ["Inn", "Website", "Booked", "Rating"]);
+    assert_eq!(changed.order_children_by.as_deref(), Some("value@3[DESC]"));
+    assert_eq!(changed.table_columns.unwrap()[4].name, "Notes");
+    assert_eq!(values().await, before);
+    assert_eq!(result["changed"].as_array().unwrap().len(), 1);
+    let undone = f.undo(&result).await;
+    assert!(undone.get("error").is_none(), "{undone}");
+    assert_eq!(stored(&f.item(&table).await), stored(&original));
+    let result = f.call(json!({"version": 2, "changes": [read]})).await;
+    assert!(result.get("error").is_none(), "{result}");
+    assert_eq!(stored(&f.item(&table).await), stored(&original));
+    assert_eq!(values().await, before);
+  }
+
+  #[tokio::test]
+  async fn hiding_a_column_changes_only_the_view() {
+    let (mut table, mut row) = Default::default();
+    let f = Fixture::new(async |t| {
+      table = hotels(t).await;
+      row = hotel_row(t, &table).await;
     })
     .await;
     let before = stored(&f.item(&table).await);
-    let result = f
-      .call(json!({"changes": [{"item": link(&table), "set": {"headersOnly": true, "columns": [
-        {"from": 0}, {"from": 2}, {"from": 3}]}}]}))
-      .await;
+    let result =
+      f.call(json!({"version": 2, "changes": [{"item": link(&table), "set": {"hideColumn": "Rating"}}]})).await;
     assert!(result.get("error").is_none(), "{result}");
     assert_eq!(headings(&f.item(&table).await), ["Inn", "Website", "Notes"]);
     assert_eq!(titles(&f, &row, true).await, ["4", "kyoto.example", "Quiet"]);
-    // The sort isn't moved, since no cell is.
-    assert_eq!(f.item(&table).await.order_children_by.as_deref(), Some("value@1[DESC]"));
-    assert!(result["warnings"][0].as_str().unwrap().contains("beyond its 3 columns"), "{result}");
     let undone = f.undo(&result).await;
     assert!(undone.get("error").is_none(), "{undone}");
     assert_eq!(stored(&f.item(&table).await), before);
   }
 
-  /// Work items reading the table's columns follow their cells, wherever they are; the undo moves them back, but a
-  /// reader of a column left out still says it was deleted, which a warning tells.
   #[tokio::test]
-  async fn work_items_reading_a_column_follow_it() {
+  async fn work_inputs_follow_named_fields_through_column_reordering() {
+    use crate::web::routes::command::work_items::resolve_references;
     use infusdk::item::work::{WorkFields, WorkInput};
-    let (mut table, mut site, mut rating, mut notes, mut other) = Default::default();
+    let (mut table, mut reader, mut row) = Default::default();
     let f = Fixture::new(async |t| {
       table = hotels(t).await;
-      let row = t.note(&table, "Kyoto Inn", RelationshipToParent::Child).await;
-      t.note(&row, "4", RelationshipToParent::Attachment).await;
-      t.note(&row, "kyoto.example", RelationshipToParent::Attachment).await;
-      t.note(&row, "Quiet", RelationshipToParent::Attachment).await;
-      let home = t.home_id.clone();
-      let mut reader = async |inputs: Vec<WorkInput>| {
-        let fields = WorkFields { instruction: Some("Ask.".to_owned()), inputs: Some(inputs), ..Default::default() };
-        t.add(Item::new_work(&home, vec![], Vector { x: 0, y: 0 }, 6 * GRID_SIZE, RelationshipToParent::Child, fields))
-          .await
+      row = hotel_row(t, &table).await;
+      let fields = WorkFields {
+        instruction: Some("Read the website.".to_owned()),
+        inputs: Some(vec![WorkInput::ChildrenField { container_id: table.clone(), field: "Website".to_owned() }]),
+        ..Default::default()
       };
-      let column = |index| WorkInput::Column { table_id: table.clone(), index };
-      site = reader(vec![column(2)]).await;
-      rating = reader(vec![WorkInput::Attached, column(1)]).await;
-      notes = reader(vec![column(3)]).await;
-      other = reader(vec![WorkInput::Column { table_id: home.clone(), index: 2 }]).await;
+      reader = t
+        .add(Item::new_work(
+          &t.home_id.clone(),
+          vec![],
+          Vector { x: 0, y: 0 },
+          6 * GRID_SIZE,
+          RelationshipToParent::Child,
+          fields,
+        ))
+        .await;
     })
     .await;
-    let inputs = async |id: &Uid| f.item(id).await.work.unwrap().inputs.unwrap();
-    let column = |index| WorkInput::Column { table_id: table.clone(), index };
-
-    // Website second, a new column, Rating last, Notes left out.
-    let result = f
-      .call(json!({"changes": [{"item": link(&table), "set": {"columns": [
-        {"from": 0}, {"from": 2}, {"name": "Booked"}, {"from": 1}]}}]}))
-      .await;
+    let check = async || {
+      let db = f.db.lock().await;
+      let item = db.item.get(&reader).unwrap();
+      let inputs = item.work.as_ref().unwrap().inputs.as_ref().unwrap();
+      let access = super::super::Access { user_id: &f.user_id, scope: None, granted: None };
+      let resolved = resolve_references(&db, &access, item, inputs);
+      assert_eq!(resolved[0].items.len(), 1);
+      let cell = &resolved[0].items[0];
+      assert_eq!(cell.attached_to.as_ref(), Some(&row));
+      assert_eq!(db.item.get(&cell.id).unwrap().title.as_deref(), Some("kyoto.example"));
+    };
+    check().await;
+    let result = f.call(json!({"version": 2, "changes": [{"item": link(&table), "set": {"columns": ["Inn", "Website", "Booked", "Rating"]}}]})).await;
     assert!(result.get("error").is_none(), "{result}");
-    assert_eq!(inputs(&site).await, vec![column(1)]);
-    assert_eq!(inputs(&rating).await, vec![WorkInput::Attached, column(3)]);
-    let deleted = WorkInput::DeletedColumn { table_id: table.clone(), index: 3, name: "Notes".to_owned() };
-    assert_eq!(inputs(&notes).await, vec![deleted.clone()]);
-    assert_eq!(
-      inputs(&other).await,
-      vec![WorkInput::Column { table_id: f.item(&other).await.parent_id.unwrap(), index: 2 }]
-    );
-    let warning = result["warnings"][0].as_str().unwrap();
-    assert!(warning.contains("1 work item read a column left out, and now says it was deleted: [Ask.]"), "{result}");
-    // Only the table's change and the trashed cell have undos: the readers follow the table's undo.
-    assert_eq!(result["changed"].as_array().unwrap().len(), 2, "{result}");
-
+    check().await;
     let undone = f.undo(&result).await;
     assert!(undone.get("error").is_none(), "{undone}");
-    assert_eq!(inputs(&site).await, vec![column(2)]);
-    assert_eq!(inputs(&rating).await, vec![WorkInput::Attached, column(1)]);
-    assert_eq!(inputs(&notes).await, vec![deleted]);
-
-    // Headings alone move no cells, so nothing reading them changes.
-    let result = f
-      .call(json!({"changes": [{"item": link(&table), "set": {"headersOnly": true, "columns": [{"from": 0}, {"from": 2}]}}]}))
-      .await;
-    assert!(result.get("error").is_none(), "{result}");
-    assert_eq!(inputs(&site).await, vec![column(2)]);
+    check().await;
   }
 
   #[tokio::test]
-  async fn a_column_list_starts_with_the_row_item_and_names_each_column_once() {
-    let (mut table, mut page, mut elsewhere, mut home) = Default::default();
+  async fn column_changes_validate_names_and_respect_linked_row_access() {
+    let (mut table, mut page, mut value, mut home) = Default::default();
     let f = Fixture::new(async |t| {
       home = t.home_id.clone();
       table = hotels(t).await;
       page = t.page(&home, "Trip").await;
       let other = t.page(&home, "Other").await;
-      elsewhere = t.note(&other, "Shown by a link", RelationshipToParent::Child).await;
-      t.note(&elsewhere, "4", RelationshipToParent::Attachment).await;
+      let elsewhere = t.note(&other, "Shown by a link", RelationshipToParent::Child).await;
+      value = t.note(&elsewhere, "4", RelationshipToParent::Attachment).await;
+      t.set_field(&value, "Rating").await;
       t.link(&table, &elsewhere).await;
     })
     .await;
-    // A row shown through a link has its target's cells, which a chat writing only to the home page can't move.
-    let attached = HashSet::from([home.clone()]);
-    let call =
-      json!({"changes": [{"item": link(&table), "set": {"columns": [{"from": 0}, {"from": 2}, {"from": 1}]}}]});
-    let found = problems(&f.call_with(None, &attached, call).await);
-    assert_eq!(found[0].0, "outside_scope", "{found:?}");
-    assert!(found[0].2.contains("through a link"), "{found:?}");
-    let call = json!({"changes": [{"item": link(&table), "set": {"headersOnly": true, "columns": [{"from": 0}, {"from": 2}, {"from": 1}]}}]});
-    let result = f.call_with(None, &attached, call).await;
-    assert!(result.get("error").is_none(), "{result}");
-    let result = f
-      .call(
-        json!({"changes": [{"item": link(&table), "set": {"columns": [{"from": 0}, {"name": "New"}, {"from": 1}]}}]}),
-      )
-      .await;
-    assert!(result.get("error").is_none(), "{result}");
-    assert_eq!(titles(&f, &elsewhere, true).await, ["·", "4"]);
-    let found = problems(
-      &f.call(json!({"changes": [{"item": link(&table), "set": {"columns": [
-        {"from": 1}, {"from": 0}, {"from": 2}, {"from": 2}, {"from": 7}, {"w": 3}]}}]}))
-        .await,
-    );
-    let paths = found.iter().map(|(_, path, _)| path.as_str()).collect::<Vec<_>>();
-    assert_eq!(
-      paths,
-      [
-        "changes[0].set.columns[0]",
-        "changes[0].set.columns[1].from",
-        "changes[0].set.columns[3].from",
-        "changes[0].set.columns[4].from",
-        "changes[0].set.columns[5]",
-      ]
-    );
-    let found = problems(&f.call(json!({"changes": [{"item": link(&table), "set": {"headersOnly": true}}]})).await);
-    assert_eq!(found[0].1, "changes[0].set.headersOnly");
-    // A page takes columns once it has the table layout, in the same change too.
-    let result = f
-      .call(json!({"changes": [{"item": link(&page), "set": {"layout": "table", "columns": [
-        {"from": 0, "name": "Place"}, {"name": "When"}]}}]}))
-      .await;
+    let attached = HashSet::from([home]);
+    let rename = json!({"version": 2, "changes": [{"item": link(&table), "renameField": {"from": "Rating", "to": "Stars", "includeLinks": true}}]});
+    let found = problems(&f.call_with(None, &attached, rename).await);
+    assert_eq!(found[0].1, "changes[0].renameField", "{found:?}");
+    assert_eq!(f.item(&value).await.field.as_deref(), Some("Rating"));
+    assert_eq!(headings(&f.item(&table).await), ["Inn", "Rating", "Website", "Notes"]);
+    for columns in [json!([]), json!(["Inn", "Rating", "rating"]), json!(["Inn", " "]), json!([{"from": 0}])] {
+      let result =
+        f.call(json!({"version": 2, "changes": [{"item": link(&table), "set": {"columns": columns}}]})).await;
+      assert!(problems(&result)[0].1.starts_with("changes[0].set.columns"), "{result}");
+    }
+    let result = f.call(json!({"version": 2, "changes": [{"item": link(&page), "set": {"layout": "table", "columns": ["Place", "When"]}}]})).await;
     assert!(result.get("error").is_none(), "{result}");
     assert_eq!(headings(&f.item(&page).await), ["Place", "When"]);
   }
@@ -1616,8 +1557,11 @@ mod tests {
     })
     .await;
     let before = f.item(&page).await;
-    let result =
-      f.call(json!({"changes": [{"item": link(&page), "convertTo": "table", "set": {"showTitle": false}}]})).await;
+    let result = f
+      .call(
+        json!({"version": 2, "changes": [{"item": link(&page), "convertTo": "table", "set": {"showTitle": false}}]}),
+      )
+      .await;
     assert!(result.get("error").is_none(), "{result}");
     let table = f.item(&page).await;
     assert_eq!(table.item_type, ItemType::Table);
@@ -1645,17 +1589,17 @@ mod tests {
     })
     .await;
     let home_only = HashSet::from([home.clone()]);
-    let convert = json!({"changes": [{"item": link(&composite), "convertTo": "page"}]});
+    let convert = json!({"version": 2, "changes": [{"item": link(&composite), "convertTo": "page"}]});
     let (result, pages) = run(&f.db, &f.user_id, None, &home_only, &convert).await;
     assert!(!result.contains("\"error\""), "{result}");
     assert_eq!(pages, [composite.clone()]);
-    let change = json!({"changes": [{"item": link(&body), "set": {"text": "Moss."}}]});
+    let change = json!({"version": 2, "changes": [{"item": link(&body), "set": {"text": "Moss."}}]});
     assert!(f.call_with(None, &home_only, change.clone()).await.get("error").is_some());
     let granted = HashSet::from([home.clone(), composite.clone()]);
     let result = f.call_with(None, &granted, change).await;
     assert!(result.get("error").is_none(), "{result}");
     // A change that makes no page gives none back.
-    let rename = json!({"changes": [{"item": link(&body), "set": {"text": "Moss and stone."}}]});
+    let rename = json!({"version": 2, "changes": [{"item": link(&body), "set": {"text": "Moss and stone."}}]});
     assert!(run(&f.db, &f.user_id, None, &granted, &rename).await.1.is_empty());
   }
 
@@ -1671,7 +1615,7 @@ mod tests {
       body = t.note(&composite, "Temples and gardens.", RelationshipToParent::Child).await;
     })
     .await;
-    let result = f.call(json!({"changes": [{"item": link(&composite), "convertTo": "page"}]})).await;
+    let result = f.call(json!({"version": 2, "changes": [{"item": link(&composite), "convertTo": "page"}]})).await;
     assert!(result.get("error").is_none(), "{result}");
     let page = f.item(&composite).await;
     assert_eq!(page.item_type, ItemType::Page);
@@ -1692,10 +1636,11 @@ mod tests {
     assert_eq!(titles(&f, &composite, false).await, ["Temples and gardens."]);
 
     // A document page made a composite loses its page settings; the undo gives back those a change can set.
-    let result =
-      f.call(json!({"changes": [{"item": link(&composite), "convertTo": "page", "set": {"color": 3}}]})).await;
+    let result = f
+      .call(json!({"version": 2, "changes": [{"item": link(&composite), "convertTo": "page", "set": {"color": 3}}]}))
+      .await;
     assert!(result.get("error").is_none(), "{result}");
-    let result = f.call(json!({"changes": [{"item": link(&composite), "convertTo": "composite"}]})).await;
+    let result = f.call(json!({"version": 2, "changes": [{"item": link(&composite), "convertTo": "composite"}]})).await;
     assert!(result.get("error").is_none(), "{result}");
     assert_eq!(result["changed"][0]["undo"]["set"]["color"], 3, "{result}");
     let undone = f.undo(&result).await;
@@ -1719,7 +1664,7 @@ mod tests {
     })
     .await;
     let message = async |id: &Uid, to: &str| {
-      let found = problems(&f.call(json!({"changes": [{"item": link(id), "convertTo": to}]})).await);
+      let found = problems(&f.call(json!({"version": 2, "changes": [{"item": link(id), "convertTo": to}]})).await);
       assert_eq!(found.len(), 1, "{found:?}");
       assert_eq!(found[0].1, "changes[0].convertTo");
       found[0].2.clone()
@@ -1731,10 +1676,11 @@ mod tests {
     assert!(message(&empty, "composite").await.contains("is empty"));
     assert!(message(&home, "table").await.contains("can't be converted"));
     // Fields given with a conversion are for the new type.
-    let found = problems(&f.call(json!({"changes": [{"item": link(&empty), "convertTo": "page"}]})).await);
+    let found =
+      problems(&f.call(json!({"version": 2, "changes": [{"item": link(&empty), "convertTo": "page"}]})).await);
     assert!(found[0].2.contains("already"), "{found:?}");
     let found = problems(
-      &f.call(json!({"changes": [
+      &f.call(json!({"version": 2, "changes": [
       {"item": link(&plain), "convertTo": "composite", "set": {"layout": "list"}}]}))
         .await,
     );

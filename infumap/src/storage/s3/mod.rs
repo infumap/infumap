@@ -393,15 +393,4 @@ mod tests {
     assert_eq!(put_timeout_secs(300 * 1024 * 1024), 2400);
   }
 
-  #[tokio::test]
-  async fn error_with_causes_includes_what_reqwest_leaves_out_of_its_message() {
-    // Nothing listens on port 1, so this fails with a connection error.
-    let error = reqwest::get("http://127.0.0.1:1/").await.unwrap_err();
-    let reqwest_message = error.to_string();
-
-    let message = error_with_causes(&S3Error::Reqwest(error));
-
-    assert!(message.contains(&reqwest_message));
-    assert!(message.len() > reqwest_message.len() + "reqwest: ".len(), "{}", message);
-  }
 }

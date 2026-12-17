@@ -770,6 +770,12 @@ pub(super) mod test_db {
       id
     }
 
+    pub async fn set_field(&mut self, id: &Uid, name: &str) {
+      let mut item = self.db.item.get(id).unwrap().clone();
+      item.field = Some(name.to_owned());
+      self.db.item.update(&item).await.unwrap();
+    }
+
     pub async fn page(&mut self, parent_id: &Uid, title: &str) -> Uid {
       let item = Item::new_page(
         Some(parent_id),
@@ -790,7 +796,7 @@ pub(super) mod test_db {
         36,
         7.0,
         1.0,
-        vec![TableColumn { width_gr: 480, name: "Title".to_owned(), field: None, align: None }],
+        vec![TableColumn { width_gr: 480, name: "Title".to_owned(), align: None }],
         1,
       );
       self.add(item).await
@@ -901,9 +907,10 @@ mod tests {
     let resolved = t.resolve_ref(&collection(&work));
     assert_eq!(resolved.include_root_count(), Some(1));
     assert!(resolved.problems.is_empty());
-    for inside in [&projects, &project_note, &attachment, &outside_link] {
+    for inside in [&projects, &project_note, &outside_link] {
       assert!(t.contains(&resolved, inside));
     }
+    assert!(!t.contains(&resolved, &attachment));
     assert!(!t.contains(&resolved, &other), "link targets are not followed");
     assert!(!t.contains(&resolved, &home), "ancestors of members are not covered");
     assert!(
@@ -1067,11 +1074,20 @@ mod tests {
     assert_eq!(resolved.source, ScopeSource::Collection { id: key_sources.clone(), name: "Key sources".to_owned() });
     assert_eq!(resolved.include_root_count(), Some(2));
     assert!(resolved.problems.is_empty());
-    for inside in [&financials, &q1, &q1_attachment, &report] {
+    for inside in [&financials, &q1, &report] {
       assert!(t.contains(&resolved, inside));
     }
-    for outside in [&home, &research, &interviews, &interview, &elsewhere, &key_sources, &annotation, &annotation_page]
-    {
+    for outside in [
+      &home,
+      &q1_attachment,
+      &research,
+      &interviews,
+      &interview,
+      &elsewhere,
+      &key_sources,
+      &annotation,
+      &annotation_page,
+    ] {
       assert!(!t.contains(&resolved, outside));
     }
     assert!(!t.contains(&resolved, &link_to_financials), "a link is covered by where it is, not what it targets");
@@ -1328,7 +1344,6 @@ mod tests {
         (financials.clone(), ItemCoverage::Direct),
         (q1.clone(), ItemCoverage::Direct),
         (note.clone(), inherited(&q1, "Q1")),
-        (attached.clone(), inherited(&q1, "Q1")),
         // A link shows its target, so it is marked as its target is, wherever it appears.
         (link_to_q1.clone(), ItemCoverage::Direct),
       ])

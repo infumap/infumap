@@ -19,8 +19,6 @@
 
 mod answer;
 mod bulk;
-#[cfg(test)]
-mod columns;
 mod detach;
 mod fill;
 mod inputs;
@@ -559,8 +557,6 @@ pub(super) async fn handle_cancel_work_items(
 
 #[cfg(test)]
 mod bulk_tests;
-#[cfg(test)]
-mod columns_tests;
 #[cfg(test)]
 mod detach_tests;
 #[cfg(test)]

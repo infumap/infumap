@@ -321,7 +321,7 @@ mod tests {
   fn queries_subpages_are_pinned_to_bottom_of_queries_page() {
     let owner_id = "0123456789abcdef0123456789abcdef";
     let queries_page_id = "00000000000000000000000000000001".to_owned();
-    for (page, title) in [(default_prompts_page(owner_id, &queries_page_id, vec![190], 2.0), "Prompts")] {
+    for (page, title) in [(default_prompts_page(owner_id, &queries_page_id, vec![190], 2.0), "Skills")] {
       assert!(is_queries_subpage_item(&page));
       assert_eq!(queries_subpage_name(owner_id, &page.id), Some(title));
       assert_eq!(page.parent_id.as_ref(), Some(&queries_page_id));

@@ -1143,7 +1143,7 @@ mod tests {
   }
 
   fn into_page(items: Value) -> Value {
-    json!({ "additions": [{ "at": { "into": PAGE }, "items": items }] })
+    json!({ "version": 2, "additions": [{ "at": { "into": PAGE }, "items": items }] })
   }
 
   fn one_problem(arguments: Value) -> (String, String) {
@@ -1158,7 +1158,7 @@ mod tests {
 
   #[test]
   fn a_call_reads_into_specs() {
-    let call = parse_call(&json!({ "additions": [
+    let call = parse_call(&json!({ "version": 2, "additions": [
       { "at": { "into": PAGE, "after": NOTE }, "items": [
         { "type": "composite", "x": 24, "y": 2, "w": 12, "items": [
           { "type": "note", "text": "Kyoto options", "style": "heading2" },
@@ -1166,12 +1166,12 @@ mod tests {
         { "type": "table", "title": "Inns", "x": "24", "y": 7, "w": 14, "h": 4, "sort": { "column": "Rating", "descending": true },
           "columns": [{ "name": "Inn" }, { "name": "Rating", "align": "center" }, { "name": "Website", "w": 6 }],
           "items": [
-            { "type": "note", "text": "Kyoto Inn", "attachments": [{ "type": "rating", "value": 4, "display": "number" }, null] }] },
+            { "type": "note", "text": "Kyoto Inn", "attachments": [{ "type": "rating", "field": "Rating", "value": 4, "display": "number" }] }] },
         { "type": "page", "title": "Days", "layout": "calendar", "items": [
           { "type": "note", "text": "Arrive", "date": "2027-03-01", "endDate": "2027-03-02" }] },
         { "type": "link", "target": NOTE },
         { "type": "divider" }] },
-      { "at": { "attachTo": NOTE, "index": 2 }, "items": [{ "type": "note", "text": "Summary", "url": "https://e.com" }] }] }))
+      { "at": { "attachTo": NOTE, "field": "Summary" }, "items": [{ "type": "note", "text": "Summary", "url": "https://e.com" }] }] }))
     .unwrap();
     assert_eq!(call.additions.len(), 2);
     let first = &call.additions[0];
@@ -1191,19 +1191,23 @@ mod tests {
     assert_eq!(table.sort, Some(Sort::Column { index: 1, descending: true }));
     assert_eq!(table.columns[1].align, Some(TableColumnAlign::Center));
     let row = &table.items[0];
-    assert!(matches!(row.attachments.as_slice(), [Some(_), None]));
+    assert_eq!(row.attachments.len(), 1);
+    assert_eq!(row.attachments[0].field.as_deref(), Some("Rating"));
     let SpecKind::Page(page) = &first.items[2].kind else { panic!() };
     assert_eq!(page.layout, ArrangeAlgorithm::Calendar);
     assert_eq!(page.items[0].date, Some(Date::from_calendar_date(2027, Month::March, 1).unwrap()));
     assert_eq!(page.items[0].end_date, Some(Date::from_calendar_date(2027, Month::March, 2).unwrap()));
     assert!(matches!(first.items[3].kind, SpecKind::Link { .. }));
     assert!(matches!(first.items[4].kind, SpecKind::Divider));
-    assert_eq!(call.additions[1].at, Destination::AttachTo { item: NOTE[10..].to_owned(), index: Some(2) });
+    assert_eq!(
+      call.additions[1].at,
+      Destination::AttachTo { item: NOTE[10..].to_owned(), field: Some("Summary".to_owned()), before: None }
+    );
   }
 
   #[test]
   fn every_problem_is_reported_at_its_path() {
-    let found = problems(json!({ "additions": [
+    let found = problems(json!({ "version": 2, "additions": [
       { "at": { "into": PAGE }, "items": [
         { "type": "note" },
         { "type": "rating", "value": 7 },
@@ -1227,18 +1231,25 @@ mod tests {
     assert!(found[2].1.contains("\"spatial\", \"document\", \"list\""), "{}", found[2].1);
     assert_eq!(
       found[3].1,
-      "A note has no field \"colour\". Its fields are \"type\", \"x\", \"y\", \"w\", \"h\", \"date\", \"endDate\", \"text\", \
-       \"style\", \"indent\", \"url\", \"attachments\", \"align\", \"border\", \"copyButton\", \"icon\", \"pinned\"."
+      "A note has no property \"colour\". Its properties are \"type\", \"x\", \"y\", \"w\", \"h\", \"date\", \"endDate\", \"text\", \
+       \"style\", \"indent\", \"url\", \"field\", \"attachments\", \"align\", \"border\", \"copyButton\", \"icon\", \"pinned\"."
     );
   }
 
   #[test]
   fn the_call_and_its_additions_must_be_shaped_right() {
-    assert_eq!(one_problem(json!([])).1, "The arguments are an object, {\"additions\": […]}, not a list.");
-    assert_eq!(one_problem(json!({})), ("additions".to_owned(), "The call needs \"additions\".".to_owned()));
-    assert_eq!(one_problem(json!({ "additions": [] })).0, "additions");
+    let mut call = into_page(json!([{"type": "note", "text": "New note"}]));
+    call.as_object_mut().unwrap().remove("version");
+    assert_eq!(one_problem(call.clone()).0, "version");
+    call["version"] = json!(1);
+    assert_eq!(one_problem(call).0, "version");
     assert_eq!(
-      one_problem(json!({ "additions": [{ "items": [{ "type": "divider" }] }] })),
+      one_problem(json!({"version": 2})),
+      ("additions".to_owned(), "The call needs \"additions\".".to_owned())
+    );
+    assert_eq!(one_problem(json!({ "version": 2, "additions": [] })).0, "additions");
+    assert_eq!(
+      one_problem(json!({ "version": 2, "additions": [{ "items": [{ "type": "divider" }] }] })),
       (
         "additions[0].at".to_owned(),
         "An addition needs \"at\", its destination: {\"into\": …}, {\"attachTo\": …} or {\"below\": …}.".to_owned()
@@ -1248,13 +1259,14 @@ mod tests {
     assert_eq!(one_problem(into_page(json!(["a note"]))).1, "An item is an object; additions[0].items[0] is a string.");
     assert_eq!(
       one_problem(into_page(json!([{ "type": "heading" }]))).1,
-      "\"type\" can't be \"heading\". It is one of \"note\", \"page\", \"composite\", \"table\", \"rating\", \"link\", \"divider\", \"text\", \"work\"."
+      "\"type\" can't be \"heading\". It is one of \"note\", \"page\", \"composite\", \"table\", \"rating\", \"link\", \"divider\", \"text\", \"file\", \"work\", \"recipe\"."
     );
   }
 
   #[test]
-  fn destinations_are_into_with_one_place_or_attach_to_with_an_index() {
-    let at = |at: Value| problems(json!({ "additions": [{ "at": at, "items": [{ "type": "divider" }] }] }));
+  fn destinations_are_into_with_one_place_or_attach_to_with_a_field() {
+    let at =
+      |at: Value| problems(json!({ "version": 2, "additions": [{ "at": at, "items": [{ "type": "divider" }] }] }));
     assert!(at(json!({ "into": PAGE, "position": "start" })).is_empty());
     assert!(at(json!({ "into": format!("[Trip]({PAGE})") })).is_empty(), "a Markdown link is read as reads give it");
     assert_eq!(at(json!({ "into": PAGE, "attachTo": NOTE }))[0].0, "additions[0].at");
@@ -1270,11 +1282,11 @@ mod tests {
       "\"into\" is an item's infumap:// link, from a read or an earlier result."
     );
     assert_eq!(at(json!({ "attachTo": NOTE, "after": NOTE }))[0].0, "additions[0].at.after");
-    assert_eq!(at(json!({ "attachTo": NOTE, "index": -1 }))[0].1, "\"index\" counts attachment slots from 0.");
-    assert_eq!(at(json!({ "attachTo": NOTE, "index": 1.5 }))[0].1, "\"index\" is a whole number.");
+    assert_eq!(at(json!({"attachTo": NOTE, "index": 0}))[0].0, "additions[0].at.index");
+    assert!(at(json!({"attachTo": NOTE, "field": "Rating"})).is_empty());
     assert_eq!(
       at(json!({ "into": PAGE, "attach_to": NOTE }))[0].1,
-      "Unknown field \"attach_to\"; did you mean \"attachTo\"?"
+      "Unknown property \"attach_to\". Did you mean \"attachTo\"?"
     );
   }
 
@@ -1299,7 +1311,7 @@ mod tests {
     );
     assert_eq!(
       one_problem(into_page(json!([{ "type": "rating", "value": 3, "h": 3 }]))).1,
-      "A rating has no field \"h\". Its fields are \"type\", \"x\", \"y\", \"w\", \"date\", \"endDate\", \"value\", \"display\", \"attachments\", \"pinned\"."
+      "A rating has no property \"h\". Its properties are \"type\", \"x\", \"y\", \"w\", \"date\", \"endDate\", \"value\", \"display\", \"field\", \"attachments\", \"pinned\"."
     );
 
     let in_page = |layout: &str, item: Value| {
@@ -1352,9 +1364,9 @@ mod tests {
     );
 
     let attached = problems(
-      json!({ "additions": [{ "at": { "attachTo": NOTE }, "items": [{ "type": "divider", "x": 0, "y": 0 }] }] }),
+      json!({ "version": 2, "additions": [{ "at": { "attachTo": NOTE }, "items": [{ "type": "divider", "x": 0, "y": 0 }] }] }),
     );
-    assert_eq!(attached[0].1, "An attachment has no position: its place is its slot among the item's attachments.");
+    assert_eq!(attached[0].1, "Attachments belong to their holder. Omit position and size coordinates.");
     let in_composite =
       problems(into_page(json!([{ "type": "composite", "items": [{ "type": "divider", "x": 0, "y": 0 }] }])));
     assert_eq!(in_composite[0].1, "An item in a composite has no position: the composite stacks its items in order.");
@@ -1479,31 +1491,29 @@ mod tests {
       one(json!({ "type": "page", "title": "P", "layout": "list", "columns": [{ "name": "A" }] })).1,
       "\"columns\" is only for a table, or a page with the table layout."
     );
-    let page = parse_call(&into_page(json!([{ "type": "page", "title": " P ", "layout": "table", "columns": [{ "name": "A" }, { "name": "" }], "sort": { "column": 2 } }]))).unwrap();
+    let page = parse_call(&into_page(json!([{ "type": "page", "title": " P ", "layout": "table", "columns": [{ "name": "A" }, { "name": "B" }], "sort": { "column": "B" } }]))).unwrap();
     let SpecKind::Page(page) = &page.additions[0].items[0].kind else { panic!() };
     assert_eq!((page.title.as_str(), page.sort), ("P", Some(Sort::Column { index: 1, descending: false })));
 
-    assert_eq!(
-      one(json!({ "type": "table", "title": "T" })).1,
-      "A table needs \"columns\": [{\"name\": …}, …], its first column first."
-    );
-    assert_eq!(
-      one(json!({ "type": "table", "title": "T", "columns": [] })).1,
-      "\"columns\" needs at least one column."
-    );
+    assert_eq!(one(json!({"type": "table", "title": "T"})).0, "additions[0].items[0].columns");
+    assert_eq!(one(json!({"type": "table", "title": "T", "columns": []})).0, "additions[0].items[0].columns");
     let unnamed = problems(into_page(json!([{ "type": "table", "title": "T", "columns": [{ "title": "A" }] }])));
-    assert_eq!(unnamed[0], ("additions[0].items[0].columns[0].name".to_owned(), "A column needs \"name\".".to_owned()));
-    assert_eq!(unnamed[1].1, "A column has no field \"title\". Its fields are \"name\", \"align\", \"w\".");
+    assert!(unnamed.iter().any(|(path, _)| path.ends_with("columns[0].name")), "{unnamed:?}");
+    assert!(unnamed.iter().any(|(path, _)| path.ends_with("columns[0].title")), "{unnamed:?}");
     assert_eq!(
       one(json!({ "type": "table", "title": "T", "columns": [{ "name": "A", "align": "justify" }] })).0,
       "additions[0].items[0].columns[0].align"
     );
-    assert_eq!(one(json!({ "type": "table", "title": "T", "columns": [{ "name": "A" }, { "name": "" }], "sort": { "column": "Due" } })).1, "There is no such column. The columns are \"A\", 2.");
+    assert_eq!(
+      one(json!({"type": "table", "title": "T", "columns": [{"name": "A"}, {"name": "B"}], "sort": {"column": "Due"}}))
+        .0,
+      "additions[0].items[0].sort.column"
+    );
     assert_eq!(
       one(json!({ "type": "table", "title": "T", "columns": [{ "name": "A" }], "sort": { "column": 2 } })).0,
       "additions[0].items[0].sort.column"
     );
-    assert_eq!(one(json!({ "type": "table", "title": "T", "columns": [{ "name": "A" }], "sort": { "column": "a", "order": "desc" } })).1, "A column sort has no field \"order\". Its fields are \"column\", \"descending\".");
+    assert_eq!(one(json!({ "type": "table", "title": "T", "columns": [{ "name": "A" }], "sort": { "column": "a", "order": "desc" } })).1, "A column sort has no property \"order\". Its properties are \"column\", \"descending\".");
     let table = parse_call(&into_page(
       json!([{ "type": "table", "title": "T", "columns": [{ "name": "Name" }], "sort": { "column": "name" } }]),
     ))
@@ -1517,7 +1527,7 @@ mod tests {
   }
 
   #[test]
-  fn attachments_go_on_notes_pages_and_tables_and_null_only_on_table_rows() {
+  fn attachments_use_named_fields_and_reject_null_cells() {
     let one = |arguments: Value| one_problem(arguments);
     assert_eq!(
       one(into_page(json!([{ "type": "rating", "value": 1, "attachments": [{ "type": "divider" }] }]))),
@@ -1531,20 +1541,14 @@ mod tests {
       one(into_page(json!([{ "type": "note", "text": "", "attachments": {} }]))).1,
       "\"attachments\" must be a list, not an object."
     );
-    // Rows of a created table may leave cells empty; so may items added into an existing container, which may be a
-    // table, checked once it is known.
-    let row = json!({ "type": "note", "text": "Inn", "attachments": [null, { "type": "rating", "value": 3 }] });
-    assert!(
-      problems(into_page(
-        json!([{ "type": "table", "title": "T", "columns": [{ "name": "A" }], "items": [row.clone()] }])
-      ))
-      .is_empty()
-    );
-    assert!(problems(into_page(json!([row.clone()]))).is_empty());
-    let in_list = into_page(json!([{ "type": "page", "title": "P", "layout": "list", "items": [row.clone()] }]));
-    assert_eq!(one(in_list).0, "additions[0].items[0].items[0].attachments[0]");
-    let attached = json!({ "additions": [{ "at": { "attachTo": NOTE }, "items": [row] }] });
-    assert_eq!(one(attached).1, "null leaves a table cell empty, so only a table row's attachments can hold it.");
+    let row =
+      json!({"type": "note", "text": "Inn", "attachments": [{"type": "rating", "field": "Rating", "value": 3}]});
+    let table =
+      json!({"type": "table", "title": "T", "columns": [{"name": "Name"}, {"name": "Rating"}], "items": [row.clone()]});
+    assert!(problems(into_page(json!([table]))).is_empty());
+    assert!(problems(into_page(json!([row]))).is_empty());
+    let invalid = json!({"type": "note", "text": "Inn", "attachments": [null]});
+    assert_eq!(one(into_page(json!([invalid]))).0, "additions[0].items[0].attachments[0]");
     let nested = parse_call(&into_page(json!([{ "type": "note", "text": "a", "attachments": [{ "type": "page", "title": "P", "layout": "grid", "attachments": [{ "type": "note", "text": "b" }] }] }]))).unwrap();
     assert_eq!(nested.additions[0].items[0].attachments.len(), 1, "an attachment can have attachments");
   }

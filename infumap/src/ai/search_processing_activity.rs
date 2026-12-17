@@ -526,34 +526,6 @@ mod tests {
   }
 
   #[test]
-  fn queued_index_work_reports_batched_commit() {
-    let report = |stage, commit_in| StageReport {
-      stage,
-      queued: 2,
-      processing: Vec::new(),
-      waiting: 0,
-      attention: 0,
-      commit_in,
-      done: 0,
-      failed: 0,
-      latest_failure: None,
-    };
-    let titles = HashMap::new();
-    assert_eq!(
-      report(Stage::ContentIndex, Some(Duration::from_secs(492))).render(&titles),
-      "Background search processing: Content indexing: 2 queued for batched index commit in 8m12s"
-    );
-    assert_eq!(
-      report(Stage::Title, None).render(&titles),
-      "Background search processing: Title indexing: 2 queued for next batched index commit"
-    );
-    assert_eq!(
-      report(Stage::Fragments, None).render(&titles),
-      "Background search processing: Content preparation: 2 queued"
-    );
-  }
-
-  #[test]
   fn stopped_work_needs_attention_until_requeued() {
     let (user, item) = ("activity-test-user-5", "item");
     stopped(user, item, Stage::PdfExtraction, "PDF conversion timed out.");

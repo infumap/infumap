@@ -62,13 +62,12 @@ async fn detaching_all_of_a_recipe_replaces_its_work_items_and_leaves_those_with
   let trash = t.trash_id.clone();
   let asks = || WorkFields { instruction: Some("Ask.".to_owned()), ..WorkFields::default() };
   let base = work(&mut t, &home, RelationshipToParent::Child, recipe(asks())).await;
-  let derived = work(&mut t, &home, RelationshipToParent::Child, recipe(inherits(&base))).await;
   let answered = work(&mut t, &home, RelationshipToParent::Child, inherits(&base)).await;
   answer(&mut t.db, &answered, "Yes.").await;
   let unanswered = work(&mut t, &home, RelationshipToParent::Child, inherits(&base)).await;
   let row = t.note(&home, "Filing", RelationshipToParent::Child).await;
-  let through = work(&mut t, &row, RelationshipToParent::Attachment, inherits(&derived)).await;
-  answer(&mut t.db, &through, "No.").await;
+  let attached = work(&mut t, &row, RelationshipToParent::Attachment, inherits(&base)).await;
+  answer(&mut t.db, &attached, "No.").await;
   let trashed = work(&mut t, &trash, RelationshipToParent::Child, inherits(&base)).await;
   answer(&mut t.db, &trashed, "Maybe.").await;
   let user_id = t.user_id.clone();
@@ -82,11 +81,11 @@ async fn detaching_all_of_a_recipe_replaces_its_work_items_and_leaves_those_with
   let db = db.lock().await;
   let item_type = |id: &Uid| db.item.get(id).unwrap().item_type;
   assert_eq!(item_type(&answered), ItemType::Note);
-  assert_eq!(item_type(&through), ItemType::Note);
+  assert_eq!(item_type(&attached), ItemType::Note);
   assert_eq!(db.item.get(&unanswered).unwrap().work.as_ref().unwrap().archetype_id.as_ref(), Some(&base));
   // In the trash, so not one the recipe counts.
   assert_eq!(item_type(&trashed), ItemType::Work);
-  assert!(is_recipe(db.item.get(&derived).unwrap()));
+  assert!(is_recipe(db.item.get(&base).unwrap()));
 }
 
 #[tokio::test]
@@ -123,12 +122,12 @@ async fn detaching_a_recipe_gives_its_work_items_what_they_took_and_their_answer
     inputs: Some(vec![WorkInput::Attached]),
     ..WorkFields::default()
   };
+  let separate =
+    WorkFields { model: Some(model.clone()), instruction: Some("Ask more.".to_owned()), ..recipe(base.clone()) };
   let base = work(&mut t, &home, RelationshipToParent::Child, recipe(base)).await;
-  let derived = WorkFields { model: Some(model.clone()), ..recipe(inherits(&base)) };
-  let derived = work(&mut t, &home, RelationshipToParent::Child, derived).await;
+  let separate = work(&mut t, &home, RelationshipToParent::Child, separate).await;
   let row = t.note(&home, "Revenue grew 12%.", RelationshipToParent::Child).await;
-  let overriding = WorkFields { instruction: Some("Ask more.".to_owned()), ..inherits(&derived) };
-  let instance = work(&mut t, &row, RelationshipToParent::Attachment, overriding).await;
+  let instance = work(&mut t, &row, RelationshipToParent::Attachment, inherits(&separate)).await;
   answer(&mut t.db, &instance, "Grew.").await;
   let other_row = t.note(&home, "Costs fell.", RelationshipToParent::Child).await;
   let other = work(&mut t, &other_row, RelationshipToParent::Attachment, inherits(&base)).await;
@@ -138,14 +137,14 @@ async fn detaching_a_recipe_gives_its_work_items_what_they_took_and_their_answer
     let db = db.lock().await;
     item_to_api_json_map_with_capabilities(&db, db.item.get(id).unwrap()).unwrap()["workRecipeInstances"].clone()
   };
-  assert_eq!(counted(&base).await, 2);
-  assert_eq!(counted(&derived).await, 1);
+  assert_eq!(counted(&base).await, 1);
+  assert_eq!(counted(&separate).await, 1);
   {
     let db = db.lock().await;
     assert!(!is_stale(&db, db.item.get(&instance).unwrap()));
   }
 
-  let json = json!({ "recipeId": derived }).to_string();
+  let json = json!({ "recipeId": separate }).to_string();
   assert_eq!(parsed(handle_detach_recipe(&db, &json, &session(&user_id)).await)["count"], 1);
   {
     let db = db.lock().await;
@@ -160,5 +159,5 @@ async fn detaching_a_recipe_gives_its_work_items_what_they_took_and_their_answer
     assert_eq!(db.item.get(&other).unwrap().work.as_ref().unwrap().archetype_id.as_ref(), Some(&base));
   }
   assert_eq!(counted(&base).await, 1);
-  assert_eq!(counted(&derived).await, 0);
+  assert_eq!(counted(&separate).await, 0);
 }

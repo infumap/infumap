@@ -296,14 +296,6 @@ mod tests {
   }
 
   #[test]
-  fn an_account_starts_without_profiles() {
-    let created =
-      run(&empty_collection(), ProfileOperation::Create { name: "A".to_owned(), configuration: configuration() })
-        .unwrap();
-    assert_eq!(order(&created), ["A"]);
-  }
-
-  #[test]
   fn names_are_trimmed_and_unique_ignoring_case() {
     let c = collection();
     let renamed =

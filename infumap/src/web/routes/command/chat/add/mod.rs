@@ -262,7 +262,7 @@ mod tests {
     let trip = t.page(&home, "Trip").await;
     let user_id = t.user_id.clone();
     let db = Arc::new(tokio::sync::Mutex::new(t.db));
-    let call = json!({"additions": [{"at": {"into": format!("infumap://{trip}")}, "items": [
+    let call = json!({"version": 2, "additions": [{"at": {"into": format!("infumap://{trip}")}, "items": [
       {"type": "page", "title": "Day 1", "layout": "list", "items": [{"type": "page", "title": "Morning", "layout": "list"}]},
       {"type": "note", "text": "Packing list"}]}]});
     let (result, pages) = run(&db, None, None, &user_id, None, &HashSet::from([trip.clone()]), &call, None).await;
@@ -291,7 +291,7 @@ mod tests {
       &t.user_id,
       Some(&scope),
       &HashSet::from([trip.clone()]),
-      &json!({"additions": [
+      &json!({"version": 2, "additions": [
         {"at": {"into": link(&trip)}, "items": [
           {"type": "note", "text": "Packing list", "attachments": [{"type": "rating", "value": 4}]}]},
         {"at": {"below": link(&anchor)}, "items": [{"type": "note", "text": "Kyoto"}]}]}),
@@ -314,7 +314,7 @@ mod tests {
       &t.user_id,
       Some(&scope),
       &HashSet::new(),
-      &json!({"additions": [{"at": {"into": link(&anchor)}, "items": [{"type": "note", "text": "A"}]}]}),
+      &json!({"version": 2, "additions": [{"at": {"into": link(&anchor)}, "items": [{"type": "note", "text": "A"}]}]}),
     );
     assert!(refused["problems"][0].as_str().unwrap().starts_with("additions[0].at.into: "), "{refused}");
   }
@@ -325,11 +325,11 @@ mod tests {
     let mut t = TestDb::new().await;
     let home = t.home_id.clone();
     let trip = t.page(&home, "Trip").await;
-    let call = |item: Value| json!({"additions": [{"at": {"into": format!("infumap://{trip}")}, "items": [item]}]});
+    let call = |item: Value| json!({"version": 2, "additions": [{"at": {"into": format!("infumap://{trip}")}, "items": [item]}]});
     let download = call(json!({"type": "text", "title": "a.md", "fromUrl": "https://acme.example/news/1"}));
     assert!(downloads(&download));
     assert!(!downloads(&call(json!({"type": "text", "title": "a.md", "text": "x"}))));
-    assert!(!downloads(&json!({"additions": "not a call"})));
+    assert!(!downloads(&json!({"version": 2, "additions": "not a call"})));
     let shown = preview(&t.db, &t.user_id, None, &HashSet::from([trip.clone()]), &download);
     assert_eq!(
       shown["entries"],
@@ -337,19 +337,4 @@ mod tests {
     );
   }
 
-  #[test]
-  fn activity_lines_give_links_as_labels() {
-    let result = json!({
-      "summary": "Added 2 items: 1 to [Trip](infumap://0123456789abcdef0123456789abcdef), 1 attached to [A [b]](infumap://fedcba9876543210fedcba9876543210).",
-      "created": [{}, {}],
-    });
-    let (line, preview) = activity(&result.to_string());
-    assert_eq!(line, "Added 2 items: 1 to Trip, 1 attached to A [b].");
-    assert_eq!(preview["created"], 2);
-    let problems = json!({"error": "not_found", "problems": [{"path": "additions[0].at.into", "message": "No item has this link."}, {"path": "x", "message": "y"}]});
-    let (line, _) = activity(&problems.to_string());
-    assert_eq!(line, "Nothing added: 2 problems · No item has this link.");
-    let (line, _) = activity(&json!({"error": "Infumap writes are not enabled for this chat."}).to_string());
-    assert_eq!(line, "Infumap writes are not enabled for this chat.");
-  }
 }

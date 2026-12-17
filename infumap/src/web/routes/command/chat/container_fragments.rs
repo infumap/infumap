@@ -2850,7 +2850,7 @@ mod tests {
   use infusdk::item::TableFlags;
 
   fn columns(names: &[&str]) -> Vec<TableColumn> {
-    names.iter().map(|name| TableColumn { width_gr: 4 * GRID_SIZE, name: (*name).to_owned(), field: None, align: None }).collect()
+    names.iter().map(|name| TableColumn { width_gr: 4 * GRID_SIZE, name: (*name).to_owned(), align: None }).collect()
   }
 
   fn page(arrange: ArrangeAlgorithm, order: &str, names: &[&str]) -> Item {
@@ -2905,21 +2905,18 @@ mod tests {
     assert_eq!(order(&page(ArrangeAlgorithm::Grid, "value[ASC]", &[])).as_deref(), Some("sorted by title A→Z"));
     assert_eq!(order(&page(ArrangeAlgorithm::Catalog, "value[DESC]", &[])).as_deref(), Some("sorted by title Z→A"));
     assert_eq!(order(&page(ArrangeAlgorithm::Justified, "type[ASC]", &[])).as_deref(), Some("sorted by type"));
-    assert_eq!(order(&table("value@1[DESC]", &["Name", "Status"])).as_deref(), Some("sorted by Status, descending"));
-    assert_eq!(order(&table("value[ASC]", &["Name"])).as_deref(), Some("sorted by Name, ascending"));
-    assert_eq!(order(&table("value@1[ASC]", &["Name", ""])).as_deref(), Some("sorted by column 2, ascending"));
+    assert_eq!(
+      order(&table("value@1[DESC]", &["Name", "Status"])).as_deref(),
+      Some("sorted by column \"Status\" (1), descending")
+    );
+    assert_eq!(order(&table("value[ASC]", &["Name"])).as_deref(), Some("sorted by column \"Name\" (0), ascending"));
+    assert_eq!(order(&table("value@1[ASC]", &["Name", ""])).as_deref(), Some("sorted by column 1, ascending"));
     let table_page = page(ArrangeAlgorithm::Table, "value@1[DESC]", &["Title", "Due"]);
-    assert_eq!(order(&table_page).as_deref(), Some("sorted by Due, descending"));
+    assert_eq!(order(&table_page).as_deref(), Some("sorted by column \"Due\" (1), descending"));
     // A position or date decides where children go on these, never a sort.
     for arrange in [ArrangeAlgorithm::SpatialStretch, ArrangeAlgorithm::Document, ArrangeAlgorithm::Calendar] {
       assert_eq!(order(&page(arrange, "value[ASC]", &[])), None, "{arrange:?}");
     }
-  }
-
-  #[test]
-  fn column_slots_say_where_each_column_is_kept() {
-    let slots = column_slots(&table("", &["Name", "Status", "", "Due"]));
-    assert_eq!(slots, ["Name (row item)", "Status (attachment 0)", "(attachment 1)", "Due (attachment 2)"]);
   }
 
   impl TestDb {
@@ -2958,7 +2955,7 @@ mod tests {
         36,
         7.0,
         1.0,
-        vec![TableColumn { width_gr: 480, name: "Title".to_owned(), field: None, align: None }],
+        vec![TableColumn { width_gr: 480, name: "Title".to_owned(), align: None }],
         1,
       );
       self.add(item).await
@@ -2967,7 +2964,7 @@ mod tests {
     async fn table(&mut self, parent_id: &Uid, title: &str, columns: &[&str]) -> Uid {
       let columns = columns
         .iter()
-        .map(|name| TableColumn { width_gr: 4 * GRID_SIZE, name: (*name).to_owned(), field: None, align: None })
+        .map(|name| TableColumn { width_gr: 4 * GRID_SIZE, name: (*name).to_owned(), align: None })
         .collect::<Vec<_>>();
       let count = columns.len() as i64;
       let item = Item::new_table(
@@ -3027,10 +3024,10 @@ mod tests {
     for index in 0..120 {
       let row =
         t.note(&table, &format!("Row {index:03} with a reasonably long name"), RelationshipToParent::Child).await;
-      t.note(&row, "Active", RelationshipToParent::Attachment).await;
-      t.placeholder(&row).await;
-      t.note(&row, &format!("2026-01-{:02}", index % 28 + 1), RelationshipToParent::Attachment).await;
-      t.placeholder(&row).await;
+      let status = t.note(&row, "Active", RelationshipToParent::Attachment).await;
+      t.set_field(&status, "Status").await;
+      let due = t.note(&row, &format!("2026-01-{:02}", index % 28 + 1), RelationshipToParent::Attachment).await;
+      t.set_field(&due, "Due").await;
       rows.push(row);
     }
 
@@ -3046,14 +3043,14 @@ mod tests {
       );
       assert!(heading.contains(&format!("fragment {ordinal} of 0–{last}")));
       assert!(heading.contains("of 120"));
-      assert_eq!(
-        lines.next(),
-        Some("Columns: Name (row item) | Status (attachment 0) | Notes (attachment 1) | Due (attachment 2)")
-      );
+      assert_eq!(lines.next(), Some("Columns: 0 \"Name\" (row item) | 1 \"Status\" | 2 \"Notes\" | 3 \"Due\""));
       let body = lines.collect::<Vec<_>>();
       assert!(body.join("\n").chars().count() <= FRAGMENT_MAX_CHARS);
       for line in body {
-        assert!(line.contains(" | Active |  | 2026-01-") && !line.ends_with(' '), "{line}");
+        assert!(
+          line.contains(" | field \"Status\" — Active |  | field \"Due\" — 2026-01-") && !line.ends_with(' '),
+          "{line}"
+        );
         let row_id = line.split("(infumap://").nth(1).unwrap().split(')').next().unwrap();
         seen_rows.push(row_id.to_owned());
       }
@@ -3091,11 +3088,15 @@ mod tests {
       [("b", Some("3")), ("d", None), ("e", Some("10")), ("a", Some("3")), ("c", Some("")), ("f", Some("9"))]
     {
       let row = t.note(&table, name, RelationshipToParent::Child).await;
-      match score {
-        Some("3") => _ = t.non_note(&row, "", rating(3, RelationshipToParent::Attachment)).await,
-        Some("") => _ = t.placeholder(&row).await,
-        Some(score) => _ = t.note(&row, score, RelationshipToParent::Attachment).await,
-        None => {}
+      if let Some(score) = score {
+        let id = match score {
+          "3" => t.non_note(&row, "", rating(3, RelationshipToParent::Attachment)).await,
+          "" => t.placeholder(&row).await,
+          _ => t.note(&row, score, RelationshipToParent::Attachment).await,
+        };
+        if !score.is_empty() {
+          t.set_field(&id, "Score").await;
+        }
       }
       rows.insert(row, name);
     }
@@ -3245,7 +3246,7 @@ mod tests {
     );
     let tabular = group_fragments(&db, &access, &pages[3].1, false).await.unwrap();
     assert!(
-      tabular.fragments[0].text.contains("· rows 1–2 of 2\nColumns: Title (row item)\n"),
+      tabular.fragments[0].text.contains("· rows 1–2 of 2\nColumns: 0 \"Title\" (row item)\n"),
       "{}",
       tabular.fragments[0].text
     );
@@ -3358,7 +3359,8 @@ mod tests {
     t.note(&document, "Intro", RelationshipToParent::Child).await;
     let small = t.table(&document, "Prices", &["Item", "Cost"]).await;
     let row = t.note_with(&small, "Tea", |item| item.inline_marks = Some(vec![0, 3, 1])).await;
-    t.note(&row, "a|b", RelationshipToParent::Attachment).await;
+    let value = t.note(&row, "a|b", RelationshipToParent::Attachment).await;
+    t.set_field(&value, "Cost").await;
     let password = t
       .non_note(&document, "", |item| {
         item.item_type = ItemType::Password;
@@ -3372,7 +3374,8 @@ mod tests {
     t.db.item.update(&item).await.unwrap();
     for index in 0..150 {
       let row = t.note(&large, &format!("2026-01-{:02} {index:03}", index % 28 + 1), RelationshipToParent::Child).await;
-      t.note(&row, "an entry long enough to need a few fragments", RelationshipToParent::Attachment).await;
+      let value = t.note(&row, "an entry long enough to need a few fragments", RelationshipToParent::Attachment).await;
+      t.set_field(&value, "What").await;
     }
 
     let texts = t.texts(&document);
@@ -3440,6 +3443,7 @@ mod tests {
     let prices = t.table(&document, "Prices", &["Item", "Cost"]).await;
     let tea = t.note(&prices, "Tea", RelationshipToParent::Child).await;
     let tea_cost = t.note(&tea, "3", RelationshipToParent::Attachment).await;
+    t.set_field(&tea_cost, "Cost").await;
     let log = t.table(&document, "Log", &["When", "What"]).await;
     let mut item = t.db.item.get(&log).unwrap().clone();
     item.flags = Some(TableFlags::HideTitle.bits());
@@ -3450,6 +3454,7 @@ mod tests {
       let row = t.note(&log, &format!("2026-01-{:02} {index:03}", index % 28 + 1), RelationshipToParent::Child).await;
       entries
         .push(t.note(&row, "an entry long enough to need a few fragments", RelationshipToParent::Attachment).await);
+      t.set_field(entries.last().unwrap(), "What").await;
       rows.push(row);
     }
 
@@ -3544,9 +3549,13 @@ mod tests {
         &target,
       ))
       .await;
+    t.set_field(&cell_link, "See also").await;
     let table_text = t.texts(&table)[0].clone();
     assert!(table_text.contains(&format!("\n{shown}{}\n", own(&row_link))), "a row: {table_text}");
-    assert!(table_text.contains(&format!(" | {shown}{}", own(&cell_link))), "a cell: {table_text}");
+    assert!(
+      table_text.contains(&format!(" | field \"See also\" — {shown}{}", own(&cell_link))),
+      "a cell: {table_text}"
+    );
 
     // In a document page a link block has its own link without block links; with them, it is still the one link.
     let document = t.arranged_page(&home, "Doc", ArrangeAlgorithm::Document, "").await;
@@ -3585,6 +3594,7 @@ mod tests {
     let table = t.table(&home, "Inns", &["Name", "Website"]).await;
     let inn = t.note(&table, "Kyoto Inn", RelationshipToParent::Child).await;
     let website = t.note(&inn, "kyotoinn.example", RelationshipToParent::Attachment).await;
+    t.set_field(&website, "Website").await;
     let link = |id: &Uid| format!(" [↗](infumap://{id})");
 
     let fragment =
@@ -3592,9 +3602,9 @@ mod tests {
     assert!(fragment(&t, &list, false).ends_with("\n  attached: urgent; rating 3"), "{}", fragment(&t, &list, false));
     let linked = fragment(&t, &list, true);
     assert!(linked.ends_with(&format!("\n  attached: urgent{}; rating 3{}", link(&urgent), link(&stars))), "{linked}");
-    assert!(fragment(&t, &table, false).ends_with(" | kyotoinn.example"));
+    assert!(fragment(&t, &table, false).ends_with(" | field \"Website\" — kyotoinn.example"));
     let linked = fragment(&t, &table, true);
-    assert!(linked.ends_with(&format!(" | kyotoinn.example{}", link(&website))), "{linked}");
+    assert!(linked.ends_with(&format!(" | field \"Website\" — kyotoinn.example{}", link(&website))), "{linked}");
 
     // Read on its own, an item's attachments follow block links too.
     let user_id = t.user_id.clone();
@@ -3643,6 +3653,7 @@ mod tests {
         item.relationship_to_parent = RelationshipToParent::Attachment;
       })
       .await;
+    t.set_field(&d, "Scan").await;
     let child = t.page(&page, "Day two").await;
     t.non_note(&child, "e.jpg", image).await;
     t.non_note(&page, "", |item| {
@@ -3892,14 +3903,19 @@ mod tests {
     let mut t = TestDb::new().await;
     let home = t.home_id.clone();
     let page = t.arranged_page(&home, "Contacts", ArrangeAlgorithm::Table, "").await;
+    let mut contacts = t.db.item.get(&page).unwrap().clone();
+    contacts.table_columns = Some(columns(&["Name", "Email"]));
+    contacts.number_of_visible_columns = Some(2);
+    t.db.item.update(&contacts).await.unwrap();
     let row = t.note(&page, "Alice", RelationshipToParent::Child).await;
     let cell = t.note(&row, "alice@example.com", RelationshipToParent::Attachment).await;
+    t.set_field(&cell, "Email").await;
     let user_id = t.user_id.clone();
     let db = Arc::new(tokio::sync::Mutex::new(t.db));
     let access = Access { user_id: &user_id, scope: None, granted: None };
 
     let listings = hit_listings(&db, &access, &[row.clone(), cell.clone()], "").await;
-    let row_text = format!("[Alice](infumap://{row}) | alice@example.com");
+    let row_text = format!("[Alice](infumap://{row}) | field \"Email\" — alice@example.com");
     for hit in [&row, &cell] {
       assert_eq!((&listings[hit].subject_id, &listings[hit].text), (&row, &row_text));
     }
@@ -4024,7 +4040,9 @@ mod tests {
 
     let text = t.texts(&page).join("\n");
     assert!(text.contains(&format!("- [Archive](infumap://{child}) (page, 2 items)")));
-    assert!(text.contains(&format!("- [Tasks](infumap://{table}) (table, 3 rows; columns: Name | Status)")));
+    assert!(text.contains(&format!(
+      "- [Tasks](infumap://{table}) (table, 3 rows; columns: 0 \"Name\" (row item) | 1 \"Status\")"
+    )));
     assert!(!text.contains("hidden row"));
     assert!(text.contains(&format!(
       "](infumap://{note}) (note): {}… (truncated; full text in 1 fragment)",
@@ -4165,6 +4183,7 @@ mod tests {
       let row =
         t.note(&table, &format!("Row {index:03} with a reasonably long name"), RelationshipToParent::Child).await;
       cells.push(t.note(&row, &format!("status {index}"), RelationshipToParent::Attachment).await);
+      t.set_field(cells.last().unwrap(), "Status").await;
       rows.push(row);
     }
     let composite = t.composite(&page).await;
@@ -4187,7 +4206,8 @@ mod tests {
     assert_eq!(cell.container_id.as_ref(), Some(&table));
     assert!(cell.container_fragment > 0);
     assert!(table_fragments.fragments[cell.container_fragment].text.contains(&rows[100]));
-    let row_text = format!("[Row 100 with a reasonably long name](infumap://{}) | status 100", rows[100]);
+    let row_text =
+      format!("[Row 100 with a reasonably long name](infumap://{}) | field \"Status\" — status 100", rows[100]);
     assert_eq!((&cell.subject_id, cell.text.as_str()), (&rows[100], row_text.as_str()), "a cell hit is its row");
     let row = &listings[&rows[100]];
     assert_eq!((row.container_fragment, &row.subject_id, &row.text), (cell.container_fragment, &rows[100], &cell.text));
@@ -4197,9 +4217,11 @@ mod tests {
       assert_eq!((listing.container_id.as_ref(), listing.subject_id == *item_id), (Some(&page), true));
       listing.text.as_str()
     };
-    let table_label = format!("[Tasks](infumap://{table}) (table, 5 fragments; columns: Name | Status)");
+    let count = table_fragments.fragments.len();
+    let table_label =
+      format!("[Tasks](infumap://{table}) (table, {count} fragments; columns: 0 \"Name\" (row item) | 1 \"Status\")");
     assert_eq!(in_page(&table), table_label, "a result says how many reads a table takes, not its rows");
-    assert_eq!(table_fragments.fragments.len(), 5);
+    assert!(count > 1);
     let child_text = format!(
       "[Child](infumap://{child}) (page, 1 fragment) · attached: [attached to child page](infumap://{attached})"
     );

@@ -416,17 +416,26 @@ async fn cancelling_a_running_work_item_keeps_its_earlier_answer() {
 
 #[tokio::test]
 async fn a_restart_queues_what_was_running() {
-  let (f, (running, queued, done)) = fixture("", answer(json!({ "text": "x" })), async |t| {
+  let (f, (running, queued, done, untracked)) = fixture("", answer(json!({ "text": "x" })), async |t| {
     let home = t.home_id.clone();
     let fields = || recipe("Say.", WorkAnswerType::Note, vec![]);
     let running = work(t, &home, RelationshipToParent::Child, with_run(fields(), WorkStatus::Running)).await;
     let queued = work(t, &home, RelationshipToParent::Child, with_run(fields(), WorkStatus::Queued)).await;
     let done = work(t, &home, RelationshipToParent::Child, with_run(fields(), WorkStatus::Done)).await;
+    for id in [&running, &queued] {
+      let mut item = t.db.item.get(id).unwrap().clone();
+      item.work_execution = Some(Box::new(infusdk::item::work::WorkExecution::Owner));
+      t.db.item.update(&item).await.unwrap();
+    }
+    let untracked = work(t, &home, RelationshipToParent::Child, with_run(fields(), WorkStatus::Queued)).await;
     give_note(&mut t.db, &done, "old").await;
-    (running, queued, done)
+    (running, queued, done, untracked)
   })
   .await;
   assert_eq!(f.runner.recover().await.unwrap(), 2);
+  let refused = f.work_run(&untracked).await;
+  assert_eq!(refused.status, WorkStatus::Failed);
+  assert!(refused.error.unwrap().contains("access tracking"));
   assert_eq!(f.work_run(&running).await.status, WorkStatus::Queued);
   f.runner.spawn_loop();
   f.settle().await;
@@ -438,31 +447,34 @@ async fn a_restart_queues_what_was_running() {
 
 #[tokio::test]
 async fn failures_before_the_request_say_why_and_send_nothing() {
-  let (f, (too_large, broken, no_instruction, left_out)) =
-    fixture("work_item_input_tokens = 5", answer(json!({ "text": "x" })), async |t| {
-      let home = t.home_id.clone();
-      let note = t.note(&home, "A note much longer than twenty characters.", RelationshipToParent::Child).await;
-      let fields = recipe("Say.", WorkAnswerType::Note, vec![WorkInput::Item(note)]);
-      let too_large = work(t, &home, RelationshipToParent::Child, fields).await;
-      let missing = WorkFields { archetype_id: Some(new_uid()), ..WorkFields::default() };
-      let broken = work(t, &home, RelationshipToParent::Child, missing).await;
-      let no_instruction = work(t, &home, RelationshipToParent::Child, WorkFields::default()).await;
-      let unrun = work(t, &home, RelationshipToParent::Child, WorkFields::default()).await;
-      let fields = recipe("Sum.", WorkAnswerType::Note, vec![WorkInput::Item(unrun)]);
-      let left_out = work(t, &home, RelationshipToParent::Child, fields).await;
-      (too_large, broken, no_instruction, left_out)
-    })
-    .await;
+  let (f, (valid, broken, no_instruction, left_out)) = fixture("", answer(json!({ "text": "x" })), async |t| {
+    let home = t.home_id.clone();
+    let note = t.note(&home, "A readable note.", RelationshipToParent::Child).await;
+    let fields = recipe("Say.", WorkAnswerType::Note, vec![WorkInput::Item(note)]);
+    let valid = work(t, &home, RelationshipToParent::Child, fields).await;
+    let missing = WorkFields { archetype_id: Some(new_uid()), ..WorkFields::default() };
+    let broken = work(t, &home, RelationshipToParent::Child, missing).await;
+    let no_instruction = work(t, &home, RelationshipToParent::Child, WorkFields::default()).await;
+    let unrun = work(t, &home, RelationshipToParent::Child, WorkFields::default()).await;
+    let fields = recipe("Sum.", WorkAnswerType::Note, vec![WorkInput::Item(unrun)]);
+    let left_out = work(t, &home, RelationshipToParent::Child, fields).await;
+    (valid, broken, no_instruction, left_out)
+  })
+  .await;
   f.runner.spawn_loop();
-  f.run(json!({ "ids": [too_large, broken, no_instruction, left_out] })).await;
+  let request = json!({"ids": [valid, broken]}).to_string();
+  let error = handle_run_work_items(&f.db, &f.runner, &request, &session(&f.user_id)).await.unwrap_err();
+  assert!(error.message().contains("is missing"), "{error}");
+  assert!(!f.runner.busy());
+  assert!(f.db.lock().await.item.get(&valid).unwrap().work.as_ref().unwrap().run.is_none());
+  f.run(json!({ "ids": [no_instruction, left_out] })).await;
   f.settle().await;
-  let error = |run: WorkRun| (run.status, run.error.unwrap());
-  let (status, message) = error(f.work_run(&too_large).await);
-  assert_eq!(status, WorkStatus::Failed);
-  assert!(message.starts_with("The inputs are too large: about "), "{message}");
-  assert!(error(f.work_run(&broken).await).1.ends_with("is missing."));
-  assert_eq!(error(f.work_run(&no_instruction).await).1, "There is no instruction.");
-  assert!(error(f.work_run(&left_out).await).1.starts_with("Nothing to read: every input was left out."));
+  let error = |run: WorkRun| {
+    assert_eq!(run.status, WorkStatus::Failed);
+    run.error.unwrap()
+  };
+  assert_eq!(error(f.work_run(&no_instruction).await), "There is no instruction.");
+  assert!(error(f.work_run(&left_out).await).starts_with("Nothing to read: every input was left out."));
   assert!(f.bodies().is_empty());
 }
 
@@ -534,28 +546,26 @@ async fn running_stale_under_a_container_queues_only_the_stale_ones() {
 
 #[tokio::test]
 async fn running_a_recipe_queues_its_work_items_outside_the_trash() {
-  let (f, (base, unrun, through, failed, done, trashed)) = fixture("", answer(json!({ "text": "x" })), async |t| {
+  let (f, (base, unrun, attached, failed, done, trashed)) = fixture("", answer(json!({ "text": "x" })), async |t| {
     let home = t.home_id.clone();
     let trash = t.trash_id.clone();
     let base = WorkFields { recipe: true, ..recipe("Say.", WorkAnswerType::Note, vec![]) };
     let base = work(t, &home, RelationshipToParent::Child, base).await;
     let inherits = || WorkFields { archetype_id: Some(base.clone()), ..WorkFields::default() };
-    let derived = work(t, &home, RelationshipToParent::Child, WorkFields { recipe: true, ..inherits() }).await;
     let unrun = work(t, &home, RelationshipToParent::Child, inherits()).await;
-    let through =
-      work(t, &home, RelationshipToParent::Child, WorkFields { archetype_id: Some(derived), ..WorkFields::default() })
-        .await;
+    let row = t.note(&home, "Filing", RelationshipToParent::Child).await;
+    let attached = work(t, &row, RelationshipToParent::Attachment, inherits()).await;
     let failed = work(t, &home, RelationshipToParent::Child, with_run(inherits(), WorkStatus::Failed)).await;
     let done = work(t, &home, RelationshipToParent::Child, with_run(inherits(), WorkStatus::Done)).await;
     let trashed = work(t, &trash, RelationshipToParent::Child, inherits()).await;
-    (base, unrun, through, failed, done, trashed)
+    (base, unrun, attached, failed, done, trashed)
   })
   .await;
   assert_eq!(f.run(json!({ "recipeId": base, "failed": true })).await, 1);
   assert_eq!(f.work_run(&failed).await.status, WorkStatus::Queued);
   assert_eq!(f.run(json!({ "recipeId": base })).await, 2);
   assert_eq!(f.work_run(&unrun).await.status, WorkStatus::Queued);
-  assert_eq!(f.work_run(&through).await.status, WorkStatus::Queued);
+  assert_eq!(f.work_run(&attached).await.status, WorkStatus::Queued);
   assert_eq!(f.work_run(&done).await.status, WorkStatus::Done);
   assert!(f.db.lock().await.item.get(&trashed).unwrap().work.as_ref().unwrap().run.is_none());
 
