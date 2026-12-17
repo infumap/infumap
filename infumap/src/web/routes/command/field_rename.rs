@@ -245,3 +245,241 @@ pub(super) async fn handle(
   preview.applied = true;
   Ok(Some(serde_json::to_string(&preview)?))
 }
+
+#[cfg(test)]
+mod tests {
+  use super::*;
+  use crate::storage::db::item_db::ItemDb;
+  use crate::web::routes::command::scope::test_db::{TempDir, TestDb};
+  use infusdk::item::TableFlags;
+  use infusdk::item::work::WorkFields;
+  use serde_json::json;
+
+  async fn table(t: &mut TestDb, name: &str) -> Uid {
+    let columns = ["Hotel", "Rating"]
+      .into_iter()
+      .map(|name| TableColumn { name: name.to_owned(), width_gr: 6 * GRID_SIZE, align: None })
+      .collect();
+    t.add(Item::new_table(
+      &t.home_id.clone(),
+      vec![],
+      Vector { x: 0, y: 0 },
+      12 * GRID_SIZE,
+      8 * GRID_SIZE,
+      RelationshipToParent::Child,
+      name,
+      TableFlags::ShowColHeader,
+      columns,
+      2,
+      "",
+    ))
+    .await
+  }
+
+  async fn value(t: &mut TestDb, row: &Uid, field: &str, text: &str) -> Uid {
+    let id = t.note(row, text, RelationshipToParent::Attachment).await;
+    t.set_field(&id, field).await;
+    id
+  }
+
+  fn heading<'a>(items: &'a ItemDb, table: &Uid) -> &'a str {
+    &items.get(table).unwrap().table_columns.as_ref().unwrap()[1].name
+  }
+
+  struct Fixture {
+    db: Arc<tokio::sync::Mutex<Db>>,
+    table: Uid,
+    session: Option<Session>,
+    _dir: TempDir,
+  }
+
+  impl Fixture {
+    fn new(t: TestDb, table: Uid) -> Self {
+      let session = Some(Session {
+        id: new_uid(),
+        user_id: t.user_id,
+        expires: i64::MAX,
+        issued_at: 0,
+        username: "test".to_owned(),
+        successor_id: None,
+        predecessor_id: None,
+      });
+      Self { db: Arc::new(tokio::sync::Mutex::new(t.db)), table, session, _dir: t.dir }
+    }
+
+    async fn rename(&self, include_links: bool, preview: Option<&Value>) -> Value {
+      let mut request = json!({
+        "tableId": self.table, "column": 1, "from": "Rating", "to": "Stars", "includeLinks": include_links
+      });
+      if let Some(preview) = preview {
+        request["confirm"] = preview["token"].clone();
+      }
+      let result = handle(&self.db, &request.to_string(), &self.session).await.unwrap().unwrap();
+      serde_json::from_str(&result).unwrap()
+    }
+  }
+
+  #[tokio::test]
+  async fn only_a_confirmed_rename_persists_the_heading_and_matching_values() {
+    let mut t = TestDb::new().await;
+    let hotels = table(&mut t, "Hotels").await;
+    let first = t.note(&hotels, "Inn", RelationshipToParent::Child).await;
+    let second = t.note(&hotels, "Lodge", RelationshipToParent::Child).await;
+    let rating = value(&mut t, &first, "rating", "4").await;
+    let other = value(&mut t, &first, "Notes", "Quiet").await;
+    let existing = value(&mut t, &second, "Stars", "5").await;
+    let f = Fixture::new(t, hotels);
+    let preview = f.rename(false, None).await;
+    assert_eq!(preview["applied"], false);
+    assert_eq!(preview["values"], json!([rating]));
+    assert_eq!(preview["existing"], 1);
+    {
+      let db = f.db.lock().await;
+      assert_eq!(heading(&db.item, &f.table), "Rating");
+      assert_eq!(db.item.get(&rating).unwrap().field.as_deref(), Some("rating"));
+    }
+    assert_eq!(f.rename(false, Some(&preview)).await["applied"], true);
+    let db = f.db.lock().await;
+    let mut reloaded = ItemDb::init(db.item.data_dir());
+    reloaded.load_user_items(&f.session.as_ref().unwrap().user_id, false).await.unwrap();
+    for items in [&db.item, &reloaded] {
+      assert_eq!(heading(items, &f.table), "Stars");
+      for (id, row, field, text) in
+        [(&rating, &first, "Stars", "4"), (&other, &first, "Notes", "Quiet"), (&existing, &second, "Stars", "5")]
+      {
+        let cell = items.get(id).unwrap();
+        assert_eq!(cell.parent_id.as_ref(), Some(row));
+        assert_eq!(cell.field.as_deref(), Some(field));
+        assert_eq!(cell.title.as_deref(), Some(text));
+      }
+    }
+  }
+
+  #[tokio::test]
+  async fn moving_the_same_value_between_rows_invalidates_confirmation() {
+    let mut t = TestDb::new().await;
+    let hotels = table(&mut t, "Hotels").await;
+    let first = t.note(&hotels, "Inn", RelationshipToParent::Child).await;
+    let second = t.note(&hotels, "Lodge", RelationshipToParent::Child).await;
+    let rating = value(&mut t, &first, "Rating", "4").await;
+    let f = Fixture::new(t, hotels);
+    let preview = f.rename(false, None).await;
+    {
+      let mut db = f.db.lock().await;
+      let mut moved = db.item.get(&rating).unwrap().clone();
+      moved.parent_id = Some(second);
+      db.item.update(&moved).await.unwrap();
+    }
+    let fresh = f.rename(false, Some(&preview)).await;
+    assert_eq!(fresh["values"], preview["values"]);
+    assert_eq!(fresh["directRows"], preview["directRows"]);
+    assert_ne!(fresh["token"], preview["token"]);
+    assert_eq!(fresh["applied"], false);
+    {
+      let db = f.db.lock().await;
+      assert_eq!(heading(&db.item, &f.table), "Rating");
+      assert_eq!(db.item.get(&rating).unwrap().field.as_deref(), Some("Rating"));
+    }
+    assert_eq!(f.rename(false, Some(&fresh)).await["applied"], true);
+  }
+
+  #[tokio::test]
+  async fn a_conflict_on_one_row_blocks_the_entire_confirmed_rename() {
+    let mut t = TestDb::new().await;
+    let hotels = table(&mut t, "Hotels").await;
+    let first = t.note(&hotels, "Inn", RelationshipToParent::Child).await;
+    let second = t.note(&hotels, "Lodge", RelationshipToParent::Child).await;
+    let clean = value(&mut t, &first, "Rating", "4").await;
+    let source = value(&mut t, &second, "Rating", "2").await;
+    let occupied = value(&mut t, &second, "stars", "5").await;
+    let f = Fixture::new(t, hotels);
+    let preview = f.rename(false, None).await;
+    assert_eq!(preview["values"], json!([clean]));
+    let conflicts = preview["conflicts"].as_array().unwrap();
+    assert_eq!(conflicts.len(), 1);
+    assert!(conflicts[0].as_str().unwrap().contains(&second));
+    let refused = f.rename(false, Some(&preview)).await;
+    assert_eq!(refused["applied"], false);
+    assert_eq!(refused["token"], preview["token"]);
+    assert_eq!(refused["conflicts"], preview["conflicts"]);
+    let db = f.db.lock().await;
+    assert_eq!(heading(&db.item, &f.table), "Rating");
+    for id in [&clean, &source] {
+      assert_eq!(db.item.get(id).unwrap().field.as_deref(), Some("Rating"));
+    }
+    assert_eq!(db.item.get(&occupied).unwrap().field.as_deref(), Some("stars"));
+  }
+
+  #[tokio::test]
+  async fn including_linked_rows_requires_a_new_preview_and_changes_each_target_once() {
+    let mut t = TestDb::new().await;
+    let hotels = table(&mut t, "Hotels").await;
+    let other = table(&mut t, "Nearby").await;
+    let row = t.note(&other, "Inn", RelationshipToParent::Child).await;
+    let rating = value(&mut t, &row, "Rating", "4").await;
+    t.link(&hotels, &row).await;
+    t.link(&hotels, &row).await;
+    let f = Fixture::new(t, hotels);
+    let direct = f.rename(false, None).await;
+    assert_eq!(direct["linkedRows"], 2);
+    assert_eq!(direct["values"], json!([]));
+    let linked = f.rename(true, Some(&direct)).await;
+    assert_eq!(linked["applied"], false);
+    assert_eq!(linked["values"], json!([rating]));
+    let views = linked["otherViews"].as_array().unwrap();
+    assert_eq!(views.len(), 1);
+    assert!(views[0].as_str().unwrap().contains(&other));
+    assert_eq!(f.db.lock().await.item.get(&rating).unwrap().field.as_deref(), Some("Rating"));
+    assert_eq!(f.rename(true, Some(&linked)).await["applied"], true);
+    let db = f.db.lock().await;
+    assert_eq!(heading(&db.item, &f.table), "Stars");
+    assert_eq!(heading(&db.item, &other), "Rating");
+    assert_eq!(db.item.get(&rating).unwrap().field.as_deref(), Some("Stars"));
+  }
+
+  #[tokio::test]
+  async fn preview_identifies_affected_work_and_renaming_makes_only_its_answer_stale() {
+    let mut t = TestDb::new().await;
+    let hotels = table(&mut t, "Hotels").await;
+    let row = t.note(&hotels, "Inn", RelationshipToParent::Child).await;
+    value(&mut t, &row, "Rating", "4").await;
+    value(&mut t, &row, "Notes", "Quiet").await;
+    let mut readers = Vec::new();
+    for (field, text) in [("Rating", "4"), ("Notes", "Quiet")] {
+      let fields = WorkFields {
+        instruction: Some("Summarize.".to_owned()),
+        inputs: Some(vec![WorkInput::ChildrenField { container_id: hotels.clone(), field: field.to_owned() }]),
+        ..Default::default()
+      };
+      let id = t
+        .add(Item::new_work(
+          &t.home_id.clone(),
+          vec![],
+          Vector { x: 0, y: 0 },
+          6 * GRID_SIZE,
+          RelationshipToParent::Child,
+          fields,
+        ))
+        .await;
+      work_items::test_answers::answer(&mut t.db, &id, text).await;
+      assert!(!work_items::is_stale(&t.db, t.db.item.get(&id).unwrap()));
+      readers.push(id);
+    }
+    let f = Fixture::new(t, hotels);
+    let preview = f.rename(false, None).await;
+    let references = preview["references"].as_array().unwrap();
+    assert_eq!(references.len(), 1);
+    assert!(references[0].as_str().unwrap().contains(&readers[0]));
+    assert_eq!(f.rename(false, Some(&preview)).await["applied"], true);
+    let db = f.db.lock().await;
+    let affected = db.item.get(&readers[0]).unwrap();
+    let unaffected = db.item.get(&readers[1]).unwrap();
+    assert!(work_items::is_stale(&db, affected));
+    assert!(!work_items::is_stale(&db, unaffected));
+    assert_eq!(work_items::test_answers::answer_text(&db, &affected.id).as_deref(), Some("4"));
+    assert_eq!(
+      affected.work.as_ref().unwrap().inputs.as_ref().unwrap(),
+      &[WorkInput::ChildrenField { container_id: f.table, field: "Rating".to_owned() }]
+    );
+  }
+}

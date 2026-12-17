@@ -224,6 +224,14 @@ async fn add_empty_query_entry(
   Ok(id)
 }
 
+// Keep ordinary write fixtures on the live contract. Tests of the version check use literal JSON.
+#[cfg(test)]
+macro_rules! write_request {
+  ({ $($fields:tt)* }) => {
+    serde_json::json!({ "version": $crate::ai::write_contract::VERSION, $($fields)* })
+  };
+}
+
 mod activity;
 mod add;
 mod column;
@@ -3959,7 +3967,7 @@ mod tests {
     let mut writing = f.infumap_data(true).await;
     writing.write = true;
     writing.granted.lock().unwrap().insert(f.a.clone());
-    let into = |id: &str, item: Value| serde_json::json!({ "version": 2, "additions": [{ "at": { "into": format!("infumap://{id}") }, "items": [item] }] });
+    let into = |id: &str, item: Value| write_request!({ "additions": [{ "at": { "into": format!("infumap://{id}") }, "items": [item] }] });
     let page = serde_json::json!({ "type": "page", "title": "Day 1", "layout": "list" });
     let made: Value = serde_json::from_str(&f.call(Some(&writing), add::TOOL_NAME, into(&f.a, page)).await).unwrap();
     let day = made["created"][0]["link"].as_str().unwrap().strip_prefix("infumap://").unwrap().to_owned();
@@ -4323,7 +4331,7 @@ mod tests {
   async fn infumap_add_writes_only_in_a_chat_that_may() {
     let f = fixture().await;
     let add = |into: &Uid, text: &str| {
-      serde_json::json!({ "version": 2, "additions": [{ "at": { "into": format!("infumap://{into}") },
+      write_request!({ "additions": [{ "at": { "into": format!("infumap://{into}") },
         "items": [{ "type": "note", "text": text }] }] })
     };
     let children = |db: &Db, id: &Uid| db.item.get_children(id).unwrap().len();

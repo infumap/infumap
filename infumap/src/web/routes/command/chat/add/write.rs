@@ -371,7 +371,7 @@ mod tests {
     let done = run(
       &db,
       &user_id,
-      json!({"version": 2, "additions": [
+      write_request!({"additions": [
         {"at": {"into": link(&home)}, "items": [
           {"type": "note", "text": "Summary", "x": 20, "y": 2},
           {"type": "table", "title": "Inns", "x": 20, "y": 5, "columns": [{"name": "Inn"}, {"name": "Rating"}],
@@ -424,7 +424,7 @@ mod tests {
     let problems = run(
       &db,
       &user_id,
-      json!({"version": 2, "additions": [
+      write_request!({"additions": [
         {"at": {"into": link(&home)}, "items": [{"type": "note", "text": "Fine", "x": 1, "y": 1}]},
         {"at": {"attachTo": link(&row), "field": "Rating"}, "items": [{"type": "rating", "value": 5}]},
         {"at": {"into": link(&row)}, "items": [{"type": "note", "text": "A row is not a container"}]}]}),
@@ -473,7 +473,7 @@ mod tests {
     let (db, user_id, home, _, row, _, _dir) = setup().await;
     let db = Arc::new(db);
     let object_store = local_object_store(&*db.lock().await);
-    let mut call = parse_call(&json!({"version": 2, "additions": [
+    let mut call = parse_call(&write_request!({"additions": [
       {"at": {"into": link(&home)}, "items": [
         {"type": "text", "title": "Report.md", "text": "# Findings\n\nAll good.", "x": 2, "y": 2,
           "attachments": [{"type": "rating", "value": 3}]}]},
@@ -513,7 +513,7 @@ mod tests {
     let db = Arc::new(db);
     let object_store = local_object_store(&*db.lock().await);
     // A table's rows have no position, which only the database knows this table is.
-    let mut call = parse_call(&json!({"version": 2, "additions": [{"at": {"into": link(&table)}, "items": [
+    let mut call = parse_call(&write_request!({"additions": [{"at": {"into": link(&table)}, "items": [
       {"type": "text", "title": "a.md", "text": "a", "x": 1, "y": 1}]}]}))
     .unwrap();
     let id = call.texts()[0].id.clone();
@@ -526,12 +526,12 @@ mod tests {
     assert!(db.lock().await.item.get(&id).is_err());
 
     // Without an object store, as when testing the tools, text items are refused and the rest isn't affected.
-    let mut call = parse_call(&json!({"version": 2, "additions": [{"at": {"into": link(&table)}, "items": [
+    let mut call = parse_call(&write_request!({"additions": [{"at": {"into": link(&table)}, "items": [
       {"type": "text", "title": "a.md", "text": "a"}]}]}))
     .unwrap();
     let Err(Failed::Problems(problems)) = write_call(&db, None, &user_id, &mut call).await else { panic!("written") };
     assert_eq!(problems[0].message, "Text items can't be added here.");
-    let mut call = parse_call(&json!({"version": 2, "additions": [{"at": {"into": link(&table)}, "items": [
+    let mut call = parse_call(&write_request!({"additions": [{"at": {"into": link(&table)}, "items": [
       {"type": "note", "text": "a"}]}]}))
     .unwrap();
     assert!(write_call(&db, None, &user_id, &mut call).await.is_ok());
@@ -559,7 +559,7 @@ mod tests {
     let object_store = local_object_store(&*db.lock().await);
     let downloader = super::super::download::tests::downloader(super::super::download::tests::fake_service().await);
     let download = |title: &str, path: &str| json!({"type": "text", "title": title, "fromUrl": format!("https://news.example{path}")});
-    let mut call = parse_call(&json!({"version": 2, "additions": [
+    let mut call = parse_call(&write_request!({"additions": [
       {"at": {"into": link(&table)}, "items": [
         {"type": "note", "text": "20240312_A", "attachments": [download("a.md", "/ok/a"), {"type": "rating", "field": "Rating", "value": 4}]},
         {"type": "note", "text": "B", "attachments": [download("b.md", "/missing"), {"type": "rating", "field": "Rating", "value": 2}]},
@@ -648,7 +648,7 @@ mod tests {
     let db = Arc::new(db);
     let object_store = local_object_store(&*db.lock().await);
     let downloader = super::super::download::tests::downloader(super::super::download::tests::fake_service().await);
-    let mut call = parse_call(&json!({"version": 2, "additions": [{"at": {"attachTo": link(&note)}, "items": [
+    let mut call = parse_call(&write_request!({"additions": [{"at": {"attachTo": link(&note)}, "items": [
       {"type": "text", "title": "x.md", "fromUrl": "https://news.example/missing"},
       {"type": "text", "title": "y.md", "fromUrl": "https://news.example/ok/y"}]}]}))
     .unwrap();
@@ -683,7 +683,7 @@ mod tests {
     let object_store = local_object_store(&*db.lock().await);
     let downloader = super::super::download::tests::downloader(super::super::download::tests::fake_service().await);
     let before = db.lock().await.item.get_children(&home).unwrap().len();
-    let mut call = parse_call(&json!({"version": 2, "additions": [{"at": {"below": link(&kyoto)}, "items": [
+    let mut call = parse_call(&write_request!({"additions": [{"at": {"below": link(&kyoto)}, "items": [
       {"type": "text", "title": "x.md", "fromUrl": "https://news.example/missing"}]}]}))
     .unwrap();
     let done = written(write_with(&db, Some(&object_store), Some(&downloader), &user_id, &mut call).await);
@@ -699,7 +699,7 @@ mod tests {
     let (db, user_id, _, table, _, _, _dir) = setup().await;
     let db = Arc::new(db);
     let object_store = local_object_store(&*db.lock().await);
-    let mut call = parse_call(&json!({"version": 2, "additions": [{"at": {"into": link(&table)}, "items": [
+    let mut call = parse_call(&write_request!({"additions": [{"at": {"into": link(&table)}, "items": [
       {"type": "text", "title": "x.md", "fromUrl": "https://news.example/ok/x"}]}]}))
     .unwrap();
     let Err(Failed::Problems(problems)) = write_call(&db, Some(&object_store), &user_id, &mut call).await else {
@@ -731,7 +731,7 @@ mod tests {
     let mut done = run(
       &db,
       &user_id,
-      json!({"version": 2, "additions": [
+      write_request!({"additions": [
         {"at": {"below": link(&kyoto)}, "items": [note("Gion"), note("Arashiyama")]},
         {"at": {"below": link(&kyoto)}, "items": [note("Fushimi")]}]}),
     )
@@ -763,7 +763,7 @@ mod tests {
 
     // Below an item already in a composite, items join that composite.
     let gion = done.plan.created[0].item_id.clone();
-    let below_gion = json!({"version": 2, "additions": [{"at": {"below": link(&gion)}, "items": [note("Uji")]}]});
+    let below_gion = write_request!({"additions": [{"at": {"below": link(&gion)}, "items": [note("Uji")]}]});
     let result = run(&db, &user_id, below_gion).await.unwrap_or_else(|problems| panic!("{problems:?}"));
     assert_eq!(result.plan.created[0].in_id, composite);
     assert!(result.plan.moved.is_empty());
@@ -773,18 +773,15 @@ mod tests {
     let titles = members.iter().map(|item| item.title.clone().unwrap()).collect::<Vec<_>>();
     assert_eq!(titles, ["Kyoto", "Fushimi", "Gion", "Uji", "Arashiyama"]);
     drop(guard);
-    let found = run(
-      &db,
-      &user_id,
-      json!({"version": 2, "additions": [{"at": {"below": link(&composite)}, "items": [note("x")]}]}),
-    )
-    .await
-    .err()
-    .unwrap();
+    let found =
+      run(&db, &user_id, write_request!({"additions": [{"at": {"below": link(&composite)}, "items": [note("x")]}]}))
+        .await
+        .err()
+        .unwrap();
     assert!(found[0].message.contains("is a composite"), "{found:?}");
     // What goes below an item goes in a composite, so the call is read as for one.
     let found = parse_call(
-      &json!({"version": 2, "additions": [{"at": {"below": link(&kyoto)}, "items": [{"type": "note", "text": "x", "x": 1, "y": 1}]}]}),
+      &write_request!({"additions": [{"at": {"below": link(&kyoto)}, "items": [{"type": "note", "text": "x", "x": 1, "y": 1}]}]}),
     )
     .err()
     .unwrap();

@@ -16,13 +16,14 @@
 
 //! Answers for tests: given as a run gives them, and read back as text.
 
-use infusdk::item::work::{WorkAnswer, WorkAnswerType};
+use infusdk::item::work::{WorkAnswer, WorkAnswerType, WorkRun, WorkStatus};
 use infusdk::item::{Item, ItemType};
 use infusdk::util::uid::Uid;
 use serde_json::{Value, json};
 
 use super::answer::{ReadAnswer, build_answer, read_answer};
-use super::work_answer;
+use super::stale::{ran_with, recipe_stamp};
+use super::{Access, definition_item, resolve_references, work_answer};
 use crate::storage::db::Db;
 
 /// Gives a work item an answer, as the `answer` tool's `arguments` for `answer_type`. Returns the answer's id.
@@ -41,6 +42,30 @@ pub async fn give_answer(db: &mut Db, work_item_id: &Uid, answer_type: WorkAnswe
 /// A note answer.
 pub async fn give_note(db: &mut Db, work_item_id: &Uid, text: &str) -> Uid {
   give_answer(db, work_item_id, WorkAnswerType::Note, json!({ "text": text })).await
+}
+
+/// Gives the work item a note answer in place of any it had, recording what it read as a run would.
+pub async fn answer(db: &mut Db, id: &Uid, text: &str) {
+  if let Some(old) = work_answer(db, db.item.get(id).unwrap()).map(|answer| answer.id.clone()) {
+    db.item.remove(&old).await.unwrap();
+  }
+  give_note(db, id, text).await;
+  let mut item = db.item.get(id).unwrap().clone();
+  let recipe = definition_item(db, &item).unwrap().work.as_ref().unwrap();
+  let access = Access { user_id: &item.owner_id, scope: None, granted: None };
+  let inputs = recipe.inputs.as_deref().unwrap_or_default();
+  let read = ran_with(db, &access, id, &resolve_references(db, &access, &item, inputs));
+  item.work.as_mut().unwrap().run = Some(WorkRun {
+    status: WorkStatus::Done,
+    error: None,
+    ran_at: Some(1),
+    ran_with: Some(read),
+    recipe: Some(recipe_stamp(recipe)),
+    model: None,
+  });
+  // As the runner does on a new answer.
+  item.last_modified_date += 1;
+  db.item.update(&item).await.unwrap();
 }
 
 /// A work item's answer as lines: a note's text; a composite's notes; a table's rows, cells joined by " | "; "rating N".

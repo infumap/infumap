@@ -298,7 +298,7 @@ mod tests {
 
   #[test]
   fn changes_are_read_with_their_fields_and_nulls_left_out() {
-    let call = parse_call(&json!({"version": 2, "changes": [
+    let call = parse_call(&write_request!({"changes": [
       {"item": NOTE, "set": {"text": "Kyoto", "url": null}, "clear": ["h"]},
       {"item": PAGE, "set": {"title": "Trip"}, "clear": null},
     ]}))
@@ -312,64 +312,60 @@ mod tests {
 
   #[test]
   fn a_change_is_shaped_as_the_tool_says() {
-    let found = problems(json!({"version": 2, "changes": [{"item": NOTE, "title": "Trip"}]}));
+    let found = problems(write_request!({"changes": [{"item": NOTE, "title": "Trip"}]}));
     assert_eq!(found.len(), 2);
     assert_eq!(found[0].0, ProblemCode::InvalidInput);
     assert_eq!(found[0].1, "changes[0].title");
     assert!(found[0].2.contains("inside"));
     assert_eq!(found[1].0, ProblemCode::Unchanged);
-    let found =
-      problems(json!({"version": 2, "changes": [{"item": NOTE, "set": "Trip", "clear": "url", "colour": 3}]}));
+    let found = problems(write_request!({"changes": [{"item": NOTE, "set": "Trip", "clear": "url", "colour": 3}]}));
     assert_eq!(
       found.iter().map(|(_, path, _)| path.as_str()).collect::<Vec<_>>(),
       ["changes[0].set", "changes[0].clear", "changes[0].colour", "changes[0]"]
     );
     assert_eq!(found[3].0, ProblemCode::Unchanged);
-    assert_eq!(problems(json!({"version": 2, "changes": [{"set": {"title": "T"}}]}))[0].1, "changes[0].item");
-    let call = parse_call(&json!({"version": 2, "changes": [
+    assert_eq!(problems(write_request!({"changes": [{"set": {"title": "T"}}]}))[0].1, "changes[0].item");
+    let call = parse_call(&write_request!({"changes": [
       {"item": NOTE, "moveTo": {"into": PAGE, "after": NOTE}}, {"item": PAGE, "trash": true}]}))
     .unwrap_or_else(|problems| panic!("{problems:?}"));
     assert!(matches!(&call.changes[0].move_to, Some(Destination::Into { place: Place::After(_), .. })));
     assert!(call.changes[1].trash && call.changes[1].move_to.is_none());
     assert_eq!(
-      problems(json!({"version": 2, "changes": [{"item": NOTE, "trash": true, "moveTo": {"into": PAGE}}]}))[0].2,
+      problems(write_request!({"changes": [{"item": NOTE, "trash": true, "moveTo": {"into": PAGE}}]}))[0].2,
       "\"trash\" moves the item to the trash, so a change with it has nothing else; leave out \"moveTo\"."
     );
+    assert_eq!(problems(write_request!({"changes": [{"item": NOTE, "trash": false}]}))[0].0, ProblemCode::Unchanged);
+    assert_eq!(problems(write_request!({"changes": [{"item": NOTE, "trash": "yes"}]}))[0].1, "changes[0].trash");
     assert_eq!(
-      problems(json!({"version": 2, "changes": [{"item": NOTE, "trash": false}]}))[0].0,
-      ProblemCode::Unchanged
-    );
-    assert_eq!(problems(json!({"version": 2, "changes": [{"item": NOTE, "trash": "yes"}]}))[0].1, "changes[0].trash");
-    assert_eq!(
-      problems(json!({"version": 2, "changes": [{"item": NOTE, "moveTo": {"below": PAGE, "after": NOTE}}]}))[0].1,
+      problems(write_request!({"changes": [{"item": NOTE, "moveTo": {"below": PAGE, "after": NOTE}}]}))[0].1,
       "changes[0].moveTo.after"
     );
     let call =
-      parse_call(&json!({"version": 2, "changes": [{"item": NOTE, "convertTo": "page", "set": {"title": "Trip"}}]}))
+      parse_call(&write_request!({"changes": [{"item": NOTE, "convertTo": "page", "set": {"title": "Trip"}}]}))
         .unwrap_or_else(|problems| panic!("{problems:?}"));
     assert_eq!(call.changes[0].convert_to, Some(ItemType::Page));
     assert_eq!(
-      problems(json!({"version": 2, "changes": [{"item": NOTE, "convertTo": "note"}]}))[0].1,
+      problems(write_request!({"changes": [{"item": NOTE, "convertTo": "note"}]}))[0].1,
       "changes[0].convertTo"
     );
     assert_eq!(
-      problems(json!({"version": 2, "changes": [{"item": NOTE, "convertTo": "page", "moveTo": {"into": PAGE}}]}))[0].1,
+      problems(write_request!({"changes": [{"item": NOTE, "convertTo": "page", "moveTo": {"into": PAGE}}]}))[0].1,
       "changes[0].moveTo"
     );
     assert_eq!(
-      problems(json!({"version": 2, "changes": [{"item": NOTE, "convertTo": "page", "trash": true}]}))[0].1,
+      problems(write_request!({"changes": [{"item": NOTE, "convertTo": "page", "trash": true}]}))[0].1,
       "changes[0].convertTo"
     );
-    assert_eq!(problems(json!({"version": 2, "changes": [{"item": NOTE, "set": {}}]}))[0].0, ProblemCode::Unchanged);
+    assert_eq!(problems(write_request!({"changes": [{"item": NOTE, "set": {}}]}))[0].0, ProblemCode::Unchanged);
     assert_eq!(
-      problems(json!({"version": 2, "changes": [{"item": NOTE, "set": {"text": null}}]}))[0].0,
+      problems(write_request!({"changes": [{"item": NOTE, "set": {"text": null}}]}))[0].0,
       ProblemCode::Unchanged
     );
   }
 
   #[test]
   fn one_change_per_item_and_at_most_the_limit() {
-    let found = problems(json!({"version": 2, "changes": [
+    let found = problems(write_request!({"changes": [
       {"item": NOTE, "set": {"text": "a"}}, {"item": PAGE, "set": {"title": "b"}}, {"item": NOTE, "clear": ["url"]}]}));
     assert_eq!(found.len(), 1);
     assert_eq!(found[0].1, "changes[2].item");
@@ -379,11 +375,12 @@ mod tests {
     );
 
     let many = (0..=MAX_CHANGES).map(|_| json!({"item": NOTE, "set": {"text": "a"}})).collect::<Vec<_>>();
-    let found = problems(json!({ "version": 2, "changes": many }));
+    let found = problems(write_request!({ "changes": many }));
     assert_eq!(found.len(), 1);
     assert_eq!(found[0].0, ProblemCode::Limit);
-    assert_eq!(problems(json!({"version": 2, "changes": []}))[0].2, "\"changes\" is empty: give at least one change.");
+    assert_eq!(problems(write_request!({"changes": []}))[0].2, "\"changes\" is empty: give at least one change.");
     let changes = json!([{"item": NOTE, "set": {"text": "Edited"}}]);
+    assert!(parse_call(&json!({"version": 2, "changes": changes})).is_ok());
     assert_eq!(problems(json!({"changes": changes}))[0].1, "version");
     assert_eq!(problems(json!({"version": 1, "changes": changes}))[0].1, "version");
   }

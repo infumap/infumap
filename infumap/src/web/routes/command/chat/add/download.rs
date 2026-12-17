@@ -336,7 +336,7 @@ pub(super) mod tests {
     let downloader = downloader(fake_service().await);
     let text = |title: &str, url: &str| json!({"type": "text", "title": title, "fromUrl": url});
     let mut call =
-      parse_call(&json!({"version": 2, "additions": [{"at": {"into": "infumap://0123456789abcdef0123456789abcdef"},
+      parse_call(&write_request!({"additions": [{"at": {"into": "infumap://0123456789abcdef0123456789abcdef"},
       "items": [
         text("a.md", "https://news.example/ok/a"),
         {"type": "text", "title": "given.md", "text": "Given."},
@@ -365,7 +365,7 @@ pub(super) mod tests {
     let addr = listener.local_addr().unwrap();
     drop(listener);
     let mut call =
-      parse_call(&json!({"version": 2, "additions": [{"at": {"into": "infumap://0123456789abcdef0123456789abcdef"},
+      parse_call(&write_request!({"additions": [{"at": {"into": "infumap://0123456789abcdef0123456789abcdef"},
       "items": [{"type": "text", "title": "a.md", "fromUrl": "https://news.example/ok/a"}]}]}))
     .unwrap();
     download_all(&downloader(addr), &mut call).await;

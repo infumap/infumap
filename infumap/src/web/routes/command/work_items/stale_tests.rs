@@ -24,8 +24,7 @@ use infusdk::web::WebApiJsonSerializable;
 
 use super::super::item_to_api_json_map_with_capabilities;
 use super::super::scope::test_db::TestDb;
-use super::stale::{ran_with, recipe_stamp};
-use super::test_answers::give_note;
+use super::test_answers::answer;
 use super::*;
 
 async fn work(t: &mut TestDb, parent_id: &Uid, relationship: RelationshipToParent, fields: WorkFields) -> Uid {
@@ -35,30 +34,6 @@ async fn work(t: &mut TestDb, parent_id: &Uid, relationship: RelationshipToParen
 
 fn asks(text: &str, inputs: Vec<WorkInput>) -> WorkFields {
   WorkFields { instruction: Some(text.to_owned()), inputs: Some(inputs), ..WorkFields::default() }
-}
-
-/// Gives the work item a note answer in place of any it had, recording what it read as a run would.
-pub(super) async fn answer(db: &mut Db, id: &Uid, text: &str) {
-  if let Some(old) = work_answer(db, db.item.get(id).unwrap()).map(|answer| answer.id.clone()) {
-    db.item.remove(&old).await.unwrap();
-  }
-  give_note(db, id, text).await;
-  let mut item = db.item.get(id).unwrap().clone();
-  let recipe = definition_item(db, &item).unwrap().work.as_ref().unwrap();
-  let access = Access { user_id: &item.owner_id, scope: None, granted: None };
-  let inputs = recipe.inputs.as_deref().unwrap_or_default();
-  let read = ran_with(db, &access, id, &resolve_references(db, &access, &item, inputs));
-  item.work.as_mut().unwrap().run = Some(WorkRun {
-    status: WorkStatus::Done,
-    error: None,
-    ran_at: Some(1),
-    ran_with: Some(read),
-    recipe: Some(recipe_stamp(recipe)),
-    model: None,
-  });
-  // As the runner does on a new answer.
-  item.last_modified_date += 1;
-  db.item.update(&item).await.unwrap();
 }
 
 /// Changes an item as a client update does: lastModifiedDate stays as it was.
