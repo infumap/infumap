@@ -158,7 +158,7 @@ pub(crate) struct OpenAiChatCompletionRequest {
   pub(crate) reasoning: Option<OpenAiReasoning>,
   #[serde(skip_serializing_if = "Option::is_none")]
   pub(crate) reasoning_effort: Option<&'static str>,
-  /// "none" keeps the tool definitions in the prompt, so the provider's cache still matches, while asking for no calls.
+  /// Structured answers require a tool call. Chat lets the model choose.
   #[serde(skip_serializing_if = "Option::is_none")]
   pub(crate) tool_choice: Option<&'static str>,
 }
@@ -301,53 +301,6 @@ fn truncate_for_error(text: &str, max_chars: usize) -> String {
   let mut chars = text.chars();
   let truncated: String = chars.by_ref().take(max_chars).collect();
   if chars.next().is_some() { format!("{}...", truncated) } else { truncated }
-}
-
-pub(crate) struct CompletedChatModelRound {
-  pub(crate) number: usize,
-  pub(crate) assistant_message: OpenAiChatMessage,
-  pub(crate) tool_calls: Vec<OpenAiToolCall>,
-}
-
-/// Checks a model's reply and extracts the tool calls to run.
-pub(crate) fn completed_model_round(
-  endpoint: &ChatEndpoint,
-  mut assistant_message: OpenAiChatMessage,
-  round: usize,
-  tool_rounds_completed: usize,
-) -> InfuResult<CompletedChatModelRound> {
-  let response_role = assistant_message.role.trim();
-  if response_role.is_empty() {
-    assistant_message.role = "assistant".to_owned();
-  } else if !response_role.eq_ignore_ascii_case("assistant") {
-    return Err(
-      format!("{} returned unexpected chat response role '{}'.", endpoint.label, assistant_message.role).into(),
-    );
-  }
-  let tool_calls = execution_tool_calls(&assistant_message, tool_rounds_completed);
-
-  Ok(CompletedChatModelRound { number: round, assistant_message, tool_calls })
-}
-
-fn execution_tool_calls(message: &OpenAiChatMessage, tool_round: usize) -> Vec<OpenAiToolCall> {
-  let Some(tool_calls) = &message.tool_calls else {
-    return Vec::new();
-  };
-
-  tool_calls
-    .iter()
-    .enumerate()
-    .map(|(index, tool_call)| {
-      let mut execution_call = tool_call.clone();
-      if execution_call.id.trim().is_empty() {
-        execution_call.id = format!("call_{}_{}", tool_round + 1, index + 1);
-      }
-      if execution_call.tool_type.trim().is_empty() {
-        execution_call.tool_type = default_tool_call_type();
-      }
-      execution_call
-    })
-    .collect()
 }
 
 #[derive(Default)]
@@ -712,5 +665,20 @@ pub(crate) async fn send_chat_completion(
       progress.context_tokens(prompt_tokens, true).await;
     }
   }
-  completion.into_message()
+  let mut message = completion.into_message()?;
+  if !message.role.trim().is_empty() && !message.role.trim().eq_ignore_ascii_case("assistant") {
+    return Err(format!("{backend_label} returned unexpected chat response role '{}'.", message.role).into());
+  }
+  message.role = "assistant".to_owned();
+  // Some providers omit call ids. Fill them once so the transcript, tool results
+  // and next request all refer to the same calls.
+  for (index, call) in message.tool_calls.iter_mut().flatten().enumerate() {
+    if call.id.trim().is_empty() {
+      call.id = format!("call_{llm_turn}_{}", index + 1);
+    }
+    if call.tool_type.trim().is_empty() {
+      call.tool_type = default_tool_call_type();
+    }
+  }
+  Ok(message)
 }

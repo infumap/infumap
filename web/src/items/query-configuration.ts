@@ -130,21 +130,17 @@ export function cloneQueryProfileCollection(collection: QueryProfileCollection):
   };
 }
 
-export type ChatRunMode = "chat";
-
 /**
- * What a chat's first message fixed for the whole chat: its scope, tools and mode. They are part of the prompt the
- * model is sent at the start of every request, so changing them would make the provider's cache miss; to change them,
- * start a new chat. The model, its reasoning effort and tool approval can still change.
+ * The first message fixes the scope and tools for the chat. They shape the opening prompt, so changing them
+ * would invalidate the provider's cache. The model, reasoning effort and tool approval can still change.
  */
 export interface QueryChatFixedSetup {
   scope: ScopeRef,
   scopeItemIds: Array<Uid>,
   capabilities: Array<string>,
-  mode: ChatRunMode,
 }
 
-/** Per-turn settings. Resource configuration and profile provenance are independent of execution mode. */
+/** The settings and profile captured when the user submits a turn. */
 export interface QueryChatSettings {
   configuration: QueryConfiguration,
   /**
@@ -155,7 +151,6 @@ export interface QueryChatSettings {
   /** Previous item limit retained until the user chooses a collection. */
   scopeItemIds?: Array<Uid>,
   appliedProfile: QueryProfile | null,
-  mode: ChatRunMode,
 }
 
 /** A value copy, so conversation settings never share mutable objects with a saved profile. */

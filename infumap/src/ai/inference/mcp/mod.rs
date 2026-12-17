@@ -173,7 +173,7 @@ fn default_input_schema() -> Value {
   })
 }
 
-/// Tool specs for the plugin ids enabled on this chat, plus execution metadata keyed by OpenAI name.
+/// Tool specs for the selected sources, plus execution metadata keyed by OpenAI name.
 pub async fn mapped_tools_for_capabilities(
   config: &Config,
   plugin_ids: &[String],
@@ -237,14 +237,12 @@ pub async fn mapped_tools_for_capabilities(
       });
     }
   }
+  configure_web_search_tools(&mut mapped, &mut name_map);
   Ok((mapped, name_map))
 }
 
-pub fn configure_web_search_tools(
-  tools: &mut [OpenAiToolSpec],
-  name_map: &mut HashMap<String, MappedMcpToolTarget>,
-  max_results: i64,
-) {
+fn configure_web_search_tools(tools: &mut [OpenAiToolSpec], name_map: &mut HashMap<String, MappedMcpToolTarget>) {
+  const MAX_RESULTS: i64 = 5;
   for tool in tools {
     let Some(target) = name_map.get_mut(&tool.function.name) else { continue };
     if target.mcp_name != "web_search" {
@@ -256,17 +254,17 @@ pub fn configure_web_search_tools(
     };
     // Only supply arguments advertised by this server and within its declared bounds.
     if schema.get("type").and_then(Value::as_str) != Some("integer")
-      || schema.get("minimum").and_then(Value::as_f64).is_some_and(|min| (max_results as f64) < min)
-      || schema.get("maximum").and_then(Value::as_f64).is_some_and(|max| (max_results as f64) > max)
+      || schema.get("minimum").and_then(Value::as_f64).is_some_and(|min| (MAX_RESULTS as f64) < min)
+      || schema.get("maximum").and_then(Value::as_f64).is_some_and(|max| (MAX_RESULTS as f64) > max)
       || schema
         .get("enum")
         .and_then(Value::as_array)
-        .is_some_and(|values| !values.contains(&serde_json::json!(max_results)))
-      || schema.get("const").is_some_and(|value| value != &serde_json::json!(max_results))
+        .is_some_and(|values| !values.contains(&serde_json::json!(MAX_RESULTS)))
+      || schema.get("const").is_some_and(|value| value != &serde_json::json!(MAX_RESULTS))
     {
       continue;
     }
-    target.argument_overrides.insert("maxResults".to_owned(), serde_json::json!(max_results));
+    target.argument_overrides.insert("maxResults".to_owned(), serde_json::json!(MAX_RESULTS));
     // Infumap chooses search effort. Hiding this argument keeps the model from requesting the cap on every call.
     if let Some(properties) = tool.function.parameters.get_mut("properties").and_then(Value::as_object_mut) {
       properties.remove("maxResults");

@@ -29,9 +29,8 @@ use super::scope::{MAX_SCOPE_ITEMS, ResolvedScope, ScopeSource, resolve_item_sco
 use super::skills::{MAX_SKILLS_PER_MESSAGE, read_skills};
 use crate::ai::inference::{
   self, ModelProgress, OpenAiChatCompletionRequest, OpenAiChatMessage, OpenAiToolCall, OpenAiToolCallFunction,
-  OpenAiToolFunctionSpec, OpenAiToolSpec, Unobserved, backend, chat_completion_payload, completed_model_round,
-  default_tool_call_type, mcp, new_chat_request_id, reset_llm_log, send_chat_completion, tool_call_arguments_value,
-  without_thinking,
+  OpenAiToolFunctionSpec, OpenAiToolSpec, Unobserved, backend, chat_completion_payload, default_tool_call_type, mcp,
+  new_chat_request_id, reset_llm_log, send_chat_completion, tool_call_arguments_value, without_thinking,
 };
 #[cfg(test)]
 use crate::ai::inference::{OpenAiStreamingCompletion, llm_request_log_value};
@@ -275,7 +274,6 @@ const CHAT_MAX_TOOL_ROUNDS: usize = 10_000;
 const CHAT_TOOL_APPROVAL_TIMEOUT_SECS: u64 = 300;
 const CHAT_TOOL_APPROVAL_REQUEST_MAX_BYTES: usize = 16 * 1024;
 const CHAT_TOOL_REQUEST_MAX_BYTES: usize = 16 * 1024;
-const CHAT_WEB_SEARCH_MAX_RESULTS: i64 = 5;
 const CHAT_WEB_SEARCH_REMINDER: &str = "\
 You have used four searches this turn. Answer from the evidence collected unless a specific \
 unresolved issue materially affects correctness.";
@@ -320,11 +318,6 @@ This includes their tables, rows and attachments. Stop at nested pages. Search s
 For access elsewhere, ask the user to attach the item or send a message from its page.";
 const CHAT_SYSTEM_PROMPT_PLUGIN_TOOLS: &str = "\
 Cite sources with URLs the tools return; never invent a link.";
-#[derive(Clone, Copy, Deserialize, Eq, PartialEq, Serialize)]
-#[serde(rename_all = "snake_case")]
-enum ChatRunMode {
-  Chat,
-}
 
 #[derive(Deserialize)]
 struct ChatRequest {
@@ -1607,12 +1600,10 @@ async fn request_chat_title(
   let progress = Unobserved::new();
   // Round zero keeps the auxiliary request distinct from the answer and its recorded model rounds.
   let message = send_chat_completion(endpoint, &payload, 0, &progress).await?;
-  let completed = completed_model_round(endpoint, message, 0, 0)?;
-  if !completed.tool_calls.is_empty() {
+  if message.tool_calls.is_some() {
     return Err("The model attempted a tool call while generating a title.".into());
   }
-  completed
-    .assistant_message
+  message
     .content
     .as_deref()
     .and_then(title_from_model_response)
@@ -2192,8 +2183,7 @@ struct LoadChatResponse {
   /// The last context token count recorded by an ended turn.
   #[serde(rename = "contextTokens")]
   context_tokens: Option<ContextTokenCount>,
-  /// The scope, tools and mode the chat's first turn fixed. None before the first turn, and in a chat started before
-  /// setups were fixed.
+  /// The scope and tools fixed by the first turn, if the chat has a fixed setup.
   setup: Option<LoadChatSetup>,
   turns: Vec<LoadChatTurn>,
 }
@@ -2204,7 +2194,6 @@ struct LoadChatSetup {
   scope: ScopeRef,
   scope_item_ids: Vec<Uid>,
   capabilities: Vec<String>,
-  mode: ChatRunMode,
 }
 
 impl From<&ChatSetup> for LoadChatSetup {
@@ -2213,7 +2202,6 @@ impl From<&ChatSetup> for LoadChatSetup {
       scope: setup.scope.clone(),
       scope_item_ids: setup.scope_item_ids.clone(),
       capabilities: setup.capabilities.clone(),
-      mode: ChatRunMode::Chat,
     }
   }
 }
@@ -3084,7 +3072,6 @@ fn chat_system_prompt(
   chat_started_at: Option<i64>,
   infumap_data: Option<&InfumapData>,
   has_plugin_tools: bool,
-  _mode: ChatRunMode,
 ) -> String {
   let scope_part = infumap_data.and_then(InfumapData::scope).and_then(|scope| match &scope.source {
     // A run with an unavailable scope does not start, so there is nothing to tell the model.
@@ -3235,8 +3222,7 @@ fn completed_chat_result(messages: &[OpenAiChatMessage], backend_label: &str) ->
 /// Resolves the model route, scope and tool sources once, before the turn is recorded, so a rejected request
 /// leaves no turn and the client keeps its draft. Every error is a message for the user.
 ///
-/// A chat with a fixed setup must ask for the same scope, tools and mode, and gets the tool definitions it was first
-/// given, whether or not their servers are reachable now.
+/// A chat with a fixed setup keeps its initial scope and tool definitions, even when a server is unreachable.
 async fn prepare_chat_resources(
   config: &Config,
   db: &Arc<tokio::sync::Mutex<Db>>,
@@ -3315,11 +3301,9 @@ async fn prepare_chat_resources(
     Some(setup) => (setup.tools.clone(), setup.tool_targets.clone().into_iter().collect::<HashMap<_, _>>()),
     None => {
       let reserved = reserved_openai_names(infumap_data.is_some(), writes);
-      let (mut mcp_tools, mut name_map) =
-        mcp::mapped_tools_for_capabilities(config, &request.plugin_capabilities(), &reserved)
-          .await
-          .map_err(|error| error.message().to_owned())?;
-      mcp::configure_web_search_tools(&mut mcp_tools, &mut name_map, CHAT_WEB_SEARCH_MAX_RESULTS);
+      let (mcp_tools, name_map) = mcp::mapped_tools_for_capabilities(config, &request.plugin_capabilities(), &reserved)
+        .await
+        .map_err(|error| error.message().to_owned())?;
       let downloads = infumap_data.as_ref().is_some_and(|data| data.downloader.is_some());
       (chat_tool_specs(infumap_data.is_some(), writes, downloads, mcp_tools), name_map)
     }
@@ -3357,7 +3341,6 @@ fn first_turn_chat_setup(db: &Db, request: &ChatRequest, resources: &ChatResourc
       Some(started_at),
       resources.infumap_data.as_ref(),
       !resources.name_map.is_empty(),
-      settings.mode,
     ),
     tools: resources.tools.clone(),
     tool_targets: resources.name_map.iter().map(|(name, target)| (name.clone(), target.clone())).collect(),
@@ -3390,7 +3373,6 @@ async fn run_chat_with_tools(
       request.chat_started_at,
       resources.infumap_data.as_ref(),
       !resources.name_map.is_empty(),
-      request.settings.mode,
     ),
   };
   messages.insert(0, OpenAiChatMessage::text("system", system_prompt));
@@ -4330,9 +4312,9 @@ mod tests {
     let f = fixture().await;
     let (scoped, unscoped) = (f.infumap_data(true).await, f.infumap_data(false).await);
     let db = f.db.lock().await;
-    let scoped = chat_system_prompt(&db, None, Some(&scoped), false, ChatRunMode::Chat);
+    let scoped = chat_system_prompt(&db, None, Some(&scoped), false);
     assert!(scoped.contains("only see the collection \"Work\""));
-    let unscoped = chat_system_prompt(&db, None, Some(&unscoped), false, ChatRunMode::Chat);
+    let unscoped = chat_system_prompt(&db, None, Some(&unscoped), false);
     assert!(!unscoped.contains("only see the collection"));
     assert!(!unscoped.contains("limited the Infumap tools"));
   }
@@ -4383,15 +4365,15 @@ mod tests {
     let mut data = f.infumap_data(false).await;
     let mut scoped = f.infumap_data(true).await;
     let db = f.db.lock().await;
-    assert!(!chat_system_prompt(&db, None, Some(&data), false, ChatRunMode::Chat).contains("## Writing to Infumap"));
+    assert!(!chat_system_prompt(&db, None, Some(&data), false).contains("## Writing to Infumap"));
     data.write = true;
-    let prompt = chat_system_prompt(&db, None, Some(&data), false, ChatRunMode::Chat);
+    let prompt = chat_system_prompt(&db, None, Some(&data), false);
     let shared = format!("\n\n{}\n\n{WRITE_WHERE}\n\n### Adding items\n\n", WRITE_SYSTEM_PROMPT.trim_end());
     assert!(prompt.contains(&shared), "{prompt}");
     assert!(prompt.contains("\n\n### Changing items\n\ninfumap_update changes"), "{prompt}");
     // A chat limited to a collection is told the same: its scope doesn't let it write.
     scoped.write = true;
-    let prompt = chat_system_prompt(&db, None, Some(&scoped), false, ChatRunMode::Chat);
+    let prompt = chat_system_prompt(&db, None, Some(&scoped), false);
     assert!(prompt.contains(&shared), "{prompt}");
     // "fromUrl" is explained only where a download service is set up.
     assert!(!prompt.contains("#### Downloading text items"), "{prompt}");
@@ -4403,7 +4385,7 @@ mod tests {
       .build()
       .unwrap();
     scoped.downloader = add::Downloader::from_config(&config).unwrap();
-    let prompt = chat_system_prompt(&db, None, Some(&scoped), false, ChatRunMode::Chat);
+    let prompt = chat_system_prompt(&db, None, Some(&scoped), false);
     assert!(prompt.contains("\n\n#### Downloading text items\n\nA text item can take \"fromUrl\""), "{prompt}");
     assert!(add::tool_spec(true).function.description.contains("notAdded"));
     assert!(!add::tool_spec(false).function.description.contains("fromUrl"));
@@ -4419,12 +4401,11 @@ mod tests {
       ))
       .build()
       .unwrap();
-    let request = |capabilities: Value, approval: &str, mode: &str| -> ChatRequest {
+    let request = |capabilities: Value, approval: &str| -> ChatRequest {
       serde_json::from_value(serde_json::json!({
         "configuration": { "toolApproval": approval, "scope": { "kind": "everything" },
           "model": { "backend": "a", "model": "default", "reasoningEffort": null }, "capabilities": capabilities },
         "appliedProfile": null,
-        "mode": mode,
       }))
       .unwrap()
     };
@@ -4438,23 +4419,21 @@ mod tests {
     let offers = |resources: &ChatResources| tool(resources, add::TOOL_NAME).is_some();
     let both = serde_json::json!(["infumap_data", "infumap_write"]);
 
-    let writing = prepare(request(both.clone(), "automatic", "chat")).await;
+    let writing = prepare(request(both.clone(), "automatic")).await;
     assert!(offers(&writing) && writing.infumap_data.as_ref().unwrap().write);
     assert!(tool(&writing, update::TOOL_NAME).is_some());
     assert!(tool(&writing, "infumap_get_fragment").unwrap()["properties"].get("fields").is_some());
     assert!(!writing.approval_required.contains(add::TOOL_NAME));
-    let asking = prepare(request(both.clone(), "always_ask", "chat")).await;
+    let asking = prepare(request(both, "always_ask")).await;
     assert!(asking.approval_required.contains(add::TOOL_NAME) && asking.approval_required.contains(update::TOOL_NAME));
     // A chat that only reads keeps the read tool it always had.
-    let reading = prepare(request(serde_json::json!(["infumap_data"]), "automatic", "chat")).await;
+    let reading = prepare(request(serde_json::json!(["infumap_data"]), "automatic")).await;
     assert_eq!(tool(&reading, "infumap_get_fragment").unwrap(), get_fragment_tool_spec().function.parameters);
     assert!(tool(&reading, update::TOOL_NAME).is_none());
-    for (capabilities, mode) in
-      [(serde_json::json!(["infumap_write"]), "chat"), (serde_json::json!(["infumap_data"]), "chat")]
-    {
-      let resources = prepare(request(capabilities.clone(), "automatic", mode)).await;
-      assert!(!offers(&resources), "{capabilities} {mode}");
-      assert!(!resources.infumap_data.is_some_and(|data| data.write), "{capabilities} {mode}");
+    for capabilities in [serde_json::json!(["infumap_write"]), serde_json::json!(["infumap_data"])] {
+      let resources = prepare(request(capabilities.clone(), "automatic")).await;
+      assert!(!offers(&resources), "{capabilities}");
+      assert!(!resources.infumap_data.is_some_and(|data| data.write), "{capabilities}");
     }
   }
 
@@ -4467,7 +4446,7 @@ mod tests {
     assert_eq!(listing, format!("[A](infumap://{}) (page, 2 items)", f.a));
     let data = InfumapData { scope: Some(scope), collection_listing: Some(listing.clone()), ..Default::default() };
     let db = f.db.lock().await;
-    let prompt = chat_system_prompt(&db, None, Some(&data), false, ChatRunMode::Chat);
+    let prompt = chat_system_prompt(&db, None, Some(&data), false);
     assert!(prompt.contains(&format!("were these:\n\n{listing}\n\nUse the list to find what to read")), "{prompt}");
     assert!(prompt.contains("a title is not its content"), "{prompt}");
     assert!(prompt.contains("inside the pages and tables on the list is in the collection too"), "{prompt}");
@@ -4482,13 +4461,7 @@ mod tests {
     let f = fixture().await;
     let db = f.db.lock().await;
     let scope = resolve_item_scope(&db, &f.session.user_id, &[f.x.clone(), f.link_to_b.clone()]).unwrap();
-    let prompt = chat_system_prompt(
-      &db,
-      None,
-      Some(&InfumapData { scope: Some(scope), ..Default::default() }),
-      false,
-      ChatRunMode::Chat,
-    );
+    let prompt = chat_system_prompt(&db, None, Some(&InfumapData { scope: Some(scope), ..Default::default() }), false);
     let b = db.item.get(&f.link_to_b).unwrap().link_to.clone().unwrap();
     assert!(
       prompt.contains(&format!(
@@ -4517,7 +4490,6 @@ mod tests {
       serde_json::from_value(serde_json::json!({
         "configuration": { "toolApproval": "automatic", "scope": scope, "model": model, "capabilities": capabilities },
         "appliedProfile": null,
-        "mode": "chat",
       }))
       .unwrap()
     };
@@ -4615,7 +4587,6 @@ mod tests {
       serde_json::from_value::<ChatRequest>(serde_json::json!({
         "configuration": { "toolApproval": "automatic", "scopeId": null, "model": llama, "capabilities": [] },
         "appliedProfile": null,
-        "mode": "chat",
       }))
       .is_err()
     );
@@ -4714,7 +4685,6 @@ mod live_chat_tests {
         "capabilities": ["infumap_data"],
       },
       "appliedProfile": null,
-      "mode": "chat",
     }))
     .unwrap()
   }
@@ -5047,7 +5017,6 @@ mod live_chat_tests {
     let loaded = f.load(&f.query_item_id).await.unwrap();
     assert_eq!(loaded["revision"], 3);
     assert_eq!(loaded["running"], true);
-    assert_eq!(loaded["lastSettings"]["mode"], "chat");
     assert_eq!(loaded["lastSettings"]["configuration"]["capabilities"], serde_json::json!(["infumap_data"]));
     assert_eq!(loaded["contextTokens"], serde_json::json!({ "tokens": 1234, "exact": true }));
     let turns = loaded["turns"].as_array().unwrap();
@@ -5203,7 +5172,6 @@ mod live_chat_tests {
           "model": null, "capabilities": capabilities,
         },
         "appliedProfile": null,
-        "mode": "chat",
       }))
       .unwrap()
     };
@@ -5313,7 +5281,6 @@ mod live_chat_tests {
         },
         scope_item_ids: vec![],
         applied_profile: None,
-        mode: ChatRunMode::Chat,
       };
       UserRecord::new("r".to_owned(), 0, text.to_owned(), vec![], settings, None)
     };
@@ -5398,7 +5365,7 @@ mod live_chat_tests {
           "model": { "backend": "test", "model": "default", "reasoningEffort": null },
           "capabilities": ["infumap_data"],
         },
-        "appliedProfile": null, "mode": "chat",
+        "appliedProfile": null,
       }))
       .unwrap()
     };

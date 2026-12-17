@@ -20,7 +20,7 @@ use infusdk::util::infu::InfuResult;
 
 use super::{
   CallCounts, ModelProgress, OpenAiChatCompletionRequest, OpenAiChatMessage, OpenAiToolSpec, ToolHost, Tools,
-  backend::ChatEndpoint, chat_completion_payload, completed_model_round, send_chat_completion,
+  backend::ChatEndpoint, chat_completion_payload, send_chat_completion,
 };
 
 /// Record before sending and before consuming the reply, including a failed request.
@@ -81,20 +81,15 @@ pub(crate) async fn run_with_tools(
     if let Some((log, number)) = recording {
       log.response(number, &reply).await?;
     }
-    let mut completed = completed_model_round(endpoint, reply?, round, tool_rounds)?;
-    // Keep provider-omitted ids consistent between calls and results on the next request.
-    if !completed.tool_calls.is_empty() {
-      completed.assistant_message.tool_calls = Some(completed.tool_calls.clone());
-    }
-    if completed.tool_calls.is_empty()
-      || answer.is_some_and(|tool| {
-        final_only || completed.tool_calls.iter().any(|call| call.function.name == tool.function.name)
-      })
+    let reply = reply?;
+    let tool_calls = reply.tool_calls.as_deref().unwrap_or_default();
+    if tool_calls.is_empty()
+      || answer.is_some_and(|tool| final_only || tool_calls.iter().any(|call| call.function.name == tool.function.name))
     {
-      messages.push(completed.assistant_message);
+      messages.push(reply);
       return Ok(());
     }
-    calls += completed.tool_calls.len();
+    calls += tool_calls.len();
     if calls > max_calls {
       return Err(format!("Exceeded the limit of {max_calls} tool calls.").into());
     }
@@ -103,10 +98,8 @@ pub(crate) async fn run_with_tools(
     }
 
     tool_rounds += 1;
-    messages.push(completed.assistant_message);
-    let added = tools
-      .execute_round(completed.tool_calls, completed.number, &counts, progress.request_id(), &endpoint.model)
-      .await?;
+    let added = tools.execute_round(tool_calls, round, &counts, progress.request_id(), &endpoint.model).await?;
+    messages.push(reply);
     if let Some(log) = &mut log {
       for message in &added {
         log.message(message).await?;

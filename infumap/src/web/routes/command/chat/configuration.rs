@@ -2,13 +2,12 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
 use super::super::scope::MAX_SCOPE_ITEMS;
-use super::ChatRunMode;
 pub use crate::query_configuration::{QueryConfiguration, QueryProfile};
 use infusdk::util::infu::InfuResult;
 use infusdk::util::uid::{Uid, is_uid};
 use serde::{Deserialize, Serialize};
 
-/// Settings captured for one chat turn; mode and profile provenance are separate from resources.
+/// Settings captured for one chat turn.
 #[derive(Clone, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub(super) struct TurnSettings {
@@ -20,7 +19,6 @@ pub(super) struct TurnSettings {
   pub(super) scope_item_ids: Vec<Uid>,
   #[serde(deserialize_with = "Option::deserialize")]
   pub(super) applied_profile: Option<QueryProfile>,
-  pub(super) mode: ChatRunMode,
 }
 
 impl TurnSettings {
@@ -60,7 +58,6 @@ mod tests {
         "name": "  Research  ",
         "configuration": { "toolApproval": "automatic", "scope": { "kind": "everything" }, "model": null, "capabilities": ["web", "infumap_write", "web"] },
       },
-      "mode": "chat",
     }));
     normalized.normalize().unwrap();
     assert_eq!(normalized.configuration.capabilities, ["infumap_data", "infumap_write", "web"]);
@@ -75,14 +72,12 @@ mod tests {
       serde_json::json!({ "toolApproval": "automatic", "scope": { "kind": "everything" }, "model": null, "capabilities": ["a\u{0}b"] }),
     ];
     for configuration in invalid {
-      let mut rejected =
-        settings(serde_json::json!({ "configuration": configuration, "appliedProfile": null, "mode": "chat" }));
+      let mut rejected = settings(serde_json::json!({ "configuration": configuration, "appliedProfile": null }));
       assert!(rejected.normalize().is_err());
     }
     let mut bad_profile = settings(serde_json::json!({
       "configuration": { "toolApproval": "automatic", "scope": { "kind": "everything" }, "model": null, "capabilities": [] },
       "appliedProfile": { "id": "x", "name": "P", "configuration": { "toolApproval": "automatic", "scope": { "kind": "everything" }, "model": null, "capabilities": [] } },
-      "mode": "chat",
     }));
     assert!(bad_profile.normalize().is_err());
   }
@@ -94,13 +89,11 @@ mod tests {
         "configuration": { "toolApproval": "automatic", "scope": { "kind": "everything" }, "model": null, "capabilities": [] },
         "scopeItemIds": items,
         "appliedProfile": null,
-        "mode": "chat",
       }))
     };
     let mut absent = settings(serde_json::json!({
       "configuration": { "toolApproval": "automatic", "scope": { "kind": "everything" }, "model": null, "capabilities": [] },
       "appliedProfile": null,
-      "mode": "chat",
     }));
     absent.normalize().unwrap();
     assert!(absent.scope_item_ids.is_empty());

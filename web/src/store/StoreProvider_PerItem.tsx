@@ -99,7 +99,7 @@ export interface QueryRuntime {
     userTurnAttachments: Record<Uid, Array<LoadChatAttachment>>,
     contextTokens: number | null,
     contextTokensExact: boolean,
-    /** Set by the chat's first turn, after which scope, tools and mode can't change. */
+    /** Set by the chat's first turn, after which scope and tools can't change. */
     fixedSetup: QueryChatFixedSetup | null,
   },
 }

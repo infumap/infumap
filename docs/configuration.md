@@ -152,7 +152,7 @@ The standalone IMWebSearch MCP server exposes `web_search` at `/mcp/search` and
 and fetch can each be selected or replaced independently. Each entry's stable `id` also serves as its
 display label; omit either entry if it is not needed.
 
-Infumap requests up to 5 web-search results in Chat through the tool's
+Chat and work items request up to 5 web-search results through the tool's
 advertised `maxResults` argument. Infumap supplies this argument itself; the model does not choose
 the result count. In Chat, Infumap adds a reminder after four web searches in a user turn, without
 enforcing a search limit. Call counts, mode and model stay in Infumap; no Infumap-specific MCP metadata

@@ -157,7 +157,6 @@ async fn read_only_tools(
       return Err(format!("Tool source '{id}' has no read-only tools.").into());
     }
   }
-  mcp::configure_web_search_tools(&mut specs, &mut targets, 5);
   if sources.iter().any(|id| id == CAPABILITY_INFUMAP_DATA) {
     specs.extend(read_tools::specs());
   }

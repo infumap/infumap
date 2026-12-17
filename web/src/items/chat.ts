@@ -1406,7 +1406,6 @@ async function followQueryChatRun(
           scope: payload.configuration.scope,
           scopeItemIds: [...(payload.scopeItemIds ?? [])],
           capabilities: [...payload.configuration.capabilities],
-          mode: payload.mode,
         };
         updateQueryRuntime(store, queryItem, current => ({ ...current, chat: { ...current.chat, fixedSetup } }));
       }

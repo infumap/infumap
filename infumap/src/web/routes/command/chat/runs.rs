@@ -93,25 +93,25 @@ pub(super) enum RunCancellation {
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 pub(super) struct RunSnapshot {
-  pub(super) revision: usize,
+  revision: usize,
   /// The initial snapshot can arrive before, or replace, the turn-accepted event.
   #[serde(skip_serializing_if = "Vec::is_empty")]
-  pub(super) resolved_attachments: Vec<LoadChatAttachment>,
-  pub(super) started_at: i64,
-  pub(super) ended_at: Option<i64>,
+  resolved_attachments: Vec<LoadChatAttachment>,
+  started_at: i64,
+  ended_at: Option<i64>,
   #[serde(flatten)]
-  pub(super) activity: ActivitySnapshot,
+  activity: ActivitySnapshot,
   /// These call IDs, rather than historical activity statuses, determine which approval controls are active.
-  pub(super) pending_approvals: Vec<String>,
-  pub(super) cancellation_requested: bool,
-  pub(super) error_message: Option<String>,
-  pub(super) result: Option<RunResult>,
+  pending_approvals: Vec<String>,
+  cancellation_requested: bool,
+  error_message: Option<String>,
+  result: Option<RunResult>,
 }
 
 #[derive(Serialize)]
-pub(super) struct RunResult {
-  pub(super) text: String,
-  pub(super) items: Value,
+struct RunResult {
+  text: String,
+  items: Value,
 }
 
 impl RunSnapshot {

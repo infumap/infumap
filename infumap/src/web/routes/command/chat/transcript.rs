@@ -1066,8 +1066,7 @@ pub(super) async fn remove_orphan_transcripts(
       }
       continue;
     }
-    let query_item_id = name.strip_suffix(".chat").filter(|id| is_uid(id)).map(str::to_owned);
-    let Some(query_item_id) = query_item_id else {
+    let Some(query_item_id) = name.strip_suffix(".chat").filter(|id| is_uid(id)).map(str::to_owned) else {
       continue;
     };
     if !is_live(&query_item_id) && remove_transcript_unless_locked(data_dir, user_id, &query_item_id).await? {
@@ -1085,7 +1084,6 @@ fn record_line(record: &TranscriptRecord) -> InfuResult<String> {
 
 #[cfg(test)]
 mod tests {
-  use super::super::ChatRunMode;
   use super::*;
   use crate::query_configuration::QueryConfiguration;
   use infusdk::util::uid::new_uid;
@@ -1151,7 +1149,6 @@ mod tests {
       },
       scope_item_ids: vec![],
       applied_profile: None,
-      mode: ChatRunMode::Chat,
     }
   }
 

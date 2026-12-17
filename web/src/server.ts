@@ -127,7 +127,7 @@ export interface ChatMessage {
 }
 
 export type {
-  ChatBackendId, ChatModelSelection, ChatRunMode, QueryChatSettings, QueryConfiguration, QueryProfile,
+  ChatBackendId, ChatModelSelection, QueryChatSettings, QueryConfiguration, QueryProfile,
 } from "./items/query-configuration";
 
 export interface ChatSkillMention {

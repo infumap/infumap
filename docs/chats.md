@@ -105,8 +105,8 @@ of processing it again on each message. To use a different scope or tools, start
 profiles can be saved from it but not applied to it.
 
 **Model**, reasoning effort and **Tool approvals** can still change in an existing chat, from the next message.
-Controls lock while a response runs or the chat loads. If a request is rejected before recording, its draft
-keeps the selected mode for retry. Reloading restores the last submitted setup, while unsent changes remain
+Controls lock while a response runs or the chat loads. If a request is rejected before recording, the draft
+and its settings stay available for retry. Reloading restores the last submitted setup, while unsent changes remain
 local.
 
 A chat keeps the tools it started with. If a tool source becomes unavailable later, the chat still works, and
@@ -375,7 +375,7 @@ A chat can't be dragged while a response is running in it, and New Query can't b
 - Dragging a `.chat` item onto the Queries page moves it back: it becomes the newest earlier chat, and the `.chat`
   item goes to the trash.
 
-Either way New Query stays at the top. The continued chat keeps the original's scope, tools and mode. A `.chat`
+Either way New Query stays at the top. The continued chat keeps the original's scope and tools. A `.chat`
 item can't be changed in place: keeping a continued chat again makes a second `.chat` item, and you delete the old
 one if you only want one.
 

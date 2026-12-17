@@ -94,7 +94,7 @@ impl<H: ToolHost> Tools<'_, H> {
   /// order even if the calls finish out of order.
   pub(super) async fn execute_round(
     &mut self,
-    calls: Vec<OpenAiToolCall>,
+    calls: &[OpenAiToolCall],
     round: usize,
     counts: &CallCounts,
     request_id: &str,
@@ -106,14 +106,14 @@ impl<H: ToolHost> Tools<'_, H> {
     };
     let execute = |call| self.execute(call, round, counts, request_id, model);
     let mut messages = Vec::with_capacity(calls.len());
-    let mut calls = calls.into_iter().peekable();
+    let mut calls = calls.iter().peekable();
     while let Some(call) = calls.next() {
       if !read_only(&call) {
         messages.push(execute(call).await?);
         continue;
       }
       let mut batch = vec![call];
-      while let Some(call) = calls.next_if(read_only) {
+      while let Some(call) = calls.next_if(|call| read_only(call)) {
         batch.push(call);
       }
       for result in join_all(batch.into_iter().map(execute)).await {
@@ -127,21 +127,21 @@ impl<H: ToolHost> Tools<'_, H> {
 
   async fn execute(
     &self,
-    tool_call: OpenAiToolCall,
+    tool_call: &OpenAiToolCall,
     round: usize,
     counts: &CallCounts,
     request_id: &str,
     model: &str,
   ) -> InfuResult<OpenAiChatMessage> {
     let target = self.targets.get(&tool_call.function.name);
-    let mut arguments = tool_call_arguments_value(&tool_call).unwrap_or_else(|_| serde_json::json!({}));
+    let mut arguments = tool_call_arguments_value(tool_call).unwrap_or_else(|_| serde_json::json!({}));
     if let (Some(target), Some(arguments)) = (target, arguments.as_object_mut()) {
       arguments.extend(target.argument_overrides.clone());
     }
-    let (tool_result, duration_ms) = match self.host.authorize(round, &tool_call, &arguments).await {
+    let (tool_result, duration_ms) = match self.host.authorize(round, tool_call, &arguments).await {
       Err(reason) => (reason, 0),
       Ok(approval) => {
-        self.host.started(round, &tool_call, &arguments).await;
+        self.host.started(round, tool_call, &arguments).await;
         let started_at = Instant::now();
         let result = if let Some(target) = target {
           let number = counts.next_call_number(target);
@@ -162,15 +162,15 @@ impl<H: ToolHost> Tools<'_, H> {
           }
           mcp::call_mapped_tool(self.config, &target.server_id, &target.mcp_name, arguments.clone()).await?
         } else {
-          self.host.local(&tool_call, &arguments, approval).await?
+          self.host.local(tool_call, &arguments, approval).await?
         };
         (result, started_at.elapsed().as_millis() as u64)
       }
     };
-    self.host.finished(round, &tool_call, &arguments, &tool_result, duration_ms).await;
+    self.host.finished(round, tool_call, &arguments, &tool_result, duration_ms).await;
     if *LLM_LOG_ENABLED {
-      append_llm_log_section(&tool_result_log_title(&tool_call, &arguments), &tool_result);
+      append_llm_log_section(&tool_result_log_title(tool_call, &arguments), &tool_result);
     }
-    Ok(OpenAiChatMessage::tool(tool_call.id, tool_result))
+    Ok(OpenAiChatMessage::tool(tool_call.id.clone(), tool_result))
   }
 }
