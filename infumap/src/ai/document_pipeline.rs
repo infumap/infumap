@@ -368,13 +368,7 @@ async fn reconcile_document_fragment_item(
   if candidate.kind == DocumentFragmentKind::Pdf {
     match pdf_text_artifact_state(&config.data_dir, &candidate.user_id, &candidate.item_id).await? {
       PdfTextArtifactState::Succeeded => {}
-      PdfTextArtifactState::Blocked => {
-        debug!(
-          "Skipping content preparation for PDF '{}': text extraction is blocked and will not retry automatically. See the PDF text extraction startup log for the reason.",
-          candidate.item_id
-        );
-        return Ok(DocumentFragmentReconcileOutcome::WaitingForExtraction);
-      }
+      PdfTextArtifactState::Blocked => return Ok(DocumentFragmentReconcileOutcome::WaitingForExtraction),
       PdfTextArtifactState::Failed | PdfTextArtifactState::Pending => {
         if config.gpu_tools_url.is_some() {
           debug!("PDF '{}' fragments wait for successful text extraction.", candidate.item_id);
@@ -549,10 +543,7 @@ async fn populate_initial_document_fragment_queue(
     enqueue_candidate(&mut state, candidate);
   }
   activity::end_startup_scan();
-  info!(
-    "Queued {} document item(s) for content preparation after the startup check. PDFs require successful text extraction; blocked PDFs will be skipped.",
-    count
-  );
+  info!("Queued {} document item(s) for content preparation after the startup check.", count);
 }
 
 fn enqueue_candidate_if_active(candidate: DocumentFragmentCandidate) {

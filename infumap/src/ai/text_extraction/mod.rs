@@ -19,7 +19,7 @@
 use config::Config;
 use infusdk::item::Item;
 use infusdk::util::infu::InfuResult;
-use log::{debug, error, info};
+use log::{debug, error, info, warn};
 use once_cell::sync::OnceCell;
 use reqwest::Url;
 use reqwest::multipart::{Form, Part};
@@ -1156,14 +1156,13 @@ async fn populate_initial_pdf_queue(
       }
       Ok(ManifestCheckResult::AlreadyBlocked { attention_reason }) => {
         already_blocked += 1;
-        log::log!(
-          if attention_reason.is_some() { log::Level::Warn } else { log::Level::Info },
-          "Skipping PDF text extraction for '{}' (user {}) at startup: {}",
-          candidate.item_id,
-          user_id_for_log(&candidate.user_id),
-          attention_reason.as_deref().unwrap_or("PDF requires a password. Not retried automatically.")
-        );
         if let Some(detail) = attention_reason {
+          warn!(
+            "Skipping PDF text extraction for '{}' (user {}) at startup: {}",
+            candidate.item_id,
+            user_id_for_log(&candidate.user_id),
+            detail
+          );
           activity::stopped(&candidate.user_id, &candidate.item_id, Stage::PdfExtraction, &detail);
         }
       }
@@ -1190,7 +1189,7 @@ async fn populate_initial_pdf_queue(
   activity::end_startup_scan();
 
   info!(
-    "Initialized PDF text extraction queue with {} pending item(s) from {} PDF(s) the startup check found unfinished (already succeeded: {}, already failed: {}, blocked and not retried automatically: {}, queued despite artifact errors: {}).",
+    "Initialized PDF text extraction queue with {} pending item(s) from {} PDF(s) the startup check found unfinished (already succeeded: {}, already failed: {}, blocked: {}, queued despite artifact errors: {}).",
     scheduled, total_candidates, already_succeeded, already_failed, already_blocked, artifact_errors
   );
 }
