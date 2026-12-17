@@ -37,10 +37,10 @@ By default the gateway listens on `127.0.0.1:8787` and forwards:
   rejects documents whose native text is unusable or incomplete
 - `/pdf-extract/jobs` as the gateway-owned async PDF extraction job API
 - `/pdf-reconstruct/jobs` for [high-quality background reconstruction](#background-pdf-reconstruction)
-- `/llm/v1/chat/completions` to the `llama-server` started by `image_extract`,
+- `/llm/v1/chat/completions` to the shared model server,
   advertised as `chat`, so Infumap can offer the image extraction model for
   chat without further configuration. `/llm/v1/models` lists it with the
-  context `llama-server` was started with. Chat requests do not take the global
+  context the server was started with. Chat requests do not take the global
   GPU lock described below
 
 Ordinary PDF uploads and the existing async job API retain OCR fallback. The
@@ -73,10 +73,10 @@ package in `pdf_extract/.venv-docling`.
 ## Background PDF reconstruction
 
 The gateway advertises `pdf_reconstruct_jobs` in `GET /gpu-tools` when the PDF
-service can confirm a healthy vision model through the shared server's
+service can confirm a healthy vision model. For llama.cpp it checks
 `/health`, `/props` and `/v1/models`. Check that the projector loaded and
-`modalities.vision` is true if this capability is missing. Infumap caches
-discovery for a minute.
+`modalities.vision` is true. For [DwarfStar4](#dwarfstar4), check the loaded
+model's input modalities in `/v1/models`. Infumap caches discovery for a minute.
 
 Update the Infumap server, gateway and PDF service together. All three
 must support prompt version 7 and job protocol 2. Restart both Infumap and
@@ -136,8 +136,8 @@ publication stays active until the replacement succeeds. See
 ## Choose the shared vision and chat model
 
 Image tagging, captions, [PDF reconstruction](pdf_extract/README.md#reconstruct-one-page)
-and Infumap's **GPU tools** chat provider share one `llama-server` managed
-by `image_extract`. Ordinary PDF text extraction uses
+and Infumap's **GPU tools** chat provider share a model server. By default
+`image_extract` manages `llama-server`. Ordinary PDF text extraction uses
 Docling independently. To change models, stop the combined launcher with
 Ctrl-C and wait for it to exit before starting it again. The launcher retries
 the selected configuration on failure. It never loads a fallback model.
@@ -236,6 +236,33 @@ IMAGE_TAGGING_MANAGE_LLAMA_SERVER=0 \
 IMAGE_TAGGING_LLAMA_SERVER_URL=http://127.0.0.1:18080 \
   ./tools/gpu/run.sh env
 ```
+
+### DwarfStar4
+
+For DeepSeek V4.1 Flash on Metal, start `ds4-server` with
+`--vision /path/to/encoder.gguf`. Choose the [encoder matching your model
+release](https://github.com/antirez/ds4/blob/main/docs/MODELS.md#deepseek-v41-flash).
+Keep your existing model, context and port arguments. For example, on port
+8081, check the running server before starting GPU tools.
+
+```bash
+curl -fsS http://127.0.0.1:8081/v1/models
+```
+
+The selected entry should report `owned_by` as `ds4.c` and include `"image"`
+in `architecture.input_modalities`. A text-only server can answer chat requests
+but cannot read images or reconstruct PDFs. If the server lists multiple IDs,
+set `IMAGE_TAGGING_LLAMA_MODEL_NAME` to the exact ID to use for extraction.
+
+```bash
+IMAGE_TAGGING_MANAGE_LLAMA_SERVER=0 \
+IMAGE_TAGGING_LLAMA_SERVER_URL=http://127.0.0.1:8081 \
+  ./tools/gpu/run.sh env
+```
+
+Check for `pdf_reconstruct_jobs` at `http://127.0.0.1:8787/gpu-tools`.
+Keep the same weights and encoder loaded throughout a job. DwarfStar4's
+model list can look identical across different quantizations.
 
 ### Context and image limits
 

@@ -1,7 +1,7 @@
 # Copyright (C) The Infumap Authors
 # SPDX-License-Identifier: AGPL-3.0-or-later
 
-"""Single-page transcription using the shared llama-server."""
+"""Single-page transcription using the shared vision server."""
 
 from __future__ import annotations
 
@@ -91,34 +91,43 @@ def server_url() -> str:
 
 
 def shared_model(client: httpx.Client, *, vision_identity: dict | None = None) -> str:
-    # External servers may implement only the OpenAI-compatible routes.
+    external = os.environ.get("IMAGE_TAGGING_MANAGE_LLAMA_SERVER") == "0"
+    configured = os.environ.get("IMAGE_TAGGING_LLAMA_MODEL_NAME", "").strip() if external else ""
     props = client.get("/props", timeout=1.5 if vision_identity is not None else 10)
+    # DwarfStar4 exposes the loaded engine's capabilities on /v1/models.
+    # Never bypass an explicit negative or a failing llama.cpp readiness check.
+    use_catalog = external and props.status_code == 404
     modalities = {}
     if props.is_success and "application/json" in props.headers.get("content-type", ""):
         modalities = props.json().get("modalities") or {}
         if isinstance(modalities, dict) and modalities.get("vision") is False:
             raise BackendUnavailableError("The shared model has no vision support. Check its projector.")
-    if vision_identity is not None:
+    if vision_identity is not None and not use_catalog:
         if not isinstance(modalities, dict) or modalities.get("vision") is not True:
             raise BackendUnavailableError("Cannot confirm vision support on the shared server.")
         client.get("/health").raise_for_status()
         # A custom alias can survive a change of GGUF. Include the backing
         # model when available, without returning local paths to callers.
         vision_identity["path"] = props.json().get("model_path")
-    configured = os.environ.get("IMAGE_TAGGING_LLAMA_MODEL_NAME", "").strip()
-    external = configured and os.environ.get("IMAGE_TAGGING_MANAGE_LLAMA_SERVER") == "0"
-    if external and vision_identity is None:
+    if configured and vision_identity is None:
         return configured
     models = client.get("/v1/models").raise_for_status().json()["data"]
-    if external:
+    if configured:
         models = [entry for entry in models if entry["id"] == configured]
     if len(models) != 1:
-        raise BackendUnavailableError("Expected one loaded vision model on the shared llama-server.")
-    model = models[0]["id"]
+        raise BackendUnavailableError("Expected one loaded vision model on the shared server.")
+    entry = models[0]
+    model = entry["id"]
     if not isinstance(model, str) or not model.strip():
-        raise BackendUnavailableError("Missing model ID from the shared llama-server.")
+        raise BackendUnavailableError("Missing model ID from the shared server.")
     if vision_identity is not None:
-        vision_identity["metadata"] = models[0].get("meta")
+        if use_catalog:
+            inputs = entry.get("architecture", {}).get("input_modalities")
+            if entry.get("owned_by") != "ds4.c" or not isinstance(inputs, list) or "image" not in inputs:
+                raise BackendUnavailableError("Cannot confirm vision support on the shared server.")
+            vision_identity["metadata"] = entry
+        else:
+            vision_identity["metadata"] = entry.get("meta")
     return model.strip()
 
 
@@ -271,6 +280,6 @@ def transcribe(
             PDF_CONVERSION_TIMEOUT_ERROR_CODE, f"Page {number} exceeded its inference timeout."
         ) from exc
     except httpx.HTTPError as exc:
-        raise BackendUnavailableError(f"Shared llama-server request failed on page {number}: {exc}") from exc
+        raise BackendUnavailableError(f"Shared vision server request failed on page {number}: {exc}") from exc
     except (ValueError, KeyError, IndexError, TypeError, AttributeError) as exc:
-        raise BackendUnavailableError("Invalid response from the shared llama-server.") from exc
+        raise BackendUnavailableError("Invalid response from the shared vision server.") from exc

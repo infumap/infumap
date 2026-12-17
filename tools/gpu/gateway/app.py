@@ -339,6 +339,7 @@ def llama_server_upstream_url() -> str:
 
 
 def service_registry() -> dict[str, ServiceProxy]:
+    external = os.environ.get("IMAGE_TAGGING_MANAGE_LLAMA_SERVER") == "0"
     services = [
         ServiceProxy(
             service_name="image_extract",
@@ -359,7 +360,7 @@ def service_registry() -> dict[str, ServiceProxy]:
             ),
             upstream_read_write_timeout_secs=PDF_EXTRACT_UPSTREAM_READ_WRITE_TIMEOUT_SECS,
         ),
-        # Infumap chat, served by the llama-server that image_extract uses.
+        # Infumap chat, served by the same model server as image_extract.
         # Chat bypasses the global lock: a PDF conversion can hold it for hours,
         # and the model is resident anyway, so chat only competes for compute.
         # llama-server queues chat behind image tagging on its single slot.
@@ -368,7 +369,7 @@ def service_registry() -> dict[str, ServiceProxy]:
             public_paths=(f"{LLM_PUBLIC_BASE_PATH}/chat/completions",),
             upstream_base_url=llama_server_upstream_url(),
             upstream_path_overrides={f"{LLM_PUBLIC_BASE_PATH}/chat/completions": "/v1/chat/completions"},
-            health_paths=("/health",),
+            health_paths=("/health", "/v1/models") if external else ("/health",),
             uses_global_gpu_lock=False,
         ),
     ]
@@ -764,6 +765,10 @@ async def health_probe(client: httpx.AsyncClient, service: ServiceProxy) -> dict
     health_url = ""
 
     for health_path in service.health_paths:
+        # DwarfStar4 has no /health. A loading or failed llama-server can
+        # still list models, so only try the catalog for a missing route.
+        if health_path == "/v1/models" and (response is None or response.status_code != 404):
+            break
         health_url = f"{service.upstream_base_url}{health_path}"
         try:
             candidate = await client.get(health_url)
@@ -796,7 +801,14 @@ async def health_probe(client: httpx.AsyncClient, service: ServiceProxy) -> dict
         detail = response.text
 
     payload_ok = True
-    if isinstance(detail, dict) and "ok" in detail:
+    if response_health_url == service.upstream_base_url + "/v1/models":
+        models = detail.get("data") if isinstance(detail, dict) else None
+        payload_ok = isinstance(models, list) and any(
+            isinstance(m, dict) and m.get("owned_by") == "ds4.c" and isinstance(m.get("id"), str) and m["id"].strip()
+            for m in models
+        )
+        detail = {"ok": response.is_success and payload_ok}
+    elif isinstance(detail, dict) and "ok" in detail:
         payload_ok = bool(detail["ok"])
 
     return {
@@ -881,7 +893,7 @@ def llm_context_tokens(props_response: httpx.Response | None) -> int | None:
 
 @app.get(f"{LLM_PUBLIC_BASE_PATH}/models")
 async def llm_models(request: Request) -> JSONResponse:
-    """llama-server's model list with the context it actually allocated.
+    """The shared server's model list with the context it actually allocated.
 
     llama-server's own /v1/models reports only the context the model was trained
     with (262k for Qwen3.5), not the -c it was started with, which Infumap uses
@@ -918,8 +930,12 @@ async def llm_models(request: Request) -> JSONResponse:
         if not isinstance(model_id, str) or not model_id.strip():
             continue
         model: dict[str, Any] = {"id": model_id, "object": "model", "owned_by": "infumap-gpu-tools"}
-        if context_tokens is not None:
-            model["context_length"] = context_tokens
+        allocated = context_tokens
+        if allocated is None and upstream_model.get("owned_by") == "ds4.c":
+            # DwarfStar4 reports the running engine's context directly.
+            allocated = upstream_model.get("context_length")
+        if type(allocated) is int and allocated > 0:
+            model["context_length"] = allocated
         models.append(model)
     return JSONResponse(content={"object": "list", "data": models})
 

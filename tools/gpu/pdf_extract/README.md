@@ -224,7 +224,8 @@ the transcribed text intact, so a printed URL can also appear in this list.
 The worker examines up to 1,024 annotations and keeps up to 64 destinations
 per page. It never visits those addresses.
 
-The worker uses the same `llama-server` as chat. If you run the PDF service
+The worker uses the same vision server as chat, including an externally
+managed [DwarfStar4](../README.md#dwarfstar4). If you run the PDF service
 by itself, `IMAGE_TAGGING_LLAMA_SERVER_URL` selects that server (default
 `http://127.0.0.1:18080`). With an external server, page images and text hints
 leave the PDF host. Hints may include text hidden from view in the PDF.

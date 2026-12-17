@@ -80,6 +80,8 @@ When the GPU gateway reports a `chat` endpoint, the **GPU tools** chat provider 
 model used for image extraction and high-quality PDFs. The [GPU launcher](../tools/gpu/README.md#choose-the-shared-vision-and-chat-model)
 requires a model argument. Run `./tools/gpu/run.sh qwen9b` for Qwen3.5-9B or
 `./tools/gpu/run.sh qwen35b` for Unsloth Qwen4-35B-A3B Q6.
+For [DwarfStar4](../tools/gpu/README.md#dwarfstar4), start GPU tools in external
+mode and load the matching vision encoder on the model server.
 After restarting GPU tools, click the chip icon beside the model name below the chat input to refresh
 the model list and context size. [Check the active model](../tools/gpu/README.md#check-the-active-model)
 against a newly completed PDF. Changing models leaves existing extractions unchanged.
