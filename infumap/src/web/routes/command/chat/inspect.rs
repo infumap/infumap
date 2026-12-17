@@ -149,6 +149,7 @@ fn work_info(db: &Db, access: &Access, item: &Item) -> Value {
   let mut definition = json!({
     "type": if template { "recipe" } else { "work" },
     "inputs": specs,
+    "tools": recipe.tools,
     "answer": answer.answer_type,
     "allowNotRelevant": answer.allow_irrelevant,
   });

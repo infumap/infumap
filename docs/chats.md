@@ -197,11 +197,25 @@ that has never run, including those from other recipes. It skips linked rows and
 
 You can ask the chat which fields appear on the companies and how many rows use each one, even
 when a field has no visible column. The counts include readable linked rows. You can also ask
-which recipe, model and inputs a summary uses. Inspecting the settings leaves the answer unchanged.
+which recipe, model, tools and inputs a summary uses. Inspecting the settings leaves the answer unchanged.
 
-A recipe defines the instruction, input references, answer format and model. Each work item using
-it shares all four settings. Relative inputs resolve where the work item sits, so Toyota and Ford
+A recipe defines the instruction, input references, tools, answer format and model. Each work item using
+it shares these settings. Relative inputs resolve where the work item sits, so Toyota and Ford
 can read different reports. Each has its own answer and run status. Recipes cannot use other recipes.
+
+Open **Read-only tools** in the work item or recipe editor to let the model look up evidence
+before it answers. Leave every source unchecked to use just the instruction and inputs.
+**Infumap** allows workspace search and reading. A run started in chat keeps that chat’s scope
+and access to items you gave it. Running the same work directly uses your workspace access.
+
+For example, enable **Infumap**, add the row as an input and set the instruction to “Search my
+notes for the company’s latest earnings call. Read the two most recent matches. Give the revenue
+figure and link to its source. Say if the figure is missing.” Try one row before running a column.
+
+**Work tools run without approval prompts.** A tool server can receive private information from
+the instruction, inputs or other tools. Enable external sources only when you want that access.
+Each run allows up to 8 tool rounds and 24 calls. Changes to the recipe or items read by the
+tools can mark the answer out of date. Rerun to pick up new search matches or changes on the web.
 
 To limit a batch, ask for “retry failed Summary work in Companies” or “check this recipe’s
 progress in Companies”. Chat can narrow a selection by both field and recipe. A batch on a page
@@ -234,6 +248,9 @@ become hidden. To rename the field itself, send a separate call.
 ```
 
 In `infumap_add`, use `"type":"recipe"` for a reusable definition and `"type":"work"` for a single task.
+Include `"tools":["infumap_data"]` to allow workspace reads, or list configured MCP server ids
+such as `"tools":["web_search","web_fetch"]`. The `edit` action of `infumap_work` replaces
+the whole list on a recipe. Use `"tools":[]` to clear it.
 To apply the recipe to one company, call `infumap_apply` with the following arguments, replacing
 the example links with actual item links.
 

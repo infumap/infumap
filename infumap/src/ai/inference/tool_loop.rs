@@ -31,21 +31,44 @@ pub(crate) trait RunLog {
   async fn message(&mut self, message: &OpenAiChatMessage) -> InfuResult<()>;
 }
 
-/// Stop at the first reply without tool calls. The caller interprets the final message.
+/// A structured run has one terminal tool. Its arguments go to the caller for
+/// validation, never to the executor. On the last round only this tool is offered.
+pub(crate) enum ToolLoop<'a> {
+  Chat { max_rounds: usize },
+  Structured { answer: &'a OpenAiToolSpec, max_rounds: usize, max_calls: usize },
+}
+
+/// Stop on a terminal call or a reply without tool calls. The caller interprets the final message.
 pub(crate) async fn run_with_tools(
   endpoint: &ChatEndpoint,
   messages: &mut Vec<OpenAiChatMessage>,
   specs: &[OpenAiToolSpec],
   mut tools: Tools<'_, impl ToolHost>,
-  max_tool_rounds: usize,
+  mode: ToolLoop<'_>,
   progress: &impl ModelProgress,
   mut log: Option<impl RunLog>,
 ) -> InfuResult<()> {
   let counts = CallCounts::default();
   let mut tool_rounds = 0;
+  let mut calls = 0;
+  let (answer, max_rounds, max_calls) = match mode {
+    ToolLoop::Chat { max_rounds } => (None, max_rounds, usize::MAX),
+    ToolLoop::Structured { answer, max_rounds, max_calls } => (Some(answer), max_rounds, max_calls),
+  };
+  let structured = answer.map(|tool| {
+    let mut offered = specs.to_vec();
+    offered.push(tool.clone());
+    offered
+  });
   loop {
     let round = tool_rounds + 1;
-    let payload = chat_completion_payload(endpoint, messages, specs, None);
+    let final_only = tool_rounds >= max_rounds || calls >= max_calls || specs.is_empty();
+    let available = match answer {
+      Some(tool) if final_only => std::slice::from_ref(tool),
+      _ => structured.as_deref().unwrap_or(specs),
+    };
+    let payload = chat_completion_payload(endpoint, messages, available, answer.map(|_| "required"));
+    tools.host.before_request().await?;
     let recording = match &mut log {
       Some(log) => {
         let number = log.request(endpoint, &payload).await?;
@@ -58,13 +81,25 @@ pub(crate) async fn run_with_tools(
     if let Some((log, number)) = recording {
       log.response(number, &reply).await?;
     }
-    let completed = completed_model_round(endpoint, reply?, round, tool_rounds)?;
-    if completed.tool_calls.is_empty() {
+    let mut completed = completed_model_round(endpoint, reply?, round, tool_rounds)?;
+    // Keep provider-omitted ids consistent between calls and results on the next request.
+    if !completed.tool_calls.is_empty() {
+      completed.assistant_message.tool_calls = Some(completed.tool_calls.clone());
+    }
+    if completed.tool_calls.is_empty()
+      || answer.is_some_and(|tool| {
+        final_only || completed.tool_calls.iter().any(|call| call.function.name == tool.function.name)
+      })
+    {
       messages.push(completed.assistant_message);
       return Ok(());
     }
-    if tool_rounds >= max_tool_rounds {
-      return Err(format!("Chat tool loop exceeded maximum tool rounds ({max_tool_rounds}).").into());
+    calls += completed.tool_calls.len();
+    if calls > max_calls {
+      return Err(format!("Exceeded the limit of {max_calls} tool calls.").into());
+    }
+    if tool_rounds >= max_rounds {
+      return Err(format!("Chat tool loop exceeded maximum tool rounds ({max_rounds}).").into());
     }
 
     tool_rounds += 1;

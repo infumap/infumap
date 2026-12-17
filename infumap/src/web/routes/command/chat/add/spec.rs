@@ -245,6 +245,7 @@ pub struct WorkSpec {
   pub is_recipe: bool,
   /// Never in a call: the chat's own model, given by `AddCall::give_work_model`.
   pub model: Option<WorkModel>,
+  pub tools: Vec<String>,
 }
 
 /// A text item's content is an object in the object store, written before the item is, so its id is chosen here,
@@ -940,7 +941,7 @@ impl Reader {
       if is_recipe {
         self.problem(&fields.path("recipe"), "A recipe cannot use another recipe.");
       }
-      for key in ["instruction", "inputs", "answer", "columns", "allowNotRelevant"] {
+      for key in ["instruction", "inputs", "tools", "answer", "columns", "allowNotRelevant"] {
         if fields.has(key) {
           self.problem(
             &fields.path(key),
@@ -1002,7 +1003,17 @@ impl Reader {
         inputs.into_iter().collect::<Option<Vec<_>>>()
       }
     };
+    let tools = fields
+      .array("tools", false, self)
+      .map(|values| {
+        infusdk::item::work::parse_work_tools(&Value::Array(values.clone())).unwrap_or_else(|message| {
+          self.problem(&fields.path("tools"), message);
+          Vec::new()
+        })
+      })
+      .unwrap_or_default();
     Some(SpecKind::Work(WorkSpec {
+      tools,
       title,
       recipe_id,
       instruction: instruction.map(|text| text.trim().to_owned()),

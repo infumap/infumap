@@ -54,6 +54,14 @@ const MAX_STATUS_LINES: usize = 50;
 /// The most work items a run's approval names.
 const MAX_PREVIEW_LABELS: usize = 10;
 
+pub(super) fn tools_label(tools: &[String]) -> String {
+  if tools.is_empty() {
+    "Tools: none".to_owned()
+  } else {
+    format!("Read-only tools (no approval prompts): {}", tools.join(", "))
+  }
+}
+
 pub(super) fn apply_tool_spec() -> OpenAiToolSpec {
   OpenAiToolSpec {
     tool_type: "function".to_owned(),
@@ -97,6 +105,8 @@ pub(super) fn tool_spec() -> OpenAiToolSpec {
           "version": { "type": "integer", "enum": [crate::ai::write_contract::VERSION] },
           "action": { "type": "string", "enum": ["run", "status", "edit", "detach", "remove", "fill"] },
           "recipe": { "type": "string", "description": "For edit: the recipe's infumap:// link." },
+          "tools": { "type": "array", "items": { "type": "string" },
+            "description": "For edit, replace the recipe's read-only sources. Use infumap_data or MCP server ids. Empty disables tools. Calls run without approval." },
           "instruction": { "type": "string", "description": "For edit: the new instruction." },
           "inputs": { "type": "array", "items": { "type": "object" },
             "description": "Edit replaces the entire input list. Inspect first. Never replace inputs containing unavailable (null) entries. See recipes help for syntax." },
@@ -152,7 +162,7 @@ enum Target {
 enum Call {
   Apply { recipe: Uid, place: ApplyTo, run: bool },
   Fill { item: Uid, field: Option<String>, run: bool },
-  Edit { recipe: Uid, instruction: Option<String>, inputs: Option<Vec<InputSpec>> },
+  Edit { recipe: Uid, instruction: Option<String>, inputs: Option<Vec<InputSpec>>, tools: Option<Vec<String>> },
   Remove { items: Vec<Uid> },
   Run { target: Target, which: Option<Which> },
   Detach { target: Target },
@@ -190,7 +200,7 @@ fn parse(tool: &str, arguments: &Value) -> Result<Call, String> {
   let allowed: &[&str] = match action {
     "apply" if tool == APPLY_TOOL_NAME => &["recipe", "items", "children", "field", "run"],
     "fill" => &["items", "field", "run"],
-    "edit" => &["recipe", "instruction", "inputs"],
+    "edit" => &["recipe", "instruction", "inputs", "tools"],
     "remove" => &["items"],
     "run" => &["items", "children", "field", "instancesOf", "which"],
     "detach" | "status" => &["items", "children", "field", "instancesOf"],
@@ -253,10 +263,11 @@ fn parse(tool: &str, arguments: &Value) -> Result<Call, String> {
         })
         .transpose()?;
       let inputs = fields.get("inputs").map(super::add::parse_work_inputs).transpose()?;
-      if instruction.is_none() && inputs.is_none() {
-        return Err("Give a new \"instruction\", \"inputs\", or both.".to_owned());
+      let tools = fields.get("tools").map(infusdk::item::work::parse_work_tools).transpose()?;
+      if instruction.is_none() && inputs.is_none() && tools.is_none() {
+        return Err("Give a new instruction, inputs or tools.".to_owned());
       }
-      Ok(Call::Edit { recipe, instruction, inputs })
+      Ok(Call::Edit { recipe, instruction, inputs, tools })
     }
     "remove" => Ok(Call::Remove { items: items()?.ok_or("Give the work or recipe links to remove in \"items\".")? }),
     "apply" => {
@@ -648,6 +659,7 @@ fn run_preview(
     let instruction = recipe.instruction.as_ref().map_or("", |instruction| instruction.trim());
     let mut lines = vec![
       format!("Instruction: {instruction}"),
+      tools_label(&recipe.tools),
       format!("Inputs: {}", if inputs.is_empty() { "none".to_owned() } else { inputs.join(", ") }),
       format!("Model: {model}{}", if recipe.model.is_none() { " (account default at run time)" } else { "" }),
     ];
@@ -708,10 +720,12 @@ pub(super) fn preview<'a>(
   let refused = |message: String| json!({ "problems": [labels(&message)] });
   match parse(tool, arguments) {
     Err(message) => refused(message),
-    Ok(Call::Edit { recipe, instruction, inputs }) => match repair::edit(db, &grant, &recipe, instruction, inputs) {
-      Ok(edit) => edit.preview(db, &grant),
-      Err(message) => refused(message),
-    },
+    Ok(Call::Edit { recipe, instruction, inputs, tools }) => {
+      match repair::edit(db, &grant, &recipe, instruction, inputs, tools) {
+        Ok(edit) => edit.preview(db, &grant),
+        Err(message) => refused(message),
+      }
+    }
     Ok(Call::Remove { items }) => match repair::remove(db, &grant, &context.created_work(), &items) {
       Ok(plan) => repair::remove_preview(db, &grant, &plan),
       Err(message) => refused(message),
@@ -943,9 +957,9 @@ pub(super) async fn run<'a>(
   let context = context.into();
   let grant = Grant { user_id, scope, granted: context.granted };
   match call {
-    Call::Edit { recipe, instruction, inputs } => {
+    Call::Edit { recipe, instruction, inputs, tools } => {
       let mut db = db.lock().await;
-      let edit = match repair::edit(&db, &grant, &recipe, instruction, inputs) {
+      let edit = match repair::edit(&db, &grant, &recipe, instruction, inputs, tools) {
         Ok(edit) => edit,
         Err(message) => return error(message),
       };

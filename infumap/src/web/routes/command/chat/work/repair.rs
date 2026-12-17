@@ -60,6 +60,9 @@ impl Edit {
     if old.instruction != new.instruction {
       lines.push(format!("Instruction: {}", new.instruction.as_deref().unwrap_or_default()));
     }
+    if old.tools != new.tools {
+      lines.push(super::tools_label(&new.tools));
+    }
     if old.inputs != new.inputs {
       let inputs =
         new.inputs.iter().flatten().map(|input| super::input_label(db, &grant.access(), input)).collect::<Vec<_>>();
@@ -85,6 +88,7 @@ pub(super) fn edit(
   id: &Uid,
   instruction: Option<String>,
   inputs: Option<Vec<InputSpec>>,
+  tools: Option<Vec<String>>,
 ) -> Result<Edit, String> {
   let old = find_work_item(db, grant, id)?;
   if !is_recipe(old) {
@@ -99,6 +103,9 @@ pub(super) fn edit(
   }
   let mut new = old.clone();
   let work = new.work.as_mut().unwrap();
+  if let Some(tools) = tools {
+    work.tools = tools;
+  }
   if let Some(instruction) = instruction {
     work.instruction = Some(instruction);
   }
@@ -115,7 +122,7 @@ pub(super) fn edit(
   let previous = old.work.as_ref().unwrap();
   let changes_instruction = previous.instruction != work.instruction;
   let changes_inputs = previous.inputs != work.inputs;
-  if !changes_instruction && !changes_inputs {
+  if !changes_instruction && !changes_inputs && previous.tools == work.tools {
     return Err("This recipe already has those settings.".to_owned());
   }
   let mut affected = 0;

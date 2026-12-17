@@ -267,6 +267,7 @@ struct RecipeJson {
   answer: Option<WorkAnswer>,
   inputs: Option<Vec<Value>>,
   model: Option<WorkModel>,
+  tools: Vec<String>,
 }
 
 #[derive(Serialize)]
@@ -345,6 +346,7 @@ pub(super) async fn handle_work_item_info(
         answer: work.answer.clone(),
         inputs: work.inputs.as_ref().map(|inputs| inputs.iter().map(WorkInput::to_json).collect()),
         model: work.model.clone(),
+        tools: work.tools.clone(),
       }
     });
     (recipe, source.err(), recipe_counts, resolved, work_item.work.as_ref().is_some_and(|work| work.sources_changed))

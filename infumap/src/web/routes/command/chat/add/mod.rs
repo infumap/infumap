@@ -205,6 +205,11 @@ pub(super) fn preview(
       for (index, _) in item.table_columns.iter().flatten().enumerate().skip(1) {
         lines.push(column::label(item, index));
       }
+      if let Some(work) = &item.work
+        && !work.tools.is_empty()
+      {
+        lines.push(super::work::tools_label(&work.tools));
+      }
       for input in item.work.iter().flat_map(|work| work.inputs.iter().flatten()) {
         lines.push(format!("Reads {}", super::work::input_label(db, &grant.access(), input)));
       }

@@ -992,6 +992,7 @@ impl<'a> Planner<'a, '_> {
       answer: work.answer.clone(),
       inputs: work.inputs.as_ref().map(|_| inputs),
       model: work.model.clone(),
+      tools: work.tools.clone(),
       run: None,
       recipe: work.is_recipe,
       sources_changed: false,

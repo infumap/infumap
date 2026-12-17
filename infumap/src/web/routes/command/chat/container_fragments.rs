@@ -942,6 +942,11 @@ pub(super) fn work_fragments_with_access(db: &Db, access: &Access, item: &Item) 
         text.push_str(&format!("\nInputs: {}", labels.join(", ")));
       }
     }
+    if let Some(recipe) = recipe
+      && !recipe.tools.is_empty()
+    {
+      text.push_str(&format!("\n{}", super::work::tools_label(&recipe.tools)));
+    }
     text.push_str(&format!("\n\nA shared recipe never runs. It is {counts}."));
     return split_text(&text, FRAGMENT_MAX_CHARS);
   }

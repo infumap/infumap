@@ -274,6 +274,7 @@ pub(in crate::web::routes::command) async fn handle_detach_recipe(
       work.answer = given.answer.clone();
       work.inputs = given.inputs.clone();
       work.model = given.model.clone();
+      work.tools = given.tools.clone();
       work.archetype_id = None;
       new
     })

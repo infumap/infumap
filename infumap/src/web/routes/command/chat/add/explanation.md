@@ -19,7 +19,7 @@ Create a document page with editable blocks.
 - A "divider" draws a horizontal line by default.
 - A "link" needs "target", the existing item's infumap:// link.
 - A "text" item is a file. Give "title" ending in .md or .txt and "text" containing the full Markdown or plain text. Limits are 256 KiB per file and 2 MiB per call. Contents are fixed once created. Choose notes for later editing.
-- A "work" item or "recipe" takes an "instruction" and optional "inputs", "answer" and "title". See topic "recipes".
+- A "work" item or "recipe" takes an "instruction" and optional "inputs", "tools", "answer" and "title". See topic "recipes".
 
 ### Attachments
 

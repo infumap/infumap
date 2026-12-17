@@ -87,6 +87,7 @@ export interface WorkItem extends WorkMeasurable, XSizableItem, TitledItem {
   /** Input references, edited in the work item dialog; kept as the server sends them. */
   workInputs: Array<object> | null,
   workModel: WorkModel | null,
+  workTools: string[],
 }
 
 /** What its size depends on: the width, the text shown, and once it has one, its answer at its height. */
@@ -296,6 +297,7 @@ export const WorkFns = {
       workAnswer: null,
       workInputs: null,
       workModel: null,
+      workTools: [],
       workRun: null,
       workStale: false,
       workRecipe: false,
@@ -332,6 +334,7 @@ export const WorkFns = {
       workAnswer: o.workAnswer ?? null,
       workInputs: o.workInputs ?? null,
       workModel: o.workModel ?? null,
+      workTools: o.workTools ?? [],
       workRun: o.workRun ?? null,
       workStale: o.workStale === true,
       workRecipe: o.workRecipe === true,
@@ -365,6 +368,7 @@ export const WorkFns = {
     if (w.instruction != null) { result.instruction = w.instruction; }
     if (w.workAnswer != null) { result.workAnswer = w.workAnswer; }
     if (w.workInputs != null) { result.workInputs = w.workInputs; }
+    if (w.workTools.length) { result.workTools = w.workTools; }
     if (w.workModel != null) { result.workModel = w.workModel; }
     if (w.workRecipe) { result.workRecipe = true; }
     return result;
@@ -549,6 +553,7 @@ export function makeWorkItemCopy(copy: WorkItem, draggedSourceId?: Uid): void {
     copy.workInputs = null;
     copy.workAnswer = null;
     copy.workModel = null;
+    copy.workTools = [];
   }
 }
 

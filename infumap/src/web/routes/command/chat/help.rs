@@ -1,6 +1,6 @@
 // Copyright (C) The Infumap Authors. SPDX-License-Identifier: AGPL-3.0-or-later
 
-//! Static references for writing chats. A topic enters the conversation only when the model asks for it.
+//! References for writing chats. A topic enters the conversation only when the model asks for it.
 
 use serde_json::{Value, json};
 
@@ -61,7 +61,7 @@ pub(super) fn tool_spec(downloads: bool) -> OpenAiToolSpec {
     tool_type: "function".to_owned(),
     function: OpenAiToolFunctionSpec {
       name: TOOL_NAME.to_owned(),
-      description: "Look up Infumap write syntax and examples for one topic. Reads only built-in documentation."
+      description: "Look up Infumap write syntax and examples for one topic. Includes configured source ids for work."
         .to_owned(),
       parameters: json!({
         "type": "object",
@@ -73,13 +73,23 @@ pub(super) fn tool_spec(downloads: bool) -> OpenAiToolSpec {
   }
 }
 
-pub(super) fn run(arguments: &Value, downloads: bool) -> String {
+pub(super) fn run(arguments: &Value, downloads: bool, config: &config::Config) -> String {
   if let Some(args) = arguments.as_object()
     && args.len() == 1
     && let Some(name) = arguments["topic"].as_str()
     && let Some(topic) = topics(downloads).find(|topic| topic.name == name)
   {
-    return topic.text.trim().to_owned();
+    let mut text = topic.text.trim().to_owned();
+    if matches!(name, "recipes" | "work") {
+      let mut sources = vec![crate::query_configuration::CAPABILITY_INFUMAP_DATA.to_owned()];
+      let servers = crate::ai::inference::mcp::chat_tool_servers_from_config(config).unwrap_or_default();
+      sources.extend(servers.into_iter().map(|server| server.id));
+      text.push_str(&format!(
+        "\n\nConfigured source ids for work are {}. MCP sources must advertise read-only tools at run time.",
+        sources.join(", ")
+      ));
+    }
+    return text;
   }
   let names = topics(downloads).map(|topic| topic.name).collect::<Vec<_>>().join(", ");
   tool_error_json(&format!(r#"Give one topic, e.g. {{"topic":"tables"}}. Available topics are {names}."#))

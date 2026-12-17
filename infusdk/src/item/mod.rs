@@ -648,7 +648,7 @@ pub fn is_popup_positionable_item_type(item_type: ItemType) -> bool {
   item_type == ItemType::Page || item_type == ItemType::Image
 }
 
-const ALL_JSON_FIELDS: [&'static str; 69] = [
+const ALL_JSON_FIELDS: [&'static str; 70] = [
   "__recordType",
   "itemType",
   "ownerId",
@@ -714,6 +714,7 @@ const ALL_JSON_FIELDS: [&'static str; 69] = [
   work::WORK_ANSWER_FIELD,
   work::WORK_INPUTS_FIELD,
   work::WORK_MODEL_FIELD,
+  work::WORK_TOOLS_FIELD,
   work::WORK_RUN_FIELD,
   work::WORK_SOURCES_CHANGED_FIELD,
   work::WORK_EXECUTION_FIELD,

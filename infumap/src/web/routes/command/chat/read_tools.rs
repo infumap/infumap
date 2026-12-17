@@ -161,11 +161,30 @@ pub(in crate::web::routes::command) fn specs() -> Vec<OpenAiToolSpec> {
   vec![search_tool_spec(), get_fragment_tool_spec()]
 }
 
-pub(in crate::web::routes::command) async fn search(
+/// The read ids let work items track sources discovered during a run.
+/// Search stays inside the scope. A direct read can also use an explicit grant.
+pub(in crate::web::routes::command) async fn execute(
+  db: &Arc<tokio::sync::Mutex<Db>>,
+  user_id: &Uid,
+  scope: Option<&ResolvedScope>,
+  granted: Option<&HashSet<Uid>>,
+  call: &OpenAiToolCall,
+) -> InfuResult<(String, Vec<Uid>)> {
+  let mut reads = Vec::new();
+  let text = match call.function.name.as_str() {
+    "infumap_search" => search(db, user_id, scope, call, &mut reads).await?,
+    "infumap_get_fragment" => get_fragment(db, user_id, scope, granted, call, &mut reads).await?,
+    _ => return Err("Unknown Infumap read tool.".into()),
+  };
+  Ok((text, reads))
+}
+
+async fn search(
   db: &Arc<tokio::sync::Mutex<Db>>,
   user_id: &Uid,
   scope: Option<&ResolvedScope>,
   tool_call: &OpenAiToolCall,
+  reads: &mut Vec<Uid>,
 ) -> InfuResult<String> {
   let arguments = match tool_call_arguments_value(tool_call) {
     Ok(arguments) => arguments,
@@ -216,18 +235,20 @@ pub(in crate::web::routes::command) async fn search(
       let item_ids = item_ids.collect::<Vec<_>>();
       let access = container_fragments::Access { user_id, scope, granted: None };
       let listings = container_fragments::hit_listings(db, &access, &item_ids, &search_text).await;
+      *reads = item_ids;
       Ok(search_results::search_results_text(&response, &listings, page_num.unwrap_or(1) as usize))
     }
     Err(e) => Ok(tool_error_json(&format!("infumap_search failed: {}", e))),
   }
 }
 
-pub(in crate::web::routes::command) async fn get_fragment(
+async fn get_fragment(
   db: &Arc<tokio::sync::Mutex<Db>>,
   user_id: &Uid,
   scope: Option<&ResolvedScope>,
-  granted: &HashSet<Uid>,
+  granted: Option<&HashSet<Uid>>,
   tool_call: &OpenAiToolCall,
+  reads: &mut Vec<Uid>,
 ) -> InfuResult<String> {
   let arguments = match tool_call_arguments_value(tool_call) {
     Ok(arguments) => arguments,
@@ -262,13 +283,14 @@ pub(in crate::web::routes::command) async fn get_fragment(
     Text(Vec<String>),
     Stored,
   }
-  let access = container_fragments::Access { user_id, scope, granted: Some(granted) };
+  let access = container_fragments::Access { user_id, scope, granted };
   // The item with this id, not a link's target: a link item's fields are its own.
   if arguments.fields.unwrap_or(false) {
     let db = db.lock().await;
     let Some(item) = db.item.get(&item_id).ok().filter(|item| access.can_read(&db, item)) else {
       return Ok(unreadable_item_error(&db, user_id, scope, &item_id));
     };
+    reads.push(item.id.clone());
     return Ok(match update::item_fields(&db, item) {
       Some(fields) => format!("<fields>\n{fields}\n</fields>"),
       None => tool_error_json("This item has no properties that infumap_update can set."),
@@ -277,10 +299,13 @@ pub(in crate::web::routes::command) async fn get_fragment(
   let (content_id, item_heading, data_dir, source, field, work_heading) = {
     let db = db.lock().await;
     // A group is not an item; its id reads as its members.
-    if db.item.get(&item_id).is_err() && container_fragments::group_members(&db, &access, &item_id).is_some() {
+    if db.item.get(&item_id).is_err()
+      && let Some((_, members)) = container_fragments::group_members(&db, &access, &item_id)
+    {
       if inspect {
         return Ok(tool_error_json("A group has no fields of its own. Inspect its page or table instead."));
       }
+      reads.extend(members.iter().map(|item| item.id.clone()));
       (item_id.clone(), None, db.item.data_dir().to_owned(), Source::Group, None, None)
     } else {
       // A link reads as its target.
@@ -325,6 +350,7 @@ pub(in crate::web::routes::command) async fn get_fragment(
       } else {
         return Ok(tool_error_json("This item has no readable text."));
       };
+      reads.push(item_id.clone());
       let item_heading = if inspect {
         let label = if container { "field inventory" } else { "work settings" };
         Some((format!("{} ({label})", item_link(content)), String::new()))

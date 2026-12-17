@@ -335,6 +335,7 @@ export interface WorkItemInfo {
     answer: WorkAnswer | null,
     inputs: Array<object> | null,
     model: WorkModel | null,
+    tools: string[],
   } | null,
   broken: string | null,
   /** One for each input reference, in order. */

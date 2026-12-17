@@ -50,6 +50,9 @@ pub(crate) fn tool_call_arguments_value(tool_call: &OpenAiToolCall) -> InfuResul
 /// An approval may carry private host state bound to this particular call.
 pub(crate) trait ToolHost {
   type Approval;
+  async fn before_request(&self) -> InfuResult<()> {
+    Ok(())
+  }
   fn local_read_only(&self, name: &str) -> bool;
   async fn authorize(&self, round: usize, call: &OpenAiToolCall, arguments: &Value) -> Result<Self::Approval, String>;
   async fn local(&self, call: &OpenAiToolCall, arguments: &Value, approval: Self::Approval) -> InfuResult<String>;

@@ -38,19 +38,21 @@ pub const ARCHETYPE_ID_FIELD: &str = "archetypeId";
 pub const INSTRUCTION_FIELD: &str = "instruction";
 pub const WORK_ANSWER_FIELD: &str = "workAnswer";
 pub const WORK_INPUTS_FIELD: &str = "workInputs";
+pub const WORK_TOOLS_FIELD: &str = "workTools";
 pub const WORK_MODEL_FIELD: &str = "workModel";
 pub const WORK_SOURCES_CHANGED_FIELD: &str = "workSourcesChanged";
 pub const WORK_RUN_FIELD: &str = "workRun";
 pub const WORK_EXECUTION_FIELD: &str = "workExecution";
 pub const WORK_RECIPE_FIELD: &str = "workRecipe";
 
-pub const WORK_JSON_FIELDS: [&str; 8] = [
+pub const WORK_JSON_FIELDS: [&str; 9] = [
   WORK_SOURCES_CHANGED_FIELD,
   ARCHETYPE_ID_FIELD,
   INSTRUCTION_FIELD,
   WORK_ANSWER_FIELD,
   WORK_INPUTS_FIELD,
   WORK_MODEL_FIELD,
+  WORK_TOOLS_FIELD,
   WORK_RUN_FIELD,
   WORK_RECIPE_FIELD,
 ];
@@ -80,6 +82,8 @@ pub struct WorkFields {
   pub answer: Option<WorkAnswer>,
   pub inputs: Option<Vec<WorkInput>>,
   pub model: Option<WorkModel>,
+  /// Read-only sources available to the model, by capability id.
+  pub tools: Vec<String>,
   pub run: Option<WorkRun>,
   /// Migration can change a source even for runs predating input stamps.
   /// Preserve the original run and clear this only on a successful rerun.
@@ -88,9 +92,29 @@ pub struct WorkFields {
   pub recipe: bool,
 }
 
+/// Use a canonical order so selecting the same sources in another order leaves the recipe stamp unchanged.
+pub fn parse_work_tools(value: &Value) -> Result<Vec<String>, String> {
+  let mut tools: Vec<String> =
+    serde_json::from_value(value.clone()).map_err(|_| "Tools must be an array of source ids.".to_owned())?;
+  if tools.iter().any(|id| {
+    !(1..=32).contains(&id.len())
+      || !id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
+      || id == "infumap_write"
+  }) {
+    return Err("Use infumap_data or the id of a read-only tool source.".to_owned());
+  }
+  tools.sort();
+  tools.dedup();
+  Ok(tools)
+}
+
 impl WorkFields {
   pub fn has_definition(&self) -> bool {
-    self.instruction.is_some() || self.answer.is_some() || self.inputs.is_some() || self.model.is_some()
+    self.instruction.is_some()
+      || self.answer.is_some()
+      || self.inputs.is_some()
+      || self.model.is_some()
+      || !self.tools.is_empty()
   }
 
   // Validate final states only. Historical log entries may still contain overrides.
@@ -521,6 +545,9 @@ fn set_field(fields: &mut WorkFields, field: &str, value: &Value, item_id: &str)
     WORK_INPUTS_FIELD => {
       fields.inputs = if null { None } else { Some(inputs_from_value(value, item_id)?) };
     }
+    WORK_TOOLS_FIELD => {
+      fields.tools = if null { Vec::new() } else { parse_work_tools(value)? };
+    }
     WORK_MODEL_FIELD => {
       fields.model = if null { None } else { Some(model_from_value(value, item_id)?) };
     }
@@ -582,7 +609,7 @@ pub fn work_fields_to_json(fields: &WorkFields, result: &mut Map<String, Value>)
 }
 
 /// Each field's JSON value, null when unset.
-fn work_field_values(fields: &WorkFields) -> InfuResult<[(&'static str, Value); 8]> {
+fn work_field_values(fields: &WorkFields) -> InfuResult<[(&'static str, Value); 9]> {
   Ok([
     (WORK_SOURCES_CHANGED_FIELD, if fields.sources_changed { Value::Bool(true) } else { Value::Null }),
     (ARCHETYPE_ID_FIELD, fields.archetype_id.clone().map(Value::String).unwrap_or(Value::Null)),
@@ -596,6 +623,7 @@ fn work_field_values(fields: &WorkFields) -> InfuResult<[(&'static str, Value); 
         .map(|inputs| Value::Array(inputs.iter().map(WorkInput::to_json).collect()))
         .unwrap_or(Value::Null),
     ),
+    (WORK_TOOLS_FIELD, if fields.tools.is_empty() { Value::Null } else { serde_json::to_value(&fields.tools)? }),
     (WORK_MODEL_FIELD, fields.model.as_ref().map(serde_json::to_value).transpose()?.unwrap_or(Value::Null)),
     (WORK_RUN_FIELD, fields.run.as_ref().map(serde_json::to_value).transpose()?.unwrap_or(Value::Null)),
     (WORK_RECIPE_FIELD, if fields.recipe { Value::Bool(true) } else { Value::Null }),

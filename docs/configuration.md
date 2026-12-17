@@ -165,7 +165,7 @@ and native PDF extraction are configured in `~/.imwebsearch/config.toml`. Set In
 `timeout_secs` above the whole IMWebSearch fetch budget, for example 330 seconds for a
 300-second sidecar budget.
 
-Tool execution follows the query profile's **Tool approvals** policy. `automatic` asks before
+In chat, tool execution follows the query profile's **Tool approvals** policy. `automatic` asks before
 external requests when Infumap tools are enabled or the chat contains attachments;
 `always_ask` asks before every tool call. This uses the current Infumap setting, without tracking
 earlier Infumap retrieval after tools are disabled. Retained chat attachments still require approval.
@@ -205,6 +205,17 @@ in the background, `work_item_concurrency` at a time (default `1`, at most `64`)
 model server answers several requests at once, for example a llama-server with more than one slot.
 The work-item editor estimates input size at four characters per token. If the model server rejects a
 request, the failed run shows its error.
+
+Work items and recipes can enable Infumap reads and individual `chat_tool_servers` sources.
+The runner offers only MCP tools with `annotations.readOnlyHint` set to `true`. That hint is
+a declaration by the server. Configure only servers you trust. An unavailable selected source or a
+server with no read-only tools fails the run.
+
+**Background work skips approval prompts**, including `require_approval` and the chat profile’s
+approval settings. Tool arguments may include private data. Tool-enabled work allows up to
+8 rounds and 24 calls per item, with a 10-minute timeout for tool discovery and inference.
+The last-run log in `user_<user-id>/work/<work-item-id>.json` contains model requests, replies and tool
+results. Protect it like the inputs.
 
 ```toml
 work_item_concurrency = 1

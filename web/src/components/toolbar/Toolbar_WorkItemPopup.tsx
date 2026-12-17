@@ -7,6 +7,7 @@ import {
   detachAllOfRecipe, detachWorkItemResult, isTabularContainer, runRecipeInstances, runStaleWorkItems,
   runWorkItem, stopWorkItem, workItemCanDetachResult, workItemRunStaleLabel,
 } from "../../items/work-actions";
+import { queryToolsLabel } from "../../items/query-configuration-labels";
 import { RelationshipToParent } from "../../layout/relationship-to-parent";
 import { asContainerItem, isContainer } from "../../items/base/container-item";
 import { asTabularItem } from "../../items/base/tabular-item";
@@ -609,6 +610,55 @@ export const Toolbar_WorkItemPopup: Component = () => {
       </div>
     </div>;
 
+  // Read-only tools
+
+  const selectedTools = () => isInstance() ? current()?.recipe?.tools ?? [] : workItem().workTools;
+  const sources = createMemo(() => {
+    const catalog = store.general.chatBackends();
+    const options = [{ id: "infumap_data", label: "Infumap", available: true, detail: "Search and read your workspace" }];
+    for (const server of catalog?.toolServers ?? []) {
+      const names = server.tools.filter(tool => {
+        const annotations = tool.annotations as { readOnlyHint?: boolean } | undefined;
+        return annotations?.readOnlyHint === true;
+      }).map(tool => String(tool.name));
+      options.push({ id: server.id, label: server.id, available: server.available && names.length > 0,
+        detail: !server.available ? server.unavailableReason ?? "Unavailable" : names.join(", ") || "No read-only tools" });
+    }
+    for (const id of selectedTools()) {
+      if (!options.some(source => source.id == id)) {
+        options.push({ id, label: id, available: false, detail: catalog == null ? "Waiting for tool catalog" : "Not configured" });
+      }
+    }
+    return options;
+  });
+  const toggleSource = (id: string, enabled: boolean) => change("work-item-tools", item => {
+    item.workTools = enabled ? [...item.workTools, id].sort() : item.workTools.filter(source => source != id);
+  });
+  const toolsSection = () =>
+    <div class={SECTION_CLASS}>
+      {heading("Read-only tools")}
+      <Show when={!isInstance()} fallback={<div class={READ_ONLY_CLASS}>{queryToolsLabel(selectedTools())}</div>}>
+        <For each={sources()}>{source =>
+          <label class={`flex items-start gap-[6px] py-[2px] ${DIALOG_LABEL_CLASS}`} title={source.detail}>
+            <input type="checkbox" class="mt-[2px] accent-neutral-700" checked={selectedTools().includes(source.id)}
+              disabled={!source.available && !selectedTools().includes(source.id)}
+              onChange={ev => toggleSource(source.id, ev.currentTarget.checked)} />
+            <span class="shrink-0">{source.label}</span>
+            <span class={`min-w-0 truncate ${DIALOG_NOTE_CLASS}`}>{source.detail}</span>
+          </label>
+        }</For>
+      </Show>
+      <Show when={selectedTools().length > 0}>
+        <div class={`mt-1 ${DIALOG_NOTE_CLASS}`}>Runs without approval prompts. Up to 8 rounds, 24 calls and 10 minutes per run.</div>
+        <Show when={selectedTools().some(id => id != "infumap_data")}>
+          <div class="mt-1 text-[12px] text-amber-800">Tool servers may receive private data from the instruction, inputs and other tools.</div>
+        </Show>
+        <Show when={sources().some(source => !source.available && selectedTools().includes(source.id))}>
+          <div class="mt-1 text-[12px] text-red-700">A selected source is unavailable. {isInstance() ? "Check the recipe." : "Remove it or retry when available."}</div>
+        </Show>
+      </Show>
+    </div>;
+
   // Model ---------------------------------------------------------------------------------------------------------
 
   const backends = () => store.general.chatBackends()?.backends ?? [];
@@ -716,6 +766,7 @@ export const Toolbar_WorkItemPopup: Component = () => {
         {instructionSection()}
         {answerSection()}
         {inputsSection()}
+        {toolsSection()}
         {modelSection()}
       </Show>
     </div>

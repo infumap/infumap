@@ -21,7 +21,6 @@ pub(crate) mod backend;
 mod completion;
 mod logging;
 pub(crate) mod mcp;
-mod one_shot;
 mod tool_loop;
 mod tools;
 
@@ -29,6 +28,5 @@ pub(crate) use completion::*;
 #[cfg(test)]
 pub(crate) use logging::llm_request_log_value;
 pub(crate) use logging::{LLM_LOG_ENABLED, reset_llm_log};
-pub(crate) use one_shot::{OneShotReply, OneShotRequest, one_shot, one_shot_retry};
-pub(crate) use tool_loop::{RunLog, run_with_tools};
+pub(crate) use tool_loop::{RunLog, ToolLoop, run_with_tools};
 pub(crate) use tools::{CallCounts, ToolHost, Tools, tool_call_arguments_value};

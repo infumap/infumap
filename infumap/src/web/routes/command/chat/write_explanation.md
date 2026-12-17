@@ -17,6 +17,6 @@ To fill an empty field, replace "at" with {"attachTo":"infumap://<row>","field":
 
 For a few items, read them in chat. For repeated tasks, inspect existing recipes first. Propose the question, output field and one trial before a batch. Proceed when the user agrees.
 
-- infumap_add creates a single task with "type":"work" or a reusable definition with "type":"recipe". Instances use one complete recipe. See help topic "recipes" for inputs and a worked example.
+- infumap_add creates a single task with "type":"work" or a reusable definition with "type":"recipe". Instances use one complete recipe. See help topic "recipes" for inputs, optional read-only tools and a worked example.
 - infumap_apply creates work in missing fields. Try one holder with "items", then use "children" for direct children. "run":true queues only new work.
 - infumap_work manages existing work. Runs are asynchronous. Report what started and avoid repeated polling. Answers are read-only. Detaching permanently replaces work with its answer.

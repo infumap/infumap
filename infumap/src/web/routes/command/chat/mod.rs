@@ -3417,7 +3417,7 @@ async fn run_chat_with_tools(
     &mut messages,
     &resources.tools,
     tools,
-    CHAT_MAX_TOOL_ROUNDS,
+    inference::ToolLoop::Chat { max_rounds: CHAT_MAX_TOOL_ROUNDS },
     progress,
     log,
   )
@@ -3430,7 +3430,7 @@ async fn run_chat_with_tools(
 async fn execute_chat_tool_call(
   db: &Arc<tokio::sync::Mutex<Db>>,
   session: &Session,
-  _config: &Config,
+  config: &Config,
   tool_call: &OpenAiToolCall,
   infumap_data: Option<&InfumapData>,
   name_map: &HashMap<String, mcp::MappedMcpToolTarget>,
@@ -3441,23 +3441,19 @@ async fn execute_chat_tool_call(
     return Err("A plugin tool cannot be executed as a built-in tool.".into());
   }
   match tool_call.function.name.as_str() {
-    name @ ("infumap_search" | "infumap_get_fragment") => {
-      let Some(infumap_data) = infumap_data else {
+    "infumap_search" | "infumap_get_fragment" => {
+      let Some(data) = infumap_data else {
         return Ok(tool_error_json("Infumap data is not enabled for this chat."));
       };
-      let scope = infumap_data.scope();
-      match name {
-        // Search is the model looking on its own, so it keeps to the scope; what the user gave is read directly.
-        "infumap_search" => read_tools::search(db, &session.user_id, scope, tool_call).await,
-        _ => read_tools::get_fragment(db, &session.user_id, scope, &infumap_data.granted(), tool_call).await,
-      }
+      let (text, _) = read_tools::execute(db, &session.user_id, data.scope(), Some(&data.granted()), tool_call).await?;
+      Ok(text)
     }
     help::TOOL_NAME => {
       let Some(data) = infumap_data.filter(|data| data.write) else {
         return Ok(tool_error_json("Infumap writing help is unavailable in this chat."));
       };
       let arguments = tool_call_arguments_value(tool_call).unwrap_or(Value::Null);
-      Ok(help::run(&arguments, data.downloader.is_some()))
+      Ok(help::run(&arguments, data.downloader.is_some(), config))
     }
     add::TOOL_NAME => {
       let Some(infumap_data) = infumap_data.filter(|data| data.write) else {

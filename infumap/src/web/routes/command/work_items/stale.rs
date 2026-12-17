@@ -66,7 +66,7 @@ pub fn recipe_stamp(recipe: &WorkFields) -> String {
     .unwrap_or_default();
   let model = recipe.model.as_ref().map(|model| serde_json::to_value(model).unwrap_or(Value::Null));
   let answer = serde_json::to_value(&answer).unwrap_or(Value::Null);
-  hash(&json!([instruction, answer, inputs, model]).to_string())
+  hash(&json!([instruction, answer, inputs, model, recipe.tools]).to_string())
 }
 
 /// The fields of an item its text is made of. Position, size and dates are left out, so moving an input or resizing it
@@ -203,6 +203,25 @@ pub fn ran_with(db: &Db, access: &Access, reader_id: &Uid, resolved: &[ResolvedR
     .collect()
 }
 
+// Declared inputs are positional, including missing fields. Tool reads follow them and
+// have no input reference to resolve. Tag their stamps so removing an input always
+// invalidates the run, even when a tool also read that same item.
+pub(super) fn tool_read(db: &Db, access: &Access, reader_id: &Uid, id: &Uid) -> Option<WorkRead> {
+  if !access.can_read(db, db.item.get(id).ok()?) {
+    return None;
+  }
+  let stamp = read_stamp(db, access, reader_id, id)?;
+  Some(WorkRead { id: id.clone(), stamp: Some(format!("tool:{stamp}")) })
+}
+
+pub(super) fn split_reads(reads: &[WorkRead]) -> (&[WorkRead], &[WorkRead]) {
+  reads.split_at(reads.partition_point(|read| !read.stamp.as_ref().is_some_and(|stamp| stamp.starts_with("tool:"))))
+}
+
+pub(super) fn tools_unchanged(db: &Db, access: &Access, reader_id: &Uid, reads: &[WorkRead]) -> bool {
+  reads.iter().all(|read| tool_read(db, access, reader_id, &read.id).as_ref() == Some(read))
+}
+
 /// Whether the answer shown is out of date. Only an answered work item can be: one never run, or queued or running,
 /// isn't. Migration also invalidates older answers recorded before read stamps.
 pub fn is_stale(db: &Db, work_item: &Item) -> bool {
@@ -240,7 +259,8 @@ pub(in crate::web::routes::command) fn is_stale_for(db: &Db, access: &Access, wo
     return true;
   }
   let inputs = resolved.iter().flat_map(|reference| &reference.items);
-  if inputs.clone().count() != ran_with.len() {
+  let (ran_with, tools) = split_reads(ran_with);
+  if inputs.clone().count() != ran_with.len() || !tools_unchanged(db, access, &work_item.id, tools) {
     return true;
   }
   inputs.zip(ran_with).any(|(input, read)| {
