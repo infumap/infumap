@@ -22,7 +22,7 @@ mod completion;
 mod logging;
 pub(crate) mod mcp;
 mod privacy;
-pub(crate) use privacy::{ReviewChoices, ReviewContext};
+pub(crate) use privacy::{PrivacyReview, ReviewApproval, ReviewChoices, ReviewContext};
 mod tool_loop;
 mod tools;
 

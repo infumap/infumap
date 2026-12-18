@@ -41,7 +41,25 @@ export interface QueryChatActivityToolCall {
   preview?: unknown,
 }
 
+export type ReviewApproval = "required" | "approved" | "declined" | "timed_out" | "unavailable";
+
+export interface PrivacyReview {
+  round: number,
+  durationMs: number,
+  request: { model: string, messages: Array<{ role: string, content: string }> } | null,
+  httpStatus: number | null,
+  response: unknown,
+  error: string | null,
+  calls: Array<{
+    callId: string,
+    decision: "allow" | "ask" | "deny",
+    reason: string,
+    approval: ReviewApproval | null,
+  }>,
+}
+
 export interface QueryChatActivityModelRound {
+  privacyReview?: PrivacyReview,
   number: number,
   reasoning: string,
   answer: string,

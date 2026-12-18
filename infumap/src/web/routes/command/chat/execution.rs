@@ -45,6 +45,10 @@ impl<'a> inference::ToolHost for ChatTools<'a> {
     review_choices(self.db, &self.session.user_id, self.query_item_id, None).await
   }
 
+  async fn reviewed(&self, review: inference::PrivacyReview) {
+    self.progress.review_update("External requests reviewed", ReviewUpdate::Reviewed { review }).await;
+  }
+
   async fn authorize(
     &self,
     round: usize,
@@ -114,7 +118,20 @@ impl<'a> inference::ToolHost for ChatTools<'a> {
           Some(preview),
         )
         .await;
-      match wait_for_tool_approval(&progress.request_id, &tool_call.id, &session.user_id, decision).await {
+      let decision = wait_for_tool_approval(&progress.request_id, &tool_call.id, &session.user_id, decision).await;
+      if self.guarded {
+        use inference::ReviewApproval;
+        let (text, outcome) = match decision {
+          ToolApprovalDecision::Approved => ("Request approved", ReviewApproval::Approved),
+          ToolApprovalDecision::Denied => ("Request declined", ReviewApproval::Declined),
+          ToolApprovalDecision::TimedOut => ("Approval timed out", ReviewApproval::TimedOut),
+        };
+        self
+          .progress
+          .review_update(text, ReviewUpdate::Approval { round, call_id: tool_call.id.clone(), outcome })
+          .await;
+      }
+      match decision {
         ToolApprovalDecision::Approved => {}
         ToolApprovalDecision::TimedOut => return Err(tool_error_json("Tool approval timed out.")),
         ToolApprovalDecision::Denied => return Err(tool_error_json("User declined.")),

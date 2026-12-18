@@ -437,6 +437,8 @@ pub(super) struct EndRecord {
   /// How each tool call went, for showing the turn's activity: summaries, durations and previews. Not model input.
   #[serde(default, skip_serializing_if = "Vec::is_empty")]
   pub(super) tool_calls: Vec<ActivityToolCall>,
+  #[serde(default, skip_serializing_if = "Vec::is_empty")]
+  pub(super) privacy_reviews: Vec<crate::ai::inference::PrivacyReview>,
 }
 
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
@@ -506,6 +508,11 @@ impl TranscriptTurn {
       match entry {
         TurnEntry::Request(request) => rounds.push(ActivityRound {
           number: request.number,
+          privacy_review: self
+            .end
+            .as_ref()
+            .and_then(|end| end.privacy_reviews.iter().find(|r| r.round == request.number))
+            .cloned(),
           reasoning: String::new(),
           answer: String::new(),
           tool_calls: vec![],
@@ -1191,6 +1198,7 @@ mod tests {
       error: if outcome == TurnOutcome::Error { Some("backend failed".to_owned()) } else { None },
       context_tokens: None,
       tool_calls: vec![],
+      privacy_reviews: vec![],
     }
   }
 
@@ -1285,6 +1293,11 @@ mod tests {
     locked.append_request(request("r1", 2, 4)).await.unwrap();
     locked.append_response(response("r1", 2, message("assistant", "half an ans"), true)).await.unwrap();
     let mut ended = end("r1", TurnOutcome::Cancelled);
+    ended.privacy_reviews.push(crate::ai::inference::PrivacyReview {
+      round: 1,
+      request: Some(serde_json::json!({"model":"private-reviewer"})),
+      ..Default::default()
+    });
     ended.tool_calls = vec![ActivityToolCall {
       call_id: "c1".to_owned(),
       name: "search".to_owned(),
@@ -1304,6 +1317,9 @@ mod tests {
     let turn = &f.read().await.unwrap().turns[0];
     let rounds = turn.rounds();
     assert_eq!(rounds.len(), 2);
+    assert_eq!(rounds[0].privacy_review.as_ref().unwrap().request.as_ref().unwrap()["model"], "private-reviewer");
+    assert!(rounds[1].privacy_review.is_none());
+    assert!(!serde_json::to_string(&turn.added_messages()).unwrap().contains("private-reviewer"));
     assert_eq!(rounds[0].reasoning, "thinking");
     assert!(rounds[0].complete);
     assert_eq!(rounds[0].tool_calls[0].duration_ms, Some(12));

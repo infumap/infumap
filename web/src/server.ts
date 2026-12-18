@@ -24,7 +24,7 @@ import { clearLinkTargetTrash, observeTrashRevision, rememberLoadedTarget } from
 import {
   NetworkFailureReason, NetworkProblemReport, NetworkRequestInfo, NetworkRequestKind, SessionEnded, networkProblemKey,
 } from "./store/StoreProvider_General";
-import type { QueryChatActivityModelRound } from "./store/StoreProvider_PerItem";
+import type { PrivacyReview, QueryChatActivityModelRound, ReviewApproval } from "./store/StoreProvider_PerItem";
 import { answerHolderMaybe, type WorkAnswer, type WorkModel } from "./items/work-item";
 import { EMPTY_UID, SOLO_ITEM_HOLDER_PAGE_UID, UMBRELLA_PAGE_UID, Uid } from "./util/uid";
 import { StoreContextModel } from "./store/StoreProvider";
@@ -472,7 +472,10 @@ interface ChatStreamEventBase {
 
 export type ChatStreamEvent = ChatStreamEventBase & (
   { type: "snapshot", snapshot: ChatRunSnapshot } |
-  { type: "status", text: string } |
+  { type: "status", text: string, privacy?:
+    | { type: "reviewed", review: PrivacyReview }
+    | { type: "approval", round: number, callId: string, outcome: ReviewApproval }
+  } |
   { type: "model_round_started", round: number } |
   { type: "reasoning_delta", round: number, text: string } |
   { type: "answer_delta", round: number, text: string } |
@@ -2699,8 +2702,16 @@ const validChatAttachments = (value: unknown): boolean => value == null || (Arra
   value.every(attachment => isChatRecord(attachment) && typeof attachment.id == "string" &&
     typeof attachment.title == "string" && typeof attachment.mimeType == "string" && chatNumber(attachment.sizeBytes)));
 
+function validPrivacyReview(value: unknown): value is PrivacyReview {
+  return isChatRecord(value) && chatNumber(value.round) && chatNumber(value.durationMs) &&
+    chatNullableString(value.error) && Array.isArray(value.calls) && value.calls.every(call => isChatRecord(call) &&
+      typeof call.callId == "string" && typeof call.reason == "string" &&
+      typeof call.decision == "string" && ["allow", "ask", "deny"].includes(call.decision) && chatNullableString(call.approval));
+}
+
 function validChatRounds(value: unknown): value is Array<QueryChatActivityModelRound> {
   return Array.isArray(value) && value.every(round => isChatRecord(round) && chatNumber(round.number) &&
+    (round.privacyReview == null || validPrivacyReview(round.privacyReview)) &&
     typeof round.reasoning == "string" && typeof round.answer == "string" && typeof round.complete == "boolean" &&
     Array.isArray(round.toolCalls) && round.toolCalls.every(call => isChatRecord(call) &&
       typeof call.callId == "string" && typeof call.name == "string" &&
@@ -2729,7 +2740,15 @@ function parseChatStreamEvent(value: unknown): ChatStreamEvent {
   let valid: boolean;
   switch (value.type) {
     case "snapshot": valid = validChatSnapshot(value.snapshot); break;
-    case "status": valid = typeof value.text == "string"; break;
+    case "status": {
+      const update = value.privacy;
+      valid = typeof value.text == "string" && (update == null || (isChatRecord(update) && (
+        (update.type == "reviewed" && validPrivacyReview(update.review)) ||
+        (update.type == "approval" && chatNumber(update.round) && typeof update.callId == "string" &&
+          typeof update.outcome == "string" && ["approved", "declined", "timed_out"].includes(update.outcome))
+      )));
+      break;
+    }
     case "model_round_started": valid = chatNumber(value.round); break;
     case "reasoning_delta":
     case "answer_delta": valid = chatNumber(value.round) && typeof value.text == "string"; break;

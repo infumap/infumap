@@ -16,12 +16,13 @@
   along with this program.  If not, see <https://www.gnu.org/licenses/>.
 */
 
-import { Component, Index, Show, createEffect, createSignal, onCleanup } from "solid-js";
+import { Component, Index, Show, createEffect, createSignal, createUniqueId, onCleanup } from "solid-js";
 import { requestArrange } from "../../layout/arrange";
 import { LIGHT_BORDER_COLOR } from "../../style";
 import { BoundingBox } from "../../util/geometry";
 import { Uid } from "../../util/uid";
 import { MOUSE_RIGHT } from "../../input/mouse_down";
+import { PrivacyReviewLink, QueryPrivacyReview } from "./QueryPrivacyReview";
 import { ChatTopicPermissions } from "./QueryPrivacy";
 import { submitQueryChatToolApproval } from "../../items/chat";
 import type { QueryChatActivityModelRound, QueryChatActivityToolCall, QueryChatCompletedActivity } from "../../store/StoreProvider_PerItem";
@@ -37,7 +38,7 @@ import {
 } from "../../items/query-chat-activity-ui";
 
 function queryChatRoundHasContent(round: QueryChatActivityModelRound): boolean {
-  return round.reasoning.trim() != "" || round.answer.trim() != "" || round.toolCalls.length > 0;
+  return round.privacyReview != null || round.reasoning.trim() != "" || round.answer.trim() != "" || round.toolCalls.length > 0;
 }
 
 function queryChatToolDisplayName(name: string): string {
@@ -431,8 +432,9 @@ export const QueryChatActivityRounds: Component<{
   const errorMessage = () => props.errorMessage?.() ?? null;
   return (
     <>
-      <Index each={props.rounds()}>{round =>
-        <Show when={queryChatRoundHasContent(round())}>
+      <Index each={props.rounds()}>{round => {
+        const reviewId = "privacy-" + createUniqueId();
+        return <Show when={queryChatRoundHasContent(round())}>
           <div class="mb-3 last:mb-0">
             <Show when={visibleRoundCount() > 1}>
               <div class="mb-1 text-[10px] font-medium uppercase tracking-wide text-neutral-400">
@@ -463,6 +465,9 @@ export const QueryChatActivityRounds: Component<{
                 </div>
               </div>
             </Show>
+            <Show when={round().privacyReview}>{review =>
+              <QueryPrivacyReview id={reviewId} review={review()} duration={queryChatToolDurationLabel(review().durationMs)} />
+            }</Show>
             <Index each={round().toolCalls}>{(toolCall, toolIndex) =>
               <div class={`flex items-start gap-2 py-1.5 ${
                 toolIndex > 0 || round().reasoning.trim() != "" || round().answer.trim() != ""
@@ -471,7 +476,10 @@ export const QueryChatActivityRounds: Component<{
               }`}>
                 <i class={queryChatToolCallStatusIconClass(toolCall().status)} />
                 <div class="min-w-0 grow">
-                  <div class="font-medium text-neutral-600">{queryChatToolDisplayName(toolCall().name)}</div>
+                  <div class="font-medium text-neutral-600">
+                    {queryChatToolDisplayName(toolCall().name)}
+                    <PrivacyReviewLink review={round().privacyReview} id={reviewId} callId={toolCall().callId} />
+                  </div>
                   <Show when={toolCall().status == "awaiting_approval"}>
                     <QueryChatToolApproval
                       requestId={props.running() && (props.pendingApprovals?.()?.includes(toolCall().callId) ?? true)
@@ -509,8 +517,8 @@ export const QueryChatActivityRounds: Component<{
               </div>
             }</Index>
           </div>
-        </Show>
-      }</Index>
+        </Show>;
+      }}</Index>
       <Show when={errorMessage() != null}>
         <div class="mt-2 rounded border border-red-200 bg-red-50 px-2 py-1.5 text-[12px] text-red-700">
           {errorMessage()}

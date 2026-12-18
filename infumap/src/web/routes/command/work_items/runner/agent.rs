@@ -88,6 +88,15 @@ impl ToolHost for &Session<'_> {
     .await
   }
 
+  async fn reviewed(&self, mut review: inference::PrivacyReview) {
+    for call in &mut review.calls {
+      if call.approval.is_some() {
+        call.approval = Some(inference::ReviewApproval::Unavailable);
+      }
+    }
+    self.run.record_review(review);
+  }
+
   async fn authorize(
     &self,
     _: usize,

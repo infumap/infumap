@@ -47,12 +47,47 @@ pub(super) struct Proposal<'a> {
   pub arguments: &'a Value,
 }
 
-#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "lowercase")]
-pub(super) enum Action {
+pub(crate) enum Action {
   Allow,
   Ask,
   Deny,
+}
+
+/// Activity only. Keep the original request and reply alongside the enforced
+/// decisions: invalid batches and server-required approvals can differ from the reply.
+#[derive(Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct PrivacyReview {
+  pub round: usize,
+  pub duration_ms: u64,
+  pub request: Option<Value>,
+  pub http_status: Option<u16>,
+  pub response: Option<Value>,
+  pub error: Option<String>,
+  pub calls: Vec<ReviewedCall>,
+}
+
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct ReviewedCall {
+  // The index in this list is the server-assigned request ID. The chat call ID
+  // is for linking to the corresponding tool in the UI only.
+  pub call_id: String,
+  pub decision: Action,
+  pub reason: String,
+  pub approval: Option<ReviewApproval>,
+}
+
+#[derive(Clone, Copy, Serialize, Deserialize, Debug, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum ReviewApproval {
+  Required,
+  Approved,
+  Declined,
+  TimedOut,
+  Unavailable,
 }
 
 #[derive(Debug, Deserialize)]
@@ -69,8 +104,7 @@ struct Review {
   decisions: Vec<Verdict>,
 }
 
-fn parse_response(body: &[u8], count: usize) -> InfuResult<Vec<Verdict>> {
-  let response: Value = serde_json::from_slice(body)?;
+fn parse_response(response: &Value, count: usize) -> InfuResult<Vec<Verdict>> {
   let Some([choice]) = response["choices"].as_array().map(Vec::as_slice) else {
     return Err("Expected one review result.".into());
   };
@@ -106,11 +140,12 @@ async fn request(
   context: &ReviewContext<'_>,
   earlier_tools: &[&str],
   proposals: &[Proposal<'_>],
+  trace: &mut PrivacyReview,
 ) -> InfuResult<Vec<Verdict>> {
   let endpoint = judge_endpoint(config).await?;
   let input = json!({ "context": context, "earlierTools": earlier_tools, "requests": proposals });
-  // Use the same non-streaming JSON mode as GPU image extraction. Do not append
-  // this exchange to a chat, expose reasoning, follow redirects or run tools.
+  // Keep this exchange out of model history. Record only the JSON bodies and
+  // status, never transport headers, credentials or the endpoint URL.
   let payload = json!({
     "model": endpoint.model,
     "stream": false,
@@ -124,19 +159,16 @@ async fn request(
     "chat_template_kwargs": { "enable_thinking": false },
     "response_format": { "type": "json_object" },
   });
-  let mut response = reqwest::Client::builder()
+  let request = reqwest::Client::builder()
     .redirect(reqwest::redirect::Policy::none())
     .connect_timeout(endpoint.connect_timeout)
     .build()
     .map_err(|_| "Could not initialize the privacy review client.")?
     .post(endpoint.url)
-    .json(&payload)
-    .send()
-    .await
-    .map_err(|_| "Privacy review request failed.")?;
-  if !response.status().is_success() {
-    return Err("GPU tools rejected the privacy review.".into());
-  }
+    .json(&payload);
+  trace.request = Some(payload);
+  let mut response = request.send().await.map_err(|_| "Privacy review request failed.")?;
+  trace.http_status = Some(response.status().as_u16());
   let mut body = Vec::new();
   while let Some(chunk) = response.chunk().await.map_err(|_| "Could not read privacy review.")? {
     if body.len() + chunk.len() > MAX_RESPONSE_BYTES {
@@ -144,7 +176,13 @@ async fn request(
     }
     body.extend_from_slice(&chunk);
   }
-  parse_response(&body, proposals.len())
+  let reply = trace.response.insert(
+    serde_json::from_slice(&body).unwrap_or_else(|_| Value::String(String::from_utf8_lossy(&body).into_owned())),
+  );
+  if !response.status().is_success() {
+    return Err("GPU tools rejected the privacy review.".into());
+  }
+  parse_response(reply, proposals.len())
 }
 
 pub(super) async fn review(
@@ -152,16 +190,21 @@ pub(super) async fn review(
   context: &ReviewContext<'_>,
   earlier_tools: &[&str],
   proposals: &[Proposal<'_>],
+  trace: &mut PrivacyReview,
 ) -> Vec<Verdict> {
-  let failure = match tokio::time::timeout(TIMEOUT, request(config, context, earlier_tools, proposals)).await {
+  let failure = match tokio::time::timeout(TIMEOUT, request(config, context, earlier_tools, proposals, trace)).await {
     Ok(Ok(decisions)) => return decisions,
+    Ok(Err(_)) if trace.request.is_none() => "Could not prepare the GPU tools privacy review.",
+    Ok(Err(_)) if trace.http_status.is_none() => "Could not reach the GPU tools privacy reviewer.",
+    Ok(Err(_)) if trace.response.is_none() => "The GPU tools review was incomplete or too large.",
     Ok(Err(_)) => "GPU tools could not complete a valid privacy review.",
     Err(_) => "The GPU tools privacy review timed out.",
   };
-  require_approval(proposals.len(), failure)
+  require_approval(trace, proposals.len(), failure)
 }
 
-pub(super) fn require_approval(count: usize, failure: &str) -> Vec<Verdict> {
+pub(super) fn require_approval(trace: &mut PrivacyReview, count: usize, failure: &str) -> Vec<Verdict> {
+  trace.error = Some(failure.to_owned());
   // The normal approval path requires a human in chat and refuses unattended calls.
   // Never put an upstream error body or private configuration in a prompt.
   log::warn!("{failure} Requiring approval for {} external calls.", count);

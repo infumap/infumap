@@ -75,6 +75,21 @@ in the Queries page, without keeping the chat as a `.chat` item first. Chat tran
 as indented JSON arrays in plain text. They show everything the model was sent and returned, request by request.
 While a response runs, the view includes only records saved so far. See [Data](data.md#chats) for its records.
 
+Expand a turn and open **Privacy review** above the tool calls in a round. Each shield jumps to
+the decision for that call. Expand **Instructions** to read the judge's system prompt and **Context
+and permissions** to see the instruction, source information and privacy settings used at the time.
+Each decision shows the reason and the arguments reviewed. A separate label shows any manual
+approval or refusal. The header reports elapsed time and the details include token counts when
+the GPU service provides them.
+
+Choose **Open raw JSON** inside the review to inspect that batch's request, reply and decisions.
+If review failed, the entry shows the fallback and whatever request or response was available.
+The same controls appear in **Run activity** for reviewed background work.
+
+**Sharing a transcript also shares its recorded reviews**, including the account preferences and
+allowed topics used in those rounds. Changing preferences or revoking a topic leaves earlier
+records intact. The chat model does not receive these records in conversation history.
+
 In the model activity, expand a web search's **Result** to see each result's title, URL and snippet when
 the search provider supplies one. Snippet availability and content vary by provider and result.
 
@@ -152,7 +167,7 @@ Open **Tools → Guarded preferences and topics** to tailor reviews.
 At a prompt, **Allow once** covers only the pending request. You can also name a topic for future
 requests. You still decide the pending request separately. Each live chat starts with no permissions.
 They survive reopening that chat until you choose **Revoke**. Changes take effect at the next review
-and cannot recall requests already sent. Profiles and saved transcript copies carry no topic permissions.
+and cannot recall requests already sent. A profile or saved transcript cannot grant permission to a new chat.
 Switching modes leaves the settings in place for the next Guarded review.
 
 The reviewer receives your preferences and allowed topics separately from the conversation. Keep

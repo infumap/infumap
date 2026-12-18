@@ -65,6 +65,7 @@ pub(crate) trait ToolHost {
     None
   }
   async fn reviewing(&self) -> InfuResult<privacy::ReviewChoices>;
+  async fn reviewed(&self, review: privacy::PrivacyReview);
   async fn authorize(
     &self,
     round: usize,
@@ -186,13 +187,16 @@ impl<'t, H: ToolHost> Tools<'t, H> {
         .map(|call| call.function.name.as_str())
         .take(32)
         .collect::<Vec<_>>();
+      let started = Instant::now();
+      let mut trace = privacy::PrivacyReview { round, ..Default::default() };
       let verdicts = match self.host.reviewing().await {
         Ok(choices) => {
           self.review_context.choices = choices;
-          privacy::review(self.config, &self.review_context, &earlier_tools, &proposals).await
+          privacy::review(self.config, &self.review_context, &earlier_tools, &proposals, &mut trace).await
         }
-        Err(_) => privacy::require_approval(proposals.len(), "Could not load privacy settings."),
+        Err(_) => privacy::require_approval(&mut trace, proposals.len(), "Could not load privacy settings."),
       };
+      trace.duration_ms = started.elapsed().as_millis() as u64;
       for (item, verdict) in prepared.iter_mut().filter(|item| item.disclosure.is_some()).zip(verdicts) {
         match verdict.decision {
           Action::Allow => {
@@ -200,10 +204,18 @@ impl<'t, H: ToolHost> Tools<'t, H> {
               item.approval_reason = None;
             }
           }
-          Action::Ask => item.approval_reason = Some(verdict.reason),
+          Action::Ask => item.approval_reason = Some(verdict.reason.clone()),
           Action::Deny => item.refusal = Some(format!("Privacy review denied this request. {}", verdict.reason)),
         }
+        trace.calls.push(privacy::ReviewedCall {
+          call_id: item.call.id.clone(),
+          decision: verdict.decision,
+          reason: verdict.reason,
+          approval: (item.refusal.is_none() && item.approval_reason.is_some())
+            .then_some(privacy::ReviewApproval::Required),
+        });
       }
+      self.host.reviewed(trace).await;
     }
     let read_only = |item: &PreparedCall| {
       item

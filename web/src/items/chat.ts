@@ -387,9 +387,23 @@ function reduceQueryChatStreamEvent(current: ChatStreamingState, event: ChatStre
         recoveryError: undefined,
       };
     }
-    case "status":
+    case "status": {
+      const update = event.privacy;
       next = { ...current, statusText };
+      if (update?.type == "reviewed") {
+        next.rounds = updateStreamingModelRound(current.rounds, update.review.round, round => ({
+          ...round, privacyReview: update.review,
+        }));
+      } else if (update?.type == "approval") {
+        next.rounds = updateStreamingModelRound(current.rounds, update.round, round => {
+          const review = round.privacyReview;
+          if (!review) { return round; }
+          const calls = review.calls.map(call => call.callId == update.callId ? { ...call, approval: update.outcome } : call);
+          return { ...round, privacyReview: { ...review, calls } };
+        });
+      }
       break;
+    }
     case "model_round_started":
       next = {
         ...current,

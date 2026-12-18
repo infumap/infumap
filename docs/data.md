@@ -48,6 +48,12 @@ With the server stopped, `infumap extract pdf --delete-all --dry-run` lists both
 - They are stored as plain text, not encrypted like objects.
 - Each file is JSON Lines, appended to and synced as a chat runs. The header holds the chat's fixed setup: its system prompt, tool definitions, scope and tools. Each turn then has a record for your message exactly as the model got it (attachments and skills included, each attachment marked by where its text is), a record for each request to the model written before it is sent (with every field of the request but the messages and tools, and how many messages it sent), each reply, each tool result or message the server added, and the turn's end. From these the exact body of every request can be rebuilt. A reply cut short by a stop or failure is kept, marked partial, and is not sent again. Chats saved in the earlier transcript format can't be opened.
 
+- The turn's end record includes `privacyReviews` when Guarded reviewed external calls. Each entry
+  records the round, GPU tools request and reply when available, elapsed time, decisions and approval
+  outcomes. The request includes the privacy preferences and topic permissions in effect for that
+  review. The same data appears as `privacyReview` on the corresponding exchange in a work run log.
+  Chat history for later model requests excludes these records.
+
 Search fragments for these chats are generated locally from their transcripts, without uploading objects. They
 contain user messages and completed assistant answers, excluding reasoning and tool exchanges. They are refreshed
 after completed turns and checked against the transcript at startup. Saved `.chat` items use the same visible-text

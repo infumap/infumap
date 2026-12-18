@@ -32,6 +32,8 @@ struct WorkLog {
 #[derive(Serialize, Deserialize)]
 struct Exchange {
   request: Value,
+  #[serde(default, rename = "privacyReview", skip_serializing_if = "Option::is_none")]
+  privacy_review: Option<crate::ai::inference::PrivacyReview>,
   reply: Option<OpenAiChatMessage>,
   #[serde(skip_serializing_if = "Option::is_none")]
   error: Option<String>,
@@ -79,6 +81,13 @@ impl Running {
   pub(super) fn bytes(&self, activity: bool) -> InfuResult<Vec<u8>> {
     let log = self.log.lock().unwrap();
     if activity { log.activity() } else { Ok(serde_json::to_vec_pretty(&*log)?) }
+  }
+
+  pub(super) fn record_review(&self, mut review: crate::ai::inference::PrivacyReview) {
+    let mut log = self.log.lock().unwrap();
+    // Repair attempts restart the tool loop counter. The log numbers exchanges continuously.
+    review.round = log.exchanges.len();
+    log.exchanges.last_mut().unwrap().privacy_review = Some(review);
   }
 
   pub(super) fn record_result(&self, call: &OpenAiToolCall, text: &str) {
@@ -130,7 +139,14 @@ impl RunLog for &Running {
     } else {
       serde_json::to_value(payload)?
     };
-    log.exchanges.push(Exchange { request, reply: None, partial: false, error: None, results: vec![] });
+    log.exchanges.push(Exchange {
+      request,
+      privacy_review: None,
+      reply: None,
+      partial: false,
+      error: None,
+      results: vec![],
+    });
     Ok(index)
   }
 
@@ -200,6 +216,7 @@ impl WorkLog {
       }
       rounds.push(ActivityRound {
         number: index + 1,
+        privacy_review: exchange.privacy_review.clone(),
         reasoning,
         answer: answer.to_owned(),
         tool_calls,
@@ -269,5 +286,39 @@ impl WorkRunner {
       return Ok(Some(bytes));
     }
     serde_json::from_slice::<WorkLog>(&bytes)?.activity().map(Some)
+  }
+}
+
+#[cfg(test)]
+mod tests {
+  use super::*;
+
+  #[test]
+  fn work_review_is_activity_and_raw_log_data_only() {
+    let id = infusdk::util::uid::new_uid();
+    let running = Running::new(&id, id.clone());
+    let exchange = || Exchange {
+      request: json!({"messages":[]}),
+      reply: Some(OpenAiChatMessage::text("assistant", "text".into())),
+      error: None,
+      partial: false,
+      results: vec![],
+      privacy_review: None,
+    };
+    running.log.lock().unwrap().exchanges.extend([exchange(), exchange()]);
+    running.record_review(crate::ai::inference::PrivacyReview {
+      round: 1,
+      request: Some(json!({"model":"local-judge"})),
+      ..Default::default()
+    });
+    let bytes = running.bytes(false).unwrap();
+    let saved: WorkLog = serde_json::from_slice(&bytes).unwrap();
+    let raw: Value = serde_json::from_slice(&bytes).unwrap();
+    assert!(raw["exchanges"][0].get("privacyReview").is_none());
+    let reviewed = &raw["exchanges"][1];
+    assert_eq!(reviewed["privacyReview"]["round"], 2);
+    assert!(!reviewed["request"].to_string().contains("local-judge"));
+    let activity: Value = serde_json::from_slice(&saved.activity().unwrap()).unwrap();
+    assert_eq!(activity["rounds"][1]["privacyReview"], reviewed["privacyReview"]);
   }
 }

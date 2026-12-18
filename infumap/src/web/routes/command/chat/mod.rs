@@ -627,6 +627,15 @@ struct ChatStreamEvent {
   kind: ChatStreamEventKind,
 }
 
+/// A status update can carry a batch, or a small later change to one decision.
+/// This keeps the exact request and reply off the wire when a user answers a prompt.
+#[derive(Serialize)]
+#[serde(tag = "type", rename_all = "snake_case", rename_all_fields = "camelCase")]
+enum ReviewUpdate {
+  Reviewed { review: inference::PrivacyReview },
+  Approval { round: usize, call_id: String, outcome: inference::ReviewApproval },
+}
+
 #[derive(Serialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 enum ChatStreamEventKind {
@@ -635,6 +644,8 @@ enum ChatStreamEventKind {
   },
   Status {
     text: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    privacy: Option<Box<ReviewUpdate>>,
   },
   ModelRoundStarted {
     round: usize,
@@ -710,7 +721,7 @@ enum ChatStreamEventKind {
 
 impl ChatStreamEventKind {
   fn status(text: &str) -> Self {
-    Self::Status { text: text.to_owned() }
+    Self::Status { text: text.to_owned(), privacy: None }
   }
 
   fn tool_approval_required(
@@ -804,6 +815,10 @@ impl ChatProgressReporter {
 
   async fn status(&self, text: &str) {
     self.send(ChatStreamEventKind::status(text)).await;
+  }
+
+  async fn review_update(&self, text: &str, update: ReviewUpdate) {
+    self.send(ChatStreamEventKind::Status { text: text.to_owned(), privacy: Some(Box::new(update)) }).await;
   }
 
   async fn tool_approval_required(
@@ -1496,13 +1511,20 @@ fn end_record(
   rounds: Vec<ActivityRound>,
   context_tokens: Option<ContextTokenCount>,
 ) -> transcript::EndRecord {
+  let mut tool_calls = Vec::new();
+  let mut privacy_reviews = Vec::new();
+  for round in rounds {
+    tool_calls.extend(round.tool_calls);
+    privacy_reviews.extend(round.privacy_review);
+  }
   transcript::EndRecord {
     request_id: request_id.to_owned(),
     outcome,
     ended_at: unix_now_millis(),
     error,
     context_tokens,
-    tool_calls: rounds.into_iter().flat_map(|round| round.tool_calls).collect(),
+    tool_calls,
+    privacy_reviews,
   }
 }
 

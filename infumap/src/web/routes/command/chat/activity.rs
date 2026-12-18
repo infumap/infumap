@@ -138,7 +138,20 @@ impl ChatActivity {
       _ => {}
     }
     let status = match event {
-      ChatStreamEventKind::Status { text } => {
+      ChatStreamEventKind::Status { text, privacy } => {
+        match privacy.as_deref() {
+          Some(super::ReviewUpdate::Reviewed { review }) => {
+            self.round(review.round).privacy_review = Some(review.clone());
+          }
+          Some(super::ReviewUpdate::Approval { round, call_id, outcome }) => {
+            if let Some(review) = &mut self.round(*round).privacy_review
+              && let Some(call) = review.calls.iter_mut().find(|call| &call.call_id == call_id)
+            {
+              call.approval = Some(*outcome);
+            }
+          }
+          None => {}
+        }
         self.status_text = text.clone();
         return;
       }
@@ -197,6 +210,7 @@ impl ChatActivity {
       None => {
         self.rounds.push(ActivityRound {
           number,
+          privacy_review: None,
           reasoning: String::new(),
           answer: String::new(),
           tool_calls: vec![],
@@ -224,6 +238,40 @@ mod tests {
       activity.apply(event);
     }
     activity
+  }
+
+  #[test]
+  fn review_survives_reconnect_and_records_the_human_decision_for_its_round() {
+    use super::super::{ReviewUpdate, TurnOutcome, end_record};
+    use crate::ai::inference::{PrivacyReview, ReviewApproval};
+    let mut activity = ChatActivity::default();
+    for round in 1..=2 {
+      let review: PrivacyReview = serde_json::from_value(json!({
+        "round":round, "durationMs":34,"request":{"model":"judge"},"response":{"usage":{"prompt_tokens":431}},
+        "calls":[{"callId":"reused","decision":"ask","reason":"Health","approval":"required"}]
+      }))
+      .unwrap();
+      let event = ChatStreamEventKind::Status {
+        text: "reviewed".into(),
+        privacy: Some(Box::new(ReviewUpdate::Reviewed { review })),
+      };
+      assert_eq!(serde_json::to_value(&event).unwrap()["privacy"]["review"]["round"], round);
+      activity.apply(&event);
+      let outcome = if round == 1 { ReviewApproval::Approved } else { ReviewApproval::Declined };
+      let decision = ChatStreamEventKind::Status {
+        text: "decided".into(),
+        privacy: Some(Box::new(ReviewUpdate::Approval { round, call_id: "reused".into(), outcome })),
+      };
+      assert_eq!(serde_json::to_value(&decision).unwrap()["privacy"]["callId"], "reused");
+      activity.apply(&decision);
+    }
+    let snapshot = serde_json::to_value(activity.snapshot()).unwrap();
+    let end =
+      serde_json::to_value(end_record("turn", TurnOutcome::Completed, None, activity.finished_rounds(), None)).unwrap();
+    for (i, result) in ["approved", "declined"].iter().enumerate() {
+      assert_eq!(snapshot["rounds"][i]["privacyReview"], end["privacyReviews"][i]);
+      assert_eq!(end["privacyReviews"][i]["calls"][0]["approval"], *result);
+    }
   }
 
   #[test]

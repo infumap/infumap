@@ -16,7 +16,7 @@ use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 
 fn response(decisions: Value) -> Value {
-  json!({"choices": [{"finish_reason":"stop", "message":{
+  json!({"usage":{"prompt_tokens":531,"completion_tokens":42},"choices": [{"finish_reason":"stop", "message":{
     "role":"assistant", "content":json!({"decisions":decisions}).to_string()
   }}]})
 }
@@ -25,7 +25,7 @@ fn response(decisions: Value) -> Value {
 fn ambiguous_or_incomplete_reviews_never_authorize_a_subset() {
   let allow = json!({"id":0, "decision":"allow", "reason":"Public filing."});
   let valid = response(json!([allow]));
-  assert_eq!(parse_response(&serde_json::to_vec(&valid).unwrap(), 1).unwrap()[0].decision, Action::Allow);
+  assert_eq!(parse_response(&valid, 1).unwrap()[0].decision, Action::Allow);
   let mut truncated = valid.clone();
   truncated["choices"][0]["finish_reason"] = json!("length");
   let mut tool = valid.clone();
@@ -41,17 +41,21 @@ fn ambiguous_or_incomplete_reviews_never_authorize_a_subset() {
     (response(json!([{"id":0,"decision":"maybe","reason":"Unsure"}])), 1),
     (response(json!([{"id":0,"decision":"allow"}])), 1),
   ] {
-    assert!(parse_response(&serde_json::to_vec(&value).unwrap(), count).is_err(), "{value}");
+    assert!(parse_response(&value, count).is_err(), "{value}");
   }
-  assert!(parse_response(b"not JSON", 1).is_err());
+  assert!(parse_response(&json!("not JSON"), 1).is_err());
 }
 
 #[derive(Default)]
 struct Host {
   settings_unavailable: bool,
+  reviews: Mutex<Vec<PrivacyReview>>,
 }
 impl ToolHost for Host {
   type Approval = ();
+  async fn reviewed(&self, review: PrivacyReview) {
+    self.reviews.lock().unwrap().push(review);
+  }
   async fn reviewing(&self) -> InfuResult<ReviewChoices> {
     if self.settings_unavailable {
       return Err("private error details".into());
@@ -200,6 +204,22 @@ require_approval = true
   let reviews = log.iter().filter(|(path, _)| path.ends_with("completions")).collect::<Vec<_>>();
   assert_eq!(reviews.len(), 1);
   let body = &reviews[0].1;
+  let traces = tools.host.reviews.lock().unwrap();
+  assert_eq!(traces.len(), 1);
+  let trace = &traces[0];
+  assert_eq!(trace.request.as_ref(), Some(body));
+  assert_eq!(trace.http_status, Some(200));
+  let reply = trace.response.as_ref().unwrap();
+  assert_eq!(reply["usage"]["prompt_tokens"], 531);
+  // Preserve the original reply order in the dump and the request order in the links.
+  let content: Value = serde_json::from_str(reply["choices"][0]["message"]["content"].as_str().unwrap()).unwrap();
+  assert_eq!(content["decisions"][0]["id"], 3);
+  assert_eq!(trace.calls.iter().map(|c| &*c.call_id).collect::<Vec<_>>(), ["a", "c", "d", "e"]);
+  assert_eq!(trace.calls[0].reason, "Public filing.");
+  assert_eq!(trace.calls[1].decision, Action::Deny);
+  assert_eq!(trace.calls[1].approval, None);
+  assert_eq!(trace.calls[2].approval, Some(ReviewApproval::Required));
+  assert_eq!(trace.calls[3].approval, Some(ReviewApproval::Required));
   assert_eq!(body["model"], "shared-35b");
   assert_eq!(body["messages"].as_array().unwrap().len(), 2);
   assert!(body.get("tools").is_none());
@@ -264,4 +284,10 @@ async fn incomplete_batch_requires_manual_review_for_every_disclosure() {
     assert!(replies.iter().all(|reply| reply.content.as_ref().unwrap().contains(expected)));
   }
   assert!(log.lock().unwrap().is_empty());
+  let traces = tools.host.reviews.lock().unwrap();
+  assert_eq!(traces.len(), 2);
+  assert!(traces[0].response.is_some() && traces[0].error.is_some());
+  assert!(traces[0].calls.iter().all(|call| call.decision == Action::Ask));
+  assert!(traces[1].request.is_none() && traces[1].response.is_none());
+  assert!(!serde_json::to_string(&traces[1]).unwrap().contains("private error details"));
 }
