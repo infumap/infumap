@@ -869,10 +869,6 @@ function planCellAttachments(
   // Size to the row height, which can differ from the block width (e.g. a table item with a width override).
   const planned = planLineAttachments(store, attachmentIds, cellVePath,
     cellBoundsPx.x + cellBoundsPx.w, cellBoundsPx.y, cellBoundsPx.w, blockSizePx.h);
-  for (const attachment of planned.attachments) {
-    // TODO (MEDIUM): moving these (and attaching to cells) is not supported yet, so they can only be opened.
-    attachment.spec.hitboxes = (attachment.spec.hitboxes ?? []).filter(hitbox => !(hitbox.type & HitboxFlags.Move));
-  }
   return {
     ...planned,
     textRightPaddingPx: attachmentsStripWidthBl(attachmentIds, cellBoundsPx.w / blockSizePx.h) * blockSizePx.h,
