@@ -85,6 +85,33 @@ async fn gpu_tools_chat(config: &Config, configured: &[ChatProvider]) -> GpuTool
   if configured.iter().any(|provider| provider.id == GPU_TOOLS_PROVIDER_ID) {
     return GpuToolsChat::Absent;
   }
+  builtin_gpu_tools_chat(config).await
+}
+
+/// Internal review must never follow a chat provider override, even one called "gpu_tools".
+pub(super) async fn judge_endpoint(config: &Config) -> InfuResult<ChatEndpoint> {
+  let GpuToolsChat::Available(provider) = builtin_gpu_tools_chat(config).await else {
+    return Err("GPU tools chat is unavailable.".into());
+  };
+  let catalog = model_catalog(&provider, false).await?;
+  let [model] = catalog.models.as_slice() else {
+    return Err("GPU tools must report one active model for privacy review.".into());
+  };
+  if !catalog.fresh {
+    return Err("GPU tools model discovery failed.".into());
+  }
+  provider_endpoint(
+    &provider,
+    &ChatModelSelection {
+      backend: provider.id.clone(),
+      model: Some(model.id.clone()),
+      reasoning_effort: Some("none".into()),
+    },
+    PrivacyMode::Guarded,
+  )
+}
+
+async fn builtin_gpu_tools_chat(config: &Config) -> GpuToolsChat {
   match resolve_configured_gpu_tool_url(config, GPU_TOOL_CHAT).await {
     Ok(None) => GpuToolsChat::Absent,
     Ok(Some(mut base_url)) => {

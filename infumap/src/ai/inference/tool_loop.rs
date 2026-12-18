@@ -98,7 +98,8 @@ pub(crate) async fn run_with_tools(
     }
 
     tool_rounds += 1;
-    let added = tools.execute_round(tool_calls, round, &counts, progress.request_id(), &endpoint.model).await?;
+    let added =
+      tools.execute_round(tool_calls, round, &counts, progress.request_id(), &endpoint.model, messages).await?;
     messages.push(reply);
     if let Some(log) = &mut log {
       for message in &added {

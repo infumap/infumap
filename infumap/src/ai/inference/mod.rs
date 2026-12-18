@@ -21,6 +21,8 @@ pub(crate) mod backend;
 mod completion;
 mod logging;
 pub(crate) mod mcp;
+mod privacy;
+pub(crate) use privacy::ReviewContext;
 mod tool_loop;
 mod tools;
 

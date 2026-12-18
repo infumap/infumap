@@ -173,9 +173,15 @@ and native PDF extraction are configured in `~/.imwebsearch/config.toml`. Set In
 300-second sidecar budget.
 
 Chat uses the [privacy mode](chats.md#privacy) selected for each turn. Private blocks external tool
-calls and downloads, Guarded asks before each, and Unrestricted permits them. Guarded is the default
+calls and downloads, Guarded reviews them, and Unrestricted permits them. Guarded is the default
 and replaces both previous approval modes. These restrictions govern chat content and tool arguments.
 Catalog discovery can still contact configured servers to list available models and tools.
+
+Guarded review uses the `chat` endpoint discovered through `gpu_tools_url`, even if you configure a
+chat provider named `gpu_tools`. The endpoint must report a single active model and support
+non-streaming JSON chat completions. The reviewer uses no tools or other provider. If discovery
+or review fails, the reply is malformed or any decision is missing, all external calls in that
+round require manual approval. The review timeout is 90 seconds including discovery.
 
 Each `chat_tool_servers` entry also accepts these settings.
 
@@ -202,7 +208,7 @@ or `{"url":"…","format":"pdf"}` for the original bytes as `application/pdf`. S
 include the URL after redirects in `X-Final-Url`. Errors use an error status and `{"error":"…"}`.
 Text downloads can also return a PDF's extracted text. A tool call can download up to 16 MiB of text
 per item and 64 MiB in total, plus up to 128 MiB of PDF bytes per file and in total. A failed download
-leaves out that item and its attachments. Guarded shows the requested addresses before downloading.
+leaves out that item and its attachments. Guarded reviews the requested addresses before downloading.
 
 Work items are model requests stored as items, each with one result. The server runs queued work items
 in the background, `work_item_concurrency` at a time (default `1`, at most `64`). Raise it only if the

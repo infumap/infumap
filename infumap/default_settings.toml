@@ -101,8 +101,8 @@
 #]
 # For optional fields or environment variable configuration, see
 # docs/configuration.md.
-# Sources follow the chat privacy mode. Guarded asks before external calls,
-# Private blocks them and Unrestricted allows them. Set
+# Guarded reviews external calls using gpu_tools_url and asks for manual approval
+# if review is unavailable. Private blocks external calls and Unrestricted allows them. Set
 # require_approval = true on a source to always ask. external_requests defaults
 # to true; set false only for a trusted source that never forwards arguments
 # outside Infumap's trusted environment. Read-only tool annotations do not affect it.

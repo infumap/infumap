@@ -26,7 +26,12 @@ use futures_util::future::join_all;
 use infusdk::util::infu::InfuResult;
 use serde_json::Value;
 
-use super::{OpenAiChatMessage, OpenAiToolCall, logging::*, mcp};
+use super::{
+  OpenAiChatMessage, OpenAiToolCall,
+  logging::*,
+  mcp,
+  privacy::{self, Action, Proposal, ReviewContext},
+};
 use crate::query_configuration::PrivacyMode;
 
 pub(crate) fn tool_call_arguments_value(tool_call: &OpenAiToolCall) -> InfuResult<Value> {
@@ -55,15 +60,17 @@ pub(crate) trait ToolHost {
     Ok(())
   }
   fn local_read_only(&self, name: &str) -> bool;
-  fn local_external(&self, _name: &str, _arguments: &Value) -> bool {
-    false
+  /// Only the externally transmitted part of a local operation, e.g. download URLs.
+  fn local_disclosure(&self, _name: &str, _arguments: &Value) -> Option<Value> {
+    None
   }
+  async fn reviewing(&self) {}
   async fn authorize(
     &self,
     round: usize,
     call: &OpenAiToolCall,
     arguments: &Value,
-    needs_approval: bool,
+    approval_reason: Option<&str>,
   ) -> Result<Self::Approval, String>;
   async fn local(&self, call: &OpenAiToolCall, arguments: &Value, approval: Self::Approval) -> InfuResult<String>;
   async fn started(&self, round: usize, call: &OpenAiToolCall, arguments: &Value);
@@ -96,16 +103,46 @@ impl CallCounts {
 enum Decision {
   Allow,
   Ask,
+  Review,
   Block,
 }
 
 fn tool_decision(privacy: PrivacyMode, external: bool, mandatory: bool) -> Decision {
   match (privacy, external) {
     (PrivacyMode::Private, true) => Decision::Block,
-    // Until automated review is available every external call gets the existing interactive review.
-    (PrivacyMode::Guarded, true) => Decision::Ask,
+    (PrivacyMode::Guarded, true) => Decision::Review,
     _ if mandatory => Decision::Ask,
     _ => Decision::Allow,
+  }
+}
+
+enum Disclosure {
+  AllArguments,
+  Downloads(Value),
+}
+
+/// One immutable set of arguments after MCP overrides. A missing verdict can
+/// never turn into permission. The host still checks scope immediately before dispatch.
+struct PreparedCall<'a> {
+  call: &'a OpenAiToolCall,
+  arguments: Value,
+  route: Option<(&'a mcp::MappedMcpToolTarget, mcp::ChatToolServer)>,
+  disclosure: Option<Disclosure>,
+  approval_reason: Option<String>,
+  refusal: Option<String>,
+}
+
+impl PreparedCall<'_> {
+  fn proposal(&self, id: usize) -> Option<Proposal<'_>> {
+    let arguments = match self.disclosure.as_ref()? {
+      Disclosure::AllArguments => &self.arguments,
+      Disclosure::Downloads(urls) => urls,
+    };
+    let (destination, tool) =
+      self.route.as_ref().map_or(("web_download_url", self.call.function.name.as_str()), |(target, server)| {
+        (server.id.as_str(), target.mcp_name.as_str())
+      });
+    Some(Proposal { id, destination, tool, arguments })
   }
 }
 
@@ -115,6 +152,7 @@ pub(crate) struct Tools<'a, H> {
   pub host: H,
   /// Only independently launched work has no initiating chat policy.
   pub privacy: Option<PrivacyMode>,
+  pub review_context: ReviewContext<'a>,
   pub mode: &'a str,
 }
 
@@ -128,21 +166,56 @@ impl<H: ToolHost> Tools<'_, H> {
     counts: &CallCounts,
     request_id: &str,
     model: &str,
+    history: &[OpenAiChatMessage],
   ) -> InfuResult<Vec<OpenAiChatMessage>> {
-    let read_only = |call: &OpenAiToolCall| {
-      let name = &call.function.name;
-      self.targets.get(name).map_or_else(|| self.host.local_read_only(name), |target| target.read_only)
+    let mut prepared = calls.iter().map(|call| self.prepare(call)).collect::<Vec<_>>();
+    // Review once, including calls on both sides of write barriers. Never use
+    // model-supplied call IDs to bind decisions to requests.
+    let mut proposals = Vec::new();
+    for item in &prepared {
+      if let Some(proposal) = item.proposal(proposals.len()) {
+        proposals.push(proposal);
+      }
+    }
+    if !proposals.is_empty() {
+      self.host.reviewing().await;
+      let earlier_tools = history
+        .iter()
+        .rev()
+        .filter_map(|message| message.tool_calls.as_ref())
+        .flatten()
+        .map(|call| call.function.name.as_str())
+        .take(32)
+        .collect::<Vec<_>>();
+      let verdicts = privacy::review(self.config, &self.review_context, &earlier_tools, &proposals).await;
+      for (item, verdict) in prepared.iter_mut().filter(|item| item.disclosure.is_some()).zip(verdicts) {
+        match verdict.decision {
+          Action::Allow => {
+            if !item.route.as_ref().is_some_and(|(_, server)| server.require_approval) {
+              item.approval_reason = None;
+            }
+          }
+          Action::Ask => item.approval_reason = Some(verdict.reason),
+          Action::Deny => item.refusal = Some(format!("Privacy review denied this request. {}", verdict.reason)),
+        }
+      }
+    }
+    let read_only = |item: &PreparedCall| {
+      item
+        .route
+        .as_ref()
+        .map_or_else(|| self.host.local_read_only(&item.call.function.name), |(target, _)| target.read_only)
     };
-    let execute = |call| self.execute(call, round, counts, request_id, model);
+    let execute = |item| self.execute(item, round, counts, request_id, model);
     let mut messages = Vec::with_capacity(calls.len());
-    let mut calls = calls.iter().peekable();
+    let mut calls = prepared.into_iter().peekable();
     while let Some(call) = calls.next() {
       if !read_only(&call) {
         messages.push(execute(call).await?);
         continue;
       }
       let mut batch = vec![call];
-      while let Some(call) = calls.next_if(|call| read_only(call)) {
+      while let Some(call) = calls.next_if(&read_only) {
         batch.push(call);
       }
       for result in join_all(batch.into_iter().map(execute)).await {
@@ -154,50 +227,72 @@ impl<H: ToolHost> Tools<'_, H> {
     Ok(messages)
   }
 
-  async fn authorize(
-    &self,
-    target: Option<&mcp::MappedMcpToolTarget>,
-    round: usize,
-    call: &OpenAiToolCall,
-    arguments: &Value,
-  ) -> Result<(Option<mcp::ChatToolServer>, H::Approval), String> {
-    let server = target
-      .map(|target| mcp::server_for_call(self.config, &target.server_id))
-      .transpose()
-      .map_err(|error| serde_json::json!({ "error": error.to_string() }).to_string())?;
-    let decision = self.privacy.map_or(Decision::Allow, |privacy| {
-      let (external, mandatory) = match &server {
-        Some(server) => (server.external_requests, server.require_approval),
-        None => (self.host.local_external(&call.function.name, arguments), false),
+  fn prepare<'a>(&'a self, call: &'a OpenAiToolCall) -> PreparedCall<'a> {
+    let name = &call.function.name;
+    let mut item = PreparedCall {
+      call,
+      arguments: Value::Null,
+      route: None,
+      disclosure: None,
+      approval_reason: None,
+      refusal: None,
+    };
+    let mut arguments = match tool_call_arguments_value(call) {
+      Ok(Value::Object(arguments)) => arguments,
+      _ => {
+        item.refusal = Some("Tool arguments must be a JSON object.".into());
+        return item;
+      }
+    };
+    if let Some(target) = self.targets.get(name) {
+      let server = match mcp::server_for_call(self.config, &target.server_id) {
+        Ok(server) => server,
+        Err(error) => {
+          item.refusal = Some(error.to_string());
+          return item;
+        }
       };
-      tool_decision(privacy, external, mandatory)
-    });
-    if decision == Decision::Block {
-      return Err(serde_json::json!({ "error": "Private mode blocks external requests." }).to_string());
+      arguments.extend(target.argument_overrides.clone());
+      item.route = Some((target, server));
     }
-    let approval = self.host.authorize(round, call, arguments, decision == Decision::Ask).await?;
-    Ok((server, approval))
+    item.arguments = Value::Object(arguments);
+    let Some(privacy) = self.privacy else { return item };
+    let (disclosure, mandatory) = match &item.route {
+      Some((_, server)) => (server.external_requests.then_some(Disclosure::AllArguments), server.require_approval),
+      None => (self.host.local_disclosure(name, &item.arguments).map(Disclosure::Downloads), false),
+    };
+    match tool_decision(privacy, disclosure.is_some(), mandatory) {
+      Decision::Allow => {}
+      Decision::Block => item.refusal = Some("Private mode blocks external requests.".into()),
+      Decision::Ask => item.approval_reason = Some("This server requires approval.".into()),
+      Decision::Review => {
+        item.approval_reason =
+          Some(if mandatory { "This server requires approval." } else { "Privacy review required." }.into());
+        item.disclosure = disclosure;
+      }
+    }
+    item
   }
 
   async fn execute(
     &self,
-    tool_call: &OpenAiToolCall,
+    item: PreparedCall<'_>,
     round: usize,
     counts: &CallCounts,
     request_id: &str,
     model: &str,
   ) -> InfuResult<OpenAiChatMessage> {
-    let target = self.targets.get(&tool_call.function.name);
-    let mut arguments = tool_call_arguments_value(tool_call).unwrap_or_else(|_| serde_json::json!({}));
-    if let (Some(target), Some(arguments)) = (target, arguments.as_object_mut()) {
-      arguments.extend(target.argument_overrides.clone());
-    }
-    let (tool_result, duration_ms) = match self.authorize(target, round, tool_call, &arguments).await {
+    let PreparedCall { call: tool_call, arguments, route, approval_reason, refusal, .. } = item;
+    let authorization = match refusal {
+      Some(reason) => Err(serde_json::json!({ "error": reason }).to_string()),
+      None => self.host.authorize(round, tool_call, &arguments, approval_reason.as_deref()).await,
+    };
+    let (tool_result, duration_ms) = match authorization {
       Err(reason) => (reason, 0),
-      Ok((server, approval)) => {
+      Ok(approval) => {
         self.host.started(round, tool_call, &arguments).await;
         let started_at = Instant::now();
-        let result = if let (Some(target), Some(server)) = (target, server) {
+        let result = if let Some((target, server)) = route {
           let number = counts.next_call_number(target);
           if *LLM_LOG_ENABLED {
             append_llm_json_log_section(
@@ -243,7 +338,7 @@ mod tests {
     }
     for mandatory in [false, true] {
       assert_eq!(tool_decision(Private, true, mandatory), Block);
-      assert_eq!(tool_decision(Guarded, true, mandatory), Ask);
+      assert_eq!(tool_decision(Guarded, true, mandatory), Review);
     }
     assert_eq!(tool_decision(Unrestricted, true, true), Ask);
     assert_eq!(tool_decision(Unrestricted, true, false), Allow);

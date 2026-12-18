@@ -139,10 +139,20 @@ pub(super) async fn run<'a>(
   (result, vec![])
 }
 
-/// Whether a call requests a download ("fromUrl"), which is an external request. A call that can't be read downloads
-/// nothing: it is refused when it runs.
-pub(super) fn downloads(arguments: &Value) -> bool {
-  parse_call(arguments).is_ok_and(|call| !call.downloads().is_empty())
+/// Only the addresses and requested formats leave Infumap. Bind all nested
+/// downloads to a single decision because the add operation runs as one call.
+pub(super) fn download_requests(arguments: &Value) -> Option<Value> {
+  let call = parse_call(arguments).ok()?;
+  let requests = call
+    .downloads()
+    .into_iter()
+    .map(|spec| match &spec.kind {
+      SpecKind::Text(text) => json!({"url": text.from_url}),
+      SpecKind::File(file) => json!({"url": file.from_url, "format": "pdf"}),
+      _ => unreachable!("only text and PDF items can download"),
+    })
+    .collect::<Vec<_>>();
+  (!requests.is_empty()).then_some(Value::Array(requests))
 }
 
 /// What a call would add, for the user to approve: planned as it would run, without writing anything.
@@ -328,9 +338,9 @@ mod tests {
     let call =
       |item: Value| write_request!({"additions": [{"at": {"into": format!("infumap://{trip}")}, "items": [item]}]});
     let download = call(json!({"type": "text", "title": "a.md", "fromUrl": "https://acme.example/news/1"}));
-    assert!(downloads(&download));
-    assert!(!downloads(&call(json!({"type": "text", "title": "a.md", "text": "x"}))));
-    assert!(!downloads(&write_request!({"additions": "not a call"})));
+    assert_eq!(download_requests(&download), Some(json!([{"url":"https://acme.example/news/1"}])));
+    assert!(download_requests(&call(json!({"type": "text", "title": "a.md", "text": "x"}))).is_none());
+    assert!(download_requests(&write_request!({"additions": "not a call"})).is_none());
     let shown = preview(&t.db, &t.user_id, None, &HashSet::from([trip.clone()]), &download);
     assert_eq!(
       shown["entries"],

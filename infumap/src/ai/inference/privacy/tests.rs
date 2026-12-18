@@ -1,0 +1,255 @@
+// Copyright (C) The Infumap Authors
+// SPDX-License-Identifier: AGPL-3.0-or-later
+
+use super::*;
+use crate::ai::inference::{CallCounts, OpenAiChatMessage, OpenAiToolCall, ToolHost, Tools, mcp::MappedMcpToolTarget};
+use crate::query_configuration::PrivacyMode;
+use crate::tokiort::TokioIo;
+use http_body_util::{BodyExt, Full};
+use hyper::{
+  Request, Response,
+  body::{Bytes, Incoming},
+  server::conn::http1,
+  service::service_fn,
+};
+use std::collections::HashMap;
+use std::sync::{Arc, Mutex};
+
+fn response(decisions: Value) -> Value {
+  json!({"choices": [{"finish_reason":"stop", "message":{
+    "role":"assistant", "content":json!({"decisions":decisions}).to_string()
+  }}]})
+}
+
+#[test]
+fn ambiguous_or_incomplete_reviews_never_authorize_a_subset() {
+  let allow = json!({"id":0, "decision":"allow", "reason":"Public filing."});
+  let valid = response(json!([allow]));
+  assert_eq!(parse_response(&serde_json::to_vec(&valid).unwrap(), 1).unwrap()[0].decision, Action::Allow);
+  let mut truncated = valid.clone();
+  truncated["choices"][0]["finish_reason"] = json!("length");
+  let mut tool = valid.clone();
+  tool["choices"][0]["message"]["tool_calls"] = json!([{}]);
+  for (value, count) in [
+    (truncated, 1),
+    (tool, 1),
+    (valid, 2),
+    (response(json!([allow, allow])), 2),
+    (response(json!([{"id":2,"decision":"allow","reason":"Public"}])), 1),
+    (response(json!([{"id":0,"decision":"allow","reason":""}])), 1),
+    (response(json!([{"id":0,"decision":"allow","reason":"Public","extra":true}])), 1),
+    (response(json!([{"id":0,"decision":"maybe","reason":"Unsure"}])), 1),
+    (response(json!([{"id":0,"decision":"allow"}])), 1),
+  ] {
+    assert!(parse_response(&serde_json::to_vec(&value).unwrap(), count).is_err(), "{value}");
+  }
+  assert!(parse_response(b"not JSON", 1).is_err());
+}
+
+#[derive(Default)]
+struct Host;
+impl ToolHost for Host {
+  type Approval = ();
+  fn local_read_only(&self, name: &str) -> bool {
+    name == "read"
+  }
+  fn local_disclosure(&self, name: &str, args: &Value) -> Option<Value> {
+    (name == "download").then(|| json!([{"url": args["url"]}]))
+  }
+  async fn authorize(&self, _: usize, _: &OpenAiToolCall, _: &Value, reason: Option<&str>) -> Result<(), String> {
+    match reason {
+      Some(reason) => Err(format!("Manual approval: {reason}")),
+      None => Ok(()),
+    }
+  }
+  async fn local(&self, _: &OpenAiToolCall, _: &Value, _: ()) -> InfuResult<String> {
+    Ok("local".into())
+  }
+  async fn started(&self, _: usize, _: &OpenAiToolCall, _: &Value) {}
+  async fn finished(&self, _: usize, _: &OpenAiToolCall, _: &Value, _: &str, _: u64) {}
+}
+
+type Log = Arc<Mutex<Vec<(String, Value)>>>;
+async fn server(reply: Value) -> (String, Log) {
+  let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+  let url = format!("http://{}", listener.local_addr().unwrap());
+  let log = Log::default();
+  let requests = log.clone();
+  tokio::spawn(async move {
+    while let Ok((stream, _)) = listener.accept().await {
+      let (requests, reply) = (requests.clone(), reply.clone());
+      tokio::spawn(async move {
+        let service = service_fn(move |request: Request<Incoming>| {
+          let (requests, reply) = (requests.clone(), reply.clone());
+          async move {
+            let path = request.uri().path().to_owned();
+            let bytes = request.into_body().collect().await.unwrap().to_bytes();
+            let body: Value = serde_json::from_slice(&bytes).unwrap_or_default();
+            requests.lock().unwrap().push((path.clone(), body.clone()));
+            let data = match path.as_str() {
+              "/gpu-tools" => json!({"schema_version":1,"endpoints":[{"id":"chat","path":"/llm/v1"}]}),
+              "/llm/v1/models" => json!({"data":[{"id":"shared-35b"}]}),
+              "/llm/v1/chat/completions" => reply,
+              "/mcp" => json!({"result":match body["method"].as_str() {
+                Some("tools/call") => json!({"content":[{"type":"text","text":"public result"}]}),
+                _ => json!({}),
+              }}),
+              _ => json!({"error": "wrong endpoint"}),
+            };
+            Ok::<_, hyper::Error>(
+              Response::builder()
+                .header("content-type", "application/json")
+                .body(Full::new(Bytes::from(data.to_string())))
+                .unwrap(),
+            )
+          }
+        });
+        let _ = http1::Builder::new().serve_connection(TokioIo::new(stream), service).await;
+      });
+    }
+  });
+  (url, log)
+}
+
+fn call(id: &str, name: &str, arguments: Value) -> OpenAiToolCall {
+  serde_json::from_value(json!({"id":id, "function":{"name":name,"arguments":arguments}})).unwrap()
+}
+
+#[tokio::test]
+async fn one_isolated_review_per_round_applies_each_decision_to_the_right_call() {
+  let (url, log) = server(response(json!([
+    {"id":3,"decision":"allow","reason":"Public."},
+    {"id":2,"decision":"ask","reason":"Sensitive topic."},
+    {"id":0,"decision":"allow","reason":"Public filing."},
+    {"id":1,"decision":"deny","reason":"Private link."}
+  ])))
+  .await;
+  let cfg = Config::builder()
+    .add_source(config::File::from_str(
+      &format!(
+        r#"
+gpu_tools_url = "{url}"
+[[chat_providers]]
+id = "gpu_tools"
+url = "{url}/override"
+api_key = "private-credential"
+[[chat_tool_servers]]
+id = "review_search"
+url = "{url}/mcp"
+[[chat_tool_servers]]
+id = "review_mandatory"
+url = "{url}/mcp"
+require_approval = true
+"#
+      ),
+      config::FileFormat::Toml,
+    ))
+    .build()
+    .unwrap();
+  let target = |server: &str| MappedMcpToolTarget {
+    server_id: server.into(),
+    mcp_name: "web_search".into(),
+    read_only: true,
+    argument_overrides: json!({"maxResults":5}).as_object().unwrap().clone(),
+  };
+  let targets =
+    HashMap::from([("search".into(), target("review_search")), ("mandatory".into(), target("review_mandatory"))]);
+  let mut tools = Tools {
+    config: &cfg,
+    targets: &targets,
+    host: Host,
+    privacy: Some(PrivacyMode::Guarded),
+    mode: "chat",
+    review_context: ReviewContext {
+      user_instruction: "Research ASML".into(),
+      has_attachments: true,
+      has_prior_turns: true,
+      privacy_preferences: "Ask about health".into(),
+      authorized_topics: &["ASML"],
+      ..Default::default()
+    },
+  };
+  let calls = [
+    call("a", "search", json!({"query":"ASML", "maxResults":999})),
+    call("b", "read", json!({"local":"local-only"})),
+    call("c", "download", json!({"url":"https://example.test/private","text":"local-only"})),
+    call("d", "search", json!({"query":"health"})),
+    call("e", "mandatory", json!({"query":"public"})),
+  ];
+  let mut previous = OpenAiChatMessage::text("assistant", "original-answer".into());
+  previous.reasoning_content = Some("private-thinking".into());
+  previous.tool_calls = Some(vec![call("old", "infumap_search", json!({"text":"sensitive-input"}))]);
+  let history = [previous, OpenAiChatMessage::tool("old".into(), "private-document".into())];
+  let counts = CallCounts::default();
+  let replies = tools.execute_round(&calls, 1, &counts, "r", "other-model", &history).await.unwrap();
+  let text = |i: usize| replies[i].content.as_deref().unwrap();
+  assert_eq!(text(0), "public result");
+  assert_eq!(text(1), "local");
+  assert!(text(2).contains("Private link."));
+  assert!(text(3).contains("Manual approval: Sensitive topic."));
+  assert!(text(4).contains("server requires approval"));
+  assert_eq!(counts.total("web_search"), 1);
+  let log = log.lock().unwrap();
+  assert!(!log.iter().any(|(path, _)| path.starts_with("/override")));
+  let reviews = log.iter().filter(|(path, _)| path.ends_with("completions")).collect::<Vec<_>>();
+  assert_eq!(reviews.len(), 1);
+  let body = &reviews[0].1;
+  assert_eq!(body["model"], "shared-35b");
+  assert_eq!(body["messages"].as_array().unwrap().len(), 2);
+  assert!(body.get("tools").is_none());
+  for secret in
+    ["original-answer", "private-thinking", "sensitive-input", "private-document", "local-only", "private-credential"]
+  {
+    assert!(!body.to_string().contains(secret));
+  }
+  let input: Value = serde_json::from_str(body["messages"][1]["content"].as_str().unwrap()).unwrap();
+  assert_eq!(input["context"]["userInstruction"], "Research ASML");
+  assert_eq!(input["context"]["privacyPreferences"], "Ask about health");
+  assert_eq!(input["context"]["authorizedTopics"], json!(["ASML"]));
+  assert_eq!(input["earlierTools"], json!(["infumap_search"]));
+  assert_eq!(input["requests"].as_array().unwrap().len(), 4);
+  let first = &input["requests"][0];
+  assert_eq!(first["destination"], "review_search");
+  assert_eq!(first["tool"], "web_search");
+  assert_eq!(first["arguments"]["maxResults"], 5);
+  let sent = log.iter().filter(|(_, body)| body["method"] == "tools/call").collect::<Vec<_>>();
+  assert_eq!(sent.len(), 1);
+  assert_eq!(sent[0].1["params"]["arguments"], first["arguments"]);
+}
+
+#[tokio::test]
+async fn incomplete_batch_requires_manual_review_for_every_disclosure() {
+  let (url, log) = server(response(json!([
+    {"id":0,"decision":"allow","reason":"Public."}
+  ])))
+  .await;
+  let config = Config::builder().set_override("gpu_tools_url", url).unwrap().build().unwrap();
+  let mut tools = Tools {
+    config: &config,
+    targets: &HashMap::new(),
+    host: Host,
+    privacy: Some(PrivacyMode::Guarded),
+    mode: "chat",
+    review_context: ReviewContext::default(),
+  };
+  let calls = [
+    call("one", "download", json!({"url":"https://example.test/one"})),
+    call("two", "download", json!({"url":"https://example.test/two"})),
+  ];
+  let counts = CallCounts::default();
+  let replies = tools.execute_round(&calls, 1, &counts, "r", "chat", &[]).await.unwrap();
+  assert_eq!(replies.len(), 2);
+  for reply in replies {
+    assert!(reply.content.unwrap().contains("Manual approval: GPU tools could not complete a valid privacy review."));
+  }
+  log.lock().unwrap().clear();
+  tools.execute_round(&[call("three", "read", json!({}))], 2, &counts, "r", "chat", &[]).await.unwrap();
+  for (mode, expected) in
+    [(Some(PrivacyMode::Private), "Private mode blocks"), (Some(PrivacyMode::Unrestricted), "local"), (None, "local")]
+  {
+    tools.privacy = mode;
+    let replies = tools.execute_round(&calls, 3, &counts, "r", "chat", &[]).await.unwrap();
+    assert!(replies.iter().all(|reply| reply.content.as_ref().unwrap().contains(expected)));
+  }
+  assert!(log.lock().unwrap().is_empty());
+}

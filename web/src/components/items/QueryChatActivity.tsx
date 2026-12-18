@@ -229,7 +229,7 @@ function queryChatStrings(value: unknown): Array<string> {
 /** The server's plan for an Infumap write, made without writing it. */
 function queryChatWritePreview(value: unknown): QueryChatWritePreview | null {
   const record = queryChatJsonRecord(value);
-  if (record == null) {
+  if (record == null || (record.entries == null && record.problems == null && record.summary == null)) {
     return null;
   }
   const entries = Array.isArray(record.entries)
@@ -328,6 +328,7 @@ const QueryChatToolApproval: Component<{
   };
   const prompt = () => queryChatToolApprovalPrompt(props.toolCall);
   const writePreview = () => queryChatWritePreview(props.toolCall.preview);
+  const approvalReason = () => queryChatJsonString(queryChatJsonRecord(props.toolCall.preview)?.privacyReason);
   const decide = async (approved: boolean) => {
     const requestId = props.requestId;
     if (requestId == null || submitting()) {
@@ -348,6 +349,9 @@ const QueryChatToolApproval: Component<{
   return (
     <>
       <div class="mt-1 text-[12px] text-neutral-600">Tool source: {props.toolCall.source ?? props.toolCall.name}</div>
+      <Show when={approvalReason()}>{reason =>
+        <div class="mt-1 select-text break-words text-[12px] text-neutral-800">{reason()}</div>
+      }</Show>
       <Show
         when={writePreview()}
         fallback={<>

@@ -78,10 +78,10 @@ impl ToolHost for &Session<'_> {
     _: usize,
     call: &OpenAiToolCall,
     _: &Value,
-    needs_approval: bool,
+    approval_reason: Option<&str>,
   ) -> Result<RunAccess, String> {
-    if needs_approval {
-      return Err("This tool needs approval and cannot run in background work.".to_owned());
+    if let Some(reason) = approval_reason {
+      return Err(format!("This tool needs approval and cannot run in background work. {reason}"));
     }
     if !tool_call_arguments_value(call).map_err(|e| e.to_string())?.is_object() {
       return Err("Tool arguments must be an object.".to_owned());
@@ -192,6 +192,12 @@ pub(super) async fn run(
       targets: &targets,
       host: &session,
       privacy: prepared.access.privacy,
+      review_context: inference::ReviewContext {
+        work_instruction: Some(&prepared.instruction),
+        has_work_inputs: !prepared.resolved.is_empty(),
+        has_workspace_access: prepared.tools.iter().any(|id| id == CAPABILITY_INFUMAP_DATA),
+        ..Default::default()
+      },
       mode: "work",
     };
     let mode = ToolLoop::Structured { answer: &answer, max_rounds: MAX_ROUNDS, max_calls: MAX_CALLS };

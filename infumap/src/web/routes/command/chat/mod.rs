@@ -3368,7 +3368,22 @@ async fn run_chat_with_tools(
   }
   let host =
     execution::ChatTools { db, session, config: &config, resources: &resources, progress, search_reminder_sent: false };
+  let transcript = turn.as_ref().and_then(|turn| turn.transcript.transcript());
+  let review_context = inference::ReviewContext {
+    user_instruction: transcript
+      .and_then(|t| t.turns.last())
+      .map(|last| last.user.text.as_str())
+      .or_else(|| messages.iter().rev().find(|m| m.role == "user").and_then(|m| m.content.as_deref()))
+      .unwrap_or_default()
+      .to_owned(),
+    has_prior_turns: messages.iter().filter(|m| m.role == "user").count() > 1,
+    has_attachments: !request.attachments.is_empty()
+      || transcript.is_some_and(|t| t.turns.iter().any(|t| !t.user.attachments.is_empty())),
+    has_workspace_access: resources.infumap_data.is_some(),
+    ..Default::default()
+  };
   let tools = inference::Tools {
+    review_context,
     config: &config,
     targets: &resources.name_map,
     host,
@@ -4445,7 +4460,7 @@ mod tests {
     let f = fixture().await;
     let download = write_request!({"additions": [{"at": {"into": format!("infumap://{}", f.x)},
       "items": [{"type": "text", "title": "report.md", "fromUrl": "https://example.org/report"}]}]});
-    assert!(add::downloads(&download));
+    assert!(add::download_requests(&download).is_some());
     for (name, args) in [("web_search", serde_json::json!({"query":"sensitive"})), (add::TOOL_NAME, download)] {
       for mode in [PrivacyMode::Private, PrivacyMode::Guarded] {
         let (url, bodies) = fake_model_server_with({

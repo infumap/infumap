@@ -34,8 +34,12 @@ impl<'a> inference::ToolHost for ChatTools<'a> {
     matches!(name, "infumap_search" | "infumap_get_fragment" | help::TOOL_NAME)
   }
 
-  fn local_external(&self, name: &str, arguments: &Value) -> bool {
-    name == add::TOOL_NAME && add::downloads(arguments)
+  fn local_disclosure(&self, name: &str, arguments: &Value) -> Option<Value> {
+    if name == add::TOOL_NAME { add::download_requests(arguments) } else { None }
+  }
+
+  async fn reviewing(&self) {
+    self.progress.status("Reviewing external requests").await;
   }
 
   async fn authorize(
@@ -43,13 +47,13 @@ impl<'a> inference::ToolHost for ChatTools<'a> {
     round: usize,
     tool_call: &OpenAiToolCall,
     arguments: &Value,
-    needs_approval: bool,
+    approval_reason: Option<&str>,
   ) -> Result<Self::Approval, String> {
     let (db, session, config, progress) = (self.db, self.session, self.config, self.progress);
     let ChatResources { infumap_data, name_map, .. } = self.resources;
     let infumap_data = infumap_data.as_ref();
     let mut rename_approval = None;
-    if needs_approval {
+    if let Some(reason) = approval_reason {
       let (query, url) = web_tool_approval_prompt(&tool_call.function.name, arguments);
       let source = name_map.get(&tool_call.function.name).map_or("Infumap", |target| target.server_id.as_str());
       // A write call is planned without writing, so the user approves what it would do rather than its arguments.
@@ -87,6 +91,8 @@ impl<'a> inference::ToolHost for ChatTools<'a> {
         }
         _ => None,
       };
+      let mut preview = preview.unwrap_or_else(|| serde_json::json!({}));
+      preview["privacyReason"] = Value::String(reason.to_owned());
       let decision = register_tool_approval(&progress.request_id, &tool_call.id, &session.user_id);
       progress
         .tool_approval_required(
@@ -97,7 +103,7 @@ impl<'a> inference::ToolHost for ChatTools<'a> {
           query,
           url,
           arguments.clone(),
-          preview,
+          Some(preview),
         )
         .await;
       match wait_for_tool_approval(&progress.request_id, &tool_call.id, &session.user_id, decision).await {

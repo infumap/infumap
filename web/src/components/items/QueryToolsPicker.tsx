@@ -115,7 +115,7 @@ export function QueryToolsPicker(props: ToolsPickerProps) {
           <legend class="px-0 pt-2 text-[12px] font-medium text-neutral-600">Privacy</legend>
           <For each={[
             { value: "private", description: "Use trusted models and tools only. Block web requests and downloads." },
-            { value: "guarded", description: "Use trusted models only. Ask before external tool calls and downloads." },
+            { value: "guarded", description: "GPU tools reviews external calls and downloads. You decide uncertain requests. Trusted models only." },
             { value: "unrestricted", description: "Allow external models, tools and downloads. Required server approvals still apply." },
           ] as const}>{option => <label class="flex cursor-pointer items-start gap-2 py-1 text-[13px]">
             <input type="radio" name={`privacy-mode-${props.queryItem().id}`} class="mt-1 accent-neutral-700"

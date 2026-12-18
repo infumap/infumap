@@ -126,8 +126,18 @@ Choose **Tools → Privacy** to control what the current turn can send outside y
 | Mode | Model providers | External tool calls and downloads |
 |---|---|---|
 | **Private** | Trusted only | Blocked, including web search and fetch |
-| **Guarded** (default) | Trusted only | Ask before each call, even without attachments or workspace access |
+| **Guarded** (default) | Trusted only | GPU tools reviews each request and can allow it, ask you or deny it |
 | **Unrestricted** | Trusted or external | Run automatically unless the tool server requires approval |
+
+In Guarded mode the GPU tools model reviews outgoing requests together each round. It sees your
+current instruction, limited information about sources available to the chat, and the proposed
+destinations and arguments. For downloads it sees the URLs and formats. One decision covers all
+downloads in the same add operation. The review runs separately from the conversation.
+
+Routine public research can proceed automatically. A sensitive topic may trigger a prompt explaining
+the concern. If the reviewer denies a request, the chat model gets the reason and can try a safer request.
+If GPU tools is unavailable or returns an incomplete review, you decide each external call manually.
+A model can miss sensitive disclosures. Choose **Private** when no external disclosure is acceptable.
 
 Trusted tools run within the access you granted. A tool server can require approval in any mode.
 The prompt shows the source and arguments. **Deny request** lets the model continue without that call.
@@ -226,7 +236,8 @@ figure and link to its source. Say if the figure is missing.” Try one row befo
 
 **Work started from chat** keeps the initiating turn's privacy mode, including after a restart.
 A blocked provider fails the run. The runner refuses any tool call that needs approval because
-background work cannot show prompts. Earlier pending chat runs resume as Guarded.
+background work cannot show prompts. For these runs the reviewer gets the work instruction, which
+may come from a recipe, in place of a chat message. Earlier pending chat runs resume as Guarded.
 
 **Work started directly** runs without the chat privacy policy or tool approval prompts.
 A model or tool server can receive private information from the instruction, inputs or other tools.
