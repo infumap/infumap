@@ -16,7 +16,8 @@ use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 
 fn response(decisions: Value) -> Value {
-  json!({"usage":{"prompt_tokens":531,"completion_tokens":42},"choices": [{"finish_reason":"stop", "message":{
+  json!({"usage":{"prompt_tokens":531,"completion_tokens":42,"prompt_tokens_details":{"cached_tokens":522}},
+    "timings":{"cache_n":522}, "choices": [{"finish_reason":"stop", "message":{
     "role":"assistant", "content":json!({"decisions":decisions}).to_string()
   }}]})
 }
@@ -52,6 +53,19 @@ fn recorded_denials_keep_their_original_decision() {
   let recorded = json!({"callId":"old","decision":"deny","reason":"Private link.","approval":null});
   let call = serde_json::from_value::<ReviewedCall>(recorded.clone()).unwrap();
   assert_eq!(serde_json::to_value(call).unwrap(), recorded);
+}
+
+#[test]
+fn old_reviews_keep_the_full_provider_reply() {
+  let recorded = json!({"round":1,"durationMs":128,"request":{"model":"judge"},"httpStatus":200,
+    "response":response(json!([{"id":0,"decision":"deny","reason":"Private link."}])), "error":null,
+    "calls":[{"callId":"c1","decision":"deny","reason":"Private link.","approval":null}]});
+  let review: PrivacyReview = serde_json::from_value(recorded.clone()).unwrap();
+  let saved = serde_json::to_value(review).unwrap();
+  assert_eq!(saved["response"], recorded["response"]);
+  assert_eq!(saved["calls"], recorded["calls"]);
+  assert_eq!(saved["httpStatus"], 200);
+  assert!(saved.get("usage").is_none());
 }
 
 #[derive(Default)]
@@ -91,7 +105,7 @@ impl ToolHost for Host {
   async fn finished(&self, _: usize, _: &OpenAiToolCall, _: &Value, _: &str, _: u64) {}
 }
 
-type Log = Arc<Mutex<Vec<(String, Value)>>>;
+type Log = Arc<Mutex<Vec<(String, Value, Bytes)>>>;
 async fn server(reply: Value) -> (String, Log) {
   let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
   let url = format!("http://{}", listener.local_addr().unwrap());
@@ -107,7 +121,7 @@ async fn server(reply: Value) -> (String, Log) {
             let path = request.uri().path().to_owned();
             let bytes = request.into_body().collect().await.unwrap().to_bytes();
             let body: Value = serde_json::from_slice(&bytes).unwrap_or_default();
-            requests.lock().unwrap().push((path.clone(), body.clone()));
+            requests.lock().unwrap().push((path.clone(), body.clone(), bytes));
             let data = match path.as_str() {
               "/gpu-tools" => json!({"schema_version":1,"endpoints":[{"id":"chat","path":"/llm/v1"}]}),
               "/llm/v1/models" => json!({"data":[{"id":"shared-35b"}]}),
@@ -215,20 +229,23 @@ require_approval = true
   assert!(text(4).contains("server requires approval"));
   assert_eq!(counts.total("web_search"), 1);
   let log = log.lock().unwrap();
-  assert!(!log.iter().any(|(path, _)| path.starts_with("/override")));
-  let reviews = log.iter().filter(|(path, _)| path.ends_with("completions")).collect::<Vec<_>>();
+  assert!(!log.iter().any(|(path, ..)| path.starts_with("/override")));
+  let reviews = log.iter().filter(|(path, ..)| path.ends_with("completions")).collect::<Vec<_>>();
   assert_eq!(reviews.len(), 1);
   let body = &reviews[0].1;
   let traces = tools.host.reviews.lock().unwrap();
   assert_eq!(traces.len(), 1);
   let trace = &traces[0];
-  assert_eq!(trace.request.as_ref(), Some(body));
-  assert_eq!(trace.http_status, Some(200));
-  let reply = trace.response.as_ref().unwrap();
-  assert_eq!(reply["usage"]["prompt_tokens"], 531);
-  // Preserve the original reply order in the dump and the request order in the links.
-  let content: Value = serde_json::from_str(reply["choices"][0]["message"]["content"].as_str().unwrap()).unwrap();
-  assert_eq!(content["decisions"][0]["id"], 3);
+  // The stored request must reproduce even the whitespace and escaping inside both messages.
+  let saved = serde_json::to_vec(trace).unwrap();
+  let restored: PrivacyReview = serde_json::from_slice(&saved).unwrap();
+  assert_eq!(serde_json::to_vec(restored.request.as_ref().unwrap()).unwrap(), reviews[0].2);
+  let raw: Value = serde_json::from_slice(&saved).unwrap();
+  assert_eq!(raw["usage"], json!({"inputTokens":531, "outputTokens":42}));
+  for key in ["response", "error", "httpStatus"] {
+    assert!(raw.get(key).is_none(), "{key}");
+  }
+  // The provider returned decisions out of order. Only the decisions in request order are needed.
   assert_eq!(trace.calls.iter().map(|c| &*c.call_id).collect::<Vec<_>>(), ["a", "c", "d", "e"]);
   assert_eq!(trace.calls[0].reason, "Public filing.");
   assert_eq!(trace.calls[1].decision, RecordedAction::Ask);
@@ -254,7 +271,7 @@ require_approval = true
   assert_eq!(first["tool"], "web_search");
   assert_eq!(first["arguments"], json!({"query":"ASML"}));
   assert_eq!(input["requests"][2]["arguments"], json!({"query":"health","maxResults":3}));
-  let sent = log.iter().filter(|(_, body)| body["method"] == "tools/call").collect::<Vec<_>>();
+  let sent = log.iter().filter(|(_, body, _)| body["method"] == "tools/call").collect::<Vec<_>>();
   assert_eq!(sent.len(), 1);
   assert_eq!(sent[0].1["params"]["arguments"], first["arguments"]);
 }
@@ -327,7 +344,11 @@ async fn incomplete_batch_requires_manual_review_for_every_disclosure() {
   assert!(log.lock().unwrap().is_empty());
   let traces = tools.host.reviews.lock().unwrap();
   assert_eq!(traces.len(), 2);
-  assert!(traces[0].response.is_some() && traces[0].error.is_some());
+  let failure = serde_json::to_value(&traces[0]).unwrap();
+  assert!(failure["error"].is_string());
+  assert_eq!(failure["httpStatus"], 200);
+  assert_eq!(failure["response"]["timings"]["cache_n"], 522);
+  assert!(failure["response"]["choices"][0]["message"]["content"].is_string());
   assert!(traces[0].calls.iter().all(|call| call.decision == RecordedAction::Ask));
   assert!(traces[1].request.is_none() && traces[1].response.is_none());
   assert!(!serde_json::to_string(&traces[1]).unwrap().contains("private error details"));

@@ -59,7 +59,7 @@ impl ChatModelSelection {
   }
 }
 
-/// Credentials and adapter details never leave the server.
+/// Only the adapter name and provider label are recorded alongside the request. Credentials stay here.
 pub struct ChatEndpoint {
   pub adapter: ChatAdapter,
   pub label: String,

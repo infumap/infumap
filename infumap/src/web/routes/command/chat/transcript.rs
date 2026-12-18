@@ -47,8 +47,9 @@ use tokio::sync::OwnedMutexGuard;
 pub(super) use super::super::model_activity::{ActivityRound, ActivityToolCall, ActivityToolCallStatus};
 use super::configuration::TurnSettings;
 use super::mcp::MappedMcpToolTarget;
-use super::{ChatHistoryMessage, OpenAiToolSpec};
+use super::{ChatHistoryMessage, OpenAiChatMessage, OpenAiToolSpec};
 use crate::ai::artifact_io::atomic_write;
+use crate::ai::inference::{OpenAiChatCompletionRequest, backend::ChatAdapter, messages_for_adapter};
 use crate::query_configuration::ScopeRef;
 use crate::util::fs::expand_tilde;
 
@@ -68,7 +69,7 @@ pub(super) const INLINE_SKILL_SNAPSHOT_MIME_TYPE: &str = "text/vnd.infumap.inlin
 /// rebuilt exactly from it: the header's system prompt and tools, then the messages of earlier completed turns (each
 /// turn's user message, then the messages it added, in order), then this turn's user message and the messages it had
 /// added by then, `count` in all; then the request's other fields. Messages are stored in the server's form; the
-/// provider gets them converted the same way every time (`for_llama_server`, `without_reasoning`).
+/// recorded adapter determines which message roles and reasoning fields the provider received.
 #[derive(Clone, Deserialize, Serialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 enum TranscriptRecord {
@@ -386,6 +387,9 @@ pub(super) struct RequestRecord {
   pub(super) number: usize,
   /// The provider it went to.
   pub(super) provider: String,
+  /// Provider IDs can be reconfigured. Older requests without an adapter still contribute to chat history.
+  #[serde(skip_serializing_if = "Option::is_none")]
+  pub(super) adapter: Option<ChatAdapter>,
   /// How many messages it sent: see `TranscriptRecord`.
   pub(super) messages: usize,
   /// Whether it sent the chat's tools.
@@ -620,35 +624,36 @@ impl Transcript {
     messages
   }
 
-  /// The messages a recorded model request sent, in the server's form: the chat's system prompt, the history before
-  /// its turn, its turn's user message, then what the turn had added, `count` in all (see `TranscriptRecord`). None
-  /// if there is no such request, or the chat has no fixed setup. Only tests read it so far: it is the format's
-  /// rebuilding rule written as code, checked against what was actually sent.
+  /// Rebuild the original request without consulting current provider settings.
   #[cfg_attr(not(test), allow(dead_code))]
-  pub(super) fn request_messages(&self, request_id: &str, number: usize) -> Option<Vec<ChatHistoryMessage>> {
-    let index = self.request_index(request_id)?;
+  pub(super) fn rebuild_request(&self, request_id: &str, number: usize) -> InfuResult<OpenAiChatCompletionRequest> {
+    let index = self.request_index(request_id).ok_or("Unknown chat turn.")?;
     let turn = &self.turns[index];
-    let count = turn.entries.iter().find_map(|entry| match entry {
-      TurnEntry::Request(request) if request.number == number => Some(request.messages),
-      _ => None,
-    })?;
-    let mut messages = vec![ChatHistoryMessage {
-      role: "system".to_owned(),
-      content: Some(self.header.setup.as_ref()?.system_prompt.clone()),
-      reasoning_content: None,
-      tool_call_id: None,
-      tool_calls: None,
-    }];
-    for earlier in self.turns[..index].iter().filter(|turn| turn.completed()) {
-      messages.push(user_message(&earlier.user));
-      messages.extend(earlier.added_messages());
+    let request = turn
+      .entries
+      .iter()
+      .find_map(|entry| match entry {
+        TurnEntry::Request(request) if request.number == number => Some(request),
+        _ => None,
+      })
+      .ok_or("Unknown model request.")?;
+    let adapter =
+      request.adapter.ok_or("Exact reconstruction unavailable because the request has no recorded adapter.")?;
+    let setup = self.header.setup.as_ref().ok_or("Missing chat setup.")?;
+    let mut messages = vec![OpenAiChatMessage::text("system", setup.system_prompt.clone())];
+    for earlier in self.turns[..index].iter().filter(|turn| turn.completed()).chain(std::iter::once(turn)) {
+      messages.push(OpenAiChatMessage::text("user", earlier.user.model_content()));
+      messages.extend(earlier.added_messages().iter().map(|message| message.into_wire(&message.role)));
     }
-    messages.push(user_message(&turn.user));
-    messages.extend(turn.added_messages());
-    (count <= messages.len()).then(|| {
-      messages.truncate(count);
-      messages
-    })
+    if request.messages > messages.len() {
+      return Err("Missing messages in recorded chat request.".into());
+    }
+    let mut payload: OpenAiChatCompletionRequest = serde_json::from_value(request.params.clone())?;
+    payload.messages = messages_for_adapter(adapter, &messages[..request.messages]);
+    if request.tools {
+      payload.tools = setup.tools.clone();
+    }
+    Ok(payload)
   }
 
   /// Whether the content of this item is in the model history: attached to the message of a completed turn, read from
@@ -1162,9 +1167,10 @@ mod tests {
       request_id: request_id.to_owned(),
       number,
       provider: "p".to_owned(),
+      adapter: Some(ChatAdapter::Openai),
       messages,
       tools: false,
-      params: serde_json::json!({ "model": "m" }),
+      params: serde_json::json!({ "model": "m", "stream": true }),
       started_at: 10,
     }
   }
@@ -1250,6 +1256,80 @@ mod tests {
     assert_eq!(transcript.turn_status(1, false), TurnStatus::Error);
     assert_eq!(transcript.turns[0].assistant_text().as_deref(), Some("answer one"));
     assert_eq!(transcript.turns[1].end.as_ref().unwrap().error.as_deref(), Some("backend failed"));
+  }
+
+  #[tokio::test]
+  async fn reconstruction_uses_the_adapter_recorded_for_each_request() {
+    let f = Fixture::new();
+    let mut locked = f.lock().await;
+    locked
+      .create(TranscriptHeader {
+        version: TRANSCRIPT_FORMAT_VERSION,
+        query_item_id: f.query_item_id.clone(),
+        created_at: 1,
+        server_version: "test".into(),
+        setup: Some(ChatSetup {
+          system_prompt: "original prompt".into(),
+          tools: vec![],
+          tool_targets: BTreeMap::new(),
+          scope: ScopeRef::Everything,
+          scope_item_ids: vec![],
+          capabilities: vec![],
+        }),
+      })
+      .await
+      .unwrap();
+    locked.append_user(user("r1", "first")).await.unwrap();
+    let mut assistant = message("assistant", "answer");
+    assistant.reasoning_content = Some("reasoning".into());
+    locked.append_request(request("r1", 1, 2)).await.unwrap();
+    locked.append_response(response("r1", 1, assistant, false)).await.unwrap();
+    locked
+      .append_message(MessageRecord { request_id: "r1".into(), message: message("system", "reminder"), made: vec![] })
+      .await
+      .unwrap();
+    let mut second = request("r1", 2, 4);
+    second.adapter = Some(ChatAdapter::LlamaCpp);
+    second.params = serde_json::json!({"model":"local","stream":true,"reasoning_effort":"none"});
+    locked.append_request(second).await.unwrap();
+    locked.append_response(response("r1", 2, message("assistant", "done"), false)).await.unwrap();
+    locked.append_end(end("r1", TurnOutcome::Completed)).await.unwrap();
+    locked.append_user(user("r2", "follow-up")).await.unwrap();
+    let mut next = request("r2", 1, 6);
+    next.adapter = Some(ChatAdapter::Openrouter);
+    next.params = serde_json::json!({"model":"hosted","stream":true,"reasoning":{"effort":"low","exclude":false}});
+    locked.append_request(next).await.unwrap();
+    drop(locked);
+
+    let transcript = f.read().await.unwrap();
+    let local = transcript.rebuild_request("r1", 2).unwrap();
+    assert_eq!(local.messages.len(), 4);
+    assert_eq!(local.messages[2].reasoning_content.as_deref(), Some("reasoning"));
+    assert_eq!(local.messages[3].role, "user");
+    assert_eq!(local.reasoning_effort.as_deref(), Some("none"));
+    let hosted = transcript.rebuild_request("r2", 1).unwrap();
+    assert_eq!(hosted.messages.len(), 6);
+    assert!(hosted.messages[2].reasoning_content.is_none());
+    assert_eq!(hosted.messages[3].role, "system");
+    assert_eq!(hosted.reasoning.unwrap().effort.as_deref(), Some("low"));
+  }
+
+  #[tokio::test]
+  async fn missing_adapter_prevents_exact_replay_but_preserves_history() {
+    let f = Fixture::new();
+    let mut locked = f.create().await;
+    locked.append_user(user("r1", "first")).await.unwrap();
+    let mut original = request("r1", 1, 2);
+    original.adapter = None;
+    locked.append_request(original).await.unwrap();
+    locked.append_response(response("r1", 1, message("assistant", "answer"), false)).await.unwrap();
+    locked.append_end(end("r1", TurnOutcome::Completed)).await.unwrap();
+    drop(locked);
+
+    let transcript = f.read().await.unwrap();
+    assert_eq!(transcript.history().len(), 2);
+    let error = transcript.rebuild_request("r1", 1).err().unwrap();
+    assert!(error.message().contains("no recorded adapter"));
   }
 
   /// The activity shown for a turn comes from its requests and replies, with the tool calls' display details from

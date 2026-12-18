@@ -56,16 +56,30 @@ pub(crate) enum RecordedAction {
   Deny,
 }
 
-/// Activity only. Keep the original request and reply alongside the enforced
-/// decisions: invalid batches and server-required approvals can differ from the reply.
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct ReviewUsage {
+  #[serde(skip_serializing_if = "Option::is_none")]
+  input_tokens: Option<u64>,
+  #[serde(skip_serializing_if = "Option::is_none")]
+  output_tokens: Option<u64>,
+}
+
+/// Keep the exact request, including the serialized input message. On success
+/// `calls` holds the verdicts. Only failed reviews need the provider's reply.
 #[derive(Clone, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct PrivacyReview {
   pub round: usize,
   pub duration_ms: u64,
   pub request: Option<Value>,
+  #[serde(skip_serializing_if = "Option::is_none")]
+  pub usage: Option<ReviewUsage>,
+  #[serde(skip_serializing_if = "Option::is_none")]
   pub http_status: Option<u16>,
+  #[serde(skip_serializing_if = "Option::is_none")]
   pub response: Option<Value>,
+  #[serde(skip_serializing_if = "Option::is_none")]
   pub error: Option<String>,
   pub calls: Vec<ReviewedCall>,
 }
@@ -145,8 +159,7 @@ async fn request(
 ) -> InfuResult<Vec<Verdict>> {
   let endpoint = judge_endpoint(config).await?;
   let input = json!({ "context": context, "earlierTools": earlier_tools, "requests": proposals });
-  // Keep this exchange out of model history. Record only the JSON bodies and
-  // status, never transport headers, credentials or the endpoint URL.
+  // Record the JSON payload only, never transport headers, credentials or the endpoint URL.
   let payload = json!({
     "model": endpoint.model,
     "stream": false,
@@ -183,7 +196,15 @@ async fn request(
   if !response.status().is_success() {
     return Err("GPU tools rejected the privacy review.".into());
   }
-  parse_response(reply, proposals.len())
+  let decisions = parse_response(reply, proposals.len())?;
+  let input_tokens = reply["usage"]["prompt_tokens"].as_u64();
+  let output_tokens = reply["usage"]["completion_tokens"].as_u64();
+  if input_tokens.is_some() || output_tokens.is_some() {
+    trace.usage = Some(ReviewUsage { input_tokens, output_tokens });
+  }
+  trace.response = None;
+  trace.http_status = None;
+  Ok(decisions)
 }
 
 pub(super) async fn review(

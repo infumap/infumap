@@ -140,34 +140,35 @@ pub(crate) struct OpenAiToolFunctionSpec {
   pub(crate) parameters: Value,
 }
 
-#[derive(Serialize)]
+#[derive(Deserialize, Serialize)]
 pub(crate) struct OpenAiStreamOptions {
   pub(crate) include_usage: bool,
 }
 
-#[derive(Serialize)]
+#[derive(Deserialize, Serialize)]
 pub(crate) struct OpenAiChatCompletionRequest {
   pub(crate) model: String,
+  #[serde(default)]
   pub(crate) messages: Vec<OpenAiChatMessage>,
   pub(crate) stream: bool,
   #[serde(skip_serializing_if = "Option::is_none")]
   pub(crate) stream_options: Option<OpenAiStreamOptions>,
-  #[serde(skip_serializing_if = "Vec::is_empty")]
+  #[serde(default, skip_serializing_if = "Vec::is_empty")]
   pub(crate) tools: Vec<OpenAiToolSpec>,
   #[serde(skip_serializing_if = "Option::is_none")]
   pub(crate) reasoning: Option<OpenAiReasoning>,
   #[serde(skip_serializing_if = "Option::is_none")]
-  pub(crate) reasoning_effort: Option<&'static str>,
+  pub(crate) reasoning_effort: Option<String>,
   /// Structured answers require a tool call. Chat lets the model choose.
   #[serde(skip_serializing_if = "Option::is_none")]
-  pub(crate) tool_choice: Option<&'static str>,
+  pub(crate) tool_choice: Option<String>,
 }
 
 /// OpenRouter's unified reasoning control.
-#[derive(Serialize)]
+#[derive(Deserialize, Serialize)]
 pub(crate) struct OpenAiReasoning {
   #[serde(skip_serializing_if = "Option::is_none")]
-  pub(crate) effort: Option<&'static str>,
+  pub(crate) effort: Option<String>,
   #[serde(skip_serializing_if = "Option::is_none")]
   pub(crate) enabled: Option<bool>,
   /// Infumap streams reasoning to the client as it arrives, so it must not be withheld.
@@ -179,7 +180,7 @@ impl OpenAiReasoning {
     match reasoning {
       ChatReasoning::ModelDefault => None,
       ChatReasoning::Disabled => Some(Self { effort: None, enabled: Some(false), exclude: false }),
-      ChatReasoning::Effort(effort) => Some(Self { effort: Some(effort), enabled: None, exclude: false }),
+      ChatReasoning::Effort(effort) => Some(Self { effort: Some(effort.to_owned()), enabled: None, exclude: false }),
     }
   }
 }
@@ -557,6 +558,15 @@ async fn apply_sse_events(
 }
 
 /// The request body exactly as it is sent: messages in the form the provider gets them, and its own fields.
+pub(crate) fn messages_for_adapter(adapter: ChatAdapter, messages: &[OpenAiChatMessage]) -> Vec<OpenAiChatMessage> {
+  match adapter {
+    ChatAdapter::LlamaCpp => {
+      messages.iter().enumerate().map(|(index, message)| message.for_llama_server(index == 0)).collect()
+    }
+    _ => messages.iter().map(OpenAiChatMessage::without_reasoning).collect(),
+  }
+}
+
 pub(crate) fn chat_completion_payload(
   endpoint: &ChatEndpoint,
   messages: &[OpenAiChatMessage],
@@ -565,12 +575,7 @@ pub(crate) fn chat_completion_payload(
 ) -> OpenAiChatCompletionRequest {
   OpenAiChatCompletionRequest {
     model: endpoint.model.clone(),
-    messages: match endpoint.adapter {
-      ChatAdapter::LlamaCpp => {
-        messages.iter().enumerate().map(|(index, message)| message.for_llama_server(index == 0)).collect()
-      }
-      _ => messages.iter().map(OpenAiChatMessage::without_reasoning).collect(),
-    },
+    messages: messages_for_adapter(endpoint.adapter, messages),
     stream: true,
     stream_options: Some(OpenAiStreamOptions { include_usage: true }),
     tools: tools.to_vec(),
@@ -584,11 +589,11 @@ pub(crate) fn chat_completion_payload(
     } else {
       match endpoint.reasoning {
         ChatReasoning::ModelDefault => None,
-        ChatReasoning::Disabled => Some("none"),
-        ChatReasoning::Effort(effort) => Some(effort),
+        ChatReasoning::Disabled => Some("none".to_owned()),
+        ChatReasoning::Effort(effort) => Some(effort.to_owned()),
       }
     },
-    tool_choice,
+    tool_choice: tool_choice.map(str::to_owned),
   }
 }
 

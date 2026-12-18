@@ -88,8 +88,9 @@ Each decision shows the reason and the arguments reviewed. A separate label show
 approval or refusal. The header reports elapsed time and the details include token counts when
 the GPU service provides them.
 
-Choose **Open raw JSON** inside the review to inspect that batch's request, reply and decisions.
-If review failed, the entry shows the fallback and whatever request or response was available.
+Choose **Open raw JSON** inside the review to inspect the exact request and each decision.
+Successful reviews keep the decisions and reasons once. Failed reviews include the fallback
+and the original response when available. Older reviews still show their full recorded replies.
 The same controls appear in **Run activity** for reviewed background work.
 
 **Sharing a transcript also shares its recorded reviews**, including the topics allowed at the

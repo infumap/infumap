@@ -1449,6 +1449,7 @@ fn request_record(
     request_id: request_id.to_owned(),
     number,
     provider: endpoint.label.clone(),
+    adapter: Some(endpoint.adapter),
     messages,
     tools: !payload.tools.is_empty(),
     params,
@@ -4924,6 +4925,7 @@ mod live_chat_tests {
           request_id: turn.request_id.clone(),
           number,
           provider: "test".to_owned(),
+          adapter: Some(backend::ChatAdapter::Openai),
           messages: 0,
           tools: false,
           params: serde_json::json!({}),
@@ -5171,6 +5173,7 @@ mod live_chat_tests {
       request_id: "r1".to_owned(),
       number: 1,
       provider: "test".to_owned(),
+      adapter: Some(backend::ChatAdapter::Openai),
       messages: 2,
       tools: true,
       params: serde_json::json!({}),
@@ -5560,14 +5563,6 @@ mod live_chat_tests {
     assert!(transcript.history().is_empty());
   }
 
-  /// Records each request body and answers it with "answer N" in a stream, as llama-server does.
-  async fn fake_model_server() -> (reqwest::Url, Arc<Mutex<Vec<Value>>>) {
-    test_model_server::fake_model_server_with(|_, before| {
-      test_model_server::FakeReply::text(&format!("answer {}", before + 1))
-    })
-    .await
-  }
-
   use test_model_server::fake_provider_config;
 
   /// Every request a chat sends must start with everything the request before it sent, across turns too, or the
@@ -5576,7 +5571,10 @@ mod live_chat_tests {
   #[tokio::test]
   async fn every_request_extends_the_one_before_it_across_turns() {
     let f = fixture().await;
-    let (url, bodies) = fake_model_server().await;
+    let (url, recorded) = test_model_server::fake_model_server_recording(<[u8]>::to_vec, |_, before| {
+      test_model_server::FakeReply::text(&format!("answer {}", before + 1))
+    })
+    .await;
     let config = fake_provider_config(&url);
     let chat_request = |revision: usize, text: &str| -> ChatRequest {
       serde_json::from_value(serde_json::json!({
@@ -5616,14 +5614,20 @@ mod live_chat_tests {
     }
 
     // Title generation uses the same endpoint but has a separate message history.
-    let mut bodies = bodies.lock().unwrap().clone();
-    bodies.retain(|body| {
-      !body["messages"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .any(|message| message["content"].as_str().is_some_and(|text| text.starts_with(CHAT_TITLE_PROMPT)))
-    });
+    let (bodies, bytes): (Vec<Value>, Vec<_>) = recorded
+      .lock()
+      .unwrap()
+      .iter()
+      .filter_map(|raw| {
+        let body: Value = serde_json::from_slice(raw).unwrap();
+        let title = body["messages"]
+          .as_array()
+          .unwrap()
+          .iter()
+          .any(|message| message["content"].as_str().is_some_and(|text| text.starts_with(CHAT_TITLE_PROMPT)));
+        (!title).then(|| (body, raw.clone()))
+      })
+      .unzip();
     assert_eq!(bodies.len(), 3);
     for pair in bodies.windows(2) {
       let earlier = pair[0]["messages"].as_array().unwrap();
@@ -5637,31 +5641,11 @@ mod live_chat_tests {
     assert!(bodies[0]["tools"].as_array().is_some_and(|tools| !tools.is_empty()));
     assert_eq!(bodies[2]["messages"].as_array().unwrap().last().unwrap()["content"], "q3");
 
-    // Every request body can be rebuilt exactly from the transcript: its messages from the records, converted as the
-    // provider gets them, the chat's tools, and the request's other fields.
+    // No endpoint lookup: only the on-disk transcript may contribute to reconstruction.
     let transcript = f.transcript().await;
-    let setup = transcript.header.setup.clone().unwrap();
-    let endpoint = backend::resolve_chat_endpoint(
-      &config,
-      &crate::query_configuration::ChatModelSelection {
-        backend: "test".to_owned(),
-        model: Some("default".to_owned()),
-        reasoning_effort: None,
-      },
-      PrivacyMode::Guarded,
-    )
-    .await
-    .unwrap();
-    for (body, text) in bodies.iter().zip(["q1", "q2", "q3"]) {
-      let messages = transcript.request_messages(&format!("r-{text}"), 1).unwrap();
-      let wire = explicit_wire_messages(&messages, true).unwrap();
-      let payload = chat_completion_payload(&endpoint, &wire, &setup.tools, None);
-      let request = transcript.turns.iter().find(|turn| turn.user.request_id == format!("r-{text}")).unwrap();
-      let Some(transcript::TurnEntry::Request(record)) = request.entries.first() else { panic!("expected a request") };
-      let mut rebuilt = record.params.clone();
-      rebuilt["messages"] = serde_json::to_value(&payload.messages).unwrap();
-      rebuilt["tools"] = serde_json::to_value(&payload.tools).unwrap();
-      assert_eq!(&rebuilt, body, "request for {text}");
+    for (body, text) in bytes.iter().zip(["q1", "q2", "q3"]) {
+      let rebuilt = transcript.rebuild_request(&format!("r-{text}"), 1).unwrap();
+      assert_eq!(&serde_json::to_vec(&rebuilt).unwrap(), body, "request for {text}");
     }
 
     // The setup is fixed: another scope or set of tools is refused before anything is recorded.

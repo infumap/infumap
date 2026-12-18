@@ -46,11 +46,20 @@ With the server stopped, `infumap extract pdf --delete-all --dry-run` lists both
 
 - They are not in backups, and nothing regenerates them. Losing the data directory loses them. A chat dragged out of the Queries page is moved into the object store as a `.chat` item, and its file here is removed.
 - They are stored as plain text, not encrypted like objects.
-- Each file is JSON Lines, appended to and synced as a chat runs. The header holds the chat's fixed setup: its system prompt, tool definitions, scope and tools. Each turn then has a record for your message exactly as the model got it (attachments and skills included, each attachment marked by where its text is), a record for each request to the model written before it is sent (with every field of the request but the messages and tools, and how many messages it sent), each reply, each tool result or message the server added, and the turn's end. From these the exact body of every request can be rebuilt. A reply cut short by a stop or failure is kept, marked partial, and is not sent again. Chats saved in the earlier transcript format can't be opened.
-
+- Infumap appends and syncs JSON Lines records as the chat runs. The header holds the fixed system prompt,
+  tool definitions and scope. Each turn records your message as sent, including skills and attachment text
+  with its offsets. It also records model requests, replies, tool results, messages added by the server and
+  the turn's outcome. Replies cut short by a stop or failure are marked partial and excluded from later requests.
+- Before each model request, Infumap records the message count, whether tools were sent, the remaining
+  request parameters and the adapter used to format messages. Together with the header and message history,
+  these let Infumap reconstruct the exact request body even if the provider configuration changes.
+  Chats with older requests that lack an adapter can still be read and continued, but those requests
+  cannot be reconstructed exactly. Transcript formats before version 5 are unsupported.
 - The turn's end record includes `privacyReviews` when Guarded reviewed external calls. Each entry
-  records the round, GPU tools request and reply when available, elapsed time, decisions and approval
-  outcomes. The request includes the topic permissions in effect for that review. The same data
+  records the round, exact GPU tools request when sent, elapsed time, decisions and approval outcomes.
+  The request includes the topic permissions in effect for that review. Successful reviews retain input
+  and output token counts when available. Failed reviews keep the provider reply when available for
+  diagnosis. Earlier reviews retain their original replies. The same data
   appears as `privacyReview` on the corresponding exchange in a work run log.
   Chat history for later model requests excludes these records.
 

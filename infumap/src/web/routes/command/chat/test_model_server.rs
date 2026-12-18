@@ -63,6 +63,14 @@ impl FakeReply {
 pub async fn fake_model_server_with(
   respond: impl Fn(&Value, usize) -> FakeReply + Send + Sync + 'static,
 ) -> (reqwest::Url, Arc<Mutex<Vec<Value>>>) {
+  fake_model_server_recording(|body| serde_json::from_slice(body).unwrap(), respond).await
+}
+
+/// Replay tests keep the original body bytes so a JSON round trip cannot hide formatting changes.
+pub async fn fake_model_server_recording<T: Send + 'static>(
+  record: fn(&[u8]) -> T,
+  respond: impl Fn(&T, usize) -> FakeReply + Send + Sync + 'static,
+) -> (reqwest::Url, Arc<Mutex<Vec<T>>>) {
   let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
   let url = reqwest::Url::parse(&format!("http://{}/v1/chat/completions", listener.local_addr().unwrap())).unwrap();
   let bodies = Arc::new(Mutex::new(Vec::new()));
@@ -96,7 +104,7 @@ pub async fn fake_model_server_with(
           }
           buffer.extend_from_slice(&chunk[..read]);
         }
-        let body: Value = serde_json::from_slice(&buffer[header_end..header_end + length]).unwrap();
+        let body = record(&buffer[header_end..header_end + length]);
         let reply = {
           let mut recorded = recorded.lock().unwrap();
           let reply = respond(&body, recorded.len());

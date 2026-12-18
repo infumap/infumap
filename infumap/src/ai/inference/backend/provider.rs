@@ -10,7 +10,7 @@ use serde::Deserialize;
 use crate::config::CONFIG_CHAT_PROVIDERS;
 
 /// Protocol extensions and message formatting, independent of a provider's identity.
-#[derive(Clone, Copy, Default, Deserialize, Eq, PartialEq)]
+#[derive(Clone, Copy, Default, Deserialize, Eq, PartialEq, serde::Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ChatAdapter {
   #[default]

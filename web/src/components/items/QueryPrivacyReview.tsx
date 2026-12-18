@@ -11,11 +11,14 @@ const approvalLabels: Record<ReviewApproval, string> = {
   unavailable: "Blocked in background work",
 };
 
-function tokenUsage(response: unknown): string {
-  const usage = (response as { usage?: { prompt_tokens?: number, completion_tokens?: number } } | null)?.usage;
+function tokenUsage(review: PrivacyReview): string {
+  // Older reviews and failed requests can carry the provider's full response.
+  const original = (review.response as { usage?: { prompt_tokens?: number, completion_tokens?: number } } | null)?.usage;
+  const input = review.usage?.inputTokens ?? original?.prompt_tokens;
+  const output = review.usage?.outputTokens ?? original?.completion_tokens;
   const parts: string[] = [];
-  if (Number.isSafeInteger(usage?.prompt_tokens)) { parts.push(usage!.prompt_tokens + " in"); }
-  if (Number.isSafeInteger(usage?.completion_tokens)) { parts.push(usage!.completion_tokens + " out"); }
+  if (Number.isSafeInteger(input)) { parts.push(input + " in"); }
+  if (Number.isSafeInteger(output)) { parts.push(output + " out"); }
   return parts.length ? parts.join(" / ") + " tokens" : "";
 }
 
@@ -56,7 +59,7 @@ export function QueryPrivacyReview(props: { review: PrivacyReview, duration: str
     </summary>
     <Show when={expanded()}>
       <div class="mt-1 break-words text-[11px] text-neutral-500">
-        {["GPU tools", typeof model() == "string" && model(), tokenUsage(props.review.response)].filter(Boolean).join(" · ")}
+        {["GPU tools", typeof model() == "string" && model(), tokenUsage(props.review)].filter(Boolean).join(" · ")}
       </div>
       <Show when={props.review.error}>{error =>
         <div class="my-1 text-amber-800">{error()} {props.review.httpStatus ? "HTTP " + props.review.httpStatus : ""}</div>
