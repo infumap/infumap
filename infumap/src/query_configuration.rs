@@ -142,8 +142,15 @@ impl QueryConfiguration {
   }
 }
 
-/// A named setup, also recorded in transcripts as the applied snapshot. Pinning and ordering are account preferences,
-/// so they are not part of the profile.
+pub(crate) fn normalize_profile_identity(id: &Uid, name: &mut String) -> InfuResult<()> {
+  if !is_uid(id) {
+    return Err("Invalid profile ID.".into());
+  }
+  *name = name.trim().to_owned();
+  validate_text(name, "profile name", MAX_PROFILE_NAME_BYTES)
+}
+
+/// A saved setup. Pinning and ordering are account preferences.
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct QueryProfile {
@@ -155,11 +162,7 @@ pub struct QueryProfile {
 impl QueryProfile {
   /// Validates the ID and configuration, and trims and validates the name.
   pub fn normalize(&mut self) -> InfuResult<()> {
-    if !is_uid(&self.id) {
-      return Err("Invalid profile ID.".into());
-    }
-    self.name = self.name.trim().to_owned();
-    validate_text(&self.name, "profile name", MAX_PROFILE_NAME_BYTES)?;
+    normalize_profile_identity(&self.id, &mut self.name)?;
     self.configuration.normalize()
   }
 }

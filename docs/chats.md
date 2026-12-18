@@ -112,7 +112,8 @@ query. The profile control then shows a dot. To go back to the profile's saved s
 “Profile name”** in its menu, or choose the profile again. To update the saved profile, choose **Save changes to
 “Profile name”**. To keep a setup under a new name, use **Save as new…**. **Manage profiles…** orders, renames
 and deletes profiles; move a profile to the top to start new queries with it. Saving or managing profiles leaves
-other chats and their recorded turns unchanged.
+other chats and their recorded turns unchanged. Each turn records its actual settings and, if a
+profile was applied, the profile ID and name at the time it was applied.
 
 A chat's **Scope** and **Tools** are fixed by its first message. They shape what the model is told at the start of
 every request, and keeping them fixed lets the model's server reuse its work on the earlier conversation instead
@@ -174,8 +175,8 @@ The prompt shows the source and arguments. **Deny request** lets the model conti
 tool results and attachments. Changing back to Private cannot recall earlier disclosures. The model
 picker identifies external providers. If you run your own model, see [provider trust](configuration.md#gpu-tools-and-chat).
 
-Saved chats and profiles using Automatic or Always ask open in Guarded. This includes applied profile
-snapshots. Check write access on profiles that previously asked before every change.
+Saved chats and profiles using Automatic or Always ask open in Guarded. Check write access on
+profiles that previously asked before every change.
 
 Profiles, pins, ordering and model favorites are saved with your account and included in
 account backups. Changes to a query's setup and unsent drafts are local.

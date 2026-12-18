@@ -814,7 +814,7 @@ export function queryChatModelSelection(store: StoreContextModel, queryItem: Que
   return selection == null ? null : { ...selection };
 }
 
-/** Sets this query's model without changing its profile snapshot or the default profile. */
+/** Sets this query's model without changing its applied profile or the default profile. */
 export function setQueryChatModelSelection(
   store: StoreContextModel,
   queryItem: QueryItem,

@@ -52,9 +52,10 @@ use crate::ai::artifact_io::atomic_write;
 use crate::query_configuration::ScopeRef;
 use crate::util::fs::expand_tilde;
 
-/// Version 6 replaces tool approval with privacy mode in each turn and applied profile.
-/// Version 5 has the same message and activity records. Older formats cannot reconstruct these.
-pub(super) const TRANSCRIPT_FORMAT_VERSION: u32 = 6;
+/// Version 7 stores only the applied profile ID and name. Earlier files keep
+/// their headers and may contain compact turns appended after the upgrade.
+/// Version 6 introduced privacy mode. Version 5 still needs approval conversion.
+pub(super) const TRANSCRIPT_FORMAT_VERSION: u32 = 7;
 const CHATS_DIR_NAME: &str = "chats";
 /// Skill snapshots use the existing transcript attachment storage so a saved chat can reopen the exact instructions.
 /// This media type is reserved to the server and gives snapshots their own role in the model's user message.
@@ -751,7 +752,7 @@ pub(super) fn parse_transcript(bytes: &[u8]) -> InfuResult<Option<Transcript>> {
   let mut transcript = match lines.next().map(|(_, line)| serde_json::from_slice::<Value>(line)) {
     Some(Ok(header)) => {
       let version = header.get("version").and_then(Value::as_u64).unwrap_or(0);
-      if version != 5 && version != u64::from(TRANSCRIPT_FORMAT_VERSION) {
+      if !(5..=u64::from(TRANSCRIPT_FORMAT_VERSION)).contains(&version) {
         return Err(
           format!("This chat was saved in transcript format {version}, which this version of Infumap can't read.")
             .into(),
@@ -781,14 +782,11 @@ pub(super) fn parse_transcript(bytes: &[u8]) -> InfuResult<Option<Transcript>> {
 fn parse_v5_record(line: &[u8]) -> InfuResult<TranscriptRecord> {
   let mut value = serde_json::from_slice::<Value>(line)?;
   if value["type"] == "user" {
-    let settings = value.get_mut("settings").ok_or("Missing turn settings.")?;
-    crate::query_configuration::upgrade_privacy_mode(
-      settings.get_mut("configuration").ok_or("Missing configuration.")?,
-    )?;
-    if let Some(profile) = settings.get_mut("appliedProfile").filter(|profile| !profile.is_null()) {
-      crate::query_configuration::upgrade_privacy_mode(
-        profile.get_mut("configuration").ok_or("Missing profile configuration.")?,
-      )?;
+    let configuration =
+      value.get_mut("settings").and_then(|s| s.get_mut("configuration")).ok_or("Missing configuration.")?;
+    // Turns appended to a v5 file already carry privacyMode.
+    if configuration.get("toolApproval").is_some() {
+      crate::query_configuration::upgrade_privacy_mode(configuration)?;
     }
   }
   Ok(serde_json::from_value(value)?)
@@ -866,17 +864,9 @@ pub(super) async fn try_lock_transcript(
     Err(e) if e.kind() == std::io::ErrorKind::NotFound => vec![],
     Err(e) => return Err(e.into()),
   };
-  let mut transcript = parse_transcript(&bytes)?;
+  let transcript = parse_transcript(&bytes)?;
   let complete_len = complete_len(&bytes);
-  // Upgrade only live files under the append lock, so a new turn never mixes formats.
-  // Immutable saved copies are upgraded in memory on read.
-  if let Some(old) = &mut transcript
-    && old.header.version == 5
-  {
-    old.header.version = TRANSCRIPT_FORMAT_VERSION;
-    let content = transcript_content(old.header.clone(), old)?;
-    atomic_write(&path, content.as_bytes()).await?;
-  } else if transcript.is_some() && complete_len < bytes.len() {
+  if transcript.is_some() && complete_len < bytes.len() {
     let file = fs::OpenOptions::new().write(true).open(&path).await?;
     file.set_len(complete_len as u64).await?;
     file.sync_all().await?;
@@ -1487,33 +1477,49 @@ mod tests {
   }
 
   #[tokio::test]
-  async fn v5_migrates_turns_and_applied_profiles_before_appending() {
-    let f = Fixture::new();
-    let mut locked = f.create().await;
-    let mut first = user("r1", "keep this");
-    first.settings.applied_profile = Some(crate::query_configuration::QueryProfile {
-      id: new_uid(),
-      name: "Old".into(),
-      configuration: first.settings.configuration.clone(),
-    });
-    locked.append_user(first).await.unwrap();
-    locked.append_end(end("r1", TurnOutcome::Completed)).await.unwrap();
-    let current = String::from_utf8(locked.bytes().await.unwrap()).unwrap();
-    drop(locked);
-    let old = current
-      .replace(r#""version":6"#, r#""version":5"#)
-      .replacen(r#""privacyMode":"guarded""#, r#""toolApproval":"automatic""#, 1)
-      .replace(r#""privacyMode":"guarded""#, r#""toolApproval":"always_ask""#);
-    fs::write(f.path(), &old).await.unwrap();
-    let saved = f.read().await.unwrap();
-    let settings = &saved.turns[0].user.settings;
-    assert_eq!(settings.configuration.privacy_mode, crate::query_configuration::PrivacyMode::Guarded);
-    assert_eq!(settings.applied_profile.as_ref().unwrap().configuration, settings.configuration);
-    assert_eq!(fs::read_to_string(f.path()).await.unwrap(), old);
-    let mut locked = f.lock().await;
-    assert_eq!(locked.bytes().await.unwrap(), current.as_bytes());
-    locked.append_user(user("r2", "next")).await.unwrap();
-    assert_eq!(f.read().await.unwrap().turns.len(), 2);
+  async fn compact_turns_append_to_older_profiles_without_rewriting_history() {
+    for version in [5, 6] {
+      let f = Fixture::new();
+      let locked = f.create().await;
+      let mut header = locked.transcript().unwrap().header.clone();
+      drop(locked);
+      header.version = version;
+      let mut old = record_line(&TranscriptRecord::Header(header)).unwrap();
+      let mut first = serde_json::to_value(TranscriptRecord::User(user("r1", "keep this"))).unwrap();
+      let settings = &mut first["settings"];
+      let id = new_uid();
+      let mut profile_config = settings["configuration"].clone();
+      if version == 5 {
+        for (config, mode) in [(&mut settings["configuration"], "automatic"), (&mut profile_config, "always_ask")] {
+          config.as_object_mut().unwrap().remove("privacyMode");
+          config["toolApproval"] = Value::from(mode);
+        }
+      } else {
+        profile_config["privacyMode"] = Value::from("unrestricted");
+      }
+      settings["appliedProfile"] = serde_json::json!({"id":id,"name":"Old","configuration":profile_config});
+      old.push_str(&format!("{first}\n"));
+      old.push_str(&record_line(&TranscriptRecord::End(end("r1", TurnOutcome::Completed))).unwrap());
+      fs::write(f.path(), &old).await.unwrap();
+
+      let mut locked = f.lock().await;
+      let settings = &locked.transcript().unwrap().turns[0].user.settings;
+      assert_eq!(settings.configuration.privacy_mode, crate::query_configuration::PrivacyMode::Guarded);
+      let mut next = user("r2", "next");
+      next.settings.applied_profile = settings.applied_profile.clone();
+      next.settings.configuration.privacy_mode = crate::query_configuration::PrivacyMode::Private;
+      locked.append_user(next).await.unwrap();
+      let bytes = locked.bytes().await.unwrap();
+      let appended: Value = serde_json::from_slice(bytes.strip_prefix(old.as_bytes()).unwrap()).unwrap();
+      assert_eq!(appended["settings"]["appliedProfile"], serde_json::json!({"id":id,"name":"Old"}));
+      assert_eq!(appended["settings"]["configuration"]["privacyMode"], "private");
+      let saved = f.read().await.unwrap();
+      assert_eq!(saved.turns.len(), 2);
+      assert_eq!(
+        saved.turns[1].user.settings.configuration.privacy_mode,
+        crate::query_configuration::PrivacyMode::Private
+      );
+    }
   }
 
   #[test]

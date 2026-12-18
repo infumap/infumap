@@ -19,7 +19,7 @@
 import { EMPTY_VEID, Veid } from "../layout/visual-element";
 import { BooleanSignal, InfuSignal, NumberSignal, createBooleanSignal, createInfuSignal, createNumberSignal } from "../util/signals";
 import type { LoadChatAttachment, SearchResult } from "../server";
-import { EVERYTHING_SCOPE, cloneQueryConfiguration, snapshotQueryProfile, type InitialQuerySetup, type QueryChatFixedSetup, type QueryConfiguration, type QueryProfile } from "../items/query-configuration";
+import { EVERYTHING_SCOPE, appliedProfileRef, cloneQueryConfiguration, type AppliedProfile, type InitialQuerySetup, type QueryChatFixedSetup, type QueryConfiguration } from "../items/query-configuration";
 import type { ArrangeAlgorithm } from "../items/page-item";
 import type { Uid } from "../util/uid";
 
@@ -86,8 +86,7 @@ export interface QueryRuntime {
   configuration: QueryConfiguration,
   /** False until a complete profile or recorded configuration is applied. */
   configurationInitialized: boolean,
-  /** The profile as applied, kept separately from editable conversation settings. */
-  appliedProfile: QueryProfile | null,
+  appliedProfile: AppliedProfile | null,
   /** Items chosen in the chat as its scope, in the order added. Applying a profile leaves them unchanged. */
   scopeItemIds: Array<Uid>,
   search: {
@@ -210,7 +209,7 @@ export function makePerItemStore(
         ? { scope: EVERYTHING_SCOPE, model: null, capabilities: [], privacyMode: "guarded" }
         : cloneQueryConfiguration(setup.configuration),
       configurationInitialized: setup != null,
-      appliedProfile: setup?.profile == null ? null : snapshotQueryProfile(setup.profile),
+      appliedProfile: appliedProfileRef(setup?.profile ?? null),
       scopeItemIds: [],
       search: {
         resultsPageId: null,

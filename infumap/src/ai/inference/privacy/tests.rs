@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
 use super::*;
-use crate::ai::inference::{CallCounts, OpenAiChatMessage, OpenAiToolCall, ToolHost, Tools, mcp::MappedMcpToolTarget};
+use crate::ai::inference::{CallCounts, OpenAiChatMessage, OpenAiToolCall, ToolHost, Tools, mcp};
 use crate::query_configuration::PrivacyMode;
 use crate::tokiort::TokioIo;
 use http_body_util::{BodyExt, Full};
@@ -113,6 +113,14 @@ async fn server(reply: Value) -> (String, Log) {
               "/llm/v1/models" => json!({"data":[{"id":"shared-35b"}]}),
               "/llm/v1/chat/completions" => reply,
               "/mcp" => json!({"result":match body["method"].as_str() {
+                Some("tools/list") => json!({"tools":[{
+                  "name":"web_search",
+                  "annotations":{"readOnlyHint":true},
+                  "inputSchema":{"type":"object","properties":{
+                    "query":{"type":"string"},
+                    "maxResults":{"type":"integer","minimum":1,"maximum":30}
+                  },"required":["query"]}
+                }]}),
                 Some("tools/call") => json!({"content":[{"type":"text","text":"public result"}]}),
                 _ => json!({}),
               }}),
@@ -168,14 +176,11 @@ require_approval = true
     ))
     .build()
     .unwrap();
-  let target = |server: &str| MappedMcpToolTarget {
-    server_id: server.into(),
-    mcp_name: "web_search".into(),
-    read_only: true,
-    argument_overrides: json!({"maxResults":5}).as_object().unwrap().clone(),
-  };
-  let targets =
-    HashMap::from([("search".into(), target("review_search")), ("mandatory".into(), target("review_mandatory"))]);
+  let (specs, targets) =
+    mcp::mapped_tools_for_capabilities(&cfg, &["review_search".into(), "review_mandatory".into()], &[]).await.unwrap();
+  let search = &specs[0].function;
+  // Other MCP servers may advertise their own optional arguments, even for web_search.
+  assert_eq!(search.parameters["properties"]["maxResults"]["maximum"], 30);
   let mut tools = Tools {
     config: &cfg,
     targets: &targets,
@@ -190,11 +195,11 @@ require_approval = true
     },
   };
   let calls = [
-    call("a", "search", json!({"query":"ASML", "maxResults":999})),
+    call("a", &search.name, json!({"query":"ASML"})),
     call("b", "read", json!({"local":"local-only"})),
     call("c", "download", json!({"url":"https://example.test/private","text":"local-only"})),
-    call("d", "search", json!({"query":"health"})),
-    call("e", "mandatory", json!({"query":"public"})),
+    call("d", &search.name, json!({"query":"health", "maxResults":3})),
+    call("e", &specs[1].function.name, json!({"query":"public"})),
   ];
   let mut previous = OpenAiChatMessage::text("assistant", "original-answer".into());
   previous.reasoning_content = Some("private-thinking".into());
@@ -247,7 +252,8 @@ require_approval = true
   let first = &input["requests"][0];
   assert_eq!(first["destination"], "review_search");
   assert_eq!(first["tool"], "web_search");
-  assert_eq!(first["arguments"]["maxResults"], 5);
+  assert_eq!(first["arguments"], json!({"query":"ASML"}));
+  assert_eq!(input["requests"][2]["arguments"], json!({"query":"health","maxResults":3}));
   let sent = log.iter().filter(|(_, body)| body["method"] == "tools/call").collect::<Vec<_>>();
   assert_eq!(sent.len(), 1);
   assert_eq!(sent[0].1["params"]["arguments"], first["arguments"]);

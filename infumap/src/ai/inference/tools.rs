@@ -15,7 +15,7 @@
 // along with this program.  If not, see <https://www.gnu.org/licenses/>.
 
 //! Execution of a batch of model tool calls. Hosts decide which calls are allowed
-//! and supply local tools. MCP overrides must be applied before asking for approval.
+//! and supply local tools.
 
 use std::collections::HashMap;
 use std::sync::Mutex;
@@ -122,7 +122,7 @@ enum Disclosure {
   Downloads(Value),
 }
 
-/// One immutable set of arguments after MCP overrides. A missing verdict can
+/// Review and dispatch the same arguments. A missing verdict can
 /// never turn into permission. The host still checks scope immediately before dispatch.
 struct PreparedCall<'a> {
   call: &'a OpenAiToolCall,
@@ -259,8 +259,8 @@ impl<'t, H: ToolHost> Tools<'t, H> {
       approval_reason: None,
       refusal: None,
     };
-    let mut arguments = match tool_call_arguments_value(call) {
-      Ok(Value::Object(arguments)) => arguments,
+    item.arguments = match tool_call_arguments_value(call) {
+      Ok(arguments @ Value::Object(_)) => arguments,
       _ => {
         item.refusal = Some("Tool arguments must be a JSON object.".into());
         return item;
@@ -274,10 +274,8 @@ impl<'t, H: ToolHost> Tools<'t, H> {
           return item;
         }
       };
-      arguments.extend(target.argument_overrides.clone());
       item.route = Some((target, server));
     }
-    item.arguments = Value::Object(arguments);
     let Some(privacy) = self.privacy else { return item };
     let (disclosure, mandatory) = match &item.route {
       Some((_, server)) => (server.external_requests.then_some(Disclosure::AllArguments), server.require_approval),

@@ -3458,7 +3458,7 @@ async fn execute_chat_tool_call(
   name_map: &HashMap<String, mcp::MappedMcpToolTarget>,
 ) -> InfuResult<String> {
   // A plugin name can coincide with a disabled local tool. Only the inference loop
-  // handles plugin calls, with overrides and approval applied before dispatch.
+  // handles plugin calls and checks approval before dispatch.
   if name_map.contains_key(&tool_call.function.name) {
     return Err("A plugin tool cannot be executed as a built-in tool.".into());
   }
@@ -4554,12 +4554,10 @@ url = "http://127.0.0.1:9/mcp"
           // A mapping recovered from a transcript has no privacy metadata. Read-only is not a trust signal.
           resources.name_map.insert(
             name.into(),
-            mcp::MappedMcpToolTarget {
-              server_id: "web".into(),
-              mcp_name: name.into(),
-              read_only: true,
-              argument_overrides: Default::default(),
-            },
+            serde_json::from_value(serde_json::json!({
+              "serverId": "web", "mcpName": name, "readOnly": true, "argumentOverrides": {"maxResults": 5}
+            }))
+            .unwrap(),
           );
           resources.tools.push(OpenAiToolSpec {
             tool_type: default_tool_call_type(),

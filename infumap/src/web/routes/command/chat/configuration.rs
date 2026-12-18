@@ -2,10 +2,18 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
 use super::super::scope::MAX_SCOPE_ITEMS;
-pub use crate::query_configuration::{QueryConfiguration, QueryProfile};
+use crate::query_configuration::{QueryConfiguration, normalize_profile_identity};
 use infusdk::util::infu::InfuResult;
 use infusdk::util::uid::{Uid, is_uid};
 use serde::{Deserialize, Serialize};
+
+/// Older records also contain a nested configuration. Ignore it on read:
+/// the turn's own configuration records the settings that were actually used.
+#[derive(Clone, Deserialize, Serialize)]
+pub(super) struct AppliedProfile {
+  pub(super) id: Uid,
+  pub(super) name: String,
+}
 
 /// Settings captured for one chat turn.
 #[derive(Clone, Deserialize, Serialize)]
@@ -18,7 +26,7 @@ pub(super) struct TurnSettings {
   #[serde(default, skip_serializing_if = "Vec::is_empty")]
   pub(super) scope_item_ids: Vec<Uid>,
   #[serde(deserialize_with = "Option::deserialize")]
-  pub(super) applied_profile: Option<QueryProfile>,
+  pub(super) applied_profile: Option<AppliedProfile>,
 }
 
 impl TurnSettings {
@@ -35,7 +43,7 @@ impl TurnSettings {
       return Err(format!("At most {MAX_SCOPE_ITEMS} items can be in scope.").into());
     }
     if let Some(profile) = &mut self.applied_profile {
-      profile.normalize()?;
+      normalize_profile_identity(&profile.id, &mut profile.name)?;
     }
     Ok(())
   }
@@ -56,15 +64,14 @@ mod tests {
       "appliedProfile": {
         "id": "0123456789abcdef0123456789abcdef",
         "name": "  Research  ",
-        "configuration": { "privacyMode": "guarded", "scope": { "kind": "everything" }, "model": null, "capabilities": ["web", "infumap_write", "web"] },
       },
     }));
     normalized.normalize().unwrap();
     assert_eq!(normalized.configuration.capabilities, ["infumap_data", "infumap_write", "web"]);
-    let profile = normalized.applied_profile.unwrap();
-    assert_eq!(profile.name, "Research");
-    // Writing goes with the read tools it relies on.
-    assert_eq!(profile.configuration.capabilities, ["web"]);
+    assert_eq!(
+      serde_json::to_value(&normalized).unwrap()["appliedProfile"],
+      serde_json::json!({"id":"0123456789abcdef0123456789abcdef", "name":"Research"})
+    );
 
     let invalid = [
       serde_json::json!({ "privacyMode": "guarded", "scope": { "kind": "collection", "id": "not-a-uid" }, "model": null, "capabilities": [] }),
@@ -77,9 +84,11 @@ mod tests {
     }
     let mut bad_profile = settings(serde_json::json!({
       "configuration": { "privacyMode": "guarded", "scope": { "kind": "everything" }, "model": null, "capabilities": [] },
-      "appliedProfile": { "id": "x", "name": "P", "configuration": { "privacyMode": "guarded", "scope": { "kind": "everything" }, "model": null, "capabilities": [] } },
+      "appliedProfile": { "id": "x", "name": "P" },
     }));
     assert!(bad_profile.normalize().is_err());
+    normalized.applied_profile.as_mut().unwrap().name = "   ".into();
+    assert!(normalized.normalize().is_err());
   }
 
   #[test]

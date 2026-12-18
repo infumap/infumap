@@ -6,10 +6,10 @@
 import type { StoreContextModel } from "../store/StoreProvider";
 import { getQueryRuntime, updateQueryRuntime, type QueryItem } from "./query-item";
 import {
+  appliedProfileRef,
   cloneQueryConfiguration,
   queryConfigurationsEqual,
   scopeRefCollectionId,
-  snapshotQueryProfile,
   type InitialQuerySetup,
   type QueryChatSettings,
   type QueryConfiguration,
@@ -43,12 +43,11 @@ function assertQueryConfigurationEditable(store: StoreContextModel, queryItem: Q
   if (reason != null) { throw new Error(reason); }
 }
 
-function replaceQueryProfile(store: StoreContextModel, queryItem: QueryItem, profile: QueryProfile): void {
-  const appliedProfile = snapshotQueryProfile(profile);
+function setQuerySetup(store: StoreContextModel, queryItem: QueryItem, setup: InitialQuerySetup): void {
   updateQueryRuntime(store, queryItem, current => ({
     ...current,
-    configuration: cloneQueryConfiguration(appliedProfile.configuration),
-    appliedProfile,
+    configuration: cloneQueryConfiguration(setup.configuration),
+    appliedProfile: appliedProfileRef(setup.profile),
     configurationInitialized: true,
   }));
 }
@@ -57,17 +56,7 @@ function replaceQueryProfile(store: StoreContextModel, queryItem: QueryItem, pro
 export function applyQueryProfile(store: StoreContextModel, queryItem: QueryItem, profile: QueryProfile): void {
   assertQueryConfigurationEditable(store, queryItem);
   assertQueryChatSetupEditable(store, queryItem);
-  replaceQueryProfile(store, queryItem, profile);
-}
-
-function initializeFromSetup(store: StoreContextModel, queryItem: QueryItem, setup: InitialQuerySetup): void {
-  if (setup.profile != null) { replaceQueryProfile(store, queryItem, setup.profile); return; }
-  updateQueryRuntime(store, queryItem, current => ({
-    ...current,
-    configuration: cloneQueryConfiguration(setup.configuration),
-    appliedProfile: null,
-    configurationInitialized: true,
-  }));
+  setQuerySetup(store, queryItem, { configuration: profile.configuration, profile });
 }
 
 /** A late default can initialize a pending query, but cannot change an applied, edited or restored setup. */
@@ -76,7 +65,7 @@ export function initializeQueryConfiguration(store: StoreContextModel, queryItem
   const setup = store.general.initialQuerySetup();
   if (setup == null) { return false; }
   // Initialization is also needed while a first request waits for its complete default setup.
-  initializeFromSetup(store, queryItem, setup);
+  setQuerySetup(store, queryItem, setup);
   return true;
 }
 
@@ -89,7 +78,7 @@ export async function ensureQueryConfigurationReady(store: StoreContextModel, qu
   }
 }
 
-/** Changes only this query. Inputs and the applied snapshot remain independent value copies. */
+/** Changes only this query, preserving the applied profile ID and name. */
 export function updateQueryConfiguration(
   store: StoreContextModel,
   queryItem: QueryItem,
@@ -157,7 +146,7 @@ export function restoreQueryConfiguration(
   updateQueryRuntime(store, queryItem, current => ({
     ...current,
     configuration: cloneQueryConfiguration(settings.configuration),
-    appliedProfile: settings.appliedProfile == null ? null : snapshotQueryProfile(settings.appliedProfile),
+    appliedProfile: appliedProfileRef(settings.appliedProfile),
     scopeItemIds: [...(settings.scopeItemIds ?? [])],
     configurationInitialized: true,
   }));
@@ -174,7 +163,7 @@ export function snapshotQueryChatSettings(
   const runtime = getQueryRuntime(store, queryItem);
   return {
     configuration: cloneQueryConfiguration(runtime.configuration),
-    appliedProfile: runtime.appliedProfile == null ? null : snapshotQueryProfile(runtime.appliedProfile),
+    appliedProfile: appliedProfileRef(runtime.appliedProfile),
     // Turns with Infumap off retain the old limit so re-enabling the tools still requires a collection choice.
     scopeItemIds: [...runtime.scopeItemIds],
   };

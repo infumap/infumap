@@ -61,11 +61,18 @@ export interface QueryConfiguration {
   privacyMode: PrivacyMode,
 }
 
-/** A named setup, also recorded in transcripts as the applied snapshot. Pinning, ordering and the default are account preferences. */
-export interface QueryProfile {
+/** A turn keeps the profile's identity even if the saved profile is renamed or deleted. */
+export interface AppliedProfile {
   id: Uid,
   name: string,
+}
+
+export interface QueryProfile extends AppliedProfile {
   configuration: QueryConfiguration,
+}
+
+export function appliedProfileRef(profile: AppliedProfile | null): AppliedProfile | null {
+  return profile == null ? null : { id: profile.id, name: profile.name };
 }
 
 export interface QueryModelFavorite {
@@ -116,7 +123,7 @@ export interface QueryProfilesResponse {
 /** What a new query starts with: the default profile, or without one the server's current default configuration. */
 export interface InitialQuerySetup {
   configuration: QueryConfiguration,
-  profile: QueryProfile | null,
+  profile: AppliedProfile | null,
 }
 
 export function cloneQueryProfileCollection(collection: QueryProfileCollection): QueryProfileCollection {
@@ -150,7 +157,7 @@ export interface QueryChatSettings {
    */
   /** Previous item limit retained until the user chooses a collection. */
   scopeItemIds?: Array<Uid>,
-  appliedProfile: QueryProfile | null,
+  appliedProfile: AppliedProfile | null,
 }
 
 /** A value copy, so conversation settings never share mutable objects with a saved profile. */
@@ -163,7 +170,7 @@ export function cloneQueryConfiguration(configuration: QueryConfiguration): Quer
   };
 }
 
-/** Captures the profile as applied; later renames and configuration edits cannot change this snapshot. */
+/** Copy a saved profile, including its editable configuration. */
 export function snapshotQueryProfile(profile: QueryProfile): QueryProfile {
   return {
     id: profile.id,
