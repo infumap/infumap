@@ -25,6 +25,7 @@ import { BoundingBox } from "../util/geometry";
 
 const COMPOSITE_MOVE_OUT_HANDLE_DOT_SIZE_PX = 2;
 const COMPOSITE_MOVE_OUT_HANDLE_DOT_GAP_PX = 2;
+const DOT_STEP_PX = COMPOSITE_MOVE_OUT_HANDLE_DOT_SIZE_PX + COMPOSITE_MOVE_OUT_HANDLE_DOT_GAP_PX;
 const COMPOSITE_MOVE_OUT_HANDLE_DOT_COLS = 2;
 const COMPOSITE_MOVE_OUT_HANDLE_MIN_DOT_ROWS = 2;
 const COMPOSITE_MOVE_OUT_HANDLE_INSET_Y_PX = 3;
@@ -47,34 +48,15 @@ export enum DocumentMoveOutLane {
 
 export interface CompositeMoveOutHandleGeometry {
   gripBoundsPx: BoundingBox,
-  backgroundBoundsPx: BoundingBox,
-  dotSizePx: number,
-  dotPositionsPx: Array<{ x: number, y: number }>,
-}
-
-function gripWidthPx(): number {
-  return COMPOSITE_MOVE_OUT_HANDLE_DOT_COLS * COMPOSITE_MOVE_OUT_HANDLE_DOT_SIZE_PX +
-    (COMPOSITE_MOVE_OUT_HANDLE_DOT_COLS - 1) * COMPOSITE_MOVE_OUT_HANDLE_DOT_GAP_PX;
+  dotRadiusPx: number,
+  dotStepPx: number,
 }
 
 function gripRowCount(boundsPx: BoundingBox): number {
   const availableH = boundsPx.h - COMPOSITE_MOVE_OUT_HANDLE_INSET_Y_PX * 2;
-  const step = COMPOSITE_MOVE_OUT_HANDLE_DOT_SIZE_PX + COMPOSITE_MOVE_OUT_HANDLE_DOT_GAP_PX;
   return Math.max(
     COMPOSITE_MOVE_OUT_HANDLE_MIN_DOT_ROWS,
-    Math.floor((availableH + COMPOSITE_MOVE_OUT_HANDLE_DOT_GAP_PX) / step));
-}
-
-function gripHeightPx(rows: number): number {
-  return rows * COMPOSITE_MOVE_OUT_HANDLE_DOT_SIZE_PX +
-    (rows - 1) * COMPOSITE_MOVE_OUT_HANDLE_DOT_GAP_PX;
-}
-
-/**
- * Left edge of the dot grip, relative to the move out box.
- */
-function compositeMoveOutHandleGripLeftPx(boundsPx: BoundingBox): number {
-  return Math.max(0, Math.round((boundsPx.w - gripWidthPx()) / 2));
+    Math.floor((availableH + COMPOSITE_MOVE_OUT_HANDLE_DOT_GAP_PX) / DOT_STEP_PX));
 }
 
 /**
@@ -83,25 +65,15 @@ function compositeMoveOutHandleGripLeftPx(boundsPx: BoundingBox): number {
  * hover), relative to the move out box.
  */
 export function compositeMoveOutHandleGeometry(boundsPx: BoundingBox): CompositeMoveOutHandleGeometry {
-  const rows = gripRowCount(boundsPx);
-  const gripW = gripWidthPx();
-  const gripH = gripHeightPx(rows);
-  const gripX = compositeMoveOutHandleGripLeftPx(boundsPx);
+  const gripW = COMPOSITE_MOVE_OUT_HANDLE_DOT_COLS * DOT_STEP_PX - COMPOSITE_MOVE_OUT_HANDLE_DOT_GAP_PX;
+  const gripH = gripRowCount(boundsPx) * DOT_STEP_PX - COMPOSITE_MOVE_OUT_HANDLE_DOT_GAP_PX;
+  const gripX = Math.max(0, Math.round((boundsPx.w - gripW) / 2));
   const gripY = Math.max(0, Math.round((boundsPx.h - gripH) / 2));
-
-  const step = COMPOSITE_MOVE_OUT_HANDLE_DOT_SIZE_PX + COMPOSITE_MOVE_OUT_HANDLE_DOT_GAP_PX;
-  const dotPositionsPx = [];
-  for (let row = 0; row < rows; ++row) {
-    for (let col = 0; col < COMPOSITE_MOVE_OUT_HANDLE_DOT_COLS; ++col) {
-      dotPositionsPx.push({ x: gripX + col * step, y: gripY + row * step });
-    }
-  }
 
   return {
     gripBoundsPx: { x: gripX, y: gripY, w: gripW, h: gripH },
-    backgroundBoundsPx: { x: 0, y: 0, w: boundsPx.w, h: boundsPx.h },
-    dotSizePx: COMPOSITE_MOVE_OUT_HANDLE_DOT_SIZE_PX,
-    dotPositionsPx,
+    dotRadiusPx: COMPOSITE_MOVE_OUT_HANDLE_DOT_SIZE_PX / 2,
+    dotStepPx: DOT_STEP_PX,
   };
 }
 

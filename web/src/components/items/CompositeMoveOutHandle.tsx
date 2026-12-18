@@ -16,7 +16,7 @@
   along with this program.  If not, see <https://www.gnu.org/licenses/>.
 */
 
-import { Component, For } from "solid-js";
+import { Component } from "solid-js";
 import { compositeMoveOutHandleGeometry } from "../../layout/composite-move-out";
 import type { VisualElementPath } from "../../layout/visual-element";
 import { BoundingBox } from "../../util/geometry";
@@ -29,19 +29,23 @@ interface CompositeMoveOutHandleProps {
 }
 
 export const CompositeMoveOutHandle: Component<CompositeMoveOutHandleProps> = (props: CompositeMoveOutHandleProps) => {
-  const geometry = () => compositeMoveOutHandleGeometry(props.boundsPx);
-  const dotClass = () => props.active ? "absolute rounded-full bg-neutral-600" : "absolute rounded-full bg-neutral-400";
+  // The grip spans the full item, including offscreen content. A long chat answer can have thousands
+  // of dots, so tile one dot instead of mounting a DOM element for each one on hover.
+  const gripStyle = () => {
+    const { gripBoundsPx: grip, dotRadiusPx: radius, dotStepPx: step } = compositeMoveOutHandleGeometry(props.boundsPx);
+    return `left: ${grip.x}px; top: ${grip.y}px; width: ${grip.w}px; height: ${grip.h}px; ` +
+      `background: radial-gradient(circle at ${radius}px ${radius}px, currentColor ${radius - 0.5}px, transparent ${radius + 0.5}px) ` +
+      `0 0 / ${step}px ${step}px repeat;`;
+  };
 
   return (
     <div class="absolute pointer-events-none"
       data-infumap-composite-move-out-path={props.vePath}
       style={`left: ${props.boundsPx.x}px; top: ${props.boundsPx.y}px; width: ${props.boundsPx.w}px; height: ${props.boundsPx.h}px;`}>
-      <div class="absolute rounded bg-neutral-200 transition-opacity duration-100"
-        style={`left: ${geometry().backgroundBoundsPx.x}px; top: ${geometry().backgroundBoundsPx.y}px; width: ${geometry().backgroundBoundsPx.w}px; height: ${geometry().backgroundBoundsPx.h}px; opacity: ${props.active ? 1 : 0};`} />
-      <For each={geometry().dotPositionsPx}>{dot =>
-        <div class={dotClass()}
-          style={`left: ${dot.x}px; top: ${dot.y}px; width: ${geometry().dotSizePx}px; height: ${geometry().dotSizePx}px; opacity: ${props.active ? 1 : 0.7};`} />
-      }</For>
+      <div class="absolute inset-0 rounded bg-neutral-200 transition-opacity duration-100"
+        style={`opacity: ${props.active ? 1 : 0};`} />
+      <div class={props.active ? "absolute text-neutral-600" : "absolute text-neutral-400 opacity-70"}
+        style={gripStyle()} />
     </div>
   );
 };
