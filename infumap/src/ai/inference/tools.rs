@@ -64,7 +64,7 @@ pub(crate) trait ToolHost {
   fn local_disclosure(&self, _name: &str, _arguments: &Value) -> Option<Value> {
     None
   }
-  async fn reviewing(&self) -> InfuResult<privacy::ReviewChoices>;
+  async fn reviewing(&self) -> InfuResult<Vec<String>>;
   async fn reviewed(&self, review: privacy::PrivacyReview);
   async fn authorize(
     &self,
@@ -190,11 +190,11 @@ impl<'t, H: ToolHost> Tools<'t, H> {
       let started = Instant::now();
       let mut trace = privacy::PrivacyReview { round, ..Default::default() };
       let verdicts = match self.host.reviewing().await {
-        Ok(choices) => {
-          self.review_context.choices = choices;
+        Ok(topics) => {
+          self.review_context.authorized_topics = topics;
           privacy::review(self.config, &self.review_context, &earlier_tools, &proposals, &mut trace).await
         }
-        Err(_) => privacy::require_approval(&mut trace, proposals.len(), "Could not load privacy settings."),
+        Err(_) => privacy::require_approval(&mut trace, proposals.len(), "Could not load topic permissions."),
       };
       trace.duration_ms = started.elapsed().as_millis() as u64;
       for (item, verdict) in prepared.iter_mut().filter(|item| item.disclosure.is_some()).zip(verdicts) {

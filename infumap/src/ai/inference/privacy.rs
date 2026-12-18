@@ -27,15 +27,7 @@ pub(crate) struct ReviewContext<'a> {
   pub has_attachments: bool,
   pub has_workspace_access: bool,
   pub has_work_inputs: bool,
-  #[serde(flatten)]
-  pub choices: ReviewChoices,
-}
-
-/// Reload before each batch so revocation and account edits apply during long runs.
-#[derive(Default, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub(crate) struct ReviewChoices {
-  pub privacy_preferences: String,
+  /// Reload before each batch so revocations apply during long runs.
   pub authorized_topics: Vec<String>,
 }
 

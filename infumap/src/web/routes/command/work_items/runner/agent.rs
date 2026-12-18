@@ -76,10 +76,10 @@ impl ToolHost for &Session<'_> {
     Ok(())
   }
 
-  async fn reviewing(&self) -> InfuResult<inference::ReviewChoices> {
+  async fn reviewing(&self) -> InfuResult<Vec<String>> {
     let access = self.access().await?;
     let topics = access.topics.as_ref();
-    super::super::super::chat::review_choices(
+    super::super::super::chat::authorized_topics(
       &self.runner.db,
       &access.owner_id,
       topics.map(|t| &t.chat),

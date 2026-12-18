@@ -50,8 +50,8 @@ With the server stopped, `infumap extract pdf --delete-all --dry-run` lists both
 
 - The turn's end record includes `privacyReviews` when Guarded reviewed external calls. Each entry
   records the round, GPU tools request and reply when available, elapsed time, decisions and approval
-  outcomes. The request includes the privacy preferences and topic permissions in effect for that
-  review. The same data appears as `privacyReview` on the corresponding exchange in a work run log.
+  outcomes. The request includes the topic permissions in effect for that review. The same data
+  appears as `privacyReview` on the corresponding exchange in a work run log.
   Chat history for later model requests excludes these records.
 
 Search fragments for these chats are generated locally from their transcripts, without uploading objects. They

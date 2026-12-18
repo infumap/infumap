@@ -87,11 +87,14 @@ the model list and context size. [Check the active model](../tools/gpu/README.md
 against a newly completed PDF. Changing models leaves existing extractions unchanged.
 Chat requests share the GPU with background extraction, so replies can be slower during processing.
 Infumap trusts the built-in GPU tools endpoint. Configure it only within your trusted environment.
-All entries in `chat_providers` default to `external_requests = true`, including a configured provider
-with the id `gpu_tools` that replaces the built-in provider. Set `external_requests = false` only
+All entries in `chat_providers` default to `trusted = false`, including a configured provider
+with the id `gpu_tools` that replaces the built-in provider. Set `trusted = true` only
 for a provider that keeps all prompts, attachments and tool results inside the trusted environment.
-Private and Guarded chats reject external models, including for title generation. This also applies
-to existing providers after upgrading. A loopback address alone does not establish trust.
+Trust applies to every model on the provider. Private and Guarded chats reject untrusted providers,
+including for title generation. A loopback address alone does not establish trust.
+
+In the macOS app, select **Trusted for Private and Guarded chats** in **Chat Providers**.
+Changing the API base URL in the editor clears this checkbox.
 
 Other chat providers must speak the OpenAI Chat Completions protocol. Configure providers
 as an array of inline tables. Each has a stable `id`, which is also its display label,
@@ -99,7 +102,7 @@ an API base `url` including its version path, and an optional `api_key`:
 
 ```toml
 chat_providers = [
-  { id = "local", url = "http://127.0.0.1:8080/v1", external_requests = false, discover_models = false },
+  { id = "local", url = "http://127.0.0.1:8080/v1", trusted = true, discover_models = false },
   { id = "openrouter", url = "https://openrouter.ai/api/v1", adapter = "openrouter", api_key = "YOUR_KEY" },
 ]
 ```
@@ -119,7 +122,7 @@ The optional `model_name` changes that request ID and the displayed choice, for 
 
 ```toml
 chat_providers = [
-  { id = "local", url = "http://127.0.0.1:8080/v1", external_requests = false, discover_models = false, model_name = "my-alias" },
+  { id = "local", url = "http://127.0.0.1:8080/v1", trusted = true, discover_models = false, model_name = "my-alias" },
 ]
 ```
 
@@ -150,7 +153,7 @@ capability metadata, so declare efforts if needed. Supported levels are `none`, 
 For example:
 
 ```sh
-export INFUMAP_CHAT_PROVIDERS='[{"id":"local","url":"http://127.0.0.1:8080/v1","api_key":"YOUR_KEY","external_requests":false,"discover_models":false}]'
+export INFUMAP_CHAT_PROVIDERS='[{"id":"local","url":"http://127.0.0.1:8080/v1","api_key":"YOUR_KEY","trusted":true,"discover_models":false}]'
 export INFUMAP_CHAT_TOOL_SERVERS='[{"id":"web_search","url":"http://127.0.0.1:8791/mcp/search"},{"id":"web_fetch","url":"http://127.0.0.1:8791/mcp/fetch"}]'
 ```
 

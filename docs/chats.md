@@ -77,7 +77,7 @@ While a response runs, the view includes only records saved so far. See [Data](d
 
 Expand a turn and open **Privacy review** above the tool calls in a round. Each shield jumps to
 the decision for that call. Expand **Instructions** to read the judge's system prompt and **Context
-and permissions** to see the instruction, source information and privacy settings used at the time.
+and permissions** to see the instruction, source information and topics allowed at the time.
 Each decision shows the reason and the arguments reviewed. A separate label shows any manual
 approval or refusal. The header reports elapsed time and the details include token counts when
 the GPU service provides them.
@@ -86,9 +86,9 @@ Choose **Open raw JSON** inside the review to inspect that batch's request, repl
 If review failed, the entry shows the fallback and whatever request or response was available.
 The same controls appear in **Run activity** for reviewed background work.
 
-**Sharing a transcript also shares its recorded reviews**, including the account preferences and
-allowed topics used in those rounds. Changing preferences or revoking a topic leaves earlier
-records intact. The chat model does not receive these records in conversation history.
+**Sharing a transcript also shares its recorded reviews**, including the topics allowed at the
+time. Revoking a topic leaves earlier records intact. The chat model does not receive these
+records in conversation history.
 
 In the model activity, expand a web search's **Result** to see each result's title, URL and snippet when
 the search provider supplies one. Snippet availability and content vary by provider and result.
@@ -144,35 +144,26 @@ Choose **Tools → Privacy** to control what the current turn can send outside y
 | **Guarded** (default) | Trusted only | GPU tools reviews each request and can allow it, ask you or deny it |
 | **Unrestricted** | Trusted or external | Run automatically unless the tool server requires approval |
 
-In Guarded mode the GPU tools model reviews outgoing requests together each round. It sees your
-current instruction, limited information about sources available to the chat, and the proposed
-destinations and arguments. For downloads it sees the URLs and formats. One decision covers all
-downloads in the same add operation. The review runs separately from the conversation.
+In Guarded mode the GPU tools model uses a built-in system prompt to review each round of
+outgoing requests. It sees your current instruction, allowed topics, limited information about
+sources available to the chat, and the proposed destinations and arguments. For downloads it sees
+the URLs and formats. One decision covers all downloads in the same add operation. The review
+runs separately from the conversation.
 
 Routine public research can proceed automatically. A sensitive topic may trigger a prompt explaining
 the concern. If the reviewer denies a request, the chat model gets the reason and can try a safer request.
 If GPU tools is unavailable or returns an incomplete review, you decide each external call manually.
 A model can miss sensitive disclosures. Choose **Private** when no external disclosure is acceptable.
 
-Open **Tools → Guarded preferences and topics** to tailor reviews.
+At a prompt, **Allow once** covers only the pending request. Choose **Allow a topic for future
+requests** to permit public research that reveals your interest in a topic. For example, allowing
+“migraine prevention” can reduce repeated prompts for searches about prevention. It gives no
+permission to include your medical history or identifying details. You still decide the pending
+request separately.
 
-- **Account privacy preferences** guide the reviewer in all your Guarded chats. For example, enter
-  “Ask before revealing an interest in health. Never share my holdings.” Save to apply the change
-  from the next review. Clear the field and save to remove the guidance.
-- **Allowed topics in this chat** let you authorize public research that reveals a particular interest.
-  For example, allowing “migraine prevention” can let searches about prevention proceed without
-  repeated prompts. It gives no permission to include your medical history or identifying details.
-  The reviewer still checks each request and gives explicit prohibitions priority.
-
-At a prompt, **Allow once** covers only the pending request. You can also name a topic for future
-requests. You still decide the pending request separately. Each live chat starts with no permissions.
-They survive reopening that chat until you choose **Revoke**. Changes take effect at the next review
-and cannot recall requests already sent. A profile or saved transcript cannot grant permission to a new chat.
-Switching modes leaves the settings in place for the next Guarded review.
-
-The reviewer receives your preferences and allowed topics separately from the conversation. Keep
-preferences brief (up to 1,024 bytes) and use up to eight topics of 128 bytes each. Avoid putting
-secrets in these fields. Preferences are stored with your account and topics alongside the live chat.
+When a chat has allowed topics, open **Tools** and expand the topic count to review them or
+choose **Revoke**. You can allow up to eight topics of 128 bytes each. They survive reopening
+that chat and switching modes. A profile or saved transcript cannot grant permission to a new chat.
 
 Trusted tools run within the access you granted. A tool server can require approval in any mode.
 The prompt shows the source and arguments. **Deny request** lets the model continue without that call.
@@ -272,8 +263,8 @@ figure and link to its source. Say if the figure is missing.” Try one row befo
 **Work started from chat** keeps the initiating turn's privacy mode, including after a restart.
 A blocked provider fails the run. The runner refuses any tool call that needs approval because
 background work cannot show prompts. For these runs the reviewer gets the work instruction, which
-may come from a recipe, in place of a chat message. Each Guarded review uses your current account
-preferences. Work can use only topic permissions active when queued and still active at review time.
+may come from a recipe, in place of a chat message. Work can use only topic permissions active
+when queued and still active at review time.
 Earlier pending chat runs resume as Guarded without topic permissions.
 
 **Work started directly** runs without the chat privacy policy or tool approval prompts.

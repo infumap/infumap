@@ -33,7 +33,7 @@ impl ChatAdapter {
 #[derive(Clone)]
 pub struct ChatProvider {
   pub id: String,
-  pub external_requests: bool,
+  pub trusted: bool,
   pub base_url: reqwest::Url,
   pub api_key: Option<String>,
   pub adapter: ChatAdapter,
@@ -54,7 +54,7 @@ struct ChatProviderFile {
   id: String,
   url: String,
   #[serde(default)]
-  external_requests: Option<bool>,
+  trusted: bool,
   #[serde(default)]
   api_key: Option<String>,
   #[serde(default)]
@@ -124,7 +124,7 @@ fn parse_provider(entry: ChatProviderFile) -> InfuResult<ChatProvider> {
   }
   Ok(ChatProvider {
     id,
-    external_requests: entry.external_requests.unwrap_or(true),
+    trusted: entry.trusted,
     base_url,
     api_key,
     adapter: entry.adapter,

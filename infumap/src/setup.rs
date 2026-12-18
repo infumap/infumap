@@ -306,12 +306,12 @@ pub async fn init_fs_maybe_and_get_config(settings_path_maybe: Option<&String>) 
   } else {
     for provider in &chat_providers {
       info!(
-        " {} id='{}' url='{}' adapter={} external_requests={} api_key={}",
+        " {} id='{}' url='{}' adapter={} trusted={} api_key={}",
         CONFIG_CHAT_PROVIDERS,
         provider.id,
         provider.base_url,
         provider.adapter.name(),
-        provider.external_requests,
+        provider.trusted,
         if provider.api_key.is_some() { "<redacted>" } else { "<not set>" }
       );
     }

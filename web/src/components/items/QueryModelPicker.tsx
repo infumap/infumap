@@ -62,10 +62,10 @@ export function QueryModelPicker(props: QueryPickerProps) {
   const catalogChoices = createMemo(() => {
     const result = new Map<string, ModelChoice>();
     for (const backend of backends()) {
-      const blocked = backend.externalRequests && privacy() != "unrestricted";
+      const blocked = !backend.trusted && privacy() != "unrestricted";
       for (const model of backend.models) {
         const choice = { backend: backend.id, model: model.id, name: model.name, provider: backend.label,
-          info: model, external: backend.externalRequests, available: backend.available && !blocked,
+          info: model, external: !backend.trusted, available: backend.available && !blocked,
           reason: backend.unavailableReason ?? (blocked ? "External provider requires Unrestricted privacy." : null) };
         result.set(keyFor(choice), choice);
       }
@@ -187,7 +187,7 @@ export function QueryModelPicker(props: QueryPickerProps) {
             <button type="button" data-model-picker-choice class="flex w-full cursor-pointer items-center gap-2 rounded px-2 py-1.5 text-left hover:bg-control-hover"
               onClick={() => browse(provider.id)}>
               <span class="min-w-0 grow truncate text-[13px]">{provider.label}</span>
-              <span class="shrink-0 text-[11px] text-neutral-500">{provider.externalRequests ? "External · " : ""}{provider.models.length} models</span>
+              <span class="shrink-0 text-[11px] text-neutral-500">{!provider.trusted ? "External · " : ""}{provider.models.length} models</span>
               <i class="bi-chevron-right shrink-0 text-[10px] text-neutral-500" aria-hidden="true" />
             </button>
           </Show>

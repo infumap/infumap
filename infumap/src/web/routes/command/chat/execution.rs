@@ -40,9 +40,9 @@ impl<'a> inference::ToolHost for ChatTools<'a> {
     if name == add::TOOL_NAME { add::download_requests(arguments) } else { None }
   }
 
-  async fn reviewing(&self) -> InfuResult<inference::ReviewChoices> {
+  async fn reviewing(&self) -> InfuResult<Vec<String>> {
     self.progress.status("Reviewing external requests").await;
-    review_choices(self.db, &self.session.user_id, self.query_item_id, None).await
+    authorized_topics(self.db, &self.session.user_id, self.query_item_id, None).await
   }
 
   async fn reviewed(&self, review: inference::PrivacyReview) {

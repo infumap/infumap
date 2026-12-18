@@ -86,26 +86,24 @@ pub(super) async fn queued_topics(
   Ok((!topics.is_empty()).then(|| WorkTopics { chat: chat.clone(), ids: topics.into_iter().map(|t| t.id).collect() }))
 }
 
-pub(in super::super) async fn review_choices(
+pub(in super::super) async fn authorized_topics(
   db: &Arc<tokio::sync::Mutex<Db>>,
   user: &Uid,
   chat: Option<&Uid>,
   queued: Option<&[Uid]>,
-) -> InfuResult<inference::ReviewChoices> {
-  let (privacy_preferences, dir) = {
+) -> InfuResult<Vec<String>> {
+  let dir = {
     let db = db.lock().await;
-    let owner = db.user.get(user).ok_or("Account not found.")?;
-    let prefs = owner.query_profiles.as_ref().map(|p| p.preferences.privacy_preferences.clone()).unwrap_or_default();
-    (prefs, db.item.data_dir().to_owned())
+    db.user.get(user).ok_or("Account not found.")?;
+    db.item.data_dir().to_owned()
   };
-  let authorized_topics = match chat {
-    None => vec![],
-    Some(id) => read_topics(&dir, user, id)
+  let Some(chat) = chat else { return Ok(Vec::new()) };
+  Ok(
+    read_topics(&dir, user, chat)
       .await?
       .into_iter()
       .filter(|topic| queued.is_none_or(|ids| ids.contains(&topic.id)))
       .map(|t| t.topic)
       .collect(),
-  };
-  Ok(inference::ReviewChoices { privacy_preferences, authorized_topics })
+  )
 }

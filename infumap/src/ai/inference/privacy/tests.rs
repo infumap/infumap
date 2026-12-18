@@ -48,7 +48,7 @@ fn ambiguous_or_incomplete_reviews_never_authorize_a_subset() {
 
 #[derive(Default)]
 struct Host {
-  settings_unavailable: bool,
+  topics_unavailable: bool,
   reviews: Mutex<Vec<PrivacyReview>>,
 }
 impl ToolHost for Host {
@@ -56,11 +56,11 @@ impl ToolHost for Host {
   async fn reviewed(&self, review: PrivacyReview) {
     self.reviews.lock().unwrap().push(review);
   }
-  async fn reviewing(&self) -> InfuResult<ReviewChoices> {
-    if self.settings_unavailable {
+  async fn reviewing(&self) -> InfuResult<Vec<String>> {
+    if self.topics_unavailable {
       return Err("private error details".into());
     }
-    Ok(ReviewChoices { privacy_preferences: "Ask about health".into(), authorized_topics: vec!["ASML".into()] })
+    Ok(vec!["ASML".into()])
   }
   fn local_read_only(&self, name: &str) -> bool {
     name == "read"
@@ -230,7 +230,7 @@ require_approval = true
   }
   let input: Value = serde_json::from_str(body["messages"][1]["content"].as_str().unwrap()).unwrap();
   assert_eq!(input["context"]["userInstruction"], "Research ASML");
-  assert_eq!(input["context"]["privacyPreferences"], "Ask about health");
+  assert!(input["context"].get("privacyPreferences").is_none());
   assert_eq!(input["context"]["authorizedTopics"], json!(["ASML"]));
   assert_eq!(input["earlierTools"], json!(["infumap_search"]));
   assert_eq!(input["requests"].as_array().unwrap().len(), 4);
@@ -269,11 +269,11 @@ async fn incomplete_batch_requires_manual_review_for_every_disclosure() {
     assert!(reply.content.unwrap().contains("Manual approval: GPU tools could not complete a valid privacy review."));
   }
   log.lock().unwrap().clear();
-  // Never use the previous round's choices or send an unreviewed call on a read error.
-  tools.host.settings_unavailable = true;
+  // Never use the previous round's topic permissions or send an unreviewed call on a read error.
+  tools.host.topics_unavailable = true;
   let replies = tools.execute_round(&calls, 2, &counts, "r", "chat", &[]).await.unwrap();
   for reply in replies {
-    assert_eq!(reply.content.unwrap(), "Manual approval: Could not load privacy settings.");
+    assert_eq!(reply.content.unwrap(), "Manual approval: Could not load topic permissions.");
   }
   tools.execute_round(&[call("three", "read", json!({}))], 2, &counts, "r", "chat", &[]).await.unwrap();
   for (mode, expected) in

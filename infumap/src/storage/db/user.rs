@@ -99,6 +99,16 @@ impl Clone for User {
   }
 }
 
+// Older account logs can contain a reviewer note. Strip only that retired
+// field on replay so other unknown profile fields still fail validation.
+fn read_query_profiles(value: &Value) -> serde_json::Result<QueryProfileCollection> {
+  let mut collection = value.clone();
+  if let Some(preferences) = collection.get_mut("preferences").and_then(Value::as_object_mut) {
+    preferences.remove("privacyPreferences");
+  }
+  serde_json::from_value(collection)
+}
+
 impl JsonLogSerializable<User> for User {
   fn value_type_identifier() -> &'static str {
     "user"
@@ -142,7 +152,7 @@ impl JsonLogSerializable<User> for User {
     let id = json::get_string_field(map, "id")?.ok_or("'id' field was missing in a user entry record.")?;
 
     Ok(User {
-      query_profiles: map.get("queryProfiles").map(|value| serde_json::from_value(value.clone())).transpose()?,
+      query_profiles: map.get("queryProfiles").map(read_query_profiles).transpose()?,
       id: id.clone(),
       username: json::get_string_field(map, "username")?
         .ok_or(format!("'username' field was missing in an entry for user '{}'.", id))?,
@@ -257,7 +267,7 @@ impl JsonLogSerializable<User> for User {
       self.default_page_natural_aspect = u;
     }
     if let Some(value) = map.get("queryProfiles") {
-      self.query_profiles = serde_json::from_value(value.clone())?;
+      self.query_profiles = if value.is_null() { None } else { Some(read_query_profiles(value)?) };
     }
     if let Some(_) = json::get_string_field(map, "objectEncryptionKey")? {
       return Err(format!("Encountered an update record for user '{}' with an object encryption key specified, but this is not allowed.", self.id).into());

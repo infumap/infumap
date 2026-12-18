@@ -39,7 +39,7 @@ export function queryModelIssues(store: StoreContextModel, selection: ChatModelS
   if (provider == null || !provider.available) {
     return issue("unavailable", `Provider ${queryProviderLabel(store, selection.backend)} is unavailable. ${sentence(provider?.unavailableReason ?? "It is not configured on this server")} Choose another provider.`);
   }
-  if (provider.externalRequests && privacy != "unrestricted") {
+  if (!provider.trusted && privacy != "unrestricted") {
     return issue("unavailable", `${provider.label} is external. Choose a trusted provider or select Unrestricted under Tools → Privacy.`);
   }
   if (selection.model == null) { return issue("unavailable", `Choose an explicit model for ${provider.label}.`); }

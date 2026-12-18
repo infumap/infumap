@@ -7,7 +7,7 @@ import { queryChatSetupFixedReason, queryConfigurationChangeBlockedReason, updat
 import { queryPrivacyModeLabel } from "../../items/query-configuration-labels";
 import { queryConfigurationIssues } from "../../items/query-configuration-availability";
 import { useStore } from "../../store/StoreProvider";
-import { AccountPrivacyPreferences, ChatTopicPermissions } from "./QueryPrivacy";
+import { ChatTopicPermissions } from "./QueryPrivacy";
 import { QueryPickerPopover, type QueryPickerProps } from "./QueryPickerPopover";
 import { DIALOG_NOTE_CLASS, DialogHeader } from "../library/dialogStyle";
 
@@ -132,14 +132,7 @@ export function QueryToolsPicker(props: ToolsPickerProps) {
             <div><div>{queryPrivacyModeLabel(option.value)}</div><div class="text-[11px] text-neutral-500">{option.description}</div></div>
           </label>}</For>
         </fieldset>
-        <details class="border-b border-chrome-line px-3 py-2">
-          <summary class="cursor-pointer text-[12px] font-medium">Guarded preferences and topics</summary>
-          <Show when={privacy() != "guarded"}>
-            <div class="mt-1 text-[11px] text-neutral-600">Only Guarded reviews use these settings.</div>
-          </Show>
-          <Show when={store.user.getUserMaybe()?.userId} keyed>{_id => <AccountPrivacyPreferences />}</Show>
-          <Show when={liveChatId()} keyed>{id => <ChatTopicPermissions chatId={id} />}</Show>
-        </details>
+        <Show when={liveChatId()} keyed>{id => <ChatTopicPermissions chatId={id} existingOnly />}</Show>
         <Show when={store.general.queryProfiles.error()}><div class="px-3 py-1 text-[12px] text-red-700">{store.general.queryProfiles.error()}</div></Show>
         <Show when={store.general.chatBackendsError()}><div class="px-3 py-1 text-[12px] text-red-700">{store.general.chatBackendsError()}</div></Show>
         <Show when={store.general.chatBackends() == null && store.general.chatBackendsError() == null}>

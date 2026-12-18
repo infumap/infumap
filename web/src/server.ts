@@ -358,7 +358,7 @@ export interface ChatModelInfo {
 
 export interface ChatBackendInfo {
   id: ChatBackendId,
-  externalRequests: boolean,
+  trusted: boolean,
   label: string,
   available: boolean,
   /** Why this backend cannot be used, when it cannot. */

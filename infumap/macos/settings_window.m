@@ -71,6 +71,7 @@ static void SettingsRequest(NSString *settings, NSDictionary *request, void (^co
 @property(nonatomic, strong) NSTextField *revealedSecret;
 @property(nonatomic, strong) NSButton *reveal;
 @property(nonatomic, strong) NSButton *discovery;
+@property(nonatomic, strong) NSButton *trusted;
 @property(nonatomic, strong) NSTextField *model;
 @property(nonatomic, strong) NSTextField *efforts;
 @property(nonatomic, strong) NSButton *add;
@@ -178,9 +179,13 @@ static void SettingsRequest(NSString *settings, NSDictionary *request, void (^co
   self.revealedSecret = [self field:self.secret.frame parent:form];
   self.revealedSecret.hidden = YES;
   self.reveal = SettingsButton(@"Show", @selector(revealSecret:), self, NSMakeRect(425, 192, 80, 28), form);
-  self.discovery = [NSButton checkboxWithTitle:@"Discover models" target:self action:@selector(discoveryChanged:)];
-  self.discovery.frame = NSMakeRect(0, 231, 505, 24);
+  self.discovery = [NSButton checkboxWithTitle:@"Discover models" target:self action:@selector(providerOptionsChanged:)];
+  self.discovery.frame = NSMakeRect(0, 231, 170, 24);
   [form addSubview:self.discovery];
+  self.trusted = [NSButton checkboxWithTitle:@"Trusted for Private and Guarded chats" target:self action:@selector(providerOptionsChanged:)];
+  self.trusted.frame = NSMakeRect(180, 231, 325, 24);
+  self.trusted.toolTip = @"Enable only if all models here keep prompts, attachments and tool results within your trusted environment.";
+  [form addSubview:self.trusted];
   SettingsLabel(@"Model ID (when discovery is off)", NSMakeRect(0, 266, 500, 20), form);
   self.model = [self field:NSMakeRect(0, 288, 505, 25) parent:form];
   self.model.placeholderString = @"default";
@@ -297,6 +302,7 @@ static void SettingsRequest(NSString *settings, NSDictionary *request, void (^co
   self.reveal.enabled = ready && selected;
   BOOL router = self.adapter.indexOfSelectedItem == 1;
   self.discovery.enabled = providerEditable && selected && !router;
+  self.trusted.enabled = providerEditable && selected;
   self.model.enabled = providerEditable && selected && self.discovery.state == NSControlStateValueOff;
   self.efforts.enabled = providerEditable && selected;
   self.check.enabled = ready && selected && !self.checking;
@@ -319,11 +325,15 @@ static void SettingsRequest(NSString *settings, NSDictionary *request, void (^co
   NSMutableDictionary *provider = self.providers[self.selectedProvider];
   provider[@"id"] = [self.providerID.stringValue stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
   provider[@"adapter"] = @[@"openai", @"openrouter", @"llama_cpp"][MAX(0, self.adapter.indexOfSelectedItem)];
-  provider[@"url"] = [self.url.stringValue stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
+  NSString *url = [self.url.stringValue stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
+  // A new endpoint (including the OpenRouter preset) needs its own trust decision.
+  if (![url isEqualToString:provider[@"url"]]) self.trusted.state = NSControlStateValueOff;
+  provider[@"url"] = url;
   NSString *key = self.secret.hidden ? self.revealedSecret.stringValue : self.secret.stringValue;
   if (key.length) provider[@"api_key"] = key; else [provider removeObjectForKey:@"api_key"];
   // Boxing a C comparison with @(...) produces an integer NSNumber, serialized
   // as 0/1. Rust expects a JSON boolean for both connection checks and saves.
+  provider[@"trusted"] = self.trusted.state == NSControlStateValueOn ? @YES : @NO;
   provider[@"discover_models"] = self.discovery.state == NSControlStateValueOn ? @YES : @NO;
   if (self.discovery.state == NSControlStateValueOff && self.model.stringValue.length) provider[@"model_name"] = self.model.stringValue;
   else [provider removeObjectForKey:@"model_name"];
@@ -347,6 +357,7 @@ static void SettingsRequest(NSString *settings, NSDictionary *request, void (^co
   self.secret.hidden = NO;
   self.revealedSecret.hidden = YES;
   self.reveal.title = @"Show";
+  self.trusted.state = [provider[@"trusted"] boolValue] ? NSControlStateValueOn : NSControlStateValueOff;
   self.discovery.state = [provider[@"discover_models"] boolValue] || adapter == 1 ? NSControlStateValueOn : NSControlStateValueOff;
   self.model.stringValue = provider[@"model_name"] ?: @"";
   self.efforts.stringValue = [provider[@"reasoning_efforts"] componentsJoinedByString:@", "] ?: @"";
@@ -421,7 +432,7 @@ static void SettingsRequest(NSString *settings, NSDictionary *request, void (^co
   for (NSDictionary *provider in self.providers) [ids addObject:provider[@"id"]];
   NSUInteger index = 1;
   while ([ids containsObject:[NSString stringWithFormat:@"provider-%lu", (unsigned long)index]]) index++;
-  [self.providers addObject:[@{@"id":[NSString stringWithFormat:@"provider-%lu", (unsigned long)index], @"url":@"http://127.0.0.1:8080/v1", @"adapter":@"openai", @"discover_models":@YES, @"reasoning_efforts":@[]} mutableCopy]];
+  [self.providers addObject:[@{@"id":[NSString stringWithFormat:@"provider-%lu", (unsigned long)index], @"url":@"http://127.0.0.1:8080/v1", @"adapter":@"openai", @"trusted":@NO, @"discover_models":@YES, @"reasoning_efforts":@[]} mutableCopy]];
   [self.unsavedProviders addObject:self.providers.lastObject];
   self.filling = YES;
   [self.providerList reloadData];
@@ -456,10 +467,10 @@ static void SettingsRequest(NSString *settings, NSDictionary *request, void (^co
     self.discovery.state = NSControlStateValueOn;
     if ([self.url.stringValue isEqualToString:@"http://127.0.0.1:8080/v1"]) self.url.stringValue = @"https://openrouter.ai/api/v1";
   }
-  [self discoveryChanged:nil];
+  [self providerOptionsChanged:nil];
 }
 
-- (void)discoveryChanged:(id)sender {
+- (void)providerOptionsChanged:(id)sender {
   (void)sender;
   self.checkVersion++;
   [self commitProvider];

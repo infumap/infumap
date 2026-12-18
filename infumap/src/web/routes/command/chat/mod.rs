@@ -247,7 +247,7 @@ mod markdown;
 mod preview;
 mod privacy;
 use privacy::queued_topics;
-pub(super) use privacy::{handle_chat_topics, review_choices};
+pub(super) use privacy::{authorized_topics, handle_chat_topics};
 pub(super) mod read_tools;
 #[cfg(test)]
 use read_tools::{ChatFragmentToolArguments, ChatSearchToolArguments, get_fragment_tool_spec, search_tool_spec};
@@ -4432,7 +4432,7 @@ mod tests {
     let f = fixture().await;
     let config = config::Config::builder()
       .add_source(config::File::from_str(
-        "[[chat_providers]]\nid = \"a\"\nurl = \"http://127.0.0.1:9/v1\"\ndiscover_models = false\nexternal_requests = false",
+        "[[chat_providers]]\nid = \"a\"\nurl = \"http://127.0.0.1:9/v1\"\ndiscover_models = false\ntrusted = true",
         config::FileFormat::Toml,
       ))
       .build()
@@ -4530,7 +4530,7 @@ web_download_url = "http://127.0.0.1:9/download"
 id = "test"
 url = "{url}"
 discover_models = false
-external_requests = false
+trusted = true
 [[chat_tool_servers]]
 id = "web"
 url = "http://127.0.0.1:9/mcp"
@@ -4595,7 +4595,7 @@ url = "http://127.0.0.1:9/mcp"
     let f = fixture().await;
     let config = config::Config::builder()
       .add_source(config::File::from_str(
-        "[[chat_providers]]\nid = \"a\"\nurl = \"http://127.0.0.1:9/v1\"\ndiscover_models = false\nexternal_requests = false",
+        "[[chat_providers]]\nid = \"a\"\nurl = \"http://127.0.0.1:9/v1\"\ndiscover_models = false\ntrusted = true",
         config::FileFormat::Toml,
       ))
       .build()
@@ -4824,30 +4824,25 @@ mod live_chat_tests {
     assert_eq!(update("grant", "Migraine").await, granted);
     f.complete_turn(0, "first", "answer").await;
     assert_eq!(update("list", "").await, granted);
-    assert!(review_choices(&f.db, user, Some(&new_uid()), None).await.unwrap().authorized_topics.is_empty());
+    assert!(authorized_topics(&f.db, user, Some(&new_uid()), None).await.unwrap().is_empty());
     let queued = queued_topics(&f.db, user, Some(chat)).await.unwrap().unwrap();
-    let job = async || review_choices(&f.db, user, Some(&queued.chat), Some(&queued.ids)).await.unwrap();
-    assert_eq!(job().await.authorized_topics, ["migraine"]);
-    let prefs = serde_json::json!({"expectedUserId":user,"operation":"setPrivacyPreferences","expected":"","text":"Never share my address."});
-    super::super::query_profiles::handle_query_profiles(&f.db, &prefs.to_string(), &session).await.unwrap();
-    let legacy = review_choices(&f.db, user, None, None).await.unwrap();
-    assert_eq!(legacy.privacy_preferences, "Never share my address.");
-    assert!(legacy.authorized_topics.is_empty());
+    let job = async || authorized_topics(&f.db, user, Some(&queued.chat), Some(&queued.ids)).await.unwrap();
+    assert_eq!(job().await, ["migraine"]);
+    assert!(authorized_topics(&f.db, user, None, None).await.unwrap().is_empty());
 
     let turn = f.start(&mut self::request(chat, 1, "second"), "active").await.ok().unwrap();
     update("grant", "sleep").await;
-    assert_eq!(job().await.privacy_preferences, legacy.privacy_preferences);
-    assert_eq!(job().await.authorized_topics, ["migraine"]);
+    assert_eq!(job().await, ["migraine"]);
     update("revoke", granted[0]["id"].as_str().unwrap()).await;
     update("grant", "migraine").await;
-    assert!(job().await.authorized_topics.is_empty());
-    assert_eq!(review_choices(&f.db, user, Some(chat), None).await.unwrap().authorized_topics, ["sleep", "migraine"]);
+    assert!(job().await.is_empty());
+    assert_eq!(authorized_topics(&f.db, user, Some(chat), None).await.unwrap(), ["sleep", "migraine"]);
     let transcript = String::from_utf8(turn.transcript.bytes().await.unwrap()).unwrap();
-    assert!(!transcript.contains("migraine") && !transcript.contains("Never share my address."));
+    assert!(!transcript.contains("migraine"));
     drop(turn);
     let path = transcript::transcript_path(&f.data_dir, user, chat).unwrap().with_extension("topics.json");
     tokio::fs::write(&path, b"invalid").await.unwrap();
-    assert!(review_choices(&f.db, user, Some(chat), None).await.is_err());
+    assert!(authorized_topics(&f.db, user, Some(chat), None).await.is_err());
     assert!(transcript::remove_transcript_unless_locked(&f.data_dir, user, chat).await.unwrap());
     assert_eq!(update("list", "").await, serde_json::json!([]));
   }

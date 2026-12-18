@@ -179,9 +179,6 @@ pub struct QueryProfilePreferences {
   /// Profiles shown as one-click shortcuts, kept in profile order.
   pub pinned_profile_ids: Vec<Uid>,
   pub model_favorites: Vec<QueryModelFavorite>,
-  /// Account-wide guidance for the trusted reviewer. Never included in a profile snapshot.
-  #[serde(default, skip_serializing_if = "String::is_empty")]
-  pub privacy_preferences: String,
 }
 
 /// One account's ordered profiles and preferences, updated atomically.

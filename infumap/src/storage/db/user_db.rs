@@ -440,11 +440,7 @@ mod tests {
           privacy_mode: crate::query_configuration::PrivacyMode::Guarded,
         },
       }],
-      preferences: QueryProfilePreferences {
-        pinned_profile_ids: vec![id],
-        model_favorites: vec![],
-        privacy_preferences: "Ask about health".into(),
-      },
+      preferences: QueryProfilePreferences { pinned_profile_ids: vec![id], model_favorites: vec![] },
     }
   }
 
@@ -464,6 +460,25 @@ mod tests {
     replayed.apply_json_update(&update).unwrap();
     assert_eq!(replayed.query_profiles, with.query_profiles);
     assert_eq!(User::from_json(&with.to_json().unwrap()).unwrap().query_profiles, with.query_profiles);
+  }
+
+  #[test]
+  fn retired_privacy_notes_are_ignored_on_replay_and_omitted_on_write() {
+    let mut account = user();
+    let with_profiles = User { query_profiles: Some(profiles()), ..account.clone() };
+    let mut entry = with_profiles.to_json().unwrap();
+    let mut update = User::create_json_update(&account, &with_profiles).unwrap();
+    for record in [&mut entry, &mut update] {
+      record.get_mut("queryProfiles").unwrap()["preferences"]["privacyPreferences"] = Value::from("Retired note");
+    }
+    let loaded = User::from_json(&entry).unwrap();
+    assert_eq!(loaded.to_json().unwrap(), with_profiles.to_json().unwrap());
+    account.apply_json_update(&update).unwrap();
+    assert_eq!(account.query_profiles, with_profiles.query_profiles);
+    assert_eq!(account.to_json().unwrap(), with_profiles.to_json().unwrap());
+
+    entry.get_mut("queryProfiles").unwrap()["preferences"]["unknown"] = Value::from(true);
+    assert!(User::from_json(&entry).is_err());
   }
 
   #[test]

@@ -32,6 +32,8 @@ struct ProviderSettings {
   api_key: Option<String>,
   #[serde(default = "default_adapter")]
   adapter: String,
+  #[serde(default)]
+  trusted: bool,
   #[serde(default = "default_discovery")]
   discover_models: bool,
   #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -175,6 +177,7 @@ fn provider_fields(provider: &ProviderSettings) -> Vec<(&'static str, Option<Val
     ("url", Some(provider.url.as_str().into())),
     ("adapter", Some(provider.adapter.as_str().into())),
     ("api_key", provider.api_key.as_ref().filter(|key| !key.is_empty()).map(|key| key.as_str().into())),
+    ("trusted", Some(provider.trusted.into())),
     ("discover_models", Some(provider.discover_models.into())),
     (
       "model_name",
@@ -440,4 +443,29 @@ pub fn request(settings: Option<&str>, request: &str) -> String {
     Err(error) => json!({"ok":false,"error":error.to_string()}),
   }
   .to_string()
+}
+
+#[cfg(test)]
+mod tests {
+  use super::*;
+  use crate::ai::inference::backend::chat_providers_from_config;
+
+  #[test]
+  fn provider_trust_round_trips_through_settings_and_server() {
+    for text in [
+      r#"chat_providers = [{ id = "local", url = "http://localhost/v1" }]"#,
+      r#"chat_providers = '[{"id":"local","url":"http://localhost/v1"}]'"#,
+    ] {
+      let mut document = parse_document(text).unwrap();
+      let mut providers = read_providers(&file_config(text).unwrap()).unwrap();
+      assert!(!providers[0].trusted);
+      for trusted in [true, false] {
+        providers[0].trusted = trusted;
+        update_providers(&mut document, &providers).unwrap();
+        let config = file_config(&document.to_string()).unwrap();
+        assert_eq!(read_providers(&config).unwrap()[0].trusted, trusted);
+        assert_eq!(chat_providers_from_config(&config).unwrap()[0].trusted, trusted);
+      }
+    }
+  }
 }

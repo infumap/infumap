@@ -26,7 +26,6 @@ export interface QueryProfilesStore {
   delete: (id: Uid) => Promise<void>,
   move: (id: Uid, toIndex: number) => Promise<void>,
   setPinned: (id: Uid, pinned: boolean) => Promise<void>,
-  setPrivacyPreferences: (expected: string, text: string) => Promise<void>,
   setModelFavorite: (model: QueryModelFavorite, favorite: boolean) => Promise<void>,
   clear: () => void,
 }
@@ -151,9 +150,6 @@ export function makeQueryProfilesStore(accountId: () => Uid | null): QueryProfil
     delete: async id => { await mutate({ operation: "delete", id }); },
     move: async (id, toIndex) => { await mutate({ operation: "move", id, toIndex }); },
     setPinned: async (id, pinned) => { await mutate({ operation: "setPinned", id, pinned }); },
-    setPrivacyPreferences: async (expected, text) => {
-      await mutate({ operation: "setPrivacyPreferences", expected, text });
-    },
     setModelFavorite: async (model, favorite) => {
       await mutate({ operation: "setModelFavorite", backend: model.backend, model: model.model, favorite });
     },
