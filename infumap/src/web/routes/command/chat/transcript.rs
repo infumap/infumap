@@ -1355,7 +1355,7 @@ mod tests {
     locked
       .append_message(MessageRecord {
         request_id: "r1".to_owned(),
-        message: ChatHistoryMessage { tool_call_id: Some("c1".into()), ..message("tool", "3 results") },
+        message: ChatHistoryMessage { tool_call_id: Some("c1".into()), ..message("tool", "full search results") },
         made: vec![],
       })
       .await
@@ -1378,7 +1378,7 @@ mod tests {
       query: None,
       url: None,
       duration_ms: Some(12),
-      result_preview: None,
+      result_preview: Some(serde_json::json!({"count":3})),
       preview: None,
     }];
     locked.append_end(ended).await.unwrap();
@@ -1390,7 +1390,9 @@ mod tests {
     let call = &displayed[0]["toolCalls"][0];
     assert_eq!(call["arguments"]["query"], "x");
     assert_eq!(call["durationMs"], 12);
-    assert_eq!(call["result"], "3 results");
+    assert_eq!(call["resultPreview"]["count"], 3);
+    assert!(call.get("result").is_none());
+    assert!(!view.to_string().contains("full search results"));
     assert_eq!(displayed[1]["response"]["partial"], true);
     assert_eq!(displayed[1]["response"]["content"], "half an ans");
     drop(locked);
@@ -1407,6 +1409,7 @@ mod tests {
     assert_eq!(rounds[1].answer, "half an ans");
     assert!(!rounds[1].complete);
     assert_eq!(turn.added_messages().len(), 2, "the partial reply is not history");
+    assert_eq!(turn.added_messages()[1].content.as_deref(), Some("full search results"));
     assert!(turn.assistant_text().is_none());
   }
 

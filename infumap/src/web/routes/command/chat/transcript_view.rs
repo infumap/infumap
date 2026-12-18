@@ -80,8 +80,8 @@ struct Call {
   arguments: Option<Value>,
   #[serde(flatten)]
   details: Fields,
-  #[serde(skip_serializing_if = "Option::is_none")]
-  result: Option<Value>,
+  #[serde(skip)]
+  has_result: bool,
 }
 
 fn object(value: Value) -> InfuResult<Fields> {
@@ -124,18 +124,6 @@ fn merge(fields: &mut Fields, more: Fields) -> InfuResult<()> {
   Ok(())
 }
 
-// A tool result is a string on the wire. Expand JSON only when compact
-// serialization recovers that exact string, down to key order and whitespace.
-fn display_result(text: String) -> Value {
-  if text.starts_with(['{', '['])
-    && let Ok(value) = serde_json::from_str::<Value>(&text)
-    && serde_json::to_string(&value).is_ok_and(|encoded| encoded == text)
-  {
-    return value;
-  }
-  Value::String(text)
-}
-
 impl Round {
   fn reply(&mut self, mut response: Fields) -> InfuResult<()> {
     if self.response.is_some() || number(&mut response, "number")? != self.number {
@@ -155,7 +143,7 @@ impl Round {
         if !function.is_empty() {
           details.insert("function".into(), Value::Object(function));
         }
-        self.tool_calls.push(Call { id, name, arguments, details, result: None });
+        self.tool_calls.push(Call { id, name, arguments, details, has_result: false });
       }
       merge(&mut response, message)?;
     }
@@ -186,7 +174,7 @@ impl Round {
       .tool_calls
       .iter_mut()
       .enumerate()
-      .find(|(_, c)| c.id == id && c.result.is_none())
+      .find(|(_, c)| c.id == id && !c.has_result)
       .ok_or("Unmatched tool result.")?;
     // Usually the model's call order is also the result order. Preserve exceptions,
     // including messages the server inserted between results.
@@ -194,7 +182,9 @@ impl Round {
       call.details.insert("resultMessageIndex".into(), position.into());
     }
     message.remove("role");
-    call.result = Some(display_result(string(&mut message, "content")?));
+    // Match and validate the full result for grouping, but display only the recorded activity preview.
+    string(&mut message, "content")?;
+    call.has_result = true;
     merge(&mut call.details, record)?;
     merge(&mut call.details, message)?;
     Ok(())
@@ -270,9 +260,6 @@ impl Turn {
             fields.insert("modelArguments".into(), original);
           }
         }
-        if fields.get("resultPreview") == call.result.as_ref() {
-          fields.remove("resultPreview");
-        }
         merge(&mut call.details, fields)?;
       }
     }
@@ -328,7 +315,7 @@ mod tests {
 {"type":"request","requestId":"r","number":2}
 {"type":"response","requestId":"r","number":2,"message":{"toolCalls":[{"id":"a","function":{"name":"search"}}]}}
 {"type":"message","requestId":"r","message":{"role":"tool","toolCallId":"a","content":"{ \"hits\": 3 }"}}
-{"type":"end","requestId":"r","outcome":"completed","endedAt":5,"toolCalls":[{"callId":"a","name":"search","arguments":{"q":"x"},"durationMs":1},{"callId":"a","name":"search","durationMs":2}]}"#;
+{"type":"end","requestId":"r","outcome":"completed","endedAt":5,"toolCalls":[{"callId":"a","name":"search","arguments":{"q":"x"},"durationMs":1,"resultPreview":{"hits":2}},{"callId":"a","name":"search","durationMs":2,"resultPreview":"short preview"}]}"#;
     let view: Value = serde_json::from_slice(&format(bytes).unwrap()).unwrap();
     let turn = &view["turns"][0];
     assert_eq!(turn["settings"]["appliedProfile"]["configuration"]["old"], true);
@@ -338,14 +325,50 @@ mod tests {
     assert_eq!(calls[0]["arguments"]["q"], "x");
     assert_eq!(calls[0]["modelArguments"], r#"{"q": "x"}"#);
     assert_eq!(calls[0]["durationMs"], 1);
-    assert_eq!(calls[0]["result"]["hits"], 2);
+    assert_eq!(calls[0]["resultPreview"]["hits"], 2);
+    assert!(calls[0].get("result").is_none());
     assert_eq!(calls[0]["resultMessageIndex"], 1);
-    assert_eq!(calls[1]["result"], "done");
+    assert!(calls[1].get("resultPreview").is_none());
+    assert!(calls[1].get("result").is_none());
     assert_eq!(calls[1]["made"][0], "page");
     assert_eq!(rounds[0]["messages"][0]["content"], "reminder");
     assert_eq!(rounds[1]["toolCalls"][0]["durationMs"], 2);
-    assert_eq!(rounds[1]["toolCalls"][0]["result"], r#"{ "hits": 3 }"#);
+    assert_eq!(rounds[1]["toolCalls"][0]["resultPreview"], "short preview");
+    assert!(rounds[1]["toolCalls"][0].get("result").is_none());
     assert!(turn.get("toolCalls").is_none());
+  }
+
+  #[test]
+  fn web_fetch_shows_the_page_once_in_the_preview() {
+    use serde_json::json;
+
+    let args = json!({"url":"https://example.org/page"});
+    let page = json!({
+      "url":args["url"], "finalUrl":"https://example.org/article",
+      "text":"Unique page text", "truncated":false, "totalChars":16
+    })
+    .to_string();
+    let (summary, preview) = super::super::chat_tool_finished_activity("web_fetch", &args, &page);
+    let records = [
+      json!({"type":"header","version":7}),
+      json!({"type":"user","requestId":"r","startedAt":1,"text":"read","settings":{}}),
+      json!({"type":"request","requestId":"r","number":1}),
+      json!({"type":"response","requestId":"r","number":1,"message":{"toolCalls":[
+        {"id":"a","function":{"name":"web_fetch","arguments":args.to_string()}}
+      ]}}),
+      json!({"type":"message","requestId":"r","message":{"role":"tool","toolCallId":"a","content":page}}),
+      json!({"type":"end","requestId":"r","toolCalls":[
+        {"callId":"a","name":"web_fetch","arguments":args,"summary":summary,"resultPreview":preview}
+      ]}),
+    ];
+    let log = records.iter().map(Value::to_string).collect::<Vec<_>>().join("\n");
+    let text = String::from_utf8(format(log.as_bytes()).unwrap()).unwrap();
+    assert_eq!(text.matches("Unique page text").count(), 1);
+    let view: Value = serde_json::from_str(&text).unwrap();
+    let call = &view["turns"][0]["rounds"][0]["toolCalls"][0];
+    assert!(call.get("result").is_none());
+    assert_eq!(call["resultPreview"]["text"], "Unique page text");
+    assert_eq!(call["resultPreview"]["finalUrl"], "https://example.org/article");
   }
 
   #[test]

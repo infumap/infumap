@@ -75,8 +75,9 @@ live chats on the Queries page and saved `.chat` items. The chat's setup appears
 in `turns` contains your message, its settings and the model rounds that followed. `user.content` appears
 only when the model received different text, for example when you attached a file.
 
-Each round groups the request, response, privacy review and tool calls. Each tool call includes its result
-when available. If the recorded arguments differ from the model's original output, `modelArguments` shows
+Each round groups the request, response, privacy review and tool calls. Tool calls show `resultPreview`
+when available. Full results stay in the stored transcript so Infumap can reconstruct model requests.
+If the recorded arguments differ from the model's original output, `modelArguments` shows
 the original. While a response runs, the view includes only what has been recorded so far. If Infumap can't
 match the records to turns and rounds, it displays an error. Opening the view leaves the
 [stored transcript](data.md#chats) unchanged.
