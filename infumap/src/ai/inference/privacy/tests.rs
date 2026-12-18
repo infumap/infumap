@@ -57,11 +57,13 @@ fn recorded_denials_keep_their_original_decision() {
 
 #[test]
 fn old_reviews_keep_the_full_provider_reply() {
-  let recorded = json!({"round":1,"durationMs":128,"request":{"model":"judge"},"httpStatus":200,
+  let recorded = json!({"round":1,"durationMs":128,"request":{"model":"judge","temperature":0,
+    "messages":[{"role":"system","content":"old prompt"},{"role":"user","content":"{}"}]},"httpStatus":200,
     "response":response(json!([{"id":0,"decision":"deny","reason":"Private link."}])), "error":null,
     "calls":[{"callId":"c1","decision":"deny","reason":"Private link.","approval":null}]});
   let review: PrivacyReview = serde_json::from_value(recorded.clone()).unwrap();
   let saved = serde_json::to_value(review).unwrap();
+  assert_eq!(saved["request"], recorded["request"]);
   assert_eq!(saved["response"], recorded["response"]);
   assert_eq!(saved["calls"], recorded["calls"]);
   assert_eq!(saved["httpStatus"], 200);
@@ -239,10 +241,12 @@ require_approval = true
   // The stored request must reproduce even the whitespace and escaping inside both messages.
   let saved = serde_json::to_vec(trace).unwrap();
   let restored: PrivacyReview = serde_json::from_slice(&saved).unwrap();
-  assert_eq!(serde_json::to_vec(restored.request.as_ref().unwrap()).unwrap(), reviews[0].2);
   let raw: Value = serde_json::from_slice(&saved).unwrap();
-  assert_eq!(raw["usage"], json!({"inputTokens":531, "outputTokens":42}));
-  for key in ["response", "error", "httpStatus"] {
+  assert_eq!(&raw["request"], body);
+  assert_eq!(body["temperature"], 0);
+  assert_eq!(body["max_tokens"], 128 + 160 * 4);
+  assert_eq!(serde_json::to_vec(restored.request.as_ref().unwrap()).unwrap(), reviews[0].2);
+  for key in ["usage", "response", "error", "httpStatus"] {
     assert!(raw.get(key).is_none(), "{key}");
   }
   // The provider returned decisions out of order. Only the decisions in request order are needed.
@@ -346,6 +350,8 @@ async fn incomplete_batch_requires_manual_review_for_every_disclosure() {
   assert_eq!(traces.len(), 2);
   let failure = serde_json::to_value(&traces[0]).unwrap();
   assert!(failure["error"].is_string());
+  assert_eq!(failure["request"]["temperature"], 0);
+  assert_eq!(failure["request"]["messages"][0]["content"], SYSTEM);
   assert_eq!(failure["httpStatus"], 200);
   assert_eq!(failure["response"]["timings"]["cache_n"], 522);
   assert!(failure["response"]["choices"][0]["message"]["content"].is_string());

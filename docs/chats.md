@@ -86,12 +86,12 @@ Expand a turn and open **Privacy review** above the tool calls in a round. Each 
 the decision for that call. Expand **Instructions** to read the judge's system prompt and **Context
 and permissions** to see the instruction, source information and topics allowed at the time.
 Each decision shows the reason and the arguments reviewed. A separate label shows any manual
-approval or refusal. The header reports elapsed time and the details include token counts when
-the GPU service provides them.
+approval or refusal. The header reports elapsed time.
 
 Choose **Open raw JSON** inside the review to inspect the exact request and each decision.
-Successful reviews keep the decisions and reasons once. Failed reviews include the fallback
-and the original response when available. Older reviews still show their full recorded replies.
+Both this view and **Open text file** show the original prompt and inference settings, including
+temperature and reasoning effort. They omit token usage. Failed reviews include the fallback
+and the provider's response when available.
 The same controls appear in **Run activity** for reviewed background work.
 
 **Sharing a transcript also shares its recorded reviews**, including the topics allowed at the

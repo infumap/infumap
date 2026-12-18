@@ -236,6 +236,11 @@ impl Turn {
     for review in list(&mut end, "privacyReviews")? {
       let mut review = object(review)?;
       let number = number(&mut review, "round")?;
+      // Older reviews and failed replies can contain usage. Keep the request exactly as recorded.
+      review.remove("usage");
+      if let Some(Value::Object(response)) = review.get_mut("response") {
+        response.remove("usage");
+      }
       let round = self.rounds.iter_mut().find(|r| r.number == number).ok_or("Unmatched privacy review.")?;
       if round.privacy_review.replace(review).is_some() {
         return Err("Duplicate privacy review.".into());
@@ -369,6 +374,23 @@ mod tests {
     assert!(call.get("result").is_none());
     assert_eq!(call["resultPreview"]["text"], "Unique page text");
     assert_eq!(call["resultPreview"]["finalUrl"], "https://example.org/article");
+  }
+
+  #[test]
+  fn review_view_keeps_the_original_request_and_omits_usage() {
+    let records = br#"{"type":"header","version":7}
+{"type":"user","requestId":"r","startedAt":1,"text":"go","settings":{}}
+{"type":"request","requestId":"r","number":1,"params":{"temperature":0.7}}
+{"type":"end","requestId":"r","privacyReviews":[{"round":1,"usage":{"inputTokens":31},"request":{"temperature":0.2,"reasoning_effort":"low","messages":[{"role":"system","content":"original prompt"}]},"response":{"usage":{"prompt_tokens":31},"error":"failed"}}]}"#;
+    let view: Value = serde_json::from_slice(&format(records).unwrap()).unwrap();
+    let round = &view["turns"][0]["rounds"][0];
+    assert_eq!(round["request"]["params"]["temperature"], 0.7);
+    let review = &round["privacyReview"];
+    assert!(review.get("usage").is_none());
+    assert_eq!(review["request"]["temperature"], 0.2);
+    assert_eq!(review["request"]["reasoning_effort"], "low");
+    assert_eq!(review["request"]["messages"][0]["content"], "original prompt");
+    assert_eq!(review["response"], serde_json::json!({"error":"failed"}));
   }
 
   #[test]

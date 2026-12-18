@@ -47,7 +47,6 @@ export interface PrivacyReview {
   round: number,
   durationMs: number,
   request: { model: string, messages: Array<{ role: string, content: string }> } | null,
-  usage?: { inputTokens?: number, outputTokens?: number },
   httpStatus?: number | null,
   response?: unknown,
   error?: string | null,

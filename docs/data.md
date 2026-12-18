@@ -57,11 +57,11 @@ With the server stopped, `infumap extract pdf --delete-all --dry-run` lists both
   cannot be reconstructed exactly. Transcript formats before version 5 are unsupported.
 - The turn's end record includes `privacyReviews` when Guarded reviewed external calls. Each entry
   records the round, exact GPU tools request when sent, elapsed time, decisions and approval outcomes.
-  The request includes the topic permissions in effect for that review. Successful reviews retain input
-  and output token counts when available. Failed reviews keep the provider reply when available for
-  diagnosis. Earlier reviews retain their original replies. The same data
-  appears as `privacyReview` on the corresponding exchange in a work run log.
-  Chat history for later model requests excludes these records.
+  The request preserves the original system prompt, topic permissions and inference parameters.
+  Successful reviews omit token usage. Failed reviews keep the provider reply when available for
+  diagnosis. Earlier reviews retain their original replies and any recorded token counts. The same data
+  appears as `privacyReview` on the corresponding exchange in a work run log. Review records stay out of
+  the chat history sent to the main model.
 
 Search fragments for these chats are generated locally from their transcripts, without uploading objects. They
 contain user messages and completed assistant answers, excluding reasoning and tool exchanges. They are refreshed
