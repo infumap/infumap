@@ -70,10 +70,16 @@ If you send a message in a chat that changed elsewhere since you last loaded it,
 chat is reloaded and your message is put back in the input for you to send again. Only one response runs in a chat
 at a time.
 
-To open a chat's transcript as text, select the chat and click **Open text file** in the toolbar. This works directly
-in the Queries page, without keeping the chat as a `.chat` item first. Chat transcripts open
-as indented JSON arrays in plain text. They show everything the model was sent and returned, request by request.
-While a response runs, the view includes only records saved so far. See [Data](data.md#chats) for its records.
+Select a chat and click **Open text file** in the toolbar to read it as indented JSON. This works for both
+live chats on the Queries page and saved `.chat` items. The chat's setup appears once at the top. Each entry
+in `turns` contains your message, its settings and the model rounds that followed. `user.content` appears
+only when the model received different text, for example when you attached a file.
+
+Each round groups the request, response, privacy review and tool calls. Each tool call includes its result
+when available. If the recorded arguments differ from the model's original output, `modelArguments` shows
+the original. While a response runs, the view includes only what has been recorded so far. If Infumap can't
+match the records to turns and rounds, it displays an error. Opening the view leaves the
+[stored transcript](data.md#chats) unchanged.
 
 Expand a turn and open **Privacy review** above the tool calls in a round. Each shield jumps to
 the decision for that call. Expand **Instructions** to read the judge's system prompt and **Context

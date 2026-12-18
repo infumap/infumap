@@ -901,7 +901,10 @@ async fn get_file(
     object::get(object_store, item.owner_id, String::from(uid), &object_encryption_key).await?
   };
   if is_transcript_mime_type(mime_type_string) {
-    data = super::command::pretty_transcript_json(data).await?;
+    data = match super::command::pretty_transcript_json(data).await {
+      Ok(bytes) => bytes,
+      Err(response) => return Ok(response),
+    };
   }
 
   let browser_cache_max_age_seconds =

@@ -257,6 +257,7 @@ mod search_results;
 #[cfg(test)]
 pub(super) mod test_model_server;
 mod transcript;
+mod transcript_view;
 mod update;
 mod work;
 use crate::query_configuration::PrivacyMode;
@@ -2115,7 +2116,7 @@ pub(crate) async fn serve_live_chat_file(
   serve_live_chat_file_with_format(db, session_user_id, query_item_id, false).await
 }
 
-/// Opens a live chat or run's recorded log as indented JSON without persisting it into the item tree.
+/// Opens a live chat grouped by turn and round without persisting it into the item tree.
 pub(crate) async fn serve_live_chat_json_file(
   db: &Arc<tokio::sync::Mutex<Db>>,
   session_user_id: &Option<Uid>,
@@ -2144,40 +2145,48 @@ async fn serve_live_chat_file_with_format(
     }
     db.item.data_dir().to_owned()
   };
-  let file = match transcript::read_transcript_bytes(&data_dir, user_id, query_item_id).await {
-    Ok(Some(bytes)) if pretty => pretty_transcript_json(bytes).await.map(Some),
-    file => file,
-  };
-  match file {
-    Ok(Some(bytes)) => Response::builder()
-      .header(hyper::header::CONTENT_TYPE, "text/plain; charset=utf-8")
-      .header(hyper::header::CONTENT_DISPOSITION, format!("inline; filename=\"{}.chat\"", query_item_id))
-      .header("X-Content-Type-Options", "nosniff")
-      .header(hyper::header::CACHE_CONTROL, "no-store")
-      .body(crate::web::serve::full_body(bytes))
-      .unwrap(),
-    Ok(None) => not_found_response(),
+  let bytes = match transcript::read_transcript_bytes(&data_dir, user_id, query_item_id).await {
+    Ok(Some(bytes)) => bytes,
+    Ok(None) => return not_found_response(),
     Err(e) => {
       warn!("Could not open transcript for chat '{}' of user '{}': {}", query_item_id, user_id, e);
-      crate::web::serve::internal_server_error_response("Could not open the chat transcript.")
+      return crate::web::serve::internal_server_error_response("Could not open the chat transcript.");
     }
-  }
+  };
+  let bytes = if pretty {
+    match pretty_transcript_json(bytes).await {
+      Ok(bytes) => bytes,
+      Err(response) => return response,
+    }
+  } else {
+    bytes
+  };
+  Response::builder()
+    .header(hyper::header::CONTENT_TYPE, "text/plain; charset=utf-8")
+    .header(hyper::header::CONTENT_DISPOSITION, format!("inline; filename=\"{}.chat\"", query_item_id))
+    .header("X-Content-Type-Options", "nosniff")
+    .header(hyper::header::CACHE_CONTROL, "no-store")
+    .body(crate::web::serve::full_body(bytes))
+    .unwrap()
 }
 
-/// Format for display at the file route. The readers and appenders use the stored line boundaries.
-pub(crate) async fn pretty_transcript_json(bytes: Vec<u8>) -> InfuResult<Vec<u8>> {
-  tokio::task::spawn_blocking(move || {
-    let records = bytes
-      .split(|byte| *byte == b'\n')
-      .filter(|line| !line.iter().all(u8::is_ascii_whitespace))
-      .map(serde_json::from_slice::<Value>)
-      .collect::<Result<Vec<_>, _>>()?;
-    let mut json = serde_json::to_vec_pretty(&records)?;
-    json.push(b'\n');
-    Ok(json)
-  })
-  .await
-  .map_err(|e| format!("Transcript formatting task failed: {}", e))?
+/// Both file routes use the same view. A failed grouping must be visible in the
+/// browser, without exposing transcript contents in the error message.
+pub(crate) async fn pretty_transcript_json(bytes: Vec<u8>) -> Result<Vec<u8>, Response<BoxBody<Bytes, hyper::Error>>> {
+  match tokio::task::spawn_blocking(move || transcript_view::format(&bytes)).await {
+    Ok(Ok(bytes)) => Ok(bytes),
+    Ok(Err(_)) => Err(
+      Response::builder()
+        .status(hyper::StatusCode::UNPROCESSABLE_ENTITY)
+        .header(hyper::header::CONTENT_TYPE, "text/plain; charset=utf-8")
+        .header(hyper::header::CACHE_CONTROL, "no-store")
+        .body(crate::web::serve::full_body(
+          "Cannot group this chat into turns and rounds. Its transcript format is unsupported or incomplete.",
+        ))
+        .unwrap(),
+    ),
+    Err(_) => Err(crate::web::serve::internal_server_error_response("Transcript formatting task failed.")),
+  }
 }
 
 /// Names exactly one of a live chat (its query item) or a persisted chat (its `.chat` text item).
@@ -5007,6 +5016,47 @@ mod live_chat_tests {
     let attachment = &loaded["turns"][0]["attachments"][0];
     assert_eq!(attachment["itemId"], serde_json::json!(f.note_id));
     assert_eq!(attachment["attachedByUser"], serde_json::json!(true));
+  }
+
+  #[tokio::test]
+  async fn open_text_file_groups_live_turns_without_changing_the_log() {
+    let f = fixture().await;
+    f.complete_turn(0, "first", "answer").await;
+    let mut request = request(&f.query_item_id, 1, "second");
+    let turn = f.start(&mut request, "r2").await.ok().unwrap();
+    let original = turn.transcript.bytes().await.unwrap();
+    let owner = Some(f.session.user_id.clone());
+    let response = serve_live_chat_json_file(&f.db, &owner, &f.query_item_id).await;
+    assert_eq!(response.status(), hyper::StatusCode::OK);
+    let bytes = response.into_body().collect().await.unwrap().to_bytes();
+    let view: Value = serde_json::from_slice(&bytes).unwrap();
+    assert_eq!(view["queryItemId"], f.query_item_id);
+    let turns = view["turns"].as_array().unwrap();
+    assert_eq!(turns.len(), 2);
+    assert_eq!(turns[0]["user"], serde_json::json!({"text":"first"}));
+    assert_eq!(turns[0]["rounds"][0]["request"]["provider"], "test");
+    assert_eq!(turns[0]["rounds"][0]["response"]["content"], "answer");
+    assert_eq!(turns[0]["outcome"], "completed");
+    assert_eq!(turns[1]["user"]["text"], "second");
+    assert_eq!(turns[1]["rounds"], serde_json::json!([]));
+    assert!(turns[1].get("outcome").is_none());
+    assert!(turns[1].get("endedAt").is_none());
+
+    let raw = serve_live_chat_file(&f.db, &owner, &f.query_item_id).await;
+    assert_eq!(raw.into_body().collect().await.unwrap().to_bytes(), original);
+    assert_eq!(turn.transcript.bytes().await.unwrap(), original);
+  }
+
+  #[tokio::test]
+  async fn ungroupable_transcript_shows_a_plain_text_error() {
+    let bytes = br#"{"type":"header","version":5}
+{"type":"response","requestId":"private","number":1}"#;
+    let response = pretty_transcript_json(bytes.to_vec()).await.unwrap_err();
+    assert_eq!(response.status(), hyper::StatusCode::UNPROCESSABLE_ENTITY);
+    let bytes = response.into_body().collect().await.unwrap().to_bytes();
+    let text = std::str::from_utf8(&bytes).unwrap();
+    assert!(text.contains("Cannot group"));
+    assert!(!text.contains("private"));
   }
 
   #[tokio::test]

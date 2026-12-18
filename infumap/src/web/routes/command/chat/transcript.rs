@@ -1275,7 +1275,7 @@ mod tests {
     locked
       .append_message(MessageRecord {
         request_id: "r1".to_owned(),
-        message: message("tool", "3 results"),
+        message: ChatHistoryMessage { tool_call_id: Some("c1".into()), ..message("tool", "3 results") },
         made: vec![],
       })
       .await
@@ -1302,6 +1302,17 @@ mod tests {
       preview: None,
     }];
     locked.append_end(ended).await.unwrap();
+    let json = super::super::transcript_view::format(&locked.bytes().await.unwrap()).unwrap();
+    let view: Value = serde_json::from_slice(&json).unwrap();
+    let displayed = &view["turns"][0]["rounds"];
+    assert_eq!(displayed[0]["privacyReview"]["request"]["model"], "private-reviewer");
+    assert_eq!(displayed[0]["response"]["reasoningContent"], "thinking");
+    let call = &displayed[0]["toolCalls"][0];
+    assert_eq!(call["arguments"]["query"], "x");
+    assert_eq!(call["durationMs"], 12);
+    assert_eq!(call["result"], "3 results");
+    assert_eq!(displayed[1]["response"]["partial"], true);
+    assert_eq!(displayed[1]["response"]["content"], "half an ans");
     drop(locked);
 
     let turn = &f.read().await.unwrap().turns[0];
