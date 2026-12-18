@@ -562,7 +562,8 @@ export const QueryChatCompletedActivityTrace: Component<{
       onKeyDown={stopQueryChatActivityEvent}
       onKeyUp={stopQueryChatActivityEvent}>
       <div
-        class="flex h-9 shrink-0 cursor-pointer items-center gap-2 border-b px-3 text-neutral-700"
+        class="flex h-9 shrink-0 cursor-pointer select-none items-center gap-2 border-b px-3 text-neutral-700"
+        contentEditable={false}
         style={`background-color: #fafafa; border-color: ${LIGHT_BORDER_COLOR};`}
         aria-expanded={expanded()}
         onClick={(ev) => {
@@ -585,7 +586,8 @@ export const QueryChatCompletedActivityTrace: Component<{
       </div>
       <div
         ref={markdownButton}
-        class="absolute flex cursor-pointer items-center justify-center rounded text-neutral-500 hover:bg-control-hover hover:text-neutral-700"
+        class="absolute flex cursor-pointer select-none items-center justify-center rounded text-neutral-500 hover:bg-control-hover hover:text-neutral-700"
+        contentEditable={false}
         style={`left: ${markdownButtonBoundsPx().x - 1}px; top: ${markdownButtonBoundsPx().y - 1}px; ` +
           `width: ${markdownButtonBoundsPx().w}px; height: ${markdownButtonBoundsPx().h}px;`}
         role="button"
