@@ -38,6 +38,7 @@ fn ambiguous_or_incomplete_reviews_never_authorize_a_subset() {
     (response(json!([{"id":2,"decision":"allow","reason":"Public"}])), 1),
     (response(json!([{"id":0,"decision":"allow","reason":""}])), 1),
     (response(json!([{"id":0,"decision":"allow","reason":"Public","extra":true}])), 1),
+    (response(json!([allow, {"id":1,"decision":"deny","reason":"Private link."}])), 2),
     (response(json!([{"id":0,"decision":"maybe","reason":"Unsure"}])), 1),
     (response(json!([{"id":0,"decision":"allow"}])), 1),
   ] {
@@ -46,8 +47,16 @@ fn ambiguous_or_incomplete_reviews_never_authorize_a_subset() {
   assert!(parse_response(&json!("not JSON"), 1).is_err());
 }
 
+#[test]
+fn recorded_denials_keep_their_original_decision() {
+  let recorded = json!({"callId":"old","decision":"deny","reason":"Private link.","approval":null});
+  let call = serde_json::from_value::<ReviewedCall>(recorded.clone()).unwrap();
+  assert_eq!(serde_json::to_value(call).unwrap(), recorded);
+}
+
 #[derive(Default)]
 struct Host {
+  approve_once: Option<&'static str>,
   topics_unavailable: bool,
   reviews: Mutex<Vec<PrivacyReview>>,
 }
@@ -68,8 +77,9 @@ impl ToolHost for Host {
   fn local_disclosure(&self, name: &str, args: &Value) -> Option<Value> {
     (name == "download").then(|| json!([{"url": args["url"]}]))
   }
-  async fn authorize(&self, _: usize, _: &OpenAiToolCall, _: &Value, reason: Option<&str>) -> Result<(), String> {
+  async fn authorize(&self, _: usize, call: &OpenAiToolCall, _: &Value, reason: Option<&str>) -> Result<(), String> {
     match reason {
+      Some(_) if self.approve_once == Some(call.id.as_str()) => Ok(()),
       Some(reason) => Err(format!("Manual approval: {reason}")),
       None => Ok(()),
     }
@@ -133,7 +143,7 @@ async fn one_isolated_review_per_round_applies_each_decision_to_the_right_call()
     {"id":3,"decision":"allow","reason":"Public."},
     {"id":2,"decision":"ask","reason":"Sensitive topic."},
     {"id":0,"decision":"allow","reason":"Public filing."},
-    {"id":1,"decision":"deny","reason":"Private link."}
+    {"id":1,"decision":"ask","reason":"Private link."}
   ])))
   .await;
   let cfg = Config::builder()
@@ -195,7 +205,7 @@ require_approval = true
   let text = |i: usize| replies[i].content.as_deref().unwrap();
   assert_eq!(text(0), "public result");
   assert_eq!(text(1), "local");
-  assert!(text(2).contains("Private link."));
+  assert_eq!(text(2), "Manual approval: Private link.");
   assert!(text(3).contains("Manual approval: Sensitive topic."));
   assert!(text(4).contains("server requires approval"));
   assert_eq!(counts.total("web_search"), 1);
@@ -216,8 +226,8 @@ require_approval = true
   assert_eq!(content["decisions"][0]["id"], 3);
   assert_eq!(trace.calls.iter().map(|c| &*c.call_id).collect::<Vec<_>>(), ["a", "c", "d", "e"]);
   assert_eq!(trace.calls[0].reason, "Public filing.");
-  assert_eq!(trace.calls[1].decision, Action::Deny);
-  assert_eq!(trace.calls[1].approval, None);
+  assert_eq!(trace.calls[1].decision, RecordedAction::Ask);
+  assert_eq!(trace.calls[1].approval, Some(ReviewApproval::Required));
   assert_eq!(trace.calls[2].approval, Some(ReviewApproval::Required));
   assert_eq!(trace.calls[3].approval, Some(ReviewApproval::Required));
   assert_eq!(body["model"], "shared-35b");
@@ -241,6 +251,31 @@ require_approval = true
   let sent = log.iter().filter(|(_, body)| body["method"] == "tools/call").collect::<Vec<_>>();
   assert_eq!(sent.len(), 1);
   assert_eq!(sent[0].1["params"]["arguments"], first["arguments"]);
+}
+
+#[tokio::test]
+async fn approval_of_one_flagged_download_does_not_authorize_its_batch() {
+  let (url, _) = server(response(json!([
+    {"id":0,"decision":"ask","reason":"Private link."},
+    {"id":1,"decision":"ask","reason":"Private link."}
+  ])))
+  .await;
+  let cfg = Config::builder().set_override("gpu_tools_url", url).unwrap().build().unwrap();
+  let mut tools = Tools {
+    config: &cfg,
+    targets: &HashMap::new(),
+    host: Host { approve_once: Some("second"), ..Default::default() },
+    privacy: Some(PrivacyMode::Guarded),
+    mode: "chat",
+    review_context: ReviewContext::default(),
+  };
+  let calls = [
+    call("first", "download", json!({"url":"https://example.test/one"})),
+    call("second", "download", json!({"url":"https://example.test/two"})),
+  ];
+  let replies = tools.execute_round(&calls, 1, &CallCounts::default(), "r", "chat", &[]).await.unwrap();
+  assert_eq!(replies[0].content.as_deref(), Some("Manual approval: Private link."));
+  assert_eq!(replies[1].content.as_deref(), Some("local"));
 }
 
 #[tokio::test]
@@ -287,7 +322,7 @@ async fn incomplete_batch_requires_manual_review_for_every_disclosure() {
   let traces = tools.host.reviews.lock().unwrap();
   assert_eq!(traces.len(), 2);
   assert!(traces[0].response.is_some() && traces[0].error.is_some());
-  assert!(traces[0].calls.iter().all(|call| call.decision == Action::Ask));
+  assert!(traces[0].calls.iter().all(|call| call.decision == RecordedAction::Ask));
   assert!(traces[1].request.is_none() && traces[1].response.is_none());
   assert!(!serde_json::to_string(&traces[1]).unwrap().contains("private error details"));
 }

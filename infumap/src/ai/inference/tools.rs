@@ -30,7 +30,7 @@ use super::{
   OpenAiChatMessage, OpenAiToolCall,
   logging::*,
   mcp,
-  privacy::{self, Action, Proposal, ReviewContext},
+  privacy::{self, Action, Proposal, RecordedAction, ReviewContext},
 };
 use crate::query_configuration::PrivacyMode;
 
@@ -198,21 +198,23 @@ impl<'t, H: ToolHost> Tools<'t, H> {
       };
       trace.duration_ms = started.elapsed().as_millis() as u64;
       for (item, verdict) in prepared.iter_mut().filter(|item| item.disclosure.is_some()).zip(verdicts) {
-        match verdict.decision {
+        let decision = match verdict.decision {
           Action::Allow => {
             if !item.route.as_ref().is_some_and(|(_, server)| server.require_approval) {
               item.approval_reason = None;
             }
+            RecordedAction::Allow
           }
-          Action::Ask => item.approval_reason = Some(verdict.reason.clone()),
-          Action::Deny => item.refusal = Some(format!("Privacy review denied this request. {}", verdict.reason)),
-        }
+          Action::Ask => {
+            item.approval_reason = Some(verdict.reason.clone());
+            RecordedAction::Ask
+          }
+        };
         trace.calls.push(privacy::ReviewedCall {
           call_id: item.call.id.clone(),
-          decision: verdict.decision,
+          decision,
           reason: verdict.reason,
-          approval: (item.refusal.is_none() && item.approval_reason.is_some())
-            .then_some(privacy::ReviewApproval::Required),
+          approval: item.approval_reason.is_some().then_some(privacy::ReviewApproval::Required),
         });
       }
       self.host.reviewed(trace).await;

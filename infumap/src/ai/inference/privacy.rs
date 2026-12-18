@@ -39,9 +39,18 @@ pub(super) struct Proposal<'a> {
   pub arguments: &'a Value,
 }
 
+#[derive(Debug, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub(super) enum Action {
+  Allow,
+  Ask,
+}
+
+// Older chat transcripts and work logs can record a denial. Keep it out of
+// the live response schema so a new review can never deny a call outright.
 #[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "lowercase")]
-pub(crate) enum Action {
+pub(crate) enum RecordedAction {
   Allow,
   Ask,
   Deny,
@@ -67,7 +76,7 @@ pub(crate) struct ReviewedCall {
   // The index in this list is the server-assigned request ID. The chat call ID
   // is for linking to the corresponding tool in the UI only.
   pub call_id: String,
-  pub decision: Action,
+  pub decision: RecordedAction,
   pub reason: String,
   pub approval: Option<ReviewApproval>,
 }

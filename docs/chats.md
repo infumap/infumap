@@ -141,7 +141,7 @@ Choose **Tools → Privacy** to control what the current turn can send outside y
 | Mode | Model providers | External tool calls and downloads |
 |---|---|---|
 | **Private** | Trusted only | Blocked, including web search and fetch |
-| **Guarded** (default) | Trusted only | GPU tools reviews each request and can allow it, ask you or deny it |
+| **Guarded** (default) | Trusted only | GPU tools reviews each request and either allows it or asks for your approval |
 | **Unrestricted** | Trusted or external | Run automatically unless the tool server requires approval |
 
 In Guarded mode the GPU tools model uses a built-in system prompt to review each round of
@@ -150,8 +150,9 @@ sources available to the chat, and the proposed destinations and arguments. For 
 the URLs and formats. One decision covers all downloads in the same add operation. The review
 runs separately from the conversation.
 
-Routine public research can proceed automatically. A sensitive topic may trigger a prompt explaining
-the concern. If the reviewer denies a request, the chat model gets the reason and can try a safer request.
+Routine public research can proceed automatically. If a request could reveal a sensitive interest
+or share private information, the reviewer explains the risk and asks you to decide. Check the
+destination and arguments before approving, especially if the reviewer warns of a data leak.
 If GPU tools is unavailable or returns an incomplete review, you decide each external call manually.
 A model can miss sensitive disclosures. Choose **Private** when no external disclosure is acceptable.
 
