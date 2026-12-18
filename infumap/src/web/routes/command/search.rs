@@ -1311,7 +1311,7 @@ mod tests {
     assert!(parse(with("scopeId", Value::Null)).is_err(), "a bare scope page id is no longer accepted");
     let mut configuration = with("scope", everything.clone());
     configuration["configuration"] =
-      serde_json::json!({ "scope": everything, "model": null, "capabilities": [], "toolApproval": "automatic" });
+      serde_json::json!({ "scope": everything, "model": null, "capabilities": [], "privacyMode": "guarded" });
     assert!(parse(configuration).is_err());
   }
 

@@ -34,6 +34,7 @@ interface ModelChoice extends QueryModelFavorite {
   name: string,
   provider: string,
   info?: ChatModelInfo,
+  external?: boolean,
   available: boolean,
   reason: string | null,
 }
@@ -48,7 +49,8 @@ export function QueryModelPicker(props: QueryPickerProps) {
   let modelList: HTMLDivElement | undefined;
   onMount(() => { void store.general.queryProfiles.retrieve(); void store.general.retrieveChatBackends(); });
   const selection = createMemo(() => queryChatModelSelection(store, props.queryItem()));
-  const selectionIssues = () => queryModelIssues(store, selection());
+  const privacy = () => getQueryRuntime(store, props.queryItem()).configuration.privacyMode;
+  const selectionIssues = () => queryModelIssues(store, selection(), privacy());
   const ready = () => getQueryRuntime(store, props.queryItem()).configurationInitialized || store.general.initialQuerySetup() != null;
   const blockedReason = () => queryConfigurationChangeBlockedReason(store, props.queryItem());
   const canChange = () => ready() && props.disabled?.() != true && blockedReason() == null;
@@ -60,9 +62,11 @@ export function QueryModelPicker(props: QueryPickerProps) {
   const catalogChoices = createMemo(() => {
     const result = new Map<string, ModelChoice>();
     for (const backend of backends()) {
+      const blocked = backend.externalRequests && privacy() != "unrestricted";
       for (const model of backend.models) {
         const choice = { backend: backend.id, model: model.id, name: model.name, provider: backend.label,
-          info: model, available: backend.available, reason: backend.unavailableReason ?? null };
+          info: model, external: backend.externalRequests, available: backend.available && !blocked,
+          reason: backend.unavailableReason ?? (blocked ? "External provider requires Unrestricted privacy." : null) };
         result.set(keyFor(choice), choice);
       }
     }
@@ -72,7 +76,7 @@ export function QueryModelPicker(props: QueryPickerProps) {
       const key = keyFor(model);
       if (result.has(key)) { continue; }
       const provider = queryProviderLabel(store, model.backend);
-      const issues = queryModelIssues(store, { backend: model.backend, model: model.model, reasoningEffort: null });
+      const issues = queryModelIssues(store, { backend: model.backend, model: model.model, reasoningEffort: null }, privacy());
       result.set(key, { ...model, name: model.model ?? provider, provider,
         available: !issues.some(issue => issue.status == "unavailable"), reason: issues.map(issue => issue.message).join(" ") || null });
     }
@@ -156,7 +160,7 @@ export function QueryModelPicker(props: QueryPickerProps) {
         onClick={() => select(choice, close)}>
         <div class="min-w-0 grow">
           <div class="truncate text-[13px]">{showProvider ? `${choice.provider}: ${choice.name}` : choice.name}</div>
-          <Show when={choice.info}><div class="text-[11px] text-neutral-500">{modelDetails(choice.info!)}</div></Show>
+          <Show when={choice.info}><div class="text-[11px] text-neutral-500">{[choice.external ? "External" : "", modelDetails(choice.info!)].filter(Boolean).join(" · ")}</div></Show>
           <Show when={choice.reason != null}><div class="text-[11px] text-amber-700">{choice.reason}</div></Show>
         </div>
         <Show when={selected()}><i class="bi-check-lg shrink-0 text-neutral-700" aria-hidden="true" /></Show>
@@ -183,7 +187,7 @@ export function QueryModelPicker(props: QueryPickerProps) {
             <button type="button" data-model-picker-choice class="flex w-full cursor-pointer items-center gap-2 rounded px-2 py-1.5 text-left hover:bg-control-hover"
               onClick={() => browse(provider.id)}>
               <span class="min-w-0 grow truncate text-[13px]">{provider.label}</span>
-              <span class="shrink-0 text-[11px] text-neutral-500">{provider.models.length} models</span>
+              <span class="shrink-0 text-[11px] text-neutral-500">{provider.externalRequests ? "External · " : ""}{provider.models.length} models</span>
               <i class="bi-chevron-right shrink-0 text-[10px] text-neutral-500" aria-hidden="true" />
             </button>
           </Show>

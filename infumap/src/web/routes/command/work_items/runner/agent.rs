@@ -46,9 +46,7 @@ impl Session<'_> {
     if now.recipe_stamp != self.prepared.recipe_stamp {
       return Err("Work settings changed during the run. Run the work item again.".to_owned());
     }
-    if now.access.owner_id != self.prepared.access.owner_id
-      || now.access.chat.is_some() != self.prepared.access.chat.is_some()
-    {
+    if now.access.owner_id != self.prepared.access.owner_id || now.access.privacy != self.prepared.access.privacy {
       return Err(ACCESS_DENIED.to_owned());
     }
     if now.access.chat.is_some()
@@ -75,7 +73,16 @@ impl ToolHost for &Session<'_> {
     Ok(())
   }
 
-  async fn authorize(&self, _: usize, call: &OpenAiToolCall, _: &Value) -> Result<RunAccess, String> {
+  async fn authorize(
+    &self,
+    _: usize,
+    call: &OpenAiToolCall,
+    _: &Value,
+    needs_approval: bool,
+  ) -> Result<RunAccess, String> {
+    if needs_approval {
+      return Err("This tool needs approval and cannot run in background work.".to_owned());
+    }
     if !tool_call_arguments_value(call).map_err(|e| e.to_string())?.is_object() {
       return Err("Tool arguments must be an object.".to_owned());
     }
@@ -180,7 +187,13 @@ pub(super) async fn run(
   let session = Session { runner, run, id, prepared, reads: Mutex::new(Vec::new()) };
   // Repair uses the same evidence and endpoint. Only the answer tool is available for the retry.
   for repair in [false, true] {
-    let tools = Tools { config: &runner.config, targets: &targets, host: &session, mode: "work" };
+    let tools = Tools {
+      config: &runner.config,
+      targets: &targets,
+      host: &session,
+      privacy: prepared.access.privacy,
+      mode: "work",
+    };
     let mode = ToolLoop::Structured { answer: &answer, max_rounds: MAX_ROUNDS, max_calls: MAX_CALLS };
     inference::run_with_tools(endpoint, &mut messages, if repair { &[] } else { &specs }, tools, mode, run, Some(run))
       .await?;

@@ -157,6 +157,35 @@ fn answer(arguments: Value) -> impl Fn(&Value, usize) -> FakeReply + Send + Sync
 }
 
 #[tokio::test]
+async fn work_queued_by_chat_keeps_its_privacy_mode() {
+  use crate::query_configuration::PrivacyMode;
+  use std::collections::HashSet;
+  let (f, (home, id)) = fixture("", answer(json!({ "text": "x" })), async |t| {
+    let home = t.home_id.clone();
+    let fields = recipe("Private instructions", WorkAnswerType::Note, vec![]);
+    let id = work(t, &home, RelationshipToParent::Child, fields).await;
+    (home, id)
+  })
+  .await;
+  let granted = HashSet::from([home]);
+  f.runner.spawn_loop();
+  for mode in [PrivacyMode::Private, PrivacyMode::Guarded, PrivacyMode::Unrestricted] {
+    let count = f.runner.enqueue_from_chat(std::slice::from_ref(&id), &f.user_id, None, &granted, mode).await.unwrap();
+    assert_eq!(count, 1);
+    f.settle().await;
+    let run = f.work_run(&id).await;
+    if mode == PrivacyMode::Unrestricted {
+      assert_eq!(run.status, WorkStatus::Done, "{:?}", run.error);
+      assert_eq!(f.bodies().len(), 1);
+    } else {
+      assert!(f.bodies().is_empty());
+      assert_eq!(run.status, WorkStatus::Failed);
+      assert!(run.error.unwrap().contains("external"));
+    }
+  }
+}
+
+#[tokio::test]
 async fn a_queued_work_item_runs_and_records_its_answer() {
   let notes = json!({ "notes": [{ "text": "Why?", "style": "bullet" }, { "text": "How much?", "style": "bullet" }] });
   let (f, (filing, cell)) = fixture("", answer(notes), async |t| {

@@ -43,7 +43,7 @@ use crate::ai::fragment_indexing::enqueue_item_search_index_removal;
 use crate::ai::inference::backend::default_model_selection;
 use crate::ai::search_eligibility::is_in_trash;
 use crate::config::CONFIG_WORK_ITEM_CONCURRENCY;
-use crate::query_configuration::ChatModelSelection;
+use crate::query_configuration::{ChatModelSelection, PrivacyMode};
 use crate::storage::db::Db;
 use crate::storage::object::ObjectStore;
 use crate::util::fs::expand_tilde;
@@ -236,8 +236,9 @@ impl WorkRunner {
     user_id: &Uid,
     scope: Option<&ResolvedScope>,
     granted: &HashSet<Uid>,
+    privacy_mode: PrivacyMode,
   ) -> Result<usize, String> {
-    let execution = ResolvedScope::work_execution(user_id, scope, granted).map_err(|_| ACCESS_DENIED)?;
+    let execution = ResolvedScope::work_execution(user_id, scope, granted, privacy_mode).map_err(|_| ACCESS_DENIED)?;
     let mut db = self.db.lock().await;
     // The planner released the lock. Recheck the whole selection before changing the first
     // status, so a move in between cannot turn a refused batch into a partial run.
@@ -426,15 +427,16 @@ impl WorkRunner {
       let reasons = text.sections.iter().filter_map(|section| section.left_out.as_deref()).collect::<Vec<_>>();
       return fail(format!("Nothing to read: every input was left out. {}", reasons.join(" ")));
     }
+    let privacy = prepared.access.privacy.unwrap_or(PrivacyMode::Unrestricted);
     let selection = match prepared.model.clone() {
       Some(selection) => selection,
-      None => match default_model_selection(&self.config, prepared.profiles.as_ref()).await {
+      None => match default_model_selection(&self.config, prepared.profiles.as_ref(), privacy).await {
         Some(selection) => selection,
         None => return fail("No model: set one on the work item, or choose a default chat model.".to_owned()),
       },
     };
     let mut tool_reads = Vec::new();
-    let endpoint = match crate::ai::inference::backend::resolve_chat_endpoint(&self.config, &selection).await {
+    let endpoint = match crate::ai::inference::backend::resolve_chat_endpoint(&self.config, &selection, privacy).await {
       Ok(endpoint) => endpoint,
       Err(error) => return fail(error.to_string()),
     };
@@ -659,6 +661,7 @@ pub async fn delete_last_run_log(data_dir: &str, user_id: &Uid, item: &Item) {
 
 /// Rebuild the initiating turn's read and write checks against current ownership and placement.
 struct RunAccess {
+  privacy: Option<PrivacyMode>,
   owner_id: Uid,
   chat: Option<(ResolvedScope, HashSet<Uid>)>,
 }
@@ -671,17 +674,17 @@ impl RunAccess {
   }
 
   fn resolve(db: &Db, owner_id: &Uid, execution: &WorkExecution) -> Result<Self, String> {
-    let chat = match execution {
-      WorkExecution::Owner => None,
-      WorkExecution::Chat { user_id, scope, granted, excluded } => {
+    let (chat, privacy) = match execution {
+      WorkExecution::Owner => (None, None),
+      WorkExecution::Chat { user_id, scope, granted, excluded, privacy_mode } => {
         if user_id != owner_id {
           return Err(ACCESS_DENIED.to_owned());
         }
         let scope = ResolvedScope::for_work(db, user_id, scope, excluded).map_err(|_| ACCESS_DENIED)?;
-        Some((scope, granted.iter().cloned().collect()))
+        (Some((scope, granted.iter().cloned().collect())), Some(*privacy_mode))
       }
     };
-    Ok(Self { owner_id: owner_id.clone(), chat })
+    Ok(Self { owner_id: owner_id.clone(), chat, privacy })
   }
 
   fn check_destination(&self, db: &Db, item: &Item) -> Result<(), String> {

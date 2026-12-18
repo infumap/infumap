@@ -1,7 +1,7 @@
 /* Copyright (C) The Infumap Authors. SPDX-License-Identifier: AGPL-3.0-or-later */
 
 import type { StoreContextModel } from "../store/StoreProvider";
-import type { ChatModelSelection, ToolApproval } from "./query-configuration";
+import type { ChatModelSelection, PrivacyMode } from "./query-configuration";
 
 /** Display order of reasoning efforts; unknown values sort last. */
 export const REASONING_EFFORTS = ["none", "minimal", "low", "medium", "high", "xhigh", "max"];
@@ -57,7 +57,7 @@ export function queryToolsLabel(capabilities: Array<string>): string {
   return ordered.length == 0 ? "No tools" : ordered.map(queryToolLabel).join(" + ");
 }
 
-export function queryToolApprovalLabel(approval: ToolApproval): string {
-  return approval == "always_ask" ? "Always ask" : "Automatic";
+export function queryPrivacyModeLabel(mode: PrivacyMode): string {
+  return { private: "Private", guarded: "Guarded", unrestricted: "Unrestricted" }[mode];
 }
 

@@ -176,14 +176,14 @@ export function QueryProfilePicker(props: QueryProfilePickerProps) {
               </button>
               <button type="button" class={actionClass}
                 disabled={saveBlockedReason() != null || busy()}
-                title={saveBlockedReason() ?? `Save this query's scope, model and tools to “${profile().name}”`}
+                title={saveBlockedReason() ?? `Save this query's scope, model, tools and privacy mode to “${profile().name}”`}
                 onClick={() => saveToActive(close)}>
                 <i class="bi-save w-3 shrink-0 text-neutral-500" aria-hidden="true" />
                 <span class="min-w-0 truncate">Save changes to “{profile().name}”</span>
               </button>
             </>}</Show>
             <button type="button" class={actionClass}
-              disabled={collection() == null || saveBlockedReason() != null || busy()} title={saveBlockedReason() ?? "Save this query's scope, model and tools as a new profile"}
+              disabled={collection() == null || saveBlockedReason() != null || busy()} title={saveBlockedReason() ?? "Save this query's scope, model, tools and privacy mode as a new profile"}
               onClick={() => { props.beforeChange?.(); setNewName(""); setNaming(true); }}>
               <i class="bi-plus-lg w-3 shrink-0 text-neutral-500" aria-hidden="true" />
               <span>Save as new…</span>

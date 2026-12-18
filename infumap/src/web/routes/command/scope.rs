@@ -97,6 +97,7 @@ impl ResolvedScope {
     user_id: &Uid,
     scope: Option<&Self>,
     granted: &HashSet<Uid>,
+    privacy_mode: crate::query_configuration::PrivacyMode,
   ) -> InfuResult<WorkExecution> {
     let excluded = scope.map(|s| s.exclude_roots.iter().cloned().collect()).unwrap_or_default();
     let scope = match scope.map(|s| &s.source) {
@@ -109,7 +110,13 @@ impl ResolvedScope {
       Some(ScopeSource::Except { id, .. }) => WorkScope::EverythingExcept { id: id.clone() },
       Some(ScopeSource::Unavailable) => return Err("This chat's scope is unavailable.".into()),
     };
-    Ok(WorkExecution::Chat { user_id: user_id.clone(), scope, granted: granted.iter().cloned().collect(), excluded })
+    Ok(WorkExecution::Chat {
+      user_id: user_id.clone(),
+      scope,
+      granted: granted.iter().cloned().collect(),
+      excluded,
+      privacy_mode,
+    })
   }
 
   pub(super) fn for_work(db: &Db, user_id: &Uid, scope: &WorkScope, excluded: &[Uid]) -> InfuResult<Self> {

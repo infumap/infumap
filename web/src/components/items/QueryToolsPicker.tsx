@@ -4,8 +4,7 @@ import { For, Show, createMemo, onMount } from "solid-js";
 import { queryChatCapabilities, setQueryChatUsesCapability } from "../../items/chat";
 import { getQueryRuntime } from "../../items/query-item";
 import { queryChatSetupFixedReason, queryConfigurationChangeBlockedReason, updateQueryConfiguration } from "../../items/query-configuration-state";
-import { queryToolApprovalLabel } from "../../items/query-configuration-labels";
-import type { ToolApproval } from "../../items/query-configuration";
+import { queryPrivacyModeLabel } from "../../items/query-configuration-labels";
 import { queryConfigurationIssues } from "../../items/query-configuration-availability";
 import { useStore } from "../../store/StoreProvider";
 import { QueryPickerPopover, type QueryPickerProps } from "./QueryPickerPopover";
@@ -47,7 +46,7 @@ export function QueryToolsPicker(props: ToolsPickerProps) {
   const store = useStore();
   onMount(() => { void store.general.queryProfiles.retrieve(); void store.general.retrieveChatBackends(); });
   const enabled = createMemo(() => new Set(queryChatCapabilities(store, props.queryItem())));
-  const approval = () => getQueryRuntime(store, props.queryItem()).configuration.toolApproval;
+  const privacy = () => getQueryRuntime(store, props.queryItem()).configuration.privacyMode;
   const issues = () => {
     const runtime = getQueryRuntime(store, props.queryItem());
     return queryConfigurationIssues(store, runtime.configuration, "chat", [], runtime.chat.fixedSetup != null)
@@ -57,7 +56,7 @@ export function QueryToolsPicker(props: ToolsPickerProps) {
   const lockedReason = () => queryConfigurationChangeBlockedReason(store, props.queryItem()) ??
     (props.locked() || props.disabled?.() == true ? props.lockedReason : !ready() ? "Wait for this query's setup to load." : null);
   const locked = () => lockedReason() != null;
-  /** A chat's tool sources are fixed by its first message; its tool approval can still change. */
+  /** A chat's tool sources are fixed by its first message; its privacy mode can still change. */
   const sourcesFixedReason = () => queryChatSetupFixedReason(store, props.queryItem());
   const sources = createMemo(() => {
     const catalog = store.general.chatBackends();
@@ -65,7 +64,7 @@ export function QueryToolsPicker(props: ToolsPickerProps) {
       description: "Search the selected scope. Also read items you attach and pages you send messages from.",
       available: true, reason: null, tools: catalog?.infumapTools ?? [], requireApproval: false, externalRequests: false },
     { id: "infumap_write", label: "Write to Infumap",
-      description: "Add, edit, move and trash items, and manage work and recipes. Covers pages you send messages from, items you attach and pages this chat creates, up to the next page. Search scope alone grants no write access. Never empties the trash.",
+      description: "Add, edit, move and trash items, and manage work and recipes without prompting for local changes. Covers pages you send messages from, items you attach and pages this chat creates, up to the next page. Search scope alone grants no write access. Never empties the trash.",
       available: enabled().has("infumap_data"), reason: "Needs Infumap.", tools: catalog?.infumapWriteTools ?? [],
       requireApproval: false, externalRequests: false }];
     for (const server of catalog?.toolServers ?? []) {
@@ -93,7 +92,7 @@ export function QueryToolsPicker(props: ToolsPickerProps) {
   const summary = () => !ready() ? store.general.queryProfiles.error() == null && store.general.chatBackendsError() == null ? "Loading…" : "Unavailable" : selected().length == 0 ? "No tools" : selected().map(source => source.label).join(" + ");
   /** Two or more sources are counted, with the names in the tooltip; one is still named, so swapping it shows. */
   const label = () => props.compact && ready() && selected().length > 1 ? `${selected().length} tools` : summary();
-  const title = () => [`Tools: ${summary()}`, `Tool approvals: ${queryToolApprovalLabel(approval())}`,
+  const title = () => [`Tools: ${summary()}`, `Privacy: ${queryPrivacyModeLabel(privacy())}`,
     ...issues().map(issue => issue.message), lockedReason(), sourcesFixedReason() == null ? null : `Tool sources: ${sourcesFixedReason()}`,
     props.note?.()].filter(Boolean).join("\n");
 
@@ -113,18 +112,19 @@ export function QueryToolsPicker(props: ToolsPickerProps) {
       </DialogHeader>
       <div class="min-h-0 grow overflow-y-auto py-1">
         <fieldset class="border-b border-chrome-line px-3 py-2" disabled={locked()}>
-          <legend class="px-0 pt-2 text-[12px] font-medium text-neutral-600">Tool approvals</legend>
+          <legend class="px-0 pt-2 text-[12px] font-medium text-neutral-600">Privacy</legend>
           <For each={[
-            { value: "automatic" as ToolApproval, label: "Automatic", description: "Run tools automatically. Ask before external requests when the chat uses Infumap tools, attachments or skills." },
-            { value: "always_ask" as ToolApproval, label: "Always ask", description: "Ask before every tool call, including Infumap retrieval." },
-          ]}>{option => <label class="flex cursor-pointer items-start gap-2 py-1 text-[13px]">
-            <input type="radio" name={`tool-approval-${props.queryItem().id}`} class="mt-1 accent-neutral-700"
-              checked={approval() == option.value} disabled={locked()} onChange={() => {
+            { value: "private", description: "Use trusted models and tools only. Block web requests and downloads." },
+            { value: "guarded", description: "Use trusted models only. Ask before external tool calls and downloads." },
+            { value: "unrestricted", description: "Allow external models, tools and downloads. Required server approvals still apply." },
+          ] as const}>{option => <label class="flex cursor-pointer items-start gap-2 py-1 text-[13px]">
+            <input type="radio" name={`privacy-mode-${props.queryItem().id}`} class="mt-1 accent-neutral-700"
+              checked={privacy() == option.value} disabled={locked()} onChange={() => {
                 if (locked()) { return; }
                 props.beforeChange?.();
-                updateQueryConfiguration(store, props.queryItem(), { toolApproval: option.value });
+                updateQueryConfiguration(store, props.queryItem(), { privacyMode: option.value });
               }} />
-            <div><div>{option.label}</div><div class="text-[11px] text-neutral-500">{option.description}</div></div>
+            <div><div>{queryPrivacyModeLabel(option.value)}</div><div class="text-[11px] text-neutral-500">{option.description}</div></div>
           </label>}</For>
         </fieldset>
         <Show when={store.general.queryProfiles.error()}><div class="px-3 py-1 text-[12px] text-red-700">{store.general.queryProfiles.error()}</div></Show>
@@ -147,7 +147,9 @@ export function QueryToolsPicker(props: ToolsPickerProps) {
               <div class="flex items-center gap-1.5"><i class={source.id == "infumap_data" ? "bi-database shrink-0 text-[12px]" : source.id == "infumap_write" ? "bi-database-add shrink-0 text-[12px]" : "bi-tools shrink-0 text-[12px]"} /><span class="min-w-0 break-words">{source.label}</span></div>
               <Show when={source.description != ""}><div class="text-[11px] text-neutral-500">{source.description}</div></Show>
               <Show when={source.requireApproval}><div class="text-[11px] text-neutral-500">Always requires approval.</div></Show>
-              <Show when={source.externalRequests && !source.requireApproval}><div class="text-[11px] text-neutral-500">May send arguments to external services.</div></Show>
+              <Show when={source.externalRequests}><div class="text-[11px] text-neutral-500">
+                {privacy() == "private" ? "Blocked in Private mode." : "May send arguments to external services."}
+              </div></Show>
               <Show when={!source.available}><div class="text-[11px] text-amber-700">{store.general.chatBackendsRefreshing() && source.id != "infumap_write" ? "Checking availability…" : source.reason ?? "Unavailable"}</div></Show>
             </div>
           </label>

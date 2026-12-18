@@ -57,13 +57,31 @@ pub const WORK_JSON_FIELDS: [&str; 9] = [
   WORK_RECIPE_FIELD,
 ];
 
+/// A chat's disclosure policy, also captured when it queues work.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PrivacyMode {
+  Private,
+  #[default]
+  Guarded,
+  Unrestricted,
+}
+
 /// Server-only authority for one pending run. Stored in the same log record as the queue transition.
 /// Absence on a pending item means the run predates access tracking and cannot safely resume.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "camelCase", deny_unknown_fields)]
 pub enum WorkExecution {
   Owner,
-  Chat { user_id: Uid, scope: WorkScope, granted: Vec<Uid>, excluded: Vec<Uid> },
+  Chat {
+    user_id: Uid,
+    scope: WorkScope,
+    granted: Vec<Uid>,
+    excluded: Vec<Uid>,
+    /// Jobs queued before disclosure tracking resume with Guarded restrictions.
+    #[serde(default, rename = "privacyMode")]
+    privacy_mode: PrivacyMode,
+  },
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -684,6 +702,20 @@ mod tests {
   use serde_json::json;
 
   #[test]
+  fn queued_chat_work_without_a_privacy_mode_resumes_guarded() {
+    let queued = WorkExecution::Chat {
+      user_id: new_uid(),
+      scope: WorkScope::Everything,
+      granted: vec![],
+      excluded: vec![],
+      privacy_mode: PrivacyMode::Guarded,
+    };
+    let mut old = serde_json::to_value(&queued).unwrap();
+    assert_eq!(old.as_object_mut().unwrap().remove("privacyMode"), Some(json!("guarded")));
+    assert_eq!(serde_json::from_value::<WorkExecution>(old).unwrap(), queued);
+  }
+
+  #[test]
   fn inputs_round_trip() {
     let table = new_uid();
     let inputs = vec![
@@ -799,5 +831,4 @@ mod tests {
     let mut fields = WorkFields::default();
     assert!(set_field(&mut fields, ARCHETYPE_ID_FIELD, &Value::String(id.clone()), &id).is_err());
   }
-
 }

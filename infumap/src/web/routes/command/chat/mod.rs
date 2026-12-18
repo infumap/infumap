@@ -256,6 +256,7 @@ pub(super) mod test_model_server;
 mod transcript;
 mod update;
 mod work;
+use crate::query_configuration::PrivacyMode;
 pub(crate) use add::web_download_url_from_config;
 pub(super) use add::{At as BuildAt, Build, Holder, NoteSpec, Spec, SpecKind, TableSpec, note_spec};
 use backend::{ChatAdapter, ChatEndpoint, chat_backends, default_model_selection, resolve_chat_endpoint};
@@ -414,7 +415,6 @@ struct ChatResources {
   tools: Vec<OpenAiToolSpec>,
   /// How each tool from a tool server is called, by name.
   name_map: HashMap<String, mcp::MappedMcpToolTarget>,
-  approval_required: HashSet<String>,
 }
 
 /// Infumap data access for one chat run.
@@ -441,6 +441,7 @@ struct InfumapData {
   downloader: Option<add::Downloader>,
   /// The model this run talks to, as sent: given to new recipes and standalone work.
   work_model: Option<infusdk::item::work::WorkModel>,
+  privacy_mode: PrivacyMode,
 }
 
 /// Server-side context for a write that can create work items. A bare grant has no chat history
@@ -1025,20 +1026,6 @@ pub async fn serve_chat_stream_route(
   {
     data.granted = Mutex::new(transcript.granted_ids());
     data.created_work = Mutex::new(transcript.made_work_ids());
-  }
-  // Attachments remain in model context on subsequent turns, without a user changing any setting.
-  // Derive their presence from the locked transcript; do not infer it from model-authored text.
-  if let Some(turn) = &live_turn
-    && turn
-      .transcript
-      .transcript()
-      .is_some_and(|transcript| transcript.turns.iter().any(|turn| !turn.user.attachments.is_empty()))
-  {
-    for (name, target) in &resources.name_map {
-      if mcp::server_requires_approval(config.as_ref(), &target.server_id, true) {
-        resources.approval_required.insert(name.clone());
-      }
-    }
   }
 
   let (progress, registration, response) = if let Some(turn) = live_turn.as_mut() {
@@ -1696,12 +1683,9 @@ async fn generate_live_chat_title(
     return Ok(current);
   }
 
-  let selection = transcript
-    .turns
-    .last()
-    .and_then(|turn| turn.user.settings.configuration.model.as_ref())
-    .ok_or("The chat has no model selection.")?;
-  let endpoint = resolve_chat_endpoint(config, selection).await?;
+  let configuration = &transcript.turns.last().ok_or("The chat has no turns.")?.user.settings.configuration;
+  let selection = configuration.model.as_ref().ok_or("The chat has no model selection.")?;
+  let endpoint = resolve_chat_endpoint(config, selection, configuration.privacy_mode).await?;
   let title = request_chat_title(&endpoint, &chat_title_input_messages(&transcript), &[]).await?;
   save_generated_title(db, &session.user_id, query_item_id, current, derived, title).await
 }
@@ -3244,8 +3228,10 @@ async fn prepare_chat_resources(
     );
   }
   let selection = request.settings.configuration.model.as_ref().ok_or("Choose a model and provider for Chat.")?;
-  let endpoint =
-    backend::resolve_validated_chat_endpoint(config, selection).await.map_err(|error| error.message().to_owned())?;
+  let privacy_mode = request.settings.configuration.privacy_mode;
+  let endpoint = backend::resolve_validated_chat_endpoint(config, selection, privacy_mode)
+    .await
+    .map_err(|error| error.message().to_owned())?;
   let infumap_data = if request.uses_infumap_data() {
     let scope_item_ids = &request.settings.scope_item_ids;
     let scope = if !scope_item_ids.is_empty() {
@@ -3300,7 +3286,7 @@ async fn prepare_chat_resources(
       model: endpoint.model.clone(),
       reasoning_effort: selection.reasoning_effort.clone(),
     });
-    Some(InfumapData { scope, collection_listing, write, downloader, work_model, ..Default::default() })
+    Some(InfumapData { scope, collection_listing, write, downloader, work_model, privacy_mode, ..Default::default() })
   } else {
     None
   };
@@ -3316,25 +3302,7 @@ async fn prepare_chat_resources(
       (chat_tool_specs(infumap_data.is_some(), writes, downloads, mcp_tools), name_map)
     }
   };
-  // The live-chat path also protects retained attachments and skill snapshots. Earlier Infumap retrieval
-  // deliberately does not affect this rule.
-  let always_ask = request.settings.configuration.tool_approval == crate::query_configuration::ToolApproval::AlwaysAsk;
-  let private_sources_enabled = infumap_data.is_some() || !request.attachments.is_empty() || request.has_skills();
-  let mut approval_required: HashSet<String> = name_map
-    .iter()
-    .filter(|(_, target)| {
-      always_ask || mcp::server_requires_approval(config, &target.server_id, private_sources_enabled)
-    })
-    .map(|(name, _)| name.clone())
-    .collect();
-  if always_ask && infumap_data.is_some() {
-    approval_required.extend(["infumap_search".to_owned(), "infumap_get_fragment".to_owned()]);
-  }
-  if always_ask && writes {
-    approval_required.extend(crate::ai::write_contract::TOOLS.map(str::to_owned));
-    approval_required.insert(help::TOOL_NAME.to_owned());
-  }
-  Ok(ChatResources { endpoint, infumap_data, tools, name_map, approval_required })
+  Ok(ChatResources { endpoint, infumap_data, tools, name_map })
 }
 
 const FIXED_SCOPE_UNAVAILABLE: &str =
@@ -3400,7 +3368,13 @@ async fn run_chat_with_tools(
   }
   let host =
     execution::ChatTools { db, session, config: &config, resources: &resources, progress, search_reminder_sent: false };
-  let tools = inference::Tools { config: &config, targets: &resources.name_map, host, mode: "chat" };
+  let tools = inference::Tools {
+    config: &config,
+    targets: &resources.name_map,
+    host,
+    privacy: Some(request.settings.configuration.privacy_mode),
+    mode: "chat",
+  };
   let log = turn.map(|turn| execution::ChatLog { turn, data: resources.infumap_data.as_ref() });
   inference::run_with_tools(
     &resources.endpoint,
@@ -3495,7 +3469,9 @@ async fn execute_chat_tool_call(
       let granted = infumap_data.granted();
       let enqueue = async |ids: Vec<Uid>| -> Result<usize, String> {
         let runner = super::work_items::runner().map_err(|e| e.message().to_owned())?;
-        runner.enqueue_from_chat(&ids, &session.user_id, infumap_data.scope(), &granted).await
+        runner
+          .enqueue_from_chat(&ids, &session.user_id, infumap_data.scope(), &granted, infumap_data.privacy_mode)
+          .await
       };
       Ok(
         work::run(
@@ -4391,14 +4367,14 @@ mod tests {
     let f = fixture().await;
     let config = config::Config::builder()
       .add_source(config::File::from_str(
-        "[[chat_providers]]\nid = \"a\"\nurl = \"http://127.0.0.1:9/v1\"\ndiscover_models = false",
+        "[[chat_providers]]\nid = \"a\"\nurl = \"http://127.0.0.1:9/v1\"\ndiscover_models = false\nexternal_requests = false",
         config::FileFormat::Toml,
       ))
       .build()
       .unwrap();
-    let request = |capabilities: Value, approval: &str| -> ChatRequest {
+    let request = |capabilities: Value, privacy: &str| -> ChatRequest {
       serde_json::from_value(serde_json::json!({
-        "configuration": { "toolApproval": approval, "scope": { "kind": "everything" },
+        "configuration": { "privacyMode": privacy, "scope": { "kind": "everything" },
           "model": { "backend": "a", "model": "default", "reasoningEffort": null }, "capabilities": capabilities },
         "appliedProfile": null,
       }))
@@ -4414,19 +4390,19 @@ mod tests {
     let offers = |resources: &ChatResources| tool(resources, add::TOOL_NAME).is_some();
     let both = serde_json::json!(["infumap_data", "infumap_write"]);
 
-    let writing = prepare(request(both.clone(), "automatic")).await;
+    let writing = prepare(request(both.clone(), "guarded")).await;
     assert!(offers(&writing) && writing.infumap_data.as_ref().unwrap().write);
     assert!(tool(&writing, update::TOOL_NAME).is_some());
     assert!(tool(&writing, "infumap_get_fragment").unwrap()["properties"].get("fields").is_some());
-    assert!(!writing.approval_required.contains(add::TOOL_NAME));
-    let asking = prepare(request(both, "always_ask")).await;
-    assert!(asking.approval_required.contains(add::TOOL_NAME) && asking.approval_required.contains(update::TOOL_NAME));
+    assert_eq!(writing.infumap_data.unwrap().privacy_mode, PrivacyMode::Guarded);
+    let private = prepare(request(both, "private")).await;
+    assert!(offers(&private) && private.infumap_data.unwrap().write);
     // A chat that only reads keeps the read tool it always had.
-    let reading = prepare(request(serde_json::json!(["infumap_data"]), "automatic")).await;
+    let reading = prepare(request(serde_json::json!(["infumap_data"]), "guarded")).await;
     assert_eq!(tool(&reading, "infumap_get_fragment").unwrap(), get_fragment_tool_spec().function.parameters);
     assert!(tool(&reading, update::TOOL_NAME).is_none());
     for capabilities in [serde_json::json!(["infumap_write"]), serde_json::json!(["infumap_data"])] {
-      let resources = prepare(request(capabilities.clone(), "automatic")).await;
+      let resources = prepare(request(capabilities.clone(), "guarded")).await;
       assert!(!offers(&resources), "{capabilities}");
       assert!(!resources.infumap_data.is_some_and(|data| data.write), "{capabilities}");
     }
@@ -4464,11 +4440,97 @@ mod tests {
   }
 
   #[tokio::test]
+  async fn disclosure_checks_cover_saved_tool_mappings_and_downloads_before_dispatch() {
+    use test_model_server::{FakeReply, fake_model_server_with};
+    let f = fixture().await;
+    let download = write_request!({"additions": [{"at": {"into": format!("infumap://{}", f.x)},
+      "items": [{"type": "text", "title": "report.md", "fromUrl": "https://example.org/report"}]}]});
+    assert!(add::downloads(&download));
+    for (name, args) in [("web_search", serde_json::json!({"query":"sensitive"})), (add::TOOL_NAME, download)] {
+      for mode in [PrivacyMode::Private, PrivacyMode::Guarded] {
+        let (url, bodies) = fake_model_server_with({
+          let args = args.clone();
+          move |_, n| {
+            if n == 0 { FakeReply::tool_call(name, &args) } else { FakeReply::text("Done") }
+          }
+        })
+        .await;
+        let config = Arc::new(
+          config::Config::builder()
+            .add_source(config::File::from_str(
+              &format!(
+                r#"
+web_download_url = "http://127.0.0.1:9/download"
+[[chat_providers]]
+id = "test"
+url = "{url}"
+discover_models = false
+external_requests = false
+[[chat_tool_servers]]
+id = "web"
+url = "http://127.0.0.1:9/mcp"
+"#
+              ),
+              config::FileFormat::Toml,
+            ))
+            .build()
+            .unwrap(),
+        );
+        let capabilities = if name == add::TOOL_NAME { vec!["infumap_data", "infumap_write"] } else { vec![] };
+        let request: ChatRequest = serde_json::from_value(serde_json::json!({
+          "messages": [{"role":"user", "content":"Research this"}],
+          "configuration": { "privacyMode": mode, "scope": {"kind":"everything"}, "capabilities": capabilities,
+            "model": {"backend":"test", "model":"default", "reasoningEffort": null} },
+          "appliedProfile": null,
+        }))
+        .unwrap();
+        let mut resources = prepare_chat_resources(&config, &f.db, &f.session, &request, None).await.unwrap();
+        if name == "web_search" {
+          // A mapping recovered from a transcript has no privacy metadata. Read-only is not a trust signal.
+          resources.name_map.insert(
+            name.into(),
+            mcp::MappedMcpToolTarget {
+              server_id: "web".into(),
+              mcp_name: name.into(),
+              read_only: true,
+              argument_overrides: Default::default(),
+            },
+          );
+          resources.tools.push(OpenAiToolSpec {
+            tool_type: default_tool_call_type(),
+            function: OpenAiToolFunctionSpec {
+              name: name.into(),
+              description: "Search the web".into(),
+              parameters: serde_json::json!({"type":"object"}),
+            },
+          });
+        }
+        let progress = ChatProgressReporter::unobserved(new_uid());
+        let run = run_chat_with_tools(config, &f.db, &f.session, &request, resources, &progress, None);
+        let review = async {
+          if mode == PrivacyMode::Guarded {
+            while !resolve_pending_tool_approval(&progress.request_id, "call-1", &f.session.user_id, false) {
+              tokio::task::yield_now().await;
+            }
+          }
+        };
+        let (result, _) =
+          tokio::time::timeout(Duration::from_secs(5), async { tokio::join!(run, review) }).await.unwrap();
+        result.unwrap();
+        let bodies = bodies.lock().unwrap();
+        let result = bodies[1]["messages"].as_array().unwrap().last().unwrap();
+        let reason = if mode == PrivacyMode::Private { "Private mode" } else { "User declined" };
+        assert!(result["content"].as_str().unwrap().contains(reason), "{result}");
+      }
+    }
+  }
+
+  #[tokio::test]
   async fn rejected_resources_report_user_facing_messages() {
     let f = fixture().await;
     let config = config::Config::builder()
       .add_source(config::File::from_str(
-        "[[chat_providers]]\nid = \"a\"\nurl = \"http://127.0.0.1:9/v1\"\ndiscover_models = false",
+        "[[chat_providers]]\nid = \"a\"\nurl = \"http://127.0.0.1:9/v1\"\ndiscover_models = false\nexternal_requests = false",
         config::FileFormat::Toml,
       ))
       .build()
@@ -4476,7 +4538,7 @@ mod tests {
     let collection = |id: &Uid| serde_json::json!({ "kind": "collection", "id": id });
     let request = |model: Value, scope: Value, capabilities: Value| -> ChatRequest {
       serde_json::from_value(serde_json::json!({
-        "configuration": { "toolApproval": "automatic", "scope": scope, "model": model, "capabilities": capabilities },
+        "configuration": { "privacyMode": "guarded", "scope": scope, "model": model, "capabilities": capabilities },
         "appliedProfile": null,
       }))
       .unwrap()
@@ -4573,7 +4635,7 @@ mod tests {
     // A scope page id is rejected outright; transcripts and profiles map theirs when read.
     assert!(
       serde_json::from_value::<ChatRequest>(serde_json::json!({
-        "configuration": { "toolApproval": "automatic", "scopeId": null, "model": llama, "capabilities": [] },
+        "configuration": { "privacyMode": "guarded", "scopeId": null, "model": llama, "capabilities": [] },
         "appliedProfile": null,
       }))
       .is_err()
@@ -4668,7 +4730,7 @@ mod live_chat_tests {
       "expectedRevision": expected_revision,
       "text": text,
       "configuration": {
-        "toolApproval": "automatic", "scope": { "kind": "collection", "id": new_uid() },
+        "privacyMode": "guarded", "scope": { "kind": "collection", "id": new_uid() },
         "model": { "backend": "llama:test", "model": null, "reasoningEffort": null },
         "capabilities": ["infumap_data"],
       },
@@ -5156,7 +5218,7 @@ mod live_chat_tests {
       serde_json::from_value(serde_json::json!({
         "sentFromPageId": page,
         "configuration": {
-          "toolApproval": "automatic", "scope": { "kind": "everything" },
+          "privacyMode": "guarded", "scope": { "kind": "everything" },
           "model": null, "capabilities": capabilities,
         },
         "appliedProfile": null,
@@ -5265,7 +5327,7 @@ mod live_chat_tests {
           scope: crate::query_configuration::ScopeRef::Everything,
           model: None,
           capabilities: vec![],
-          tool_approval: crate::query_configuration::ToolApproval::Automatic,
+          privacy_mode: crate::query_configuration::PrivacyMode::Guarded,
         },
         scope_item_ids: vec![],
         applied_profile: None,
@@ -5349,7 +5411,7 @@ mod live_chat_tests {
       serde_json::from_value(serde_json::json!({
         "queryItemId": f.query_item_id, "expectedRevision": revision, "text": text,
         "configuration": {
-          "toolApproval": "automatic", "scope": { "kind": "everything" },
+          "privacyMode": "guarded", "scope": { "kind": "everything" },
           "model": { "backend": "test", "model": "default", "reasoningEffort": null },
           "capabilities": ["infumap_data"],
         },
@@ -5415,6 +5477,7 @@ mod live_chat_tests {
         model: Some("default".to_owned()),
         reasoning_effort: None,
       },
+      PrivacyMode::Guarded,
     )
     .await
     .unwrap();
@@ -5442,9 +5505,9 @@ mod live_chat_tests {
       assert!(refused.starts_with("This chat's scope and tools were fixed"), "{refused}");
     }
     // Settings outside the prompt can still change. (The model can too; `ChatSetup::matches` does not look at it.)
-    let mut always_ask = chat_request(3, "q4");
-    always_ask.settings.configuration.tool_approval = crate::query_configuration::ToolApproval::AlwaysAsk;
-    assert!(prepare_chat_resources(&config, &f.db, &f.session, &always_ask, Some(&setup)).await.is_ok());
+    let mut private = chat_request(3, "q4");
+    private.settings.configuration.privacy_mode = PrivacyMode::Private;
+    assert!(prepare_chat_resources(&config, &f.db, &f.session, &private, Some(&setup)).await.is_ok());
   }
 
   /// A system message the server adds during a turn, such as the web-search reminder, is kept with the turn and sent

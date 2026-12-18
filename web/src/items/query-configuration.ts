@@ -8,7 +8,7 @@ import type { Uid } from "../util/uid";
 /** Stable ID of a configured chat_providers entry. */
 export type ChatBackendId = string;
 
-export type ToolApproval = "automatic" | "always_ask";
+export type PrivacyMode = "private" | "guarded" | "unrestricted";
 
 /** An explicit provider and model. Chat requires a model ID; null effort uses its default. */
 export interface ChatModelSelection {
@@ -58,7 +58,7 @@ export interface QueryConfiguration {
   model: ChatModelSelection | null,
   /** Capability IDs: "infumap_data", "infumap_write" (only with infumap_data) and configured MCP server IDs. Order has no meaning. */
   capabilities: Array<string>,
-  toolApproval: ToolApproval,
+  privacyMode: PrivacyMode,
 }
 
 /** A named setup, also recorded in transcripts as the applied snapshot. Pinning, ordering and the default are account preferences. */
@@ -132,7 +132,7 @@ export function cloneQueryProfileCollection(collection: QueryProfileCollection):
 
 /**
  * The first message fixes the scope and tools for the chat. They shape the opening prompt, so changing them
- * would invalidate the provider's cache. The model, reasoning effort and tool approval can still change.
+ * would invalidate the provider's cache. The model, reasoning effort and privacy mode can still change.
  */
 export interface QueryChatFixedSetup {
   scope: ScopeRef,
@@ -159,7 +159,7 @@ export function cloneQueryConfiguration(configuration: QueryConfiguration): Quer
     scope: { ...configuration.scope },
     model: configuration.model == null ? null : { ...configuration.model },
     capabilities: [...new Set(configuration.capabilities)],
-    toolApproval: configuration.toolApproval,
+    privacyMode: configuration.privacyMode,
   };
 }
 
@@ -175,7 +175,7 @@ export function snapshotQueryProfile(profile: QueryProfile): QueryProfile {
 /** Capability order and duplicate entries cannot make an otherwise identical setup appear modified. */
 export function queryConfigurationsEqual(left: QueryConfiguration, right: QueryConfiguration): boolean {
   if (!scopeRefsEqual(left.scope, right.scope)) { return false; }
-  if (left.toolApproval != right.toolApproval) { return false; }
+  if (left.privacyMode != right.privacyMode) { return false; }
   if (left.model == null || right.model == null) {
     if (left.model !== right.model) { return false; }
   } else if (left.model.backend != right.model.backend || left.model.model != right.model.model ||

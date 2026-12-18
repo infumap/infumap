@@ -189,7 +189,7 @@ export function makePerItemStore(
       mode: null,
       text: "",
       configuration: setup == null
-        ? { scope: EVERYTHING_SCOPE, model: null, capabilities: [], toolApproval: "automatic" }
+        ? { scope: EVERYTHING_SCOPE, model: null, capabilities: [], privacyMode: "guarded" }
         : cloneQueryConfiguration(setup.configuration),
       configurationInitialized: setup != null,
       appliedProfile: setup?.profile == null ? null : snapshotQueryProfile(setup.profile),

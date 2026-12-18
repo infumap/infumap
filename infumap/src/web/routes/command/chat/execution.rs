@@ -34,25 +34,26 @@ impl<'a> inference::ToolHost for ChatTools<'a> {
     matches!(name, "infumap_search" | "infumap_get_fragment" | help::TOOL_NAME)
   }
 
+  fn local_external(&self, name: &str, arguments: &Value) -> bool {
+    name == add::TOOL_NAME && add::downloads(arguments)
+  }
+
   async fn authorize(
     &self,
     round: usize,
     tool_call: &OpenAiToolCall,
     arguments: &Value,
+    needs_approval: bool,
   ) -> Result<Self::Approval, String> {
     let (db, session, config, progress) = (self.db, self.session, self.config, self.progress);
-    let ChatResources { infumap_data, name_map, approval_required, .. } = self.resources;
+    let ChatResources { infumap_data, name_map, .. } = self.resources;
     let infumap_data = infumap_data.as_ref();
-    // A download asks for a page at an address the model chose, with the user's items in its context: like an external
-    // tool server's call, which needs approval when private sources are enabled (`server_requires_approval`), and a
-    // writing chat always has them.
-    let downloads = tool_call.function.name == add::TOOL_NAME && add::downloads(arguments);
     let mut rename_approval = None;
-    if approval_required.contains(&tool_call.function.name) || downloads {
+    if needs_approval {
       let (query, url) = web_tool_approval_prompt(&tool_call.function.name, arguments);
       let source = name_map.get(&tool_call.function.name).map_or("Infumap", |target| target.server_id.as_str());
       // A write call is planned without writing, so the user approves what it would do rather than its arguments.
-      let writes = infumap_data.filter(|data| data.write);
+      let writes = infumap_data.filter(|data| data.write && !name_map.contains_key(&tool_call.function.name));
       let preview = match (tool_call.function.name.as_str(), writes) {
         (add::TOOL_NAME, Some(data)) => {
           Some(add::preview(&*db.lock().await, &session.user_id, data.scope(), &data.granted(), arguments))
@@ -71,7 +72,7 @@ impl<'a> inference::ToolHost for ChatTools<'a> {
         (name @ (work::APPLY_TOOL_NAME | work::TOOL_NAME), Some(data)) => {
           let default_model = if arguments["action"] == "run" || arguments["run"] == true {
             let profiles = db.lock().await.user.get(&session.user_id).and_then(|user| user.query_profiles.clone());
-            default_model_selection(config, profiles.as_ref()).await
+            default_model_selection(config, profiles.as_ref(), data.privacy_mode).await
           } else {
             None
           };

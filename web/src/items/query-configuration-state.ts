@@ -27,7 +27,7 @@ export function queryConfigurationChangeBlockedReason(store: StoreContextModel, 
   return null;
 }
 
-/** Why this chat's scope and tools can't change, or null if they can. The model and tool approval always can. */
+/** Why this chat's scope and tools can't change, or null if they can. The model and privacy mode always can. */
 export function queryChatSetupFixedReason(store: StoreContextModel, queryItem: QueryItem): string | null {
   return getQueryRuntime(store, queryItem).chat.fixedSetup == null ? null
     : "Fixed by this chat's first message. Start a new chat to change it.";

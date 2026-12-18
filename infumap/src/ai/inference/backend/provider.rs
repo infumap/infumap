@@ -33,6 +33,7 @@ impl ChatAdapter {
 #[derive(Clone)]
 pub struct ChatProvider {
   pub id: String,
+  pub external_requests: bool,
   pub base_url: reqwest::Url,
   pub api_key: Option<String>,
   pub adapter: ChatAdapter,
@@ -52,6 +53,8 @@ impl ChatProvider {
 struct ChatProviderFile {
   id: String,
   url: String,
+  #[serde(default)]
+  external_requests: Option<bool>,
   #[serde(default)]
   api_key: Option<String>,
   #[serde(default)]
@@ -119,7 +122,15 @@ fn parse_provider(entry: ChatProviderFile) -> InfuResult<ChatProvider> {
       reasoning_efforts.push(effort);
     }
   }
-  Ok(ChatProvider { id, base_url, api_key, adapter: entry.adapter, model_name, reasoning_efforts })
+  Ok(ChatProvider {
+    id,
+    external_requests: entry.external_requests.unwrap_or(true),
+    base_url,
+    api_key,
+    adapter: entry.adapter,
+    model_name,
+    reasoning_efforts,
+  })
 }
 
 /// Configured Chat providers, read from a TOML array or a JSON string.

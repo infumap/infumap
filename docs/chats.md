@@ -84,16 +84,16 @@ reads no workspace data, makes no changes and sends no external request.
 
 ## Query profiles
 
-A profile saves **Scope**, **Model** (with its reasoning effort), **Tools** and **Tool approvals** under a
+A profile saves **Scope**, **Model** (with its reasoning effort), **Tools** and **Privacy** under a
 name. The profile control is the first of the controls under the input: click it and choose a profile to
 apply its complete setup, which the Scope, Model and Tools controls beside it then show. Selecting a profile
 leaves the draft and attachments unchanged. Search uses only a scope, and
 remembers its own ([Choosing a scope](scopes.md#choosing-a-scope)), so the profile control is hidden there.
 
-Profiles are optional. New queries start with the first profile in **Manage profiles…**, or, if you have
-none, with the server's settings: every item in scope, the first available model, and Infumap tools plus any tool
-sources the server enables by default. Changing Scope, Model or Tools affects only the current
-query: the profile control then shows a dot. To go back to the profile's saved settings, choose **Reset to
+Profiles are optional. New queries start with the first profile in **Manage profiles…**. Without a profile,
+they start with Guarded privacy, every item in scope, the first available trusted model, Infumap tools
+and any tool sources enabled by default. Changing Scope, Model, Tools or Privacy affects only the current
+query. The profile control then shows a dot. To go back to the profile's saved settings, choose **Reset to
 “Profile name”** in its menu, or choose the profile again. To update the saved profile, choose **Save changes to
 “Profile name”**. To keep a setup under a new name, use **Save as new…**. **Manage profiles…** orders, renames
 and deletes profiles; move a profile to the top to start new queries with it. Saving or managing profiles leaves
@@ -104,7 +104,7 @@ every request, and keeping them fixed lets the model's server reuse its work on 
 of processing it again on each message. To use a different scope or tools, start a new chat. In an existing chat these controls show the chat's setup and can't be changed, and
 profiles can be saved from it but not applied to it.
 
-**Model**, reasoning effort and **Tool approvals** can still change in an existing chat, from the next message.
+**Model**, reasoning effort and **Privacy** can still change in an existing chat, from the next message.
 Controls lock while a response runs or the chat loads. If a request is rejected before recording, the draft
 and its settings stay available for retry. Reloading restores the last submitted setup, while unsent changes remain
 local.
@@ -119,16 +119,28 @@ with missing resources can still be applied and repaired. If availability could 
 setup can be tried as selected; the server rejects unavailable resources rather than substituting
 others. A missing scope is harmless in Chat while Infumap tools are off.
 
-In **Tools → Tool approvals**, choose **Automatic** to run tools automatically while asking before
-external requests when the chat uses Infumap tools, attachments or skills. Choose
-**Always ask** to approve every tool call. Some tool sources always require approval. Prompts show
-the tool source and full arguments; **Deny request** lets the model continue without that call.
-Chat uses the current Infumap setting without tracking earlier retrieval after tools are disabled.
-Retained attachments and skill instructions still require external approval.
-For sensitive text pasted directly into a message, select Always ask. Existing profiles and older
-chats retain Always ask after upgrading.
+### Privacy
 
-Profiles, pins, ordering, the default and model favorites are saved with your account and included in
+Choose **Tools → Privacy** to control what the current turn can send outside your trusted environment.
+
+| Mode | Model providers | External tool calls and downloads |
+|---|---|---|
+| **Private** | Trusted only | Blocked, including web search and fetch |
+| **Guarded** (default) | Trusted only | Ask before each call, even without attachments or workspace access |
+| **Unrestricted** | Trusted or external | Run automatically unless the tool server requires approval |
+
+Trusted tools run within the access you granted. A tool server can require approval in any mode.
+The prompt shows the source and arguments. **Deny request** lets the model continue without that call.
+**Write to Infumap** grants write access separately. Local changes can run without a prompt in every mode.
+
+**Switching to an external model sends the conversation history to that provider**, including previous
+tool results and attachments. Changing back to Private cannot recall earlier disclosures. The model
+picker identifies external providers. If you run your own model, see [provider trust](configuration.md#gpu-tools-and-chat).
+
+Saved chats and profiles using Automatic or Always ask open in Guarded. This includes applied profile
+snapshots. Check write access on profiles that previously asked before every change.
+
+Profiles, pins, ordering and model favorites are saved with your account and included in
 account backups. Changes to a query's setup and unsent drafts are local.
 
 ## What the model can read
@@ -212,8 +224,13 @@ For example, enable **Infumap**, add the row as an input and set the instruction
 notes for the company’s latest earnings call. Read the two most recent matches. Give the revenue
 figure and link to its source. Say if the figure is missing.” Try one row before running a column.
 
-**Work tools run without approval prompts.** A tool server can receive private information from
-the instruction, inputs or other tools. Enable external sources only when you want that access.
+**Work started from chat** keeps the initiating turn's privacy mode, including after a restart.
+A blocked provider fails the run. The runner refuses any tool call that needs approval because
+background work cannot show prompts. Earlier pending chat runs resume as Guarded.
+
+**Work started directly** runs without the chat privacy policy or tool approval prompts.
+A model or tool server can receive private information from the instruction, inputs or other tools.
+Enable external sources only when you want that access.
 Each run allows up to 8 tool rounds and 24 calls. Changes to the recipe or items read by the
 tools can mark the answer out of date. Rerun to pick up new search matches or changes on the web.
 

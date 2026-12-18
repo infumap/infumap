@@ -139,7 +139,7 @@ pub(super) async fn run<'a>(
   (result, vec![])
 }
 
-/// Whether a call requests a download ("fromUrl"), so needs the user's approval. A call that can't be read downloads
+/// Whether a call requests a download ("fromUrl"), which is an external request. A call that can't be read downloads
 /// nothing: it is refused when it runs.
 pub(super) fn downloads(arguments: &Value) -> bool {
   parse_call(arguments).is_ok_and(|call| !call.downloads().is_empty())
@@ -337,5 +337,4 @@ mod tests {
       json!([{"label": "a.md", "lines": ["new text in Trip, downloaded from https://acme.example/news/1"]}])
     );
   }
-
 }

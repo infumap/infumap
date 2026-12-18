@@ -27,6 +27,7 @@ use infusdk::util::infu::InfuResult;
 use serde_json::Value;
 
 use super::{OpenAiChatMessage, OpenAiToolCall, logging::*, mcp};
+use crate::query_configuration::PrivacyMode;
 
 pub(crate) fn tool_call_arguments_value(tool_call: &OpenAiToolCall) -> InfuResult<Value> {
   match &tool_call.function.arguments {
@@ -54,7 +55,16 @@ pub(crate) trait ToolHost {
     Ok(())
   }
   fn local_read_only(&self, name: &str) -> bool;
-  async fn authorize(&self, round: usize, call: &OpenAiToolCall, arguments: &Value) -> Result<Self::Approval, String>;
+  fn local_external(&self, _name: &str, _arguments: &Value) -> bool {
+    false
+  }
+  async fn authorize(
+    &self,
+    round: usize,
+    call: &OpenAiToolCall,
+    arguments: &Value,
+    needs_approval: bool,
+  ) -> Result<Self::Approval, String>;
   async fn local(&self, call: &OpenAiToolCall, arguments: &Value, approval: Self::Approval) -> InfuResult<String>;
   async fn started(&self, round: usize, call: &OpenAiToolCall, arguments: &Value);
   async fn finished(&self, round: usize, call: &OpenAiToolCall, arguments: &Value, result: &str, duration_ms: u64);
@@ -82,10 +92,29 @@ impl CallCounts {
   }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Decision {
+  Allow,
+  Ask,
+  Block,
+}
+
+fn tool_decision(privacy: PrivacyMode, external: bool, mandatory: bool) -> Decision {
+  match (privacy, external) {
+    (PrivacyMode::Private, true) => Decision::Block,
+    // Until automated review is available every external call gets the existing interactive review.
+    (PrivacyMode::Guarded, true) => Decision::Ask,
+    _ if mandatory => Decision::Ask,
+    _ => Decision::Allow,
+  }
+}
+
 pub(crate) struct Tools<'a, H> {
   pub config: &'a Config,
   pub targets: &'a HashMap<String, mcp::MappedMcpToolTarget>,
   pub host: H,
+  /// Only independently launched work has no initiating chat policy.
+  pub privacy: Option<PrivacyMode>,
   pub mode: &'a str,
 }
 
@@ -125,6 +154,31 @@ impl<H: ToolHost> Tools<'_, H> {
     Ok(messages)
   }
 
+  async fn authorize(
+    &self,
+    target: Option<&mcp::MappedMcpToolTarget>,
+    round: usize,
+    call: &OpenAiToolCall,
+    arguments: &Value,
+  ) -> Result<(Option<mcp::ChatToolServer>, H::Approval), String> {
+    let server = target
+      .map(|target| mcp::server_for_call(self.config, &target.server_id))
+      .transpose()
+      .map_err(|error| serde_json::json!({ "error": error.to_string() }).to_string())?;
+    let decision = self.privacy.map_or(Decision::Allow, |privacy| {
+      let (external, mandatory) = match &server {
+        Some(server) => (server.external_requests, server.require_approval),
+        None => (self.host.local_external(&call.function.name, arguments), false),
+      };
+      tool_decision(privacy, external, mandatory)
+    });
+    if decision == Decision::Block {
+      return Err(serde_json::json!({ "error": "Private mode blocks external requests." }).to_string());
+    }
+    let approval = self.host.authorize(round, call, arguments, decision == Decision::Ask).await?;
+    Ok((server, approval))
+  }
+
   async fn execute(
     &self,
     tool_call: &OpenAiToolCall,
@@ -138,12 +192,12 @@ impl<H: ToolHost> Tools<'_, H> {
     if let (Some(target), Some(arguments)) = (target, arguments.as_object_mut()) {
       arguments.extend(target.argument_overrides.clone());
     }
-    let (tool_result, duration_ms) = match self.host.authorize(round, tool_call, &arguments).await {
+    let (tool_result, duration_ms) = match self.authorize(target, round, tool_call, &arguments).await {
       Err(reason) => (reason, 0),
-      Ok(approval) => {
+      Ok((server, approval)) => {
         self.host.started(round, tool_call, &arguments).await;
         let started_at = Instant::now();
-        let result = if let Some(target) = target {
+        let result = if let (Some(target), Some(server)) = (target, server) {
           let number = counts.next_call_number(target);
           if *LLM_LOG_ENABLED {
             append_llm_json_log_section(
@@ -160,7 +214,7 @@ impl<H: ToolHost> Tools<'_, H> {
               }),
             );
           }
-          mcp::call_mapped_tool(self.config, &target.server_id, &target.mcp_name, arguments.clone()).await?
+          mcp::call_mapped_tool(&server, &target.mcp_name, arguments.clone()).await?
         } else {
           self.host.local(tool_call, &arguments, approval).await?
         };
@@ -172,5 +226,26 @@ impl<H: ToolHost> Tools<'_, H> {
       append_llm_log_section(&tool_result_log_title(tool_call, &arguments), &tool_result);
     }
     Ok(OpenAiChatMessage::tool(tool_call.id.clone(), tool_result))
+  }
+}
+
+#[cfg(test)]
+mod tests {
+  use super::*;
+  use Decision::*;
+  use PrivacyMode::*;
+
+  #[test]
+  fn privacy_and_mandatory_approval_are_independent() {
+    for mode in [Private, Guarded, Unrestricted] {
+      assert_eq!(tool_decision(mode, false, false), Allow);
+      assert_eq!(tool_decision(mode, false, true), Ask);
+    }
+    for mandatory in [false, true] {
+      assert_eq!(tool_decision(Private, true, mandatory), Block);
+      assert_eq!(tool_decision(Guarded, true, mandatory), Ask);
+    }
+    assert_eq!(tool_decision(Unrestricted, true, true), Ask);
+    assert_eq!(tool_decision(Unrestricted, true, false), Allow);
   }
 }

@@ -331,6 +331,9 @@ fn migration_for(descriptor: LogDescriptor) -> InfuResult<Migration> {
       10 => {
         |output, descriptor, records| migrate_records(output, descriptor, records, user_db::migrate_record_v10_to_v11)
       }
+      11 => {
+        |output, descriptor, records| migrate_records(output, descriptor, records, user_db::migrate_record_v11_to_v12)
+      }
       _ => return Err(format!("Unsupported user log migration from version {}.", descriptor.version).into()),
     },
   };

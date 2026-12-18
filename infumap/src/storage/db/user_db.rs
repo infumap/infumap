@@ -28,7 +28,7 @@ use std::path::PathBuf;
 use super::user::User;
 use crate::util::fs::expand_tilde;
 
-pub const CURRENT_USER_LOG_VERSION: i64 = 11;
+pub const CURRENT_USER_LOG_VERSION: i64 = 12;
 
 /// Usernames are case insensitive: they are indexed and looked up by this key.
 pub fn username_key(username: &str) -> String {
@@ -379,6 +379,26 @@ pub fn migrate_record_v10_to_v11(kvs: &Map<String, Value>) -> InfuResult<Map<Str
   }
 }
 
+/// Version 12 replaces both profile approval modes with Guarded.
+pub fn migrate_record_v11_to_v12(kvs: &Map<String, Value>) -> InfuResult<Map<String, Value>> {
+  let mut result = kvs.clone();
+  match json::get_string_field(kvs, "__recordType")?.as_deref() {
+    Some("entry" | "update") => {
+      if let Some(collection) = result.get_mut("queryProfiles").filter(|collection| !collection.is_null()) {
+        let profiles = collection.get_mut("profiles").and_then(Value::as_array_mut).ok_or("Invalid query profiles.")?;
+        for profile in profiles {
+          crate::query_configuration::upgrade_privacy_mode(
+            profile.get_mut("configuration").ok_or("Profile configuration is missing.")?,
+          )?;
+        }
+      }
+    }
+    Some("delete") => {}
+    _ => return Err("Invalid user log record type.".into()),
+  }
+  Ok(result)
+}
+
 #[cfg(test)]
 mod tests {
   use super::*;
@@ -417,7 +437,7 @@ mod tests {
           scope: crate::query_configuration::ScopeRef::Everything,
           model: None,
           capabilities: vec!["infumap_data".to_owned()],
-          tool_approval: crate::query_configuration::ToolApproval::Automatic,
+          privacy_mode: crate::query_configuration::PrivacyMode::Guarded,
         },
       }],
       preferences: QueryProfilePreferences { pinned_profile_ids: vec![id], model_favorites: vec![] },
@@ -503,6 +523,22 @@ mod tests {
     let mut delete = Map::new();
     delete.insert("__recordType".to_owned(), Value::String("delete".to_owned()));
     assert_eq!(migrate_record_v9_to_v10(&delete).unwrap(), delete);
+  }
+
+  #[test]
+  fn v11_profiles_migrate_both_policies_to_guarded() {
+    let mut with = user();
+    with.query_profiles = Some(profiles());
+    let without = User { query_profiles: None, ..with.clone() };
+    for approval in ["automatic", "always_ask"] {
+      for current in [with.to_json().unwrap(), User::create_json_update(&without, &with).unwrap()] {
+        let mut old = current.clone();
+        let config = old["queryProfiles"]["profiles"][0]["configuration"].as_object_mut().unwrap();
+        config.remove("privacyMode");
+        config.insert("toolApproval".into(), Value::String(approval.into()));
+        assert_eq!(migrate_record_v11_to_v12(&old).unwrap(), current);
+      }
+    }
   }
 
   #[test]

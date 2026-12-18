@@ -275,26 +275,13 @@ fn configure_web_search_tools(tools: &mut [OpenAiToolSpec], name_map: &mut HashM
   }
 }
 
-pub fn server_requires_approval(config: &Config, server_id: &str, private_sources_enabled: bool) -> bool {
-  match servers_by_id(config) {
-    Ok(by_id) => by_id
-      .get(server_id)
-      .map(|server| server.require_approval || (private_sources_enabled && server.external_requests))
-      .unwrap_or(true),
-    Err(_) => true,
-  }
+/// Resolve a saved mapping against current operator settings. The same server must be
+/// used for both the privacy decision and dispatch, even after a provider is reconfigured.
+pub(super) fn server_for_call(config: &Config, server_id: &str) -> InfuResult<ChatToolServer> {
+  servers_by_id(config)?.remove(server_id).ok_or_else(|| format!("Unknown tool server '{server_id}'.").into())
 }
 
-pub async fn call_mapped_tool(
-  config: &Config,
-  server_id: &str,
-  mcp_name: &str,
-  arguments: Value,
-) -> InfuResult<String> {
-  let by_id = servers_by_id(config)?;
-  let Some(server) = by_id.get(server_id) else {
-    return Ok(serde_json::json!({ "error": format!("Unknown tool server '{server_id}'.") }).to_string());
-  };
+pub(super) async fn call_mapped_tool(server: &ChatToolServer, mcp_name: &str, arguments: Value) -> InfuResult<String> {
   let snapshot = server_snapshot(server, "calling a tool during a chat request").await;
   let Some(session) = snapshot.session else {
     return Ok(

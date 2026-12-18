@@ -52,12 +52,9 @@ use crate::ai::artifact_io::atomic_write;
 use crate::query_configuration::ScopeRef;
 use crate::util::fs::expand_tilde;
 
-/// Version 5 records each turn as it happens: the user message exactly as the model got it, each request before it is
-/// sent, each response, and each message the server or a tool adds. Earlier versions stored the user message as parts
-/// to be rebuilt, and the turn's messages and activity only at its end. They are not read: transcripts are not kept
-/// compatible across this redesign. The turn settings embed `QueryConfiguration` and `QueryProfile` from
-/// `query_configuration.rs`, so changing those types is a format change too.
-pub(super) const TRANSCRIPT_FORMAT_VERSION: u32 = 5;
+/// Version 6 replaces tool approval with privacy mode in each turn and applied profile.
+/// Version 5 has the same message and activity records. Older formats cannot reconstruct these.
+pub(super) const TRANSCRIPT_FORMAT_VERSION: u32 = 6;
 const CHATS_DIR_NAME: &str = "chats";
 /// Skill snapshots use the existing transcript attachment storage so a saved chat can reopen the exact instructions.
 /// This media type is reserved to the server and gives snapshots their own role in the model's user message.
@@ -110,7 +107,7 @@ pub(super) struct TranscriptHeader {
 /// A chat's scope and tools are fixed by its first turn, and every turn sends the system prompt and tool
 /// definitions that turn sent. They are the start of every request, so changing them part-way through a chat would
 /// make the provider's prompt cache miss for the whole conversation. To change them, the user starts a new chat.
-/// The model, its reasoning effort and tool approval can still change: they are not in the prompt.
+/// The model, its reasoning effort and privacy mode can still change: they are not in the prompt.
 #[derive(Clone, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub(super) struct ChatSetup {
@@ -147,7 +144,7 @@ pub(super) struct UserRecord {
   /// Text attached to the message, sent to the model before it. Kept in the transcript rather than as text items,
   /// which a live chat must not create, so that a persisted `.chat` item stays one self-contained blob.
   pub(super) attachments: Vec<ChatAttachment>,
-  /// The model, effort and approval this turn used. Scope and tools are the chat's (`ChatSetup`).
+  /// The model, effort and privacy mode this turn used. Scope and tools are the chat's (`ChatSetup`).
   pub(super) settings: TurnSettings,
   /// The page the user sent this message from, named in the message as context for it. It also lets the chat read and
   /// change that page for the rest of the chat (see `grant::Grant`). None for a message sent from the Queries page, in
@@ -747,7 +744,7 @@ pub(super) fn parse_transcript(bytes: &[u8]) -> InfuResult<Option<Transcript>> {
   let mut transcript = match lines.next().map(|(_, line)| serde_json::from_slice::<Value>(line)) {
     Some(Ok(header)) => {
       let version = header.get("version").and_then(Value::as_u64).unwrap_or(0);
-      if version != u64::from(TRANSCRIPT_FORMAT_VERSION) {
+      if version != 5 && version != u64::from(TRANSCRIPT_FORMAT_VERSION) {
         return Err(
           format!("This chat was saved in transcript format {version}, which this version of Infumap can't read.")
             .into(),
@@ -763,11 +760,31 @@ pub(super) fn parse_transcript(bytes: &[u8]) -> InfuResult<Option<Transcript>> {
     None => return Ok(None),
   };
   for (index, line) in lines {
-    let record = serde_json::from_slice::<TranscriptRecord>(line)
-      .map_err(|e| format!("Malformed transcript record on line {}: {}", index + 1, e))?;
+    let record = if transcript.header.version == 5 {
+      parse_v5_record(line)
+    } else {
+      serde_json::from_slice::<TranscriptRecord>(line).map_err(Into::into)
+    }
+    .map_err(|e| format!("Malformed transcript record on line {}: {}", index + 1, e))?;
     transcript.apply(record).map_err(|e| format!("Transcript line {}: {}", index + 1, e))?;
   }
   Ok(Some(transcript))
+}
+
+fn parse_v5_record(line: &[u8]) -> InfuResult<TranscriptRecord> {
+  let mut value = serde_json::from_slice::<Value>(line)?;
+  if value["type"] == "user" {
+    let settings = value.get_mut("settings").ok_or("Missing turn settings.")?;
+    crate::query_configuration::upgrade_privacy_mode(
+      settings.get_mut("configuration").ok_or("Missing configuration.")?,
+    )?;
+    if let Some(profile) = settings.get_mut("appliedProfile").filter(|profile| !profile.is_null()) {
+      crate::query_configuration::upgrade_privacy_mode(
+        profile.get_mut("configuration").ok_or("Missing profile configuration.")?,
+      )?;
+    }
+  }
+  Ok(serde_json::from_value(value)?)
 }
 
 /// Reads a transcript without the chat lock. A record being appended concurrently is an incomplete
@@ -842,9 +859,17 @@ pub(super) async fn try_lock_transcript(
     Err(e) if e.kind() == std::io::ErrorKind::NotFound => vec![],
     Err(e) => return Err(e.into()),
   };
-  let transcript = parse_transcript(&bytes)?;
+  let mut transcript = parse_transcript(&bytes)?;
   let complete_len = complete_len(&bytes);
-  if transcript.is_some() && complete_len < bytes.len() {
+  // Upgrade only live files under the append lock, so a new turn never mixes formats.
+  // Immutable saved copies are upgraded in memory on read.
+  if let Some(old) = &mut transcript
+    && old.header.version == 5
+  {
+    old.header.version = TRANSCRIPT_FORMAT_VERSION;
+    let content = transcript_content(old.header.clone(), old)?;
+    atomic_write(&path, content.as_bytes()).await?;
+  } else if transcript.is_some() && complete_len < bytes.len() {
     let file = fs::OpenOptions::new().write(true).open(&path).await?;
     file.set_len(complete_len as u64).await?;
     file.sync_all().await?;
@@ -889,10 +914,7 @@ impl LockedTranscript {
     if self.transcript.is_some() {
       return Err(format!("Transcript '{}' already exists.", self.path.display()).into());
     }
-    let mut content = record_line(&TranscriptRecord::Header(header))?;
-    for record in source.turns.iter().flat_map(TranscriptTurn::records) {
-      content.push_str(&record_line(&record)?);
-    }
+    let content = transcript_content(header, source)?;
     let transcript = parse_transcript(content.as_bytes())?.ok_or("The copied transcript has no header.")?;
     atomic_write(&self.path, content.as_bytes()).await?;
     self.transcript = Some(transcript);
@@ -1020,6 +1042,14 @@ pub(super) async fn remove_orphan_transcripts(
   Ok(removed)
 }
 
+fn transcript_content(header: TranscriptHeader, source: &Transcript) -> InfuResult<String> {
+  let mut content = record_line(&TranscriptRecord::Header(header))?;
+  for record in source.turns.iter().flat_map(TranscriptTurn::records) {
+    content.push_str(&record_line(&record)?);
+  }
+  Ok(content)
+}
+
 fn record_line(record: &TranscriptRecord) -> InfuResult<String> {
   let mut line = serde_json::to_string(record)?;
   line.push('\n');
@@ -1089,7 +1119,7 @@ mod tests {
         scope: crate::query_configuration::ScopeRef::Everything,
         model: None,
         capabilities: vec![],
-        tool_approval: crate::query_configuration::ToolApproval::Automatic,
+        privacy_mode: crate::query_configuration::PrivacyMode::Guarded,
       },
       scope_item_ids: vec![],
       applied_profile: None,
@@ -1434,6 +1464,36 @@ mod tests {
     locked.append_end(end("r1", TurnOutcome::Completed)).await.unwrap();
     locked.append_user(user("r2", "q2")).await.unwrap();
     assert_eq!(locked.transcript().unwrap().granted_ids(), HashSet::from([sent_from, dropped, made]));
+  }
+
+  #[tokio::test]
+  async fn v5_migrates_turns_and_applied_profiles_before_appending() {
+    let f = Fixture::new();
+    let mut locked = f.create().await;
+    let mut first = user("r1", "keep this");
+    first.settings.applied_profile = Some(crate::query_configuration::QueryProfile {
+      id: new_uid(),
+      name: "Old".into(),
+      configuration: first.settings.configuration.clone(),
+    });
+    locked.append_user(first).await.unwrap();
+    locked.append_end(end("r1", TurnOutcome::Completed)).await.unwrap();
+    let current = String::from_utf8(locked.bytes().await.unwrap()).unwrap();
+    drop(locked);
+    let old = current
+      .replace(r#""version":6"#, r#""version":5"#)
+      .replacen(r#""privacyMode":"guarded""#, r#""toolApproval":"automatic""#, 1)
+      .replace(r#""privacyMode":"guarded""#, r#""toolApproval":"always_ask""#);
+    fs::write(f.path(), &old).await.unwrap();
+    let saved = f.read().await.unwrap();
+    let settings = &saved.turns[0].user.settings;
+    assert_eq!(settings.configuration.privacy_mode, crate::query_configuration::PrivacyMode::Guarded);
+    assert_eq!(settings.applied_profile.as_ref().unwrap().configuration, settings.configuration);
+    assert_eq!(fs::read_to_string(f.path()).await.unwrap(), old);
+    let mut locked = f.lock().await;
+    assert_eq!(locked.bytes().await.unwrap(), current.as_bytes());
+    locked.append_user(user("r2", "next")).await.unwrap();
+    assert_eq!(f.read().await.unwrap().turns.len(), 2);
   }
 
   #[test]

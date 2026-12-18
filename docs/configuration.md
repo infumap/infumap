@@ -86,7 +86,12 @@ After restarting GPU tools, click the chip icon beside the model name below the 
 the model list and context size. [Check the active model](../tools/gpu/README.md#check-the-active-model)
 against a newly completed PDF. Changing models leaves existing extractions unchanged.
 Chat requests share the GPU with background extraction, so replies can be slower during processing.
-A configured provider with the id `gpu_tools` replaces the built-in provider.
+Infumap trusts the built-in GPU tools endpoint. Configure it only within your trusted environment.
+All entries in `chat_providers` default to `external_requests = true`, including a configured provider
+with the id `gpu_tools` that replaces the built-in provider. Set `external_requests = false` only
+for a provider that keeps all prompts, attachments and tool results inside the trusted environment.
+Private and Guarded chats reject external models, including for title generation. This also applies
+to existing providers after upgrading. A loopback address alone does not establish trust.
 
 Other chat providers must speak the OpenAI Chat Completions protocol. Configure providers
 as an array of inline tables. Each has a stable `id`, which is also its display label,
@@ -94,7 +99,7 @@ an API base `url` including its version path, and an optional `api_key`:
 
 ```toml
 chat_providers = [
-  { id = "local", url = "http://127.0.0.1:8080/v1", discover_models = false },
+  { id = "local", url = "http://127.0.0.1:8080/v1", external_requests = false, discover_models = false },
   { id = "openrouter", url = "https://openrouter.ai/api/v1", adapter = "openrouter", api_key = "YOUR_KEY" },
 ]
 ```
@@ -114,7 +119,7 @@ The optional `model_name` changes that request ID and the displayed choice, for 
 
 ```toml
 chat_providers = [
-  { id = "local", url = "http://127.0.0.1:8080/v1", discover_models = false, model_name = "my-alias" },
+  { id = "local", url = "http://127.0.0.1:8080/v1", external_requests = false, discover_models = false, model_name = "my-alias" },
 ]
 ```
 
@@ -145,7 +150,7 @@ capability metadata, so declare efforts if needed. Supported levels are `none`, 
 For example:
 
 ```sh
-export INFUMAP_CHAT_PROVIDERS='[{"id":"local","url":"http://127.0.0.1:8080/v1","api_key":"YOUR_KEY","discover_models":false}]'
+export INFUMAP_CHAT_PROVIDERS='[{"id":"local","url":"http://127.0.0.1:8080/v1","api_key":"YOUR_KEY","external_requests":false,"discover_models":false}]'
 export INFUMAP_CHAT_TOOL_SERVERS='[{"id":"web_search","url":"http://127.0.0.1:8791/mcp/search"},{"id":"web_fetch","url":"http://127.0.0.1:8791/mcp/fetch"}]'
 ```
 
@@ -167,17 +172,15 @@ and native PDF extraction are configured in `~/.imwebsearch/config.toml`. Set In
 `timeout_secs` above the whole IMWebSearch fetch budget, for example 330 seconds for a
 300-second sidecar budget.
 
-In chat, tool execution follows the query profile's **Tool approvals** policy. `automatic` asks before
-external requests when Infumap tools are enabled or the chat contains attachments;
-`always_ask` asks before every tool call. This uses the current Infumap setting, without tracking
-earlier Infumap retrieval after tools are disabled. Retained chat attachments still require approval.
-Existing profiles migrate to Always ask; newly initialized profiles use Automatic.
+Chat uses the [privacy mode](chats.md#privacy) selected for each turn. Private blocks external tool
+calls and downloads, Guarded asks before each, and Unrestricted permits them. Guarded is the default
+and replaces both previous approval modes. These restrictions govern chat content and tool arguments.
+Catalog discovery can still contact configured servers to list available models and tools.
 
-Each `chat_tool_servers` entry also accepts:
+Each `chat_tool_servers` entry also accepts these settings.
 
-- `require_approval` (default `false`): set `true` to require approval regardless of the profile.
-  Previously omitted values required approval; they now follow the profile. Explicit `true` values
-  remain mandatory. Explicit `false` does not bypass the profile's privacy rule or Always ask.
+- `require_approval` (default `false`) requires approval for permitted calls in any chat privacy mode
+  when set to `true`. Setting it to `false` leaves the privacy checks in place.
 - `external_requests` (default `true`): the source may forward tool arguments to external services.
   Set `false` only for a trusted source that keeps arguments inside the trusted environment.
   The classification comes from server configuration, never from tool descriptions or read-only hints.
@@ -199,8 +202,7 @@ or `{"url":"…","format":"pdf"}` for the original bytes as `application/pdf`. S
 include the URL after redirects in `X-Final-Url`. Errors use an error status and `{"error":"…"}`.
 Text downloads can also return a PDF's extracted text. A tool call can download up to 16 MiB of text
 per item and 64 MiB in total, plus up to 128 MiB of PDF bytes per file and in total. A failed download
-leaves out that item and its attachments. Each call that downloads requires approval and shows the
-requested addresses.
+leaves out that item and its attachments. Guarded shows the requested addresses before downloading.
 
 Work items are model requests stored as items, each with one result. The server runs queued work items
 in the background, `work_item_concurrency` at a time (default `1`, at most `64`). Raise it only if the
@@ -213,8 +215,9 @@ The runner offers only MCP tools with `annotations.readOnlyHint` set to `true`. 
 a declaration by the server. Configure only servers you trust. An unavailable selected source or a
 server with no read-only tools fails the run.
 
-**Background work skips approval prompts**, including `require_approval` and the chat profile’s
-approval settings. Tool arguments may include private data. Tool-enabled work allows up to
+**Work queued by a chat** retains its privacy mode and refuses calls requiring approval.
+**Independently started work** skips chat privacy checks and approval prompts, including `require_approval`.
+Tool arguments may include private data. Tool-enabled work allows up to
 8 rounds and 24 calls per item, with a 10-minute timeout for tool discovery and inference.
 The last-run log in `user_<user-id>/work/<work-item-id>.json` contains model requests, replies and tool
 results. Protect it like the inputs.

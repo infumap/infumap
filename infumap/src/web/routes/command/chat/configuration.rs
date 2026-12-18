@@ -52,11 +52,11 @@ mod tests {
   #[test]
   fn client_settings_are_normalized_before_use() {
     let mut normalized = settings(serde_json::json!({
-      "configuration": { "toolApproval": "automatic", "scope": { "kind": "everything" }, "model": null, "capabilities": ["web", "infumap_write", "infumap_data", "web"] },
+      "configuration": { "privacyMode": "guarded", "scope": { "kind": "everything" }, "model": null, "capabilities": ["web", "infumap_write", "infumap_data", "web"] },
       "appliedProfile": {
         "id": "0123456789abcdef0123456789abcdef",
         "name": "  Research  ",
-        "configuration": { "toolApproval": "automatic", "scope": { "kind": "everything" }, "model": null, "capabilities": ["web", "infumap_write", "web"] },
+        "configuration": { "privacyMode": "guarded", "scope": { "kind": "everything" }, "model": null, "capabilities": ["web", "infumap_write", "web"] },
       },
     }));
     normalized.normalize().unwrap();
@@ -67,17 +67,17 @@ mod tests {
     assert_eq!(profile.configuration.capabilities, ["web"]);
 
     let invalid = [
-      serde_json::json!({ "toolApproval": "automatic", "scope": { "kind": "collection", "id": "not-a-uid" }, "model": null, "capabilities": [] }),
-      serde_json::json!({ "toolApproval": "automatic", "scope": { "kind": "everything" }, "model": { "backend": " ", "model": null, "reasoningEffort": null }, "capabilities": [] }),
-      serde_json::json!({ "toolApproval": "automatic", "scope": { "kind": "everything" }, "model": null, "capabilities": ["a\u{0}b"] }),
+      serde_json::json!({ "privacyMode": "guarded", "scope": { "kind": "collection", "id": "not-a-uid" }, "model": null, "capabilities": [] }),
+      serde_json::json!({ "privacyMode": "guarded", "scope": { "kind": "everything" }, "model": { "backend": " ", "model": null, "reasoningEffort": null }, "capabilities": [] }),
+      serde_json::json!({ "privacyMode": "guarded", "scope": { "kind": "everything" }, "model": null, "capabilities": ["a\u{0}b"] }),
     ];
     for configuration in invalid {
       let mut rejected = settings(serde_json::json!({ "configuration": configuration, "appliedProfile": null }));
       assert!(rejected.normalize().is_err());
     }
     let mut bad_profile = settings(serde_json::json!({
-      "configuration": { "toolApproval": "automatic", "scope": { "kind": "everything" }, "model": null, "capabilities": [] },
-      "appliedProfile": { "id": "x", "name": "P", "configuration": { "toolApproval": "automatic", "scope": { "kind": "everything" }, "model": null, "capabilities": [] } },
+      "configuration": { "privacyMode": "guarded", "scope": { "kind": "everything" }, "model": null, "capabilities": [] },
+      "appliedProfile": { "id": "x", "name": "P", "configuration": { "privacyMode": "guarded", "scope": { "kind": "everything" }, "model": null, "capabilities": [] } },
     }));
     assert!(bad_profile.normalize().is_err());
   }
@@ -86,13 +86,13 @@ mod tests {
   fn scope_items_are_optional_deduplicated_in_order_and_limited() {
     let with_items = |items: serde_json::Value| {
       settings(serde_json::json!({
-        "configuration": { "toolApproval": "automatic", "scope": { "kind": "everything" }, "model": null, "capabilities": [] },
+        "configuration": { "privacyMode": "guarded", "scope": { "kind": "everything" }, "model": null, "capabilities": [] },
         "scopeItemIds": items,
         "appliedProfile": null,
       }))
     };
     let mut absent = settings(serde_json::json!({
-      "configuration": { "toolApproval": "automatic", "scope": { "kind": "everything" }, "model": null, "capabilities": [] },
+      "configuration": { "privacyMode": "guarded", "scope": { "kind": "everything" }, "model": null, "capabilities": [] },
       "appliedProfile": null,
     }));
     absent.normalize().unwrap();

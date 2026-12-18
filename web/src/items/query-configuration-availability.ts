@@ -2,7 +2,7 @@
 
 import type { StoreContextModel } from "../store/StoreProvider";
 import type { Uid } from "../util/uid";
-import type { ChatModelSelection, QueryConfiguration, ScopeRef } from "./query-configuration";
+import type { ChatModelSelection, PrivacyMode, QueryConfiguration, ScopeRef } from "./query-configuration";
 import { queryModelRouteLabel, queryProviderLabel } from "./query-configuration-labels";
 import {
   queryCollectionsError, queryCollectionsLoading, queryScopeCollection, queryScopeEmptyText,
@@ -24,7 +24,7 @@ type ResourceIssue = Omit<QueryConfigurationIssue, "active">;
 /** Server reasons are fragments such as "Not configured on this server"; end them as a sentence. */
 const sentence = (text: string) => /[.!?…]$/.test(text.trim()) ? text.trim() : `${text.trim()}.`;
 
-export function queryModelIssues(store: StoreContextModel, selection: ChatModelSelection | null): ResourceIssue[] {
+export function queryModelIssues(store: StoreContextModel, selection: ChatModelSelection | null, privacy: PrivacyMode): ResourceIssue[] {
   const issue = (status: ResourceIssue["status"], message: string): ResourceIssue[] =>
     [{ resource: "model", status, subject: selection == null ? "Model" : queryModelRouteLabel(store, selection), message }];
   if (selection == null) { return issue("unavailable", "Choose a model and provider for Chat."); }
@@ -38,6 +38,9 @@ export function queryModelIssues(store: StoreContextModel, selection: ChatModelS
   const provider = catalog.backends.find(backend => backend.id == selection.backend);
   if (provider == null || !provider.available) {
     return issue("unavailable", `Provider ${queryProviderLabel(store, selection.backend)} is unavailable. ${sentence(provider?.unavailableReason ?? "It is not configured on this server")} Choose another provider.`);
+  }
+  if (provider.externalRequests && privacy != "unrestricted") {
+    return issue("unavailable", `${provider.label} is external. Choose a trusted provider or select Unrestricted under Tools → Privacy.`);
   }
   if (selection.model == null) { return issue("unavailable", `Choose an explicit model for ${provider.label}.`); }
   if (provider.modelsError != null) {
@@ -94,7 +97,7 @@ export function queryConfigurationIssues(
     issues.push({ resource: "scope", status: "unavailable", active: configuration.capabilities.includes("infumap_data"),
       subject: "Previous item limit", message: RETIRED_CHAT_SCOPE_MESSAGE });
   }
-  issues.push(...queryModelIssues(store, configuration.model).map(issue => ({ ...issue, active: mode == "chat" })));
+  issues.push(...queryModelIssues(store, configuration.model, configuration.privacyMode).map(issue => ({ ...issue, active: mode == "chat" })));
   for (const id of new Set(configuration.capabilities)) {
     if (id == "infumap_data" || id == "infumap_write") { continue; }
     const catalog = store.general.chatBackends();

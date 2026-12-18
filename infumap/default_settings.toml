@@ -80,8 +80,11 @@
 # Models are discovered from the provider by default. Set discover_models = false
 # to skip discovery and send model_name (optional, defaults to "default").
 # OpenRouter requires discovery and does not accept model_name.
+# Configured providers default to external_requests = true. Only Unrestricted
+# chats can use external models. Set false only if prompts stay within your
+# trusted environment. The built-in GPU tools provider is trusted.
 #chat_providers = [
-#  { id = "local", url = "http://127.0.0.1:8080/v1", discover_models = false },
+#  { id = "local", url = "http://127.0.0.1:8080/v1", external_requests = false, discover_models = false },
 #  { id = "openrouter", url = "https://openrouter.ai/api/v1", adapter = "openrouter", api_key = "YOUR_KEY" },
 #]
 # For adapters, reasoning_efforts, or environment variable configuration, see
@@ -98,7 +101,8 @@
 #]
 # For optional fields or environment variable configuration, see
 # docs/configuration.md.
-# Sources follow the query profile's tool approval policy by default. Set
+# Sources follow the chat privacy mode. Guarded asks before external calls,
+# Private blocks them and Unrestricted allows them. Set
 # require_approval = true on a source to always ask. external_requests defaults
 # to true; set false only for a trusted source that never forwards arguments
 # outside Infumap's trusted environment. Read-only tool annotations do not affect it.

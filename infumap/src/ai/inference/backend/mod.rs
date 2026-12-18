@@ -16,6 +16,7 @@
 
 //! Provider resolution for the shared OpenAI Chat Completions transport.
 
+use crate::query_configuration::PrivacyMode;
 use config::Config;
 use infusdk::util::infu::InfuResult;
 use log::warn;
@@ -92,6 +93,7 @@ async fn gpu_tools_chat(config: &Config, configured: &[ChatProvider]) -> GpuTool
       base_url.set_path(&path);
       GpuToolsChat::Available(ChatProvider {
         id: GPU_TOOLS_PROVIDER_ID.to_owned(),
+        external_requests: false,
         base_url,
         api_key: None,
         adapter: ChatAdapter::LlamaCpp,
@@ -124,7 +126,21 @@ async fn selected_provider(config: &Config, selection: &ChatModelSelection) -> I
   Err(format!("Provider '{}' is not configured on this server. Choose another provider.", selection.backend).into())
 }
 
-fn provider_endpoint(provider: &ChatProvider, selection: &ChatModelSelection) -> InfuResult<ChatEndpoint> {
+fn model_allowed(privacy: PrivacyMode, external: bool) -> bool {
+  !external || privacy == PrivacyMode::Unrestricted
+}
+
+fn provider_endpoint(
+  provider: &ChatProvider,
+  selection: &ChatModelSelection,
+  privacy: PrivacyMode,
+) -> InfuResult<ChatEndpoint> {
+  // Check before catalog validation, title generation or any prompt can go to the selected provider.
+  if !model_allowed(privacy, provider.external_requests) {
+    return Err(
+      format!("Provider '{}' is external. Choose a trusted provider or use Unrestricted privacy.", provider.id).into(),
+    );
+  }
   let model = selection
     .model
     .as_deref()
@@ -154,8 +170,12 @@ fn provider_endpoint(provider: &ChatProvider, selection: &ChatModelSelection) ->
   })
 }
 
-pub async fn resolve_chat_endpoint(config: &Config, selection: &ChatModelSelection) -> InfuResult<ChatEndpoint> {
-  provider_endpoint(&selected_provider(config, selection).await?, selection)
+pub async fn resolve_chat_endpoint(
+  config: &Config,
+  selection: &ChatModelSelection,
+  privacy: PrivacyMode,
+) -> InfuResult<ChatEndpoint> {
+  provider_endpoint(&selected_provider(config, selection).await?, selection, privacy)
 }
 
 /// Fresh metadata validates the exact selection. Failed discovery or a stale catalog cannot
@@ -163,9 +183,10 @@ pub async fn resolve_chat_endpoint(config: &Config, selection: &ChatModelSelecti
 pub async fn resolve_validated_chat_endpoint(
   config: &Config,
   selection: &ChatModelSelection,
+  privacy: PrivacyMode,
 ) -> InfuResult<ChatEndpoint> {
   let provider = selected_provider(config, selection).await?;
-  let endpoint = provider_endpoint(&provider, selection)?;
+  let endpoint = provider_endpoint(&provider, selection, privacy)?;
   let Ok(catalog) = model_catalog(&provider, false).await else {
     return Ok(endpoint);
   };
@@ -194,6 +215,8 @@ pub fn validate_chat_backend_config(config: &Config) -> InfuResult<()> {
 #[derive(Serialize)]
 struct ChatBackendInfo {
   id: String,
+  #[serde(rename = "externalRequests")]
+  external_requests: bool,
   label: String,
   available: bool,
   #[serde(rename = "unavailableReason", skip_serializing_if = "Option::is_none")]
@@ -225,6 +248,7 @@ async fn backend_info(provider: &ChatProvider, label: &str, refresh: bool) -> Ch
   };
   ChatBackendInfo {
     id: provider.id.clone(),
+    external_requests: provider.external_requests,
     label: label.to_owned(),
     available: true,
     unavailable_reason: None,
@@ -249,6 +273,7 @@ pub async fn chat_backends(config: &Config) -> ChatBackendsResponse {
       GpuToolsChat::Unavailable(reason) => Some(ChatBackendInfo {
         id: GPU_TOOLS_PROVIDER_ID.to_owned(),
         label: GPU_TOOLS_PROVIDER_LABEL.to_owned(),
+        external_requests: false,
         available: false,
         unavailable_reason: Some(reason),
         models: Vec::new(),
@@ -262,21 +287,34 @@ pub async fn chat_backends(config: &Config) -> ChatBackendsResponse {
   ChatBackendsResponse { backends, tool_servers, default_configuration }
 }
 
-/// The model a new chat starts with for an account: its first profile's model, or else the first model of the first
-/// available provider.
+/// Work without an explicit model uses the first profile or the first available provider.
+/// The runner checks the selected endpoint against the initiating chat's policy.
 pub async fn default_model_selection(
   config: &Config,
   profiles: Option<&crate::query_configuration::QueryProfileCollection>,
+  privacy: PrivacyMode,
 ) -> Option<ChatModelSelection> {
   // The first profile, as new queries start with it in the client (StoreProvider_QueryProfiles).
   let from_profile = profiles.and_then(|profiles| profiles.profiles.first()?.configuration.model.clone());
   match from_profile {
     Some(selection) => Some(selection),
-    None => chat_backends(config).await.default_configuration.model,
+    None => first_model(&chat_backends(config).await.backends, privacy),
   }
 }
 
-/// What a new query starts with when the account has no profile: the first model of the first available
+fn first_model(backends: &[ChatBackendInfo], privacy: PrivacyMode) -> Option<ChatModelSelection> {
+  backends.iter().filter(|backend| backend.available && model_allowed(privacy, backend.external_requests)).find_map(
+    |backend| {
+      backend.models.first().map(|first| ChatModelSelection {
+        backend: backend.id.clone(),
+        model: Some(first.id.clone()),
+        reasoning_effort: None,
+      })
+    },
+  )
+}
+
+/// What a new query starts with when the account has no profile: the first model of the first available trusted
 /// provider, and the tool sources enabled by default, in configuration/catalog order. It is derived from the catalog on
 /// every request and never saved. Saving it as a profile when an account was created froze whatever was discoverable
 /// then, which on a new server is usually no provider at all, and later configuration never reached it.
@@ -284,13 +322,7 @@ fn initial_query_configuration(
   backends: &[ChatBackendInfo],
   tool_servers: &[ChatToolServerInfo],
 ) -> crate::query_configuration::QueryConfiguration {
-  let model = backends.iter().filter(|backend| backend.available).find_map(|backend| {
-    backend.models.first().map(|first| ChatModelSelection {
-      backend: backend.id.clone(),
-      model: Some(first.id.clone()),
-      reasoning_effort: None,
-    })
-  });
+  let model = first_model(backends, PrivacyMode::Guarded);
   let mut capabilities = vec!["infumap_data".to_owned()];
   capabilities.extend(tool_servers.iter().filter(|server| server.enabled_by_default).map(|server| server.id.clone()));
   capabilities.sort();
@@ -299,7 +331,7 @@ fn initial_query_configuration(
     scope: crate::query_configuration::ScopeRef::Everything,
     model,
     capabilities,
-    tool_approval: crate::query_configuration::ToolApproval::Automatic,
+    privacy_mode: PrivacyMode::Guarded,
   }
 }
 
@@ -320,6 +352,7 @@ discover_models = false
 
 [[chat_providers]]
 id = "b"
+external_requests = false
 url = "http://127.0.0.1:8081/v1/chat/completions"
 discover_models = false
 model_name = "qwen"
@@ -330,9 +363,10 @@ model_name = "qwen"
   }
 
   #[tokio::test]
-  async fn the_default_configuration_uses_the_first_provider_and_model() {
+  async fn the_default_configuration_prefers_a_trusted_provider() {
     let configuration = chat_backends(&config(TWO_PROVIDERS)).await.default_configuration;
-    assert_eq!(configuration.model, Some(selection("a", Some("default"))));
+    assert_eq!(configuration.privacy_mode, PrivacyMode::Guarded);
+    assert_eq!(configuration.model, Some(selection("b", Some("qwen"))));
     assert_eq!(configuration.capabilities, ["infumap_data"]);
     assert_eq!(chat_backends(&config("")).await.default_configuration.model, None);
   }
@@ -341,7 +375,7 @@ model_name = "qwen"
   #[tokio::test]
   async fn the_default_model_is_the_first_profiles() {
     use crate::query_configuration::{
-      QueryConfiguration, QueryProfile, QueryProfileCollection, QueryProfilePreferences, ScopeRef, ToolApproval,
+      QueryConfiguration, QueryProfile, QueryProfileCollection, QueryProfilePreferences, ScopeRef,
     };
     let profile = |name: &str, model: Option<ChatModelSelection>| QueryProfile {
       id: infusdk::util::uid::new_uid(),
@@ -350,7 +384,7 @@ model_name = "qwen"
         scope: ScopeRef::Everything,
         model,
         capabilities: vec![],
-        tool_approval: ToolApproval::Automatic,
+        privacy_mode: PrivacyMode::Guarded,
       },
     };
     let mut profiles = QueryProfileCollection {
@@ -359,11 +393,21 @@ model_name = "qwen"
       preferences: QueryProfilePreferences { pinned_profile_ids: vec![], model_favorites: vec![] },
     };
     let config = config(TWO_PROVIDERS);
-    assert_eq!(default_model_selection(&config, Some(&profiles)).await, Some(selection("b", Some("q6"))));
+    assert_eq!(
+      default_model_selection(&config, Some(&profiles), PrivacyMode::Unrestricted).await,
+      Some(selection("b", Some("q6")))
+    );
     // A first profile with no model leaves it to the server's catalog, as having no profiles does.
     profiles.profiles[0].configuration.model = None;
-    assert_eq!(default_model_selection(&config, Some(&profiles)).await, Some(selection("a", Some("default"))));
-    assert_eq!(default_model_selection(&config, None).await, Some(selection("a", Some("default"))));
+    assert_eq!(
+      default_model_selection(&config, Some(&profiles), PrivacyMode::Unrestricted).await,
+      Some(selection("a", Some("default")))
+    );
+    assert_eq!(default_model_selection(&config, None, PrivacyMode::Guarded).await, Some(selection("b", Some("qwen"))));
+    assert_eq!(
+      default_model_selection(&config, None, PrivacyMode::Unrestricted).await,
+      Some(selection("a", Some("default")))
+    );
   }
 
   #[test]
@@ -371,6 +415,7 @@ model_name = "qwen"
     let backend = |id: &str, available: bool, models: &[&str]| ChatBackendInfo {
       id: id.to_owned(),
       label: id.to_owned(),
+      external_requests: false,
       available,
       unavailable_reason: None,
       models: models
@@ -393,17 +438,35 @@ model_name = "qwen"
   }
 
   #[tokio::test]
+  async fn external_models_require_unrestricted_even_for_a_gpu_tools_override() {
+    let cfg = config(&TWO_PROVIDERS.replace("id = \"a\"", "id = \"gpu_tools\""));
+    let external = selection("gpu_tools", Some("default"));
+    let trusted = selection("b", Some("qwen"));
+    for mode in [PrivacyMode::Private, PrivacyMode::Guarded] {
+      assert!(resolve_chat_endpoint(&cfg, &external, mode).await.is_err());
+      assert!(resolve_validated_chat_endpoint(&cfg, &external, mode).await.is_err());
+      assert!(resolve_validated_chat_endpoint(&cfg, &trusted, mode).await.is_ok());
+    }
+    assert!(resolve_chat_endpoint(&cfg, &external, PrivacyMode::Unrestricted).await.is_ok());
+    let catalog = serde_json::to_value(chat_backends(&cfg).await).unwrap();
+    assert_eq!(catalog["backends"][0]["externalRequests"], true);
+    assert_eq!(catalog["backends"][1]["externalRequests"], false);
+  }
+
+  #[tokio::test]
   async fn an_explicit_request_is_never_substituted() {
     let config = config(TWO_PROVIDERS);
-    let endpoint = resolve_chat_endpoint(&config, &selection("b", Some("qwen"))).await.unwrap();
+    let endpoint = resolve_chat_endpoint(&config, &selection("b", Some("qwen")), PrivacyMode::Guarded).await.unwrap();
     assert_eq!((endpoint.label.as_str(), endpoint.model.as_str()), ("b", "qwen"));
     assert_eq!(endpoint.url.as_str(), "http://127.0.0.1:8081/v1/chat/completions");
-    assert!(resolve_chat_endpoint(&config, &selection("c", Some("qwen"))).await.is_err());
+    assert!(resolve_chat_endpoint(&config, &selection("c", Some("qwen")), PrivacyMode::Guarded).await.is_err());
     // The provider's configured model is not used in place of another or a missing one.
-    assert!(resolve_chat_endpoint(&config, &selection("b", Some("default"))).await.is_err());
-    assert!(resolve_chat_endpoint(&config, &selection("b", None)).await.is_err());
+    assert!(resolve_chat_endpoint(&config, &selection("b", Some("default")), PrivacyMode::Guarded).await.is_err());
+    assert!(resolve_chat_endpoint(&config, &selection("b", None), PrivacyMode::Guarded).await.is_err());
     // Without a GPU tools URL there is no built-in GPU tools provider.
-    assert!(resolve_chat_endpoint(&config, &selection(GPU_TOOLS_PROVIDER_ID, Some("m"))).await.is_err());
+    assert!(
+      resolve_chat_endpoint(&config, &selection(GPU_TOOLS_PROVIDER_ID, Some("m")), PrivacyMode::Guarded).await.is_err()
+    );
   }
 
   #[test]

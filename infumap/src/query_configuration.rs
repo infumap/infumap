@@ -63,15 +63,21 @@ pub struct QueryConfiguration {
   pub model: Option<ChatModelSelection>,
   /// Capability IDs: infumap_data and configured MCP server IDs. Order has no meaning.
   pub capabilities: Vec<String>,
-  pub tool_approval: ToolApproval,
+  pub privacy_mode: PrivacyMode,
 }
 
-/// Automatic execution still asks before external disclosure when private sources are enabled.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize)]
-#[serde(rename_all = "snake_case")]
-pub enum ToolApproval {
-  Automatic,
-  AlwaysAsk,
+pub use infusdk::item::work::PrivacyMode;
+
+/// Only versioned storage readers accept the retired approval modes.
+pub(crate) fn upgrade_privacy_mode(configuration: &mut Value) -> InfuResult<()> {
+  let fields = configuration.as_object_mut().ok_or("Invalid query configuration.")?;
+  match fields.remove("toolApproval").as_ref().and_then(Value::as_str) {
+    Some("automatic" | "always_ask") if !fields.contains_key("privacyMode") => {
+      fields.insert("privacyMode".to_owned(), serde_json::to_value(PrivacyMode::Guarded)?);
+      Ok(())
+    }
+    _ => Err("Invalid legacy tool approval policy.".into()),
+  }
 }
 
 /// Used only by versioned readers/migrations. Current requests and stored records require the field.

@@ -106,7 +106,7 @@ pub(super) fn tool_spec() -> OpenAiToolSpec {
           "action": { "type": "string", "enum": ["run", "status", "edit", "detach", "remove", "fill"] },
           "recipe": { "type": "string", "description": "For edit: the recipe's infumap:// link." },
           "tools": { "type": "array", "items": { "type": "string" },
-            "description": "For edit, replace the recipe's read-only sources. Use infumap_data or MCP server ids. Empty disables tools. Calls run without approval." },
+            "description": "For edit, replace the recipe's read-only sources. Use infumap_data or MCP server ids. Empty disables tools. Chat runs refuse calls needing approval." },
           "instruction": { "type": "string", "description": "For edit: the new instruction." },
           "inputs": { "type": "array", "items": { "type": "object" },
             "description": "Edit replaces the entire input list. Inspect first. Never replace inputs containing unavailable (null) entries. See recipes help for syntax." },
