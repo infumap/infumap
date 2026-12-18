@@ -3628,7 +3628,7 @@ fn json_object_string_raw(value: &Value, key: &str) -> Option<String> {
   value.get(key).and_then(Value::as_str).map(str::to_owned)
 }
 
-fn chat_tool_finished_activity(name: &str, arguments: &Value, result_json: &str) -> (String, Value) {
+pub(super) fn chat_tool_finished_activity(name: &str, arguments: &Value, result_json: &str) -> (String, Value) {
   if name == add::TOOL_NAME {
     return add::activity(result_json);
   }

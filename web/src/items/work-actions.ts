@@ -22,6 +22,10 @@ import { VeFns, Veid } from "../layout/visual-element";
 import { Uid } from "../util/uid";
 
 
+export function workRunUrl(id: Uid): string {
+  return `/files/${id}/work-run`;
+}
+
 /**
  * Whether "Fill like this one" is offered for a work item: one attached to an item in a container, as the server
  * requires. Copies go to a field on peers. The source retains its name, if any.

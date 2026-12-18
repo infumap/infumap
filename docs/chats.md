@@ -217,6 +217,14 @@ the instruction, inputs or other tools. Enable external sources only when you wa
 Each run allows up to 8 tool rounds and 24 calls. Changes to the recipe or items read by the
 tools can mark the answer out of date. Rerun to pick up new search matches or changes on the web.
 
+To follow a work item, open **Edit → Run activity**. Expand **Arguments** or **Result** under a tool
+call to inspect it. The view updates during the run and shows any thinking text the model supplies.
+Choose **Open raw JSON** or the toolbar’s download icon to open a snapshot of the requests, replies
+and tool results in a new tab. Only the work item’s owner can open these views.
+
+Each completed attempt replaces the previous log, even if it fails and the earlier answer stays
+on the item. Cancelling leaves the previous log available under **Last saved run**.
+
 To limit a batch, ask for “retry failed Summary work in Companies” or “check this recipe’s
 progress in Companies”. Chat can narrow a selection by both field and recipe. A batch on a page
 or table includes work on direct children and their attachments. It skips links and stops before

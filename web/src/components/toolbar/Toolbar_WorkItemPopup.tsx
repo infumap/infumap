@@ -21,6 +21,7 @@ import { requestArrange } from "../../layout/arrange";
 import { server, serverOrRemote, WorkItemInfo } from "../../server";
 import { isUid, Uid } from "../../util/uid";
 import { Z_INDEX_GLOBAL_TOOLBAR_OVERLAY } from "../../constants";
+import { WorkRunActivity } from "./WorkRunActivity";
 import { openWorkItemEditor } from "./workItemPopupSize";
 import { getToolbarFocusItem } from "./toolbarFocus";
 import { toolbarDialogContentRef } from "./toolbarDialog";
@@ -165,6 +166,9 @@ export const Toolbar_WorkItemPopup: Component = () => {
       }</Show>
       <Show when={error()}>{message =>
         <div class="mt-[4px] whitespace-pre-wrap break-words text-[11px] leading-[16px] text-red-700">{message()}</div>
+      }</Show>
+      <Show when={workItem().workRun}>{run =>
+        <WorkRunActivity id={workItem().id} run={run()} />
       }</Show>
       <Show when={canBecomeRecipe()}>
         <button type="button" class={`mt-[4px] ${DIALOG_LINK_CLASS}`}

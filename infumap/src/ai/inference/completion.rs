@@ -286,14 +286,20 @@ pub(crate) struct OpenAiChatCompletionUsage {
 /// A reasoning model can put its thinking in its reply, in `<think>` tags, even when it has nothing to think: the
 /// answer is what follows the last closing tag. An opening tag that is never closed means it never got to an answer.
 pub(crate) fn without_thinking(response: &str) -> &str {
+  split_thinking(response).1
+}
+
+/// Inline reasoning and answer, including while a provider is still streaming the reasoning.
+pub(crate) fn split_thinking(response: &str) -> (&str, &str) {
   // ASCII lowercasing keeps byte offsets, so they index `response` too.
   let lower = response.to_ascii_lowercase();
   if let Some(end) = lower.rfind("</think>") {
-    return &response[end + "</think>".len()..];
+    let start = lower[..end].find("<think>").map_or(0, |i| i + "<think>".len());
+    return (&response[start..end], &response[end + "</think>".len()..]);
   }
   match lower.find("<think>") {
-    Some(start) => &response[..start],
-    None => response,
+    Some(start) => (&response[start + "<think>".len()..], &response[..start]),
+    None => ("", response),
   }
 }
 

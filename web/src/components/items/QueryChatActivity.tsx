@@ -41,6 +41,8 @@ function queryChatRoundHasContent(round: QueryChatActivityModelRound): boolean {
 
 function queryChatToolDisplayName(name: string): string {
   switch (name) {
+    case "answer":
+      return "Submit answer";
     case "find":
     case "infumap_search":
     case "lexical_search":

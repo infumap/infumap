@@ -29,7 +29,7 @@ import { ToolbarPopupType } from "../../../store/StoreProvider_Overlay";
 import { ClickState } from "../../../input/state";
 import { openWorkItemEditor, WORK_ITEM_EDIT_BUTTON_ID } from "../workItemPopupSize";
 import {
-  detachWorkItemResult, runStaleWorkItems, runWorkItem, stopWorkItem, workItemCanDetachResult, workItemRunStaleLabel,
+  detachWorkItemResult, runStaleWorkItems, runWorkItem, stopWorkItem, workItemCanDetachResult, workItemRunStaleLabel, workRunUrl,
 } from "../../../items/work-actions";
 
 
@@ -41,6 +41,13 @@ export const Toolbar_Work: Component = () => {
   const canEdit = () => itemCanEdit(workItem());
   const pending = () => workItemIsPending(workItem());
   const error = () => workItem().workRun?.status == "failed" ? workItem().workRun?.error ?? null : null;
+
+  const canOpenLog = () => {
+    const item = workItem();
+    const run = item.workRun;
+    return item.origin == null && item.ownerId == store.user.getUserMaybe()?.userId &&
+      run != null && run.status != "queued" && run.error != "Cancelled.";
+  };
 
   const run = () => void runWorkItem(store, workItem());
   const stop = () => void stopWorkItem(store, workItem());
@@ -77,6 +84,12 @@ export const Toolbar_Work: Component = () => {
                 <InfuIconButton icon="bi-arrow-repeat" highlighted={false}
                   clickHandler={() => void runStaleWorkItems(store, workItem())} title={label()} />
               </div>}
+          </Show>
+          <Show when={canOpenLog()}>
+            <div class="inline-block mr-[4px] align-middle">
+              <InfuIconButton icon="bi-download" highlighted={false}
+                clickHandler={() => window.open(workRunUrl(workItem().id), "_blank", "noopener")} title="Open raw run JSON" />
+            </div>
           </Show>
           <Show when={workItemCanDetachResult(workItem())}>
             <div class="inline-block mr-[4px] align-middle">

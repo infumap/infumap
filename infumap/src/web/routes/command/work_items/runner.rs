@@ -49,6 +49,9 @@ use crate::storage::object::ObjectStore;
 use crate::util::fs::expand_tilde;
 
 mod agent;
+mod run_log;
+use self::run_log::Running;
+pub(crate) use self::run_log::serve_work_run;
 
 /// More at once than this is a mistake in the settings, not a bigger GPU.
 const MAX_CONCURRENCY: usize = 64;
@@ -89,8 +92,8 @@ pub async fn start_work_item_runner(
 struct Queue {
   /// Queued work items, in the order they were queued.
   waiting: VecDeque<Uid>,
-  /// Running work items, each with the signal that stops it.
-  running: HashMap<Uid, Arc<Notify>>,
+  /// Live logs stay available until the completed log has been published.
+  running: HashMap<Uid, Arc<Running>>,
 }
 
 pub struct WorkRunner {
@@ -111,21 +114,18 @@ fn is_pending(item: &Item) -> bool {
   matches!(status(item), Some(WorkStatus::Queued | WorkStatus::Running))
 }
 
-/// One attempt at a work item, with what it sent and got back for the last-run log.
+/// What to publish on the item after one attempt.
 struct Attempt {
   answer: Result<ReadAnswer, String>,
   ran_with: Vec<WorkRead>,
   recipe: Option<String>,
-  model: Option<ChatModelSelection>,
   /// The model the answer came from, as recorded on the work item.
   ran_on: Option<WorkModel>,
-  /// The model exchanges and any intervening tool results.
-  exchanges: Vec<Value>,
 }
 
 impl Attempt {
   fn failed(error: String, ran_with: Vec<WorkRead>) -> Self {
-    Attempt { answer: Err(error), ran_with, recipe: None, model: None, ran_on: None, exchanges: Vec::new() }
+    Attempt { answer: Err(error), ran_with, recipe: None, ran_on: None }
   }
 }
 
@@ -306,9 +306,9 @@ impl WorkRunner {
         count += 1;
         let mut queue = self.queue();
         queue.waiting.retain(|waiting| waiting != id);
-        if let Some(stop) = queue.running.get(id) {
+        if let Some(run) = queue.running.get(id) {
           // notify_one keeps the signal for a run that hasn't started waiting for it yet.
-          stop.notify_one();
+          run.stop.notify_one();
         }
       }
     }
@@ -324,10 +324,10 @@ impl WorkRunner {
 
   async fn run_loop(self: Arc<Self>) {
     loop {
-      while let Some((id, stop)) = self.next().await {
+      while let Some((id, run)) = self.next().await {
         let runner = self.clone();
         tokio::spawn(async move {
-          runner.run(&id, stop).await;
+          runner.run(&id, run).await;
           runner.queue().running.remove(&id);
           runner.wake.notify_one();
         });
@@ -345,7 +345,7 @@ impl WorkRunner {
   /// The next work item to run, if a slot is free. A work item waits while an input of it is queued or running, so a
   /// summary runs after the answers it reads. If everything waiting waits on something else waiting, nothing would
   /// ever run; then the first goes anyway, with what its inputs show now.
-  async fn next(&self) -> Option<(Uid, Arc<Notify>)> {
+  async fn next(&self) -> Option<(Uid, Arc<Running>)> {
     let db = self.db.lock().await;
     let mut queue = self.queue();
     if queue.running.len() >= self.concurrency {
@@ -359,12 +359,12 @@ impl WorkRunner {
         None => return None,
       };
     let id = queue.waiting.remove(index)?;
-    let stop = Arc::new(Notify::new());
-    queue.running.insert(id.clone(), stop.clone());
-    Some((id, stop))
+    let run = Arc::new(Running::new(&id, db.item.get(&id).ok()?.owner_id.clone()));
+    queue.running.insert(id.clone(), run.clone());
+    Some((id, run))
   }
 
-  async fn run(&self, id: &Uid, stop: Arc<Notify>) {
+  async fn run(&self, id: &Uid, run: Arc<Running>) {
     let started = self
       .write_run(id, |run| {
         (run.status == WorkStatus::Queued).then(|| WorkRun { status: WorkStatus::Running, ..run.clone() })
@@ -373,12 +373,11 @@ impl WorkRunner {
     if !started {
       return;
     }
-    let started_at = unix_now_secs_i64().unwrap_or_default();
     // Cancelling writes the outcome itself, so a stopped attempt just ends. An attempt only reads, so stopping it at
     // any await leaves nothing half done.
     let attempt = tokio::select! {
-      attempt = self.attempt(id) => attempt,
-      _ = stop.notified() => {
+      attempt = self.attempt(id, &run) => attempt,
+      _ = run.stop.notified() => {
         debug!("Work item '{}' was cancelled while running.", id);
         return;
       }
@@ -390,19 +389,12 @@ impl WorkRunner {
       return;
     };
     debug!("Ran work item '{}': {}.", id, outcome);
-    let log = json!({
-      "workItemId": id,
-      "startedAt": started_at,
-      "finishedAt": finished_at,
-      "outcome": outcome,
-      "model": attempt.model,
-      "exchanges": attempt.exchanges,
-    });
-    self.write_last_run_log(id, &log).await;
+    run.finish(finished_at, outcome);
+    self.write_last_run_log(id, &run).await;
   }
 
-  /// Reads what the work item needs, sends the request and checks the answer. Writes nothing.
-  async fn attempt(&self, id: &Uid) -> Attempt {
+  /// Reads what the work item needs, sends the request and checks the answer.
+  async fn attempt(&self, id: &Uid, run: &Running) -> Attempt {
     let prepared = {
       let db = self.db.lock().await;
       prepare(&db, id)
@@ -441,13 +433,13 @@ impl WorkRunner {
         None => return fail("No model: set one on the work item, or choose a default chat model.".to_owned()),
       },
     };
-    let mut exchanges = Vec::new();
     let mut tool_reads = Vec::new();
     let endpoint = match crate::ai::inference::backend::resolve_chat_endpoint(&self.config, &selection).await {
       Ok(endpoint) => endpoint,
       Err(error) => return fail(error.to_string()),
     };
-    let run = agent::run(self, id, &prepared, &endpoint, text.markdown, &mut exchanges, &mut tool_reads);
+    run.set_model(selection.clone());
+    let run = agent::run(self, id, &prepared, &endpoint, text.markdown, run, &mut tool_reads);
     let answer = if prepared.tools.is_empty() {
       run.await
     } else {
@@ -463,7 +455,7 @@ impl WorkRunner {
     });
     let mut ran_with = prepared.ran_with;
     ran_with.extend(tool_reads);
-    Attempt { answer, ran_with, recipe: Some(prepared.recipe_stamp), model: Some(selection), ran_on, exchanges }
+    Attempt { answer, ran_with, recipe: Some(prepared.recipe_stamp), ran_on }
   }
 
   /// Writes the outcome of a run: the answer's items in place of the last, and the work item's run fields. All under
@@ -625,19 +617,17 @@ impl WorkRunner {
   }
 
   /// Model exchanges and tool results for the last completed attempt.
-  async fn write_last_run_log(&self, id: &Uid, log: &Value) {
-    let owner_id = match self.db.lock().await.item.get(id) {
-      Ok(item) => item.owner_id.clone(),
-      Err(_) => return,
-    };
-    let data_dir = self.db.lock().await.item.data_dir().to_owned();
-    let result: InfuResult<()> = async {
-      let path = last_run_log_path(&data_dir, &owner_id, id)?;
-      if let Some(dir) = path.parent() {
-        tokio::fs::create_dir_all(dir).await?;
+  async fn write_last_run_log(&self, id: &Uid, run: &Running) {
+    let data_dir = {
+      let db = self.db.lock().await;
+      if !db.item.get(id).is_ok_and(|item| item.owner_id == run.owner_id) {
+        return;
       }
-      tokio::fs::write(&path, serde_json::to_vec_pretty(log)?).await?;
-      Ok(())
+      db.item.data_dir().to_owned()
+    };
+    let result: InfuResult<()> = async {
+      let path = last_run_log_path(&data_dir, &run.owner_id, id)?;
+      crate::ai::artifact_io::atomic_write_unsynced(&path, &run.bytes(false)?).await
     }
     .await;
     if let Err(e) = result {

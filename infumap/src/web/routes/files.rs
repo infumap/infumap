@@ -275,6 +275,16 @@ pub async fn serve_files_route(
       return not_found_response();
     }
     super::command::serve_live_chat_file(db, &session_user_id_maybe, &uid.to_owned()).await
+  } else if let Some(uid) = name.strip_suffix("/work-run") {
+    if !is_uid(uid) || req.method() != "GET" {
+      return not_found_response();
+    }
+    super::command::serve_work_run(
+      session_user_id_maybe.as_ref(),
+      &uid.to_owned(),
+      req.uri().query() == Some("activity"),
+    )
+    .await
   } else if is_query_item(db, name).await {
     // A chat in the Queries page has no stored object. Its file is its live transcript,
     // which changes as it runs and is served uncached. Its id never names a stored object (keeping it makes a new

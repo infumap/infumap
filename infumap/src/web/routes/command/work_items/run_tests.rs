@@ -108,6 +108,11 @@ impl Fixture {
     serde_json::from_str::<Value>(&response.unwrap()).unwrap()["count"].as_u64().unwrap() as usize
   }
 
+  async fn log(&self, id: &Uid, activity: bool) -> Value {
+    let bytes = self.runner.read_log(&self.user_id, id, activity).await.unwrap().unwrap();
+    serde_json::from_slice(&bytes).unwrap()
+  }
+
   async fn work_run(&self, id: &Uid) -> WorkRun {
     self.db.lock().await.item.get(id).unwrap().work.clone().unwrap().run.unwrap()
   }
@@ -215,6 +220,89 @@ async fn a_queued_work_item_runs_and_records_its_answer() {
 }
 
 #[tokio::test]
+async fn only_the_owner_can_inspect_the_request_and_tool_rounds() {
+  let source = Arc::new(std::sync::OnceLock::<Uid>::new());
+  let target = source.clone();
+  let respond = move |_: &Value, before: usize| {
+    if before > 0 {
+      return FakeReply::tool_call("answer", &json!({"text": "12%"}));
+    }
+    let link = format!("infumap://{}", target.get().unwrap());
+    let mut reply = FakeReply::tool_call("infumap_get_fragment", &json!({"link": link}));
+    reply.chunks.insert(0, json!({"choices": [{"index": 0, "delta": {"reasoning_content": "Check the source."}}]}));
+    reply
+  };
+  let (f, id) = fixture("", respond, async |t| {
+    let home = t.home_id.clone();
+    source.set(t.note(&home, "Growth was 12%.", RelationshipToParent::Child).await).unwrap();
+    let mut fields = recipe("Find the growth rate.", WorkAnswerType::Note, vec![]);
+    fields.tools = vec!["infumap_data".to_owned()];
+    work(t, &home, RelationshipToParent::Child, fields).await
+  })
+  .await;
+  f.runner.spawn_loop();
+  f.run(json!({ "ids": [id] })).await;
+  f.settle().await;
+
+  for activity in [false, true] {
+    assert!(f.runner.read_log(&new_uid(), &id, activity).await.unwrap().is_none());
+    assert!(f.runner.read_log(&f.user_id, source.get().unwrap(), activity).await.unwrap().is_none());
+  }
+  let raw = f.log(&id, false).await;
+  assert_eq!(raw["outcome"], "done", "{raw}");
+  assert_eq!(raw["exchanges"][0]["request"], f.bodies()[0]);
+  assert!(raw["exchanges"][0].get("results").is_none());
+  assert_eq!(raw["exchanges"][1]["request"]["messages"][0], f.bodies()[1]["messages"][3]);
+
+  let activity = f.log(&id, true).await;
+  assert!(!activity.to_string().contains("Find the growth rate."));
+  let rounds = activity["rounds"].as_array().unwrap();
+  assert_eq!(rounds.len(), 2);
+  assert_eq!(rounds[0]["reasoning"], "Check the source.");
+  let read = &rounds[0]["toolCalls"][0];
+  assert_eq!(read["arguments"]["link"], format!("infumap://{}", source.get().unwrap()));
+  assert!(read["resultPreview"]["text"].as_str().unwrap().contains("Growth was 12%."));
+  let answer = &rounds[1]["toolCalls"][0];
+  assert_eq!(answer["callId"], read["callId"]);
+  assert_eq!(answer["arguments"]["text"], "12%");
+  assert!(answer.get("resultPreview").is_none());
+}
+
+#[tokio::test]
+async fn failed_stream_keeps_partial_reasoning_and_does_not_replace_the_answer() {
+  let respond = |_: &Value, before: usize| {
+    if before == 0 {
+      return FakeReply::text("Earlier answer.");
+    }
+    FakeReply {
+      chunks: vec![
+        json!({"choices": [{"index": 0, "delta": {"reasoning_content": "Still thinking"}}]}),
+        json!({"choices": [{"index": 0, "delta": {}, "finish_reason": "length"}]}),
+      ],
+      delay: Duration::ZERO,
+    }
+  };
+  let (f, id) = fixture("", respond, async |t| {
+    let home = t.home_id.clone();
+    work(t, &home, RelationshipToParent::Child, recipe("Say.", WorkAnswerType::Note, vec![])).await
+  })
+  .await;
+  f.runner.spawn_loop();
+  for _ in 0..2 {
+    f.run(json!({ "ids": [id] })).await;
+    f.settle().await;
+  }
+  assert_eq!(f.answer(&id).await.as_deref(), Some("Earlier answer."));
+  let raw = f.log(&id, false).await;
+  assert_eq!(raw["exchanges"][0]["partial"], true);
+  assert!(raw["exchanges"][0]["error"].as_str().unwrap().contains("context length"));
+  let activity = f.log(&id, true).await;
+  assert!(activity["outcome"].as_str().unwrap().starts_with("failed:"));
+  assert_eq!(activity["rounds"][0]["reasoning"], "Still thinking");
+  assert_eq!(activity["rounds"][0]["answer"], "");
+}
+
+#[tokio::test]
 async fn plain_text_is_read_where_the_type_allows_and_asked_again_where_not() {
   let (f, (note, table)) = fixture(
     "",
@@ -236,6 +324,10 @@ async fn plain_text_is_read_where_the_type_allows_and_asked_again_where_not() {
   assert_eq!(f.run(json!({ "ids": [note, table] })).await, 2);
   f.settle().await;
 
+  let activity = f.log(&note, true).await;
+  assert_eq!(activity["rounds"][0]["reasoning"], "hm");
+  assert_eq!(activity["rounds"][0]["answer"], " It grew.");
+  assert_eq!(f.log(&note, false).await["exchanges"][0]["reply"]["content"], "<think>hm</think> It grew.");
   let run = f.work_run(&note).await;
   assert_eq!(run.status, WorkStatus::Done);
   assert_eq!(f.answer(&note).await.as_deref(), Some("It grew."));
@@ -287,6 +379,11 @@ async fn a_refused_answer_is_sent_back_once_with_its_problems() {
   assert_eq!(retry[2]["tool_calls"][0]["id"], "call-1");
   assert_eq!((&retry[3]["role"], &retry[3]["tool_call_id"]), (&json!("tool"), &json!("call-1")));
   assert!(retry[3]["content"].as_str().unwrap().starts_with("The answer can't be used:\n- text: "));
+  let activity = f.log(&id, true).await;
+  let rounds = &activity["rounds"];
+  assert_eq!(rounds[0]["toolCalls"][0]["resultPreview"]["text"], retry[3]["content"]);
+  assert_eq!(rounds[1]["number"], 2);
+  assert_eq!(rounds[1]["toolCalls"][0]["arguments"]["text"], "Carrot and leek.");
 }
 
 #[tokio::test]
@@ -403,6 +500,13 @@ async fn cancelling_a_running_work_item_keeps_its_earlier_answer() {
     tokio::time::sleep(Duration::from_millis(10)).await;
   }
 
+  let raw = f.log(&id, false).await;
+  assert_eq!(raw["exchanges"][0]["request"], f.bodies()[0]);
+  assert_eq!(raw["outcome"], "running");
+  assert!(raw["finishedAt"].is_null());
+  assert!(f.runner.read_log(&new_uid(), &id, false).await.unwrap().is_none());
+  assert!(f.log(&id, true).await["rounds"].as_array().unwrap().is_empty());
+
   let json = json!({ "ids": [id] }).to_string();
   let response = handle_cancel_work_items(&f.db, &f.runner, &json, &session(&f.user_id)).await.unwrap().unwrap();
   assert_eq!(serde_json::from_str::<Value>(&response).unwrap()["count"], 1);
@@ -411,6 +515,7 @@ async fn cancelling_a_running_work_item_keeps_its_earlier_answer() {
   assert_eq!(run.status, WorkStatus::Failed);
   assert_eq!(run.error.as_deref(), Some("Cancelled."));
   assert_eq!(f.answer(&id).await.as_deref(), Some("earlier"));
+  assert!(f.runner.read_log(&f.user_id, &id, true).await.unwrap().is_none());
   assert!(!last_run_log_path(&f.data_dir, &f.user_id, &id).unwrap().exists());
 }
 

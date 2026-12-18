@@ -56,7 +56,7 @@ pub(super) use recipe::{instances, validate_recipe_reference};
 use runner::WorkRunner;
 pub(super) use runner::delete_last_run_log;
 pub(super) use runner::runner;
-pub(crate) use runner::{start_work_item_runner, work_item_concurrency};
+pub(crate) use runner::{serve_work_run, start_work_item_runner, work_item_concurrency};
 pub(super) use stale::{StalenessWatch, is_stale, is_stale_for};
 
 /// A work item's answer: its one child. None until a run gives one, and after a run finds nothing relevant.

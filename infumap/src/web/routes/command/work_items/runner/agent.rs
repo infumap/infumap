@@ -21,8 +21,8 @@ use super::super::super::chat::read_tools;
 use super::super::stale::{tool_read, tools_unchanged};
 use super::*;
 use crate::ai::inference::{
-  self, OpenAiChatCompletionRequest, OpenAiChatMessage, OpenAiToolCall, OpenAiToolFunctionSpec, OpenAiToolSpec, RunLog,
-  ToolHost, ToolLoop, Tools, Unobserved, backend::ChatEndpoint, mcp, tool_call_arguments_value, without_thinking,
+  self, OpenAiChatMessage, OpenAiToolCall, OpenAiToolFunctionSpec, OpenAiToolSpec, ToolHost, ToolLoop, Tools,
+  backend::ChatEndpoint, mcp, tool_call_arguments_value, without_thinking,
 };
 use crate::query_configuration::CAPABILITY_INFUMAP_DATA;
 
@@ -31,6 +31,7 @@ const MAX_CALLS: usize = 24;
 
 struct Session<'a> {
   runner: &'a WorkRunner,
+  run: &'a Running,
   id: &'a Uid,
   prepared: &'a Prepared,
   reads: Mutex<Vec<WorkRead>>,
@@ -101,43 +102,8 @@ impl ToolHost for &Session<'_> {
   }
 
   async fn started(&self, _: usize, _: &OpenAiToolCall, _: &Value) {}
-  async fn finished(&self, _: usize, _: &OpenAiToolCall, _: &Value, _: &str, _: u64) {}
-}
-
-struct Exchanges<'a>(&'a mut Vec<Value>);
-
-impl RunLog for Exchanges<'_> {
-  async fn request(&mut self, _: &ChatEndpoint, payload: &OpenAiChatCompletionRequest) -> InfuResult<usize> {
-    let index = self.0.len();
-    // The first request gives the endpoint settings and inputs. Subsequent
-    // requests need only the messages after the previous reply and the tools
-    // still offered (the last request can be answer-only).
-    let request = if index == 0 {
-      serde_json::to_value(payload)?
-    } else {
-      let offset = payload.messages.iter().rposition(|m| m.role == "assistant").map_or(0, |i| i + 1);
-      json!({
-        "messagesFrom": offset,
-        "messages": &payload.messages[offset..],
-        "tools": payload.tools,
-        "tool_choice": payload.tool_choice,
-      })
-    };
-    self.0.push(json!({"request": request, "reply": null}));
-    Ok(index)
-  }
-
-  async fn response(&mut self, number: usize, result: &InfuResult<OpenAiChatMessage>) -> InfuResult<()> {
-    match result {
-      Ok(message) => self.0[number]["reply"] = json!(message),
-      Err(error) => self.0[number]["error"] = json!(error.to_string()),
-    }
-    Ok(())
-  }
-
-  async fn message(&mut self, _: &OpenAiChatMessage) -> InfuResult<()> {
-    // Results are in the next request's messages.
-    Ok(())
+  async fn finished(&self, _: usize, call: &OpenAiToolCall, _: &Value, result: &str, _: u64) {
+    self.run.record_result(call, result);
   }
 }
 
@@ -182,7 +148,7 @@ pub(super) async fn run(
   prepared: &Prepared,
   endpoint: &ChatEndpoint,
   markdown: String,
-  exchanges: &mut Vec<Value>,
+  run: &Running,
   tool_reads: &mut Vec<WorkRead>,
 ) -> InfuResult<ReadAnswer> {
   let (specs, targets) = read_only_tools(&runner.config, &prepared.tools).await?;
@@ -211,22 +177,13 @@ pub(super) async fn run(
     OpenAiChatMessage::text("system", system),
     OpenAiChatMessage::text("user", if markdown.is_empty() { "There are no inputs.".to_owned() } else { markdown }),
   ];
-  let session = Session { runner, id, prepared, reads: Mutex::new(Vec::new()) };
-  let progress = Unobserved::new();
+  let session = Session { runner, run, id, prepared, reads: Mutex::new(Vec::new()) };
   // Repair uses the same evidence and endpoint. Only the answer tool is available for the retry.
   for repair in [false, true] {
     let tools = Tools { config: &runner.config, targets: &targets, host: &session, mode: "work" };
     let mode = ToolLoop::Structured { answer: &answer, max_rounds: MAX_ROUNDS, max_calls: MAX_CALLS };
-    inference::run_with_tools(
-      endpoint,
-      &mut messages,
-      if repair { &[] } else { &specs },
-      tools,
-      mode,
-      &progress,
-      Some(Exchanges(exchanges)),
-    )
-    .await?;
+    inference::run_with_tools(endpoint, &mut messages, if repair { &[] } else { &specs }, tools, mode, run, Some(run))
+      .await?;
     let reply = messages.last().ok_or("No model reply.")?;
     let calls = reply.tool_calls.as_deref().unwrap_or_default();
     match read_response(&prepared.answer, reply) {
