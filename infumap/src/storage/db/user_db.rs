@@ -440,7 +440,11 @@ mod tests {
           privacy_mode: crate::query_configuration::PrivacyMode::Guarded,
         },
       }],
-      preferences: QueryProfilePreferences { pinned_profile_ids: vec![id], model_favorites: vec![] },
+      preferences: QueryProfilePreferences {
+        pinned_profile_ids: vec![id],
+        model_favorites: vec![],
+        privacy_preferences: "Ask about health".into(),
+      },
     }
   }
 

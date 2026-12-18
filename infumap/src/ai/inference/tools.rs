@@ -64,7 +64,7 @@ pub(crate) trait ToolHost {
   fn local_disclosure(&self, _name: &str, _arguments: &Value) -> Option<Value> {
     None
   }
-  async fn reviewing(&self) {}
+  async fn reviewing(&self) -> InfuResult<privacy::ReviewChoices>;
   async fn authorize(
     &self,
     round: usize,
@@ -156,7 +156,7 @@ pub(crate) struct Tools<'a, H> {
   pub mode: &'a str,
 }
 
-impl<H: ToolHost> Tools<'_, H> {
+impl<'t, H: ToolHost> Tools<'t, H> {
   /// Parallelize adjacent read-only calls, waiting at each write. Keep the model's
   /// order even if the calls finish out of order.
   pub(super) async fn execute_round(
@@ -178,7 +178,6 @@ impl<H: ToolHost> Tools<'_, H> {
       }
     }
     if !proposals.is_empty() {
-      self.host.reviewing().await;
       let earlier_tools = history
         .iter()
         .rev()
@@ -187,7 +186,13 @@ impl<H: ToolHost> Tools<'_, H> {
         .map(|call| call.function.name.as_str())
         .take(32)
         .collect::<Vec<_>>();
-      let verdicts = privacy::review(self.config, &self.review_context, &earlier_tools, &proposals).await;
+      let verdicts = match self.host.reviewing().await {
+        Ok(choices) => {
+          self.review_context.choices = choices;
+          privacy::review(self.config, &self.review_context, &earlier_tools, &proposals).await
+        }
+        Err(_) => privacy::require_approval(proposals.len(), "Could not load privacy settings."),
+      };
       for (item, verdict) in prepared.iter_mut().filter(|item| item.disclosure.is_some()).zip(verdicts) {
         match verdict.decision {
           Action::Allow => {
@@ -227,7 +232,10 @@ impl<H: ToolHost> Tools<'_, H> {
     Ok(messages)
   }
 
-  fn prepare<'a>(&'a self, call: &'a OpenAiToolCall) -> PreparedCall<'a> {
+  fn prepare<'a>(&self, call: &'a OpenAiToolCall) -> PreparedCall<'a>
+  where
+    't: 'a,
+  {
     let name = &call.function.name;
     let mut item = PreparedCall {
       call,

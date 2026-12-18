@@ -67,6 +67,14 @@ pub enum PrivacyMode {
   Unrestricted,
 }
 
+/// Only opaque grant IDs travel with the job. Resolve the topic text from the
+/// originating live chat at review time so revocations apply after a restart.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WorkTopics {
+  pub chat: Uid,
+  pub ids: Vec<Uid>,
+}
+
 /// Server-only authority for one pending run. Stored in the same log record as the queue transition.
 /// Absence on a pending item means the run predates access tracking and cannot safely resume.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -81,6 +89,8 @@ pub enum WorkExecution {
     /// Jobs queued before disclosure tracking resume with Guarded restrictions.
     #[serde(default, rename = "privacyMode")]
     privacy_mode: PrivacyMode,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    topics: Option<WorkTopics>,
   },
 }
 
@@ -709,10 +719,15 @@ mod tests {
       granted: vec![],
       excluded: vec![],
       privacy_mode: PrivacyMode::Guarded,
+      topics: None,
     };
     let mut old = serde_json::to_value(&queued).unwrap();
     assert_eq!(old.as_object_mut().unwrap().remove("privacyMode"), Some(json!("guarded")));
     assert_eq!(serde_json::from_value::<WorkExecution>(old).unwrap(), queued);
+    let mut current = queued;
+    let WorkExecution::Chat { topics, .. } = &mut current else { unreachable!() };
+    *topics = Some(WorkTopics { chat: new_uid(), ids: vec![new_uid()] });
+    assert_eq!(serde_json::from_value::<WorkExecution>(serde_json::to_value(&current).unwrap()).unwrap(), current);
   }
 
   #[test]

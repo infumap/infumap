@@ -22,6 +22,7 @@ import { LIGHT_BORDER_COLOR } from "../../style";
 import { BoundingBox } from "../../util/geometry";
 import { Uid } from "../../util/uid";
 import { MOUSE_RIGHT } from "../../input/mouse_down";
+import { ChatTopicPermissions } from "./QueryPrivacy";
 import { submitQueryChatToolApproval } from "../../items/chat";
 import type { QueryChatActivityModelRound, QueryChatActivityToolCall, QueryChatCompletedActivity } from "../../store/StoreProvider_PerItem";
 import { useStore } from "../../store/StoreProvider";
@@ -328,6 +329,8 @@ const QueryChatToolApproval: Component<{
   };
   const prompt = () => queryChatToolApprovalPrompt(props.toolCall);
   const writePreview = () => queryChatWritePreview(props.toolCall.preview);
+  const [manageTopics, setManageTopics] = createSignal(false);
+  const topicChatId = () => queryChatJsonString(queryChatJsonRecord(props.toolCall.preview)?.topicChatId);
   const approvalReason = () => queryChatJsonString(queryChatJsonRecord(props.toolCall.preview)?.privacyReason);
   const decide = async (approved: boolean) => {
     const requestId = props.requestId;
@@ -387,7 +390,7 @@ const QueryChatToolApproval: Component<{
               ev.stopPropagation();
               void decide(true);
             }}>
-            Allow request
+            Allow once
           </button>
           <button
             type="button"
@@ -400,6 +403,18 @@ const QueryChatToolApproval: Component<{
             Deny request
           </button>
         </div>
+        <Show when={topicChatId()} keyed>{id =>
+          <div class="mt-2">
+            <button type="button" class="cursor-pointer text-[12px] text-blue-700 hover:underline"
+              aria-expanded={manageTopics()} onClick={() => setManageTopics(!manageTopics())}>
+              {manageTopics() ? "Hide topic permissions" : "Allow a topic for future requests…"}
+            </button>
+            <Show when={manageTopics()}>
+              <ChatTopicPermissions chatId={id} />
+              <div class="mt-1 text-[11px]">This pending request still needs a separate decision above.</div>
+            </Show>
+          </div>
+        }</Show>
       </Show>
     </>
   );

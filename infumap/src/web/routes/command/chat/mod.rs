@@ -245,6 +245,9 @@ mod help;
 mod inspect;
 mod markdown;
 mod preview;
+mod privacy;
+use privacy::queued_topics;
+pub(super) use privacy::{handle_chat_topics, review_choices};
 pub(super) mod read_tools;
 #[cfg(test)]
 use read_tools::{ChatFragmentToolArguments, ChatSearchToolArguments, get_fragment_tool_spec, search_tool_spec};
@@ -442,6 +445,7 @@ struct InfumapData {
   /// The model this run talks to, as sent: given to new recipes and standalone work.
   work_model: Option<infusdk::item::work::WorkModel>,
   privacy_mode: PrivacyMode,
+  query_item_id: Option<Uid>,
 }
 
 /// Server-side context for a write that can create work items. A bare grant has no chat history
@@ -3286,7 +3290,16 @@ async fn prepare_chat_resources(
       model: endpoint.model.clone(),
       reasoning_effort: selection.reasoning_effort.clone(),
     });
-    Some(InfumapData { scope, collection_listing, write, downloader, work_model, privacy_mode, ..Default::default() })
+    Some(InfumapData {
+      scope,
+      collection_listing,
+      write,
+      downloader,
+      work_model,
+      privacy_mode,
+      query_item_id: request.query_item_id.clone(),
+      ..Default::default()
+    })
   } else {
     None
   };
@@ -3366,8 +3379,16 @@ async fn run_chat_with_tools(
     )
     .await;
   }
-  let host =
-    execution::ChatTools { db, session, config: &config, resources: &resources, progress, search_reminder_sent: false };
+  let host = execution::ChatTools {
+    db,
+    session,
+    query_item_id: request.query_item_id.as_ref(),
+    guarded: request.settings.configuration.privacy_mode == PrivacyMode::Guarded,
+    config: &config,
+    resources: &resources,
+    progress,
+    search_reminder_sent: false,
+  };
   let transcript = turn.as_ref().and_then(|turn| turn.transcript.transcript());
   let review_context = inference::ReviewContext {
     user_instruction: transcript
@@ -3484,8 +3505,15 @@ async fn execute_chat_tool_call(
       let granted = infumap_data.granted();
       let enqueue = async |ids: Vec<Uid>| -> Result<usize, String> {
         let runner = super::work_items::runner().map_err(|e| e.message().to_owned())?;
+        let topics = if infumap_data.privacy_mode == PrivacyMode::Guarded {
+          queued_topics(db, &session.user_id, infumap_data.query_item_id.as_ref())
+            .await
+            .map_err(|_| "Could not read chat permissions.")?
+        } else {
+          None
+        };
         runner
-          .enqueue_from_chat(&ids, &session.user_id, infumap_data.scope(), &granted, infumap_data.privacy_mode)
+          .enqueue_from_chat(&ids, &session.user_id, infumap_data.scope(), &granted, infumap_data.privacy_mode, topics)
           .await
       };
       Ok(
@@ -4737,6 +4765,69 @@ mod live_chat_tests {
       note_id,
       _dir: t.dir,
     }
+  }
+
+  #[tokio::test]
+  async fn chat_permissions_survive_reopening_but_never_expand_existing_jobs() {
+    let f = fixture().await;
+    let user = &f.session.user_id;
+    let chat = &f.query_item_id;
+    let session = Some(f.session.clone());
+    let request = |op: &str, text: &str| {
+      let mut req = serde_json::json!({"queryItemId":chat,"operation":op});
+      match op {
+        "grant" => req["topic"] = serde_json::json!(text),
+        "revoke" => req["id"] = serde_json::json!(text),
+        _ => {}
+      }
+      req.to_string()
+    };
+    let update = async |op: &str, text: &str| -> Value {
+      let result = handle_chat_topics(&f.db, &request(op, text), &session).await.unwrap().unwrap();
+      serde_json::from_str(&result).unwrap()
+    };
+    assert_eq!(update("list", "").await, serde_json::json!([]));
+    assert!(queued_topics(&f.db, user, Some(chat)).await.unwrap().is_none());
+    assert!(handle_chat_topics(&f.db, &request("grant", ""), &session).await.is_err());
+    assert!(handle_chat_topics(&f.db, &request("grant", "a\nb"), &session).await.is_err());
+    assert!(handle_chat_topics(&f.db, &request("grant", &"x".repeat(129)), &session).await.is_err());
+    assert!(handle_chat_topics(&f.db, &request("grant", "example"), &None).await.is_err());
+    let mut wrong = f.session.clone();
+    wrong.user_id = new_uid();
+    assert!(handle_chat_topics(&f.db, &request("grant", "example"), &Some(wrong)).await.is_err());
+    let invalid = serde_json::json!({"queryItemId":f.home_query_item_id, "operation":"list"});
+    assert!(handle_chat_topics(&f.db, &invalid.to_string(), &session).await.is_err());
+
+    let granted = update("grant", "  migraine  ").await;
+    assert_eq!(update("grant", "Migraine").await, granted);
+    f.complete_turn(0, "first", "answer").await;
+    assert_eq!(update("list", "").await, granted);
+    assert!(review_choices(&f.db, user, Some(&new_uid()), None).await.unwrap().authorized_topics.is_empty());
+    let queued = queued_topics(&f.db, user, Some(chat)).await.unwrap().unwrap();
+    let job = async || review_choices(&f.db, user, Some(&queued.chat), Some(&queued.ids)).await.unwrap();
+    assert_eq!(job().await.authorized_topics, ["migraine"]);
+    let prefs = serde_json::json!({"expectedUserId":user,"operation":"setPrivacyPreferences","expected":"","text":"Never share my address."});
+    super::super::query_profiles::handle_query_profiles(&f.db, &prefs.to_string(), &session).await.unwrap();
+    let legacy = review_choices(&f.db, user, None, None).await.unwrap();
+    assert_eq!(legacy.privacy_preferences, "Never share my address.");
+    assert!(legacy.authorized_topics.is_empty());
+
+    let turn = f.start(&mut self::request(chat, 1, "second"), "active").await.ok().unwrap();
+    update("grant", "sleep").await;
+    assert_eq!(job().await.privacy_preferences, legacy.privacy_preferences);
+    assert_eq!(job().await.authorized_topics, ["migraine"]);
+    update("revoke", granted[0]["id"].as_str().unwrap()).await;
+    update("grant", "migraine").await;
+    assert!(job().await.authorized_topics.is_empty());
+    assert_eq!(review_choices(&f.db, user, Some(chat), None).await.unwrap().authorized_topics, ["sleep", "migraine"]);
+    let transcript = String::from_utf8(turn.transcript.bytes().await.unwrap()).unwrap();
+    assert!(!transcript.contains("migraine") && !transcript.contains("Never share my address."));
+    drop(turn);
+    let path = transcript::transcript_path(&f.data_dir, user, chat).unwrap().with_extension("topics.json");
+    tokio::fs::write(&path, b"invalid").await.unwrap();
+    assert!(review_choices(&f.db, user, Some(chat), None).await.is_err());
+    assert!(transcript::remove_transcript_unless_locked(&f.data_dir, user, chat).await.unwrap());
+    assert_eq!(update("list", "").await, serde_json::json!([]));
   }
 
   fn request(query_item_id: &Uid, expected_revision: usize, text: &str) -> ChatRequest {

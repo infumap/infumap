@@ -139,6 +139,26 @@ the concern. If the reviewer denies a request, the chat model gets the reason an
 If GPU tools is unavailable or returns an incomplete review, you decide each external call manually.
 A model can miss sensitive disclosures. Choose **Private** when no external disclosure is acceptable.
 
+Open **Tools → Guarded preferences and topics** to tailor reviews.
+
+- **Account privacy preferences** guide the reviewer in all your Guarded chats. For example, enter
+  “Ask before revealing an interest in health. Never share my holdings.” Save to apply the change
+  from the next review. Clear the field and save to remove the guidance.
+- **Allowed topics in this chat** let you authorize public research that reveals a particular interest.
+  For example, allowing “migraine prevention” can let searches about prevention proceed without
+  repeated prompts. It gives no permission to include your medical history or identifying details.
+  The reviewer still checks each request and gives explicit prohibitions priority.
+
+At a prompt, **Allow once** covers only the pending request. You can also name a topic for future
+requests. You still decide the pending request separately. Each live chat starts with no permissions.
+They survive reopening that chat until you choose **Revoke**. Changes take effect at the next review
+and cannot recall requests already sent. Profiles and saved transcript copies carry no topic permissions.
+Switching modes leaves the settings in place for the next Guarded review.
+
+The reviewer receives your preferences and allowed topics separately from the conversation. Keep
+preferences brief (up to 1,024 bytes) and use up to eight topics of 128 bytes each. Avoid putting
+secrets in these fields. Preferences are stored with your account and topics alongside the live chat.
+
 Trusted tools run within the access you granted. A tool server can require approval in any mode.
 The prompt shows the source and arguments. **Deny request** lets the model continue without that call.
 **Write to Infumap** grants write access separately. Local changes can run without a prompt in every mode.
@@ -237,7 +257,9 @@ figure and link to its source. Say if the figure is missing.” Try one row befo
 **Work started from chat** keeps the initiating turn's privacy mode, including after a restart.
 A blocked provider fails the run. The runner refuses any tool call that needs approval because
 background work cannot show prompts. For these runs the reviewer gets the work instruction, which
-may come from a recipe, in place of a chat message. Earlier pending chat runs resume as Guarded.
+may come from a recipe, in place of a chat message. Each Guarded review uses your current account
+preferences. Work can use only topic permissions active when queued and still active at review time.
+Earlier pending chat runs resume as Guarded without topic permissions.
 
 **Work started directly** runs without the chat privacy policy or tool approval prompts.
 A model or tool server can receive private information from the instruction, inputs or other tools.

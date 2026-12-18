@@ -34,6 +34,7 @@ enum ProfileOperation {
   Delete { id: Uid },
   Move { id: Uid, to_index: usize },
   SetPinned { id: Uid, pinned: bool },
+  SetPrivacyPreferences { expected: String, text: String },
   SetModelFavorite { backend: String, model: Option<String>, favorite: bool },
 }
 
@@ -167,6 +168,17 @@ fn apply(candidate: &mut QueryProfileCollection, operation: ProfileOperation) ->
       }
       Ok(Some(id))
     }
+    ProfileOperation::SetPrivacyPreferences { expected, text } => {
+      if candidate.preferences.privacy_preferences != expected {
+        return Err("Your privacy preferences changed elsewhere. Reload them before saving.".into());
+      }
+      let text = text.trim();
+      if text.len() > 1024 || text.chars().any(|c| c.is_control() && c != '\n') {
+        return Err("Use up to 1024 bytes of plain text for privacy preferences.".into());
+      }
+      candidate.preferences.privacy_preferences = text.to_owned();
+      Ok(None)
+    }
     ProfileOperation::SetModelFavorite { backend, model, favorite } => {
       let favorites = &mut candidate.preferences.model_favorites;
       favorites.retain(|existing| existing.backend != backend || existing.model != model);
@@ -182,7 +194,11 @@ fn empty_collection() -> QueryProfileCollection {
   QueryProfileCollection {
     revision: 0,
     profiles: vec![],
-    preferences: QueryProfilePreferences { pinned_profile_ids: vec![], model_favorites: vec![] },
+    preferences: QueryProfilePreferences {
+      pinned_profile_ids: vec![],
+      model_favorites: vec![],
+      privacy_preferences: String::new(),
+    },
   }
 }
 
@@ -248,6 +264,7 @@ mod tests {
       preferences: QueryProfilePreferences {
         pinned_profile_ids: vec![profiles[2].id.clone(), profiles[0].id.clone()],
         model_favorites: vec![],
+        privacy_preferences: String::new(),
       },
       profiles,
     }
@@ -266,6 +283,26 @@ mod tests {
 
   fn order(collection: &QueryProfileCollection) -> Vec<String> {
     collection.profiles.iter().map(|profile| profile.name.clone()).collect()
+  }
+
+  #[test]
+  fn privacy_preferences_belong_to_the_account_and_reject_stale_updates() {
+    let c = collection();
+    let old = serde_json::to_value(&c).unwrap();
+    assert!(old["preferences"].get("privacyPreferences").is_none());
+    assert_eq!(serde_json::from_value::<QueryProfileCollection>(old).unwrap(), c);
+    let save = |expected: &str, text: &str| ProfileOperation::SetPrivacyPreferences {
+      expected: expected.into(),
+      text: text.into(),
+    };
+    let text = "Ask about health.\nNever share holdings.";
+    let saved = run(&c, save("", text)).unwrap();
+    assert_eq!(saved.preferences.privacy_preferences, text);
+    assert_eq!(saved.profiles, c.profiles);
+    assert!(run(&saved, save("", "overwrite")).is_err());
+    assert!(run(&saved, save(text, &"é".repeat(513))).is_err());
+    assert!(run(&saved, save(text, "x\0y")).is_err());
+    assert_eq!(run(&saved, save(text, " ")).unwrap(), run(&c, ProfileOperation::List).unwrap());
   }
 
   #[test]
@@ -340,7 +377,11 @@ mod tests {
     full.profiles = (0..MAX_PROFILES)
       .map(|n| QueryProfile { id: new_uid(), name: format!("P{n}"), configuration: configuration() })
       .collect();
-    full.preferences = QueryProfilePreferences { pinned_profile_ids: vec![], model_favorites: vec![] };
+    full.preferences = QueryProfilePreferences {
+      pinned_profile_ids: vec![],
+      model_favorites: vec![],
+      privacy_preferences: String::new(),
+    };
     assert!(
       run(&full, ProfileOperation::Create { name: "One more".to_owned(), configuration: configuration() }).is_err()
     );

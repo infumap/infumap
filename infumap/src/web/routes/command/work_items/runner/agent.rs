@@ -46,7 +46,10 @@ impl Session<'_> {
     if now.recipe_stamp != self.prepared.recipe_stamp {
       return Err("Work settings changed during the run. Run the work item again.".to_owned());
     }
-    if now.access.owner_id != self.prepared.access.owner_id || now.access.privacy != self.prepared.access.privacy {
+    if now.access.owner_id != self.prepared.access.owner_id
+      || now.access.privacy != self.prepared.access.privacy
+      || now.access.topics != self.prepared.access.topics
+    {
       return Err(ACCESS_DENIED.to_owned());
     }
     if now.access.chat.is_some()
@@ -71,6 +74,18 @@ impl ToolHost for &Session<'_> {
   async fn before_request(&self) -> InfuResult<()> {
     self.access().await?;
     Ok(())
+  }
+
+  async fn reviewing(&self) -> InfuResult<inference::ReviewChoices> {
+    let access = self.access().await?;
+    let topics = access.topics.as_ref();
+    super::super::super::chat::review_choices(
+      &self.runner.db,
+      &access.owner_id,
+      topics.map(|t| &t.chat),
+      topics.map(|t| t.ids.as_slice()),
+    )
+    .await
   }
 
   async fn authorize(

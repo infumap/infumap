@@ -52,10 +52,10 @@ export function QueryPickerPopover(props: PopoverProps) {
   // reach it. Shift+right-click in the filter field keeps the browser's menu, as in the app's text editors.
   const panelMouseDown = (ev: MouseEvent) => {
     ev.stopPropagation();
-    if (ev.button == 2 && !(ev.shiftKey && ev.target instanceof HTMLInputElement)) { close(); }
+    if (ev.button == 2 && !(ev.shiftKey && (ev.target instanceof HTMLInputElement || ev.target instanceof HTMLTextAreaElement))) { close(); }
   };
   const suppressContextMenu = (ev: MouseEvent) => {
-    if (ev.shiftKey && ev.target instanceof HTMLInputElement) { return; }
+    if (ev.shiftKey && (ev.target instanceof HTMLInputElement || ev.target instanceof HTMLTextAreaElement)) { return; }
     ev.preventDefault();
   };
 
@@ -66,7 +66,7 @@ export function QueryPickerPopover(props: PopoverProps) {
     if (!open()) { return; }
     queueMicrotask(() => {
       const target = panel?.querySelector<HTMLElement>("[data-picker-autofocus]:not([disabled])")
-        ?? panel?.querySelector<HTMLElement>("input:not([disabled]), select:not([disabled]), button:not([disabled]), summary, [tabindex='0']") ?? panel;
+        ?? panel?.querySelector<HTMLElement>("input:not([disabled]), textarea:not([disabled]), select:not([disabled]), button:not([disabled]), summary, [tabindex='0']") ?? panel;
       target?.focus();
     });
     const escape = (ev: KeyboardEvent) => {
@@ -114,7 +114,7 @@ export function QueryPickerPopover(props: PopoverProps) {
       }
     }
     if (ev.key != "Tab") { return; }
-    const elements = Array.from(panel.querySelectorAll<HTMLElement>("button:not([disabled]), input:not([disabled]), select:not([disabled]), summary, [tabindex='0']"))
+    const elements = Array.from(panel.querySelectorAll<HTMLElement>("button:not([disabled]), input:not([disabled]), textarea:not([disabled]), select:not([disabled]), summary, [tabindex='0']"))
       .filter(el => el.getClientRects().length > 0 && el.getAttribute("aria-disabled") != "true");
     if (elements.length == 0) { ev.preventDefault(); panel.focus(); return; }
     const first = elements[0];

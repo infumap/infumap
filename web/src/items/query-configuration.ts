@@ -89,6 +89,7 @@ export interface QueryProfileCollection {
      */
     pinnedProfileIds: Array<Uid>,
     modelFavorites: Array<QueryModelFavorite>,
+    privacyPreferences?: string,
   },
 }
 
@@ -102,6 +103,7 @@ export type QueryProfileOperation =
   | { operation: "delete", id: Uid }
   | { operation: "move", id: Uid, toIndex: number }
   | { operation: "setPinned", id: Uid, pinned: boolean }
+  | { operation: "setPrivacyPreferences", expected: string, text: string }
   | { operation: "setModelFavorite", backend: ChatBackendId, model: string | null, favorite: boolean };
 
 export interface QueryProfilesResponse {
@@ -125,6 +127,7 @@ export function cloneQueryProfileCollection(collection: QueryProfileCollection):
     profiles: collection.profiles.map(snapshotQueryProfile),
     preferences: {
       pinnedProfileIds: [...collection.preferences.pinnedProfileIds],
+      privacyPreferences: collection.preferences.privacyPreferences ?? "",
       modelFavorites: collection.preferences.modelFavorites.map(favorite => ({ ...favorite })),
     },
   };

@@ -21,6 +21,8 @@ use super::*;
 pub(super) struct ChatTools<'a> {
   pub db: &'a Arc<tokio::sync::Mutex<Db>>,
   pub session: &'a Session,
+  pub query_item_id: Option<&'a Uid>,
+  pub guarded: bool,
   pub config: &'a Config,
   pub resources: &'a ChatResources,
   pub progress: &'a ChatProgressReporter,
@@ -38,8 +40,9 @@ impl<'a> inference::ToolHost for ChatTools<'a> {
     if name == add::TOOL_NAME { add::download_requests(arguments) } else { None }
   }
 
-  async fn reviewing(&self) {
+  async fn reviewing(&self) -> InfuResult<inference::ReviewChoices> {
     self.progress.status("Reviewing external requests").await;
+    review_choices(self.db, &self.session.user_id, self.query_item_id, None).await
   }
 
   async fn authorize(
@@ -93,6 +96,11 @@ impl<'a> inference::ToolHost for ChatTools<'a> {
       };
       let mut preview = preview.unwrap_or_else(|| serde_json::json!({}));
       preview["privacyReason"] = Value::String(reason.to_owned());
+      if self.guarded
+        && let Some(id) = self.query_item_id
+      {
+        preview["topicChatId"] = Value::String(id.clone());
+      }
       let decision = register_tool_approval(&progress.request_id, &tool_call.id, &session.user_id);
       progress
         .tool_approval_required(

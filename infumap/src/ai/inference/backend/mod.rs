@@ -417,7 +417,11 @@ model_name = "qwen"
     let mut profiles = QueryProfileCollection {
       revision: 1,
       profiles: vec![profile("q6", Some(selection("b", Some("q6")))), profile("q4", Some(selection("b", Some("q4"))))],
-      preferences: QueryProfilePreferences { pinned_profile_ids: vec![], model_favorites: vec![] },
+      preferences: QueryProfilePreferences {
+        pinned_profile_ids: vec![],
+        model_favorites: vec![],
+        privacy_preferences: String::new(),
+      },
     };
     let config = config(TWO_PROVIDERS);
     assert_eq!(

@@ -27,7 +27,7 @@ use super::*;
 use crate::ai::search_eligibility::is_in_trash;
 use crate::query_configuration::ScopeRef;
 use infusdk::item::PAGE_COLLECTION_FLAG;
-use infusdk::item::work::{WorkExecution, WorkScope};
+use infusdk::item::work::{WorkExecution, WorkScope, WorkTopics};
 
 /// The most items a chat can be limited to.
 pub(super) const MAX_SCOPE_ITEMS: usize = 32;
@@ -98,6 +98,7 @@ impl ResolvedScope {
     scope: Option<&Self>,
     granted: &HashSet<Uid>,
     privacy_mode: crate::query_configuration::PrivacyMode,
+    topics: Option<WorkTopics>,
   ) -> InfuResult<WorkExecution> {
     let excluded = scope.map(|s| s.exclude_roots.iter().cloned().collect()).unwrap_or_default();
     let scope = match scope.map(|s| &s.source) {
@@ -116,6 +117,7 @@ impl ResolvedScope {
       granted: granted.iter().cloned().collect(),
       excluded,
       privacy_mode,
+      topics,
     })
   }
 

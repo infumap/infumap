@@ -47,9 +47,17 @@ fn ambiguous_or_incomplete_reviews_never_authorize_a_subset() {
 }
 
 #[derive(Default)]
-struct Host;
+struct Host {
+  settings_unavailable: bool,
+}
 impl ToolHost for Host {
   type Approval = ();
+  async fn reviewing(&self) -> InfuResult<ReviewChoices> {
+    if self.settings_unavailable {
+      return Err("private error details".into());
+    }
+    Ok(ReviewChoices { privacy_preferences: "Ask about health".into(), authorized_topics: vec!["ASML".into()] })
+  }
   fn local_read_only(&self, name: &str) -> bool {
     name == "read"
   }
@@ -157,15 +165,13 @@ require_approval = true
   let mut tools = Tools {
     config: &cfg,
     targets: &targets,
-    host: Host,
+    host: Host::default(),
     privacy: Some(PrivacyMode::Guarded),
     mode: "chat",
     review_context: ReviewContext {
       user_instruction: "Research ASML".into(),
       has_attachments: true,
       has_prior_turns: true,
-      privacy_preferences: "Ask about health".into(),
-      authorized_topics: &["ASML"],
       ..Default::default()
     },
   };
@@ -227,7 +233,7 @@ async fn incomplete_batch_requires_manual_review_for_every_disclosure() {
   let mut tools = Tools {
     config: &config,
     targets: &HashMap::new(),
-    host: Host,
+    host: Host::default(),
     privacy: Some(PrivacyMode::Guarded),
     mode: "chat",
     review_context: ReviewContext::default(),
@@ -243,6 +249,12 @@ async fn incomplete_batch_requires_manual_review_for_every_disclosure() {
     assert!(reply.content.unwrap().contains("Manual approval: GPU tools could not complete a valid privacy review."));
   }
   log.lock().unwrap().clear();
+  // Never use the previous round's choices or send an unreviewed call on a read error.
+  tools.host.settings_unavailable = true;
+  let replies = tools.execute_round(&calls, 2, &counts, "r", "chat", &[]).await.unwrap();
+  for reply in replies {
+    assert_eq!(reply.content.unwrap(), "Manual approval: Could not load privacy settings.");
+  }
   tools.execute_round(&[call("three", "read", json!({}))], 2, &counts, "r", "chat", &[]).await.unwrap();
   for (mode, expected) in
     [(Some(PrivacyMode::Private), "Private mode blocks"), (Some(PrivacyMode::Unrestricted), "local"), (None, "local")]

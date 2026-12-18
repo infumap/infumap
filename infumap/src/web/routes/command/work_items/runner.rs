@@ -23,7 +23,9 @@ use std::sync::{Arc, Mutex, OnceLock};
 
 use config::Config;
 use infusdk::item::Item;
-use infusdk::item::work::{WorkAnswer, WorkAnswerType, WorkExecution, WorkModel, WorkRead, WorkRun, WorkStatus};
+use infusdk::item::work::{
+  WorkAnswer, WorkAnswerType, WorkExecution, WorkModel, WorkRead, WorkRun, WorkStatus, WorkTopics,
+};
 use infusdk::util::infu::InfuResult;
 use infusdk::util::time::unix_now_secs_i64;
 use infusdk::util::uid::Uid;
@@ -237,8 +239,10 @@ impl WorkRunner {
     scope: Option<&ResolvedScope>,
     granted: &HashSet<Uid>,
     privacy_mode: PrivacyMode,
+    topics: Option<WorkTopics>,
   ) -> Result<usize, String> {
-    let execution = ResolvedScope::work_execution(user_id, scope, granted, privacy_mode).map_err(|_| ACCESS_DENIED)?;
+    let execution =
+      ResolvedScope::work_execution(user_id, scope, granted, privacy_mode, topics).map_err(|_| ACCESS_DENIED)?;
     let mut db = self.db.lock().await;
     // The planner released the lock. Recheck the whole selection before changing the first
     // status, so a move in between cannot turn a refused batch into a partial run.
@@ -662,6 +666,7 @@ pub async fn delete_last_run_log(data_dir: &str, user_id: &Uid, item: &Item) {
 /// Rebuild the initiating turn's read and write checks against current ownership and placement.
 struct RunAccess {
   privacy: Option<PrivacyMode>,
+  topics: Option<WorkTopics>,
   owner_id: Uid,
   chat: Option<(ResolvedScope, HashSet<Uid>)>,
 }
@@ -674,17 +679,17 @@ impl RunAccess {
   }
 
   fn resolve(db: &Db, owner_id: &Uid, execution: &WorkExecution) -> Result<Self, String> {
-    let (chat, privacy) = match execution {
-      WorkExecution::Owner => (None, None),
-      WorkExecution::Chat { user_id, scope, granted, excluded, privacy_mode } => {
+    let (chat, privacy, topics) = match execution {
+      WorkExecution::Owner => (None, None, None),
+      WorkExecution::Chat { user_id, scope, granted, excluded, privacy_mode, topics } => {
         if user_id != owner_id {
           return Err(ACCESS_DENIED.to_owned());
         }
         let scope = ResolvedScope::for_work(db, user_id, scope, excluded).map_err(|_| ACCESS_DENIED)?;
-        (Some((scope, granted.iter().cloned().collect())), Some(*privacy_mode))
+        (Some((scope, granted.iter().cloned().collect())), Some(*privacy_mode), topics.clone())
       }
     };
-    Ok(Self { owner_id: owner_id.clone(), chat, privacy })
+    Ok(Self { owner_id: owner_id.clone(), chat, privacy, topics })
   }
 
   fn check_destination(&self, db: &Db, item: &Item) -> Result<(), String> {

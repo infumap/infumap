@@ -170,7 +170,8 @@ async fn work_queued_by_chat_keeps_its_privacy_mode() {
   let granted = HashSet::from([home]);
   f.runner.spawn_loop();
   for mode in [PrivacyMode::Private, PrivacyMode::Guarded, PrivacyMode::Unrestricted] {
-    let count = f.runner.enqueue_from_chat(std::slice::from_ref(&id), &f.user_id, None, &granted, mode).await.unwrap();
+    let count =
+      f.runner.enqueue_from_chat(std::slice::from_ref(&id), &f.user_id, None, &granted, mode, None).await.unwrap();
     assert_eq!(count, 1);
     f.settle().await;
     let run = f.work_run(&id).await;

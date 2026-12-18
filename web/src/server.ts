@@ -700,6 +700,7 @@ const COMMAND_COLLECTION_ADD = "collection-add";
 const COMMAND_COLLECTION_REMOVE = "collection-remove";
 const COMMAND_LIST_SKILLS = "list-skills";
 const COMMAND_DESCRIBE_SCOPE_ITEMS = "describe-scope-items";
+const COMMAND_CHAT_TOPICS = "chat-topics";
 const COMMAND_QUERY_PROFILES = "query-profiles";
 const COMMAND_LOAD_CHAT = "load-chat";
 const COMMAND_LOAD_CHAT_ATTACHMENT = "load-chat-attachment";
@@ -784,6 +785,9 @@ function getCommandDescription(command: string, payload: any): { description: st
     case COMMAND_PREPARE_CHAT_ITEM_ATTACHMENT:
       description = "Reading item for chat attachment";
       break;
+    case COMMAND_CHAT_TOPICS:
+      description = payload.operation == "list" ? "Loading topic permissions" : "Updating topic permissions";
+      break;
     case COMMAND_QUERY_PROFILES:
       description = payload.operation == "list" ? "Loading query profiles" : "Saving query profiles";
       break;
@@ -850,7 +854,7 @@ function commandKind(command: string, payload: any): NetworkRequestKind {
   // if one fails.
   if (command == COMMAND_COLLECTION_ADD || command == COMMAND_COLLECTION_REMOVE) { return "write"; }
   if (PDF_RECONSTRUCTION_WRITES.has(command)) { return "write"; }
-  if (command == COMMAND_QUERY_PROFILES && payload.operation != "list") { return "write"; }
+  if ((command == COMMAND_QUERY_PROFILES || command == COMMAND_CHAT_TOPICS) && payload.operation != "list") { return "write"; }
   return "read";
 }
 
@@ -1649,6 +1653,13 @@ export const server = {
     return constructCommandPromise(null, COMMAND_SEARCH, {
       pageId: pageIdMaybe, text, numResults: SEARCH_RESULTS_PER_PAGE, pageNum, scope,
     }, null).then((response: any) => normalizeSearchResponse(response));
+  },
+
+  chatTopics: async (
+    queryItemId: Uid,
+    action: { operation: "list" } | { operation: "grant", topic: string } | { operation: "revoke", id: Uid },
+  ): Promise<Array<{ id: Uid, topic: string }>> => {
+    return constructCommandPromise(null, COMMAND_CHAT_TOPICS, { queryItemId, ...action }, null);
   },
 
   queryProfiles: async (

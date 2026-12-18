@@ -27,10 +27,16 @@ pub(crate) struct ReviewContext<'a> {
   pub has_attachments: bool,
   pub has_workspace_access: bool,
   pub has_work_inputs: bool,
-  // Empty until the account and conversation controls provide explicit choices.
-  // Never infer standing permissions from model messages or tool output.
-  pub privacy_preferences: &'a str,
-  pub authorized_topics: &'a [&'a str],
+  #[serde(flatten)]
+  pub choices: ReviewChoices,
+}
+
+/// Reload before each batch so revocation and account edits apply during long runs.
+#[derive(Default, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct ReviewChoices {
+  pub privacy_preferences: String,
+  pub authorized_topics: Vec<String>,
 }
 
 #[derive(Serialize)]
@@ -152,10 +158,14 @@ pub(super) async fn review(
     Ok(Err(_)) => "GPU tools could not complete a valid privacy review.",
     Err(_) => "The GPU tools privacy review timed out.",
   };
+  require_approval(proposals.len(), failure)
+}
+
+pub(super) fn require_approval(count: usize, failure: &str) -> Vec<Verdict> {
   // The normal approval path requires a human in chat and refuses unattended calls.
   // Never put an upstream error body or private configuration in a prompt.
-  log::warn!("{failure} Requiring approval for {} external calls.", proposals.len());
-  (0..proposals.len()).map(|id| Verdict { id, decision: Action::Ask, reason: failure.to_owned() }).collect()
+  log::warn!("{failure} Requiring approval for {} external calls.", count);
+  (0..count).map(|id| Verdict { id, decision: Action::Ask, reason: failure.to_owned() }).collect()
 }
 
 #[cfg(test)]
