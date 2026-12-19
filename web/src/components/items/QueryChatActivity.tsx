@@ -16,12 +16,13 @@
   along with this program.  If not, see <https://www.gnu.org/licenses/>.
 */
 
-import { Component, Index, Show, createEffect, createSignal, createUniqueId, onCleanup } from "solid-js";
+import { Component, Index, Show, createSignal, createUniqueId, onCleanup } from "solid-js";
 import { requestArrange } from "../../layout/arrange";
 import { LIGHT_BORDER_COLOR } from "../../style";
 import { BoundingBox } from "../../util/geometry";
 import { Uid } from "../../util/uid";
 import { MOUSE_RIGHT } from "../../input/mouse_down";
+import { ResponseInfo } from "./ChatResponseInfo";
 import { PrivacyReviewLink, QueryPrivacyReview } from "./QueryPrivacyReview";
 import { submitQueryChatToolApproval } from "../../items/chat";
 import type { QueryChatActivityModelRound, QueryChatActivityToolCall, QueryChatCompletedActivity } from "../../store/StoreProvider_PerItem";
@@ -37,7 +38,7 @@ import {
 } from "../../items/query-chat-activity-ui";
 
 function queryChatRoundHasContent(round: QueryChatActivityModelRound): boolean {
-  return round.privacyReview != null || round.reasoning.trim() != "" || round.answer.trim() != "" || round.toolCalls.length > 0;
+  return round.info != null || round.privacyReview != null || round.reasoning.trim() != "" || round.answer.trim() != "" || round.toolCalls.length > 0;
 }
 
 function queryChatToolDisplayName(name: string): string {
@@ -404,6 +405,7 @@ const QueryChatToolApproval: Component<{
 
 export const QueryChatActivityRounds: Component<{
   rounds: () => Array<QueryChatActivityModelRound>,
+  hideFinalAnswer?: boolean,
   errorMessage?: () => string | null,
   running: () => boolean,
   requestId?: () => string | null,
@@ -413,7 +415,7 @@ export const QueryChatActivityRounds: Component<{
   const errorMessage = () => props.errorMessage?.() ?? null;
   return (
     <>
-      <Index each={props.rounds()}>{round => {
+      <Index each={props.rounds()}>{(round, index) => {
         const reviewId = "privacy-" + createUniqueId();
         return <Show when={queryChatRoundHasContent(round())}>
           <div class="mb-3 last:mb-0">
@@ -422,19 +424,19 @@ export const QueryChatActivityRounds: Component<{
                 Round {round().number}
               </div>
             </Show>
+            <Show when={round().info}>{info => <ResponseInfo info={info()} />}</Show>
             <Show when={round().reasoning.trim() != ""}>
-              <div class="mb-2">
-                <div class="mb-1 text-[10px] font-medium uppercase tracking-wide text-neutral-400">
-                  Thinking
-                </div>
-                <div
-                  class="select-text whitespace-pre-wrap text-[12px] leading-[18px] text-neutral-500"
-                  style="overflow-wrap: anywhere;">
+              <details class="mb-2" open={round().info == null || (props.running() && !round().complete)}>
+                <summary class="cursor-pointer select-none text-[12px] font-medium text-neutral-600">Thinking</summary>
+                <div class="mt-1 select-text whitespace-pre-wrap text-[12px] leading-[18px] text-neutral-600 [overflow-wrap:anywhere]">
                   {round().reasoning.trim()}
                 </div>
-              </div>
+              </details>
             </Show>
-            <Show when={round().answer.trim() != ""}>
+            <Show when={round().info != null && round().complete && round().reasoning.trim() == ""}>
+              <div class="mb-2 text-[11px] text-neutral-500">No separate reasoning text returned.</div>
+            </Show>
+            <Show when={round().answer.trim() != "" && !(props.hideFinalAnswer && index == props.rounds().length - 1)}>
               <div class="mb-2">
                 <div class="mb-1 text-[11px] font-medium uppercase tracking-wide text-neutral-400">
                   {round().toolCalls.length > 0 || round().complete ? "Answer" : "Answering"}
@@ -520,29 +522,23 @@ export const QueryChatCompletedActivityTrace: Component<{
   boundsPx: BoundingBox,
 }> = (props) => {
   const store = useStore();
-  let measureEl: HTMLDivElement | undefined;
 
   const expanded = () => isQueryChatCompletedActivityExpanded(props.queryId, props.activity.requestId);
   const reservePx = () => queryChatCompletedActivityReservePx(props.queryId, props.activity.requestId);
-  createEffect(() => {
-    if (!expanded()) {
-      return;
-    }
-    props.activity.rounds;
-    const raf = window.requestAnimationFrame(() => {
-      if (measureEl == null) {
-        return;
-      }
+  const observeBody = (body: HTMLDivElement) => {
+    // Expanding thinking or a tool result changes the required space after the turn has been laid out.
+    const observer = new ResizeObserver(() => {
       const nextBodyPx = Math.min(
         QUERY_CHAT_ACTIVITY_MAX_HEIGHT_PX - QUERY_CHAT_ACTIVITY_HEADER_HEIGHT_PX,
-        measureEl.offsetHeight,
+        body.offsetHeight,
       );
       if (setQueryChatCompletedActivityBodyHeightPx(props.queryId, props.activity.requestId, nextBodyPx)) {
         requestArrange(store, "query-chat-completed-activity-resize");
       }
     });
-    onCleanup(() => window.cancelAnimationFrame(raf));
-  });
+    observer.observe(body);
+    onCleanup(() => observer.disconnect());
+  };
 
   let markdownButton: HTMLDivElement | undefined;
   const isMarkdownButtonEvent = (ev: Event) =>
@@ -575,16 +571,25 @@ export const QueryChatCompletedActivityTrace: Component<{
         class="flex h-9 shrink-0 cursor-pointer select-none items-center gap-2 border-b px-3 text-neutral-700"
         contentEditable={false}
         style={`background-color: #fafafa; border-color: ${LIGHT_BORDER_COLOR};`}
+        role="button"
+        tabIndex={0}
+        title="Response information and activity"
         aria-expanded={expanded()}
+        onKeyDown={event => {
+          if (event.key == "Enter" || event.key == " ") {
+            event.preventDefault();
+            event.currentTarget.click();
+          }
+        }}
         onClick={(ev) => {
           if (isMarkdownButtonEvent(ev)) { return; }
           ev.stopPropagation();
           toggleQueryChatCompletedActivityExpanded(props.queryId, props.activity.requestId);
           requestArrange(store, "query-chat-completed-activity-toggle");
         }}>
-        <i class="bi-check-circle" />
+        <i class="bi-info-circle" aria-hidden="true" />
         <span class="min-w-0 grow truncate text-[13px] font-medium">
-          Turn {props.turnNumber}
+          Turn {props.turnNumber} · Response info
         </span>
         <span class="shrink-0 text-[11px] tabular-nums text-neutral-500">
           {formatChatActivityElapsed(props.activity.startedAt, props.activity.completedAt)}
@@ -607,9 +612,10 @@ export const QueryChatCompletedActivityTrace: Component<{
       </div>
       <Show when={expanded()}>
         <div class="min-h-0 grow overflow-y-auto">
-          <div ref={measureEl} class="px-3 py-2 text-[13px] text-neutral-700">
+          <div ref={observeBody} class="px-3 py-2 text-[13px] text-neutral-700">
             <QueryChatActivityRounds
               rounds={() => props.activity.rounds}
+              hideFinalAnswer
               running={() => false} />
           </div>
         </div>

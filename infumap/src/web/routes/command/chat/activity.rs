@@ -64,9 +64,11 @@ impl ChatActivity {
       ChatStreamEventKind::ContextTokens { tokens, exact } => {
         self.context_tokens = Some(ContextTokenCount { tokens: *tokens, exact: *exact });
       }
-      ChatStreamEventKind::ModelRoundStarted { round } => {
+      ChatStreamEventKind::ModelRoundStarted { round, info } => {
         self.complete_rounds();
-        self.round(*round).complete = false;
+        let current = self.round(*round);
+        current.complete = false;
+        current.info = Some(info.as_ref().clone());
       }
       ChatStreamEventKind::ReasoningDelta { round, text } => self.round(*round).reasoning.push_str(text),
       ChatStreamEventKind::AnswerDelta { round, text } => self.round(*round).answer.push_str(text),
@@ -138,7 +140,10 @@ impl ChatActivity {
       _ => {}
     }
     let status = match event {
-      ChatStreamEventKind::Status { text, privacy } => {
+      ChatStreamEventKind::Status { text, privacy, response } => {
+        if let Some(update) = response {
+          self.round(update.round).info = Some(update.info.clone());
+        }
         match privacy.as_deref() {
           Some(super::ReviewUpdate::Reviewed { review }) => {
             self.round(review.round).privacy_review = Some(review.clone());
@@ -170,6 +175,10 @@ impl ChatActivity {
       _ => return,
     };
     (self.phase, self.status_text) = status;
+  }
+
+  pub(super) fn response_info(&self, number: usize) -> Option<super::ResponseInfo> {
+    self.rounds.iter().find(|round| round.number == number)?.info.clone()
   }
 
   pub(super) fn snapshot(&self) -> ActivitySnapshot {
@@ -210,6 +219,7 @@ impl ChatActivity {
       None => {
         self.rounds.push(ActivityRound {
           number,
+          info: None,
           privacy_review: None,
           reasoning: String::new(),
           answer: String::new(),
@@ -253,6 +263,7 @@ mod tests {
       .unwrap();
       let event = ChatStreamEventKind::Status {
         text: "reviewed".into(),
+        response: None,
         privacy: Some(Box::new(ReviewUpdate::Reviewed { review })),
       };
       assert_eq!(serde_json::to_value(&event).unwrap()["privacy"]["review"]["round"], round);
@@ -260,6 +271,7 @@ mod tests {
       let outcome = if round == 1 { ReviewApproval::Approved } else { ReviewApproval::Declined };
       let decision = ChatStreamEventKind::Status {
         text: "decided".into(),
+        response: None,
         privacy: Some(Box::new(ReviewUpdate::Approval { round, call_id: "reused".into(), outcome })),
       };
       assert_eq!(serde_json::to_value(&decision).unwrap()["privacy"]["callId"], "reused");
@@ -278,7 +290,7 @@ mod tests {
   fn collects_rounds_text_and_tool_calls() {
     let activity = apply_all(vec![
       ChatStreamEventKind::status("Preparing request"),
-      ChatStreamEventKind::ModelRoundStarted { round: 1 },
+      ChatStreamEventKind::ModelRoundStarted { round: 1, info: Box::default() },
       ChatStreamEventKind::ReasoningDelta { round: 1, text: "think ".to_owned() },
       ChatStreamEventKind::ReasoningDelta { round: 1, text: "more".to_owned() },
       ChatStreamEventKind::tool_approval_required(
@@ -293,7 +305,7 @@ mod tests {
       ChatStreamEventKind::tool_call_started(1, "c1", "web_search", Value::Null),
       ChatStreamEventKind::tool_call_finished(1, "c1", "web_search", "3 results", 42, json!({ "n": 3 })),
       ChatStreamEventKind::tool_call_finished(1, "c2", "search", "nothing", 5, Value::Null),
-      ChatStreamEventKind::ModelRoundStarted { round: 2 },
+      ChatStreamEventKind::ModelRoundStarted { round: 2, info: Box::default() },
       ChatStreamEventKind::AnswerDelta { round: 2, text: "The ".to_owned() },
       ChatStreamEventKind::AnswerDelta { round: 2, text: "answer".to_owned() },
       ChatStreamEventKind::context_tokens(100, true),
@@ -324,7 +336,7 @@ mod tests {
   #[test]
   fn interrupted_tool_calls_keep_their_status() {
     let activity = apply_all(vec![
-      ChatStreamEventKind::ModelRoundStarted { round: 1 },
+      ChatStreamEventKind::ModelRoundStarted { round: 1, info: Box::default() },
       ChatStreamEventKind::tool_approval_required(
         1,
         "c1",
@@ -343,7 +355,7 @@ mod tests {
         json!({}),
         Some(json!({ "summary": "Trashed 1 item." })),
       ),
-      ChatStreamEventKind::ModelRoundStarted { round: 2 },
+      ChatStreamEventKind::ModelRoundStarted { round: 2, info: Box::default() },
       ChatStreamEventKind::tool_call_started(2, "c2", "search", json!({ "text": "q" })),
     ]);
     // A client that attaches while the call waits is shown the preview; the transcript never keeps it.

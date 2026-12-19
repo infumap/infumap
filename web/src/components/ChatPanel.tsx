@@ -44,7 +44,7 @@ import { IS_MAC } from "../util/platform";
 import { ChatPageAttachment } from "./items/ChatPageAttachment";
 import { ChatContextPicker } from "./items/ChatContextPicker";
 import { ChatPanelMarkdown } from "./items/ChatPanelMarkdown";
-import { QueryChatActivityRounds, queryChatActivityIsRunning } from "./items/QueryChatActivity";
+import { QueryChatActivityRounds, queryChatActivityIsRunning, formatChatActivityElapsed } from "./items/QueryChatActivity";
 import { createChatPanelGeometry } from "./chatPanelGeometry";
 import { QueryPickerPopover } from "./items/QueryPickerPopover";
 import { QueryModelPicker } from "./items/QueryModelPicker";
@@ -154,7 +154,7 @@ export const ChatPanel: Component = () => {
       roots.slice(promptIndex + 1).some(id => lastActivity.assistantRootIds.includes(id));
     return {
       prompt,
-      answer: answered && !running() ? lastActivity!.assistantText : null,
+      activity: answered && !running() ? lastActivity : null,
       outcome: outcome != null && isNote(outcome) ? asNoteItem(outcome).title : null,
     };
   };
@@ -162,7 +162,7 @@ export const ChatPanel: Component = () => {
   // Keep the newest text in view as it streams in, as the chat view does.
   createEffect(() => {
     streaming()?.answerPreview;
-    latest()?.answer;
+    latest()?.activity?.requestId;
     if (scrollBody != null) { scrollBody.scrollTop = scrollBody.scrollHeight; }
   });
 
@@ -354,8 +354,9 @@ export const ChatPanel: Component = () => {
                   <i class="bi-arrow-repeat animate-spin" aria-hidden="true" />
                   <span class="min-w-0 grow truncate">{state().statusText || "Responding…"}</span>
                   <button type="button" class="cursor-pointer text-[12px] text-blue-700 hover:underline"
+                    aria-expanded={activityOpen() || (state().pendingApprovals?.length ?? 0) > 0}
                     onClick={() => setActivityOpen(!activityOpen())}>
-                    {activityOpen() ? "Hide activity" : "Activity"}
+                    <i class="bi-info-circle mr-1" aria-hidden="true" />{activityOpen() ? "Hide activity" : "Activity"}
                   </button>
                 </div>
                 {/* Tool approvals are asked for in the activity, so it opens by itself when one is waiting. */}
@@ -374,7 +375,18 @@ export const ChatPanel: Component = () => {
             <Show when={!running() && chat()?.runningElsewhere}>
               <div class="text-[12px] text-neutral-500">A response is running in another window or tab.</div>
             </Show>
-            <Show when={latest()?.answer}>{answer => <ChatPanelMarkdown text={answer()} />}</Show>
+            <Show when={latest()?.activity} keyed>{activity => <>
+              <ChatPanelMarkdown text={activity.assistantText} />
+              <details class="mt-2 text-[12px] text-neutral-600">
+                <summary class="cursor-pointer select-none hover:text-neutral-900">
+                  <i class="bi-info-circle mx-1" aria-hidden="true" />
+                  Response info · {formatChatActivityElapsed(activity.startedAt, activity.completedAt)}
+                </summary>
+                <div class="mt-2">
+                  <QueryChatActivityRounds rounds={() => activity.rounds} running={() => false} hideFinalAnswer />
+                </div>
+              </details>
+            </>}</Show>
             <Show when={!running() && latest()?.outcome}>{outcome =>
               <div class="text-[12px] text-neutral-500">{outcome()}</div>
             }</Show>

@@ -29,8 +29,9 @@ use super::scope::{MAX_SCOPE_ITEMS, ResolvedScope, ScopeSource, resolve_item_sco
 use super::skills::{MAX_SKILLS_PER_MESSAGE, read_skills};
 use crate::ai::inference::{
   self, ModelProgress, OpenAiChatCompletionRequest, OpenAiChatMessage, OpenAiToolCall, OpenAiToolCallFunction,
-  OpenAiToolFunctionSpec, OpenAiToolSpec, Unobserved, backend, chat_completion_payload, default_tool_call_type, mcp,
-  new_chat_request_id, reset_llm_log, send_chat_completion, tool_call_arguments_value, without_thinking,
+  OpenAiToolFunctionSpec, OpenAiToolSpec, ResponseInfo, Unobserved, backend, chat_completion_payload,
+  default_tool_call_type, mcp, new_chat_request_id, reset_llm_log, send_chat_completion, tool_call_arguments_value,
+  without_thinking,
 };
 #[cfg(test)]
 use crate::ai::inference::{OpenAiStreamingCompletion, llm_request_log_value};
@@ -638,6 +639,12 @@ enum ReviewUpdate {
 }
 
 #[derive(Serialize)]
+struct ResponseUpdate {
+  round: usize,
+  info: ResponseInfo,
+}
+
+#[derive(Serialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 enum ChatStreamEventKind {
   Snapshot {
@@ -647,9 +654,12 @@ enum ChatStreamEventKind {
     text: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     privacy: Option<Box<ReviewUpdate>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    response: Option<Box<ResponseUpdate>>,
   },
   ModelRoundStarted {
     round: usize,
+    info: Box<ResponseInfo>,
   },
   ReasoningDelta {
     round: usize,
@@ -722,7 +732,7 @@ enum ChatStreamEventKind {
 
 impl ChatStreamEventKind {
   fn status(text: &str) -> Self {
-    Self::Status { text: text.to_owned(), privacy: None }
+    Self::Status { text: text.to_owned(), privacy: None, response: None }
   }
 
   fn tool_approval_required(
@@ -819,7 +829,9 @@ impl ChatProgressReporter {
   }
 
   async fn review_update(&self, text: &str, update: ReviewUpdate) {
-    self.send(ChatStreamEventKind::Status { text: text.to_owned(), privacy: Some(Box::new(update)) }).await;
+    self
+      .send(ChatStreamEventKind::Status { text: text.to_owned(), privacy: Some(Box::new(update)), response: None })
+      .await;
   }
 
   async fn tool_approval_required(
@@ -865,8 +877,25 @@ impl ModelProgress for ChatProgressReporter {
   fn conversation_id(&self) -> &str {
     self.chat_id.as_deref().unwrap_or(&self.request_id)
   }
-  async fn model_round_started(&self, round: usize) {
-    self.send(ChatStreamEventKind::ModelRoundStarted { round }).await;
+  async fn model_round_started(&self, round: usize, info: &ResponseInfo) {
+    self.send(ChatStreamEventKind::ModelRoundStarted { round, info: Box::new(info.clone()) }).await;
+  }
+
+  async fn response_info(&self, round: usize, info: &ResponseInfo) {
+    let text = if info.duration_ms.is_some() {
+      "Received response"
+    } else if info.first_answer_ms.is_some() {
+      "Answering"
+    } else {
+      "Processing response"
+    };
+    self
+      .send(ChatStreamEventKind::Status {
+        text: text.to_owned(),
+        privacy: None,
+        response: Some(Box::new(ResponseUpdate { round, info: info.clone() })),
+      })
+      .await;
   }
 
   async fn context_tokens(&self, tokens: i64, exact: bool) {
@@ -1383,7 +1412,9 @@ impl LiveChatTurn {
   }
 
   async fn record_response(&mut self, number: usize, result: &InfuResult<OpenAiChatMessage>) -> InfuResult<()> {
-    self.transcript.append_response(response_record(&self.request_id, number, result)).await?;
+    let mut response = response_record(&self.request_id, number, result);
+    response.info = self.activity.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).response_info(number);
+    self.transcript.append_response(response).await?;
     self.last_request = Some((number, true));
     Ok(())
   }
@@ -1470,6 +1501,7 @@ fn response_record(
     request_id: request_id.to_owned(),
     number,
     ended_at: unix_now_millis(),
+    info: None,
     message,
     partial: false,
     error,
@@ -1493,6 +1525,7 @@ fn partial_response(
     request_id: request_id.to_owned(),
     number,
     ended_at: unix_now_millis(),
+    info: round.info.clone(),
     message: Some(ChatHistoryMessage {
       role: "assistant".to_owned(),
       content: Some(round.answer.clone()).filter(|answer| !answer.is_empty()),
@@ -4781,7 +4814,7 @@ url = "http://127.0.0.1:9/mcp"
   fn length_stop_without_answer_reports_context_overflow() {
     let completion = OpenAiStreamingCompletion {
       reasoning_content: "Let me".to_owned(),
-      finish_reason: Some("length".to_owned()),
+      info: ResponseInfo { finish_reason: Some("length".to_owned()), ..Default::default() },
       saw_choice: true,
       ..Default::default()
     };
@@ -4790,7 +4823,7 @@ url = "http://127.0.0.1:9/mcp"
 
     let truncated_answer = OpenAiStreamingCompletion {
       content: "Partial answer".to_owned(),
-      finish_reason: Some("length".to_owned()),
+      info: ResponseInfo { finish_reason: Some("length".to_owned()), ..Default::default() },
       saw_choice: true,
       ..Default::default()
     };
@@ -4863,6 +4896,7 @@ mod live_chat_tests {
         model: "test".into(),
         url: "http://127.0.0.1:9/".parse().unwrap(),
         api_key: None,
+        context_length: None,
         reasoning: backend::ChatReasoning::ModelDefault,
         connect_timeout: Duration::ZERO,
         read_timeout: Duration::ZERO,
@@ -5347,6 +5381,67 @@ mod live_chat_tests {
   }
 
   #[tokio::test]
+  async fn omlx_response_info_survives_reload_without_entering_history() {
+    use test_model_server::{FakeReply, fake_model_server_with};
+    let f = fixture().await;
+    let (url, _) = fake_model_server_with(|body, _| {
+      assert_eq!(body["stream_options"]["include_usage"], true);
+      let mut reply = FakeReply::text("answer");
+      reply
+        .chunks
+        .insert(0, serde_json::json!({"model":"actual-model","choices":[{"delta":{"reasoning_content":"thinking"}}]}));
+      reply.chunks.push(serde_json::json!({"choices":[],"usage":{
+        "prompt_tokens":150,"completion_tokens":30,"prompt_tokens_details":{"cached_tokens":100},
+        "completion_tokens_details":{"reasoning_tokens":20},
+        "prompt_tokens_per_second":900.5,"generation_tokens_per_second":45.0,
+        "other":"unrelated metadata"
+      }}));
+      reply
+    })
+    .await;
+    let mut request = request(&f.query_item_id, 0, "question");
+    let mut turn = f.start(&mut request, "r1").await.ok().unwrap();
+    let progress = ChatProgressReporter::for_live_run("r1".into(), f.query_item_id.clone(), turn.activity.clone());
+    let endpoint = ChatEndpoint {
+      adapter: ChatAdapter::Openai,
+      label: "omlx".into(),
+      model: "default".into(),
+      url,
+      api_key: Some("private-key".into()),
+      context_length: Some(65536),
+      reasoning: backend::ChatReasoning::Effort("high"),
+      connect_timeout: Duration::from_secs(5),
+      read_timeout: Duration::from_secs(5),
+    };
+    let payload = chat_completion_payload(&endpoint, &[OpenAiChatMessage::text("user", "question".into())], &[], None);
+    let number = turn.record_request(&endpoint, &payload, 1).await.unwrap();
+    let result = send_chat_completion(&endpoint, &payload, number, &progress).await;
+    turn.record_response(number, &result).await.unwrap();
+    assert_eq!(result.unwrap().content.as_deref(), Some("answer"));
+    let live = serde_json::to_value(turn.activity.lock().unwrap().finished_rounds()).unwrap();
+    turn.end(TurnOutcome::Completed, None).await.unwrap();
+    drop(turn);
+    let loaded = f.load(&f.query_item_id).await.unwrap();
+    let round = &loaded["turns"][0]["rounds"][0];
+    assert_eq!(round, &live[0]);
+    assert_eq!(round["reasoning"], "thinking");
+    let info = &round["info"];
+    assert_eq!(info["model"], "actual-model");
+    assert_eq!(info["provider"], "omlx");
+    assert_eq!(info["effort"], "high");
+    assert_eq!(info["contextLength"], 65536);
+    assert_eq!(info["prefillTps"], 900.5);
+    assert_eq!(info["generationTps"], 45.0);
+    assert_eq!(info["cachedTokens"], 100);
+    assert_eq!(info["reasoningTokens"], 20);
+    assert_eq!(info["finishReason"], "stop");
+    assert!(info["durationMs"].is_number());
+    assert!(!loaded.to_string().contains("private-key"));
+    assert!(!loaded.to_string().contains("unrelated metadata"));
+    assert!(!serde_json::to_string(&f.transcript().await.history()).unwrap().contains("prefillTps"));
+  }
+
+  #[tokio::test]
   async fn turn_records_the_activity_sent_so_far() {
     let f = fixture().await;
     let mut request = request(&f.query_item_id, 0, "q1");
@@ -5366,7 +5461,7 @@ mod live_chat_tests {
     };
     turn.transcript.append_request(record).await.unwrap();
     turn.last_request = Some((1, false));
-    progress.model_round_started(1).await;
+    progress.model_round_started(1, &ResponseInfo::default()).await;
     progress.reasoning_delta(1, "thinking".to_owned()).await;
     progress.tool_call_started(1, "c1", "search", serde_json::json!({ "text": "x" })).await;
     turn.end(TurnOutcome::Cancelled, None).await.unwrap();

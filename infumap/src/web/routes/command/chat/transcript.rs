@@ -47,7 +47,7 @@ use tokio::sync::OwnedMutexGuard;
 pub(super) use super::super::model_activity::{ActivityRound, ActivityToolCall, ActivityToolCallStatus};
 use super::configuration::TurnSettings;
 use super::mcp::MappedMcpToolTarget;
-use super::{ChatHistoryMessage, OpenAiChatMessage, OpenAiToolSpec};
+use super::{ChatHistoryMessage, OpenAiChatMessage, OpenAiToolSpec, ResponseInfo};
 use crate::ai::artifact_io::atomic_write;
 use crate::ai::inference::{OpenAiChatCompletionRequest, backend::ChatAdapter, messages_for_adapter};
 use crate::query_configuration::ScopeRef;
@@ -418,6 +418,8 @@ pub(super) struct ResponseRecord {
   pub(super) ended_at: i64,
   #[serde(default, skip_serializing_if = "Option::is_none")]
   pub(super) message: Option<ChatHistoryMessage>,
+  #[serde(default, skip_serializing_if = "Option::is_none")]
+  pub(super) info: Option<ResponseInfo>,
   #[serde(default, skip_serializing_if = "std::ops::Not::not")]
   pub(super) partial: bool,
   #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -554,22 +556,43 @@ impl TranscriptTurn {
   pub(super) fn rounds(&self) -> Vec<ActivityRound> {
     let annotations = self.end.as_ref().map(|end| end.tool_calls.as_slice()).unwrap_or_default();
     let mut rounds: Vec<ActivityRound> = vec![];
+    let mut started_at = None;
     for entry in &self.entries {
       match entry {
-        TurnEntry::Request(request) => rounds.push(ActivityRound {
-          number: request.number,
-          privacy_review: self
-            .end
-            .as_ref()
-            .and_then(|end| end.privacy_reviews.iter().find(|r| r.round == request.number))
-            .cloned(),
-          reasoning: String::new(),
-          answer: String::new(),
-          tool_calls: vec![],
-          complete: false,
-        }),
+        TurnEntry::Request(request) => {
+          started_at = Some(request.started_at);
+          rounds.push(ActivityRound {
+            number: request.number,
+            info: request.params["model"].as_str().map(|model| ResponseInfo {
+              provider: request.provider.clone(),
+              model: model.to_owned(),
+              effort: request.params["reasoning_effort"]
+                .as_str()
+                .or_else(|| request.params["reasoning"]["effort"].as_str())
+                .or_else(|| (request.params["reasoning"]["enabled"] == false).then_some("none"))
+                .map(str::to_owned),
+              ..Default::default()
+            }),
+            privacy_review: self
+              .end
+              .as_ref()
+              .and_then(|end| end.privacy_reviews.iter().find(|r| r.round == request.number))
+              .cloned(),
+            reasoning: String::new(),
+            answer: String::new(),
+            tool_calls: vec![],
+            complete: false,
+          })
+        }
         TurnEntry::Response(response) => {
           let Some(round) = rounds.iter_mut().rev().find(|round| round.number == response.number) else { continue };
+          if let Some(info) = &response.info {
+            round.info = Some(info.clone());
+          } else if let Some(info) = &mut round.info
+            && let Some(start) = started_at
+          {
+            info.duration_ms = u64::try_from(response.ended_at.saturating_sub(start)).ok();
+          }
           let message = response.message.as_ref();
           round.reasoning = message.and_then(|message| message.reasoning_content.clone()).unwrap_or_default();
           round.answer = message.and_then(|message| message.content.clone()).unwrap_or_default();
@@ -1262,6 +1285,7 @@ mod tests {
       request_id: request_id.to_owned(),
       number,
       ended_at: 15,
+      info: None,
       message: Some(message),
       partial,
       error: None,
@@ -1497,6 +1521,10 @@ mod tests {
     assert_eq!(rounds[0].privacy_review.as_ref().unwrap().request.as_ref().unwrap()["model"], "private-reviewer");
     assert!(rounds[1].privacy_review.is_none());
     assert!(!serde_json::to_string(&turn.added_messages()).unwrap().contains("private-reviewer"));
+    let historical = rounds[0].info.as_ref().unwrap();
+    assert_eq!(historical.model, "m");
+    assert_eq!(historical.duration_ms, Some(5));
+    assert!(historical.prefill_tps.is_none());
     assert_eq!(rounds[0].reasoning, "thinking");
     assert!(rounds[0].complete);
     assert_eq!(rounds[0].tool_calls[0].duration_ms, Some(12));

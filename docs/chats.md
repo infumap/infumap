@@ -75,6 +75,28 @@ If you send a message in a chat that changed elsewhere since you last loaded it,
 chat is reloaded and your message is put back in the input for you to send again. Only one response runs in a chat
 at a time.
 
+### Response info
+
+Expand **Response info** above an answer in Queries or below the latest answer in the pinned
+chat. While the model is responding, use **Activity** in the pinned chat. Each round represents
+one model request. The turn time also includes time spent running tools and waiting for approvals.
+
+- **Thinking** shows reasoning text or a summary the provider returned separately. The requested
+  effort is the setting Infumap sent. A model can use a different effort or omit its reasoning.
+- **First token** measures the wait for the first output received by the Infumap server, including
+  reasoning or tool calls. **First answer** measures the wait for answer text within that round.
+- **Prefill** and **Generation** show tokens per second for processing input and producing output.
+  Infumap uses server timings when available. An **≈** marks an estimate from the stream.
+  Prefill estimates use uncached input tokens and the wait for first output. Queueing, model
+  loading and network buffering can affect estimates.
+- **Cached** shows how much input the server reused. **Processed** shows the remaining input.
+  **Context used** includes input and output, relative to the model's advertised context size.
+
+Infumap saves measurements with the chat. Older chats and providers that omit usage or timing
+data may show fewer fields.
+
+### Transcript and privacy reviews
+
 Select a chat and click **Open text file** in the toolbar to read it as indented JSON. This works for both
 live chats on the Queries page and saved `.chat` items. The chat's setup appears once at the top. Each entry
 in `turns` contains your message, its settings and the model rounds that followed. `user.content` appears
@@ -95,7 +117,7 @@ approval or refusal. The header reports elapsed time.
 
 Choose **Open raw JSON** inside the review to inspect the exact request and each decision.
 Both this view and **Open text file** show the original prompt and inference settings, including
-temperature and reasoning effort. They omit token usage. Failed reviews include the fallback
+temperature and reasoning effort. They omit the privacy reviewer’s token usage. Failed reviews include the fallback
 and the provider's response when available.
 The same controls appear in **Run activity** for reviewed background work.
 

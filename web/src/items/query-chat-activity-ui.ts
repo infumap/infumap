@@ -112,7 +112,7 @@ export function toggleQueryChatCompletedActivityExpanded(queryId: Uid, requestId
 }
 
 export function queryChatCompletedActivityReservePx(queryId: Uid, requestId: string): number {
-  const expanded = expandedCompletedActivityIdsByQueryId.get(queryId)?.has(requestId) ?? false;
+  const expanded = isQueryChatCompletedActivityExpanded(queryId, requestId);
   if (!expanded) {
     return QUERY_CHAT_ACTIVITY_HEADER_HEIGHT_PX;
   }

@@ -391,7 +391,10 @@ function reduceQueryChatStreamEvent(current: ChatStreamingState, event: ChatStre
     case "status": {
       const update = event.privacy;
       next = { ...current, statusText };
-      if (update?.type == "reviewed") {
+      const response = event.response;
+      if (response != null) {
+        next.rounds = updateStreamingModelRound(current.rounds, response.round, round => ({ ...round, info: response.info }));
+      } else if (update?.type == "reviewed") {
         next.rounds = updateStreamingModelRound(current.rounds, update.review.round, round => ({
           ...round, privacyReview: update.review,
         }));
@@ -413,7 +416,7 @@ function reduceQueryChatStreamEvent(current: ChatStreamingState, event: ChatStre
         rounds: updateStreamingModelRound(
           completeStreamingModelRounds(current.rounds),
           event.round,
-          round => ({ ...round, complete: false }),
+          round => ({ ...round, info: event.info, complete: false }),
         ),
         answerPreview: "",
       };

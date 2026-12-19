@@ -66,6 +66,7 @@ pub struct ChatEndpoint {
   pub url: reqwest::Url,
   pub api_key: Option<String>,
   pub model: String,
+  pub context_length: Option<i64>,
   pub reasoning: ChatReasoning,
   pub connect_timeout: Duration,
   pub read_timeout: Duration,
@@ -188,6 +189,7 @@ fn provider_endpoint(
     url: provider.api_url("chat/completions")?,
     api_key: provider.api_key.clone(),
     model: model.to_owned(),
+    context_length: None,
     reasoning: selection.requested_reasoning()?,
     connect_timeout: Duration::from_secs(30),
     // On the modest GPUs GPU tools targets, the first token of a long prompt can take minutes.
@@ -213,7 +215,7 @@ pub async fn resolve_validated_chat_endpoint(
   privacy: PrivacyMode,
 ) -> InfuResult<ChatEndpoint> {
   let provider = selected_provider(config, selection).await?;
-  let endpoint = provider_endpoint(&provider, selection, privacy)?;
+  let mut endpoint = provider_endpoint(&provider, selection, privacy)?;
   let Ok(catalog) = model_catalog(&provider, false).await else {
     return Ok(endpoint);
   };
@@ -231,6 +233,7 @@ pub async fn resolve_validated_chat_endpoint(
         .into(),
     );
   }
+  endpoint.context_length = model.context_length.filter(|n| (1..(1 << 53)).contains(n));
   Ok(endpoint)
 }
 

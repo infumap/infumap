@@ -10,6 +10,8 @@ use serde_json::Value;
 #[derive(Clone, Deserialize, Serialize)]
 pub(super) struct ActivityRound {
   pub(super) number: usize,
+  #[serde(default, skip_serializing_if = "Option::is_none")]
+  pub(super) info: Option<crate::ai::inference::ResponseInfo>,
   #[serde(rename = "privacyReview", default, skip_serializing_if = "Option::is_none")]
   pub(super) privacy_review: Option<crate::ai::inference::PrivacyReview>,
   #[serde(default)]

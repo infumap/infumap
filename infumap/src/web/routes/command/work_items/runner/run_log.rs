@@ -216,6 +216,7 @@ impl WorkLog {
       }
       rounds.push(ActivityRound {
         number: index + 1,
+        info: None,
         privacy_review: exchange.privacy_review.clone(),
         reasoning,
         answer: answer.to_owned(),

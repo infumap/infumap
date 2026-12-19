@@ -23,6 +23,8 @@ mod logging;
 pub(crate) mod mcp;
 mod privacy;
 pub(crate) use privacy::{PrivacyReview, ReviewApproval, ReviewContext};
+mod response_info;
+pub(crate) use response_info::ResponseInfo;
 mod tool_loop;
 mod tools;
 

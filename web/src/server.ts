@@ -24,7 +24,7 @@ import { clearLinkTargetTrash, observeTrashRevision, rememberLoadedTarget } from
 import {
   NetworkFailureReason, NetworkProblemReport, NetworkRequestInfo, NetworkRequestKind, SessionEnded, networkProblemKey,
 } from "./store/StoreProvider_General";
-import type { PrivacyReview, QueryChatActivityModelRound, ReviewApproval } from "./store/StoreProvider_PerItem";
+import type { ChatResponseInfo, PrivacyReview, QueryChatActivityModelRound, ReviewApproval } from "./store/StoreProvider_PerItem";
 import { answerHolderMaybe, type WorkAnswer, type WorkModel } from "./items/work-item";
 import { EMPTY_UID, SOLO_ITEM_HOLDER_PAGE_UID, UMBRELLA_PAGE_UID, Uid } from "./util/uid";
 import { StoreContextModel } from "./store/StoreProvider";
@@ -472,11 +472,11 @@ interface ChatStreamEventBase {
 
 export type ChatStreamEvent = ChatStreamEventBase & (
   { type: "snapshot", snapshot: ChatRunSnapshot } |
-  { type: "status", text: string, privacy?:
+  { type: "status", text: string, response?: { round: number, info: ChatResponseInfo }, privacy?:
     | { type: "reviewed", review: PrivacyReview }
     | { type: "approval", round: number, callId: string, outcome: ReviewApproval }
   } |
-  { type: "model_round_started", round: number } |
+  { type: "model_round_started", round: number, info?: ChatResponseInfo } |
   { type: "reasoning_delta", round: number, text: string } |
   { type: "answer_delta", round: number, text: string } |
   { type: "tool_approval_required", round: number, callId: string, name: string, source?: string, query?: string, url?: string, arguments?: unknown, preview?: unknown } |
@@ -2726,8 +2726,17 @@ function validPrivacyReview(value: unknown): value is PrivacyReview {
       typeof call.decision == "string" && ["allow", "ask", "deny"].includes(call.decision) && chatNullableString(call.approval));
 }
 
+function validResponseInfo(value: unknown): value is ChatResponseInfo {
+  return isChatRecord(value) && typeof value.provider == "string" && typeof value.model == "string" &&
+    chatNullableString(value.effort) && chatNullableString(value.finishReason) &&
+    [value.contextLength, value.promptTokens, value.cachedTokens, value.completionTokens, value.reasoningTokens,
+      value.firstTokenMs, value.firstAnswerMs, value.lastTokenMs, value.durationMs].every(n => n == null || chatNumber(n)) &&
+    [value.prefillTps, value.generationTps].every(n => n == null || (typeof n == "number" && Number.isFinite(n) && n > 0));
+}
+
 function validChatRounds(value: unknown): value is Array<QueryChatActivityModelRound> {
   return Array.isArray(value) && value.every(round => isChatRecord(round) && chatNumber(round.number) &&
+    (round.info == null || validResponseInfo(round.info)) &&
     (round.privacyReview == null || validPrivacyReview(round.privacyReview)) &&
     typeof round.reasoning == "string" && typeof round.answer == "string" && typeof round.complete == "boolean" &&
     Array.isArray(round.toolCalls) && round.toolCalls.every(call => isChatRecord(call) &&
@@ -2759,14 +2768,16 @@ function parseChatStreamEvent(value: unknown): ChatStreamEvent {
     case "snapshot": valid = validChatSnapshot(value.snapshot); break;
     case "status": {
       const update = value.privacy;
-      valid = typeof value.text == "string" && (update == null || (isChatRecord(update) && (
+      const response = value.response;
+      valid = (response == null || (isChatRecord(response) && chatNumber(response.round) && validResponseInfo(response.info))) &&
+        typeof value.text == "string" && (update == null || (isChatRecord(update) && (
         (update.type == "reviewed" && validPrivacyReview(update.review)) ||
         (update.type == "approval" && chatNumber(update.round) && typeof update.callId == "string" &&
           typeof update.outcome == "string" && ["approved", "declined", "timed_out"].includes(update.outcome))
       )));
       break;
     }
-    case "model_round_started": valid = chatNumber(value.round); break;
+    case "model_round_started": valid = chatNumber(value.round) && (value.info == null || validResponseInfo(value.info)); break;
     case "reasoning_delta":
     case "answer_delta": valid = chatNumber(value.round) && typeof value.text == "string"; break;
     case "tool_approval_required":

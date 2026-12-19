@@ -19,8 +19,10 @@
 use infusdk::util::infu::InfuResult;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+use std::time::Instant;
 use uuid::Uuid;
 
+use super::ResponseInfo;
 use super::backend::{ChatAdapter, ChatEndpoint, ChatReasoning, OPENROUTER_APP_TITLE};
 use super::logging::*;
 
@@ -33,7 +35,8 @@ pub(crate) trait ModelProgress {
   fn conversation_id(&self) -> &str {
     self.request_id()
   }
-  async fn model_round_started(&self, _round: usize) {}
+  async fn model_round_started(&self, _round: usize, _info: &ResponseInfo) {}
+  async fn response_info(&self, _round: usize, _info: &ResponseInfo) {}
   async fn context_tokens(&self, _tokens: i64, _exact: bool) {}
   async fn reasoning_delta(&self, _round: usize, _text: String) {}
   async fn answer_delta(&self, _round: usize, _text: String) {}
@@ -192,7 +195,11 @@ struct OpenAiChatCompletionChunk {
   #[serde(default)]
   choices: Vec<OpenAiChatCompletionChoice>,
   #[serde(default)]
-  usage: Option<OpenAiChatCompletionUsage>,
+  usage: Value,
+  #[serde(default)]
+  model: Value,
+  #[serde(default)]
+  timings: Value,
   #[serde(default)]
   error: Option<Value>,
 }
@@ -274,16 +281,6 @@ struct OpenAiToolCallFunctionDelta {
   arguments: Option<String>,
 }
 
-#[derive(Deserialize, Serialize)]
-pub(crate) struct OpenAiChatCompletionUsage {
-  #[serde(rename = "prompt_tokens")]
-  pub(crate) prompt_tokens: Option<i64>,
-  #[serde(rename = "completion_tokens")]
-  pub(crate) completion_tokens: Option<i64>,
-  #[serde(rename = "total_tokens")]
-  pub(crate) total_tokens: Option<i64>,
-}
-
 /// A reasoning model can put its thinking in its reply, in `<think>` tags, even when it has nothing to think: the
 /// answer is what follows the last closing tag. An opening tag that is never closed means it never got to an answer.
 pub(crate) fn without_thinking(response: &str) -> &str {
@@ -325,8 +322,8 @@ pub(crate) struct OpenAiStreamingCompletion {
   pub(crate) content: String,
   pub(crate) reasoning_content: String,
   pub(crate) tool_calls: Vec<Option<OpenAiStreamingToolCall>>,
-  pub(crate) finish_reason: Option<String>,
-  pub(crate) usage: Option<OpenAiChatCompletionUsage>,
+  pub(crate) info: ResponseInfo,
+  pub(crate) total_tokens: Option<i64>,
   pub(crate) saw_choice: bool,
 }
 
@@ -336,16 +333,15 @@ enum VisibleDelta {
 }
 
 impl OpenAiStreamingCompletion {
-  fn apply_chunk(&mut self, chunk: OpenAiChatCompletionChunk) -> InfuResult<Vec<VisibleDelta>> {
+  fn apply_chunk(&mut self, chunk: OpenAiChatCompletionChunk, elapsed_ms: u64) -> InfuResult<Vec<VisibleDelta>> {
     if let Some(error) = chunk.error {
       return Err(format!("The model server returned a streaming error: {}", error).into());
     }
     if let Some(completion_id) = chunk.id {
       self.completion_id = Some(completion_id);
     }
-    if let Some(usage) = chunk.usage {
-      self.usage = Some(usage);
-    }
+    self.info.observe(&chunk.model, &chunk.usage, &chunk.timings);
+    self.total_tokens = chunk.usage["total_tokens"].as_i64().or(self.total_tokens);
 
     let mut visible_deltas = Vec::new();
     for choice in chunk.choices {
@@ -355,22 +351,25 @@ impl OpenAiStreamingCompletion {
       let mut delta = choice.delta;
       self.saw_choice = true;
       if let Some(finish_reason) = choice.finish_reason.or(delta.finish_reason.clone()) {
-        self.finish_reason = Some(finish_reason);
+        self.info.finish_reason = Some(finish_reason);
       }
       if let Some(role) = delta.role.take() {
         self.role = role;
       }
       if let Some(reasoning_content) = delta.reasoning_text() {
+        self.info.output(elapsed_ms, false);
         self.reasoning_content.push_str(&reasoning_content);
         visible_deltas.push(VisibleDelta::Reasoning(reasoning_content));
       }
       if let Some(content) = delta.content {
         self.content.push_str(&content);
         if !content.is_empty() {
+          self.info.output(elapsed_ms, !content.trim().is_empty());
           visible_deltas.push(VisibleDelta::Answer(content));
         }
       }
       for tool_call_delta in delta.tool_calls {
+        self.info.output(elapsed_ms, false);
         if self.tool_calls.len() <= tool_call_delta.index {
           self.tool_calls.resize_with(tool_call_delta.index + 1, || None);
         }
@@ -411,7 +410,7 @@ impl OpenAiStreamingCompletion {
           }
         })
       }).collect::<Vec<_>>(),
-      "finish_reason": self.finish_reason,
+      "finish_reason": self.info.finish_reason,
       "stream_done": true,
     })
   }
@@ -421,7 +420,7 @@ impl OpenAiStreamingCompletion {
       return Err("The model server returned no chat response choices.".into());
     }
     // A length stop before any answer text means the context window filled up (no max_tokens is sent).
-    if self.finish_reason.as_deref() == Some("length") && self.content.trim().is_empty() {
+    if self.info.finish_reason.as_deref() == Some("length") && self.content.trim().is_empty() {
       return Err("The model stopped at its context length before producing a response.".into());
     }
 
@@ -516,7 +515,11 @@ struct AppliedSseData {
   visible_deltas: Vec<VisibleDelta>,
 }
 
-fn apply_sse_data(data: &str, completion: &mut OpenAiStreamingCompletion) -> InfuResult<AppliedSseData> {
+fn apply_sse_data(
+  data: &str,
+  completion: &mut OpenAiStreamingCompletion,
+  elapsed_ms: u64,
+) -> InfuResult<AppliedSseData> {
   let trimmed = data.trim();
   if trimmed.is_empty() {
     return Ok(AppliedSseData { done: false, visible_deltas: Vec::new() });
@@ -532,18 +535,23 @@ fn apply_sse_data(data: &str, completion: &mut OpenAiStreamingCompletion) -> Inf
       truncate_for_error(trimmed, 1000),
     )
   })?;
-  let visible_deltas = completion.apply_chunk(chunk)?;
+  let visible_deltas = completion.apply_chunk(chunk, elapsed_ms)?;
   Ok(AppliedSseData { done: false, visible_deltas })
 }
 
 async fn apply_sse_events(
   events: Vec<String>,
+  elapsed_ms: u64,
   completion: &mut OpenAiStreamingCompletion,
   round: usize,
   progress: &impl ModelProgress,
 ) -> InfuResult<bool> {
   for data in events {
-    let applied = apply_sse_data(&data, completion)?;
+    let before = (completion.info.first_token_ms, completion.info.first_answer_ms);
+    let applied = apply_sse_data(&data, completion, elapsed_ms)?;
+    if before != (completion.info.first_token_ms, completion.info.first_answer_ms) {
+      progress.response_info(round, &completion.info).await;
+    }
     for delta in applied.visible_deltas {
       match delta {
         VisibleDelta::Reasoning(text) => progress.reasoning_delta(round, text).await,
@@ -619,6 +627,8 @@ pub(crate) async fn send_chat_completion(
     let logged_request = llm_request_log_value(payload, chat_id, progress.request_id(), llm_turn);
     append_llm_json_log_section(&format!("LLM REQUEST {}", llm_turn), &logged_request);
   }
+  let mut completion = OpenAiStreamingCompletion { info: ResponseInfo::new(endpoint), ..Default::default() };
+  progress.model_round_started(llm_turn, &completion.info).await;
   progress.context_tokens(approx_request_tokens(messages, tools), false).await;
   let mut request = client.post(url.clone()).header(reqwest::header::ACCEPT, "text/event-stream").json(payload);
   if let Some(api_key) = endpoint.api_key.as_deref() {
@@ -627,6 +637,8 @@ pub(crate) async fn send_chat_completion(
   if endpoint.adapter == ChatAdapter::Openrouter {
     request = request.header("X-Title", OPENROUTER_APP_TITLE);
   }
+  let started = Instant::now();
+  let elapsed_ms = || started.elapsed().as_millis() as u64;
   let response = request.send().await.map_err(|e| {
     format!("Could not send chat request to {} '{}': {}", backend_label, url, reqwest_error_for_log(&e))
   })?;
@@ -648,33 +660,41 @@ pub(crate) async fn send_chat_completion(
 
   let mut response_stream = response.bytes_stream();
   let mut decoder = OpenAiSseDecoder::default();
-  let mut completion = OpenAiStreamingCompletion::default();
   let mut saw_done = false;
   while let Some(chunk) = futures_util::StreamExt::next(&mut response_stream).await {
     let chunk = chunk
       .map_err(|e| format!("Could not read {} SSE response body: {}", backend_label, reqwest_error_for_log(&e)))?;
-    saw_done = apply_sse_events(decoder.push(&chunk)?, &mut completion, llm_turn, progress).await?;
+    let received = elapsed_ms();
+    saw_done = apply_sse_events(decoder.push(&chunk)?, received, &mut completion, llm_turn, progress).await?;
     if saw_done {
       break;
     }
   }
   if !saw_done {
-    saw_done = apply_sse_events(decoder.finish()?, &mut completion, llm_turn, progress).await?;
+    saw_done = apply_sse_events(decoder.finish()?, elapsed_ms(), &mut completion, llm_turn, progress).await?;
   }
   if !saw_done {
     return Err(format!("{} SSE response ended before the [DONE] event.", backend_label).into());
   }
 
+  completion.info.duration_ms = Some(elapsed_ms());
+  progress.response_info(llm_turn, &completion.info).await;
   if *LLM_LOG_ENABLED {
     append_llm_json_log_section(&format!("LLM RESPONSE {}", llm_turn), &completion.response_log_value());
+    if completion.info.prompt_tokens.is_some()
+      || completion.info.completion_tokens.is_some()
+      || completion.total_tokens.is_some()
+    {
+      let usage = serde_json::json!({
+        "prompt_tokens": completion.info.prompt_tokens,
+        "completion_tokens": completion.info.completion_tokens,
+        "total_tokens": completion.total_tokens,
+      });
+      append_llm_json_log_section(&format!("LLM RESPONSE USAGE {}", llm_turn), &usage);
+    }
   }
-  if let Some(usage) = completion.usage.as_ref() {
-    if *LLM_LOG_ENABLED {
-      append_llm_json_log_section(&format!("LLM RESPONSE USAGE {}", llm_turn), usage);
-    }
-    if let Some(prompt_tokens) = usage.prompt_tokens {
-      progress.context_tokens(prompt_tokens, true).await;
-    }
+  if let Some(prompt_tokens) = completion.info.prompt_tokens {
+    progress.context_tokens(prompt_tokens, true).await;
   }
   let mut message = completion.into_message()?;
   if !message.role.trim().is_empty() && !message.role.trim().eq_ignore_ascii_case("assistant") {
@@ -692,4 +712,61 @@ pub(crate) async fn send_chat_completion(
     }
   }
   Ok(message)
+}
+
+#[cfg(test)]
+mod tests {
+  use super::*;
+  use serde_json::json;
+
+  #[test]
+  fn llama_timings_can_precede_usage_and_output_excludes_role_and_finish() {
+    let mut stream = OpenAiStreamingCompletion::default();
+    let mut event = |ms, chunk: Value| {
+      apply_sse_data(&chunk.to_string(), &mut stream, ms).unwrap();
+    };
+    event(8, json!({"choices":[{"delta":{"role":"assistant","content":""}}]}));
+    event(70, json!({"model":"qwen", "choices":[{"delta":{"reasoning_content":"thinking"}}]}));
+    event(240, json!({"choices":[{"delta":{"content":"answer"}}]}));
+    event(312, json!({"choices":[{"delta":{"content":"!"}}]}));
+    event(
+      320,
+      json!({"choices":[{"delta":{},"finish_reason":"stop"}],
+      "timings":{"prompt_per_second":2010.25,"predicted_per_second":68.0,"cache_n":100}}),
+    );
+    event(350, json!({"choices":[],"usage":{"prompt_tokens":110,"completion_tokens":15}}));
+    assert_eq!(stream.info.first_token_ms, Some(70));
+    assert_eq!(stream.info.first_answer_ms, Some(240));
+    assert_eq!(stream.info.last_token_ms, Some(312));
+    assert_eq!(stream.info.prefill_tps, Some(2010.25));
+    assert_eq!(stream.info.generation_tps, Some(68.0));
+    assert_eq!(stream.info.cached_tokens, Some(100));
+    assert_eq!(stream.info.prompt_tokens, Some(110));
+    assert_eq!(stream.info.model, "qwen");
+    assert_eq!(stream.into_message().unwrap().content.as_deref(), Some("answer!"));
+  }
+
+  #[test]
+  fn dwarfstar_usage_and_tool_output_do_not_imply_an_answer_or_native_rates() {
+    let mut stream = OpenAiStreamingCompletion::default();
+    apply_sse_data(
+      r#"{"choices":[{"delta":{"tool_calls":[{"index":0,"function":{"name":"search"}}]}}]}"#,
+      &mut stream,
+      20,
+    )
+    .unwrap();
+    apply_sse_data(
+      r#"{"choices":[],"usage":{"prompt_tokens":103,"completion_tokens":10,
+      "prompt_tokens_details":{"cached_tokens":78,"cache_write_tokens":25}}}"#,
+      &mut stream,
+      200,
+    )
+    .unwrap();
+    assert_eq!(stream.info.first_token_ms, Some(20));
+    assert_eq!(stream.info.first_answer_ms, None);
+    assert_eq!(stream.info.last_token_ms, Some(20));
+    assert_eq!(stream.info.cached_tokens, Some(78));
+    assert_eq!(stream.info.completion_tokens, Some(10));
+    assert!(stream.info.generation_tps.is_none() && stream.info.prefill_tps.is_none());
+  }
 }

@@ -192,6 +192,10 @@ impl RunState {
     self.activity.apply(event);
   }
 
+  pub(super) fn response_info(&self, number: usize) -> Option<super::ResponseInfo> {
+    self.activity.response_info(number)
+  }
+
   pub(super) fn finished_rounds(&self) -> Vec<ActivityRound> {
     self.activity.finished_rounds()
   }

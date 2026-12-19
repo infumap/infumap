@@ -76,7 +76,6 @@ pub(crate) async fn run_with_tools(
       }
       None => None,
     };
-    progress.model_round_started(round).await;
     let reply = send_chat_completion(endpoint, &payload, round, progress).await;
     if let Some((log, number)) = recording {
       log.response(number, &reply).await?;

@@ -58,7 +58,26 @@ export interface PrivacyReview {
   }>,
 }
 
+export interface ChatResponseInfo {
+  provider: string,
+  model: string,
+  effort: string | null,
+  contextLength: number | null,
+  finishReason: string | null,
+  promptTokens: number | null,
+  cachedTokens: number | null,
+  completionTokens: number | null,
+  reasoningTokens: number | null,
+  prefillTps: number | null,
+  generationTps: number | null,
+  firstTokenMs: number | null,
+  firstAnswerMs: number | null,
+  lastTokenMs: number | null,
+  durationMs: number | null,
+}
+
 export interface QueryChatActivityModelRound {
+  info?: ChatResponseInfo,
   privacyReview?: PrivacyReview,
   number: number,
   reasoning: string,
