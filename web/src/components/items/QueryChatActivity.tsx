@@ -25,7 +25,7 @@ import { MOUSE_RIGHT } from "../../input/mouse_down";
 import { PrivacyReviewLink, QueryPrivacyReview } from "./QueryPrivacyReview";
 import { ChatTopicPermissions } from "./QueryPrivacy";
 import { submitQueryChatToolApproval } from "../../items/chat";
-import type { QueryChatActivityModelRound, QueryChatActivityToolCall, QueryChatCompletedActivity } from "../../store/StoreProvider_PerItem";
+import type { PrivacyReview, QueryChatActivityModelRound, QueryChatActivityToolCall, QueryChatCompletedActivity } from "../../store/StoreProvider_PerItem";
 import { useStore } from "../../store/StoreProvider";
 import {
   QUERY_CHAT_ACTIVITY_HEADER_HEIGHT_PX,
@@ -322,6 +322,7 @@ function stopQueryChatActivityEvent(ev: Event): void {
 const QueryChatToolApproval: Component<{
   requestId: string | null,
   toolCall: QueryChatActivityToolCall,
+  review?: PrivacyReview,
 }> = (props) => {
   const [submittingApproval, setSubmittingApproval] = createSignal<{ requestId: string, callId: string } | null>(null);
   const submitting = () => {
@@ -331,7 +332,14 @@ const QueryChatToolApproval: Component<{
   const prompt = () => queryChatToolApprovalPrompt(props.toolCall);
   const writePreview = () => queryChatWritePreview(props.toolCall.preview);
   const [manageTopics, setManageTopics] = createSignal(false);
-  const topicChatId = () => queryChatJsonString(queryChatJsonRecord(props.toolCall.preview)?.topicChatId);
+  const topicChatId = () => {
+    const review = props.review;
+    // Failed reviews also record "ask", but topic permissions can't resolve those prompts.
+    if (!review || review.error || !review.calls.some(call => call.callId == props.toolCall.callId && call.decision == "ask")) {
+      return null;
+    }
+    return queryChatJsonString(queryChatJsonRecord(props.toolCall.preview)?.topicChatId);
+  };
   const approvalReason = () => queryChatJsonString(queryChatJsonRecord(props.toolCall.preview)?.privacyReason);
   const decide = async (approved: boolean) => {
     const requestId = props.requestId;
@@ -484,7 +492,7 @@ export const QueryChatActivityRounds: Component<{
                     <QueryChatToolApproval
                       requestId={props.running() && (props.pendingApprovals?.()?.includes(toolCall().callId) ?? true)
                         ? (props.requestId?.() ?? null) : null}
-                      toolCall={toolCall()} />
+                      toolCall={toolCall()} review={round().privacyReview} />
                   </Show>
                   <Show when={toolCall().status != "awaiting_approval" && queryChatToolCallHeadline(toolCall()) != null}>
                     <div
