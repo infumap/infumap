@@ -138,7 +138,7 @@ impl RunSnapshot {
       .map(|result| result.text.clone())
       .unwrap_or_else(|| rounds.last().map(|round| round.answer.clone()).unwrap_or_default());
     Ok(Self {
-      revision: index + 1,
+      revision: transcript.header.revision_base.unwrap_or(0) + index + 1,
       resolved_attachments: LoadChatAttachment::resolved(&turn.user.attachments),
       started_at: turn.user.started_at,
       ended_at: end.map(|end| end.ended_at),

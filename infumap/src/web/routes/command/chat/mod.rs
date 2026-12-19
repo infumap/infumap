@@ -973,7 +973,7 @@ pub async fn serve_chat_stream_route(
         );
       }
     }
-    // Read without the chat lock: the header never changes once written, and a chat started meanwhile in another
+    // Read without the chat lock: the fixed setup never changes once written, and a chat started meanwhile in another
     // tab is caught by the revision check when the turn starts.
     fixed_setup = match transcript::read_transcript(&data_dir, &session.user_id, query_item_id).await {
       Ok(transcript) => transcript.and_then(|transcript| transcript.header.setup),
@@ -1957,6 +1957,7 @@ async fn continue_persisted_chat(
   // The continued chat is the same conversation, so its system prompt keeps the date it started.
   let header = TranscriptHeader {
     version: TRANSCRIPT_FORMAT_VERSION,
+    revision_base: None,
     query_item_id: query_item_id.clone(),
     created_at: source.header.created_at,
     server_version: env!("CARGO_PKG_VERSION").to_owned(),
@@ -2356,6 +2357,37 @@ fn load_chat_response(owner_id: &Uid, transcript: Option<&Transcript>, running: 
   }
 }
 
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct DeleteChatTurnsRequest {
+  query_item_id: Uid,
+  request_id: String,
+  expected_revision: usize,
+}
+
+/// Return the shortened chat, or null if the caller must reload before choosing what to delete.
+pub(super) async fn handle_delete_chat_turns(
+  db: &Arc<tokio::sync::Mutex<Db>>,
+  json_data: &str,
+  session_maybe: &Option<Session>,
+) -> InfuResult<Option<String>> {
+  let session = session_maybe.as_ref().ok_or("Session is required to delete chat turns.")?;
+  let request: DeleteChatTurnsRequest = serde_json::from_str(json_data)?;
+  let id = &request.query_item_id;
+  let data_dir = live_chat_data_dir(db, session, id).await?;
+  let chat = if let Some(mut locked) = try_lock_transcript(&data_dir, &session.user_id, id).await?
+    && locked.delete_from(&request.request_id, request.expected_revision).await?
+  {
+    if let Ok(item) = db.lock().await.item.get(id) {
+      crate::ai::document_pipeline::enqueue_document_fragment_item_if_active(item);
+    }
+    Some(load_chat_response(&session.user_id, locked.transcript(), false))
+  } else {
+    None
+  };
+  Ok(Some(serde_json::to_string(&chat)?))
+}
+
 /// Loads a chat for display: a live chat for the chat view, with its turns, revision and running state, or a persisted
 /// chat for its document page. A query item without a transcript loads as an empty chat at revision 0.
 pub(super) async fn handle_load_chat(
@@ -2708,6 +2740,7 @@ async fn start_live_chat_turn(
     };
     let header = TranscriptHeader {
       version: TRANSCRIPT_FORMAT_VERSION,
+      revision_base: None,
       query_item_id: query_item_id.clone(),
       created_at,
       server_version: env!("CARGO_PKG_VERSION").to_owned(),
@@ -5112,6 +5145,72 @@ mod live_chat_tests {
     let transcript = f.transcript().await;
     assert_eq!(transcript.turn_status(1, false), transcript::TurnStatus::Cancelled);
     assert_eq!(transcript.turn_status(2, false), transcript::TurnStatus::Interrupted);
+  }
+
+  impl Fixture {
+    async fn delete_from(&self, request_id: &str, expected_revision: usize) -> Value {
+      let json = serde_json::json!({
+        "queryItemId": self.query_item_id, "requestId": request_id, "expectedRevision": expected_revision,
+      });
+      let response = handle_delete_chat_turns(&self.db, &json.to_string(), &Some(self.session.clone())).await.unwrap();
+      serde_json::from_str(&response.unwrap()).unwrap()
+    }
+  }
+
+  #[tokio::test]
+  async fn delete_chat_turns_keeps_only_the_prefix_for_reload_and_continuation() {
+    let f = fixture().await;
+    f.complete_turn(0, "first", "one").await;
+    let mut turn = f.start(&mut request(&f.query_item_id, 1, "second"), "r2").await.ok().unwrap();
+    turn.end(TurnOutcome::Error, Some("failed".to_owned())).await.unwrap();
+    drop(turn);
+    f.complete_turn(2, "third", "three").await;
+
+    let chat = f.delete_from("r2", 3).await;
+    assert_eq!(chat["revision"], 4);
+    assert_eq!(chat["turns"].as_array().unwrap().len(), 1);
+    let loaded = f.load(&f.query_item_id).await.unwrap();
+    assert_eq!(loaded["turns"][0]["assistantText"], "one");
+    assert_eq!(loaded["turns"].as_array().unwrap().len(), 1);
+    assert_eq!(loaded["lastSettings"], chat["lastSettings"]);
+    assert_eq!(loaded["revision"], 4);
+
+    let mut next = request(&f.query_item_id, 4, "replacement");
+    let turn = f.start(&mut next, "r4").await.ok().unwrap();
+    assert_eq!(contents(&next.messages), pairs(&[("user", "first"), ("assistant", "one"), ("user", "replacement")]));
+    drop(turn);
+    let transcript = f.transcript().await;
+    let snapshot = runs::RunSnapshot::recorded(&f.session.user_id, &transcript, 1).unwrap();
+    assert_eq!(serde_json::to_value(snapshot).unwrap()["revision"], 5);
+    assert!(matches!(
+      f.start(&mut request(&f.query_item_id, 2, "stale"), "r2").await,
+      Err(ChatStreamEventKind::TranscriptConflict { revision: 5 })
+    ));
+    let empty = f.delete_from("r-first", 5).await;
+    assert_eq!(empty["turns"], serde_json::json!([]));
+    assert_eq!(empty["revision"], 6);
+    let mut restart = request(&f.query_item_id, 6, "restart");
+    let _turn = f.start(&mut restart, "r7").await.ok().unwrap();
+    assert_eq!(contents(&restart.messages), pairs(&[("user", "restart")]));
+  }
+
+  #[tokio::test]
+  async fn delete_chat_turns_requires_the_owner_current_revision_and_idle_chat() {
+    let f = fixture().await;
+    f.complete_turn(0, "first", "one").await;
+    let turn = f.start(&mut request(&f.query_item_id, 1, "second"), "r2").await.ok().unwrap();
+    assert!(f.delete_from("r-first", 2).await.is_null());
+    drop(turn);
+    assert!(f.delete_from("r-first", 1).await.is_null());
+    assert!(f.delete_from("unknown", 2).await.is_null());
+    let json = serde_json::json!({"queryItemId": f.query_item_id, "requestId":"r-first", "expectedRevision":2});
+    let mut other = f.session.clone();
+    other.user_id = new_uid();
+    assert!(handle_delete_chat_turns(&f.db, &json.to_string(), &Some(other)).await.is_err());
+    assert!(handle_delete_chat_turns(&f.db, &json.to_string(), &None).await.is_err());
+    assert_eq!(f.transcript().await.turns.len(), 2);
+    assert_eq!(f.delete_from("r2", 2).await["revision"], 3);
+    assert_eq!(f.transcript().await.turns.len(), 1);
   }
 
   #[tokio::test]

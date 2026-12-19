@@ -96,7 +96,7 @@ export function chatContextEntries(store: StoreContextModel, queryItem: QueryIte
     for (const rootId of activity.assistantRootIds) { callsByRoot.set(rootId, calls); }
   }
   const userRootIndexes = chat.rootItemIds
-    .map((rootId, index) => chat.userTurnAttachments[rootId] != null ? index : -1)
+    .map((rootId, index) => chat.userTurns[rootId] != null ? index : -1)
     .filter(index => index >= 0);
   const running = chat.requestId != null || chat.runningElsewhere;
 
@@ -110,7 +110,7 @@ export function chatContextEntries(store: StoreContextModel, queryItem: QueryIte
     const isLast = n == userRootIndexes.length - 1;
     if (answers.length == 0 && !(isLast && running)) { return; }
 
-    for (const attachment of chat.userTurnAttachments[chat.rootItemIds[rootIndex]]) {
+    for (const attachment of chat.userTurns[chat.rootItemIds[rootIndex]].attachments) {
       if (attachment.skill == true) { continue; }
       const key = attachment.itemId != null ? `item:${attachment.itemId}` : `attachment:${attachment.id}`;
       attached.delete(key);

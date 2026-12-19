@@ -707,6 +707,7 @@ const COMMAND_DESCRIBE_SCOPE_ITEMS = "describe-scope-items";
 const COMMAND_CHAT_TOPICS = "chat-topics";
 const COMMAND_QUERY_PROFILES = "query-profiles";
 const COMMAND_LOAD_CHAT = "load-chat";
+const COMMAND_DELETE_CHAT_TURNS = "delete-chat-turns";
 const COMMAND_LOAD_CHAT_ATTACHMENT = "load-chat-attachment";
 const COMMAND_PREPARE_CHAT_ITEM_ATTACHMENT = "prepare-chat-item-attachment";
 const COMMAND_ENSURE_QUERY_ENTRY = "ensure-query-entry";
@@ -812,6 +813,9 @@ function getCommandDescription(command: string, payload: any): { description: st
     case COMMAND_CHAT:
       description = "Generating query response";
       break;
+    case COMMAND_DELETE_CHAT_TURNS:
+      description = "Deleting chat turns";
+      break;
     case COMMAND_ENSURE_QUERY_ENTRY:
       description = "Preparing New Query";
       break;
@@ -859,7 +863,7 @@ const isParallelReadCommand = (command: string): boolean => PARALLEL_READ_COMMAN
 function commandKind(command: string, payload: any): NetworkRequestKind {
   if (command == COMMAND_SYNC_CONTAINERS) { return "sync"; }
   if (command == COMMAND_CHAT) { return "chat"; }
-  if (isMutationCommand(command)) { return "write"; }
+  if (isMutationCommand(command) || command == COMMAND_DELETE_CHAT_TURNS) { return "write"; }
   // Writes, but not item mutations: the server makes and deletes the links, and no local item state needs repairing
   // if one fails.
   if (command == COMMAND_COLLECTION_ADD || command == COMMAND_COLLECTION_REMOVE) { return "write"; }
@@ -1720,6 +1724,12 @@ export const server = {
   /** A live chat's transcript, for the chat view. A query item without one loads as an empty chat. */
   loadChat: async (queryItemId: Uid): Promise<LoadChatResponse> => {
     return constructCommandPromise(null, COMMAND_LOAD_CHAT, { queryItemId }, null);
+  },
+
+  deleteChatTurns: async (
+    queryItemId: Uid, requestId: string, expectedRevision: number,
+  ): Promise<LoadChatResponse | null> => {
+    return constructCommandPromise(null, COMMAND_DELETE_CHAT_TURNS, { queryItemId, requestId, expectedRevision }, null);
   },
 
   /** A persisted chat's transcript, the content of a `.chat` text item, for its document page. */
@@ -2815,16 +2825,19 @@ async function reconcileMissingChatRun(
   }
   if (typeof envelope.jsonData != "string") { throw new Error("Missing chat transcript response."); }
   const loaded = parseChatJson(envelope.jsonData);
-  if (!isChatRecord(loaded) || !Array.isArray(loaded.turns)) { throw new Error("Invalid chat transcript."); }
+  if (!isChatRecord(loaded) || !chatNumber(loaded.revision) || !Array.isArray(loaded.turns)) {
+    throw new Error("Invalid chat transcript.");
+  }
   const index = loaded.turns.findIndex(turn => isChatRecord(turn) && turn.requestId == requestId);
-  if (index == -1) { throw new Error("The server no longer has this recorded response. Reopen the chat to reconcile its history."); }
+  if (index == -1) { return { requestId, type: "transcript_conflict", revision: loaded.revision }; }
   const turn = loaded.turns[index];
   if (!isChatRecord(turn) || typeof turn.status != "string") { throw new Error("Invalid saved chat turn."); }
   if (turn.status == "running") { throw new ChatStreamTransportError("The recorded response is still running; retrying resume."); }
   const phases: Record<string, string> = { completed: "complete", cancelled: "cancelled", error: "error", interrupted: "interrupted" };
   return parseChatStreamEvent({
     requestId, type: "snapshot", snapshot: {
-      revision: index + 1, startedAt: turn.startedAt, endedAt: turn.endedAt, phase: phases[turn.status],
+      revision: loaded.revision - loaded.turns.length + index + 1,
+      startedAt: turn.startedAt, endedAt: turn.endedAt, phase: phases[turn.status],
       statusText: turn.status == "completed" ? "Chat complete" : `Chat ${turn.status}`,
       rounds: turn.rounds, answerPreview: turn.assistantText ?? "",
       contextTokens: index == loaded.turns.length - 1 ? loaded.contextTokens : null,

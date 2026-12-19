@@ -310,7 +310,8 @@ const QueryView: Component<VisualElementProps> = (props: VisualElementProps) => 
     (isChatHistoryEntry() && getQueryRuntime(store, queryItem()).chat.loadState == "unloaded" ? "Wait for this chat to load before changing settings." : null);
   const queryRequestActive = () => isSendingChat() || (sharedDraft != null && chatPanelStarting()) ||
     getQueryRuntime(store, queryItem()).chat.requestId != null ||
-    getQueryRuntime(store, queryItem()).chat.runningElsewhere;
+    getQueryRuntime(store, queryItem()).chat.runningElsewhere ||
+    (isChatMode() && getQueryRuntime(store, queryItem()).chat.loadState == "loading");
   const chatSettingsNote = () => queryChatHasContent(store, queryItem())
     ? "Changes apply from your next message." : null;
   /** Search mode hides the mode selector, so a submit from there always refines the search. */

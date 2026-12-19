@@ -436,6 +436,19 @@ If a prompt upgrade requires restarting from page 1, expand that
 PDF and choose **Retry** individually. Multiple links to one PDF count once. Each PDF runs independently.
 Expand a row to inspect its results or retry a failure.
 
+## Deleting turns and continuing a chat
+
+In **Queries**, find the first message you want to remove. Click the trash icon (**Delete this turn and after**)
+beside **You** and confirm. If a response is running, stop it or wait for it to finish first.
+
+This permanently removes that message, its reply and all later turns, including their attachments and tool
+results. Changes made by tools and allowed privacy topics stay in place. For a saved `.chat` item, choose
+**Continue** first to edit a copy.
+
+Send a new message to continue with the remaining history. Check the model and privacy mode before sending.
+Infumap restores them from the last remaining turn. Deleting from the first turn leaves the chat empty with
+its title, scope and tools intact.
+
 ## Deleting an earlier chat
 
 Drag it to the trash. New Query cannot be deleted. A chat in the trash can be dragged
@@ -471,7 +484,7 @@ unchanged.
 
 - Chats on the Queries page and saved `.chat` items are searchable by their conversation: your messages and
   completed assistant answers. Reasoning, tool calls and tool results are not searched. Query-chat fragments
-  refresh after completed turns, and search follows the normal indexing delay.
+  refresh after completed turns and deletions, and search follows the normal indexing delay.
 - Default search includes query chats alongside your home-page tree. Chat tools can retrieve earlier conversations
   within their scope, identifying both live and saved conversations as `chat`.
 - Attachments are not searched, in `.chat` items either, and `infumap_search` doesn't see them. To make an

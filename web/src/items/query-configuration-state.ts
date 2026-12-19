@@ -46,7 +46,9 @@ function assertQueryConfigurationEditable(store: StoreContextModel, queryItem: Q
 function setQuerySetup(store: StoreContextModel, queryItem: QueryItem, setup: InitialQuerySetup): void {
   updateQueryRuntime(store, queryItem, current => ({
     ...current,
-    configuration: cloneQueryConfiguration(setup.configuration),
+    configuration: cloneQueryConfiguration(current.chat.fixedSetup == null ? setup.configuration : {
+      ...setup.configuration, scope: current.chat.fixedSetup.scope, capabilities: current.chat.fixedSetup.capabilities,
+    }),
     appliedProfile: appliedProfileRef(setup.profile),
     configurationInitialized: true,
   }));

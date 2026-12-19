@@ -47,6 +47,7 @@ import {
   queryChatCompletedActivityPlacementForComposite,
   queryChatCompletedActivityUiRevision,
 } from "../../items/query-chat-activity-ui";
+import { deleteQueryChatTurns, queryForDeletableTurn } from "../../items/chat";
 import { QueryChatCompletedActivityTrace } from "./QueryChatActivity";
 
 
@@ -282,6 +283,23 @@ export const Composite_Desktop: Component<VisualElementProps> = (props: VisualEl
         {renderBodyFrame()}
         {renderCollapseControlMaybe()}
         {renderTitleMaybe()}
+        <Show when={showTitle() && queryForDeletableTurn(store, compositeItem())}>
+          <button type="button" contentEditable={false}
+            class="absolute top-0 flex cursor-pointer select-none items-center justify-center rounded text-neutral-400 hover:bg-red-50 hover:text-red-700"
+            style={`right: ${blockSizePx().w}px; width: ${titleHeightPx()}px; height: ${titleHeightPx()}px; ` +
+              `font-size: ${titleHeightPx() * 0.65}px; z-index: ${Z_INDEX_LOCAL_HIGHLIGHT + 3};`}
+            title="Delete this turn and after" aria-label="Delete this turn and after"
+            onMouseDown={ev => { ev.preventDefault(); ev.stopPropagation(); }}
+            onMouseUp={ev => ev.stopPropagation()}
+            onKeyDown={ev => ev.stopPropagation()}
+            onKeyUp={ev => ev.stopPropagation()}
+            onClick={ev => {
+              ev.stopPropagation();
+              deleteQueryChatTurns(store, compositeItem());
+            }}>
+            <i class="bi bi-trash" />
+          </button>
+        </Show>
         <Show when={showTitle() && isHighlighted()}>
           <div class="absolute pointer-events-none rounded-item"
             style={`left: 0px; top: 0px; ` +

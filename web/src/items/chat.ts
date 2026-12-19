@@ -877,6 +877,7 @@ export function isQueryChatSentFromNote(id: Uid): boolean {
 function addLocalQueryUserTurn(
   store: StoreContextModel,
   queryItem: QueryItem,
+  requestId: string,
   text: string,
   attachments: Array<LoadChatAttachment>,
   sentFrom: ChatSentFrom | null = null,
@@ -891,7 +892,7 @@ function addLocalQueryUserTurn(
   );
   makeQueryChatTurnCopyable(composite);
   const items: Array<Item> = [composite];
-  setQueryChatUserTurnAttachments(store, queryItem, composite.id, attachments);
+  setQueryChatUserTurn(store, queryItem, composite.id, requestId, attachments);
   for (const attachment of attachments) {
     items.push(addLocalQueryAttachment(queryItem, composite.id, itemState.newOrderingAtEndOfChildren(composite.id), attachment));
   }
@@ -936,12 +937,12 @@ function addLocalQueryAttachment(
   return attachmentItem;
 }
 
-function setQueryChatUserTurnAttachments(
-  store: StoreContextModel, queryItem: QueryItem, rootId: Uid, attachments: Array<LoadChatAttachment>,
+function setQueryChatUserTurn(
+  store: StoreContextModel, queryItem: QueryItem, rootId: Uid, requestId: string, attachments: Array<LoadChatAttachment>,
 ): void {
   updateQueryRuntime(store, queryItem, current => ({
     ...current,
-    chat: { ...current.chat, userTurnAttachments: { ...current.chat.userTurnAttachments, [rootId]: attachments } },
+    chat: { ...current.chat, userTurns: { ...current.chat.userTurns, [rootId]: { requestId, attachments } } },
   }));
 }
 
@@ -950,8 +951,8 @@ function addResolvedAttachmentsToLocalUserTurn(
   store: StoreContextModel, queryItem: QueryItem, compositeId: Uid, attachments: Array<LoadChatAttachment>,
 ): void {
   if (attachments.length == 0 || itemState.get(compositeId) == null) { return; }
-  const own = getQueryRuntime(store, queryItem).chat.userTurnAttachments[compositeId] ?? [];
-  setQueryChatUserTurnAttachments(store, queryItem, compositeId, [...attachments, ...own]);
+  const turn = getQueryRuntime(store, queryItem).chat.userTurns[compositeId];
+  setQueryChatUserTurn(store, queryItem, compositeId, turn.requestId, [...attachments, ...turn.attachments]);
   for (const attachment of [...attachments].reverse()) {
     addLocalQueryAttachment(queryItem, compositeId, itemState.newOrderingAtBeginningOfChildren(compositeId), attachment);
   }
@@ -1201,6 +1202,9 @@ export function queryChatOutcomeText(
 function removeQueryChatRoot(store: StoreContextModel, queryItem: QueryItem, rootId: Uid): void {
   const pageId = getQueryRuntime(store, queryItem).chat.pageId;
   itemState.pruneRelationshipSubtreeIfCurrent(rootId, pageId ?? queryItem.id, RelationshipToParent.Child);
+  const userTurns = { ...getQueryRuntime(store, queryItem).chat.userTurns };
+  delete userTurns[rootId];
+  updateQueryRuntime(store, queryItem, current => ({ ...current, chat: { ...current.chat, userTurns } }));
   setQueryChatRootIds(store, queryItem, queryChatRootIds(store, queryItem).filter(id => id != rootId));
 }
 
@@ -1294,8 +1298,8 @@ function localSentFrom(
   if (page == null || !isPage(page)) { return null; }
   const hasTools = settings.configuration.capabilities.some(c => c == "infumap_data" || c == "infumap_write");
   const hasContents = attachments.some(attachment => attachment.itemId == pageId) ||
-    Object.values(getQueryRuntime(store, queryItem).chat.userTurnAttachments)
-      .some(turn => turn.some(attachment => attachment.itemId == pageId));
+    Object.values(getQueryRuntime(store, queryItem).chat.userTurns)
+      .some(turn => turn.attachments.some(attachment => attachment.itemId == pageId));
   if (!hasTools && !hasContents) { return null; }
   const title = asPageItem(page).title.trim();
   return { itemId: pageId, title: title == "" ? "untitled page" : title };
@@ -1345,7 +1349,7 @@ async function submitQueryChatTurn(
     seedChatAttachmentContent({ chat: { queryItemId: queryItem.id }, attachmentId: attachment.id }, attachment.text);
   }
   const sentFrom = localSentFrom(store, queryItem, settings, attachments, sentFromPageId);
-  const [userTurnRoot] = addLocalQueryUserTurn(store, queryItem, text, attachments.map(attachment => ({
+  const [userTurnRoot] = addLocalQueryUserTurn(store, queryItem, requestId, text, attachments.map(attachment => ({
     id: attachment.id,
     itemId: attachment.itemId,
     attachedByUser: true,
@@ -1617,6 +1621,58 @@ async function reloadQueryChat(store: StoreContextModel, queryItem: QueryItem): 
   requestArrange(store, "query-chat-reloaded");
 }
 
+/** Only the user message of an idle live chat can identify the start of a deletion. */
+export function queryForDeletableTurn(store: StoreContextModel, root: Item): QueryItem | null {
+  if (!root.clientOnly) { return null; }
+  const page = itemState.get(root.parentId);
+  if (page?.clientOnlyKind != ClientOnlyItemKind.QueryChatPage) { return null; }
+  const query = itemState.get(page.parentId);
+  if (!isQueryItem(query) || !isLiveQueryChat(store, query)) { return null; }
+  const chat = getQueryRuntime(store, query).chat;
+  return chat.loadState == "loaded" && chat.requestId == null && !chat.runningElsewhere &&
+    chat.userTurns[root.id] != null ? query : null;
+}
+
+export function deleteQueryChatTurns(store: StoreContextModel, root: Item): void {
+  const query = queryForDeletableTurn(store, root);
+  if (query == null) { return; }
+  const chat = getQueryRuntime(store, query).chat;
+  const roots = chat.rootItemIds.filter(id => chat.userTurns[id] != null);
+  const count = roots.length - roots.indexOf(root.id);
+  const target = count == 1 ? "this turn" : `this turn and all later turns (${count} total)`;
+  if (!window.confirm(`Permanently delete ${target}?\n\n` +
+    "This removes the messages, replies and attachments from this chat. Changes made by tools will remain.")) {
+    return;
+  }
+
+  const generation = queryChatGenerations.get(query.id) ?? 0;
+  const isCurrent = () => store.user.getUserMaybe()?.userId == query.ownerId &&
+    (queryChatGenerations.get(query.id) ?? 0) == generation;
+  updateQueryRuntime(store, query, current => ({ ...current, chat: { ...current.chat, loadState: "loading" } }));
+  const pending = server.deleteChatTurns(query.id, chat.userTurns[root.id].requestId, chat.revision).then(async result => {
+    if (!isCurrent()) { return; }
+    if (result == null) {
+      showChatMessage(store, "This chat changed or is busy. No turns were deleted.", TransientMessageType.Info);
+      await reloadQueryChat(store, query);
+      return;
+    }
+    batch(() => {
+      clearQueryChat(store, query);
+      applyLoadedQueryChat(store, query, result);
+    });
+    const page = store.history.currentPageVeid();
+    if (page?.itemId == query.parentId && store.perItem.getSelectedListPageItem(page).itemId == query.id) {
+      store.overlay.autoFocusChatInput.set(true);
+    }
+  }).catch(async error => {
+    if (!isCurrent()) { return; }
+    console.error("Could not confirm chat deletion:", error);
+    showChatMessage(store, "Could not confirm deletion. Reloading this chat.", TransientMessageType.Error);
+    await reloadQueryChat(store, query);
+  });
+  queryChatLoads.set(query.id, pending);
+}
+
 /** Poll only while no stream is attached, including locks held by non-run operations such as persistence. */
 export async function refreshQueryChatRunningElsewhere(store: StoreContextModel, queryItem: QueryItem): Promise<void> {
   const chat = getQueryRuntime(store, queryItem).chat;
@@ -1667,11 +1723,16 @@ function applyLoadedQueryChat(
         fixedSetup: response.setup,
       },
     }));
-    if (response.turns.length == 0) {
-      return;
+    if (response.turns.length == 0 && response.revision == 0) { return; }
+    // Deleting from the first turn leaves the fixed setup but no turn to restore it from on reload.
+    if (settings == null && response.setup != null) {
+      const { scope, scopeItemIds, capabilities } = response.setup;
+      updateQueryRuntime(store, queryItem, current => ({
+        ...current, scopeItemIds, configuration: { ...current.configuration, scope, capabilities },
+      }));
     }
     for (const turn of response.turns) {
-      addLocalQueryUserTurn(store, queryItem, turn.text, turn.attachments, turn.sentFrom ?? null);
+      addLocalQueryUserTurn(store, queryItem, turn.requestId, turn.text, turn.attachments, turn.sentFrom ?? null);
       if (turn.status == "completed" && turn.items != null && turn.assistantText != null) {
         insertQueryChatAssistantTurn(store, queryItem, turn.items, {
           requestId: turn.requestId,
@@ -1753,7 +1814,7 @@ export function clearQueryChat(store: StoreContextModel, queryItem: QueryItem): 
       requestId: null,
       runningElsewhere: false,
       completedActivities: [],
-      userTurnAttachments: {},
+      userTurns: {},
       contextTokens: null,
       contextTokensExact: false,
       fixedSetup: null,

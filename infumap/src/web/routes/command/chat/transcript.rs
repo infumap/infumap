@@ -89,6 +89,10 @@ enum TranscriptRecord {
 #[derive(Clone, Deserialize, Serialize)]
 pub(super) struct TranscriptHeader {
   pub(super) version: u32,
+  /// Deleting turns advances the revision even as the turn count shrinks. Otherwise an old tab can
+  /// silently send into a different conversation once it grows back to the same length.
+  #[serde(rename = "revisionBase", default, skip_serializing_if = "Option::is_none")]
+  pub(super) revision_base: Option<usize>,
   /// The query item the transcript was created for. A persisted `.chat` item keeps it, but it is not
   /// that item's id.
   #[serde(rename = "queryItemId")]
@@ -623,10 +627,10 @@ pub(super) enum TurnStatus {
 }
 
 impl Transcript {
-  /// The number of `user` records. Title changes and turn ends do not advance it. New request IDs must match
+  /// Advances on each new user record and deletion. New request IDs must match
   /// this revision; an existing ID recovers its original operation before the submitted revision is checked.
   pub(super) fn revision(&self) -> usize {
-    self.turns.len()
+    self.header.revision_base.unwrap_or(0) + self.turns.len()
   }
 
   /// Identity is scoped by the owning user and chat file. Keeping the first accepted user record authoritative
@@ -832,6 +836,9 @@ pub(super) fn parse_transcript(bytes: &[u8]) -> InfuResult<Option<Transcript>> {
     .map_err(|e| format!("Malformed transcript record on line {}: {}", index + 1, e))?;
     transcript.apply(record).map_err(|e| format!("Transcript line {}: {}", index + 1, e))?;
   }
+  if transcript.header.revision_base.unwrap_or(0).checked_add(transcript.turns.len() + 1).is_none() {
+    return Err("Invalid transcript revision.".into());
+  }
   Ok(Some(transcript))
 }
 
@@ -977,6 +984,28 @@ impl LockedTranscript {
   /// The file's bytes: its complete records, since taking the lock truncated any incomplete last line.
   pub(super) async fn bytes(&self) -> InfuResult<Vec<u8>> {
     Ok(fs::read(&self.path).await?)
+  }
+
+  /// Replace the file atomically so unlocked readers see a complete transcript on either side of the edit.
+  pub(super) async fn delete_from(&mut self, request_id: &str, expected_revision: usize) -> InfuResult<bool> {
+    let Some(chat) = self.transcript.as_mut() else { return Ok(false) };
+    if chat.revision() != expected_revision {
+      return Ok(false);
+    }
+    let Some(index) = chat.request_index(request_id) else { return Ok(false) };
+    let mut header = chat.header.clone();
+    header.revision_base = Some(expected_revision + 1 - index);
+    let mut bytes = record_line(&TranscriptRecord::Header(header.clone()))?.into_bytes();
+    // Copy retained records verbatim, including fields from earlier transcript versions.
+    let original = fs::read(&self.path).await?;
+    let keep = chat.turns[..index].iter().map(|t| 1 + t.entries.len() + usize::from(t.end.is_some())).sum();
+    for line in original.split_inclusive(|b| *b == b'\n').skip(1).take(keep) {
+      bytes.extend_from_slice(line);
+    }
+    atomic_write(&self.path, &bytes).await?;
+    chat.header = header;
+    chat.turns.truncate(index);
+    Ok(true)
   }
 
   /// Removes the file, under the lock.
@@ -1161,6 +1190,7 @@ mod tests {
       let mut locked = self.lock().await;
       let header = TranscriptHeader {
         version: TRANSCRIPT_FORMAT_VERSION,
+        revision_base: None,
         query_item_id: self.query_item_id.clone(),
         created_at: 1,
         server_version: "test".to_owned(),
@@ -1317,6 +1347,7 @@ mod tests {
     locked
       .create(TranscriptHeader {
         version: TRANSCRIPT_FORMAT_VERSION,
+        revision_base: None,
         query_item_id: f.query_item_id.clone(),
         created_at: 1,
         server_version: "test".into(),
@@ -1828,6 +1859,7 @@ mod tests {
     let mut locked = f.create().await;
     let header = TranscriptHeader {
       version: TRANSCRIPT_FORMAT_VERSION,
+      revision_base: None,
       query_item_id: f.query_item_id.clone(),
       created_at: 2,
       server_version: "test".to_owned(),
@@ -1851,6 +1883,7 @@ mod tests {
     let mut locked = try_lock_transcript(f.data_dir(), &f.user_id, &orphan_id).await.unwrap().unwrap();
     let header = TranscriptHeader {
       version: TRANSCRIPT_FORMAT_VERSION,
+      revision_base: None,
       query_item_id: orphan_id.clone(),
       created_at: 1,
       server_version: "test".to_owned(),
@@ -1887,6 +1920,7 @@ mod tests {
     let mut copy = try_lock_transcript(f.data_dir(), &f.user_id, &copy_id).await.unwrap().unwrap();
     let header = TranscriptHeader {
       version: TRANSCRIPT_FORMAT_VERSION,
+      revision_base: None,
       query_item_id: copy_id.clone(),
       created_at: 5,
       server_version: "test".to_owned(),

@@ -114,8 +114,8 @@ export interface QueryRuntime {
     /** A transcript load observed a response owned by another view or client. */
     runningElsewhere: boolean,
     completedActivities: Array<QueryChatCompletedActivity>,
-    /** Each message's attachments, by its "You" root, with the items they were read from: for the context list. */
-    userTurnAttachments: Record<Uid, Array<LoadChatAttachment>>,
+    /** The recorded request and its attachments, keyed by the "You" composite, including unsuccessful turns. */
+    userTurns: Record<Uid, { requestId: string, attachments: Array<LoadChatAttachment> }>,
     contextTokens: number | null,
     contextTokensExact: boolean,
     /** Set by the chat's first turn, after which scope and tools can't change. */
@@ -229,7 +229,7 @@ export function makePerItemStore(
         requestId: null,
         runningElsewhere: false,
         completedActivities: [],
-        userTurnAttachments: {},
+        userTurns: {},
         contextTokens: null,
         contextTokensExact: false,
         fixedSetup: null,
