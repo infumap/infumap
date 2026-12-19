@@ -66,10 +66,9 @@ pub(super) const SKILL_SNAPSHOT_MIME_TYPE: &str = "text/vnd.infumap.skill+markdo
 pub(super) const INLINE_SKILL_SNAPSHOT_MIME_TYPE: &str = "text/vnd.infumap.inline-skill+markdown";
 
 /// A transcript is the record of what the model was given and what it returned. Each request a turn makes can be
-/// rebuilt exactly from it: the header's system prompt and tools, then the messages of earlier completed turns (each
-/// turn's user message, then the messages it added, in order), then this turn's user message and the messages it had
-/// added by then, `count` in all; then the request's other fields. Messages are stored in the server's form; the
-/// recorded adapter determines which message roles and reasoning fields the provider received.
+/// rebuilt from the header's system prompt and tools, the history before the turn, the messages of this turn up
+/// to the request and the request's other fields. Messages are stored in the server's form. The recorded adapter
+/// determines which message roles and reasoning fields the provider received.
 #[derive(Clone, Deserialize, Serialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 enum TranscriptRecord {
@@ -153,6 +152,9 @@ pub(super) struct UserRecord {
   /// a chat that could do nothing with it, or in a turn recorded before this was sent.
   pub(super) sent_from: Option<SentFrom>,
   content: String,
+  // The following turn records the choice because the failed turn may predate recovery. A missing flag on
+  // an existing follow-up means it skipped the error, and its original prompt must still be reproducible.
+  includes_previous_error: bool,
 }
 
 /// The page a message was sent from, as it was when the message was sent.
@@ -171,6 +173,8 @@ struct StoredUserRecord {
   started_at: i64,
   text: String,
   content: String,
+  #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+  includes_previous_error: bool,
   #[serde(default, skip_serializing_if = "Vec::is_empty")]
   attachments: Vec<StoredAttachment>,
   settings: TurnSettings,
@@ -208,7 +212,7 @@ impl UserRecord {
     sent_from: Option<SentFrom>,
   ) -> Self {
     let (content, _) = render_user_content(&text, &attachments, sent_from.as_ref());
-    Self { request_id, started_at, text, attachments, settings, sent_from, content }
+    Self { request_id, started_at, text, attachments, settings, sent_from, content, includes_previous_error: false }
   }
 
   /// The message exactly as the model got it.
@@ -294,6 +298,7 @@ impl From<UserRecord> for StoredUserRecord {
       started_at: user.started_at,
       text: user.text,
       content: user.content,
+      includes_previous_error: user.includes_previous_error,
       attachments,
       settings: user.settings,
       sent_from: user.sent_from,
@@ -333,6 +338,7 @@ impl TryFrom<StoredUserRecord> for UserRecord {
       settings: stored.settings,
       sent_from: stored.sent_from,
       content: stored.content,
+      includes_previous_error: stored.includes_previous_error,
     })
   }
 }
@@ -479,7 +485,11 @@ impl TranscriptTurn {
     self.end.as_ref().is_some_and(|end| end.outcome == TurnOutcome::Completed)
   }
 
-  /// The messages the turn added after its user message, as later requests in it, and later turns, send them.
+  fn failed(&self) -> bool {
+    self.end.as_ref().is_some_and(|end| end.outcome == TurnOutcome::Error)
+  }
+
+  /// The messages the turn added after its user message, as later requests in it send them.
   pub(super) fn added_messages(&self) -> Vec<ChatHistoryMessage> {
     self
       .entries
@@ -490,6 +500,37 @@ impl TranscriptTurn {
         _ => None,
       })
       .collect()
+  }
+
+  /// A model reply is logged before its calls run. An error during execution can leave a reply without
+  /// all its results. Replay only whole rounds, in the order execute_round writes them, including reminders.
+  fn recovered_messages(&self) -> Vec<ChatHistoryMessage> {
+    let mut messages = self.added_messages();
+    let mut keep = 0;
+    while let Some(reply) = messages.get(keep) {
+      let Some(calls) = reply.tool_calls.as_deref().filter(|calls| !calls.is_empty()) else { break };
+      let results = &messages[keep + 1..];
+      if reply.role != "assistant"
+        || results.len() < calls.len()
+        || !calls.iter().zip(results).all(|(call, result)| {
+          !call.id.trim().is_empty() && result.role == "tool" && result.tool_call_id.as_ref() == Some(&call.id)
+        })
+      {
+        break;
+      }
+      keep += 1 + calls.len();
+      while messages.get(keep).is_some_and(|message| message.role == "system") {
+        keep += 1;
+      }
+    }
+    messages.truncate(keep);
+    // Some llama.cpp templates require an assistant message before the next user message. Keep this fixed
+    // for exact replay and never send the provider's diagnostic or present a partial answer as complete.
+    messages.push(ChatHistoryMessage::from_wire(&OpenAiChatMessage::text(
+      "assistant",
+      "[This response ended early due to an error.]".to_owned(),
+    )));
+    messages
   }
 
   /// The answer of a completed turn: its last reply.
@@ -609,19 +650,28 @@ impl Transcript {
     }
   }
 
-  /// The model history: the user message and added messages of completed turns only. An unsuccessful
-  /// turn contributes nothing, not even its user message, so the history never has two user
-  /// messages in a row, which some llama.cpp chat templates reject.
-  ///
+  /// A trailing error is recovered on the next send. Once a follow-up exists, use what it recorded.
+  pub(super) fn in_history(&self, index: usize) -> bool {
+    let turn = &self.turns[index];
+    turn.completed()
+      || (turn.failed() && self.turns.get(index + 1).is_none_or(|next| next.user.includes_previous_error))
+  }
+
   /// Tool results stay whole for the rest of the chat. Replacing earlier turns' results with short stubs was tried:
   /// weak models then answered follow-ups from the stubs instead of reading again, and made up what they had read.
-  pub(super) fn history(&self) -> Vec<ChatHistoryMessage> {
+  fn history_before(&self, index: usize) -> Vec<ChatHistoryMessage> {
     let mut messages = vec![];
-    for turn in self.turns.iter().filter(|turn| turn.completed()) {
-      messages.push(user_message(&turn.user));
-      messages.extend(turn.added_messages());
+    for (i, turn) in self.turns[..index].iter().enumerate() {
+      if self.in_history(i) {
+        messages.push(user_message(&turn.user));
+        messages.extend(if turn.failed() { turn.recovered_messages() } else { turn.added_messages() });
+      }
     }
     messages
+  }
+
+  pub(super) fn history(&self) -> Vec<ChatHistoryMessage> {
+    self.history_before(self.turns.len())
   }
 
   /// Rebuild the original request without consulting current provider settings.
@@ -641,10 +691,10 @@ impl Transcript {
       request.adapter.ok_or("Exact reconstruction unavailable because the request has no recorded adapter.")?;
     let setup = self.header.setup.as_ref().ok_or("Missing chat setup.")?;
     let mut messages = vec![OpenAiChatMessage::text("system", setup.system_prompt.clone())];
-    for earlier in self.turns[..index].iter().filter(|turn| turn.completed()).chain(std::iter::once(turn)) {
-      messages.push(OpenAiChatMessage::text("user", earlier.user.model_content()));
-      messages.extend(earlier.added_messages().iter().map(|message| message.into_wire(&message.role)));
-    }
+    let mut history = self.history_before(index);
+    history.push(user_message(&turn.user));
+    history.extend(turn.added_messages());
+    messages.extend(history.iter().map(|message| message.into_wire(&message.role)));
     if request.messages > messages.len() {
       return Err("Missing messages in recorded chat request.".into());
     }
@@ -656,14 +706,15 @@ impl Transcript {
     Ok(payload)
   }
 
-  /// Whether the content of this item is in the model history: attached to the message of a completed turn, read from
+  /// Whether the content of this item is in the model history: attached to a message, read from
   /// scope or attached by the user. Either way the model has it, so a scope item is not attached again.
   pub(super) fn has_item_in_history(&self, item_id: &str) -> bool {
     self
       .turns
       .iter()
-      .filter(|turn| turn.completed())
-      .any(|turn| turn.user.attachments.iter().any(|attachment| attachment.item_id.as_deref() == Some(item_id)))
+      .enumerate()
+      .filter(|(index, _)| self.in_history(*index))
+      .any(|(_, turn)| turn.user.attachments.iter().any(|attachment| attachment.item_id.as_deref() == Some(item_id)))
   }
 
   /// What the user gave this chat, and what it made, which it may read and write whatever its scope (see
@@ -935,7 +986,8 @@ impl LockedTranscript {
     remove_file_if_present(&self.path.with_extension("sources.json")).await
   }
 
-  pub(super) async fn append_user(&mut self, user: UserRecord) -> InfuResult<()> {
+  pub(super) async fn append_user(&mut self, mut user: UserRecord) -> InfuResult<()> {
+    user.includes_previous_error = self.transcript().and_then(|t| t.turns.last()).is_some_and(TranscriptTurn::failed);
     self.append(TranscriptRecord::User(user)).await
   }
 
@@ -1294,11 +1346,17 @@ mod tests {
     locked.append_request(second).await.unwrap();
     locked.append_response(response("r1", 2, message("assistant", "done"), false)).await.unwrap();
     locked.append_end(end("r1", TurnOutcome::Completed)).await.unwrap();
-    locked.append_user(user("r2", "follow-up")).await.unwrap();
+    // Older versions skipped errors. Appending a new turn must not change the recorded follow-up.
+    locked.append_user(user("old", "skipped")).await.unwrap();
+    locked.append_end(end("old", TurnOutcome::Error)).await.unwrap();
+    locked.append(TranscriptRecord::User(user("r2", "follow-up"))).await.unwrap();
     let mut next = request("r2", 1, 6);
     next.adapter = Some(ChatAdapter::Openrouter);
     next.params = serde_json::json!({"model":"hosted","stream":true,"reasoning":{"effort":"low","exclude":false}});
     locked.append_request(next).await.unwrap();
+    locked.append_end(end("r2", TurnOutcome::Error)).await.unwrap();
+    locked.append_user(user("r3", "continue")).await.unwrap();
+    locked.append_request(request("r3", 1, 8)).await.unwrap();
     drop(locked);
 
     let transcript = f.read().await.unwrap();
@@ -1312,6 +1370,11 @@ mod tests {
     assert!(hosted.messages[2].reasoning_content.is_none());
     assert_eq!(hosted.messages[3].role, "system");
     assert_eq!(hosted.reasoning.unwrap().effort.as_deref(), Some("low"));
+    assert_eq!(hosted.messages[5].content.as_deref(), Some("follow-up"));
+    let resumed = transcript.rebuild_request("r3", 1).unwrap();
+    assert_eq!(resumed.messages[5].content.as_deref(), Some("follow-up"));
+    assert_eq!(resumed.messages[6].role, "assistant");
+    assert_eq!(resumed.messages[7].content.as_deref(), Some("continue"));
   }
 
   #[tokio::test]
@@ -1414,7 +1477,55 @@ mod tests {
   }
 
   #[tokio::test]
-  async fn history_skips_unsuccessful_turns() {
+  async fn consecutive_errors_keep_whole_tool_rounds_without_dangling_calls_or_partial_answers() {
+    let f = Fixture::new();
+    let mut locked = f.create().await;
+    let call = |id: &str| super::super::OpenAiToolCall {
+      id: id.to_owned(),
+      tool_type: "function".to_owned(),
+      function: super::super::OpenAiToolCallFunction { name: "search".to_owned(), arguments: serde_json::json!({}) },
+    };
+    let result =
+      |id: &str, text: &str| ChatHistoryMessage { tool_call_id: Some(id.to_owned()), ..message("tool", text) };
+    locked.append_user(user("r1", "original")).await.unwrap();
+    let mut first = message("assistant", "looking");
+    first.tool_calls = Some(vec![call("a"), call("b")]);
+    let mut unfinished = message("assistant", "unfinished");
+    unfinished.tool_calls = Some(vec![call("c"), call("d")]);
+    finish_turn(
+      &mut locked,
+      "r1",
+      TurnOutcome::Error,
+      vec![
+        first,
+        result("a", "one"),
+        result("b", "two"),
+        message("system", "reminder"),
+        unfinished,
+        result("c", "orphan"),
+      ],
+    )
+    .await;
+    locked.append_user(user("r2", "try again")).await.unwrap();
+    locked.append_request(request("r2", 1, 8)).await.unwrap();
+    locked.append_response(response("r2", 1, message("assistant", "partial"), true)).await.unwrap();
+    locked.append_end(end("r2", TurnOutcome::Error)).await.unwrap();
+    drop(locked);
+
+    let transcript = f.read().await.unwrap();
+    let history = transcript.history();
+    let contents = history.iter().map(|m| m.content.as_deref().unwrap()).collect::<Vec<_>>();
+    assert_eq!(&contents[..5], &["original", "looking", "one", "two", "reminder"]);
+    assert_eq!(history.len(), 8);
+    assert_eq!(history[5].role, "assistant");
+    assert_eq!(contents[6], "try again");
+    assert_eq!(history[7].role, "assistant");
+    assert_eq!(contents[5], contents[7]);
+    assert!(!history_json(&transcript).to_string().contains("backend failed"));
+  }
+
+  #[tokio::test]
+  async fn history_skips_cancelled_turns() {
     let f = Fixture::new();
     let mut locked = f.create().await;
     locked.append_user(user("r1", "first")).await.unwrap();
@@ -1455,7 +1566,7 @@ mod tests {
     locked.append_user(first).await.unwrap();
     finish_turn(&mut locked, "r1", TurnOutcome::Completed, vec![message("assistant", "summary")]).await;
     locked.append_user(user_with("r2", "", vec![attachment("Pasted text", "never sent")])).await.unwrap();
-    finish_turn(&mut locked, "r2", TurnOutcome::Error, vec![]).await;
+    finish_turn(&mut locked, "r2", TurnOutcome::Cancelled, vec![]).await;
     locked.append_user(user_with("r3", "", vec![attachment("Pasted text", "just this")])).await.unwrap();
     finish_turn(&mut locked, "r3", TurnOutcome::Completed, vec![message("assistant", "ok")]).await;
     drop(locked);

@@ -542,6 +542,7 @@ export interface LoadChatTurn {
   requestId: string,
   text: string,
   status: ChatTurnStatus,
+  inHistory: boolean,
   startedAt: number,
   endedAt: number | null,
   error: string | null,

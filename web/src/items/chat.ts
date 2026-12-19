@@ -1154,7 +1154,9 @@ function insertQueryChatAssistantTurn(
 }
 
 /** A one-line note after a turn that did not complete, saying what happened to it. */
-function addQueryChatOutcomeNote(store: StoreContextModel, queryItem: QueryItem, text: string): void {
+function addQueryChatOutcomeNote(
+  store: StoreContextModel, queryItem: QueryItem, text: string, recovered?: Array<QueryChatActivityModelRound>,
+): void {
   const chatPage = ensureTemporaryQueryChatPage(store, queryItem);
   const note = createTurnNote(
     queryItem.ownerId,
@@ -1166,7 +1168,15 @@ function addQueryChatOutcomeNote(store: StoreContextModel, queryItem: QueryItem,
   setQueryChatRootIds(store, queryItem, [...queryChatRootIds(store, queryItem), note.id]);
   updateQueryRuntime(store, queryItem, current => ({
     ...current,
-    chat: { ...current.chat, outcomeRootIds: [...current.chat.outcomeRootIds, note.id] },
+    chat: {
+      ...current.chat,
+      outcomeRootIds: [...current.chat.outcomeRootIds, note.id],
+      // The last model request failed. Only earlier rounds had their results sent back to the model.
+      recoveredToolCalls: recovered == null ? current.chat.recoveredToolCalls : {
+        ...current.chat.recoveredToolCalls,
+        [note.id]: recovered.slice(0, -1).flatMap(round => round.toolCalls),
+      },
+    },
   }));
 }
 
@@ -1400,6 +1410,7 @@ async function followQueryChatRun(
     controller.signal.throwIfAborted();
   };
   let accepted = false;
+  let interrupted = false;
   let resolvedAttachmentsAdded = false;
   const acceptTurn = (revision: number, attachments: Array<LoadChatAttachment> = []) => {
     if (!resolvedAttachmentsAdded && options.submission != null && attachments.length > 0) {
@@ -1450,6 +1461,7 @@ async function followQueryChatRun(
         return;
       }
       if (event.type == "snapshot") {
+        interrupted = event.snapshot.phase == "interrupted";
         acceptTurn(event.snapshot.revision, event.snapshot.resolvedAttachments);
         const context = event.snapshot.contextTokens;
         if (context != null) { setQueryChatContextTokens(store, queryItem, context.tokens, context.exact); }
@@ -1533,7 +1545,8 @@ async function followQueryChatRun(
       }
       clearStreamingStateOnExit = false;
     }
-    addQueryChatOutcomeNote(store, queryItem, queryChatOutcomeText("error", message)!);
+    const recovered = accepted && !interrupted ? current?.rounds ?? [] : undefined;
+    addQueryChatOutcomeNote(store, queryItem, queryChatOutcomeText("error", message)!, recovered);
     return true;
   } finally {
     controller.abort();
@@ -1671,7 +1684,7 @@ function applyLoadedQueryChat(
       } else if (turn.status != "running") {
         const outcome = queryChatOutcomeText(turn.status, turn.error);
         if (outcome != null) {
-          addQueryChatOutcomeNote(store, queryItem, outcome);
+          addQueryChatOutcomeNote(store, queryItem, outcome, turn.inHistory ? turn.rounds : undefined);
         }
       }
     }
@@ -1734,6 +1747,7 @@ export function clearQueryChat(store: StoreContextModel, queryItem: QueryItem): 
       activityHeightPx: null,
       rootItemIds: [],
       outcomeRootIds: [],
+      recoveredToolCalls: {},
       revision: 0,
       loadState: "unloaded",
       requestId: null,

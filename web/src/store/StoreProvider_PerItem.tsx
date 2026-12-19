@@ -100,6 +100,8 @@ export interface QueryRuntime {
     rootItemIds: Array<Uid>,
     /** Roots that note an unsuccessful turn's outcome, rather than being a user or assistant turn. */
     outcomeRootIds: Array<Uid>,
+    /** Failed turns retained in model history, keyed by the outcome note, even when there were no reads. */
+    recoveredToolCalls: Record<Uid, Array<QueryChatActivityToolCall>>,
     /**
      * The transcript revision to send with the next turn. The server's transcript holds the model history; the client
      * keeps none.
@@ -221,6 +223,7 @@ export function makePerItemStore(
         activityHeightPx: null,
         rootItemIds: [],
         outcomeRootIds: [],
+        recoveredToolCalls: {},
         revision: 0,
         loadState: "unloaded",
         requestId: null,

@@ -21,8 +21,8 @@
  * loaded. A chat is an append-only log, so whatever was sent stays in front of the model: an entry can't be removed.
  * The list has no state of its own and changes nothing the model is sent.
  *
- * Only completed turns count, as only they are in the model history, and the turn running, whose message the model
- * has. An item whose text was attached is listed once, under the last message it came with. An item the model read
+ * Count completed turns, recovered errors and the running turn. An item whose text was attached is listed once,
+ * under the last message it came with. An item the model read
  * with a tool is listed apart, as its read is usually partial, and not at all if its text was also attached. Search
  * results are not listed: the model saw only their titles and snippets.
  */
@@ -90,10 +90,11 @@ function fragmentRead(call: QueryChatActivityToolCall): { itemId: Uid, title: st
 /** The chat's context, attachments first, each in the order it entered the chat. */
 export function chatContextEntries(store: StoreContextModel, queryItem: QueryItem): Array<ChatContextEntry> {
   const chat = getQueryRuntime(store, queryItem).chat;
-  const answeredBy = new Map<Uid, number>();
-  chat.completedActivities.forEach((activity, index) => {
-    for (const rootId of activity.assistantRootIds) { answeredBy.set(rootId, index); }
-  });
+  const callsByRoot = new Map(Object.entries(chat.recoveredToolCalls));
+  for (const activity of chat.completedActivities) {
+    const calls = activity.rounds.flatMap(round => round.toolCalls);
+    for (const rootId of activity.assistantRootIds) { callsByRoot.set(rootId, calls); }
+  }
   const userRootIndexes = chat.rootItemIds
     .map((rootId, index) => chat.userTurnAttachments[rootId] != null ? index : -1)
     .filter(index => index >= 0);
@@ -105,7 +106,7 @@ export function chatContextEntries(store: StoreContextModel, queryItem: QueryIte
     const turn = n + 1;
     const nextRootIndex = userRootIndexes[n + 1] ?? chat.rootItemIds.length;
     const answers = chat.rootItemIds.slice(rootIndex + 1, nextRootIndex)
-      .map(rootId => answeredBy.get(rootId)).filter((index): index is number => index != null);
+      .map(rootId => callsByRoot.get(rootId)).filter(calls => calls != null);
     const isLast = n == userRootIndexes.length - 1;
     if (answers.length == 0 && !(isLast && running)) { return; }
 
@@ -119,22 +120,20 @@ export function chatContextEntries(store: StoreContextModel, queryItem: QueryIte
       });
     }
 
-    for (const index of new Set(answers)) {
-      for (const round of chat.completedActivities[index].rounds) {
-        for (const call of round.toolCalls) {
-          const read = fragmentRead(call);
-          if (read == null) { continue; }
-          const key = `item:${read.itemId}`;
-          const entry = reads.get(key) ?? {
-            key, kind: "read" as const, itemId: read.itemId, title: "", turn,
-            fragmentsRead: 0, lastFragment: null, fragments: new Set<number>(),
-          };
-          entry.fragments.add(read.fragment);
-          entry.fragmentsRead = entry.fragments.size;
-          entry.lastFragment = read.lastFragment ?? entry.lastFragment;
-          entry.title = read.title ?? (entry.title || itemTitle(read.itemId) || "Untitled");
-          reads.set(key, entry);
-        }
+    for (const calls of new Set(answers)) {
+      for (const call of calls) {
+        const read = fragmentRead(call);
+        if (read == null) { continue; }
+        const key = `item:${read.itemId}`;
+        const entry = reads.get(key) ?? {
+          key, kind: "read" as const, itemId: read.itemId, title: "", turn,
+          fragmentsRead: 0, lastFragment: null, fragments: new Set<number>(),
+        };
+        entry.fragments.add(read.fragment);
+        entry.fragmentsRead = entry.fragments.size;
+        entry.lastFragment = read.lastFragment ?? entry.lastFragment;
+        entry.title = read.title ?? (entry.title || itemTitle(read.itemId) || "Untitled");
+        reads.set(key, entry);
       }
     }
   });

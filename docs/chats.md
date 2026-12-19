@@ -16,8 +16,13 @@ lose it, and you can keep a chat in your item tree, continue it later, or copy p
 - A chat is named from the first words of its first message. When it becomes an earlier chat, it is given a short
   title describing it, unless you have renamed it.
 
-A chat records every message you send and how each response ended. A response you stop, or that fails, is shown
-with a note saying so, and is left out of what the model sees from then on.
+If a response fails, Infumap keeps your message, attachments and the full results of completed tool rounds
+in the conversation history. The model sees a short failure notice in place of the unfinished answer.
+If the model ran out of context, increase its context window or choose a model with more room before sending
+“continue”. Any follow-up carries the same history, so a shorter message alone may still fail.
+
+If you stop a response or the Infumap server shuts down mid-response, the turn stays visible in the chat.
+Infumap leaves that turn out of later model requests.
 
 ## Chat shortcuts
 

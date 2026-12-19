@@ -2240,6 +2240,8 @@ struct LoadChatTurn {
   request_id: String,
   text: String,
   status: TurnStatus,
+  #[serde(rename = "inHistory")]
+  in_history: bool,
   #[serde(rename = "startedAt")]
   started_at: i64,
   #[serde(rename = "endedAt")]
@@ -2326,6 +2328,7 @@ fn load_chat_response(owner_id: &Uid, transcript: Option<&Transcript>, running: 
         request_id: turn.user.request_id.clone(),
         text: turn.user.text.clone(),
         status,
+        in_history: transcript.in_history(index),
         started_at: turn.user.started_at,
         ended_at: end.map(|end| end.ended_at),
         error: end.and_then(|end| end.error.clone()),
@@ -2590,9 +2593,8 @@ async fn message_attachments(
     skills.append(&mut attachments);
     attachments = skills;
   }
-  // Items chosen as the scope go before the user's own attachments, the first time each is in scope. One whose turn
-  // did not complete is not in the history, so it is attached again. One the user attached to this message is not
-  // attached twice.
+  // A recovered turn already includes the original scope snapshots. Re-reading them here could both
+  // duplicate a large attachment and give the model two different versions of the same item.
   if let Some(scope) = scope
     && let Some(item_ids) = scope_items_to_attach(&scope.source)
   {
@@ -4942,7 +4944,7 @@ mod live_chat_tests {
   }
 
   #[tokio::test]
-  async fn items_in_scope_are_attached_until_a_turn_with_them_completes() {
+  async fn items_in_scope_stay_in_history_after_an_error() {
     let f = fixture().await;
     let scope = resolve_item_scope(&*f.db.lock().await, &f.session.user_id, &[f.note_id.clone()]).unwrap();
     let start = |revision: usize, text: &'static str| {
@@ -4960,7 +4962,6 @@ mod live_chat_tests {
     };
     let note_link = format!("(infumap://{}) (note)", f.note_id);
 
-    // A failed turn is not in the history, so the next turn attaches the item again.
     let (mut turn, request) = start(0, "first").await;
     assert_eq!(attached_item_ids(&turn), vec![f.note_id.clone()]);
     assert_eq!(turn.scope_attachments().len(), 1);
@@ -4971,7 +4972,10 @@ mod live_chat_tests {
     drop(turn);
 
     let (mut turn, request) = start(1, "second").await;
-    assert_eq!(attached_item_ids(&turn), vec![f.note_id.clone()]);
+    assert!(attached_item_ids(&turn).is_empty());
+    assert_eq!(request.messages[0].content.as_ref(), Some(&content));
+    assert_eq!(request.messages[1].role, "assistant");
+    assert_eq!(request.messages[2].content.as_deref(), Some("second"));
     let mut messages = request.messages.clone();
     messages.push(message("assistant", "answer"));
     finish(&mut turn, messages, "answer").await;
@@ -4981,7 +4985,7 @@ mod live_chat_tests {
     assert!(attached_item_ids(&turn).is_empty());
     assert!(turn.scope_attachments().is_empty());
     assert_eq!(request.messages.last().unwrap().content.as_deref(), Some("third"));
-    // The item's content stays in the history from the turn that completed.
+    // The original snapshot stays in the history on subsequent follow-ups too.
     assert!(request.messages[0].content.as_deref().unwrap().contains(&note_link));
   }
 
@@ -5255,6 +5259,7 @@ mod live_chat_tests {
 
     assert_eq!(turns[1]["status"], "error");
     assert_eq!(turns[1]["error"], "backend failed");
+    assert_eq!(turns[1]["inHistory"], true);
     assert!(turns[1]["assistantText"].is_null());
     assert!(turns[1]["items"].is_null());
 
@@ -5560,7 +5565,11 @@ mod live_chat_tests {
     drop(turn);
     let transcript = f.transcript().await;
     assert_eq!(transcript.turn_status(0, false), transcript::TurnStatus::Error);
-    assert!(transcript.history().is_empty());
+    assert!(transcript.turns[0].assistant_text().is_none());
+    let history = transcript.history();
+    assert_eq!(history[0].content.as_deref(), Some("q1"));
+    assert_eq!(history[1].role, "assistant");
+    assert_ne!(history[1].content.as_deref(), Some("a"));
   }
 
   use test_model_server::fake_provider_config;
@@ -5571,8 +5580,20 @@ mod live_chat_tests {
   #[tokio::test]
   async fn every_request_extends_the_one_before_it_across_turns() {
     let f = fixture().await;
-    let (url, recorded) = test_model_server::fake_model_server_recording(<[u8]>::to_vec, |_, before| {
-      test_model_server::FakeReply::text(&format!("answer {}", before + 1))
+    use test_model_server::FakeReply;
+    let link = format!("infumap://{}", f.note_id);
+    let (url, recorded) = test_model_server::fake_model_server_recording(<[u8]>::to_vec, move |raw, before| {
+      let body: Value = serde_json::from_slice(raw).unwrap();
+      let last = body["messages"].as_array().unwrap().last().unwrap();
+      if last["content"] == "q2" {
+        return FakeReply::tool_call("infumap_get_fragment", &serde_json::json!({ "link": link }));
+      }
+      if last["role"] == "tool" {
+        let mut reply = FakeReply::text("");
+        reply.chunks[1]["choices"][0]["finish_reason"] = "length".into();
+        return reply;
+      }
+      FakeReply::text(&format!("answer {}", before + 1))
     })
     .await;
     let config = fake_provider_config(&url);
@@ -5595,7 +5616,7 @@ mod live_chat_tests {
         .and_then(|transcript| transcript.header.setup)
     };
 
-    for (revision, text) in ["q1", "q2", "q3"].into_iter().enumerate() {
+    for (revision, text) in ["q1", "q2", "continue", "q3"].into_iter().enumerate() {
       let mut request = chat_request(revision, text);
       let setup = saved_setup().await;
       let resources = prepare_chat_resources(&config, &f.db, &f.session, &request, setup.as_ref()).await.unwrap();
@@ -5610,7 +5631,13 @@ mod live_chat_tests {
       let progress = ChatProgressReporter::for_live_run(request_id, f.query_item_id.clone(), turn.activity.clone());
       let result =
         run_chat_with_tools(config.clone(), &f.db, &f.session, &request, resources, &progress, Some(&mut turn)).await;
-      turn.end_completed(result.unwrap()).await.ok().unwrap();
+      if text == "q2" {
+        let error = result.err().unwrap();
+        assert!(error.message().contains("stopped at its context length"));
+        turn.end(TurnOutcome::Error, Some(chat_failure_message(error.message()))).await.unwrap();
+      } else {
+        turn.end_completed(result.unwrap()).await.ok().unwrap();
+      }
     }
 
     // Title generation uses the same endpoint but has a separate message history.
@@ -5628,7 +5655,7 @@ mod live_chat_tests {
         (!title).then(|| (body, raw.clone()))
       })
       .unzip();
-    assert_eq!(bodies.len(), 3);
+    assert_eq!(bodies.len(), 5);
     for pair in bodies.windows(2) {
       let earlier = pair[0]["messages"].as_array().unwrap();
       let later = pair[1]["messages"].as_array().unwrap();
@@ -5639,28 +5666,37 @@ mod live_chat_tests {
       assert_eq!(pair[0].get("tools"), pair[1].get("tools"), "every turn sends the tools the first one fixed");
     }
     assert!(bodies[0]["tools"].as_array().is_some_and(|tools| !tools.is_empty()));
-    assert_eq!(bodies[2]["messages"].as_array().unwrap().last().unwrap()["content"], "q3");
+    // The next send extends even the request that ran out of context. The read is already in the prompt.
+    let resumed = bodies[3]["messages"].as_array().unwrap();
+    assert_eq!(resumed[3]["content"], "q2");
+    assert_eq!(resumed[4]["tool_calls"][0]["id"], "call-1");
+    assert_eq!(resumed[5]["tool_call_id"], "call-1");
+    assert!(resumed[5]["content"].as_str().unwrap().contains("note"), "{resumed:#?}");
+    assert_eq!(resumed[6]["role"], "assistant");
+    assert_eq!(resumed[7]["content"], "continue");
+    assert_eq!(bodies[4]["messages"].as_array().unwrap().last().unwrap()["content"], "q3");
 
     // No endpoint lookup: only the on-disk transcript may contribute to reconstruction.
     let transcript = f.transcript().await;
-    for (body, text) in bytes.iter().zip(["q1", "q2", "q3"]) {
-      let rebuilt = transcript.rebuild_request(&format!("r-{text}"), 1).unwrap();
+    let requests = [("q1", 1), ("q2", 1), ("q2", 2), ("continue", 1), ("q3", 1)];
+    for (body, (text, round)) in bytes.iter().zip(requests) {
+      let rebuilt = transcript.rebuild_request(&format!("r-{text}"), round).unwrap();
       assert_eq!(&serde_json::to_vec(&rebuilt).unwrap(), body, "request for {text}");
     }
 
     // The setup is fixed: another scope or set of tools is refused before anything is recorded.
     let setup = saved_setup().await.unwrap();
     assert!(setup.system_prompt.starts_with("This chat started on "));
-    let mut other_tools = chat_request(3, "q4");
+    let mut other_tools = chat_request(4, "q4");
     other_tools.settings.configuration.capabilities = vec![];
-    let mut other_scope = chat_request(3, "q4");
+    let mut other_scope = chat_request(4, "q4");
     other_scope.settings.configuration.scope = crate::query_configuration::ScopeRef::Unavailable;
     for request in [other_tools, other_scope] {
       let refused = prepare_chat_resources(&config, &f.db, &f.session, &request, Some(&setup)).await.err().unwrap();
       assert!(refused.starts_with("This chat's scope and tools were fixed"), "{refused}");
     }
     // Settings outside the prompt can still change. (The model can too; `ChatSetup::matches` does not look at it.)
-    let mut private = chat_request(3, "q4");
+    let mut private = chat_request(4, "q4");
     private.settings.configuration.privacy_mode = PrivacyMode::Private;
     assert!(prepare_chat_resources(&config, &f.db, &f.session, &private, Some(&setup)).await.is_ok());
   }
