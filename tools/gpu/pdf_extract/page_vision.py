@@ -40,7 +40,16 @@ Do not fill gaps with assumptions, prior knowledge or plausible explanations.
 Preserve the source's meaning, uncertainty and qualifications in both
 transcription and visual descriptions.
 
-Follow the page's reading order. Include meaningful text embedded in images.
+Accuracy takes priority over completeness. Preserve visible text supported
+by the extracted PDF text. For text found only in the image, include a
+label, name, identifier or value only if you can read it in full, including
+every digit, sign and decimal place. Never complete it from context or
+prior knowledge, even if you recognize the symbol, logo or subject.
+If text is too small or blurred to read reliably, omit the whole uncertain
+item. Keep any independently legible labels and symbols and preserve visible
+relationships. Do not repeat guesses in visual descriptions.
+
+Follow the page's reading order. Include meaningful, legible text in images.
 Ignore incidental background text unless it helps explain the page.
 Preserve language, headings, columns, notation, footnotes, sources and code
 indentation. Keep list references, form values and selection states with their labels.
@@ -74,10 +83,12 @@ unlabelled rows and totals.
 Return only JSON
 {"status":"complete","markdown":"...","warnings":[]}
 Put the full page in "markdown" without page separators or an outer code fence.
-Only flag uncertainty that could materially affect the reader's understanding.
-Mark it [unclear] in the text and briefly describe what to check in "warnings".
-Do not flag unreadable incidental text or ambiguity in decorative details.
-Use "incomplete" if substantive content is missing or unreadable.
+If only minor details are unreadable, omit them silently and use "complete".
+If an omission could materially affect the reader's understanding, put
+[unclear] in place of the missing item and briefly describe what to check
+in "warnings". Never include a guess alongside [unclear].
+Use "incomplete" if missing or unreadable substantive content prevents
+faithful reconstruction of the page.
 Use "decorative" with empty Markdown and no warnings only for a page without
 substantive text, data or visual information."""
 
