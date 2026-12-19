@@ -1,5 +1,6 @@
 /* Copyright (C) The Infumap Authors. SPDX-License-Identifier: AGPL-3.0-or-later */
 
+import { generationKeys, generationLabels } from "./generation";
 import type { StoreContextModel } from "../store/StoreProvider";
 import type { Uid } from "../util/uid";
 import type { ChatModelSelection, PrivacyMode, QueryConfiguration, ScopeRef } from "./query-configuration";
@@ -48,6 +49,13 @@ export function queryModelIssues(store: StoreContextModel, selection: ChatModelS
   }
   const model = provider.models.find(model => model.id == selection.model);
   if (model == null) { return issue("unavailable", `Model ${selection.model} is not in the ${provider.label} catalog. Choose another model.`); }
+  if (selection.reasoningEffort == "none" && (selection.generation?.thinkingBudget ?? 0) > 0) {
+    return issue("unavailable", "Clear the thinking budget in Generation settings when reasoning is off.");
+  }
+  const unsupported = generationKeys(selection.generation).find(key => !model.generationParameters?.includes(key));
+  if (unsupported) {
+    return issue("unavailable", `${generationLabels[unsupported]} is unavailable. Clear it in Generation settings.`);
+  }
   if (selection.reasoningEffort != null && !model.reasoningEfforts.includes(selection.reasoningEffort)) {
     return issue("unavailable", `${model.name} does not support reasoning effort ${selection.reasoningEffort}. Choose Default or a supported effort.`);
   }

@@ -156,6 +156,9 @@ async fn server_with_efforts(reply: Value, efforts: &'static [&'static str]) -> 
             let body: Value = serde_json::from_slice(&bytes).unwrap_or_default();
             requests.lock().unwrap().push((path.clone(), body.clone(), bytes));
             let data = match path.as_str() {
+              "/direct/v1/models" => json!({"data":[{"id":"shared"}]}),
+              "/direct/props" => json!({"chat_template_caps":{"reasoning_effort_levels":efforts},
+                "default_generation_settings":{"n_ctx":4096,"params":{"top_p":0.75}}}),
               "/gpu-tools" => json!({"schema_version":1,"endpoints":[{"id":"chat","path":"/llm/v1"}]}),
               "/llm/v1/models" => json!({"data":[{"id":"shared-35b","reasoning":{"supported_efforts":efforts}}]}),
               "/llm/v1/chat/completions" => reply,
@@ -190,6 +193,36 @@ async fn server_with_efforts(reply: Value, efforts: &'static [&'static str]) -> 
 
 fn call(id: &str, name: &str, arguments: Value) -> OpenAiToolCall {
   serde_json::from_value(json!({"id":id, "function":{"name":name,"arguments":arguments}})).unwrap()
+}
+
+#[tokio::test]
+async fn direct_llama_discovery_preserves_url_prefix_and_reads_props() {
+  use crate::ai::inference::backend::*;
+  let (url, log) = server_with_efforts(Value::Null, &["off", "low", "high"]).await;
+  let config = Config::builder()
+    .add_source(config::File::from_str(
+      &format!(
+        r#"[[chat_providers]]
+id = "local"
+url = "{url}/direct/v1/chat/completions"
+trusted = true
+adapter = "llama_cpp"
+"#
+      ),
+      config::FileFormat::Toml,
+    ))
+    .build()
+    .unwrap();
+  let catalog = serde_json::to_value(chat_backends(&config).await).unwrap();
+  let model = &catalog["backends"][0]["models"][0];
+  assert_eq!(model["reasoningEfforts"], json!(["none", "low", "high"]));
+  assert_eq!(model["generationDefaults"], json!({"topP":0.75}));
+  assert_eq!(model["defaultEffort"], "high");
+  let selected = serde_json::from_value(catalog["defaultConfiguration"]["model"].clone()).unwrap();
+  let endpoint = resolve_validated_chat_endpoint(&config, &selected, PrivacyMode::Guarded).await.unwrap();
+  assert_eq!(endpoint.reasoning, ChatReasoning::Effort("high"));
+  assert_eq!(endpoint.context_length, Some(4096));
+  assert_eq!(log.lock().unwrap().len(), 2);
 }
 
 #[tokio::test]

@@ -4,7 +4,7 @@ import { Component, For, Show, createEffect, createMemo, createSignal, on, onCle
 import { Item } from "../../items/base/item";
 import { FileItem, asFileItem, isFile } from "../../items/file-item";
 import { LinkFns, asLinkItem, isLink } from "../../items/link-item";
-import { CommandFailedError, serverOrRemote } from "../../server";
+import { CommandFailedError, PdfReasoningEffort, serverOrRemote } from "../../server";
 import { itemState } from "../../store/ItemState";
 import { StoreContextModel } from "../../store/StoreProvider";
 import {
@@ -16,6 +16,7 @@ import { toolbarDialogContentRef } from "./toolbarDialog";
 
 interface RequestInfo {
   requestId: string;
+  reasoningEffort: PdfReasoningEffort | null;
   status: "queued" | "running" | "paused" | "staged" | "published" | "failed" | "cancelled";
   model: string | null;
   pageCount: number;
@@ -33,6 +34,7 @@ interface ExtractionInfo {
   published: {
     model: string;
     quantization: string | null;
+    reasoningEffort: PdfReasoningEffort | null;
     pageCount: number;
     publishedAt: number;
   } | null;
@@ -71,10 +73,30 @@ function retryable(job?: RequestInfo | null): boolean {
 }
 
 function needsIndividualRetry(job?: RequestInfo | null): boolean {
-  // A prompt change discards the entire prefix. Let the owner opt into
+  // An extraction upgrade can invalidate saved pages. Let the owner opt into
   // that cost for each affected document before starting over.
   return job?.errorCode === "pdf_prompt_changed";
 }
+
+function keepsEffort(job?: RequestInfo | null): boolean {
+  return active(job) || job?.status === "paused" || (job?.status === "failed" && job.completedPages > 0);
+}
+
+const effortLabels: Record<PdfReasoningEffort, string> = {
+  low: "Low", medium: "Medium", high: "High", xhigh: "Extra high",
+};
+
+const ReasoningSelect: Component<{
+  value: PdfReasoningEffort, onChange: (value: PdfReasoningEffort) => void, disabled: boolean,
+}> = props => (
+  <label class="flex items-center justify-between gap-2">
+    <span>Reasoning effort</span>
+    <select class={DIALOG_INPUT_CLASS} value={props.value} disabled={props.disabled}
+      onKeyDown={e => e.stopPropagation()} onChange={e => props.onChange(e.currentTarget.value as PdfReasoningEffort)}>
+      <For each={Object.entries(effortLabels)}>{([level, label]) => <option value={level}>{label}</option>}</For>
+    </select>
+  </label>
+);
 
 function savedCount(job: RequestInfo): string {
   return `${job.completedPages} of ${job.pageCount} pages saved`;
@@ -136,7 +158,7 @@ function createRow(item: FileItem) {
     }
   };
 
-  const run = async (signal: AbortSignal, mode: "primary" | "batch" | "cancel") => {
+  const run = async (signal: AbortSignal, mode: "primary" | "batch" | "cancel", effort?: PdfReasoningEffort) => {
     const current = info();
     if (!current || busy() || readError()) { return; }
     if (mode === "batch" && !eligible()) { return; }
@@ -148,7 +170,9 @@ function createRow(item: FileItem) {
     try {
       // Only status reads are tied to the popup lifetime. Commands already
       // requested by the user must finish even if they close the popup.
-      await serverOrRemote.pdfReconstruction(item, action, current.job?.requestId ?? "", !current.published);
+      await serverOrRemote.pdfReconstruction(
+        item, action, current.job?.requestId ?? "", !current.published, keepsEffort(current.job) ? undefined : effort,
+      );
     } catch (error) {
       setActionError(error instanceof CommandFailedError && error.failReason === "auth"
         ? "Sign in as the PDF owner on its server."
@@ -242,7 +266,9 @@ const PagePreview: Component<{ item: FileItem, requestId: string, pages: number[
   </>;
 };
 
-const PdfDetails: Component<{ row: Row, signal: AbortSignal }> = props => {
+const PdfDetails: Component<{
+  row: Row, signal: AbortSignal, effort: PdfReasoningEffort, onEffort?: (effort: PdfReasoningEffort) => void,
+}> = props => {
   const row = props.row;
   const [openError, setOpenError] = createSignal("");
   const open = async (version: PdfTextVersion | "fragments") => {
@@ -285,6 +311,7 @@ const PdfDetails: Component<{ row: Row, signal: AbortSignal }> = props => {
             <div class={DIALOG_NOTE_CLASS}>
               {published().model}
               {published().quantization && !published().model.includes(published().quantization!) ? ` · ${published().quantization}` : ""}
+              {published().reasoningEffort && ` · ${effortLabels[published().reasoningEffort!]} reasoning`}
               {" · "}{published().pageCount} {published().pageCount === 1 ? "page" : "pages"}
               {" · "}{new Date(published().publishedAt * 1000).toLocaleDateString()}
             </div>
@@ -340,10 +367,16 @@ const PdfDetails: Component<{ row: Row, signal: AbortSignal }> = props => {
             <div class={DIALOG_NOTE_CLASS}>{running() ? "Running with " : "Model · "}{model()}</div>
           </Show>
           <Show when={info().unavailable}><div class={DIALOG_NOTE_CLASS}>{info().unavailable}</div></Show>
+          <Show when={keepsEffort(job()) && job()?.reasoningEffort}>{effort =>
+            <div class={DIALOG_NOTE_CLASS}>Reasoning effort · {effortLabels[effort()]}</div>
+          }</Show>
+          <Show when={props.onEffort && !keepsEffort(job()) && !info().unavailable && !info().publicationError}>
+            <ReasoningSelect value={props.effort} onChange={props.onEffort!} disabled={row.busy() || !!row.readError()} />
+          </Show>
           <div class="mt-1 flex flex-wrap items-center gap-2">
             <button type="button" class={dialogButtonClass()}
               disabled={row.busy() || !!row.readError() || (!running() && !!(info().publicationError || info().unavailable))}
-              onClick={() => void row.run(props.signal, "primary")}>
+              onClick={() => void row.run(props.signal, "primary", props.effort)}>
               {row.busy() ? "Sending…" : primaryAction(info()).label}
             </button>
             <Show when={running() || paused()}>
@@ -372,6 +405,7 @@ async function forRows(rows: Row[], visit: (row: Row) => Promise<void>) {
 export const PdfExtractionInfo: Component<{ targets: FileItem[], selectionCount: number }> = props => {
   const rows = createMemo(() => props.targets.map(createRow));
   const [sending, setSending] = createSignal(false);
+  const [effort, setEffort] = createSignal<PdfReasoningEffort>("low");
   const eligible = () => rows().filter(row => row.eligible());
   const checking = () => rows().some(row => !row.readError() && (!row.info() || row.info()?.checkingGpu));
   const batch = () => props.selectionCount > 1;
@@ -404,9 +438,10 @@ export const PdfExtractionInfo: Component<{ targets: FileItem[], selectionCount:
   const startBatch = async () => {
     if (sending() || checking()) { return; }
     const selected = eligible();
+    const selectedEffort = effort();
     setSending(true);
     try {
-      await forRows(selected, row => row.run(controller.signal, "batch"));
+      await forRows(selected, row => row.run(controller.signal, "batch", selectedEffort));
     } finally {
       setSending(false);
     }
@@ -419,23 +454,26 @@ export const PdfExtractionInfo: Component<{ targets: FileItem[], selectionCount:
         <Show when={batch()}><span class={DIALOG_NOTE_CLASS}>{checking() ? "Checking…" : `${eligible().length} eligible`}</span></Show>
       </div>
       <Show when={batch()}>
+        <div class="mb-2">
+          <ReasoningSelect value={effort()} onChange={setEffort} disabled={sending()} />
+        </div>
         <button type="button" class={dialogButtonClass()} disabled={sending() || checking() || !eligible().length}
           onClick={() => void startBatch()}>
           {sending() ? "Queueing…" : "Run high-quality extraction"}
         </button>
-        <p class={`mt-1 mb-2 ${DIALOG_NOTE_CLASS}`}>Skips completed, active, paused and unavailable PDFs. Expand a PDF for individual controls.</p>
+        <p class={`mt-1 mb-2 ${DIALOG_NOTE_CLASS}`}>Skips completed, active, paused and unavailable PDFs. Retries with saved pages keep their original effort.</p>
       </Show>
       <For each={rows()}>{row =>
         <Show when={batch()} fallback={<>
           <Show when={props.selectionCount > 0}><div class="truncate mb-1 font-medium" title={row.item.title}>{row.item.title}</div></Show>
-          <PdfDetails row={row} signal={controller.signal} />
+          <PdfDetails row={row} signal={controller.signal} effort={effort()} onEffort={setEffort} />
         </>}>
           <details class="border-t border-chrome-line py-1.5">
             <summary class="cursor-pointer">
               <span class="float-right ml-2 text-neutral-500">{row.actionError() ? "Check request" : row.summary()}</span>
               <span class="break-words">{row.item.title || "Untitled PDF"}</span>
             </summary>
-            <div class="pt-2 pl-3"><PdfDetails row={row} signal={controller.signal} /></div>
+            <div class="pt-2 pl-3"><PdfDetails row={row} signal={controller.signal} effort={effort()} /></div>
           </details>
         </Show>
       }</For>

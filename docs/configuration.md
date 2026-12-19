@@ -140,16 +140,33 @@ replace it with discovery or `discover_models = false` plus an optional `model_n
 
 `adapter` defaults to `openai`, using standard messages and the `reasoning_effort` parameter.
 `openrouter` enables OpenRouter's catalog metadata, tool capability filtering and `reasoning`
-parameter. `llama_cpp` opts into llama.cpp conversation formatting: replayed reasoning text and
-conversion of later system messages to user messages. For a specific effort, it also sends
-`chat_template_kwargs.enable_thinking` alongside `reasoning_effort`. These adapters apply to
-entries in the same provider list and are independent of the provider ID.
+parameter. To use [per-chat generation settings](chats.md#generation-settings), select the
+adapter for your server. Keep the provider ID unchanged when editing an existing provider.
 
-Optional `reasoning_efforts` declares the supported effort levels for every model on a provider,
-for example `["none", "low", "medium", "high"]`. Otherwise discovered reasoning metadata supplies
-the choices; a model without such metadata offers only Default. Disabling discovery also skips
-capability metadata, so declare efforts if needed. Supported levels are `none`, `minimal`, `low`,
-`medium`, `high`, `xhigh` and `max`; only declare values the endpoint accepts.
+```toml
+chat_providers = [
+  { id = "llama", url = "http://127.0.0.1:8080/v1", adapter = "llama_cpp", trusted = true },
+  { id = "mac", url = "http://127.0.0.1:8000/v1", adapter = "omlx", trusted = true, reasoning_efforts = ["none", "low", "high"] },
+  { id = "ds4", url = "http://127.0.0.1:8081/v1", adapter = "dwarfstar4", trusted = true },
+]
+```
+
+- `llama_cpp` reads the active template's reasoning levels, allocated context and sampling
+  defaults from `/props` when discovery returns a single model.
+- `omlx` uses the standard model catalog. Set `reasoning_efforts` if the catalog omits levels.
+  Forced settings on the oMLX server can override the chat's choices.
+- `dwarfstar4` uses the server's named effort levels and filters controls by
+  `supported_parameters` when present. GPU tools detects DwarfStar4 automatically.
+
+All three send `chat_template_kwargs.enable_thinking` with a specific `reasoning_effort`.
+The llama.cpp and DwarfStar4 adapters replay reasoning text and convert later system messages
+to user messages. A provider's adapter is independent of its ID and trust setting.
+
+Optional `reasoning_efforts` declares the supported levels for every model on a provider
+and takes precedence over discovery. Only declare values the endpoint accepts. Supported
+names are `none`, `minimal`, `low`, `medium`, `high`, `xhigh` and `max`. With discovery disabled,
+the adapter still supplies generation controls, but Infumap skips both catalog and template
+requests. For llama.cpp and oMLX, declare effort levels manually in that case.
 
 `chat_providers` can also be supplied as a JSON string through `INFUMAP_CHAT_PROVIDERS`. Likewise,
 `chat_tool_servers` accepts a TOML array or a JSON string through `INFUMAP_CHAT_TOOL_SERVERS`.

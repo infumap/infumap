@@ -18,6 +18,7 @@
 
 import { EMPTY_VEID, Veid } from "../layout/visual-element";
 import { BooleanSignal, InfuSignal, NumberSignal, createBooleanSignal, createInfuSignal, createNumberSignal } from "../util/signals";
+import type { GenerationSettings } from "../items/generation";
 import type { LoadChatAttachment, SearchResult } from "../server";
 import { EVERYTHING_SCOPE, appliedProfileRef, cloneQueryConfiguration, type AppliedProfile, type InitialQuerySetup, type QueryChatFixedSetup, type QueryConfiguration } from "../items/query-configuration";
 import type { ArrangeAlgorithm } from "../items/page-item";
@@ -67,6 +68,7 @@ export interface ChatResponseInfo {
   promptTokens: number | null,
   cachedTokens: number | null,
   completionTokens: number | null,
+  generation?: GenerationSettings,
   reasoningTokens: number | null,
   prefillTps: number | null,
   generationTps: number | null,

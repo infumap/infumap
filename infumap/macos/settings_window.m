@@ -166,7 +166,7 @@ static void SettingsRequest(NSString *settings, NSDictionary *request, void (^co
   self.providerID.toolTip = @"Existing IDs stay fixed because saved query profiles refer to them.";
   SettingsLabel(@"Type", NSMakeRect(0, 57, 500, 20), form);
   self.adapter = [[NSPopUpButton alloc] initWithFrame:NSMakeRect(0, 78, 505, 28) pullsDown:NO];
-  [self.adapter addItemsWithTitles:@[@"OpenAI-compatible", @"OpenRouter", @"llama.cpp"]];
+  [self.adapter addItemsWithTitles:@[@"OpenAI-compatible", @"OpenRouter", @"llama.cpp", @"oMLX", @"DwarfStar4"]];
   self.adapter.target = self;
   self.adapter.action = @selector(adapterChanged:);
   [form addSubview:self.adapter];
@@ -324,7 +324,7 @@ static void SettingsRequest(NSString *settings, NSDictionary *request, void (^co
   if (self.filling || self.selectedProvider < 0 || self.selectedProvider >= (NSInteger)self.providers.count || [self.snapshot[@"providers_overridden"] boolValue]) return;
   NSMutableDictionary *provider = self.providers[self.selectedProvider];
   provider[@"id"] = [self.providerID.stringValue stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
-  provider[@"adapter"] = @[@"openai", @"openrouter", @"llama_cpp"][MAX(0, self.adapter.indexOfSelectedItem)];
+  provider[@"adapter"] = @[@"openai", @"openrouter", @"llama_cpp", @"omlx", @"dwarfstar4"][MAX(0, self.adapter.indexOfSelectedItem)];
   NSString *url = [self.url.stringValue stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
   // A new endpoint (including the OpenRouter preset) needs its own trust decision.
   if (![url isEqualToString:provider[@"url"]]) self.trusted.state = NSControlStateValueOff;
@@ -349,7 +349,7 @@ static void SettingsRequest(NSString *settings, NSDictionary *request, void (^co
   self.filling = YES;
   NSDictionary *provider = self.selectedProvider >= 0 && self.selectedProvider < (NSInteger)self.providers.count ? self.providers[self.selectedProvider] : nil;
   self.providerID.stringValue = provider[@"id"] ?: @"";
-  NSInteger adapter = [@[@"openai", @"openrouter", @"llama_cpp"] indexOfObject:provider[@"adapter"] ?: @"openai"];
+  NSInteger adapter = [@[@"openai", @"openrouter", @"llama_cpp", @"omlx", @"dwarfstar4"] indexOfObject:provider[@"adapter"] ?: @"openai"];
   [self.adapter selectItemAtIndex:adapter == (NSInteger)NSNotFound ? 0 : adapter];
   self.url.stringValue = provider[@"url"] ?: @"";
   self.secret.stringValue = provider[@"api_key"] ?: @"";

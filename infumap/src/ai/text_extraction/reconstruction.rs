@@ -85,6 +85,16 @@ struct PageFailure {
   error: String,
 }
 
+#[derive(Clone, Copy, Debug, Default, Deserialize, Serialize, PartialEq)]
+#[serde(rename_all = "lowercase")]
+pub(crate) enum PdfReasoningEffort {
+  #[default]
+  Low,
+  Medium,
+  High,
+  XHigh,
+}
+
 #[derive(Clone, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
 struct Job {
@@ -99,6 +109,9 @@ struct Job {
   resuming: bool,
   model: Option<String>,
   prompt_version: Option<u32>,
+  // Missing on pre-protocol-3 jobs. The old worker used both high and low
+  // with the same prompt version, so saved pages cannot be assigned a default.
+  reasoning_effort: Option<PdfReasoningEffort>,
   page_count: usize,
   completed_pages: usize,
   #[serde(default)]
@@ -118,7 +131,7 @@ struct Job {
 }
 
 impl Job {
-  fn new(source: Source) -> Self {
+  fn new(source: Source, reasoning_effort: PdfReasoningEffort) -> Self {
     Job {
       source,
       request_id: new_uid(),
@@ -131,6 +144,7 @@ impl Job {
       model: None,
       // Identify even queued requests which have not reached the gateway yet.
       prompt_version: Some(PDF_RECONSTRUCTION_PROMPT_VERSION),
+      reasoning_effort: Some(reasoning_effort),
       page_count: 0,
       completed_pages: 0,
       saved_pages: BTreeSet::new(),
@@ -143,6 +157,10 @@ impl Job {
       error_code: None,
       restarts: 0,
     }
+  }
+
+  fn requires_restart(&self) -> bool {
+    self.prompt_version != Some(PDF_RECONSTRUCTION_PROMPT_VERSION) || self.reasoning_effort.is_none()
   }
 
   fn active(&self) -> bool {
@@ -225,6 +243,7 @@ struct Remote {
   source_sha256: String,
   model: String,
   prompt_version: u32,
+  reasoning_effort: PdfReasoningEffort,
   resume_token: String,
   page_count: usize,
   resumed_pages: BTreeSet<usize>,
@@ -423,7 +442,7 @@ pub(crate) async fn extraction_info(
         Ok(saved) => {
           job = saved.filter(|j| j.source == source).map(|j| {
             json!({
-              "requestId": j.request_id, "status": j.status, "model": j.model,
+              "requestId": j.request_id, "status": j.status, "model": j.model, "reasoningEffort": j.reasoning_effort,
               "pageCount": j.page_count, "completedPages": j.completed_pages,
               "currentPage": j.current_page, "attemptedPages": j.attempted_pages,
               "savedPages": j.saved_pages, "pageErrors": j.page_errors,
@@ -444,6 +463,7 @@ pub(crate) async fn extraction_info(
       pdf.map(|p| {
         json!({
           "model": p.manifest.model, "quantization": p.manifest.quantization,
+          "reasoningEffort": p.manifest.reasoning_effort,
           "pageCount": p.manifest.page_count, "publishedAt": p.manifest.published_at,
         })
       }),
@@ -481,6 +501,7 @@ async fn handle_command(runner: &Arc<Runner>, action: &str, data: &str, owner: &
   struct Target {
     id: String,
     expected_request_id: Option<String>,
+    reasoning_effort: Option<PdfReasoningEffort>,
     #[serde(default)]
     only_if_missing: bool,
   }
@@ -569,12 +590,19 @@ async fn handle_command(runner: &Arc<Runner>, action: &str, data: &str, owner: &
         .filter(|j| matches!(j.status, State::Failed | State::Cancelled))
         .ok_or("No failed or cancelled PDF reconstruction to retry.")?
     };
-    if job.prompt_version != Some(PDF_RECONSTRUCTION_PROMPT_VERSION) {
+    if job.requires_restart() {
       if resume {
-        return Err("The extraction prompt changed. Cancel this run before starting over.".into());
+        return Err("PDF extraction has changed. Cancel this run before starting over.".into());
       }
       job.clear_progress();
       job.prompt_version = Some(PDF_RECONSTRUCTION_PROMPT_VERSION);
+    }
+    if resume || !job.saved_pages.is_empty() {
+      if target.reasoning_effort.is_some() && target.reasoning_effort != job.reasoning_effort {
+        return Err("Resume or retry with the original PDF reasoning effort.".into());
+      }
+    } else {
+      job.reasoning_effort = Some(target.reasoning_effort.or(job.reasoning_effort).unwrap_or_default());
     }
     job.resuming = resume;
     job.status = if resume && job.complete() { State::Staged } else { State::Queued };
@@ -589,7 +617,7 @@ async fn handle_command(runner: &Arc<Runner>, action: &str, data: &str, owner: &
     if saved.is_some_and(|j| j.status == State::Paused) {
       return Err("Resume or cancel the paused PDF reconstruction first.".into());
     }
-    Job::new(source)
+    Job::new(source, target.reasoning_effort.unwrap_or_default())
   };
   if job.resume_token.is_none() {
     remove_dir(runner.path(&job.source).join("pages")).await?;
@@ -665,6 +693,9 @@ fn validate_page(bytes: &[u8], job: &Job, number: usize) -> InfuResult<Validated
     || meta["model"].as_str() != job.model.as_deref()
     || job.prompt_version != Some(PDF_RECONSTRUCTION_PROMPT_VERSION)
     || meta["prompt_version"] != PDF_RECONSTRUCTION_PROMPT_VERSION
+    || job.reasoning_effort.is_none()
+    || meta["reasoning_effort"] != json!(job.reasoning_effort)
+    || calls.iter().any(|call| call["reasoning_effort"] != meta["reasoning_effort"])
     || (blank && decorative)
     || !valid_calls
     || body.trim().is_empty() != (blank || decorative)
@@ -752,6 +783,7 @@ impl Runner {
         ("job_protocol", PDF_JOB_PROTOCOL.to_string()),
         ("resume_token", job.resume_token.clone().unwrap_or_default()),
       ])
+      .query(&[("reasoning_effort", job.reasoning_effort.ok_or("Missing PDF reasoning effort.")?)])
       .multipart(Form::new().part("file", part));
     let bytes = fetch(request, job).await?.ok_or("PDF reconstruction endpoint not found.")?;
     let remote: Remote = serde_json::from_slice(&bytes)?;
@@ -770,6 +802,7 @@ impl Runner {
       || !(1..=2000).contains(&remote.page_count)
       || remote.model.trim().is_empty()
       || remote.prompt_version != PDF_RECONSTRUCTION_PROMPT_VERSION
+      || Some(remote.reasoning_effort) != job.reasoning_effort
       || remote.resume_token.is_empty()
       || remote.completed_pages != remote.resumed_pages.len() + remote.available_pages.len()
       || remote.attempted_pages != remote.available_pages.len() + remote.page_errors.len()
@@ -1072,7 +1105,7 @@ impl Runner {
         match saved {
           Some(mut job) if job.source == source => {
             if resume.is_some()
-              && job.prompt_version != Some(PDF_RECONSTRUCTION_PROMPT_VERSION)
+              && job.requires_restart()
               && (job.active()
                 || job.status == State::Paused
                 || job.status == State::Failed && job.error_code.as_deref() != Some(PROMPT_CHANGED))
@@ -1215,6 +1248,7 @@ impl Runner {
       quantization: quantization.or_else(|| model_quantization(&model)),
       model,
       prompt_version: PDF_RECONSTRUCTION_PROMPT_VERSION,
+      reasoning_effort: job.reasoning_effort,
       published_at: unix_now_secs_i64()?,
       page_count: job.page_count,
       markdown_sha256: sha256(markdown.as_bytes()),
@@ -1240,6 +1274,7 @@ impl Runner {
         || saved.source != source
         || saved.source_sha256 != job.source_sha256
         || saved.prompt_version != job.prompt_version
+        || saved.reasoning_effort != job.reasoning_effort
         || saved.gateway_job_id != job.gateway_job_id
       {
         return Err("Reconstruction request changed before publication.".into());
@@ -1295,10 +1330,9 @@ mod tests {
   use super::*;
   use crate::storage::object;
 
-  #[tokio::test]
-  async fn pause_preserves_checkpoints_until_explicit_resume_or_discard() {
-    let (db, owner, id, _dir) = crate::web::routes::command::test_pdf_db().await;
-    let (queue, mut requests) = mpsc::unbounded_channel();
+  async fn test_runner() -> (Arc<Runner>, mpsc::UnboundedReceiver<Job>, Source, impl Drop) {
+    let (db, owner, id, dir) = crate::web::routes::command::test_pdf_db().await;
+    let (queue, requests) = mpsc::unbounded_channel();
     let data_dir = db.item.data_dir();
     let store =
       object::new(data_dir, true, false, None, None, None, None, None, false, None, None, None, None, None, None)
@@ -1313,7 +1347,48 @@ mod tests {
       queue,
     });
     let source = runner.source(&owner, &id).await.unwrap();
-    let mut job = Job::new(source.clone());
+    (runner, requests, source, dir)
+  }
+
+  #[tokio::test]
+  async fn effort_is_validated_and_legacy_checkpoints_restart_on_retry() {
+    let (runner, mut requests, source, _dir) = test_runner().await;
+    let owner = &source.owner;
+    let invalid = json!({"id": source.item, "reasoningEffort": "unknown"}).to_string();
+    assert!(handle_command(&runner, "start-pdf-reconstruction", &invalid, owner).await.is_err());
+    let start = json!({"id": source.item}).to_string();
+    handle_command(&runner, "start-pdf-reconstruction", &start, owner).await.unwrap();
+    let mut job = requests.try_recv().unwrap();
+    assert_eq!(job.reasoning_effort, Some(PdfReasoningEffort::Low));
+
+    job.status = State::Paused;
+    job.reasoning_effort = None;
+    job.page_count = 2;
+    job.completed_pages = 1;
+    job.saved_pages.insert(1);
+    job.resume_token = Some("legacy-token".into());
+    runner.write(&mut job).await.unwrap();
+    let mut restored = Vec::new();
+    runner.scan(Some(&mut restored)).await.unwrap();
+    assert!(restored.is_empty());
+    let saved = runner.load(&source).await.unwrap().unwrap();
+    assert_eq!(saved.error_code.as_deref(), Some(PROMPT_CHANGED));
+    let retry = json!({"id": source.item, "reasoningEffort": "xhigh"}).to_string();
+    handle_command(&runner, "retry-pdf-reconstruction", &retry, owner).await.unwrap();
+    let job = requests.try_recv().unwrap();
+    assert_eq!(job.reasoning_effort, Some(PdfReasoningEffort::XHigh));
+    assert!(job.saved_pages.is_empty() && job.resume_token.is_none());
+  }
+
+  #[tokio::test]
+  async fn pause_preserves_checkpoints_until_explicit_resume_or_discard() {
+    let (runner, mut requests, source, _dir) = test_runner().await;
+    let owner = source.owner.clone();
+    let id = source.item.clone();
+    let start = json!({"id": id, "reasoningEffort": "high"}).to_string();
+    handle_command(&runner, "start-pdf-reconstruction", &start, &owner).await.unwrap();
+    let mut job = requests.try_recv().unwrap();
+    assert_eq!(job.reasoning_effort, Some(PdfReasoningEffort::High));
     job.status = State::Running;
     job.model = Some("vision".to_owned());
     job.source_sha256 = Some(sha256(b"x"));
@@ -1328,10 +1403,13 @@ mod tests {
           "complete": true, "page_number": number, "page_count": job.page_count,
           "source_sha256": job.source_sha256, "model": job.model, "prompt_version": job.prompt_version,
           "blank": false, "decorative": false, "warnings": [],
-          "calls": [{"reason": "transcription", "outcome": "ok"}]
+          "reasoning_effort": "high", "calls": [{"reason": "transcription", "outcome": "ok", "reasoning_effort": "high"}]
         }
       }))
       .unwrap();
+      let mut wrong: Value = serde_json::from_slice(&bytes).unwrap();
+      wrong["metadata"]["calls"][0]["reasoning_effort"] = json!("low");
+      assert!(validate_page(&serde_json::to_vec(&wrong).unwrap(), &job, number).is_err());
       job.record_page(number, &bytes).unwrap();
       runner.save(&mut job, Some((number, &bytes))).await.unwrap();
     }
@@ -1349,6 +1427,8 @@ mod tests {
     assert!(runner.save(&mut job, None).await.is_err());
     assert!(handle_command(&runner, "start-pdf-reconstruction", &target, &owner).await.is_err());
 
+    let changed = json!({"id": id, "reasoningEffort": "low"}).to_string();
+    assert!(handle_command(&runner, "resume-pdf-reconstruction", &changed, &owner).await.is_err());
     let pages = runner.path(&source).join("pages");
     fs::write(pages.join("4.json"), b"damaged").await.unwrap();
     handle_command(&runner, "resume-pdf-reconstruction", &target, &owner).await.unwrap();
@@ -1357,6 +1437,7 @@ mod tests {
     assert!(resumed.status == State::Queued);
     assert_eq!(resumed.resume_token, job.resume_token);
     assert!(resumed.require_match());
+    assert_eq!(resumed.reasoning_effort, Some(PdfReasoningEffort::High));
     runner.revalidate(&mut resumed).await.unwrap();
     assert_eq!(resumed.saved_ranges(), "1,3");
     assert!(runner.save(&mut job, None).await.is_err());

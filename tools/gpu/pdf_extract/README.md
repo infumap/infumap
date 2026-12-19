@@ -192,8 +192,12 @@ beside the figure. The model is asked to preserve the author's calculations
 and forecasts and leave further analysis to the chat. Only a confirmed blank
 or purely decorative page can have an empty body.
 
-For high-quality extraction, the PDF worker sends `reasoning_effort=low` and
-`chat_template_kwargs.enable_thinking=true` on each request. The launcher's
+Choose **Reasoning effort** in **ⓘ** before starting high-quality extraction.
+Infumap sends `low` by default. The worker sends the selected `reasoning_effort`
+and `chat_template_kwargs.enable_thinking=true` on each request, including rereads.
+For direct service calls and gateway jobs that omit the effort, set
+`PDF_RECONSTRUCT_REASONING_EFFORT` at service startup to `low` (default),
+`medium`, `high` or `xhigh`. An explicit job choice takes precedence. The launcher's
 `llama reasoning: off` line describes the shared default. Chat and image
 tagging keep their own settings. Actual reasoning depends on the server and
 model template. The worker uses temperature 1.0, `top_p=0.95`, `top_k=20`
@@ -267,15 +271,15 @@ while the gateway is accepting chat requests.
 - **Recovery.** Gateway jobs and uploads live in memory. Infumap saves
   completed pages on disk and resumes pending requests on startup. If
   the gateway loses a job, Infumap can upload the PDF again and continue
-  from its saved pages. A changed document, page count, model identity or
-  prompt version invalidates the resume token. After a failure, fix the
+  from its saved pages. A changed document, page count, model identity,
+  reasoning effort or prompt version invalidates the resume token. After a failure, fix the
   reported problem and choose **Retry missing pages** if pages are missing,
   or **Retry** for other failures. Infumap rechecks all saved pages
   and requests only missing or invalid ones when the token still matches.
   Publication waits until every page validates. Infumap retains failed checkpoints
   for seven days. A completed publication survives service restarts and
-  model changes. After upgrading to prompt version 7, choose **Retry** to
-  restart an unfinished request from an earlier prompt version at page 1.
+  model changes. After upgrading to job protocol 3, choose **Retry** to
+  restart older unfinished requests at page 1.
   This also applies to complete results that had yet to be published.
 
 ### Reading reconstruction timings
@@ -297,7 +301,7 @@ not report a value. Successful page responses include these timings in
 and `completion_tokens` from each call to account for retries. If the worker
 is killed before it can reply, only the parent process timings are available.
 
-`reasoning_effort=low` records the request. The worker includes
+`reasoning_effort` records the level requested for that call. The worker includes
 `image_tokens` and `reasoning_tokens` in the call details only when the
 server reports them. Missing counts give no information about the amount
 of reasoning or the image resolution the model used.
@@ -326,7 +330,7 @@ PDF_RECONSTRUCT_DEBUG_DIR="$HOME/infumap-pdf-debug" ./tools/gpu/run.sh qwen35b
 
 With just this setting, the worker writes a report for each failure, page
 with warnings or page that took two calls. Check the startup log for
-`pdf_prompt=7 revision=text_hint_3 pdf_reasoning_effort=low` and the
+`pdf_prompt=7 revision=text_hint_3 pdf_default_reasoning_effort=low` and the
 diagnostics warning.
 
 To include **every new reading**, including clean and blank pages, use

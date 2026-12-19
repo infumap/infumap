@@ -16,7 +16,7 @@
 
 //! Provider resolution for the shared OpenAI Chat Completions transport.
 
-use crate::query_configuration::PrivacyMode;
+use crate::query_configuration::{GenerationSettings, PrivacyMode, validate_generation};
 use config::Config;
 use infusdk::util::infu::InfuResult;
 use log::warn;
@@ -24,13 +24,14 @@ use serde::Serialize;
 use std::time::Duration;
 
 mod catalog;
+mod generation;
 mod provider;
 use super::mcp::{self, ChatToolServerInfo};
 use crate::ai::gpu_tools::{GPU_TOOL_CHAT, resolve_configured_gpu_tool_url};
 use catalog::model_catalog;
 pub use provider::{ChatAdapter, ChatProvider, chat_providers_from_config};
 
-const GPU_TOOLS_CHAT_EFFORT: &str = "high";
+const DEFAULT_CHAT_EFFORT: &str = "high";
 pub(super) const REVIEW_EFFORT: &str = "low";
 const REASONING_EFFORT_NONE: &str = "none";
 const REASONING_EFFORTS: &[&str] = &[REASONING_EFFORT_NONE, "minimal", "low", "medium", "high", "xhigh", "max"];
@@ -71,6 +72,7 @@ pub struct ChatEndpoint {
   pub model: String,
   pub context_length: Option<i64>,
   pub reasoning: ChatReasoning,
+  pub(crate) generation: GenerationSettings,
   pub connect_timeout: Duration,
   pub read_timeout: Duration,
 }
@@ -110,6 +112,8 @@ pub(super) async fn judge_endpoint(config: &Config) -> InfuResult<ChatEndpoint> 
       backend: provider.id.clone(),
       model: Some(model.id.clone()),
       reasoning_effort: Some(REVIEW_EFFORT.into()),
+      server_default_effort: false,
+      generation: Default::default(),
     },
     PrivacyMode::Guarded,
   )
@@ -195,6 +199,7 @@ fn provider_endpoint(
     model: model.to_owned(),
     context_length: None,
     reasoning: selection.requested_reasoning()?,
+    generation: Default::default(),
     connect_timeout: Duration::from_secs(30),
     // On the modest GPUs GPU tools targets, the first token of a long prompt can take minutes.
     read_timeout: Duration::from_secs(
@@ -220,13 +225,24 @@ pub async fn resolve_validated_chat_endpoint(
 ) -> InfuResult<ChatEndpoint> {
   let provider = selected_provider(config, selection).await?;
   let mut endpoint = provider_endpoint(&provider, selection, privacy)?;
-  let Ok(catalog) = model_catalog(&provider, false).await else {
-    return Ok(endpoint);
-  };
-  if !catalog.fresh {
+  validate_generation(selection)?;
+  let catalog = model_catalog(&provider, false).await.ok();
+  let model = catalog.as_ref().and_then(|catalog| catalog.models.iter().find(|model| model.id == endpoint.model));
+  // Never silently discard a saved override when discovery fails or a provider is reconfigured.
+  if let Some(model) = model {
+    endpoint.adapter = model.adapter;
+  }
+  if !selection.generation.is_empty() {
+    let supported = model.map(|m| m.generation_parameters.clone()).unwrap_or_else(|| provider.adapter.parameters(None));
+    if let Some(param) = selection.generation.keys().find(|key| !supported.contains(key)) {
+      return Err(format!("Unsupported generation setting {param:?}. Clear it in Model and provider.").into());
+    }
+    endpoint.generation = selection.generation.clone();
+  }
+  if !catalog.as_ref().is_some_and(|catalog| catalog.fresh) {
     return Ok(endpoint);
   }
-  let model = catalog.models.iter().find(|model| model.id == endpoint.model).ok_or_else(|| {
+  let model = model.ok_or_else(|| {
     format!("Selected model '{}' is not in the '{}' catalog. Choose another model.", endpoint.model, provider.id)
   })?;
   if let Some(effort) = selection.reasoning_effort.as_deref()
@@ -239,8 +255,11 @@ pub async fn resolve_validated_chat_endpoint(
   }
   // Only interactive chat resolves Default here. Work items and recipes use
   // resolve_chat_endpoint, so a missing effort there still means the server default.
-  if endpoint.reasoning == ChatReasoning::ModelDefault && gpu_tools_chat_defaults_to_high(&provider, model) {
-    endpoint.reasoning = ChatReasoning::Effort(GPU_TOOLS_CHAT_EFFORT);
+  if endpoint.reasoning == ChatReasoning::ModelDefault
+    && !selection.server_default_effort
+    && chat_defaults_to_high(model)
+  {
+    endpoint.reasoning = ChatReasoning::Effort(DEFAULT_CHAT_EFFORT);
   }
   endpoint.context_length = model.context_length.filter(|n| (1..(1 << 53)).contains(n));
   Ok(endpoint)
@@ -273,8 +292,9 @@ pub struct ChatBackendsResponse {
   default_configuration: crate::query_configuration::QueryConfiguration,
 }
 
-fn gpu_tools_chat_defaults_to_high(provider: &ChatProvider, model: &catalog::ChatModelInfo) -> bool {
-  provider.builtin_gpu_tools && model.reasoning_efforts.iter().any(|effort| effort == GPU_TOOLS_CHAT_EFFORT)
+fn chat_defaults_to_high(model: &catalog::ChatModelInfo) -> bool {
+  model.adapter.supports_generation_settings()
+    && model.reasoning_efforts.iter().any(|effort| effort == DEFAULT_CHAT_EFFORT)
 }
 
 async fn backend_info(provider: &ChatProvider, label: &str, refresh: bool) -> ChatBackendInfo {
@@ -290,8 +310,8 @@ async fn backend_info(provider: &ChatProvider, label: &str, refresh: bool) -> Ch
   };
   if models_error.is_none() {
     for model in &mut models {
-      if gpu_tools_chat_defaults_to_high(provider, model) {
-        model.default_effort = Some(GPU_TOOLS_CHAT_EFFORT.to_owned());
+      if chat_defaults_to_high(model) {
+        model.default_effort = Some(DEFAULT_CHAT_EFFORT.to_owned());
       }
     }
   }
@@ -346,7 +366,12 @@ pub async fn default_model_selection(
   // The first profile, as new queries start with it in the client (StoreProvider_QueryProfiles).
   let from_profile = profiles.and_then(|profiles| profiles.profiles.first()?.configuration.model.clone());
   match from_profile {
-    Some(selection) => Some(selection),
+    Some(mut selection) => {
+      // Background run logs should only contain choices used by the work runner.
+      selection.generation.clear();
+      selection.server_default_effort = false;
+      Some(selection)
+    }
     None => first_model(&chat_backends(config).await.backends, privacy),
   }
 }
@@ -357,6 +382,8 @@ fn first_model(backends: &[ChatBackendInfo], privacy: PrivacyMode) -> Option<Cha
       backend: backend.id.clone(),
       model: Some(first.id.clone()),
       reasoning_effort: None,
+      server_default_effort: false,
+      generation: Default::default(),
     })
   })
 }
@@ -406,7 +433,13 @@ model_name = "qwen"
 "#;
 
   fn selection(backend: &str, model: Option<&str>) -> ChatModelSelection {
-    ChatModelSelection { backend: backend.to_owned(), model: model.map(str::to_owned), reasoning_effort: None }
+    ChatModelSelection {
+      backend: backend.to_owned(),
+      model: model.map(str::to_owned),
+      reasoning_effort: None,
+      server_default_effort: false,
+      generation: Default::default(),
+    }
   }
 
   #[tokio::test]
@@ -440,6 +473,9 @@ model_name = "qwen"
       preferences: QueryProfilePreferences { pinned_profile_ids: vec![], model_favorites: vec![] },
     };
     let config = config(TWO_PROVIDERS);
+    let model = profiles.profiles[0].configuration.model.as_mut().unwrap();
+    model.generation = serde_json::from_value(serde_json::json!({"temperature":0.2})).unwrap();
+    model.server_default_effort = true;
     assert_eq!(
       default_model_selection(&config, Some(&profiles), PrivacyMode::Unrestricted).await,
       Some(selection("b", Some("q6")))
@@ -471,6 +507,9 @@ model_name = "qwen"
           id: (*id).to_owned(),
           name: (*id).to_owned(),
           context_length: None,
+          adapter: ChatAdapter::Openai,
+          generation_parameters: vec![],
+          generation_defaults: Default::default(),
           reasoning_efforts: vec![],
           default_effort: None,
           reasoning_mandatory: false,
@@ -501,12 +540,12 @@ model_name = "qwen"
   }
 
   #[tokio::test]
-  async fn configured_gpu_tools_override_keeps_its_provider_default_even_if_high_is_supported() {
+  async fn configured_openai_provider_named_gpu_tools_keeps_its_provider_default() {
     let cfg = config(
       r#"[[chat_providers]]
 id = "gpu_tools"
 url = "http://127.0.0.1:8080/v1"
-adapter = "llama_cpp"
+adapter = "openai"
 trusted = true
 discover_models = false
 reasoning_efforts = ["none", "low", "high"]
@@ -516,6 +555,66 @@ reasoning_efforts = ["none", "low", "high"]
     let endpoint = resolve_validated_chat_endpoint(&cfg, &selected, PrivacyMode::Guarded).await.unwrap();
     assert_eq!(endpoint.reasoning, ChatReasoning::ModelDefault);
     assert!(chat_backends(&cfg).await.backends[0].models[0].default_effort.is_none());
+  }
+
+  #[tokio::test]
+  async fn local_generation_controls_are_per_chat_and_adapter_specific() {
+    use crate::ai::inference::chat_completion_payload;
+    use serde_json::json;
+    for adapter in ["llama_cpp", "omlx", "dwarfstar4"] {
+      let cfg = config(&format!(
+        r#"[[chat_providers]]
+id = "local"
+url = "http://127.0.0.1:8080/v1"
+adapter = "{adapter}"
+trusted = true
+discover_models = false
+reasoning_efforts = ["none", "low", "high"]
+"#
+      ));
+      let catalog = chat_backends(&cfg).await;
+      let model = &catalog.backends[0].models[0];
+      assert_eq!(model.default_effort.as_deref(), Some("high"));
+      let mut selected = catalog.default_configuration.model.unwrap();
+      selected.generation = serde_json::from_value(json!({
+        "temperature":0, "topP":0.9, "topK":35, "minP":0.005, "maxTokens":1000,
+        "seed":42, "presencePenalty":-0.5, "stop":["END"]
+      }))
+      .unwrap();
+      let payload =
+        |endpoint: &ChatEndpoint| serde_json::to_value(chat_completion_payload(endpoint, &[], &[], None)).unwrap();
+      let work = resolve_chat_endpoint(&cfg, &selected, PrivacyMode::Guarded).await.unwrap();
+      assert!(payload(&work).get("temperature").is_none());
+      assert!(payload(&work).get("reasoning_effort").is_none());
+      let endpoint = resolve_validated_chat_endpoint(&cfg, &selected, PrivacyMode::Guarded).await.unwrap();
+      let request = payload(&endpoint);
+      assert_eq!(request["reasoning_effort"], "high");
+      assert_eq!(request["chat_template_kwargs"]["enable_thinking"], true);
+      assert_eq!(request["temperature"], 0);
+      assert_eq!(request["min_p"], 0.005);
+      assert_eq!(request["presence_penalty"], -0.5);
+      assert_eq!(request["stop"], json!(["END"]));
+      assert_eq!(endpoint.adapter.generation_from_fields(&request), selected.generation);
+
+      selected.server_default_effort = true;
+      let inherited = payload(&resolve_validated_chat_endpoint(&cfg, &selected, PrivacyMode::Guarded).await.unwrap());
+      assert!(inherited.get("reasoning_effort").is_none() && inherited.get("chat_template_kwargs").is_none());
+      assert_eq!(inherited["top_k"], 35);
+
+      selected.generation =
+        serde_json::from_value(json!({"thinkingBudget":10,"repetitionPenalty":1.1,"frequencyPenalty":0.25})).unwrap();
+      let result = resolve_validated_chat_endpoint(&cfg, &selected, PrivacyMode::Guarded).await;
+      if adapter == "dwarfstar4" {
+        assert!(result.is_err());
+      } else {
+        let req = payload(&result.unwrap());
+        let llama = adapter == "llama_cpp";
+        assert_eq!(req[if llama { "reasoning_budget_tokens" } else { "thinking_budget" }], 10);
+        assert_eq!(req[if llama { "repeat_penalty" } else { "repetition_penalty" }], 1.1);
+        assert_eq!(req["frequency_penalty"], 0.25);
+        assert!(req.get("temperature").is_none());
+      }
+    }
   }
 
   #[tokio::test]

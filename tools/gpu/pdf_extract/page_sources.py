@@ -26,7 +26,7 @@ from page_reconstruction import page_result, run_worker
 from page_vision import PROMPT_VERSION, server_url, shared_model
 
 MAX_PAGES = 2000
-JOB_PROTOCOL = 2
+JOB_PROTOCOL = 3
 PAGE_SECONDS = 900
 IDLE_SECONDS = 1800
 
@@ -64,6 +64,7 @@ class Source:
     backend: VisionBackend
     count: int
     last_used: float
+    reasoning_effort: str
     task: asyncio.Task | None = None
 
     async def check_backend(self):
@@ -103,7 +104,7 @@ class PageSources:
             source.task.cancel()
             await asyncio.gather(source.task, return_exceptions=True)
 
-    async def upload(self, request, reader) -> dict:
+    async def upload(self, request, reader, reasoning_effort: str) -> dict:
         if self.uploading or len(self.sources) >= 4:
             raise HTTPException(503, "PDF reconstruction source slots are busy.")
         self.uploading = True
@@ -123,9 +124,10 @@ class PageSources:
                 raise DocumentRejectedError(PDF_TOO_LARGE_ERROR_CODE, f"PDF exceeds {MAX_PAGES} pages.")
             key = uuid.uuid4().hex
             digest = (await asyncio.to_thread(hashlib.sha256, data)).hexdigest()
-            self.sources[key] = Source(data, digest, backend, count, time.monotonic())
+            self.sources[key] = Source(data, digest, backend, count, time.monotonic(), reasoning_effort)
             return {"source_id": key, "source_sha256": digest, "page_count": count, "job_protocol": JOB_PROTOCOL,
-                    "model": backend.model, "model_fingerprint": backend.fingerprint, "prompt_version": PROMPT_VERSION}
+                    "model": backend.model, "model_fingerprint": backend.fingerprint, "prompt_version": PROMPT_VERSION,
+                    "reasoning_effort": reasoning_effort}
         finally:
             self.uploading = False
 
@@ -149,11 +151,15 @@ class PageSources:
                 timer.start_processing()
                 await source.check_backend()
                 reading = True
-                result = await run_worker(source.data, number, budget, expected_model=source.backend.model)
+                result = await run_worker(
+                    source.data, number, budget, expected_model=source.backend.model, reasoning_effort=source.reasoning_effort,
+                )
                 reading = False
                 await source.check_backend()
                 markdown, metadata = page_result(result, number, timer)
                 if (metadata.get("model", source.backend.model) != source.backend.model
+                        or metadata.get("reasoning_effort") != source.reasoning_effort
+                        or any(call.get("reasoning_effort") != source.reasoning_effort for call in metadata["calls"])
                         or metadata["prompt_version"] != PROMPT_VERSION or metadata["page_count"] != source.count):
                     raise HTTPException(409, "PDF reconstruction identity changed.")
                 metadata["model"] = source.backend.model

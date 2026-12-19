@@ -79,15 +79,14 @@ service can confirm a healthy vision model. For llama.cpp it checks
 model's input modalities in `/v1/models`. Infumap caches discovery for a minute.
 
 Update the Infumap server, gateway and PDF service together. All three
-must support prompt version 7 and job protocol 2. Restart both Infumap and
-GPU tools after updating. Existing published PDFs stay in use. Infumap
-rechecks saved prompt v7 pages for reuse. For unfinished requests from an
-earlier prompt version, including staged results, choose **Retry** in **ⓘ** to start
-from page 1. Infumap waits for the owner to do this.
+must support prompt version 7 and job protocol 3. Restart both Infumap and
+GPU tools after updating. Existing published PDFs stay in use. Older unfinished
+requests, including staged results, lack a recorded reasoning effort. Choose
+**Retry** in **ⓘ** to restart each one from page 1.
 
 | Gateway request | Result |
 | --- | --- |
-| `POST /pdf-reconstruct/jobs?prompt_version=7&job_protocol=2` | Upload one multipart `file`. Use a unique `Idempotency-Key` per submission. Returns the job ID and initial status. |
+| `POST /pdf-reconstruct/jobs?prompt_version=7&job_protocol=3&reasoning_effort=low` | Upload one multipart `file`. Use a unique `Idempotency-Key` per submission. Returns the job ID and initial status. |
 | `GET /pdf-reconstruct/jobs/{id}` | Read status, page count, completed pages, model, prompt version, resume token and any error. |
 | `GET /pdf-reconstruct/jobs/{id}/pages/{n}` | Fetch a completed physical page, counting from 1, including its Markdown and warnings. |
 | `GET /pdf-reconstruct/jobs/{id}/result` | Fetch this job's newly produced pages in physical order after success. Previously saved pages stay on the caller. |
@@ -114,7 +113,7 @@ To resume, upload the same PDF with a fresh idempotency key, the previous
 `resume_token` query parameter and an `X-PDF-Saved-Pages` header listing
 validated one-based numbers or inclusive ranges. For example, `1,3-52`
 requests only page 2 of a 52-page document. The old `resume_after` parameter
-is rejected. If the document digest, page count, model identity or prompt
+is rejected. If the document digest, page count, model identity, reasoning effort or prompt
 version changed, the gateway starts over. Send `X-PDF-Require-Match: 1` to
 reject such changes during automatic recovery instead.
 It cannot detect different weights when the server reports identical model
@@ -149,7 +148,10 @@ With one active model, the gateway reads `chat_template_caps.reasoning_effort_le
 from `llama-server`'s `/props` and lists supported choices under
 `reasoning.supported_efforts` in `/llm/v1/models`. Open **Model and provider**
 in Infumap to refresh the list. Chat requests High by default when listed.
-If the server omits the levels, chat uses the server default.
+If llama-server omits the levels, chat uses the server default. The gateway
+also forwards reported sampling defaults. For DwarfStar4, it forwards
+the server's supported parameters so Infumap can show the available
+[generation settings](../../docs/chats.md#generation-settings).
 
 The launcher requires one argument. Running it without one prints help and
 exits before starting any services. Use `./tools/gpu/run.sh --help` to list
@@ -287,8 +289,9 @@ It also sends up to 32 KiB of embedded text hints when available.
 Long hints retain their text positions when truncated.
 An unusable response or transient request failure can trigger one fresh
 reading of the same inputs under the same deadline.
-High-quality PDF requests enable thinking and request low reasoning effort
-on each call. See the [PDF timing guide](pdf_extract/README.md#reading-reconstruction-timings)
+Select **Reasoning effort** in the PDF **ⓘ** popover before starting a run.
+Infumap requests `low` by default. The worker enables thinking and sends
+the selected effort on every reading, including retries. See the [PDF timing guide](pdf_extract/README.md#reading-reconstruction-timings)
 to check reasoning usage. The image tagging service's 2,048-pixel resize
 limit applies separately.
 The managed launcher sets a minimum of 1,024 tokens per image to help Qwen

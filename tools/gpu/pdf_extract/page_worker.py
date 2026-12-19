@@ -29,7 +29,7 @@ from page_debug import PageDebug
 from page_links import page_links
 from page_markdown import page_section
 from page_text import TextHint, page_text_hint
-from page_vision import PROMPT_VERSION, transcribe
+from page_vision import PROMPT_VERSION, REASONING_EFFORT, transcribe
 
 MAX_EDGE = 2880
 MAX_PIXELS = 5_400_000
@@ -144,7 +144,7 @@ if __name__ == "__main__":
     # without retaining any partial Markdown or model replies.
     metadata = {
         "page_number": number, "backend": "pdfium_vlm", "prompt_version": PROMPT_VERSION,
-        "warnings": [], "decorative": False, "calls": [],
+        "reasoning_effort": REASONING_EFFORT, "warnings": [], "decorative": False, "calls": [],
     }
     try:
         result = reconstruct(

@@ -83,6 +83,8 @@ one model request. The turn time also includes time spent running tools and wait
 
 - **Thinking** shows reasoning text or a summary the provider returned separately. The requested
   effort is the setting Infumap sent. A model can use a different effort or omit its reasoning.
+- **Requested settings** lists the generation overrides sent for that round. Servers can
+  enforce their own settings. Fields left at the server default are omitted.
 - **First token** measures the wait for the first output received by the Infumap server, including
   reasoning or tool calls. **First answer** measures the wait for answer text within that round.
 - **Prefill** and **Generation** show tokens per second for processing input and producing output.
@@ -134,7 +136,7 @@ reads no workspace data, makes no changes and sends no external request.
 
 ## Query profiles
 
-A profile saves **Scope**, **Model** (with its reasoning effort), **Tools** and **Privacy** under a
+A profile saves **Scope**, **Model** (including reasoning effort and generation settings), **Tools** and **Privacy** under a
 name. The profile control is the first of the controls under the input: click it and choose a profile to
 apply its complete setup, which the Scope, Model and Tools controls beside it then show. Selecting a profile
 leaves the draft and attachments unchanged. Search uses only a scope, and
@@ -155,16 +157,10 @@ every request, and keeping them fixed lets the model's server reuse its work on 
 of processing it again on each message. To use a different scope or tools, start a new chat. In an existing chat these controls show the chat's setup and can't be changed, and
 profiles can be saved from it but not applied to it.
 
-**Model**, reasoning effort and **Privacy** can still change in an existing chat, from the next message.
+**Model**, reasoning effort, generation settings and **Privacy** can still change in an existing chat, from the next message.
 Controls lock while a response runs or the chat loads. If a request is rejected before recording, the draft
 and its settings stay available for retry. Reloading restores the last submitted setup, while unsent changes remain
 local.
-
-Open **Model and provider** to change **Reasoning effort** when the model offers choices.
-For the built-in **GPU tools** provider, **Default (High)** requests High whenever the active
-model reports support for it. This applies to existing chats and profiles saved with **Default**.
-Choose a specific effort to keep that choice. Background work keeps its own settings, and
-chat titles always request reasoning Off.
 
 A chat keeps the tools it started with. If a tool source becomes unavailable later, the chat still works, and
 the model is told the source is unavailable when it tries to use it. If a chat's collection is deleted, the chat
@@ -175,6 +171,30 @@ scope or model, change an unsupported effort to **Default**, or disable a missin
 with missing resources can still be applied and repaired. If availability could not be checked, the
 setup can be tried as selected; the server rejects unavailable resources rather than substituting
 others. A missing scope is harmless in Chat while Infumap tools are off.
+
+### Generation settings
+
+Open **Model and provider** to change **Reasoning effort**. With GPU tools or a
+[llama.cpp, oMLX or DwarfStar4 adapter](configuration.md#gpu-tools-and-chat), **Default (High)**
+requests High whenever the provider advertises or is configured for it. This also applies to
+existing chats and profiles saved with **Default**. Pick **Server default** to leave the effort
+up to the server, or choose a specific level.
+
+Open **Generation settings** in the same picker. Enter just the values you want to override
+and choose **Apply**. Blank fields inherit server settings. A grey value shows a default reported
+by the server. **Reset all** followed by **Apply** clears the generation overrides.
+
+- **Temperature**, **Top P**, **Top K** and **Min P** affect how the next token is sampled.
+  Use **Seed** to request a repeatable starting point. Outputs can still vary.
+- **Presence**, **Frequency** and **Repetition** penalties affect how often tokens repeat.
+- **Max output tokens** limits each model request, including any thinking tokens.
+  Set **Thinking budget** below that limit to leave room for the answer.
+- **Stop sequences** end generation when the model produces the specified text. Spaces and
+  line breaks count. You can enter up to four sequences of 256 bytes each.
+
+Available controls depend on the adapter and model catalog. Switching to another provider
+or model clears the generation overrides. Save a profile to reuse them. Background work
+keeps its own settings and chat titles always request reasoning Off.
 
 ### Privacy
 
@@ -428,6 +448,9 @@ The model reads each nonblank page once. If the response is unusable or the requ
 temporarily, the worker can try once more. The original PDF stays intact.
 
 1. Select a PDF or a link to it and open **ⓘ** in the toolbar. Open any available text to inspect it.
+   Choose **Reasoning effort** for this run. **Low** is the default. A higher setting
+   can give the model more time to follow complex diagrams, but can also slow down every page.
+   The available model may ignore or reject a level it does not support.
    The PDF owner can choose **Run high-quality extraction** even if standard extraction failed.
    If the button is disabled, the popup explains why.
 2. Close the popup and keep working. Reopen **ⓘ** to see the current page and saved count.
@@ -436,6 +459,7 @@ temporarily, the worker can try once more. The original PDF stays intact.
    The version marked **In use** stays active until the entire PDF succeeds.
 3. Choose **Pause** to stop and keep the saved pages. Reopen **ⓘ** and choose **Resume** to
    continue, even after restarting Infumap. The page in progress may need to run again.
+   Resuming or retrying with saved pages keeps the original reasoning effort.
    **Cancel and discard** deletes the unfinished run's saved pages. A retry then starts at page 1.
 4. Expand **Unresolved pages** to see what went wrong. If page 2 fails, later pages can still finish
    and appear in the selector. After the run stops, choose **Retry missing pages**. Infumap rechecks
@@ -459,9 +483,10 @@ though the PDF gives no exact values for the points.
 
 Changing the chat model or restarting GPU tools with different weights leaves saved text unchanged.
 Use **ⓘ → Run again** on one PDF to request a replacement with the server's current vision model.
-To process several PDFs, select them together and open **ⓘ**. The eligible count excludes completed,
+To process several PDFs, select them together and open **ⓘ**. One reasoning choice applies
+to all new runs in the selection. The eligible count excludes completed,
 active, paused and unavailable PDFs. Expand a paused PDF to resume it individually.
-If a prompt upgrade requires restarting from page 1, expand that
+If an extraction upgrade requires restarting from page 1, expand that
 PDF and choose **Retry** individually. Multiple links to one PDF count once. Each PDF runs independently.
 Expand a row to inspect its results or retry a failure.
 

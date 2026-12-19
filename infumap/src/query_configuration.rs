@@ -44,6 +44,9 @@ pub enum ScopeRef {
   Unavailable,
 }
 
+mod generation;
+pub(crate) use generation::{GenerationParameter, GenerationSettings, validate_generation};
+
 /// An explicit provider ID and model. Chat requires a model ID; null effort uses its default.
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -53,6 +56,11 @@ pub struct ChatModelSelection {
   pub model: Option<String>,
   #[serde(deserialize_with = "Option::deserialize")]
   pub reasoning_effort: Option<String>,
+  /// Explicitly inherit the server setting even when Infumap has a chat default.
+  #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+  pub server_default_effort: bool,
+  #[serde(default, skip_serializing_if = "GenerationSettings::is_empty")]
+  pub(crate) generation: GenerationSettings,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
@@ -120,6 +128,7 @@ impl QueryConfiguration {
       return Err("Invalid collection ID.".into());
     }
     if let Some(model) = &self.model {
+      validate_generation(model)?;
       validate_text(&model.backend, "model provider", 256)?;
       if let Some(id) = &model.model {
         validate_text(id, "model ID", 512)?;

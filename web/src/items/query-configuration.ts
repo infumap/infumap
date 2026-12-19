@@ -3,6 +3,7 @@
   SPDX-License-Identifier: AGPL-3.0-or-later
 */
 
+import { generationEqual, type GenerationSettings } from "./generation";
 import type { Uid } from "../util/uid";
 
 /** Stable ID of a configured chat_providers entry. */
@@ -15,6 +16,8 @@ export interface ChatModelSelection {
   backend: ChatBackendId,
   model: string | null,
   reasoningEffort: string | null,
+  serverDefaultEffort?: boolean,
+  generation?: GenerationSettings,
 }
 
 /**
@@ -162,9 +165,14 @@ export interface QueryChatSettings {
 
 /** A value copy, so conversation settings never share mutable objects with a saved profile. */
 export function cloneQueryConfiguration(configuration: QueryConfiguration): QueryConfiguration {
+  const model = configuration.model == null ? null : { ...configuration.model };
+  if (model?.generation) {
+    model.generation = { ...model.generation };
+    if (model.generation.stop) { model.generation.stop = [...model.generation.stop]; }
+  }
   return {
     scope: { ...configuration.scope },
-    model: configuration.model == null ? null : { ...configuration.model },
+    model,
     capabilities: [...new Set(configuration.capabilities)],
     privacyMode: configuration.privacyMode,
   };
@@ -186,7 +194,9 @@ export function queryConfigurationsEqual(left: QueryConfiguration, right: QueryC
   if (left.model == null || right.model == null) {
     if (left.model !== right.model) { return false; }
   } else if (left.model.backend != right.model.backend || left.model.model != right.model.model ||
-    left.model.reasoningEffort != right.model.reasoningEffort) {
+    left.model.reasoningEffort != right.model.reasoningEffort ||
+    !!left.model.serverDefaultEffort != !!right.model.serverDefaultEffort ||
+    !generationEqual(left.model.generation, right.model.generation)) {
     return false;
   }
   const leftCapabilities = new Set(left.capabilities);

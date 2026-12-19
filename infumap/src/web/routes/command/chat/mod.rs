@@ -264,7 +264,9 @@ mod work;
 use crate::query_configuration::PrivacyMode;
 pub(crate) use add::web_download_url_from_config;
 pub(super) use add::{At as BuildAt, Build, Holder, NoteSpec, Spec, SpecKind, TableSpec, note_spec};
-use backend::{ChatAdapter, ChatEndpoint, chat_backends, default_model_selection, resolve_chat_endpoint};
+#[cfg(test)]
+use backend::ChatAdapter;
+use backend::{ChatEndpoint, chat_backends, default_model_selection, resolve_chat_endpoint};
 use configuration::TurnSettings;
 pub(super) use container_fragments::{
   Access, document_body_markdown, document_note_markdown, is_tabular, item_label, item_link, item_markdown, mapped_row,
@@ -1646,10 +1648,11 @@ async fn request_chat_title(
 ) -> InfuResult<String> {
   // The initial title runs before the answer. Keep the tool prefix for caching,
   // but never spend the user's chosen reasoning budget on a title.
-  let title_endpoint = ChatEndpoint { reasoning: backend::ChatReasoning::Disabled, ..endpoint.clone() };
+  let title_endpoint =
+    ChatEndpoint { reasoning: backend::ChatReasoning::Disabled, generation: Default::default(), ..endpoint.clone() };
   let mut payload = chat_completion_payload(&title_endpoint, messages, tools, None);
   // Use the same role conventions as other server instructions and the earlier title fallback.
-  let role = if endpoint.adapter != ChatAdapter::LlamaCpp && messages.first().is_some_and(|m| m.role == "system") {
+  let role = if !endpoint.adapter.uses_llama_messages() && messages.first().is_some_and(|m| m.role == "system") {
     "system"
   } else {
     "user"
@@ -3247,6 +3250,9 @@ fn chat_failure_message(message: &str) -> String {
   if message.contains("exceeded maximum tool rounds") {
     return "The request exceeded its maximum tool rounds.".to_owned();
   }
+  if message.contains("reached a token limit before producing an answer") {
+    return "The model reached a token limit before answering. Check the output limit and context size.".to_owned();
+  }
   if message.contains("stopped at its context length") {
     return "The conversation is too long for the model's context window.".to_owned();
   }
@@ -4352,6 +4358,7 @@ mod tests {
       reasoning: None,
       reasoning_effort: None,
       chat_template_kwargs: None,
+      generation: Default::default(),
       tool_choice: None,
     }
   }
@@ -4894,6 +4901,7 @@ mod live_chat_tests {
     let config = Config::default();
     let resources = ChatResources {
       endpoint: ChatEndpoint {
+        generation: Default::default(),
         adapter: ChatAdapter::Openai,
         label: "test".into(),
         model: "test".into(),
@@ -5387,8 +5395,15 @@ mod live_chat_tests {
   async fn titles_disable_reasoning_without_changing_the_answer_request() {
     use test_model_server::{FakeReply, fake_model_server_with};
     let (url, recorded) = fake_model_server_with(|_, _| FakeReply::text("Public filings")).await;
-    for adapter in [ChatAdapter::LlamaCpp, ChatAdapter::Openai, ChatAdapter::Openrouter] {
+    for adapter in
+      [ChatAdapter::LlamaCpp, ChatAdapter::Omlx, ChatAdapter::Dwarfstar4, ChatAdapter::Openai, ChatAdapter::Openrouter]
+    {
       let endpoint = ChatEndpoint {
+        generation: if adapter.supports_generation_settings() {
+          serde_json::from_value(serde_json::json!({"temperature":0.3,"maxTokens":7})).unwrap()
+        } else {
+          Default::default()
+        },
         adapter,
         label: "test".into(),
         model: "model".into(),
@@ -5411,7 +5426,10 @@ mod live_chat_tests {
         assert_eq!(title["reasoning_effort"], "none");
         assert_eq!(main["reasoning_effort"], "high");
       }
-      if adapter == ChatAdapter::LlamaCpp {
+      assert!(title.get("temperature").is_none() && title.get("max_tokens").is_none());
+      if adapter.supports_generation_settings() {
+        assert_eq!(main["temperature"], 0.3);
+        assert_eq!(main["max_tokens"], 7);
         assert_eq!(title["chat_template_kwargs"]["enable_thinking"], false);
         assert_eq!(main["chat_template_kwargs"]["enable_thinking"], true);
       } else {
@@ -5426,6 +5444,8 @@ mod live_chat_tests {
     let f = fixture().await;
     let (url, _) = fake_model_server_with(|body, _| {
       assert_eq!(body["stream_options"]["include_usage"], true);
+      assert_eq!(body["thinking_budget"], 33);
+      assert_eq!(body["repetition_penalty"], 1.1);
       let mut reply = FakeReply::text("answer");
       reply
         .chunks
@@ -5443,7 +5463,8 @@ mod live_chat_tests {
     let mut turn = f.start(&mut request, "r1").await.ok().unwrap();
     let progress = ChatProgressReporter::for_live_run("r1".into(), f.query_item_id.clone(), turn.activity.clone());
     let endpoint = ChatEndpoint {
-      adapter: ChatAdapter::Openai,
+      generation: serde_json::from_value(serde_json::json!({"thinkingBudget":33,"repetitionPenalty":1.1})).unwrap(),
+      adapter: ChatAdapter::Omlx,
       label: "omlx".into(),
       model: "default".into(),
       url,
@@ -5468,6 +5489,7 @@ mod live_chat_tests {
     let info = &round["info"];
     assert_eq!(info["model"], "actual-model");
     assert_eq!(info["provider"], "omlx");
+    assert_eq!(info["generation"], serde_json::json!({"thinkingBudget":33,"repetitionPenalty":1.1}));
     assert_eq!(info["effort"], "high");
     assert_eq!(info["contextLength"], 65536);
     assert_eq!(info["prefillTps"], 900.5);

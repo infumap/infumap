@@ -2,6 +2,7 @@
 
 import { Component, For, Show, createMemo } from "solid-js";
 import type { ChatResponseInfo } from "../../store/StoreProvider_PerItem";
+import { generationKeys, generationLabels } from "../../items/generation";
 import { reasoningEffortLabel } from "../../items/query-configuration-labels";
 
 const count = (n: number) => n.toLocaleString();
@@ -66,6 +67,13 @@ export const ResponseInfo: Component<{ info: ChatResponseInfo }> = (props) => {
         {props.info.provider} · {effortLabel(props.info.effort)}
         <Show when={props.info.finishReason}>{reason => <> · <span title={reason()}>{finishLabel(reason())}</span></>}</Show>
       </div>
+      <Show when={generationKeys(props.info.generation).length > 0}>
+        <div class="mt-1 text-[11px] [overflow-wrap:anywhere]">
+          <span class="font-medium">Requested settings</span> · {generationKeys(props.info.generation).map(key =>
+            `${generationLabels[key]} ${key == "stop" ? JSON.stringify(props.info.generation!.stop) : props.info.generation![key]}`
+          ).join(" · ")}
+        </div>
+      </Show>
       <Show when={fields().length > 0}>
         <dl class="mt-2 grid gap-x-3 gap-y-1.5 border-t border-neutral-200 pt-1.5 tabular-nums"
           style={{ "grid-template-columns": "repeat(auto-fit, minmax(min(100%, 110px), 1fr))" }}>

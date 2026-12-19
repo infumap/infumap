@@ -17,6 +17,7 @@
 */
 
 import { logout } from "./components/Main";
+import { validGeneration, type GenerationParameter, type GenerationSettings } from "./items/generation";
 import type { ChatBackendId, QueryChatFixedSetup, QueryChatSettings, QueryConfiguration, QueryProfileOperation, QueryProfilesResponse, ScopeRef } from "./items/query-configuration";
 import { Item, ItemType } from "./items/base/item";
 import { ItemFns } from "./items/base/item-polymorphism";
@@ -349,6 +350,8 @@ export interface ChatModelInfo {
   contextLength?: number,
   /** Effort levels this model accepts. Empty for a model that does not reason. */
   reasoningEfforts: Array<string>,
+  generationParameters?: GenerationParameter[],
+  generationDefaults?: GenerationSettings,
   defaultEffort?: string,
   reasoningMandatory: boolean,
   /** US dollars per token, when reported by the provider. */
@@ -726,6 +729,8 @@ const COMMAND_LINK_TARGET_TRASH = "link-target-trash";
 const COMMAND_CHAT = "chat";
 const COMMAND_EMPTY_TRASH = "empty-trash";
 const COMMAND_SYNC_CONTAINERS = "sync-containers";
+export type PdfReasoningEffort = "low" | "medium" | "high" | "xhigh";
+
 const PDF_RECONSTRUCTION_COMMANDS = {
   start: "start-pdf-reconstruction",
   retry: "retry-pdf-reconstruction",
@@ -2060,9 +2065,12 @@ export const remote = {
 export const serverOrRemote = {
   pdfReconstruction: async (
     item: Item, action: keyof typeof PDF_RECONSTRUCTION_COMMANDS, expectedRequestId: string, onlyIfMissing: boolean,
+    reasoningEffort?: PdfReasoningEffort,
   ): Promise<void> => {
     const send = item.origin == null ? constructCommandPromise : constructCommandPromise_remote;
-    await send(item.origin, PDF_RECONSTRUCTION_COMMANDS[action], { id: item.id, expectedRequestId, onlyIfMissing }, null);
+    await send(item.origin, PDF_RECONSTRUCTION_COMMANDS[action], {
+      id: item.id, expectedRequestId, onlyIfMissing, reasoningEffort,
+    }, null);
   },
 
   updateItem: async (item: Item) => {
@@ -2728,6 +2736,7 @@ function validPrivacyReview(value: unknown): value is PrivacyReview {
 
 function validResponseInfo(value: unknown): value is ChatResponseInfo {
   return isChatRecord(value) && typeof value.provider == "string" && typeof value.model == "string" &&
+    (value.generation == null || validGeneration(value.generation)) &&
     chatNullableString(value.effort) && chatNullableString(value.finishReason) &&
     [value.contextLength, value.promptTokens, value.cachedTokens, value.completionTokens, value.reasoningTokens,
       value.firstTokenMs, value.firstAnswerMs, value.lastTokenMs, value.durationMs].every(n => n == null || chatNumber(n)) &&

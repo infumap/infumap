@@ -2,6 +2,8 @@
 
 import { For, Show, createMemo, createSignal, onMount } from "solid-js";
 import { queryChatModelSelection, setQueryChatModelSelection } from "../../items/chat";
+import { QueryGenerationSettings } from "./QueryGenerationSettings";
+import { generationKeys } from "../../items/generation";
 import { getQueryRuntime } from "../../items/query-item";
 import type { QueryModelFavorite } from "../../items/query-configuration";
 import type { ChatBackendInfo, ChatModelInfo } from "../../server";
@@ -43,6 +45,12 @@ export function QueryModelPicker(props: QueryPickerProps) {
   const store = useStore();
   const [filter, setFilter] = createSignal("");
   const [providerId, setProviderId] = createSignal<string | null>(null);
+  const [editing, setEditing] = createSignal(false);
+  let generationButton: HTMLButtonElement | undefined;
+  const finishEditing = () => {
+    setEditing(false);
+    queueMicrotask(() => (generationButton ?? searchInput)?.focus());
+  };
   const [favoriteBusy, setFavoriteBusy] = createSignal(false);
   const [favoriteError, setFavoriteError] = createSignal<string | null>(null);
   let searchInput: HTMLInputElement | undefined;
@@ -121,6 +129,9 @@ export function QueryModelPicker(props: QueryPickerProps) {
   };
   const backend = () => backends().find(backend => backend.id == selection()?.backend);
   const model = () => backend()?.models.find(model => model.id == selection()?.model);
+  const generationCount = () => generationKeys(selection()?.generation).length;
+  const showServerDefault = () => selection()?.serverDefaultEffort ||
+    (model()?.defaultEffort == "high" && !!model()?.generationParameters?.length);
   const label = () => {
     if (!ready()) { return store.general.queryProfiles.error() != null || store.general.chatBackendsError() != null ? "Unavailable" : "Loading…"; }
     return selection() == null ? "Choose a model"
@@ -134,11 +145,13 @@ export function QueryModelPicker(props: QueryPickerProps) {
     props.beforeChange?.();
     const current = selection();
     const effort = current?.reasoningEffort;
-    setQueryChatModelSelection(store, props.queryItem(), {
-      backend: choice.backend, model: choice.model,
-      reasoningEffort: current != null && keyFor(current) == keyFor(choice) ? current.reasoningEffort
-        : effort != null && choice.info?.reasoningEfforts.includes(effort) ? effort : null,
-    });
+    // Sampling overrides belong to the selected provider and model.
+    if (current == null || keyFor(current) != keyFor(choice)) {
+      setQueryChatModelSelection(store, props.queryItem(), {
+        backend: choice.backend, model: choice.model,
+        reasoningEffort: effort != null && choice.info?.reasoningEfforts.includes(effort) ? effort : null,
+      });
+    }
     close();
   };
   const toggleFavorite = async (choice: ModelChoice) => {
@@ -206,8 +219,20 @@ export function QueryModelPicker(props: QueryPickerProps) {
       {/* Short backend/model labels stay visible; the scope and tools pills give way first. */}
       <span class={label().length <= 12 ? "shrink-0" : "min-w-0 truncate"}>{label()}</span>
       <Show when={ready() && selectionIssues().length > 0}><i class="bi-exclamation-triangle shrink-0 text-[11px] text-amber-600" /></Show></>}
-    onOpen={() => { setProviderId(null); setFilter(""); setFavoriteError(null); void store.general.queryProfiles.refresh(); void store.general.refreshChatBackends(); }}>
-    {close => <>
+    onOpen={() => { setEditing(false); setProviderId(null); setFilter(""); setFavoriteError(null); void store.general.queryProfiles.refresh(); void store.general.refreshChatBackends(); }}>
+    {close => <Show when={!editing()} fallback={
+      <QueryGenerationSettings model={model()} settings={selection()?.generation} disabled={!canChange()}
+        reasoningOff={selection()?.reasoningEffort == "none"} onCancel={finishEditing}
+        onApply={settings => {
+          const chosen = selection();
+          if (!chosen || !canChange()) { return; }
+          props.beforeChange?.();
+          setQueryChatModelSelection(store, props.queryItem(), {
+            ...chosen, generation: generationKeys(settings).length ? settings : undefined,
+          });
+          finishEditing();
+        }} />
+    }>
       <DialogHeader title={browsedProvider()?.label ?? "Model and provider"}>
         <Show when={browsedProvider() != null}>
           <button type="button" class="mt-1 flex cursor-pointer items-center gap-1 rounded px-1 py-0.5 text-[12px] text-neutral-700 hover:bg-control-hover"
@@ -261,19 +286,22 @@ export function QueryModelPicker(props: QueryPickerProps) {
           }</For>
         </Show>
       </div>
-      <Show when={efforts().length > 0 || selection()?.reasoningEffort != null}>
+      <Show when={efforts().length > 0 || selection()?.reasoningEffort != null || selection()?.serverDefaultEffort}>
         <div class="shrink-0 border-t border-chrome-line px-3 py-2 text-[12px]">
           <label class="flex items-center gap-2">Reasoning effort
             <select class={`ml-auto ${DIALOG_INPUT_CLASS}`} disabled={!canChange()}
-              value={selection()?.reasoningEffort ?? ""}
+              value={selection()?.serverDefaultEffort ? "server" : selection()?.reasoningEffort ?? ""}
               onChange={ev => {
                 const chosen = selection();
                 if (chosen == null || !canChange()) { return; }
                 const effort = ev.currentTarget.value || null;
                 props.beforeChange?.();
-                setQueryChatModelSelection(store, props.queryItem(), { ...chosen, reasoningEffort: effort });
+                setQueryChatModelSelection(store, props.queryItem(), {
+                  ...chosen, reasoningEffort: effort == "server" ? null : effort, serverDefaultEffort: effort == "server" || undefined,
+                });
               }}>
               <option value="">Default{model()?.defaultEffort == null ? "" : ` (${reasoningEffortLabel(model()!.defaultEffort!)})`}</option>
+              <Show when={showServerDefault()}><option value="server">Server default</option></Show>
               <Show when={selection()?.reasoningEffort != null && !efforts().includes(selection()!.reasoningEffort!)}>
                 <option disabled value={selection()!.reasoningEffort!}>{reasoningEffortLabel(selection()!.reasoningEffort!)} ({selectionIssues().some(issue => issue.status == "unavailable") ? "unavailable" : "unverified"})</option>
               </Show>
@@ -282,6 +310,14 @@ export function QueryModelPicker(props: QueryPickerProps) {
           </label>
         </div>
       </Show>
-    </>}
+      <Show when={model()?.generationParameters?.length || generationCount()}>
+        <button type="button" ref={generationButton} disabled={!canChange()} onClick={() => setEditing(true)}
+          class="flex shrink-0 cursor-pointer items-center gap-2 border-t border-chrome-line px-3 py-2 text-[12px] hover:bg-control-hover disabled:opacity-50">
+          <i class="bi-sliders" aria-hidden="true" />Generation settings
+          <span class="ml-auto text-neutral-500">{generationCount() ? `${generationCount()} set` : "Server defaults"}</span>
+          <i class="bi-chevron-right text-[10px]" aria-hidden="true" />
+        </button>
+      </Show>
+    </Show>}
   </QueryPickerPopover>;
 }

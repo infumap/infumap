@@ -164,6 +164,10 @@ pub(crate) struct OpenAiChatCompletionRequest {
   pub(crate) reasoning_effort: Option<String>,
   #[serde(skip_serializing_if = "Option::is_none")]
   pub(crate) chat_template_kwargs: Option<ChatTemplateKwargs>,
+  // Keys originate in the adapter allowlist. Flatten only at the wire boundary
+  // so profiles and response info share the same provider-independent names.
+  #[serde(flatten)]
+  pub(crate) generation: std::collections::BTreeMap<String, Value>,
   /// Structured answers require a tool call. Chat lets the model choose.
   #[serde(skip_serializing_if = "Option::is_none")]
   pub(crate) tool_choice: Option<String>,
@@ -426,8 +430,13 @@ impl OpenAiStreamingCompletion {
     if !self.saw_choice {
       return Err("The model server returned no chat response choices.".into());
     }
-    // A length stop before any answer text means the context window filled up (no max_tokens is sent).
+    // Either the context window or an explicit output limit can end generation.
     if self.info.finish_reason.as_deref() == Some("length") && self.content.trim().is_empty() {
+      if self.info.generation.contains_key(&crate::query_configuration::GenerationParameter::MaxTokens) {
+        return Err(
+          "The model reached a token limit before producing an answer. Check the output limit and context size.".into(),
+        );
+      }
       return Err("The model stopped at its context length before producing a response.".into());
     }
 
@@ -575,7 +584,7 @@ async fn apply_sse_events(
 /// The request body exactly as it is sent: messages in the form the provider gets them, and its own fields.
 pub(crate) fn messages_for_adapter(adapter: ChatAdapter, messages: &[OpenAiChatMessage]) -> Vec<OpenAiChatMessage> {
   match adapter {
-    ChatAdapter::LlamaCpp => {
+    adapter if adapter.uses_llama_messages() => {
       messages.iter().enumerate().map(|(index, message)| message.for_llama_server(index == 0)).collect()
     }
     _ => messages.iter().map(OpenAiChatMessage::without_reasoning).collect(),
@@ -608,11 +617,12 @@ pub(crate) fn chat_completion_payload(
         ChatReasoning::Effort(effort) => Some(effort.to_owned()),
       }
     },
+    generation: endpoint.adapter.generation_fields(&endpoint.generation),
     // llama-server treats a positive effort as a template parameter. It doesn't
     // override the shared server's --reasoning off without enable_thinking.
-    chat_template_kwargs: match (endpoint.adapter, endpoint.reasoning) {
-      (ChatAdapter::LlamaCpp, ChatReasoning::Effort(_)) => Some(ChatTemplateKwargs { enable_thinking: true }),
-      (ChatAdapter::LlamaCpp, ChatReasoning::Disabled) => Some(ChatTemplateKwargs { enable_thinking: false }),
+    chat_template_kwargs: match (endpoint.adapter.supports_generation_settings(), endpoint.reasoning) {
+      (true, ChatReasoning::Effort(_)) => Some(ChatTemplateKwargs { enable_thinking: true }),
+      (true, ChatReasoning::Disabled) => Some(ChatTemplateKwargs { enable_thinking: false }),
       _ => None,
     },
     tool_choice: tool_choice.map(str::to_owned),

@@ -13,6 +13,8 @@ pub(crate) struct ResponseInfo {
   pub provider: String,
   pub model: String,
   pub effort: Option<String>,
+  #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+  pub generation: crate::query_configuration::GenerationSettings,
   pub context_length: Option<i64>,
   pub finish_reason: Option<String>,
   pub prompt_tokens: Option<i64>,
@@ -32,6 +34,7 @@ impl ResponseInfo {
     Self {
       provider: endpoint.label.clone(),
       model: endpoint.model.clone(),
+      generation: endpoint.generation.clone(),
       effort: match endpoint.reasoning {
         ChatReasoning::ModelDefault => None,
         ChatReasoning::Disabled => Some("none".into()),

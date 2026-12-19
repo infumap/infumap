@@ -758,6 +758,8 @@ fn prepare(db: &Db, id: &Uid) -> Result<Prepared, String> {
     backend: model.backend,
     model: Some(model.model),
     reasoning_effort: model.reasoning_effort,
+    server_default_effort: false,
+    generation: Default::default(),
   });
   // As each input was when read. An edit made during the run makes the answer stale straight away.
   let ran_with = ran_with(db, &access.view(), &work_item.id, &resolved);

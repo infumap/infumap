@@ -565,6 +565,7 @@ impl TranscriptTurn {
             number: request.number,
             info: request.params["model"].as_str().map(|model| ResponseInfo {
               provider: request.provider.clone(),
+              generation: request.adapter.unwrap_or_default().generation_from_fields(&request.params),
               model: model.to_owned(),
               effort: request.params["reasoning_effort"]
                 .as_str()
@@ -1397,7 +1398,8 @@ mod tests {
       .unwrap();
     let mut second = request("r1", 2, 4);
     second.adapter = Some(ChatAdapter::LlamaCpp);
-    second.params = serde_json::json!({"model":"local","stream":true,"reasoning_effort":"none"});
+    second.params =
+      serde_json::json!({"model":"local","stream":true,"reasoning_effort":"none","repeat_penalty":1.1,"max_tokens":20});
     locked.append_request(second).await.unwrap();
     locked.append_response(response("r1", 2, message("assistant", "done"), false)).await.unwrap();
     locked.append_end(end("r1", TurnOutcome::Completed)).await.unwrap();
@@ -1420,6 +1422,10 @@ mod tests {
     assert_eq!(local.messages[2].reasoning_content.as_deref(), Some("reasoning"));
     assert_eq!(local.messages[3].role, "user");
     assert_eq!(local.reasoning_effort.as_deref(), Some("none"));
+    assert_eq!(local.generation["repeat_penalty"], 1.1);
+    assert_eq!(serde_json::to_value(&local).unwrap()["max_tokens"], 20);
+    let info = serde_json::to_value(transcript.turns[0].rounds()).unwrap();
+    assert_eq!(info[1]["info"]["generation"], serde_json::json!({"repetitionPenalty":1.1,"maxTokens":20}));
     let hosted = transcript.rebuild_request("r2", 1).unwrap();
     assert_eq!(hosted.messages.len(), 6);
     assert!(hosted.messages[2].reasoning_content.is_none());

@@ -231,7 +231,13 @@ mod tests {
   fn configuration() -> QueryConfiguration {
     QueryConfiguration {
       scope: crate::query_configuration::ScopeRef::Everything,
-      model: Some(ChatModelSelection { backend: "llama:a".to_owned(), model: None, reasoning_effort: None }),
+      model: Some(ChatModelSelection {
+        backend: "llama:a".to_owned(),
+        model: None,
+        reasoning_effort: None,
+        server_default_effort: false,
+        generation: Default::default(),
+      }),
       capabilities: vec!["infumap_data".to_owned()],
       privacy_mode: crate::query_configuration::PrivacyMode::Guarded,
     }
@@ -266,6 +272,21 @@ mod tests {
 
   fn order(collection: &QueryProfileCollection) -> Vec<String> {
     collection.profiles.iter().map(|profile| profile.name.clone()).collect()
+  }
+
+  #[test]
+  fn generation_settings_are_saved_and_validated_on_profile_writes() {
+    let c = collection();
+    let mut config = configuration();
+    let id = c.profiles[0].id.clone();
+    let selection = config.model.as_mut().unwrap();
+    selection.server_default_effort = true;
+    selection.generation = serde_json::from_value(serde_json::json!({"temperature":0,"seed":7})).unwrap();
+    let saved = run(&c, ProfileOperation::SetConfiguration { id: id.clone(), configuration: config.clone() }).unwrap();
+    let restored: QueryProfileCollection = serde_json::from_slice(&serde_json::to_vec(&saved).unwrap()).unwrap();
+    assert_eq!(restored.profiles[0].configuration, config);
+    config.model.as_mut().unwrap().generation = serde_json::from_value(serde_json::json!({"topP":1.1})).unwrap();
+    assert!(run(&c, ProfileOperation::SetConfiguration { id, configuration: config }).is_err());
   }
 
   #[test]

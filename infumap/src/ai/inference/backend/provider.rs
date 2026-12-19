@@ -10,21 +10,34 @@ use serde::Deserialize;
 use crate::config::CONFIG_CHAT_PROVIDERS;
 
 /// Protocol extensions and message formatting, independent of a provider's identity.
-#[derive(Clone, Copy, Default, Deserialize, Eq, PartialEq, serde::Serialize)]
+#[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, serde::Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ChatAdapter {
   #[default]
   Openai,
   Openrouter,
   LlamaCpp,
+  Omlx,
+  Dwarfstar4,
 }
 
 impl ChatAdapter {
+  // The GPU gateway has always used llama.cpp message formatting with either upstream.
+  pub fn uses_llama_messages(self) -> bool {
+    matches!(self, Self::LlamaCpp | Self::Dwarfstar4)
+  }
+
+  pub fn supports_generation_settings(self) -> bool {
+    matches!(self, Self::LlamaCpp | Self::Omlx | Self::Dwarfstar4)
+  }
+
   pub fn name(self) -> &'static str {
     match self {
       Self::Openai => "openai",
       Self::Openrouter => "openrouter",
       Self::LlamaCpp => "llama_cpp",
+      Self::Omlx => "omlx",
+      Self::Dwarfstar4 => "dwarfstar4",
     }
   }
 }
@@ -32,7 +45,7 @@ impl ChatAdapter {
 /// Credentials stay on the server and are deliberately excluded from Debug and serialization.
 #[derive(Clone)]
 pub struct ChatProvider {
-  /// A configured provider can reuse the ID without inheriting the built-in chat defaults.
+  /// Only the built-in gateway reports the protocol of its current upstream.
   pub(super) builtin_gpu_tools: bool,
   pub id: String,
   pub trusted: bool,

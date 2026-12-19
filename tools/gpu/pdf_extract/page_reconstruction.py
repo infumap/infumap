@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import os
 import subprocess
 import sys
 import time
@@ -23,16 +24,22 @@ from extraction_errors import (
 from page_markdown import page_section
 from page_metrics import PageTimer
 from page_quality import valid_body
-from page_vision import PROMPT_VERSION
+from page_vision import EFFORT_ENV, PROMPT_VERSION, REASONING_EFFORT
 
 
-async def run_worker(data: bytes, page: int, seconds: float, *, expected_model: str | None = None) -> dict:
+async def run_worker(
+    data: bytes, page: int, seconds: float, *, expected_model: str | None = None,
+    reasoning_effort: str = REASONING_EFFORT,
+) -> dict:
     deadline = time.monotonic() + seconds
     args = [sys.executable, str(Path(__file__).with_name("page_worker.py")), str(page), str(deadline)]
     if expected_model is not None:
         args.append(expected_model)
+    # Different jobs can share this service. Override only the child environment
+    # so the requested effort applies to this page and its possible reread.
     process = await asyncio.create_subprocess_exec(
         *args, stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE,
+        env={**os.environ, EFFORT_ENV: reasoning_effort},
     )
     try:
         output, _ = await asyncio.wait_for(process.communicate(data), seconds)

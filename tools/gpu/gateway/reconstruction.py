@@ -21,7 +21,7 @@ LOGGER = logging.getLogger("uvicorn.error")
 PATH = "/pdf-reconstruct/jobs"
 SOURCES = "/pdf-reconstruct/sources"
 PROMPT_VERSION = 7
-JOB_PROTOCOL = 2
+JOB_PROTOCOL = 3
 MAX_PAGES = 2000
 router = APIRouter(prefix=PATH)
 PAGE_SECONDS = 900
@@ -189,7 +189,7 @@ class ReconstructionJobs:
             page = response.json()
             meta = page["metadata"]
             if (not page["success"] or not meta["complete"] or meta["page_number"] != number
-                    or any(meta[k] != job.info[k] for k in ("model", "prompt_version", "page_count", "source_sha256"))
+                    or any(meta[k] != job.info[k] for k in ("model", "prompt_version", "reasoning_effort", "page_count", "source_sha256"))
                     or not page["markdown"].startswith(f"{{{number - 1}}}--------\n\n")):
                 job.fail(f"Inconsistent result for page {number}.")
                 return
@@ -267,6 +267,7 @@ async def limited_body(request: Request):
 @router.post("")
 async def submit(
     request: Request, resume_token: str = "", prompt_version: int | None = None, job_protocol: int | None = None,
+    reasoning_effort: str | None = None,
 ):
     if job_protocol != JOB_PROTOCOL or "resume_after" in request.query_params:
         raise HTTPException(409, "PDF job protocol mismatch. Update Infumap and GPU tools together.")
@@ -282,6 +283,8 @@ async def submit(
     if key:
         for job in service.jobs.values():
             if job.key == key:
+                if reasoning_effort is not None and reasoning_effort != job.info["reasoning_effort"]:
+                    raise HTTPException(409, "This PDF job already has a different reasoning effort.")
                 return JSONResponse(job.payload(), status_code=200)
     if service.uploading or len(service.jobs) >= 16:
         raise HTTPException(503, "Reconstruction queue is full.")
@@ -289,6 +292,7 @@ async def submit(
     try:
         response = await asyncio.wait_for(service.client.post(
             service.base + SOURCES, content=limited_body(request),
+            params={"reasoning_effort": reasoning_effort} if reasoning_effort is not None else {},
             headers={"content-type": request.headers.get("content-type", ""),
                      "x-pdf-prompt-version": str(PROMPT_VERSION), "x-pdf-job-protocol": str(JOB_PROTOCOL)}, timeout=160,
         ), 165)
@@ -301,6 +305,13 @@ async def submit(
         if info.get("prompt_version") != PROMPT_VERSION or protocol != JOB_PROTOCOL:
             await service.drop_source(source_id)
             raise HTTPException(409, "PDF version mismatch. Update the PDF service and gateway together.")
+        # Hash the selected effort along with the model so a changed setting
+        # cannot reuse pages from a previous extraction.
+        if not info.get("reasoning_effort") or (
+            reasoning_effort is not None and info["reasoning_effort"] != reasoning_effort
+        ):
+            await service.drop_source(source_id)
+            raise HTTPException(409, "PDF reasoning effort mismatch.")
         token = hashlib.sha256(json.dumps(info, sort_keys=True).encode()).hexdigest()
         if request.headers.get("x-pdf-require-match") == "1" and resume_token != token:
             await service.drop_source(source_id)

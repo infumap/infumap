@@ -38,7 +38,7 @@ from page_debug import DEBUG_ALL, DEBUG_DIR, capture_all
 from page_metrics import READER_REVISION
 from page_reconstruction import reconstruct_document, reconstruct_page
 from page_sources import JOB_PROTOCOL, PAGE_SECONDS, PROMPT_VERSION, PageFailure, PageSources, available_model
-from page_vision import REASONING_EFFORT
+from page_vision import REASONING_EFFORT, REASONING_EFFORTS
 from extraction_errors import (
     BackendUnavailableError,
     DocumentRejectedError,
@@ -166,7 +166,7 @@ def build_runtime_summary() -> list[str]:
         f"worker_slot_wait_timeout_secs={worker_slot_wait_timeout_secs()}",
         f"pdf_prompt={PROMPT_VERSION}",
         f"revision={READER_REVISION}",
-        f"pdf_reasoning_effort={REASONING_EFFORT}",
+        f"pdf_default_reasoning_effort={REASONING_EFFORT}",
         f"conversion_timeout_secs={conversion_timeout_secs()}",
         f"ocr_lang={os.environ.get('TEXT_EXTRACTION_OCR_LANG') or 'english'}",
         f"max_upload_bytes={max_upload_bytes()}",
@@ -529,8 +529,11 @@ async def upload_source(request: Request):
         raise HTTPException(409, "PDF job protocol mismatch. Update the PDF service and gateway together.")
     if request.headers.get("x-pdf-prompt-version") != str(PROMPT_VERSION):
         raise HTTPException(409, "PDF prompt version mismatch. Update the PDF service and gateway together.")
+    effort = request.query_params.get("reasoning_effort", REASONING_EFFORT)
+    if effort not in REASONING_EFFORTS:
+        raise HTTPException(400, "Invalid PDF reasoning effort.")
     try:
-        return await APP_STATE["page_sources"].upload(request, read_multipart_upload)
+        return await APP_STATE["page_sources"].upload(request, read_multipart_upload, effort)
     except asyncio.TimeoutError as exc:
         raise HTTPException(408, "PDF upload timed out.") from exc
     except UploadTooLargeError as exc:

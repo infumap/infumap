@@ -27,7 +27,7 @@ class ModelCatalogTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_reports_distinct_supported_levels_and_allocated_context(self):
         props = httpx.Response(200, json={
-            "default_generation_settings": {"n_ctx": 65536},
+            "default_generation_settings": {"n_ctx": 65536, "params": {"min_p": 0.005, "secret": 10}},
             "chat_template_caps": {
                 "reasoning_effort_levels": ["off", "none", "low", "medium", "high", "xhigh", "other", 12],
                 "reasoning_effort_rejected": ["medium"],
@@ -35,6 +35,7 @@ class ModelCatalogTests(unittest.IsolatedAsyncioTestCase):
         })
         model, = await self.models(props, {"id": "shared-model"})
         self.assertEqual(model["context_length"], 65536)
+        self.assertEqual(model["generation_defaults"], {"min_p": 0.005})
         self.assertEqual(model["reasoning"]["supported_efforts"], ["none", "low", "high", "xhigh"])
 
     async def test_no_effort_inferred_from_alias_or_missing_metadata(self):
@@ -49,6 +50,14 @@ class ModelCatalogTests(unittest.IsolatedAsyncioTestCase):
             model, = await self.models(props, {"id": "ds4", "owned_by": "ds4.c", "context_length": 100000})
             self.assertEqual(model["context_length"], 100000)
             self.assertNotIn("reasoning", model)
+
+    async def test_dwarfstar_advertises_its_own_parameters(self):
+        supported = ["tools", "temperature", "reasoning_effort"]
+        model, = await self.models(httpx.Response(404), {
+            "id": "shared", "owned_by": "ds4.c", "supported_parameters": supported,
+        })
+        self.assertEqual(model["gpu_tools_adapter"], "dwarfstar4")
+        self.assertEqual(model["supported_parameters"], supported)
 
     async def test_router_does_not_apply_one_templates_efforts_to_every_model(self):
         props = httpx.Response(200, json={"chat_template_caps": {"reasoning_effort_levels": ["low", "high"]}})

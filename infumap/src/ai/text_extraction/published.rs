@@ -30,6 +30,7 @@ pub(crate) struct Publication {
   pub model: String,
   pub quantization: Option<String>,
   pub prompt_version: u32,
+  pub reasoning_effort: Option<super::reconstruction::PdfReasoningEffort>,
   pub published_at: i64,
   pub page_count: usize,
   pub markdown_sha256: String,

@@ -944,6 +944,14 @@ async def llm_models(request: Request) -> JSONResponse:
     props = llm_properties(None if isinstance(props_result, BaseException) else props_result)
     settings = props.get("default_generation_settings")
     context_tokens = settings.get("n_ctx") if isinstance(settings, dict) else None
+    params = settings.get("params") if isinstance(settings, dict) else None
+    # Forward only displayable sampling defaults. Other settings may contain
+    # template data or internal configuration.
+    defaults = {
+        key: params[key]
+        for key in ("temperature", "top_p", "top_k", "min_p", "repeat_penalty", "presence_penalty", "frequency_penalty")
+        if isinstance(params, dict) and type(params.get(key)) in (int, float) and math.isfinite(params[key])
+    }
     if type(context_tokens) is not int or context_tokens <= 0:
         context_tokens = None
     # /props describes one loaded template. A router's model list can contain unrelated models.
@@ -960,8 +968,16 @@ async def llm_models(request: Request) -> JSONResponse:
             allocated = upstream_model.get("context_length")
         if type(allocated) is int and allocated > 0:
             model["context_length"] = allocated
-        if efforts:
-            model["reasoning"] = {"supported_efforts": efforts}
+        if upstream_model.get("owned_by") == "ds4.c":
+            model["gpu_tools_adapter"] = "dwarfstar4"
+            supported = upstream_model.get("supported_parameters")
+            if isinstance(supported, list) and all(isinstance(key, str) for key in supported):
+                model["supported_parameters"] = supported
+        elif len(upstream_models) == 1:
+            if efforts:
+                model["reasoning"] = {"supported_efforts": efforts}
+            if defaults:
+                model["generation_defaults"] = defaults
         models.append(model)
     return JSONResponse(content={"object": "list", "data": models})
 
