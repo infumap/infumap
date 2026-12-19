@@ -87,17 +87,32 @@ const clearAuthTokens = async () => {
 };
 
 const postJson = async (url, body, headers = {}) => {
-  const response = await fetch(url, {
-    method: "POST",
-    headers: {
-      "Accept": "application/json",
-      "Content-Type": "application/json",
-      ...headers
-    },
-    body: JSON.stringify(body)
-  });
-
-  return await response.json();
+  let response;
+  try {
+    response = await fetch(url, {
+      method: "POST",
+      headers: {
+        "Accept": "application/json",
+        "Content-Type": "application/json",
+        ...headers
+      },
+      body: JSON.stringify(body)
+    });
+  } catch (_e) {
+    return { success: false, failure: "could not reach the server." };
+  }
+  if (!response.ok) {
+    return { success: false, failure: `the server returned HTTP ${response.status}.` };
+  }
+  try {
+    const result = await response.json();
+    if (typeof result?.success === "boolean") {
+      return result;
+    }
+  } catch (_e) {
+    // A proxy can return an HTML page with HTTP 200.
+  }
+  return { success: false, failure: "the server returned an unexpected response." };
 };
 
 const addItem = async (baseUrl, accessToken, tab) => {
@@ -136,30 +151,11 @@ const clearError = async () => {
 };
 
 const describeFailure = (result) => {
-  if (!result) {
-    return "could not reach the server.";
-  }
-  return `the server rejected the request (${result.err ?? "unknown"}).`;
-};
-
-const tryAddItem = async (baseUrl, accessToken, tab) => {
-  try {
-    return await addItem(baseUrl, accessToken, tab);
-  } catch (_e) {
-    return null;
-  }
+  return result.failure ?? `the server rejected the request (${result.err ?? "unknown"}).`;
 };
 
 const refreshTokens = async (baseUrl, refreshToken) => {
-  let refreshResponse;
-  try {
-    refreshResponse = await postJson(`${baseUrl}ingest/token/refresh`, {
-      refreshToken
-    });
-  } catch (_e) {
-    return null;
-  }
-
+  const refreshResponse = await postJson(`${baseUrl}ingest/token/refresh`, { refreshToken });
   if (refreshResponse.success) {
     await saveAuthTokens(baseUrl, refreshResponse);
   }
@@ -182,19 +178,20 @@ const addCurrentTab = async (tab) => {
     return;
   }
 
-  const result = await tryAddItem(settings.baseUrl, settings.accessToken, tab);
-  if (result?.success) {
+  const result = await addItem(settings.baseUrl, settings.accessToken, tab);
+  if (result.success) {
     await clearError();
     return;
   }
-  if (result?.err !== REASON_AUTH) {
+  // If the response was lost, the note may already exist. Only replay a rejected token.
+  if (result.err !== REASON_AUTH) {
     await showError(`Could not add page: ${describeFailure(result)}`);
     return;
   }
 
   const refreshed = await refreshTokens(settings.baseUrl, settings.refreshToken);
-  if (!refreshed?.success) {
-    if (refreshed?.err === REASON_AUTH) {
+  if (!refreshed.success) {
+    if (refreshed.err === REASON_AUTH) {
       await clearError();
       await unpair();
       return;
@@ -203,8 +200,8 @@ const addCurrentTab = async (tab) => {
     return;
   }
 
-  const retryResult = await tryAddItem(settings.baseUrl, refreshed.accessToken, tab);
-  if (retryResult?.success) {
+  const retryResult = await addItem(settings.baseUrl, refreshed.accessToken, tab);
+  if (retryResult.success) {
     await clearError();
     return;
   }

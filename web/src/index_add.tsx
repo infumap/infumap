@@ -16,33 +16,61 @@
   along with this program.  If not, see <https://www.gnu.org/licenses/>.
 */
 
-import { Component, onMount } from 'solid-js';
+import { Component, createSignal, onMount, Show } from 'solid-js';
 import { render } from 'solid-js/web';
 import { base64ArrayBuffer } from "./util/base64ArrayBuffer";
 import { sanitizeOriginalCreationDate } from "./util/time";
 import './index.css';
 
 
-const App: Component = () => {
-  onMount(async () => {
-    const addPath = "/add";
-    if (!location.href.endsWith(addPath)) {
-      throw "Unexpected path";
-    }
-    const response = await fetch("/account/validate-session", { method: 'POST' });
-    try {
-      if (response.status == 200) {
-        const body = await response.json();
-        if (body.success) {
-          return;
-        }
-      }
-    } catch (e) { console.warn("Session validation failed:", e); }
-    location.href = location.href.substring(0, location.href.length - addPath.length) + "/login?redirect=" + encodeURIComponent("/add");
+async function validateSession(): Promise<boolean> {
+  const response = await fetch("/account/validate-session", {
+    method: 'POST',
+    headers: { 'Accept': 'application/json', 'Content-Type': 'application/json' },
+    body: '{}',
   });
+  if (!response.ok) {
+    throw new Error(`Session validation returned HTTP ${response.status}`);
+  }
+  const body = await response.json();
+  if (typeof body?.success !== "boolean") {
+    throw new Error("Unexpected session validation response");
+  }
+  return body.success;
+}
+
+const App: Component = () => {
+  const [session, setSession] = createSignal<"checking" | "ready" | "error">("checking");
+
+  const checkSession = async () => {
+    setSession("checking");
+    try {
+      // A failed request says nothing about the cookie. Only redirect on an explicit negative answer.
+      const valid = await validateSession().catch(async () => {
+        await new Promise(resolve => setTimeout(resolve, 500));
+        return validateSession();
+      });
+      if (valid) {
+        setSession("ready");
+      } else {
+        location.replace("/login?redirect=" + encodeURIComponent("/add"));
+      }
+    } catch (e) {
+      console.warn("Session validation failed:", e);
+      setSession("error");
+    }
+  };
+  onMount(checkSession);
 
   return (
-    <>
+    <Show when={session() === "ready"} fallback={
+      <div role="status" style="padding: 10px;">
+        <Show when={session() === "error"} fallback="Checking session…">
+          Could not check your session.{" "}
+          <button class="border border-slate-700 rounded-md p-1" onclick={checkSession}>Try again</button>
+        </Show>
+      </div>
+    }>
       <div style="padding-top: 10px; padding-left: 10px; font-weight: bold;">Add Note</div>
       <div style="padding-left: 10px; padding-right: 10px; padding-top: 2px; padding-bottom: 2px;">
         <textarea id="note" rows="6"
@@ -78,7 +106,7 @@ const App: Component = () => {
           onclick={handleImageSubmit}>upload</button>
       </div>
       <div style="padding-left: 10px; padding-right: 10px; padding-top: 2px; padding-bottom: 16px;" id="image_status"></div>
-    </>
+    </Show>
   );
 }
 

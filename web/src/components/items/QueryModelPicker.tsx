@@ -9,7 +9,7 @@ import type { QueryModelFavorite } from "../../items/query-configuration";
 import type { ChatBackendInfo, ChatModelInfo } from "../../server";
 import { useStore } from "../../store/StoreProvider";
 import { QueryPickerPopover, type QueryPickerProps } from "./QueryPickerPopover";
-import { DIALOG_INPUT_CLASS, DIALOG_NOTE_CLASS, DialogHeader } from "../library/dialogStyle";
+import { DIALOG_INPUT_CLASS, DIALOG_NOTE_CLASS, dialogButtonClass, DialogHeader } from "../library/dialogStyle";
 import { queryConfigurationChangeBlockedReason } from "../../items/query-configuration-state";
 import { queryModelIssues } from "../../items/query-configuration-availability";
 import {
@@ -130,6 +130,9 @@ export function QueryModelPicker(props: QueryPickerProps) {
   const backend = () => backends().find(backend => backend.id == selection()?.backend);
   const model = () => backend()?.models.find(model => model.id == selection()?.model);
   const generationCount = () => generationKeys(selection()?.generation).length;
+  const generationSummary = () => generationCount() ? `${generationCount()} set` : "Server defaults";
+  const showGeneration = () => !!model()?.generationParameters?.length || generationCount() > 0;
+  const showEffort = () => !!model()?.reasoningEfforts.length || selection()?.reasoningEffort != null || selection()?.serverDefaultEffort;
   const defaultsToHigh = () => model()?.defaultEffort == "high" && model()?.reasoningEfforts.includes("high");
   // Show the effective default without turning a saved default into an explicit override.
   const selectedEffort = () => selection()?.serverDefaultEffort ? "server"
@@ -288,39 +291,43 @@ export function QueryModelPicker(props: QueryPickerProps) {
           }</For>
         </Show>
       </div>
-      <Show when={efforts().length > 0 || selection()?.reasoningEffort != null || selection()?.serverDefaultEffort}>
-        <div class="shrink-0 border-t border-chrome-line px-3 py-2 text-[12px]">
-          <label class="flex items-center gap-2">Reasoning effort
-            <select class={`ml-auto ${DIALOG_INPUT_CLASS}`} disabled={!canChange()}
-              value={selectedEffort()}
-              onChange={ev => {
-                const chosen = selection();
-                if (chosen == null || !canChange()) { return; }
-                const effort = ev.currentTarget.value || null;
-                props.beforeChange?.();
-                setQueryChatModelSelection(store, props.queryItem(), {
-                  ...chosen, reasoningEffort: effort == "server" ? null : effort, serverDefaultEffort: effort == "server" || undefined,
-                });
-              }}>
-              <Show when={!defaultsToHigh()}>
-                <option value="">Default{model()?.defaultEffort == null ? "" : ` (${reasoningEffortLabel(model()!.defaultEffort!)})`}</option>
-              </Show>
-              <Show when={defaultsToHigh() || selection()?.serverDefaultEffort}><option value="server">Server default</option></Show>
-              <Show when={selection()?.reasoningEffort != null && !efforts().includes(selection()!.reasoningEffort!)}>
-                <option disabled value={selection()!.reasoningEffort!}>{reasoningEffortLabel(selection()!.reasoningEffort!)} ({selectionIssues().some(issue => issue.status == "unavailable") ? "unavailable" : "unverified"})</option>
-              </Show>
-              <For each={efforts()}>{effort => <option value={effort}>{reasoningEffortLabel(effort)}</option>}</For>
-            </select>
-          </label>
+      <Show when={showEffort() || showGeneration()}>
+        <div class="flex shrink-0 items-center gap-2 whitespace-nowrap border-t border-chrome-line px-3 py-2 text-[12px]">
+          <Show when={showEffort()}>
+            <label class="flex min-w-0 grow items-center gap-2">
+              <span>Reasoning<span class="max-[360px]:sr-only"> effort</span></span>
+              <select class={`min-w-0 grow ${DIALOG_INPUT_CLASS}`} disabled={!canChange()}
+                value={selectedEffort()}
+                onChange={ev => {
+                  const chosen = selection();
+                  if (chosen == null || !canChange()) { return; }
+                  const effort = ev.currentTarget.value || null;
+                  props.beforeChange?.();
+                  setQueryChatModelSelection(store, props.queryItem(), {
+                    ...chosen, reasoningEffort: effort == "server" ? null : effort, serverDefaultEffort: effort == "server" || undefined,
+                  });
+                }}>
+                <Show when={!defaultsToHigh()}>
+                  <option value="">Default{model()?.defaultEffort == null ? "" : ` (${reasoningEffortLabel(model()!.defaultEffort!)})`}</option>
+                </Show>
+                <Show when={defaultsToHigh() || selection()?.serverDefaultEffort}><option value="server">Server default</option></Show>
+                <Show when={selection()?.reasoningEffort != null && !efforts().includes(selection()!.reasoningEffort!)}>
+                  <option disabled value={selection()!.reasoningEffort!}>{reasoningEffortLabel(selection()!.reasoningEffort!)} ({selectionIssues().some(issue => issue.status == "unavailable") ? "unavailable" : "unverified"})</option>
+                </Show>
+                <For each={efforts()}>{effort => <option value={effort}>{reasoningEffortLabel(effort)}</option>}</For>
+              </select>
+            </label>
+          </Show>
+          <Show when={showGeneration()}>
+            <button type="button" ref={generationButton} disabled={!canChange()} onClick={() => setEditing(true)}
+              class={`${dialogButtonClass()} ml-auto flex items-center gap-1`}
+              aria-label="Generation settings" aria-description={generationSummary()} title={`Generation settings · ${generationSummary()}`}>
+              <span class="max-[420px]:hidden">Generation settings</span>
+              <span class="min-[420px]:hidden">Settings</span>
+              <Show when={generationCount() > 0}><span class="text-neutral-500">({generationCount()})</span></Show>
+            </button>
+          </Show>
         </div>
-      </Show>
-      <Show when={model()?.generationParameters?.length || generationCount()}>
-        <button type="button" ref={generationButton} disabled={!canChange()} onClick={() => setEditing(true)}
-          class="flex shrink-0 cursor-pointer items-center gap-2 border-t border-chrome-line px-3 py-2 text-[12px] hover:bg-control-hover disabled:opacity-50">
-          <i class="bi-sliders" aria-hidden="true" />Generation settings
-          <span class="ml-auto text-neutral-500">{generationCount() ? `${generationCount()} set` : "Server defaults"}</span>
-          <i class="bi-chevron-right text-[10px]" aria-hidden="true" />
-        </button>
       </Show>
     </Show>}
   </QueryPickerPopover>;
