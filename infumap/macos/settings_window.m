@@ -73,7 +73,6 @@ static void SettingsRequest(NSString *settings, NSDictionary *request, void (^co
 @property(nonatomic, strong) NSButton *discovery;
 @property(nonatomic, strong) NSButton *trusted;
 @property(nonatomic, strong) NSTextField *model;
-@property(nonatomic, strong) NSTextField *efforts;
 @property(nonatomic, strong) NSButton *add;
 @property(nonatomic, strong) NSButton *remove;
 @property(nonatomic, strong) NSButton *check;
@@ -189,11 +188,8 @@ static void SettingsRequest(NSString *settings, NSDictionary *request, void (^co
   SettingsLabel(@"Model ID (when discovery is off)", NSMakeRect(0, 266, 500, 20), form);
   self.model = [self field:NSMakeRect(0, 288, 505, 25) parent:form];
   self.model.placeholderString = @"default";
-  SettingsLabel(@"Reasoning efforts (optional, comma-separated)", NSMakeRect(0, 323, 500, 20), form);
-  self.efforts = [self field:NSMakeRect(0, 345, 505, 25) parent:form];
-  self.efforts.placeholderString = @"none, minimal, low, medium, high, xhigh, max";
-  self.check = SettingsButton(@"Check Connection", @selector(checkConnection:), self, NSMakeRect(0, 382, 160, 30), form);
-  self.checkResult = SettingsLabel(@"", NSMakeRect(0, 420, 505, 55), form);
+  self.check = SettingsButton(@"Check Connection", @selector(checkConnection:), self, NSMakeRect(0, 325, 160, 30), form);
+  self.checkResult = SettingsLabel(@"", NSMakeRect(0, 363, 505, 55), form);
   self.checkResult.font = [NSFont systemFontOfSize:11];
 
   self.message = SettingsLabel(@"", NSMakeRect(195, 575, 725, 45), root);
@@ -304,7 +300,6 @@ static void SettingsRequest(NSString *settings, NSDictionary *request, void (^co
   self.discovery.enabled = providerEditable && selected && !router;
   self.trusted.enabled = providerEditable && selected;
   self.model.enabled = providerEditable && selected && self.discovery.state == NSControlStateValueOff;
-  self.efforts.enabled = providerEditable && selected;
   self.check.enabled = ready && selected && !self.checking;
   self.reloadButton.enabled = !self.loading && !self.saving && !self.waitingForRestart;
   BOOL anyEditable = ![self.snapshot[@"address_overridden"] boolValue] || ![self.snapshot[@"port_overridden"] boolValue] || ![self.snapshot[@"providers_overridden"] boolValue];
@@ -337,12 +332,6 @@ static void SettingsRequest(NSString *settings, NSDictionary *request, void (^co
   provider[@"discover_models"] = self.discovery.state == NSControlStateValueOn ? @YES : @NO;
   if (self.discovery.state == NSControlStateValueOff && self.model.stringValue.length) provider[@"model_name"] = self.model.stringValue;
   else [provider removeObjectForKey:@"model_name"];
-  NSMutableArray *efforts = [NSMutableArray array];
-  for (NSString *effort in [self.efforts.stringValue componentsSeparatedByString:@","]) {
-    NSString *trimmed = [[effort stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet] lowercaseString];
-    if (trimmed.length) [efforts addObject:trimmed];
-  }
-  provider[@"reasoning_efforts"] = efforts;
 }
 
 - (void)fillProvider {
@@ -360,7 +349,6 @@ static void SettingsRequest(NSString *settings, NSDictionary *request, void (^co
   self.trusted.state = [provider[@"trusted"] boolValue] ? NSControlStateValueOn : NSControlStateValueOff;
   self.discovery.state = [provider[@"discover_models"] boolValue] || adapter == 1 ? NSControlStateValueOn : NSControlStateValueOff;
   self.model.stringValue = provider[@"model_name"] ?: @"";
-  self.efforts.stringValue = [provider[@"reasoning_efforts"] componentsJoinedByString:@", "] ?: @"";
   self.checkResult.stringValue = provider ? @"Discovery checks the model list. With discovery off, checking sends a short chat request; provider charges may apply." : @"Add a provider to configure chat access.";
   self.checkResult.textColor = NSColor.secondaryLabelColor;
   self.checkResult.toolTip = nil;
@@ -432,7 +420,7 @@ static void SettingsRequest(NSString *settings, NSDictionary *request, void (^co
   for (NSDictionary *provider in self.providers) [ids addObject:provider[@"id"]];
   NSUInteger index = 1;
   while ([ids containsObject:[NSString stringWithFormat:@"provider-%lu", (unsigned long)index]]) index++;
-  [self.providers addObject:[@{@"id":[NSString stringWithFormat:@"provider-%lu", (unsigned long)index], @"url":@"http://127.0.0.1:8080/v1", @"adapter":@"openai", @"trusted":@NO, @"discover_models":@YES, @"reasoning_efforts":@[]} mutableCopy]];
+  [self.providers addObject:[@{@"id":[NSString stringWithFormat:@"provider-%lu", (unsigned long)index], @"url":@"http://127.0.0.1:8080/v1", @"adapter":@"openai", @"trusted":@NO, @"discover_models":@YES} mutableCopy]];
   [self.unsavedProviders addObject:self.providers.lastObject];
   self.filling = YES;
   [self.providerList reloadData];

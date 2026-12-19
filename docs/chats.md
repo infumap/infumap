@@ -176,9 +176,10 @@ others. A missing scope is harmless in Chat while Infumap tools are off.
 
 Open **Model and provider** to change **Reasoning effort**. With GPU tools or a
 [llama.cpp, oMLX or DwarfStar4 adapter](configuration.md#gpu-tools-and-chat), Infumap selects
-**High** by default whenever the provider advertises or is configured for it. This also applies to
+**High** by default whenever the provider advertises it. This also applies to
 existing chats and profiles saved with **Default**. Pick **Server default** to leave the effort
-up to the server, or choose a specific level.
+up to the server, or choose a specific level. If the provider reports no levels, new chats
+use the server default and the picker hides the effort selector.
 
 Open **Generation settings** in the same picker. Enter just the values you want to override
 and choose **Apply**. Blank fields inherit server settings. A grey value shows a default reported

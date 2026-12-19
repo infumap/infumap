@@ -78,7 +78,8 @@
 # Optional Chat providers using the OpenAI Chat Completions API. Set each
 # provider's id, API url (including its version path), and optional api_key.
 # Models are discovered from the provider by default. Set discover_models = false
-# to skip discovery and send model_name (optional, defaults to "default").
+# to skip /models and send model_name (optional, defaults to "default").
+# The llama_cpp adapter still reads /props for the active model's settings.
 # OpenRouter requires discovery and does not accept model_name.
 # Configured providers default to trusted = false and require Unrestricted mode.
 # Set trusted = true only if prompts, attachments and tool results stay within
@@ -89,7 +90,7 @@
 #]
 # For local generation controls, set adapter = "llama_cpp", "omlx" or "dwarfstar4".
 # OpenRouter offers generation controls based on each model's advertised parameters.
-# For adapters, reasoning_efforts, or environment variable configuration, see
+# For adapters, model discovery, or environment variable configuration, see
 # docs/configuration.md.
 
 # Optional MCP tool servers for Chat. Run each server separately; see

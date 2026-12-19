@@ -58,6 +58,14 @@ class ModelCatalogTests(unittest.IsolatedAsyncioTestCase):
         })
         self.assertEqual(model["gpu_tools_adapter"], "dwarfstar4")
         self.assertEqual(model["supported_parameters"], supported)
+        self.assertNotIn("reasoning", model)
+
+    async def test_dwarfstar_forwards_only_advertised_efforts(self):
+        model, = await self.models(httpx.Response(404), {
+            "id": "shared", "owned_by": "ds4.c",
+            "reasoning": {"supported_efforts": ["low", "max"], "internal": "omitted"},
+        })
+        self.assertEqual(model["reasoning"], {"supported_efforts": ["low", "max"]})
 
     async def test_router_does_not_apply_one_templates_efforts_to_every_model(self):
         props = httpx.Response(200, json={"chat_template_caps": {"reasoning_effort_levels": ["low", "high"]}})

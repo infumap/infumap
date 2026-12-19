@@ -112,10 +112,8 @@ fn cache_key(provider: &ChatProvider) -> String {
     provider.base_url.as_str(),
     provider.adapter.name(),
     provider.api_key.as_deref().unwrap_or(""),
-  ]
-  .into_iter()
-  .chain(provider.reasoning_efforts.iter().map(String::as_str))
-  {
+    provider.model_name.as_deref().unwrap_or(""),
+  ] {
     digest.update((part.len() as u64).to_le_bytes());
     digest.update(part.as_bytes());
   }
@@ -156,14 +154,9 @@ fn model_info(provider: &ChatProvider, model: Model) -> Option<ChatModelInfo> {
   };
   let reasoning = model.reasoning.unwrap_or_default();
   let parameters = model.supported_parameters.as_deref();
-  let mut reasoning_efforts = if !provider.reasoning_efforts.is_empty() {
-    provider.reasoning_efforts.clone()
-  } else if let EffortLevels::Listed(efforts) = reasoning.supported_efforts {
+  let mut reasoning_efforts = if let EffortLevels::Listed(efforts) = reasoning.supported_efforts {
     efforts.into_iter().filter(|effort| super::REASONING_EFFORTS.contains(&effort.as_str())).collect()
-  } else if (adapter == ChatAdapter::Openrouter && matches!(reasoning.supported_efforts, EffortLevels::Null))
-    || (adapter == ChatAdapter::Dwarfstar4
-      && parameters.is_none_or(|keys| keys.iter().any(|key| key == "reasoning_effort")))
-  {
+  } else if adapter == ChatAdapter::Openrouter && matches!(reasoning.supported_efforts, EffortLevels::Null) {
     super::REASONING_EFFORTS.iter().map(|s| s.to_string()).collect()
   } else {
     Vec::new()
@@ -264,7 +257,7 @@ async fn model_capabilities(client: &reqwest::Client, provider: &ChatProvider) -
         "props"
       }
     }
-    ChatAdapter::Omlx if provider.reasoning_efforts.is_empty() => "models/status",
+    ChatAdapter::Omlx => "models/status",
     _ => return None,
   };
   let mut req = client.get(provider.api_url(path).ok()?).timeout(Duration::from_secs(5));
@@ -274,13 +267,30 @@ async fn model_capabilities(client: &reqwest::Client, provider: &ChatProvider) -
   req.send().await.ok()?.error_for_status().ok()?.json().await.ok()
 }
 
-async fn fetch_models(provider: &ChatProvider) -> InfuResult<Vec<ChatModelInfo>> {
-  let client = reqwest::ClientBuilder::new()
+fn discovery_client(provider: &ChatProvider) -> InfuResult<reqwest::Client> {
+  reqwest::ClientBuilder::new()
     .redirect(reqwest::redirect::Policy::none())
     .connect_timeout(Duration::from_secs(15))
     .timeout(Duration::from_secs(30))
     .build()
-    .map_err(|_| format!("Could not build a model discovery client for '{}'.", provider.id))?;
+    .map_err(|_| format!("Could not build a model discovery client for '{}'.", provider.id).into())
+}
+
+async fn fetch_models(provider: &ChatProvider) -> InfuResult<Vec<ChatModelInfo>> {
+  if let Some(id) = &provider.model_name {
+    // A fixed request ID can outlive the active llama-server template. /props is
+    // optional and must never replace the configured ID or require a /models call.
+    let mut model =
+      Model { id: id.clone(), name: (id == "default").then(|| "Server default".to_owned()), ..Model::default() };
+    if provider.adapter == ChatAdapter::LlamaCpp
+      && let Ok(client) = discovery_client(provider)
+      && let Some(props) = model_capabilities(&client, provider).await
+    {
+      apply_llama_properties(&mut model, &props);
+    }
+    return Ok(vec![model_info(provider, model).ok_or("Invalid configured chat model.")?]);
+  }
+  let client = discovery_client(provider)?;
   let mut request = client.get(provider.api_url("models")?).header(reqwest::header::ACCEPT, "application/json");
   // OpenRouter's catalog is public; other endpoints may require the same key as completions.
   if provider.adapter != ChatAdapter::Openrouter
@@ -313,12 +323,6 @@ async fn fetch_models(provider: &ChatProvider) -> InfuResult<Vec<ChatModelInfo>>
 
 /// Without discovery, expose only the configured request model ID. Otherwise discover /models.
 pub async fn model_catalog(provider: &ChatProvider, refresh: bool) -> InfuResult<ModelCatalog> {
-  if let Some(id) = &provider.model_name {
-    let model =
-      Model { id: id.clone(), name: (id == "default").then(|| "Server default".to_owned()), ..Model::default() };
-    let models = vec![model_info(provider, model).ok_or("Invalid configured chat model.")?];
-    return Ok(ModelCatalog { models: Arc::new(models), fresh: true });
-  }
   let key = cache_key(provider);
   let ttl = if refresh {
     Duration::ZERO
@@ -363,7 +367,6 @@ mod tests {
       api_key: None,
       base_url: "http://127.0.0.1:8080/v1/".parse().unwrap(),
       model_name: None,
-      reasoning_efforts: Vec::new(),
     }
   }
 
@@ -441,13 +444,15 @@ mod tests {
     for gateway in [false, true] {
       let mut provider = provider(if gateway { ChatAdapter::LlamaCpp } else { ChatAdapter::Dwarfstar4 });
       provider.builtin_gpu_tools = gateway;
-      let model = serde_json::from_value(json!({"id":"shared","gpu_tools_adapter":"dwarfstar4",
-        "supported_parameters":["tools","top_p","seed","reasoning_effort","thinking_budget","other"]}))
-      .unwrap();
-      let info = model_info(&provider, model).unwrap();
+      let mut model = json!({"id":"shared","gpu_tools_adapter":"dwarfstar4",
+        "supported_parameters":["tools","top_p","seed","reasoning_effort","thinking_budget","other"]});
+      let info = model_info(&provider, serde_json::from_value(model.clone()).unwrap()).unwrap();
       assert_eq!(info.adapter, ChatAdapter::Dwarfstar4);
       assert_eq!(info.generation_parameters, [GenerationParameter::TopP, GenerationParameter::Seed]);
-      assert!(info.reasoning_efforts.iter().any(|s| s == "high"));
+      assert!(info.reasoning_efforts.is_empty());
+      model["reasoning"] = json!({"supported_efforts":["low","max"]});
+      let advertised = model_info(&provider, serde_json::from_value(model).unwrap()).unwrap();
+      assert_eq!(advertised.reasoning_efforts, ["low", "max"]);
     }
   }
 }

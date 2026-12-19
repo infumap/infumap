@@ -164,7 +164,7 @@ async fn server_with_efforts(reply: Value, efforts: &'static [&'static str]) -> 
               "/mac/v1/models/status" if authorized => {
                 json!({"models":[{"id":"physical","model_alias":"public","reasoning_levels":efforts}]})
               }
-              "/mac/v1/models/status" => {
+              "/mac/v1/models/status" | "/private/props" => {
                 return Ok(Response::builder().status(401).body(Full::new(Bytes::new())).unwrap());
               }
               "/gpu-tools" => json!({"schema_version":1,"endpoints":[{"id":"chat","path":"/llm/v1"}]}),
@@ -231,6 +231,63 @@ adapter = "llama_cpp"
   assert_eq!(endpoint.reasoning, ChatReasoning::Effort("high"));
   assert_eq!(endpoint.context_length, Some(4096));
   assert_eq!(log.lock().unwrap().len(), 2);
+}
+
+#[tokio::test]
+async fn fixed_llama_model_reads_only_props_and_keeps_its_request_id() {
+  use crate::ai::inference::backend::*;
+  let (url, log) = server_with_efforts(Value::Null, &["low", "high", "max"]).await;
+  let config = |path: &str, options: &str| {
+    Config::builder()
+      .add_source(config::File::from_str(
+        &format!(
+          r#"[[chat_providers]]
+id = "local"
+url = "{url}/{path}/v1"
+trusted = true
+adapter = "llama_cpp"
+discover_models = false
+{options}
+"#
+        ),
+        config::FileFormat::Toml,
+      ))
+      .build()
+      .unwrap()
+  };
+  let cfg = config("direct", "");
+  let catalog = serde_json::to_value(chat_backends(&cfg).await).unwrap();
+  let model = &catalog["backends"][0]["models"][0];
+  assert_eq!(model["id"], "default");
+  assert_eq!(model["name"], "Server default");
+  assert_eq!(model["reasoningEfforts"], json!(["low", "high", "max"]));
+  assert_eq!(model["generationDefaults"], json!({"topP":0.75}));
+  let selected = serde_json::from_value(catalog["defaultConfiguration"]["model"].clone()).unwrap();
+  let endpoint = resolve_validated_chat_endpoint(&cfg, &selected, PrivacyMode::Guarded).await.unwrap();
+  assert_eq!(endpoint.model, "default");
+  assert_eq!(endpoint.reasoning, ChatReasoning::Effort("high"));
+  assert_eq!(endpoint.context_length, Some(4096));
+  assert_eq!(log.lock().unwrap().len(), 1);
+  // Opening the picker again refreshes the active template behind the same ID.
+  chat_backends(&cfg).await;
+  assert_eq!(log.lock().unwrap().len(), 2);
+
+  let alias = config("direct", "model_name = \"stable\"");
+  let catalog = serde_json::to_value(chat_backends(&alias).await).unwrap();
+  let model = &catalog["backends"][0]["models"][0];
+  assert_eq!(model["id"], "stable");
+  assert_eq!(model["reasoningEfforts"], json!(["low", "high", "max"]));
+  assert_eq!(model["contextLength"], 4096);
+
+  let fallback = config("private", "");
+  let catalog = serde_json::to_value(chat_backends(&fallback).await).unwrap();
+  let model = &catalog["backends"][0]["models"][0];
+  assert_eq!(model["id"], "default");
+  assert_eq!(model["reasoningEfforts"], json!([]));
+  assert!(model["generationParameters"].as_array().unwrap().contains(&json!("temperature")));
+  let requests = log.lock().unwrap();
+  let paths: Vec<_> = requests.iter().map(|(path, _, _)| path.as_str()).collect();
+  assert_eq!(paths, ["/direct/props", "/direct/props", "/direct/props", "/private/props"]);
 }
 
 #[tokio::test]

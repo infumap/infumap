@@ -29,6 +29,7 @@ mod provider;
 use super::mcp::{self, ChatToolServerInfo};
 use crate::ai::gpu_tools::{GPU_TOOL_CHAT, resolve_configured_gpu_tool_url};
 use catalog::model_catalog;
+pub(crate) use provider::read_provider_entries;
 pub use provider::{ChatAdapter, ChatProvider, chat_providers_from_config};
 
 const DEFAULT_CHAT_EFFORT: &str = "high";
@@ -135,7 +136,6 @@ async fn builtin_gpu_tools_chat(config: &Config) -> GpuToolsChat {
         adapter: ChatAdapter::LlamaCpp,
         model_name: None,
         // The shared model can change. Only offer efforts advertised by discovery.
-        reasoning_efforts: Vec::new(),
       })
     }
     Err(error) => {
@@ -329,8 +329,11 @@ pub async fn chat_backends(config: &Config) -> ChatBackendsResponse {
     warn!("Could not read chat providers: {}", error);
     Vec::new()
   });
-  let catalogs =
-    futures_util::future::join_all(providers.iter().map(|provider| backend_info(provider, &provider.id, false)));
+  let catalogs = futures_util::future::join_all(providers.iter().map(|provider| {
+    // Reopening the picker should pick up a model swap behind the same llama-server alias.
+    let refresh = provider.adapter == ChatAdapter::LlamaCpp && provider.model_name.is_some();
+    backend_info(provider, &provider.id, refresh)
+  }));
   let gpu_tools = async {
     match gpu_tools_chat(config, &providers).await {
       GpuToolsChat::Absent => None,
@@ -546,7 +549,6 @@ url = "http://127.0.0.1:8080/v1"
 adapter = "openai"
 trusted = true
 discover_models = false
-reasoning_efforts = ["none", "low", "high"]
 "#,
     );
     let selected = selection("gpu_tools", Some("default"));
@@ -563,16 +565,16 @@ reasoning_efforts = ["none", "low", "high"]
       let cfg = config(&format!(
         r#"[[chat_providers]]
 id = "local"
-url = "http://127.0.0.1:8080/v1"
+url = "http://127.0.0.1:0/v1"
 adapter = "{adapter}"
 trusted = true
 discover_models = false
-reasoning_efforts = ["none", "low", "high"]
 "#
       ));
       let catalog = chat_backends(&cfg).await;
       let model = &catalog.backends[0].models[0];
-      assert_eq!(model.default_effort.as_deref(), Some("high"));
+      assert!(model.reasoning_efforts.is_empty());
+      assert!(model.default_effort.is_none());
       let mut selected = catalog.default_configuration.model.unwrap();
       selected.generation = serde_json::from_value(json!({
         "temperature":0, "topP":0.9, "topK":35, "minP":0.005, "maxTokens":1000,
@@ -586,8 +588,8 @@ reasoning_efforts = ["none", "low", "high"]
       assert!(payload(&work).get("reasoning_effort").is_none());
       let endpoint = resolve_validated_chat_endpoint(&cfg, &selected, PrivacyMode::Guarded).await.unwrap();
       let request = payload(&endpoint);
-      assert_eq!(request["reasoning_effort"], "high");
-      assert_eq!(request["chat_template_kwargs"]["enable_thinking"], true);
+      assert!(request.get("reasoning_effort").is_none());
+      assert!(request.get("chat_template_kwargs").is_none());
       assert_eq!(request["temperature"], 0);
       assert_eq!(request["min_p"], 0.005);
       assert_eq!(request["presence_penalty"], -0.5);

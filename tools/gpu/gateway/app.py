@@ -973,6 +973,10 @@ async def llm_models(request: Request) -> JSONResponse:
             supported = upstream_model.get("supported_parameters")
             if isinstance(supported, list) and all(isinstance(key, str) for key in supported):
                 model["supported_parameters"] = supported
+            reasoning = upstream_model.get("reasoning")
+            levels = reasoning.get("supported_efforts") if isinstance(reasoning, dict) else None
+            if isinstance(levels, list) and all(isinstance(level, str) for level in levels):
+                model["reasoning"] = {"supported_efforts": levels}
         elif len(upstream_models) == 1:
             if efforts:
                 model["reasoning"] = {"supported_efforts": efforts}

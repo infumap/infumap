@@ -38,8 +38,6 @@ struct ProviderSettings {
   discover_models: bool,
   #[serde(default, skip_serializing_if = "Option::is_none")]
   model_name: Option<String>,
-  #[serde(default)]
-  reasoning_efforts: Vec<String>,
 }
 
 fn default_adapter() -> String {
@@ -140,15 +138,7 @@ impl SettingsFile {
 }
 
 fn read_providers(config: &Config) -> InfuResult<Vec<ProviderSettings>> {
-  match config.get::<Vec<ProviderSettings>>(CONFIG_CHAT_PROVIDERS) {
-    Ok(providers) => Ok(providers),
-    Err(_) => match config.get_string(CONFIG_CHAT_PROVIDERS) {
-      Ok(raw) if raw.trim().is_empty() => Ok(Vec::new()),
-      Ok(raw) => serde_json::from_str(&raw).map_err(|_| "Could not read chat provider settings.".into()),
-      Err(config::ConfigError::NotFound(_)) => Ok(Vec::new()),
-      Err(_) => Err("Chat providers must be an array or JSON string.".into()),
-    },
-  }
+  crate::ai::inference::backend::read_provider_entries(config)
 }
 
 fn replace_value(existing: &mut Value, mut replacement: Value) {
@@ -168,10 +158,6 @@ fn set_item(table: &mut Table, key: &str, replacement: Value) {
 }
 
 fn provider_fields(provider: &ProviderSettings) -> Vec<(&'static str, Option<Value>)> {
-  let mut efforts = Array::new();
-  for effort in &provider.reasoning_efforts {
-    efforts.push(effort.as_str());
-  }
   vec![
     ("id", Some(provider.id.as_str().into())),
     ("url", Some(provider.url.as_str().into())),
@@ -187,7 +173,6 @@ fn provider_fields(provider: &ProviderSettings) -> Vec<(&'static str, Option<Val
         provider.model_name.as_ref().filter(|name| !name.is_empty()).map(|name| name.as_str().into())
       },
     ),
-    ("reasoning_efforts", if provider.reasoning_efforts.is_empty() { None } else { Some(efforts.into()) }),
   ]
 }
 
@@ -449,6 +434,20 @@ pub fn request(settings: Option<&str>, request: &str) -> String {
 mod tests {
   use super::*;
   use crate::ai::inference::backend::chat_providers_from_config;
+
+  #[test]
+  fn removed_effort_setting_is_rejected_by_settings_and_server() {
+    for text in [
+      r#"chat_providers = [{ id = "local", url = "http://localhost/v1", api_key = "secret", reasoning_efforts = ["low"] }]"#,
+      r#"chat_providers = '[{"id":"local","url":"http://localhost/v1","api_key":"secret","reasoning_efforts":[]}]'"#,
+    ] {
+      let config = file_config(text).unwrap();
+      for error in [read_providers(&config).err().unwrap(), chat_providers_from_config(&config).err().unwrap()] {
+        assert!(error.to_string().contains("reasoning_efforts"), "{error}");
+        assert!(!error.to_string().contains("secret"));
+      }
+    }
+  }
 
   #[test]
   fn provider_trust_round_trips_through_settings_and_server() {

@@ -4,7 +4,7 @@
 //! Configured providers speaking the OpenAI Chat Completions protocol.
 
 use config::Config;
-use infusdk::util::infu::InfuResult;
+use infusdk::util::infu::{InfuError, InfuResult};
 use serde::Deserialize;
 
 use crate::config::CONFIG_CHAT_PROVIDERS;
@@ -54,7 +54,6 @@ pub struct ChatProvider {
   pub adapter: ChatAdapter,
   /// None discovers the catalog; Some exposes only this request model ID without discovery.
   pub model_name: Option<String>,
-  pub reasoning_efforts: Vec<String>,
 }
 
 impl ChatProvider {
@@ -78,8 +77,6 @@ struct ChatProviderFile {
   discover_models: Option<bool>,
   #[serde(default)]
   model_name: Option<String>,
-  #[serde(default)]
-  reasoning_efforts: Vec<String>,
 }
 
 fn parse_provider(entry: ChatProviderFile) -> InfuResult<ChatProvider> {
@@ -127,16 +124,6 @@ fn parse_provider(entry: ChatProviderFile) -> InfuResult<ChatProvider> {
     crate::query_configuration::validate_text(&name, "chat provider model_name", 512)?;
     Some(name)
   };
-  let mut reasoning_efforts = Vec::new();
-  for effort in entry.reasoning_efforts {
-    let effort = effort.trim().to_lowercase();
-    if !super::REASONING_EFFORTS.contains(&effort.as_str()) {
-      return Err(format!("Invalid reasoning effort for chat provider '{id}'.").into());
-    }
-    if !reasoning_efforts.contains(&effort) {
-      reasoning_efforts.push(effort);
-    }
-  }
   Ok(ChatProvider {
     builtin_gpu_tools: false,
     id,
@@ -145,23 +132,32 @@ fn parse_provider(entry: ChatProviderFile) -> InfuResult<ChatProvider> {
     api_key,
     adapter: entry.adapter,
     model_name,
-    reasoning_efforts,
   })
 }
 
-/// Configured Chat providers, read from a TOML array or a JSON string.
-pub fn chat_providers_from_config(config: &Config) -> InfuResult<Vec<ChatProvider>> {
-  match config.get::<Vec<ChatProviderFile>>(CONFIG_CHAT_PROVIDERS) {
-    Ok(entries) => entries.into_iter().map(parse_provider).collect(),
-    Err(_) => match config.get_string(CONFIG_CHAT_PROVIDERS) {
+// Name unknown fields so they can be removed. Other deserialization errors
+// can quote provider values, including credentials, in the settings UI or log.
+fn provider_settings_error(error: impl std::fmt::Display) -> InfuError {
+  let message = error.to_string();
+  if message.starts_with("unknown field ") {
+    return format!("Invalid {CONFIG_CHAT_PROVIDERS}: {message}").into();
+  }
+  format!("{CONFIG_CHAT_PROVIDERS} must be a valid provider array or JSON string.").into()
+}
+
+/// Read the same provider list for the server and the native settings editor.
+pub(crate) fn read_provider_entries<T: serde::de::DeserializeOwned>(config: &Config) -> InfuResult<Vec<T>> {
+  match config.get::<Vec<T>>(CONFIG_CHAT_PROVIDERS) {
+    Ok(entries) => Ok(entries),
+    Err(error) => match config.get_string(CONFIG_CHAT_PROVIDERS) {
       Ok(raw) if raw.trim().is_empty() => Ok(Vec::new()),
-      Ok(raw) => serde_json::from_str::<Vec<ChatProviderFile>>(&raw)
-        .map_err(|error| format!("Invalid {CONFIG_CHAT_PROVIDERS} JSON: {error}"))?
-        .into_iter()
-        .map(parse_provider)
-        .collect(),
+      Ok(raw) => serde_json::from_str(&raw).map_err(provider_settings_error),
       Err(config::ConfigError::NotFound(_)) => Ok(Vec::new()),
-      Err(_) => Err(format!("{CONFIG_CHAT_PROVIDERS} must be a provider array or JSON string.").into()),
+      Err(_) => Err(provider_settings_error(error)),
     },
   }
+}
+
+pub fn chat_providers_from_config(config: &Config) -> InfuResult<Vec<ChatProvider>> {
+  read_provider_entries(config)?.into_iter().map(parse_provider).collect()
 }
