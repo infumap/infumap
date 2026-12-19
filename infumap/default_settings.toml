@@ -76,7 +76,8 @@
 #geoapify_api_key = ""
 
 # Optional Chat providers using the OpenAI Chat Completions API. Set each
-# provider's id, API url (including its version path), and optional api_key.
+# provider's id, API url (including its version path) and adapter. The api_key
+# is optional. Use openai_compatible for a generic endpoint.
 # Models are discovered from the provider by default. Set discover_models = false
 # to skip /models and send model_name (optional, defaults to "default").
 # The llama_cpp adapter still reads /props for the active model's settings.
@@ -85,7 +86,7 @@
 # Set trusted = true only if prompts, attachments and tool results stay within
 # your trusted environment. The built-in GPU tools provider is trusted.
 #chat_providers = [
-#  { id = "local", url = "http://127.0.0.1:8080/v1", trusted = true, discover_models = false },
+#  { id = "local", url = "http://127.0.0.1:8080/v1", adapter = "openai_compatible", trusted = true, discover_models = false },
 #  { id = "openrouter", url = "https://openrouter.ai/api/v1", adapter = "openrouter", api_key = "YOUR_KEY" },
 #]
 # For local generation controls, set adapter = "llama_cpp", "omlx" or "dwarfstar4".

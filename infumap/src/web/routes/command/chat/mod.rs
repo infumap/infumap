@@ -4533,7 +4533,7 @@ mod tests {
     let f = fixture().await;
     let config = config::Config::builder()
       .add_source(config::File::from_str(
-        "[[chat_providers]]\nid = \"a\"\nurl = \"http://127.0.0.1:9/v1\"\ndiscover_models = false\ntrusted = true",
+        "[[chat_providers]]\nid = \"a\"\nurl = \"http://127.0.0.1:9/v1\"\nadapter = \"openai_compatible\"\ndiscover_models = false\ntrusted = true",
         config::FileFormat::Toml,
       ))
       .build()
@@ -4630,6 +4630,7 @@ web_download_url = "http://127.0.0.1:9/download"
 [[chat_providers]]
 id = "test"
 url = "{url}"
+adapter = "openai_compatible"
 discover_models = false
 trusted = true
 [[chat_tool_servers]]
@@ -4699,7 +4700,7 @@ url = "http://127.0.0.1:9/mcp"
     let f = fixture().await;
     let config = config::Config::builder()
       .add_source(config::File::from_str(
-        "[[chat_providers]]\nid = \"a\"\nurl = \"http://127.0.0.1:9/v1\"\ndiscover_models = false\ntrusted = true",
+        "[[chat_providers]]\nid = \"a\"\nurl = \"http://127.0.0.1:9/v1\"\nadapter = \"openai_compatible\"\ndiscover_models = false\ntrusted = true",
         config::FileFormat::Toml,
       ))
       .build()
@@ -4902,7 +4903,7 @@ mod live_chat_tests {
     let resources = ChatResources {
       endpoint: ChatEndpoint {
         generation: Default::default(),
-        adapter: ChatAdapter::Openai,
+        adapter: ChatAdapter::OpenaiCompatible,
         label: "test".into(),
         model: "test".into(),
         url: "http://127.0.0.1:9/".parse().unwrap(),
@@ -5087,7 +5088,7 @@ mod live_chat_tests {
           request_id: turn.request_id.clone(),
           number,
           provider: "test".to_owned(),
-          adapter: Some(backend::ChatAdapter::Openai),
+          adapter: Some(backend::ChatAdapter::OpenaiCompatible),
           messages: 0,
           tools: false,
           params: serde_json::json!({}),
@@ -5395,11 +5396,15 @@ mod live_chat_tests {
   async fn titles_disable_reasoning_without_changing_the_answer_request() {
     use test_model_server::{FakeReply, fake_model_server_with};
     let (url, recorded) = fake_model_server_with(|_, _| FakeReply::text("Public filings")).await;
-    for adapter in
-      [ChatAdapter::LlamaCpp, ChatAdapter::Omlx, ChatAdapter::Dwarfstar4, ChatAdapter::Openai, ChatAdapter::Openrouter]
-    {
+    for adapter in [
+      ChatAdapter::LlamaCpp,
+      ChatAdapter::Omlx,
+      ChatAdapter::Dwarfstar4,
+      ChatAdapter::OpenaiCompatible,
+      ChatAdapter::Openrouter,
+    ] {
       let endpoint = ChatEndpoint {
-        generation: if adapter != ChatAdapter::Openai {
+        generation: if adapter != ChatAdapter::OpenaiCompatible {
           serde_json::from_value(serde_json::json!({"temperature":0.3,"maxTokens":7})).unwrap()
         } else {
           Default::default()
@@ -5427,7 +5432,7 @@ mod live_chat_tests {
         assert_eq!(main["reasoning_effort"], "high");
       }
       assert!(title.get("temperature").is_none() && title.get("max_tokens").is_none());
-      if adapter != ChatAdapter::Openai {
+      if adapter != ChatAdapter::OpenaiCompatible {
         assert_eq!(main["temperature"], 0.3);
         assert_eq!(main["max_tokens"], 7);
       }
@@ -5518,7 +5523,7 @@ mod live_chat_tests {
       request_id: "r1".to_owned(),
       number: 1,
       provider: "test".to_owned(),
-      adapter: Some(backend::ChatAdapter::Openai),
+      adapter: Some(backend::ChatAdapter::OpenaiCompatible),
       messages: 2,
       tools: true,
       params: serde_json::json!({}),

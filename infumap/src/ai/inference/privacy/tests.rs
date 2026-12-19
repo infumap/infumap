@@ -375,6 +375,7 @@ gpu_tools_url = "{url}"
 [[chat_providers]]
 id = "gpu_tools"
 url = "{url}/override"
+adapter = "openai_compatible"
 api_key = "private-credential"
 [[chat_tool_servers]]
 id = "review_search"

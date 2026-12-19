@@ -29,8 +29,8 @@ mod provider;
 use super::mcp::{self, ChatToolServerInfo};
 use crate::ai::gpu_tools::{GPU_TOOL_CHAT, resolve_configured_gpu_tool_url};
 use catalog::model_catalog;
-pub(crate) use provider::read_provider_entries;
 pub use provider::{ChatAdapter, ChatProvider, chat_providers_from_config};
+pub(crate) use provider::{ProviderSettings, read_provider_entries};
 
 const DEFAULT_CHAT_EFFORT: &str = "high";
 pub(super) const REVIEW_EFFORT: &str = "low";
@@ -423,12 +423,14 @@ mod tests {
 [[chat_providers]]
 id = "a"
 url = "http://127.0.0.1:8080/v1"
+adapter = "openai_compatible"
 discover_models = false
 
 [[chat_providers]]
 id = "b"
 trusted = true
 url = "http://127.0.0.1:8081/v1/chat/completions"
+adapter = "openai_compatible"
 discover_models = false
 model_name = "qwen"
 "#;
@@ -508,7 +510,7 @@ model_name = "qwen"
           id: (*id).to_owned(),
           name: (*id).to_owned(),
           context_length: None,
-          adapter: ChatAdapter::Openai,
+          adapter: ChatAdapter::OpenaiCompatible,
           generation_parameters: vec![],
           generation_defaults: Default::default(),
           reasoning_efforts: vec![],
@@ -541,12 +543,12 @@ model_name = "qwen"
   }
 
   #[tokio::test]
-  async fn configured_openai_provider_named_gpu_tools_keeps_its_provider_default() {
+  async fn configured_openai_compatible_provider_named_gpu_tools_keeps_its_provider_default() {
     let cfg = config(
       r#"[[chat_providers]]
 id = "gpu_tools"
 url = "http://127.0.0.1:8080/v1"
-adapter = "openai"
+adapter = "openai_compatible"
 trusted = true
 discover_models = false
 "#,
@@ -636,8 +638,18 @@ discover_models = false
   #[test]
   fn validation_rejects_invalid_providers() {
     assert!(validate_chat_backend_config(&config(TWO_PROVIDERS)).is_ok());
-    assert!(validate_chat_backend_config(&config("[[chat_providers]]\nid = \"a b\"\nurl = \"http://x/v1\"")).is_err());
-    assert!(validate_chat_backend_config(&config("[[chat_providers]]\nid = \"a\"\nurl = \"ftp://x/v1\"")).is_err());
+    assert!(
+      validate_chat_backend_config(&config(
+        "[[chat_providers]]\nid = \"a b\"\nurl = \"http://x/v1\"\nadapter = \"openai_compatible\""
+      ))
+      .is_err()
+    );
+    assert!(
+      validate_chat_backend_config(&config(
+        "[[chat_providers]]\nid = \"a\"\nurl = \"ftp://x/v1\"\nadapter = \"openai_compatible\""
+      ))
+      .is_err()
+    );
     assert!(
       validate_chat_backend_config(&config(
         "[[chat_providers]]\nid = \"or\"\nurl = \"https://x/v1\"\nadapter = \"openrouter\"\nmodel_name = \"m\""

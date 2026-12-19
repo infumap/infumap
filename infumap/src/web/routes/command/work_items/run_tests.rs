@@ -50,7 +50,9 @@ async fn fixture<T>(
   let built = build(&mut t).await;
   let (url, bodies) = fake_model_server_with(respond).await;
   let base_url = url.as_str().strip_suffix("/chat/completions").unwrap();
-  let toml = format!("{settings}\n[[chat_providers]]\nid = \"test\"\nurl = \"{base_url}\"\ndiscover_models = false");
+  let toml = format!(
+    "{settings}\n[[chat_providers]]\nid = \"test\"\nurl = \"{base_url}\"\nadapter = \"openai_compatible\"\ndiscover_models = false"
+  );
   let builder = config::Config::builder().add_source(config::File::from_str(&toml, config::FileFormat::Toml));
   let config = Arc::new(crate::setup::add_config_defaults(builder).unwrap().build().unwrap());
   let data_dir = t.db.item.data_dir().to_owned();

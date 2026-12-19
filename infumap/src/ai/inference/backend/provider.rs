@@ -13,8 +13,11 @@ use crate::config::CONFIG_CHAT_PROVIDERS;
 #[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, serde::Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ChatAdapter {
+  // Historical transcript records use "openai". Provider settings accept only
+  // the canonical names returned by name().
   #[default]
-  Openai,
+  #[serde(alias = "openai")]
+  OpenaiCompatible,
   Openrouter,
   LlamaCpp,
   Omlx,
@@ -33,7 +36,7 @@ impl ChatAdapter {
 
   pub fn name(self) -> &'static str {
     match self {
-      Self::Openai => "openai",
+      Self::OpenaiCompatible => "openai_compatible",
       Self::Openrouter => "openrouter",
       Self::LlamaCpp => "llama_cpp",
       Self::Omlx => "omlx",
@@ -62,24 +65,47 @@ impl ChatProvider {
   }
 }
 
-#[derive(Deserialize)]
+/// File and native editor representation. Keep the raw adapter until the ID
+/// is known so an invalid entry can be identified in a list of providers.
+#[derive(Clone, Deserialize, serde::Serialize, PartialEq)]
 #[serde(deny_unknown_fields)]
-struct ChatProviderFile {
-  id: String,
-  url: String,
+pub(crate) struct ProviderSettings {
+  pub id: String,
+  pub url: String,
   #[serde(default)]
-  trusted: bool,
-  #[serde(default)]
-  api_key: Option<String>,
-  #[serde(default)]
-  adapter: ChatAdapter,
-  #[serde(default)]
-  discover_models: Option<bool>,
-  #[serde(default)]
-  model_name: Option<String>,
+  pub trusted: bool,
+  #[serde(skip_serializing_if = "Option::is_none")]
+  pub api_key: Option<String>,
+  pub adapter: Option<String>,
+  #[serde(default = "default_discovery")]
+  pub discover_models: bool,
+  #[serde(skip_serializing_if = "Option::is_none")]
+  pub model_name: Option<String>,
 }
 
-fn parse_provider(entry: ChatProviderFile) -> InfuResult<ChatProvider> {
+fn default_discovery() -> bool {
+  true
+}
+
+impl ProviderSettings {
+  pub(crate) fn configured_adapter(&self) -> InfuResult<ChatAdapter> {
+    use ChatAdapter::*;
+    let adapters = [OpenaiCompatible, Openrouter, LlamaCpp, Omlx, Dwarfstar4];
+    let name = self.adapter.as_deref().unwrap_or_default();
+    if name == "openai" {
+      return Err(
+        format!("Chat provider '{}' uses the removed adapter 'openai'. Use 'openai_compatible' instead.", self.id)
+          .into(),
+      );
+    }
+    adapters.into_iter().find(|adapter| adapter.name() == name).ok_or_else(|| {
+      let choices = adapters.map(ChatAdapter::name).join(", ");
+      format!("Chat provider '{}' requires an explicit adapter. Choose one of {choices}.", self.id).into()
+    })
+  }
+}
+
+fn parse_provider(entry: ProviderSettings) -> InfuResult<ChatProvider> {
   let id = entry.id.trim().to_owned();
   if id.is_empty()
     || id.len() > 64
@@ -87,6 +113,7 @@ fn parse_provider(entry: ChatProviderFile) -> InfuResult<ChatProvider> {
   {
     return Err("Chat provider id must contain 1 to 64 ASCII letters, digits, dots, underscores or hyphens.".into());
   }
+  let adapter = entry.configured_adapter()?;
   let mut base_url =
     reqwest::Url::parse(entry.url.trim()).map_err(|_| format!("Invalid URL for chat provider '{id}'."))?;
   if !matches!(base_url.scheme(), "http" | "https")
@@ -110,11 +137,10 @@ fn parse_provider(entry: ChatProviderFile) -> InfuResult<ChatProvider> {
     reqwest::header::HeaderValue::from_str(&format!("Bearer {key}"))
       .map_err(|_| format!("Invalid API key header for chat provider '{id}'."))?;
   }
-  let discover_models = entry.discover_models.unwrap_or(true);
-  if entry.adapter == ChatAdapter::Openrouter && (!discover_models || entry.model_name.is_some()) {
+  if adapter == ChatAdapter::Openrouter && (!entry.discover_models || entry.model_name.is_some()) {
     return Err(format!("OpenRouter provider '{id}' requires model discovery and does not accept model_name.").into());
   }
-  let model_name = if discover_models {
+  let model_name = if entry.discover_models {
     if entry.model_name.is_some() {
       return Err(format!("Chat provider '{id}' model_name requires discover_models = false.").into());
     }
@@ -124,15 +150,7 @@ fn parse_provider(entry: ChatProviderFile) -> InfuResult<ChatProvider> {
     crate::query_configuration::validate_text(&name, "chat provider model_name", 512)?;
     Some(name)
   };
-  Ok(ChatProvider {
-    builtin_gpu_tools: false,
-    id,
-    trusted: entry.trusted,
-    base_url,
-    api_key,
-    adapter: entry.adapter,
-    model_name,
-  })
+  Ok(ChatProvider { builtin_gpu_tools: false, id, trusted: entry.trusted, base_url, api_key, adapter, model_name })
 }
 
 // Name unknown fields so they can be removed. Other deserialization errors
@@ -146,8 +164,8 @@ fn provider_settings_error(error: impl std::fmt::Display) -> InfuError {
 }
 
 /// Read the same provider list for the server and the native settings editor.
-pub(crate) fn read_provider_entries<T: serde::de::DeserializeOwned>(config: &Config) -> InfuResult<Vec<T>> {
-  match config.get::<Vec<T>>(CONFIG_CHAT_PROVIDERS) {
+pub(crate) fn read_provider_entries(config: &Config) -> InfuResult<Vec<ProviderSettings>> {
+  match config.get::<Vec<ProviderSettings>>(CONFIG_CHAT_PROVIDERS) {
     Ok(entries) => Ok(entries),
     Err(error) => match config.get_string(CONFIG_CHAT_PROVIDERS) {
       Ok(raw) if raw.trim().is_empty() => Ok(Vec::new()),

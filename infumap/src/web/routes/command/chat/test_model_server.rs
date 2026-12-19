@@ -132,7 +132,7 @@ pub fn fake_provider_config(url: &reqwest::Url) -> Arc<config::Config> {
   Arc::new(
     config::Config::builder()
       .add_source(config::File::from_str(
-        &format!("[[chat_providers]]\nid = \"test\"\nurl = \"{base_url}\"\ndiscover_models = false\ntrusted = true"),
+        &format!("[[chat_providers]]\nid = \"test\"\nurl = \"{base_url}\"\nadapter = \"openai_compatible\"\ndiscover_models = false\ntrusted = true"),
         config::FileFormat::Toml,
       ))
       .build()

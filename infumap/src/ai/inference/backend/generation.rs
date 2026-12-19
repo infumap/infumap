@@ -24,7 +24,7 @@ impl ChatAdapter {
   fn parameter_name(self, param: Param) -> Option<&'static str> {
     use Param::*;
     Some(match (self, param) {
-      (Self::Openai, _) => return None,
+      (Self::OpenaiCompatible, _) => return None,
       // OpenRouter's reasoning budget is nested, never a top-level thinking_budget.
       (Self::Openrouter, ThinkingBudget) => return None,
       (Self::Dwarfstar4, ThinkingBudget | FrequencyPenalty | RepetitionPenalty) => return None,

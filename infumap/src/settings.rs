@@ -14,38 +14,15 @@ use std::time::Duration;
 
 use config::{Config, FileFormat};
 use infusdk::util::infu::InfuResult;
-use serde::{Deserialize, Serialize};
+use serde::Deserialize;
 use serde_json::{Value as Json, json};
 use toml_edit::{Array, ArrayOfTables, DocumentMut, InlineTable, Item, Table, Value, value};
 
 use crate::ai::artifact_io::sha256;
+use crate::ai::inference::backend::ProviderSettings;
 use crate::config::*;
 use crate::setup::config_from_settings_text;
 use crate::util::fs::expand_tilde;
-
-#[derive(Clone, Deserialize, Serialize, PartialEq)]
-#[serde(deny_unknown_fields)]
-struct ProviderSettings {
-  id: String,
-  url: String,
-  #[serde(default, skip_serializing_if = "Option::is_none")]
-  api_key: Option<String>,
-  #[serde(default = "default_adapter")]
-  adapter: String,
-  #[serde(default)]
-  trusted: bool,
-  #[serde(default = "default_discovery")]
-  discover_models: bool,
-  #[serde(default, skip_serializing_if = "Option::is_none")]
-  model_name: Option<String>,
-}
-
-fn default_adapter() -> String {
-  "openai".to_owned()
-}
-fn default_discovery() -> bool {
-  true
-}
 
 #[derive(Deserialize)]
 #[serde(tag = "operation", rename_all = "snake_case")]
@@ -138,7 +115,11 @@ impl SettingsFile {
 }
 
 fn read_providers(config: &Config) -> InfuResult<Vec<ProviderSettings>> {
-  crate::ai::inference::backend::read_provider_entries(config)
+  let providers = crate::ai::inference::backend::read_provider_entries(config)?;
+  for provider in &providers {
+    provider.configured_adapter()?;
+  }
+  Ok(providers)
 }
 
 fn replace_value(existing: &mut Value, mut replacement: Value) {
@@ -161,7 +142,7 @@ fn provider_fields(provider: &ProviderSettings) -> Vec<(&'static str, Option<Val
   vec![
     ("id", Some(provider.id.as_str().into())),
     ("url", Some(provider.url.as_str().into())),
-    ("adapter", Some(provider.adapter.as_str().into())),
+    ("adapter", provider.adapter.as_deref().map(Value::from)),
     ("api_key", provider.api_key.as_ref().filter(|key| !key.is_empty()).map(|key| key.as_str().into())),
     ("trusted", Some(provider.trusted.into())),
     ("discover_models", Some(provider.discover_models.into())),
@@ -436,10 +417,37 @@ mod tests {
   use crate::ai::inference::backend::chat_providers_from_config;
 
   #[test]
+  fn provider_adapter_is_required_and_the_old_name_is_rejected() {
+    for text in [
+      r#"chat_providers = [{ id = "local", url = "http://localhost/v1", api_key = "secret" }]"#,
+      r#"chat_providers = '[{"id":"local","url":"http://localhost/v1","api_key":"secret"}]'"#,
+    ] {
+      for adapter in [None, Some("openai"), Some("unknown")] {
+        let text = match adapter {
+          None => text.to_owned(),
+          Some(name) if text.contains("id =") => text.replace("id =", &format!("adapter = \"{name}\", id =")),
+          Some(name) => text.replace("\"id\"", &format!("\"adapter\":\"{name}\",\"id\"")),
+        };
+        let config = file_config(&text).unwrap();
+        for error in [read_providers(&config).err().unwrap(), chat_providers_from_config(&config).err().unwrap()] {
+          let message = error.to_string();
+          assert!(message.contains("local") && message.contains("openai_compatible"), "{message}");
+          assert!(!message.contains("secret"));
+          if adapter == Some("openai") {
+            assert!(message.contains("'openai'"));
+          } else {
+            assert!(message.contains("llama_cpp") && message.contains("omlx"));
+          }
+        }
+      }
+    }
+  }
+
+  #[test]
   fn removed_effort_setting_is_rejected_by_settings_and_server() {
     for text in [
-      r#"chat_providers = [{ id = "local", url = "http://localhost/v1", api_key = "secret", reasoning_efforts = ["low"] }]"#,
-      r#"chat_providers = '[{"id":"local","url":"http://localhost/v1","api_key":"secret","reasoning_efforts":[]}]'"#,
+      r#"chat_providers = [{ id = "local", url = "http://localhost/v1", adapter = "openai_compatible", api_key = "secret", reasoning_efforts = ["low"] }]"#,
+      r#"chat_providers = '[{"id":"local","url":"http://localhost/v1","adapter":"openai_compatible","api_key":"secret","reasoning_efforts":[]}]'"#,
     ] {
       let config = file_config(text).unwrap();
       for error in [read_providers(&config).err().unwrap(), chat_providers_from_config(&config).err().unwrap()] {
@@ -452,8 +460,8 @@ mod tests {
   #[test]
   fn provider_trust_round_trips_through_settings_and_server() {
     for text in [
-      r#"chat_providers = [{ id = "local", url = "http://localhost/v1" }]"#,
-      r#"chat_providers = '[{"id":"local","url":"http://localhost/v1"}]'"#,
+      r#"chat_providers = [{ id = "local", url = "http://localhost/v1", adapter = "openai_compatible" }]"#,
+      r#"chat_providers = '[{"id":"local","url":"http://localhost/v1","adapter":"openai_compatible"}]'"#,
     ] {
       let mut document = parse_document(text).unwrap();
       let mut providers = read_providers(&file_config(text).unwrap()).unwrap();

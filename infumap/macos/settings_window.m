@@ -14,6 +14,10 @@ extern void infumap_settings_free(char *response);
 - (BOOL)isFlipped { return YES; }
 @end
 
+static NSArray<NSString *> *ChatAdapterNames(void) {
+  return @[@"openai_compatible", @"openrouter", @"llama_cpp", @"omlx", @"dwarfstar4"];
+}
+
 static NSTextField *SettingsLabel(NSString *text, NSRect frame, NSView *parent) {
   NSTextField *label = [NSTextField wrappingLabelWithString:text];
   label.frame = frame;
@@ -319,7 +323,7 @@ static void SettingsRequest(NSString *settings, NSDictionary *request, void (^co
   if (self.filling || self.selectedProvider < 0 || self.selectedProvider >= (NSInteger)self.providers.count || [self.snapshot[@"providers_overridden"] boolValue]) return;
   NSMutableDictionary *provider = self.providers[self.selectedProvider];
   provider[@"id"] = [self.providerID.stringValue stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
-  provider[@"adapter"] = @[@"openai", @"openrouter", @"llama_cpp", @"omlx", @"dwarfstar4"][MAX(0, self.adapter.indexOfSelectedItem)];
+  provider[@"adapter"] = ChatAdapterNames()[MAX(0, self.adapter.indexOfSelectedItem)];
   NSString *url = [self.url.stringValue stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
   // A new endpoint (including the OpenRouter preset) needs its own trust decision.
   if (![url isEqualToString:provider[@"url"]]) self.trusted.state = NSControlStateValueOff;
@@ -338,7 +342,7 @@ static void SettingsRequest(NSString *settings, NSDictionary *request, void (^co
   self.filling = YES;
   NSDictionary *provider = self.selectedProvider >= 0 && self.selectedProvider < (NSInteger)self.providers.count ? self.providers[self.selectedProvider] : nil;
   self.providerID.stringValue = provider[@"id"] ?: @"";
-  NSInteger adapter = [@[@"openai", @"openrouter", @"llama_cpp", @"omlx", @"dwarfstar4"] indexOfObject:provider[@"adapter"] ?: @"openai"];
+  NSInteger adapter = [ChatAdapterNames() indexOfObject:provider[@"adapter"] ?: ChatAdapterNames().firstObject];
   [self.adapter selectItemAtIndex:adapter == (NSInteger)NSNotFound ? 0 : adapter];
   self.url.stringValue = provider[@"url"] ?: @"";
   self.secret.stringValue = provider[@"api_key"] ?: @"";
@@ -420,7 +424,7 @@ static void SettingsRequest(NSString *settings, NSDictionary *request, void (^co
   for (NSDictionary *provider in self.providers) [ids addObject:provider[@"id"]];
   NSUInteger index = 1;
   while ([ids containsObject:[NSString stringWithFormat:@"provider-%lu", (unsigned long)index]]) index++;
-  [self.providers addObject:[@{@"id":[NSString stringWithFormat:@"provider-%lu", (unsigned long)index], @"url":@"http://127.0.0.1:8080/v1", @"adapter":@"openai", @"trusted":@NO, @"discover_models":@YES} mutableCopy]];
+  [self.providers addObject:[@{@"id":[NSString stringWithFormat:@"provider-%lu", (unsigned long)index], @"url":@"http://127.0.0.1:8080/v1", @"adapter":ChatAdapterNames().firstObject, @"trusted":@NO, @"discover_models":@YES} mutableCopy]];
   [self.unsavedProviders addObject:self.providers.lastObject];
   self.filling = YES;
   [self.providerList reloadData];

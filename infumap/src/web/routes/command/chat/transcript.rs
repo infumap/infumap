@@ -1273,12 +1273,21 @@ mod tests {
       request_id: request_id.to_owned(),
       number,
       provider: "p".to_owned(),
-      adapter: Some(ChatAdapter::Openai),
+      adapter: Some(ChatAdapter::OpenaiCompatible),
       messages,
       tools: false,
       params: serde_json::json!({ "model": "m", "stream": true }),
       started_at: 10,
     }
+  }
+
+  #[test]
+  fn historical_openai_request_records_use_the_compatible_adapter() {
+    let mut record = serde_json::to_value(request("r", 1, 1)).unwrap();
+    assert_eq!(record["adapter"], "openai_compatible");
+    record["adapter"] = serde_json::json!("openai");
+    let restored: RequestRecord = serde_json::from_value(record).unwrap();
+    assert_eq!(restored.adapter, Some(ChatAdapter::OpenaiCompatible));
   }
 
   fn response(request_id: &str, number: usize, message: ChatHistoryMessage, partial: bool) -> ResponseRecord {

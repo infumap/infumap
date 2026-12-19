@@ -98,13 +98,14 @@ including for title generation. A loopback address alone does not establish trus
 In the macOS app, select **Trusted for Private and Guarded chats** in **Chat Providers**.
 Changing the API base URL in the editor clears this checkbox.
 
-Other chat providers must speak the OpenAI Chat Completions protocol. Configure providers
-as an array of inline tables. Each has a stable `id`, which is also its display label,
-an API base `url` including its version path, and an optional `api_key`:
+Other chat providers must speak the OpenAI Chat Completions protocol. Each entry requires
+a stable `id` (also its display label), an API base `url` including its version path and an
+`adapter`. The `api_key` is optional. The built-in GPU tools provider selects its adapter
+automatically.
 
 ```toml
 chat_providers = [
-  { id = "local", url = "http://127.0.0.1:8080/v1", trusted = true, discover_models = false },
+  { id = "local", url = "http://127.0.0.1:8080/v1", adapter = "openai_compatible", trusted = true, discover_models = false },
   { id = "openrouter", url = "https://openrouter.ai/api/v1", adapter = "openrouter", api_key = "YOUR_KEY" },
 ]
 ```
@@ -124,7 +125,7 @@ The optional `model_name` changes that request ID and the displayed choice, for 
 
 ```toml
 chat_providers = [
-  { id = "local", url = "http://127.0.0.1:8080/v1", trusted = true, discover_models = false, model_name = "my-alias" },
+  { id = "local", url = "http://127.0.0.1:8080/v1", adapter = "openai_compatible", trusted = true, discover_models = false, model_name = "my-alias" },
 ]
 ```
 
@@ -138,13 +139,17 @@ The `openrouter` adapter requires discovery, rejects `discover_models = false` a
 never accepts `"default"` as a request model. The former `models` configuration field is rejected;
 replace it with discovery or `discover_models = false` plus an optional `model_name` for a single ID.
 
-`adapter` defaults to `openai`, using standard messages and the `reasoning_effort` parameter.
+Choose `openai_compatible` for a generic endpoint that uses standard messages and the
+`reasoning_effort` parameter. This is the initial choice for new providers in macOS Settings.
+If an existing entry omits `adapter` or uses the former name `openai`, set it to
+`openai_compatible` or choose the adapter for your server before restarting Infumap.
+
 `openrouter` uses the catalog to show models with tool support, their reasoning levels and
 the generation settings each model advertises. It leaves reasoning at the provider default
 until you select an effort.
 
-For [per-chat generation settings](chats.md#generation-settings) on a local server, set
-`adapter` explicitly. Infumap does not infer it from the provider ID or URL. Keep the provider
+For [per-chat generation settings](chats.md#generation-settings) on a local server, choose
+the matching adapter below. Infumap does not infer it from the provider ID or URL. Keep the provider
 ID unchanged when editing an existing provider.
 
 ```toml
@@ -179,7 +184,7 @@ from existing provider entries before starting Infumap. The setting is no longer
 For example:
 
 ```sh
-export INFUMAP_CHAT_PROVIDERS='[{"id":"local","url":"http://127.0.0.1:8080/v1","api_key":"YOUR_KEY","trusted":true,"discover_models":false}]'
+export INFUMAP_CHAT_PROVIDERS='[{"id":"local","url":"http://127.0.0.1:8080/v1","adapter":"openai_compatible","api_key":"YOUR_KEY","trusted":true,"discover_models":false}]'
 export INFUMAP_CHAT_TOOL_SERVERS='[{"id":"web_search","url":"http://127.0.0.1:8791/mcp/search"},{"id":"web_fetch","url":"http://127.0.0.1:8791/mcp/fetch"}]'
 ```
 
