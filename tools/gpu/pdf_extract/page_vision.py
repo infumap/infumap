@@ -60,6 +60,10 @@ Match labels to groups, legends to series and captions to panels.
 Never infer connections from proximity alone or introduce relationships
 through formatting that the source does not support.
 
+When describing repeated visual elements, give an exact count only if the
+page states it or you can clearly distinguish and count every item.
+Otherwise, describe the group and its relationships without saying how many.
+
 Describe meaningful visual information that is not already captured
 in the Markdown. When an image is the main content of the page,
 describe what it shows. Do not restate data, summarise trends or draw
