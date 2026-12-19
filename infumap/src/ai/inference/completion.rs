@@ -620,7 +620,7 @@ pub(crate) fn chat_completion_payload(
     generation: endpoint.adapter.generation_fields(&endpoint.generation),
     // llama-server treats a positive effort as a template parameter. It doesn't
     // override the shared server's --reasoning off without enable_thinking.
-    chat_template_kwargs: match (endpoint.adapter.supports_generation_settings(), endpoint.reasoning) {
+    chat_template_kwargs: match (endpoint.adapter.uses_thinking_template(), endpoint.reasoning) {
       (true, ChatReasoning::Effort(_)) => Some(ChatTemplateKwargs { enable_thinking: true }),
       (true, ChatReasoning::Disabled) => Some(ChatTemplateKwargs { enable_thinking: false }),
       _ => None,

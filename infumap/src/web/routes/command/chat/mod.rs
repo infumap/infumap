@@ -5399,7 +5399,7 @@ mod live_chat_tests {
       [ChatAdapter::LlamaCpp, ChatAdapter::Omlx, ChatAdapter::Dwarfstar4, ChatAdapter::Openai, ChatAdapter::Openrouter]
     {
       let endpoint = ChatEndpoint {
-        generation: if adapter.supports_generation_settings() {
+        generation: if adapter != ChatAdapter::Openai {
           serde_json::from_value(serde_json::json!({"temperature":0.3,"maxTokens":7})).unwrap()
         } else {
           Default::default()
@@ -5427,13 +5427,16 @@ mod live_chat_tests {
         assert_eq!(main["reasoning_effort"], "high");
       }
       assert!(title.get("temperature").is_none() && title.get("max_tokens").is_none());
-      if adapter.supports_generation_settings() {
+      if adapter != ChatAdapter::Openai {
         assert_eq!(main["temperature"], 0.3);
         assert_eq!(main["max_tokens"], 7);
+      }
+      if adapter.uses_thinking_template() {
         assert_eq!(title["chat_template_kwargs"]["enable_thinking"], false);
         assert_eq!(main["chat_template_kwargs"]["enable_thinking"], true);
       } else {
         assert!(title.get("chat_template_kwargs").is_none());
+        assert!(main.get("chat_template_kwargs").is_none());
       }
     }
   }

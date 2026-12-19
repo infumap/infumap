@@ -87,7 +87,8 @@
 #  { id = "local", url = "http://127.0.0.1:8080/v1", trusted = true, discover_models = false },
 #  { id = "openrouter", url = "https://openrouter.ai/api/v1", adapter = "openrouter", api_key = "YOUR_KEY" },
 #]
-# Set adapter = "llama_cpp", "omlx" or "dwarfstar4" for per-chat generation controls.
+# For local generation controls, set adapter = "llama_cpp", "omlx" or "dwarfstar4".
+# OpenRouter offers generation controls based on each model's advertised parameters.
 # For adapters, reasoning_efforts, or environment variable configuration, see
 # docs/configuration.md.
 

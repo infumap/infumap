@@ -292,8 +292,7 @@ pub struct ChatBackendsResponse {
 }
 
 fn chat_defaults_to_high(model: &catalog::ChatModelInfo) -> bool {
-  model.adapter.supports_generation_settings()
-    && model.reasoning_efforts.iter().any(|effort| effort == DEFAULT_CHAT_EFFORT)
+  model.adapter.uses_thinking_template() && model.reasoning_efforts.iter().any(|effort| effort == DEFAULT_CHAT_EFFORT)
 }
 
 async fn backend_info(provider: &ChatProvider, label: &str, refresh: bool) -> ChatBackendInfo {

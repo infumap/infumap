@@ -27,7 +27,7 @@ impl ChatAdapter {
     matches!(self, Self::LlamaCpp | Self::Dwarfstar4)
   }
 
-  pub fn supports_generation_settings(self) -> bool {
+  pub fn uses_thinking_template(self) -> bool {
     matches!(self, Self::LlamaCpp | Self::Omlx | Self::Dwarfstar4)
   }
 

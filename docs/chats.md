@@ -192,8 +192,10 @@ by the server. **Reset all** followed by **Apply** clears the generation overrid
 - **Stop sequences** end generation when the model produces the specified text. Spaces and
   line breaks count. You can enter up to four sequences of 256 bytes each.
 
-Available controls depend on the adapter and model catalog. Switching to another provider
-or model clears the generation overrides. Save a profile to reuse them. Background work
+Available controls depend on the adapter and model catalog. OpenRouter shows the sampling
+settings advertised for the selected model and uses its own default reasoning effort.
+Switching to another provider or model clears the generation overrides. Save a profile
+to reuse them. Background work
 keeps its own settings and chat titles always request reasoning Off.
 
 ### Privacy

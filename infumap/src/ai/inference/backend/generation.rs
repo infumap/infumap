@@ -23,10 +23,10 @@ const PARAMETERS: &[Param] = &[
 impl ChatAdapter {
   fn parameter_name(self, param: Param) -> Option<&'static str> {
     use Param::*;
-    if !self.supports_generation_settings() {
-      return None;
-    }
     Some(match (self, param) {
+      (Self::Openai, _) => return None,
+      // OpenRouter's reasoning budget is nested, never a top-level thinking_budget.
+      (Self::Openrouter, ThinkingBudget) => return None,
       (Self::Dwarfstar4, ThinkingBudget | FrequencyPenalty | RepetitionPenalty) => return None,
       (Self::LlamaCpp, ThinkingBudget) => "reasoning_budget_tokens",
       (Self::LlamaCpp, RepetitionPenalty) => "repeat_penalty",

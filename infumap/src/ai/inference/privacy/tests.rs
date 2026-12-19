@@ -152,6 +152,7 @@ async fn server_with_efforts(reply: Value, efforts: &'static [&'static str]) -> 
           let (requests, reply) = (requests.clone(), reply.clone());
           async move {
             let path = request.uri().path().to_owned();
+            let authorized = request.headers().get("authorization").is_some_and(|key| key == "Bearer test-key");
             let bytes = request.into_body().collect().await.unwrap().to_bytes();
             let body: Value = serde_json::from_slice(&bytes).unwrap_or_default();
             requests.lock().unwrap().push((path.clone(), body.clone(), bytes));
@@ -159,6 +160,13 @@ async fn server_with_efforts(reply: Value, efforts: &'static [&'static str]) -> 
               "/direct/v1/models" => json!({"data":[{"id":"shared"}]}),
               "/direct/props" => json!({"chat_template_caps":{"reasoning_effort_levels":efforts},
                 "default_generation_settings":{"n_ctx":4096,"params":{"top_p":0.75}}}),
+              "/mac/v1/models" => json!({"data":[{"id":"public","owned_by":"omlx"}]}),
+              "/mac/v1/models/status" if authorized => {
+                json!({"models":[{"id":"physical","model_alias":"public","reasoning_levels":efforts}]})
+              }
+              "/mac/v1/models/status" => {
+                return Ok(Response::builder().status(401).body(Full::new(Bytes::new())).unwrap());
+              }
               "/gpu-tools" => json!({"schema_version":1,"endpoints":[{"id":"chat","path":"/llm/v1"}]}),
               "/llm/v1/models" => json!({"data":[{"id":"shared-35b","reasoning":{"supported_efforts":efforts}}]}),
               "/llm/v1/chat/completions" => reply,
@@ -223,6 +231,31 @@ adapter = "llama_cpp"
   assert_eq!(endpoint.reasoning, ChatReasoning::Effort("high"));
   assert_eq!(endpoint.context_length, Some(4096));
   assert_eq!(log.lock().unwrap().len(), 2);
+}
+
+#[tokio::test]
+async fn omlx_uses_the_provider_key_for_status_and_keeps_models_when_status_is_private() {
+  use crate::ai::inference::backend::*;
+  let (url, _) = server_with_efforts(Value::Null, &["off", "low", "high"]).await;
+  let config = Config::builder()
+    .add_source(config::File::from_str(
+      &format!(
+        r#"chat_providers = [
+          {{ id = "with-key", url = "{url}/mac/v1", adapter = "omlx", api_key = "test-key" }},
+          {{ id = "without-key", url = "{url}/mac/v1", adapter = "omlx" }},
+        ]"#
+      ),
+      config::FileFormat::Toml,
+    ))
+    .build()
+    .unwrap();
+  let catalog = serde_json::to_value(chat_backends(&config).await).unwrap();
+  let with_key = &catalog["backends"][0]["models"][0];
+  let without_key = &catalog["backends"][1]["models"][0];
+  assert_eq!(with_key["reasoningEfforts"], json!(["none", "low", "high"]));
+  assert_eq!(with_key["defaultEffort"], "high");
+  assert_eq!(without_key["reasoningEfforts"], json!([]));
+  assert!(without_key["generationParameters"].as_array().unwrap().contains(&json!("temperature")));
 }
 
 #[tokio::test]

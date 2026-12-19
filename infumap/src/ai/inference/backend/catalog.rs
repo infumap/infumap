@@ -54,6 +54,8 @@ struct Model {
   gpu_tools_adapter: Option<String>,
   #[serde(default)]
   generation_defaults: Value,
+  #[serde(default)]
+  default_parameters: Value,
   pricing: Option<Pricing>,
   reasoning: Option<Reasoning>,
 }
@@ -68,8 +70,21 @@ struct Pricing {
 struct Reasoning {
   #[serde(default)]
   mandatory: bool,
-  supported_efforts: Option<Vec<String>>,
+  #[serde(default)]
+  supported_efforts: EffortLevels,
   default_effort: Option<String>,
+}
+
+// OpenRouter uses explicit null for all gateway levels and omits the field
+// when a model has no effort selector. Option<Vec<_>> collapses those cases.
+#[derive(Default, Deserialize)]
+#[serde(untagged)]
+enum EffortLevels {
+  #[default]
+  #[serde(skip)]
+  Missing,
+  Null,
+  Listed(Vec<String>),
 }
 
 pub struct ModelCatalog {
@@ -141,18 +156,31 @@ fn model_info(provider: &ChatProvider, model: Model) -> Option<ChatModelInfo> {
   };
   let reasoning = model.reasoning.unwrap_or_default();
   let parameters = model.supported_parameters.as_deref();
-  let reasoning_efforts = if !provider.reasoning_efforts.is_empty() {
+  let mut reasoning_efforts = if !provider.reasoning_efforts.is_empty() {
     provider.reasoning_efforts.clone()
-  } else if let Some(efforts) = reasoning.supported_efforts {
+  } else if let EffortLevels::Listed(efforts) = reasoning.supported_efforts {
     efforts.into_iter().filter(|effort| super::REASONING_EFFORTS.contains(&effort.as_str())).collect()
-  } else if adapter == ChatAdapter::Dwarfstar4
-    && parameters.is_none_or(|keys| keys.iter().any(|key| key == "reasoning_effort"))
+  } else if (adapter == ChatAdapter::Openrouter && matches!(reasoning.supported_efforts, EffortLevels::Null))
+    || (adapter == ChatAdapter::Dwarfstar4
+      && parameters.is_none_or(|keys| keys.iter().any(|key| key == "reasoning_effort")))
   {
-    // ds4-server accepts the named API levels and maps them to its current template.
     super::REASONING_EFFORTS.iter().map(|s| s.to_string()).collect()
   } else {
     Vec::new()
   };
+  if adapter == ChatAdapter::Openrouter && reasoning.mandatory {
+    reasoning_efforts.retain(|effort| effort != super::REASONING_EFFORT_NONE);
+  }
+  let generation_parameters = adapter.parameters(parameters);
+  let defaults =
+    if adapter == ChatAdapter::Openrouter { &model.default_parameters } else { &model.generation_defaults };
+  let generation_defaults = adapter
+    .generation_from_fields(defaults)
+    .into_iter()
+    .filter(|(key, _)| {
+      generation_parameters.contains(key) && !matches!(key, GenerationParameter::Stop | GenerationParameter::Seed)
+    })
+    .collect();
   let (prompt_price, completion_price) =
     model.pricing.map(|pricing| (pricing.prompt, pricing.completion)).unwrap_or((None, None));
   Some(ChatModelInfo {
@@ -160,12 +188,8 @@ fn model_info(provider: &ChatProvider, model: Model) -> Option<ChatModelInfo> {
     name,
     context_length: model.context_length.or(if adapter == ChatAdapter::Omlx { model.max_model_len } else { None }),
     adapter,
-    generation_parameters: adapter.parameters(parameters),
-    generation_defaults: adapter
-      .generation_from_fields(&model.generation_defaults)
-      .into_iter()
-      .filter(|(key, _)| !matches!(key, GenerationParameter::Stop | GenerationParameter::Seed))
-      .collect(),
+    generation_parameters,
+    generation_defaults,
     reasoning_efforts,
     default_effort: reasoning.default_effort,
     reasoning_mandatory: reasoning.mandatory,
@@ -188,6 +212,13 @@ fn apply_llama_properties(model: &mut Model, props: &Value) {
     Value::Array(list) => list.as_slice(),
     _ => return,
   };
+  let efforts = template_efforts(levels, rejected);
+  if !efforts.is_empty() {
+    model.reasoning.get_or_insert_default().supported_efforts = EffortLevels::Listed(efforts);
+  }
+}
+
+fn template_efforts(levels: &[Value], rejected: &[Value]) -> Vec<String> {
   let mut efforts = Vec::new();
   for level in levels {
     let Some(name) = level.as_str() else { continue };
@@ -199,17 +230,43 @@ fn apply_llama_properties(model: &mut Model, props: &Value) {
       efforts.push(name.to_owned());
     }
   }
-  if !efforts.is_empty() {
-    let reasoning = model.reasoning.get_or_insert_default();
-    reasoning.supported_efforts = Some(efforts);
+  efforts
+}
+
+fn apply_omlx_status(models: &mut [Model], status: &Value) {
+  let Some(entries) = status["models"].as_array() else { return };
+  // Status can include hidden models and physical IDs behind public aliases.
+  // Only enrich the choices that /models actually returned.
+  for entry in entries {
+    if entry["is_hidden"] == true {
+      continue;
+    }
+    let Some(id) = entry["model_alias"].as_str().filter(|s| !s.is_empty()).or_else(|| entry["id"].as_str()) else {
+      continue;
+    };
+    let Some(model) = models.iter_mut().find(|model| model.id == id) else { continue };
+    let Some(levels) = entry["reasoning_levels"].as_array() else { continue };
+    let efforts = template_efforts(levels, &[]);
+    if !efforts.is_empty()
+      && model.reasoning.as_ref().is_none_or(|r| matches!(r.supported_efforts, EffortLevels::Missing))
+    {
+      model.reasoning.get_or_insert_default().supported_efforts = EffortLevels::Listed(efforts);
+    }
   }
 }
 
-async fn llama_properties(client: &reqwest::Client, provider: &ChatProvider) -> Option<Value> {
-  if provider.adapter != ChatAdapter::LlamaCpp || provider.builtin_gpu_tools {
-    return None;
-  }
-  let path = if provider.base_url.path().ends_with("/v1/") { "../props" } else { "props" };
+async fn model_capabilities(client: &reqwest::Client, provider: &ChatProvider) -> Option<Value> {
+  let path = match provider.adapter {
+    ChatAdapter::LlamaCpp if !provider.builtin_gpu_tools => {
+      if provider.base_url.path().ends_with("/v1/") {
+        "../props"
+      } else {
+        "props"
+      }
+    }
+    ChatAdapter::Omlx if provider.reasoning_efforts.is_empty() => "models/status",
+    _ => return None,
+  };
   let mut req = client.get(provider.api_url(path).ok()?).timeout(Duration::from_secs(5));
   if let Some(key) = &provider.api_key {
     req = req.bearer_auth(key);
@@ -231,15 +288,17 @@ async fn fetch_models(provider: &ChatProvider) -> InfuResult<Vec<ChatModelInfo>>
   {
     request = request.bearer_auth(key);
   }
-  let (response, props) = tokio::join!(request.send(), llama_properties(&client, provider));
+  let (response, capabilities) = tokio::join!(request.send(), model_capabilities(&client, provider));
   let response = response.map_err(|_| format!("Could not fetch models for '{}'.", provider.id))?;
   if !response.status().is_success() {
     return Err(format!("Model discovery for '{}' returned {}.", provider.id, response.status()).into());
   }
   let mut response: ModelsResponse =
     response.json().await.map_err(|_| format!("Invalid model discovery response for '{}'.", provider.id))?;
-  if let ([model], Some(props)) = (response.data.as_mut_slice(), props) {
-    apply_llama_properties(model, &props);
+  match (provider.adapter, response.data.as_mut_slice(), capabilities) {
+    (ChatAdapter::LlamaCpp, [model], Some(props)) => apply_llama_properties(model, &props),
+    (ChatAdapter::Omlx, models, Some(status)) => apply_omlx_status(models, &status),
+    _ => {}
   }
   let mut seen = HashSet::new();
   Ok(
@@ -327,6 +386,54 @@ mod tests {
       serde_json::to_value(info.generation_defaults).unwrap(),
       json!({"temperature":0.7,"minP":0.005,"repetitionPenalty":1.1})
     );
+  }
+
+  #[test]
+  fn omlx_status_matches_visible_aliases_without_sharing_levels_between_models() {
+    let mut response: ModelsResponse = serde_json::from_value(json!({"data":[
+      {"id":"public","max_model_len":4096},{"id":"other"},{"id":"plain"}
+    ]}))
+    .unwrap();
+    apply_omlx_status(
+      &mut response.data,
+      &json!({"models":[
+        {"id":"hidden","model_alias":"public","is_hidden":true,"reasoning_levels":["max"]},
+        {"id":"physical","model_alias":"public","reasoning_levels":["off","low","high","xhigh"]},
+        {"id":"other","reasoning_levels":["low","high","max"]},
+        {"id":"absent","reasoning_levels":["low"]}
+      ]}),
+    );
+    let provider = provider(ChatAdapter::Omlx);
+    let models: Vec<_> = response.data.into_iter().filter_map(|model| model_info(&provider, model)).collect();
+    assert_eq!(models.len(), 3);
+    assert_eq!(models[0].reasoning_efforts, ["none", "low", "high", "xhigh"]);
+    assert_eq!(models[0].context_length, Some(4096));
+    assert_eq!(models[1].reasoning_efforts, ["low", "high", "max"]);
+    assert!(models[2].reasoning_efforts.is_empty());
+    assert!(models[2].generation_parameters.contains(&GenerationParameter::Temperature));
+  }
+
+  #[test]
+  fn openrouter_uses_advertised_parameters_and_distinguishes_null_from_missing_efforts() {
+    let info = |reasoning: Value| {
+      let model = serde_json::from_value(json!({
+        "id":"vendor/model","supported_parameters":["tools","temperature","top_k","reasoning","thinking_budget"],
+        "default_parameters":{"temperature":0.7,"top_p":0.9,"top_k":20},
+        "reasoning":reasoning
+      }))
+      .unwrap();
+      model_info(&provider(ChatAdapter::Openrouter), model).unwrap()
+    };
+    let model = info(json!({"supported_efforts":null}));
+    assert_eq!(model.reasoning_efforts, super::super::REASONING_EFFORTS);
+    assert!(!super::super::chat_defaults_to_high(&model));
+    assert_eq!(model.generation_parameters, [GenerationParameter::Temperature, GenerationParameter::TopK]);
+    assert_eq!(serde_json::to_value(model.generation_defaults).unwrap(), json!({"temperature":0.7,"topK":20}));
+    assert!(info(json!({})).reasoning_efforts.is_empty());
+    assert!(info(json!({"supported_efforts":[]})).reasoning_efforts.is_empty());
+    let mandatory = info(json!({"supported_efforts":null,"mandatory":true}));
+    assert!(!mandatory.reasoning_efforts.iter().any(|e| e == "none"));
+    assert_eq!(info(json!({"supported_efforts":["low","max"]})).reasoning_efforts, ["low", "max"]);
   }
 
   #[test]

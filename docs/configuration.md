@@ -139,22 +139,29 @@ never accepts `"default"` as a request model. The former `models` configuration 
 replace it with discovery or `discover_models = false` plus an optional `model_name` for a single ID.
 
 `adapter` defaults to `openai`, using standard messages and the `reasoning_effort` parameter.
-`openrouter` enables OpenRouter's catalog metadata, tool capability filtering and `reasoning`
-parameter. To use [per-chat generation settings](chats.md#generation-settings), select the
-adapter for your server. Keep the provider ID unchanged when editing an existing provider.
+`openrouter` uses the catalog to show models with tool support, their reasoning levels and
+the generation settings each model advertises. It leaves reasoning at the provider default
+until you select an effort.
+
+For [per-chat generation settings](chats.md#generation-settings) on a local server, set
+`adapter` explicitly. Infumap does not infer it from the provider ID or URL. Keep the provider
+ID unchanged when editing an existing provider.
 
 ```toml
 chat_providers = [
   { id = "llama", url = "http://127.0.0.1:8080/v1", adapter = "llama_cpp", trusted = true },
-  { id = "mac", url = "http://127.0.0.1:8000/v1", adapter = "omlx", trusted = true, reasoning_efforts = ["none", "low", "high"] },
+  { id = "mac", url = "http://127.0.0.1:8000/v1", adapter = "omlx", trusted = true },
   { id = "ds4", url = "http://127.0.0.1:8081/v1", adapter = "dwarfstar4", trusted = true },
 ]
 ```
 
 - `llama_cpp` reads the active template's reasoning levels, allocated context and sampling
   defaults from `/props` when discovery returns a single model.
-- `omlx` uses the standard model catalog. Set `reasoning_efforts` if the catalog omits levels.
-  Forced settings on the oMLX server can override the chat's choices.
+- `omlx` supplements the model catalog with per-model reasoning levels from `<url>/models/status`.
+  Set the provider's `api_key` to an oMLX subkey if this endpoint requires authentication
+  even when the model list is public. If status is unavailable, generation settings
+  still work. You can set `reasoning_efforts` manually if
+  all models accept the same levels. Forced oMLX settings can override the chat's choices.
 - `dwarfstar4` uses the server's named effort levels and filters controls by
   `supported_parameters` when present. GPU tools detects DwarfStar4 automatically.
 
