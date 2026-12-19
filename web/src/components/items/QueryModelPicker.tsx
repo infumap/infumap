@@ -130,8 +130,10 @@ export function QueryModelPicker(props: QueryPickerProps) {
   const backend = () => backends().find(backend => backend.id == selection()?.backend);
   const model = () => backend()?.models.find(model => model.id == selection()?.model);
   const generationCount = () => generationKeys(selection()?.generation).length;
-  const showServerDefault = () => selection()?.serverDefaultEffort ||
-    (model()?.defaultEffort == "high" && !!model()?.generationParameters?.length);
+  const defaultsToHigh = () => model()?.defaultEffort == "high" && model()?.reasoningEfforts.includes("high");
+  // Show the effective default without turning a saved default into an explicit override.
+  const selectedEffort = () => selection()?.serverDefaultEffort ? "server"
+    : selection()?.reasoningEffort ?? (defaultsToHigh() ? "high" : "");
   const label = () => {
     if (!ready()) { return store.general.queryProfiles.error() != null || store.general.chatBackendsError() != null ? "Unavailable" : "Loading…"; }
     return selection() == null ? "Choose a model"
@@ -290,7 +292,7 @@ export function QueryModelPicker(props: QueryPickerProps) {
         <div class="shrink-0 border-t border-chrome-line px-3 py-2 text-[12px]">
           <label class="flex items-center gap-2">Reasoning effort
             <select class={`ml-auto ${DIALOG_INPUT_CLASS}`} disabled={!canChange()}
-              value={selection()?.serverDefaultEffort ? "server" : selection()?.reasoningEffort ?? ""}
+              value={selectedEffort()}
               onChange={ev => {
                 const chosen = selection();
                 if (chosen == null || !canChange()) { return; }
@@ -300,8 +302,10 @@ export function QueryModelPicker(props: QueryPickerProps) {
                   ...chosen, reasoningEffort: effort == "server" ? null : effort, serverDefaultEffort: effort == "server" || undefined,
                 });
               }}>
-              <option value="">Default{model()?.defaultEffort == null ? "" : ` (${reasoningEffortLabel(model()!.defaultEffort!)})`}</option>
-              <Show when={showServerDefault()}><option value="server">Server default</option></Show>
+              <Show when={!defaultsToHigh()}>
+                <option value="">Default{model()?.defaultEffort == null ? "" : ` (${reasoningEffortLabel(model()!.defaultEffort!)})`}</option>
+              </Show>
+              <Show when={defaultsToHigh() || selection()?.serverDefaultEffort}><option value="server">Server default</option></Show>
               <Show when={selection()?.reasoningEffort != null && !efforts().includes(selection()!.reasoningEffort!)}>
                 <option disabled value={selection()!.reasoningEffort!}>{reasoningEffortLabel(selection()!.reasoningEffort!)} ({selectionIssues().some(issue => issue.status == "unavailable") ? "unavailable" : "unverified"})</option>
               </Show>

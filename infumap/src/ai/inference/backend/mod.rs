@@ -57,7 +57,7 @@ impl ChatModelSelection {
       .iter()
       .copied()
       .find(|known| known.eq_ignore_ascii_case(effort.trim()))
-      .ok_or("Reasoning effort is not recognized. Choose Default or a supported effort.")?;
+      .ok_or("Unrecognized reasoning effort. Choose another option.")?;
     Ok(if effort == REASONING_EFFORT_NONE { ChatReasoning::Disabled } else { ChatReasoning::Effort(effort) })
   }
 }
@@ -249,8 +249,7 @@ pub async fn resolve_validated_chat_endpoint(
     && !model.reasoning_efforts.iter().any(|supported| supported.eq_ignore_ascii_case(effort.trim()))
   {
     return Err(
-      format!("Selected reasoning effort is not supported by '{}'. Choose Default or a supported effort.", model.name)
-        .into(),
+      format!("Selected reasoning effort is not supported by '{}'. Choose another option.", model.name).into(),
     );
   }
   // Only interactive chat resolves Default here. Work items and recipes use

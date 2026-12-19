@@ -57,7 +57,7 @@ export function queryModelIssues(store: StoreContextModel, selection: ChatModelS
     return issue("unavailable", `${generationLabels[unsupported]} is unavailable. Clear it in Generation settings.`);
   }
   if (selection.reasoningEffort != null && !model.reasoningEfforts.includes(selection.reasoningEffort)) {
-    return issue("unavailable", `${model.name} does not support reasoning effort ${selection.reasoningEffort}. Choose Default or a supported effort.`);
+    return issue("unavailable", `${model.name} does not support reasoning effort ${selection.reasoningEffort}. Choose another option.`);
   }
   return [];
 }

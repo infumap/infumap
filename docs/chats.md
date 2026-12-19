@@ -167,7 +167,7 @@ the model is told the source is unavailable when it tries to use it. If a chat's
 can't continue; start a new one.
 
 An unavailable resource, marked with a warning, needs an explicit repair before sending: choose another
-scope or model, change an unsupported effort to **Default**, or disable a missing tool source. A profile
+scope or model, choose a supported reasoning effort, or disable a missing tool source. A profile
 with missing resources can still be applied and repaired. If availability could not be checked, the
 setup can be tried as selected; the server rejects unavailable resources rather than substituting
 others. A missing scope is harmless in Chat while Infumap tools are off.
@@ -175,8 +175,8 @@ others. A missing scope is harmless in Chat while Infumap tools are off.
 ### Generation settings
 
 Open **Model and provider** to change **Reasoning effort**. With GPU tools or a
-[llama.cpp, oMLX or DwarfStar4 adapter](configuration.md#gpu-tools-and-chat), **Default (High)**
-requests High whenever the provider advertises or is configured for it. This also applies to
+[llama.cpp, oMLX or DwarfStar4 adapter](configuration.md#gpu-tools-and-chat), Infumap selects
+**High** by default whenever the provider advertises or is configured for it. This also applies to
 existing chats and profiles saved with **Default**. Pick **Server default** to leave the effort
 up to the server, or choose a specific level.
 
