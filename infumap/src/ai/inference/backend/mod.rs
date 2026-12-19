@@ -30,6 +30,8 @@ use crate::ai::gpu_tools::{GPU_TOOL_CHAT, resolve_configured_gpu_tool_url};
 use catalog::model_catalog;
 pub use provider::{ChatAdapter, ChatProvider, chat_providers_from_config};
 
+const GPU_TOOLS_CHAT_EFFORT: &str = "high";
+pub(super) const REVIEW_EFFORT: &str = "low";
 const REASONING_EFFORT_NONE: &str = "none";
 const REASONING_EFFORTS: &[&str] = &[REASONING_EFFORT_NONE, "minimal", "low", "medium", "high", "xhigh", "max"];
 pub const OPENROUTER_APP_TITLE: &str = "Infumap";
@@ -60,6 +62,7 @@ impl ChatModelSelection {
 }
 
 /// Only the adapter name and provider label are recorded alongside the request. Credentials stay here.
+#[derive(Clone)]
 pub struct ChatEndpoint {
   pub adapter: ChatAdapter,
   pub label: String,
@@ -106,7 +109,7 @@ pub(super) async fn judge_endpoint(config: &Config) -> InfuResult<ChatEndpoint> 
     &ChatModelSelection {
       backend: provider.id.clone(),
       model: Some(model.id.clone()),
-      reasoning_effort: Some("none".into()),
+      reasoning_effort: Some(REVIEW_EFFORT.into()),
     },
     PrivacyMode::Guarded,
   )
@@ -120,6 +123,7 @@ async fn builtin_gpu_tools_chat(config: &Config) -> GpuToolsChat {
       let path = format!("{}/", base_url.path().trim_end_matches('/'));
       base_url.set_path(&path);
       GpuToolsChat::Available(ChatProvider {
+        builtin_gpu_tools: true,
         id: GPU_TOOLS_PROVIDER_ID.to_owned(),
         trusted: true,
         base_url,
@@ -233,6 +237,11 @@ pub async fn resolve_validated_chat_endpoint(
         .into(),
     );
   }
+  // Only interactive chat resolves Default here. Work items and recipes use
+  // resolve_chat_endpoint, so a missing effort there still means the server default.
+  if endpoint.reasoning == ChatReasoning::ModelDefault && gpu_tools_chat_defaults_to_high(&provider, model) {
+    endpoint.reasoning = ChatReasoning::Effort(GPU_TOOLS_CHAT_EFFORT);
+  }
   endpoint.context_length = model.context_length.filter(|n| (1..(1 << 53)).contains(n));
   Ok(endpoint)
 }
@@ -264,8 +273,12 @@ pub struct ChatBackendsResponse {
   default_configuration: crate::query_configuration::QueryConfiguration,
 }
 
+fn gpu_tools_chat_defaults_to_high(provider: &ChatProvider, model: &catalog::ChatModelInfo) -> bool {
+  provider.builtin_gpu_tools && model.reasoning_efforts.iter().any(|effort| effort == GPU_TOOLS_CHAT_EFFORT)
+}
+
 async fn backend_info(provider: &ChatProvider, label: &str, refresh: bool) -> ChatBackendInfo {
-  let (models, models_error) = match model_catalog(provider, refresh).await {
+  let (mut models, models_error) = match model_catalog(provider, refresh).await {
     Ok(catalog) => (
       (*catalog.models).clone(),
       if catalog.fresh { None } else { Some("Could not refresh the model list; showing a saved catalog.".to_owned()) },
@@ -275,6 +288,13 @@ async fn backend_info(provider: &ChatProvider, label: &str, refresh: bool) -> Ch
       (Vec::new(), Some("Could not load the model list.".to_owned()))
     }
   };
+  if models_error.is_none() {
+    for model in &mut models {
+      if gpu_tools_chat_defaults_to_high(provider, model) {
+        model.default_effort = Some(GPU_TOOLS_CHAT_EFFORT.to_owned());
+      }
+    }
+  }
   ChatBackendInfo {
     id: provider.id.clone(),
     trusted: provider.trusted,
@@ -478,6 +498,24 @@ model_name = "qwen"
     let catalog = serde_json::to_value(chat_backends(&cfg).await).unwrap();
     assert_eq!(catalog["backends"][0]["trusted"], false);
     assert_eq!(catalog["backends"][1]["trusted"], true);
+  }
+
+  #[tokio::test]
+  async fn configured_gpu_tools_override_keeps_its_provider_default_even_if_high_is_supported() {
+    let cfg = config(
+      r#"[[chat_providers]]
+id = "gpu_tools"
+url = "http://127.0.0.1:8080/v1"
+adapter = "llama_cpp"
+trusted = true
+discover_models = false
+reasoning_efforts = ["none", "low", "high"]
+"#,
+    );
+    let selected = selection("gpu_tools", Some("default"));
+    let endpoint = resolve_validated_chat_endpoint(&cfg, &selected, PrivacyMode::Guarded).await.unwrap();
+    assert_eq!(endpoint.reasoning, ChatReasoning::ModelDefault);
+    assert!(chat_backends(&cfg).await.backends[0].models[0].default_effort.is_none());
   }
 
   #[tokio::test]

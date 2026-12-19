@@ -1644,8 +1644,10 @@ async fn request_chat_title(
   messages: &[OpenAiChatMessage],
   tools: &[OpenAiToolSpec],
 ) -> InfuResult<String> {
-  // Keep tool settings identical to the first main request for providers that render them into the prompt.
-  let mut payload = chat_completion_payload(endpoint, messages, tools, None);
+  // The initial title runs before the answer. Keep the tool prefix for caching,
+  // but never spend the user's chosen reasoning budget on a title.
+  let title_endpoint = ChatEndpoint { reasoning: backend::ChatReasoning::Disabled, ..endpoint.clone() };
+  let mut payload = chat_completion_payload(&title_endpoint, messages, tools, None);
   // Use the same role conventions as other server instructions and the earlier title fallback.
   let role = if endpoint.adapter != ChatAdapter::LlamaCpp && messages.first().is_some_and(|m| m.role == "system") {
     "system"
@@ -1655,7 +1657,7 @@ async fn request_chat_title(
   payload.messages.push(OpenAiChatMessage::text(role, CHAT_TITLE_PROMPT.to_owned()));
   let progress = Unobserved::new();
   // Round zero keeps the auxiliary request distinct from the answer and its recorded model rounds.
-  let message = send_chat_completion(endpoint, &payload, 0, &progress).await?;
+  let message = send_chat_completion(&title_endpoint, &payload, 0, &progress).await?;
   if message.tool_calls.is_some() {
     return Err("The model attempted a tool call while generating a title.".into());
   }
@@ -4349,6 +4351,7 @@ mod tests {
       tools,
       reasoning: None,
       reasoning_effort: None,
+      chat_template_kwargs: None,
       tool_choice: None,
     }
   }
@@ -5378,6 +5381,43 @@ mod live_chat_tests {
     no_revision.expected_revision = None;
     assert!(f.start(&mut no_revision, "r").await.is_err());
     assert!(transcript::read_transcript(&f.data_dir, &f.session.user_id, &f.query_item_id).await.unwrap().is_none());
+  }
+
+  #[tokio::test]
+  async fn titles_disable_reasoning_without_changing_the_answer_request() {
+    use test_model_server::{FakeReply, fake_model_server_with};
+    let (url, recorded) = fake_model_server_with(|_, _| FakeReply::text("Public filings")).await;
+    for adapter in [ChatAdapter::LlamaCpp, ChatAdapter::Openai, ChatAdapter::Openrouter] {
+      let endpoint = ChatEndpoint {
+        adapter,
+        label: "test".into(),
+        model: "model".into(),
+        url: url.clone(),
+        api_key: None,
+        context_length: None,
+        reasoning: backend::ChatReasoning::Effort("high"),
+        connect_timeout: Duration::from_secs(5),
+        read_timeout: Duration::from_secs(5),
+      };
+      let messages = [OpenAiChatMessage::text("user", "Research ASML".to_owned())];
+      assert_eq!(request_chat_title(&endpoint, &messages, &[]).await.unwrap(), "Public filings");
+      let title = recorded.lock().unwrap().last().unwrap().clone();
+      let main = serde_json::to_value(chat_completion_payload(&endpoint, &messages, &[], None)).unwrap();
+      if adapter == ChatAdapter::Openrouter {
+        assert_eq!(title["reasoning"]["enabled"], false);
+        assert_eq!(main["reasoning"]["effort"], "high");
+        assert!(title.get("reasoning_effort").is_none());
+      } else {
+        assert_eq!(title["reasoning_effort"], "none");
+        assert_eq!(main["reasoning_effort"], "high");
+      }
+      if adapter == ChatAdapter::LlamaCpp {
+        assert_eq!(title["chat_template_kwargs"]["enable_thinking"], false);
+        assert_eq!(main["chat_template_kwargs"]["enable_thinking"], true);
+      } else {
+        assert!(title.get("chat_template_kwargs").is_none());
+      }
+    }
   }
 
   #[tokio::test]

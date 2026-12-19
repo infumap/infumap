@@ -10,11 +10,14 @@ use infusdk::util::infu::InfuResult;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
-use super::backend::judge_endpoint;
+use super::backend::{REVIEW_EFFORT, judge_endpoint};
 use crate::query_configuration::MAX_TOPIC_BYTES;
 
-const TIMEOUT: Duration = Duration::from_secs(90);
-const MAX_RESPONSE_BYTES: usize = 128 * 1024;
+// A non-streaming review can be silent through queueing and generation. Match the
+// gateway's idle timeout and leave the token budget to the model server.
+const REVIEW_READ_TIMEOUT: Duration = Duration::from_secs(30 * 60);
+// Bound memory for untrusted response bodies, including separately returned reasoning.
+const MAX_RESPONSE_BYTES: usize = 4 * 1024 * 1024;
 const SYSTEM: &str = include_str!("privacy_prompt.txt");
 
 /// Only the raw current instruction belongs here. Chat wire messages can include
@@ -175,14 +178,14 @@ async fn request(
       { "role": "user", "content": input.to_string() },
     ],
     "temperature": 0,
-    "max_tokens": (128 + 160 * proposals.len()).min(8192),
-    "reasoning_effort": "none",
-    "chat_template_kwargs": { "enable_thinking": false },
+    "reasoning_effort": REVIEW_EFFORT,
+    "chat_template_kwargs": { "enable_thinking": true },
     "response_format": { "type": "json_object" },
   });
   let request = reqwest::Client::builder()
     .redirect(reqwest::redirect::Policy::none())
     .connect_timeout(endpoint.connect_timeout)
+    .read_timeout(REVIEW_READ_TIMEOUT)
     .build()
     .map_err(|_| "Could not initialize the privacy review client.")?
     .post(endpoint.url)
@@ -216,13 +219,12 @@ pub(super) async fn review(
   proposals: &[Proposal<'_>],
   trace: &mut PrivacyReview,
 ) -> Vec<Verdict> {
-  let failure = match tokio::time::timeout(TIMEOUT, request(config, context, earlier_tools, proposals, trace)).await {
-    Ok(Ok(decisions)) => return decisions,
-    Ok(Err(_)) if trace.request.is_none() => "Could not prepare the GPU tools privacy review.",
-    Ok(Err(_)) if trace.http_status.is_none() => "Could not reach the GPU tools privacy reviewer.",
-    Ok(Err(_)) if trace.response.is_none() => "The GPU tools review was incomplete or too large.",
-    Ok(Err(_)) => "GPU tools could not complete a valid privacy review.",
-    Err(_) => "The GPU tools privacy review timed out.",
+  let failure = match request(config, context, earlier_tools, proposals, trace).await {
+    Ok(decisions) => return decisions,
+    Err(_) if trace.request.is_none() => "Could not prepare the GPU tools privacy review.",
+    Err(_) if trace.http_status.is_none() => "Could not reach the GPU tools privacy reviewer.",
+    Err(_) if trace.response.is_none() => "The GPU tools review was incomplete or too large.",
+    Err(_) => "GPU tools could not complete a valid privacy review.",
   };
   require_approval(trace, proposals.len(), failure)
 }

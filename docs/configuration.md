@@ -83,7 +83,9 @@ requires a model argument. Run `./tools/gpu/run.sh qwen9b` for Qwen3.5-9B or
 For [DwarfStar4](../tools/gpu/README.md#dwarfstar4), start GPU tools in external
 mode and load the matching vision encoder on the model server.
 After restarting GPU tools, click the chip icon beside the model name below the chat input to refresh
-the model list and context size. [Check the active model](../tools/gpu/README.md#check-the-active-model)
+the model list, context size and reasoning choices. The built-in provider requests High for
+chat set to Default when the model advertises High. Otherwise Default uses the server setting.
+[Check the active model](../tools/gpu/README.md#check-the-active-model)
 against a newly completed PDF. Changing models leaves existing extractions unchanged.
 Chat requests share the GPU with background extraction, so replies can be slower during processing.
 Infumap trusts the built-in GPU tools endpoint. Configure it only within your trusted environment.
@@ -139,8 +141,9 @@ replace it with discovery or `discover_models = false` plus an optional `model_n
 `adapter` defaults to `openai`, using standard messages and the `reasoning_effort` parameter.
 `openrouter` enables OpenRouter's catalog metadata, tool capability filtering and `reasoning`
 parameter. `llama_cpp` opts into llama.cpp conversation formatting: replayed reasoning text and
-conversion of later system messages to user messages. These adapters apply to entries in the same
-provider list; they do not determine a provider's ID.
+conversion of later system messages to user messages. For a specific effort, it also sends
+`chat_template_kwargs.enable_thinking` alongside `reasoning_effort`. These adapters apply to
+entries in the same provider list and are independent of the provider ID.
 
 Optional `reasoning_efforts` declares the supported effort levels for every model on a provider,
 for example `["none", "low", "medium", "high"]`. Otherwise discovered reasoning metadata supplies
@@ -182,9 +185,11 @@ Catalog discovery can still contact configured servers to list available models 
 
 Guarded review uses the `chat` endpoint discovered through `gpu_tools_url`, even if you configure a
 chat provider named `gpu_tools`. The endpoint must report a single active model and support
-non-streaming JSON chat completions. The reviewer uses no tools or other provider. If discovery
-or review fails, the reply is malformed or any decision is missing, all external calls in that
-round require manual approval. The review timeout is 90 seconds including discovery.
+non-streaming JSON chat completions. The reviewer requests Low reasoning effort and uses no
+tools or other provider. The model server controls the output token budget. Infumap allows
+up to 30 minutes between reads and accepts responses up to 4 MiB including reasoning.
+If discovery or review fails, the reply is malformed or any decision is missing, all external
+calls in that round require manual approval.
 
 Each `chat_tool_servers` entry also accepts these settings.
 

@@ -242,11 +242,12 @@ Password-protected PDFs sent to `POST /pdf-extract-caption-only` return HTTP
 - The HTTP service uses the multimodal chat model running behind
   `llama-server`, plus a local DINOv2 image-embedding model in the FastAPI
   process.
-- The managed server defaults to `--reasoning off`. To let the model template
-  choose for chat, set `IMAGE_TAGGING_LLAMA_REASONING=auto`. Tag and caption
-  requests independently ask for JSON with `reasoning_effort=none` and
-  `chat_template_kwargs.enable_thinking=false`. These request options apply
-  only to image tasks. Avoid `--reasoning-format none` with Qwen3.5. Recent
+- The managed server defaults to `--reasoning off`. Infumap can override
+  this per request. Chat defaults to High when advertised, and Guarded
+  privacy reviews request Low. Set `IMAGE_TAGGING_LLAMA_REASONING=auto`
+  to let the template choose for requests without an override. Tag and caption
+  requests ask for JSON with `reasoning_effort=none` and
+  `chat_template_kwargs.enable_thinking=false`. Avoid `--reasoning-format none` with Qwen3.5. Recent
   `llama-server` builds fail with "Failed to initialize samplers" because the
   JSON grammar rejects the template's `<think>` generation prompt.
 - The wrapper first tries the standard OpenAI `image_url` chat format. If the

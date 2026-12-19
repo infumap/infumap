@@ -145,6 +145,12 @@ Docling independently. To change models, stop the combined launcher with
 Ctrl-C and wait for it to exit before starting it again. The launcher retries
 the selected configuration on failure. It never loads a fallback model.
 
+With one active model, the gateway reads `chat_template_caps.reasoning_effort_levels`
+from `llama-server`'s `/props` and lists supported choices under
+`reasoning.supported_efforts` in `/llm/v1/models`. Open **Model and provider**
+in Infumap to refresh the list. Chat requests High by default when listed.
+If the server omits the levels, chat uses the server default.
+
 The launcher requires one argument. Running it without one prints help and
 exits before starting any services. Use `./tools/gpu/run.sh --help` to list
 profiles. For a service that sets `IMAGE_TAGGING_MODEL` in its environment,

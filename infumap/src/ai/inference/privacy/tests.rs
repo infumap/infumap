@@ -136,6 +136,10 @@ impl ToolHost for Host {
 
 type Log = Arc<Mutex<Vec<(String, Value, Bytes)>>>;
 async fn server(reply: Value) -> (String, Log) {
+  server_with_efforts(reply, &[]).await
+}
+
+async fn server_with_efforts(reply: Value, efforts: &'static [&'static str]) -> (String, Log) {
   let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
   let url = format!("http://{}", listener.local_addr().unwrap());
   let log = Log::default();
@@ -153,7 +157,7 @@ async fn server(reply: Value) -> (String, Log) {
             requests.lock().unwrap().push((path.clone(), body.clone(), bytes));
             let data = match path.as_str() {
               "/gpu-tools" => json!({"schema_version":1,"endpoints":[{"id":"chat","path":"/llm/v1"}]}),
-              "/llm/v1/models" => json!({"data":[{"id":"shared-35b"}]}),
+              "/llm/v1/models" => json!({"data":[{"id":"shared-35b","reasoning":{"supported_efforts":efforts}}]}),
               "/llm/v1/chat/completions" => reply,
               "/mcp" => json!({"result":match body["method"].as_str() {
                 Some("tools/list") => json!({"tools":[{
@@ -189,14 +193,57 @@ fn call(id: &str, name: &str, arguments: Value) -> OpenAiToolCall {
 }
 
 #[tokio::test]
+async fn shared_gpu_model_has_separate_chat_work_and_review_efforts() {
+  use crate::ai::inference::{backend::*, chat_completion_payload};
+  let (url, _) = server_with_efforts(Value::Null, &["none", "low", "high", "xhigh"]).await;
+  let config = Config::builder().set_override("gpu_tools_url", url).unwrap().build().unwrap();
+  let catalog = serde_json::to_value(chat_backends(&config).await).unwrap();
+  let model = &catalog["backends"][0]["models"][0];
+  assert_eq!(model["reasoningEfforts"], json!(["none", "low", "high", "xhigh"]));
+  assert_eq!(model["defaultEffort"], "high");
+  let mut selected: ChatModelSelection =
+    serde_json::from_value(catalog["defaultConfiguration"]["model"].clone()).unwrap();
+  assert_eq!(selected.reasoning_effort, None);
+  let payload =
+    |endpoint: &ChatEndpoint| serde_json::to_value(chat_completion_payload(endpoint, &[], &[], None)).unwrap();
+  let work = resolve_chat_endpoint(&config, &selected, PrivacyMode::Guarded).await.unwrap();
+  assert!(payload(&work).get("reasoning_effort").is_none());
+  assert!(payload(&work).get("chat_template_kwargs").is_none());
+  assert_eq!(judge_endpoint(&config).await.unwrap().reasoning, ChatReasoning::Effort("low"));
+  for (choice, effective) in [(None, "high"), (Some("low"), "low"), (Some("none"), "none"), (Some("xhigh"), "xhigh")] {
+    selected.reasoning_effort = choice.map(str::to_owned);
+    let endpoint = resolve_validated_chat_endpoint(&config, &selected, PrivacyMode::Guarded).await.unwrap();
+    let request = payload(&endpoint);
+    assert_eq!(request["reasoning_effort"], effective);
+    assert_eq!(request["chat_template_kwargs"]["enable_thinking"], effective != "none");
+  }
+  selected.reasoning_effort = Some("medium".into());
+  assert!(resolve_validated_chat_endpoint(&config, &selected, PrivacyMode::Guarded).await.is_err());
+}
+
+#[tokio::test]
+async fn gpu_chat_keeps_server_default_when_high_is_missing() {
+  use crate::ai::inference::backend::*;
+  let (url, _) = server_with_efforts(Value::Null, &["none", "low"]).await;
+  let config = Config::builder().set_override("gpu_tools_url", url).unwrap().build().unwrap();
+  let catalog = serde_json::to_value(chat_backends(&config).await).unwrap();
+  assert!(catalog["backends"][0]["models"][0].get("defaultEffort").is_none());
+  let selected = serde_json::from_value(catalog["defaultConfiguration"]["model"].clone()).unwrap();
+  let endpoint = resolve_validated_chat_endpoint(&config, &selected, PrivacyMode::Guarded).await.unwrap();
+  assert_eq!(endpoint.reasoning, ChatReasoning::ModelDefault);
+}
+
+#[tokio::test]
 async fn one_isolated_review_per_round_applies_each_decision_to_the_right_call() {
-  let (url, log) = server(response(json!([
+  let mut reply = response(json!([
     {"id":3,"decision":"allow","reason":"Public."},
     {"id":2,"decision":"ask","reason":"Sensitive topic.","suggestedTopic":"migraine prevention"},
     {"id":0,"decision":"allow","reason":"Public filing."},
     {"id":1,"decision":"ask","reason":"Private link."}
-  ])))
-  .await;
+  ]));
+  // A long, separate thought can exceed the old response limit. Only the JSON verdict is authoritative.
+  reply["choices"][0]["message"]["reasoning_content"] = json!("x".repeat(150_000));
+  let (url, log) = server(reply).await;
   let cfg = Config::builder()
     .add_source(config::File::from_str(
       &format!(
@@ -272,7 +319,9 @@ require_approval = true
   let raw: Value = serde_json::from_slice(&saved).unwrap();
   assert_eq!(&raw["request"], body);
   assert_eq!(body["temperature"], 0);
-  assert_eq!(body["max_tokens"], 128 + 160 * 4);
+  assert!(body.get("max_tokens").is_none());
+  assert_eq!(body["reasoning_effort"], "low");
+  assert_eq!(body["chat_template_kwargs"]["enable_thinking"], true);
   assert_eq!(serde_json::to_vec(restored.request.as_ref().unwrap()).unwrap(), reviews[0].2);
   for key in ["usage", "response", "error", "httpStatus"] {
     assert!(raw.get(key).is_none(), "{key}");

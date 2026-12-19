@@ -160,6 +160,12 @@ Controls lock while a response runs or the chat loads. If a request is rejected 
 and its settings stay available for retry. Reloading restores the last submitted setup, while unsent changes remain
 local.
 
+Open **Model and provider** to change **Reasoning effort** when the model offers choices.
+For the built-in **GPU tools** provider, **Default (High)** requests High whenever the active
+model reports support for it. This applies to existing chats and profiles saved with **Default**.
+Choose a specific effort to keep that choice. Background work keeps its own settings, and
+chat titles always request reasoning Off.
+
 A chat keeps the tools it started with. If a tool source becomes unavailable later, the chat still works, and
 the model is told the source is unavailable when it tries to use it. If a chat's collection is deleted, the chat
 can't continue; start a new one.

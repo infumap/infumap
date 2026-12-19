@@ -879,16 +879,34 @@ async def healthz(request: Request) -> JSONResponse:
     )
 
 
-def llm_context_tokens(props_response: httpx.Response | None) -> int | None:
-    if props_response is None or not props_response.is_success:
-        return None
+def llm_properties(response: httpx.Response | None) -> dict[str, Any]:
+    if response is None or not response.is_success:
+        return {}
     try:
-        props = props_response.json()
+        props = response.json()
     except ValueError:
-        return None
-    settings = props.get("default_generation_settings") if isinstance(props, dict) else None
-    n_ctx = settings.get("n_ctx") if isinstance(settings, dict) else None
-    return n_ctx if isinstance(n_ctx, int) and not isinstance(n_ctx, bool) and n_ctx > 0 else None
+        return {}
+    return props if isinstance(props, dict) else {}
+
+
+def llm_reasoning_efforts(props: dict[str, Any]) -> list[str]:
+    # A template can accept an effort while ignoring it. Only advertise levels
+    # llama.cpp found to render distinctly, never infer them from a model alias.
+    caps = props.get("chat_template_caps")
+    if not isinstance(caps, dict):
+        return []
+    levels = caps.get("reasoning_effort_levels")
+    rejected = caps.get("reasoning_effort_rejected", [])
+    if not isinstance(levels, list) or not isinstance(rejected, list):
+        return []
+    efforts = []
+    for level in levels:
+        if not isinstance(level, str) or level in rejected:
+            continue
+        effort = "none" if level == "off" else level
+        if effort in ("none", "minimal", "low", "medium", "high", "xhigh", "max") and effort not in efforts:
+            efforts.append(effort)
+    return efforts
 
 
 @app.get(f"{LLM_PUBLIC_BASE_PATH}/models")
@@ -923,7 +941,13 @@ async def llm_models(request: Request) -> JSONResponse:
         upstream_models = None
     if not isinstance(upstream_models, list):
         raise HTTPException(status_code=502, detail="llama-server returned an invalid model list.")
-    context_tokens = llm_context_tokens(None if isinstance(props_result, BaseException) else props_result)
+    props = llm_properties(None if isinstance(props_result, BaseException) else props_result)
+    settings = props.get("default_generation_settings")
+    context_tokens = settings.get("n_ctx") if isinstance(settings, dict) else None
+    if type(context_tokens) is not int or context_tokens <= 0:
+        context_tokens = None
+    # /props describes one loaded template. A router's model list can contain unrelated models.
+    efforts = llm_reasoning_efforts(props) if len(upstream_models) == 1 else []
     models: list[dict[str, Any]] = []
     for upstream_model in upstream_models:
         model_id = upstream_model.get("id") if isinstance(upstream_model, dict) else None
@@ -936,6 +960,8 @@ async def llm_models(request: Request) -> JSONResponse:
             allocated = upstream_model.get("context_length")
         if type(allocated) is int and allocated > 0:
             model["context_length"] = allocated
+        if efforts:
+            model["reasoning"] = {"supported_efforts": efforts}
         models.append(model)
     return JSONResponse(content={"object": "list", "data": models})
 

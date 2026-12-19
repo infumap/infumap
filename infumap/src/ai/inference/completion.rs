@@ -162,9 +162,16 @@ pub(crate) struct OpenAiChatCompletionRequest {
   pub(crate) reasoning: Option<OpenAiReasoning>,
   #[serde(skip_serializing_if = "Option::is_none")]
   pub(crate) reasoning_effort: Option<String>,
+  #[serde(skip_serializing_if = "Option::is_none")]
+  pub(crate) chat_template_kwargs: Option<ChatTemplateKwargs>,
   /// Structured answers require a tool call. Chat lets the model choose.
   #[serde(skip_serializing_if = "Option::is_none")]
   pub(crate) tool_choice: Option<String>,
+}
+
+#[derive(Deserialize, Serialize)]
+pub(crate) struct ChatTemplateKwargs {
+  pub(crate) enable_thinking: bool,
 }
 
 /// OpenRouter's unified reasoning control.
@@ -600,6 +607,13 @@ pub(crate) fn chat_completion_payload(
         ChatReasoning::Disabled => Some("none".to_owned()),
         ChatReasoning::Effort(effort) => Some(effort.to_owned()),
       }
+    },
+    // llama-server treats a positive effort as a template parameter. It doesn't
+    // override the shared server's --reasoning off without enable_thinking.
+    chat_template_kwargs: match (endpoint.adapter, endpoint.reasoning) {
+      (ChatAdapter::LlamaCpp, ChatReasoning::Effort(_)) => Some(ChatTemplateKwargs { enable_thinking: true }),
+      (ChatAdapter::LlamaCpp, ChatReasoning::Disabled) => Some(ChatTemplateKwargs { enable_thinking: false }),
+      _ => None,
     },
     tool_choice: tool_choice.map(str::to_owned),
   }

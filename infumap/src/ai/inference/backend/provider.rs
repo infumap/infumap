@@ -32,6 +32,8 @@ impl ChatAdapter {
 /// Credentials stay on the server and are deliberately excluded from Debug and serialization.
 #[derive(Clone)]
 pub struct ChatProvider {
+  /// A configured provider can reuse the ID without inheriting the built-in chat defaults.
+  pub(super) builtin_gpu_tools: bool,
   pub id: String,
   pub trusted: bool,
   pub base_url: reqwest::Url,
@@ -123,6 +125,7 @@ fn parse_provider(entry: ChatProviderFile) -> InfuResult<ChatProvider> {
     }
   }
   Ok(ChatProvider {
+    builtin_gpu_tools: false,
     id,
     trusted: entry.trusted,
     base_url,
