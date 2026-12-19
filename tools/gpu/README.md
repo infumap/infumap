@@ -125,7 +125,10 @@ lock for up to 15 minutes of processing. Infumap submits one document at a
 time, up to 128 MiB and 2,000 pages, with a 24-hour run limit. The gateway
 allows 2 MiB per returned page and 32 MiB of results per job. Idle uploads
 and uncollected results expire after 30 minutes. Infumap keeps failed
-checkpoints for seven days. Cancellation removes the saved pages.
+checkpoints for seven days. **Pause** releases the gateway job and keeps
+saved pages on the Infumap server until the owner chooses **Resume** or
+**Cancel and discard**. Resume requires a matching configuration to reuse
+saved pages. Cancellation removes the saved pages.
 
 Infumap checks the original PDF and every saved page before publishing the
 complete Markdown. A completed request left in `staged` at shutdown goes

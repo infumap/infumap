@@ -62,6 +62,7 @@ struct Runner {
 enum State {
   Queued,
   Running,
+  Paused,
   Cancelled,
   Failed,
   Staged,
@@ -94,6 +95,8 @@ struct Job {
   source_sha256: Option<String>,
   gateway_job_id: Option<String>,
   resume_token: Option<String>,
+  #[serde(default)]
+  resuming: bool,
   model: Option<String>,
   prompt_version: Option<u32>,
   page_count: usize,
@@ -124,6 +127,7 @@ impl Job {
       source_sha256: None,
       gateway_job_id: None,
       resume_token: None,
+      resuming: false,
       model: None,
       // Identify even queued requests which have not reached the gateway yet.
       prompt_version: Some(PDF_RECONSTRUCTION_PROMPT_VERSION),
@@ -145,6 +149,10 @@ impl Job {
     matches!(self.status, State::Queued | State::Running | State::Staged)
   }
 
+  fn require_match(&self) -> bool {
+    self.resume_token.is_some() && (self.restarts > 0 || self.resuming && !self.saved_pages.is_empty())
+  }
+
   fn clear_progress(&mut self) {
     self.completed_pages = 0;
     self.saved_pages.clear();
@@ -152,6 +160,7 @@ impl Job {
     self.saved_bytes = 0;
     self.clear_pass();
     self.resume_token = None;
+    self.resuming = false;
     self.page_count = 0;
     self.model = None;
     self.prompt_version = None;
@@ -356,7 +365,7 @@ pub(crate) async fn preview_page(owner: &str, id: &str, request_id: &str, number
   let job = runner.load(&source).await.ok()??;
   if job.source != source
     || job.request_id != request_id
-    || !(job.active() || job.status == State::Failed)
+    || !(job.active() || matches!(job.status, State::Failed | State::Paused))
     || !(1..=job.page_count).contains(&number)
     || !job.saved_pages.contains(&number)
     || !job.page_hashes.contains_key(&number)
@@ -461,6 +470,12 @@ pub(crate) async fn extraction_info(
 }
 
 pub(crate) async fn command(action: &str, data: &str, owner: Option<&str>) -> InfuResult<Option<String>> {
+  let owner = owner.ok_or("Session is required for PDF reconstruction.")?;
+  let runner = RUNNER.get().ok_or("PDF reconstruction runner is unavailable.")?;
+  handle_command(runner, action, data, owner).await
+}
+
+async fn handle_command(runner: &Arc<Runner>, action: &str, data: &str, owner: &str) -> InfuResult<Option<String>> {
   #[derive(Deserialize)]
   #[serde(rename_all = "camelCase")]
   struct Target {
@@ -469,8 +484,6 @@ pub(crate) async fn command(action: &str, data: &str, owner: Option<&str>) -> In
     #[serde(default)]
     only_if_missing: bool,
   }
-  let owner = owner.ok_or("Session is required for PDF reconstruction.")?;
-  let runner = RUNNER.get().ok_or("PDF reconstruction runner is unavailable.")?;
   let target: Target = serde_json::from_str(data)?;
   let status = action == "pdf-reconstruction-status";
   let available = if status { runner.endpoint().await.is_ok() } else { runner.gpu.is_some() };
@@ -503,17 +516,28 @@ pub(crate) async fn command(action: &str, data: &str, owner: Option<&str>) -> In
   {
     return Err("The PDF reconstruction request has changed. Refresh its status.".into());
   }
-  if action == "cancel-pdf-reconstruction" {
-    if let Some(job) = &mut saved {
-      if job.active() {
+  let pause = action == "pause-pdf-reconstruction";
+  if pause || action == "cancel-pdf-reconstruction" {
+    if let Some(job) = &mut saved
+      && (job.active() || !pause && job.status == State::Paused)
+    {
+      let gateway = job.gateway_job_id.take();
+      if pause {
+        job.status = State::Paused;
+        job.current_page = None;
+      } else {
         job.status = State::Cancelled;
         job.clear_progress();
-        runner.write(job).await?;
-        // A restored gateway job can already be running while its local
-        // request is still queued. Do not wait for the poller to reach it.
-        if let Some(id) = job.gateway_job_id.clone() {
-          runner.release_in_background(id);
-        }
+        job.last_error = None;
+        job.error_code = None;
+      }
+      runner.write(job).await?;
+      // A restored gateway job can already be running while its local
+      // request is still queued. Do not wait for the poller to reach it.
+      if let Some(id) = gateway {
+        runner.release_in_background(id);
+      }
+      if !pause {
         remove_dir(runner.path(&source).join("pages")).await?;
         remove_dir(runner.path(&source).join("ready")).await?;
       }
@@ -536,15 +560,24 @@ pub(crate) async fn command(action: &str, data: &str, owner: Option<&str>) -> In
   if published::active(&runner.root.to_string_lossy(), owner, &target.id).await?.is_some() && target.only_if_missing {
     return Ok(Some(serde_json::to_string(&saved)?));
   }
-  let mut job = if action == "retry-pdf-reconstruction" {
-    let mut job = saved
-      .filter(|j| matches!(j.status, State::Failed | State::Cancelled))
-      .ok_or("No failed or cancelled PDF reconstruction to retry.")?;
+  let resume = action == "resume-pdf-reconstruction";
+  let mut job = if resume || action == "retry-pdf-reconstruction" {
+    let mut job = if resume {
+      saved.filter(|j| j.status == State::Paused).ok_or("No paused PDF reconstruction to resume.")?
+    } else {
+      saved
+        .filter(|j| matches!(j.status, State::Failed | State::Cancelled))
+        .ok_or("No failed or cancelled PDF reconstruction to retry.")?
+    };
     if job.prompt_version != Some(PDF_RECONSTRUCTION_PROMPT_VERSION) {
+      if resume {
+        return Err("The extraction prompt changed. Cancel this run before starting over.".into());
+      }
       job.clear_progress();
       job.prompt_version = Some(PDF_RECONSTRUCTION_PROMPT_VERSION);
     }
-    job.status = State::Queued;
+    job.resuming = resume;
+    job.status = if resume && job.complete() { State::Staged } else { State::Queued };
     job.clear_pass();
     job.request_id = new_uid();
     job.gateway_job_id = None;
@@ -553,6 +586,9 @@ pub(crate) async fn command(action: &str, data: &str, owner: Option<&str>) -> In
     job.restarts = 0;
     job
   } else {
+    if saved.is_some_and(|j| j.status == State::Paused) {
+      return Err("Resume or cancel the paused PDF reconstruction first.".into());
+    }
     Job::new(source)
   };
   if job.resume_token.is_none() {
@@ -710,7 +746,7 @@ impl Runner {
       .timeout(Duration::from_secs(180))
       .header("Idempotency-Key", format!("{}-{}", job.request_id, job.restarts))
       .header("X-PDF-Saved-Pages", job.saved_ranges())
-      .header("X-PDF-Require-Match", if job.restarts > 0 && job.resume_token.is_some() { "1" } else { "0" })
+      .header("X-PDF-Require-Match", if job.require_match() { "1" } else { "0" })
       .query(&[
         ("prompt_version", PDF_RECONSTRUCTION_PROMPT_VERSION.to_string()),
         ("job_protocol", PDF_JOB_PROTOCOL.to_string()),
@@ -754,7 +790,7 @@ impl Runner {
       return Err("Inconsistent reconstruction job identity or progress.".into());
     }
     if job.resume_token.as_ref() != Some(&remote.resume_token) {
-      if !submitted || !remote.resumed_pages.is_empty() || job.restarts > 0 && job.resume_token.is_some() {
+      if !submitted || !remote.resumed_pages.is_empty() || job.require_match() {
         return Err("Gateway tried to mix PDF reconstruction configurations.".into());
       }
       let _guard = self.writes.lock().await;
@@ -966,7 +1002,12 @@ impl Runner {
       if self.current(&job).await? {
         // A checkpoint write may have failed before the request was synced.
         let mut saved = self.load(&job.source).await?.ok_or("PDF reconstruction request missing.")?;
-        saved.status = State::Failed;
+        // Resume must never silently spend a full run on a different model.
+        saved.status = if job.resuming && job.error_code.as_deref() == Some("pdf_identity_changed") {
+          State::Paused
+        } else {
+          State::Failed
+        };
         saved.current_page = None;
         saved.last_error = Some(e.to_string());
         saved.error_code = job.error_code;
@@ -1032,7 +1073,9 @@ impl Runner {
           Some(mut job) if job.source == source => {
             if resume.is_some()
               && job.prompt_version != Some(PDF_RECONSTRUCTION_PROMPT_VERSION)
-              && (job.active() || job.status == State::Failed && job.error_code.as_deref() != Some(PROMPT_CHANGED))
+              && (job.active()
+                || job.status == State::Paused
+                || job.status == State::Failed && job.error_code.as_deref() != Some(PROMPT_CHANGED))
             {
               self.retire_old_request(&mut job).await?;
             }
@@ -1244,5 +1287,85 @@ impl Runner {
     crate::ai::fragment_indexing::enqueue_fragment_lexical_index_update(&source.owner, &source.item);
     crate::ai::document_pipeline::requeue_document_fragment_item_now(&item).await;
     Ok(())
+  }
+}
+
+#[cfg(test)]
+mod tests {
+  use super::*;
+  use crate::storage::object;
+
+  #[tokio::test]
+  async fn pause_preserves_checkpoints_until_explicit_resume_or_discard() {
+    let (db, owner, id, _dir) = crate::web::routes::command::test_pdf_db().await;
+    let (queue, mut requests) = mpsc::unbounded_channel();
+    let data_dir = db.item.data_dir();
+    let store =
+      object::new(data_dir, true, false, None, None, None, None, None, false, None, None, None, None, None, None)
+        .unwrap();
+    let runner = Arc::new(Runner {
+      root: data_dir.into(),
+      store,
+      db: Arc::new(Mutex::new(db)),
+      gpu: Some("http://localhost".to_owned()),
+      http: Client::new(),
+      writes: Mutex::new(()),
+      queue,
+    });
+    let source = runner.source(&owner, &id).await.unwrap();
+    let mut job = Job::new(source.clone());
+    job.status = State::Running;
+    job.model = Some("vision".to_owned());
+    job.source_sha256 = Some(sha256(b"x"));
+    job.resume_token = Some("token".to_owned());
+    job.page_count = 5;
+    job.current_page = Some(5);
+    runner.write(&mut job).await.unwrap();
+    for number in [1, 3, 4] {
+      let bytes = serde_json::to_vec(&json!({
+        "success": true, "markdown": format!("{{{}}}--------\n\nPage {number}", number - 1),
+        "metadata": {
+          "complete": true, "page_number": number, "page_count": job.page_count,
+          "source_sha256": job.source_sha256, "model": job.model, "prompt_version": job.prompt_version,
+          "blank": false, "decorative": false, "warnings": [],
+          "calls": [{"reason": "transcription", "outcome": "ok"}]
+        }
+      }))
+      .unwrap();
+      job.record_page(number, &bytes).unwrap();
+      runner.save(&mut job, Some((number, &bytes))).await.unwrap();
+    }
+
+    let target = json!({"id": id, "expectedRequestId": job.request_id}).to_string();
+    handle_command(&runner, "pause-pdf-reconstruction", &target, &owner).await.unwrap();
+    let mut restored = Vec::new();
+    runner.scan(Some(&mut restored)).await.unwrap();
+    assert!(restored.is_empty());
+    let paused = runner.load(&source).await.unwrap().unwrap();
+    assert!(paused.status == State::Paused);
+    assert_eq!(paused.current_page, None);
+    assert_eq!(paused.saved_ranges(), "1,3-4");
+    assert_eq!(paused.page_hashes, job.page_hashes);
+    assert!(runner.save(&mut job, None).await.is_err());
+    assert!(handle_command(&runner, "start-pdf-reconstruction", &target, &owner).await.is_err());
+
+    let pages = runner.path(&source).join("pages");
+    fs::write(pages.join("4.json"), b"damaged").await.unwrap();
+    handle_command(&runner, "resume-pdf-reconstruction", &target, &owner).await.unwrap();
+    let mut resumed = requests.try_recv().unwrap();
+    assert_ne!(resumed.request_id, job.request_id);
+    assert!(resumed.status == State::Queued);
+    assert_eq!(resumed.resume_token, job.resume_token);
+    assert!(resumed.require_match());
+    runner.revalidate(&mut resumed).await.unwrap();
+    assert_eq!(resumed.saved_ranges(), "1,3");
+    assert!(runner.save(&mut job, None).await.is_err());
+    assert!(handle_command(&runner, "cancel-pdf-reconstruction", &target, &owner).await.is_err());
+
+    let target = json!({"id": id, "expectedRequestId": resumed.request_id}).to_string();
+    handle_command(&runner, "pause-pdf-reconstruction", &target, &owner).await.unwrap();
+    handle_command(&runner, "cancel-pdf-reconstruction", &target, &owner).await.unwrap();
+    assert!(!pages.exists());
+    assert!(handle_command(&runner, "resume-pdf-reconstruction", &target, &owner).await.is_err());
   }
 }

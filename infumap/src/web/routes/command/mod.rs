@@ -292,6 +292,8 @@ pub async fn serve_command_route(
     "reprocess-item" => item_ops::handle_reprocess_item(db, &request.json_data, &session_maybe).await,
     "start-pdf-reconstruction"
     | "pdf-reconstruction-status"
+    | "pause-pdf-reconstruction"
+    | "resume-pdf-reconstruction"
     | "cancel-pdf-reconstruction"
     | "retry-pdf-reconstruction" => {
       crate::ai::text_extraction::reconstruction::command(
@@ -1934,6 +1936,20 @@ fn virtual_search_status_page_child_items(
     ordering = new_ordering_after(&ordering);
   }
   Ok(children)
+}
+
+#[cfg(test)]
+pub(crate) async fn test_pdf_db() -> (Db, Uid, Uid, impl Drop) {
+  let mut t = scope::test_db::TestDb::new().await;
+  let id = t
+    .non_note(&t.home_id.clone(), "report.pdf", |item| {
+      item.item_type = ItemType::File;
+      item.mime_type = Some("application/pdf".to_owned());
+      item.file_size_bytes = Some(1);
+      item.original_creation_date = Some(0);
+    })
+    .await;
+  (t.db, t.user_id, id, t.dir)
 }
 
 #[cfg(test)]

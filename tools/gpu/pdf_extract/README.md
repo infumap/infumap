@@ -254,7 +254,12 @@ while the gateway is accepting chat requests.
   reading failure on one page can leave a gap while later pages finish.
   The gateway records these failures in `page_errors`. A model change,
   unavailable service or document deadline stops the pass.
-- **Cancellation.** Use **Cancel** in Infumap for jobs it owns. Infumap
+- **Pause and resume.** Choose **Pause** to release the gateway job and
+  keep pages already saved by Infumap. A paused request stays paused across
+  restarts. **Resume** rechecks the saved pages and requests missing or invalid
+  ones. If the model configuration no longer matches, restore it to resume
+  or discard the run and start over.
+- **Cancellation.** Use **Cancel and discard** in Infumap for jobs it owns. Infumap
   discards unfinished work, including completed pages from that attempt.
   The previous published text stays active. A retry after cancellation
   starts at page one. Direct clients can delete their own gateway job to

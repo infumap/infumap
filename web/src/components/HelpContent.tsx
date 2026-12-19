@@ -168,6 +168,7 @@ export const HelpContent: Component = () => {
       <p class="leading-snug">
         Select a PDF and open <strong>ⓘ</strong> in the toolbar. Choose <strong>Run high-quality extraction</strong>
         {" "}to read charts and tables with a vision model. Close the popup and reopen it to check progress.
+        Choose <strong>Pause</strong> to keep saved pages and <strong>Resume</strong> to continue later.
         Chat and search use the text marked <strong>In use</strong>. After a successful run, standard text is
         for viewing only.
       </p>

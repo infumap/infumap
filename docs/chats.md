@@ -397,14 +397,16 @@ temporarily, the worker can try once more. The original PDF stays intact.
    The PDF owner can choose **Run high-quality extraction** even if standard extraction failed.
    If the button is disabled, the popup explains why.
 2. Close the popup and keep working. Reopen **ⓘ** to see the current page and saved count.
-   During extraction or after a failure, the owner can choose a saved page under **Unpublished
-   preview** and click **Open Markdown in new tab**. Count the cover as page 1.
+   The owner can choose a saved page under **Unpublished preview** and click **Open Markdown in
+   new tab**, even when the run is paused or has failed. Count the cover as page 1.
    The version marked **In use** stays active until the entire PDF succeeds.
-3. Expand **Unresolved pages** to see what went wrong. If page 2 fails, later pages can still finish
+3. Choose **Pause** to stop and keep the saved pages. Reopen **ⓘ** and choose **Resume** to
+   continue, even after restarting Infumap. The page in progress may need to run again.
+   **Cancel and discard** deletes the unfinished run's saved pages. A retry then starts at page 1.
+4. Expand **Unresolved pages** to see what went wrong. If page 2 fails, later pages can still finish
    and appear in the selector. After the run stops, choose **Retry missing pages**. Infumap rechecks
    the saved pages and reuses valid ones if the PDF and model configuration still match.
-   **Cancel** discards all pages from the unfinished run, including any saved before a retry.
-4. When **High-quality text** says **In use**, paste the PDF's item ID or link into chat on its own.
+5. When **High-quality text** says **In use**, paste the PDF's item ID or link into chat on its own.
    Infumap attaches the saved Markdown, so even a text-only chat model can use it. If you attached the
    PDF before extraction finished, remove it from the draft and attach it again. Sent messages keep
    their original copies.
@@ -424,7 +426,8 @@ though the PDF gives no exact values for the points.
 Changing the chat model or restarting GPU tools with different weights leaves saved text unchanged.
 Use **ⓘ → Run again** on one PDF to request a replacement with the server's current vision model.
 To process several PDFs, select them together and open **ⓘ**. The eligible count excludes completed,
-active and unavailable PDFs. If a prompt upgrade requires restarting from page 1, expand that
+active, paused and unavailable PDFs. Expand a paused PDF to resume it individually.
+If a prompt upgrade requires restarting from page 1, expand that
 PDF and choose **Retry** individually. Multiple links to one PDF count once. Each PDF runs independently.
 Expand a row to inspect its results or retry a failure.
 

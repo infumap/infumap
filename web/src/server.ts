@@ -727,6 +727,8 @@ const COMMAND_SYNC_CONTAINERS = "sync-containers";
 const PDF_RECONSTRUCTION_COMMANDS = {
   start: "start-pdf-reconstruction",
   retry: "retry-pdf-reconstruction",
+  pause: "pause-pdf-reconstruction",
+  resume: "resume-pdf-reconstruction",
   cancel: "cancel-pdf-reconstruction",
 };
 const PDF_RECONSTRUCTION_WRITES = new Set(Object.values(PDF_RECONSTRUCTION_COMMANDS));
@@ -820,7 +822,11 @@ function getCommandDescription(command: string, payload: any): { description: st
       break;
     case PDF_RECONSTRUCTION_COMMANDS.start:
     case PDF_RECONSTRUCTION_COMMANDS.retry:
+    case PDF_RECONSTRUCTION_COMMANDS.resume:
       description = "Queueing high-quality PDF extraction";
+      break;
+    case PDF_RECONSTRUCTION_COMMANDS.pause:
+      description = "Pausing high-quality PDF extraction";
       break;
     case PDF_RECONSTRUCTION_COMMANDS.cancel:
       description = "Cancelling high-quality PDF extraction";
@@ -2640,7 +2646,7 @@ const COMMAND_VERSION = 2;
 async function sendCommand(host: string | null, command: string, payload: object, base64Data: string | null): Promise<any> {
   const d: any = { command, version: COMMAND_VERSION, jsonData: JSON.stringify(payload) };
   if (base64Data) { d.base64Data = base64Data; }
-  // These requests just enqueue or cancel work. A stalled remote server must
+  // These requests just enqueue or stop work. A stalled remote server must
   // release the command queue so the rest of a PDF selection can proceed.
   const signal = PDF_RECONSTRUCTION_WRITES.has(command) ? AbortSignal.timeout(30000) : undefined;
   const r = await post(host, '/command', d, signal);

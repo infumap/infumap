@@ -16,7 +16,7 @@ import { toolbarDialogContentRef } from "./toolbarDialog";
 
 interface RequestInfo {
   requestId: string;
-  status: "queued" | "running" | "staged" | "published" | "failed" | "cancelled";
+  status: "queued" | "running" | "paused" | "staged" | "published" | "failed" | "cancelled";
   model: string | null;
   pageCount: number;
   completedPages: number;
@@ -88,9 +88,14 @@ function progress(job: RequestInfo): string {
   return `Processing page ${job.currentPage} of ${job.pageCount} · ${job.completedPages} saved`;
 }
 
-function retryLabel(job: RequestInfo): string {
-  return job.status === "failed" && !needsIndividualRetry(job) && job.completedPages < job.pageCount
-    ? "Retry missing pages" : "Retry";
+function primaryAction({ job, published }: ExtractionInfo) {
+  if (active(job)) { return { action: "pause", label: "Pause" } as const; }
+  if (job?.status === "paused") { return { action: "resume", label: "Resume" } as const; }
+  if (job && retryable(job)) {
+    const missing = job.status === "failed" && !needsIndividualRetry(job) && job.completedPages < job.pageCount;
+    return { action: "retry", label: missing ? "Retry missing pages" : "Retry" } as const;
+  }
+  return { action: "start", label: published ? "Run again" : "Run high-quality extraction" } as const;
 }
 
 function failure(job: RequestInfo): string {
@@ -131,13 +136,12 @@ function createRow(item: FileItem) {
     }
   };
 
-  const run = async (signal: AbortSignal, batch: boolean) => {
+  const run = async (signal: AbortSignal, mode: "primary" | "batch" | "cancel") => {
     const current = info();
     if (!current || busy() || readError()) { return; }
-    const cancel = active(current.job);
-    if (batch && (current.published || cancel || needsIndividualRetry(current.job))) { return; }
-    if (!cancel && (current.unavailable || current.publicationError)) { return; }
-    const action = cancel ? "cancel" : retryable(current.job) ? "retry" : "start";
+    if (mode === "batch" && !eligible()) { return; }
+    const action = mode === "cancel" ? "cancel" : primaryAction(current).action;
+    if (action !== "cancel" && action !== "pause" && (current.unavailable || current.publicationError)) { return; }
     setBusy(true);
     setActionError("");
     ++revision;
@@ -158,7 +162,7 @@ function createRow(item: FileItem) {
   const eligible = () => {
     const state = info();
     return !!state && !readError() && !busy() && !state.published && !active(state.job)
-      && !needsIndividualRetry(state.job) && !state.unavailable && !state.publicationError;
+      && state.job?.status !== "paused" && !needsIndividualRetry(state.job) && !state.unavailable && !state.publicationError;
   };
   const summary = () => {
     const state = info();
@@ -168,6 +172,7 @@ function createRow(item: FileItem) {
     if (active(state.job)) { return progress(state.job!); }
     if (state.publicationError) { return "Needs repair"; }
     if (needsIndividualRetry(state.job)) { return "Retry from page 1"; }
+    if (state.job?.status === "paused") { return "Paused"; }
     if (state.job?.status === "failed") { return "Failed"; }
     if (state.job?.status === "cancelled") { return "Cancelled"; }
     if (state.updatingSearch) { return "Updating search"; }
@@ -272,6 +277,7 @@ const PdfDetails: Component<{ row: Row, signal: AbortSignal }> = props => {
       <Show when={row.info()} fallback={!row.readError() && <span class={DIALOG_NOTE_CLASS}>Checking extraction…</span>}>{info => {
         const job = () => info().job;
         const running = () => active(job());
+        const paused = () => job()?.status === "paused";
         const model = () => running() ? job()?.model ?? info().model : info().model;
         return <>
           <Show when={info().published}>{published => <>
@@ -304,7 +310,16 @@ const PdfDetails: Component<{ row: Row, signal: AbortSignal }> = props => {
             <Show when={running()}>
               <div role="status" class="font-medium">{progress(attempt())}</div>
             </Show>
-            <Show when={running() && attempt().pageCount > 0}>
+            <Show when={paused()}>
+              <div role="status" class="font-medium">Paused{attempt().pageCount ? ` · ${savedCount(attempt())}` : ""}</div>
+              <Show when={attempt().errorCode === "pdf_identity_changed"}>
+                <div class="text-amber-800">The PDF or model configuration changed. Restore the previous configuration to resume, or discard this run to start over.</div>
+              </Show>
+              <Show when={attempt().model && attempt().model !== model()}>
+                <div class={DIALOG_NOTE_CLASS}>Paused model · {attempt().model}</div>
+              </Show>
+            </Show>
+            <Show when={(running() || paused()) && attempt().pageCount > 0}>
               <progress aria-label="Pages saved" class="h-1.5 w-full" value={attempt().completedPages} max={attempt().pageCount} />
             </Show>
             <Show when={retryable(attempt())}>
@@ -325,12 +340,17 @@ const PdfDetails: Component<{ row: Row, signal: AbortSignal }> = props => {
             <div class={DIALOG_NOTE_CLASS}>{running() ? "Running with " : "Model · "}{model()}</div>
           </Show>
           <Show when={info().unavailable}><div class={DIALOG_NOTE_CLASS}>{info().unavailable}</div></Show>
-          <button type="button" class={`self-start mt-1 ${dialogButtonClass()}`}
-            disabled={row.busy() || !!row.readError() || (!running() && !!(info().publicationError || info().unavailable))}
-            onClick={() => void row.run(props.signal, false)}>
-            {row.busy() ? "Sending…" : running() ? "Cancel" : retryable(job()) ? retryLabel(job()!) :
-              info().published ? "Run again" : "Run high-quality extraction"}
-          </button>
+          <div class="mt-1 flex flex-wrap items-center gap-2">
+            <button type="button" class={dialogButtonClass()}
+              disabled={row.busy() || !!row.readError() || (!running() && !!(info().publicationError || info().unavailable))}
+              onClick={() => void row.run(props.signal, "primary")}>
+              {row.busy() ? "Sending…" : primaryAction(info()).label}
+            </button>
+            <Show when={running() || paused()}>
+              <button type="button" class={DIALOG_LINK_CLASS} disabled={row.busy() || !!row.readError()}
+                onClick={() => void row.run(props.signal, "cancel")}>Cancel and discard</button>
+            </Show>
+          </div>
         </>;
       }}</Show>
       <Show when={row.actionError()}><div role="alert" class="text-red-700">{row.actionError()}</div></Show>
@@ -386,7 +406,7 @@ export const PdfExtractionInfo: Component<{ targets: FileItem[], selectionCount:
     const selected = eligible();
     setSending(true);
     try {
-      await forRows(selected, row => row.run(controller.signal, true));
+      await forRows(selected, row => row.run(controller.signal, "batch"));
     } finally {
       setSending(false);
     }
@@ -403,7 +423,7 @@ export const PdfExtractionInfo: Component<{ targets: FileItem[], selectionCount:
           onClick={() => void startBatch()}>
           {sending() ? "Queueing…" : "Run high-quality extraction"}
         </button>
-        <p class={`mt-1 mb-2 ${DIALOG_NOTE_CLASS}`}>Skips completed, active and unavailable PDFs. Expand a PDF for individual controls.</p>
+        <p class={`mt-1 mb-2 ${DIALOG_NOTE_CLASS}`}>Skips completed, active, paused and unavailable PDFs. Expand a PDF for individual controls.</p>
       </Show>
       <For each={rows()}>{row =>
         <Show when={batch()} fallback={<>

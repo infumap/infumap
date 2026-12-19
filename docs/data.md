@@ -8,7 +8,7 @@ Each user lives under `user_<user_id>` in the configured data directory. In addi
 
 - `text/<first-two-item-id-chars>/<item_id>_text` holds standard PDF Markdown, the image description (JSON) for an image, or a copy of the original for a Markdown, plain text or `.chat` item. `<item_id>_manifest.json` describes it.
 - `pdf_high_quality/<item_id>/active.json` identifies the published `<generation>.md` for a PDF. It records the source and text checksums, model, quantization when known, prompt version, publication time and page count.
-- `pdf_reconstruction/<item_id>/` holds the latest request and any unfinished pages. A failed or cancelled request leaves the published copy in use.
+- `pdf_reconstruction/<item_id>/` holds the latest request and any unfinished pages. Paused runs keep their saved pages across restarts. Pausing, cancelling or failing a run leaves the published copy in use.
 - `text/<first-two-item-id-chars>/<item_id>_geo.json` and `<item_id>_geo_manifest.json` hold an image's location lookup, when location lookup is configured.
 - `fragments/<first-two-item-id-chars>/<item_id>/fragments.jsonl` contains the searchable fragments built from the local text.
 - `fragments/<first-two-item-id-chars>/<item_id>/fragments_manifest.json` describes the fragment build.
@@ -26,7 +26,7 @@ Infumap regenerates missing search artifacts automatically. High-quality PDF ext
 
 Once high-quality extraction succeeds, Infumap uses the published Markdown. The standard copy remains available for inspection. With permission to read the item, open `/files/<item_id>/text` for the active version, or append `?version=standard` or `?version=high-quality` to request a specific copy.
 
-During extraction or after a failure, the owner can select a saved page under **ⓘ → Unpublished preview** and open its Markdown in a new tab.
+During extraction, while paused or after a failure, the owner can select a saved page under **ⓘ → Unpublished preview** and open its Markdown in a new tab.
 Infumap lists their physical page numbers in `job.savedPages` at `/files/<item_id>/pdf-extraction`.
 Use `/files/<item_id>/pdf-extraction/<request_id>/<page_number>` with the current `job.requestId` to
 read one validated page as JSON. Page numbers start at 1. Previews stay separate from chat attachments,
