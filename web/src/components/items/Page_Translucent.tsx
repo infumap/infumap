@@ -33,6 +33,7 @@ import { CollectionCornerGlyph } from "../library/CollectionGlyph";
 import { isCollectionPage } from "../../items/collection";
 import { ArrangeAlgorithm, PageFns } from "../../items/page-item";
 import { InfuResizeTriangle } from "../library/InfuResizeTriangle";
+import { measureWidthBl } from "../../layout/text";
 import { VesCache } from "../../layout/ves-cache";
 import { VisualElementSignal } from "../../util/signals";
 import { PageVisualElementProps } from "./Page";
@@ -383,7 +384,14 @@ export const Page_Translucent: Component<PageVisualElementProps> = (props: PageV
     const dayNumberWidthPx = CALENDAR_DAY_NUMBER_WIDTH_PX * scale;
     const dayNumberLeftPx = CALENDAR_DAY_NUMBER_LEFT_PX * scale;
     const dayLabelFontSizePx = Math.max(7, 10 * Math.min(scale, rowHeightPx / LINE_HEIGHT_PX));
-    const titleFontSizePx = Math.max(10, 24 * scale);
+    const title = formatCalendarMiniRangeTitle(dayLayouts);
+    // Measure at a fixed size so resizing the embed can reuse the cached width.
+    const titleStyle = { fontSize: 24, lineHeightMultiplier: 1, isBold: true, isCode: false, alignClass: "text-center whitespace-nowrap" };
+    const titleWidthPx = measureWidthBl(title, titleStyle) * LINE_HEIGHT_PX;
+    const titleFontSizePx = Math.min(
+      Math.max(10, titleStyle.fontSize * scale),
+      titleStyle.fontSize * columnWidthPx * 0.95 / titleWidthPx,
+    );
     const visibleCalendarPosition = (combinedIndex: number, year?: number) => {
       const decoded = decodeCalendarCombinedIndex(combinedIndex);
       return getCalendarMiniDayLayoutForPosition(dayLayouts, { ...decoded, year });
@@ -418,8 +426,8 @@ export const Page_Translucent: Component<PageVisualElementProps> = (props: PageV
           style={`left: ${-borderWidthPx()}px; top: ${-borderWidthPx()}px; width: ${childArea.w}px; height: ${childArea.h}px;`}>
           <div class="absolute flex items-center justify-center font-bold"
             style={`left: ${leftRightMarginPx}px; top: ${titleTopPx}px; width: ${columnWidthPx}px; height: ${titleHeightPx}px; ` +
-              `font-size: ${titleFontSizePx}px; color: #111827; overflow: hidden; white-space: nowrap; text-overflow: ellipsis;`}>
-            {formatCalendarMiniRangeTitle(dayLayouts)}
+              `font-size: ${titleFontSizePx}px; color: #111827; overflow: hidden; white-space: nowrap;`}>
+            {title}
           </div>
 
           <For each={dayLayouts}>{dayLayout => {

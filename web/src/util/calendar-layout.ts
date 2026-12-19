@@ -574,15 +574,17 @@ export function formatCalendarMiniRangeTitle(dayLayouts: ReadonlyArray<CalendarM
   const last = dayLayouts[dayLayouts.length - 1];
   const firstMonth = CALENDAR_MONTH_NAMES[first.month - 1];
   const lastMonth = CALENDAR_MONTH_NAMES[last.month - 1];
-  if (first.year == last.year && first.month == last.month) {
+  const monthSpan = encodeCalendarMonthIndex(last.year, last.month) - encodeCalendarMonthIndex(first.year, first.month);
+  if (monthSpan == 0) {
     return first.day == last.day
       ? `${firstMonth} ${first.day}`
-      : `${firstMonth} ${first.day}-${last.day}`;
+      : `${firstMonth} ${first.day}–${last.day}`;
   }
-  if (first.year == last.year) {
-    return `${firstMonth} ${first.day} - ${lastMonth} ${last.day}`;
+  // The mini calendar starts today, so even Dec–Jan is unambiguous until a month appears twice.
+  if (monthSpan < 12) {
+    return `${firstMonth} ${first.day} – ${lastMonth} ${last.day}`;
   }
-  return `${firstMonth} ${first.day}, ${first.year} - ${lastMonth} ${last.day}, ${last.year}`;
+  return `${firstMonth} ${first.day}, ${first.year} – ${lastMonth} ${last.day}, ${last.year}`;
 }
 
 export function calculateCalendarDimensions(
