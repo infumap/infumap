@@ -158,8 +158,12 @@ async fn server_with_efforts(reply: Value, efforts: &'static [&'static str]) -> 
             requests.lock().unwrap().push((path.clone(), body.clone(), bytes));
             let data = match path.as_str() {
               "/direct/v1/models" => json!({"data":[{"id":"shared"}]}),
-              "/direct/props" => json!({"chat_template_caps":{"reasoning_effort_levels":efforts},
-                "default_generation_settings":{"n_ctx":4096,"params":{"top_p":0.75}}}),
+              "/direct/props" => json!({
+                "model_alias":" active-model ",
+                "chat_template_caps":{"reasoning_effort_levels":efforts},
+                "default_generation_settings":{"n_ctx":4096,"params":{"top_p":0.75}}
+              }),
+              "/unnamed/props" => json!({"model_alias":"  ","model_path":"/private/model.gguf"}),
               "/mac/v1/models" => json!({"data":[{"id":"public","owned_by":"omlx"}]}),
               "/mac/v1/models/status" if authorized => {
                 json!({"models":[{"id":"physical","model_alias":"public","reasoning_levels":efforts}]})
@@ -223,6 +227,7 @@ adapter = "llama_cpp"
     .unwrap();
   let catalog = serde_json::to_value(chat_backends(&config).await).unwrap();
   let model = &catalog["backends"][0]["models"][0];
+  assert_eq!(model["name"], "shared");
   assert_eq!(model["reasoningEfforts"], json!(["none", "low", "high"]));
   assert_eq!(model["generationDefaults"], json!({"topP":0.75}));
   assert_eq!(model["defaultEffort"], "high");
@@ -259,7 +264,7 @@ discover_models = false
   let catalog = serde_json::to_value(chat_backends(&cfg).await).unwrap();
   let model = &catalog["backends"][0]["models"][0];
   assert_eq!(model["id"], "default");
-  assert_eq!(model["name"], "Server default");
+  assert_eq!(model["name"], "active-model");
   assert_eq!(model["reasoningEfforts"], json!(["low", "high", "max"]));
   assert_eq!(model["generationDefaults"], json!({"topP":0.75}));
   let selected = serde_json::from_value(catalog["defaultConfiguration"]["model"].clone()).unwrap();
@@ -276,18 +281,22 @@ discover_models = false
   let catalog = serde_json::to_value(chat_backends(&alias).await).unwrap();
   let model = &catalog["backends"][0]["models"][0];
   assert_eq!(model["id"], "stable");
+  assert_eq!(model["name"], "stable");
   assert_eq!(model["reasoningEfforts"], json!(["low", "high", "max"]));
   assert_eq!(model["contextLength"], 4096);
 
-  let fallback = config("private", "");
-  let catalog = serde_json::to_value(chat_backends(&fallback).await).unwrap();
-  let model = &catalog["backends"][0]["models"][0];
-  assert_eq!(model["id"], "default");
-  assert_eq!(model["reasoningEfforts"], json!([]));
-  assert!(model["generationParameters"].as_array().unwrap().contains(&json!("temperature")));
+  for path in ["unnamed", "private"] {
+    let fallback = config(path, "");
+    let catalog = serde_json::to_value(chat_backends(&fallback).await).unwrap();
+    let model = &catalog["backends"][0]["models"][0];
+    assert_eq!(model["id"], "default");
+    assert_eq!(model["name"], "Server default");
+    assert_eq!(model["reasoningEfforts"], json!([]));
+    assert!(model["generationParameters"].as_array().unwrap().contains(&json!("temperature")));
+  }
   let requests = log.lock().unwrap();
   let paths: Vec<_> = requests.iter().map(|(path, _, _)| path.as_str()).collect();
-  assert_eq!(paths, ["/direct/props", "/direct/props", "/direct/props", "/private/props"]);
+  assert_eq!(paths, ["/direct/props", "/direct/props", "/direct/props", "/unnamed/props", "/private/props"]);
 }
 
 #[tokio::test]

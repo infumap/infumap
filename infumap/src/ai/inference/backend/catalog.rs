@@ -286,6 +286,12 @@ async fn fetch_models(provider: &ChatProvider) -> InfuResult<Vec<ChatModelInfo>>
       && let Ok(client) = discovery_client(provider)
       && let Some(props) = model_capabilities(&client, provider).await
     {
+      if id == "default"
+        && let Some(alias) = props["model_alias"].as_str().map(str::trim)
+        && crate::query_configuration::validate_text(alias, "model alias", 512).is_ok()
+      {
+        model.name = Some(alias.to_owned());
+      }
       apply_llama_properties(&mut model, &props);
     }
     return Ok(vec![model_info(provider, model).ok_or("Invalid configured chat model.")?]);

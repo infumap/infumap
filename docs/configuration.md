@@ -120,7 +120,8 @@ API key when needed, and users select an explicit model from the catalog. Generi
 the returned order.
 
 For a local server whose active model changes frequently, set `discover_models = false`. Infumap
-never fetches its catalog and offers one **Server default** choice, sending `"model": "default"`.
+skips the model catalog and sends `"model": "default"`. The picker shows the active model
+alias when `llama_cpp` reports one in `/props`. Otherwise it shows **Server default**.
 The optional `model_name` changes that request ID and the displayed choice, for example:
 
 ```toml
