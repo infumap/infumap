@@ -132,7 +132,7 @@ export function QueryToolsPicker(props: ToolsPickerProps) {
             <div><div>{queryPrivacyModeLabel(option.value)}</div><div class="text-[11px] text-neutral-500">{option.description}</div></div>
           </label>}</For>
         </fieldset>
-        <Show when={liveChatId()} keyed>{id => <ChatTopicPermissions chatId={id} existingOnly />}</Show>
+        <Show when={liveChatId()} keyed>{id => <ChatTopicPermissions chatId={id} />}</Show>
         <Show when={store.general.queryProfiles.error()}><div class="px-3 py-1 text-[12px] text-red-700">{store.general.queryProfiles.error()}</div></Show>
         <Show when={store.general.chatBackendsError()}><div class="px-3 py-1 text-[12px] text-red-700">{store.general.chatBackendsError()}</div></Show>
         <Show when={store.general.chatBackends() == null && store.general.chatBackendsError() == null}>

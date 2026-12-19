@@ -49,6 +49,22 @@ fn ambiguous_or_incomplete_reviews_never_authorize_a_subset() {
 }
 
 #[test]
+fn topic_suggestions_are_optional_and_only_for_approval() {
+  for (decision, topic, expected) in [
+    ("ask", "  migraine prevention  ", Some("migraine prevention")),
+    ("allow", "migraine prevention", None),
+    ("ask", "  ", None),
+    ("ask", "health\nfinance", None),
+    ("ask", "https://example.org/private", None),
+    ("ask", "migraine\u{202e}prevention", None),
+    ("ask", &"é".repeat(65), None),
+  ] {
+    let reply = response(json!([{"id":0, "decision":decision, "reason":"Review.", "suggestedTopic":topic}]));
+    assert_eq!(parse_response(&reply, 1).unwrap()[0].suggested_topic.as_deref(), expected);
+  }
+}
+
+#[test]
 fn recorded_denials_keep_their_original_decision() {
   let recorded = json!({"callId":"old","decision":"deny","reason":"Private link.","approval":null});
   let call = serde_json::from_value::<ReviewedCall>(recorded.clone()).unwrap();
@@ -74,6 +90,7 @@ fn old_reviews_keep_the_full_provider_reply() {
 struct Host {
   approve_once: Option<&'static str>,
   topics_unavailable: bool,
+  suggestions: Mutex<Vec<(String, String)>>,
   reviews: Mutex<Vec<PrivacyReview>>,
 }
 impl ToolHost for Host {
@@ -93,7 +110,17 @@ impl ToolHost for Host {
   fn local_disclosure(&self, name: &str, args: &Value) -> Option<Value> {
     (name == "download").then(|| json!([{"url": args["url"]}]))
   }
-  async fn authorize(&self, _: usize, call: &OpenAiToolCall, _: &Value, reason: Option<&str>) -> Result<(), String> {
+  async fn authorize(
+    &self,
+    _: usize,
+    call: &OpenAiToolCall,
+    _: &Value,
+    reason: Option<&str>,
+    suggested_topic: Option<&str>,
+  ) -> Result<(), String> {
+    if let Some(topic) = suggested_topic {
+      self.suggestions.lock().unwrap().push((call.id.clone(), topic.to_owned()));
+    }
     match reason {
       Some(_) if self.approve_once == Some(call.id.as_str()) => Ok(()),
       Some(reason) => Err(format!("Manual approval: {reason}")),
@@ -165,7 +192,7 @@ fn call(id: &str, name: &str, arguments: Value) -> OpenAiToolCall {
 async fn one_isolated_review_per_round_applies_each_decision_to_the_right_call() {
   let (url, log) = server(response(json!([
     {"id":3,"decision":"allow","reason":"Public."},
-    {"id":2,"decision":"ask","reason":"Sensitive topic."},
+    {"id":2,"decision":"ask","reason":"Sensitive topic.","suggestedTopic":"migraine prevention"},
     {"id":0,"decision":"allow","reason":"Public filing."},
     {"id":1,"decision":"ask","reason":"Private link."}
   ])))
@@ -224,6 +251,7 @@ require_approval = true
   let counts = CallCounts::default();
   let replies = tools.execute_round(&calls, 1, &counts, "r", "other-model", &history).await.unwrap();
   let text = |i: usize| replies[i].content.as_deref().unwrap();
+  assert_eq!(*tools.host.suggestions.lock().unwrap(), [("d".to_owned(), "migraine prevention".to_owned())]);
   assert_eq!(text(0), "public result");
   assert_eq!(text(1), "local");
   assert_eq!(text(2), "Manual approval: Private link.");
@@ -356,6 +384,7 @@ async fn incomplete_batch_requires_manual_review_for_every_disclosure() {
   assert_eq!(failure["response"]["timings"]["cache_n"], 522);
   assert!(failure["response"]["choices"][0]["message"]["content"].is_string());
   assert!(traces[0].calls.iter().all(|call| call.decision == RecordedAction::Ask));
+  assert!(tools.host.suggestions.lock().unwrap().is_empty());
   assert!(traces[1].request.is_none() && traces[1].response.is_none());
   assert!(!serde_json::to_string(&traces[1]).unwrap().contains("private error details"));
 }

@@ -2782,6 +2782,8 @@ struct ChatToolApprovalRequest {
   #[serde(rename = "callId")]
   call_id: String,
   approved: bool,
+  #[serde(rename = "allowTopic")]
+  allow_topic: Option<String>,
 }
 
 #[derive(Serialize)]
@@ -2791,12 +2793,13 @@ struct ChatToolApprovalResponse {
 
 enum ToolApprovalDecision {
   Approved,
+  AllowTopic(String),
   Denied,
   TimedOut,
 }
 
 struct PendingToolApproval {
-  tx: oneshot::Sender<bool>,
+  tx: oneshot::Sender<ToolApprovalDecision>,
   expires_at: tokio::time::Instant,
 }
 
@@ -2828,19 +2831,19 @@ fn cancel_pending_tool_approvals(request_id: &str, user_id: &Uid) {
     pending.keys().filter(|(owner, request, _)| owner == user_id && request == request_id).cloned().collect::<Vec<_>>();
   for key in keys {
     if let Some(approval) = pending.remove(&key) {
-      let _ = approval.tx.send(false);
+      let _ = approval.tx.send(ToolApprovalDecision::Denied);
     }
   }
 }
 
-fn register_tool_approval(request_id: &str, call_id: &str, user_id: &Uid) -> oneshot::Receiver<bool> {
+fn register_tool_approval(request_id: &str, call_id: &str, user_id: &Uid) -> oneshot::Receiver<ToolApprovalDecision> {
   let (tx, rx) = oneshot::channel();
   let expires_at = tokio::time::Instant::now() + Duration::from_secs(CHAT_TOOL_APPROVAL_TIMEOUT_SECS);
   let mut pending = lock_pending_tool_approvals();
   if let Some(previous) =
     pending.insert((user_id.clone(), request_id.to_owned(), call_id.to_owned()), PendingToolApproval { tx, expires_at })
   {
-    let _ = previous.tx.send(false);
+    let _ = previous.tx.send(ToolApprovalDecision::Denied);
   }
   rx
 }
@@ -2849,7 +2852,7 @@ async fn wait_for_tool_approval(
   request_id: &str,
   call_id: &str,
   user_id: &Uid,
-  rx: oneshot::Receiver<bool>,
+  rx: oneshot::Receiver<ToolApprovalDecision>,
 ) -> ToolApprovalDecision {
   let key = (user_id.clone(), request_id.to_owned(), call_id.to_owned());
   let expires_at = lock_pending_tool_approvals()
@@ -2857,15 +2860,20 @@ async fn wait_for_tool_approval(
     .map(|approval| approval.expires_at)
     .unwrap_or_else(|| tokio::time::Instant::now() + Duration::from_secs(CHAT_TOOL_APPROVAL_TIMEOUT_SECS));
   let decision = match tokio::time::timeout_at(expires_at, rx).await {
-    Ok(Ok(true)) => ToolApprovalDecision::Approved,
-    Ok(Ok(false)) | Ok(Err(_)) => ToolApprovalDecision::Denied,
+    Ok(Ok(decision)) => decision,
+    Ok(Err(_)) => ToolApprovalDecision::Denied,
     Err(_) => ToolApprovalDecision::TimedOut,
   };
   lock_pending_tool_approvals().remove(&key);
   decision
 }
 
-fn resolve_pending_tool_approval(request_id: &str, call_id: &str, user_id: &Uid, approved: bool) -> bool {
+fn resolve_pending_tool_approval(
+  request_id: &str,
+  call_id: &str,
+  user_id: &Uid,
+  decision: ToolApprovalDecision,
+) -> bool {
   let key = (user_id.clone(), request_id.to_owned(), call_id.to_owned());
   let mut pending = lock_pending_tool_approvals();
   // Let the original timeout resolve an expired approval as timed out, rather than dropping its sender and
@@ -2874,7 +2882,7 @@ fn resolve_pending_tool_approval(request_id: &str, call_id: &str, user_id: &Uid,
     return false;
   }
   match pending.remove(&key) {
-    Some(approval) => approval.tx.send(approved).is_ok(),
+    Some(approval) => approval.tx.send(decision).is_ok(),
     _ => false,
   }
 }
@@ -2994,7 +3002,12 @@ pub async fn serve_chat_tool_approval_route(
     return not_found_response();
   }
 
-  if resolve_pending_tool_approval(&request.request_id, &request.call_id, &session.user_id, request.approved) {
+  let decision = match (request.approved, request.allow_topic) {
+    (true, Some(topic)) => ToolApprovalDecision::AllowTopic(topic),
+    (true, None) => ToolApprovalDecision::Approved,
+    (false, _) => ToolApprovalDecision::Denied,
+  };
+  if resolve_pending_tool_approval(&request.request_id, &request.call_id, &session.user_id, decision) {
     json_response(&ChatToolApprovalResponse { ok: true })
   } else {
     not_found_response()
@@ -4617,7 +4630,12 @@ url = "http://127.0.0.1:9/mcp"
         let run = run_chat_with_tools(config, &f.db, &f.session, &request, resources, &progress, None);
         let review = async {
           if mode == PrivacyMode::Guarded {
-            while !resolve_pending_tool_approval(&progress.request_id, "call-1", &f.session.user_id, false) {
+            while !resolve_pending_tool_approval(
+              &progress.request_id,
+              "call-1",
+              &f.session.user_id,
+              ToolApprovalDecision::Denied,
+            ) {
               tokio::task::yield_now().await;
             }
           }
@@ -4830,6 +4848,70 @@ mod live_chat_tests {
       note_id,
       _dir: t.dir,
     }
+  }
+
+  #[tokio::test]
+  async fn only_approving_the_offered_topic_grants_it_to_the_live_chat() {
+    use ToolApprovalDecision::*;
+    use inference::ToolHost;
+    let f = fixture().await;
+    let config = Config::default();
+    let resources = ChatResources {
+      endpoint: ChatEndpoint {
+        adapter: ChatAdapter::Openai,
+        label: "test".into(),
+        model: "test".into(),
+        url: "http://127.0.0.1:9/".parse().unwrap(),
+        api_key: None,
+        reasoning: backend::ChatReasoning::ModelDefault,
+        connect_timeout: Duration::ZERO,
+        read_timeout: Duration::ZERO,
+      },
+      infumap_data: None,
+      name_map: HashMap::new(),
+      tools: vec![],
+    };
+    let progress = ChatProgressReporter::unobserved(new_uid());
+    let host = execution::ChatTools {
+      db: &f.db,
+      session: &f.session,
+      query_item_id: Some(&f.query_item_id),
+      guarded: true,
+      config: &config,
+      resources: &resources,
+      progress: &progress,
+      search_reminder_sent: false,
+    };
+    let call: OpenAiToolCall = serde_json::from_value(serde_json::json!({
+      "id":"search", "function":{"name":"web_search","arguments":{"query":"migraine prevention"}}
+    }))
+    .unwrap();
+    let approve = async |suggestion: &str, decisions: Vec<ToolApprovalDecision>| {
+      let args = serde_json::json!({"query":"migraine prevention"});
+      let request = host.authorize(1, &call, &args, Some("Sensitive interest."), Some(suggestion));
+      let respond = async {
+        for decision in decisions {
+          while !pending_tool_approval_ids(&progress.request_id, &f.session.user_id).contains(&call.id) {
+            tokio::task::yield_now().await;
+          }
+          assert!(resolve_pending_tool_approval(&progress.request_id, &call.id, &f.session.user_id, decision));
+        }
+      };
+      tokio::time::timeout(Duration::from_secs(5), async { tokio::join!(request, respond) }).await.unwrap().0.is_ok()
+    };
+    assert!(approve("migraine prevention", vec![Approved]).await);
+    assert!(!approve("migraine prevention", vec![Denied]).await);
+    assert!(!approve("migraine prevention", vec![AllowTopic("all health".into())]).await);
+    assert!(host.reviewing().await.unwrap().is_empty());
+    assert!(approve("migraine prevention", vec![AllowTopic("migraine prevention".into())]).await);
+    assert_eq!(host.reviewing().await.unwrap(), ["migraine prevention"]);
+
+    // Other pending calls can fill the remaining slots before the user clicks.
+    for i in 1..crate::query_configuration::MAX_CHAT_TOPICS {
+      privacy::grant_topic(&f.db, &f.session, &f.query_item_id, format!("topic {i}")).await.unwrap();
+    }
+    assert!(!approve("sleep", vec![AllowTopic("sleep".into()), Denied]).await);
+    assert!(!host.reviewing().await.unwrap().iter().any(|topic| topic == "sleep"));
   }
 
   #[tokio::test]

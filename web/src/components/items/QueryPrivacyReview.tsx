@@ -5,7 +5,7 @@ import type { PrivacyReview, ReviewApproval } from "../../store/StoreProvider_Pe
 
 const approvalLabels: Record<ReviewApproval, string> = {
   required: "Approval required",
-  approved: "Approved once",
+  approved: "Approved",
   declined: "Declined",
   timed_out: "Approval timed out",
   unavailable: "Blocked in background work",

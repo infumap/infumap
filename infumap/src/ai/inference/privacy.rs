@@ -11,6 +11,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use super::backend::judge_endpoint;
+use crate::query_configuration::MAX_TOPIC_BYTES;
 
 const TIMEOUT: Duration = Duration::from_secs(90);
 const MAX_RESPONSE_BYTES: usize = 128 * 1024;
@@ -98,11 +99,12 @@ pub(crate) enum ReviewApproval {
 }
 
 #[derive(Debug, Deserialize)]
-#[serde(deny_unknown_fields)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(super) struct Verdict {
   id: usize,
   pub decision: Action,
   pub reason: String,
+  pub suggested_topic: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -138,6 +140,19 @@ fn parse_response(response: &Value, count: usize) -> InfuResult<Vec<Verdict>> {
     })
   {
     return Err("Invalid privacy decisions.".into());
+  }
+  for verdict in &mut decisions {
+    // Suggestions become button text. Discard an unusable label without losing the approval prompt.
+    verdict.suggested_topic = verdict
+      .suggested_topic
+      .take()
+      .filter(|topic| {
+        verdict.decision == Action::Ask
+          && topic.len() <= MAX_TOPIC_BYTES
+          && topic.chars().any(char::is_alphanumeric)
+          && topic.chars().all(|c| c.is_alphanumeric() || " -–'’(),/+".contains(c))
+      })
+      .map(|topic| topic.trim().to_owned());
   }
   Ok(decisions)
 }
@@ -217,7 +232,9 @@ pub(super) fn require_approval(trace: &mut PrivacyReview, count: usize, failure:
   // The normal approval path requires a human in chat and refuses unattended calls.
   // Never put an upstream error body or private configuration in a prompt.
   log::warn!("{failure} Requiring approval for {} external calls.", count);
-  (0..count).map(|id| Verdict { id, decision: Action::Ask, reason: failure.to_owned() }).collect()
+  (0..count)
+    .map(|id| Verdict { id, decision: Action::Ask, reason: failure.to_owned(), suggested_topic: None })
+    .collect()
 }
 
 #[cfg(test)]

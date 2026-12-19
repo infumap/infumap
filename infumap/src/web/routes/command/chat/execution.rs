@@ -55,6 +55,7 @@ impl<'a> inference::ToolHost for ChatTools<'a> {
     tool_call: &OpenAiToolCall,
     arguments: &Value,
     approval_reason: Option<&str>,
+    suggested_topic: Option<&str>,
   ) -> Result<Self::Approval, String> {
     let (db, session, config, progress) = (self.db, self.session, self.config, self.progress);
     let ChatResources { infumap_data, name_map, .. } = self.resources;
@@ -100,29 +101,42 @@ impl<'a> inference::ToolHost for ChatTools<'a> {
       };
       let mut preview = preview.unwrap_or_else(|| serde_json::json!({}));
       preview["privacyReason"] = Value::String(reason.to_owned());
-      if self.guarded
-        && let Some(id) = self.query_item_id
-      {
-        preview["topicChatId"] = Value::String(id.clone());
+      let mut suggestion = self.query_item_id.zip(suggested_topic).filter(|_| self.guarded);
+      if let Some((_, topic)) = suggestion {
+        preview["suggestedTopic"] = Value::String(topic.to_owned());
       }
-      let decision = register_tool_approval(&progress.request_id, &tool_call.id, &session.user_id);
-      progress
-        .tool_approval_required(
-          round,
-          &tool_call.id,
-          &tool_call.function.name,
-          source,
-          query,
-          url,
-          arguments.clone(),
-          Some(preview),
-        )
-        .await;
-      let decision = wait_for_tool_approval(&progress.request_id, &tool_call.id, &session.user_id, decision).await;
+      let decision = loop {
+        let pending = register_tool_approval(&progress.request_id, &tool_call.id, &session.user_id);
+        progress
+          .tool_approval_required(
+            round,
+            &tool_call.id,
+            &tool_call.function.name,
+            source,
+            query.clone(),
+            url.clone(),
+            arguments.clone(),
+            Some(preview.clone()),
+          )
+          .await;
+        let decision = wait_for_tool_approval(&progress.request_id, &tool_call.id, &session.user_id, pending).await;
+        let ToolApprovalDecision::AllowTopic(ref topic) = decision else { break decision };
+        // Only the accepted decision for this live call can save its exact suggestion.
+        let Some((id, offered)) = suggestion.take().filter(|(_, offered)| *offered == topic) else {
+          break ToolApprovalDecision::Denied;
+        };
+        if privacy::grant_topic(db, session, id, offered.to_owned()).await.is_ok() {
+          break decision;
+        }
+        preview["suggestedTopic"] = Value::Null;
+        preview["privacyReason"] =
+          Value::String(format!("{reason} Couldn't save the topic. Choose whether to allow this request once."));
+      };
       if self.guarded {
         use inference::ReviewApproval;
         let (text, outcome) = match decision {
           ToolApprovalDecision::Approved => ("Request approved", ReviewApproval::Approved),
+          ToolApprovalDecision::AllowTopic(_) => ("Request approved and topic saved", ReviewApproval::Approved),
           ToolApprovalDecision::Denied => ("Request declined", ReviewApproval::Declined),
           ToolApprovalDecision::TimedOut => ("Approval timed out", ReviewApproval::TimedOut),
         };
@@ -132,7 +146,7 @@ impl<'a> inference::ToolHost for ChatTools<'a> {
           .await;
       }
       match decision {
-        ToolApprovalDecision::Approved => {}
+        ToolApprovalDecision::Approved | ToolApprovalDecision::AllowTopic(_) => {}
         ToolApprovalDecision::TimedOut => return Err(tool_error_json("Tool approval timed out.")),
         ToolApprovalDecision::Denied => return Err(tool_error_json("User declined.")),
       }

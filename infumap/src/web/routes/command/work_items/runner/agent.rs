@@ -103,6 +103,7 @@ impl ToolHost for &Session<'_> {
     call: &OpenAiToolCall,
     _: &Value,
     approval_reason: Option<&str>,
+    _suggested_topic: Option<&str>,
   ) -> Result<RunAccess, String> {
     if let Some(reason) = approval_reason {
       return Err(format!("This tool needs approval and cannot run in background work. {reason}"));

@@ -32,7 +32,7 @@ use super::{
   mcp,
   privacy::{self, Action, Proposal, RecordedAction, ReviewContext},
 };
-use crate::query_configuration::PrivacyMode;
+use crate::query_configuration::{MAX_CHAT_TOPICS, PrivacyMode};
 
 pub(crate) fn tool_call_arguments_value(tool_call: &OpenAiToolCall) -> InfuResult<Value> {
   match &tool_call.function.arguments {
@@ -72,6 +72,7 @@ pub(crate) trait ToolHost {
     call: &OpenAiToolCall,
     arguments: &Value,
     approval_reason: Option<&str>,
+    suggested_topic: Option<&str>,
   ) -> Result<Self::Approval, String>;
   async fn local(&self, call: &OpenAiToolCall, arguments: &Value, approval: Self::Approval) -> InfuResult<String>;
   async fn started(&self, round: usize, call: &OpenAiToolCall, arguments: &Value);
@@ -130,6 +131,7 @@ struct PreparedCall<'a> {
   route: Option<(&'a mcp::MappedMcpToolTarget, mcp::ChatToolServer)>,
   disclosure: Option<Disclosure>,
   approval_reason: Option<String>,
+  suggested_topic: Option<String>,
   refusal: Option<String>,
 }
 
@@ -198,15 +200,20 @@ impl<'t, H: ToolHost> Tools<'t, H> {
       };
       trace.duration_ms = started.elapsed().as_millis() as u64;
       for (item, verdict) in prepared.iter_mut().filter(|item| item.disclosure.is_some()).zip(verdicts) {
+        let mandatory = item.route.as_ref().is_some_and(|(_, server)| server.require_approval);
         let decision = match verdict.decision {
           Action::Allow => {
-            if !item.route.as_ref().is_some_and(|(_, server)| server.require_approval) {
+            if !mandatory {
               item.approval_reason = None;
             }
             RecordedAction::Allow
           }
           Action::Ask => {
             item.approval_reason = Some(verdict.reason.clone());
+            item.suggested_topic = verdict.suggested_topic.filter(|topic| {
+              let topics = &self.review_context.authorized_topics;
+              !mandatory && topics.len() < MAX_CHAT_TOPICS && !topics.iter().any(|t| t.eq_ignore_ascii_case(topic))
+            });
             RecordedAction::Ask
           }
         };
@@ -257,6 +264,7 @@ impl<'t, H: ToolHost> Tools<'t, H> {
       route: None,
       disclosure: None,
       approval_reason: None,
+      suggested_topic: None,
       refusal: None,
     };
     item.arguments = match tool_call_arguments_value(call) {
@@ -302,10 +310,12 @@ impl<'t, H: ToolHost> Tools<'t, H> {
     request_id: &str,
     model: &str,
   ) -> InfuResult<OpenAiChatMessage> {
-    let PreparedCall { call: tool_call, arguments, route, approval_reason, refusal, .. } = item;
+    let PreparedCall { call: tool_call, arguments, route, approval_reason, suggested_topic, refusal, .. } = item;
     let authorization = match refusal {
       Some(reason) => Err(serde_json::json!({ "error": reason }).to_string()),
-      None => self.host.authorize(round, tool_call, &arguments, approval_reason.as_deref()).await,
+      None => {
+        self.host.authorize(round, tool_call, &arguments, approval_reason.as_deref(), suggested_topic.as_deref()).await
+      }
     };
     let (tool_result, duration_ms) = match authorization {
       Err(reason) => (reason, 0),

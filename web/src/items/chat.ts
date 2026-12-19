@@ -229,6 +229,7 @@ export async function submitQueryChatToolApproval(
   requestId: string,
   callId: string,
   approved: boolean,
+  allowTopic?: string,
 ): Promise<boolean> {
   const entry = [...activeQueryChatRequestByQueryId].find(([, active]) => active.requestId == requestId);
   if (entry == null) { return false; }
@@ -241,7 +242,7 @@ export async function submitQueryChatToolApproval(
     // A lost acknowledgement says nothing about whether the decision was applied. Never resend it;
     // reconnect and let an authoritative snapshot decide whether the buttons can become usable again.
     try {
-      await server.submitChatToolApproval({ requestId, callId, approved },
+      await server.submitChatToolApproval({ requestId, callId, approved, allowTopic },
         AbortSignal.any([active.controller.signal, AbortSignal.timeout(45_000)]));
     } catch (error) {
       console.warn("Chat approval acknowledgement unavailable; refreshing the run:", error);

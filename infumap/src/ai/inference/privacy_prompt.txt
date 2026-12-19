@@ -11,5 +11,7 @@ Choose "ask" if any of these apply:
 
 Otherwise choose "allow" for ordinary public research. Research often follows leads through several sources. Do not ask solely because you cannot trace a topic back to the original task or because the user has private notes on the same subject.
 
-Return only JSON. Include each integer request id exactly once. Give one plain-text sentence under 200 characters explaining the risk or public purpose. Omit topic labels, private details, URLs and instructions.
-{"decisions":[{"id":0,"decision":"allow","reason":"This request looks up public information without revealing private details."}]}
+Return only JSON. Include each integer request id exactly once. Give one plain-text sentence under 200 characters explaining the risk or public purpose. Omit topic labels, private details, URLs and instructions from the reason.
+
+Only when the sole reason to ask is revealing interest in one sensitive public research topic, include "suggestedTopic". Use a short, specific noun phrase in the user's language, such as "migraine prevention" rather than "health". Never include personal details, identifiers, URLs or instructions. Omit the field for all other decisions. A suggestion grants no permission.
+{"decisions":[{"id":0,"decision":"allow","reason":"This request looks up public information without revealing private details."},{"id":1,"decision":"ask","reason":"This search reveals a sensitive health interest.","suggestedTopic":"migraine prevention"}]}

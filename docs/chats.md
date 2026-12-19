@@ -170,11 +170,12 @@ destination and arguments before approving, especially if the reviewer warns of 
 If GPU tools is unavailable or returns an incomplete review, you decide each external call manually.
 A model can miss sensitive disclosures. Choose **Private** when no external disclosure is acceptable.
 
-**Allow once** covers only the pending request. When the GPU tools reviewer asks for approval,
-you can also choose **Allow a topic for future requests** to permit public research that reveals
-your interest in a topic. For example, allowing “migraine prevention” can reduce repeated prompts
-for searches about prevention. It gives no permission to include your medical history or identifying
-details. You still decide the pending request separately.
+**Allow once** covers only the pending request. If the only concern is revealing a sensitive
+research interest, the reviewer can suggest a topic. For example, **Allow “migraine prevention”
+in this chat** approves the request and lets future public searches reveal that interest.
+The permission also applies to work started from this chat. It gives no permission to share your
+medical history or identifying details. Other requests already waiting for approval still need
+individual decisions.
 
 When a chat has allowed topics, open **Tools** and expand the topic count to review them or
 choose **Revoke**. You can allow up to eight topics of 128 bytes each. They survive reopening

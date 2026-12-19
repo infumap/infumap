@@ -23,9 +23,8 @@ import { BoundingBox } from "../../util/geometry";
 import { Uid } from "../../util/uid";
 import { MOUSE_RIGHT } from "../../input/mouse_down";
 import { PrivacyReviewLink, QueryPrivacyReview } from "./QueryPrivacyReview";
-import { ChatTopicPermissions } from "./QueryPrivacy";
 import { submitQueryChatToolApproval } from "../../items/chat";
-import type { PrivacyReview, QueryChatActivityModelRound, QueryChatActivityToolCall, QueryChatCompletedActivity } from "../../store/StoreProvider_PerItem";
+import type { QueryChatActivityModelRound, QueryChatActivityToolCall, QueryChatCompletedActivity } from "../../store/StoreProvider_PerItem";
 import { useStore } from "../../store/StoreProvider";
 import {
   QUERY_CHAT_ACTIVITY_HEADER_HEIGHT_PX,
@@ -319,10 +318,11 @@ function stopQueryChatActivityEvent(ev: Event): void {
   ev.stopPropagation();
 }
 
+const approvalButton = "max-w-full cursor-pointer rounded-xs border border-[#999] bg-white px-3 py-1 text-[12px] font-medium text-black [overflow-wrap:anywhere] disabled:cursor-default disabled:opacity-40";
+
 const QueryChatToolApproval: Component<{
   requestId: string | null,
   toolCall: QueryChatActivityToolCall,
-  review?: PrivacyReview,
 }> = (props) => {
   const [submittingApproval, setSubmittingApproval] = createSignal<{ requestId: string, callId: string } | null>(null);
   const submitting = () => {
@@ -331,17 +331,9 @@ const QueryChatToolApproval: Component<{
   };
   const prompt = () => queryChatToolApprovalPrompt(props.toolCall);
   const writePreview = () => queryChatWritePreview(props.toolCall.preview);
-  const [manageTopics, setManageTopics] = createSignal(false);
-  const topicChatId = () => {
-    const review = props.review;
-    // Failed reviews also record "ask", but topic permissions can't resolve those prompts.
-    if (!review || review.error || !review.calls.some(call => call.callId == props.toolCall.callId && call.decision == "ask")) {
-      return null;
-    }
-    return queryChatJsonString(queryChatJsonRecord(props.toolCall.preview)?.topicChatId);
-  };
+  const suggestedTopic = () => queryChatJsonString(queryChatJsonRecord(props.toolCall.preview)?.suggestedTopic);
   const approvalReason = () => queryChatJsonString(queryChatJsonRecord(props.toolCall.preview)?.privacyReason);
-  const decide = async (approved: boolean) => {
+  const decide = async (approved: boolean, allowTopic?: string) => {
     const requestId = props.requestId;
     if (requestId == null || submitting()) {
       return;
@@ -349,7 +341,7 @@ const QueryChatToolApproval: Component<{
     const approval = { requestId, callId: props.toolCall.callId };
     setSubmittingApproval(approval);
     try {
-      const stillPending = await submitQueryChatToolApproval(approval.requestId, approval.callId, approved);
+      const stillPending = await submitQueryChatToolApproval(approval.requestId, approval.callId, approved, allowTopic);
       if (stillPending && submittingApproval() == approval) {
         setSubmittingApproval(null);
       }
@@ -390,40 +382,21 @@ const QueryChatToolApproval: Component<{
         </>}
       </Show>
       <Show when={props.requestId != null}>
-        <div class="mt-2 flex gap-2">
-          <button
-            type="button"
-            class="flex cursor-pointer items-center justify-center rounded-xs border border-[#999] bg-white px-3 py-1 text-[12px] font-medium text-black disabled:cursor-default disabled:opacity-40"
-            disabled={submitting()}
-            onClick={(ev) => {
-              ev.stopPropagation();
-              void decide(true);
-            }}>
+        <div class="mt-2 flex flex-wrap gap-2" onClick={ev => ev.stopPropagation()}>
+          <button type="button" class={approvalButton} disabled={submitting()} onClick={() => void decide(true)}>
             Allow once
           </button>
-          <button
-            type="button"
-            class="flex cursor-pointer items-center justify-center rounded-xs border border-[#999] bg-white px-3 py-1 text-[12px] font-medium text-black disabled:cursor-default disabled:opacity-40"
-            disabled={submitting()}
-            onClick={(ev) => {
-              ev.stopPropagation();
-              void decide(false);
-            }}>
+          <Show when={suggestedTopic()}>{topic =>
+            <button type="button" class={approvalButton} disabled={submitting()}
+              title="Approve this request and allow future public research on this topic, including work started here."
+              onClick={() => void decide(true, topic())}>
+              Allow “<bdi>{topic()}</bdi>” in this chat
+            </button>
+          }</Show>
+          <button type="button" class={approvalButton} disabled={submitting()} onClick={() => void decide(false)}>
             Deny request
           </button>
         </div>
-        <Show when={topicChatId()} keyed>{id =>
-          <div class="mt-2">
-            <button type="button" class="cursor-pointer text-[12px] text-blue-700 hover:underline"
-              aria-expanded={manageTopics()} onClick={() => setManageTopics(!manageTopics())}>
-              {manageTopics() ? "Hide topic permissions" : "Allow a topic for future requests…"}
-            </button>
-            <Show when={manageTopics()}>
-              <ChatTopicPermissions chatId={id} />
-              <div class="mt-1 text-[11px]">This pending request still needs a separate decision above.</div>
-            </Show>
-          </div>
-        }</Show>
       </Show>
     </>
   );
@@ -492,7 +465,7 @@ export const QueryChatActivityRounds: Component<{
                     <QueryChatToolApproval
                       requestId={props.running() && (props.pendingApprovals?.()?.includes(toolCall().callId) ?? true)
                         ? (props.requestId?.() ?? null) : null}
-                      toolCall={toolCall()} review={round().privacyReview} />
+                      toolCall={toolCall()} />
                   </Show>
                   <Show when={toolCall().status != "awaiting_approval" && queryChatToolCallHeadline(toolCall()) != null}>
                     <div

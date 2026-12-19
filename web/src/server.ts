@@ -1671,7 +1671,7 @@ export const server = {
 
   chatTopics: async (
     queryItemId: Uid,
-    action: { operation: "list" } | { operation: "grant", topic: string } | { operation: "revoke", id: Uid },
+    action: { operation: "list" } | { operation: "revoke", id: Uid },
   ): Promise<Array<{ id: Uid, topic: string }>> => {
     return constructCommandPromise(null, COMMAND_CHAT_TOPICS, { queryItemId, ...action }, null);
   },
@@ -1902,7 +1902,7 @@ export const server = {
   },
 
   submitChatToolApproval: async (
-    payload: { requestId: string, callId: string, approved: boolean },
+    payload: { requestId: string, callId: string, approved: boolean, allowTopic?: string },
     signal?: AbortSignal,
   ): Promise<void> => {
     return submitChatToolApprovalCommand(payload, signal);
@@ -3008,7 +3008,7 @@ async function fetchChatBackends(): Promise<ChatBackends> {
 }
 
 async function submitChatToolApprovalCommand(
-  payload: { requestId: string, callId: string, approved: boolean },
+  payload: { requestId: string, callId: string, approved: boolean, allowTopic?: string },
   signal?: AbortSignal,
 ): Promise<void> {
   const fetchResult = await localFetch("/chat/tool-approval", {

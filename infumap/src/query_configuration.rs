@@ -17,6 +17,8 @@ use serde_json::Value;
 
 pub const MAX_CAPABILITIES: usize = 64;
 pub const MAX_PROFILE_NAME_BYTES: usize = 120;
+pub const MAX_CHAT_TOPICS: usize = 8;
+pub const MAX_TOPIC_BYTES: usize = 128;
 
 /// Non-blank, at most `max_len` bytes, and free of control characters.
 pub fn validate_text(text: &str, field: &str, max_len: usize) -> InfuResult<()> {
