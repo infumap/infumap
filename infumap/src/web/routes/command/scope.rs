@@ -758,7 +758,11 @@ pub(super) mod test_db {
 
     /// The scope of a collection of `members` that also hides `hidden`. A collection alone cannot say both; this
     /// adds the exclusions as a chat run adds its own transcript.
-    pub async fn scope_hiding(&mut self, members: &[&Uid], hidden: &[&Uid]) -> ResolvedScope {
+    pub(in crate::web::routes::command) async fn scope_hiding(
+      &mut self,
+      members: &[&Uid],
+      hidden: &[&Uid],
+    ) -> ResolvedScope {
       let id = self.collection_of("Scope", members).await;
       let scope = resolve_scope_ref(&self.db, &self.user_id, &ScopeRef::Collection { id }).unwrap();
       let hidden = hidden.iter().map(|id| (*id).clone()).collect();

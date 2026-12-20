@@ -138,9 +138,10 @@ message, paste its ID or link into the chat input. See [Attaching text](chats.md
 
 ## What a scope does not do
 
-A scope limits what search and the chat tools return. It is not a permission: you can still open and
-browse every item, and result previews show a page's contents as usual. Titles of the pages that
-contain an included item may appear in search result paths.
+A scope limits what search and chat tools return. It leaves your access to items unchanged.
+Result previews show a page's contents as usual. Titles of the pages that contain an included item
+may appear in search result paths.
 
-Changing the scope of a chat keeps its earlier answers and everything the model read for them. When a later
-search finds a [chat in Queries](chats.md#search), its answers can quote items outside the search scope.
+A chat keeps its earlier answers and the material the model read for them. A later search can find a
+[chat in Queries](chats.md#search) whose answers quote items outside the search scope. A chat's own
+tools cannot retrieve that same chat. Older `.chat` items saved on other pages are excluded from every scope.

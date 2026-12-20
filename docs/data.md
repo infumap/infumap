@@ -67,7 +67,12 @@ Search fragments for these chats are generated locally from their transcripts, w
 contain user messages and completed assistant answers, excluding reasoning and tool exchanges. Infumap refreshes
 them when a turn finishes or you delete turns. It checks them against the transcript at startup.
 
-Do not edit or delete chat transcripts while the server runs. At startup, a file whose query item no longer exists is removed, along with temporary files left by an interrupted write. A query item whose file is missing, as after restoring the item database from a backup, shows as an empty chat.
+Do not edit or delete chat transcripts while the server runs. At startup, Infumap removes transcript files
+whose query items no longer exist and temporary files left by interrupted writes. A query item whose file
+is missing, as after restoring the item database from a backup, shows as an empty chat.
+
+Older `.chat` items saved on other pages retain their objects in the object store. Infumap leaves those
+objects in place until you [delete the items](chats.md#deleting-an-earlier-chat).
 
 ### Deleting derived files
 

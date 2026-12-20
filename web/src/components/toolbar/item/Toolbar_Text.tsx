@@ -26,7 +26,7 @@ import { ClickState } from "../../../input/state";
 import { TextFns, asTextItem } from "../../../items/text-item";
 import { Toolbar_ItemActions } from "./Toolbar_ItemActions";
 import { getToolbarFocusItem } from "../toolbarFocus";
-import { openTextItemFileInNewTab } from "../../../items/text-document";
+import { canOpenTextItem, openTextItemFileInNewTab } from "../../../items/text-document";
 
 
 export const Toolbar_Text: Component = () => {
@@ -71,9 +71,11 @@ export const Toolbar_Text: Component = () => {
           </div>
         </Show>
 
-        <div ref={openFileDiv} class="inline-block pl-[2px]" onMouseDown={handleOpenFileDown}>
-          <InfuIconButton icon="bi-download" highlighted={false} clickHandler={handleOpenFile} title="Open text file" />
-        </div>
+        <Show when={canOpenTextItem(textItem())}>
+          <div ref={openFileDiv} class="inline-block pl-[2px]" onMouseDown={handleOpenFileDown}>
+            <InfuIconButton icon="bi-download" highlighted={false} clickHandler={handleOpenFile} title="Open text file" />
+          </div>
+        </Show>
 
         <Toolbar_ItemActions />
 

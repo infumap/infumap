@@ -33,7 +33,7 @@ import { asFileItem, isFile } from "../items/file-item";
 import { asTextItem, isChatAttachmentItem, isText, type TextItem } from "../items/text-item";
 import { createQueryChatTurnMarkdownItem } from "../items/chat-turn-markdown";
 import { queryChatCompletedActivityPlacementForComposite } from "../items/query-chat-activity-ui";
-import { createPendingTextDocumentPage, isChatTextItem, isMarkdownTextDocumentPage } from "../items/text-document";
+import { canOpenTextItem, createPendingTextDocumentPage, isMarkdownTextDocumentPage } from "../items/text-document";
 import { LinkFns, isLink } from "../items/link-item";
 import { asNoteItem, isNote } from "../items/note-item";
 import { asPasswordItem, isPassword } from "../items/password-item";
@@ -612,7 +612,7 @@ export function moving_initiate(store: StoreContextModel, activeItem: Positional
   activeItem = asPositionalItem(VeFns.treeItem(activeVisualElement));
   const { shiftDown, ctrlDown } = dragModifiers(store, activeVisualElement);
   const materializeTextDocument = textDocumentMaterializeMoveRequested(activeVisualElement, shiftDown);
-  if (materializeTextDocument && isChatTextItem(asTextItem(activeVisualElement.displayItem))) { return; }
+  if (materializeTextDocument && !canOpenTextItem(asTextItem(activeVisualElement.displayItem))) { return; }
   const copyOnlyMove = shiftDown && itemCanCopy(activeItem) && !itemCanMove(activeItem);
   if (!itemCanMove(activeItem) && !materializeTextDocument && !copyOnlyMove) {
     return;

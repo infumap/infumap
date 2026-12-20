@@ -57,7 +57,7 @@ use crate::util::fs::expand_tilde;
 /// Version 6 introduced privacy mode. Version 5 still needs approval conversion.
 pub(super) const TRANSCRIPT_FORMAT_VERSION: u32 = 7;
 const CHATS_DIR_NAME: &str = "chats";
-/// Skill snapshots use the existing transcript attachment storage so a saved chat can reopen the exact instructions.
+/// Skill snapshots use the existing transcript attachment storage so a chat can reopen the exact instructions.
 /// This media type is reserved to the server and gives snapshots their own role in the model's user message.
 pub(super) const SKILL_SNAPSHOT_MIME_TYPE: &str = "text/vnd.infumap.skill+markdown";
 /// The title of an inline snapshot is the slash token in the user's message. Earlier skills have their page title
@@ -92,8 +92,7 @@ pub(super) struct TranscriptHeader {
   /// silently send into a different conversation once it grows back to the same length.
   #[serde(rename = "revisionBase", default, skip_serializing_if = "Option::is_none")]
   pub(super) revision_base: Option<usize>,
-  /// The query item the transcript was created for. A persisted `.chat` item keeps it, but it is not
-  /// that item's id.
+  /// The query item the transcript was created for.
   #[serde(rename = "queryItemId")]
   pub(super) query_item_id: Uid,
   /// When the chat started, in Unix milliseconds. The system prompt gives this date on every turn.

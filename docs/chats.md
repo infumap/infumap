@@ -99,10 +99,10 @@ data may show fewer fields.
 
 ### Transcript and privacy reviews
 
-Select a chat and click **Open text file** in the toolbar to read it as indented JSON. This works for both
-live chats on the Queries page and saved `.chat` items. The chat's setup appears once at the top. Each entry
-in `turns` contains your message, its settings and the model rounds that followed. `user.content` appears
-only when the model received different text, for example when you attached a file.
+Select a chat in **Queries** and click **Open text file** in the toolbar to read it as indented JSON.
+The chat's setup appears once at the top. Each entry in `turns` contains your message, its settings and
+the model rounds that followed. `user.content` appears only when the model received different text,
+for example when you attached a file.
 
 Each round groups the request, response, privacy review and tool calls. Tool calls show `resultPreview`
 when available. Full results stay in the stored transcript so Infumap can reconstruct model requests.
@@ -240,7 +240,7 @@ The prompt shows the source and arguments. **Deny request** lets the model conti
 tool results and attachments. Changing back to Private cannot recall earlier disclosures. The model
 picker identifies external providers. If you run your own model, see [provider trust](configuration.md#gpu-tools-and-chat).
 
-Saved chats and profiles using Automatic or Always ask open in Guarded. Check write access on
+Existing chats and profiles using Automatic or Always ask open in Guarded. Check write access on
 profiles that previously asked before every change.
 
 Profiles, pins, ordering and model favorites are saved with your account and included in
@@ -510,8 +510,9 @@ its title, scope and tools intact.
 Drag an earlier chat from Queries to the trash. If a response is running, stop it or wait for it to finish.
 New Query cannot be deleted. You can drag a trashed chat back to Queries until you empty the trash.
 
-Chats stay in Queries. Older `.chat` items in your pages can still be moved to the trash, but you can no
-longer open them as conversations or continue them in Queries.
+Chats stay in Queries. If you saved a chat on another page in an earlier version, its `.chat` item
+still shows its title. You can drag it to the trash and empty the trash to delete it permanently.
+You can no longer open that item or continue the conversation from it.
 
 ## Copying part of a chat
 

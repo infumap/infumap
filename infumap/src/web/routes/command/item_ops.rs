@@ -1221,8 +1221,7 @@ pub(crate) fn convert_composite_to_page(
   page.spatial_width_gr = Some(settings.spatial_width_gr);
   page.spatial_height_gr = None;
   page.flags = Some(flags);
-  page.table_columns =
-    Some(vec![TableColumn { width_gr: 8 * GRID_SIZE, name: String::from("Title"), align: None }]);
+  page.table_columns = Some(vec![TableColumn { width_gr: 8 * GRID_SIZE, name: String::from("Title"), align: None }]);
   page.number_of_visible_columns = Some(1);
   page.saved_page_settings = None;
   page.saved_table_settings = None;
@@ -1830,18 +1829,29 @@ mod tests {
     let key = t.db.user.get(&t.user_id).unwrap().object_encryption_key.clone();
     object::put(store.clone(), &t.user_id, &id, &bytes, &key).await.unwrap();
 
-    let mut item = t.db.item.get(&id).unwrap().clone();
-    item.parent_id = Some(t.trash_id);
+    let cached = crate::ai::artifact_paths::item_text_content_path(&data_dir, &t.user_id, &id).unwrap();
+    write_local_text_copy(&data_dir, t.db.item.get(&id).unwrap(), &bytes).await.unwrap();
     let db = Arc::new(tokio::sync::Mutex::new(t.db));
+    let mut item = {
+      let db = db.lock().await;
+      let item = db.item.get(&id).unwrap();
+      let json = item_to_api_json_map_with_capabilities(&db, item).unwrap();
+      assert_eq!(json["title"], "Old.chat");
+      assert_ne!(json.get("capabilities").and_then(|c| c.get("move")), Some(&Value::Bool(false)));
+      item.clone()
+    };
+    item.parent_id = Some(t.trash_id);
     let session = session(&t.user_id);
     let json = serde_json::to_string(&item.to_api_json().unwrap()).unwrap();
     handle_update_item(&db, &json, &session).await.unwrap();
     assert_eq!(object::get(store.clone(), t.user_id.clone(), id.clone(), &key).await.unwrap(), bytes);
+    assert!(cached.exists());
 
     let cache = storage_cache::new(&format!("{data_dir}/cache"), 10).await.unwrap();
     handle_empty_trash(&db, store.clone(), cache, &session).await.unwrap();
     assert!(db.lock().await.item.get(&id).is_err());
     assert!(object::get(store, t.user_id, id, &key).await.is_err());
+    assert!(!cached.exists());
   }
 
   #[tokio::test]

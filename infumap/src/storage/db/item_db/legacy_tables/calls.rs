@@ -14,9 +14,7 @@ use serde::Serialize;
 use serde_json::Value;
 
 use super::{LegacyLog, candidate::Gaps};
-use crate::ai::artifact_paths::item_text_content_path;
 use crate::ai::write_contract::{TOOLS, VERSION, obsolete};
-use crate::util::mime::is_transcript_mime_type;
 
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -121,15 +119,10 @@ impl Inventory<'_> {
     }
   }
 
-  fn transcript(&mut self, path: &Path, saved: bool, gaps: &mut Gaps<'_>) -> InfuResult<()> {
+  fn transcript(&mut self, path: &Path, gaps: &mut Gaps<'_>) -> InfuResult<()> {
     let file = match std::fs::File::open(path) {
       Ok(file) => file,
-      Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-        if saved {
-          self.flag("transcript".into(), "No local transcript copy. Review the saved chat before reusing its calls.");
-        }
-        return Ok(());
-      }
+      Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
       Err(error) => return Err(error.into()),
     };
     for (index, line) in BufReader::new(file).split(b'\n').enumerate() {
@@ -195,21 +188,15 @@ impl LegacyLog {
           inventory.text("text", text);
         }
       }
-      let saved = item.mime_type.as_deref().is_some_and(is_transcript_mime_type);
-      if (item.item_type == ItemType::Search || saved) && is_uid(&item.id) && is_uid(&item.owner_id) {
+      if item.item_type == ItemType::Search && is_uid(&item.id) && is_uid(&item.owner_id) {
         // An arbitrary copy of items.json must not cause us to inspect a
         // different account's chats. Only use the matching sibling tree.
         let account = source
           .parent()
           .filter(|dir| dir.file_name().and_then(|name| name.to_str()) == Some(&format!("user_{}", item.owner_id)));
         if let Some(dir) = account {
-          let path = if saved {
-            let root = dir.parent().and_then(Path::to_str).ok_or("Invalid account directory.")?;
-            item_text_content_path(root, &item.owner_id, &item.id)?
-          } else {
-            dir.join("chats").join(format!("{}.chat", item.id))
-          };
-          inventory.transcript(&path, saved, gaps)?;
+          let path = dir.join("chats").join(format!("{}.chat", item.id));
+          inventory.transcript(&path, gaps)?;
         } else {
           inventory.flag("transcript".into(), "Check this chat separately. The log was outside its account directory.");
         }

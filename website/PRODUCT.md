@@ -59,7 +59,8 @@ Hosted workspace tools can't make the second claim; local-file note tools don't 
   No Windows build. The site must not imply otherwise.
 - Item types include notes, links, ratings, documents (including PDFs), images, tables, pages and groups.
 - Search covers titles and content, including text extracted from PDFs and descriptions of images.
-- Chats run in the Queries page and are kept as items. A Chrome extension (MVP, not in the Web Store) adds the
+- Chats stay in Queries. You can copy individual messages and answers onto pages.
+- A Chrome extension (MVP, not in the Web Store) adds the
   current page as a note.
 - Optional S3-compatible backups, encrypted with a user-held key.
 - Status: actively developed with rough edges; releases are for everyday use, `master` contains work in progress.

@@ -21,7 +21,7 @@ use futures_util::future::{BoxFuture, Shared};
 use http_body_util::combinators::BoxBody;
 use hyper::{Request, Response};
 use image::imageops::FilterType;
-use infusdk::item::ItemType;
+use infusdk::item::{Item, ItemType};
 use infusdk::util::geometry::Dimensions;
 use infusdk::util::infu::InfuResult;
 use infusdk::util::time::unix_now_secs_i64;
@@ -205,10 +205,7 @@ pub(crate) fn content_disposition_header(filename: &str, inline: bool) -> String
 }
 
 fn response_content_headers(filename: &str, mime_type: &str) -> (String, String) {
-  if is_transcript_mime_type(mime_type) {
-    // Plain text displays the formatted log without the browser's JSON viewer.
-    ("text/plain; charset=utf-8".to_owned(), content_disposition_header(filename, true))
-  } else if is_safe_inline_mime(mime_type) {
+  if is_safe_inline_mime(mime_type) {
     (mime_type.to_owned(), content_disposition_header(filename, true))
   } else {
     ("application/octet-stream".to_owned(), content_disposition_header(filename, false))
@@ -286,9 +283,7 @@ pub async fn serve_files_route(
     )
     .await
   } else if is_query_item(db, name).await {
-    // A chat in the Queries page has no stored object. Its file is its live transcript,
-    // which changes as it runs and is served uncached. Its id never names a stored object (keeping it makes a new
-    // item), so no cached object response can be confused with it.
+    // The local transcript changes as the chat runs, so serve it uncached.
     super::command::serve_live_chat_json_file(db, &session_user_id_maybe, &name.to_owned()).await
   } else if let Some((uid, suffix)) = name.split_once("/pdf-extraction") {
     if !is_uid(uid) {
@@ -420,6 +415,12 @@ async fn is_query_item(db: &Arc<tokio::sync::Mutex<Db>>, name: &str) -> bool {
   is_uid(name) && db.lock().await.item.get(&name.to_owned()).is_ok_and(|item| item.item_type == ItemType::Search)
 }
 
+// Older transcript objects and their cached text can contain private tool results.
+// Leave the item visible for deletion, but serve neither the object nor its derived files.
+fn file_item<'a>(db: &'a Db, uid: &str) -> Option<&'a Item> {
+  db.item.get(&uid.to_owned()).ok().filter(|item| !item.mime_type.as_deref().is_some_and(is_transcript_mime_type))
+}
+
 async fn get_cached_resized_img(
   config: Arc<Config>,
   db: &Arc<Mutex<Db>>,
@@ -455,10 +456,7 @@ async fn get_cached_resized_img(
   let title_maybe;
   {
     let db = db.lock().await;
-    let item = match db.item.get(&uid) {
-      Ok(item) => item,
-      Err(_) => return Ok(not_found_response()),
-    };
+    let Some(item) = file_item(&db, &uid) else { return Ok(not_found_response()) };
     if let Err(e) = authorize_item(&db, item, session_user_id_maybe, 0) {
       warn!("Denied resized image request for item '{}': {}", uid, e);
       return Ok(forbidden_response());
@@ -489,9 +487,8 @@ async fn get_cached_resized_img(
   } else {
     requested_width
   };
-  let respond_with_cached_original =
-    original_mime_type_string == SVG_MIME_TYPE
-      || (!requires_jpeg_rendition(&original_mime_type_string) && requested_width >= original_dimensions_px.w as u32);
+  let respond_with_cached_original = original_mime_type_string == SVG_MIME_TYPE
+    || (!requires_jpeg_rendition(&original_mime_type_string) && requested_width >= original_dimensions_px.w as u32);
 
   // The largest cached rendition too small to be the response. It can be sent as a partial response whilst the
   // requested rendition is generated.
@@ -876,10 +873,7 @@ async fn get_file(
 
   let (item, object_encryption_key, data_dir) = {
     let db = db.lock().await;
-    let item = match db.item.get(&String::from(uid)) {
-      Ok(item) => item.clone(),
-      Err(_) => return Ok(not_found_response()),
-    };
+    let Some(item) = file_item(&db, uid).cloned() else { return Ok(not_found_response()) };
     if let Err(e) = authorize_item(&db, &item, session_user_id_maybe, 0) {
       warn!("Denied file request for item '{}': {}", uid, e);
       return Ok(forbidden_response());
@@ -895,17 +889,11 @@ async fn get_file(
   // Text items are served from the local copy the fragment pipeline keeps of them, rather than from object storage.
   // Opening one waits on this response before its document page is arranged, and the object storage round trip was
   // a noticeable delay. Other files are cached browser side only.
-  let mut data = if is_local_text_copy_item(&item) {
+  let data = if is_local_text_copy_item(&item) {
     read_or_create_local_text_copy(&data_dir, object_store, &item, &object_encryption_key, "text file").await?
   } else {
     object::get(object_store, item.owner_id, String::from(uid), &object_encryption_key).await?
   };
-  if is_transcript_mime_type(mime_type_string) {
-    data = match super::command::pretty_transcript_json(data).await {
-      Ok(bytes) => bytes,
-      Err(response) => return Ok(response),
-    };
-  }
 
   let browser_cache_max_age_seconds =
     config.get_int(CONFIG_BROWSER_CACHE_MAX_AGE_SECONDS).map_err(|e| e.to_string())?;
@@ -938,10 +926,7 @@ async fn get_item_text(
 
   let (item, data_dir) = {
     let db = db.lock().await;
-    let item = match db.item.get(&String::from(uid)) {
-      Ok(item) => item.clone(),
-      Err(_) => return Ok(not_found_response()),
-    };
+    let Some(item) = file_item(&db, uid).cloned() else { return Ok(not_found_response()) };
     if let Err(e) = authorize_item(&db, &item, session_user_id_maybe, 0) {
       warn!("Denied generated text request for item '{}': {}", uid, e);
       return Ok(forbidden_response());
@@ -1012,10 +997,7 @@ async fn get_item_fragments(
 
   let (item, data_dir) = {
     let db = db.lock().await;
-    let item = match db.item.get(&String::from(uid)) {
-      Ok(item) => item.clone(),
-      Err(_) => return Ok(not_found_response()),
-    };
+    let Some(item) = file_item(&db, uid).cloned() else { return Ok(not_found_response()) };
     if let Err(e) = authorize_item(&db, &item, session_user_id_maybe, 0) {
       warn!("Denied fragments request for item '{}': {}", uid, e);
       return Ok(forbidden_response());
@@ -1055,10 +1037,7 @@ async fn get_item_search_status(
 ) -> InfuResult<Response<BoxBody<Bytes, hyper::Error>>> {
   let item = {
     let db = db.lock().await;
-    let item = match db.item.get(&String::from(uid)) {
-      Ok(item) => item.clone(),
-      Err(_) => return Ok(not_found_response()),
-    };
+    let Some(item) = file_item(&db, uid).cloned() else { return Ok(not_found_response()) };
     if let Err(e) = authorize_item(&db, &item, session_user_id_maybe, 0) {
       warn!("Denied search status request for item '{}': {}", uid, e);
       return Ok(forbidden_response());
@@ -1066,7 +1045,7 @@ async fn get_item_search_status(
     item
   };
 
-  let content = match SearchContentKind::from_mime_type(item.mime_type.as_deref()) {
+  let content = match SearchContentKind::from_item(&item) {
     Some(SearchContentKind::Pdf) => "PDF",
     Some(SearchContentKind::Image) => "image",
     Some(SearchContentKind::Markdown) => "Markdown",
@@ -1131,10 +1110,7 @@ async fn get_item_fragment(
 
   let (item, data_dir) = {
     let db = db.lock().await;
-    let item = match db.item.get(&String::from(uid)) {
-      Ok(item) => item.clone(),
-      Err(_) => return Ok(not_found_response()),
-    };
+    let Some(item) = file_item(&db, uid).cloned() else { return Ok(not_found_response()) };
     if let Err(e) = authorize_item(&db, &item, session_user_id_maybe, 0) {
       warn!("Denied fragment request for item '{}': {}", uid, e);
       return Ok(forbidden_response());
@@ -1237,6 +1213,66 @@ mod tests {
   use super::*;
   use std::sync::atomic::{AtomicUsize, Ordering};
   use tokio::sync::oneshot;
+
+  #[tokio::test]
+  async fn transcript_objects_and_cached_text_are_unavailable_regardless_of_filename() {
+    use crate::ai::fragment::sources::write_local_text_copy;
+    use crate::ai::fragment::{FragmentInput, FragmentSourceKind, write_item_fragments};
+    use crate::util::mime::CHAT_TRANSCRIPT_MIME_TYPE;
+    use crate::web::routes::command::TestDb;
+    use infusdk::item::RelationshipToParent;
+    use infusdk::util::geometry::{GRID_SIZE, Vector};
+
+    let mut t = TestDb::new().await;
+    let dir = t.db.item.data_dir().to_owned();
+    let store =
+      object::new(&dir, true, false, None, None, None, None, None, false, None, None, None, None, None, None).unwrap();
+    let config =
+      Arc::new(Config::builder().set_override(CONFIG_BROWSER_CACHE_MAX_AGE_SECONDS, 0).unwrap().build().unwrap());
+    let key = t.db.user.get(&t.user_id).unwrap().object_encryption_key.clone();
+    let bytes = b"private transcript".to_vec();
+    let text = |title, mime| {
+      Item::new_text(
+        &t.home_id,
+        vec![],
+        Vector { x: 0, y: 0 },
+        GRID_SIZE,
+        RelationshipToParent::Child,
+        title,
+        mime,
+        bytes.len() as i64,
+      )
+    };
+    let legacy = text("renamed.txt", CHAT_TRANSCRIPT_MIME_TYPE);
+    let plain = text("notes.chat", "text/plain");
+    let id = t.add(legacy).await;
+    let plain_id = t.add(plain).await;
+    object::put(store.clone(), &t.user_id, &id, &bytes, &key).await.unwrap();
+    let item = t.db.item.get(&id).unwrap();
+    write_local_text_copy(&dir, item, &bytes).await.unwrap();
+    write_item_fragments(
+      &dir,
+      item,
+      FragmentSourceKind::Chat,
+      vec![FragmentInput::new("old conversation".into())],
+      None,
+    )
+    .await
+    .unwrap();
+    write_local_text_copy(&dir, t.db.item.get(&plain_id).unwrap(), b"ordinary text").await.unwrap();
+
+    let db = Arc::new(Mutex::new(t.db));
+    let owner = Some(t.user_id);
+    for response in [
+      get_file(config.clone(), &db, store.clone(), &owner, &id).await.unwrap(),
+      get_item_text(&db, &owner, &id, PdfVersion::Active).await.unwrap(),
+      get_item_fragments(&db, &owner, &id).await.unwrap(),
+      get_item_fragment(&db, &owner, &id, 0).await.unwrap(),
+    ] {
+      assert_eq!(response.status(), hyper::StatusCode::NOT_FOUND);
+    }
+    assert_eq!(get_file(config, &db, store, &owner, &plain_id).await.unwrap().status(), hyper::StatusCode::OK);
+  }
 
   #[test]
   fn utf8_charset_only_for_valid_utf8_text() {

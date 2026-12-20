@@ -152,9 +152,8 @@ async function fetchLocalFileText(itemId: string): Promise<string> {
 }
 
 export async function fetchTextItemContent(textItem: TextItem): Promise<string> {
+  if (!canOpenTextItem(textItem)) { throw new Error("This text item cannot be opened."); }
   if (textItem.clientText != null) { return textItem.clientText; }
-  // A saved transcript includes private tool results that must not become ordinary document blocks.
-  if (isChatTextItem(textItem)) { throw new Error("Saved chats cannot be opened as text documents."); }
   const key = sourceKey(textItem);
   const existing = textContentPromises.get(key);
   if (existing) { return existing; }
@@ -194,8 +193,9 @@ export async function clientTextCopyData(item: Item): Promise<string | null> {
   return base64ArrayBuffer(new TextEncoder().encode(text).slice().buffer);
 }
 
-export function isChatTextItem(textItem: TextItem): boolean {
-  return textItem.mimeType == "application/x-infumap-chat";
+// Older transcripts can contain private tool results, including in a cached file response.
+export function canOpenTextItem(textItem: TextItem): boolean {
+  return textItem.mimeType != "application/x-infumap-chat";
 }
 
 export function isMarkdownTextItem(textItem: TextItem): boolean {
@@ -628,6 +628,7 @@ export function isMarkdownTextDocumentPage(pageId: Uid): boolean {
 }
 
 export function openTextItemFileInNewTab(store: StoreContextModel, textItem: TextItem): void {
+  if (!canOpenTextItem(textItem)) { return; }
   if (textItem.chatAttachmentSource != null) {
     // A chat attachment is not a file on the server: open its text from here.
     void fetchTextItemContent(textItem)
@@ -643,9 +644,7 @@ export function openTextItemFileInNewTab(store: StoreContextModel, textItem: Tex
     return;
   }
   if (textItem.origin == null) {
-    // Use a different URL for chats so an earlier cached attachment response is not reused.
-    const url = '/files/' + textItem.id + (isChatTextItem(textItem) ? '?view=chat' : '');
-    window.open(url, '_blank', 'noopener');
+    window.open('/files/' + textItem.id, '_blank', 'noopener');
     return;
   }
   void openRemoteFileInNewTab(textItem.origin, textItem.id)
@@ -668,6 +667,7 @@ export function persistVirtualTextDocumentPageOptions(store: StoreContextModel, 
 }
 
 export async function prepareTextDocumentProjection(store: StoreContextModel, textItem: TextItem, navigationRequestId: number): Promise<PageItem | null> {
+  if (!canOpenTextItem(textItem)) { return null; }
   const project = await projectVirtualTextDocument(textItem);
   if (!store.history.isNavigationRequestCurrent(navigationRequestId)) { return null; }
   return project();

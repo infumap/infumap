@@ -17,11 +17,10 @@
 */
 
 import { TextItem } from "../../items/text-item";
-import { isChatTextItem, isMarkdownTextItem } from "../../items/text-document";
+import { isMarkdownTextItem } from "../../items/text-document";
 
 
 export function defaultTextIconClass(textItem: TextItem): string {
-  if (isChatTextItem(textItem)) { return "far fa-comment"; }
   if (isMarkdownTextItem(textItem)) { return "bi bi-filetype-md"; }
   return "far fa-file-lines";
 }

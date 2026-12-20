@@ -33,7 +33,7 @@ import { isWork } from "../../items/work-item";
 import { ArrangeAlgorithm, PageFns, PageItem, isPage, type ListPageVisibleRow } from "../../items/page-item";
 import { isQueryItem } from "../../items/query-item";
 import { asTextItem, isText } from "../../items/text-item";
-import { virtualTextDocumentPage } from "../../items/text-document";
+import { canOpenTextItem, virtualTextDocumentPage } from "../../items/text-document";
 import { itemState } from "../../store/ItemState";
 import { StoreContextModel } from "../../store/StoreProvider";
 import { BoundingBox, Vector, cloneBoundingBox, zeroBoundingBoxTopLeft } from "../../util/geometry";
@@ -519,7 +519,7 @@ export function arrange_list_page(
     };
     const selectedItem = itemState.get(selectedVeid.itemId)!;
     // Text items are shown as their (virtual, read-only) document page.
-    const panelVeid = isText(selectedItem)
+    const panelVeid = isText(selectedItem) && canOpenTextItem(asTextItem(selectedItem))
       ? { itemId: virtualTextDocumentPage(store, asTextItem(selectedItem)).id, linkIdMaybe: null }
       : selectedVeid;
     const selectedIsPage = isPage(itemState.get(panelVeid.itemId)!);

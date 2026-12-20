@@ -1017,7 +1017,7 @@ pub async fn serve_chat_stream_route(
   } else {
     None
   };
-  // A saved chat pins its original tool schemas. Do not continue a write
+  // A chat pins its original tool schemas. Do not continue a write
   // session with the old contract or change its immutable history.
   if fixed_setup.as_ref().is_some_and(|setup| {
     setup.tools.iter().any(|tool| {
@@ -1915,9 +1915,8 @@ async fn serve_live_chat_file_with_format(
     .unwrap()
 }
 
-/// Both file routes use the same view. A failed grouping must be visible in the
-/// browser, without exposing transcript contents in the error message.
-pub(crate) async fn pretty_transcript_json(bytes: Vec<u8>) -> Result<Vec<u8>, Response<BoxBody<Bytes, hyper::Error>>> {
+/// Show grouping errors in the browser without exposing the transcript in the error message.
+async fn pretty_transcript_json(bytes: Vec<u8>) -> Result<Vec<u8>, Response<BoxBody<Bytes, hyper::Error>>> {
   match tokio::task::spawn_blocking(move || transcript_view::format(&bytes)).await {
     Ok(Ok(bytes)) => Ok(bytes),
     Ok(Err(_)) => Err(

@@ -98,16 +98,16 @@ mod search;
 mod skills;
 mod work_items;
 
-pub(crate) use chat::{
-  pretty_transcript_json, serve_live_chat_file, serve_live_chat_json_file, web_download_url_from_config,
-};
 pub use chat::{
   remove_orphan_chat_transcripts, serve_chat_cancel_route, serve_chat_models_route, serve_chat_resume_route,
   serve_chat_stream_route, serve_chat_title_route, serve_chat_tool_approval_route, serve_chat_tool_route,
 };
+pub(crate) use chat::{serve_live_chat_file, serve_live_chat_json_file, web_download_url_from_config};
 pub(crate) use item_markdown::serve_item_markdown_file;
 pub use item_ops::add_item_for_user;
 pub(crate) use page_export::serve_page_export_file;
+#[cfg(test)]
+pub(super) use scope::test_db::TestDb;
 pub(crate) use work_items::{serve_work_run, start_work_item_runner, work_item_concurrency};
 
 // Uploads are sent as base64 inside JSON. 256 MiB request limit supports roughly
@@ -2103,6 +2103,9 @@ mod tests {
 
     assert!(update(moved_to(get(&pinned_id).await, &user.trash_page_id)).await.is_err(), "current chat to trash");
     assert!(update(moved_to(get(&earlier_id).await, &user.home_page_id)).await.is_err(), "earlier chat elsewhere");
+    let mut attached = moved_to(get(&earlier_id).await, &user.trash_page_id);
+    attached.relationship_to_parent = RelationshipToParent::Attachment;
+    assert!(update(attached).await.is_err(), "earlier chat attached to trash");
     let mut reordered = get(&earlier_id).await;
     reordered.ordering = vec![1];
     assert!(update(reordered).await.is_err(), "earlier chat reordered");
@@ -2110,6 +2113,9 @@ mod tests {
     update(moved_to(get(&earlier_id).await, &user.trash_page_id)).await.unwrap();
     assert_eq!(get(&earlier_id).await.parent_id.as_ref(), Some(&user.trash_page_id));
     assert!(update(moved_to(get(&earlier_id).await, &user.home_page_id)).await.is_err(), "trash to elsewhere");
+    let mut restored_attachment = moved_to(get(&earlier_id).await, &user.queries_page_id);
+    restored_attachment.relationship_to_parent = RelationshipToParent::Attachment;
+    assert!(update(restored_attachment).await.is_err(), "restored as an attachment");
     let mut restored_pinned = moved_to(get(&earlier_id).await, &user.queries_page_id);
     restored_pinned.pinned_to = Some(PinnedTo::Top);
     assert!(update(restored_pinned).await.is_err(), "restored as a second current chat");
