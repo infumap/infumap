@@ -21,7 +21,7 @@ import { useStore } from "../../store/StoreProvider";
 import { VisualElementProps } from "../VisualElement";
 import { CompositeFns, asCompositeItem } from "../../items/composite-item";
 import { VeFns, VisualElementFlags } from "../../layout/visual-element";
-import { createHighlightBoundsPxFn, createLineHighlightBoundsPxFn, expandableTitleWidthCssPx, lineItemActionStyle } from "./helper";
+import { containerDropHighlightStyle, createHighlightBoundsPxFn, createLineHighlightBoundsPxFn, expandableTitleWidthCssPx, lineItemActionStyle } from "./helper";
 import { LINE_HEIGHT_PX, Z_INDEX_LOCAL_OVERLAY } from "../../constants";
 import { FOCUS_RING_BOX_SHADOW } from "../../style";
 import { itemState } from "../../store/ItemState";
@@ -65,6 +65,10 @@ export const Composite_LineItem: Component<VisualElementProps> = (props: VisualE
 
   const renderHighlightsMaybe = () =>
     <Switch>
+      <Match when={store.perVe.getMovingItemIsOver(vePath())}>
+        <div class="absolute border border-item-line rounded-xs pointer-events-none"
+          style={containerDropHighlightStyle(props.visualElement)} />
+      </Match>
       <Match when={store.perVe.getMouseIsOverOpenPopup(vePath())}>
         <div class="absolute border border-item-line rounded-xs pointer-events-none"
              style={`left: ${openPopupBoundsPx().x+2}px; top: ${openPopupBoundsPx().y+2}px; ` +

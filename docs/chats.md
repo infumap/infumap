@@ -45,8 +45,7 @@ over the bottom right of the window on every page except Queries.
 
 - **To pin a chat,** click the pin beside its model in Queries, or choose it from the panel's title.
   Click the pin again or close the panel to unpin it. The conversation stays in Queries.
-- **The toolbar's chat button,** left of the collections button, opens and closes the panel. In Queries,
-  the button goes to the pinned chat.
+- **The toolbar's chat button,** left of the collections button, opens and closes the panel. It is disabled in Queries.
 - **The panel's title chooses the chat.** Choose **New chat** to unpin the current chat, or select a recent chat.
   A new chat starts with New Query's setup. Change the profile, scope, model and tools under the input.
   Sending the first message pins the chat.

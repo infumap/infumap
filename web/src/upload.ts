@@ -18,6 +18,7 @@
 
 import { GRID_SIZE } from "./constants";
 import { HitInfo, HitInfoFns } from "./input/hit";
+import { rowContainerIconTarget } from "./input/move_target";
 import { clearMouseOverState } from "./input/mouse_move";
 import { CursorEventState } from "./input/state";
 import { HitboxFlags } from "./layout/hitbox";
@@ -99,7 +100,8 @@ type UploadTarget =
   // shows its contents there (the page itself, or a translucent child page), otherwise its top left.
   | { kind: "page-position", parent: PageItem, posGr: Vector }
   | { kind: "page-ordered", parent: PageItem, insertIndex: number }
-  | { kind: "container-row", parentId: string, insertIndex: number }
+  // An icon drop leaves the position to the server, which knows even a collapsed container's children.
+  | { kind: "container-row", parentId: string, insertIndex?: number }
   | { kind: "table-cell-attachment", parent: AttachmentsItem, tableId: string, column: number, cell: EmptyCell | null }
   | { kind: "attach-hitbox", parent: AttachmentsItem, insertPosition: number, inline?: boolean };
 
@@ -234,7 +236,7 @@ function uploadTargetAcceptsManualChildAdd(target: UploadTarget): boolean {
         itemCanEditChildren(target.parent) &&
         itemCanAcceptManualChildren(target.parent);
     case "container-row":
-      return parentChainAcceptsManualChildAdd(target.parentId);
+      return itemCanEditChildren(itemState.get(target.parentId)) && parentChainAcceptsManualChildAdd(target.parentId);
     case "table-cell-attachment":
       return itemCanEditChildren(target.parent) && parentChainAcceptsManualChildAdd(target.parent.id);
     case "attach-hitbox":
@@ -281,7 +283,6 @@ function uploadTargetRefusalMessage(
 function clearTableUploadHoverState(store: StoreContextModel, tablePath: VisualElementPath): void {
   store.perVe.setMoveOverRowNumber(tablePath, -1);
   store.perVe.setMoveOverColAttachmentNumber(tablePath, -1);
-  store.perVe.setMoveOverChildContainerPath(tablePath, null);
 }
 
 function clearExternalUploadContainerHoverState(store: StoreContextModel, containerPath: VisualElementPath): void {
@@ -446,16 +447,23 @@ function resolveExternalUploadTarget(
     clearMouseOverState(store);
   }
 
-  if (tableContainerVeMaybe != null) {
-    return resolveTableUploadTarget(store, hitInfo, tableContainerVeMaybe, desktopPx, syncHoverState);
-  }
-
   const setHover = (containerPath: VisualElementPath | null, attachPath: VisualElementPath | null, attachIndex: number, ordered: boolean) => {
     if (!syncHoverState) { return; }
     syncExternalUploadMoveOverContainer(store, containerPath);
     syncExternalUploadAttachHover(store, attachPath, attachIndex);
     store.externalFileDragActive.set(ordered);
   };
+
+  const iconTarget = rowContainerIconTarget(hitInfo);
+  if (iconTarget) {
+    setHover(VeFns.veToPath(iconTarget), null, -1, true);
+    if (isPage(iconTarget.displayItem)) { return childPageUploadTarget(store, iconTarget, desktopPx); }
+    return { kind: "container-row", parentId: iconTarget.displayItem.id };
+  }
+
+  if (tableContainerVeMaybe != null) {
+    return resolveTableUploadTarget(store, hitInfo, tableContainerVeMaybe, desktopPx, syncHoverState);
+  }
 
   // As for an item moved there, the attachment strip takes precedence over the container it is in.
   const overVeMaybe = hitInfo.overVes?.get() ?? null;
@@ -497,7 +505,7 @@ function resolveExternalUploadTarget(
   }
 
   setHover(null, null, -1, false);
-  // Composites aren't targets: an item moved onto one joins it, which isn't what dropping a file should do.
+  // Only an explicit drop on a composite's row icon adds files to it.
   if (isComposite(containerVe.displayItem)) {
     return null;
   }
@@ -530,13 +538,6 @@ function resolveTableUploadTarget(
   const shouldTreatTableHeaderAsFirstRow =
     isOverTableRootAttach &&
     normalizedTableMoveDesktopPx.y != desktopPx.y;
-  const tableChildContainerDropTargetPath =
-    hitInfo.overVes != null &&
-      !!(hitInfo.hitboxType & HitboxFlags.OpenPopup) &&
-      !!(hitInfo.overVes.get().flags & VisualElementFlags.InsideTable) &&
-      isPage(hitInfo.overVes.get().displayItem)
-      ? VeFns.veToPath(hitInfo.overVes.get())
-      : null;
   const tablePath = VeFns.veToPath(tableContainerVe);
 
   if (syncHoverState) {
@@ -565,13 +566,10 @@ function resolveTableUploadTarget(
     const tableCellAttachmentTarget = getTableCellAttachmentTarget(store, tableContainerVe, insertRow);
     if (syncHoverState) {
       store.perVe.setMoveOverRowNumber(tablePath, insertRow);
-      store.perVe.setMoveOverChildContainerPath(tablePath, tableChildContainerDropTargetPath);
       store.perVe.setMoveOverColAttachmentNumber(tablePath, tableCellAttachmentTarget != null ? attachmentPos : -1);
     }
 
-    if (tableChildContainerDropTargetPath != null && hitInfo.overVes != null && isPage(hitInfo.overVes.get().displayItem)) {
-      target = { kind: "page-position", parent: asPageItem(hitInfo.overVes.get().displayItem), posGr: { x: 0, y: 0 } };
-    } else if (tableCellAttachmentTarget != null && attachmentPos >= 0) {
+    if (tableCellAttachmentTarget != null && attachmentPos >= 0) {
       target = {
         kind: "table-cell-attachment",
         parent: tableCellAttachmentTarget,
@@ -711,7 +709,8 @@ function placementForUploadTarget(
       return {
         parentId: target.parentId,
         relationshipToParent: RelationshipToParent.Child,
-        ordering: itemState.newOrderingAtChildrenPosition(target.parentId, target.insertIndex + fileIndex, null),
+        ordering: target.insertIndex == null ? undefined :
+          itemState.newOrderingAtChildrenPosition(target.parentId, target.insertIndex + fileIndex, null),
         spatialPageParentMaybe: null,
         posGr: { x: 0, y: 0 },
       };

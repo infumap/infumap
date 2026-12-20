@@ -49,14 +49,15 @@ import { NoteFlags } from "../items/base/flags-item";
 import { isPlaceholder, PlaceholderFns } from "../items/placeholder-item";
 import { asQueryItem, isQueryItem, isQuerySearchResultsPage, setChatPersistPreview, setTranscriptMoveInFlight } from "../items/query-item";
 import { TableFns, asTableItem, isTable } from "../items/table-item";
-import { newOrderingAtBeginning, newOrderingAtEnd, newOrderingBetween } from "../util/ordering";
+import { newOrderingAfter, newOrderingAtBeginning, newOrderingAtEnd, newOrderingBetween } from "../util/ordering";
 import { arrangeNow, requestArrange } from "../layout/arrange";
 import { navigateToContainingPageOfItemAndFocus, switchToPage } from "../layout/navigation";
 import { HitboxFlags } from "../layout/hitbox";
 import { RelationshipToParent } from "../layout/relationship-to-parent";
 import { VesCache } from "../layout/ves-cache";
 import { VisualElement, VisualElementPath, VeFns, VisualElementFlags, veFlagIsRoot, isEmptyVeid, isVeTranslucentPage, isTableView } from "../layout/visual-element";
-import { server, serverOrRemote, trackLocalMutationGroup, whenLocalMutationsSettled } from "../server";
+import { childrenAreKnown } from "../layout/load";
+import { GET_ITEMS_MODE__CHILDREN_AND_THEIR_ATTACHMENTS_ONLY, server, serverOrRemote, trackLocalMutationGroup, whenLocalMutationsSettled } from "../server";
 import { StoreContextModel } from "../store/StoreProvider";
 import { TransientMessageType } from "../store/StoreProvider_Overlay";
 import { itemState, wouldCreateRelationshipCycle } from "../store/ItemState";
@@ -84,7 +85,7 @@ import {
 import { ImageFns, asImageItem, isImage } from "../items/image-item";
 import { marqueeSelection, mouseMove_handleNoButtonDown, resolveActiveTreeItemForResize } from "./mouse_move";
 import { calculateMoveToPagePositionGr, canDragSelectionFrom, moveGroupToChildParentPreservingOffsets, movingHitIgnoreIds, orderedGroupMoveItems, placeItemsAtChildrenPosition, placeItemsInListPageBand } from "./move_group";
-import { isDockListPageIconMoveTargetVe, moveTargetWouldCreateRelationshipCycle, resolveInternalMoveTarget } from "./move_target";
+import { moveTargetWouldCreateRelationshipCycle, resolveInternalMoveTarget } from "./move_target";
 import { createMaterializedTextDocumentItems } from "../items/text-document";
 import { NativeTextSelectionState, ReadOnlyDocumentLinkPress } from "./native_text_selection";
 import { ReadOnlyDocumentHandlePress } from "./document_move_out";
@@ -409,7 +410,6 @@ function clearMoveOverState(store: StoreContextModel): void {
   const moveOverContainerPath = MouseActionState.getMoveOverContainerPath();
   if (moveOverContainerPath != null) {
     store.perVe.setMovingItemIsOver(moveOverContainerPath, false);
-    store.perVe.setMoveOverChildContainerPath(moveOverContainerPath, null);
     store.perVe.setMoveOverRowNumber(moveOverContainerPath, -1);
     store.perVe.setMoveOverColAttachmentNumber(moveOverContainerPath, -1);
     MouseActionState.setMoveOverContainerPath(null);
@@ -437,10 +437,10 @@ function enqueueTextDocumentMaterializationIfPending(
   ops: Array<MovePersistOperation>,
   store: StoreContextModel,
   item: Item,
-): boolean {
+): Item | undefined {
   const pending = MouseActionState.getTextDocumentMaterializeMove();
   if (pending == null || pending.pendingPageId != item.id || !isPage(item)) {
-    return false;
+    return;
   }
 
   const pageSnapshot = asPageItem(cloneItemSnapshot(item));
@@ -482,16 +482,17 @@ function enqueueTextDocumentMaterializationIfPending(
     },
     rollback: cleanup,
   });
-  return true;
+  return pageSnapshot;
 }
 
+/** Return the queued snapshot when the move writes the item itself. An icon drop can resolve its ordering before saving. */
 function enqueueUpdateItem(
   ops: Array<MovePersistOperation>,
   store: StoreContextModel,
   item: Item,
   rollbackSnapshot?: Item | null,
   _iconMoveDestinationVe?: VisualElement | null,
-): void {
+): Item | undefined {
   const itemCopyMove = MouseActionState.getItemCopyMove();
   const pendingDescendantIds = itemCopyMove?.pendingDescendantIdsByItemId.get(item.id);
   if (pendingDescendantIds != null) {
@@ -523,12 +524,11 @@ function enqueueUpdateItem(
       },
       rollback: () => deleteFromServer([snapshot.id, ...descendantIds]),
     });
-    return;
+    return snapshot;
   }
 
-  if (enqueueTextDocumentMaterializationIfPending(ops, store, item)) {
-    return;
-  }
+  const pageSnapshot = enqueueTextDocumentMaterializationIfPending(ops, store, item);
+  if (pageSnapshot) { return pageSnapshot; }
 
   if (enqueueChatPersistIfDropped(ops, store, item)) {
     return;
@@ -552,6 +552,7 @@ function enqueueUpdateItem(
       ? undefined
       : () => serverOrRemote.updateItem(cloneItemSnapshot(rollbackSnapshot)),
   });
+  return snapshot;
 }
 
 /**
@@ -1325,7 +1326,8 @@ function currentDropTargetRejectionMessage(store: StoreContextModel): string | n
   if (moveTargetWouldCreateRelationshipCycle(hitInfo, resolvedTarget, activeVisualElement, MouseActionState.getGroupMoveItems())) {
     return "Can't drop an item inside itself";
   }
-  if (resolvedTarget.validity != "valid") {
+  if (resolvedTarget.validity != "valid" ||
+    (resolvedTarget.onRowIcon && !itemCanEditChildren(resolvedTarget.hoverContainerVe.displayItem))) {
     return CANT_DROP_HERE_MESSAGE;
   }
   const chatRejection = chatDropRejectionMessage(store, resolvedTarget.hoverContainerVe);
@@ -2163,9 +2165,16 @@ function mouseUpHandler_moving_groupAware(store: StoreContextModel, activeItem: 
   if (rejectManualDropTargetIfNeeded(store, overContainerVe)) {
     return;
   }
-  if (isDockListPageIconMoveTargetVe(overContainerVe)) {
-    mouseUpHandler_moving_toOpaquePage(store, activeItem, overContainerVe);
-    return;
+  if (overContainerVe.flags & VisualElementFlags.LineItem) {
+    if (isPage(overContainerVe.displayItem)) {
+      mouseUpHandler_moving_toOpaquePage(store, activeItem, overContainerVe);
+      return;
+    }
+    if (isTable(overContainerVe.displayItem)) {
+      moveToTableIcon(store, activeItem, overContainerVe);
+      return;
+    }
+    // A composite icon uses the usual merge rules, with no insertion index.
   }
   if (isTableView(overContainerVe)) {
     mouseUpHandler_moving_toTable(store, activeItem, overContainerVe);
@@ -2953,6 +2962,32 @@ function moveGroupIntoComposite(
 }
 
 
+function moveToTableIcon(store: StoreContextModel, activeItem: PositionalItem, target: VisualElement) {
+  const table = asTableItem(target.displayItem);
+  const items = orderedGroupMoveItems(activeItem).map(item => asPositionalItem(item));
+  placeItemsAtChildrenPosition(table, items, table.computed_children.length);
+  const ops: Array<MovePersistOperation> = [];
+  const snapshots = items.map(item => enqueueUpdateItem(ops, store, item));
+
+  // A collapsed table may never have been opened. Its local end would reuse the first row's ordering.
+  // Read the orderings once for the whole drop, without applying a snapshot that excludes the pending move.
+  if (!childrenAreKnown(table.id) && table.origin == null && snapshots.some(snapshot => snapshot != null)) {
+    ops.unshift({ apply: async () => {
+      const { children } = await server.fetchItems(table.id, GET_ITEMS_MODE__CHILDREN_AND_THEIR_ATTACHMENTS_ONLY);
+      let ordering = newOrderingAtEnd(children.map(child => ItemFns.fromObject(child, null).ordering));
+      for (const snapshot of snapshots) {
+        if (!snapshot) { continue; }
+        const item = itemState.get(snapshot.id);
+        if (item?.parentId == table.id) { item.ordering = ordering; }
+        snapshot.ordering = ordering;
+        ordering = newOrderingAfter(ordering);
+      }
+      itemState.sortChildren(table.id);
+    } });
+  }
+  scheduleMoveCommit(store, ops, "mouse-up-move-to-table-icon");
+}
+
 function mouseUpHandler_moving_toTable(store: StoreContextModel, activeItem: PositionalItem, overContainerVe: VisualElement) {
   const moveOverContainerId = overContainerVe.displayItem.id;
   const tablePath = VeFns.veToPath(overContainerVe);
@@ -2962,16 +2997,6 @@ function mouseUpHandler_moving_toTable(store: StoreContextModel, activeItem: Pos
     console.error("activeItem", activeItem);
     console.error("overContainerVe", overContainerVe);
     panic("mouseUpHandler_moving_toTable: Attempt was made to move an item into itself.");
-  }
-
-  const moveIntoChildContainerPath = store.perVe.getMoveOverChildContainerPath(tablePath);
-  store.perVe.setMoveOverChildContainerPath(tablePath, null);
-  if (moveIntoChildContainerPath != null) {
-    const moveIntoChildContainerVe = MouseActionState.readVisualElement(moveIntoChildContainerPath);
-    if (moveIntoChildContainerVe != null && isPage(moveIntoChildContainerVe.displayItem)) {
-      mouseUpHandler_moving_toOpaquePage(store, activeItem, moveIntoChildContainerVe);
-      return;
-    }
   }
 
   if (store.perVe.getMoveOverColAttachmentNumber(tablePath) >= 0) {

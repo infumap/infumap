@@ -209,7 +209,6 @@ export const Table_Desktop: Component<VisualElementProps> = (props: VisualElemen
     const bottomPx = Math.min(bodyBottomPx, (rowsTopBl + indicator.offsetBl + indicator.heightBl) * blockSizePx().h);
     return { x: viewport.x + 1, y: topPx, w: viewport.w - 2, h: Math.max(0, bottomPx - topPx) };
   };
-  const moveOverChildContainerPath = () => store.perVe.getMoveOverChildContainerPath(vePath());
 
   const columnSpecs = createMemo(() => {
     return tabularColumnLayouts(tableItem(), displayWidthBl()).map(column => ({
@@ -385,7 +384,6 @@ export const Table_Desktop: Component<VisualElementProps> = (props: VisualElemen
       <Show when={store.perVe.getMovingItemIsOver(vePath()) &&
         store.perVe.getMoveOverRowNumber(vePath()) > -1 &&
         store.perVe.getMoveOverColAttachmentNumber(vePath()) < 0 &&
-        moveOverChildContainerPath() == null &&
         !store.perVe.getMovingItemIsOverAttach(vePath()) &&
         !store.perVe.getMovingItemIsOverAttachComposite(vePath()) &&
         moveOverIndicator().kind == "line"}>
@@ -394,7 +392,6 @@ export const Table_Desktop: Component<VisualElementProps> = (props: VisualElemen
       </Show>
       <Show when={store.perVe.getMovingItemIsOver(vePath()) &&
         store.perVe.getMoveOverColAttachmentNumber(vePath()) >= 0 &&
-        moveOverChildContainerPath() == null &&
         !store.perVe.getMovingItemIsOverAttach(vePath()) &&
         !store.perVe.getMovingItemIsOverAttachComposite(vePath())}>
         <div class="absolute border border-black bg-black"
@@ -403,7 +400,6 @@ export const Table_Desktop: Component<VisualElementProps> = (props: VisualElemen
       <Show when={store.perVe.getMovingItemIsOver(vePath()) &&
         store.perVe.getMoveOverRowNumber(vePath()) >= 0 &&
         store.perVe.getMoveOverColAttachmentNumber(vePath()) < 0 &&
-        moveOverChildContainerPath() == null &&
         !store.perVe.getMovingItemIsOverAttach(vePath()) &&
         !store.perVe.getMovingItemIsOverAttachComposite(vePath()) &&
         moveOverIndicator().kind != "line"}>

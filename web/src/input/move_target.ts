@@ -19,6 +19,7 @@
 import { isContainer } from "../items/base/container-item";
 import { ArrangeAlgorithm, asPageItem, isPage } from "../items/page-item";
 import { HitboxFlags } from "../layout/hitbox";
+import { isAnswerOrInAnswer } from "../items/work-item";
 import { isQuerySearchResultsPage } from "../items/query-item";
 import { VesCache } from "../layout/ves-cache";
 import { VisualElement, VisualElementFlags, VisualElementPath, VeFns } from "../layout/visual-element";
@@ -35,6 +36,7 @@ export type InternalMoveTargetValidity =
   | "unsupported";
 
 export interface ResolvedInternalMoveTarget {
+  onRowIcon: boolean,
   hoverContainerVe: VisualElement,
   hoverContainerPath: VisualElementPath,
   positioningPageVe: VisualElement,
@@ -106,38 +108,32 @@ function isIgnored(ve: VisualElement, ignored: Set<Uid>): boolean {
   return ignored.has(ve.displayItem.id) || (ve.linkItemMaybe != null && ignored.has(ve.linkItemMaybe.id));
 }
 
-export function isDockListPageIconMoveTargetVe(ve: VisualElement): boolean {
-  if (!(ve.flags & VisualElementFlags.LineItem)) { return false; }
-  if (!isPage(ve.displayItem) || ve.parentPath == null) { return false; }
-
-  const parentVe = VesCache.current.readNode(ve.parentPath);
-  if (!parentVe || !(parentVe.flags & VisualElementFlags.DockItem)) { return false; }
-  if (!isPage(parentVe.displayItem)) { return false; }
-
-  const effectiveArrangeAlgorithm =
-    parentVe.linkItemMaybe?.overrideArrangeAlgorithm ??
-    asPageItem(parentVe.displayItem).arrangeAlgorithm;
-  return effectiveArrangeAlgorithm == ArrangeAlgorithm.List;
-}
-
-export function dockListPageIconMoveTargetMaybe(
+/** A row icon targets the container itself, even when there are no visible children to insert between.
+ * Calendar entries are also line items, but dropping there chooses a date. */
+export function rowContainerIconTarget(
   hitInfo: HitInfo,
   ignoreItems: Array<Uid> | Set<Uid> = [],
 ): VisualElement | null {
-  if (!(hitInfo.hitboxType & HitboxFlags.OpenPopup)) { return null; }
-  const overVe = hitInfo.overVes?.get() ?? null;
-  if (overVe == null || !isDockListPageIconMoveTargetVe(overVe)) { return null; }
-  if (isIgnored(overVe, ignoreSetFrom(ignoreItems))) { return null; }
-  return overVe;
+  if (!(hitInfo.hitboxType & HitboxFlags.OpenPopup) || (hitInfo.hitboxType & HitboxFlags.Attach)) { return null; }
+  const ve = hitInfo.overVes?.get();
+  if (!ve || !(ve.flags & VisualElementFlags.LineItem) || !isContainer(ve.displayItem)) { return null; }
+  if (isIgnored(ve, ignoreSetFrom(ignoreItems)) || (!hitInfo.intoAnswers && isAnswerOrInAnswer(ve.displayItem))) {
+    return null;
+  }
+  if (ve.flags & VisualElementFlags.InsideTable) { return ve; }
+  const parent = ve.parentPath && VesCache.current.readNode(ve.parentPath);
+  if (!parent || !isPage(parent.displayItem)) { return null; }
+  const layout = parent.linkItemMaybe?.overrideArrangeAlgorithm ?? asPageItem(parent.displayItem).arrangeAlgorithm;
+  return layout == ArrangeAlgorithm.List ? ve : null;
 }
 
 export function resolveInternalMoveTarget(
   hitInfo: HitInfo,
   ignoreItems: Array<Uid> | Set<Uid> = [],
 ): ResolvedInternalMoveTarget {
-  const dockListPageIconMoveTarget = dockListPageIconMoveTargetMaybe(hitInfo, ignoreItems);
-  const hoverContainerVe = dockListPageIconMoveTarget ?? HitInfoFns.getOverContainerVe(hitInfo, ignoreItems);
-  const positioningPageVe = dockListPageIconMoveTarget ?? resolveMoveTargetPageVe(hitInfo.overPositionableVe ?? hoverContainerVe);
+  const iconTarget = rowContainerIconTarget(hitInfo, ignoreItems);
+  const hoverContainerVe = iconTarget ?? HitInfoFns.getOverContainerVe(hitInfo, ignoreItems);
+  const positioningPageVe = resolveMoveTargetPageVe(iconTarget ?? hitInfo.overPositionableVe ?? hoverContainerVe);
   const displayedInTransientUi = isDisplayedInTransientSearchUi(hoverContainerVe);
   const backedByPersistentContainer =
     displayedInTransientUi &&
@@ -150,6 +146,7 @@ export function resolveInternalMoveTarget(
       : null;
 
   return {
+    onRowIcon: iconTarget != null,
     hoverContainerVe,
     hoverContainerPath: VeFns.veToPath(hoverContainerVe),
     positioningPageVe,

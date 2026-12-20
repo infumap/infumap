@@ -17,36 +17,27 @@
 */
 
 import { onCleanup } from "solid-js";
-import { chatPanelChatItem, chatPanelOpen, openChatPanelChatInQueries, toggleChatPanel } from "../../items/chat-panel";
+import { chatPanelOpen, toggleChatPanel } from "../../items/chat-panel";
 import { useStore } from "../../store/StoreProvider";
 import { MOD } from "../../util/platform";
 import { setChatPanelButtonWidthPx } from "./toolbarDividers";
 
 /**
- * The toolbar's chat button: shows and hides the chat panel. It is only ever the icon. Hiding the panel unpins its chat,
- * so there is no hidden chat for the button to name or report on, and showing it again starts a new chat. In the
- * Queries page, where the panel is not drawn, it goes to the panel's chat there, if there is one.
+ * The panel stays pinned while visiting Queries, but it isn't visible there. Only show the button as pressed
+ * on pages where the panel can be used.
  */
 export function Toolbar_ChatPanel() {
   const store = useStore();
-  const chatItem = () => chatPanelChatItem(store);
   const onQueriesPage = () => store.history.currentPageVeid()?.itemId == store.user.getUserMaybe()?.queriesPageId;
+  const panelVisible = () => !onQueriesPage() && chatPanelOpen();
   const title = () => {
-    if (onQueriesPage()) {
-      return chatItem() == null
-        ? "No chat is pinned. Pin a chat from the button beside its model to keep it with you on other pages."
-        : "Go to the pinned chat";
-    }
+    if (onQueriesPage()) { return "The chat panel is unavailable in Queries"; }
     return chatPanelOpen() ? "Hide the chat panel"
       : `Show the chat panel (${MOD}+Shift+K): a new chat that stays with you as you move between pages`;
   };
   const click = (ev: MouseEvent) => {
     ev.stopPropagation();
     (ev.currentTarget as HTMLElement).blur();
-    if (onQueriesPage()) {
-      if (chatItem() != null) { void openChatPanelChatInQueries(store); }
-      return;
-    }
     toggleChatPanel();
   };
 
@@ -59,9 +50,10 @@ export function Toolbar_ChatPanel() {
 
   // Styled as the toolbar's other icon buttons.
   return (
-    <button type="button" ref={measure} title={title()} aria-label={title()} aria-pressed={chatPanelOpen()}
-      class={"relative ml-[3px] inline-block h-[21px] w-[21px] cursor-pointer rounded-control text-center align-top text-[14px] text-neutral-800 " +
-        (chatPanelOpen() && !onQueriesPage() ? "bg-control-selected" : "hover:bg-control-hover")}
+    <button type="button" ref={measure} title={title()} aria-label={title()} aria-pressed={panelVisible()} disabled={onQueriesPage()}
+      class={"relative ml-[3px] inline-block h-[21px] w-[21px] rounded-control text-center align-top text-[14px] text-neutral-800 " +
+        "enabled:cursor-pointer disabled:cursor-default disabled:opacity-40 " +
+        (panelVisible() ? "bg-control-selected" : "enabled:hover:bg-control-hover")}
       style="line-height: 21px; top: 2px;"
       onMouseDown={ev => ev.stopPropagation()} onMouseUp={ev => ev.stopPropagation()} onClick={click}>
       <i class="bi-chat-dots" aria-hidden="true" />

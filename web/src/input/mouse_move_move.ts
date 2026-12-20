@@ -45,7 +45,7 @@ import { arrangeNow } from "../layout/arrange";
 import { HitboxFlags } from "../layout/hitbox";
 import { RelationshipToParent } from "../layout/relationship-to-parent";
 import { VesCache } from "../layout/ves-cache";
-import { VeFns, Veid, VisualElement, VisualElementFlags, VisualElementPath, isTableView } from "../layout/visual-element";
+import { VeFns, Veid, VisualElement, VisualElementFlags, isTableView } from "../layout/visual-element";
 import { server } from "../server";
 import { TransientMessage, TransientMessageType } from "../store/StoreProvider_Overlay";
 import { StoreContextModel } from "../store/StoreProvider";
@@ -53,7 +53,7 @@ import { itemState, wouldCreateRelationshipCycle } from "../store/ItemState";
 import { Vector, compareVector, getBoundingBoxTopLeft, vectorAdd, vectorSubtract } from "../util/geometry";
 import { assert, currentUnixTimeSeconds, panic } from "../util/lang";
 import { HitInfoFns } from "./hit";
-import { dockListPageIconMoveTargetMaybe, moveTargetWouldCreateRelationshipCycle, resolveInternalMoveTarget, resolveMoveTargetPageVe } from "./move_target";
+import { moveTargetWouldCreateRelationshipCycle, resolveInternalMoveTarget, resolveMoveTargetPageVe } from "./move_target";
 import { CursorEventState, ItemCopyMoveState, MouseAction, MouseActionState, MoveSourceSlots, itemCopyMovePendingIds } from "./state";
 import { ReadOnlyDocumentHandlePress } from "./document_move_out";
 import { selectionContainsOnlyChildrenOf, veIsSelected } from "./click_selection";
@@ -969,16 +969,8 @@ export function mouseAction_moving(deltaPx: Vector, desktopPosPx: Vector, store:
     isOverTableRootAttach &&
     tableContainerVeMaybe != null &&
     normalizedTableMoveDesktopPx.y !== desktopPosPx.y;
-  const tableChildContainerDropTargetPath =
-    tableContainerVeMaybe != null &&
-      hitInfo.overVes != null &&
-      !!(hitInfo.hitboxType & HitboxFlags.OpenPopup) &&
-      !!(hitInfo.overVes.get().flags & VisualElementFlags.InsideTable) &&
-      isPage(hitInfo.overVes.get().displayItem)
-      ? VeFns.veToPath(hitInfo.overVes.get())
-      : null;
-  const dockListPageIconMoveTarget = dockListPageIconMoveTargetMaybe(hitInfo, ignoreIds);
   const resolvedMoveTarget = resolveInternalMoveTarget(hitInfo, ignoreIds);
+  const { onRowIcon } = resolvedMoveTarget;
   // A cycle-creating target is treated like any other invalid target: the item keeps
   // following the pointer within its current container, and the drop is rejected.
   const moveTargetCreatesCycle =
@@ -991,9 +983,6 @@ export function mouseAction_moving(deltaPx: Vector, desktopPosPx: Vector, store:
     ? resolvedMoveTarget.hoverContainerVe
     : resolvedMoveTarget.positioningPageVe;
   const hitMoveTargetPath = VeFns.veToPath(hitMoveTargetVe);
-  const hoveredPageInsideTable =
-    tableContainerVeMaybe != null &&
-    !!(hitMoveTargetVe.flags & VisualElementFlags.InsideTable);
   const moveTargetIsDocumentPage =
     isPage(hitMoveTargetVe.displayItem) &&
     asPageItem(hitMoveTargetVe.displayItem).arrangeAlgorithm == ArrangeAlgorithm.Document;
@@ -1017,11 +1006,11 @@ export function mouseAction_moving(deltaPx: Vector, desktopPosPx: Vector, store:
     clearMoveOverTargetState(store);
   } else {
     // update move over element state.
-    const moveOverContainerPath = tableMoveTargetPath != null
-      ? tableMoveTargetPath
-      : moveTargetIsDocumentPage && !moveTargetIsDocumentComposite
+    const moveOverContainerPath = onRowIcon
+      ? resolvedMoveTarget.hoverContainerPath
+      : tableMoveTargetPath ?? (moveTargetIsDocumentPage && !moveTargetIsDocumentComposite
         ? hitMoveTargetPath
-        : resolvedMoveTarget.hoverContainerPath;
+        : resolvedMoveTarget.hoverContainerPath);
     if (MouseActionState.getMoveOverContainerPath() == null ||
       MouseActionState.getMoveOverContainerPath()! != moveOverContainerPath) {
       clearMoveOverContainerState(store);
@@ -1064,7 +1053,7 @@ export function mouseAction_moving(deltaPx: Vector, desktopPosPx: Vector, store:
 
     const source = MouseActionState.getItemCopyMove()?.sourceField ??
       MouseActionState.getMoveRollback()?.find(entry => entry.id == activeItem.id)?.field ?? null;
-    if (tableMoveTargetPath && tableContainerVeMaybe && !tableChildContainerDropTargetPath && !attachmentDropTargetIsActive) {
+    if (tableMoveTargetPath && tableContainerVeMaybe && !onRowIcon && !attachmentDropTargetIsActive) {
       const { insertRow, attachmentPos } = TableFns.tableModifiableColRow(store, tableContainerVeMaybe, desktopPosPx);
       const inCell = attachmentPos >= 0 && TableFns.tableAttachmentTargetAtRow(store, tableContainerVeMaybe, insertRow) != null;
       const cell = inCell ? TableFns.emptyCellAt(store, tableContainerVeMaybe, insertRow, attachmentPos + 1) : null;
@@ -1081,26 +1070,18 @@ export function mouseAction_moving(deltaPx: Vector, desktopPosPx: Vector, store:
       // a page it has left, which keeps it inside its bounds and at its scale. Move it to the table's page, as crossing
       // that page would have.
       const tableHostPageVe = tableHostPageVeMaybe(tableContainerVeMaybe!);
-      if (tableHostPageVe != null &&
+      const enteredHost = tableHostPageVe != null &&
         VeFns.veToPath(tableHostPageVe) != MouseActionState.getScaleDefiningElementPath() &&
-        moving_activeItemToPage(store, tableHostPageVe, desktopPosPx, RelationshipToParent.Child, false, false)) {
-        arrangeNow(store, "moving-enter-table-host-page");
-        moving_handleOverTable(store, tableContainerVeMaybe!, desktopPosPx, tableChildContainerDropTargetPath);
-        return;
-      }
-      moving_handleOverTable(store, tableContainerVeMaybe!, desktopPosPx, tableChildContainerDropTargetPath);
-    } else {
-      clearTableChildContainerDropTarget(store, tableContainerVeMaybe != null ? VeFns.veToPath(tableContainerVeMaybe) : null);
+        moving_activeItemToPage(store, tableHostPageVe, desktopPosPx, RelationshipToParent.Child, false, false);
+      if (enteredHost) { arrangeNow(store, "moving-enter-table-host-page"); }
+      if (!onRowIcon) { moving_handleOverTable(store, tableContainerVeMaybe!, desktopPosPx); }
+      if (enteredHost) { return; }
     }
 
-    if (!dockListPageIconMoveTarget &&
+    if (!onRowIcon &&
       tableMoveTargetPath == null &&
-      !hoveredPageInsideTable &&
       pageCanHostLiveMovingItem(hitMoveTargetVe) &&
       MouseActionState.readScaleDefiningElement()!.displayItem != hitMoveTargetVe.displayItem) {
-      if (tableMoveTargetPath == null) {
-        clearTableChildContainerDropTarget(store, moveOverContainerPath);
-      }
       if (moving_activeItemToPage(store, hitMoveTargetVe, desktopPosPx, RelationshipToParent.Child, false, false)) {
         arrangeNow(store, "moving-enter-new-container");
         const enteredPageVe = MouseActionState.readScaleDefiningElement();
@@ -1111,7 +1092,7 @@ export function mouseAction_moving(deltaPx: Vector, desktopPosPx: Vector, store:
       return;
     }
 
-    if (tableMoveTargetPath == null) {
+    if (!onRowIcon && tableMoveTargetPath == null) {
       const moveOverContainerVe = MouseActionState.readMoveOverContainer()!;
       if (isComposite(moveOverContainerVe.displayItem)) {
         if (
@@ -1194,7 +1175,6 @@ function clearMoveOverContainerState(store: StoreContextModel): void {
   const moveOverContainerPath = MouseActionState.getMoveOverContainerPath();
   if (moveOverContainerPath == null) { return; }
   store.perVe.setMovingItemIsOver(moveOverContainerPath, false);
-  clearTableChildContainerDropTarget(store, moveOverContainerPath);
   MouseActionState.setMoveOverContainerPath(null);
 }
 
@@ -1220,11 +1200,6 @@ function clearMoveOverTargetState(store: StoreContextModel): void {
 }
 
 
-function clearTableChildContainerDropTarget(store: StoreContextModel, tablePath: VisualElementPath | null): void {
-  if (tablePath == null) { return; }
-  store.perVe.setMoveOverChildContainerPath(tablePath, null);
-}
-
 /**
  * The page a moving item over tableVe would be in had it crossed the page to get there: the nearest page above the
  * table, if it can host the item spatially. A table page's popup is above the page it pops up from.
@@ -1244,19 +1219,16 @@ function moving_handleOverTable(
   store: StoreContextModel,
   overContainerVe: VisualElement,
   desktopPx: Vector,
-  childContainerDropTargetPath: VisualElementPath | null,
 ) {
   assert(isTableView(overContainerVe), "overContainerVe is not a table view");
   const tablePath = VeFns.veToPath(overContainerVe);
   if (MouseActionState.getMoveOverAttachHitboxPath() != null) {
     store.perVe.setMoveOverRowNumber(tablePath, -1);
     store.perVe.setMoveOverColAttachmentNumber(tablePath, -1);
-    store.perVe.setMoveOverChildContainerPath(tablePath, null);
     return;
   }
   const { insertRow, attachmentPos } = TableFns.tableModifiableColRow(store, overContainerVe, desktopPx);
   store.perVe.setMoveOverRowNumber(tablePath, insertRow);
-  store.perVe.setMoveOverChildContainerPath(tablePath, childContainerDropTargetPath);
 
   // A row which cannot accept attachments must reject a cell drop, not turn it into a row insertion.
   if (TableFns.tableVisibleRowAt(store, overContainerVe, insertRow) != null) {
@@ -1467,6 +1439,11 @@ function moving_activeItemOutOfTable(store: StoreContextModel, shouldCreateLink:
   }
   const activeVisualElement = activeSignal.get();
   const tableVisualElement = MouseActionState.readVisualElement(activeVisualElement.parentPath)!;
+  // Children of a table expanded in a list or table page are drawn directly in that page.
+  if (isPage(tableVisualElement.displayItem)) {
+    return moving_activeItemToPage(store, tableVisualElement, CursorEventState.getLatestDesktopPx(store),
+      RelationshipToParent.Child, shouldCreateLink, shouldClone);
+  }
   const activeItem = asPositionalItem(VeFns.treeItem(activeVisualElement));
 
   const tableItem = asTableItem(tableVisualElement.displayItem);

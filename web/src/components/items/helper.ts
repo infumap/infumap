@@ -31,7 +31,7 @@ import { isQueryItem } from "../../items/query-item";
 import { POPUP_LINK_UID } from "../../util/uid";
 import { VesCache } from "../../layout/ves-cache";
 import { arrangeNow } from "../../layout/arrange";
-import { GRID_SIZE, LINE_HEIGHT_PX, PADDING_PROP } from "../../constants";
+import { GRID_SIZE, LINE_HEIGHT_PX, PADDING_PROP, Z_INDEX_LOCAL_OVERLAY } from "../../constants";
 import { LIST_PAGE_MAIN_ITEM_LINK_ITEM } from "../../layout/arrange/page_list";
 import { FIND_HIGHLIGHT_COLOR, SELECTION_HIGHLIGHT_COLOR } from "../../style";
 
@@ -62,6 +62,14 @@ const AUTO_MOVED_INTO_VIEW_BACKGROUND_IMAGE = "repeating-linear-gradient(135deg,
 
 export function highlightStyle(flags: VisualElementFlags): string {
   return `background-color: ${(flags & VisualElementFlags.FindHighlighted) ? FIND_HIGHLIGHT_COLOR : SELECTION_HIGHLIGHT_COLOR}; `;
+}
+
+/** Outline the destination cell in a table, or the icon in a list. */
+export function containerDropHighlightStyle(ve: VisualElement): string {
+  const { x, y, w, h } = ve.boundsPx;
+  const width = ve.flags & VisualElementFlags.InsideTable ? w : ve.blockSizePx?.w ?? w;
+  return `left: ${x + 2}px; top: ${y + 2}px; width: ${width - 4}px; height: ${h - 4}px; ` +
+    `z-index: ${Z_INDEX_LOCAL_OVERLAY}; background-color: #0044ff0a;`;
 }
 
 export const createHighlightBoundsPxFn = (veFn: () => VisualElement) => {

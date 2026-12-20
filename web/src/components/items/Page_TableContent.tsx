@@ -245,8 +245,7 @@ export const Page_TableContent: Component<PageTableContentProps> = props => {
           offsetYPx={-store.perItem.getTableScrollYPos(pageVeid()) * blockSize().h} />
       </div>
       <Show when={store.perVe.getMovingItemIsOver(pagePath()) &&
-        store.perVe.getMoveOverRowNumber(pagePath()) >= 0 &&
-        store.perVe.getMoveOverChildContainerPath(pagePath()) == null}>
+        store.perVe.getMoveOverRowNumber(pagePath()) >= 0}>
         {/* A field drop targets a specific cell even when sorting determines where new rows appear. */}
         <Show when={store.perVe.getMoveOverColAttachmentNumber(pagePath()) < 0}
           fallback={<div class="absolute border border-black bg-black pointer-events-none"

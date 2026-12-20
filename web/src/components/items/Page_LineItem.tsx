@@ -23,7 +23,7 @@ import { useStore } from "../../store/StoreProvider";
 import { itemCanEdit } from "../../items/base/capabilities-item";
 import { asPageItem } from "../../items/page-item";
 import { VeFns, VisualElementFlags } from "../../layout/visual-element";
-import { createHighlightBoundsPxFn, createLineHighlightBoundsPxFn, handleLineItemTitleKeyDown, expandableTitleWidthCssPx, lineItemActionStyle, pageIsFocusedOpenPopupSource, shouldShowFocusRingForVisualElement } from "./helper";
+import { containerDropHighlightStyle, createHighlightBoundsPxFn, createLineHighlightBoundsPxFn, handleLineItemTitleKeyDown, expandableTitleWidthCssPx, lineItemActionStyle, pageIsFocusedOpenPopupSource, shouldShowFocusRingForVisualElement } from "./helper";
 import { LINE_HEIGHT_PX, Z_INDEX_LOCAL_OVERLAY, Z_INDEX_LOCAL_HIGHLIGHT } from "../../constants";
 import { FIND_HIGHLIGHT_COLOR } from "../../style";
 import { ItemFns } from "../../items/base/item-polymorphism";
@@ -78,26 +78,6 @@ export const Page_LineItem: Component<VisualElementProps> = (props: VisualElemen
   const isPoppedUp = () =>
     store.history.currentPopupSpecVeid() != null &&
     VeFns.compareVeids(VeFns.actualVeidFromVe(props.visualElement), store.history.currentPopupSpecVeid()!) == 0;
-  const tableDropTargetOwnerPath = () => {
-    if (!(props.visualElement.flags & VisualElementFlags.InsideTable) || props.visualElement.parentPath == null) {
-      return null;
-    }
-    if (props.visualElement.flags & VisualElementFlags.Attachment) {
-      const tablePath = VeFns.parentPath(props.visualElement.parentPath);
-      return tablePath != "" ? tablePath : null;
-    }
-    return props.visualElement.parentPath;
-  };
-  const isTableChildDropTarget = () =>
-    (store.anItemIsMoving.get() || store.externalFileDragActive.get()) &&
-    tableDropTargetOwnerPath() != null &&
-    store.perVe.getMoveOverChildContainerPath(tableDropTargetOwnerPath()!) === vePath();
-  const tableChildDropHighlightBoundsPx = () =>
-    (props.visualElement.flags & VisualElementFlags.InsideTable) &&
-      !(props.visualElement.flags & VisualElementFlags.Attachment)
-      ? boundsPx()
-      : highlightBoundsPx();
-
   const bgOpaqueVal = () => `background-image: linear-gradient(270deg, ${hexToRGBA(Colors[pageItem().backgroundColorIndex], 0.7)}, ${hexToRGBA(Colors[pageItem().backgroundColorIndex], 0.75)});`;
 
   const renderHighlightsMaybe = () => {
@@ -116,19 +96,9 @@ export const Page_LineItem: Component<VisualElementProps> = (props: VisualElemen
               `background-color: ${FIND_HIGHLIGHT_COLOR}; ` +
               `z-index: ${Z_INDEX_LOCAL_HIGHLIGHT};`} />
         </Match>
-        <Match when={isTableChildDropTarget()}>
-          <div class="absolute border border-item-line rounded-xs pointer-events-none"
-            style={`left: ${tableChildDropHighlightBoundsPx().x + 2}px; top: ${tableChildDropHighlightBoundsPx().y + 2}px; ` +
-              `width: ${tableChildDropHighlightBoundsPx().w - 4}px; height: ${tableChildDropHighlightBoundsPx().h - 4}px; ` +
-              `z-index: ${Z_INDEX_LOCAL_OVERLAY}; ` +
-              `background-color: #0044ff0a;`} />
-        </Match>
         <Match when={store.perVe.getMovingItemIsOver(vePath())}>
           <div class="absolute border border-item-line rounded-xs pointer-events-none"
-            style={`left: ${openPopupBoundsPx().x + 2}px; top: ${openPopupBoundsPx().y + 2}px; ` +
-              `width: ${openPopupBoundsPx().w - 4}px; height: ${openPopupBoundsPx().h - 4}px; ` +
-              `z-index: ${Z_INDEX_LOCAL_OVERLAY}; ` +
-              `background-color: #0044ff0a;`} />
+            style={containerDropHighlightStyle(props.visualElement)} />
         </Match>
         <Match when={store.perVe.getMouseIsOverOpenPopup(vePath())}>
           <div class="absolute border border-item-line rounded-xs pointer-events-none"

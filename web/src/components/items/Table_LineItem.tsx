@@ -23,7 +23,7 @@ import { VisualElementProps } from "../VisualElement";
 import { asTableItem } from "../../items/table-item";
 import { itemCanEdit } from "../../items/base/capabilities-item";
 import { VeFns, VisualElementFlags } from "../../layout/visual-element";
-import { createHighlightBoundsPxFn, createLineHighlightBoundsPxFn, handleLineItemTitleKeyDown, expandableTitleWidthCssPx, lineItemActionStyle, shouldShowFocusRingForVisualElement } from "./helper";
+import { containerDropHighlightStyle, createHighlightBoundsPxFn, createLineHighlightBoundsPxFn, handleLineItemTitleKeyDown, expandableTitleWidthCssPx, lineItemActionStyle, shouldShowFocusRingForVisualElement } from "./helper";
 import { LINE_HEIGHT_PX, Z_INDEX_LOCAL_OVERLAY, Z_INDEX_LOCAL_HIGHLIGHT } from "../../constants";
 import { FIND_HIGHLIGHT_COLOR, FOCUS_RING_BOX_SHADOW } from "../../style";
 import { cloneBoundingBox } from "../../util/geometry";
@@ -68,6 +68,10 @@ export const Table_LineItem: Component<VisualElementProps> = (props: VisualEleme
             `width: ${boundsPx().w}px; height: ${boundsPx().h}px; ` +
             `background-color: ${FIND_HIGHLIGHT_COLOR}; ` +
             `z-index: ${Z_INDEX_LOCAL_HIGHLIGHT};`} />
+      </Match>
+      <Match when={store.perVe.getMovingItemIsOver(vePath())}>
+        <div class="absolute border border-item-line rounded-xs pointer-events-none"
+          style={containerDropHighlightStyle(props.visualElement)} />
       </Match>
       <Match when={store.perVe.getMouseIsOverOpenPopup(vePath())}>
         <div class="absolute border border-item-line rounded-xs pointer-events-none"
