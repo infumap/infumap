@@ -3040,13 +3040,7 @@ async fn prepare_chat_resources(
       }
     };
     let scope = if let Some(query_item_id) = &request.query_item_id {
-      let data_dir = db.lock().await.item.data_dir().to_owned();
-      let mut excluded = crate::ai::chat_transcripts::source_chat_ids(&data_dir, &session.user_id, query_item_id)
-        .await
-        .map_err(|error| error.message().to_owned())?
-        .into_iter()
-        .collect::<HashSet<_>>();
-      excluded.insert(query_item_id.clone());
+      let excluded = HashSet::from([query_item_id.clone()]);
       Some(
         ResolvedScope::for_chat(&*db.lock().await, &session.user_id, scope, excluded)
           .map_err(|error| error.message().to_owned())?,

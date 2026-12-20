@@ -18,9 +18,8 @@ mod title;
 
 pub use image::build_image_fragment_artifact;
 pub use markdown::{
-  build_chat_fragment_artifact, build_live_chat_fragment_artifact, build_markdown_fragment_artifact,
-  build_text_fragment_artifact, is_local_text_copy_item, read_local_text_copy, read_or_create_local_text_copy,
-  write_local_text_copy,
+  build_live_chat_fragment_artifact, build_markdown_fragment_artifact, build_text_fragment_artifact,
+  is_local_text_copy_item, read_local_text_copy, read_or_create_local_text_copy, write_local_text_copy,
 };
 pub(crate) use pdf::{PreparedPdf, build_pdf_fragment_artifact, prepare_pdf_fragments};
 pub use pdf::{load_pdf_markdown_artifact, pdf_fragment_source_for_item};

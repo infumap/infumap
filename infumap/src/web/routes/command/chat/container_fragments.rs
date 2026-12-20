@@ -699,8 +699,10 @@ pub(in crate::web::routes::command) fn page_export_markdown(
 /// Whether a page export carries the item's bytes: images and files, but not chats, whose files are transcripts.
 pub(in crate::web::routes::command) fn is_exported_data_item(item: &Item) -> bool {
   infusdk::item::is_data_item_type(item.item_type)
-    && !crate::ai::chat_transcripts::is_chat_item(item)
-    && item.mime_type.as_deref().is_some_and(|mime_type| !mime_type.is_empty())
+    && item
+      .mime_type
+      .as_deref()
+      .is_some_and(|mime_type| !mime_type.is_empty() && !crate::util::mime::is_transcript_mime_type(mime_type))
 }
 
 /// An item as Markdown to view, copy or download: a document page's body or a composite's members, as a document page
@@ -842,22 +844,19 @@ pub(super) fn fragment_position(ordinal: usize, last: usize) -> String {
 /// The start of a note's or document's fragment headers, as for containers: its link and kind, then " in " and its
 /// breadcrumb. The location is left out when the chat cannot read the item's ancestors.
 pub(super) fn item_heading(db: &Db, access: &Access, content: &Item) -> (String, String) {
-  let heading = if crate::ai::chat_transcripts::is_chat_item(content) {
-    format!("{} (chat)", item_link(content))
-  } else {
-    match content.item_type {
-      // A note's text follows its header, so the label need only identify it.
-      ItemType::Note => match note_label(content, NOTE_LABEL_MAX_CHARS) {
-        Some((label, _)) => format!("[{}]({}) (note)", escape_label(&label), link_url(content)),
-        None => format!("{} (note)", item_link(content)),
-      },
-      ItemType::Work => work_heading(db, access, content),
-      ItemType::File => match content.mime_type.as_deref().filter(|mime_type| !mime_type.is_empty()) {
-        Some(mime_type) => format!("{} (file, {mime_type})", item_link(content)),
-        None => format!("{} (file)", item_link(content)),
-      },
-      item_type => format!("{} ({})", item_link(content), item_type.as_str()),
-    }
+  let heading = match content.item_type {
+    ItemType::Search => format!("{} (chat)", item_link(content)),
+    // A note's text follows its header, so the label need only identify it.
+    ItemType::Note => match note_label(content, NOTE_LABEL_MAX_CHARS) {
+      Some((label, _)) => format!("[{}]({}) (note)", escape_label(&label), link_url(content)),
+      None => format!("{} (note)", item_link(content)),
+    },
+    ItemType::Work => work_heading(db, access, content),
+    ItemType::File => match content.mime_type.as_deref().filter(|mime_type| !mime_type.is_empty()) {
+      Some(mime_type) => format!("{} (file, {mime_type})", item_link(content)),
+      None => format!("{} (file)", item_link(content)),
+    },
+    item_type => format!("{} ({})", item_link(content), item_type.as_str()),
   };
   let path = ancestors(db, content, access.user_id).unwrap_or_default();
   let location = location(db, access, &path, Some(content));
@@ -2769,7 +2768,7 @@ impl<'a, 'b> Renderer<'a, 'b> {
       ItemType::File | ItemType::Text | ItemType::Image | ItemType::Search => {
         self.data_item_ids.insert(content.id.clone());
         self.untold(content);
-        let kind = if crate::ai::chat_transcripts::is_chat_item(content) { "chat" } else { content.item_type.as_str() };
+        let kind = if content.item_type == ItemType::Search { "chat" } else { content.item_type.as_str() };
         pieces.text(&format!("{} ({}", item_link(content), kind));
         if content.item_type == ItemType::File
           && let Some(mime_type) = content.mime_type.as_deref().filter(|mime_type| !mime_type.is_empty())

@@ -226,7 +226,6 @@ async fn search(
     page_num,
     // The run's resolved scope is passed separately.
     scope: ScopeRef::Everything,
-    exclude_chats: false,
   };
 
   match search::run_lexical_search(db, search_request, user_id, scope).await {

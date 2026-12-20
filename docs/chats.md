@@ -520,16 +520,14 @@ or the response, including tables and lists, as editable items. The chat stays u
 
 ## Search
 
-- Chats on the Queries page and saved `.chat` items are searchable by their conversation: your messages and
-  completed assistant answers. Reasoning, tool calls and tool results are not searched. Query-chat fragments
-  refresh after completed turns and deletions, and search follows the normal indexing delay.
-- Default search includes query chats alongside your home-page tree. Chat tools can retrieve earlier conversations
-  within their scope, identifying both live and saved conversations as `chat`.
-- Attachments are not searched, in `.chat` items either, and `infumap_search` doesn't see them. To make an
-  attachment's text searchable, copy it out of the chat as a text item.
-- A chat's tools cannot search or read that same conversation, including through links or container listings.
-  For chats previously continued from a saved item, Infumap also excludes the source when recorded.
-  Trash remains excluded.
+- Default search covers your home page tree and chats in Queries. It finds your messages and completed
+  assistant answers. The index updates after turns finish or you delete them, so changes may take a little
+  time to appear.
+- Search skips reasoning, tool calls, tool results and attachments. To make an attachment searchable, copy
+  its contents to a text item.
+- Chat tools can retrieve earlier conversations within their scope. They cannot read the current chat,
+  even through a link or container listing.
+- Search and AI tools skip the trash and older `.chat` items saved on pages.
 
 ## Things to know
 
@@ -537,7 +535,5 @@ or the response, including tables and lists, as editable items. The chat stays u
   The crossed-out cloud beside the chat settings is a reminder.
 - **Chats in the Queries page are not encrypted on disk.** Unlike your files in the object store, they are stored as
   plain text in the data directory. See [Data](data.md#chats).
-- **A scope limits what the model can find, not what is already in a chat.** Items you attach are sent whatever the
-  scope, and so is a `.chat` item you attach, including what its answers quoted. A `.chat` item is searched
-  according to where it is, not where the items it quotes are: an answer can repeat text from items outside the
-  scope of a later search.
+- **A scope limits what the model can retrieve.** The model still receives items you attach and keeps the
+  conversation so far. An earlier answer may quote material outside the current scope.

@@ -6,7 +6,7 @@ TODO: Discussion of various data formats.
 
 Each user lives under `user_<user_id>` in the configured data directory. In addition to the user and item logs, derived AI/search artifacts are stored alongside the user's data:
 
-- `text/<first-two-item-id-chars>/<item_id>_text` holds standard PDF Markdown, the image description (JSON) for an image, or a copy of the original for a Markdown, plain text or `.chat` item. `<item_id>_manifest.json` describes it.
+- `text/<first-two-item-id-chars>/<item_id>_text` holds standard PDF Markdown, the image description (JSON) for an image, or a copy of the original for a Markdown or plain text item. `<item_id>_manifest.json` describes it.
 - `pdf_high_quality/<item_id>/active.json` identifies the published `<generation>.md` for a PDF. It records the source and text checksums, model, quantization when known, prompt version, publication time and page count.
 - `pdf_reconstruction/<item_id>/` holds the latest request and any unfinished pages. Paused runs keep their saved pages across restarts. Pausing, cancelling or failing a run leaves the published copy in use.
 - `text/<first-two-item-id-chars>/<item_id>_geo.json` and `<item_id>_geo_manifest.json` hold an image's location lookup, when location lookup is configured.
@@ -65,11 +65,9 @@ With the server stopped, `infumap extract pdf --delete-all --dry-run` lists both
 
 Search fragments for these chats are generated locally from their transcripts, without uploading objects. They
 contain user messages and completed assistant answers, excluding reasoning and tool exchanges. Infumap refreshes
-them when a turn finishes or you delete turns. It checks them against the transcript at startup. Saved `.chat`
-items use the same visible-text selection. `chats/<query_item_id>.sources.json`, when present, records the saved source conversations that a continued
-chat's own tools must exclude. This local metadata is removed with its transcript and is not part of backups.
+them when a turn finishes or you delete turns. It checks them against the transcript at startup.
 
-Do not edit or delete them while the server runs. At startup, a file whose query item no longer exists is removed, along with temporary files left by an interrupted write. A query item whose file is missing, as after restoring the item database from a backup, shows as an empty chat.
+Do not edit or delete chat transcripts while the server runs. At startup, a file whose query item no longer exists is removed, along with temporary files left by an interrupted write. A query item whose file is missing, as after restoring the item database from a backup, shows as an empty chat.
 
 ### Deleting derived files
 

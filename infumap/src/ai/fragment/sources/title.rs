@@ -1,4 +1,5 @@
-use infusdk::item::{Item, ItemType};
+use crate::ai::search_eligibility::{is_in_trash, is_searchable};
+use infusdk::item::Item;
 use infusdk::util::infu::InfuResult;
 
 use crate::storage::db::Db;
@@ -20,7 +21,7 @@ pub struct ItemTitleFragment {
 }
 
 pub fn item_title_fragment_for_item(db: &Db, item: &Item) -> InfuResult<Option<ItemTitleFragment>> {
-  if item.item_type == ItemType::Password || crate::ai::search_eligibility::is_in_trash(db, item) {
+  if !is_searchable(item) || is_in_trash(db, item) {
     return Ok(None);
   }
 
@@ -52,7 +53,7 @@ fn item_attachment_title_text(db: &Db, item: &Item) -> InfuResult<Option<String>
     .item
     .get_attachments(&item.id)?
     .into_iter()
-    .filter(|attachment| attachment.item_type != ItemType::Password)
+    .filter(|attachment| is_searchable(attachment))
     .filter_map(title_with_field)
     .collect::<Vec<_>>();
   if attachment_titles.is_empty() { Ok(None) } else { Ok(Some(attachment_titles.join(", "))) }

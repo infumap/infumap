@@ -170,8 +170,8 @@ pub async fn reconcile_search_at_startup(
       let mut updates = Vec::new();
       for (item, context, _, trashed) in &snapshots {
         checked += 1;
-        // Keep cached artifacts for restoration, but never inspect, rebuild or index them while in trash.
-        if *trashed {
+        // Keep restorable artifacts in trash. Discard obsolete types even there so restoring cannot reindex them.
+        if *trashed && SearchContentKind::from_item(item).is_some() {
           if content_ids.contains(&item.id) {
             updates.push((item.id.clone(), vec![]));
           }
@@ -433,16 +433,14 @@ async fn reconcile_item_artifacts(data_dir: &str, item: &Item, context: Option<&
     return Ok(false);
   };
   let input = match kind {
-    SearchContentKind::Chat if item.item_type == infusdk::item::ItemType::Search => {
+    SearchContentKind::Chat => {
       sha256(&super::chat_transcripts::read_transcript_bytes(data_dir, &item.owner_id, &item.id).await?)
     }
     // Without a local copy the worker must read the original once to make one.
-    SearchContentKind::Markdown | SearchContentKind::Text | SearchContentKind::Chat => {
-      match read_local_text_copy(data_dir, item).await? {
-        Some(bytes) => sha256(&bytes),
-        None => return Ok(false),
-      }
-    }
+    SearchContentKind::Markdown | SearchContentKind::Text => match read_local_text_copy(data_dir, item).await? {
+      Some(bytes) => sha256(&bytes),
+      None => return Ok(false),
+    },
     SearchContentKind::Image | SearchContentKind::Pdf => 'input: {
       if kind == SearchContentKind::Pdf {
         match published_pdf(data_dir, &item.owner_id, &item.id).await {

@@ -14,8 +14,8 @@ use tokio::task;
 use tokio::time::sleep;
 
 use crate::ai::fragment::sources::{
-  PreparedPdf, build_chat_fragment_artifact, build_live_chat_fragment_artifact, build_markdown_fragment_artifact,
-  build_pdf_fragment_artifact, build_text_fragment_artifact, prepare_pdf_fragments,
+  PreparedPdf, build_live_chat_fragment_artifact, build_markdown_fragment_artifact, build_pdf_fragment_artifact,
+  build_text_fragment_artifact, prepare_pdf_fragments,
 };
 use crate::ai::fragment::{FragmentBuildOutcome, item_fragment_artifact_files_exist};
 use crate::ai::fragment_indexing::enqueue_fragment_lexical_index_update;
@@ -32,7 +32,6 @@ use crate::ai::user_id_for_log;
 use crate::config::CONFIG_DATA_DIR;
 use crate::storage::db::Db;
 use crate::storage::object::ObjectStore;
-use crate::util::mime::CHAT_TRANSCRIPT_MIME_TYPE;
 
 const EMPTY_QUEUE_WAIT_MILLIS: u64 = 1000;
 const PDF_SOURCE_MIME_TYPE: &str = "application/pdf";
@@ -54,19 +53,17 @@ enum DocumentFragmentKind {
   Markdown,
   Text,
   Chat,
-  LiveChat,
 }
 
 impl DocumentFragmentKind {
   fn from_item(item: &Item) -> Option<DocumentFragmentKind> {
     if item.item_type == ItemType::Search {
-      return Some(Self::LiveChat);
+      return Some(Self::Chat);
     }
     match item.mime_type.as_deref()? {
       PDF_SOURCE_MIME_TYPE => Some(DocumentFragmentKind::Pdf),
       MARKDOWN_SOURCE_MIME_TYPE => Some(DocumentFragmentKind::Markdown),
       TEXT_SOURCE_MIME_TYPE => Some(DocumentFragmentKind::Text),
-      CHAT_TRANSCRIPT_MIME_TYPE => Some(DocumentFragmentKind::Chat),
       _ => None,
     }
   }
@@ -77,12 +74,11 @@ impl DocumentFragmentKind {
       DocumentFragmentKind::Markdown => "Markdown",
       DocumentFragmentKind::Text => "text",
       DocumentFragmentKind::Chat => "chat",
-      DocumentFragmentKind::LiveChat => "live chat",
     }
   }
 
   fn needs_source_object(self) -> bool {
-    matches!(self, DocumentFragmentKind::Markdown | DocumentFragmentKind::Text | DocumentFragmentKind::Chat)
+    matches!(self, DocumentFragmentKind::Markdown | DocumentFragmentKind::Text)
   }
 }
 
@@ -359,7 +355,7 @@ async fn reconcile_document_fragment_item(
 
   // The PDF builder checks the generation and input hash. Old files can
   // still be present after an interrupted publication.
-  if !matches!(candidate.kind, DocumentFragmentKind::LiveChat | DocumentFragmentKind::Pdf)
+  if !matches!(candidate.kind, DocumentFragmentKind::Chat | DocumentFragmentKind::Pdf)
     && item_fragment_artifact_files_exist(&config.data_dir, &item_snapshot.owner_id, &item_snapshot.id).await?
   {
     return Ok(DocumentFragmentReconcileOutcome::Skipped);
@@ -460,7 +456,7 @@ async fn build_document_fragment_artifact(
   pdf_caption_url: Option<String>,
 ) -> InfuResult<FragmentBuildOutcome> {
   match kind {
-    DocumentFragmentKind::LiveChat => build_live_chat_fragment_artifact(&config.data_dir, item).await,
+    DocumentFragmentKind::Chat => build_live_chat_fragment_artifact(&config.data_dir, item).await,
     DocumentFragmentKind::Pdf => {
       build_pdf_fragment_artifact(
         &config.data_dir,
@@ -486,15 +482,6 @@ async fn build_document_fragment_artifact(
         object_encryption_key.as_deref().ok_or("Text fragmenting requires a source object encryption key.")?;
       Ok(
         build_text_fragment_artifact(&config.data_dir, config.object_store.clone(), item, object_encryption_key)
-          .await?
-          .outcome,
-      )
-    }
-    DocumentFragmentKind::Chat => {
-      let object_encryption_key =
-        object_encryption_key.as_deref().ok_or("Chat fragmenting requires a source object encryption key.")?;
-      Ok(
-        build_chat_fragment_artifact(&config.data_dir, config.object_store.clone(), item, object_encryption_key)
           .await?
           .outcome,
       )

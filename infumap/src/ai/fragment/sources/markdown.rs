@@ -11,13 +11,12 @@ use tokio::fs;
 use crate::ai::artifact_io::{atomic_write, sha256};
 use crate::ai::artifact_paths::{item_text_content_path, item_text_manifest_path};
 use crate::storage::object::{self as storage_object, ObjectStore};
-use crate::util::mime::CHAT_TRANSCRIPT_MIME_TYPE;
 
 use super::pdf::markdown_fragment_source;
 use super::{FragmentSource, FragmentSourceKind, write_fragment_source_artifact};
 use crate::ai::fragment::FragmentBuildOutcome;
 
-const LOCAL_COPY_MIME_TYPES: [&str; 3] = ["text/markdown", "text/plain", CHAT_TRANSCRIPT_MIME_TYPE];
+const LOCAL_COPY_MIME_TYPES: [&str; 2] = ["text/markdown", "text/plain"];
 
 pub struct ObjectTextFragmentBuildResult {
   pub had_fragment_source: bool,
@@ -160,20 +159,6 @@ pub async fn build_text_fragment_artifact(
   Ok(ObjectTextFragmentBuildResult { had_fragment_source, outcome })
 }
 
-async fn chat_fragment_source_for_item(
-  data_dir: &str,
-  object_store: Arc<ObjectStore>,
-  item: &Item,
-  object_encryption_key: &str,
-) -> InfuResult<(Option<FragmentSource>, String)> {
-  let file_bytes = read_or_create_local_text_copy(data_dir, object_store, item, object_encryption_key, "chat").await?;
-  let input = sha256(&file_bytes);
-  let Some(text) = chat_visible_text(&file_bytes, &item.id)? else {
-    return Ok((None, input));
-  };
-  Ok((markdown_fragment_source(FragmentSourceKind::Chat, &text), input))
-}
-
 /// The visible conversation of a chat transcript: each turn's user text and, for a completed turn, the assistant's
 /// answer, in order. Not reasoning, tool calls and results, or activity: search is for the conversation, not what was
 /// fetched along the way. Without labels, so words like "assistant" do not match every chat. The format is the chat
@@ -208,20 +193,6 @@ fn chat_visible_text(bytes: &[u8], item_id: &str) -> InfuResult<Option<String>> 
     }
   }
   Ok(normalize_text_source(&parts.join("\n\n")))
-}
-
-pub async fn build_chat_fragment_artifact(
-  data_dir: &str,
-  object_store: Arc<ObjectStore>,
-  item: &Item,
-  object_encryption_key: &str,
-) -> InfuResult<ObjectTextFragmentBuildResult> {
-  let (fragment_source, input) =
-    chat_fragment_source_for_item(data_dir, object_store, item, object_encryption_key).await?;
-  let had_fragment_source = fragment_source.is_some();
-  let outcome =
-    write_fragment_source_artifact(data_dir, item, fragment_source, FragmentSourceKind::Chat, input).await?;
-  Ok(ObjectTextFragmentBuildResult { had_fragment_source, outcome })
 }
 
 /// Live transcripts are mutable local primary data, never object-store text copies.

@@ -1076,7 +1076,6 @@ pub(super) async fn remove_transcript_unless_locked(
   };
   remove_file_if_present(&path.with_extension("topics.json")).await?;
   remove_file_if_present(&path).await?;
-  remove_file_if_present(&path.with_extension("sources.json")).await?;
   Ok(true)
 }
 
@@ -1102,9 +1101,7 @@ pub(super) async fn remove_orphan_transcripts(
       remove_file_if_present(&entry.path()).await?;
       continue;
     }
-    if let Some(id) =
-      name.strip_suffix(".sources.json").or_else(|| name.strip_suffix(".topics.json")).filter(|id| is_uid(id))
-    {
+    if let Some(id) = name.strip_suffix(".topics.json").filter(|id| is_uid(id)) {
       if !is_live(&id.to_owned()) {
         remove_file_if_present(&entry.path()).await?;
       }

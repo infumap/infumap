@@ -15,7 +15,7 @@ pub enum FragmentSourceKind {
   Text,
   PdfMarkdown,
   PdfFirstPageCaption,
-  /// The visible conversation of a persisted chat.
+  /// The visible conversation of a chat in Queries.
   Chat,
 }
 

@@ -91,7 +91,7 @@ impl ResolvedScope {
     }
   }
 
-  /// Capture the initiating turn, including the current chat and source chats excluded from retrieval.
+  /// Capture the initiating turn, including the current chat excluded from retrieval.
   /// Later turns may receive more grants, but cannot enlarge the authority of an already queued request.
   pub(super) fn work_execution(
     user_id: &Uid,
@@ -266,7 +266,7 @@ pub(super) fn is_query_chat(db: &Db, item: &Item) -> bool {
 }
 
 pub(super) fn readable(item: &Item, user_id: &str) -> bool {
-  item.owner_id == user_id && item.item_type != ItemType::Password
+  item.owner_id == user_id && crate::ai::search_eligibility::is_searchable(item)
 }
 
 /// The item a placement displays: the item itself, or a link's target. None if either is unreadable, the

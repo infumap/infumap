@@ -40,16 +40,6 @@ const SEARCH_SNIPPET_STOP_WORDS: [&str; 32] = [
 /// Search command request. Of a query's configuration, search uses only the scope.
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
-struct SearchCommandRequest {
-  page_id: Option<Uid>,
-  text: String,
-  num_results: i64,
-  page_num: Option<i64>,
-  /// When given with `page_id`, both apply.
-  scope: ScopeRef,
-}
-
-/// Internal retrieval request, used by the search command and chat tools.
 pub struct SearchRequest {
   pub page_id: Option<Uid>,
   pub text: String,
@@ -57,8 +47,6 @@ pub struct SearchRequest {
   pub page_num: Option<i64>,
   /// Command scope; chat tools resolve their scope once per run and pass it to run_lexical_search.
   pub scope: ScopeRef,
-  /// Optional exclusion of saved chat files. Chat runs allow earlier chats and exclude themselves through their scope.
-  pub exclude_chats: bool,
 }
 
 /// Which items a search may return.
@@ -154,22 +142,13 @@ pub(super) async fn handle_search(
     Some(s) => s,
   };
 
-  let command: SearchCommandRequest =
+  let request: SearchRequest =
     serde_json::from_str(json_data).map_err(|e| format!("could not parse json_data {json_data}: {e}"))?;
-  if let ScopeRef::Collection { id } | ScopeRef::EverythingExcept { id } = &command.scope
+  if let ScopeRef::Collection { id } | ScopeRef::EverythingExcept { id } = &request.scope
     && !is_uid(id)
   {
     return Err("Invalid collection ID.".into());
   }
-  let request = SearchRequest {
-    page_id: command.page_id,
-    text: command.text,
-    num_results: command.num_results,
-    page_num: command.page_num,
-    scope: command.scope,
-    exclude_chats: false,
-  };
-
   let response = run_search(db, request, session).await?;
   let serialized_results = serde_json::to_string(&response)?;
 
@@ -206,8 +185,7 @@ pub(super) async fn run_search(
       };
       let (data_dir, bounds) =
         resolve_search_bounds(db, page_id.as_ref(), scope.as_ref(), false, &session.user_id).await?;
-      indexed_search_results(db, &data_dir, &session.user_id, &bounds, &request.text, start_result, end_result, false)
-        .await?
+      indexed_search_results(db, &data_dir, &session.user_id, &bounds, &request.text, start_result, end_result).await?
     }
   };
 
@@ -225,17 +203,8 @@ pub(super) async fn run_lexical_search(
   // The chat reads a page with its linked items, so searching within it covers them too.
   let (data_dir, bounds) = resolve_search_bounds(db, request.page_id.as_ref(), scope, true, user_id).await?;
 
-  let results = indexed_search_results(
-    db,
-    &data_dir,
-    user_id,
-    &bounds,
-    &request.text,
-    start_result,
-    end_result,
-    request.exclude_chats,
-  )
-  .await?;
+  let results =
+    indexed_search_results(db, &data_dir, user_id, &bounds, &request.text, start_result, end_result).await?;
 
   Ok(search_response_from_results(results, request.num_results))
 }
@@ -290,7 +259,7 @@ fn page_subtree_item_ids(
   user_id: &Uid,
 ) -> InfuResult<Vec<Uid>> {
   let search_root = db.item.get(search_root_id).map_err(|_| "Search scope was not found.")?;
-  if &search_root.owner_id != user_id || search_root.item_type == ItemType::Password {
+  if !readable(search_root, user_id) {
     return Err("Search scope was not found.".into());
   }
 
@@ -338,7 +307,6 @@ async fn indexed_search_results(
   search_text: &str,
   start_result: i64,
   end_result: i64,
-  exclude_chats: bool,
 ) -> InfuResult<Vec<SearchResult>> {
   let fragment_result_limit = usize::try_from(end_result.saturating_add(SEARCH_CANDIDATE_OVERFETCH).max(1))
     .map_err(|_| "Search result limit is too large.")?;
@@ -359,17 +327,7 @@ async fn indexed_search_results(
       let limit = fragment_result_limit.saturating_add(found.len());
       let (title_results, search_fragment_results) =
         tier_search_results(db, data_dir, user_id, bounds, min_matching_words, matched, search_text, limit).await;
-      let mut tier_results = mix_search_results(title_results, search_fragment_results);
-      if exclude_chats {
-        let db = db.lock().await;
-        tier_results.retain(|result| {
-          !search_result_item_id(result).is_some_and(|item_id| {
-            db.item
-              .get(&item_id)
-              .is_ok_and(|item| item.mime_type.as_deref().is_some_and(crate::util::mime::is_transcript_mime_type))
-          })
-        });
-      }
+      let tier_results = mix_search_results(title_results, search_fragment_results);
       for mut result in tier_results {
         if search_result_item_id(&result).is_some_and(|item_id| found.insert(item_id)) {
           result.score *= share;
@@ -742,7 +700,7 @@ fn search_result_path_for_item(
 }
 
 /// The path from a root page down to the item, inclusive. None if the item or one of the items
-/// above it is missing, not owned by the user, or a password. An item in a work item's answer is shown as the work
+/// above it is missing or unreadable. An item in a work item's answer is shown as the work
 /// item, as the answer is drawn through it: the path ends there, so hits on the answer and on what is in it are one
 /// result, and a link picked from them points at the work item rather than inside an answer, where links can't.
 pub(super) fn item_path(db: &Db, item_id: &Uid, user_id: &Uid) -> InfuResult<Option<Vec<SearchPathElement>>> {
@@ -758,7 +716,7 @@ pub(super) fn item_path(db: &Db, item_id: &Uid, user_id: &Uid) -> InfuResult<Opt
       Ok(item) => item,
       Err(_) => return Ok(None),
     };
-    if &item.owner_id != user_id || item.item_type == ItemType::Password {
+    if !readable(item, user_id) {
       return Ok(None);
     }
     path.push(SearchPathElement {
@@ -1204,7 +1162,7 @@ fn search_recursive(
     if &item.owner_id != user_id || crate::ai::search_eligibility::is_in_trash(db, item) {
       return Ok(());
     } // paranoid.
-    if item.item_type != ItemType::Password {
+    if crate::ai::search_eligibility::is_searchable(item) {
       match &item.title {
         None => {}
         Some(title) => {
@@ -1292,7 +1250,7 @@ mod tests {
 
   #[test]
   fn search_requests_name_only_a_scope() {
-    let parse = |json: Value| serde_json::from_value::<SearchCommandRequest>(json);
+    let parse = |json: Value| serde_json::from_value::<SearchRequest>(json);
     let base = || serde_json::json!({ "pageId": null, "text": "q", "numResults": 10, "pageNum": 1 });
     let with = |key: &str, value: Value| {
       let mut json = base();
@@ -1410,18 +1368,32 @@ mod tests {
   }
 
   #[tokio::test]
-  async fn the_chat_search_tool_leaves_out_persisted_chats() {
+  async fn saved_chats_are_unreadable_and_startup_removes_their_stale_indexes() {
+    use crate::ai::fragment::{FragmentInput, FragmentSourceKind, write_item_fragments};
+    use crate::ai::fragment_indexing::{commit_user_updates, load_item_search_fragments};
+    use crate::ai::search_reconciliation::reconcile_search_at_startup;
+
     let mut t = TestDb::new().await;
     let home = t.home_id.clone();
     let note = t.note(&home, "kiwi notes", RelationshipToParent::Child).await;
     let chat = t
-      .non_note(&home, "kiwi chat.chat", |item| {
-        item.item_type = ItemType::Text;
-        item.mime_type = Some(crate::util::mime::CHAT_TRANSCRIPT_MIME_TYPE.to_owned());
-        item.file_size_bytes = Some(1);
-        item.original_creation_date = Some(0);
-      })
+      .add(Item::new_text(
+        &home,
+        vec![],
+        Vector { x: 0, y: 0 },
+        GRID_SIZE,
+        RelationshipToParent::Child,
+        "kiwi.chat",
+        crate::util::mime::CHAT_TRANSCRIPT_MIME_TYPE,
+        1,
+      ))
       .await;
+    let link = t.link(&home, &chat).await;
+    let access = super::super::chat::Access { user_id: &t.user_id, scope: None, granted: None };
+    for id in [&chat, &link] {
+      assert!(access.content(&t.db, t.db.item.get(id).unwrap()).is_none());
+    }
+
     let data_dir = t.db.item.data_dir().to_owned();
     let user_id = t.user_id.clone();
     let fragment = |item_id: &Uid, text: &str| LexicalFragment {
@@ -1436,21 +1408,67 @@ mod tests {
     let (note_fragments, chat_fragments) = (vec![fragment(&note, "kiwi notes")], vec![fragment(&chat, "kiwi chat")]);
     let updates = vec![(note.as_str(), note_fragments.as_slice()), (chat.as_str(), chat_fragments.as_slice())];
     open_user_item_title_lexical_index(&data_dir, &user_id).unwrap().replace_items_titles(&updates).await.unwrap();
+    write_item_fragments(
+      &data_dir,
+      t.db.item.get(&chat).unwrap(),
+      FragmentSourceKind::Chat,
+      vec![FragmentInput::new("kiwi conversation".to_owned())],
+      None,
+    )
+    .await
+    .unwrap();
+    let fragments = load_item_search_fragments(&data_dir, &user_id, &chat).await.unwrap();
+    assert_eq!(fragments.len(), 1);
+    commit_user_updates(&data_dir, &user_id, &[(chat.clone(), fragments)]).await.unwrap();
+
     let db = Arc::new(tokio::sync::Mutex::new(t.db));
-    let bounds = SearchBounds::UnderRoot(home);
-    let found = |exclude_chats: bool| {
-      let (db, data_dir, user_id, bounds) = (db.clone(), data_dir.clone(), user_id.clone(), &bounds);
-      async move {
-        let results = indexed_search_results(&db, &data_dir, &user_id, bounds, "kiwi", 0, 10, exclude_chats).await;
-        let mut ids = results.unwrap().iter().filter_map(search_result_item_id).collect::<Vec<_>>();
-        ids.sort();
-        ids
-      }
-    };
-    let mut both = vec![note.clone(), chat.clone()];
-    both.sort();
-    assert_eq!(found(false).await, both);
-    assert_eq!(found(true).await, vec![note.clone()]);
+    let bounds = SearchBounds::UnderRoot(home.clone());
+    let results = indexed_search_results(&db, &data_dir, &user_id, &bounds, "kiwi", 0, 10).await.unwrap();
+    let exact = search_exact_paginated(&mut db.lock().await, "kiwi", home, &user_id, 0, 10).unwrap();
+    for hits in [results, exact] {
+      assert_eq!(hits.iter().filter_map(search_result_item_id).collect::<Vec<_>>(), vec![note.clone()]);
+    }
+    let work = reconcile_search_at_startup(&data_dir, db.clone(), false).await.unwrap();
+    assert!(!work.content_item_ids.contains(&chat));
+    assert!(load_item_search_fragments(&data_dir, &user_id, &chat).await.unwrap().is_empty());
+    let titles = open_user_item_title_lexical_index(&data_dir, &user_id).unwrap().indexed_titles().await.unwrap();
+    assert!(!titles.contains_key(&chat));
+    let ids = open_user_document_fragment_lexical_index(&data_dir, &user_id).unwrap().indexed_item_ids().await.unwrap();
+    assert!(!ids.contains(&chat));
+    assert!(db.lock().await.item.get(&chat).is_ok());
+  }
+
+  #[tokio::test]
+  async fn query_chats_are_searchable_except_by_their_own_tools() {
+    use crate::ai::chat_transcripts::transcript_path;
+    use crate::ai::fragment::sources::build_live_chat_fragment_artifact;
+    use crate::ai::search_reconciliation::reconcile_search_at_startup;
+
+    let mut t = TestDb::new().await;
+    let user_id = t.user_id.clone();
+    let queries = t.db.user.get(&user_id).unwrap().queries_page_id.clone();
+    let data_dir = t.db.item.data_dir().to_owned();
+    let query = || Item::new_query(&queries, vec![], Vector { x: 0, y: 0 }, GRID_SIZE, RelationshipToParent::Child);
+    let earlier = t.add(query()).await;
+    let current = t.add(query()).await;
+    for id in [&earlier, &current] {
+      let path = transcript_path(&data_dir, &user_id, id).unwrap();
+      tokio::fs::create_dir_all(path.parent().unwrap()).await.unwrap();
+      tokio::fs::write(path, b"{\"type\":\"user\",\"text\":\"kiwi\"}\n").await.unwrap();
+      build_live_chat_fragment_artifact(&data_dir, t.db.item.get(id).unwrap()).await.unwrap();
+    }
+    let scope = ResolvedScope::for_chat(&t.db, &user_id, None, HashSet::from([current.clone()])).unwrap();
+    let scoped = search_bounds(&t.db, None, Some(&scope), true, &user_id).unwrap();
+    let home = SearchBounds::UnderRoot(t.home_id);
+    let db = Arc::new(tokio::sync::Mutex::new(t.db));
+    reconcile_search_at_startup(&data_dir, db.clone(), false).await.unwrap();
+    let hits = indexed_search_results(&db, &data_dir, &user_id, &home, "kiwi", 0, 10).await.unwrap();
+    assert_eq!(
+      hits.iter().filter_map(search_result_item_id).collect::<HashSet<_>>(),
+      HashSet::from([earlier.clone(), current])
+    );
+    let hits = indexed_search_results(&db, &data_dir, &user_id, &scoped, "kiwi", 0, 10).await.unwrap();
+    assert_eq!(hits.iter().filter_map(search_result_item_id).collect::<Vec<_>>(), vec![earlier]);
   }
 
   #[tokio::test]
@@ -1501,7 +1519,7 @@ mod tests {
     assert_eq!(item_ids(&single_query).first(), Some(liked), "one OR query ranks the rare word first");
 
     let search = |start: i64, end: i64| {
-      indexed_search_results(&db, &data_dir, &user_id, &bounds, "montreal hotel liked", start, end, false)
+      indexed_search_results(&db, &data_dir, &user_id, &bounds, "montreal hotel liked", start, end)
     };
     let first_results = search(0, 3).await.unwrap();
     let scores = first_results.iter().map(|result| result.score).collect::<Vec<_>>();
@@ -1539,7 +1557,7 @@ mod tests {
     let db = Arc::new(tokio::sync::Mutex::new(t.db));
     let everywhere = SearchBounds::UnderRoot(home);
     let search = async |bounds: &SearchBounds, text: &str| {
-      let results = indexed_search_results(&db, &data_dir, &user_id, bounds, text, 0, 10, false).await.unwrap();
+      let results = indexed_search_results(&db, &data_dir, &user_id, bounds, text, 0, 10).await.unwrap();
       results.iter().filter_map(search_result_item_id).collect::<Vec<_>>()
     };
 
