@@ -90,10 +90,11 @@ const SECTIONS: Array<HelpSection> = [
     ],
   },
   {
-    title: "Find",
+    title: "Find and chat",
     rows: [
       { keys: [[MOD, "F"]], text: "Find on this page" },
-      { keys: [[MOD, "Shift", "F"]], text: "Search everything (Queries)" },
+      { keys: [[MOD, "Shift", "F"]], text: "Open New Query" },
+      { keys: [[MOD, "Shift", "K"]], text: "Open or focus the chat panel" },
       { keys: [[MOD, "P"]], text: "Print the current page" },
       { keys: [["?"]], text: "Show this help" },
     ],

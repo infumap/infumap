@@ -40,7 +40,6 @@ import { getQueryRuntime, type QueryItem } from "../items/query-item";
 import { ensureQueryConfigurationReady, queryConfigurationChangeBlockedReason } from "../items/query-configuration-state";
 import { itemState } from "../store/ItemState";
 import { useStore } from "../store/StoreProvider";
-import { IS_MAC } from "../util/platform";
 import { ChatPageAttachment } from "./items/ChatPageAttachment";
 import { ChatContextPicker } from "./items/ChatContextPicker";
 import { ChatPanelMarkdown } from "./items/ChatPanelMarkdown";
@@ -319,7 +318,7 @@ export const ChatPanel: Component = () => {
               </div>}
             </QueryPickerPopover>
           </div>
-          {headerButton("bi-box-arrow-up-right", `Open in Queries (${IS_MAC ? "⌘⌥F or ⌘⌥⇧F" : "Ctrl+Alt+F"})`,
+          {headerButton("bi-box-arrow-up-right", "Open in Queries",
             () => void openChatPanelChatInQueries(store))}
           {/* The same as the toolbar's chat button: hiding unpins the chat, which stays in the Queries page. */}
           {headerButton("bi-x-lg", "Close. The chat stays in the Queries page.", closeChatPanel)}

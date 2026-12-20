@@ -1083,7 +1083,7 @@ export function keyDownHandler(store: StoreContextModel, ev: KeyboardEvent): voi
   }
 
   else if (ev.code == "KeyF") {
-    if ((ev.ctrlKey || ev.metaKey) && !ev.shiftKey) {
+    if ((ev.ctrlKey || ev.metaKey) && !ev.shiftKey && !ev.altKey) {
       ev.preventDefault();
       store.overlay.findOverlayVisible.set(true);
     }

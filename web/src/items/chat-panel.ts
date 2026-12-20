@@ -61,7 +61,7 @@ import {
 } from "./chat-attachment";
 import { chatAttachedItemIds } from "./chat-context";
 import { asPageItem, isPage } from "./page-item";
-import { asQueryItem, getQueryMode, getQueryRuntime, isQueryItem, setQueryMode, type QueryItem } from "./query-item";
+import { asQueryItem, getQueryRuntime, isQueryItem, setQueryMode, type QueryItem } from "./query-item";
 import { asCompositeItem, isComposite } from "./composite-item";
 import { asNoteItem, isNote } from "./note-item";
 import { ensureQueryConfigurationReady } from "./query-configuration-state";
@@ -316,28 +316,6 @@ export async function ensureChatPanelChatLoaded(store: StoreContextModel): Promi
     setActiveChatId(null);
     saveChatPanelState();
   }
-}
-
-/** On Queries itself the shortcut returns the keyboard to the current conversation. */
-export async function openFullChat(store: StoreContextModel): Promise<void> {
-  const user = store.user.getUserMaybe();
-  if (user == null) { return; }
-  const page = store.history.currentPageVeid();
-  if (page?.itemId == user.queriesPageId && store.history.currentPopupSpec() == null) {
-    const item = itemState.get(store.perItem.getSelectedListPageItem(page).itemId);
-    if (item != null && isQueryItem(item) && getQueryMode(store, item) != "search") {
-      store.overlay.autoFocusChatInput.set(true);
-      return;
-    }
-  } else if (panelOpen() && !store.smallScreenMode()) {
-    await openChatPanelChatInQueries(store);
-    return;
-  }
-  await navigateToQueries(store, true, id => {
-    // Discarding search results normally keeps the search terms. A direct chat shortcut starts a fresh message.
-    if (getQueryMode(store, id) == "search") { store.perItem.setSearchQuery(id, ""); }
-    store.general.setQueryInputMode("chat");
-  });
 }
 
 /** Select the target before mounting the composer, so New Query never takes focus on the way to an earlier chat. */

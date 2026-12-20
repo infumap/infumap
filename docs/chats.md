@@ -28,14 +28,15 @@ Infumap leaves that turn out of later model requests.
 
 | Action | Mac | Windows and Linux |
 | --- | --- | --- |
-| Open or focus the chat panel | ⌘⇧F | Ctrl+Shift+F |
-| Open or focus the full chat in Queries | ⌘⌥F | Ctrl+Alt+F |
+| Open New Query in Queries | ⌘⇧F | Ctrl+Shift+F |
+| Open or focus the chat panel | ⌘⇧K | Ctrl+Shift+K |
 
-If your browser takes ⌘⌥F for web search, use ⌘⌥⇧F.
+**New Query** uses the last mode you chose in this tab, defaulting to Search when you load Infumap.
+The shortcut takes you there even if you have a chat open.
 
-With the panel open, the full chat shortcut works like **Open in Queries** (↗) in its header. You can expand
-even before sending your first message. The draft, attachments, page and settings follow you. Use Back to return
-to the panel. With the panel closed, the shortcut opens **New Query** in Chat mode.
+On pages where the panel is available, pressing its shortcut again focuses the composer and keeps the chat pinned.
+To expand the panel into Queries, click **Open in Queries** (↗) in its header. You can expand even before sending
+your first message. The draft, attachments, page and settings follow you. Use Back to return to the panel.
 
 ## Pinned chat
 

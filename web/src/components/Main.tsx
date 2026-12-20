@@ -31,7 +31,7 @@ import { useStore } from "../store/StoreProvider";
 import { ROOT_USERNAME } from "../constants";
 import { Desktop } from "./Desktop";
 import { ItemType } from "../items/base/item";
-import { openChatPanel, openFullChat } from "../items/chat-panel";
+import { openChatPanel } from "../items/chat-panel";
 import {
   clearLoadState,
   InitiateLoadResult,
@@ -40,7 +40,7 @@ import {
   markChildrenLoadAsInitiatedOrComplete,
 } from "../layout/load";
 import { itemState } from "../store/ItemState";
-import { ensureQueryItemUnderQueries, highlightGroup, navigateToLocalRoot, preloadQueries, replaceUrlWithCurrentPage, switchToItem, switchToNonPage, switchToPage } from "../layout/navigation";
+import { ensureQueryItemUnderQueries, highlightGroup, navigateToLocalRoot, navigateToQueries, preloadQueries, replaceUrlWithCurrentPage, switchToItem, switchToNonPage, switchToPage } from "../layout/navigation";
 import { panic } from "../util/lang";
 import { VesCache } from "../layout/ves-cache";
 import { Toolbar } from "./toolbar/Toolbar";
@@ -393,18 +393,17 @@ export const Main: Component = () => {
     pasteKeyDownListener(ev);
     if (edit_structuralKeyDownGuard(store, ev) || ev.defaultPrevented) { return; }
     const user = store.user.getUserMaybe();
-    // Capture the Chat and Home shortcuts even while a search or chat input has focus.
-    if (ev.code == "KeyF" && (ev.ctrlKey || ev.metaKey) && (ev.shiftKey || ev.altKey) && user != null &&
-        !ev.isComposing && (ev.metaKey || !ev.getModifierState("AltGraph"))) {
-      ev.preventDefault();
-      ev.stopPropagation();
-      // Also accept Shift with Option because Chrome on macOS uses Cmd+Option+F for web search.
-      if (ev.altKey) {
-        if (!ev.repeat) { void openFullChat(store); }
+    // Capture these shortcuts even while a search or chat input has focus.
+    if ((ev.code == "KeyF" || ev.code == "KeyK") && (ev.ctrlKey || ev.metaKey) && ev.shiftKey && !ev.altKey &&
+        user != null && !ev.isComposing && (ev.metaKey || !ev.getModifierState("AltGraph"))) {
+      if (ev.code == "KeyK" && (store.smallScreenMode() || store.history.currentPageVeid()?.itemId == user.queriesPageId)) {
         return;
       }
-      // The panel is hidden in these views. Leave its saved state alone until it can be shown.
-      if (!store.smallScreenMode() && store.history.currentPageVeid()?.itemId != user.queriesPageId) {
+      ev.preventDefault();
+      ev.stopPropagation();
+      if (ev.code == "KeyF") {
+        if (!ev.repeat) { void navigateToQueries(store, true); }
+      } else {
         openChatPanel();
       }
       return;

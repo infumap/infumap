@@ -38,7 +38,7 @@ export function Toolbar_ChatPanel() {
         : "Go to the pinned chat";
     }
     return chatPanelOpen() ? "Hide the chat panel"
-      : `Show the chat panel (${MOD}+Shift+F): a new chat that stays with you as you move between pages`;
+      : `Show the chat panel (${MOD}+Shift+K): a new chat that stays with you as you move between pages`;
   };
   const click = (ev: MouseEvent) => {
     ev.stopPropagation();
