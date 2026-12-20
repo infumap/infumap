@@ -20,16 +20,10 @@ import { arrangeNow, requestArrange } from "../layout/arrange";
 import { switchToPage } from "../layout/navigation";
 import { GRID_SIZE } from "../constants";
 import { RelationshipToParent } from "../layout/relationship-to-parent";
-import { PageFlags, TableFlags, CompositeFlags } from "./base/flags-item";
-import { asAttachmentsItem, isAttachmentsItem } from "./base/attachments-item";
+import { PageFlags, TableFlags } from "./base/flags-item";
 import { itemCanEdit } from "./base/capabilities-item";
-import { asContainerItem, isContainer } from "./base/container-item";
-import { CompositeFns, isComposite, asCompositeItem } from "./composite-item";
-import { queryChatOutcomeText } from "./chat";
-import { markChildrenLoadAsInitiatedOrComplete } from "../layout/load";
 import { Item, ItemType } from "./base/item";
 import { ItemFns } from "./base/item-polymorphism";
-import { isPlaceholder } from "./placeholder-item";
 import { ItemIconMode, NoteFns, NoteItem } from "./note-item";
 import {
   parseTextDocumentBlocks,
@@ -46,15 +40,14 @@ import { ArrangeAlgorithm, DEFAULT_DOCUMENT_WIDTH_BL, PageFns, PageItem, asPageI
 import { TableFns, TableItem } from "./table-item";
 import { generatedColumnNames, TableColumn } from "./base/tabular-item";
 import { asTextItem, isText, type ChatAttachmentSource, type TextItem } from "./text-item";
-import { createChatAttachmentItem } from "./chat-attachment";
 import { base64ArrayBuffer } from "../util/base64ArrayBuffer";
 import { itemState } from "../store/ItemState";
 import { StoreContextModel } from "../store/StoreProvider";
 import { TransientMessageType } from "../store/StoreProvider_Overlay";
-import { server, serverOrRemote, type LoadChatResponse } from "../server";
+import { server, serverOrRemote } from "../server";
 import { localFetch } from "../util/localSession";
 import { newOrdering, newOrderingAtEnd } from "../util/ordering";
-import { EMPTY_UID, Uid, newUid } from "../util/uid";
+import { EMPTY_UID, Uid } from "../util/uid";
 import { fetchRemoteFileText, openRemoteFileInNewTab } from "../util/remoteFile";
 
 type TextDocumentGeneratedItems = {
@@ -140,8 +133,7 @@ function sourceKey(textItem: TextItem): string {
 
 /** Keyed by the attachment, not the item, so items showing the same attachment share its text. */
 function chatAttachmentSourceKey(source: ChatAttachmentSource): string {
-  const chatId = "queryItemId" in source.chat ? source.chat.queryItemId : source.chat.chatItemId;
-  return `chat-attachment|${chatId}|${source.attachmentId}`;
+  return `chat-attachment|${source.queryItemId}|${source.attachmentId}`;
 }
 
 export function textDocumentUrl(textItem: TextItem): string {
@@ -161,13 +153,15 @@ async function fetchLocalFileText(itemId: string): Promise<string> {
 
 export async function fetchTextItemContent(textItem: TextItem): Promise<string> {
   if (textItem.clientText != null) { return textItem.clientText; }
+  // A saved transcript includes private tool results that must not become ordinary document blocks.
+  if (isChatTextItem(textItem)) { throw new Error("Saved chats cannot be opened as text documents."); }
   const key = sourceKey(textItem);
   const existing = textContentPromises.get(key);
   if (existing) { return existing; }
 
   const attachment = textItem.chatAttachmentSource;
   const promise = (attachment != null
-    ? server.loadChatAttachment(attachment.chat, attachment.attachmentId)
+    ? server.loadChatAttachment(attachment.queryItemId, attachment.attachmentId)
     : textItem.origin == null
       ? fetchLocalFileText(textItem.id)
       : fetchRemoteFileText(textItem.origin, textItem.id))
@@ -200,11 +194,8 @@ export async function clientTextCopyData(item: Item): Promise<string | null> {
   return base64ArrayBuffer(new TextEncoder().encode(text).slice().buffer);
 }
 
-/** The MIME type of a persisted chat, set by the server when a chat is moved out of the Queries page. */
-export const CHAT_TRANSCRIPT_MIME_TYPE = "application/x-infumap-chat";
-
 export function isChatTextItem(textItem: TextItem): boolean {
-  return textItem.mimeType == CHAT_TRANSCRIPT_MIME_TYPE;
+  return textItem.mimeType == "application/x-infumap-chat";
 }
 
 export function isMarkdownTextItem(textItem: TextItem): boolean {
@@ -250,7 +241,7 @@ function createTextDocumentPage(
   if (virtual) {
     markClientOnly(page);
     page.capabilities = readonlyCapabilities;
-    if (isMarkdownTextItem(textItem) || isChatTextItem(textItem)) { page.backgroundColorIndex = MARKDOWN_DOCUMENT_PAGE_COLOR_INDEX; }
+    if (isMarkdownTextItem(textItem)) { page.backgroundColorIndex = MARKDOWN_DOCUMENT_PAGE_COLOR_INDEX; }
   } else {
     page.capabilities = null;
   }
@@ -526,9 +517,6 @@ function toVirtualServerObject(item: Item): object {
   if (item.clientOnly === true) {
     result.clientOnly = true;
   }
-  if (isText(item) && asTextItem(item).chatAttachmentSource != null) {
-    result.chatAttachmentSource = asTextItem(item).chatAttachmentSource;
-  }
   if (item.capabilities != null) {
     result.capabilities = item.capabilities;
   }
@@ -580,171 +568,7 @@ function upsertVirtualProjection(textItem: TextItem, blocks: Array<TextDocumentB
   return storedPage;
 }
 
-interface ChatDocumentGeneratedItems {
-  rootChildren: Array<Item>,
-  childrenByParentId: { [id: string]: Array<Item> },
-  attachmentsByParentId: { [id: string]: Array<Item> },
-  /** Parents before their children and attachments. */
-  allItems: Array<Item>,
-}
-
-/**
- * The items of a persisted chat's document page, laid out as the chat window shows a chat: per turn, a "You" composite
- * with the user's text, then the assistant's items, or a note saying how an unsuccessful turn ended. Text only: the
- * turn dropdowns are not shown. A virtual page's items have ids that are stable across loads, so a reload replaces
- * them rather than adding more.
- */
-function createChatDocumentItems(
-  textItem: TextItem,
-  ownerId: Uid,
-  page: PageItem,
-  chat: LoadChatResponse,
-  virtual: boolean,
-): ChatDocumentGeneratedItems {
-  const result: ChatDocumentGeneratedItems = { rootChildren: [], childrenByParentId: {}, attachmentsByParentId: {}, allItems: [] };
-  const rootOrderings: Array<Uint8Array> = [];
-  const idFor = (key: string): Uid => virtual ? stableUid(`text-document-chat:${textItem.id}:${key}`) : newUid();
-  const addRoot = (item: Item): void => {
-    item.parentId = page.id;
-    item.relationshipToParent = RelationshipToParent.Child;
-    item.ordering = newOrderingAtEnd(rootOrderings);
-    rootOrderings.push(item.ordering);
-    result.rootChildren.push(item);
-  };
-  const add = (item: Item): void => {
-    if (virtual) {
-      markClientOnly(item);
-      item.capabilities = readonlyCapabilities;
-    } else {
-      item.capabilities = null;
-    }
-    if (isContainer(item)) {
-      asContainerItem(item).computed_children = [];
-      asContainerItem(item).childrenLoaded = true;
-    }
-    if (isAttachmentsItem(item)) {
-      asAttachmentsItem(item).computed_attachments = [];
-    }
-    if (item.parentId != page.id) {
-      const byParent = item.relationshipToParent == RelationshipToParent.Attachment
-        ? result.attachmentsByParentId
-        : result.childrenByParentId;
-      byParent[item.parentId] = [...(byParent[item.parentId] ?? []), item];
-    }
-    result.allItems.push(item);
-  };
-
-  // A turn, or anything in one, can be copied out by dragging it from its handle, as in the chat window. Not an empty
-  // table cell, as in a markdown document.
-  const makeCopyable = (item: Item): void => {
-    if (virtual && !isPlaceholder(item)) { item.capabilities = readonlyCopyableCapabilities; }
-  };
-
-  chat.turns.forEach((turn, turnIndex) => {
-    const composite = CompositeFns.create(ownerId, page.id, RelationshipToParent.Child, newOrdering());
-    composite.id = idFor(`${turnIndex}:you`);
-    composite.title = "You";
-    composite.flags |= CompositeFlags.ShowTitle;
-    addRoot(composite);
-    add(composite);
-    makeCopyable(composite);
-    // The attachments, then the text, as the message was sent.
-    const childOrderings: Array<Uint8Array> = [];
-    const nextChildOrdering = (): Uint8Array => {
-      const ordering = newOrderingAtEnd(childOrderings);
-      childOrderings.push(ordering);
-      return ordering;
-    };
-    turn.attachments.forEach((attachment, attachmentIndex) => {
-      const attachmentItem = createChatAttachmentItem(
-        ownerId, composite.id, nextChildOrdering(), attachment, { chatItemId: textItem.id });
-      attachmentItem.id = idFor(`${turnIndex}:attachment:${attachmentIndex}`);
-      add(attachmentItem);
-      makeCopyable(attachmentItem);
-    });
-    if (turn.text != "") {
-      const note = NoteFns.create(ownerId, composite.id, RelationshipToParent.Child, turn.text, nextChildOrdering());
-      note.id = idFor(`${turnIndex}:you-text`);
-      add(note);
-      makeCopyable(note);
-    }
-
-    if (turn.status == "completed" && turn.items != null && turn.items.length > 0) {
-      const returned = turn.items.map(itemObject => ItemFns.fromObject(itemObject, null));
-      const idMap = new Map(returned.map((item, index) => [item.id, idFor(`${turnIndex}:assistant:${index}`)]));
-      const childrenOf = new Map<Uid, Array<Item>>();
-      const roots: Array<Item> = [];
-      for (const item of returned) {
-        const parentId = item.parentId == null ? null : idMap.get(item.parentId) ?? null;
-        item.id = idMap.get(item.id)!;
-        if (parentId == null) {
-          roots.push(item);
-        } else {
-          item.parentId = parentId;
-          childrenOf.set(parentId, [...(childrenOf.get(parentId) ?? []), item]);
-        }
-      }
-      const visit = (item: Item): void => {
-        add(item);
-        makeCopyable(item);
-        for (const child of childrenOf.get(item.id) ?? []) {
-          visit(child);
-        }
-      };
-      for (const root of roots) {
-        addRoot(root);
-        if (isComposite(root)) {
-          asCompositeItem(root).flags |= CompositeFlags.ShowTitle;
-        }
-        visit(root);
-      }
-    } else {
-      const outcome = queryChatOutcomeText(turn.status, turn.error);
-      if (outcome != null) {
-        const outcomeNote = NoteFns.create(ownerId, page.id, RelationshipToParent.Child, outcome, newOrdering());
-        outcomeNote.id = idFor(`${turnIndex}:outcome`);
-        addRoot(outcomeNote);
-        add(outcomeNote);
-      }
-    }
-  });
-  return result;
-}
-
-function upsertVirtualChatProjection(textItem: TextItem, chat: LoadChatResponse): PageItem {
-  const storedPage = upsertVirtualPageShell(textItem);
-  const generated = createChatDocumentItems(textItem, textItem.ownerId, storedPage, chat, true);
-  const attachmentServerObjectsByParentId = toVirtualServerObjectMap(generated.attachmentsByParentId);
-  itemState.applyContainerSnapshotFromServerObjects(
-    storedPage.id,
-    toVirtualServerObjects(generated.rootChildren),
-    attachmentServerObjectsByParentId,
-    null,
-  );
-  for (const item of generated.allItems) {
-    if (!isContainer(item)) { continue; }
-    itemState.applyContainerSnapshotFromServerObjects(
-      item.id,
-      toVirtualServerObjects(generated.childrenByParentId[item.id] ?? []),
-      attachmentServerObjectsByParentId,
-      null,
-    );
-    const container = itemState.getAsContainerItem(item.id);
-    if (container != null) {
-      container.childrenLoaded = true;
-      markChildrenLoadAsInitiatedOrComplete(container.id);
-    }
-  }
-  storedPage.childrenLoaded = true;
-  return storedPage;
-}
-
-/** Builds the virtual document page for a text item from its content: a chat for a persisted chat, else its text. */
-async function projectVirtualTextDocument(store: StoreContextModel, textItem: TextItem): Promise<() => PageItem> {
-  if (isChatTextItem(textItem)) {
-    const chat = await server.loadPersistedChat(textItem.id);
-    return () => upsertVirtualChatProjection(textItem, chat);
-  }
+async function projectVirtualTextDocument(textItem: TextItem): Promise<() => PageItem> {
   const text = await fetchTextItemContent(textItem);
   return () => upsertVirtualProjection(textItem, parseTextDocumentBlocks(text, isMarkdownTextItem(textItem)));
 }
@@ -769,15 +593,7 @@ export function createPendingTextDocumentPage(
   return page;
 }
 
-export async function createMaterializedTextDocumentItems(
-  store: StoreContextModel,
-  textItem: TextItem,
-  page: PageItem,
-): Promise<Array<Item>> {
-  if (isChatTextItem(textItem)) {
-    const chat = await server.loadPersistedChat(textItem.id);
-    return createChatDocumentItems(textItem, page.ownerId, page, chat, false).allItems;
-  }
+export async function createMaterializedTextDocumentItems(textItem: TextItem, page: PageItem): Promise<Array<Item>> {
   const text = await fetchTextItemContent(textItem);
   const blocks = parseTextDocumentBlocks(text, isMarkdownTextItem(textItem));
   return createTextDocumentItems(null, page.ownerId, page, blocks).allItems;
@@ -852,7 +668,7 @@ export function persistVirtualTextDocumentPageOptions(store: StoreContextModel, 
 }
 
 export async function prepareTextDocumentProjection(store: StoreContextModel, textItem: TextItem, navigationRequestId: number): Promise<PageItem | null> {
-  const project = await projectVirtualTextDocument(store, textItem);
+  const project = await projectVirtualTextDocument(textItem);
   if (!store.history.isNavigationRequestCurrent(navigationRequestId)) { return null; }
   return project();
 }
@@ -895,7 +711,7 @@ export function virtualTextDocumentPage(store: StoreContextModel, textItem: Text
 function loadVirtualTextDocumentPageContentMaybe(store: StoreContextModel, textItem: TextItem): void {
   if (pendingVirtualPageTextIds.has(textItem.id) || failedVirtualPageTextIds.has(textItem.id)) { return; }
   pendingVirtualPageTextIds.add(textItem.id);
-  projectVirtualTextDocument(store, textItem)
+  projectVirtualTextDocument(textItem)
     .then(project => {
       project();
       requestArrange(store, "text-document-virtual-page-ready");
@@ -950,8 +766,8 @@ export async function materializeTextDocumentPage(store: StoreContextModel, text
   page.pinnedTo = textItem.relationshipToParent == RelationshipToParent.Child ? textItem.pinnedTo : null;
   page.capabilities = null;
 
+  const generatedItems = await createMaterializedTextDocumentItems(textItem, page);
   itemState.add(page);
-  const generatedItems = await createMaterializedTextDocumentItems(store, textItem, page);
   for (const item of generatedItems) {
     itemState.add(item);
   }
@@ -960,7 +776,7 @@ export async function materializeTextDocumentPage(store: StoreContextModel, text
   try {
     await server.addItem(page, null);
     for (const item of generatedItems) {
-      await server.addItem(item, await clientTextCopyData(item));
+      await server.addItem(item, null);
     }
     requestArrange(store, "text-document-materialize-complete");
     return page.id;

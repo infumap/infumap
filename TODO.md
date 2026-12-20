@@ -36,13 +36,6 @@
   The network status dialog offers no way to discard them, except when the session has expired
   ([text_edit_session.ts](web/src/input/text_edit_session.ts)).
 
-- `.chat` items of another user (on a public page) or on another server don't render as chats, since `load-chat` only
-  reads a persisted chat for its owner ([chat/mod.rs](infumap/src/web/routes/command/chat/mod.rs)).
-
-- Turn activity dropdowns on `.chat` pages: they show text only. The activity is already in the transcript; showing it
-  needs activity ownership generalized to document pages, with anchors for unsuccessful turns
-  ([query-chat-activity-ui.ts](web/src/items/query-chat-activity-ui.ts)).
-
 ## History
 
 The [completed work and decision records](planning/done/) include the original proposals and superseded designs.

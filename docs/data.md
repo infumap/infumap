@@ -44,7 +44,7 @@ With the server stopped, `infumap extract pdf --delete-all --dry-run` lists both
 
 `chats/<query_item_id>.chat` holds the chats in the Queries page, one file per query item (see [Chats](chats.md)). Unlike everything else here, these are primary data, not derived:
 
-- They are not in backups, and nothing regenerates them. Losing the data directory loses them. A chat dragged out of the Queries page is moved into the object store as a `.chat` item, and its file here is removed.
+- They are not in backups, and nothing regenerates them. Losing the data directory loses them.
 - They are stored as plain text, not encrypted like objects.
 - Infumap appends and syncs JSON Lines records as the chat runs. The header holds the fixed system prompt,
   tool definitions and scope. Each turn records your message as sent, including skills and attachment text

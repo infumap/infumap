@@ -34,10 +34,8 @@ import { asXSizableItem, isXSizableItem } from "../items/base/x-sizeable-item";
 import { asYSizableItem, isYSizableItem } from "../items/base/y-sizeable-item";
 import { asCompositeItem, isComposite, CompositeFns, CompositeItem } from "../items/composite-item";
 import { asFileItem, isFile } from "../items/file-item";
-import { TextFns, asTextItem, isText } from "../items/text-item";
-import { continuePersistedChat } from "../items/query";
-import { clearQueryChat } from "../items/chat";
-import { CHAT_TRANSCRIPT_MIME_TYPE, clientTextCopyData, isChatTextItem } from "../items/text-document";
+import { asTextItem, isText } from "../items/text-item";
+import { clientTextCopyData, createMaterializedTextDocumentItems } from "../items/text-document";
 import { openQueryChatTurnMarkdownPopup } from "../items/chat-turn-markdown";
 import { LinkFns, asLinkItem, isLink, isStandInType } from "../items/link-item";
 import { attachItemsToChatPanel, chatPanelContainsClientPoint } from "../items/chat-panel";
@@ -47,7 +45,7 @@ import { NoteFns, asNoteItem, isNote } from "../items/note-item";
 import { asPasswordItem, isPassword } from "../items/password-item";
 import { NoteFlags } from "../items/base/flags-item";
 import { isPlaceholder, PlaceholderFns } from "../items/placeholder-item";
-import { asQueryItem, isQueryItem, isQuerySearchResultsPage, setChatPersistPreview, setTranscriptMoveInFlight } from "../items/query-item";
+import { isQueryItem, isQuerySearchResultsPage } from "../items/query-item";
 import { TableFns, asTableItem, isTable } from "../items/table-item";
 import { newOrderingAfter, newOrderingAtBeginning, newOrderingAtEnd, newOrderingBetween } from "../util/ordering";
 import { arrangeNow, requestArrange } from "../layout/arrange";
@@ -86,22 +84,11 @@ import { ImageFns, asImageItem, isImage } from "../items/image-item";
 import { marqueeSelection, mouseMove_handleNoButtonDown, resolveActiveTreeItemForResize } from "./mouse_move";
 import { calculateMoveToPagePositionGr, canDragSelectionFrom, moveGroupToChildParentPreservingOffsets, movingHitIgnoreIds, orderedGroupMoveItems, placeItemsAtChildrenPosition, placeItemsInListPageBand } from "./move_group";
 import { moveTargetWouldCreateRelationshipCycle, resolveInternalMoveTarget } from "./move_target";
-import { createMaterializedTextDocumentItems } from "../items/text-document";
 import { NativeTextSelectionState, ReadOnlyDocumentLinkPress } from "./native_text_selection";
 import { ReadOnlyDocumentHandlePress } from "./document_move_out";
 import { isInsideDocumentPageClickContext, isInsideReadOnlyDocumentPage } from "../items/base/item-common-fns";
 import { appendEmptyNoteToDocumentPage } from "./edit";
 
-
-/** A move the server refused for a reason worth showing the user, instead of the generic failure message. */
-class MoveRejectedError extends Error { }
-
-/**
- * Set when a chat persist or continue operation handles the dragged item on the server. The item is then removed
- * locally once the server has acted, so a rollback must never take its absence to mean the drag created it, and delete
- * it on the server.
- */
-let chatOperationHandlesDraggedItem = false;
 
 interface MovePersistOperation {
   apply: () => Promise<void>,
@@ -435,7 +422,6 @@ function cloneItemSnapshot<T extends Item>(item: T): T {
 
 function enqueueTextDocumentMaterializationIfPending(
   ops: Array<MovePersistOperation>,
-  store: StoreContextModel,
   item: Item,
 ): Item | undefined {
   const pending = MouseActionState.getTextDocumentMaterializeMove();
@@ -468,11 +454,11 @@ function enqueueTextDocumentMaterializationIfPending(
         await server.addItem(pageSnapshot, null);
         serverAddedIds.push(pageSnapshot.id);
 
-        const generatedItems = await createMaterializedTextDocumentItems(store, pending.sourceTextItem, pageSnapshot);
+        const generatedItems = await createMaterializedTextDocumentItems(pending.sourceTextItem, pageSnapshot);
         for (const item of generatedItems) {
           itemState.add(item);
           localItemIds.push(item.id);
-          await server.addItem(item, await clientTextCopyData(item));
+          await server.addItem(item, null);
           serverAddedIds.push(item.id);
         }
       } catch (error) {
@@ -488,10 +474,8 @@ function enqueueTextDocumentMaterializationIfPending(
 /** Return the queued snapshot when the move writes the item itself. An icon drop can resolve its ordering before saving. */
 function enqueueUpdateItem(
   ops: Array<MovePersistOperation>,
-  store: StoreContextModel,
   item: Item,
   rollbackSnapshot?: Item | null,
-  _iconMoveDestinationVe?: VisualElement | null,
 ): Item | undefined {
   const itemCopyMove = MouseActionState.getItemCopyMove();
   const pendingDescendantIds = itemCopyMove?.pendingDescendantIdsByItemId.get(item.id);
@@ -527,16 +511,8 @@ function enqueueUpdateItem(
     return snapshot;
   }
 
-  const pageSnapshot = enqueueTextDocumentMaterializationIfPending(ops, store, item);
+  const pageSnapshot = enqueueTextDocumentMaterializationIfPending(ops, item);
   if (pageSnapshot) { return pageSnapshot; }
-
-  if (enqueueChatPersistIfDropped(ops, store, item)) {
-    return;
-  }
-
-  if (enqueueChatContinueIfDropped(ops, store, item)) {
-    return;
-  }
 
   // The server doesn't have the item yet, e.g. a clipboard text item whose add-item is in flight: the add persists
   // the live item when it completes. A snapshot drops `clientOnly`, so updateItem would not skip it, and would send
@@ -553,101 +529,6 @@ function enqueueUpdateItem(
       : () => serverOrRemote.updateItem(cloneItemSnapshot(rollbackSnapshot)),
   });
   return snapshot;
-}
-
-/**
- * An earlier chat dropped outside the Queries page, other than into the trash, is kept there as a `.chat` text item:
- * persist creates it in the chat's place and deletes the chat's query item. If it fails, the move is rolled back and
- * the chat stays in the Queries page.
- */
-function enqueueChatPersistIfDropped(ops: Array<MovePersistOperation>, store: StoreContextModel, item: Item): boolean {
-  const user = store.user.getUserMaybe();
-  if (user == null || !isQueryItem(item)) {
-    return false;
-  }
-  const startParentId = MouseActionState.getMoveRollback()?.find(entry => entry.id == item.id)?.parentId;
-  if (startParentId != user.queriesPageId || item.parentId == user.queriesPageId || item.parentId == user.trashPageId) {
-    return false;
-  }
-
-  const queryItem = asQueryItem(item);
-  const chatItem = TextFns.create(item.ownerId, item.parentId, item.relationshipToParent, ".chat", new Uint8Array(item.ordering));
-  chatItem.spatialPositionGr = { ...queryItem.spatialPositionGr };
-  chatItem.dateTime = item.dateTime;
-  chatItem.groupId = item.groupId;
-  chatItem.pinnedTo = item.pinnedTo;
-  const chatItemObject = ItemFns.toObject(chatItem);
-  // Until the server replies, the chat is drawn as this item: the title is the server's unless it generates one now.
-  chatItem.title = `${queryItem.title.trim() == "" ? "Chat" : queryItem.title}.chat`;
-  chatItem.mimeType = CHAT_TRANSCRIPT_MIME_TYPE;
-  setChatPersistPreview(queryItem.id, chatItem);
-  setTranscriptMoveInFlight(queryItem.id, true);
-  setTranscriptMoveInFlight(chatItem.id, true);
-  chatOperationHandlesDraggedItem = true;
-  ops.push({
-    apply: async () => {
-      let response: { item: object };
-      try {
-        response = await server.persistChat(queryItem.id, chatItemObject);
-      } catch (e) {
-        throw new MoveRejectedError(e instanceof Error ? e.message : "Couldn't keep the chat");
-      } finally {
-        setChatPersistPreview(queryItem.id, null);
-        setTranscriptMoveInFlight(queryItem.id, false);
-        setTranscriptMoveInFlight(chatItem.id, false);
-      }
-      // The server has persisted the chat, so nothing after this may fail the move: a rollback would undo it locally
-      // only. A local error is logged, and syncing corrects the local state.
-      try {
-        const focusPath = store.history.getFocusPathMaybe();
-        if (focusPath != null && focusPath.split("-").some(part => VeFns.veidFromPath(part).itemId == queryItem.id)) {
-          store.history.popAllPopups();
-          const pagePath = store.history.currentPagePath();
-          if (pagePath != null) {
-            store.history.setFocus(pagePath);
-          }
-        }
-        clearQueryChat(store, queryItem);
-        // Sync may have replaced the moved query item with an older server copy. Remove its id from every loaded
-        // parent, including the drop target, before adding the persisted text item there.
-        itemState.removeDeletedItems([queryItem.id]);
-        itemState.add(ItemFns.fromObject(response.item, null));
-        requestArrange(store, "chat-persisted");
-      } catch (e) {
-        console.error("The chat was persisted, but showing it failed:", e);
-      }
-    },
-  });
-  return true;
-}
-
-/**
- * A persisted chat dropped onto the Queries page moves back there: it is continued as the current chat, wherever it was
- * dropped in the list, and its `.chat` item goes to the trash. If that fails, the move is rolled back.
- */
-function enqueueChatContinueIfDropped(ops: Array<MovePersistOperation>, store: StoreContextModel, item: Item): boolean {
-  const user = store.user.getUserMaybe();
-  if (user == null || !isText(item) || !isChatTextItem(asTextItem(item)) || item.origin != null) {
-    return false;
-  }
-  const startParentId = MouseActionState.getMoveRollback()?.find(entry => entry.id == item.id)?.parentId;
-  if (item.parentId != user.queriesPageId || startParentId == user.queriesPageId) {
-    return false;
-  }
-  chatOperationHandlesDraggedItem = true;
-  setTranscriptMoveInFlight(item.id, true);
-  ops.push({
-    apply: async () => {
-      try {
-        await continuePersistedChat(store, item.id, true);
-      } catch (e) {
-        throw new MoveRejectedError(e instanceof Error ? e.message : "Couldn't continue the chat");
-      } finally {
-        setTranscriptMoveInFlight(item.id, false);
-      }
-    },
-  });
-  return true;
 }
 
 function enqueueAddItem(ops: Array<MovePersistOperation>, store: StoreContextModel, item: Item): void {
@@ -674,9 +555,7 @@ function enqueueDeleteItem(
 
 function enqueuePersistMovedItems(
   ops: Array<MovePersistOperation>,
-  store: StoreContextModel,
   defaultIds: string[],
-  iconMoveDestinationVe?: VisualElement | null,
 ): void {
   const group = MouseActionState.getGroupMoveItems();
   const ids = group && group.length > 0
@@ -686,7 +565,7 @@ function enqueuePersistMovedItems(
   for (const id of ids) {
     const item = itemState.get(id);
     if (item != null) {
-      enqueueUpdateItem(ops, store, item, null, iconMoveDestinationVe);
+      enqueueUpdateItem(ops, item);
     }
   }
 }
@@ -695,9 +574,7 @@ function captureMoveRollbackContext(rollbackExtras: (() => void) | null = null):
   const activeElementPath = MouseActionState.getActiveElementPath();
   const activeTreeItemServerCleanupHandledByOps =
     MouseActionState.getTextDocumentMaterializeMove() != null ||
-    MouseActionState.getItemCopyMove() != null ||
-    chatOperationHandlesDraggedItem;
-  chatOperationHandlesDraggedItem = false;
+    MouseActionState.getItemCopyMove() != null;
   return {
     snapshot: (MouseActionState.getMoveRollback() ?? []).map(entry => ({
       ...entry,
@@ -762,8 +639,6 @@ function rollbackMove(store: StoreContextModel, context: MoveRollbackContext, de
 
   const parentsToSort = new Set<string>();
   for (const entry of context.snapshot) {
-    // A chat whose persist never ran, because the drop or an earlier operation failed, is drawn as a query again.
-    setChatPersistPreview(entry.id, null);
     const itemMaybe = itemState.get(entry.id);
     if (!itemMaybe || !isPositionalItem(itemMaybe)) { continue; }
     const item = asPositionalItem(itemMaybe);
@@ -1172,10 +1047,7 @@ async function commitMoveOperations(
     if (rollbackFailures.length > 0) {
       panicCatastrophicMoveRollback(store, error, rollbackFailures);
     }
-    showMoveDropRejectedMessage(
-      store,
-      error instanceof MoveRejectedError ? error.message : "Couldn't save move. Restored original location.",
-    );
+    showMoveDropRejectedMessage(store, "Couldn't save move. Restored original location.");
     arrangeNow(store, "mouse-up-rollback-server-failure");
     return;
   }
@@ -1346,11 +1218,6 @@ function currentDropTargetRejectionMessage(store: StoreContextModel): string | n
   return null;
 }
 
-/**
- * An earlier chat can't be reordered in the Queries page, attached to an item or dropped on another server's page.
- * Dropped into the trash it is deleted; dropped anywhere else it is persisted (`enqueueChatPersistIfDropped`). A
- * chat in the trash can only go back to the Queries page.
- */
 function chatDropRejectionMessage(store: StoreContextModel, targetVe: VisualElement): string | null {
   const user = store.user.getUserMaybe();
   if (user == null) {
@@ -1365,16 +1232,8 @@ function chatDropRejectionMessage(store: StoreContextModel, targetVe: VisualElem
     if (item == null || !isQueryItem(item)) {
       continue;
     }
-    if (entry.parentId == user.queriesPageId) {
-      if (attaching) {
-        return "A chat can't be attached to an item";
-      }
-      if (targetId == user.queriesPageId) {
-        return "Earlier chats are kept newest first, so a chat can't be reordered";
-      }
-      if (targetVe.displayItem.origin != null) {
-        return "A chat can't be kept on another server";
-      }
+    if (entry.parentId == user.queriesPageId && (attaching || targetId != user.trashPageId)) {
+      return "An earlier chat can only be moved to the trash";
     }
     if (entry.parentId == user.trashPageId &&
       (attaching || (targetId != user.queriesPageId && targetId != user.trashPageId))) {
@@ -2198,7 +2057,7 @@ function mouseUpHandler_moving_groupAware(store: StoreContextModel, activeItem: 
           itemState.moveToNewParent(item, targetPageItem.id, RelationshipToParent.Child, undefined, keepGroupId);
         }
         const ops: Array<MovePersistOperation> = [];
-        enqueuePersistMovedItems(ops, store, [activeItem.id], overContainerVe);
+        enqueuePersistMovedItems(ops, [activeItem.id]);
         scheduleMoveCommit(store, ops, "mouse-up-move-to-calendar-page");
         return;
       } else if (targetPageItem.arrangeAlgorithm == ArrangeAlgorithm.Document ||
@@ -2242,7 +2101,7 @@ function mouseUpHandler_moving_groupAware(store: StoreContextModel, activeItem: 
         orderings.splice(insertIndex++, 0, item.ordering);
       }
       itemState.sortChildren(pageItem.id);
-      enqueuePersistMovedItems(ops, store, [activeItem.id], overContainerVe);
+      enqueuePersistMovedItems(ops, [activeItem.id]);
     }
     else if (pageItem.arrangeAlgorithm == ArrangeAlgorithm.Grid ||
       pageItem.arrangeAlgorithm == ArrangeAlgorithm.Catalog ||
@@ -2256,23 +2115,23 @@ function mouseUpHandler_moving_groupAware(store: StoreContextModel, activeItem: 
       if (detached || MouseActionState.getTextDocumentMaterializeMove()?.pendingPageId == activeItem.id ||
         startPosBl.x * GRID_SIZE != activeItem.spatialPositionGr.x ||
         startPosBl.y * GRID_SIZE != activeItem.spatialPositionGr.y) {
-        enqueuePersistMovedItems(ops, store, [activeItem.id], overContainerVe);
+        enqueuePersistMovedItems(ops, [activeItem.id]);
       }
     } else if (pageItem.arrangeAlgorithm == ArrangeAlgorithm.Calendar) {
       const newDateTime = calendarDropDateTime(store, overContainerVe, activeItem);
       const calendarMove = moveCalendarSelectionToDate(activeItem, newDateTime);
       if (detached || MouseActionState.getTextDocumentMaterializeMove()?.pendingPageId == activeItem.id ||
         calendarMove.changed) {
-        enqueuePersistMovedItems(ops, store, [activeItem.id], overContainerVe);
+        enqueuePersistMovedItems(ops, [activeItem.id]);
       }
     }
     else {
       console.debug("todo: explicitly consider other page types here.");
-      enqueueUpdateItem(ops, store, itemState.get(activeItem.id)!, null, overContainerVe);
+      enqueueUpdateItem(ops, itemState.get(activeItem.id)!);
     }
   } else {
     // Not over a page; persist moved items (including group) if any
-    enqueuePersistMovedItems(ops, store, [activeItem.id], overContainerVe);
+    enqueuePersistMovedItems(ops, [activeItem.id]);
   }
 
   scheduleMoveCommit(store, ops, "mouse-up-finish-move", { selectionTarget: overContainerVe });
@@ -2374,7 +2233,7 @@ function mouseUpHandler_moving_toOrderedPage(store: StoreContextModel, activeIte
   }
 
   const ops: Array<MovePersistOperation> = [];
-  enqueuePersistMovedItems(ops, store, [activeItem.id], overContainerVe);
+  enqueuePersistMovedItems(ops, [activeItem.id]);
   scheduleMoveCommit(
     store,
     ops,
@@ -2433,7 +2292,7 @@ async function mouseUpHandler_moving_hitboxAttachToComposite(store: StoreContext
       activeItem.spatialPositionGr = { x: 0.0, y: 0.0 };
       itemState.moveToNewParent(
         activeItem, destinationCompositeItem.id, RelationshipToParent.Child, itemState.newOrderingDirectlyAfterChild(destinationCompositeItem.id, attachToItem.id));
-      enqueueUpdateItem(ops, store, activeItem);
+      enqueueUpdateItem(ops, activeItem);
       scheduleMoveCommit(store, ops, "mouse-up-attach-to-composite");
       return;
     }
@@ -2454,7 +2313,7 @@ async function mouseUpHandler_moving_hitboxAttachToComposite(store: StoreContext
         itemState.moveToNewParent(
           child, destinationCompositeItem.id, RelationshipToParent.Child, itemState.newOrderingDirectlyAfterChild(destinationCompositeItem.id, lastPrevId));
         lastPrevId = child.id;
-        enqueueUpdateItem(ops, store, child, childSnapshotsById.get(child.id) ?? null);
+        enqueueUpdateItem(ops, child, childSnapshotsById.get(child.id) ?? null);
       }
       itemState.delete(activeItem_composite.id);
       enqueueDeleteItem(ops, store, activeItem_composite.id, activeCompositeSnapshot);
@@ -2490,11 +2349,11 @@ async function mouseUpHandler_moving_hitboxAttachToComposite(store: StoreContext
 
       attachToItem.spatialPositionGr = { x: 0.0, y: 0.0 };
       itemState.moveToNewParent(attachToItem, compositeItem.id, RelationshipToParent.Child);
-      enqueueUpdateItem(ops, store, attachToItem, attachToItemSnapshot);
+      enqueueUpdateItem(ops, attachToItem, attachToItemSnapshot);
 
       activeItem.spatialPositionGr = { x: 0.0, y: 0.0 };
       itemState.moveToNewParent(activeItem, compositeItem.id, RelationshipToParent.Child);
-      enqueueUpdateItem(ops, store, activeItem);
+      enqueueUpdateItem(ops, activeItem);
       scheduleMoveCommit(store, ops, "mouse-up-attach-to-composite", {
         rollbackExtras: () => {
           restorePositionalItemSnapshot(attachToItemSnapshot);
@@ -2511,8 +2370,8 @@ async function mouseUpHandler_moving_hitboxAttachToComposite(store: StoreContext
       const attachToPositionGr = attachToItem.spatialPositionGr;
       activeItem_composite.spatialPositionGr = attachToPositionGr;
       itemState.moveToNewParent(attachToItem, activeItem_composite.id, RelationshipToParent.Child, itemState.newOrderingAtBeginningOfChildren(activeItem_composite.id));
-      enqueueUpdateItem(ops, store, attachToItem, attachToItemSnapshot);
-      enqueueUpdateItem(ops, store, activeItem_composite);
+      enqueueUpdateItem(ops, attachToItem, attachToItemSnapshot);
+      enqueueUpdateItem(ops, activeItem_composite);
       scheduleMoveCommit(store, ops, "mouse-up-attach-to-composite", {
         rollbackExtras: () => {
           restorePositionalItemSnapshot(attachToItemSnapshot);
@@ -2552,7 +2411,7 @@ function attachGroupToComposite(store: StoreContextModel, movingItems: Array<Pos
 
   attachToItem.spatialPositionGr = { x: 0.0, y: 0.0 };
   itemState.moveToNewParent(attachToItem, compositeItem.id, RelationshipToParent.Child);
-  enqueueUpdateItem(ops, store, attachToItem, attachToItemSnapshot);
+  enqueueUpdateItem(ops, attachToItem, attachToItemSnapshot);
 
   const restoreFlattenedComposites = moveGroupIntoComposite(store, ops, compositeItem, movingItems, 1);
   scheduleMoveCommit(store, ops, "mouse-up-attach-group-to-composite", {
@@ -2601,7 +2460,7 @@ function attachMovingItems(
   for (const item of orderedGroupMoveItems(activeItem).map(item => asPositionalItem(item))) {
     item.spatialPositionGr = { x: 0.0, y: 0.0 };
     itemState.moveToNewParent(item, parent.id, RelationshipToParent.Attachment, ordering);
-    enqueueUpdateItem(ops, store, item);
+    enqueueUpdateItem(ops, item);
     ordering = itemState.newOrderingAtAttachmentsPosition(parent.id, parent.computed_attachments.indexOf(item.id) + 1);
   }
 }
@@ -2757,7 +2616,7 @@ function mouseUpHandler_moving_toOpaquePage(store: StoreContextModel, activeItem
     : [];
   const ops: Array<MovePersistOperation> = [];
   if (movedIds.length > 0) {
-    enqueuePersistMovedItems(ops, store, [activeItem.id], overContainerVe);
+    enqueuePersistMovedItems(ops, [activeItem.id]);
   } else {
     const shouldUseSpatialDropPosition = spatial &&
       !!(overContainerVe.flags & VisualElementFlags.ShowChildren) &&
@@ -2765,7 +2624,7 @@ function mouseUpHandler_moving_toOpaquePage(store: StoreContextModel, activeItem
       overContainerVe.viewportBoundsPx != null;
     activeItem.spatialPositionGr = shouldUseSpatialDropPosition ? dropPositionGr() : { x: 0, y: 0 };
     itemState.moveToNewParent(activeItem, moveOverContainerId, RelationshipToParent.Child);
-    enqueueUpdateItem(ops, store, itemState.get(activeItem.id)!, null, overContainerVe);
+    enqueueUpdateItem(ops, itemState.get(activeItem.id)!);
   }
 
   const rollbackExtras = opaqueSpatial && movedIds.length > 1
@@ -2817,7 +2676,7 @@ function mouseUpHandler_moving_toComposite(store: StoreContextModel, activeItem:
     itemState.sortChildren(moveOverContainerId);
   }
   const ops: Array<MovePersistOperation> = [];
-  enqueueUpdateItem(ops, store, itemState.get(activeItem.id)!, null, overContainerVe);
+  enqueueUpdateItem(ops, itemState.get(activeItem.id)!);
   scheduleMoveCommit(store, ops, "mouse-up-move-to-composite");
 }
 
@@ -2850,7 +2709,7 @@ function mouseUpHandler_moving_compositeToComposite(store: StoreContextModel, ac
     child.spatialPositionGr = { x: 0.0, y: 0.0 };
     itemState.moveToNewParent(child, destinationId, RelationshipToParent.Child, ordering);
     lastPrevId = child.id;
-    enqueueUpdateItem(ops, store, child, childSnapshotsById.get(child.id) ?? null);
+    enqueueUpdateItem(ops, child, childSnapshotsById.get(child.id) ?? null);
   }
   itemState.delete(activeComposite.id);
   enqueueDeleteItem(ops, store, activeComposite.id, activeCompositeSnapshot);
@@ -2940,7 +2799,7 @@ function moveGroupIntoComposite(
   }
   placeItemsAtChildrenPosition(destination, itemsToPlace, indexAmongOthers);
   for (const item of itemsToPlace) {
-    enqueueUpdateItem(ops, store, item, rollbackSnapshotsById.get(item.id) ?? null);
+    enqueueUpdateItem(ops, item, rollbackSnapshotsById.get(item.id) ?? null);
   }
   for (let i = 0; i < composites.length; ++i) {
     itemState.delete(composites[i].id);
@@ -2967,7 +2826,7 @@ function moveToTableIcon(store: StoreContextModel, activeItem: PositionalItem, t
   const items = orderedGroupMoveItems(activeItem).map(item => asPositionalItem(item));
   placeItemsAtChildrenPosition(table, items, table.computed_children.length);
   const ops: Array<MovePersistOperation> = [];
-  const snapshots = items.map(item => enqueueUpdateItem(ops, store, item));
+  const snapshots = items.map(item => enqueueUpdateItem(ops, item));
 
   // A collapsed table may never have been opened. Its local end would reuse the first row's ordering.
   // Read the orderings once for the whole drop, without applying a snapshot that excludes the pending move.
@@ -3007,7 +2866,7 @@ function mouseUpHandler_moving_toTable(store: StoreContextModel, activeItem: Pos
   const movedGroup = moveSelectedGroupToTableMaybe(store, activeItem, overContainerVe);
   const ops: Array<MovePersistOperation> = [];
   if (movedGroup) {
-    enqueuePersistMovedItems(ops, store, [activeItem.id], overContainerVe);
+    enqueuePersistMovedItems(ops, [activeItem.id]);
   } else {
     const insertionTarget = TableFns.tableInsertionTarget(store, overContainerVe, store.perVe.getMoveOverRowNumber(tablePath));
     const moveToParentId = insertionTarget.parentContainer.id;
@@ -3020,7 +2879,7 @@ function mouseUpHandler_moving_toTable(store: StoreContextModel, activeItem: Pos
       activeItem.ordering = moveToOrdering;
       itemState.sortChildren(moveToParentId);
     }
-    enqueueUpdateItem(ops, store, itemState.get(activeItem.id)!, null, overContainerVe);
+    enqueueUpdateItem(ops, itemState.get(activeItem.id)!);
   }
 
   scheduleMoveCommit(store, ops, "mouse-up-move-to-table", { selectionTarget: overContainerVe });
@@ -3097,7 +2956,7 @@ function mouseUpHandler_moving_toTable_attachmentCell(store: StoreContextModel, 
   for (const { item, holder, field, ordering } of placements) {
     item.field = field;
     itemState.moveToNewParent(item, holder.id, RelationshipToParent.Attachment, ordering);
-    enqueueUpdateItem(ops, store, item);
+    enqueueUpdateItem(ops, item);
   }
   scheduleMoveCommit(store, ops, "mouse-up-move-to-table-attachment");
 }

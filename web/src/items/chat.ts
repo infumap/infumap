@@ -31,7 +31,7 @@ import { NoteFns, NoteInlineMarkFlags } from "./note-item";
 import { isPlaceholder } from "./placeholder-item";
 import { ArrangeAlgorithm, PageFns, PageItem, asPageItem, isPage } from "./page-item";
 import { ensureQueryEntryUnderQueries } from "./query-entry";
-import { QueryItem, asQueryItem, getQueryRuntime, isQueryItem, setQueryMode, updateQueryRuntime } from "./query-item";
+import { QueryItem, getQueryRuntime, isQueryItem, setQueryMode, updateQueryRuntime } from "./query-item";
 import {
   ensureQueryConfigurationReady,
   restoreQueryConfiguration,
@@ -933,7 +933,7 @@ function addLocalQueryUserTurn(
 function addLocalQueryAttachment(
   queryItem: QueryItem, compositeId: Uid, ordering: Uint8Array, attachment: LoadChatAttachment,
 ): Item {
-  const attachmentItem = createChatAttachmentItem(queryItem.ownerId, compositeId, ordering, attachment, { queryItemId: queryItem.id });
+  const attachmentItem = createChatAttachmentItem(queryItem.ownerId, compositeId, ordering, attachment, queryItem.id);
   attachmentItem.clientOnly = true;
   makeQueryChatItemReadOnly(attachmentItem);
   makeQueryChatTurnCopyable(attachmentItem);
@@ -1185,7 +1185,7 @@ function addQueryChatOutcomeNote(
   }));
 }
 
-export function queryChatOutcomeText(
+function queryChatOutcomeText(
   status: LoadChatTurn["status"], error: string | null,
 ): string | null {
   switch (status) {
@@ -1214,25 +1214,6 @@ function removeQueryChatRoot(store: StoreContextModel, queryItem: QueryItem, roo
 
 function setQueryChatRevision(store: StoreContextModel, queryItem: QueryItem, revision: number): void {
   updateQueryRuntime(store, queryItem, current => ({ ...current, chat: { ...current.chat, revision } }));
-}
-
-/**
- * Asks the server for a generated title for an earlier chat, in the background, and shows it. The server only
- * replaces a title derived from the first prompt, and applies it itself.
- */
-export async function generateQueryChatTitle(store: StoreContextModel, queryItemId: Uid): Promise<void> {
-  try {
-    const { title } = await server.generateChatTitle(queryItemId);
-    const current = itemState.get(queryItemId);
-    if (current != null && isQueryItem(current) && asQueryItem(current).title != title) {
-      asQueryItem(current).title = title;
-      requestArrange(store, "query-chat-generated-title");
-      // The chat panel and its toolbar button name the chat, outside the arranged page.
-      store.touchToolbar();
-    }
-  } catch (e) {
-    console.warn("Could not generate a chat title:", e);
-  }
 }
 
 /** On the first accepted turn, moves the current query into chat history and leaves a new query at the top. */
@@ -1350,7 +1331,7 @@ async function submitQueryChatTurn(
   const expectedRevision = getQueryRuntime(store, queryItem).chat.revision;
   // The server has the attachments only once the turn is accepted; until then, and after, they open from here.
   for (const attachment of attachments) {
-    seedChatAttachmentContent({ chat: { queryItemId: queryItem.id }, attachmentId: attachment.id }, attachment.text);
+    seedChatAttachmentContent({ queryItemId: queryItem.id, attachmentId: attachment.id }, attachment.text);
   }
   const sentFrom = localSentFrom(store, queryItem, settings, attachments, sentFromPageId);
   const [userTurnRoot] = addLocalQueryUserTurn(store, queryItem, requestId, text, attachments.map(attachment => ({
@@ -1677,7 +1658,7 @@ export function deleteQueryChatTurns(store: StoreContextModel, root: Item): void
   queryChatLoads.set(query.id, pending);
 }
 
-/** Poll only while no stream is attached, including locks held by non-run operations such as persistence. */
+/** Poll only while no stream is attached, including while another tab deletes turns. */
 export async function refreshQueryChatRunningElsewhere(store: StoreContextModel, queryItem: QueryItem): Promise<void> {
   const chat = getQueryRuntime(store, queryItem).chat;
   if (!chat.runningElsewhere || chat.requestId != null || activeQueryChatRequestByQueryId.has(queryItem.id) || !isLiveQueryChat(store, queryItem)) { return; }

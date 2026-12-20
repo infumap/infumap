@@ -1370,8 +1370,8 @@ async fn recover_chat_run(data_dir: &str, user_id: &Uid, request: &ChatRunContro
   }
 }
 
-/// A turn of a live chat. It holds the chat lock from its start until the stream task ends, so a second turn, a
-/// persist or a delete of the chat is rejected meanwhile.
+/// A turn of a live chat. It holds the chat lock from its start until the stream task ends, so a second turn or a
+/// deletion of the chat is rejected meanwhile.
 struct LiveChatTurn {
   transcript: LockedTranscript,
   request_id: String,
@@ -1799,301 +1799,6 @@ pub async fn serve_chat_title_route(
   }
 }
 
-use crate::util::mime::CHAT_TRANSCRIPT_MIME_TYPE;
-const CHAT_PERSIST_REQUEST_MAX_BYTES: usize = 64 * 1024;
-
-#[derive(Deserialize)]
-struct ChatPersistRequest {
-  #[serde(rename = "queryItemId")]
-  query_item_id: Uid,
-  /// The `.chat` text item to create, placed where the chat was dropped. Its id, title, MIME type and size are set
-  /// here.
-  item: serde_json::Map<String, Value>,
-}
-
-#[derive(Serialize)]
-struct ChatPersistError {
-  error: String,
-}
-
-/// Moves an earlier chat into the item tree as a `.chat` text item. Under the chat lock: writes the transcript's bytes
-/// to the object store and commits the item, as adding any data item does; then deletes the query item; then removes
-/// the transcript file. A crash before the commit leaves the chat as it was and an unreferenced blob; between the
-/// commit and the delete, both a persisted copy and the live chat; after the delete, an orphan transcript that startup
-/// cleanup removes. Returns the add-item response, with the new item.
-async fn persist_live_chat(
-  config: &Config,
-  db: &Arc<tokio::sync::Mutex<Db>>,
-  object_store: Arc<object::ObjectStore>,
-  image_cache: Arc<std::sync::Mutex<storage_cache::ImageCache>>,
-  session: &Session,
-  request: &ChatPersistRequest,
-) -> InfuResult<String> {
-  let query_item_id = &request.query_item_id;
-  let data_dir = live_chat_data_dir(db, session, query_item_id).await?;
-  let current_title = {
-    let db = db.lock().await;
-    let item = db.item.get(query_item_id)?;
-    if !super::is_unpinned(item) {
-      return Err("Only an earlier chat can be moved out of the Queries page.".into());
-    }
-    item.title.clone().unwrap_or_default()
-  };
-
-  let transcript = try_lock_transcript(&data_dir, &session.user_id, query_item_id)
-    .await?
-    .ok_or("A response is running in this chat. Try again when it has finished.")?;
-  if transcript.transcript().is_none_or(|transcript| transcript.turns.is_empty()) {
-    return Err("The chat has no turns to keep.".into());
-  }
-
-  // Fill in a missing title after taking the chat lock, so keeping a running chat cannot start another title call.
-  let title = match generate_live_chat_title(config, db, session, query_item_id).await {
-    Ok(title) => title,
-    Err(e) => {
-      warn!("Could not generate a title for chat '{}' while persisting it: {}", query_item_id, e);
-      current_title
-    }
-  };
-  let title = if title.trim().is_empty() { CHAT_TITLE_FALLBACK.to_owned() } else { title };
-
-  let bytes = transcript.bytes().await?;
-
-  let mut item_map = request.item.clone();
-  item_map.insert("id".to_owned(), Value::String(new_uid()));
-  item_map.insert("itemType".to_owned(), Value::String(ItemType::Text.as_str().to_owned()));
-  item_map.insert("ownerId".to_owned(), Value::String(session.user_id.clone()));
-  item_map.insert("title".to_owned(), Value::String(format!("{}.chat", title)));
-  item_map.insert("fileSizeBytes".to_owned(), Value::Number(bytes.len().into()));
-  item_map.remove("mimeType");
-  let item_json = serde_json::to_string(&Value::Object(item_map))?;
-  let base64_data = Some(general_purpose::STANDARD.encode(&bytes));
-  let added = super::item_ops::add_item_for_user_with_mime_type(
-    db,
-    object_store.clone(),
-    &item_json,
-    &base64_data,
-    &session.user_id,
-    Some(CHAT_TRANSCRIPT_MIME_TYPE),
-  )
-  .await?
-  .ok_or("Adding the chat item returned nothing.")?;
-
-  // The transcript is kept while this holds the chat lock, so deleting the query item leaves it for us to remove.
-  let delete_json = serde_json::json!({ "id": query_item_id }).to_string();
-  if let Err(e) =
-    super::item_ops::handle_delete_item(db, object_store, image_cache, &delete_json, &Some(session.clone())).await
-  {
-    warn!("Persisted chat '{}', but could not delete its query item, so both remain: {}", query_item_id, e);
-    return Ok(added);
-  }
-  if let Err(e) = transcript.remove().await {
-    warn!("Persisted chat '{}', but could not remove its transcript; startup cleanup will: {}", query_item_id, e);
-  }
-  Ok(added)
-}
-
-/// Persists an earlier chat dropped outside the Queries page; see `persist_live_chat`.
-pub async fn serve_chat_persist_route(
-  config: Arc<Config>,
-  db: &Arc<tokio::sync::Mutex<Db>>,
-  object_store: Arc<object::ObjectStore>,
-  image_cache: Arc<std::sync::Mutex<storage_cache::ImageCache>>,
-  request: Request<hyper::body::Incoming>,
-) -> Response<BoxBody<Bytes, hyper::Error>> {
-  if request.method() == "OPTIONS" {
-    debug!("Serving OPTIONS request for chat persist, assuming CORS query.");
-    return cors_response();
-  }
-  if request.method() != "POST" {
-    return not_found_response();
-  }
-  let Some(session) = get_and_validate_session(&request, db).await else {
-    return forbidden_response();
-  };
-  let request: ChatPersistRequest = match incoming_json_with_limit(request, CHAT_PERSIST_REQUEST_MAX_BYTES).await {
-    Ok(request) => request,
-    Err(e) => {
-      error!("An error occurred parsing chat persist payload for user '{}': {}", session.user_id, e);
-      return Response::builder().status(400).body(empty_body()).unwrap();
-    }
-  };
-  let result = persist_live_chat(config.as_ref(), db, object_store, image_cache, &session, &request).await;
-  match result.and_then(|added| Ok(serde_json::from_str::<Value>(&added)?)) {
-    Ok(added) => json_response(&added),
-    Err(e) => {
-      warn!("Could not persist chat '{}' of user '{}': {}", request.query_item_id, session.user_id, e);
-      let mut response = json_response(&ChatPersistError { error: e.message().to_owned() });
-      *response.status_mut() = hyper::StatusCode::CONFLICT;
-      response
-    }
-  }
-}
-
-const CHAT_CONTINUE_REQUEST_MAX_BYTES: usize = 16 * 1024;
-
-#[derive(Deserialize)]
-struct ChatContinueRequest {
-  #[serde(rename = "chatItemId")]
-  chat_item_id: Uid,
-  /// Moves the chat back to the Queries page, trashing its `.chat` item, rather than copying it.
-  #[serde(rename = "trashOriginal", default)]
-  trash_original: bool,
-}
-
-#[derive(Serialize)]
-struct ChatContinueResponse {
-  /// The new chat history entry, selected by the client after Continue.
-  #[serde(rename = "queryItem")]
-  query_item: Value,
-  /// A previously pinned chat moved into history while preparing New Query, if any.
-  #[serde(rename = "unpinnedQueryItemId")]
-  unpinned_query_item_id: Option<Uid>,
-  /// Retained for existing clients; Continue no longer deletes the blank query.
-  #[serde(rename = "deletedQueryItemId")]
-  deleted_query_item_id: Option<Uid>,
-}
-
-/// Continues a persisted chat as the newest history entry while leaving New Query pinned at the top. The `.chat` item
-/// stays where it is, or with `trash_original` goes to the trash. The transcript is written before its query item is
-/// added, so a crash leaves at worst an orphan transcript, which startup cleanup removes.
-///
-/// The continued chat has a new uid, and persisting it again gives it another, because content under a uid never
-/// changes: browsers cache file responses, and the client and server cache text and derived artifacts, by item id.
-async fn continue_persisted_chat(
-  db: &Arc<tokio::sync::Mutex<Db>>,
-  object_store: Arc<object::ObjectStore>,
-  session: &Session,
-  request: &ChatContinueRequest,
-) -> InfuResult<ChatContinueResponse> {
-  let user_id = &session.user_id;
-  let source = read_persisted_chat(db, object_store.clone(), session, &request.chat_item_id).await?;
-  if source.turns.is_empty() {
-    return Err("The chat has no turns to continue.".into());
-  }
-  let entry_lock = query_entry_lock(user_id).await;
-  let _entry_guard = entry_lock.lock().await;
-  let (data_dir, queries_page_id, title) = {
-    let db = db.lock().await;
-    let user = db.user.get(user_id).ok_or("The user was not found.")?;
-    let chat_item = db.item.get(&request.chat_item_id)?;
-    let file_title = chat_item.title.clone().unwrap_or_default();
-    let title = file_title.strip_suffix(".chat").unwrap_or(&file_title);
-    let title = title.to_owned();
-    (db.item.data_dir().to_owned(), user.queries_page_id.clone(), title)
-  };
-  let (_, archived_ids) = ensure_query_entry_locked(db, object_store.clone(), session, None).await?;
-  let ordering = {
-    let db = db.lock().await;
-    let children = db.item.get_children(&queries_page_id)?;
-    crate::util::ordering::new_ordering_at_beginning(children.iter().map(|item| item.ordering.clone()).collect())
-  };
-
-  let query_item_id = new_uid();
-  let mut transcript =
-    try_lock_transcript(&data_dir, user_id, &query_item_id).await?.ok_or("The new chat's transcript is locked.")?;
-  // The continued chat is the same conversation, so its system prompt keeps the date it started.
-  let header = TranscriptHeader {
-    version: TRANSCRIPT_FORMAT_VERSION,
-    revision_base: None,
-    query_item_id: query_item_id.clone(),
-    created_at: source.header.created_at,
-    server_version: env!("CARGO_PKG_VERSION").to_owned(),
-    setup: source.header.setup.clone(),
-  };
-  transcript.create_copy(header, &source).await?;
-  let mut source_ids =
-    crate::ai::chat_transcripts::source_chat_ids(&data_dir, user_id, &source.header.query_item_id).await?;
-  source_ids.extend([request.chat_item_id.clone(), source.header.query_item_id.clone()]);
-  source_ids.sort();
-  source_ids.dedup();
-  crate::ai::chat_transcripts::write_source_chat_ids(&data_dir, user_id, &query_item_id, &source_ids).await?;
-
-  let mut query_item = Item::new_query(
-    &queries_page_id,
-    ordering,
-    super::queries_page_query_item_position_gr(),
-    super::queries_page_query_item_width_gr(),
-    RelationshipToParent::Child,
-  );
-  query_item.id = query_item_id.clone();
-  query_item.owner_id = user_id.clone();
-  query_item.flags = Some(0);
-  query_item.title = Some(title);
-  super::item_ops::add_item_for_user(
-    db,
-    object_store.clone(),
-    &serde_json::to_string(&query_item.to_api_json()?)?,
-    &None,
-    user_id,
-  )
-  .await?
-  .ok_or("Adding the chat's query item returned nothing.")?;
-  drop(transcript);
-  let query_item_json = {
-    let db = db.lock().await;
-    Value::Object(super::item_to_api_json_map_with_capabilities(&db, db.item.get(&query_item_id)?)?)
-  };
-
-  let session_maybe = Some(session.clone());
-  if request.trash_original {
-    let chat_item = {
-      let db = db.lock().await;
-      let mut chat_item = db.item.get(&request.chat_item_id)?.clone();
-      let trash_page_id = db.user.get(user_id).ok_or("The user was not found.")?.trash_page_id.clone();
-      let trash_orderings = db.item.get_children(&trash_page_id)?.iter().map(|item| item.ordering.clone()).collect();
-      chat_item.parent_id = Some(trash_page_id);
-      chat_item.relationship_to_parent = RelationshipToParent::Child;
-      chat_item.ordering = new_ordering_at_end(trash_orderings);
-      chat_item.pinned_to = None;
-      chat_item
-    };
-    let json = serde_json::to_string(&chat_item.to_api_json()?)?;
-    super::item_ops::handle_update_item(db, &json, &session_maybe).await?;
-  }
-
-  Ok(ChatContinueResponse {
-    query_item: query_item_json,
-    unpinned_query_item_id: archived_ids.first().cloned(),
-    deleted_query_item_id: None,
-  })
-}
-
-/// Continues a persisted chat as the newest history entry; see `continue_persisted_chat`.
-pub async fn serve_chat_continue_route(
-  db: &Arc<tokio::sync::Mutex<Db>>,
-  object_store: Arc<object::ObjectStore>,
-  _image_cache: Arc<std::sync::Mutex<storage_cache::ImageCache>>,
-  request: Request<hyper::body::Incoming>,
-) -> Response<BoxBody<Bytes, hyper::Error>> {
-  if request.method() == "OPTIONS" {
-    debug!("Serving OPTIONS request for chat continue, assuming CORS query.");
-    return cors_response();
-  }
-  if request.method() != "POST" {
-    return not_found_response();
-  }
-  let Some(session) = get_and_validate_session(&request, db).await else {
-    return forbidden_response();
-  };
-  let request: ChatContinueRequest = match incoming_json_with_limit(request, CHAT_CONTINUE_REQUEST_MAX_BYTES).await {
-    Ok(request) => request,
-    Err(e) => {
-      error!("An error occurred parsing chat continue payload for user '{}': {}", session.user_id, e);
-      return Response::builder().status(400).body(empty_body()).unwrap();
-    }
-  };
-  match continue_persisted_chat(db, object_store, &session, &request).await {
-    Ok(response) => json_response(&response),
-    Err(e) => {
-      warn!("Could not continue chat '{}' of user '{}': {}", request.chat_item_id, session.user_id, e);
-      let mut response = json_response(&ChatPersistError { error: e.message().to_owned() });
-      *response.status_mut() = hyper::StatusCode::CONFLICT;
-      response
-    }
-  }
-}
-
 /// Whether a turn of a live chat is running, so its query item must not be deleted now.
 pub(super) fn chat_turn_running(user_id: &Uid, query_item_id: &Uid) -> bool {
   chat_is_locked(user_id, query_item_id)
@@ -2156,7 +1861,7 @@ pub(crate) async fn serve_live_chat_file(
   serve_live_chat_file_with_format(db, session_user_id, query_item_id, false).await
 }
 
-/// Opens a live chat grouped by turn and round without persisting it into the item tree.
+/// Opens a live chat grouped by turn and round.
 pub(crate) async fn serve_live_chat_json_file(
   db: &Arc<tokio::sync::Mutex<Db>>,
   session_user_id: &Option<Uid>,
@@ -2229,20 +1934,17 @@ pub(crate) async fn pretty_transcript_json(bytes: Vec<u8>) -> Result<Vec<u8>, Re
   }
 }
 
-/// Names exactly one of a live chat (its query item) or a persisted chat (its `.chat` text item).
 #[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct LoadChatRequest {
-  #[serde(rename = "queryItemId", default)]
-  query_item_id: Option<Uid>,
-  #[serde(rename = "chatItemId", default)]
-  chat_item_id: Option<Uid>,
+  query_item_id: Uid,
 }
 
 #[derive(Serialize)]
 struct LoadChatResponse {
   /// The revision to send as `expectedRevision` with the next turn.
   revision: usize,
-  /// Whether a turn holds the chat lock now. Briefly also true during a persist or delete.
+  /// Whether a turn holds the chat lock now. Briefly also true during deletion.
   running: bool,
   /// The settings of the last turn, to restore into the query runtime. None before the first turn.
   #[serde(rename = "lastSettings")]
@@ -2426,47 +2128,27 @@ pub(super) async fn handle_delete_chat_turns(
   Ok(Some(serde_json::to_string(&chat)?))
 }
 
-/// Loads a chat for display: a live chat for the chat view, with its turns, revision and running state, or a persisted
-/// chat for its document page. A query item without a transcript loads as an empty chat at revision 0.
+/// A query item without a transcript loads as an empty chat at revision 0.
 pub(super) async fn handle_load_chat(
   db: &Arc<tokio::sync::Mutex<Db>>,
-  object_store: Arc<object::ObjectStore>,
   json_data: &str,
   session_maybe: &Option<Session>,
 ) -> InfuResult<Option<String>> {
   let session = session_maybe.as_ref().ok_or("Session is required to load a chat.")?;
   let request: LoadChatRequest = serde_json::from_str(json_data)?;
-  let (transcript, running) = read_chat_for_load(db, object_store, session, &request).await?;
+  let id = &request.query_item_id;
+  let data_dir = live_chat_data_dir(db, session, id).await?;
+  let running = chat_is_locked(&session.user_id, id);
+  let transcript = read_transcript(&data_dir, &session.user_id, id).await?;
   let response = load_chat_response(&session.user_id, transcript.as_ref(), running);
   debug!("Executed 'load-chat' command for user '{}'.", session.user_id);
   Ok(Some(serde_json::to_string(&response)?))
 }
 
-/// The transcript of the chat a load names, live or persisted, and whether a turn is running in it.
-async fn read_chat_for_load(
-  db: &Arc<tokio::sync::Mutex<Db>>,
-  object_store: Arc<object::ObjectStore>,
-  session: &Session,
-  request: &LoadChatRequest,
-) -> InfuResult<(Option<Transcript>, bool)> {
-  match (&request.query_item_id, &request.chat_item_id) {
-    (Some(query_item_id), None) => {
-      let data_dir = live_chat_data_dir(db, session, query_item_id).await?;
-      let running = chat_is_locked(&session.user_id, query_item_id);
-      Ok((read_transcript(&data_dir, &session.user_id, query_item_id).await?, running))
-    }
-    (None, Some(chat_item_id)) => {
-      Ok((Some(read_persisted_chat(db, object_store, session, chat_item_id).await?), false))
-    }
-    _ => Err("A chat load names either a query item or a chat item.".into()),
-  }
-}
-
 #[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct LoadChatAttachmentRequest {
-  #[serde(flatten)]
-  chat: LoadChatRequest,
-  #[serde(rename = "attachmentId")]
+  query_item_id: Uid,
   attachment_id: Uid,
 }
 
@@ -2475,17 +2157,17 @@ struct LoadChatAttachmentResponse {
   text: String,
 }
 
-/// The text of one attachment of a live or persisted chat. `load-chat` leaves it out, since it returns every turn
-/// whenever a chat is selected.
+/// Load attachment text on demand to keep it out of the response for the entire chat.
 pub(super) async fn handle_load_chat_attachment(
   db: &Arc<tokio::sync::Mutex<Db>>,
-  object_store: Arc<object::ObjectStore>,
   json_data: &str,
   session_maybe: &Option<Session>,
 ) -> InfuResult<Option<String>> {
   let session = session_maybe.as_ref().ok_or("Session is required to load a chat attachment.")?;
   let request: LoadChatAttachmentRequest = serde_json::from_str(json_data)?;
-  let (transcript, _) = read_chat_for_load(db, object_store, session, &request.chat).await?;
+  let id = &request.query_item_id;
+  let data_dir = live_chat_data_dir(db, session, id).await?;
+  let transcript = read_transcript(&data_dir, &session.user_id, id).await?;
   let text = transcript
     .iter()
     .flat_map(|transcript| &transcript.turns)
@@ -2495,28 +2177,6 @@ pub(super) async fn handle_load_chat_attachment(
     .ok_or_else(|| format!("Attachment '{}' was not found in the chat.", request.attachment_id))?;
   debug!("Executed 'load-chat-attachment' command for user '{}'.", session.user_id);
   Ok(Some(serde_json::to_string(&LoadChatAttachmentResponse { text })?))
-}
-
-/// The transcript of a persisted chat: the content of a `.chat` text item of the session user.
-async fn read_persisted_chat(
-  db: &Arc<tokio::sync::Mutex<Db>>,
-  object_store: Arc<object::ObjectStore>,
-  session: &Session,
-  chat_item_id: &Uid,
-) -> InfuResult<Transcript> {
-  let encryption_key = {
-    let db = db.lock().await;
-    let item = db.item.get(chat_item_id)?;
-    if item.owner_id != session.user_id
-      || item.item_type != ItemType::Text
-      || item.mime_type.as_deref() != Some(CHAT_TRANSCRIPT_MIME_TYPE)
-    {
-      return Err(format!("Item '{}' is not a chat of user '{}'.", chat_item_id, session.user_id).into());
-    }
-    db.user.get(&session.user_id).ok_or("The user was not found.")?.object_encryption_key.clone()
-  };
-  let bytes = object::get(object_store, session.user_id.clone(), chat_item_id.clone(), &encryption_key).await?;
-  transcript::parse_transcript(&bytes)?.ok_or_else(|| format!("Chat item '{}' has no transcript.", chat_item_id).into())
 }
 
 const CHAT_ATTACHMENTS_MAX_COUNT: usize = 10;
@@ -4850,7 +4510,6 @@ mod live_chat_tests {
 
   struct Fixture {
     db: Arc<tokio::sync::Mutex<Db>>,
-    object_store: Arc<object::ObjectStore>,
     session: Session,
     data_dir: String,
     query_item_id: Uid,
@@ -4879,12 +4538,8 @@ mod live_chat_tests {
       predecessor_id: None,
     };
     let data_dir = t.db.item.data_dir().to_owned();
-    let object_store =
-      object::new(&data_dir, true, false, None, None, None, None, None, false, None, None, None, None, None, None)
-        .unwrap();
     Fixture {
       db: Arc::new(tokio::sync::Mutex::new(t.db)),
-      object_store,
       session,
       data_dir,
       query_item_id,
@@ -5552,7 +5207,7 @@ mod live_chat_tests {
   impl Fixture {
     async fn load(&self, query_item_id: &Uid) -> InfuResult<Value> {
       let json = serde_json::json!({ "queryItemId": query_item_id }).to_string();
-      let response = handle_load_chat(&self.db, self.object_store.clone(), &json, &Some(self.session.clone())).await?;
+      let response = handle_load_chat(&self.db, &json, &Some(self.session.clone())).await?;
       Ok(serde_json::from_str(&response.unwrap()).unwrap())
     }
   }
@@ -5625,12 +5280,12 @@ mod live_chat_tests {
     assert!(f.load(&f.note_id).await.is_err());
     let other_user = Session { user_id: new_uid(), ..f.session.clone() };
     let json = serde_json::json!({ "queryItemId": f.query_item_id }).to_string();
-    assert!(handle_load_chat(&f.db, f.object_store.clone(), &json, &Some(other_user)).await.is_err());
-    assert!(handle_load_chat(&f.db, f.object_store.clone(), &json, &None).await.is_err());
+    assert!(handle_load_chat(&f.db, &json, &Some(other_user)).await.is_err());
+    assert!(handle_load_chat(&f.db, &json, &None).await.is_err());
     let both = serde_json::json!({ "queryItemId": f.query_item_id, "chatItemId": f.note_id }).to_string();
-    assert!(handle_load_chat(&f.db, f.object_store.clone(), &both, &Some(f.session.clone())).await.is_err());
+    assert!(handle_load_chat(&f.db, &both, &Some(f.session.clone())).await.is_err());
     let not_a_chat = serde_json::json!({ "chatItemId": f.note_id }).to_string();
-    assert!(handle_load_chat(&f.db, f.object_store.clone(), &not_a_chat, &Some(f.session.clone())).await.is_err());
+    assert!(handle_load_chat(&f.db, &not_a_chat, &Some(f.session.clone())).await.is_err());
   }
 
   #[tokio::test]
@@ -5647,7 +5302,7 @@ mod live_chat_tests {
     drop(turn);
 
     let json = serde_json::json!({ "queryItemId": f.query_item_id }).to_string();
-    let raw = handle_load_chat(&f.db, f.object_store.clone(), &json, &Some(f.session.clone())).await.unwrap().unwrap();
+    let raw = handle_load_chat(&f.db, &json, &Some(f.session.clone())).await.unwrap().unwrap();
     assert!(!raw.contains("the transcript text") && !raw.contains("# notes"), "{raw}");
     let loaded: Value = serde_json::from_str(&raw).unwrap();
     assert_eq!(loaded["turns"][0]["text"], "summarize");
@@ -5662,9 +5317,10 @@ mod live_chat_tests {
     let load_attachment = |session: Option<Session>, attachment_id: &Uid| {
       let json = serde_json::json!({ "queryItemId": f.query_item_id, "attachmentId": attachment_id }).to_string();
       let db = f.db.clone();
-      let object_store = f.object_store.clone();
-      async move { handle_load_chat_attachment(&db, object_store, &json, &session).await }
+      async move { handle_load_chat_attachment(&db, &json, &session).await }
     };
+    let saved = serde_json::json!({ "chatItemId": f.note_id, "attachmentId": ids[1] }).to_string();
+    assert!(handle_load_chat_attachment(&f.db, &saved, &Some(f.session.clone())).await.is_err());
     let response = load_attachment(Some(f.session.clone()), &ids[1]).await.unwrap().unwrap();
     assert_eq!(serde_json::from_str::<Value>(&response).unwrap(), serde_json::json!({ "text": "# notes" }));
     let message = load_attachment(Some(f.session.clone()), &new_uid()).await.err().unwrap().message().to_owned();

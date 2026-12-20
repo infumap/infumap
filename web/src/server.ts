@@ -567,15 +567,6 @@ export interface LoadChatResponse {
   turns: Array<LoadChatTurn>,
 }
 
-export interface ContinueChatResponse {
-  /** The new chat history entry, selected after Continue. */
-  queryItem: object,
-  /** A previously pinned chat moved into history while preparing New Query. */
-  unpinnedQueryItemId: Uid | null,
-  /** Retained for existing clients; Continue no longer deletes New Query. */
-  deletedQueryItemId: Uid | null,
-}
-
 const SEARCH_RESULTS_PER_PAGE = 60;
 
 function normalizeSearchResponse(response: any): SearchResponse {
@@ -1737,17 +1728,8 @@ export const server = {
     return constructCommandPromise(null, COMMAND_DELETE_CHAT_TURNS, { queryItemId, requestId, expectedRevision }, null);
   },
 
-  /** A persisted chat's transcript, the content of a `.chat` text item, for its document page. */
-  loadPersistedChat: async (chatItemId: Uid): Promise<LoadChatResponse> => {
-    return constructCommandPromise(null, COMMAND_LOAD_CHAT, { chatItemId }, null);
-  },
-
-  /** The text of an attachment of a live chat (`{ queryItemId }`) or a persisted chat (`{ chatItemId }`). */
-  loadChatAttachment: async (
-    chat: { queryItemId: Uid } | { chatItemId: Uid },
-    attachmentId: Uid,
-  ): Promise<string> => {
-    return constructCommandPromise(null, COMMAND_LOAD_CHAT_ATTACHMENT, { ...chat, attachmentId }, null)
+  loadChatAttachment: async (queryItemId: Uid, attachmentId: Uid): Promise<string> => {
+    return constructCommandPromise(null, COMMAND_LOAD_CHAT_ATTACHMENT, { queryItemId, attachmentId }, null)
       .then((response: { text: string }) => response.text);
   },
 
@@ -1850,56 +1832,6 @@ export const server = {
     control: ChatStreamControl,
   ): Promise<ChatResponse> => {
     return streamChatCommand({ queryItemId, requestId }, onEvent, signal, onConnectionChange, control, true);
-  },
-
-  /**
-   * Gives an earlier chat a generated title, if its title is still the one derived from its first prompt. Returns its
-   * title afterwards. The server applies the title itself.
-   */
-  generateChatTitle: async (queryItemId: Uid): Promise<{ title: string }> => {
-    const fetchResult = await localFetch("/chat/title", {
-      method: "POST",
-      headers: { "Accept": "application/json", "Content-Type": "application/json" },
-      body: JSON.stringify({ queryItemId }),
-    });
-    if (!fetchResult.ok) {
-      throw new Error(`Chat title request failed: ${fetchResult.status}`);
-    }
-    return await fetchResult.json();
-  },
-
-  /**
-   * Moves an earlier chat into the item tree as a `.chat` text item, created from `chatItem`, placed where the chat was
-   * dropped; the server sets its id, title, MIME type and data. Deletes the chat's query item. Returns the new item.
-   */
-  persistChat: async (queryItemId: Uid, chatItem: object): Promise<{ item: object }> => {
-    const fetchResult = await localFetch("/chat/persist", {
-      method: "POST",
-      headers: { "Accept": "application/json", "Content-Type": "application/json" },
-      body: JSON.stringify({ queryItemId, item: chatItem }),
-    });
-    if (!fetchResult.ok) {
-      const body = await fetchResult.json().catch(() => null);
-      throw new Error(typeof body?.error == "string" ? body.error : `Keeping the chat failed: ${fetchResult.status}`);
-    }
-    return await fetchResult.json();
-  },
-
-  /**
-   * Continues a persisted chat as the current chat in the Queries page, copying its transcript into a new pinned query
-   * item. With `trashOriginal`, the `.chat` item goes to the trash (a move back); otherwise it stays (a copy).
-   */
-  continueChat: async (chatItemId: Uid, trashOriginal: boolean): Promise<ContinueChatResponse> => {
-    const fetchResult = await localFetch("/chat/continue", {
-      method: "POST",
-      headers: { "Accept": "application/json", "Content-Type": "application/json" },
-      body: JSON.stringify({ chatItemId, trashOriginal }),
-    });
-    if (!fetchResult.ok) {
-      const body = await fetchResult.json().catch(() => null);
-      throw new Error(typeof body?.error == "string" ? body.error : `Continuing the chat failed: ${fetchResult.status}`);
-    }
-    return await fetchResult.json();
   },
 
   chatBackends: async (): Promise<ChatBackends> => {

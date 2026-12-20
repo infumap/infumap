@@ -168,19 +168,6 @@ pub async fn add_item_for_user(
   base64_data_maybe: &Option<String>,
   session_user_id: &str,
 ) -> InfuResult<Option<String>> {
-  add_item_for_user_with_mime_type(db, object_store, json_data, base64_data_maybe, session_user_id, None).await
-}
-
-/// Adds an item as `add_item_for_user` does. A data item gets `mime_type` if given, rather than one detected from its
-/// data, for formats detection cannot tell apart, such as a chat transcript (JSONL, which detects as text/plain).
-pub(super) async fn add_item_for_user_with_mime_type(
-  db: &Arc<tokio::sync::Mutex<Db>>,
-  object_store: Arc<object::ObjectStore>,
-  json_data: &str,
-  base64_data_maybe: &Option<String>,
-  session_user_id: &str,
-  mime_type: Option<&str>,
-) -> InfuResult<Option<String>> {
   let upload_started = Instant::now();
   let session_user_id = session_user_id.to_owned();
 
@@ -469,7 +456,7 @@ pub(super) async fn add_item_for_user_with_mime_type(
         .into(),
       );
     }
-    item.mime_type = Some(mime_type.map(str::to_owned).unwrap_or_else(|| detect_data_item_mime_type(&item, &decoded)));
+    item.mime_type = Some(detect_data_item_mime_type(&item, &decoded));
     if is_image_item(&item) && item.mime_type.as_deref() == Some(SVG_MIME_TYPE) && use_default_image_flags {
       // Charts commonly put axis labels at the edges; cropping them by default hides essential information.
       item.flags = Some(IMAGE_NO_CROP_FLAG);
@@ -1819,6 +1806,42 @@ mod tests {
 
   fn done(ran_at: i64) -> WorkRun {
     WorkRun { status: WorkStatus::Done, error: None, ran_at: Some(ran_at), ran_with: None, recipe: None, model: None }
+  }
+
+  #[tokio::test]
+  async fn a_saved_chat_can_be_trashed_and_deleted_without_reading_its_transcript() {
+    let mut t = TestDb::new().await;
+    let bytes = b"unreadable transcript".to_vec();
+    let item = Item::new_text(
+      &t.home_id,
+      vec![],
+      Vector { x: 0, y: 0 },
+      8 * GRID_SIZE,
+      RelationshipToParent::Child,
+      "Old.chat",
+      crate::util::mime::CHAT_TRANSCRIPT_MIME_TYPE,
+      bytes.len() as i64,
+    );
+    let id = t.add(item).await;
+    let data_dir = t.db.item.data_dir().to_owned();
+    let store =
+      object::new(&data_dir, true, false, None, None, None, None, None, false, None, None, None, None, None, None)
+        .unwrap();
+    let key = t.db.user.get(&t.user_id).unwrap().object_encryption_key.clone();
+    object::put(store.clone(), &t.user_id, &id, &bytes, &key).await.unwrap();
+
+    let mut item = t.db.item.get(&id).unwrap().clone();
+    item.parent_id = Some(t.trash_id);
+    let db = Arc::new(tokio::sync::Mutex::new(t.db));
+    let session = session(&t.user_id);
+    let json = serde_json::to_string(&item.to_api_json().unwrap()).unwrap();
+    handle_update_item(&db, &json, &session).await.unwrap();
+    assert_eq!(object::get(store.clone(), t.user_id.clone(), id.clone(), &key).await.unwrap(), bytes);
+
+    let cache = storage_cache::new(&format!("{data_dir}/cache"), 10).await.unwrap();
+    handle_empty_trash(&db, store.clone(), cache, &session).await.unwrap();
+    assert!(db.lock().await.item.get(&id).is_err());
+    assert!(object::get(store, t.user_id, id, &key).await.is_err());
   }
 
   #[tokio::test]

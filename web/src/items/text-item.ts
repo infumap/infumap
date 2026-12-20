@@ -56,9 +56,8 @@ export interface TextItem extends TextMeasurable, XSizableItem, AttachmentsItem,
   clientText?: string,
 }
 
-/** Where a chat attachment's text is: a live chat (its query item) or a persisted `.chat` item. */
 export interface ChatAttachmentSource {
-  chat: { queryItemId: Uid } | { chatItemId: Uid },
+  queryItemId: Uid,
   attachmentId: Uid,
 }
 
@@ -156,8 +155,6 @@ export const TextFns = {
         ? Math.max(1, Math.round(o.documentWidthBl))
         : null,
       documentShowTitle: typeof o.documentShowTitle == "boolean" ? o.documentShowTitle : null,
-      // Never from the server: only from a virtual page's own objects (`toVirtualServerObject`).
-      ...(o.chatAttachmentSource != null ? { chatAttachmentSource: o.chatAttachmentSource } : {}),
 
       computed_attachments: [],
     });

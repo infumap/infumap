@@ -23,7 +23,6 @@ import type { Uid } from "../util/uid";
 import type { BoundingBox } from "../util/geometry";
 import { ArrangeAlgorithm, type ArrangeAlgorithm as ArrangeAlgorithmType } from "./page-item";
 import type { SearchItem, SearchMeasurable } from "./search-item";
-import type { TextItem } from "./text-item";
 import { PinnedTo, type ItemTypeMixin } from "./base/item";
 import {
   SearchFns,
@@ -67,40 +66,6 @@ export const QueryFns = {
   ...SearchFns,
   asQueryMeasurable: SearchFns.asSearchMeasurable,
 };
-
-/**
- * The `.chat` text item each earlier chat whose persist is in flight is expected to become, by query item id. Until the
- * server replies, the query item is measured and drawn as that item, without hitboxes, so it doesn't change size when
- * the persisted item replaces it.
- */
-const chatPersistPreviews = new Map<Uid, TextItem>();
-
-export function chatPersistPreview(queryItemId: Uid): TextItem | null {
-  return chatPersistPreviews.get(queryItemId) ?? null;
-}
-
-export function setChatPersistPreview(queryItemId: Uid, preview: TextItem | null): void {
-  if (preview == null) {
-    chatPersistPreviews.delete(queryItemId);
-  } else {
-    chatPersistPreviews.set(queryItemId, preview);
-  }
-}
-
-/**
- * Items whose keep (a chat or run dropped outside the Queries page) or move back (a kept one dropped into it) is in
- * flight. The server replaces the item with another, so it can't be picked up again until it replies: a second drag
- * that ended after the reply would leave focus on, and try to move, an item that no longer exists.
- */
-const transcriptMovesInFlight = new Set<Uid>();
-
-export function isTranscriptMoveInFlight(itemId: Uid): boolean {
-  return transcriptMovesInFlight.has(itemId);
-}
-
-export function setTranscriptMoveInFlight(itemId: Uid, inFlight: boolean): void {
-  if (inFlight) { transcriptMovesInFlight.add(itemId); } else { transcriptMovesInFlight.delete(itemId); }
-}
 
 export function queryIconClass(queryItem: QueryItem): string {
   return queryItem.pinnedTo == PinnedTo.Top ? "fas fa-search" : "far fa-comment";

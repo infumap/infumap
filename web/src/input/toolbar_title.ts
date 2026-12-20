@@ -49,8 +49,7 @@ function toolbarTitlePageItem(store: StoreContextModel, element: Element | null)
 }
 
 /**
- * Whether the title of a page in the toolbar can be edited. A text item (including a kept chat) shown
- * as a document page is shown as a read-only virtual page, but its title is the text item's and can be edited.
+ * A text document page is read-only, but its title belongs to the underlying text item and can be edited.
  */
 export function toolbarTitleCanEdit(pageItem: PageItem): boolean {
   if (pageItem.id == SOLO_ITEM_HOLDER_PAGE_UID) { return false; }

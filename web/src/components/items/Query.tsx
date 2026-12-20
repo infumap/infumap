@@ -51,12 +51,9 @@ import {
   desktopPopupIconTextIndentPx,
   getTextStyleForNote,
 } from "../../layout/text";
-import { TextFns } from "../../items/text-item";
-import { defaultTextIconClass } from "./text-icon";
 import {
   QueryFns,
   asQueryItem,
-  chatPersistPreview,
   QUERY_WORKSPACE_CONTROLS_GAP_PX,
   QUERY_WORKSPACE_CONTROLS_HEIGHT_PX,
   QUERY_WORKSPACE_SETTINGS_ROW_GAP_PX,
@@ -1161,12 +1158,7 @@ const QueryView: Component<VisualElementProps> = (props: VisualElementProps) => 
   });
 
   const desktopTextStyle = () => getTextStyleForNote(0);
-  // Drawn as the `.chat` text item it will become while its persist is in flight, so nothing moves when it is replaced.
-  const persistPreview = () => chatPersistPreview(queryItem().id);
-  const desktopSizeBl = () => {
-    const preview = persistPreview();
-    return preview != null ? TextFns.calcSpatialDimensionsBl(preview) : QueryFns.calcSpatialDimensionsBl(queryItem());
-  };
+  const desktopSizeBl = () => QueryFns.calcSpatialDimensionsBl(queryItem());
   const desktopNaturalWidthPx = () => Math.max(desktopSizeBl().w * LINE_HEIGHT_PX - NOTE_PADDING_PX * 2, 0);
   const desktopNaturalHeightPx = () => Math.max(desktopSizeBl().h * LINE_HEIGHT_PX, 1);
   const desktopBlockSizePx = () => ({
@@ -1505,8 +1497,7 @@ const QueryView: Component<VisualElementProps> = (props: VisualElementProps) => 
                 <span
                   class="flex shrink-0 items-center text-[#999]"
                   style="font-size: 13px; line-height: 20px;"
-                  title={"Not backed up. Chats in the Queries page are kept on the server but not in backups. " +
-                    "To keep this chat with your items, drag it out of the Queries page."}
+                  title="Chats are stored on the server and excluded from backups."
                   aria-label="Not backed up">
                   <i class="bi-cloud-slash" />
                 </span>
@@ -1911,10 +1902,10 @@ const QueryView: Component<VisualElementProps> = (props: VisualElementProps) => 
         style={`left: 0px; top: ${desktopIconTopPx()}px; ` +
           `width: ${desktopBlockSizePx().w / desktopIconScale()}px; height: ${desktopBlockSizePx().h / desktopIconScale()}px; ` +
           `transform: scale(${desktopIconScale()}); transform-origin: top left;`}>
-        <i class={persistPreview() != null ? defaultTextIconClass(persistPreview()!) : queryIconClass(queryItem())} />
+        <i class={queryIconClass(queryItem())} />
       </div>
       <span
-        class={`absolute block pointer-events-none ${desktopTextStyle().alignClass} ${persistPreview() != null ? "text-purple-800" : ""}`}
+        class={`absolute block pointer-events-none ${desktopTextStyle().alignClass}`}
         style={`left: ${NOTE_PADDING_PX * desktopTextBlockScale()}px; top: ${(NOTE_PADDING_PX - LINE_HEIGHT_PX / 4) * desktopTextBlockScale()}px; ` +
           `width: ${desktopNaturalWidthPx()}px; ` +
           `line-height: ${LINE_HEIGHT_PX * desktopLineHeightScale() * desktopTextStyle().lineHeightMultiplier}px; ` +
@@ -1923,9 +1914,8 @@ const QueryView: Component<VisualElementProps> = (props: VisualElementProps) => 
           `overflow-wrap: break-word; white-space: pre-wrap; text-indent: ${desktopTextIndentPx()}px; ` +
           `${desktopTextStyle().isBold ? "font-weight: bold; " : ""}` +
           `outline: 0px solid transparent; ` +
-          (persistPreview() != null ? "" :
-            `display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 1; overflow: hidden; text-overflow: ellipsis;`)}>
-        {persistPreview()?.title ?? QueryFns.displayTitle(queryItem())}
+          `display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 1; overflow: hidden; text-overflow: ellipsis;`}>
+        {QueryFns.displayTitle(queryItem())}
       </span>
       <Show when={canResize()}>
         <InfuResizeTriangle />

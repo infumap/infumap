@@ -20,7 +20,7 @@ import { MAX_CLIPBOARD_TEXT_BYTES } from "../input/text_clipboard_create";
 import { RelationshipToParent } from "../layout/relationship-to-parent";
 import { server, type LoadChatAttachment } from "../server";
 import { newUid, Uid } from "../util/uid";
-import { ChatAttachmentSource, TextFns, TextItem } from "./text-item";
+import { TextFns, TextItem } from "./text-item";
 
 /**
  * Text attached to a chat message that has not been sent yet. Sent with the message and kept in the chat's transcript.
@@ -114,11 +114,11 @@ export function createChatAttachmentItem(
   parentId: Uid,
   ordering: Uint8Array,
   attachment: LoadChatAttachment,
-  chat: ChatAttachmentSource["chat"],
+  queryItemId: Uid,
 ): TextItem {
   const item = TextFns.create(ownerId, parentId, RelationshipToParent.Child, attachment.title, ordering);
   item.mimeType = attachment.mimeType;
   item.fileSizeBytes = attachment.sizeBytes;
-  item.chatAttachmentSource = { chat, attachmentId: attachment.id };
+  item.chatAttachmentSource = { queryItemId, attachmentId: attachment.id };
   return item;
 }

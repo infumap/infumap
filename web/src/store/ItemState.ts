@@ -723,8 +723,7 @@ export const itemState = {
 
   /**
    * Adds an item under its parent. An item the parent already lists is not listed again: a sync can deliver an item
-   * before the reply of the request that created it, as when keeping a chat over a slow object store,
-   * and a second entry drew it once but kept an empty slot for it.
+   * before the reply of the request that created it. A duplicate entry leaves an empty slot.
    */
   add: (item: Item): void => {
     items.set(item.id, item);

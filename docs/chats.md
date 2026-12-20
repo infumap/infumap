@@ -1,7 +1,7 @@
 # Chats
 
-Chats run in the **Queries** page. Each chat is kept as you go: reloading the page or closing the browser does not
-lose it, and you can keep a chat in your item tree, continue it later, or copy parts of it into your pages.
+Infumap saves each chat on the server as you go. You can reload the page or close the browser, then return
+to **Queries** to continue the chat or copy parts of it into your pages.
 
 ## New Query and earlier chats
 
@@ -390,7 +390,7 @@ the example links with actual item links.
 ```
 
 For the remaining companies, replace `"items":[…]` with `"children":"infumap://<companies>"`.
-Use `infumap_work` to check status or rerun existing work. If a saved chat lacks `infumap_apply`,
+Use `infumap_work` to check status or rerun existing work. If an earlier chat lacks `infumap_apply`,
 start a new chat. Existing recipes still work. See [migration and repair](cli.md#migrate) for older
 calls and work inputs.
 
@@ -436,8 +436,8 @@ The model gets the whole text of each attachment, before your message, and it st
 rest of the chat. Large attachments use up context in every later turn.
 
 In the chat, a message's attachments are listed above its text. Click one to open it. Shift-drag one onto a page to
-copy it there as a text item, or shift-drag the whole message to copy it with its attachments. Attachments are kept
-with the chat, including when you keep it as a `.chat` item, and copied when you continue one.
+copy it there as a text item, or shift-drag the whole message to copy it with its attachments. The chat keeps
+its own copy of each attachment.
 
 ### High-quality PDF extraction
 
@@ -499,8 +499,7 @@ In **Queries**, find the first message you want to remove. Click the trash icon 
 beside **You** and confirm. If a response is running, stop it or wait for it to finish first.
 
 This permanently removes that message, its reply and all later turns, including their attachments and tool
-results. Changes made by tools and allowed privacy topics stay in place. For a saved `.chat` item, choose
-**Continue** first to edit a copy.
+results. Changes made by tools and allowed privacy topics stay in place.
 
 Send a new message to continue with the remaining history. Check the model and privacy mode before sending.
 Infumap restores them from the last remaining turn. Deleting from the first turn leaves the chat empty with
@@ -508,34 +507,16 @@ its title, scope and tools intact.
 
 ## Deleting an earlier chat
 
-Drag it to the trash. New Query cannot be deleted. A chat in the trash can be dragged
-back to the Queries page. Emptying the trash deletes it for good.
+Drag an earlier chat from Queries to the trash. If a response is running, stop it or wait for it to finish.
+New Query cannot be deleted. You can drag a trashed chat back to Queries until you empty the trash.
 
-## Keeping a chat in your items
-
-Drag an earlier chat out of the Queries page onto a page. It becomes a `.chat` item there and is removed from the
-Queries page. The item keeps the whole chat, including what the model read and how it reasoned, and opens as a
-read-only page laid out like the chat window. Shift-drag a `.chat` item to make an ordinary page from it that you
-can edit.
-
-A chat can't be dragged while a response is running in it, and New Query can't be dragged.
-
-## Continuing a kept chat
-
-- **Continue** (the chat button in the toolbar of a `.chat` item, or of its page) opens a copy of it as the newest
-  earlier chat. The `.chat` item stays where it is.
-- Dragging a `.chat` item onto the Queries page moves it back: it becomes the newest earlier chat, and the `.chat`
-  item goes to the trash.
-
-Either way New Query stays at the top. The continued chat keeps the original's scope and tools. A `.chat`
-item can't be changed in place: keeping a continued chat again makes a second `.chat` item, and you delete the old
-one if you only want one.
+Chats stay in Queries. Older `.chat` items in your pages can still be moved to the trash, but you can no
+longer open them as conversations or continue them in Queries.
 
 ## Copying part of a chat
 
-Hover a turn in a chat, or on a `.chat` item's page, to show its handle, then shift-drag the handle onto a page. The
-turn is copied there as editable items: your message, or the response with its text, tables and lists. The chat is
-unchanged.
+Hover over a turn to show its handle, then Shift-drag the handle onto a page. This copies your message
+or the response, including tables and lists, as editable items. The chat stays unchanged.
 
 ## Search
 
@@ -547,15 +528,13 @@ unchanged.
 - Attachments are not searched, in `.chat` items either, and `infumap_search` doesn't see them. To make an
   attachment's text searchable, copy it out of the chat as a text item.
 - A chat's tools cannot search or read that same conversation, including through links or container listings.
-  For new continuations of a saved `.chat` item, its saved source is excluded too. This source exclusion is not
-  retroactive for older continuations. Trash remains excluded.
+  For chats previously continued from a saved item, Infumap also excludes the source when recorded.
+  Trash remains excluded.
 
 ## Things to know
 
-- **Chats in the Queries page are not backed up.** They are kept in the server's data directory, not in your items,
-  so backups do not include them, and losing the data directory loses them. The crossed-out cloud next to a chat's
-  settings is this reminder. Surviving a reload does not mean a chat
-  is safe. Keep a chat to store it with your items: its content is then held in the object store like any other file.
+- **Chats in Queries are excluded from backups.** Losing the server’s data directory loses these chats.
+  The crossed-out cloud beside the chat settings is a reminder.
 - **Chats in the Queries page are not encrypted on disk.** Unlike your files in the object store, they are stored as
   plain text in the data directory. See [Data](data.md#chats).
 - **A scope limits what the model can find, not what is already in a chat.** Items you attach are sent whatever the

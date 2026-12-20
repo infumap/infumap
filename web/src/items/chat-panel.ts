@@ -150,8 +150,7 @@ function saveChatPanelState(): void {
 // ---- The pinned chat ----------------------------------------------------------------------------------------------
 
 /**
- * The pinned chat, while it is still a chat in the Queries page. For a kept chat (`.chat` item), the panel
- * offers a new chat. A chat started in the panel is New Query until its first answer, and is shown.
+ * A pinned chat must still be in Queries. A chat started in the panel is New Query until its first answer.
  */
 export function chatPanelChatItem(store: StoreContextModel): QueryItem | null {
   store.touchToolbarDependency();
@@ -298,7 +297,7 @@ export function toggleChatPanel(): void {
 
 /**
  * Loads the Queries page if the panel's chat is not loaded yet, as after a reload on another page, then drops the chat
- * if it is gone (kept as a `.chat` item, deleted), so the panel and the toolbar stop naming it.
+ * if it is gone, so the panel and the toolbar stop naming it.
  */
 export async function ensureChatPanelChatLoaded(store: StoreContextModel): Promise<void> {
   const user = store.user.getUserMaybe();

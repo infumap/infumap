@@ -6,7 +6,6 @@ use infusdk::util::infu::InfuResult;
 use infusdk::util::uid::is_uid;
 use tokio::fs;
 
-use crate::ai::artifact_io::atomic_write;
 use crate::util::fs::expand_tilde;
 use crate::util::mime::is_transcript_mime_type;
 
@@ -45,14 +44,4 @@ pub async fn source_chat_ids(data_dir: &str, user_id: &str, query_item_id: &str)
     Err(error) if error.kind() == ErrorKind::NotFound => Ok(Vec::new()),
     Err(error) => Err(error.into()),
   }
-}
-
-pub async fn write_source_chat_ids(
-  data_dir: &str,
-  user_id: &str,
-  query_item_id: &str,
-  ids: &[String],
-) -> InfuResult<()> {
-  let path = transcript_path(data_dir, user_id, query_item_id)?.with_extension("sources.json");
-  atomic_write(&path, &serde_json::to_vec(ids)?).await
 }

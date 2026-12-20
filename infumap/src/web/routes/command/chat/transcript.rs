@@ -22,8 +22,7 @@
 //! A live chat is kept here rather than in the object store because object content is immutable. Rewriting a blob
 //! on every turn would need writes to every configured store with no atomicity across them, and would invalidate
 //! everything derived from the content by item id: fragments, the content index and the search startup check.
-//! Persisting a chat freezes the file into a `.chat` item. Unlike objects, these files are not backed up or
-//! encrypted, although they are primary data.
+//! These files are primary data and are neither backed up nor encrypted.
 //!
 //! JSONL rather than Markdown: a transcript holds tool calls, reasoning and activity, and Markdown can't be parsed
 //! back reliably, since separators such as `**You**` can appear in user text.
@@ -97,8 +96,7 @@ pub(super) struct TranscriptHeader {
   /// that item's id.
   #[serde(rename = "queryItemId")]
   pub(super) query_item_id: Uid,
-  /// When the chat started, in Unix milliseconds. The system prompt gives this date on every turn. A chat continued
-  /// from a saved `.chat` item keeps the start of the chat it continues.
+  /// When the chat started, in Unix milliseconds. The system prompt gives this date on every turn.
   #[serde(rename = "createdAt")]
   pub(super) created_at: i64,
   /// The server that wrote the header.
@@ -146,8 +144,7 @@ pub(super) struct UserRecord {
   /// Unix time in milliseconds.
   pub(super) started_at: i64,
   pub(super) text: String,
-  /// Text attached to the message, sent to the model before it. Kept in the transcript rather than as text items,
-  /// which a live chat must not create, so that a persisted `.chat` item stays one self-contained blob.
+  /// Text attached to the message, sent to the model before it.
   pub(super) attachments: Vec<ChatAttachment>,
   /// The model, effort and privacy mode this turn used. Scope and tools are the chat's (`ChatSetup`).
   pub(super) settings: TurnSettings,
@@ -616,17 +613,6 @@ impl TranscriptTurn {
     }
     rounds
   }
-
-  fn records(&self) -> Vec<TranscriptRecord> {
-    let mut records = vec![TranscriptRecord::User(self.user.clone())];
-    records.extend(self.entries.iter().cloned().map(|entry| match entry {
-      TurnEntry::Request(request) => TranscriptRecord::Request(request),
-      TurnEntry::Response(response) => TranscriptRecord::Response(response),
-      TurnEntry::Message(record, made_work) => TranscriptRecord::Message { record, made_work },
-    }));
-    records.extend(self.end.clone().map(TranscriptRecord::End));
-    records
-  }
 }
 
 fn user_message(user: &UserRecord) -> ChatHistoryMessage {
@@ -927,7 +913,7 @@ fn chat_lock(user_id: &Uid, query_item_id: &Uid) -> Arc<tokio::sync::Mutex<()>> 
   lock
 }
 
-/// Whether the chat lock is held: a turn is running, or, briefly, a persist or delete.
+/// Whether the chat lock is held: a turn is running, or, briefly, a deletion.
 pub(super) fn chat_is_locked(user_id: &Uid, query_item_id: &Uid) -> bool {
   let locks = chat_locks().lock().unwrap_or_else(|poisoned| poisoned.into_inner());
   let key = (user_id.clone(), query_item_id.clone());
@@ -935,8 +921,8 @@ pub(super) fn chat_is_locked(user_id: &Uid, query_item_id: &Uid) -> bool {
 }
 
 /// Takes the chat lock, or returns None if it is held. A turn holds it for its whole length, and a
-/// second turn, a persist or a delete is rejected rather than queued. Truncates an incomplete last
-/// line left by a failed append before anything else can be appended.
+/// concurrent turn or deletion fails immediately. Truncates an incomplete last line left by a failed
+/// append before anything else can be appended.
 pub(super) async fn try_lock_transcript(
   data_dir: &str,
   user_id: &Uid,
@@ -992,20 +978,8 @@ impl LockedTranscript {
     Ok(())
   }
 
-  /// Creates the file as a copy of `source`'s turns under a new header, atomically and synced: for continuing a
-  /// persisted chat in a new live chat.
-  pub(super) async fn create_copy(&mut self, header: TranscriptHeader, source: &Transcript) -> InfuResult<()> {
-    if self.transcript.is_some() {
-      return Err(format!("Transcript '{}' already exists.", self.path.display()).into());
-    }
-    let content = transcript_content(header, source)?;
-    let transcript = parse_transcript(content.as_bytes())?.ok_or("The copied transcript has no header.")?;
-    atomic_write(&self.path, content.as_bytes()).await?;
-    self.transcript = Some(transcript);
-    Ok(())
-  }
-
   /// The file's bytes: its complete records, since taking the lock truncated any incomplete last line.
+  #[cfg(test)]
   pub(super) async fn bytes(&self) -> InfuResult<Vec<u8>> {
     Ok(fs::read(&self.path).await?)
   }
@@ -1030,13 +1004,6 @@ impl LockedTranscript {
     chat.header = header;
     chat.turns.truncate(index);
     Ok(true)
-  }
-
-  /// Removes the file, under the lock.
-  pub(super) async fn remove(self) -> InfuResult<()> {
-    remove_file_if_present(&self.path.with_extension("topics.json")).await?;
-    remove_file_if_present(&self.path).await?;
-    remove_file_if_present(&self.path.with_extension("sources.json")).await
   }
 
   pub(super) async fn append_user(&mut self, mut user: UserRecord) -> InfuResult<()> {
@@ -1151,14 +1118,6 @@ pub(super) async fn remove_orphan_transcripts(
     }
   }
   Ok(removed)
-}
-
-fn transcript_content(header: TranscriptHeader, source: &Transcript) -> InfuResult<String> {
-  let mut content = record_line(&TranscriptRecord::Header(header))?;
-  for record in source.turns.iter().flat_map(TranscriptTurn::records) {
-    content.push_str(&record_line(&record)?);
-  }
-  Ok(content)
 }
 
 fn record_line(record: &TranscriptRecord) -> InfuResult<String> {
@@ -1946,39 +1905,6 @@ mod tests {
     assert!(!chats_dir.join(".artifact-x.tmp").exists());
     assert!(chats_dir.join("notes.txt").exists());
     assert_eq!(remove_orphan_transcripts(f.data_dir(), &new_uid(), |_| false).await.unwrap(), 0);
-  }
-
-  #[tokio::test]
-  async fn copy_has_the_turns_under_a_new_header() {
-    let f = Fixture::new();
-    let mut locked = f.create().await;
-    locked.append_user(user("r1", "first")).await.unwrap();
-    finish_turn(&mut locked, "r1", TurnOutcome::Completed, vec![message("assistant", "answer one")]).await;
-    locked.append_user(user("r2", "second")).await.unwrap();
-    finish_turn(&mut locked, "r2", TurnOutcome::Cancelled, vec![]).await;
-    drop(locked);
-    let source = f.read().await.unwrap();
-
-    let copy_id = new_uid();
-    let mut copy = try_lock_transcript(f.data_dir(), &f.user_id, &copy_id).await.unwrap().unwrap();
-    let header = TranscriptHeader {
-      version: TRANSCRIPT_FORMAT_VERSION,
-      revision_base: None,
-      query_item_id: copy_id.clone(),
-      created_at: 5,
-      server_version: "test".to_owned(),
-      setup: None,
-    };
-    copy.create_copy(header.clone(), &source).await.unwrap();
-    assert!(copy.create_copy(header, &source).await.is_err());
-    copy.append_user(user("r3", "third")).await.unwrap();
-    drop(copy);
-
-    let copied = read_transcript(f.data_dir(), &f.user_id, &copy_id).await.unwrap().unwrap();
-    assert_eq!(copied.header.query_item_id, copy_id);
-    assert_eq!(copied.revision(), 3);
-    assert_eq!(copied.turn_status(1, false), TurnStatus::Cancelled);
-    assert_eq!(history_json(&copied), history_json(&source));
   }
 
   #[test]

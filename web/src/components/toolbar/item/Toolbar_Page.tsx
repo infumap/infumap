@@ -33,8 +33,7 @@ import { getPageCalendarDisplayMode, PageCalendarDisplayMode, PageFlags } from "
 import { ClickState } from "../../../input/state";
 import { TransientMessageType } from "../../../store/StoreProvider_Overlay";
 import { ItemType } from "../../../items/base/item";
-import { isChatTextItem, isVirtualTextDocumentPage, openTextItemFileInNewTab, persistVirtualTextDocumentPageOptions, sourceTextItemForVirtualTextDocumentPage } from "../../../items/text-document";
-import { continuePersistedChat } from "../../../items/query";
+import { isVirtualTextDocumentPage, openTextItemFileInNewTab, persistVirtualTextDocumentPageOptions, sourceTextItemForVirtualTextDocumentPage } from "../../../items/text-document";
 import { Toolbar_ItemActions } from "./Toolbar_ItemActions";
 import { VeFns, VisualElementFlags } from "../../../layout/visual-element";
 import { VesCache } from "../../../layout/ves-cache";
@@ -62,7 +61,6 @@ export const Toolbar_Page: Component = () => {
   let justifiedLayoutDiv: HTMLDivElement | undefined;
   let tableLayoutDiv: HTMLDivElement | undefined;
   let openTextFileDiv: HTMLDivElement | undefined;
-  let continueChatDiv: HTMLDivElement | undefined;
 
   const pageItem = () => asPageItem(getToolbarFocusItem(store));
   const canEdit = () => itemCanEdit(pageItem());
@@ -530,27 +528,6 @@ export const Toolbar_Page: Component = () => {
     ClickState.setButtonClickBoundsPx(openTextFileDiv!.getBoundingClientRect());
   };
 
-  /** The persisted chat this page shows, if it is the document page of a `.chat` item on this server. */
-  const sourceChatItem = () => {
-    store.touchToolbarDependency();
-    const source = sourceTextItemForVirtualTextDocumentPage(pageItem().id);
-    return source != null && isChatTextItem(source) && source.origin == null
-      ? source : null;
-  };
-  const handleContinueChat = () => {
-    const source = sourceChatItem();
-    if (source == null) { return; }
-    void continuePersistedChat(store, source.id, false).catch(e => {
-      const text = e instanceof Error ? e.message : "could not continue the chat";
-      store.overlay.toolbarTransientMessage.set({ text, type: TransientMessageType.Error });
-      setTimeout(() => { store.overlay.toolbarTransientMessage.set(null); }, 5000);
-    });
-  };
-  const handleContinueChatDown = () => {
-    ClickState.setButtonClickBoundsPx(continueChatDiv!.getBoundingClientRect());
-  };
-
-
   // Document pages set their text width and their aspect (which only applies where they are shown in something else)
   // together in one dialog. Showing the title is a toggle of its own. Also shown for the document pages of text files.
   const documentControls = () => (
@@ -705,12 +682,6 @@ export const Toolbar_Page: Component = () => {
           </Show>
           <InfuIconButton icon="bi-mouse2" highlighted={isInteractive()} clickHandler={handleChangeInteractive} title="Interactive when embedded" />
         </Show>
-      </Show>
-
-      <Show when={sourceChatItem() != null}>
-        <div ref={continueChatDiv} class="inline-block ml-[5px]" onMouseDown={handleContinueChatDown}>
-          <InfuIconButton icon="bi-chat-dots" highlighted={false} clickHandler={handleContinueChat} title="Continue chat" />
-        </div>
       </Show>
 
       <Show when={showVirtualDocumentButtons()}>
