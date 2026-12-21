@@ -21,7 +21,6 @@ use std::time::Duration;
 use clap::{Arg, ArgAction, ArgMatches, Command};
 use config::Config;
 use futures_util::{StreamExt, stream};
-use infusdk::item::is_data_item_type;
 use infusdk::util::infu::InfuResult;
 use log::warn;
 
@@ -32,9 +31,8 @@ use crate::config::{
 };
 use crate::setup::get_config;
 use crate::storage::db::Db;
-use crate::storage::db::item_db::ItemAndUserId;
 use crate::storage::file as storage_file;
-use crate::storage::object::{IndividualObjectStore, ObjectStoreName};
+use crate::storage::object::{IndividualObjectStore, ObjectKey, ObjectStoreName, object_refs};
 use crate::storage::s3 as storage_s3;
 
 /// Stop rather than work through every remaining file if, for example, the credentials or the network have failed.
@@ -203,7 +201,7 @@ pub async fn execute_missing(sub_matches: &ArgMatches, config: &Config) -> InfuR
   let source_files = source_store.list().await?;
   println!("Number of files in {}: {}.", a.as_str(), source_files.len());
   println!("Retrieving {} file list...", b.as_str());
-  let destination_files = HashSet::<ItemAndUserId>::from_iter(destination_store.list().await?.iter().cloned());
+  let destination_files = HashSet::<ObjectKey>::from_iter(destination_store.list().await?);
   println!("Number of files in {}: {}.", b.as_str(), destination_files.len());
 
   let missing_files = source_files.iter().filter(|f| !destination_files.contains(*f)).collect::<Vec<_>>();
@@ -213,7 +211,7 @@ pub async fn execute_missing(sub_matches: &ArgMatches, config: &Config) -> InfuR
     return copy_files(source_store, destination_store, &missing_files, concurrency, &COPY_RETRY_DELAYS).await;
   }
   for s_file in &missing_files {
-    println!("{}_{}", s_file.user_id, s_file.item_id);
+    println!("{s_file}");
   }
 
   Ok(())
@@ -223,7 +221,7 @@ pub async fn execute_missing(sub_matches: &ArgMatches, config: &Config) -> InfuR
 async fn copy_files(
   source_store: &dyn IndividualObjectStore,
   destination_store: &dyn IndividualObjectStore,
-  files: &[&ItemAndUserId],
+  files: &[&ObjectKey],
   concurrency: usize,
   retry_delays: &[Duration],
 ) -> InfuResult<()> {
@@ -243,11 +241,11 @@ async fn copy_files(
       Ok(num_bytes) => {
         copied_cnt += 1;
         consecutive_failures = 0;
-        println!("Copied {}/{}: {}_{} [{} bytes]", done_cnt, files.len(), file.user_id, file.item_id, num_bytes);
+        println!("Copied {}/{}: {file} [{num_bytes} bytes]", done_cnt, files.len());
       }
       Err(e) => {
         consecutive_failures += 1;
-        let failure = format!("{}_{}: {}", file.user_id, file.item_id, e);
+        let failure = format!("{file}: {e}");
         println!("FAILED {}/{}: {}", done_cnt, files.len(), failure);
         failures.push(failure);
         if consecutive_failures >= MAX_CONSECUTIVE_COPY_FAILURES {
@@ -281,7 +279,7 @@ async fn copy_files(
 async fn copy_file_with_retries(
   source_store: &dyn IndividualObjectStore,
   destination_store: &dyn IndividualObjectStore,
-  file: &ItemAndUserId,
+  file: &ObjectKey,
   retry_delays: &[Duration],
 ) -> InfuResult<usize> {
   let mut remaining_delays = retry_delays.iter();
@@ -293,7 +291,7 @@ async fn copy_file_with_retries(
     let Some(delay) = remaining_delays.next() else {
       return Err(error);
     };
-    warn!("Retrying {}_{} in {} s: {}", file.user_id, file.item_id, delay.as_secs(), error);
+    warn!("Retrying {file} in {} s: {error}", delay.as_secs());
     tokio::time::sleep(*delay).await;
   }
 }
@@ -301,11 +299,11 @@ async fn copy_file_with_retries(
 async fn copy_file(
   source_store: &dyn IndividualObjectStore,
   destination_store: &dyn IndividualObjectStore,
-  file: &ItemAndUserId,
+  file: &ObjectKey,
 ) -> InfuResult<usize> {
-  let val = source_store.get(file.user_id.clone(), file.item_id.clone()).await?;
+  let val = source_store.get(file).await?;
   let num_bytes = val.len();
-  destination_store.put(file.user_id.clone(), file.item_id.clone(), Arc::new(val)).await?;
+  destination_store.put(file, Arc::new(val)).await?;
   Ok(num_bytes)
 }
 
@@ -346,7 +344,7 @@ pub async fn execute_orphaned(sub_matches: &ArgMatches, config: &Config) -> Infu
   let mut db = create_db(config).await?;
 
   println!("Retrieving db file list...");
-  let db_files = HashSet::<ItemAndUserId>::from_iter(list_all_db_files(&mut db).await?.iter().cloned());
+  let db_files = list_all_db_files(&mut db).await?;
   println!("Retrieving {} file list...", o.as_str());
   let source_files = source_store.list().await?;
 
@@ -355,7 +353,7 @@ pub async fn execute_orphaned(sub_matches: &ArgMatches, config: &Config) -> Infu
   for s_file in &source_files {
     if !db_files.contains(s_file) {
       cnt += 1;
-      println!("{}_{}", s_file.user_id, s_file.item_id);
+      println!("{s_file}");
     }
   }
   println!("Number of orphaned files: {}.", cnt);
@@ -431,18 +429,11 @@ async fn create_db(config: &Config) -> InfuResult<Db> {
   Ok(db)
 }
 
-async fn list_all_db_files(db: &mut Db) -> InfuResult<Vec<ItemAndUserId>> {
-  for user_id in db.user.all_user_ids().iter() {
-    db.item.load_user_items(user_id, false).await?;
-  }
-
-  let mut files = vec![];
-  for iu in db.item.all_loaded_items() {
-    let item = db.item.get(&iu.item_id)?;
-    if !is_data_item_type(item.item_type) {
-      continue;
-    }
-    files.push(ItemAndUserId { user_id: iu.user_id, item_id: iu.item_id });
+async fn list_all_db_files(db: &mut Db) -> InfuResult<HashSet<ObjectKey>> {
+  let mut files = HashSet::new();
+  for user_id in db.user.all_user_ids() {
+    db.item.load_user_items(&user_id, false).await?;
+    files.extend(db.item.user_items(&user_id).flat_map(object_refs));
   }
 
   Ok(files)
@@ -454,14 +445,78 @@ mod tests {
   use std::sync::atomic::{AtomicUsize, Ordering};
 
   use async_trait::async_trait;
-  use infusdk::util::uid::Uid;
+  use infusdk::item::{Item, RelationshipToParent::Child};
+  use infusdk::util::geometry::{GRID_SIZE, Vector};
+  use infusdk::util::uid::new_uid;
 
   use super::*;
+  use crate::storage::object::filename;
+  use crate::util::crypto::{decrypt_file_data, encrypt_file_data};
+  use crate::util::mime::CHAT_TRANSCRIPT_MIME_TYPE;
+  use crate::web::routes::command::test_pdf_db;
+
+  #[tokio::test]
+  async fn inventory_includes_trashed_files_and_legacy_chats_but_excludes_links_and_queries() {
+    let (mut db, owner, pdf, _dir) = test_pdf_db().await;
+    let user = db.user.get(&owner).unwrap();
+    let position = Vector { x: 0, y: 0 };
+    let trashed =
+      Item { id: new_uid(), parent_id: Some(user.trash_page_id.clone()), ..db.item.get(&pdf).unwrap().clone() };
+    let chat = Item::new_text(
+      &user.home_page_id,
+      vec![160],
+      position.clone(),
+      GRID_SIZE,
+      Child,
+      "old.chat",
+      CHAT_TRANSCRIPT_MIME_TYPE,
+      1,
+    );
+    let link = Item::new_link(&user.home_page_id, vec![192], position.clone(), GRID_SIZE, GRID_SIZE, Child, &pdf);
+    let query = Item::new_query(&user.queries_page_id, vec![128], position, GRID_SIZE, Child);
+    let expected = [pdf, trashed.id.clone(), chat.id.clone()].map(|id| format!("{owner}_{id}"));
+    for mut item in [trashed, chat, link, query] {
+      item.owner_id = owner.clone();
+      db.item.add(item).await.unwrap();
+    }
+
+    let data_dir = db.item.data_dir().to_owned();
+    drop(db);
+    let mut reopened = Db::new(&data_dir).await.unwrap();
+    let keys = list_all_db_files(&mut reopened).await.unwrap();
+    assert_eq!(keys.iter().map(ToString::to_string).collect::<HashSet<_>>(), HashSet::from(expected));
+  }
+
+  #[tokio::test]
+  async fn listing_and_copying_preserve_the_original_and_each_version() {
+    let (db, owner, id, _dir) = test_pdf_db().await;
+    let encryption_key = &db.user.get(&owner).unwrap().object_encryption_key;
+    let store = storage_file::new(db.item.data_dir()).unwrap();
+    let name = format!("{owner}_{id}");
+    let encrypted = encrypt_file_data(encryption_key, b"original", &filename(&owner, &id)).unwrap();
+    storage_file::put(store.clone(), owner.clone(), id.clone(), Arc::new(encrypted)).await.unwrap();
+    let original = name.parse::<ObjectKey>().unwrap();
+    let first = format!("{name}_1").parse::<ObjectKey>().unwrap();
+    let second = format!("{name}_2").parse::<ObjectKey>().unwrap();
+    store.put(&first, Arc::new(vec![1])).await.unwrap();
+    store.put(&second, Arc::new(vec![2])).await.unwrap();
+
+    let listed = store.list().await.unwrap();
+    let replica = std::path::Path::new(db.item.data_dir()).join("replica");
+    std::fs::create_dir_all(replica.join(format!("user_{owner}"))).unwrap();
+    let destination = storage_file::new(replica.to_str().unwrap()).unwrap();
+    copy_files(&store, &destination, &listed.iter().collect::<Vec<_>>(), 1, &[]).await.unwrap();
+    let bytes = destination.get(&original).await.unwrap();
+    assert_eq!(decrypt_file_data(encryption_key, &bytes, &original.to_string()).unwrap(), b"original");
+    assert_eq!(destination.get(&first).await.unwrap(), [1]);
+    assert_eq!(destination.get(&second).await.unwrap(), [2]);
+    assert_eq!(destination.list().await.unwrap().len(), 3);
+  }
 
   #[derive(Default)]
   struct FakeStore {
-    stored: Mutex<HashSet<Uid>>,
-    failing_item_ids: HashSet<Uid>,
+    stored: Mutex<HashSet<ObjectKey>>,
+    failing_keys: HashSet<ObjectKey>,
     failures_before_success: AtomicUsize,
     put_attempts: AtomicUsize,
     in_flight: AtomicUsize,
@@ -470,33 +525,34 @@ mod tests {
 
   #[async_trait]
   impl IndividualObjectStore for FakeStore {
-    async fn get(&self, _user_id: Uid, _item_id: Uid) -> InfuResult<Vec<u8>> {
+    async fn get(&self, _key: &ObjectKey) -> InfuResult<Vec<u8>> {
       Ok(vec![0; 3])
     }
 
-    async fn put(&self, _user_id: Uid, item_id: Uid, _val: Arc<Vec<u8>>) -> InfuResult<()> {
+    async fn put(&self, key: &ObjectKey, _val: Arc<Vec<u8>>) -> InfuResult<()> {
       self.put_attempts.fetch_add(1, Ordering::SeqCst);
       let in_flight = self.in_flight.fetch_add(1, Ordering::SeqCst) + 1;
       self.max_in_flight.fetch_max(in_flight, Ordering::SeqCst);
       tokio::time::sleep(Duration::from_millis(5)).await;
       self.in_flight.fetch_sub(1, Ordering::SeqCst);
-      if self.failing_item_ids.contains(&item_id) {
+      if self.failing_keys.contains(key) {
         return Err("put failed".into());
       }
       if self.failures_before_success.fetch_update(Ordering::SeqCst, Ordering::SeqCst, |n| n.checked_sub(1)).is_ok() {
         return Err("put failed".into());
       }
-      self.stored.lock().unwrap().insert(item_id);
+      self.stored.lock().unwrap().insert(key.clone());
       Ok(())
     }
 
-    async fn list(&self) -> InfuResult<Vec<ItemAndUserId>> {
+    async fn list(&self) -> InfuResult<Vec<ObjectKey>> {
       Ok(vec![])
     }
   }
 
-  fn files(count: usize) -> Vec<ItemAndUserId> {
-    (0..count).map(|n| ItemAndUserId { user_id: "user".to_owned(), item_id: format!("item{}", n) }).collect()
+  fn files(count: usize) -> Vec<ObjectKey> {
+    let owner = new_uid();
+    (0..count).map(|_| format!("{owner}_{}", new_uid()).parse().unwrap()).collect()
   }
 
   #[tokio::test]
@@ -513,8 +569,8 @@ mod tests {
   #[tokio::test]
   async fn carries_on_past_a_failed_file_and_reports_it() {
     let source = FakeStore::default();
-    let destination = FakeStore { failing_item_ids: HashSet::from(["item3".to_owned()]), ..FakeStore::default() };
     let files = files(10);
+    let destination = FakeStore { failing_keys: HashSet::from([files[3].clone()]), ..FakeStore::default() };
 
     let result = copy_files(&source, &destination, &files.iter().collect::<Vec<_>>(), 1, &[]).await;
 
@@ -538,8 +594,8 @@ mod tests {
   #[tokio::test]
   async fn gives_up_on_a_file_when_the_retries_run_out() {
     let source = FakeStore::default();
-    let destination = FakeStore { failing_item_ids: HashSet::from(["item0".to_owned()]), ..FakeStore::default() };
     let files = files(1);
+    let destination = FakeStore { failing_keys: HashSet::from([files[0].clone()]), ..FakeStore::default() };
     let delays = [Duration::from_millis(1); 2];
 
     let result = copy_files(&source, &destination, &files.iter().collect::<Vec<_>>(), 1, &delays).await;
@@ -552,8 +608,7 @@ mod tests {
   async fn stops_when_every_file_is_failing() {
     let source = FakeStore::default();
     let files = files(500);
-    let destination =
-      FakeStore { failing_item_ids: files.iter().map(|f| f.item_id.clone()).collect(), ..FakeStore::default() };
+    let destination = FakeStore { failing_keys: files.iter().cloned().collect(), ..FakeStore::default() };
 
     let result = copy_files(&source, &destination, &files.iter().collect::<Vec<_>>(), 4, &[]).await;
 

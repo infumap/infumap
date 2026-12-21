@@ -7,6 +7,7 @@
   and make answer replacement atomic once `ItemDb` supports transactions.
 - [AI writes](planning/todo/ai_writes.md) — evaluate the add tool and check updates in the browser.
 - [Chat page context and write grants](planning/todo/chat_page_context.md) — check the browser and cancelled turns.
+- [Durable chat history](planning/todo/chat_storage.md) — keep the newest chat local and publish older transcripts as immutable objects.
 - [Collections](planning/todo/collections.md) — toolbar trial and deferred features.
 - [Email connector](planning/todo/email.md) — proposal.
 - [Showing items as text](planning/todo/line_items.md) — parked idea.

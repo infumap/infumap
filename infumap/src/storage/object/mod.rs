@@ -29,7 +29,8 @@ use crate::storage::file as storage_file;
 use crate::storage::s3 as storage_s3;
 use crate::util::crypto::{decrypt_file_data, encrypt_file_data};
 
-use super::db::item_db::ItemAndUserId;
+mod key;
+pub use key::{ObjectKey, object_refs};
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum ObjectStoreName {
@@ -428,9 +429,9 @@ pub fn filename(user_id: &Uid, id: &Uid) -> String {
 
 #[async_trait]
 pub trait IndividualObjectStore {
-  async fn get(&self, user_id: Uid, item_id: Uid) -> InfuResult<Vec<u8>>;
-  async fn put(&self, user_id: Uid, item_id: Uid, val: Arc<Vec<u8>>) -> InfuResult<()>;
-  async fn list(&self) -> InfuResult<Vec<ItemAndUserId>>;
+  async fn get(&self, key: &ObjectKey) -> InfuResult<Vec<u8>>;
+  async fn put(&self, key: &ObjectKey, val: Arc<Vec<u8>>) -> InfuResult<()>;
+  async fn list(&self) -> InfuResult<Vec<ObjectKey>>;
 }
 
 #[cfg(test)]

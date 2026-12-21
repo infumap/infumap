@@ -1,0 +1,137 @@
+// Copyright (C) The Infumap Authors
+// This file is part of Infumap.
+//
+// This program is free software: you can redistribute it and/or modify
+// it under the terms of the GNU Affero General Public License as
+// published by the Free Software Foundation, either version 3 of the
+// License, or (at your option) any later version.
+//
+// This program is distributed in the hope that it will be useful,
+// but WITHOUT ANY WARRANTY; without even the implied warranty of
+// MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+// GNU Affero General Public License for more details.
+//
+// You should have received a copy of the GNU Affero General Public License
+// along with this program.  If not, see <https://www.gnu.org/licenses/>.
+
+use std::fmt;
+use std::str::FromStr;
+
+use infusdk::item::{Item, is_data_item_type};
+use infusdk::util::infu::{InfuError, InfuResult};
+use infusdk::util::uid::{Uid, is_uid};
+
+/// The canonical name includes the owner. On disk the user directory supplies that part.
+#[derive(Clone, Debug, Eq, Hash, PartialEq)]
+pub struct ObjectKey {
+  owner_id: Uid,
+  item_id: Uid,
+  version_id: Option<u32>,
+}
+
+impl ObjectKey {
+  pub fn owner_id(&self) -> &Uid {
+    &self.owner_id
+  }
+
+  pub fn local_filename(&self) -> String {
+    match self.version_id {
+      Some(version) => format!("{}_{version}", self.item_id),
+      None => self.item_id.clone(),
+    }
+  }
+
+  pub fn from_local_filename(owner_id: &str, filename: &str) -> InfuResult<Self> {
+    let invalid = || format!("Invalid object key '{owner_id}_{filename}'.");
+    let (item_id, version_id) = match filename.split_once('_') {
+      None => (filename, None),
+      Some((item_id, suffix)) => {
+        // An alternate spelling would cause a listed object to be read back under a different name.
+        let version = suffix.parse::<u32>().map_err(|_| invalid())?;
+        if version == 0 || version.to_string() != suffix {
+          return Err(invalid().into());
+        }
+        (item_id, Some(version))
+      }
+    };
+    if !is_uid(owner_id) || !is_uid(item_id) {
+      return Err(invalid().into());
+    }
+    Ok(Self { owner_id: owner_id.to_owned(), item_id: item_id.to_owned(), version_id })
+  }
+}
+
+impl fmt::Display for ObjectKey {
+  fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+    write!(f, "{}_{}", self.owner_id, self.local_filename())
+  }
+}
+
+impl FromStr for ObjectKey {
+  type Err = InfuError;
+
+  fn from_str(name: &str) -> InfuResult<Self> {
+    let (owner_id, filename) = name.split_once('_').ok_or_else(|| format!("Invalid object key '{name}'."))?;
+    Self::from_local_filename(owner_id, filename)
+  }
+}
+
+/// Moving an item to the trash leaves its objects referenced until permanent deletion.
+pub fn object_refs(item: &Item) -> impl Iterator<Item = ObjectKey> {
+  is_data_item_type(item.item_type)
+    .then(|| ObjectKey { owner_id: item.owner_id.clone(), item_id: item.id.clone(), version_id: None })
+    .into_iter()
+}
+
+#[cfg(test)]
+mod tests {
+  use super::*;
+  use infusdk::item::ItemType;
+  use infusdk::util::uid::new_uid;
+
+  const OWNER: &str = "0123456789abcdef0123456789abcdef";
+  const ITEM: &str = "abcdef0123456789abcdef0123456789";
+
+  #[test]
+  fn original_and_versioned_names_round_trip_in_both_stores() {
+    for (suffix, version_id) in [("", None), ("_1", Some(1)), ("_4294967295", Some(u32::MAX))] {
+      let local = format!("{ITEM}{suffix}");
+      let canonical = format!("{OWNER}_{local}");
+      let key = ObjectKey { owner_id: OWNER.to_owned(), item_id: ITEM.to_owned(), version_id };
+      assert_eq!(key.local_filename(), local);
+      assert_eq!(key.to_string(), canonical);
+      assert_eq!(ObjectKey::from_local_filename(OWNER, &local).unwrap(), key);
+      assert_eq!(canonical.parse::<ObjectKey>().unwrap(), key);
+    }
+  }
+
+  #[test]
+  fn rejects_malformed_ids_and_noncanonical_versions() {
+    for bad_id in ["", "ab", "z123456789abcdef0123456789abcdef", "0123456789abcdef0123456789abcdef0"] {
+      assert!(format!("{bad_id}_{ITEM}").parse::<ObjectKey>().is_err());
+      assert!(format!("{OWNER}_{bad_id}_1").parse::<ObjectKey>().is_err());
+    }
+    assert!(OWNER.parse::<ObjectKey>().is_err());
+    for suffix in ["", "0", "01", "-1", "+1", "1 ", " 1", "1.0", "1_2", "4294967296", "x"] {
+      let local = format!("{ITEM}_{suffix}");
+      assert!(ObjectKey::from_local_filename(OWNER, &local).is_err(), "{local}");
+      assert!(format!("{OWNER}_{local}").parse::<ObjectKey>().is_err(), "{local}");
+    }
+  }
+
+  #[test]
+  fn only_data_items_own_originals_including_attachments() {
+    let mut item = Item::new_placeholder(&new_uid(), vec![128]);
+    item.owner_id = OWNER.to_owned();
+    item.id = ITEM.to_owned();
+    let original = format!("{OWNER}_{ITEM}").parse::<ObjectKey>().unwrap();
+    for kind in [ItemType::File, ItemType::Text, ItemType::Image] {
+      item.item_type = kind;
+      assert!(object_refs(&item).eq([original.clone()]));
+    }
+    for kind in [ItemType::Search, ItemType::Link, ItemType::Note, ItemType::Work] {
+      item.item_type = kind;
+      assert_eq!(object_refs(&item).count(), 0);
+    }
+  }
+}

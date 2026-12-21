@@ -26,8 +26,7 @@ use log::{info, warn};
 
 use crate::util::fs::{construct_file_subpath, ensure_256_subdirs, expand_tilde, path_exists};
 
-use super::db::item_db::ItemAndUserId;
-use super::object::IndividualObjectStore;
+use super::object::{IndividualObjectStore, ObjectKey};
 
 pub struct FileStore {
   data_dir: PathBuf,
@@ -49,18 +48,23 @@ pub fn new(data_dir: &str) -> InfuResult<Arc<Mutex<FileStore>>> {
   Ok(Arc::new(Mutex::new(FileStore::new(data_dir)?)))
 }
 
-/// Get data associated with the specified item for the specified user.
-pub async fn get(file_store: Arc<Mutex<FileStore>>, user_id: Uid, item_id: Uid) -> InfuResult<Vec<u8>> {
+/// Read the named object under the user's files directory.
+pub async fn get(file_store: Arc<Mutex<FileStore>>, user_id: Uid, filename: String) -> InfuResult<Vec<u8>> {
   let files_dir = ensure_files_dir(file_store, &user_id).await?;
-  let path = construct_file_subpath(&files_dir, &item_id)?;
+  let path = construct_file_subpath(&files_dir, &filename)?;
   let buffer = tokio::fs::read(&path).await?;
   Ok(buffer)
 }
 
-/// Set data for the specified item for the specified user.
-pub async fn put(file_store: Arc<Mutex<FileStore>>, user_id: Uid, item_id: Uid, val: Arc<Vec<u8>>) -> InfuResult<()> {
+/// Write the named object under the user's files directory.
+pub async fn put(
+  file_store: Arc<Mutex<FileStore>>,
+  user_id: Uid,
+  filename: String,
+  val: Arc<Vec<u8>>,
+) -> InfuResult<()> {
   let files_dir = ensure_files_dir(file_store, &user_id).await?;
-  let path = construct_file_subpath(&files_dir, &item_id)?;
+  let path = construct_file_subpath(&files_dir, &filename)?;
   let contents = &*val;
   tokio::fs::write(&path, contents).await?;
   Ok(())
@@ -73,8 +77,8 @@ pub async fn delete(file_store: Arc<Mutex<FileStore>>, user_id: Uid, item_id: Ui
   Ok(())
 }
 
-/// List the ids of all items with stored data for the specified user.
-pub async fn list(file_store: Arc<Mutex<FileStore>>, user_id: &Uid) -> InfuResult<Vec<String>> {
+/// List all stored objects for the specified user.
+async fn list(file_store: Arc<Mutex<FileStore>>, user_id: &Uid) -> InfuResult<Vec<ObjectKey>> {
   let mut path = file_store.lock().unwrap().data_dir.clone();
 
   path.push(format!("{}{}", String::from("user_"), user_id));
@@ -99,7 +103,7 @@ pub async fn list(file_store: Arc<Mutex<FileStore>>, user_id: &Uid) -> InfuResul
         }
         let entry_name = entry.file_name();
         if let Some(filename) = entry_name.to_str() {
-          result.push(String::from(filename));
+          result.push(ObjectKey::from_local_filename(user_id, filename)?);
         } else {
           return Err(format!("Unexpected file: {:?}", entry.file_name()).into());
         }
@@ -177,15 +181,15 @@ async fn all_user_data_dirs(path: PathBuf) -> InfuResult<Vec<String>> {
 
 #[async_trait]
 impl IndividualObjectStore for Arc<Mutex<FileStore>> {
-  async fn get(&self, user_id: Uid, item_id: Uid) -> InfuResult<Vec<u8>> {
-    get(self.clone(), user_id, item_id).await
+  async fn get(&self, key: &ObjectKey) -> InfuResult<Vec<u8>> {
+    get(self.clone(), key.owner_id().clone(), key.local_filename()).await
   }
 
-  async fn put(&self, user_id: Uid, item_id: Uid, val: Arc<Vec<u8>>) -> InfuResult<()> {
-    put(self.clone(), user_id, item_id, val).await
+  async fn put(&self, key: &ObjectKey, val: Arc<Vec<u8>>) -> InfuResult<()> {
+    put(self.clone(), key.owner_id().clone(), key.local_filename(), val).await
   }
 
-  async fn list(&self) -> InfuResult<Vec<ItemAndUserId>> {
+  async fn list(&self) -> InfuResult<Vec<ObjectKey>> {
     let path = {
       let file_store = self.lock().unwrap();
       file_store.data_dir.clone()
@@ -194,10 +198,7 @@ impl IndividualObjectStore for Arc<Mutex<FileStore>> {
     let all_users = all_user_data_dirs(path).await?;
     let mut result = vec![];
     for user_id in all_users {
-      let files = list(self.clone(), &user_id).await?;
-      for item_id in &files {
-        result.push(ItemAndUserId { user_id: user_id.clone(), item_id: item_id.clone() });
-      }
+      result.extend(list(self.clone(), &user_id).await?);
     }
     Ok(result)
   }

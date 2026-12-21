@@ -28,9 +28,7 @@ use s3::request::ResponseData;
 use s3::{Bucket, Region};
 use tokio_stream::StreamExt;
 
-use crate::storage::db::item_db::ItemAndUserId;
-
-use super::object::IndividualObjectStore;
+use super::object::{IndividualObjectStore, ObjectKey, filename};
 
 /// Timeout for receiving the first byte from S3. If no data is received within this
 /// duration, the request is considered failed (likely a connectivity/routing issue).
@@ -135,12 +133,10 @@ pub fn new(
 /// Fetches an object from S3 using streaming with first-byte timeout detection.
 /// This allows detecting connectivity issues quickly (within FIRST_BYTE_TIMEOUT_SECS)
 /// while still allowing large files to complete with the full timeout.
-pub async fn get_streaming(s3_store: Arc<S3Store>, user_id: Uid, id: Uid) -> InfuResult<Vec<u8>> {
-  let s3_path = format!("{}_{}", user_id, id);
-
+async fn get_streaming(s3_store: &S3Store, s3_path: &str) -> InfuResult<Vec<u8>> {
   // Get the stream with a timeout on initiating the connection
   let response_stream =
-    tokio::time::timeout(Duration::from_secs(FIRST_BYTE_TIMEOUT_SECS), s3_store.bucket.get_object_stream(&s3_path))
+    tokio::time::timeout(Duration::from_secs(FIRST_BYTE_TIMEOUT_SECS), s3_store.bucket.get_object_stream(s3_path))
       .await
       .map_err(|_| format!("Timeout waiting for S3 stream to start for '{}'", s3_path))?
       .map_err(|e| format!("Error opening S3 response stream for '{}' before first chunk: {}", s3_path, e))?;
@@ -197,10 +193,12 @@ pub async fn get_streaming(s3_store: Arc<S3Store>, user_id: Uid, id: Uid) -> Inf
 }
 
 pub async fn get(s3_store: Arc<S3Store>, user_id: Uid, id: Uid) -> InfuResult<Vec<u8>> {
-  let s3_path = format!("{}_{}", user_id, id);
+  get_by_path(&s3_store, &filename(&user_id, &id)).await
+}
 
+async fn get_by_path(s3_store: &S3Store, s3_path: &str) -> InfuResult<Vec<u8>> {
   for attempt in 0..GET_MAX_ATTEMPTS {
-    match get_streaming(s3_store.clone(), user_id.clone(), id.clone()).await {
+    match get_streaming(s3_store, s3_path).await {
       Ok(bytes) => {
         if attempt > 0 {
           debug!("Recovered S3 object read for '{}' from {} after {} attempt(s)", s3_path, s3_store.name, attempt + 1);
@@ -306,8 +304,11 @@ pub(super) async fn delete_object_with_retry(bucket: &Bucket, path: &str) -> Res
 }
 
 pub async fn put(s3_store: Arc<S3Store>, user_id: Uid, id: Uid, val: Arc<Vec<u8>>) -> InfuResult<()> {
-  let s3_path = format!("{}_{}", user_id, id);
-  let result = put_object_with_retry(&s3_store.bucket, &s3_path, val.as_slice())
+  put_by_path(&s3_store, &filename(&user_id, &id), &val).await
+}
+
+async fn put_by_path(s3_store: &S3Store, s3_path: &str, val: &[u8]) -> InfuResult<()> {
+  let result = put_object_with_retry(&s3_store.bucket, s3_path, val)
     .await
     .map_err(|e| format!("Error occurred putting S3 object: {}", error_with_causes(&e)))?;
   if result.status_code() != 200 {
@@ -317,7 +318,7 @@ pub async fn put(s3_store: Arc<S3Store>, user_id: Uid, id: Uid, val: Arc<Vec<u8>
 }
 
 pub async fn delete(s3_store: Arc<S3Store>, user_id: Uid, id: Uid) -> InfuResult<()> {
-  let s3_path = format!("{}_{}", user_id, id);
+  let s3_path = filename(&user_id, &id);
   let result = delete_object_with_retry(&s3_store.bucket, &s3_path)
     .await
     .map_err(|e| format!("Error occurred deleting S3 object: {}", e))?;
@@ -327,7 +328,7 @@ pub async fn delete(s3_store: Arc<S3Store>, user_id: Uid, id: Uid) -> InfuResult
   Ok(())
 }
 
-pub async fn list(s3_store: Arc<S3Store>) -> InfuResult<Vec<ItemAndUserId>> {
+async fn list(s3_store: Arc<S3Store>) -> InfuResult<Vec<ObjectKey>> {
   let mut result = vec![];
   let mut lb_rs = s3_store
     .bucket
@@ -340,13 +341,7 @@ pub async fn list(s3_store: Arc<S3Store>) -> InfuResult<Vec<ItemAndUserId>> {
   }
   loop {
     for c in lb_rs.0.contents {
-      let mut parts = c.key.split("_");
-      let user_id = parts.next().ok_or(format!("Unexpected object filename {}", c.key))?;
-      let item_id = parts.next().ok_or(format!("Unexpected object filename {}", c.key))?;
-      if parts.next().is_some() {
-        return Err(format!("Unexpected object filename {}", c.key).into());
-      }
-      result.push(ItemAndUserId { user_id: String::from(user_id), item_id: String::from(item_id) });
+      result.push(c.key.parse()?);
     }
     // Listing a large bucket takes minutes (one request per 1000 objects), so report progress.
     info!("Listed {} objects so far.", result.len());
@@ -369,13 +364,13 @@ pub async fn list(s3_store: Arc<S3Store>) -> InfuResult<Vec<ItemAndUserId>> {
 
 #[async_trait]
 impl IndividualObjectStore for Arc<S3Store> {
-  async fn get(&self, user_id: Uid, item_id: Uid) -> InfuResult<Vec<u8>> {
-    get(self.clone(), user_id, item_id).await
+  async fn get(&self, key: &ObjectKey) -> InfuResult<Vec<u8>> {
+    get_by_path(self, &key.to_string()).await
   }
-  async fn put(&self, user_id: Uid, item_id: Uid, val: Arc<Vec<u8>>) -> InfuResult<()> {
-    put(self.clone(), user_id, item_id, val).await
+  async fn put(&self, key: &ObjectKey, val: Arc<Vec<u8>>) -> InfuResult<()> {
+    put_by_path(self, &key.to_string(), &val).await
   }
-  async fn list(&self) -> InfuResult<Vec<ItemAndUserId>> {
+  async fn list(&self) -> InfuResult<Vec<ObjectKey>> {
     list(self.clone()).await
   }
 }
@@ -392,5 +387,4 @@ mod tests {
     assert_eq!(put_timeout_secs(71_835_413), 548);
     assert_eq!(put_timeout_secs(300 * 1024 * 1024), 2400);
   }
-
 }
