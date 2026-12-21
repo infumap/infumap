@@ -34,6 +34,7 @@ import { clearQuerySkills } from "../items/query-skill";
 import { clearQueryCollections } from "../items/query-scope";
 import { clearQueryChatSessions } from "../items/chat";
 import { PerVeStoreContextModel, makePerVeStore } from "./StoreProvider_PerVe";
+import { makeSearchStore } from "./StoreProvider_Search";
 import { FindStoreContextModel, makeFindStore } from "./StoreProvider_Find";
 import { setGlobalRequestTracker } from "../server";
 import { makeTextEditStore, type TextEditStore } from "../input/text_edit_session";
@@ -90,6 +91,7 @@ export interface StoreContextModel {
   history: HistoryStoreContextModel,
   general: GeneralStoreContextModel,
   user: UserStoreContextModel,
+  search: ReturnType<typeof makeSearchStore>,
   find: FindStoreContextModel,
   textEdit: TextEditStore,
   editorHistory: EditorHistoryStore,
@@ -182,6 +184,7 @@ export function StoreProvider(props: StoreContextProps) {
     commitActiveTextEdit(value, true, "text-edit-navigation", false);
     editorHistory.clear();
   });
+  const search = makeSearchStore();
   const find = makeFindStore();
 
   const clear = (): void => {
@@ -193,6 +196,7 @@ export function StoreProvider(props: StoreContextProps) {
     history.clear();
     overlay.clear();
     perItem.clear();
+    search.clear();
     general.queryProfiles.clear();
     clearQueryCollections();
     clearCollectionMode();
@@ -243,6 +247,7 @@ export function StoreProvider(props: StoreContextProps) {
 
     perVe,
     perItem,
+    search,
     overlay,
     history,
     general,

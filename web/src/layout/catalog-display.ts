@@ -25,15 +25,13 @@ import { Item } from "../items/base/item";
 import { asFileItem, isFile } from "../items/file-item";
 import { asImageItem, isImage } from "../items/image-item";
 import {
-  QUERY_WORKSPACE_ARRANGE_SELECTOR_RESULTS_GAP_PX,
-  QUERY_WORKSPACE_ARRANGE_SELECTOR_RESULTS_OVERLAP_PX,
-  QUERY_WORKSPACE_MORE_SECTION_GAP_PX,
-  calcQueryWorkspaceResultsFooterHeightPx,
-  getQuerySearchHasMoreResults,
-  getQuerySearchResults,
+  SEARCH_WORKSPACE_ARRANGE_SELECTOR_RESULTS_GAP_PX,
+  SEARCH_WORKSPACE_ARRANGE_SELECTOR_RESULTS_OVERLAP_PX,
+  SEARCH_WORKSPACE_MORE_SECTION_GAP_PX,
+  calcSearchWorkspaceResultsFooterHeightPx,
   isQuerySearchResultsPage,
-  querySearchResultsFooterHostId,
-} from "../items/query-item";
+  searchResultsFooterHostId,
+} from "../items/search-results";
 import { PageItem, asPageItem } from "../items/page-item";
 import { asTextItem, isText } from "../items/text-item";
 import { calculateChildrenStats, formatBytes } from "../util/item-metadata";
@@ -107,8 +105,8 @@ function catalogItemRowDisplay(item: Item): CatalogRowDisplay {
   };
 }
 
-function queryResultForVisibleRow(store: StoreContextModel, queryItemId: Uid, rowIndex: number) {
-  const results = getQuerySearchResults(store, queryItemId);
+function queryResultForVisibleRow(store: StoreContextModel, rowIndex: number) {
+  const results = store.search.session()?.results;
   if (!results) {
     return null;
   }
@@ -126,8 +124,8 @@ function queryResultForVisibleRow(store: StoreContextModel, queryItemId: Uid, ro
   return null;
 }
 
-function queryResultRowDisplay(store: StoreContextModel, queryItemId: Uid, rowIndex: number, fallbackItem: Item): CatalogRowDisplay {
-  const result = queryResultForVisibleRow(store, queryItemId, rowIndex);
+function queryResultRowDisplay(store: StoreContextModel, rowIndex: number, fallbackItem: Item): CatalogRowDisplay {
+  const result = queryResultForVisibleRow(store, rowIndex);
   if (!result) {
     return catalogItemRowDisplay(fallbackItem);
   }
@@ -153,7 +151,7 @@ export function hasCatalogResultContext(pageItem: PageItem): boolean {
 
 export function catalogResultControlsTopInsetPx(pageItem: PageItem): number | null {
   return hasCatalogResultContext(pageItem)
-    ? QUERY_WORKSPACE_ARRANGE_SELECTOR_RESULTS_OVERLAP_PX + QUERY_WORKSPACE_ARRANGE_SELECTOR_RESULTS_GAP_PX
+    ? SEARCH_WORKSPACE_ARRANGE_SELECTOR_RESULTS_OVERLAP_PX + SEARCH_WORKSPACE_ARRANGE_SELECTOR_RESULTS_GAP_PX
     : null;
 }
 
@@ -181,17 +179,17 @@ export function catalogInsertionIndexFromDesktopPx(
 }
 
 export function catalogResultFooterGapPx(): number {
-  return QUERY_WORKSPACE_MORE_SECTION_GAP_PX;
+  return SEARCH_WORKSPACE_MORE_SECTION_GAP_PX;
 }
 
 export function catalogResultFooterHeightPx(store: StoreContextModel, pageItem: PageItem): number {
   const queryItemId = queryResultsSourceItemId(pageItem);
-  return queryItemId == null ? 0 : calcQueryWorkspaceResultsFooterHeightPx(getQuerySearchHasMoreResults(store, queryItemId));
+  return queryItemId == null ? 0 : calcSearchWorkspaceResultsFooterHeightPx(store.search.session()?.hasMore ?? false);
 }
 
 export function catalogResultFooterHostId(pageItem: PageItem): string {
   const queryItemId = queryResultsSourceItemId(pageItem);
-  return queryItemId == null ? "" : querySearchResultsFooterHostId(queryItemId);
+  return queryItemId == null ? "" : searchResultsFooterHostId(queryItemId);
 }
 
 export function catalogPageDisplayContext(store: StoreContextModel, pageItem: PageItem): CatalogPageDisplayContext {
@@ -204,7 +202,7 @@ export function catalogPageDisplayContext(store: StoreContextModel, pageItem: Pa
       const queryItemId = queryResultsSourceItemId(pageItem);
       return queryItemId == null
         ? catalogItemRowDisplay(item)
-        : queryResultRowDisplay(store, queryItemId, rowIndex, item);
+        : queryResultRowDisplay(store, rowIndex, item);
     },
   };
 }

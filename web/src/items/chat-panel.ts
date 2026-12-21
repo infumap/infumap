@@ -43,7 +43,6 @@
 
 import { createSignal } from "solid-js";
 import { initiateLoadItemMaybe, InitiateLoadResult } from "../layout/load";
-import { openQueryAsRoot } from "./search-item";
 import { VeFns } from "../layout/visual-element";
 import { ensureQueryItemUnderQueries, navigateToQueries, preloadQueries, showQueryEntry } from "../layout/navigation";
 import { ATTACHMENT_LIMIT_MESSAGE, createChatDraft } from "./chat-draft";
@@ -53,7 +52,7 @@ import { itemState } from "../store/ItemState";
 import type { StoreContextModel } from "../store/StoreProvider";
 import { SOLO_ITEM_HOLDER_PAGE_UID, type Uid } from "../util/uid";
 import {
-  clearQueryChat, ensureQueryChatLoaded, ensureTemporaryQueryChatPage, canContinueQueryChat,
+  ensureQueryChatLoaded, prepareNewChat, canContinueQueryChat,
   isQueryChatSentFromNote, queryChatHasContent, submitQueryChatMessage,
 } from "./chat";
 import {
@@ -61,7 +60,8 @@ import {
 } from "./chat-attachment";
 import { chatAttachedItemIds } from "./chat-context";
 import { asPageItem, isPage } from "./page-item";
-import { asQueryItem, getQueryRuntime, isQueryItem, setQueryMode, type QueryItem } from "./query-item";
+import { asQueryItem, isQueryItem, openQueryAsRoot, type QueryItem } from "./query-item";
+import { getChatRuntime } from "./chat-runtime";
 import { asCompositeItem, isComposite } from "./composite-item";
 import { asNoteItem, isNote } from "./note-item";
 import { ensureQueryConfigurationReady } from "./query-configuration-state";
@@ -187,7 +187,7 @@ export function chatPanelChatTitle(store: StoreContextModel): string {
   if (item == null) { return ""; }
   const title = item.title.trim();
   if (title != "") { return title; }
-  for (const rootId of getQueryRuntime(store, item).chat.rootItemIds) {
+  for (const rootId of getChatRuntime(store, item).transcript.rootItemIds) {
     const line = userTurnText(rootId)?.text.split("\n").find(line => line.trim() != "")?.trim();
     if (line != null) { return line; }
   }
@@ -469,9 +469,7 @@ async function newQueryForPanel(store: StoreContextModel): Promise<QueryItem | n
   if (item == null || !isQueryItem(item)) { return null; }
   const queryItem = asQueryItem(item);
   await ensureQueryConfigurationReady(store, queryItem);
-  clearQueryChat(store, queryItem);
-  ensureTemporaryQueryChatPage(store, queryItem);
-  setQueryMode(store, queryItem, "chat");
+  prepareNewChat(store, queryItem);
   return queryItem;
 }
 

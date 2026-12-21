@@ -90,22 +90,21 @@ const FIXED_SCOPE_UNAVAILABLE = "This chat's collection no longer exists, and a 
 export function queryConfigurationIssues(
   store: StoreContextModel,
   configuration: QueryConfiguration,
-  mode: "search" | "chat",
   scopeItemIds: Array<Uid> = [],
   fixedSetup = false,
 ): QueryConfigurationIssue[] {
   const issues: QueryConfigurationIssue[] = [];
-  const scopeActive = mode == "search" || (configuration.capabilities.includes("infumap_data") && scopeItemIds.length == 0);
+  const scopeActive = configuration.capabilities.includes("infumap_data") && scopeItemIds.length == 0;
   issues.push(...queryScopeIssues(configuration.scope).map(issue => ({
     ...issue,
     active: scopeActive,
     message: fixedSetup && issue.status == "unavailable" ? FIXED_SCOPE_UNAVAILABLE : issue.message,
   })));
-  if (mode == "chat" && scopeItemIds.length > 0) {
+  if (scopeItemIds.length > 0) {
     issues.push({ resource: "scope", status: "unavailable", active: configuration.capabilities.includes("infumap_data"),
       subject: "Previous item limit", message: RETIRED_CHAT_SCOPE_MESSAGE });
   }
-  issues.push(...queryModelIssues(store, configuration.model, configuration.privacyMode).map(issue => ({ ...issue, active: mode == "chat" })));
+  issues.push(...queryModelIssues(store, configuration.model, configuration.privacyMode).map(issue => ({ ...issue, active: true })));
   for (const id of new Set(configuration.capabilities)) {
     if (id == "infumap_data" || id == "infumap_write") { continue; }
     const catalog = store.general.chatBackends();
@@ -114,7 +113,7 @@ export function queryConfigurationIssues(
     if (unverified || source == null || !source.available) {
       const checking = catalog == null && store.general.chatBackendsRefreshing() && store.general.chatBackendsError() == null;
       const reason = sentence(source?.unavailableReason ?? "It is not configured on this server");
-      issues.push({ resource: "tools", active: mode == "chat",
+      issues.push({ resource: "tools", active: true,
         status: checking ? "checking" : unverified ? "unverified" : fixedSetup ? "warning" : "unavailable",
         subject: id,
         message: checking ? `Checking availability of tool source ${id}…` : unverified ? `Could not verify tool source ${id}.`
@@ -126,10 +125,10 @@ export function queryConfigurationIssues(
 }
 
 export function queryConfigurationUnavailableReason(
-  store: StoreContextModel, configuration: QueryConfiguration, mode: "search" | "chat", scopeItemIds: Array<Uid> = [],
+  store: StoreContextModel, configuration: QueryConfiguration, scopeItemIds: Array<Uid> = [],
   fixedSetup = false,
 ): string | null {
-  const messages = queryConfigurationIssues(store, configuration, mode, scopeItemIds, fixedSetup).filter(issue => issue.active && issue.status == "unavailable").map(issue => issue.message);
+  const messages = queryConfigurationIssues(store, configuration, scopeItemIds, fixedSetup).filter(issue => issue.active && issue.status == "unavailable").map(issue => issue.message);
   return messages.length == 0 ? null : messages.join("\n");
 }
 

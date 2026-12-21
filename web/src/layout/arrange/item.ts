@@ -27,7 +27,7 @@ import { asQueryItem, isQueryItem } from "../../items/query-item";
 import { VisualElement, VisualElementFlags, VisualElementPath, VisualElementRelationships, VisualElementSpec, VeFns, Veid } from "../visual-element";
 import { VisualElementSignal } from "../../util/signals";
 import { LinkItem, isLink, StandInItem } from "../../items/link-item";
-import { SOLO_ITEM_HOLDER_PAGE_UID } from "../../util/uid";
+import { SEARCH_WORKSPACE_UID, SOLO_ITEM_HOLDER_PAGE_UID } from "../../util/uid";
 import { panic } from "../../util/lang";
 import { initiateLoadChildItemsMaybe } from "../load";
 import { VesCache } from "../ves-cache";
@@ -43,7 +43,8 @@ import { arrangePageWithChildren } from "./page";
 import { LIST_PAGE_MAIN_ITEM_LINK_ITEM } from "./page_list";
 import { asAttachmentsItem, isAttachmentsItem } from "../../items/base/attachments-item";
 import { ItemFns } from "../../items/base/item-polymorphism";
-import { arrangeQueryWorkspacePathMaybe } from "./search";
+import { arrangeSearchResultsPathMaybe } from "./search";
+import { arrangeChatTranscriptPath } from "./chat";
 import { isLinkInTrash } from "../../items/trash-link";
 
 
@@ -63,7 +64,7 @@ export enum ArrangeItemFlags {
   // A root (e.g. the selected item of a list page) shown inside a non-interactive (e.g. translucent) page. Its children
   // are arranged as for a non-root page: as a miniature, with outlines where too small to read.
   IsPreview = 0x1000,
-  // The chat transcript or search results page of a query (see arrangeQueryWorkspacePathMaybe). An interactive
+  // The chat transcript or search results page of a query. An interactive
   // workspace, not a preview, though it shows its children inside another item as a translucent page does.
   IsQueryWorkspaceRoot = 0x2000,
 }
@@ -380,7 +381,8 @@ export const arrangeItemNoChildren = (
     if (flags & ArrangeItemFlags.IsPopupRoot && store.history.getFocusItem().id == displayItem.id) {
       itemVisualElementSpec.flags! |= VisualElementFlags.HasToolbarFocus;
     }
-    const workspacePath = arrangeQueryWorkspacePathMaybe(store, asQueryItem(displayItem), currentVePath, itemGeometry);
+    const arrangeWorkspace = displayItem.id == SEARCH_WORKSPACE_UID ? arrangeSearchResultsPathMaybe : arrangeChatTranscriptPath;
+    const workspacePath = arrangeWorkspace(store, asQueryItem(displayItem), currentVePath, itemGeometry);
     itemRelationships.childrenPaths = workspacePath == null ? [] : [workspacePath];
   }
 

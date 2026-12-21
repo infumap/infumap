@@ -32,7 +32,7 @@ import { VisualElement, VisualElementFlags, VisualElementPath, VeFns, veFlagIsRo
 import { StoreContextModel } from "../store/StoreProvider";
 import { itemState } from "../store/ItemState";
 import { BoundingBox, boundingBoxFromDOMRect, isInside } from "../util/geometry";
-import { UMBRELLA_PAGE_UID } from "../util/uid";
+import { SEARCH_WORKSPACE_UID, UMBRELLA_PAGE_UID } from "../util/uid";
 import { HitInfo, HitInfoFns } from "./hit";
 import { answerVeMaybe, offerDetachToEditAt } from "./answer_detach";
 import { mouseMove_handleNoButtonDown } from "./mouse_move";
@@ -62,7 +62,8 @@ import { isInsideDocumentPageClickContext, isReadOnlyDocumentPageOrInsideOne } f
 import { ReadOnlyDocumentHandlePress, readOnlyDocumentHandleVeMaybe } from "./document_move_out";
 import { NativeTextSelectionState } from "./native_text_selection";
 import { documentNoteBodyClick, isNoteInsideDocumentArrangedPage, noteBodyClick, readOnlyDocumentNoteBodyClick } from "./document_note_hit";
-import { isQueryItem, isQuerySearchResultsPage } from "../items/query-item";
+import { isQueryItem } from "../items/query-item";
+import { isQuerySearchResultsPage } from "../items/search-results";
 
 
 export const MOUSE_LEFT = 0;
@@ -678,7 +679,7 @@ export async function mouseDownHandler(store: StoreContextModel, buttonNumber: n
         commitActiveTextEdit(store, false, "mouse-down-end-text-edit", false);
 
         const keepFocusedOnRightClick =
-          editingItemType == ItemType.Search ||
+          editingItemType == ItemType.Query ||
           editingItemType == ItemType.Table ||
           (editingItemType == ItemType.Page && editingPageIsEmbeddedInteractive);
 
@@ -1143,14 +1144,13 @@ function focusSearchForBackMaybe(store: StoreContextModel): boolean {
 
   // The ring on the More button, or on a result whose item is still loading, is recorded on the search, which keeps
   // the focus meanwhile.
-  if (isQueryItem(focusVe.displayItem)) {
-    // Only the workspace showing the results (not, e.g., the query's row in the list of queries).
+  if (focusVe.displayItem.id == SEARCH_WORKSPACE_UID) {
     const resultsPageVe = VesCache.render.getChildren(focusPath!)()[0]?.get();
     if (!resultsPageVe || !isPage(resultsPageVe.displayItem) || !isQuerySearchResultsPage(resultsPageVe.displayItem)) {
       return false;
     }
-    if (store.perItem.getSearchFocusedResultIndex(focusVe.displayItem.id) == -1) { return false; }
-    store.perItem.setSearchFocusedResultIndex(focusVe.displayItem.id, -1);
+    if (store.search.focusedIndex() == -1) { return false; }
+    store.search.setFocusedIndex(-1);
     arrangeNow(store, "mouse-right-search-clear-focused-result");
     return true;
   }
@@ -1160,8 +1160,8 @@ function focusSearchForBackMaybe(store: StoreContextModel): boolean {
     return false;
   }
   const searchVe = resultsPageVe.parentPath ? VesCache.current.readNode(resultsPageVe.parentPath) : null;
-  if (!searchVe || !isQueryItem(searchVe.displayItem)) { return false; }
-  store.perItem.setSearchFocusedResultIndex(searchVe.displayItem.id, -1);
+  if (searchVe?.displayItem.id != SEARCH_WORKSPACE_UID) { return false; }
+  store.search.setFocusedIndex(-1);
   store.history.setFocus(resultsPageVe.parentPath!);
   arrangeNow(store, "mouse-right-search-from-result");
   return true;

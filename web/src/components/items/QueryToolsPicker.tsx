@@ -2,7 +2,7 @@
 
 import { For, Show, createMemo, onMount } from "solid-js";
 import { canContinueQueryChat, queryChatCapabilities, setQueryChatUsesCapability } from "../../items/chat";
-import { getQueryRuntime } from "../../items/query-item";
+import { getChatRuntime } from "../../items/chat-runtime";
 import { queryChatSetupFixedReason, queryConfigurationChangeBlockedReason, updateQueryConfiguration } from "../../items/query-configuration-state";
 import { queryPrivacyModeLabel } from "../../items/query-configuration-labels";
 import { queryConfigurationIssues } from "../../items/query-configuration-availability";
@@ -47,17 +47,17 @@ export function QueryToolsPicker(props: ToolsPickerProps) {
   const store = useStore();
   onMount(() => { void store.general.queryProfiles.retrieve(); void store.general.retrieveChatBackends(); });
   const enabled = createMemo(() => new Set(queryChatCapabilities(store, props.queryItem())));
-  const privacy = () => getQueryRuntime(store, props.queryItem()).configuration.privacyMode;
+  const privacy = () => getChatRuntime(store, props.queryItem()).configuration.privacyMode;
   const liveChatId = () => {
     const item = props.queryItem();
     return canContinueQueryChat(store, item) ? item.id : null;
   };
   const issues = () => {
-    const runtime = getQueryRuntime(store, props.queryItem());
-    return queryConfigurationIssues(store, runtime.configuration, "chat", [], runtime.chat.fixedSetup != null)
+    const runtime = getChatRuntime(store, props.queryItem());
+    return queryConfigurationIssues(store, runtime.configuration, [], runtime.transcript.fixedSetup != null)
       .filter(issue => issue.resource == "tools");
   };
-  const ready = () => getQueryRuntime(store, props.queryItem()).configurationInitialized || store.general.initialQuerySetup() != null;
+  const ready = () => getChatRuntime(store, props.queryItem()).configurationInitialized || store.general.initialQuerySetup() != null;
   const lockedReason = () => queryConfigurationChangeBlockedReason(store, props.queryItem()) ??
     (props.locked() || props.disabled?.() == true ? props.lockedReason : !ready() ? "Wait for this query's setup to load." : null);
   const locked = () => lockedReason() != null;

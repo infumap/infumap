@@ -30,7 +30,7 @@ import { ItemGeometry } from "../item-geometry";
 import { BoundingBox } from "../../util/geometry";
 import { HitboxFlags, HitboxFns } from "../hitbox";
 import { VeFns, VisualElement } from "../visual-element";
-import { isQuerySearchResultLink } from "../../items/search-item";
+import { isQuerySearchResultLink } from "../../items/search-results";
 import { LINK_TRIANGLE_SIZE_PX, MIN_DETAILED_CHILD_SCALE } from "../../constants";
 import { NoteFlags } from "../../items/base/flags-item";
 import { asNoteItem, isNote } from "../../items/note-item";

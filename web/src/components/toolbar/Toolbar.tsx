@@ -58,14 +58,14 @@ import { isComposite } from '../../items/composite-item';
 import { Toolbar_Composite } from './item/Toolbar_Composite';
 import { isQueryItem, QueryFns } from '../../items/query-item';
 import { SOLO_ITEM_HOLDER_PAGE_UID } from '../../util/uid';
-import { Toolbar_Search } from './item/Toolbar_Search';
+import { Toolbar_Query } from './item/Toolbar_Query';
 import { isDivider } from '../../items/divider-item';
 import { Toolbar_Divider } from './item/Toolbar_Divider';
 import { isWork } from '../../items/work-item';
 import { Toolbar_Work } from './item/Toolbar_Work';
 import { VesCache } from '../../layout/ves-cache';
 import { logout } from '../Main';
-import { getFocusedSearchWorkspaceChromeSpec } from '../../util/search-focus-chrome';
+import { getFocusedChatWorkspaceChromeSpec } from '../../util/chat-focus-chrome';
 import { getToolbarFocusItem } from './toolbarFocus';
 import { toolbarRightDividerRightPx } from "./toolbarDividers";
 import { MOD } from '../../util/platform';
@@ -263,7 +263,7 @@ export const Toolbar: Component = () => {
   const rightMostTitleSpec = () =>
     titleSpecs()[titleSpecs().length - 1];
 
-  const focusedSearchChrome = () => getFocusedSearchWorkspaceChromeSpec(store);
+  const focusedChatChrome = () => getFocusedChatWorkspaceChromeSpec(store);
   const toolbarFocusItem = () => getToolbarFocusItem(store);
 
   const lastTopTitledPageVe = () => {
@@ -397,7 +397,7 @@ export const Toolbar: Component = () => {
             <Toolbar_Composite />
           </Match>
           <Match when={isQueryItem(toolbarFocusItem())}>
-            <Toolbar_Search />
+            <Toolbar_Query />
           </Match>
           <Match when={isDivider(toolbarFocusItem())}>
             <Toolbar_Divider />
@@ -519,25 +519,25 @@ export const Toolbar: Component = () => {
           style={`background-color: ${tableHeaderBorderColor()}; left: ${bounds().x}px; top: ${store.topToolbarHeightPx() - 1}px; ` +
             `width: ${bounds().w}px; height: 1px; z-index: ${Z_INDEX_GLOBAL_TOOLBAR_OVERLAY};`} />
       }</Show>
-      <Show when={focusedSearchChrome()}>
+      <Show when={focusedChatChrome()}>
         <div class="fixed pointer-events-none"
-          style={`left: ${Math.max(0, focusedSearchChrome()!.desktopBoundsPx.x - focusedSearchChrome()!.borderWidthPx)}px; ` +
+          style={`left: ${Math.max(0, focusedChatChrome()!.desktopBoundsPx.x - focusedChatChrome()!.borderWidthPx)}px; ` +
             `right: 0px; ` +
-            `top: ${Math.max(0, store.topToolbarHeightPx() + focusedSearchChrome()!.desktopBoundsPx.y - focusedSearchChrome()!.borderWidthPx)}px; ` +
-            `height: ${focusedSearchChrome()!.borderWidthPx}px; ` +
-            `background-color: ${focusedSearchChrome()!.borderColor}; ` +
+            `top: ${Math.max(0, store.topToolbarHeightPx() + focusedChatChrome()!.desktopBoundsPx.y - focusedChatChrome()!.borderWidthPx)}px; ` +
+            `height: ${focusedChatChrome()!.borderWidthPx}px; ` +
+            `background-color: ${focusedChatChrome()!.borderColor}; ` +
             `z-index: ${Z_INDEX_GLOBAL_TOOLBAR_OVERLAY};`} />
-        {/* the left edge of the search outline is the list page's divider, which meets the bar above at this corner. */}
+        {/* the left edge of the chat outline is the list page's divider, which meets the bar above at this corner. */}
         <div class="fixed pointer-events-none"
-          style={`left: ${Math.max(0, focusedSearchChrome()!.desktopBoundsPx.x - focusedSearchChrome()!.borderWidthPx)}px; ` +
-            `top: ${Math.max(0, store.topToolbarHeightPx() + focusedSearchChrome()!.desktopBoundsPx.y - focusedSearchChrome()!.borderWidthPx)}px; ` +
+          style={`left: ${Math.max(0, focusedChatChrome()!.desktopBoundsPx.x - focusedChatChrome()!.borderWidthPx)}px; ` +
+            `top: ${Math.max(0, store.topToolbarHeightPx() + focusedChatChrome()!.desktopBoundsPx.y - focusedChatChrome()!.borderWidthPx)}px; ` +
             `z-index: ${Z_INDEX_GLOBAL_TOOLBAR_OVERLAY};`}>
           <ToolbarOutlineCorner side="left"
             positionStyle="left: 0px;"
-            verticalBorderWidthPx={focusedSearchChrome()!.borderWidthPx}
-            verticalBorderColor={focusedSearchChrome()!.borderColor}
-            topBorderWidthPx={focusedSearchChrome()!.borderWidthPx}
-            topBorderColor={focusedSearchChrome()!.borderColor} />
+            verticalBorderWidthPx={focusedChatChrome()!.borderWidthPx}
+            verticalBorderColor={focusedChatChrome()!.borderColor}
+            topBorderWidthPx={focusedChatChrome()!.borderWidthPx}
+            topBorderColor={focusedChatChrome()!.borderColor} />
         </div>
       </Show>
     </>;

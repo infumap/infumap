@@ -25,17 +25,16 @@ import { BorderType, borderColorForColorIdx } from "../style";
 import { BoundingBox } from "./geometry";
 
 
-export const SEARCH_FOCUS_CHROME_WIDTH_PX = 2;
+export const CHAT_FOCUS_CHROME_WIDTH_PX = 2;
 
-export interface SearchFocusChromeSpec {
+export interface ChatFocusChromeSpec {
   currentPagePath: string,
-  searchVePath: string,
   desktopBoundsPx: BoundingBox,
   borderColor: string,
   borderWidthPx: number,
 }
 
-export function getFocusedSearchWorkspaceChromeSpec(store: StoreContextModel): SearchFocusChromeSpec | null {
+export function getFocusedChatWorkspaceChromeSpec(store: StoreContextModel): ChatFocusChromeSpec | null {
   const currentPagePath = store.history.currentPagePath();
   const focusPath = store.history.getFocusPathMaybe();
   if (!currentPagePath || !focusPath) {
@@ -57,9 +56,8 @@ export function getFocusedSearchWorkspaceChromeSpec(store: StoreContextModel): S
   const currentPage = asPageItem(currentPageVe.displayItem);
   return {
     currentPagePath,
-    searchVePath: VeFns.veToPath(focusVe),
     desktopBoundsPx: VeFns.veBoundsRelativeToDesktopPx(store, focusVe),
     borderColor: borderColorForColorIdx(currentPage.backgroundColorIndex, BorderType.MainPage),
-    borderWidthPx: SEARCH_FOCUS_CHROME_WIDTH_PX,
+    borderWidthPx: CHAT_FOCUS_CHROME_WIDTH_PX,
   };
 }

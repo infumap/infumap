@@ -23,7 +23,8 @@ import { SOLO_ITEM_HOLDER_PAGE_UID, type Uid } from "../util/uid";
 import { itemState } from "../store/ItemState";
 import { asLinkItem, isLink } from "./link-item";
 import { asTitledItem, isTitledItem } from "./base/titled-item";
-import { QueryItem, getQueryRuntime } from "./query-item";
+import { QueryItem } from "./query-item";
+import { getChatRuntime } from "./chat-runtime";
 import { ScopeRef, scopeRefCollectionId } from "./query-configuration";
 
 const [collectionList, setCollectionList] = createSignal<ListCollectionsResponse | null>(null);
@@ -99,7 +100,7 @@ export function refreshQueryCollections(store: StoreContextModel): Promise<void>
 
 /** The Infumap scope in this query's resource configuration. */
 export function queryScope(store: StoreContextModel, queryItem: QueryItem): ScopeRef {
-  return getQueryRuntime(store, queryItem).configuration.scope;
+  return getChatRuntime(store, queryItem).configuration.scope;
 }
 
 // The server's descriptions of items chosen as scopes, for every query. Items are edited elsewhere, so these are

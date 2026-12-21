@@ -16,221 +16,302 @@
   along with this program.  If not, see <https://www.gnu.org/licenses/>.
 */
 
-import type { SearchResult } from "../server";
-import type { QueryMode, QueryRuntime } from "../store/StoreProvider_PerItem";
-import type { StoreContextModel } from "../store/StoreProvider";
-import { SEARCH_WORKSPACE_UID, type Uid } from "../util/uid";
-import type { BoundingBox } from "../util/geometry";
-import { ArrangeAlgorithm, type ArrangeAlgorithm as ArrangeAlgorithmType } from "./page-item";
-import type { SearchItem, SearchMeasurable } from "./search-item";
-import type { ItemTypeMixin } from "./base/item";
-import { asSearchItem, isSearch, SEARCH_WORKSPACE_CONTROLS_HEIGHT_PX as QUERY_WORKSPACE_CONTROLS_HEIGHT_PX } from "./search-item";
+import { ATTACH_AREA_SIZE_PX, GRID_SIZE, ITEM_BORDER_WIDTH_PX, LINE_HEIGHT_PX, LIST_PAGE_TOP_PADDING_PX, RESIZE_BOX_SIZE_PX } from "../constants";
+import { arrangeNow } from "../layout/arrange";
+import { switchToItem } from "../layout/navigation";
+import { HitboxFlags, HitboxFns } from "../layout/hitbox";
+import { ItemGeometry } from "../layout/item-geometry";
+import { VisualElement, VisualElementFlags, VeFns } from "../layout/visual-element";
+import { StoreContextModel } from "../store/StoreProvider";
+import { BoundingBox, cloneBoundingBox, Dimensions, zeroBoundingBoxTopLeft } from "../util/geometry";
+import { currentUnixTimeSeconds, panic } from "../util/lang";
+import { EMPTY_UID, POPUP_LINK_UID, SEARCH_WORKSPACE_UID, Uid, newUid } from "../util/uid";
+import { calcGeometryOfAttachmentItemImpl } from "./base/attachments-item";
+import { normalizeItemCapabilities } from "./base/capabilities-item";
+import { FlagsMixin, QueryFlags } from "./base/flags-item";
+import { calcBoundsInCellFromSizeBl, handleListPageLineItemClickMaybe, isInsidePopupHierarchy } from "./base/item-common-fns";
+import { Item, ItemType, ItemTypeMixin, LEGACY_SEARCH_ITEM_TYPE, PinnedTo } from "./base/item";
+import { PositionalMixin } from "./base/positional-item";
+import { TitledMixin } from "./base/titled-item";
+import { XSizableMixin } from "./base/x-sizeable-item";
 
-export type QueryItem = SearchItem;
-export type QueryMeasurable = SearchMeasurable;
 
-// Navigation also imports this module. Use live exports so loading it never reads a partially initialized SearchFns.
-export {
-  SearchFns as QueryFns,
-  isQuerySearchResultLink,
-  isQuerySearchResultsPage,
-  markAsQuerySearchResultLink,
-  markAsQuerySearchResultsPage,
-  SEARCH_WORKSPACE_TOP_INSET_PX as QUERY_WORKSPACE_TOP_INSET_PX,
-  SEARCH_WORKSPACE_SIDE_INSET_PX as QUERY_WORKSPACE_SIDE_INSET_PX,
-  SEARCH_WORKSPACE_CONTROLS_HEIGHT_PX as QUERY_WORKSPACE_CONTROLS_HEIGHT_PX,
-  SEARCH_WORKSPACE_SETTINGS_ROW_GAP_PX as QUERY_WORKSPACE_SETTINGS_ROW_GAP_PX,
-  SEARCH_WORKSPACE_SETTINGS_ROW_HEIGHT_PX as QUERY_WORKSPACE_SETTINGS_ROW_HEIGHT_PX,
-  SEARCH_WORKSPACE_RESULTS_TOP_GAP_PX as QUERY_WORKSPACE_RESULTS_TOP_GAP_PX,
-  SEARCH_WORKSPACE_BUTTON_WIDTH_PX as QUERY_WORKSPACE_BUTTON_WIDTH_PX,
-  SEARCH_WORKSPACE_CONTROLS_GAP_PX as QUERY_WORKSPACE_CONTROLS_GAP_PX,
-  SEARCH_WORKSPACE_MORE_BUTTON_WIDTH_PX as QUERY_WORKSPACE_MORE_BUTTON_WIDTH_PX,
-  SEARCH_WORKSPACE_MORE_BUTTON_HEIGHT_PX as QUERY_WORKSPACE_MORE_BUTTON_HEIGHT_PX,
-  SEARCH_WORKSPACE_MORE_SECTION_GAP_PX as QUERY_WORKSPACE_MORE_SECTION_GAP_PX,
-  SEARCH_WORKSPACE_MORE_SECTION_BOTTOM_INSET_PX as QUERY_WORKSPACE_MORE_SECTION_BOTTOM_INSET_PX,
-  SEARCH_WORKSPACE_ARRANGE_SELECTOR_HEIGHT_PX as QUERY_WORKSPACE_ARRANGE_SELECTOR_HEIGHT_PX,
-  SEARCH_WORKSPACE_ARRANGE_SELECTOR_WIDTH_PX as QUERY_WORKSPACE_ARRANGE_SELECTOR_WIDTH_PX,
-  SEARCH_WORKSPACE_ARRANGE_SELECTOR_RIGHT_INSET_PX as QUERY_WORKSPACE_ARRANGE_SELECTOR_RIGHT_INSET_PX,
-  SEARCH_WORKSPACE_ARRANGE_SELECTOR_RESULTS_OVERLAP_PX as QUERY_WORKSPACE_ARRANGE_SELECTOR_RESULTS_OVERLAP_PX,
-  SEARCH_WORKSPACE_ARRANGE_SELECTOR_RESULTS_GAP_PX as QUERY_WORKSPACE_ARRANGE_SELECTOR_RESULTS_GAP_PX,
-  searchResultsFooterHostId as querySearchResultsFooterHostId,
-  calcSearchWorkspaceControlsWidthPx as calcQueryWorkspaceControlsWidthPx,
-  calcSearchWorkspaceInputWidthPx as calcQueryWorkspaceInputWidthPx,
-  calcSearchWorkspaceResultsTopPx as calcQueryWorkspaceResultsTopPx,
-  calcSearchWorkspaceResultsFooterHeightPx as calcQueryWorkspaceResultsFooterHeightPx,
-  calcSearchWorkspaceMoreButtonTopPx as calcQueryWorkspaceMoreButtonTopPx,
-  calcSearchWorkspaceResultsBoundsPx as calcQueryWorkspaceResultsBoundsPx,
-} from "./search-item";
+const DEFAULT_WIDTH_GR = GRID_SIZE * 4;
+const UNTITLED_QUERY_DISPLAY_TITLE = "Chat";
+const NEW_QUERY_DISPLAY_TITLE = "New Chat";
 
-/** The formatted view shows previews. The JSON Lines file contains the complete tool results. */
-export function chatTranscriptUrl(query: QueryItem, raw: boolean): string {
-  return new URL(`/files/${query.id}${raw ? "/chat" : ""}`, query.origin ?? window.location.origin).href;
+export interface QueryItem extends QueryMeasurable, TitledMixin, Item { }
+export interface QueryMeasurable extends ItemTypeMixin, PositionalMixin, XSizableMixin, FlagsMixin, Pick<Item, "pinnedTo"> { }
+
+function queryHitboxes(query: QueryMeasurable, blockSizePx: Dimensions, innerBoundsPx: BoundingBox) {
+  const isChat = query.pinnedTo != PinnedTo.Top;
+  const hitboxes = [
+    HitboxFns.create(isChat ? HitboxFlags.Click | HitboxFlags.ShowPointer : HitboxFlags.Click, innerBoundsPx),
+    HitboxFns.create(HitboxFlags.Move, innerBoundsPx),
+  ];
+  if (isChat) {
+    hitboxes.unshift(HitboxFns.create(HitboxFlags.OpenPopup, { x: 0, y: 0, ...blockSizePx }));
+  }
+  return hitboxes;
+}
+
+export function openQueryAsRoot(store: StoreContextModel, item: Item): void {
+  if (item.parentId == store.user.getUserMaybe()?.trashPageId || item.id == store.history.currentRootItemId()) { return; }
+  switchToItem(store, item.id, false);
+}
+
+export const QueryFns = {
+  create: (ownerId: Uid, parentId: Uid, relationshipToParent: string, ordering: Uint8Array): QueryItem => {
+    if (parentId == EMPTY_UID) { panic("Query item create: parent is empty."); }
+    return {
+      origin: null,
+      itemType: ItemType.Query,
+      ownerId,
+      id: newUid(),
+      parentId,
+      relationshipToParent,
+      field: null,
+      groupId: null,
+      pinnedTo: null,
+      creationDate: currentUnixTimeSeconds(),
+      lastModifiedDate: currentUnixTimeSeconds(),
+      dateTime: currentUnixTimeSeconds(),
+      endDateTime: null,
+      ordering,
+      title: "",
+      flags: QueryFlags.None,
+      spatialPositionGr: { x: 0.0, y: 0.0 },
+      spatialWidthGr: DEFAULT_WIDTH_GR,
+    };
+  },
+
+  fromObject: (o: any, origin: string | null): QueryItem => {
+    return ({
+      origin,
+      capabilities: normalizeItemCapabilities(o.capabilities),
+      itemType: ItemType.Query,
+      ownerId: o.ownerId,
+      id: o.id,
+      parentId: o.parentId,
+      relationshipToParent: o.relationshipToParent,
+      field: o.field ?? null,
+      groupId: o.groupId ?? null,
+      pinnedTo: o.pinnedTo ?? null,
+      creationDate: o.creationDate,
+      lastModifiedDate: o.lastModifiedDate,
+      dateTime: o.dateTime,
+      endDateTime: o.endDateTime ?? null,
+      ordering: new Uint8Array(o.ordering),
+      title: o.title ?? "",
+      flags: o.flags ?? QueryFlags.None,
+      spatialPositionGr: o.spatialPositionGr ?? { x: 0.0, y: 0.0 },
+      spatialWidthGr: o.spatialWidthGr ?? DEFAULT_WIDTH_GR,
+    });
+  },
+
+  toObject: (query: QueryItem): object => {
+    return ({
+      itemType: ItemType.Query,
+      ownerId: query.ownerId,
+      id: query.id,
+      parentId: query.parentId,
+      relationshipToParent: query.relationshipToParent,
+      field: query.field,
+      groupId: query.groupId,
+      pinnedTo: query.pinnedTo,
+      creationDate: query.creationDate,
+      lastModifiedDate: query.lastModifiedDate,
+      dateTime: query.dateTime,
+      endDateTime: query.endDateTime,
+      ordering: Array.from(query.ordering),
+      title: query.title,
+      flags: query.flags,
+      spatialPositionGr: query.spatialPositionGr,
+      spatialWidthGr: query.spatialWidthGr,
+    });
+  },
+
+  calcSpatialDimensionsBl: (query: QueryMeasurable): Dimensions => {
+    return { w: query.spatialWidthGr / GRID_SIZE, h: 1.0 };
+  },
+
+  calcGeometry_Spatial: (query: QueryMeasurable, containerBoundsPx: BoundingBox, containerInnerSizeBl: Dimensions, _parentIsPopup: boolean, emitHitboxes: boolean): ItemGeometry => {
+    const sizeBl = QueryFns.calcSpatialDimensionsBl(query);
+    const blockSizePx = {
+      w: containerBoundsPx.w / containerInnerSizeBl.w,
+      h: containerBoundsPx.h / containerInnerSizeBl.h
+    };
+    const boundsPx = {
+      x: (query.spatialPositionGr.x / GRID_SIZE) * blockSizePx.w + containerBoundsPx.x,
+      y: (query.spatialPositionGr.y / GRID_SIZE) * blockSizePx.h + containerBoundsPx.y,
+      w: sizeBl.w * blockSizePx.w + ITEM_BORDER_WIDTH_PX,
+      h: sizeBl.h * blockSizePx.h + ITEM_BORDER_WIDTH_PX,
+    };
+    const innerBoundsPx = zeroBoundingBoxTopLeft(boundsPx);
+    return {
+      boundsPx,
+      viewportBoundsPx: null,
+      blockSizePx,
+      hitboxes: emitHitboxes ? [
+        ...queryHitboxes(query, blockSizePx, innerBoundsPx),
+        HitboxFns.create(HitboxFlags.Resize, {
+          x: innerBoundsPx.w - RESIZE_BOX_SIZE_PX,
+          y: innerBoundsPx.h - RESIZE_BOX_SIZE_PX,
+          w: RESIZE_BOX_SIZE_PX,
+          h: RESIZE_BOX_SIZE_PX,
+        }),
+      ] : [],
+    };
+  },
+
+  calcGeometry_InComposite: (query: QueryMeasurable, blockSizePx: Dimensions, compositeWidthBl: number, leftMarginBl: number, topPx: number): ItemGeometry => {
+    const boundsPx = {
+      x: leftMarginBl * blockSizePx.w,
+      y: topPx,
+      w: compositeWidthBl * blockSizePx.w,
+      h: blockSizePx.h,
+    };
+    const innerBoundsPx = zeroBoundingBoxTopLeft(boundsPx);
+    return {
+      boundsPx,
+      viewportBoundsPx: null,
+      blockSizePx,
+      hitboxes: [
+        ...queryHitboxes(query, blockSizePx, innerBoundsPx),
+        HitboxFns.create(HitboxFlags.AttachComposite, {
+          x: 0,
+          y: innerBoundsPx.h - ATTACH_AREA_SIZE_PX,
+          w: innerBoundsPx.w,
+          h: ATTACH_AREA_SIZE_PX,
+        }),
+      ],
+    };
+  },
+
+  calcGeometry_Attachment: (query: QueryMeasurable, parentBoundsPx: BoundingBox, parentInnerSizeBl: Dimensions, index: number, isSelected: boolean): ItemGeometry => {
+    return calcGeometryOfAttachmentItemImpl(query, parentBoundsPx, parentInnerSizeBl, index, isSelected, false);
+  },
+
+  calcGeometry_ListItem: (query: QueryMeasurable, blockSizePx: Dimensions, row: number, col: number, widthBl: number, padTop: boolean, _expandable: boolean): ItemGeometry => {
+    const scale = blockSizePx.h / LINE_HEIGHT_PX;
+    const innerBoundsPx = {
+      x: 0.0,
+      y: 0.0,
+      w: blockSizePx.w * widthBl,
+      h: blockSizePx.h
+    };
+    const boundsPx = {
+      x: blockSizePx.w * col,
+      y: blockSizePx.h * row + (padTop ? LIST_PAGE_TOP_PADDING_PX * scale : 0),
+      w: blockSizePx.w * widthBl,
+      h: blockSizePx.h
+    };
+    return {
+      boundsPx,
+      viewportBoundsPx: null,
+      blockSizePx,
+      hitboxes: queryHitboxes(query, blockSizePx, innerBoundsPx),
+    };
+  },
+
+  calcGeometry_InCell: (query: QueryMeasurable, cellBoundsPx: BoundingBox, maximize: boolean): ItemGeometry => {
+    const sizeBl = QueryFns.calcSpatialDimensionsBl(query);
+    const boundsPx = maximize ? cloneBoundingBox(cellBoundsPx)! : calcBoundsInCellFromSizeBl(sizeBl, cellBoundsPx);
+    const blockSizePx = {
+      w: boundsPx.w / sizeBl.w,
+      h: boundsPx.h / sizeBl.h,
+    };
+    const innerBoundsPx = zeroBoundingBoxTopLeft(boundsPx);
+    return ({
+      boundsPx: cloneBoundingBox(boundsPx)!,
+      viewportBoundsPx: null,
+      blockSizePx,
+      hitboxes: [
+        ...queryHitboxes(query, blockSizePx, innerBoundsPx),
+        HitboxFns.create(HitboxFlags.Resize, {
+          x: innerBoundsPx.w - RESIZE_BOX_SIZE_PX,
+          y: innerBoundsPx.h - RESIZE_BOX_SIZE_PX,
+          w: RESIZE_BOX_SIZE_PX,
+          h: RESIZE_BOX_SIZE_PX,
+        }),
+      ],
+    });
+  },
+
+  asQueryMeasurable: (item: ItemTypeMixin): QueryMeasurable => {
+    if (isQueryItem(item)) { return item as QueryMeasurable; }
+    panic("not query measurable.");
+  },
+
+  handleClick: (visualElement: VisualElement, store: StoreContextModel): void => {
+    if (handleListPageLineItemClickMaybe(visualElement, store)) {
+      const item = visualElement.displayItem;
+      if (item.pinnedTo == PinnedTo.Top && item.parentId == store.user.getUserMaybe()?.queriesPageId) {
+        store.overlay.autoFocusChatInput.set(true);
+      }
+      return;
+    }
+    if (visualElement.flags & (VisualElementFlags.Popup | VisualElementFlags.ListPageRoot)) { return; }
+    openQueryAsRoot(store, visualElement.displayItem);
+  },
+
+  handleOpenPopupClick: (visualElement: VisualElement, store: StoreContextModel): void => {
+    const item = visualElement.displayItem;
+    const pagePath = store.history.currentPagePath();
+    if (pagePath == null || item.parentId == store.user.getUserMaybe()?.trashPageId) { return; }
+    // A chat needs the full workspace even when its title is a single block high.
+    const popup = { actualVeid: VeFns.actualVeidFromVe(visualElement), vePath: VeFns.veToPath(visualElement) };
+    if (isInsidePopupHierarchy(visualElement)) {
+      store.history.pushPopup(popup);
+    } else {
+      store.history.replacePopup(popup);
+    }
+    store.history.setFocus(VeFns.addVeidToPath({ itemId: item.id, linkIdMaybe: POPUP_LINK_UID }, pagePath));
+    arrangeNow(store, "query-popup");
+  },
+
+  cloneMeasurableFields: (query: QueryMeasurable): QueryMeasurable => {
+    return ({
+      itemType: query.itemType,
+      pinnedTo: query.pinnedTo,
+      spatialPositionGr: query.spatialPositionGr,
+      spatialWidthGr: query.spatialWidthGr,
+      flags: query.flags,
+    });
+  },
+
+  debugSummary: (_queryItem: QueryItem) => {
+    return "[query]";
+  },
+
+  getFingerprint: (queryItem: QueryItem): string => {
+    return `${queryItem.flags}~~~!@#~~~${queryItem.pinnedTo}~~~!@#~~~${queryItem.title}`;
+  },
+
+  /** The title shown for the item, which is a placeholder until it has one. */
+  displayTitle: (queryItem: QueryItem): string => {
+    if (queryItem.title != "") {
+      return queryItem.title;
+    }
+    return queryItem.pinnedTo == PinnedTo.Top
+      ? NEW_QUERY_DISPLAY_TITLE
+      : UNTITLED_QUERY_DISPLAY_TITLE;
+  },
+};
+
+
+export function isQueryItem(item: ItemTypeMixin | null): item is QueryItem {
+  if (item == null) { return false; }
+  return item.itemType == ItemType.Query || item.itemType == LEGACY_SEARCH_ITEM_TYPE;
+}
+
+export function asQueryItem(item: ItemTypeMixin): QueryItem {
+  if (isQueryItem(item)) { return item as QueryItem; }
+  const item_any: any = item;
+  const id = item_any["id"] ? item_any["id"] : "[unknown]";
+  panic(`item (id: ${id}) is a '${item.itemType}', not a query.`);
 }
 
 export function queryIconClass(queryItem: QueryItem): string {
   return queryItem.id == SEARCH_WORKSPACE_UID ? "fas fa-search" : "far fa-comment";
-}
-
-export function asQueryItem(item: ItemTypeMixin): QueryItem {
-  return asSearchItem(item);
-}
-
-export function isQueryItem(item: ItemTypeMixin | null): item is QueryItem {
-  return isSearch(item);
-}
-
-export const isQuery = isQueryItem;
-
-export const QUERY_CHAT_COMPOSER_BOTTOM_PX = 18;
-/** Space for the scope, model and tools controls underneath the composer. */
-export const QUERY_CHAT_SETTINGS_HEIGHT_PX = 38;
-export const QUERY_CHAT_TRANSCRIPT_COMPOSER_GAP_PX = 24;
-
-/** `composerHeightPx` is everything above the settings row: the input and draft attachments. */
-export function calcQueryChatTranscriptBoundsPx(
-  boundsPx: BoundingBox,
-  composerHeightPx: number = QUERY_WORKSPACE_CONTROLS_HEIGHT_PX,
-  activityHeightPx: number = 0,
-  readOnly = false,
-): BoundingBox {
-  const reservedBottomPx = readOnly ? QUERY_WORKSPACE_CONTROLS_HEIGHT_PX : QUERY_CHAT_COMPOSER_BOTTOM_PX +
-    QUERY_CHAT_SETTINGS_HEIGHT_PX +
-    Math.max(QUERY_WORKSPACE_CONTROLS_HEIGHT_PX, composerHeightPx) +
-    Math.max(0, activityHeightPx) +
-    QUERY_CHAT_TRANSCRIPT_COMPOSER_GAP_PX;
-  return {
-    x: 0,
-    y: 0,
-    w: boundsPx.w,
-    h: Math.max(0, boundsPx.h - reservedBottomPx),
-  };
-}
-
-type QueryItemOrId = QueryItem | Uid;
-
-function queryItemId(queryItemOrId: QueryItemOrId): Uid {
-  return typeof queryItemOrId == "string" ? queryItemOrId : queryItemOrId.id;
-}
-
-export function getQueryText(store: StoreContextModel, queryItemOrId: QueryItemOrId): string {
-  return store.perItem.getSearchQuery(queryItemId(queryItemOrId));
-}
-
-export function setQueryText(store: StoreContextModel, queryItemOrId: QueryItemOrId, text: string): void {
-  store.perItem.setSearchQuery(queryItemId(queryItemOrId), text);
-}
-
-export function getQueryMode(store: StoreContextModel, queryItemOrId: QueryItemOrId): QueryMode {
-  return store.perItem.getQueryMode(queryItemId(queryItemOrId));
-}
-
-export function setQueryMode(store: StoreContextModel, queryItemOrId: QueryItemOrId, mode: QueryMode): void {
-  store.perItem.setQueryMode(queryItemId(queryItemOrId), mode);
-}
-
-export function setQueryChatComposerHeightPx(
-  store: StoreContextModel,
-  queryItemOrId: QueryItemOrId,
-  composerHeightPx: number,
-): void {
-  updateQueryRuntime(store, queryItemOrId, current => ({
-    ...current,
-    chat: {
-      ...current.chat,
-      composerHeightPx: Math.max(QUERY_WORKSPACE_CONTROLS_HEIGHT_PX, composerHeightPx),
-    },
-  }));
-}
-
-export function setQueryChatActivityHeightPx(
-  store: StoreContextModel,
-  queryItemOrId: QueryItemOrId,
-  activityHeightPx: number,
-): void {
-  updateQueryRuntime(store, queryItemOrId, current => ({
-    ...current,
-    chat: {
-      ...current.chat,
-      activityHeightPx: Math.max(0, activityHeightPx),
-    },
-  }));
-}
-
-export function getQueryRuntime(store: StoreContextModel, queryItemOrId: QueryItemOrId): QueryRuntime {
-  return store.perItem.getQueryRuntime(queryItemId(queryItemOrId));
-}
-
-export function updateQueryRuntime(
-  store: StoreContextModel,
-  queryItemOrId: QueryItemOrId,
-  update: (runtime: QueryRuntime) => QueryRuntime,
-): QueryRuntime {
-  return store.perItem.updateQueryRuntime(queryItemId(queryItemOrId), update);
-}
-
-export function getQuerySearchResults(store: StoreContextModel, queryItemOrId: QueryItemOrId): Array<SearchResult> | null {
-  return getQueryRuntime(store, queryItemOrId).search.session?.results ?? null;
-}
-
-export function getQuerySearchHasMoreResults(store: StoreContextModel, queryItemOrId: QueryItemOrId): boolean {
-  return getQueryRuntime(store, queryItemOrId).search.session?.hasMore ?? false;
-}
-
-/**
- * The focused result index while the "More" button below the results has the keyboard focus ring. It is a value of the
- * focused index rather than separate state so that everything that resets the focused index (a new search, a click,
- * keyboard moves) also takes the ring off the button. Negative, so code that clamps the index reads it as "no result".
- */
-export const QUERY_SEARCH_MORE_BUTTON_FOCUS_INDEX = -2;
-
-/**
- * The "More" button's own load function, registered by the search workspace that draws it, so the keyboard loads
- * through the same path as a click: that path tracks the loading state the button shows and drops a response that
- * arrives after a new search has started.
- */
-const querySearchLoadMoreHandlers = new Map<Uid, () => Promise<boolean>>();
-
-export function registerQuerySearchLoadMoreHandler(queryItemId: Uid, handler: () => Promise<boolean>): () => void {
-  querySearchLoadMoreHandlers.set(queryItemId, handler);
-  return () => {
-    if (querySearchLoadMoreHandlers.get(queryItemId) == handler) {
-      querySearchLoadMoreHandlers.delete(queryItemId);
-    }
-  };
-}
-
-/** Resolves true if more results were added; false if nothing loaded (none to load, a load already running, etc.). */
-export function requestQuerySearchLoadMore(queryItemId: Uid): Promise<boolean> {
-  const handler = querySearchLoadMoreHandlers.get(queryItemId);
-  return handler ? handler() : Promise.resolve(false);
-}
-
-export function getQuerySearchFocusedResultIndex(store: StoreContextModel, queryItemOrId: QueryItemOrId): number {
-  return store.perItem.getSearchFocusedResultIndex(queryItemId(queryItemOrId));
-}
-
-export function setQuerySearchFocusedResultIndex(store: StoreContextModel, queryItemOrId: QueryItemOrId, index: number): void {
-  store.perItem.setSearchFocusedResultIndex(queryItemId(queryItemOrId), index);
-}
-
-const normalizeQuerySearchArrangeAlgorithm = (arrangeAlgorithm: string | null | undefined): ArrangeAlgorithmType =>
-  arrangeAlgorithm == ArrangeAlgorithm.Grid ? ArrangeAlgorithm.Grid : ArrangeAlgorithm.Catalog;
-
-export function getQuerySearchArrangeAlgorithm(store: StoreContextModel, queryItemOrId: QueryItemOrId): ArrangeAlgorithmType {
-  return normalizeQuerySearchArrangeAlgorithm(
-    store.perItem.getSearchArrangeAlgorithm(queryItemId(queryItemOrId)) ??
-    store.general.searchResultsArrangeAlgorithm()
-  );
-}
-
-export function setQuerySearchArrangeAlgorithm(
-  store: StoreContextModel,
-  queryItemOrId: QueryItemOrId,
-  arrangeAlgorithm: ArrangeAlgorithmType,
-): void {
-  const normalizedArrangeAlgorithm = normalizeQuerySearchArrangeAlgorithm(arrangeAlgorithm);
-  store.perItem.setSearchArrangeAlgorithm(queryItemId(queryItemOrId), normalizedArrangeAlgorithm);
-  if (store.general.searchResultsArrangeAlgorithm() != normalizedArrangeAlgorithm) {
-    store.general.setSearchResultsArrangeAlgorithm(normalizedArrangeAlgorithm);
-  }
 }

@@ -26,7 +26,7 @@ import { asTableItem, TableFns } from "../items/table-item";
 import { asPasswordItem } from "../items/password-item";
 import { isClipboardTextCreateItem } from "../items/text-item";
 import { asNoteItem, isNote, concatNoteInlineMarks, concatNoteUrls, NoteFns, noteUrlForInsertedText, splitNoteInlineMarks, splitNoteUrls, updateNoteInlineMarksForTextChange, updateNoteUrlsForTextChange } from "../items/note-item";
-import { getQueryText, setQueryText } from "../items/query-item";
+import { getQueryText, setQueryText } from "../items/query-workspace";
 import { requestArrange } from "../layout/arrange";
 import { VesCache } from "../layout/ves-cache";
 import { isTableView, VeFns, type VisualElement, type VisualElementPath } from "../layout/visual-element";
@@ -140,7 +140,7 @@ export function setNoteTitleFromEditedText(note: ReturnType<typeof asNoteItem>, 
 }
 
 function modelText(store: StoreContextModel, item: Item, info: TextEditInfo): string {
-  if (info.itemType == ItemType.Search) { return getQueryText(store, item.id); }
+  if (info.itemType == ItemType.Query) { return getQueryText(store, item.id); }
   if (info.colNum != null) {
     const columns = info.itemType == ItemType.Page ? asPageItem(item).tableColumns : asTableItem(item).tableColumns;
     return columns[info.colNum]?.name ?? "";
@@ -188,7 +188,7 @@ function normalizeNoteEditorLineBreaks(element: HTMLElement): void {
  * password, and a note where it is shown on one line (see note_line_breaks.ts). Query text can have several lines.
  */
 function editShowsOneLine(item: Item, info: TextEditInfo): boolean {
-  if (info.itemType == ItemType.Search) { return false; }
+  if (info.itemType == ItemType.Query) { return false; }
   if (info.itemType != ItemType.Note || info.colNum != null) { return true; }
   const noteVe = VesCache.current.readNode(info.itemPath);
   return noteVe != null && isNote(item) && noteVeShowsOneLine(noteVe);
@@ -437,7 +437,7 @@ export function makeTextEditStore(getStore: () => StoreContextModel): TextEditSt
   };
 
   const markDirty = (item: Item, field: TextEditField = "title") => {
-    if (item.clientOnly || !itemCanEdit(item) || item.itemType == ItemType.Search) { return; }
+    if (item.clientOnly || !itemCanEdit(item) || item.itemType == ItemType.Query) { return; }
     let save = pending.get(item.id);
     if (save == null) {
       save = {
@@ -596,7 +596,7 @@ export function makeTextEditStore(getStore: () => StoreContextModel): TextEditSt
       historyBefore, grouped ? `${item.id}:${historyInputType}:${typingFlags}` : undefined) : null;
     historyBefore = undefined;
     historyInputType = "";
-    if (info.itemType == ItemType.Search) {
+    if (info.itemType == ItemType.Query) {
       setQueryText(getStore(), item.id, newText.replace(/\u200B/g, ""));
     } else if (info.colNum != null) {
       const columns = info.itemType == ItemType.Page ? asPageItem(item).tableColumns : asTableItem(item).tableColumns;
@@ -649,7 +649,7 @@ export function makeTextEditStore(getStore: () => StoreContextModel): TextEditSt
     if (active != null) {
       const item = itemState.get(active.itemId);
       const element = document.getElementById(textEditElementId(active.info));
-      if (item != null && element instanceof HTMLElement && active.info.itemType != ItemType.Search) {
+      if (item != null && element instanceof HTMLElement && active.info.itemType != ItemType.Query) {
         resyncPlainEditorDom(element, modelText(getStore(), item, active.info));
       }
       if (isClipboardTextCreateItem(item)) {

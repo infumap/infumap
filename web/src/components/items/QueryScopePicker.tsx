@@ -17,7 +17,7 @@
 */
 
 import { For, Show, createSignal, onMount } from "solid-js";
-import { getQueryRuntime } from "../../items/query-item";
+import { getChatRuntime } from "../../items/chat-runtime";
 import { queryChatSetupFixedReason, queryConfigurationChangeBlockedReason, setQueryChatScope } from "../../items/query-configuration-state";
 import { RETIRED_CHAT_SCOPE_MESSAGE } from "../../items/query-configuration-availability";
 import { EVERYTHING_SCOPE, scopeRefsEqual, type ScopeRef } from "../../items/query-configuration";
@@ -35,45 +35,69 @@ import { DIALOG_INPUT_CLASS, DIALOG_NOTE_CLASS, DialogHeader } from "../library/
 /** Below this many collections, the list is short enough to scan without a filter. */
 const COLLECTION_FILTER_MIN_COUNT = 7;
 
-interface QueryScopePickerProps extends QueryPickerProps {
-  /**
-   * Search always uses scope; chat uses it when Infumap tools are enabled. When it is not used the picker is hidden,
-   * not shown disabled: a greyed "Not used" took the room of a control that did nothing, and in the chat panel it
-   * made the model and tools pickers truncate. Turning on Infumap tools brings it back.
-   */
-  inUse?: () => boolean,
-  note?: () => string | null,
-  onChange?: () => void,
-  /** Search uses the scope remembered for search, which no query or profile owns, in place of this query's. */
-  searchScope?: () => boolean,
+type ScopeControlProps = Omit<QueryPickerProps, "queryItem">;
+
+interface ScopePickerProps extends ScopeControlProps {
+  selected: () => ScopeRef,
+  select: (scope: ScopeRef) => void,
+  blockedReason?: () => string | null,
+  previousScopeItems?: () => string[],
+  onOpen?: () => void,
 }
 
-export function QueryScopePicker(props: QueryScopePickerProps) {
+export function SearchScopePicker(props: ScopeControlProps & { onChange: () => void }) {
+  const store = useStore();
+  return <ScopePicker {...props} selected={store.general.searchScope}
+    select={scope => {
+      store.general.setSearchScope(scope);
+      props.onChange();
+    }} />;
+}
+
+/** Only chats with Infumap tools enabled use a scope. */
+export function ChatScopePicker(props: QueryPickerProps & { inUse: () => boolean }) {
   const store = useStore();
   onMount(() => {
-    if (!props.searchScope?.()) {
-      void store.general.queryProfiles.retrieve();
-      void store.general.retrieveChatBackends();
+    void store.general.queryProfiles.retrieve();
+    void store.general.retrieveChatBackends();
+  });
+  const previousScopeItems = () => getChatRuntime(store, props.queryItem()).scopeItemIds;
+  const blockedReason = () => {
+    const reason = queryConfigurationChangeBlockedReason(store, props.queryItem()) ?? queryChatSetupFixedReason(store, props.queryItem());
+    if (reason != null) { return reason; }
+    if (getChatRuntime(store, props.queryItem()).configurationInitialized || store.general.initialQuerySetup() != null) {
+      return null;
     }
+    return store.general.queryProfiles.error() ?? store.general.chatBackendsError() ?? "Loading the default query settings…";
+  };
+  return <Show when={props.inUse()}>
+    <ScopePicker {...props} selected={() => queryScope(store, props.queryItem())}
+      select={scope => setQueryChatScope(store, props.queryItem(), scope)}
+      blockedReason={blockedReason} previousScopeItems={previousScopeItems}
+      onOpen={() => {
+        void store.general.queryProfiles.refresh();
+        void describeQueryScopeItems(previousScopeItems(), true);
+      }} />
+  </Show>;
+}
+
+function ScopePicker(props: ScopePickerProps) {
+  const store = useStore();
+  onMount(() => {
     if (queryCollections() == null) { void refreshQueryCollections(store); }
   });
   const [filter, setFilter] = createSignal("");
-  const searchScope = () => props.searchScope?.() == true;
-  const selected = (): ScopeRef => searchScope() ? store.general.searchScope() : queryScope(store, props.queryItem());
-  const blockedReason = () => searchScope() ? null
-    : queryConfigurationChangeBlockedReason(store, props.queryItem()) ?? queryChatSetupFixedReason(store, props.queryItem());
+  const selected = props.selected;
+  const blockedReason = () => props.blockedReason?.() ?? null;
   const unavailable = () => queryScopeUnavailable(selected());
   const unverified = () => selected().kind != "everything" && selected().kind != "unavailable" && queryCollectionsError() != null;
-  const inUse = () => props.inUse?.() != false;
-  const previousScopeItems = () => searchScope() ? [] : getQueryRuntime(store, props.queryItem()).scopeItemIds;
+  const previousScopeItems = () => props.previousScopeItems?.() ?? [];
   const needsCollection = () => previousScopeItems().length > 0;
-  const ready = () => searchScope() || getQueryRuntime(store, props.queryItem()).configurationInitialized || store.general.initialQuerySetup() != null;
-  const disabled = () => props.disabled?.() == true || blockedReason() != null || !ready();
+  const disabled = () => props.disabled?.() == true || blockedReason() != null;
   const label = () => needsCollection() ? "Choose a collection" : queryScopeName(selected());
   const warning = () => needsCollection() || unavailable() || unverified() || queryScopeEmptyText(selected()) != null;
   const title = () => {
     if (blockedReason() != null) { return blockedReason()!; }
-    if (!ready()) { return store.general.queryProfiles.error() ?? store.general.chatBackendsError() ?? "Loading the default query settings…"; }
     if (needsCollection()) { return RETIRED_CHAT_SCOPE_MESSAGE; }
     if (unverified()) { return `${queryCollectionsError()} Could not verify the saved collection.`; }
     return [`Scope: ${queryScopeName(selected())}`, queryScopeUnavailableText(selected()), queryScopeEmptyText(selected())]
@@ -84,9 +108,7 @@ export function QueryScopePicker(props: QueryScopePickerProps) {
     close();
     if (isSelected(scope)) { return; }
     props.beforeChange?.();
-    if (searchScope()) { store.general.setSearchScope(scope); }
-    else { setQueryChatScope(store, props.queryItem(), scope); }
-    props.onChange?.();
+    props.select(scope);
   };
   const isSelected = (scope: ScopeRef) => !needsCollection() && scopeRefsEqual(scope, selected());
   const radioIcon = (checked: boolean) =>
@@ -145,15 +167,14 @@ export function QueryScopePicker(props: QueryScopePickerProps) {
   const showFilter = () => (queryCollections()?.length ?? 0) >= COLLECTION_FILTER_MIN_COUNT;
   const sectionHeading = (text: string) => <div class="px-3 pb-0.5 pt-2 text-[11px] font-medium text-neutral-500">{text}</div>;
 
-  return <Show when={inUse()}><QueryPickerPopover width={340} compact={props.compact} disabled={disabled()} buttonRef={props.buttonRef} onTabKey={props.onTabKey}
+  return <QueryPickerPopover width={340} compact={props.compact} disabled={disabled()} buttonRef={props.buttonRef} onTabKey={props.onTabKey}
     buttonClass="max-w-[220px] shrink-[3] cursor-pointer" ariaLabel={`Scope: ${label()}`} title={title()}
     label={<><i class={warning() ? "bi-exclamation-triangle shrink-0 text-[11px] text-amber-600" : "bi-funnel shrink-0 text-[11px]"} />
       <span class="min-w-0 truncate">{label()}</span></>}
     onOpen={() => {
       setFilter("");
-      void store.general.queryProfiles.refresh();
+      props.onOpen?.();
       void refreshQueryCollections(store);
-      void describeQueryScopeItems(previousScopeItems(), true);
     }}>
     {close => <>
       <DialogHeader title="Scope"
@@ -218,5 +239,5 @@ export function QueryScopePicker(props: QueryScopePickerProps) {
         </div>
       </div>
     </>}
-  </QueryPickerPopover></Show>;
+  </QueryPickerPopover>;
 }

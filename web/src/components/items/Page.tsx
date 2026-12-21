@@ -137,7 +137,7 @@ export const Page_Desktop: Component<VisualElementProps> = (props: VisualElement
         <Match when={itemType == ItemType.Text}><i class="far fa-file-lines" /></Match>
         <Match when={itemType == ItemType.Image}><i class="fa fa-image" /></Match>
         <Match when={itemType == ItemType.Link}><i class="fa fa-link" /></Match>
-        <Match when={itemType == ItemType.Search}><i class="fa fa-search" /></Match>
+        <Match when={itemType == ItemType.Query}><i class="far fa-comment" /></Match>
         <Match when={itemType == ItemType.Password}><i class="fa fa-eye-slash" /></Match>
         <Match when={itemType == ItemType.Rating}><i class="fa fa-star" /></Match>
         <Match when={itemType == ItemType.Divider}><i class="fa fa-arrows-h" /></Match>

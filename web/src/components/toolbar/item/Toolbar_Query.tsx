@@ -18,19 +18,21 @@
 
 import { Component, Show } from "solid-js";
 import { ClickState } from "../../../input/state";
-import { asQueryItem, chatTranscriptUrl, getQueryRuntime } from "../../../items/query-item";
+import { SEARCH_WORKSPACE_UID } from "../../../util/uid";
+import { asQueryItem } from "../../../items/query-item";
+import { chatTranscriptUrl, getChatRuntime } from "../../../items/chat-runtime";
 import { useStore } from "../../../store/StoreProvider";
 import { InfuIconButton } from "../../library/InfuIconButton";
 import { getToolbarFocusItem } from "../toolbarFocus";
 import { Toolbar_InfoAndId } from "./Toolbar_InfoAndId";
 
 
-export const Toolbar_Search: Component = () => {
+export const Toolbar_Query: Component = () => {
   const store = useStore();
   let openFileDiv: HTMLDivElement | undefined;
 
   const queryItem = () => asQueryItem(getToolbarFocusItem(store));
-  const canOpenChatFile = () => getQueryRuntime(store, queryItem()).chat.revision > 0;
+  const canOpenChatFile = () => queryItem().id != SEARCH_WORKSPACE_UID && getChatRuntime(store, queryItem()).transcript.revision > 0;
 
   const handleOpenFile = () => {
     window.open(chatTranscriptUrl(queryItem(), false), "_blank", "noopener");

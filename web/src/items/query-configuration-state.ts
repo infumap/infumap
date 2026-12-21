@@ -4,7 +4,8 @@
 */
 
 import type { StoreContextModel } from "../store/StoreProvider";
-import { getQueryRuntime, updateQueryRuntime, type QueryItem } from "./query-item";
+import { type QueryItem } from "./query-item";
+import { getChatRuntime, updateChatRuntime } from "./chat-runtime";
 import {
   appliedProfileRef,
   cloneQueryConfiguration,
@@ -19,7 +20,7 @@ import {
 
 /** Editing affects the next turn. Loading and active requests own the current turn's settings. */
 export function queryConfigurationChangeBlockedReason(store: StoreContextModel, queryItem: QueryItem): string | null {
-  const chat = getQueryRuntime(store, queryItem).chat;
+  const chat = getChatRuntime(store, queryItem).transcript;
   if (chat.requestId != null) { return "Wait for the current response to finish."; }
   if (chat.runningElsewhere) { return "This chat will refresh when the current response or upload finishes."; }
   if (chat.loadState == "loading") { return "Wait for this chat to load before changing settings."; }
@@ -29,7 +30,7 @@ export function queryConfigurationChangeBlockedReason(store: StoreContextModel, 
 
 /** Why this chat's scope and tools can't change, or null if they can. The model and privacy mode always can. */
 export function queryChatSetupFixedReason(store: StoreContextModel, queryItem: QueryItem): string | null {
-  return getQueryRuntime(store, queryItem).chat.fixedSetup == null ? null
+  return getChatRuntime(store, queryItem).transcript.fixedSetup == null ? null
     : "Fixed by this chat's first message. Start a new chat to change it.";
 }
 
@@ -44,10 +45,10 @@ function assertQueryConfigurationEditable(store: StoreContextModel, queryItem: Q
 }
 
 function setQuerySetup(store: StoreContextModel, queryItem: QueryItem, setup: InitialQuerySetup): void {
-  updateQueryRuntime(store, queryItem, current => ({
+  updateChatRuntime(store, queryItem, current => ({
     ...current,
-    configuration: cloneQueryConfiguration(current.chat.fixedSetup == null ? setup.configuration : {
-      ...setup.configuration, scope: current.chat.fixedSetup.scope, capabilities: current.chat.fixedSetup.capabilities,
+    configuration: cloneQueryConfiguration(current.transcript.fixedSetup == null ? setup.configuration : {
+      ...setup.configuration, scope: current.transcript.fixedSetup.scope, capabilities: current.transcript.fixedSetup.capabilities,
     }),
     appliedProfile: appliedProfileRef(setup.profile),
     configurationInitialized: true,
@@ -63,7 +64,7 @@ export function applyQueryProfile(store: StoreContextModel, queryItem: QueryItem
 
 /** A late default can initialize a pending query, but cannot change an applied, edited or restored setup. */
 export function initializeQueryConfiguration(store: StoreContextModel, queryItem: QueryItem): boolean {
-  if (getQueryRuntime(store, queryItem).configurationInitialized) { return true; }
+  if (getChatRuntime(store, queryItem).configurationInitialized) { return true; }
   const setup = store.general.initialQuerySetup();
   if (setup == null) { return false; }
   // Initialization is also needed while a first request waits for its complete default setup.
@@ -90,7 +91,7 @@ export function updateQueryConfiguration(
   if (!initializeQueryConfiguration(store, queryItem)) {
     throw new Error("The default query settings have not loaded yet.");
   }
-  updateQueryRuntime(store, queryItem, current => ({
+  updateChatRuntime(store, queryItem, current => ({
     ...current,
     configuration: cloneQueryConfiguration({ ...current.configuration, ...patch }),
   }));
@@ -106,7 +107,7 @@ export function setQueryConfigurationCapability(
     throw new Error("The default query settings have not loaded yet.");
   }
   assertQueryChatSetupEditable(store, queryItem);
-  const capabilities = new Set(getQueryRuntime(store, queryItem).configuration.capabilities);
+  const capabilities = new Set(getChatRuntime(store, queryItem).configuration.capabilities);
   if (enabled) { capabilities.add(capability); }
   else { capabilities.delete(capability); }
   updateQueryConfiguration(store, queryItem, { capabilities: [...capabilities] });
@@ -119,7 +120,7 @@ export function setQueryChatScope(store: StoreContextModel, queryItem: QueryItem
   if (!initializeQueryConfiguration(store, queryItem)) {
     throw new Error("The default query settings have not loaded yet.");
   }
-  updateQueryRuntime(store, queryItem, current => ({
+  updateChatRuntime(store, queryItem, current => ({
     ...current,
     configuration: cloneQueryConfiguration({ ...current.configuration, scope }),
     scopeItemIds: scopeRefCollectionId(scope) != null ? [] : current.scopeItemIds,
@@ -128,7 +129,7 @@ export function setQueryChatScope(store: StoreContextModel, queryItem: QueryItem
 
 /** The saved profile this query's setup came from, as it is saved now. Null once that profile is deleted. */
 export function appliedSavedProfile(store: StoreContextModel, queryItem: QueryItem): QueryProfile | null {
-  const applied = getQueryRuntime(store, queryItem).appliedProfile;
+  const applied = getChatRuntime(store, queryItem).appliedProfile;
   if (applied == null) { return null; }
   return store.general.queryProfiles.collection()?.profiles.find(profile => profile.id == applied.id) ?? null;
 }
@@ -136,7 +137,7 @@ export function appliedSavedProfile(store: StoreContextModel, queryItem: QueryIt
 /** Whether this query's setup differs from its applied profile as saved now. */
 export function isQueryConfigurationModified(store: StoreContextModel, queryItem: QueryItem): boolean {
   const profile = appliedSavedProfile(store, queryItem);
-  return profile != null && !queryConfigurationsEqual(getQueryRuntime(store, queryItem).configuration, profile.configuration);
+  return profile != null && !queryConfigurationsEqual(getChatRuntime(store, queryItem).configuration, profile.configuration);
 }
 
 /** Restore recorded resources and provenance together; default initialization cannot overwrite them. */
@@ -145,7 +146,7 @@ export function restoreQueryConfiguration(
   queryItem: QueryItem,
   settings: QueryChatSettings,
 ): void {
-  updateQueryRuntime(store, queryItem, current => ({
+  updateChatRuntime(store, queryItem, current => ({
     ...current,
     configuration: cloneQueryConfiguration(settings.configuration),
     appliedProfile: appliedProfileRef(settings.appliedProfile),
@@ -162,7 +163,7 @@ export function snapshotQueryChatSettings(
   if (!initializeQueryConfiguration(store, queryItem)) {
     throw new Error("The default query settings have not loaded yet.");
   }
-  const runtime = getQueryRuntime(store, queryItem);
+  const runtime = getChatRuntime(store, queryItem);
   return {
     configuration: cloneQueryConfiguration(runtime.configuration),
     appliedProfile: appliedProfileRef(runtime.appliedProfile),

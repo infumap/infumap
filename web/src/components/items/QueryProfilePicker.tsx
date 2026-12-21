@@ -1,7 +1,8 @@
 /* Copyright (C) The Infumap Authors. SPDX-License-Identifier: AGPL-3.0-or-later */
 
 import { For, Show, createSignal } from "solid-js";
-import { getQueryRuntime, type QueryItem } from "../../items/query-item";
+import { type QueryItem } from "../../items/query-item";
+import { getChatRuntime } from "../../items/chat-runtime";
 import { cloneQueryConfiguration, queryConfigurationsEqual, scopeRefsEqual, type QueryConfiguration, type QueryProfile } from "../../items/query-configuration";
 import {
   appliedSavedProfile, applyQueryProfile, isQueryConfigurationModified, queryChatSetupFixedReason,
@@ -48,11 +49,11 @@ export function QueryProfilePicker(props: QueryProfilePickerProps) {
 
   const collection = () => store.general.queryProfiles.collection();
   const profiles = () => collection()?.profiles ?? [];
-  const runtime = () => getQueryRuntime(store, props.queryItem());
+  const runtime = () => getChatRuntime(store, props.queryItem());
   const active = () => appliedSavedProfile(store, props.queryItem());
   const isActive = (profile: QueryProfile) => active()?.id == profile.id;
   const modified = () => isQueryConfigurationModified(store, props.queryItem());
-  const unavailable = (profile: QueryProfile) => queryConfigurationIssues(store, profile.configuration, "chat")
+  const unavailable = (profile: QueryProfile) => queryConfigurationIssues(store, profile.configuration)
     .filter(issue => issue.active && issue.status == "unavailable");
   const reason = (): string | null => props.blockedReason?.() ?? queryConfigurationChangeBlockedReason(store, props.queryItem())
     ?? (props.disabled?.() ? "Wait for the current response to finish." : null);

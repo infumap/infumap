@@ -18,7 +18,7 @@
 
 import { LINK_TRIANGLE_SIZE_PX } from "../constants";
 import type { LinkItem, StandInItem } from "../items/link-item";
-import { isQuerySearchResultLink } from "../items/search-item";
+import { isQuerySearchResultLink } from "../items/search-results";
 import { LIST_PAGE_MAIN_ITEM_LINK_ITEM } from "./arrange/page_list";
 import { Hitbox, HitboxFlags, HitboxFns } from "./hitbox";
 import { ItemGeometry } from "./item-geometry";

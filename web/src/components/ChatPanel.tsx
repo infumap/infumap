@@ -36,7 +36,8 @@ import {
 import { chatContextEntries } from "../items/chat-context";
 import { navigateToQueries, pastedItemId } from "../layout/navigation";
 import { asNoteItem, isNote } from "../items/note-item";
-import { getQueryRuntime, type QueryItem } from "../items/query-item";
+import { type QueryItem } from "../items/query-item";
+import { getChatRuntime } from "../items/chat-runtime";
 import { ensureQueryConfigurationReady, queryConfigurationChangeBlockedReason } from "../items/query-configuration-state";
 import { itemState } from "../store/ItemState";
 import { useStore } from "../store/StoreProvider";
@@ -48,7 +49,7 @@ import { createChatPanelGeometry } from "./chatPanelGeometry";
 import { QueryPickerPopover } from "./items/QueryPickerPopover";
 import { QueryModelPicker } from "./items/QueryModelPicker";
 import { QueryProfilePicker } from "./items/QueryProfilePicker";
-import { QueryScopePicker } from "./items/QueryScopePicker";
+import { ChatScopePicker } from "./items/QueryScopePicker";
 import { QueryToolsPicker } from "./items/QueryToolsPicker";
 import {
   FLOATING_DIALOG_SURFACE_CLASS, MENU_ITEM_DISABLED_CLASS, MENU_SEPARATOR_CLASS, dialogIconButtonClass, menuItemClass,
@@ -88,7 +89,7 @@ export const ChatPanel: Component = () => {
       store.history.currentPopupSpec()?.actualVeid.itemId != chatPanelActiveChatId()));
 
   const chatItem = () => chatPanelChatItem(store);
-  const chat = () => { const item = chatItem(); return item == null ? null : getQueryRuntime(store, item).chat; };
+  const chat = () => { const item = chatItem(); return item == null ? null : getChatRuntime(store, item).transcript; };
   const streaming = () => { const item = chatItem(); return item == null ? null : chatStreamingStateForQuery(item.id); };
   const running = () => {
     const state = streaming();
@@ -104,7 +105,7 @@ export const ChatPanel: Component = () => {
   });
   createEffect(() => {
     const item = newQuery();
-    if (visible() && item != null && !getQueryRuntime(store, item).configurationInitialized) {
+    if (visible() && item != null && !getChatRuntime(store, item).configurationInitialized) {
       void ensureQueryConfigurationReady(store, item).catch(() => { /* the chip stays empty until it loads */ });
     }
   });
@@ -455,7 +456,7 @@ export const ChatPanel: Component = () => {
             <div class="mt-1 flex min-w-0 items-center justify-end gap-1.5 text-control-text"
               style="font-size: 13px; line-height: 20px;">
               <div class="mr-auto flex shrink-0"><QueryProfilePicker queryItem={item} disabled={busy} /></div>
-              <QueryScopePicker queryItem={item} disabled={setupDisabled} note={setupNote} compact
+              <ChatScopePicker queryItem={item} disabled={setupDisabled} note={setupNote} compact
                 inUse={() => queryChatUsesInfumapData(store, item())} />
               <QueryModelPicker queryItem={item} disabled={setupDisabled} note={setupNote} compact />
               <QueryToolsPicker queryItem={item} locked={setupDisabled} note={setupNote} compact

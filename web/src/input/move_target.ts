@@ -20,7 +20,7 @@ import { isContainer } from "../items/base/container-item";
 import { ArrangeAlgorithm, asPageItem, isPage } from "../items/page-item";
 import { HitboxFlags } from "../layout/hitbox";
 import { isAnswerOrInAnswer } from "../items/work-item";
-import { isQuerySearchResultsPage } from "../items/query-item";
+import { isQuerySearchResultsPage } from "../items/search-results";
 import { VesCache } from "../layout/ves-cache";
 import { VisualElement, VisualElementFlags, VisualElementPath, VeFns } from "../layout/visual-element";
 import { wouldCreateRelationshipCycle } from "../store/ItemState";

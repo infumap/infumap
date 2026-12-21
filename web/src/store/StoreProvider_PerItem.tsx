@@ -20,15 +20,13 @@ import { EMPTY_VEID, Veid } from "../layout/visual-element";
 import { BooleanSignal, InfuSignal, NumberSignal, createBooleanSignal, createInfuSignal, createNumberSignal } from "../util/signals";
 import { createChatDraft } from "../items/chat-draft";
 import type { GenerationSettings } from "../items/generation";
-import type { LoadChatAttachment, SearchResponse } from "../server";
+import type { LoadChatAttachment } from "../server";
 import {
   EVERYTHING_SCOPE, appliedProfileRef, cloneQueryConfiguration,
-  type AppliedProfile, type InitialQuerySetup, type QueryChatFixedSetup, type QueryConfiguration, type ScopeRef,
+  type AppliedProfile, type InitialQuerySetup, type QueryChatFixedSetup, type QueryConfiguration,
 } from "../items/query-configuration";
-import type { ArrangeAlgorithm } from "../items/page-item";
 import type { Uid } from "../util/uid";
 
-export type QueryMode = "search" | "chat" | null;
 export type ChatCapability = string;
 
 export interface QueryChatActivityToolCall {
@@ -105,29 +103,18 @@ export interface QueryChatCompletedActivity {
 
 export type QueryChatLoadState = "unloaded" | "loading" | "loaded" | "failed";
 
-/** The successful search behind the visible pages. The input and scope picker can already have changed. */
-export interface SearchSession extends SearchResponse {
-  text: string,
-  scope: ScopeRef,
-  page: number,
-}
-
-export interface QueryRuntime {
+export interface ChatRuntime {
   draft: ReturnType<typeof createChatDraft>,
-  mode: QueryMode,
-  text: string,
+  /** The initial editor is replaced by the transcript composer once a chat starts, even across reloads. */
+  started: boolean,
+  initialText: string,
   configuration: QueryConfiguration,
   /** False until a complete profile or recorded configuration is applied. */
   configurationInitialized: boolean,
   appliedProfile: AppliedProfile | null,
   /** Items chosen in the chat as its scope, in the order added. Applying a profile leaves them unchanged. */
   scopeItemIds: Array<Uid>,
-  search: {
-    session: SearchSession | null,
-    resultsPageId: Uid | null,
-    resultLinkIds: Array<Uid>,
-  },
-  chat: {
+  transcript: {
     pageId: Uid | null,
     composerHeightPx: number | null,
     activityHeightPx: number | null,
@@ -185,20 +172,8 @@ export interface PerItemStoreContextModel {
   getCompositeIsCollapsed: (veid: Veid) => boolean,
   setCompositeIsCollapsed: (veid: Veid, collapsed: boolean) => void,
 
-  getSearchQuery: (itemId: string) => string,
-  setSearchQuery: (itemId: string, query: string) => void,
-
-  getQueryMode: (itemId: string) => QueryMode,
-  setQueryMode: (itemId: string, mode: QueryMode) => void,
-
-  getQueryRuntime: (itemId: string) => QueryRuntime,
-  updateQueryRuntime: (itemId: string, update: (runtime: QueryRuntime) => QueryRuntime) => QueryRuntime,
-
-  getSearchFocusedResultIndex: (itemId: string) => number,
-  setSearchFocusedResultIndex: (itemId: string, index: number) => void,
-
-  getSearchArrangeAlgorithm: (itemId: string) => ArrangeAlgorithm | null,
-  setSearchArrangeAlgorithm: (itemId: string, arrangeAlgorithm: ArrangeAlgorithm) => void,
+  getChatRuntime: (itemId: string) => ChatRuntime,
+  updateChatRuntime: (itemId: string, update: (runtime: ChatRuntime) => ChatRuntime) => ChatRuntime,
 
   clear: () => void,
 }
@@ -216,31 +191,24 @@ export function makePerItemStore(
   const compositeCollapsedStates = new Map<string, BooleanSignal>();
   const selectedItems = new Map<string, InfuSignal<Veid>>();
   const focusedItems = new Map<string, InfuSignal<Veid>>();
-  const queryRuntimes = new Map<string, InfuSignal<QueryRuntime>>();
-  const searchFocusedResultIndexes = new Map<string, NumberSignal>();
-  const searchArrangeAlgorithms = new Map<string, InfuSignal<ArrangeAlgorithm>>();
+  const chatRuntimes = new Map<string, InfuSignal<ChatRuntime>>();
 
   const veidKey = (veid: Veid): string =>
     veid.itemId + (veid.linkIdMaybe == null ? "" : "[" + veid.linkIdMaybe + "]");
 
-  const newQueryRuntime = (): QueryRuntime => {
+  const newChatRuntime = (): ChatRuntime => {
     const setup = initialSetup();
     return {
       draft: createChatDraft(),
-      mode: null,
-      text: "",
+      started: false,
+      initialText: "",
       configuration: setup == null
         ? { scope: EVERYTHING_SCOPE, model: null, capabilities: [], privacyMode: "guarded" }
         : cloneQueryConfiguration(setup.configuration),
       configurationInitialized: setup != null,
       appliedProfile: appliedProfileRef(setup?.profile ?? null),
       scopeItemIds: [],
-      search: {
-        session: null,
-        resultsPageId: null,
-        resultLinkIds: [],
-      },
-      chat: {
+      transcript: {
         pageId: null,
         composerHeightPx: null,
         activityHeightPx: null,
@@ -260,18 +228,18 @@ export function makePerItemStore(
     };
   };
 
-  const getQueryRuntimeSignal = (itemId: string): InfuSignal<QueryRuntime> => {
-    if (!queryRuntimes.get(itemId)) {
-      queryRuntimes.set(itemId, createInfuSignal<QueryRuntime>(newQueryRuntime()));
+  const getChatRuntimeSignal = (itemId: string): InfuSignal<ChatRuntime> => {
+    if (!chatRuntimes.get(itemId)) {
+      chatRuntimes.set(itemId, createInfuSignal<ChatRuntime>(newChatRuntime()));
     }
-    return queryRuntimes.get(itemId)!;
+    return chatRuntimes.get(itemId)!;
   };
 
-  const getQueryRuntime = (itemId: string): QueryRuntime =>
-    getQueryRuntimeSignal(itemId).get();
+  const getChatRuntime = (itemId: string): ChatRuntime =>
+    getChatRuntimeSignal(itemId).get();
 
-  const updateQueryRuntime = (itemId: string, update: (runtime: QueryRuntime) => QueryRuntime): QueryRuntime => {
-    const signal = getQueryRuntimeSignal(itemId);
+  const updateChatRuntime = (itemId: string, update: (runtime: ChatRuntime) => ChatRuntime): ChatRuntime => {
+    const signal = getChatRuntimeSignal(itemId);
     const next = update(signal.get());
     signal.set(next);
     return next;
@@ -379,49 +347,6 @@ export function makePerItemStore(
     compositeCollapsedStates.get(key)!.set(collapsed);
   };
 
-  const getSearchQuery = (itemId: string): string => {
-    return getQueryRuntime(itemId).text;
-  };
-
-  const setSearchQuery = (itemId: string, query: string): void => {
-    updateQueryRuntime(itemId, runtime => ({ ...runtime, text: query }));
-  };
-
-  const getQueryMode = (itemId: string): QueryMode => {
-    return getQueryRuntime(itemId).mode;
-  };
-
-  const setQueryMode = (itemId: string, mode: QueryMode): void => {
-    updateQueryRuntime(itemId, runtime => ({ ...runtime, mode }));
-  };
-
-  const getSearchFocusedResultIndex = (itemId: string): number => {
-    if (!searchFocusedResultIndexes.get(itemId)) {
-      searchFocusedResultIndexes.set(itemId, createNumberSignal(-1));
-    }
-    return searchFocusedResultIndexes.get(itemId)!.get();
-  };
-
-  const setSearchFocusedResultIndex = (itemId: string, index: number): void => {
-    if (!searchFocusedResultIndexes.get(itemId)) {
-      searchFocusedResultIndexes.set(itemId, createNumberSignal(index));
-      return;
-    }
-    searchFocusedResultIndexes.get(itemId)!.set(index);
-  };
-
-  const getSearchArrangeAlgorithm = (itemId: string): ArrangeAlgorithm | null => {
-    return searchArrangeAlgorithms.get(itemId)?.get() ?? null;
-  };
-
-  const setSearchArrangeAlgorithm = (itemId: string, arrangeAlgorithm: ArrangeAlgorithm): void => {
-    if (!searchArrangeAlgorithms.get(itemId)) {
-      searchArrangeAlgorithms.set(itemId, createInfuSignal<ArrangeAlgorithm>(arrangeAlgorithm));
-      return;
-    }
-    searchArrangeAlgorithms.get(itemId)!.set(arrangeAlgorithm);
-  };
-
   const getSelectedListPageItem = (listPageVeid: Veid): Veid => {
     const key = veidKey(listPageVeid);
     if (!selectedItems.get(key)) {
@@ -472,9 +397,7 @@ export function makePerItemStore(
     compositeCollapsedStates.clear();
     selectedItems.clear();
     focusedItems.clear();
-    queryRuntimes.clear();
-    searchFocusedResultIndexes.clear();
-    searchArrangeAlgorithms.clear();
+    chatRuntimes.clear();
   }
 
   return ({
@@ -486,11 +409,7 @@ export function makePerItemStore(
     getPageScrollYProp, setPageScrollYProp,
     getListPageBandScrollYProp, setListPageBandScrollYProp,
     getCompositeIsCollapsed, setCompositeIsCollapsed,
-    getSearchQuery, setSearchQuery,
-    getQueryMode, setQueryMode,
-    getQueryRuntime, updateQueryRuntime,
-    getSearchFocusedResultIndex, setSearchFocusedResultIndex,
-    getSearchArrangeAlgorithm, setSearchArrangeAlgorithm,
+    getChatRuntime, updateChatRuntime,
     clear
   });
 }

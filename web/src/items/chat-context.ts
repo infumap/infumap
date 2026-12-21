@@ -31,7 +31,8 @@ import type { StoreContextModel } from "../store/StoreProvider";
 import type { QueryChatActivityToolCall } from "../store/StoreProvider_PerItem";
 import { itemState } from "../store/ItemState";
 import type { Uid } from "../util/uid";
-import { getQueryRuntime, type QueryItem } from "./query-item";
+import { type QueryItem } from "./query-item";
+import { getChatRuntime } from "./chat-runtime";
 
 export interface ChatContextEntry {
   /** Unique in the list: the item, or for text the user attached, the attachment. */
@@ -89,7 +90,7 @@ function fragmentRead(call: QueryChatActivityToolCall): { itemId: Uid, title: st
 
 /** The chat's context, attachments first, each in the order it entered the chat. */
 export function chatContextEntries(store: StoreContextModel, queryItem: QueryItem): Array<ChatContextEntry> {
-  const chat = getQueryRuntime(store, queryItem).chat;
+  const chat = getChatRuntime(store, queryItem).transcript;
   const callsByRoot = new Map(Object.entries(chat.recoveredToolCalls));
   for (const activity of chat.completedActivities) {
     const calls = activity.rounds.flatMap(round => round.toolCalls);

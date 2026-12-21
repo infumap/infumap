@@ -80,7 +80,7 @@ function itemIsCompactDocumentRow(item: Item): boolean {
     item.itemType == ItemType.Text ||
     item.itemType == ItemType.Password ||
     item.itemType == ItemType.Rating ||
-    item.itemType == ItemType.Search ||
+    item.itemType == ItemType.Query ||
     item.itemType == ItemType.Work;
 }
 

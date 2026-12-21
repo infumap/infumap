@@ -45,7 +45,9 @@ import { NoteFns, asNoteItem, isNote } from "../items/note-item";
 import { asPasswordItem, isPassword } from "../items/password-item";
 import { NoteFlags } from "../items/base/flags-item";
 import { isPlaceholder, PlaceholderFns } from "../items/placeholder-item";
-import { isQueryItem, isQuerySearchResultsPage } from "../items/query-item";
+import { SEARCH_WORKSPACE_UID } from "../util/uid";
+import { isQueryItem } from "../items/query-item";
+import { isQuerySearchResultsPage } from "../items/search-results";
 import { TableFns, asTableItem, isTable } from "../items/table-item";
 import { newOrderingAfter, newOrderingAtBeginning, newOrderingAtEnd, newOrderingBetween } from "../util/ordering";
 import { arrangeNow, requestArrange } from "../layout/arrange";
@@ -286,11 +288,11 @@ function focusQueryItemFromResultsBackgroundClickMaybe(
   }
 
   const searchVe = VesCache.current.readNode(activeVisualElement.parentPath);
-  if (!searchVe || !isQueryItem(searchVe.displayItem)) {
+  if (searchVe?.displayItem.id != SEARCH_WORKSPACE_UID) {
     return false;
   }
 
-  store.perItem.setSearchFocusedResultIndex(searchVe.displayItem.id, -1);
+  store.search.setFocusedIndex(-1);
   store.history.setFocus(activeVisualElement.parentPath);
   arrangeNow(store, "mouse-up-focus-search-from-results-background");
   return true;

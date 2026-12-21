@@ -47,7 +47,7 @@ import {
 import { requestArrange } from "../../layout/arrange";
 import { desktopStackRootStyle, isInsideTranslucentPage as veIsInsideTranslucentPage, scrollGestureStyleForArrangeAlgorithm, shouldShowFocusRingForVisualElement } from "./helper";
 import { DocumentPageTitle } from "./DocumentPageTitle";
-import { getFocusedSearchWorkspaceChromeSpec } from "../../util/search-focus-chrome";
+import { getFocusedChatWorkspaceChromeSpec } from "../../util/chat-focus-chrome";
 import { MouseAction, MouseActionState } from "../../input/state";
 import { PageGroupBoxes } from "./PageGroupBoxes";
 import { ListPageBand, ListPageBandOverlays } from "./ListPageBand";
@@ -346,8 +346,8 @@ export const Page_Root: Component<PageVisualElementProps> = (props: PageVisualEl
         focusPath === VeFns.veToPath(selectedVe) &&
         shouldShowFocusRingForVisualElement(store, () => selectedVe);
     };
-    const focusedSearchChrome = () => {
-      const spec = getFocusedSearchWorkspaceChromeSpec(store);
+    const focusedChatChrome = () => {
+      const spec = getFocusedChatWorkspaceChromeSpec(store);
       if (!spec || spec.currentPagePath != VeFns.veToPath(props.visualElement)) {
         return null;
       }
@@ -366,15 +366,15 @@ export const Page_Root: Component<PageVisualElementProps> = (props: PageVisualEl
       !isInsideTranslucentPage();
     const focusedChildBorderWidthPx = () =>
       shouldAccentFocusedChildDivider()
-        ? (focusedSearchChrome()?.borderWidthPx ?? (focusedChild() == null ? 1 : 2))
+        ? (focusedChatChrome()?.borderWidthPx ?? (focusedChild() == null ? 1 : 2))
         : 1;
     const focusedChildBorderColor = () => {
       if (!shouldAccentFocusedChildDivider()) {
         return "";
       }
-      const searchChrome = focusedSearchChrome();
-      if (searchChrome) {
-        return `border-right-color: ${searchChrome.borderColor};`;
+      const chatChrome = focusedChatChrome();
+      if (chatChrome) {
+        return `border-right-color: ${chatChrome.borderColor};`;
       }
       const childItem = focusedChild();
       if (childItem == null || !isPage(childItem)) {

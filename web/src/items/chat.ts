@@ -16,14 +16,15 @@
   along with this program.  If not, see <https://www.gnu.org/licenses/>.
 */
 
-import { requestArrange } from "../layout/arrange";
+import type { VisualElementPath } from "../layout/visual-element";
+import { arrangeNow, requestArrange } from "../layout/arrange";
 import { markChildrenLoadAsInitiatedOrComplete } from "../layout/load";
 import { RelationshipToParent } from "../layout/relationship-to-parent";
 import { batch, createEffect, createRoot, createSignal } from "solid-js";
 import { asAttachmentsItem, isAttachmentsItem } from "./base/attachments-item";
 import { asContainerItem, isContainer } from "./base/container-item";
 import { CompositeFlags, PageFlags } from "./base/flags-item";
-import { ClientOnlyItemKind, Item } from "./base/item";
+import { ClientOnlyItemKind, Item, PinnedTo } from "./base/item";
 import { ItemFns } from "./base/item-polymorphism";
 import { TableFns, asTableItem, isTable } from "./table-item";
 import { CompositeFns, asCompositeItem, isComposite } from "./composite-item";
@@ -31,7 +32,8 @@ import { NoteFns, NoteInlineMarkFlags } from "./note-item";
 import { isPlaceholder } from "./placeholder-item";
 import { ArrangeAlgorithm, PageFns, PageItem, asPageItem, isPage } from "./page-item";
 import { ensureQueryEntryUnderQueries } from "./query-entry";
-import { QueryItem, getQueryRuntime, isQueryItem, setQueryMode, updateQueryRuntime } from "./query-item";
+import { QueryItem, isQueryItem } from "./query-item";
+import { getChatRuntime, updateChatRuntime } from "./chat-runtime";
 import {
   ensureQueryConfigurationReady,
   restoreQueryConfiguration,
@@ -649,7 +651,7 @@ function applyQueryChatStreamEvent(queryId: Uid, event: ChatStreamEvent): void {
 }
 
 function queryChatRootIds(store: StoreContextModel, queryItem: QueryItem): Array<Uid> {
-  return getQueryRuntime(store, queryItem).chat.rootItemIds ?? [];
+  return getChatRuntime(store, queryItem).transcript.rootItemIds ?? [];
 }
 
 function textCharCount(text: string): number {
@@ -666,10 +668,10 @@ function setQueryChatContextTokens(
   tokens: number,
   exact: boolean,
 ): void {
-  updateQueryRuntime(store, queryItem, current => ({
+  updateChatRuntime(store, queryItem, current => ({
     ...current,
-    chat: {
-      ...current.chat,
+    transcript: {
+      ...current.transcript,
       contextTokens: tokens,
       contextTokensExact: exact,
     },
@@ -683,7 +685,7 @@ export function queryChatContextTokenDisplay(
   draftAttachments: Array<ChatDraftAttachment> = [],
 ): { tokens: number, label: string, exact: boolean } | null {
   const draft = draftText.trim();
-  const stored = getQueryRuntime(store, queryItem).chat;
+  const stored = getChatRuntime(store, queryItem).transcript;
   const useStored = stored.contextTokens != null && draft == "" && draftAttachments.length == 0;
   // The client keeps no model history, so a draft is estimated on top of the last count the server reported.
   const tokens = useStored
@@ -702,28 +704,60 @@ export function queryChatContextTokenDisplay(
 }
 
 function setQueryChatRootIds(store: StoreContextModel, queryItem: QueryItem, rootItemIds: Array<Uid>): void {
-  updateQueryRuntime(store, queryItem, current => ({
+  updateChatRuntime(store, queryItem, current => ({
     ...current,
-    chat: {
-      ...current.chat,
+    transcript: {
+      ...current.transcript,
       rootItemIds,
     },
   }));
-  const pageId = getQueryRuntime(store, queryItem).chat.pageId;
+  const pageId = getChatRuntime(store, queryItem).transcript.pageId;
   const page = pageId == null ? null : itemState.get(pageId);
   if (page != null && isPage(page)) {
     asPageItem(page).computed_children = [...rootItemIds];
   }
 }
 
-export function ensureTemporaryQueryChatPage(store: StoreContextModel, queryItem: QueryItem): PageItem {
-  const runtime = getQueryRuntime(store, queryItem);
-  const pageId = runtime.chat.pageId ?? newUid();
-  if (runtime.chat.pageId == null) {
-    updateQueryRuntime(store, queryItem, current => ({
+function markChatStarted(store: StoreContextModel, item: QueryItem): void {
+  updateChatRuntime(store, item, current => ({ ...current, started: true, initialText: "" }));
+}
+
+export function prepareNewChat(store: StoreContextModel, item: QueryItem): void {
+  clearQueryChat(store, item);
+  ensureTemporaryQueryChatPage(store, item);
+  markChatStarted(store, item);
+}
+
+/** Returns false if the message was not recorded, and should be given back to the user as a draft. */
+export async function startQueryChat(
+  store: StoreContextModel,
+  queryItem: QueryItem,
+  initialText: string,
+  queryItemPath: VisualElementPath,
+  attachments: Array<ChatDraftAttachment> = [],
+  skillMentions: Array<ChatSkillMention> = [],
+  sentFromPageId: Uid | null = null,
+): Promise<boolean> {
+  prepareNewChat(store, queryItem);
+  store.history.setFocus(queryItemPath);
+  store.overlay.autoFocusChatInput.set(true);
+  arrangeNow(store, "query-start-chat");
+  return await submitQueryChatMessage(store, queryItem, initialText, attachments, skillMentions, sentFromPageId);
+}
+
+/** Whether a query item is an existing conversation rather than New Chat. */
+export function isQueryChatHistoryEntry(store: StoreContextModel, queryItem: QueryItem): boolean {
+  return canContinueQueryChat(store, queryItem) && queryItem.pinnedTo != PinnedTo.Top;
+}
+
+function ensureTemporaryQueryChatPage(store: StoreContextModel, queryItem: QueryItem): PageItem {
+  const runtime = getChatRuntime(store, queryItem);
+  const pageId = runtime.transcript.pageId ?? newUid();
+  if (runtime.transcript.pageId == null) {
+    updateChatRuntime(store, queryItem, current => ({
       ...current,
-      chat: {
-        ...current.chat,
+      transcript: {
+        ...current.transcript,
         pageId,
       },
     }));
@@ -767,7 +801,7 @@ export function ensureTemporaryQueryChatPage(store: StoreContextModel, queryItem
 }
 
 export function queryChatCapabilities(store: StoreContextModel, queryItem: QueryItem): Array<ChatCapability> {
-  return [...getQueryRuntime(store, queryItem).configuration.capabilities];
+  return [...getChatRuntime(store, queryItem).configuration.capabilities];
 }
 
 export function queryChatUsesInfumapData(store: StoreContextModel, queryItem: QueryItem): boolean {
@@ -814,7 +848,7 @@ export function setQueryChatUsesCapability(
 
 /** The exact selection in this query, including unresolved provider/model references. */
 export function queryChatModelSelection(store: StoreContextModel, queryItem: QueryItem): ChatModelSelection | null {
-  const selection = getQueryRuntime(store, queryItem).configuration.model;
+  const selection = getChatRuntime(store, queryItem).configuration.model;
   return selection == null ? null : { ...selection };
 }
 
@@ -944,9 +978,9 @@ function addLocalQueryAttachment(
 function setQueryChatUserTurn(
   store: StoreContextModel, queryItem: QueryItem, rootId: Uid, requestId: string, attachments: Array<LoadChatAttachment>,
 ): void {
-  updateQueryRuntime(store, queryItem, current => ({
+  updateChatRuntime(store, queryItem, current => ({
     ...current,
-    chat: { ...current.chat, userTurns: { ...current.chat.userTurns, [rootId]: { requestId, attachments } } },
+    transcript: { ...current.transcript, userTurns: { ...current.transcript.userTurns, [rootId]: { requestId, attachments } } },
   }));
 }
 
@@ -955,7 +989,7 @@ function addResolvedAttachmentsToLocalUserTurn(
   store: StoreContextModel, queryItem: QueryItem, compositeId: Uid, attachments: Array<LoadChatAttachment>,
 ): void {
   if (attachments.length == 0 || itemState.get(compositeId) == null) { return; }
-  const turn = getQueryRuntime(store, queryItem).chat.userTurns[compositeId];
+  const turn = getChatRuntime(store, queryItem).transcript.userTurns[compositeId];
   setQueryChatUserTurn(store, queryItem, compositeId, turn.requestId, [...attachments, ...turn.attachments]);
   for (const attachment of [...attachments].reverse()) {
     addLocalQueryAttachment(queryItem, compositeId, itemState.newOrderingAtBeginningOfChildren(compositeId), attachment);
@@ -1102,12 +1136,12 @@ function insertQueryChatAssistantTurn(
   itemObjects: Array<object>,
   turn: QueryChatAssistantTurn,
 ): Array<Item> {
-  if (getQueryRuntime(store, queryItem).chat.completedActivities.some(activity => activity.requestId == turn.requestId)) {
+  if (getChatRuntime(store, queryItem).transcript.completedActivities.some(activity => activity.requestId == turn.requestId)) {
     return [];
   }
   const staged = stageServerReturnedQueryItems(store, queryItem, itemObjects);
-  const previousRuntime = getQueryRuntime(store, queryItem);
-  const previousRootIds = [...(previousRuntime.chat.rootItemIds ?? [])];
+  const previousRuntime = getChatRuntime(store, queryItem);
+  const previousRootIds = [...(previousRuntime.transcript.rootItemIds ?? [])];
   const nextRootIds = [...previousRootIds, ...staged.rootIds];
   const chatPage = ensureTemporaryQueryChatPage(store, queryItem);
   const insertedItems: Array<Item> = [];
@@ -1131,12 +1165,12 @@ function insertQueryChatAssistantTurn(
         startedAt: turn.startedAt,
         completedAt: turn.completedAt,
       };
-      updateQueryRuntime(store, queryItem, current => ({
+      updateChatRuntime(store, queryItem, current => ({
         ...current,
-        chat: {
-          ...current.chat,
+        transcript: {
+          ...current.transcript,
           rootItemIds: nextRootIds,
-          completedActivities: [...(current.chat.completedActivities ?? []), completedActivity],
+          completedActivities: [...(current.transcript.completedActivities ?? []), completedActivity],
         },
       }));
     });
@@ -1171,14 +1205,14 @@ function addQueryChatOutcomeNote(
     true,
   );
   setQueryChatRootIds(store, queryItem, [...queryChatRootIds(store, queryItem), note.id]);
-  updateQueryRuntime(store, queryItem, current => ({
+  updateChatRuntime(store, queryItem, current => ({
     ...current,
-    chat: {
-      ...current.chat,
-      outcomeRootIds: [...current.chat.outcomeRootIds, note.id],
+    transcript: {
+      ...current.transcript,
+      outcomeRootIds: [...current.transcript.outcomeRootIds, note.id],
       // The last model request failed. Only earlier rounds had their results sent back to the model.
-      recoveredToolCalls: recovered == null ? current.chat.recoveredToolCalls : {
-        ...current.chat.recoveredToolCalls,
+      recoveredToolCalls: recovered == null ? current.transcript.recoveredToolCalls : {
+        ...current.transcript.recoveredToolCalls,
         [note.id]: recovered.slice(0, -1).flatMap(round => round.toolCalls),
       },
     },
@@ -1204,16 +1238,16 @@ function queryChatOutcomeText(
 
 /** Removes a root the client added, such as a user turn the server did not record. */
 function removeQueryChatRoot(store: StoreContextModel, queryItem: QueryItem, rootId: Uid): void {
-  const pageId = getQueryRuntime(store, queryItem).chat.pageId;
+  const pageId = getChatRuntime(store, queryItem).transcript.pageId;
   itemState.pruneRelationshipSubtreeIfCurrent(rootId, pageId ?? queryItem.id, RelationshipToParent.Child);
-  const userTurns = { ...getQueryRuntime(store, queryItem).chat.userTurns };
+  const userTurns = { ...getChatRuntime(store, queryItem).transcript.userTurns };
   delete userTurns[rootId];
-  updateQueryRuntime(store, queryItem, current => ({ ...current, chat: { ...current.chat, userTurns } }));
+  updateChatRuntime(store, queryItem, current => ({ ...current, transcript: { ...current.transcript, userTurns } }));
   setQueryChatRootIds(store, queryItem, queryChatRootIds(store, queryItem).filter(id => id != rootId));
 }
 
 function setQueryChatRevision(store: StoreContextModel, queryItem: QueryItem, revision: number): void {
-  updateQueryRuntime(store, queryItem, current => ({ ...current, chat: { ...current.chat, revision } }));
+  updateChatRuntime(store, queryItem, current => ({ ...current, transcript: { ...current.transcript, revision } }));
 }
 
 /** On the first accepted turn, moves the current query into chat history and leaves a new query at the top. */
@@ -1245,7 +1279,7 @@ export async function submitQueryChatMessage(
 ): Promise<boolean> {
   if (!canContinueQueryChat(store, queryItem)) { return false; }
   if (rawText.trim() == "" && attachments.length == 0) { return true; }
-  const chat = getQueryRuntime(store, queryItem).chat;
+  const chat = getChatRuntime(store, queryItem).transcript;
   if (chat.requestId != null || chat.runningElsewhere || activeQueryChatRequestByQueryId.has(queryItem.id)) {
     showChatMessage(store, "Wait for the current response or upload to finish.", TransientMessageType.Info);
     return false;
@@ -1253,7 +1287,7 @@ export async function submitQueryChatMessage(
   const requestId = newUid();
   const accountId = store.user.getUserMaybe()?.userId ?? null;
   const generation = queryChatGenerations.get(queryItem.id) ?? 0;
-  updateQueryRuntime(store, queryItem, current => ({ ...current, chat: { ...current.chat, requestId } }));
+  updateChatRuntime(store, queryItem, current => ({ ...current, transcript: { ...current.transcript, requestId } }));
   try {
     return await submitQueryChatTurn(
       store, queryItem, requestId, rawText, attachments, skillMentions, sentFromPageId,
@@ -1261,8 +1295,8 @@ export async function submitQueryChatMessage(
   } finally {
     if ((store.user.getUserMaybe()?.userId ?? null) == accountId &&
         (queryChatGenerations.get(queryItem.id) ?? 0) == generation &&
-        getQueryRuntime(store, queryItem).chat.requestId == requestId) {
-      updateQueryRuntime(store, queryItem, current => ({ ...current, chat: { ...current.chat, requestId: null } }));
+        getChatRuntime(store, queryItem).transcript.requestId == requestId) {
+      updateChatRuntime(store, queryItem, current => ({ ...current, transcript: { ...current.transcript, requestId: null } }));
     }
   }
 }
@@ -1284,7 +1318,7 @@ function localSentFrom(
   if (page == null || !isPage(page)) { return null; }
   const hasTools = settings.configuration.capabilities.some(c => c == "infumap_data" || c == "infumap_write");
   const hasContents = attachments.some(attachment => attachment.itemId == pageId) ||
-    Object.values(getQueryRuntime(store, queryItem).chat.userTurns)
+    Object.values(getChatRuntime(store, queryItem).transcript.userTurns)
       .some(turn => turn.attachments.some(attachment => attachment.itemId == pageId));
   if (!hasTools && !hasContents) { return null; }
   const title = asPageItem(page).title.trim();
@@ -1305,11 +1339,11 @@ async function submitQueryChatTurn(
   const generation = queryChatGenerations.get(queryItem.id) ?? 0;
   const ownsChat = () => (store.user.getUserMaybe()?.userId ?? null) == accountId &&
     (queryChatGenerations.get(queryItem.id) ?? 0) == generation;
-  const isCurrent = () => ownsChat() && getQueryRuntime(store, queryItem).chat.requestId == requestId;
+  const isCurrent = () => ownsChat() && getChatRuntime(store, queryItem).transcript.requestId == requestId;
 
   await ensureQueryChatLoaded(store, queryItem);
   if (!isCurrent()) { return false; }
-  const loaded = getQueryRuntime(store, queryItem).chat;
+  const loaded = getChatRuntime(store, queryItem).transcript;
   if (loaded.loadState == "failed" || loaded.runningElsewhere) {
     showChatMessage(store, loaded.runningElsewhere ? "Wait for the current response or upload to finish." : "Could not load this chat. Reload before sending.", TransientMessageType.Error);
     return false;
@@ -1323,13 +1357,13 @@ async function submitQueryChatTurn(
   if (!isCurrent()) { return false; }
   const settings = snapshotQueryChatSettings(store, queryItem);
   const unavailable = queryConfigurationUnavailableReason(
-    store, settings.configuration, "chat", settings.scopeItemIds, getQueryRuntime(store, queryItem).chat.fixedSetup != null,
+    store, settings.configuration, settings.scopeItemIds, getChatRuntime(store, queryItem).transcript.fixedSetup != null,
   );
   if (unavailable != null) {
     showChatMessage(store, unavailable, TransientMessageType.Error);
     return false;
   }
-  const expectedRevision = getQueryRuntime(store, queryItem).chat.revision;
+  const expectedRevision = getChatRuntime(store, queryItem).transcript.revision;
   // The server has the attachments only once the turn is accepted; until then, and after, they open from here.
   for (const attachment of attachments) {
     seedChatAttachmentContent({ queryItemId: queryItem.id, attachmentId: attachment.id }, attachment.text);
@@ -1343,7 +1377,7 @@ async function submitQueryChatTurn(
     mimeType: attachment.mimeType,
     sizeBytes: chatAttachmentSizeBytes(attachment.text),
   })), sentFrom);
-  const stored = getQueryRuntime(store, queryItem).chat.contextTokens ?? 0;
+  const stored = getChatRuntime(store, queryItem).transcript.contextTokens ?? 0;
   setQueryChatContextTokens(
     store, queryItem, stored + estimateTextTokens(text) + estimateChatAttachmentTokens(attachments), false,
   );
@@ -1381,7 +1415,7 @@ async function followQueryChatRun(
   let accountChanged = false;
   const ownsChat = () => !accountChanged && (store.user.getUserMaybe()?.userId ?? null) == accountId &&
     (queryChatGenerations.get(queryItem.id) ?? 0) == generation;
-  const isCurrent = () => ownsChat() && getQueryRuntime(store, queryItem).chat.requestId == requestId;
+  const isCurrent = () => ownsChat() && getChatRuntime(store, queryItem).transcript.requestId == requestId;
   const controller = new AbortController();
   const control = new ChatStreamControl();
   if (options.cancellationRequested) { control.cancel(); }
@@ -1422,7 +1456,7 @@ async function followQueryChatRun(
           scopeItemIds: [...(payload.scopeItemIds ?? [])],
           capabilities: [...payload.configuration.capabilities],
         };
-        updateQueryRuntime(store, queryItem, current => ({ ...current, chat: { ...current.chat, fixedSetup } }));
+        updateChatRuntime(store, queryItem, current => ({ ...current, transcript: { ...current.transcript, fixedSetup } }));
       }
     }
   };
@@ -1527,8 +1561,8 @@ async function followQueryChatRun(
           connectionState: "reconnecting",
           recoveryError: message,
         });
-        updateQueryRuntime(store, queryItem, runtime => ({
-          ...runtime, chat: { ...runtime.chat, runningElsewhere: true },
+        updateChatRuntime(store, queryItem, runtime => ({
+          ...runtime, transcript: { ...runtime.transcript, runningElsewhere: true },
         }));
         clearStreamingStateOnExit = false;
         return true;
@@ -1550,7 +1584,7 @@ async function followQueryChatRun(
     }
     if (ownsChat()) { requestArrange(store, "query-chat-request-ended"); }
     if (isCurrent()) {
-      updateQueryRuntime(store, queryItem, runtime => ({ ...runtime, chat: { ...runtime.chat, requestId: null } }));
+      updateChatRuntime(store, queryItem, runtime => ({ ...runtime, transcript: { ...runtime.transcript, requestId: null } }));
     }
   }
 }
@@ -1562,7 +1596,7 @@ const queryChatGenerations = new Map<Uid, number>();
 /** Loads a live chat's transcript into the chat view, once until the chat is next cleared. */
 export async function ensureQueryChatLoaded(store: StoreContextModel, queryItem: QueryItem): Promise<void> {
   if (queryItem.parentId == store.user.getUserMaybe()?.trashPageId) { return; }
-  const loadState = getQueryRuntime(store, queryItem).chat.loadState;
+  const loadState = getChatRuntime(store, queryItem).transcript.loadState;
   if (loadState == "loaded" || loadState == "failed") {
     return;
   }
@@ -1584,7 +1618,7 @@ async function loadQueryChat(store: StoreContextModel, queryItem: QueryItem, gen
   const accountId = store.user.getUserMaybe()?.userId ?? null;
   const isCurrent = () => (store.user.getUserMaybe()?.userId ?? null) == accountId &&
     (queryChatGenerations.get(queryItem.id) ?? 0) == generation;
-  updateQueryRuntime(store, queryItem, current => ({ ...current, chat: { ...current.chat, loadState: "loading" } }));
+  updateChatRuntime(store, queryItem, current => ({ ...current, transcript: { ...current.transcript, loadState: "loading" } }));
   try {
     const response = await server.loadChat(queryItem.id, queryItem.origin);
     if (isCurrent()) {
@@ -1593,7 +1627,7 @@ async function loadQueryChat(store: StoreContextModel, queryItem: QueryItem, gen
   } catch (e) {
     console.error("Failed to load chat transcript:", e);
     if (isCurrent()) {
-      updateQueryRuntime(store, queryItem, current => ({ ...current, chat: { ...current.chat, loadState: "failed" } }));
+      updateChatRuntime(store, queryItem, current => ({ ...current, transcript: { ...current.transcript, loadState: "failed" } }));
       showChatMessage(store, "Could not load this chat", TransientMessageType.Error);
     }
   }
@@ -1612,7 +1646,7 @@ export function queryForDeletableTurn(store: StoreContextModel, root: Item): Que
   if (page?.clientOnlyKind != ClientOnlyItemKind.QueryChatPage) { return null; }
   const query = itemState.get(page.parentId);
   if (!isQueryItem(query) || !canContinueQueryChat(store, query)) { return null; }
-  const chat = getQueryRuntime(store, query).chat;
+  const chat = getChatRuntime(store, query).transcript;
   return chat.loadState == "loaded" && chat.requestId == null && !chat.runningElsewhere &&
     chat.userTurns[root.id] != null ? query : null;
 }
@@ -1620,7 +1654,7 @@ export function queryForDeletableTurn(store: StoreContextModel, root: Item): Que
 export function deleteQueryChatTurns(store: StoreContextModel, root: Item): void {
   const query = queryForDeletableTurn(store, root);
   if (query == null) { return; }
-  const chat = getQueryRuntime(store, query).chat;
+  const chat = getChatRuntime(store, query).transcript;
   const roots = chat.rootItemIds.filter(id => chat.userTurns[id] != null);
   const count = roots.length - roots.indexOf(root.id);
   const target = count == 1 ? "this turn" : `this turn and all later turns (${count} total)`;
@@ -1633,7 +1667,7 @@ export function deleteQueryChatTurns(store: StoreContextModel, root: Item): void
   const generation = queryChatGenerations.get(query.id) ?? 0;
   const isCurrent = () => store.user.getUserMaybe()?.userId == query.ownerId &&
     (queryChatGenerations.get(query.id) ?? 0) == generation;
-  updateQueryRuntime(store, query, current => ({ ...current, chat: { ...current.chat, loadState: "loading" } }));
+  updateChatRuntime(store, query, current => ({ ...current, transcript: { ...current.transcript, loadState: "loading" } }));
   const pending = server.deleteChatTurns(query.id, chat.userTurns[root.id].requestId, chat.revision).then(async result => {
     if (!isCurrent()) { return; }
     if (result == null) {
@@ -1660,14 +1694,14 @@ export function deleteQueryChatTurns(store: StoreContextModel, root: Item): void
 
 /** Poll only while no stream is attached, including while another tab deletes turns. */
 export async function refreshQueryChatRunningElsewhere(store: StoreContextModel, queryItem: QueryItem): Promise<void> {
-  const chat = getQueryRuntime(store, queryItem).chat;
+  const chat = getChatRuntime(store, queryItem).transcript;
   if (!chat.runningElsewhere || chat.requestId != null || activeQueryChatRequestByQueryId.has(queryItem.id) || !canContinueQueryChat(store, queryItem)) { return; }
   const generation = queryChatGenerations.get(queryItem.id) ?? 0;
   const accountId = store.user.getUserMaybe()?.userId;
   try {
     const response = await server.loadChat(queryItem.id, queryItem.origin);
     if (accountId != store.user.getUserMaybe()?.userId || generation != (queryChatGenerations.get(queryItem.id) ?? 0)) { return; }
-    const current = getQueryRuntime(store, queryItem).chat;
+    const current = getChatRuntime(store, queryItem).transcript;
     if (!current.runningElsewhere || current.requestId != null || activeQueryChatRequestByQueryId.has(queryItem.id)) { return; }
     const runningTurn = response.turns.find(turn => turn.status == "running");
     if (response.running && runningTurn == null) { return; }
@@ -1697,10 +1731,10 @@ function applyLoadedQueryChat(
   batch(() => {
     const settings = response.lastSettings;
     if (settings != null && canContinueQueryChat(store, queryItem)) { restoreQueryConfiguration(store, queryItem, settings); }
-    updateQueryRuntime(store, queryItem, current => ({
+    updateChatRuntime(store, queryItem, current => ({
       ...current,
-      chat: {
-        ...current.chat,
+      transcript: {
+        ...current.transcript,
         revision: response.revision,
         loadState: "loaded",
         runningElsewhere: response.running && canContinueQueryChat(store, queryItem),
@@ -1713,7 +1747,7 @@ function applyLoadedQueryChat(
     // Deleting from the first turn leaves the fixed setup but no turn to restore it from on reload.
     if (settings == null && response.setup != null) {
       const { scope, scopeItemIds, capabilities } = response.setup;
-      updateQueryRuntime(store, queryItem, current => ({
+      updateChatRuntime(store, queryItem, current => ({
         ...current, scopeItemIds, configuration: { ...current.configuration, scope, capabilities },
       }));
     }
@@ -1735,7 +1769,7 @@ function applyLoadedQueryChat(
         }
       }
     }
-    setQueryMode(store, queryItem, "chat");
+    markChatStarted(store, queryItem);
   });
   const runningTurn = response.turns.find(turn => turn.status == "running");
   if (runningTurn != null) { attachLoadedQueryChatRun(store, queryItem, runningTurn, cancellationRequested); }
@@ -1745,10 +1779,10 @@ function applyLoadedQueryChat(
 function attachLoadedQueryChatRun(
   store: StoreContextModel, queryItem: QueryItem, turn: LoadChatTurn, cancellationRequested = false,
 ): void {
-  if (getQueryRuntime(store, queryItem).chat.requestId != null || activeQueryChatRequestByQueryId.has(queryItem.id) ||
+  if (getChatRuntime(store, queryItem).transcript.requestId != null || activeQueryChatRequestByQueryId.has(queryItem.id) ||
       !canContinueQueryChat(store, queryItem)) { return; }
-  updateQueryRuntime(store, queryItem, current => ({
-    ...current, chat: { ...current.chat, requestId: turn.requestId, runningElsewhere: false },
+  updateChatRuntime(store, queryItem, current => ({
+    ...current, transcript: { ...current.transcript, requestId: turn.requestId, runningElsewhere: false },
   }));
   void followQueryChatRun(store, queryItem, turn.requestId, { turn, cancellationRequested });
 }
@@ -1769,21 +1803,21 @@ function showChatMessage(store: StoreContextModel, text: string, type: Transient
 
 export function clearQueryChat(store: StoreContextModel, queryItem: QueryItem): void {
   detachQueryChatRequest(queryItem.id);
-  const runtime = getQueryRuntime(store, queryItem);
-  const pageId = runtime.chat.pageId;
+  const runtime = getChatRuntime(store, queryItem);
+  const pageId = runtime.transcript.pageId;
   if (pageId != null) {
     itemState.pruneRelationshipSubtreeIfCurrent(pageId, queryItem.id, RelationshipToParent.Child);
   }
   const rootParentId = pageId ?? queryItem.id;
-  for (const rootId of runtime.chat.rootItemIds) {
+  for (const rootId of runtime.transcript.rootItemIds) {
     itemState.pruneRelationshipSubtreeIfCurrent(rootId, rootParentId, RelationshipToParent.Child);
   }
   queryChatGenerations.set(queryItem.id, (queryChatGenerations.get(queryItem.id) ?? 0) + 1);
   queryChatLoads.delete(queryItem.id);
-  updateQueryRuntime(store, queryItem, current => ({
+  updateChatRuntime(store, queryItem, current => ({
     ...current,
-    chat: {
-      ...current.chat,
+    transcript: {
+      ...current.transcript,
       pageId: null,
       composerHeightPx: null,
       activityHeightPx: null,

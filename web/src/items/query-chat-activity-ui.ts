@@ -18,7 +18,8 @@
 
 import { createSignal } from "solid-js";
 import { ClientOnlyItemKind } from "./base/item";
-import { asQueryItem, getQueryRuntime, isQueryItem, type QueryItem } from "./query-item";
+import { asQueryItem, isQueryItem, type QueryItem } from "./query-item";
+import { getChatRuntime } from "./chat-runtime";
 import { PageItem, asPageItem, isPage } from "./page-item";
 import { itemState } from "../store/ItemState";
 import { StoreContextModel } from "../store/StoreProvider";
@@ -66,7 +67,7 @@ export function completedQueryChatActivitiesForQuery(
   store: StoreContextModel,
   queryItem: QueryItem,
 ): Array<QueryChatCompletedActivity> {
-  const chat = getQueryRuntime(store, queryItem).chat;
+  const chat = getChatRuntime(store, queryItem).transcript;
   const currentRootIds = new Set(chat.rootItemIds ?? []);
   return (chat.completedActivities ?? []).filter(activity =>
     activity.assistantRootIds.some(rootId => currentRootIds.has(rootId))
@@ -85,7 +86,7 @@ export function queryChatCompletedActivityForChild(
   queryItemId: Uid,
   childItemId: Uid,
 ): QueryChatCompletedActivity | null {
-  const chat = getQueryRuntime(store, queryItemId).chat;
+  const chat = getChatRuntime(store, queryItemId).transcript;
   const currentRootIds = new Set(chat.rootItemIds ?? []);
   for (const activity of chat.completedActivities ?? []) {
     if (queryChatCompletedActivityAnchorRootId(activity, currentRootIds) == childItemId) {
@@ -200,7 +201,7 @@ export function queryChatCompletedActivityPlacementForComposite(
   }
   const queryItem = asQueryItem(parent);
   const activities = completedQueryChatActivitiesForQuery(store, queryItem);
-  const currentRootIds = new Set(getQueryRuntime(store, queryItem).chat.rootItemIds ?? []);
+  const currentRootIds = new Set(getChatRuntime(store, queryItem).transcript.rootItemIds ?? []);
   const turnNumber = activities.findIndex(activity =>
     queryChatCompletedActivityAnchorRootId(activity, currentRootIds) == compositeId
   );

@@ -33,7 +33,6 @@ export const ItemType = {
   Rating: "rating",
   Link: "link",
   Query: "query",
-  Search: "query",
   Work: "work",
   Divider: "divider",
   Placeholder: "placeholder",

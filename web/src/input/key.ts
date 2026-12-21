@@ -59,16 +59,10 @@ import { NoteFns, isNote } from "../items/note-item";
 import { PasswordFns, isPassword } from "../items/password-item";
 import { ItemFns } from "../items/base/item-polymorphism";
 import { getVePropertiesForItem } from "../layout/arrange/util";
-import {
-  QUERY_SEARCH_MORE_BUTTON_FOCUS_INDEX,
-  getQuerySearchFocusedResultIndex,
-  getQuerySearchHasMoreResults,
-  getQuerySearchResults,
-  isQueryItem,
-  isQuerySearchResultsPage,
-  requestQuerySearchLoadMore,
-  setQuerySearchFocusedResultIndex,
-} from "../items/query-item";
+import { isQueryItem } from "../items/query-item";
+import { isQuerySearchResultsPage } from "../items/search-results";
+import { loadMoreSearchResults } from "../items/search";
+import { SEARCH_MORE_BUTTON_FOCUS_INDEX } from "../store/StoreProvider_Search";
 import type { SearchResult } from "../server";
 import { commitActiveToolbarTitleEdit } from "./toolbar_title";
 import { commitActiveTextEdit, refocusActiveTextEdit } from "./edit";
@@ -153,7 +147,6 @@ function pageEmbeddedInteractiveStatusAppliesForEnter(ve: VisualElement): boolea
 }
 
 interface ActiveSearchWorkspace {
-  searchItemId: string,
   searchVePath: string,
   resultsCount: number,
   results: Array<SearchResult>,
@@ -189,8 +182,7 @@ function getActiveSearchWorkspace(store: StoreContextModel): ActiveSearchWorkspa
     return null;
   }
 
-  const searchItemId = searchVe.displayItem.id;
-  const results = getQuerySearchResults(store, searchItemId) ?? [];
+  const results = store.search.session()?.results ?? [];
   const resultsPageVeSignal = VesCache.render.getChildren(searchVePath)()[0];
   const resultsPageVe = resultsPageVeSignal?.get() ?? null;
   const resultChildVes = resultsPageVe
@@ -198,7 +190,6 @@ function getActiveSearchWorkspace(store: StoreContextModel): ActiveSearchWorkspa
     : [];
 
   return {
-    searchItemId,
     searchVePath,
     resultsCount: results.length,
     results,
@@ -235,7 +226,7 @@ function getSearchWorkspaceColumnCount(workspace: ActiveSearchWorkspace): number
 
 function getEffectiveFocusedSearchResultIndex(store: StoreContextModel, workspace: ActiveSearchWorkspace): number {
   const storedFocusedRow = clampSearchResultIndex(
-    getQuerySearchFocusedResultIndex(store, workspace.searchItemId),
+    store.search.focusedIndex(),
     workspace.resultsCount,
   );
   if (storedFocusedRow >= 0) {
@@ -367,7 +358,7 @@ function whenSearchResultLoaded(
 function focusSearchResult(store: StoreContextModel, workspace: ActiveSearchWorkspace, resultIndex: number): void {
   const targetVe = workspace.resultChildVes[resultIndex];
   if (!targetVe) { return; }
-  setQuerySearchFocusedResultIndex(store, workspace.searchItemId, resultIndex);
+  store.search.setFocusedIndex(resultIndex);
   scrollSearchResultIndexIntoView(store, workspace, resultIndex);
 
   if (!isLink(targetVe.displayItem)) {
@@ -378,12 +369,11 @@ function focusSearchResult(store: StoreContextModel, workspace: ActiveSearchWork
 
   store.history.setFocus(workspace.searchVePath);
   arrangeNow(store, "key-search-focus-result-loading");
-  const searchItemId = workspace.searchItemId;
   whenSearchResultLoaded(store, workspace.results, resultIndex, () => {
     const current = getActiveSearchWorkspace(store);
     // Leave the focus alone if the user moved it while the item was loading.
-    if (!current || current.searchItemId != searchItemId ||
-        getQuerySearchFocusedResultIndex(store, searchItemId) != resultIndex ||
+    if (!current || current.results !== workspace.results ||
+        store.search.focusedIndex() != resultIndex ||
         store.history.getFocusPathMaybe() != current.searchVePath) {
       return;
     }
@@ -396,14 +386,14 @@ function focusSearchResult(store: StoreContextModel, workspace: ActiveSearchWork
 
 /** The query input is above the results, so up from their first row goes straight into editing it. */
 function editSearchWorkspaceInput(store: StoreContextModel, workspace: ActiveSearchWorkspace): void {
-  setQuerySearchFocusedResultIndex(store, workspace.searchItemId, -1);
+  store.search.setFocusedIndex(-1);
   store.history.setFocus(workspace.searchVePath);
   store.overlay.autoFocusSearchInput.set(true);
   arrangeNow(store, "key-search-edit-input");
 }
 
 function focusSearchWorkspace(store: StoreContextModel, workspace: ActiveSearchWorkspace): void {
-  setQuerySearchFocusedResultIndex(store, workspace.searchItemId, -1);
+  store.search.setFocusedIndex(-1);
   store.history.setFocus(workspace.searchVePath);
   arrangeNow(store, "key-search-focus-workspace");
 }
@@ -420,18 +410,14 @@ export function enterSearchResultsMaybe(store: StoreContextModel): boolean {
 }
 
 function searchMoreButtonHasFocus(store: StoreContextModel, workspace: ActiveSearchWorkspace): boolean {
-  return getQuerySearchFocusedResultIndex(store, workspace.searchItemId) == QUERY_SEARCH_MORE_BUTTON_FOCUS_INDEX &&
+  return store.search.focusedIndex() == SEARCH_MORE_BUTTON_FOCUS_INDEX &&
     store.history.getFocusPathMaybe() == workspace.searchVePath;
 }
 
-/** The result that had the focus when Down moved to the More button, for Up to go back to. */
-let searchMoreButtonReturnIndex = -1;
-
 /** Down from the last row of results moves to the More button below them, if there is one. */
 function focusSearchMoreButtonMaybe(store: StoreContextModel, workspace: ActiveSearchWorkspace, fromIndex: number): boolean {
-  if (!getQuerySearchHasMoreResults(store, workspace.searchItemId)) { return false; }
-  searchMoreButtonReturnIndex = fromIndex;
-  setQuerySearchFocusedResultIndex(store, workspace.searchItemId, QUERY_SEARCH_MORE_BUTTON_FOCUS_INDEX);
+  if (!store.search.session()?.hasMore) { return false; }
+  store.search.focusMore(fromIndex);
   store.history.setFocus(workspace.searchVePath);
   // The button is in the footer at the bottom of the results page's scrolled content.
   if (workspace.resultsPageVe) {
@@ -450,22 +436,22 @@ function handleSearchMoreButtonKeyMaybe(store: StoreContextModel, workspace: Act
 
   if (code == "ArrowUp") {
     if (workspace.resultsCount == 0) { return true; }
-    const returnIndex = searchMoreButtonReturnIndex >= 0 && searchMoreButtonReturnIndex < workspace.resultsCount
-      ? searchMoreButtonReturnIndex
+    const from = store.search.moreReturnIndex();
+    const returnIndex = from >= 0 && from < workspace.resultsCount
+      ? from
       : workspace.resultsCount - 1;
     focusSearchResult(store, workspace, returnIndex);
     return true;
   }
 
   if (code == "Enter" || code == "Space") {
-    const searchItemId = workspace.searchItemId;
     const firstNewIndex = workspace.resultsCount;
-    void requestQuerySearchLoadMore(searchItemId).then(loaded => {
+    void loadMoreSearchResults(store).then(loaded => {
       if (!loaded) { return; }
       arrangeNow(store, "key-search-more-loaded");
       const current = getActiveSearchWorkspace(store);
       // Leave the focus alone if the user moved it while the results were loading.
-      if (!current || current.searchItemId != searchItemId || !searchMoreButtonHasFocus(store, current)) { return; }
+      if (!current || !searchMoreButtonHasFocus(store, current)) { return; }
       if (firstNewIndex < current.resultsCount) {
         focusSearchResult(store, current, firstNewIndex);
       }
@@ -552,10 +538,9 @@ function handleSearchWorkspaceSpaceMaybe(store: StoreContextModel): boolean {
     return true;
   }
   // Still loading (see focusSearchResult): open it once it has loaded, if it is still the focused result.
-  const searchItemId = workspace.searchItemId;
   whenSearchResultLoaded(store, workspace.results, focusedIndex, () => {
     const current = getActiveSearchWorkspace(store);
-    if (!current || current.searchItemId != searchItemId ||
+    if (!current || current.results !== workspace.results ||
         getEffectiveFocusedSearchResultIndex(store, current) != focusedIndex) {
       return;
     }
@@ -566,7 +551,6 @@ function handleSearchWorkspaceSpaceMaybe(store: StoreContextModel): boolean {
 }
 
 interface SearchResultPopup {
-  searchItemId: Uid,
   resultsPageVe: VisualElement,
   resultChildVes: Array<VisualElement>,
   resultIndex: number,
@@ -585,11 +569,11 @@ function searchResultPopupMaybe(store: StoreContextModel): SearchResultPopup | n
     return null;
   }
   const searchVe = resultsPageVe.parentPath ? VesCache.current.readNode(resultsPageVe.parentPath) : null;
-  if (!searchVe || !isQueryItem(searchVe.displayItem)) { return null; }
+  if (searchVe?.displayItem.id != SEARCH_WORKSPACE_UID) { return null; }
   const resultChildVes = VesCache.render.getChildren(resultsPagePath)().map(sig => sig.get());
   const resultIndex = resultChildVes.findIndex(ve => VeFns.veToPath(ve) == popupSpec.vePath);
   if (resultIndex < 0) { return null; }
-  return { searchItemId: searchVe.displayItem.id, resultsPageVe, resultChildVes, resultIndex };
+  return { resultsPageVe, resultChildVes, resultIndex };
 }
 
 /**
@@ -609,7 +593,7 @@ function handleSearchResultPopupArrowMaybe(store: StoreContextModel, ev: Keyboar
     nextSearchResultIndex(numResults, numCols, popup.resultIndex, ev.code);
   if (nextIndex == null) { return true; }
 
-  setQuerySearchFocusedResultIndex(store, popup.searchItemId, nextIndex);
+  store.search.setFocusedIndex(nextIndex);
   scrollSearchResultsPageIndexIntoView(store, popup.resultsPageVe, numCols, nextIndex);
   arrangeNow(store, "key-search-popup-scroll");
 
@@ -626,9 +610,9 @@ function handleSearchResultPopupArrowMaybe(store: StoreContextModel, ev: Keyboar
   };
   if (!openTargetMaybe()) {
     // The popup keeps showing the previous result until this one has loaded, unless the user has moved on or closed it.
-    whenSearchResultLoaded(store, getQuerySearchResults(store, popup.searchItemId) ?? [], nextIndex, () => {
+    whenSearchResultLoaded(store, store.search.session()?.results ?? [], nextIndex, () => {
       if (searchResultPopupMaybe(store) == null) { return; }
-      if (getQuerySearchFocusedResultIndex(store, popup.searchItemId) != nextIndex) { return; }
+      if (store.search.focusedIndex() != nextIndex) { return; }
       openTargetMaybe();
     });
   }
@@ -639,7 +623,7 @@ function handleSearchResultPopupArrowMaybe(store: StoreContextModel, ev: Keyboar
 function handleSearchResultPopupEnterMaybe(store: StoreContextModel): boolean {
   const popup = searchResultPopupMaybe(store);
   if (!popup) { return false; }
-  const results = getQuerySearchResults(store, popup.searchItemId) ?? [];
+  const results = store.search.session()?.results ?? [];
   const resultItemId = searchResultItemId(results, popup.resultIndex);
   if (!resultItemId) { return false; }
   store.history.popPopup();
@@ -1203,10 +1187,8 @@ function handleFocusedListPageArrowRightMaybe(store: StoreContextModel): boolean
   const selectedVe = selectedVeSignal?.get() ?? null;
   if (selectedItem && isQueryItem(selectedItem)) {
     if (selectedVe) {
-      setQuerySearchFocusedResultIndex(store, selectedItem.id, -1);
-      store.overlay.autoFocusSearchInput.set(false);
       store.history.setFocus(VeFns.veToPath(selectedVe));
-      arrangeNow(store, "key-list-page-focus-search");
+      arrangeNow(store, "key-list-page-focus-chat");
     }
     return true;
   }

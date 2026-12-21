@@ -109,7 +109,7 @@ export enum CompositeFlags {
   ShowTitle = 0x002,
 };
 
-export enum SearchFlags {
+export enum QueryFlags {
   None = 0x000,
 }
 
@@ -170,7 +170,7 @@ export enum ImageFlags {
   NoCrop = 0x002,
 }
 
-const ITEM_TYPES = [ItemType.Note, ItemType.File, ItemType.Text, ItemType.Password, ItemType.Table, ItemType.Composite, ItemType.Page, ItemType.Image, ItemType.Search];
+const ITEM_TYPES = [ItemType.Note, ItemType.File, ItemType.Text, ItemType.Password, ItemType.Table, ItemType.Composite, ItemType.Page, ItemType.Image, ItemType.Query];
 
 
 export interface FlagsMixin {

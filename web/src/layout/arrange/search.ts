@@ -16,28 +16,18 @@
   along with this program.  If not, see <https://www.gnu.org/licenses/>.
 */
 
-import { canContinueQueryChat } from "../../items/chat";
 import type { SearchResult } from "../../server";
-import { LinkFns, LinkItem, asLinkItem } from "../../items/link-item";
+import { LinkFns, asLinkItem } from "../../items/link-item";
 import {
-  ArrangeAlgorithm,
   PageFns,
   PageItem,
   asPageItem,
   isPage,
 } from "../../items/page-item";
+import type { QueryItem } from "../../items/query-item";
 import {
-  QueryItem,
-  calcQueryChatTranscriptBoundsPx,
-  calcQueryWorkspaceResultsBoundsPx,
-  getQueryMode,
-  getQueryRuntime,
-  getQuerySearchArrangeAlgorithm,
-  getQuerySearchResults,
-  markAsQuerySearchResultLink,
-  markAsQuerySearchResultsPage,
-  updateQueryRuntime,
-} from "../../items/query-item";
+  calcSearchWorkspaceResultsBoundsPx, markAsQuerySearchResultLink, markAsQuerySearchResultsPage,
+} from "../../items/search-results";
 import { itemState } from "../../store/ItemState";
 import { StoreContextModel } from "../../store/StoreProvider";
 import { newOrdering, newOrderingAtEnd } from "../../util/ordering";
@@ -50,21 +40,9 @@ import { markChildrenLoadAsInitiatedOrComplete } from "../load";
 
 
 function ensureTemporaryResultsPage(store: StoreContextModel, queryItem: QueryItem, results: Array<SearchResult>): PageItem {
-  const runtime = getQueryRuntime(store, queryItem);
-  const pageId = runtime.search.resultsPageId ?? newUid();
-  if (runtime.search.resultsPageId == null) {
-    updateQueryRuntime(store, queryItem, current => ({
-      ...current,
-      search: {
-        ...current.search,
-        resultsPageId: pageId,
-      },
-    }));
-  }
-  const searchArrangeAlgorithm = (() => {
-    const aa = getQuerySearchArrangeAlgorithm(store, queryItem);
-    return aa == ArrangeAlgorithm.Grid ? ArrangeAlgorithm.Grid : ArrangeAlgorithm.Catalog;
-  })();
+  const { layout } = store.search;
+  const pageId = layout.pageId ?? newUid();
+  const searchArrangeAlgorithm = store.general.searchResultsArrangeAlgorithm();
 
   let pageItem = itemState.get(pageId);
   if (!pageItem || !isPage(pageItem)) {
@@ -92,7 +70,7 @@ function ensureTemporaryResultsPage(store: StoreContextModel, queryItem: QueryIt
 
   const childIds: Array<string> = [];
   const childOrderings: Array<Uint8Array> = [];
-  const existingLinkIds = runtime.search.resultLinkIds;
+  const existingLinkIds = layout.linkIds;
   for (let idx = 0; idx < results.length; ++idx) {
     const result = results[idx];
     const resultItemId = result.path[result.path.length - 1]?.id;
@@ -129,15 +107,8 @@ function ensureTemporaryResultsPage(store: StoreContextModel, queryItem: QueryIt
   for (const staleLinkId of existingLinkIds.slice(childIds.length)) {
     itemState.delete(staleLinkId);
   }
-  updateQueryRuntime(store, queryItem, current => ({
-    ...current,
-    search: {
-      ...current.search,
-      resultsPageId: page.id,
-      resultLinkIds: childIds,
-    },
-  }));
-
+  layout.pageId = page.id;
+  layout.linkIds = childIds;
   page.computed_children = childIds;
   return page;
 }
@@ -148,23 +119,13 @@ export function arrangeSearchResultsPathMaybe(
   queryItemPath: VisualElementPath,
   queryItemGeometry: ItemGeometry,
 ): VisualElementPath | null {
-  const queryMode = getQueryMode(store, queryItem);
-  if (queryMode == "chat") {
-    return null;
-  }
-
-  if (queryMode != "search") {
-    return null;
-  }
-
-  const results = getQuerySearchResults(store, queryItem);
+  const results = store.search.session()?.results;
   if (!results || results.length == 0) {
     return null;
   }
 
   const resultsPage = ensureTemporaryResultsPage(store, queryItem, results);
-  const resultsArrangeAlgorithm = getQuerySearchArrangeAlgorithm(store, queryItem);
-  const resultsBoundsPx = calcQueryWorkspaceResultsBoundsPx(queryItemGeometry.boundsPx);
+  const resultsBoundsPx = calcSearchWorkspaceResultsBoundsPx(queryItemGeometry.boundsPx);
   const pageGeometry: ItemGeometry = {
     boundsPx: resultsBoundsPx,
     viewportBoundsPx: resultsBoundsPx,
@@ -175,64 +136,8 @@ export function arrangeSearchResultsPathMaybe(
   return arrangeItemPath(
     store,
     queryItemPath,
-    resultsArrangeAlgorithm,
+    resultsPage.arrangeAlgorithm,
     resultsPage,
-    null,
-    pageGeometry,
-    ArrangeItemFlags.RenderChildrenAsFull | ArrangeItemFlags.IsQueryWorkspaceRoot,
-  );
-}
-
-function temporaryChatPageMaybe(store: StoreContextModel, queryItem: QueryItem): PageItem | null {
-  const runtime = getQueryRuntime(store, queryItem);
-  if (runtime.chat.pageId == null) {
-    return null;
-  }
-  const pageItem = itemState.get(runtime.chat.pageId);
-  if (pageItem == null || !isPage(pageItem)) {
-    return null;
-  }
-
-  const page = asPageItem(pageItem);
-  return page;
-}
-
-export function arrangeQueryWorkspacePathMaybe(
-  store: StoreContextModel,
-  queryItem: QueryItem,
-  queryItemPath: VisualElementPath,
-  queryItemGeometry: ItemGeometry,
-): VisualElementPath | null {
-  if (getQueryMode(store, queryItem) != "chat") {
-    return arrangeSearchResultsPathMaybe(store, queryItem, queryItemPath, queryItemGeometry);
-  }
-
-  const chatPage = temporaryChatPageMaybe(store, queryItem);
-  if (chatPage == null) {
-    return null;
-  }
-  const runtime = getQueryRuntime(store, queryItem);
-  const viewport = queryItemGeometry.viewportBoundsPx ?? queryItemGeometry.boundsPx;
-  const transcriptBoundsPx = calcQueryChatTranscriptBoundsPx(
-    viewport,
-    runtime.chat.composerHeightPx ?? undefined,
-    runtime.chat.activityHeightPx ?? undefined,
-    !canContinueQueryChat(store, queryItem),
-  );
-  // Non-page children are positioned relative to the outer bounds, including the popup title.
-  transcriptBoundsPx.y += viewport.y - queryItemGeometry.boundsPx.y;
-  const pageGeometry: ItemGeometry = {
-    boundsPx: transcriptBoundsPx,
-    viewportBoundsPx: transcriptBoundsPx,
-    blockSizePx: queryItemGeometry.blockSizePx,
-    hitboxes: [],
-  };
-
-  return arrangeItemPath(
-    store,
-    queryItemPath,
-    ArrangeAlgorithm.Document,
-    chatPage,
     null,
     pageGeometry,
     ArrangeItemFlags.RenderChildrenAsFull | ArrangeItemFlags.IsQueryWorkspaceRoot,
