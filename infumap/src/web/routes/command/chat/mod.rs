@@ -557,7 +557,7 @@ impl ChatHistoryMessage {
 
 struct ChatRunResult {
   assistant_text: String,
-  messages: Vec<ChatHistoryMessage>,
+  client_history: Option<Vec<ChatHistoryMessage>>,
 }
 
 impl ChatRequest {
@@ -714,7 +714,8 @@ enum ChatStreamEventKind {
   FinalItems {
     text: String,
     items: Value,
-    messages: Vec<ChatHistoryMessage>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    messages: Option<Vec<ChatHistoryMessage>>,
   },
   Cancelled,
   Error {
@@ -774,8 +775,8 @@ impl ChatStreamEventKind {
     Self::ContextTokens { tokens, exact }
   }
 
-  fn final_items(items: Value, assistant_text: &str, messages: Vec<ChatHistoryMessage>) -> Self {
-    Self::FinalItems { text: assistant_text.to_owned(), items, messages }
+  fn final_items(items: Value, result: ChatRunResult) -> Self {
+    Self::FinalItems { text: result.assistant_text, items, messages: result.client_history }
   }
 
   fn error(message: &str) -> Self {
@@ -1187,7 +1188,7 @@ pub async fn serve_chat_stream_route(
           progress.send(ChatStreamEventKind::Materializing).await;
           let response = chat_response_items_json(&user_id, &result.assistant_text);
           let items = response.get("items").cloned().unwrap_or_else(|| Value::Array(Vec::new()));
-          progress.send(ChatStreamEventKind::final_items(items, &result.assistant_text, result.messages)).await;
+          progress.send(ChatStreamEventKind::final_items(items, result)).await;
         }
         Err(e) => {
           warn!(
@@ -2832,9 +2833,8 @@ fn clamp_text_chars(text: &str, max_chars: usize) -> (String, bool) {
   (truncated, chars.next().is_some())
 }
 
-/// System messages in a live chat's history are ones the server added during earlier turns, and are sent again as they
-/// were (see `chat_history_from_wire_messages`). A chat without a transcript sends its history from the client, and
-/// system messages from the client are ignored.
+/// Keep server-added system messages in live history so later requests match the provider's cached prefix.
+/// A chat without a transcript sends its history from the client, whose system messages are ignored.
 fn explicit_wire_messages(
   messages: &[ChatHistoryMessage],
   from_transcript: bool,
@@ -2856,10 +2856,7 @@ fn explicit_wire_messages(
   Ok(wire_messages)
 }
 
-/// Everything after the system prompt, which is rebuilt for each turn. System messages the server added during the
-/// turn, such as the web-search reminder, are kept and sent again on later turns exactly as this turn sent them.
-/// Dropping them made every later turn diverge from what the provider had cached at the first one, so the turn's
-/// tool results, usually most of the prompt, were processed again on the next turn.
+/// A client managing its own history needs everything after the server's initial system prompt.
 fn chat_history_from_wire_messages(messages: &[OpenAiChatMessage]) -> Vec<ChatHistoryMessage> {
   let start = usize::from(messages.first().is_some_and(|message| message.role.eq_ignore_ascii_case("system")));
   messages[start..].iter().map(ChatHistoryMessage::from_wire).collect()
@@ -3029,12 +3026,18 @@ fn chat_tool_specs(
   tools
 }
 
-fn completed_chat_result(messages: &[OpenAiChatMessage], backend_label: &str) -> InfuResult<ChatRunResult> {
+fn completed_chat_result(
+  request: &ChatRequest,
+  messages: &[OpenAiChatMessage],
+  backend_label: &str,
+) -> InfuResult<ChatRunResult> {
   let assistant_text = messages.last().and_then(|message| message.content.clone()).unwrap_or_default();
   if assistant_text.trim().is_empty() {
     return Err(format!("{} returned an empty chat response.", backend_label).into());
   }
-  Ok(ChatRunResult { assistant_text, messages: chat_history_from_wire_messages(messages) })
+  // Live chats rebuild history from the transcript. Avoid copying attachments and full tool results for the stream.
+  let client_history = request.query_item_id.is_none().then(|| chat_history_from_wire_messages(messages));
+  Ok(ChatRunResult { assistant_text, client_history })
 }
 
 /// Resolves the model route, scope and tool sources once, before the turn is recorded, so a rejected request
@@ -3238,7 +3241,7 @@ async fn run_chat_with_tools(
     log,
   )
   .await?;
-  completed_chat_result(&messages, &resources.endpoint.label)
+  completed_chat_result(request, &messages, &resources.endpoint.label)
 }
 
 /// The Infumap tools return plain text, not JSON: Markdown escaped inside JSON strings is harder for small models to
@@ -4751,6 +4754,35 @@ mod live_chat_tests {
     }
   }
 
+  #[test]
+  fn final_items_return_history_only_for_chats_without_a_transcript() {
+    let messages = [
+      OpenAiChatMessage::text("system", "initial prompt".to_owned()),
+      OpenAiChatMessage::text("user", "question with attached text".to_owned()),
+      OpenAiChatMessage::text("assistant", "answer".to_owned()),
+    ];
+    let items = serde_json::json!([{"title": "answer"}]);
+    let event = |request: &ChatRequest| -> Value {
+      let result = completed_chat_result(request, &messages, "test").unwrap();
+      let bytes = chat_stream_event_bytes("r1", ChatStreamEventKind::final_items(items.clone(), result));
+      serde_json::from_slice(&bytes).unwrap()
+    };
+    let mut request = request(&new_uid(), 0, "question");
+    assert_eq!(
+      event(&request),
+      serde_json::json!({"requestId": "r1", "type": "final_items", "text": "answer", "items": items})
+    );
+
+    request.query_item_id = None;
+    assert_eq!(
+      event(&request)["messages"],
+      serde_json::json!([
+        {"role": "user", "content": "question with attached text"},
+        {"role": "assistant", "content": "answer"}
+      ])
+    );
+  }
+
   impl Fixture {
     async fn start(&self, request: &mut ChatRequest, request_id: &str) -> Result<LiveChatTurn, ChatStreamEventKind> {
       start_live_chat_turn(&self.db, &self.store, &self.session, request, request_id, None, None).await
@@ -4797,7 +4829,7 @@ mod live_chat_tests {
         turn.record_message(&message.into_wire(&message.role), vec![]).await.unwrap();
       }
     }
-    let result = ChatRunResult { assistant_text: assistant_text.to_owned(), messages };
+    let result = ChatRunResult { assistant_text: assistant_text.to_owned(), client_history: None };
     turn.end_completed(result).await.ok().unwrap();
   }
 
@@ -6243,7 +6275,7 @@ mod live_chat_tests {
     let f = fixture().await;
     let mut request = request(&f.query_item_id, 0, "q1");
     let mut turn = f.start(&mut request, "r1").await.ok().unwrap();
-    let result = ChatRunResult { assistant_text: "a".to_owned(), messages: request.messages.clone() };
+    let result = ChatRunResult { assistant_text: "a".to_owned(), client_history: None };
     assert!(turn.end_completed(result).await.is_err());
     assert!(!turn.ended);
     turn.end(TurnOutcome::Error, Some("failed".to_owned())).await.unwrap();
