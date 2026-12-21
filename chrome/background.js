@@ -16,12 +16,11 @@
   along with this program.  If not, see <https://www.gnu.org/licenses/>.
 */
 
-chrome.action.onClicked.addListener((tab) => {
-  addCurrentTab(tab);
-});
+chrome.action.onClicked.addListener((tab) => addCurrentTab(tab));
 
 const DEFAULT_BASE_URL = "http://localhost:8000/";
 const NOTE_ICON_MODE_AUTO = "auto";
+const RETRY_DELAY_MS = 750;
 
 const AUTH_STORAGE_KEYS = [
   "ingestSessionId",
@@ -87,9 +86,9 @@ const clearAuthTokens = async () => {
 };
 
 const postJson = async (url, body, headers = {}) => {
-  let response;
+  let text;
   try {
-    response = await fetch(url, {
+    const response = await fetch(url, {
       method: "POST",
       headers: {
         "Accept": "application/json",
@@ -98,14 +97,16 @@ const postJson = async (url, body, headers = {}) => {
       },
       body: JSON.stringify(body)
     });
+    if (!response.ok) {
+      return { success: false, failure: `the server returned HTTP ${response.status}.` };
+    }
+    // The connection can also drop after the headers arrive.
+    text = await response.text();
   } catch (_e) {
-    return { success: false, failure: "could not reach the server." };
-  }
-  if (!response.ok) {
-    return { success: false, failure: `the server returned HTTP ${response.status}.` };
+    return { success: false, networkError: true, failure: "could not reach the server." };
   }
   try {
-    const result = await response.json();
+    const result = JSON.parse(text);
     if (typeof result?.success === "boolean") {
       return result;
     }
@@ -115,17 +116,11 @@ const postJson = async (url, body, headers = {}) => {
   return { success: false, failure: "the server returned an unexpected response." };
 };
 
-const addItem = async (baseUrl, accessToken, tab) => {
-  const jsonData = JSON.stringify({
-    itemType: "note",
-    title: tab.title ?? tab.url,
-    url: tab.url,
-    iconMode: NOTE_ICON_MODE_AUTO,
-    spatialWidthGr: 8 * 60
-  });
+const addItem = async (baseUrl, accessToken, jsonData, bookmarkRetry) => {
   return await postJson(`${baseUrl}ingest/add-item`, {
     version: 2,
-    jsonData
+    jsonData,
+    bookmarkRetry
   }, {
     "Authorization": `Bearer ${accessToken}`
   });
@@ -178,19 +173,46 @@ const addCurrentTab = async (tab) => {
     return;
   }
 
-  const result = await addItem(settings.baseUrl, settings.accessToken, tab);
-  if (result.success) {
-    await clearError();
-    return;
-  }
-  // If the response was lost, the note may already exist. Only replay a rejected token.
-  if (result.err !== REASON_AUTH) {
-    await showError(`Could not add page: ${describeFailure(result)}`);
-    return;
-  }
+  // A lost response can mean the server already saved the note. Reuse one ID across
+  // both connection retries and token renewal, but give each new click its own ID.
+  const jsonData = JSON.stringify({
+    id: crypto.randomUUID().replaceAll("-", ""),
+    itemType: "note",
+    title: tab.title || tab.url,
+    url: tab.url,
+    iconMode: NOTE_ICON_MODE_AUTO,
+    spatialWidthGr: 8 * 60
+  });
+  let bookmarkRetry = false;
+  let renewed = false;
+  let accessToken = settings.accessToken;
+  while (true) {
+    const result = await addItem(settings.baseUrl, accessToken, jsonData, bookmarkRetry);
+    if (result.success) {
+      await clearError();
+      return;
+    }
+    if (result.networkError) {
+      if (bookmarkRetry) {
+        await showError("Could not confirm the save after two connection failures. Check Infumap before clicking again.");
+        return;
+      }
+      bookmarkRetry = true;
+      await new Promise(resolve => setTimeout(resolve, RETRY_DELAY_MS));
+      continue;
+    }
+    if (result.err !== REASON_AUTH || renewed) {
+      await showError(`Could not add page: ${describeFailure(result)}`);
+      return;
+    }
 
-  const refreshed = await refreshTokens(settings.baseUrl, settings.refreshToken);
-  if (!refreshed.success) {
+    // Refresh tokens rotate on use, so a lost refresh response cannot be retried.
+    const refreshed = await refreshTokens(settings.baseUrl, settings.refreshToken);
+    if (refreshed.success) {
+      renewed = true;
+      accessToken = refreshed.accessToken;
+      continue;
+    }
     if (refreshed.err === REASON_AUTH) {
       await clearError();
       await unpair();
@@ -199,11 +221,4 @@ const addCurrentTab = async (tab) => {
     await showError(`Could not renew access: ${describeFailure(refreshed)}`);
     return;
   }
-
-  const retryResult = await addItem(settings.baseUrl, refreshed.accessToken, tab);
-  if (retryResult.success) {
-    await clearError();
-    return;
-  }
-  await showError(`Could not add page: ${describeFailure(retryResult)}`);
 };

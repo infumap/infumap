@@ -35,6 +35,7 @@ use crate::storage::object;
 use crate::web::routes::command::add_item_for_user;
 use crate::web::serve::{cors_response, incoming_json, incoming_json_with_limit, json_response, not_found_response};
 use crate::web::session::get_and_validate_session;
+use infusdk::item::{ItemType, NoteUrl, RelationshipToParent};
 use infusdk::util::infu::InfuResult;
 use infusdk::util::uid::{Uid, new_uid};
 
@@ -631,6 +632,56 @@ struct AddItemRequest {
   json_data: String,
   #[serde(rename = "base64Data")]
   base64_data: Option<String>,
+  #[serde(default, rename = "bookmarkRetry")]
+  bookmark_retry: bool,
+}
+
+// An add can commit before the connection drops. Check after a failed insert so this also
+// handles the first request winning the race while the retry is being validated.
+async fn bookmark_already_saved(db: &Arc<Mutex<Db>>, user_id: &Uid, payload: &AddItemRequest) -> bool {
+  #[derive(Deserialize)]
+  #[serde(rename_all = "camelCase", deny_unknown_fields)]
+  struct Bookmark {
+    id: Uid,
+    item_type: String,
+    title: String,
+    url: String,
+    icon_mode: String,
+    spatial_width_gr: i64,
+  }
+
+  if !payload.bookmark_retry || payload.base64_data.is_some() {
+    return false;
+  }
+  let Ok(bookmark) = serde_json::from_str::<Bookmark>(&payload.json_data) else { return false };
+  let db = db.lock().await;
+  let Some(user) = db.user.get(user_id) else { return false };
+  let Ok(item) = db.item.get(&bookmark.id) else { return false };
+  let link = NoteUrl { start: 0, end: bookmark.title.encode_utf16().count() as i64, url: bookmark.url };
+  bookmark.item_type == "note"
+    && item.item_type == ItemType::Note
+    && &item.owner_id == user_id
+    && item.parent_id.as_ref() == Some(&user.home_page_id)
+    && item.relationship_to_parent == RelationshipToParent::Child
+    && item.title.as_ref() == Some(&bookmark.title)
+    && item.urls.as_deref() == Some(&[link][..])
+    && item.icon_mode.map(|mode| mode.as_str()) == Some(bookmark.icon_mode.as_str())
+    && item.spatial_width_gr == Some(bookmark.spatial_width_gr)
+}
+
+async fn save_ingest_item(
+  db: &Arc<Mutex<Db>>,
+  object_store: Arc<object::ObjectStore>,
+  user_id: &Uid,
+  payload: &AddItemRequest,
+) -> InfuResult<()> {
+  let result = add_item_for_user(db, object_store, &payload.json_data, &payload.base64_data, user_id).await;
+  if let Err(e) = result
+    && !bookmark_already_saved(db, user_id, payload).await
+  {
+    return Err(e);
+  }
+  Ok(())
 }
 
 async fn add_item(
@@ -672,8 +723,7 @@ async fn add_item(
       err: Some("Update the client. The request envelope requires \"version\":2.".to_owned()),
     });
   }
-  let add_result = add_item_for_user(db, object_store, &payload.json_data, &payload.base64_data, &ingest_user_id).await;
-  if let Err(e) = add_result {
+  if let Err(e) = save_ingest_item(db, object_store, &ingest_user_id, &payload).await {
     warn!("Could not add ingest item: {}", e);
     return json_response(&IngestSimpleResponse { success: false, err: Some(REASON_SERVER.to_owned()) });
   }
@@ -734,4 +784,54 @@ fn normalize_pairing_code(code: &str) -> String {
 fn sanitize_device_name(device_name: Option<&str>) -> String {
   let sanitized = device_name.unwrap_or("").trim().chars().filter(|c| !c.is_control()).take(80).collect::<String>();
   if sanitized.is_empty() { DEFAULT_DEVICE_NAME.to_owned() } else { sanitized }
+}
+
+#[cfg(test)]
+mod tests {
+  use super::*;
+  use crate::web::routes::command::TestDb;
+
+  #[tokio::test]
+  async fn only_a_retry_of_the_same_bookmark_confirms_a_lost_response() {
+    let t = TestDb::new().await;
+    let store = object::new(
+      t.db.item.data_dir(),
+      true,
+      false,
+      None,
+      None,
+      None,
+      None,
+      None,
+      false,
+      None,
+      None,
+      None,
+      None,
+      None,
+      None,
+    )
+    .unwrap();
+    let db = Arc::new(Mutex::new(t.db));
+    let mut note = serde_json::json!({
+      "id": new_uid(), "itemType": "note", "title": "Page 🌎", "url": "https://example.org/",
+      "iconMode": "auto", "spatialWidthGr": 480
+    });
+    let mut request: AddItemRequest = serde_json::from_value(serde_json::json!({
+      "version": 2, "jsonData": note.to_string()
+    }))
+    .unwrap();
+    save_ingest_item(&db, store.clone(), &t.user_id, &request).await.unwrap();
+    assert!(save_ingest_item(&db, store.clone(), &t.user_id, &request).await.is_err());
+    request.bookmark_retry = true;
+    save_ingest_item(&db, store.clone(), &t.user_id, &request).await.unwrap();
+    assert!(save_ingest_item(&db, store.clone(), &new_uid(), &request).await.is_err());
+    note["url"] = "https://example.org/other".into();
+    request.json_data = note.to_string();
+    assert!(save_ingest_item(&db, store, &t.user_id, &request).await.is_err());
+    let db = db.lock().await;
+    let children = db.item.get_children(&t.home_id).unwrap();
+    assert_eq!(children.len(), 1);
+    assert_eq!(children[0].urls.as_ref().unwrap()[0].url, "https://example.org/");
+  }
 }
