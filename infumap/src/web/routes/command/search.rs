@@ -658,10 +658,10 @@ async fn search_fragment_lexical_search_results_inner(
       continue;
     };
     if let Some(mut result) = search_result_path_for_item(&db, &best_hit.item_id, user_id, bounds.root_id())? {
-      let matches = hits.iter().map(|hit| search_fragment_match_for_lexical_hit(hit, search_text)).collect::<Vec<_>>();
+      let mut matches = hits.iter().map(|hit| search_fragment_match_for_lexical_hit(hit, search_text));
       result.score = bm25_score_to_search_score(best_hit.score);
-      result.fragment_match = matches.first().cloned();
-      result.additional_fragment_matches = matches.into_iter().skip(1).collect();
+      result.fragment_match = matches.next();
+      result.additional_fragment_matches = matches.collect();
       results.push(result);
     }
   }
@@ -833,26 +833,32 @@ fn add_ranked_search_results(
   results: Vec<SearchResult>,
   weight: f64,
 ) {
+  use std::collections::hash_map::Entry;
+
   for (rank, result) in results.into_iter().enumerate() {
     let Some(item_id) = search_result_item_id(&result) else {
       continue;
     };
-    let fragment_match = result.fragment_match.clone();
-    let additional_fragment_matches = result.additional_fragment_matches.clone();
     let rank_score = weight / (SEARCH_RRF_K + rank as f64 + 1.0);
-    let entry = candidates.entry(item_id).or_insert_with(|| SearchMergeCandidate {
-      result: result.clone(),
-      rank_score: 0.0,
-      best_rank: rank,
-    });
-    let should_replace_fragment_result = rank < entry.best_rank;
+    let entry = match candidates.entry(item_id) {
+      Entry::Vacant(slot) => {
+        slot.insert(SearchMergeCandidate { result, rank_score, best_rank: rank });
+        continue;
+      }
+      Entry::Occupied(slot) => slot.into_mut(),
+    };
     entry.rank_score += rank_score;
-    entry.best_rank = entry.best_rank.min(rank);
-    if should_replace_fragment_result {
+    if rank < entry.best_rank {
+      entry.best_rank = rank;
       entry.result = result;
-    } else if entry.result.fragment_match.is_none() {
-      entry.result.fragment_match = fragment_match;
-      entry.result.additional_fragment_matches = additional_fragment_matches;
+    } else if entry.result.fragment_match.as_ref().is_some_and(|m| m.source_kind == ITEM_TITLE_SOURCE_KIND)
+      && entry.result.additional_fragment_matches.is_empty()
+      && let Some(hit) = result.fragment_match
+      && hit.source_kind != ITEM_TITLE_SOURCE_KIND
+    {
+      // Titles are merged first. Keep the best document group even when the title wins or ties.
+      entry.result.additional_fragment_matches.push(hit);
+      entry.result.additional_fragment_matches.extend(result.additional_fragment_matches);
     }
   }
 }
@@ -1515,6 +1521,51 @@ mod tests {
       context: None,
       page_start: None,
       page_end: None,
+    }
+  }
+
+  #[tokio::test]
+  async fn a_winning_title_keeps_the_ranked_document_excerpts() {
+    let mut t = TestDb::new().await;
+    let home = t.home_id.clone();
+    let report = t.note(&home, "Kiwi", RelationshipToParent::Child).await;
+    let other = t.note(&home, "Other", RelationshipToParent::Child).await;
+    let data_dir = t.db.item.data_dir().to_owned();
+    let user_id = t.user_id.clone();
+    open_user_item_title_lexical_index(&data_dir, &user_id)
+      .unwrap()
+      .replace_items_titles(&[(&report, &[test_fragment(&report, ITEM_TITLE_SOURCE_KIND, "Kiwi")])])
+      .await
+      .unwrap();
+    let passage = |ordinal, page, text| LexicalFragment {
+      ordinal,
+      page_start: Some(page),
+      page_end: Some(page),
+      ..test_fragment(&report, "pdf_markdown", text)
+    };
+    let passages = [passage(3, 7, "Kiwi harvest"), passage(9, 14, "The kiwi harvest begins in autumn")];
+    open_user_document_fragment_lexical_index(&data_dir, &user_id)
+      .unwrap()
+      .replace_items_fragments(&[(&report, &passages), (&other, &[test_fragment(&other, "text", "Kiwi")])])
+      .await
+      .unwrap();
+
+    let db = Arc::new(tokio::sync::Mutex::new(t.db));
+    // The shorter document outranks the report in the document index. Restricting to the report ties the ranks.
+    for ids in [vec![report.clone(), other], vec![report.clone()]] {
+      let bounds = SearchBounds::Items(ids.clone());
+      let results = indexed_search_results(&db, &data_dir, &user_id, &bounds, "kiwi", 0, 10).await.unwrap();
+      assert_eq!(results.len(), ids.len());
+      let hit = &results[0];
+      assert_eq!(search_result_item_id(hit).as_ref(), Some(&report));
+      assert_eq!(hit.score, 1.0);
+      assert_eq!(hit.fragment_match.as_ref().unwrap().source_kind, ITEM_TITLE_SOURCE_KIND);
+      let snippets = hit
+        .additional_fragment_matches
+        .iter()
+        .map(|m| (m.fragment_ordinal, m.page_start, m.snippet.as_str()))
+        .collect::<Vec<_>>();
+      assert_eq!(snippets, [(3, Some(7), "Kiwi harvest"), (9, Some(14), "The kiwi harvest begins in autumn")]);
     }
   }
 

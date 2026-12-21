@@ -134,7 +134,9 @@ export function catalogSearchResultDisplay(result: SearchResult): CatalogSearchR
     ...(result.additionalFragmentMatches ?? []),
   ]
     .map(match => searchFragmentMatchDisplayFromMatch(targetId, match))
-    .filter((match): match is SearchFragmentMatchDisplay => match != null);
+    .filter((match): match is SearchFragmentMatchDisplay => match != null)
+    // A short row may fit only one excerpt. The path already shows the title.
+    .sort((a, b) => Number(a.href == null) - Number(b.href == null));
 
   return {
     pathSegments: searchResultPathSegments(result),
