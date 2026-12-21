@@ -1030,32 +1030,38 @@ pub(super) async fn remove_transcript_unless_locked(
   user_id: &Uid,
   query_item_id: &Uid,
 ) -> InfuResult<bool> {
-  let path = transcript_path(data_dir, user_id, query_item_id)?;
   let Ok(_guard) = chat_lock(user_id, query_item_id).try_lock_owned() else {
     return Ok(false);
   };
-  remove_file_if_present(&path.with_extension("topics.json")).await?;
-  remove_file_if_present(&path.with_extension("storage.json")).await?;
-  remove_file_if_present(&path).await?;
+  remove_transcript(data_dir, user_id, query_item_id).await?;
   Ok(true)
 }
 
-/// Removes the transcripts of a user whose query item is not live, and temporary files left by an interrupted
-/// create. Returns the number of transcripts removed. For use at startup, before any chat can run.
+/// The caller holds the chat lock through permanent deletion.
+pub(super) async fn remove_transcript(data_dir: &str, user_id: &Uid, query_item_id: &Uid) -> InfuResult<()> {
+  let path = transcript_path(data_dir, user_id, query_item_id)?;
+  remove_file_if_present(&path.with_extension("topics.json")).await?;
+  remove_file_if_present(&path.with_extension("storage.json")).await?;
+  remove_file_if_present(&path).await
+}
+
+/// Collect live storage markers during the existing startup sweep. The background worker
+/// will inspect them for pending uploads without blocking startup on object storage.
 pub(super) async fn remove_orphan_transcripts(
   data_dir: &str,
   user_id: &Uid,
   is_live: impl Fn(&Uid) -> bool,
-) -> InfuResult<usize> {
+) -> InfuResult<(usize, Vec<Uid>)> {
   let mut dir = expand_tilde(data_dir).ok_or("Could not interpret path.")?;
   dir.push(format!("user_{}", user_id));
   dir.push(CHATS_DIR_NAME);
   let mut entries = match fs::read_dir(&dir).await {
     Ok(entries) => entries,
-    Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(0),
+    Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok((0, vec![])),
     Err(e) => return Err(e.into()),
   };
   let mut removed = 0;
+  let mut markers = Vec::new();
   while let Some(entry) = entries.next_entry().await? {
     let name = entry.file_name().to_string_lossy().into_owned();
     if name.starts_with(".artifact-") && name.ends_with(".tmp") {
@@ -1067,6 +1073,8 @@ pub(super) async fn remove_orphan_transcripts(
     {
       if !is_live(&id.to_owned()) {
         remove_file_if_present(&entry.path()).await?;
+      } else if name.ends_with(".storage.json") {
+        markers.push(id.to_owned());
       }
       continue;
     }
@@ -1077,7 +1085,7 @@ pub(super) async fn remove_orphan_transcripts(
       removed += 1;
     }
   }
-  Ok(removed)
+  Ok((removed, markers))
 }
 
 fn record_line(record: &TranscriptRecord) -> InfuResult<String> {
@@ -1872,15 +1880,16 @@ mod tests {
     fs::write(&live_marker, b"live").await.unwrap();
 
     let live = f.query_item_id.clone();
-    let removed = remove_orphan_transcripts(f.data_dir(), &f.user_id, |id| *id == live).await.unwrap();
+    let (removed, markers) = remove_orphan_transcripts(f.data_dir(), &f.user_id, |id| *id == live).await.unwrap();
     assert_eq!(removed, 1);
+    assert_eq!(markers, [live]);
     assert!(f.read().await.is_some());
     assert!(read_transcript(f.data_dir(), &f.user_id, &orphan_id).await.unwrap().is_none());
     assert!(!chats_dir.join(".artifact-x.tmp").exists());
     assert!(chats_dir.join("notes.txt").exists());
     assert!(!orphan_marker.exists());
     assert!(live_marker.exists());
-    assert_eq!(remove_orphan_transcripts(f.data_dir(), &new_uid(), |_| false).await.unwrap(), 0);
+    assert_eq!(remove_orphan_transcripts(f.data_dir(), &new_uid(), |_| false).await.unwrap(), (0, vec![]));
   }
 
   #[test]

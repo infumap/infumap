@@ -314,7 +314,7 @@ pub async fn start_server_controlled(
     maintenance_started.elapsed()
   );
 
-  crate::web::routes::command::remove_orphan_chat_transcripts(&db).await?;
+  let chat_markers = crate::web::routes::command::remove_orphan_chat_transcripts(&db).await?;
   crate::web::routes::command::start_work_item_runner(config.clone(), db.clone(), object_store.clone()).await?;
 
   let location_enabled = crate::ai::geo::geoapify_api_key_from_config(config.as_ref())?.is_some();
@@ -356,6 +356,15 @@ pub async fn start_server_controlled(
   crate::ai::text_extraction::reconstruction::init(config.as_ref(), db.clone(), object_store.clone()).await?;
   init_image_background_pipeline_loop(config.clone(), db.clone(), object_store.clone(), startup_work)?;
   crate::ai::search_processing_activity::spawn_progress_logger(db.clone());
+
+  let (chat_db, chat_store) = (db.clone(), object_store.clone());
+  task::spawn(async move {
+    for (owner, id) in chat_markers {
+      if let Err(e) = crate::ai::chat_transcripts::publish_chat(&chat_db, &chat_store, &owner, &id, true).await {
+        warn!("Could not retry publication of chat '{id}': {e}");
+      }
+    }
+  });
 
   let result = listen(
     addr,

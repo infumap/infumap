@@ -75,7 +75,9 @@ If a local-only transcript is missing after a restore, the chat appears empty. I
 log references a published snapshot, Infumap retrieves that exact version from object storage when
 the chat or search index needs it. Recovery requires hard links in the `chats` directory. A failed
 recovery blocks loading and continuing the chat until the snapshot is available again. Infumap keeps
-existing working copies and tracks changes to published chats in `<query_item_id>.storage.json`.
+existing working copies. The file `<query_item_id>.storage.json` records the last published version
+and whether an upload is pending. On startup, Infumap retries pending uploads for chats in Queries
+in the background. Chats in the trash keep their files until permanent deletion.
 
 Older `.chat` items saved on other pages retain their objects in the object store. Infumap leaves those
 objects in place until you [delete the items](chats.md#deleting-an-earlier-chat).

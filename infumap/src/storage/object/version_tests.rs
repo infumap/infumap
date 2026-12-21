@@ -17,14 +17,15 @@ use tokio::sync::Notify;
 
 // Exercise the actual rust-s3 requests, including conditional headers, error statuses and listing XML.
 #[derive(Default)]
-struct Bucket {
-  objects: HashMap<String, Bytes>,
+pub(crate) struct Bucket {
+  pub(crate) objects: HashMap<String, Bytes>,
   requests: Vec<String>,
   list_prefixes: Vec<String>,
-  reject_put: Option<u16>,
-  reject_delete: bool,
-  disconnect_after_put: bool,
+  pub(crate) reject_put: Option<u16>,
+  pub(crate) reject_delete: bool,
+  pub(crate) disconnect_after_put: bool,
   pause_get: Option<(Arc<Notify>, Arc<Notify>)>,
+  pub(crate) pause_put: Option<(Arc<Notify>, Arc<Notify>)>,
 }
 
 impl Bucket {
@@ -32,12 +33,14 @@ impl Bucket {
     let (parts, body) = req.into_parts();
     let bytes = body.collect().await.unwrap().to_bytes();
     let path = parts.uri.path().strip_prefix("/bucket").unwrap().trim_start_matches('/');
-    if parts.method == Method::GET && !path.is_empty() {
-      let pause = state.lock().unwrap().pause_get.take();
-      if let Some((started, resume)) = pause {
-        started.notify_one();
-        resume.notified().await;
-      }
+    let pause = match parts.method {
+      Method::GET if !path.is_empty() => state.lock().unwrap().pause_get.take(),
+      Method::PUT => state.lock().unwrap().pause_put.take(),
+      _ => None,
+    };
+    if let Some((started, resume)) = pause {
+      started.notify_one();
+      resume.notified().await;
     }
     let mut bucket = state.lock().unwrap();
     bucket.requests.push(format!("{} {path}", parts.method));
@@ -110,6 +113,13 @@ impl Bucket {
     });
     (store, state)
   }
+
+  pub(crate) async fn with_local_store(data_dir: &str) -> (Arc<ObjectStore>, Arc<Mutex<Self>>) {
+    let (s3, state) = Self::start().await;
+    let mut store = local_for_test(data_dir);
+    Arc::get_mut(&mut store).unwrap().s3_1_data_store = Some(s3);
+    (store, state)
+  }
 }
 
 async fn local_store() -> (ObjectStore, Item, String, impl Drop) {
@@ -151,11 +161,8 @@ async fn concurrent_chat_recovery_fetches_once_and_rechecks_the_reference_before
   let id = &query.id;
   let secret = user.object_encryption_key.clone();
   db.item.add(query.clone()).await.unwrap();
-  let (s3, bucket) = Bucket::start().await;
-  let mut store = local_for_test(db.item.data_dir());
-  let stores = Arc::get_mut(&mut store).unwrap();
-  stores.s3_1_data_store = Some(s3);
-  stores.read_from = vec![ObjectStoreName::S3_1];
+  let (mut store, bucket) = Bucket::with_local_store(db.item.data_dir()).await;
+  Arc::get_mut(&mut store).unwrap().read_from = vec![ObjectStoreName::S3_1];
   let snapshot = |n| format!("{{\"type\":\"header\",\"version\":7,\"queryItemId\":\"{id}\",\"createdAt\":{n}}}\n");
   for version in 1..=2 {
     let v = put_next_version(&store, &query, snapshot(version).as_bytes(), &secret).await.unwrap();
@@ -234,13 +241,10 @@ async fn original_and_versions_round_trip_and_delete_independently_on_both_store
 }
 
 #[tokio::test]
-async fn permanent_deletion_lists_only_the_published_query_and_removes_versions_unique_to_either_store() {
+async fn permanent_deletion_lists_only_the_target_query_and_removes_versions_unique_to_either_store() {
   let (mut store, mut query, _, _dir) = local_store().await;
   let (s3, state) = Bucket::start().await;
   store.s3_1_data_store = Some(s3.clone());
-  assert_eq!(delete_item_objects(&store, &query).await.unwrap(), 0);
-  assert!(state.lock().unwrap().requests.is_empty());
-
   query.object_version_id = Some(3);
   let (owner, id) = (&query.owner_id, &query.id);
   let local = store.file_store.as_ref().unwrap();

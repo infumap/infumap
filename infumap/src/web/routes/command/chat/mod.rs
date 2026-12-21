@@ -15,7 +15,7 @@
 // along with this program.  If not, see <https://www.gnu.org/licenses/>.
 
 use super::*;
-use crate::ai::chat_transcripts::{ChatFile, authorized_query, chat_is_locked};
+use crate::ai::chat_transcripts::{ChatFile, authorized_query, chat_is_locked, chat_lock};
 use futures_util::FutureExt as _;
 use http_body_util::{BodyExt as _, StreamBody};
 use hyper::body::Frame;
@@ -1796,39 +1796,46 @@ pub async fn serve_chat_title_route(
   }
 }
 
-/// A turn or transcript recovery in progress prevents deletion of the query item.
-pub(super) fn chat_turn_running(user_id: &Uid, query_item_id: &Uid) -> bool {
-  chat_is_locked(user_id, query_item_id)
+/// Both deletion paths hold the database lock. Waiting here would deadlock with an
+/// uploader committing its version. Fail before listing objects and let the caller retry.
+pub(super) fn lock_for_deletion(item: &Item) -> InfuResult<Option<tokio::sync::OwnedMutexGuard<()>>> {
+  if item.item_type != ItemType::Search {
+    return Ok(None);
+  }
+  let guard = chat_lock(&item.owner_id, &item.id)
+    .try_lock_owned()
+    .map_err(|_| format!("Chat '{}' is busy. Retry deletion when it finishes.", item.id))?;
+  Ok(Some(guard))
 }
 
-/// Removes a query item's transcript when the item is permanently deleted. A turn still running on it keeps the file
-/// until startup cleanup, once the item is gone.
-pub(super) async fn delete_query_item_transcript(data_dir: &str, user_id: &Uid, item: &Item) {
-  if item.item_type != ItemType::Search {
-    return;
+pub(super) async fn delete_query_item_transcript(data_dir: &str, item: &Item) -> InfuResult<()> {
+  if item.item_type == ItemType::Search {
+    transcript::remove_transcript(data_dir, &item.owner_id, &item.id).await?;
   }
-  match transcript::remove_transcript_unless_locked(data_dir, user_id, &item.id).await {
-    Ok(true) => {}
-    Ok(false) => debug!("Kept the transcript of deleted chat '{}' while a response is running.", item.id),
-    Err(e) => warn!("Could not remove the transcript of deleted chat '{}': {}", item.id, e),
-  }
+  Ok(())
 }
 
 /// Removes transcripts whose query item no longer exists, for example after a crash between deleting a chat's query
 /// item and its transcript. Runs at startup, after items are loaded and before any chat can run.
-pub async fn remove_orphan_chat_transcripts(db: &Arc<tokio::sync::Mutex<Db>>) -> InfuResult<()> {
+pub async fn remove_orphan_chat_transcripts(db: &Arc<tokio::sync::Mutex<Db>>) -> InfuResult<Vec<(Uid, Uid)>> {
   let db = db.lock().await;
   let data_dir = db.item.data_dir().to_owned();
+  let mut markers = Vec::new();
   let user_ids = db.user.all_user_ids().iter().map(|id| (*id).clone()).collect::<Vec<Uid>>();
   for user_id in user_ids {
     let is_live =
       |id: &Uid| db.item.get(id).is_ok_and(|item| item.owner_id == user_id && item.item_type == ItemType::Search);
-    let removed = transcript::remove_orphan_transcripts(&data_dir, &user_id, is_live).await?;
+    let (removed, ids) = transcript::remove_orphan_transcripts(&data_dir, &user_id, is_live).await?;
+    for id in ids {
+      if authorized_query(&db, &user_id, &id).is_ok() {
+        markers.push((user_id.clone(), id));
+      }
+    }
     if removed > 0 {
       log::info!("Removed {} chat transcript(s) without a query item for user '{}'.", removed, user_id);
     }
   }
-  Ok(())
+  Ok(markers)
 }
 
 /// The data directory holding a live chat's transcript, if `query_item_id` is a query item of the session user in
@@ -4489,6 +4496,7 @@ url = "http://127.0.0.1:9/mcp"
 #[cfg(test)]
 mod live_chat_tests {
   use super::*;
+  use crate::ai::chat_transcripts::publish_chat;
   use crate::query_configuration::QueryConfiguration;
   use crate::web::routes::command::scope::test_db::{TempDir, TestDb};
 
@@ -5233,10 +5241,91 @@ mod live_chat_tests {
     async fn publish_then_lose_working_copy(&self) -> Vec<u8> {
       let path = self.file().await.path;
       let bytes = tokio::fs::read(&path).await.unwrap();
-      self.snapshot(&bytes, true).await;
+      publish_chat(&self.db, &self.store, &self.session.user_id, &self.query_item_id, false).await.unwrap();
       tokio::fs::remove_file(path).await.unwrap();
       bytes
     }
+  }
+
+  #[tokio::test]
+  async fn publication_retries_only_pending_chats_and_keeps_superseded_snapshots() {
+    let mut f = fixture().await;
+    let (owner, id) = (&f.session.user_id, &f.query_item_id);
+    let (store, bucket) = object::TestBucket::with_local_store(&f.data_dir).await;
+    let path = f.file().await.path;
+    f.complete_turn(0, "first", "answer").await;
+    let first = tokio::fs::read(&path).await.unwrap();
+    assert!(remove_orphan_chat_transcripts(&f.db).await.unwrap().is_empty());
+    publish_chat(&f.db, &store, owner, id, true).await.unwrap();
+    assert!(publish_chat(&f.db, &store, &new_uid(), id, false).await.is_err());
+    assert!(publish_chat(&f.db, &store, owner, &f.home_query_item_id, false).await.is_err());
+    assert!(bucket.lock().unwrap().objects.is_empty());
+    assert!(!path.with_extension("storage.json").exists());
+
+    bucket.lock().unwrap().reject_put = Some(403);
+    assert!(publish_chat(&f.db, &store, owner, id, false).await.is_err());
+    assert_eq!(f.file().await.version(), None);
+    assert_eq!(tokio::fs::read(&path).await.unwrap(), first);
+    bucket.lock().unwrap().reject_put = None;
+    let mut reopened = Db::new(&f.data_dir).await.unwrap();
+    reopened.item.load_user_items(owner, false).await.unwrap();
+    f.db = Arc::new(tokio::sync::Mutex::new(reopened));
+    let markers = remove_orphan_chat_transcripts(&f.db).await.unwrap();
+    assert_eq!(markers, [(owner.clone(), id.clone())]);
+    for (user, query) in markers {
+      publish_chat(&f.db, &store, &user, &query, true).await.unwrap();
+    }
+    let secret = f.db.lock().await.user.get(owner).unwrap().object_encryption_key.clone();
+    let version = |n| object::ObjectKey::new(owner, id, Some(n)).unwrap();
+    // Repeated requests for the same clean file cost no further writes.
+    publish_chat(&f.db, &store, owner, id, true).await.unwrap();
+    publish_chat(&f.db, &store, owner, id, false).await.unwrap();
+    assert_eq!(f.file().await.version(), Some(1));
+    f.complete_turn(1, "continued", "more").await;
+    bucket.lock().unwrap().reject_put = Some(403);
+    assert!(publish_chat(&f.db, &store, owner, id, false).await.is_err());
+    assert_eq!(f.file().await.version(), Some(1));
+    f.complete_turn(2, "latest", "most recent answer").await;
+    bucket.lock().unwrap().reject_put = None;
+    let latest = tokio::fs::read(&path).await.unwrap();
+    let publish = || publish_chat(&f.db, &store, owner, id, true);
+    let (a, b) = tokio::join!(publish(), publish());
+    a.unwrap();
+    b.unwrap();
+    assert_eq!(f.file().await.version(), Some(2));
+    assert_eq!(object::get_by_key(&store, &version(1), &secret).await.unwrap(), first);
+    assert_eq!(object::get_by_key(&store, &version(2), &secret).await.unwrap(), latest);
+    assert_eq!(tokio::fs::read(&path).await.unwrap(), latest);
+    assert_eq!(bucket.lock().unwrap().objects.len(), 2);
+  }
+
+  #[tokio::test]
+  async fn publication_waits_for_the_last_record_and_retries_after_an_interrupted_commit() {
+    let f = fixture().await;
+    let (owner, id) = (&f.session.user_id, &f.query_item_id);
+    let mut req = request(id, 0, "question");
+    let mut turn = f.start(&mut req, "first").await.ok().unwrap();
+    let publish = publish_chat(&f.db, &f.store, owner, id, false);
+    tokio::pin!(publish);
+    assert!(futures_util::poll!(&mut publish).is_pending());
+    req.messages.push(message("assistant", "answer"));
+    finish(&mut turn, req.messages, "answer").await;
+    drop(turn);
+    publish.await.unwrap();
+    let file = f.file().await;
+    let secret = f.db.lock().await.user.get(owner).unwrap().object_encryption_key.clone();
+    let key = object::ObjectKey::new(owner, id, Some(1)).unwrap();
+    assert_eq!(object::get_by_key(&f.store, &key, &secret).await.unwrap(), tokio::fs::read(&file.path).await.unwrap());
+
+    assert_eq!(f.delete_from("first", 1).await["revision"], 2);
+    let shortened = tokio::fs::read(&file.path).await.unwrap();
+    // Simulate a crash after the item log advanced but before the dirty marker was cleared.
+    f.snapshot(&shortened, true).await;
+    publish_chat(&f.db, &f.store, owner, id, true).await.unwrap();
+    let key = object::ObjectKey::new(owner, id, Some(3)).unwrap();
+    assert_eq!(f.file().await.version(), Some(3));
+    assert_eq!(object::get_by_key(&f.store, &key, &secret).await.unwrap(), shortened);
+    assert!(f.transcript().await.turns.is_empty());
   }
 
   #[tokio::test]
@@ -5257,7 +5346,7 @@ mod live_chat_tests {
       serde_json::from_slice::<CopyState>(&tokio::fs::read(file.path.with_extension("storage.json")).await.unwrap())
         .unwrap()
     };
-    assert_eq!(state().await, CopyState { base_version: 1, dirty: false });
+    assert_eq!(state().await, CopyState { base_version: Some(1), dirty: false });
     // No subsequent read, retry, or edit can succeed via another download.
     object::delete_by_key(&f.store, &key).await.unwrap();
     assert!(f.delete_from("r-first", 0).await.is_null());
@@ -5268,7 +5357,7 @@ mod live_chat_tests {
       contents(&continuation.messages),
       pairs(&[("user", "first"), ("assistant", "answer"), ("user", "second")])
     );
-    assert_eq!(state().await, CopyState { base_version: 1, dirty: true });
+    assert_eq!(state().await, CopyState { base_version: Some(1), dirty: true });
     assert_eq!(f.load(id).await.unwrap()["turns"][1]["text"], "second");
     turn.end(TurnOutcome::Cancelled, None).await.unwrap();
     drop(turn);
@@ -5300,7 +5389,7 @@ mod live_chat_tests {
     f.complete_turn(2, "third", "also local").await;
     let state: CopyState =
       serde_json::from_slice(&tokio::fs::read(path.with_extension("storage.json")).await.unwrap()).unwrap();
-    assert_eq!(state, CopyState { base_version: 1, dirty: true });
+    assert_eq!(state, CopyState { base_version: Some(1), dirty: true });
     assert_eq!(f.transcript().await.turns.len(), 3);
   }
 
@@ -5322,7 +5411,7 @@ mod live_chat_tests {
     let file = f.file().await;
     assert_eq!(
       CopyState::load_for_edit(&file.path, file.version()).await.unwrap(),
-      Some(CopyState { base_version: 2, dirty: true })
+      Some(CopyState { base_version: Some(2), dirty: true })
     );
     assert_eq!(f.transcript().await.turns.len(), 1);
     assert!(transcript::remove_transcript_unless_locked(&f.data_dir, &f.session.user_id, id).await.unwrap());

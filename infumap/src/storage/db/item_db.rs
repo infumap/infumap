@@ -972,7 +972,6 @@ impl ItemDb {
 
   /// Commit a completed upload while holding the database lock. A retry, a competing publication or
   /// a deletion can make the result stale. False means no write, including when this key is already live.
-  #[cfg_attr(not(test), allow(dead_code))]
   pub(crate) async fn advance_query_object_version(
     &mut self,
     owner_id: &Uid,

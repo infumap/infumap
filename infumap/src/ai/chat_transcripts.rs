@@ -15,7 +15,7 @@ use tokio::sync::Mutex as AsyncMutex;
 
 use super::artifact_io::atomic_write;
 use crate::storage::db::Db;
-use crate::storage::object::{ObjectKey, ObjectStore, get_by_key, object_refs};
+use crate::storage::object::{ObjectKey, ObjectStore, get_by_key, object_refs, put_next_version};
 use crate::util::fs::expand_tilde;
 
 pub fn transcript_path(data_dir: &str, user_id: &str, query_item_id: &str) -> InfuResult<PathBuf> {
@@ -115,7 +115,7 @@ impl<'a> ChatFile<'a> {
       };
       match install {
         Ok(()) => {
-          CopyState { base_version, dirty: false }.save(&self.path).await?;
+          CopyState { base_version: Some(base_version), dirty: false }.save(&self.path).await?;
           Ok(Some(bytes))
         }
         Err(e) if e.kind() == ErrorKind::AlreadyExists => {
@@ -191,26 +191,34 @@ pub async fn read_for_search(db: &AsyncMutex<Db>, store: &ObjectStore, item: &It
   Ok(file.read_bytes().await?.unwrap_or_default())
 }
 
-/// A missing marker on an existing published chat is ambiguous. Preserve the local bytes and
-/// treat them as potentially newer. Local-only chats need no marker or extra disk writes.
+/// A dirty marker with no base version means the first upload is pending.
+/// Local-only chats without a publication request need no marker.
 #[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct CopyState {
-  pub base_version: u32,
+  pub base_version: Option<u32>,
   pub dirty: bool,
 }
 
 impl CopyState {
+  async fn read(path: &Path) -> InfuResult<Option<Self>> {
+    match fs::read(path.with_extension("storage.json")).await {
+      Ok(bytes) => Ok(Some(serde_json::from_slice(&bytes)?)),
+      Err(e) if e.kind() == ErrorKind::NotFound => Ok(None),
+      Err(e) => Err(e.into()),
+    }
+  }
+
   pub async fn load_for_edit(path: &Path, version: Option<u32>) -> InfuResult<Option<Self>> {
-    let Some(version) = version else { return Ok(None) };
-    let mut state: Self = match fs::read(path.with_extension("storage.json")).await {
-      Ok(bytes) => serde_json::from_slice(&bytes)?,
-      Err(e) if e.kind() == ErrorKind::NotFound => {
-        let state = Self { base_version: version, dirty: true };
-        state.save(path).await?;
-        return Ok(Some(state));
+    // An upload can finish between opening a chat and getting its lock. Always check the
+    // marker under the lock, even if the query had no published version when opened.
+    let Some(mut state) = Self::read(path).await? else {
+      if version.is_none() {
+        return Ok(None);
       }
-      Err(e) => return Err(e.into()),
+      let state = Self { base_version: version, dirty: true };
+      state.save(path).await?;
+      return Ok(Some(state));
     };
     if state.base_version != version {
       state.mark_dirty(path).await?;
@@ -231,6 +239,51 @@ impl CopyState {
     }
     Ok(())
   }
+}
+
+/// Publish an explicitly selected chat, or retry a previously marked upload at startup.
+/// Waiting for the turn and holding the same lock through the PUT keeps the bytes stable.
+/// Permanent deletion takes this lock too. Never hold the database across the upload.
+pub(crate) async fn publish_chat(
+  db: &AsyncMutex<Db>,
+  store: &ObjectStore,
+  owner: &Uid,
+  id: &Uid,
+  retry_only: bool,
+) -> InfuResult<()> {
+  let _guard = chat_lock(owner, id).lock_owned().await;
+  let (query, path, secret) = {
+    let db = db.lock().await;
+    let query = authorized_query(&db, owner, id)?.clone();
+    let path = transcript_path(db.item.data_dir(), owner, id)?;
+    let secret = db.user.get(owner).ok_or("Chat owner not found.")?.object_encryption_key.clone();
+    (query, path, secret)
+  };
+  let state = CopyState::read(&path).await?;
+  if retry_only && !state.is_some_and(|s| s.dirty) {
+    return Ok(());
+  }
+  let pending = CopyState { base_version: query.object_version_id, dirty: true };
+  if state == Some(CopyState { dirty: false, ..pending }) {
+    return Ok(());
+  }
+
+  // A missing working copy must never cause a previous snapshot to be republished as an edit.
+  let bytes = fs::read(&path).await?;
+  crate::web::routes::command::validate_chat_snapshot(&bytes, id)?;
+  if state != Some(pending) {
+    pending.save(&path).await?;
+  }
+  let version = put_next_version(store, &query, &bytes, &secret).await?;
+  {
+    let mut db = db.lock().await;
+    authorized_query(&db, owner, id)?;
+    if !db.item.advance_query_object_version(owner, id, query.object_version_id, version).await? {
+      return Err("The published chat changed during upload.".into());
+    }
+  }
+  // A crash between the log append and this write can cause one redundant version on retry.
+  CopyState { base_version: Some(version), dirty: false }.save(&path).await
 }
 
 pub(crate) fn complete_len(bytes: &[u8]) -> usize {
@@ -256,7 +309,7 @@ pub(crate) fn chat_lock(user_id: &Uid, query_item_id: &Uid) -> Arc<tokio::sync::
   lock
 }
 
-/// A running turn, recovery or deletion holds this lock.
+/// A running turn, recovery, publication or deletion holds this lock.
 pub(crate) fn chat_is_locked(user_id: &Uid, query_item_id: &Uid) -> bool {
   let locks = chat_locks().lock().unwrap_or_else(|poisoned| poisoned.into_inner());
   let key = (user_id.clone(), query_item_id.clone());

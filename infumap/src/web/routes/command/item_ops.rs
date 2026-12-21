@@ -744,8 +744,8 @@ async fn update_item(
   }
   let chat_moved_to_trash = is_chat_moved_to_trash(&db, &old_item, &item);
   let chat_restored_from_trash = is_chat_restored_from_trash(&db, &old_item, &item);
-  if chat_moved_to_trash && chat::chat_turn_running(&session.user_id, &item.id) {
-    return Err(format!("Chat '{}' cannot be deleted while a response is running.", item.id).into());
+  if chat_moved_to_trash && crate::ai::chat_transcripts::chat_is_locked(&session.user_id, &item.id) {
+    return Err(format!("Chat '{}' is busy. Retry moving it to the trash when it finishes.", item.id).into());
   }
   if is_query_item_moved_from_trash_elsewhere(&db, &old_item, &item) {
     return Err(format!("Query item '{}' can only be restored from the trash to the Queries page.", item.id).into());
@@ -1497,6 +1497,7 @@ pub(super) async fn handle_delete_item<'a>(
 
   let data_dir = db.item.data_dir().to_owned();
   let item = db.item.get(&request.id)?.clone();
+  let _chat_guard = chat::lock_for_deletion(&item)?;
   let old_child_container_id = maybe_container_id_for_child_item(&item);
   let old_attachment_parent_id =
     if item.relationship_to_parent == RelationshipToParent::Attachment { item.parent_id.clone() } else { None };
@@ -1518,7 +1519,7 @@ pub(super) async fn handle_delete_item<'a>(
   delete_item_image_tag_dir(&data_dir, &session.user_id, &request.id).await?;
   delete_item_geo_artifacts(&data_dir, &session.user_id, &request.id).await?;
   delete_item_fragment_artifacts(&data_dir, &session.user_id, &request.id).await?;
-  chat::delete_query_item_transcript(&data_dir, &session.user_id, &item).await;
+  chat::delete_query_item_transcript(&data_dir, &item).await?;
   super::work_items::delete_last_run_log(&data_dir, &session.user_id, &item).await;
   enqueue_item_search_index_removal(&session.user_id, &request.id);
 
@@ -1734,6 +1735,7 @@ async fn delete_recursive(
   if delete_item {
     let data_dir = db.item.data_dir().to_owned();
     let item = db.item.get(&item_id)?.clone();
+    let _chat_guard = chat::lock_for_deletion(&item)?;
     let old_child_container_id = maybe_container_id_for_child_item(&item);
     let old_attachment_parent_id =
       if item.relationship_to_parent == RelationshipToParent::Attachment { item.parent_id.clone() } else { None };
@@ -1756,7 +1758,7 @@ async fn delete_recursive(
     delete_item_image_tag_dir(&data_dir, user_id, &item.id).await?;
     delete_item_geo_artifacts(&data_dir, user_id, &item.id).await?;
     delete_item_fragment_artifacts(&data_dir, user_id, &item.id).await?;
-    chat::delete_query_item_transcript(&data_dir, user_id, &item).await;
+    chat::delete_query_item_transcript(&data_dir, &item).await?;
     super::work_items::delete_last_run_log(&data_dir, user_id, &item).await;
     enqueue_item_search_index_removal(user_id, &item.id);
 
@@ -1850,6 +1852,63 @@ mod tests {
     assert!(db.lock().await.item.get(&id).is_err());
     assert!(object::get(store, t.user_id, id, &key).await.is_err());
     assert!(!cached.exists());
+  }
+
+  #[tokio::test]
+  async fn permanent_deletion_rejects_in_flight_uploads_and_cleans_up_an_unconfirmed_first_put() {
+    use crate::ai::chat_transcripts::{publish_chat, transcript_path};
+    use tokio::sync::Notify;
+
+    let mut t = TestDb::new().await;
+    let queries = t.db.user.get(&t.user_id).unwrap().queries_page_id.clone();
+    let query = Item::new_query(&queries, vec![], Vector { x: 0, y: 0 }, GRID_SIZE, RelationshipToParent::Child);
+    let id = t.add(query).await;
+    let owner = &t.user_id;
+    let data_dir = t.db.item.data_dir().to_owned();
+    let path = transcript_path(&data_dir, owner, &id).unwrap();
+    tokio::fs::create_dir_all(path.parent().unwrap()).await.unwrap();
+    let bytes = format!("{{\"type\":\"header\",\"version\":7,\"queryItemId\":\"{id}\",\"createdAt\":1}}\n");
+    tokio::fs::write(&path, bytes).await.unwrap();
+    let (store, bucket) = object::TestBucket::with_local_store(&data_dir).await;
+    let cache = storage_cache::new(&format!("{data_dir}/cache"), 10).await.unwrap();
+    let db = Arc::new(tokio::sync::Mutex::new(t.db));
+    let session = session(owner);
+    let request = serde_json::json!({"id": id}).to_string();
+    let (started, resume) = (Arc::new(Notify::new()), Arc::new(Notify::new()));
+    bucket.lock().unwrap().pause_put = Some((started.clone(), resume.clone()));
+    bucket.lock().unwrap().disconnect_after_put = true;
+    let delete = async {
+      started.notified().await;
+      let error = handle_delete_item(&db, store.clone(), cache.clone(), &request, &session).await.unwrap_err();
+      assert!(error.to_string().contains("busy"));
+      assert!(path.exists());
+      resume.notify_one();
+    };
+    tokio::time::timeout(Duration::from_secs(5), async {
+      let (result, ()) = tokio::join!(publish_chat(&db, &store, owner, &id, false), delete);
+      assert!(result.is_err());
+    })
+    .await
+    .unwrap();
+    assert_eq!(bucket.lock().unwrap().objects.len(), 1);
+    let mut item = db.lock().await.item.get(&id).unwrap().clone();
+    assert_eq!(item.object_version_id, None);
+    item.parent_id = Some(t.trash_id);
+    db.lock().await.item.update(&item).await.unwrap();
+    assert!(chat::remove_orphan_chat_transcripts(&db).await.unwrap().is_empty());
+    // Even a restore that lost the local marker must find the unrecorded remote version.
+    tokio::fs::remove_file(path.with_extension("storage.json")).await.unwrap();
+    bucket.lock().unwrap().reject_delete = true;
+    assert!(handle_empty_trash(&db, store.clone(), cache.clone(), &session).await.is_err());
+    assert!(db.lock().await.item.get(&id).is_ok());
+    assert!(path.exists());
+    bucket.lock().unwrap().reject_delete = false;
+    let result = handle_empty_trash(&db, store.clone(), cache, &session).await.unwrap().unwrap();
+    assert_eq!(serde_json::from_str::<Value>(&result).unwrap()["objectCount"], 1);
+    assert!(db.lock().await.item.get(&id).is_err());
+    assert!(!path.exists());
+    assert!(publish_chat(&db, &store, owner, &id, false).await.is_err());
+    assert!(bucket.lock().unwrap().objects.is_empty());
   }
 
   #[tokio::test]

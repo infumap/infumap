@@ -5,9 +5,9 @@ starts another chat, publish any pending changes to the previous conversation. U
 continue an older chat under the same item ID. The common case costs one transcript upload
 per conversation, replicated to the configured stores.
 
-The saved-chat removal and steps 1–3 are complete. Item log v47, both stores and the
-maintenance tools support immutable transcript versions. A query with a published version
-can recover a missing working copy. New chats still stay local. Step 4 adds publication.
+The saved-chat removal and steps 1–4 are complete. The server can publish immutable
+snapshots, retry pending uploads at startup and recover a missing working copy.
+New chats still stay local. Step 5 decides when to request the first upload and replacements.
 
 ## Starting point
 
@@ -79,14 +79,8 @@ entry leaves the conversation that just started local-only.
 3. **[Centralise transcript reads and recovery](#step-3-centralise-transcript-reads-and-recovery) (done).**
    Chat commands, transcript downloads, search and index rebuilds share one recovery path.
 
-4. **Publish immutable snapshots safely.** Capture a consistent copy under the
-   [transcript lock](../../infumap/src/web/routes/command/chat/transcript.rs). Upload it under a fresh
-   key through the [existing object store](../../infumap/src/storage/object/mod.rs) outside database
-   locks. After all configured stores acknowledge it, recheck the owner, item, previous reference
-   and local content before committing the new reference in the item log. A turn's revision alone
-   cannot identify its bytes while responses are still being appended. Preserve newer local edits,
-   retry failed uploads after restart and keep previous versions. Coordinate with permanent deletion
-   so an in-flight upload cannot leave a new object behind.
+4. **[Publish immutable snapshots](#step-4-publish-immutable-snapshots) (done).** Serialise uploads,
+   edits and permanent deletion per chat. Retry pending uploads on restart.
 
 5. **Connect the lifecycle and UI.** On the first accepted message of the next chat, queue any
    pending changes to the previous chat. For older chats, publish pending changes after a turn
@@ -200,8 +194,8 @@ It updates only the reference and marks the account dirty for backup. The change
 client-visible container version unchanged. A false result means no write. Check the current
 reference before cleaning up, since a retry can refer to the already published version.
 
-The publisher still needs to coordinate with the transcript lock so a newer local edit remains
-pending. Keep uploads outside both locks. Retain previous versions for recovery.
+The publisher holds the transcript lock and releases the database lock during the upload.
+Retain previous versions for recovery.
 An ordinary [KVStore append](../../infusdk/src/db/kv_store.rs) flushes its writer. Power-loss
 recovery and recovery from a remote backup each require separate checks.
 
@@ -216,7 +210,7 @@ recovery and recovery from a remote backup each require separate checks.
 ## Step 2. Maintain versioned objects
 
 **Retention policy.** Keep superseded snapshots indefinitely. Older account backups may still
-reference them. Permanent deletion of a published query removes every version in each configured
+reference them. Permanent deletion of a query removes every version in each configured
 store, even if that makes the transcript in an earlier backup unrecoverable. Moving an item
 to the trash keeps all versions. Reconciliation never deletes objects.
 
@@ -224,17 +218,17 @@ to the trash keeps all versions. Reconciliation never deletes objects.
   each store. This checks exact references from all item logs, including trash, even when no replica
   exists. Only store-to-store comparisons can copy bytes. `reconcile orphaned` reports lower versions
   separately from higher versions or possible first uploads. These may be left over after a restore.
-  Objects without a matching owner, item and type are orphans. Step 4 can identify active uploads
-  once local publication state exists.
+  Objects without a matching owner, item and type are orphans. A dirty marker cannot identify
+  which individual versions belong to an interrupted upload.
 - **[Rekey](../../infumap/src/cli/rekey.rs).** Re-encrypt every version with its full canonical name
   and preserve its local path. Report malformed names and misplaced objects.
 - **Restore.** Tests exercise both [CLI](../../infumap/src/cli/restore.rs) and
   [startup](../../infumap/src/web/mod.rs) recovery. The restored item log selects the exact published
   version even when a newer one exists.
 - **[Permanent deletion](../../infumap/src/storage/object/mod.rs).** Both single-item deletion and
-  emptying the trash enumerate a published query's versions by owner and item in each store.
+  emptying the trash enumerate each query's versions by owner and item in each store.
   List only its local shard and S3 prefix. Delete historical and uncommitted versions before the
-  referenced version. Local-only queries make no store requests. Ordinary files and legacy
+  referenced version. This includes queries with no recorded version or local marker. Ordinary files and legacy
   `.chat` items retain their single-object deletion path.
 
 ## Step 3. Centralise transcript reads and recovery
@@ -252,7 +246,8 @@ the download. An existing file cannot be overwritten.
 
 | Working copy | Local state |
 |---|---|
-| Local-only query | No marker required. Step 4 still needs to track eligibility for first publication. |
+| Local-only query | No marker until the first publication request. |
+| First upload pending | `baseVersion: null` and `dirty: true`. |
 | Recovered snapshot | `chats/<queryItemId>.storage.json` records `baseVersion` and `dirty: false`. |
 | Unpublished edits | Set `dirty` before the first append or turn deletion. Streaming records need no further marker writes. |
 | Existing file with a missing marker or a different base version | Preserve the file and treat it as dirty when taking the edit lock. |
@@ -261,6 +256,33 @@ Startup queues missing published transcripts for the search worker without waiti
 object stores. [Rebuilding search](../../infumap/src/cli/rebuild_search_index.rs) recovers them
 inline. Search includes only user messages and completed answers. The full transcript and
 attachments remain accessible only to the owner.
+
+## Step 4. Publish immutable snapshots
+
+[`publish_chat`](../../infumap/src/ai/chat_transcripts.rs) waits for the current turn to finish
+and holds the chat lock until publication finishes. This keeps the transcript stable even when
+several records share the same revision. Reads of an existing file continue. An edit or deletion
+that encounters a busy chat needs a retry. Other chats can proceed during the upload.
+
+1. Check ownership and placement in Queries. Skip a clean copy of the current version.
+2. Validate the local transcript and persist the dirty marker before the first PUT.
+3. Upload a full snapshot outside the database lock. After every store acknowledges the
+   version, recheck the owner, placement and previous version and advance the item log.
+4. Mark the local copy clean. A crash after the upload or log update can leave an extra
+   version. Keep it with the other snapshots until permanent deletion.
+
+The [startup sweep](../../infumap/src/web/routes/command/chat/transcript.rs) collects storage
+markers. A background task retries dirty chats in Queries once per startup, using the latest
+local bytes. Unmarked chats and chats in the trash stay untouched. Step 5 still needs to
+distinguish a newly eligible local chat from pre-upgrade history before requesting publication.
+
+[Direct deletion and emptying the trash](../../infumap/src/web/routes/command/item_ops.rs)
+take the same chat lock before listing any versions. They already hold the database lock,
+so they fail immediately if the chat is busy. Every query incurs a listing per configured
+store, even if the first PUT lost its response and the item log never recorded a version.
+If listing or deleting fails, the item remains available for retry. Cleanup covers versions
+visible to the stores at deletion time. A remote write that completes after a timeout and
+after that listing could still leave an orphan.
 
 ## Decisions before rollout
 

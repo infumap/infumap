@@ -35,6 +35,8 @@ mod key;
 #[cfg(test)]
 mod version_tests;
 pub use key::{ObjectKey, object_refs};
+#[cfg(test)]
+pub(crate) use version_tests::Bucket as TestBucket;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum ObjectStoreName {
@@ -318,7 +320,6 @@ pub async fn put(
 
 /// Store a complete snapshot without changing the item. The publisher must still commit the returned
 /// version against the same previous reference under the database lock.
-#[cfg_attr(not(test), allow(dead_code))]
 pub(crate) async fn put_next_version(
   store: &ObjectStore,
   query: &Item,
@@ -402,14 +403,15 @@ pub async fn delete_by_key(store: &ObjectStore, key: &ObjectKey) -> InfuResult<(
   if errors.is_empty() { Ok(()) } else { Err(errors.join(", ").into()) }
 }
 
-/// Permanent deletion also retires retained snapshots and incomplete publications. A local-only
-/// query has no references and must not incur any store requests.
+/// A first PUT may have succeeded just before a crash or a lost response. Even a query
+/// with no recorded version can therefore own snapshots, including after a log restore.
 pub async fn delete_item_objects(store: &ObjectStore, item: &Item) -> InfuResult<u64> {
   let mut count = 0;
+  if item.item_type == ItemType::Search {
+    let key = ObjectKey::new(&item.owner_id, &item.id, item.object_version_id)?;
+    count += delete_other_versions(store, &key).await?;
+  }
   for key in object_refs(item) {
-    if key.is_versioned() {
-      count += delete_other_versions(store, &key).await?;
-    }
     delete_by_key(store, &key).await?;
     count += 1;
   }
@@ -424,7 +426,7 @@ async fn delete_other_versions(store: &ObjectStore, current: &ObjectKey) -> Infu
     store.stores().map(|(name, replica)| async move { (name, replica, replica.list_versions(current).await) }),
   )
   .await;
-  if listings.is_empty() {
+  if listings.is_empty() && current.is_versioned() {
     return Err("No object store configured.".into());
   }
   let mut versions = HashMap::<ObjectKey, Vec<_>>::new();

@@ -96,9 +96,11 @@ infumap reconcile orphaned -o s3_2
   version. An incomplete upload or restoring an older backup can produce this result.
 - **Orphaned files** have no matching item of the right type and owner in the current logs.
 
-Keep superseded versions for recovery. Permanently deleting a published query removes all
-its versions from the configured stores, including versions referenced by older backups.
-Moving the query to the trash leaves them in place.
+Keep superseded versions for recovery. Moving a query to the trash leaves them in place.
+Permanent deletion lists that query's versions in every configured store and removes them,
+including incomplete uploads and snapshots referenced by older backups. Even a query with
+no recorded version requires list access because the first upload may have been interrupted.
+If a store fails, retry deletion after restoring access.
 
 
 ### rekey
