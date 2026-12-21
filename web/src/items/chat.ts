@@ -1629,7 +1629,7 @@ async function reloadQueryChat(store: StoreContextModel, queryItem: QueryItem): 
   requestArrange(store, "query-chat-reloaded");
 }
 
-/** Only the user message of an idle live chat can identify the start of a deletion. */
+/** Deletion starts at a user message and must leave at least the first turn. */
 export function queryForDeletableTurn(store: StoreContextModel, root: Item): QueryItem | null {
   if (!root.clientOnly) { return null; }
   const page = itemState.get(root.parentId);
@@ -1638,7 +1638,7 @@ export function queryForDeletableTurn(store: StoreContextModel, root: Item): Que
   if (!isQueryItem(query) || !canContinueQueryChat(store, query)) { return null; }
   const chat = getChatRuntime(store, query).transcript;
   return chat.loadState == "loaded" && chat.requestId == null && !chat.runningElsewhere &&
-    chat.userTurns[root.id] != null ? query : null;
+    chat.userTurns[root.id] != null && root.id != chat.rootItemIds[0] ? query : null;
 }
 
 export function deleteQueryChatTurns(store: StoreContextModel, root: Item): void {
@@ -1734,7 +1734,7 @@ function applyLoadedQueryChat(
       },
     }));
     if (response.turns.length == 0 && response.revision == 0) { return; }
-    // Deleting from the first turn leaves the fixed setup but no turn to restore it from on reload.
+    // Older chats can have a fixed setup but no remaining turns to restore it from.
     if (settings == null && response.setup != null) {
       const { scope, scopeItemIds, capabilities } = response.setup;
       updateChatRuntime(store, queryItem, current => ({

@@ -98,6 +98,9 @@ impl LockedTranscript {
       return Ok(false);
     }
     let Some(index) = chat.request_index(request_id) else { return Ok(false) };
+    if index == 0 {
+      return Ok(false);
+    }
     let mut header = chat.header.clone();
     header.revision_base = Some(expected_revision + 1 - index);
     let mut bytes = record_line(&TranscriptRecord::Header(header.clone()))?.into_bytes();

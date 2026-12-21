@@ -4595,12 +4595,9 @@ mod live_chat_tests {
       f.start(&mut request(&f.query_item_id, 2, "stale"), "r2").await,
       Err(ChatStreamEventKind::TranscriptConflict { revision: 5 })
     ));
-    let empty = f.delete_from("r-first", 5).await;
-    assert_eq!(empty["turns"], serde_json::json!([]));
-    assert_eq!(empty["revision"], 6);
-    let mut restart = request(&f.query_item_id, 6, "restart");
-    let _turn = f.start(&mut restart, "r7").await.ok().unwrap();
-    assert_eq!(contents(&restart.messages), pairs(&[("user", "restart")]));
+    assert!(f.delete_from("r-first", 5).await.is_null());
+    assert_eq!(f.transcript().await.revision(), 5);
+    assert_eq!(f.transcript().await.turns.len(), 2);
   }
 
   #[tokio::test]
@@ -4608,17 +4605,18 @@ mod live_chat_tests {
     let f = fixture().await;
     f.complete_turn(0, "first", "one").await;
     let turn = f.start(&mut request(&f.query_item_id, 1, "second"), "r2").await.ok().unwrap();
-    assert!(f.delete_from("r-first", 2).await.is_null());
+    assert!(f.delete_from("r2", 2).await.is_null());
     drop(turn);
-    assert!(f.delete_from("r-first", 1).await.is_null());
+    assert!(f.delete_from("r2", 1).await.is_null());
     assert!(f.delete_from("unknown", 2).await.is_null());
-    let json = serde_json::json!({"queryItemId": f.query_item_id, "requestId":"r-first", "expectedRevision":2});
+    let json = serde_json::json!({"queryItemId": f.query_item_id, "requestId":"r2", "expectedRevision":2});
     let mut other = f.session.clone();
     other.user_id = new_uid();
     assert!(handle_delete_chat_turns(&f.db, &f.store, &json.to_string(), &Some(other)).await.is_err());
     assert!(handle_delete_chat_turns(&f.db, &f.store, &json.to_string(), &None).await.is_err());
     assert_eq!(f.transcript().await.turns.len(), 2);
     assert_eq!(f.delete_from("r2", 2).await["revision"], 3);
+    assert!(f.delete_from("r-first", 3).await.is_null());
     assert_eq!(f.transcript().await.turns.len(), 1);
   }
 
@@ -5365,7 +5363,8 @@ mod live_chat_tests {
     let key = object::ObjectKey::new(owner, id, Some(1)).unwrap();
     assert_eq!(object::get_by_key(&f.store, &key, &secret).await.unwrap(), tokio::fs::read(&file.path).await.unwrap());
 
-    assert_eq!(f.delete_from("first", 1).await["revision"], 2);
+    f.complete_turn(1, "second", "another answer").await;
+    assert_eq!(f.delete_from("r-second", 2).await["revision"], 3);
     let shortened = tokio::fs::read(&file.path).await.unwrap();
     // Simulate a crash after the item log advanced but before the dirty marker was cleared.
     f.snapshot(&shortened, true).await;
@@ -5373,7 +5372,7 @@ mod live_chat_tests {
     let key = object::ObjectKey::new(owner, id, Some(3)).unwrap();
     assert_eq!(f.file().await.version(), Some(3));
     assert_eq!(object::get_by_key(&f.store, &key, &secret).await.unwrap(), shortened);
-    assert!(f.transcript().await.turns.is_empty());
+    assert_eq!(f.transcript().await.turns.len(), 1);
   }
 
   #[tokio::test]

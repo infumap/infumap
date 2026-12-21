@@ -285,8 +285,8 @@ export const Composite_Desktop: Component<VisualElementProps> = (props: VisualEl
         {renderTitleMaybe()}
         <Show when={showTitle() && queryForDeletableTurn(store, compositeItem())}>
           <button type="button" contentEditable={false}
-            class="absolute top-0 flex cursor-pointer select-none items-center justify-center rounded text-neutral-400 hover:bg-red-50 hover:text-red-700"
-            style={`right: ${blockSizePx().w}px; width: ${titleHeightPx()}px; height: ${titleHeightPx()}px; ` +
+            class="absolute top-0 right-0 flex cursor-pointer select-none items-center justify-center rounded text-neutral-400 hover:bg-red-50 hover:text-red-700"
+            style={`width: ${titleHeightPx()}px; height: ${titleHeightPx()}px; ` +
               `font-size: ${titleHeightPx() * 0.65}px; z-index: ${Z_INDEX_LOCAL_HIGHLIGHT + 3};`}
             title="Delete this turn and after" aria-label="Delete this turn and after"
             onMouseDown={ev => { ev.preventDefault(); ev.stopPropagation(); }}

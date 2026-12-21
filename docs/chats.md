@@ -570,8 +570,9 @@ you have an off-site backup. See [Chat data and recovery](data.md#chats).
 
 ## Deleting turns and continuing a chat
 
-Open the chat and find the first message you want to remove. Click the trash icon (**Delete this turn and after**)
-beside **You** and confirm. If a response is running, stop it or wait for it to finish first.
+You can delete turns starting with the second turn. To remove the first turn, delete the whole chat.
+Click the trash icon (**Delete this turn and after**) at the right edge of the **You** heading for the
+first message you want to remove and confirm. If a response is running, stop it or wait for it to finish first.
 
 This removes that message, its reply and all later turns from the current conversation,
 including their attachments and tool results. Changes made by tools and allowed privacy
@@ -580,8 +581,7 @@ topics stay in place. If the chat was already uploaded, Infumap immediately queu
 Deleting turns alone never starts the first upload of an older local chat.
 
 Send a new message to continue with the remaining history. Check the model and privacy mode before sending.
-Infumap restores them from the last remaining turn. Deleting from the first turn leaves the chat empty with
-its title, scope and tools intact.
+Infumap restores them from the last remaining turn.
 
 ## Deleting an earlier chat
 
