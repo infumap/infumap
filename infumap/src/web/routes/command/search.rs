@@ -21,7 +21,9 @@ use crate::query_configuration::ScopeRef;
 const SEARCH_RRF_K: f64 = 60.0;
 const SEARCH_TITLE_LEXICAL_WEIGHT: f64 = 1.35;
 const SEARCH_FRAGMENT_LEXICAL_WEIGHT: f64 = 1.15;
-const SEARCH_CANDIDATE_OVERFETCH: i64 = 50;
+// The first fusion window covers a full web page (60 items) and its lookahead.
+const SEARCH_FIRST_WINDOW: usize = 64;
+const SEARCH_CANDIDATE_OVERFETCH: usize = 50;
 const SEARCH_LEXICAL_FRAGMENT_MULTIPLIER: usize = 4;
 const SEARCH_LEXICAL_MATCHES_PER_RESULT: usize = 2;
 const SEARCH_FRAGMENT_MATCH_MAX_CHARS: usize = 1250;
@@ -308,9 +310,11 @@ async fn indexed_search_results(
   start_result: i64,
   end_result: i64,
 ) -> InfuResult<Vec<SearchResult>> {
-  let fragment_result_limit = usize::try_from(end_result.saturating_add(SEARCH_CANDIDATE_OVERFETCH).max(1))
-    .map_err(|_| "Search result limit is too large.")?;
+  let start = usize::try_from(start_result.max(0)).unwrap_or(usize::MAX);
   let wanted = usize::try_from(end_result.max(0)).unwrap_or(usize::MAX);
+  if start >= wanted {
+    return Ok(Vec::new());
+  }
   let word_count = natural_text_word_count(search_text).max(1);
   let context_only_bounds = context_only_search_bounds(db, bounds).await;
 
@@ -323,23 +327,44 @@ async fn indexed_search_results(
       sub_tiers.push((context_only_bounds, MatchedWords::ContextOnly, share - 0.5 / word_count as f32));
     }
     for (bounds, matched, share) in sub_tiers {
-      // A lower tier also matches the items already found, so it asks for that many more.
-      let limit = fragment_result_limit.saturating_add(found.len());
-      let (title_results, search_fragment_results) =
-        tier_search_results(db, data_dir, user_id, bounds, min_matching_words, matched, search_text, limit).await;
-      let tier_results = mix_search_results(title_results, search_fragment_results);
-      for mut result in tier_results {
-        if search_result_item_id(&result).is_some_and(|item_id| found.insert(item_id)) {
-          result.score *= share;
-          results.push(result);
+      // A deeper match in the second index can lift an item to the top of the fused ranking.
+      // Replay the same windows for every page, keeping each prefix fixed before widening.
+      // The page boundary only decides when to stop, never which candidates compete.
+      let previous_tiers = found.len();
+      let mut window = SEARCH_FIRST_WINDOW;
+      let mut score_ceiling = share;
+      loop {
+        // Lower tiers can match every item from the earlier tiers again.
+        let window_end = previous_tiers.saturating_add(window);
+        let limit = window_end.saturating_add(SEARCH_CANDIDATE_OVERFETCH);
+        let (titles, fragments) =
+          tier_search_results(db, data_dir, user_id, bounds, min_matching_words, matched, search_text, limit).await;
+        let truncated = titles.truncated || fragments.truncated;
+        for mut result in mix_search_results(titles.results, fragments.results) {
+          if !search_result_item_id(&result).is_some_and(|item_id| found.insert(item_id)) {
+            continue;
+          }
+          // A newly promoted result still follows the prefix already returned.
+          score_ceiling = (result.score * share).min(score_ceiling);
+          if found.len() > start {
+            result.score = score_ceiling;
+            results.push(result);
+          }
+          if found.len() >= wanted {
+            break 'tiers;
+          }
+          if truncated && found.len() >= window_end {
+            break;
+          }
         }
-      }
-      if results.len() >= wanted {
-        break 'tiers;
+        if !truncated {
+          break;
+        }
+        window = window.checked_mul(2).ok_or("Search result limit is too large.")?;
       }
     }
   }
-  Ok(paginate_mixed_results(results, start_result, end_result))
+  Ok(results)
 }
 
 /// The searched items that are found by their context alone: those whose parent is not searched. Any other item
@@ -363,6 +388,14 @@ async fn context_only_search_bounds(db: &Arc<tokio::sync::Mutex<Db>>, bounds: &S
   (!item_ids.is_empty()).then_some(SearchBounds::Items(item_ids))
 }
 
+#[derive(Default)]
+struct SearchCandidates {
+  results: Vec<SearchResult>,
+  // Check the raw hit limit too. Filtering or grouping many fragments of one item can
+  // leave a short page even when the index still has more matching items.
+  truncated: bool,
+}
+
 /// One query mode's title and fragment results. A failing index is logged and contributes nothing.
 async fn tier_search_results(
   db: &Arc<tokio::sync::Mutex<Db>>,
@@ -373,7 +406,7 @@ async fn tier_search_results(
   matched: MatchedWords,
   search_text: &str,
   limit: usize,
-) -> (Vec<SearchResult>, Vec<SearchResult>) {
+) -> (SearchCandidates, SearchCandidates) {
   let title_results =
     match title_lexical_search_results(db, data_dir, user_id, bounds, min_matching_words, matched, search_text, limit)
       .await
@@ -381,7 +414,7 @@ async fn tier_search_results(
       Ok(results) => results,
       Err(e) => {
         warn!("Title lexical search failed for user '{}'; falling back without title lexical results: {}", user_id, e);
-        Vec::new()
+        SearchCandidates::default()
       }
     };
   let search_fragment_results = match search_fragment_lexical_search_results(
@@ -402,7 +435,7 @@ async fn tier_search_results(
         "Search fragment lexical search failed for user '{}'; falling back without search fragment results: {}",
         user_id, e
       );
-      Vec::new()
+      SearchCandidates::default()
     }
   };
   (title_results, search_fragment_results)
@@ -457,7 +490,7 @@ async fn title_lexical_search_results(
   matched: MatchedWords,
   search_text: &str,
   limit: usize,
-) -> InfuResult<Vec<SearchResult>> {
+) -> InfuResult<SearchCandidates> {
   let started = Instant::now();
   let result =
     title_lexical_search_results_inner(db, data_dir, user_id, bounds, min_matching_words, matched, search_text, limit)
@@ -475,25 +508,26 @@ async fn title_lexical_search_results_inner(
   matched: MatchedWords,
   search_text: &str,
   limit: usize,
-) -> InfuResult<Vec<SearchResult>> {
+) -> InfuResult<SearchCandidates> {
   if limit == 0 || search_text.trim().is_empty() {
-    return Ok(Vec::new());
+    return Ok(SearchCandidates::default());
   }
 
   if !user_item_title_lexical_index_exists(data_dir, user_id).await? {
-    return Ok(Vec::new());
+    return Ok(SearchCandidates::default());
   }
 
   let title_index = open_user_item_title_lexical_index(data_dir, user_id)?;
   let Some(index_status) = title_index.rebuild_status().await? else {
-    return Ok(Vec::new());
+    return Ok(SearchCandidates::default());
   };
   if !index_status.complete {
-    return Ok(Vec::new());
+    return Ok(SearchCandidates::default());
   }
 
   let title_hits =
     title_index.search(search_text, limit, bounds.allowed_item_ids(), min_matching_words, matched).await?;
+  let truncated = title_hits.len() == limit;
   if !title_hits.is_empty() {
     debug!(
       "Title lexical search top hits for user '{}': {}",
@@ -527,7 +561,7 @@ async fn title_lexical_search_results_inner(
       results.push(result);
     }
   }
-  Ok(results)
+  Ok(SearchCandidates { results, truncated })
 }
 
 async fn search_fragment_lexical_search_results(
@@ -539,7 +573,7 @@ async fn search_fragment_lexical_search_results(
   matched: MatchedWords,
   search_text: &str,
   limit: usize,
-) -> InfuResult<Vec<SearchResult>> {
+) -> InfuResult<SearchCandidates> {
   let started = Instant::now();
   let result = search_fragment_lexical_search_results_inner(
     db,
@@ -565,42 +599,41 @@ async fn search_fragment_lexical_search_results_inner(
   matched: MatchedWords,
   search_text: &str,
   limit: usize,
-) -> InfuResult<Vec<SearchResult>> {
+) -> InfuResult<SearchCandidates> {
   if limit == 0 || search_text.trim().is_empty() {
-    return Ok(Vec::new());
+    return Ok(SearchCandidates::default());
   }
 
   if !user_document_fragment_lexical_index_exists(data_dir, user_id).await? {
-    return Ok(Vec::new());
+    return Ok(SearchCandidates::default());
   }
 
   let lexical_index = open_user_document_fragment_lexical_index(data_dir, user_id)?;
   let Some(index_status) = lexical_index.rebuild_status().await? else {
-    return Ok(Vec::new());
+    return Ok(SearchCandidates::default());
   };
   if !index_status.complete {
-    return Ok(Vec::new());
+    return Ok(SearchCandidates::default());
   }
 
   let fragment_limit = limit.saturating_mul(SEARCH_LEXICAL_FRAGMENT_MULTIPLIER).max(limit);
   // If a PDF was published while the query was running, even the entire
   // replacement batch might already have finished. Repeat with a fresh
   // reader and exclusions. Publication holds Db when changing the revision.
-  let (db, fragment_hits) = loop {
+  let (db, mut fragment_hits) = loop {
     let (revision, excluded) = crate::ai::fragment_indexing::pending_pdf_ids(user_id);
     let hits = lexical_index
       .clone()
       .excluding(excluded)
       .search(search_text, fragment_limit, bounds.allowed_item_ids(), min_matching_words, matched)
-      .await?
-      .into_iter()
-      .filter(|hit| hit.source_kind != ITEM_TITLE_SOURCE_KIND)
-      .collect::<Vec<_>>();
+      .await?;
     let guard = db.lock().await;
     if revision == crate::ai::fragment_indexing::pdf_publication_revision(user_id) {
       break (guard, hits);
     }
   };
+  let mut truncated = fragment_hits.len() == fragment_limit;
+  fragment_hits.retain(|hit| hit.source_kind != ITEM_TITLE_SOURCE_KIND);
   if !fragment_hits.is_empty() {
     debug!(
       "Search fragment lexical search top hits for user '{}': {}",
@@ -618,6 +651,7 @@ async fn search_fragment_lexical_search_results_inner(
   let mut results = Vec::new();
   for hits in fragment_hit_groups {
     if results.len() >= limit {
+      truncated = true;
       break;
     }
     let Some(best_hit) = hits.first() else {
@@ -631,7 +665,7 @@ async fn search_fragment_lexical_search_results_inner(
       results.push(result);
     }
   }
-  Ok(results)
+  Ok(SearchCandidates { results, truncated })
 }
 
 fn select_top_lexical_fragment_hits_per_item(
@@ -821,12 +855,6 @@ fn add_ranked_search_results(
       entry.result.additional_fragment_matches = additional_fragment_matches;
     }
   }
-}
-
-fn paginate_mixed_results(results: Vec<SearchResult>, start_result: i64, end_result: i64) -> Vec<SearchResult> {
-  let start = usize::try_from(start_result.max(0)).unwrap_or(0);
-  let take = usize::try_from(end_result.saturating_sub(start_result).max(0)).unwrap_or(0);
-  results.into_iter().skip(start).take(take).collect()
 }
 
 fn search_result_item_id(result: &SearchResult) -> Option<Uid> {
@@ -1478,6 +1506,112 @@ mod tests {
     assert_eq!(hits.iter().filter_map(search_result_item_id).collect::<Vec<_>>(), vec![earlier]);
   }
 
+  fn test_fragment(id: &Uid, kind: &str, text: &str) -> LexicalFragment {
+    LexicalFragment {
+      item_id: id.clone(),
+      ordinal: 0,
+      source_kind: kind.to_owned(),
+      text: text.to_owned(),
+      context: None,
+      page_start: None,
+      page_end: None,
+    }
+  }
+
+  #[tokio::test]
+  async fn mixed_search_pages_match_one_long_search() {
+    let mut t = TestDb::new().await;
+    let home = t.home_id.clone();
+    let mut ids = Vec::new();
+    for _ in 0..180 {
+      ids.push(t.note(&home, "note", RelationshipToParent::Child).await);
+    }
+    let data_dir = t.db.item.data_dir().to_owned();
+    let user_id = t.user_id.clone();
+    // The eleventh title is also the 67th document. Growing the fusion pool from 61 to 71
+    // used to promote it onto the already returned first page and repeat the tenth title.
+    let titles = ids[..11]
+      .iter()
+      .map(|id| test_fragment(id, ITEM_TITLE_SOURCE_KIND, if id == &ids[10] { "kiwi fruit" } else { "kiwi" }))
+      .collect::<Vec<_>>();
+    let documents = ids[10..]
+      .iter()
+      .enumerate()
+      .map(|(i, id)| {
+        let text = match i {
+          0 => "kiwi fruit",
+          1..=66 => "kiwi",
+          _ => "kiwi fruit salad",
+        };
+        test_fragment(id, "text", text)
+      })
+      .collect::<Vec<_>>();
+    fn updates(records: &[LexicalFragment]) -> Vec<(&str, &[LexicalFragment])> {
+      records.iter().map(|r| (r.item_id.as_str(), std::slice::from_ref(r))).collect::<Vec<_>>()
+    }
+    open_user_item_title_lexical_index(&data_dir, &user_id)
+      .unwrap()
+      .replace_items_titles(&updates(&titles))
+      .await
+      .unwrap();
+    open_user_document_fragment_lexical_index(&data_dir, &user_id)
+      .unwrap()
+      .replace_items_fragments(&updates(&documents))
+      .await
+      .unwrap();
+    let db = Arc::new(tokio::sync::Mutex::new(t.db));
+    let bounds = SearchBounds::UnderRoot(home);
+    let page = async |start: i64, size: i64| {
+      let hits =
+        indexed_search_results(&db, &data_dir, &user_id, &bounds, "kiwi", start, start + size + 1).await.unwrap();
+      let response = search_response_from_results(hits, size);
+      assert_eq!(response.has_more, start + size < ids.len() as i64);
+      response.results.iter().map(|r| (search_result_item_id(r).unwrap(), r.score)).collect::<Vec<_>>()
+    };
+    let all = page(0, 200).await;
+    assert_eq!(sorted(all.iter().map(|(id, _)| id.clone()).collect()), sorted(ids.clone()));
+    assert!(all.windows(2).all(|pair| pair[0].1 >= pair[1].1));
+    for size in [10, 60] {
+      for (n, expected) in all.chunks(size).enumerate() {
+        assert_eq!(page((n * size) as i64, size as i64).await, expected);
+      }
+    }
+  }
+
+  #[tokio::test]
+  async fn a_full_batch_of_fragments_from_one_item_does_not_hide_the_next_item() {
+    let mut t = TestDb::new().await;
+    let home = t.home_id.clone();
+    let first = t.note(&home, "first", RelationshipToParent::Child).await;
+    let second = t.note(&home, "second", RelationshipToParent::Child).await;
+    let third = t.note(&home, "third", RelationshipToParent::Child).await;
+    let data_dir = t.db.item.data_dir().to_owned();
+    let user_id = t.user_id.clone();
+    let batch = (SEARCH_FIRST_WINDOW + SEARCH_CANDIDATE_OVERFETCH) * SEARCH_LEXICAL_FRAGMENT_MULTIPLIER;
+    let repeated = (0..batch)
+      .map(|ordinal| LexicalFragment { ordinal, ..test_fragment(&first, "text", "kiwi fruit") })
+      .collect::<Vec<_>>();
+    open_user_document_fragment_lexical_index(&data_dir, &user_id)
+      .unwrap()
+      .replace_items_fragments(&[
+        (&first, &repeated),
+        (&second, &[test_fragment(&second, "text", "kiwi fruit salad")]),
+        (&third, &[test_fragment(&third, "text", "kiwi")]),
+      ])
+      .await
+      .unwrap();
+    let db = Arc::new(tokio::sync::Mutex::new(t.db));
+    let bounds = SearchBounds::UnderRoot(home);
+    for (start, expected) in [first, second, third].into_iter().enumerate() {
+      let start = start as i64;
+      let hits =
+        indexed_search_results(&db, &data_dir, &user_id, &bounds, "kiwi fruit", start, start + 2).await.unwrap();
+      let page = search_response_from_results(hits, 1);
+      assert_eq!(page.has_more, start < 2);
+      assert_eq!(page.results.iter().filter_map(search_result_item_id).collect::<Vec<_>>(), [expected]);
+    }
+  }
+
   #[tokio::test]
   async fn natural_text_results_matching_more_words_come_first() {
     let mut t = TestDb::new().await;
@@ -1523,7 +1657,7 @@ mod tests {
 
     let (single_query, _) =
       tier_search_results(&db, &data_dir, &user_id, &bounds, 1, MatchedWords::Own, "montreal hotel liked", 10).await;
-    assert_eq!(item_ids(&single_query).first(), Some(liked), "one OR query ranks the rare word first");
+    assert_eq!(item_ids(&single_query.results).first(), Some(liked), "one OR query ranks the rare word first");
 
     let search = |start: i64, end: i64| {
       indexed_search_results(&db, &data_dir, &user_id, &bounds, "montreal hotel liked", start, end)
