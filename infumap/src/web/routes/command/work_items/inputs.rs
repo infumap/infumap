@@ -26,7 +26,7 @@ use infusdk::item::work::{WorkFields, WorkInput, WorkStatus};
 use infusdk::item::{ArrangeAlgorithm, Item, ItemType, RelationshipToParent, is_container_item_type};
 use infusdk::util::uid::Uid;
 
-use super::super::chat::{
+use super::super::workspace_tools::{
   Access, is_tabular, item_full_text, item_label, item_link, mapped_row, readable_children_in_display_order,
 };
 use crate::storage::db::Db;

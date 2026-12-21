@@ -28,8 +28,8 @@ use infusdk::util::uid::{Uid, is_uid};
 use serde::{Deserialize, Serialize};
 use tokio::sync::MutexGuard;
 
-use super::super::chat::{Access, Grant, is_tabular, readable_children_in_display_order};
 use super::super::item_ops::item_added;
+use super::super::workspace_tools::{Access, Grant, is_tabular, readable_children_in_display_order};
 use super::super::{
   add_attachment_snapshot_delta_for_parent, flush_container_sync_changes, maybe_container_id_for_attachment_parent,
   merge_container_delta,

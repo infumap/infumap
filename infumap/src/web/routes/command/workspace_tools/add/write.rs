@@ -277,9 +277,9 @@ mod tests {
   use super::super::spec::parse_call;
   use super::*;
   use crate::storage::db::container_sync::ContainerSyncLookup;
-  use crate::web::routes::command::chat::grant::pages_below;
   use crate::web::routes::command::scope::test_db::TestDb;
   use crate::web::routes::command::scope::{ResolvedScope, resolve_item_scope};
+  use crate::web::routes::command::workspace_tools::access::pages_below;
   use infusdk::item::{Item, NoteFlags, TableColumn, TableFlags};
   use infusdk::util::geometry::{GRID_SIZE, Vector};
   use infusdk::web::WebApiJsonSerializable;

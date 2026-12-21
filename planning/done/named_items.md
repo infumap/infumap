@@ -272,9 +272,9 @@ See [Tables and work items](../../docs/chats.md#tables-and-work-items).
 }
 ```
 
-- Accept column strings in [add](../../infumap/src/web/routes/command/chat/fields.rs). Allow an
+- Accept column strings in [add](../../infumap/src/web/routes/command/workspace_tools/fields.rs). Allow an
   object with one name for width or alignment. Keep column order and identity explicit in
-  [updates](../../infumap/src/web/routes/command/chat/update/plan/columns.rs) and undo. Remove
+  [updates](../../infumap/src/web/routes/command/workspace_tools/update/plan/columns.rs) and undo. Remove
   caption-only updates, positional cell movement, null gaps and index-based cell insertion.
 - Use `field` for add, move, apply and [Fill like](../../infumap/src/web/routes/command/work_items/fill.rs).
   Ordinary attachments can still be unnamed. Require an output field for recipe application.
@@ -541,7 +541,7 @@ empty fields in the writing guidance.
 ## Implementation steps
 
 1. **Make today's table addresses unambiguous.** Implemented 2026-12-12. Chat add, move, apply,
-   sort and whole-column work inputs share [column lookup](../../infumap/src/web/routes/command/chat/column.rs).
+   sort and whole-column work inputs share [column lookup](../../infumap/src/web/routes/command/workspace_tools/column.rs).
    Copy a unique heading from a table read or use its zero-based column number. For example,
    `{"attachTo":"infumap://<row>","column":"Summary"}` fills one empty cell and
    `{"table":"infumap://<table>","column":"Summary"}` reads that column. Previews identify the
@@ -570,7 +570,7 @@ empty fields in the writing guidance.
 4. **Use the mapping in every read path.** Implemented 2026-12-12.
    [Tables](../../web/src/layout/arrange/table.ts) and [table pages](../../web/src/layout/arrange/page_table.ts)
    use the mapping for layout, wrapped heights, navigation and copying. [Client sorting](../../web/src/store/ItemState.ts)
-   and [server sorting, listings, search labels and Markdown](../../infumap/src/web/routes/command/chat/container_fragments.rs)
+   and [server sorting, listings, search labels and Markdown](../../infumap/src/web/routes/command/workspace_tools/container_fragments.rs)
    resolve attachments in each view before following cell links or displaying work answers. Chat
    distinguishes the heading from the binding and labels fields outside their tables. Table Markdown
    uses the visible columns. Full listings include hidden columns and list unmatched values separately.
@@ -603,7 +603,7 @@ empty fields in the writing guidance.
    A named blank note occupies its field. Moving a row through a spatial page or converting between
    a page and table retains names. Drag hints announce field changes.
 
-   [Chat column edits](../../infumap/src/web/routes/command/chat/update/plan/columns.rs) and the menu
+   [Chat column edits](../../infumap/src/web/routes/command/workspace_tools/update/plan/columns.rs) and the menu
    move only unnamed values for structural positional edits. They refuse bulk changes that would
    rewrite linked targets. Sorts and whole-column inputs follow column moves. Caption and binding
    edits leave the attachments alone. Chat add, move and undo resolve existing columns and can
@@ -632,12 +632,12 @@ empty fields in the writing guidance.
    The attachment editor warns about sibling inputs it can resolve from loaded recipes. A rename
    leaves the recipe unchanged.
 8. **Complete the chat API.** Implemented 2026-12-13.
-   [Add](../../infumap/src/web/routes/command/chat/add/spec.rs) accepts `field` inside `attachments`
+   [Add](../../infumap/src/web/routes/command/workspace_tools/add/spec.rs) accepts `field` inside `attachments`
    and on columns after column 0. For an existing holder use `at.attachTo` with `at.field`.
    Only unnamed values and null gaps advance through positional columns. Previews show bindings
    and inputs. Results identify each named value by its field and link.
 
-   [Work](../../infumap/src/web/routes/command/chat/work.rs) accepts sibling and aggregate field inputs
+   [Work](../../infumap/src/web/routes/command/workspace_tools/work.rs) accepts sibling and aggregate field inputs
    when adding work or editing a recipe. Apply takes `field` with `items` or `container`, including a
    table. Explicit targets require write access. Use the original holder's link for a linked row.
    Apply and fill report skipped counts, up to ten new work links and the remaining count. If queueing
@@ -645,7 +645,7 @@ empty fields in the writing guidance.
 
    [Prompt assembly](../../infumap/src/web/routes/command/chat/mod.rs) explains rows and fields to read-only
    and writing chats. The [writing guidance](../../infumap/src/web/routes/command/chat/write_explanation.md)
-   distinguishes captions and fields. The [worked example](../../infumap/src/web/routes/command/chat/work_explanation.md)
+   distinguishes captions and fields. The [worked example](../../infumap/src/web/routes/command/workspace_tools/work_explanation.md)
    creates a recipe, tries one report, reads the new work by link, fills missing summaries and combines them.
 
 </details>

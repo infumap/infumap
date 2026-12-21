@@ -6,7 +6,7 @@ use serde_json::{Value, json};
 
 use super::{OpenAiToolFunctionSpec, OpenAiToolSpec, tool_error_json};
 
-pub(super) const TOOL_NAME: &str = "infumap_help";
+pub(in crate::web::routes::command) const TOOL_NAME: &str = "infumap_help";
 
 struct Topic {
   name: &'static str,
@@ -53,7 +53,7 @@ fn topics(downloads: bool) -> impl Iterator<Item = Topic> {
   }))
 }
 
-pub(super) fn tool_spec(downloads: bool) -> OpenAiToolSpec {
+pub(in crate::web::routes::command) fn tool_spec(downloads: bool) -> OpenAiToolSpec {
   let names = topics(downloads).map(|topic| topic.name).collect::<Vec<_>>();
   let guide =
     topics(downloads).map(|topic| format!("{} ({})", topic.name, topic.covers)).collect::<Vec<_>>().join(", ");
@@ -73,7 +73,7 @@ pub(super) fn tool_spec(downloads: bool) -> OpenAiToolSpec {
   }
 }
 
-pub(super) fn run(arguments: &Value, downloads: bool, config: &config::Config) -> String {
+pub(in crate::web::routes::command) fn run(arguments: &Value, downloads: bool, config: &config::Config) -> String {
   if let Some(args) = arguments.as_object()
     && args.len() == 1
     && let Some(name) = arguments["topic"].as_str()

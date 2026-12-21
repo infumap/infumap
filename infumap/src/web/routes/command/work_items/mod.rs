@@ -35,7 +35,7 @@ use infusdk::util::uid::{Uid, is_uid};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use super::chat::{Access, item_label, readable_children_in_display_order};
+use super::workspace_tools::{Access, item_label, readable_children_in_display_order};
 use crate::storage::db::Db;
 use crate::storage::db::session::Session;
 use crate::storage::object;

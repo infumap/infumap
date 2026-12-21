@@ -345,7 +345,7 @@ pub(super) mod tests {
         text("big.md", "https://news.example/big"),
         text("empty.md", "https://news.example/empty"),
         {"type": "note", "text": "Row", "attachments": [text("b.md", "https://news.example/ok/b")]}]}]}))
-    .unwrap();
+      .unwrap();
     download_all(&downloader, &mut call).await;
     let texts = call.texts();
     let outcome =
@@ -367,7 +367,7 @@ pub(super) mod tests {
     let mut call =
       parse_call(&write_request!({"additions": [{"at": {"into": "infumap://0123456789abcdef0123456789abcdef"},
       "items": [{"type": "text", "title": "a.md", "fromUrl": "https://news.example/ok/a"}]}]}))
-    .unwrap();
+      .unwrap();
     download_all(&downloader(addr), &mut call).await;
     assert!(call.texts()[0].failed.as_deref().unwrap().starts_with("the download service couldn't be reached"));
   }

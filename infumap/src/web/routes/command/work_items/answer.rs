@@ -30,7 +30,7 @@ use infusdk::util::geometry::{GRID_SIZE, Vector};
 use infusdk::util::uid::Uid;
 use serde_json::{Map, Value, json};
 
-use super::super::chat::{
+use super::super::workspace_tools::{
   Build, BuildAt, ColumnSpec, Fields, Holder, MAX_SIZE_BL, NoteSpec, NoteStyle, Problem, ProblemCode, Report, STYLES,
   Spec, SpecKind, TableSpec, block_markdown, note_spec,
 };
@@ -362,7 +362,7 @@ impl AnswerReader {
 }
 
 fn describe(value: &Value) -> &'static str {
-  super::super::chat::describe(value)
+  super::super::workspace_tools::describe(value)
 }
 
 fn spec(path: String, kind: SpecKind) -> Spec {

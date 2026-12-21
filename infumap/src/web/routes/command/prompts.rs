@@ -23,7 +23,7 @@
 
 use super::*;
 use crate::web::routes::prompts_page_id;
-use chat::{Access, document_note_markdown, readable_children_in_display_order};
+use workspace_tools::{Access, document_note_markdown, readable_children_in_display_order};
 
 /// A prompt longer than this is listed, but without its text.
 const PROMPT_MAX_BYTES: usize = 64 * 1024;

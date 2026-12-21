@@ -3,7 +3,7 @@
 //! One log per attempt. The editor reads the same exchanges while the runner fills them
 //! and after the last-run file replaces them. Never include these in item or container sync.
 
-use super::super::super::chat::chat_tool_finished_activity;
+use super::super::super::workspace_tools::tool_finished_activity;
 use super::*;
 use crate::ai::inference::{
   ModelProgress, OpenAiChatCompletionRequest, OpenAiChatMessage, OpenAiToolCall, RunLog, backend::ChatEndpoint,
@@ -199,7 +199,7 @@ impl WorkLog {
             .and_then(|m| m.content.as_deref()),
         };
         if let Some(result) = result {
-          let (summary, preview) = chat_tool_finished_activity(&activity.name, &args, result);
+          let (summary, preview) = tool_finished_activity(&activity.name, &args, result);
           activity.summary = Some(if activity.name == ANSWER_TOOL { "Retry requested".to_owned() } else { summary });
           activity.result_preview = Some(preview);
         } else if call.function.name != ANSWER_TOOL {

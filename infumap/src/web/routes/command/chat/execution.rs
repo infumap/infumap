@@ -30,14 +30,14 @@ pub(super) struct ChatTools<'a> {
 }
 
 impl<'a> inference::ToolHost for ChatTools<'a> {
-  type Approval = Option<(&'a InfumapData, String)>;
+  type Approval = Option<String>;
 
   fn local_read_only(&self, name: &str) -> bool {
-    matches!(name, "infumap_search" | "infumap_get_fragment" | help::TOOL_NAME)
+    read::NAMES.contains(&name) || name == help::TOOL_NAME
   }
 
   fn local_disclosure(&self, name: &str, arguments: &Value) -> Option<Value> {
-    if name == add::TOOL_NAME { add::download_requests(arguments) } else { None }
+    write::download_requests(name, arguments)
   }
 
   async fn reviewing(&self) -> InfuResult<Vec<String>> {
@@ -66,38 +66,19 @@ impl<'a> inference::ToolHost for ChatTools<'a> {
       let source = name_map.get(&tool_call.function.name).map_or("Infumap", |target| target.server_id.as_str());
       // A write call is planned without writing, so the user approves what it would do rather than its arguments.
       let writes = infumap_data.filter(|data| data.write && !name_map.contains_key(&tool_call.function.name));
-      let preview = match (tool_call.function.name.as_str(), writes) {
-        (add::TOOL_NAME, Some(data)) => {
-          Some(add::preview(&*db.lock().await, &session.user_id, data.scope(), &data.granted(), arguments))
+      let preview = if let Some(data) = writes {
+        let granted = data.granted();
+        let mut writes = data.writes(&session.user_id, &granted, &tool_call.id);
+        if write::needs_default_model(&tool_call.function.name, arguments) {
+          let profiles = db.lock().await.user.get(&session.user_id).and_then(|user| user.query_profiles.clone());
+          writes.context.default_model = default_model_selection(config, profiles.as_ref(), data.privacy_mode).await;
         }
-        (update::TOOL_NAME, Some(data)) => {
-          let mut preview =
-            update::preview(&*db.lock().await, &session.user_id, data.scope(), &data.granted(), arguments);
-          // Keep the UI's scope token on the server. An invalid preview must never authorize a later valid rename.
-          if arguments["changes"][0]["renameField"] != Value::Null {
-            let token = preview.as_object_mut().and_then(|map| map.remove("renameToken")).unwrap_or_default();
-            let token = token.as_str().unwrap_or_default().to_owned();
-            rename_approval = Some((data, token));
-          }
-          Some(preview)
-        }
-        (name @ (work::APPLY_TOOL_NAME | work::TOOL_NAME), Some(data)) => {
-          let default_model = if arguments["action"] == "run" || arguments["run"] == true {
-            let profiles = db.lock().await.user.get(&session.user_id).and_then(|user| user.query_profiles.clone());
-            default_model_selection(config, profiles.as_ref(), data.privacy_mode).await
-          } else {
-            None
-          };
-          Some(work::preview(
-            &*db.lock().await,
-            &session.user_id,
-            data.scope(),
-            WriteContext { default_model, granted: &data.granted(), chat: Some((data, &tool_call.id)) },
-            name,
-            arguments,
-          ))
-        }
-        _ => None,
+        writes.preview(&*db.lock().await, &tool_call.function.name, arguments).map(|preview| {
+          rename_approval = preview.rename_token;
+          preview.display
+        })
+      } else {
+        None
       };
       let mut preview = preview.unwrap_or_else(|| serde_json::json!({}));
       preview["privacyReason"] = Value::String(reason.to_owned());
@@ -155,27 +136,20 @@ impl<'a> inference::ToolHost for ChatTools<'a> {
   }
 
   async fn local(&self, call: &OpenAiToolCall, arguments: &Value, approval: Self::Approval) -> InfuResult<String> {
-    if let Some((data, token)) = approval {
-      return Ok(
-        update::run_with_approval(
-          self.db,
-          &self.session.user_id,
-          data.scope(),
-          &data.granted(),
-          arguments,
-          Some(&token),
-        )
-        .await
-        .0,
-      );
+    // A plugin name can coincide with a disabled local tool. Only the inference loop
+    // handles plugin calls and checks approval before dispatch.
+    if self.resources.name_map.contains_key(&call.function.name) {
+      return Err("A plugin tool cannot be executed as a built-in tool.".into());
     }
+
     execute_chat_tool_call(
       self.db,
       self.session,
       self.config,
       call,
       self.resources.infumap_data.as_ref(),
-      &self.resources.name_map,
+      arguments,
+      approval.as_deref(),
     )
     .await
   }
@@ -185,7 +159,7 @@ impl<'a> inference::ToolHost for ChatTools<'a> {
   }
 
   async fn finished(&self, round: usize, call: &OpenAiToolCall, arguments: &Value, result: &str, duration_ms: u64) {
-    let (summary, preview) = chat_tool_finished_activity(&call.function.name, arguments, result);
+    let (summary, preview) = tool_finished_activity(&call.function.name, arguments, result);
     self.progress.tool_call_finished(round, &call.id, &call.function.name, &summary, duration_ms, preview).await;
   }
 
@@ -231,5 +205,74 @@ impl inference::RunLog for ChatLog<'_> {
     } else {
       self.turn.record_message(message, made).await
     }
+  }
+}
+
+impl InfumapData {
+  fn writes<'a>(&'a self, user_id: &'a Uid, granted: &'a HashSet<Uid>, call_id: &'a str) -> write::Writes<'a> {
+    write::Writes {
+      user_id,
+      scope: self.scope(),
+      context: write::WriteContext {
+        granted,
+        model: self.work_model.as_ref(),
+        default_model: None,
+        history: Some((self, call_id)),
+      },
+      store: self.object_store.as_ref(),
+      downloader: self.downloader.as_ref(),
+    }
+  }
+}
+
+/// The Infumap tools return plain text, not JSON: Markdown escaped inside JSON strings is harder for small models to
+/// read, and they copy the escapes into answers. Errors are JSON, as for every other tool.
+pub(super) async fn execute_chat_tool_call(
+  db: &Arc<tokio::sync::Mutex<Db>>,
+  session: &Session,
+  config: &Config,
+  tool_call: &OpenAiToolCall,
+  infumap_data: Option<&InfumapData>,
+  arguments: &Value,
+  approved_rename: Option<&str>,
+) -> InfuResult<String> {
+  match tool_call.function.name.as_str() {
+    name if read::NAMES.contains(&name) => {
+      let Some(data) = infumap_data else {
+        return Ok(tool_error_json("Infumap data is not enabled for this chat."));
+      };
+      let access = Access { user_id: &session.user_id, scope: data.scope(), granted: Some(&data.granted()) };
+      Ok(read::execute(db, &access, name, arguments).await?.text)
+    }
+    help::TOOL_NAME => {
+      let Some(data) = infumap_data.filter(|data| data.write) else {
+        return Ok(tool_error_json("Infumap writing help is unavailable in this chat."));
+      };
+      Ok(help::run(arguments, data.downloader.is_some(), config))
+    }
+    name if crate::ai::write_contract::TOOLS.contains(&name) => {
+      let Some(infumap_data) = infumap_data.filter(|data| data.write) else {
+        return Ok(tool_error_json("Infumap writes are not enabled for this chat."));
+      };
+      let granted = infumap_data.granted();
+      let enqueue = async |ids: Vec<Uid>| -> Result<usize, String> {
+        let runner = super::super::work_items::runner().map_err(|e| e.message().to_owned())?;
+        let topics = if infumap_data.privacy_mode == PrivacyMode::Guarded {
+          queued_topics(db, &session.user_id, infumap_data.query_item_id.as_ref())
+            .await
+            .map_err(|_| "Could not read chat permissions.")?
+        } else {
+          None
+        };
+        runner
+          .enqueue_from_chat(&ids, &session.user_id, infumap_data.scope(), &granted, infumap_data.privacy_mode, topics)
+          .await
+      };
+      let writes = infumap_data.writes(&session.user_id, &granted, &tool_call.id);
+      let (result, pages) = writes.execute(db, name, arguments, approved_rename, enqueue).await;
+      infumap_data.made_pages(&tool_call.id, pages);
+      Ok(result)
+    }
+    name => Ok(tool_error_json(&format!("Unknown tool '{name}'."))),
   }
 }

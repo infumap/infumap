@@ -32,9 +32,9 @@ use infusdk::item::{Item, ItemType, RelationshipToParent};
 use infusdk::util::uid::Uid;
 use serde_json::{Value, json};
 
+use super::access::Grant;
 use super::add::{problems_json, write_activity};
 use super::container_fragments::{children_order, is_tabular, item_label};
-use super::grant::Grant;
 use super::preview::{Entry, preview_json, problems_preview, value};
 use super::{OpenAiToolFunctionSpec, OpenAiToolSpec};
 use crate::storage::db::Db;
@@ -231,6 +231,7 @@ pub(super) fn preview(
 
 /// Runs a call: its result, or its problems, as JSON for the model, and the items it made pages, by converting them,
 /// which the chat may then fill (see `Grant`): what was in reach before a conversion would otherwise fall out of it.
+#[cfg(test)]
 pub(super) async fn run(
   db: &Arc<tokio::sync::Mutex<Db>>,
   user_id: &Uid,
@@ -282,9 +283,9 @@ pub(super) async fn run_with_approval(
 mod tests {
   use super::*;
   use crate::storage::db::container_sync::ContainerSyncLookup;
-  use crate::web::routes::command::chat::grant::pages_below;
   use crate::web::routes::command::scope::resolve_item_scope;
   use crate::web::routes::command::scope::test_db::TestDb;
+  use crate::web::routes::command::workspace_tools::access::pages_below;
   use infusdk::item::{
     ArrangeAlgorithm, CompositeFlags, DividerDirection, Item, ItemIconMode, ItemType, NoteFlags, NoteUrl, PinnedTo,
     RatingType, RelationshipToParent, TableColumn, TableFlags,

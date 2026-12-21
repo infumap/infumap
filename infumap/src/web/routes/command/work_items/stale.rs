@@ -36,7 +36,7 @@ use log::warn;
 use serde_json::{Map, Value, json};
 use tokio::sync::MutexGuard;
 
-use super::super::chat::{Access, readable_children_in_display_order};
+use super::super::workspace_tools::{Access, readable_children_in_display_order};
 use super::super::{
   add_attachment_snapshot_delta_for_parent, build_child_upsert_delta, flush_container_sync_changes,
   maybe_container_id_for_attachment_parent, merge_container_delta,

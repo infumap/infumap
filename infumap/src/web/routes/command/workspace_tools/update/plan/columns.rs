@@ -22,11 +22,11 @@ use serde_json::Value;
 
 use super::super::spec::RenameField;
 use super::{Changed, Planner, Undo, ancestry, current};
-use crate::web::routes::command::chat::add::visible_columns;
-use crate::web::routes::command::chat::container_fragments::{is_tabular, item_link};
-use crate::web::routes::command::chat::fields::{Fields, Sort, column_list};
-use crate::web::routes::command::chat::geometry::gr;
 use crate::web::routes::command::field_rename;
+use crate::web::routes::command::workspace_tools::add::visible_columns;
+use crate::web::routes::command::workspace_tools::container_fragments::{is_tabular, item_link};
+use crate::web::routes::command::workspace_tools::fields::{Fields, Sort, column_list};
+use crate::web::routes::command::workspace_tools::geometry::gr;
 
 /// Same initial width as the column menus.
 fn new_column(name: String) -> TableColumn {

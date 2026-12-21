@@ -36,12 +36,11 @@ use super::scope::{ResolvedScope, ScopeSource, resolve_item_scope, resolve_scope
 use super::skills::{MAX_SKILLS_PER_MESSAGE, read_skills};
 use crate::ai::inference::{
   self, ModelProgress, OpenAiChatCompletionRequest, OpenAiChatMessage, OpenAiToolCall, OpenAiToolCallFunction,
-  OpenAiToolFunctionSpec, OpenAiToolSpec, ResponseInfo, Unobserved, backend, chat_completion_payload,
-  default_tool_call_type, mcp, new_chat_request_id, reset_llm_log, send_chat_completion, tool_call_arguments_value,
-  without_thinking,
+  OpenAiToolSpec, ResponseInfo, Unobserved, backend, chat_completion_payload, default_tool_call_type, mcp,
+  new_chat_request_id, reset_llm_log, send_chat_completion, tool_call_arguments_value, without_thinking,
 };
 #[cfg(test)]
-use crate::ai::inference::{OpenAiStreamingCompletion, llm_request_log_value};
+use crate::ai::inference::{OpenAiStreamingCompletion, OpenAiToolFunctionSpec, llm_request_log_value};
 use crate::query_configuration::{MAX_SCOPE_ITEMS, PrivacyMode, ScopeRef};
 use crate::web::serve::{empty_body, forbidden_response, not_found_response};
 
@@ -220,57 +219,27 @@ async fn add_empty_query_entry(
   Ok(id)
 }
 
-// Keep ordinary write fixtures on the live contract. Tests of the version check use literal JSON.
-#[cfg(test)]
-macro_rules! write_request {
-  ({ $($fields:tt)* }) => {
-    serde_json::json!({ "version": $crate::ai::write_contract::VERSION, $($fields)* })
-  };
-}
-
 mod activity;
-mod add;
-mod column;
-mod container_fragments;
 mod execution;
-mod fields;
-mod geometry;
-mod grant;
-mod help;
-mod inspect;
-mod markdown;
-mod preview;
+use execution::execute_chat_tool_call;
 mod privacy;
-use privacy::queued_topics;
-pub(super) use privacy::{authorized_topics, handle_chat_topics};
-pub(super) mod read_tools;
-#[cfg(test)]
-use read_tools::{ChatFragmentToolArguments, ChatSearchToolArguments, get_fragment_tool_spec, search_tool_spec};
 mod runs;
 mod scope_attachments;
-mod search_results;
 #[cfg(test)]
-pub(super) mod test_model_server;
-mod update;
-mod work;
+use super::test_model_server;
+#[cfg(test)]
+use super::workspace_tools::read::{get_fragment_tool_spec, search_tool_spec};
+use super::workspace_tools::{
+  self, ATTACHMENT_MAX_BYTES, Access, authorized_topics, chat_response_items_json, help, queued_topics, read,
+  tool_error_json, tool_finished_activity, write,
+};
+#[cfg(test)]
+use super::workspace_tools::{FRAGMENT_MORE_LINE, fragment_result_position, split_more_line};
 use crate::ai::model_activity::ActivityRound;
-pub(crate) use add::web_download_url_from_config;
-pub(super) use add::{At as BuildAt, Build, Holder, NoteSpec, Spec, SpecKind, TableSpec, note_spec};
 #[cfg(test)]
 use backend::ChatAdapter;
 use backend::{ChatEndpoint, chat_backends, default_model_selection, resolve_chat_endpoint};
-pub(super) use container_fragments::{
-  Access, document_body_markdown, document_note_markdown, is_tabular, item_label, item_link, item_markdown, mapped_row,
-  page_export_markdown, readable_children_in_display_order,
-};
-pub(super) use fields::{
-  ColumnSpec, Fields, MAX_SIZE_BL, NoteStyle, Problem, ProblemCode, Report, STYLES, block_markdown, describe,
-};
-pub(super) use grant::Grant;
-use markdown::chat_response_items_json;
-pub(super) use markdown::markdown_answer_notes;
-pub(super) use scope_attachments::item_full_text;
-
+pub(super) use privacy::handle_chat_topics;
 // A backstop against a model that loops forever, not a budget: a turn reaches it only if something has gone wrong.
 const CHAT_MAX_TOOL_ROUNDS: usize = 10_000;
 const CHAT_TOOL_APPROVAL_TIMEOUT_SECS: u64 = 300;
@@ -279,11 +248,6 @@ const CHAT_TOOL_REQUEST_MAX_BYTES: usize = 16 * 1024;
 const CHAT_WEB_SEARCH_REMINDER: &str = "\
 You have used four searches this turn. Answer from the evidence collected unless a specific \
 unresolved issue materially affects correctness.";
-/// Text per infumap_get_fragment call. A call returns one fragment: given two in one result, a model used only the
-/// first.
-const CHAT_FRAGMENT_TOOL_DEFAULT_MAX_CHARS: usize = 2_500;
-const CHAT_TOOL_SUMMARY_QUERY_MAX_CHARS: usize = 80;
-const CHAT_TOOL_SUMMARY_TITLE_COUNT: usize = 3;
 // How the tools work is in their descriptions; this keeps only the instructions that change what the model does.
 const CHAT_INFUMAP_SYSTEM_PROMPT: &str = "\
 Use infumap_search to find items. Try alternative keywords before concluding something is missing. \
@@ -312,7 +276,7 @@ const CHAT_SYSTEM_PROMPT_CLOSING: &str = "\
 Answer concisely in Markdown. If the tools don't give you enough, \
 say what is missing rather than inventing details.";
 const WRITE_SYSTEM_PROMPT: &str = include_str!("write_explanation.md");
-/// Where a chat writes, whatever its scope: see `grant::Grant`.
+/// Where a chat writes, whatever its scope: see `workspace_tools::Grant`.
 const WRITE_WHERE: &str = "\
 ## Write access\n\n\
 Write only on pages the user sent messages from, items they attached and pages you created in this chat. \
@@ -420,7 +384,7 @@ struct InfumapData {
   collection_listing: Option<String>,
   /// Whether the run may add and change items (`infumap_write`).
   write: bool,
-  /// What the chat was given, where the run may read and write whatever its scope (see `grant::Grant`): from the
+  /// What the chat was given, where the run may read and write whatever its scope (see `workspace_tools::Grant`): from the
   /// transcript once the turn has started, then with the pages each write call makes. Each call uses a copy.
   granted: Mutex<HashSet<Uid>>,
   /// The pages each write call of the running round made, by tool call id, until its result is recorded with them.
@@ -431,37 +395,24 @@ struct InfumapData {
   /// Where a writing run stores the text of the text items it adds. Given once the run is prepared.
   object_store: Option<Arc<object::ObjectStore>>,
   /// The download service text items' "fromUrl" goes through (`web_download_url`), for a writing run, if set up.
-  downloader: Option<add::Downloader>,
+  downloader: Option<write::Downloader>,
   /// The model this run talks to, as sent: given to new recipes and standalone work.
   work_model: Option<infusdk::item::work::WorkModel>,
   privacy_mode: PrivacyMode,
   query_item_id: Option<Uid>,
 }
 
-/// Server-side context for a write that can create work items. A bare grant has no chat history
-/// and can never authorize removal.
-struct WriteContext<'a> {
-  /// The account default at approval time, for work items that don't select a model.
-  default_model: Option<crate::query_configuration::ChatModelSelection>,
-  granted: &'a HashSet<Uid>,
-  chat: Option<(&'a InfumapData, &'a str)>,
-}
-
-impl<'a> From<&'a HashSet<Uid>> for WriteContext<'a> {
-  fn from(granted: &'a HashSet<Uid>) -> Self {
-    Self { granted, chat: None, default_model: None }
-  }
-}
-
-impl WriteContext<'_> {
-  fn record_work(&self, ids: Vec<Uid>) {
-    if let Some((data, id)) = self.chat {
-      data.record_work(id, ids);
+impl write::WorkHistory for InfumapData {
+  fn record_work(&self, call_id: &str, ids: Vec<Uid>) {
+    if ids.is_empty() {
+      return;
     }
+    self.created_work.lock().unwrap_or_else(|e| e.into_inner()).extend(ids.iter().cloned());
+    self.made_work.lock().unwrap_or_else(|e| e.into_inner()).entry(call_id.to_owned()).or_default().extend(ids);
   }
 
   fn created_work(&self) -> HashSet<Uid> {
-    self.chat.map(|(data, _)| data.created_work()).unwrap_or_default()
+    self.created_work.lock().unwrap_or_else(|e| e.into_inner()).clone()
   }
 }
 
@@ -483,18 +434,6 @@ impl InfumapData {
     }
     self.granted.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).extend(pages.iter().cloned());
     self.made.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).insert(call_id.to_owned(), pages);
-  }
-
-  fn record_work(&self, call_id: &str, ids: Vec<Uid>) {
-    if ids.is_empty() {
-      return;
-    }
-    self.created_work.lock().unwrap_or_else(|e| e.into_inner()).extend(ids.iter().cloned());
-    self.made_work.lock().unwrap_or_else(|e| e.into_inner()).entry(call_id.to_owned()).or_default().extend(ids);
-  }
-
-  fn created_work(&self) -> HashSet<Uid> {
-    self.created_work.lock().unwrap_or_else(|e| e.into_inner()).clone()
   }
 
   fn take_made_work(&self, call_id: Option<&str>) -> Option<Vec<Uid>> {
@@ -2091,7 +2030,6 @@ pub(super) async fn handle_load_chat_attachment(
 
 const CHAT_ATTACHMENTS_MAX_COUNT: usize = 10;
 /// The same as the client's limit for a text item made by pasting, `MAX_CLIPBOARD_TEXT_BYTES`.
-const CHAT_ATTACHMENT_MAX_BYTES: usize = 1024 * 1024;
 const CHAT_ATTACHMENT_TITLE_MAX_CHARS: usize = 200;
 
 #[derive(Deserialize)]
@@ -2150,7 +2088,7 @@ fn chat_attachments_from_request(attachments: Vec<ChatAttachmentRequest>) -> Res
       if attachment.text.trim().is_empty() {
         return Err(format!("Attachment '{}' is empty.", title));
       }
-      if attachment.text.len() > CHAT_ATTACHMENT_MAX_BYTES {
+      if attachment.text.len() > ATTACHMENT_MAX_BYTES {
         return Err(format!("Attachment '{}' is larger than 1 MB.", title));
       }
       if attachment.item_id.as_ref().is_some_and(|item_id| !is_uid(item_id)) {
@@ -2181,7 +2119,7 @@ async fn forget_unreadable_attachment_items(
     return;
   }
   let db = db.lock().await;
-  let access = container_fragments::Access { user_id: &session.user_id, scope: None, granted: None };
+  let access = Access { user_id: &session.user_id, scope: None, granted: None };
   for attachment in attachments {
     let readable = attachment
       .item_id
@@ -2277,14 +2215,14 @@ async fn message_sent_from(
   }
   let db = db.lock().await;
   let page = db.item.get(page_id).ok()?;
-  let access = container_fragments::Access { user_id: &session.user_id, scope: None, granted: None };
+  let access = Access { user_id: &session.user_id, scope: None, granted: None };
   if page.item_type != ItemType::Page || !access.can_read(&db, page) {
     return None;
   }
   if db.user.get(&session.user_id).is_none_or(|user| user.queries_page_id == page.id) {
     return None;
   }
-  Some(SentFrom { item_id: page.id.clone(), title: container_fragments::item_label(page) })
+  Some(SentFrom { item_id: page.id.clone(), title: workspace_tools::item_label(page) })
 }
 
 /// State prepared before taking the writer lock. The file must still be
@@ -2540,7 +2478,7 @@ pub async fn serve_chat_tool_route(
     Ok(request) => request,
     Err(e) => return chat_tool_error_response(StatusCode::BAD_REQUEST, &format!("Invalid tool request: {e}")),
   };
-  if !matches!(request.name.as_str(), "infumap_search" | "infumap_get_fragment") {
+  if !read::NAMES.contains(&request.name.as_str()) {
     return chat_tool_error_response(StatusCode::BAD_REQUEST, &format!("Unknown built-in tool '{}'.", request.name));
   }
   if request.scope_item_ids.len() > MAX_SCOPE_ITEMS {
@@ -2571,7 +2509,11 @@ pub async fn serve_chat_tool_route(
     function: OpenAiToolCallFunction { name: request.name, arguments: request.arguments },
   };
   // Results are text, as the model reads them; errors are JSON.
-  match execute_chat_tool_call(db, &session, &config, &tool_call, Some(&infumap_data), &HashMap::new()).await {
+  let arguments = match tool_call_arguments_value(&tool_call) {
+    Ok(arguments) => arguments,
+    Err(error) => return chat_tool_error_response(StatusCode::BAD_REQUEST, &error.to_string()),
+  };
+  match execute_chat_tool_call(db, &session, &config, &tool_call, Some(&infumap_data), &arguments, None).await {
     Ok(result) => match serde_json::from_str::<Value>(&result) {
       Ok(result) => {
         let mut response = json_response(&result);
@@ -2655,8 +2597,8 @@ pub async fn serve_chat_models_route(
 
   json_response(&ModelsResponse {
     catalog: chat_backends(config.as_ref()).await,
-    infumap_tools: read_tools::specs(),
-    infumap_write_tools: infumap_write_tool_specs(web_download_url_from_config(&config).is_ok_and(|url| url.is_some())),
+    infumap_tools: read::specs(false),
+    infumap_write_tools: write::specs(web_download_url_from_config(&config).is_ok_and(|url| url.is_some())),
   })
 }
 
@@ -2695,16 +2637,6 @@ fn chat_stream_response(
     .header(hyper::header::X_CONTENT_TYPE_OPTIONS, "nosniff")
     .body(body)
     .unwrap_or_else(|_| Response::builder().status(500).body(empty_body()).unwrap())
-}
-
-fn clamp_text_chars(text: &str, max_chars: usize) -> (String, bool) {
-  if max_chars == 0 {
-    return (String::new(), !text.is_empty());
-  }
-
-  let mut chars = text.chars();
-  let truncated: String = chars.by_ref().take(max_chars).collect();
-  (truncated, chars.next().is_some())
 }
 
 /// Keep server-added system messages in live history so later requests match the provider's cached prefix.
@@ -2787,7 +2719,7 @@ fn chat_system_prompt(
         .iter()
         .filter_map(|id| db.item.get(id).ok())
         .filter(|item| scope.contains(db, item))
-        .map(container_fragments::item_link)
+        .map(workspace_tools::item_link)
         .collect::<Vec<_>>();
       (!links.is_empty()).then(|| {
         format!(
@@ -2861,17 +2793,13 @@ fn chat_failure_message(message: &str) -> String {
 fn reserved_openai_names(uses_infumap_data: bool, uses_infumap_write: bool) -> Vec<&'static str> {
   let mut names = Vec::new();
   if uses_infumap_data {
-    names.extend(["infumap_search", "infumap_get_fragment"]);
+    names.extend(read::NAMES);
   }
   if uses_infumap_write {
     names.extend(crate::ai::write_contract::TOOLS);
     names.push(help::TOOL_NAME);
   }
   names
-}
-
-fn infumap_write_tool_specs(downloads: bool) -> Vec<OpenAiToolSpec> {
-  vec![add::tool_spec(downloads), update::tool_spec(), work::apply_tool_spec(), work::tool_spec()]
 }
 
 fn chat_tool_specs(
@@ -2882,18 +2810,10 @@ fn chat_tool_specs(
 ) -> Vec<OpenAiToolSpec> {
   let mut tools = Vec::new();
   if uses_infumap_data {
-    tools.extend(read_tools::specs());
+    tools.extend(read::specs(uses_infumap_write));
   }
   if uses_infumap_write {
-    // Only a chat that writes reads items as changes, so a chat that can't keeps the read tool it always had.
-    if let Some(get_fragment) = tools.iter_mut().find(|tool| tool.function.name == "infumap_get_fragment") {
-      get_fragment.function.parameters["properties"]["fields"] = serde_json::json!({
-        "type": "boolean",
-        "description": "Return editable properties as an infumap_update change {\"item\": …, \"set\": {…}}. \
-          For a link item this gives the link's own properties. Read normally for named attachments."
-      });
-    }
-    tools.extend(infumap_write_tool_specs(downloads));
+    tools.extend(write::specs(downloads));
     tools.push(help::tool_spec(downloads));
   }
   tools.extend(mcp_tools);
@@ -2972,7 +2892,7 @@ async fn prepare_chat_resources(
     };
     let write = request.uses_infumap_write();
     let downloader = match write {
-      true => add::Downloader::from_config(config).unwrap_or_else(|e| {
+      true => write::Downloader::from_config(config).unwrap_or_else(|e| {
         warn!("Downloads into text items are unavailable: {e}");
         None
       }),
@@ -3118,114 +3038,6 @@ async fn run_chat_with_tools(
   completed_chat_result(request, &messages, &resources.endpoint.label)
 }
 
-/// The Infumap tools return plain text, not JSON: Markdown escaped inside JSON strings is harder for small models to
-/// read, and they copy the escapes into answers. Errors are JSON, as for every other tool.
-async fn execute_chat_tool_call(
-  db: &Arc<tokio::sync::Mutex<Db>>,
-  session: &Session,
-  config: &Config,
-  tool_call: &OpenAiToolCall,
-  infumap_data: Option<&InfumapData>,
-  name_map: &HashMap<String, mcp::MappedMcpToolTarget>,
-) -> InfuResult<String> {
-  // A plugin name can coincide with a disabled local tool. Only the inference loop
-  // handles plugin calls and checks approval before dispatch.
-  if name_map.contains_key(&tool_call.function.name) {
-    return Err("A plugin tool cannot be executed as a built-in tool.".into());
-  }
-  match tool_call.function.name.as_str() {
-    "infumap_search" | "infumap_get_fragment" => {
-      let Some(data) = infumap_data else {
-        return Ok(tool_error_json("Infumap data is not enabled for this chat."));
-      };
-      let (text, _) = read_tools::execute(db, &session.user_id, data.scope(), Some(&data.granted()), tool_call).await?;
-      Ok(text)
-    }
-    help::TOOL_NAME => {
-      let Some(data) = infumap_data.filter(|data| data.write) else {
-        return Ok(tool_error_json("Infumap writing help is unavailable in this chat."));
-      };
-      let arguments = tool_call_arguments_value(tool_call).unwrap_or(Value::Null);
-      Ok(help::run(&arguments, data.downloader.is_some(), config))
-    }
-    add::TOOL_NAME => {
-      let Some(infumap_data) = infumap_data.filter(|data| data.write) else {
-        return Ok(tool_error_json("Infumap writes are not enabled for this chat."));
-      };
-      let arguments = match tool_call_arguments_value(tool_call) {
-        Ok(arguments) => arguments,
-        Err(e) => return Ok(tool_error_json(&e.to_string())),
-      };
-      let object_store = infumap_data.object_store.as_ref();
-      let granted = infumap_data.granted();
-      let downloader = infumap_data.downloader.as_ref();
-      let work_model = infumap_data.work_model.as_ref();
-      let (result, pages) = add::run(
-        db,
-        object_store,
-        downloader,
-        &session.user_id,
-        infumap_data.scope(),
-        WriteContext { default_model: None, granted: &granted, chat: Some((infumap_data, &tool_call.id)) },
-        &arguments,
-        work_model,
-      )
-      .await;
-      infumap_data.made_pages(&tool_call.id, pages);
-      Ok(result)
-    }
-    update::TOOL_NAME => {
-      let Some(infumap_data) = infumap_data.filter(|data| data.write) else {
-        return Ok(tool_error_json("Infumap writes are not enabled for this chat."));
-      };
-      let arguments = match tool_call_arguments_value(tool_call) {
-        Ok(arguments) => arguments,
-        Err(e) => return Ok(tool_error_json(&e.to_string())),
-      };
-      let granted = infumap_data.granted();
-      let (result, pages) = update::run(db, &session.user_id, infumap_data.scope(), &granted, &arguments).await;
-      infumap_data.made_pages(&tool_call.id, pages);
-      Ok(result)
-    }
-    name @ (work::APPLY_TOOL_NAME | work::TOOL_NAME) => {
-      let Some(infumap_data) = infumap_data.filter(|data| data.write) else {
-        return Ok(tool_error_json("Infumap writes are not enabled for this chat."));
-      };
-      let arguments = match tool_call_arguments_value(tool_call) {
-        Ok(arguments) => arguments,
-        Err(e) => return Ok(tool_error_json(&e.to_string())),
-      };
-      let granted = infumap_data.granted();
-      let enqueue = async |ids: Vec<Uid>| -> Result<usize, String> {
-        let runner = super::work_items::runner().map_err(|e| e.message().to_owned())?;
-        let topics = if infumap_data.privacy_mode == PrivacyMode::Guarded {
-          queued_topics(db, &session.user_id, infumap_data.query_item_id.as_ref())
-            .await
-            .map_err(|_| "Could not read chat permissions.")?
-        } else {
-          None
-        };
-        runner
-          .enqueue_from_chat(&ids, &session.user_id, infumap_data.scope(), &granted, infumap_data.privacy_mode, topics)
-          .await
-      };
-      Ok(
-        work::run(
-          db,
-          &session.user_id,
-          infumap_data.scope(),
-          WriteContext { default_model: None, granted: &granted, chat: Some((infumap_data, &tool_call.id)) },
-          name,
-          &arguments,
-          enqueue,
-        )
-        .await,
-      )
-    }
-    name => Ok(tool_error_json(&format!("Unknown tool '{name}'."))),
-  }
-}
-
 /// The most characters of the member list a chat limited to a collection gets in its system prompt, about 4k tokens.
 /// Past it the prompt gives no list rather than part of one: a model takes a list for all there is. The prompt is
 /// cached, so the list costs context more than time, and a local model may have only 64k tokens of context.
@@ -3239,14 +3051,14 @@ async fn collection_listing(db: &Arc<tokio::sync::Mutex<Db>>, user_id: &Uid, sco
   let ScopeSource::Collection { id, .. } = &scope.source else {
     return None;
   };
-  let scoped = container_fragments::Access { user_id, scope: Some(scope), granted: None };
+  let scoped = Access { user_id, scope: Some(scope), granted: None };
   let member_ids = {
     let db = db.lock().await;
     // The collection's links are where the collection is, outside its scope, so its children are read without it.
-    let unscoped = container_fragments::Access { user_id, scope: None, granted: None };
+    let unscoped = Access { user_id, scope: None, granted: None };
     let collection = db.item.get(id).ok()?;
     let mut seen = HashSet::new();
-    container_fragments::readable_children_in_display_order(&db, &unscoped, collection)
+    workspace_tools::readable_children_in_display_order(&db, &unscoped, collection)
       .ok()?
       .into_iter()
       .filter_map(|child| scoped.content(&db, child))
@@ -3254,284 +3066,13 @@ async fn collection_listing(db: &Arc<tokio::sync::Mutex<Db>>, user_id: &Uid, sco
       .map(|member| member.id.clone())
       .collect::<Vec<_>>()
   };
-  let lines = container_fragments::item_lines(db, &scoped, &member_ids).await.ok()?;
+  let lines = workspace_tools::item_lines(db, &scoped, &member_ids).await.ok()?;
   let listing = lines.join("\n");
   (!lines.is_empty() && listing.chars().count() <= COLLECTION_LISTING_MAX_CHARS).then_some(listing)
 }
 
-/// A scope as errors name it: "the collection \"Trip\"". None for a scope that limits nothing.
-fn scope_name(scope: &ResolvedScope) -> Option<String> {
-  match &scope.source {
-    ScopeSource::Collection { name, .. } => Some(format!("the collection {}", serde_json::Value::String(name.clone()))),
-    ScopeSource::Except { name, .. } => {
-      Some(format!("everything but the collection {}", serde_json::Value::String(name.clone())))
-    }
-    ScopeSource::Items(_) => Some("the items chosen for this chat".to_owned()),
-    ScopeSource::All | ScopeSource::Unavailable => None,
-  }
-}
-
-/// The item id in a tool argument: the first run of exactly 32 hex digits. Models pass the link from a result, but
-/// also a bare id, the whole Markdown link, or the link in quotes or brackets or followed by punctuation.
-fn item_id_argument(value: &str) -> Option<Uid> {
-  let chars = value.chars().collect::<Vec<_>>();
-  let mut start = 0;
-  while start < chars.len() {
-    let end = (start..chars.len()).find(|index| !chars[*index].is_ascii_hexdigit()).unwrap_or(chars.len());
-    if end - start == 32 {
-      return Some(chars[start..end].iter().collect::<String>().to_ascii_lowercase());
-    }
-    start = end + 1;
-  }
-  None
-}
-
-/// How a tool result with more to read ends, after a blank line: the call to make next, then the value to make it
-/// with. An item's says it is unfinished, since reading on is not optional before claiming to have read it all. A
-/// search's says to keep its arguments, which appear nowhere in the result, so a weak model may otherwise change
-/// them; a link is in every fragment header.
-const FRAGMENT_MORE_LINE: &str =
-  "The item continues. For the next fragment, call infumap_get_fragment again with fragmentOrdinal ";
-const INSPECT_MORE_LINE: &str =
-  "The item continues. For the next fragment, call infumap_get_fragment again with inspect true and fragmentOrdinal ";
-const SEARCH_MORE_LINE: &str = "For more results, call infumap_search again with the same arguments and pageNum ";
-const FRAGMENT_OPEN_TAG: &str = "<fragment>";
-const FRAGMENT_CLOSE_TAG: &str = "</fragment>";
-/// Follows a stored fragment's text where it was cut, then the length it was cut at.
-const FRAGMENT_CUT_MARKER: &str = "… (cut at ";
-
-fn more_line(lead: &str, value: usize) -> String {
-  format!("\n\n{lead}{value}.")
-}
-
-/// A tool result without its more line, which starts with `lead`, and the value that line gives.
-fn split_more_line<'a>(text: &'a str, lead: &str) -> (&'a str, Option<usize>) {
-  let Some((rest, more)) = text.rsplit_once(&format!("\n\n{lead}")) else {
-    return (text, None);
-  };
-  let value = more.trim().strip_suffix('.').and_then(|value| value.parse().ok());
-  if value.is_some() { (rest, value) } else { (text, None) }
-}
-
-/// The label of the first Markdown link in `text`, unescaped.
-fn first_link_label(text: &str) -> Option<String> {
-  let (_, rest) = text.split_once('[')?;
-  let mut label = String::new();
-  let mut chars = rest.chars();
-  while let Some(ch) = chars.next() {
-    match ch {
-      '\\' => label.extend(chars.next()),
-      ']' => return Some(label),
-      ch => label.push(ch),
-    }
-  }
-  None
-}
-
-fn tool_error_json(message: &str) -> String {
-  serde_json::json!({ "error": message }).to_string()
-}
-
-fn json_object_str<'a>(value: &'a Value, key: &str) -> Option<&'a str> {
-  value.get(key).and_then(Value::as_str).map(str::trim).filter(|text| !text.is_empty())
-}
-
 fn json_object_string_raw(value: &Value, key: &str) -> Option<String> {
   value.get(key).and_then(Value::as_str).map(str::to_owned)
-}
-
-pub(super) fn chat_tool_finished_activity(name: &str, arguments: &Value, result_json: &str) -> (String, Value) {
-  if name == add::TOOL_NAME {
-    return add::activity(result_json);
-  }
-  if name == update::TOOL_NAME {
-    return update::activity(result_json);
-  }
-  if matches!(name, work::TOOL_NAME | work::APPLY_TOOL_NAME) {
-    return work::activity(result_json);
-  }
-  let parsed = serde_json::from_str::<Value>(result_json).ok();
-  if let Some(error) = parsed.as_ref().and_then(|value| json_object_str(value, "error")).map(str::to_owned) {
-    return (error.clone(), serde_json::json!({ "error": error }));
-  }
-
-  match name {
-    "infumap_search" => search_tool_activity(arguments, result_json),
-    "infumap_get_fragment" => get_fragment_tool_activity(result_json),
-    help::TOOL_NAME => {
-      let topic = json_object_str(arguments, "topic").unwrap_or("writing");
-      (format!("Read Infumap help on {topic}"), serde_json::json!({ "topic": topic }))
-    }
-    "web_search" => web_search_tool_activity(arguments, parsed.as_ref()),
-    "web_fetch" => fetch_page_tool_activity(parsed.as_ref()),
-    _ => ("Completed".to_owned(), parsed.unwrap_or_else(|| serde_json::json!({ "text": result_json }))),
-  }
-}
-
-fn search_tool_activity(arguments: &Value, result: &str) -> (String, Value) {
-  let query = json_object_str(arguments, "text").or_else(|| json_object_str(arguments, "query")).unwrap_or("");
-  let (lines, has_more) = search_results::result_lines(result);
-  let result_count = lines.len();
-  let titles = lines.iter().map(|line| search_results::result_line_title(line)).take(CHAT_TOOL_SUMMARY_TITLE_COUNT);
-  let titles = titles.collect::<Vec<_>>();
-
-  let mut summary = String::new();
-  if !query.is_empty() {
-    let (clipped_query, _) = clamp_text_chars(query, CHAT_TOOL_SUMMARY_QUERY_MAX_CHARS);
-    summary.push('"');
-    summary.push_str(&clipped_query);
-    summary.push_str("\" · ");
-  }
-  summary.push_str(&format!("{result_count} result{}", if result_count == 1 { "" } else { "s" }));
-  if !titles.is_empty() {
-    summary.push_str(" · ");
-    summary.push_str(&titles.join(", "));
-  }
-  if has_more {
-    summary.push_str(" · more");
-  }
-
-  (summary, serde_json::json!({ "results": lines, "hasMore": has_more }))
-}
-
-fn web_search_tool_activity(arguments: &Value, parsed: Option<&Value>) -> (String, Value) {
-  let query = json_object_str(arguments, "query").or_else(|| json_object_str(arguments, "text")).unwrap_or("");
-  let results = parsed.and_then(|value| value.get("results")).and_then(Value::as_array);
-  let result_count = results.map(Vec::len).unwrap_or(0);
-  let titles: Vec<&str> = results
-    .iter()
-    .flat_map(|arr| arr.iter())
-    .filter_map(|result| json_object_str(result, "title"))
-    .take(CHAT_TOOL_SUMMARY_TITLE_COUNT)
-    .collect();
-
-  let mut summary = String::new();
-  if !query.is_empty() {
-    let (clipped_query, _) = clamp_text_chars(query, CHAT_TOOL_SUMMARY_QUERY_MAX_CHARS);
-    summary.push('"');
-    summary.push_str(&clipped_query);
-    summary.push_str("\" · ");
-  }
-  summary.push_str(&format!("{result_count} result{}", if result_count == 1 { "" } else { "s" }));
-  if !titles.is_empty() {
-    summary.push_str(" · ");
-    summary.push_str(&titles.join(", "));
-  }
-
-  let preview_results = results
-    .iter()
-    .flat_map(|arr| arr.iter())
-    .map(|result| {
-      let mut preview = serde_json::json!({
-        "title": result.get("title").cloned().unwrap_or(Value::Null),
-        "url": result.get("url").cloned().unwrap_or(Value::Null),
-      });
-      if let Some(snippet) = json_object_str(result, "snippet") {
-        preview["snippet"] = Value::String(snippet.to_owned());
-      }
-      preview
-    })
-    .collect::<Vec<_>>();
-
-  (summary, serde_json::json!({ "results": preview_results }))
-}
-
-fn fetch_page_tool_activity(parsed: Option<&Value>) -> (String, Value) {
-  let Some(parsed) = parsed else {
-    return ("Completed".to_owned(), serde_json::json!({}));
-  };
-
-  let url = json_object_str(parsed, "finalUrl").or_else(|| json_object_str(parsed, "url")).unwrap_or("");
-  let truncated = parsed.get("truncated").and_then(Value::as_bool).unwrap_or(false);
-  let host_changed = parsed.get("hostChanged").and_then(Value::as_bool).unwrap_or(false);
-  let text = parsed.get("text").and_then(Value::as_str).unwrap_or("");
-
-  let mut summary = String::new();
-  if !url.is_empty() {
-    let (clipped_url, _) = clamp_text_chars(url, CHAT_TOOL_SUMMARY_QUERY_MAX_CHARS);
-    summary.push_str(&clipped_url);
-    summary.push_str(" · ");
-  }
-  if host_changed {
-    summary.push_str("host changed · ");
-  }
-  if truncated {
-    summary.push_str("truncated");
-  } else {
-    summary.push_str("fetched");
-  }
-
-  (
-    summary,
-    serde_json::json!({
-      "url": parsed.get("url").cloned().unwrap_or(Value::Null),
-      "finalUrl": parsed.get("finalUrl").cloned().unwrap_or(Value::Null),
-      "truncated": truncated,
-      "hostChanged": host_changed,
-      "text": text,
-    }),
-  )
-}
-
-/// The header of an infumap_get_fragment result's fragment.
-fn fragment_result_header(result: &str) -> &str {
-  let mut lines = result.lines().skip_while(|line| *line == FRAGMENT_OPEN_TAG);
-  lines.next().unwrap_or("")
-}
-
-/// The fragment an infumap_get_fragment result read and the item's last ordinal, from its header.
-/// An item read in one fragment has no position in its header.
-fn fragment_result_position(result: &str) -> (usize, usize) {
-  let position = fragment_result_header(result).rsplit_once(" · fragment ").and_then(|(_, position)| {
-    let (ordinal, last) = position.split_once(" of 0–")?;
-    Some((ordinal.parse().ok()?, last.split(' ').next()?.parse().ok()?))
-  });
-  position.unwrap_or((0, 0))
-}
-
-/// The target of the first Markdown link in `text`, as an item id. Labels escape their brackets, so the first "]("
-/// ends the first label.
-fn first_link_item_id(text: &str) -> Option<Uid> {
-  let (_, rest) = text.split_once("](")?;
-  item_id_argument(rest.split(')').next()?)
-}
-
-/// The activity line of a read, and its preview: the text, with the item and fragment read for the chat's context
-/// list, which shows what the model has seen.
-fn get_fragment_tool_activity(result: &str) -> (String, Value) {
-  // A read with "fields" is a change, not a fragment: there is no title or position to show.
-  if let Some(fields) = result.strip_prefix("<fields>\n").and_then(|rest| rest.strip_suffix("\n</fields>")) {
-    let count =
-      serde_json::from_str::<Value>(fields).ok().and_then(|change| change["set"].as_object().map(|set| set.len()));
-    let summary = match count {
-      Some(1) => "1 property read".to_owned(),
-      Some(n) => format!("{n} properties read"),
-      None => "Properties read".to_owned(),
-    };
-    return (summary, serde_json::json!({ "text": result }));
-  }
-  let (ordinal, last) = fragment_result_position(result);
-  let header = fragment_result_header(result);
-  let mut preview = serde_json::json!({ "text": result, "fragment": ordinal, "lastFragment": last });
-  if let Some(item_id) = first_link_item_id(header) {
-    preview["itemId"] = Value::String(item_id);
-  }
-  if let Some(title) = first_link_label(header) {
-    preview["title"] = Value::String(title);
-  }
-  let mut summary = String::new();
-  if let Some(title) = first_link_label(header) {
-    let (clipped_title, _) = clamp_text_chars(&title, CHAT_TOOL_SUMMARY_QUERY_MAX_CHARS);
-    summary.push_str(&format!("\"{clipped_title}\" · "));
-  }
-  if last > 0 {
-    summary.push_str(&format!("fragment {ordinal} of 0–{last} · "));
-  }
-  summary.push_str(&format!("{} chars", result.chars().count()));
-  if result.contains(FRAGMENT_CUT_MARKER) {
-    summary.push_str(", truncated");
-  }
-  (summary, preview)
 }
 
 #[cfg(test)]
@@ -3627,7 +3168,8 @@ mod tests {
       tool_type: default_tool_call_type(),
       function: OpenAiToolCallFunction { name: name.to_owned(), arguments },
     };
-    execute_chat_tool_call(db, session, &Config::default(), &tool_call, infumap_data, &HashMap::new()).await.unwrap()
+    let arguments = tool_call_arguments_value(&tool_call).unwrap();
+    execute_chat_tool_call(db, session, &Config::default(), &tool_call, infumap_data, &arguments, None).await.unwrap()
   }
 
   /// The fragment in a get_fragment result, without its tags, and the more line's ordinal.
@@ -3681,10 +3223,10 @@ mod tests {
     writing.granted.lock().unwrap().insert(f.a.clone());
     let into = |id: &str, item: Value| write_request!({ "additions": [{ "at": { "into": format!("infumap://{id}") }, "items": [item] }] });
     let page = serde_json::json!({ "type": "page", "title": "Day 1", "layout": "list" });
-    let made: Value = serde_json::from_str(&f.call(Some(&writing), add::TOOL_NAME, into(&f.a, page)).await).unwrap();
+    let made: Value = serde_json::from_str(&f.call(Some(&writing), "infumap_add", into(&f.a, page)).await).unwrap();
     let day = made["created"][0]["link"].as_str().unwrap().strip_prefix("infumap://").unwrap().to_owned();
     let note = serde_json::json!({ "type": "note", "text": "Temples" });
-    let filled = f.call(Some(&writing), add::TOOL_NAME, into(&day, note)).await;
+    let filled = f.call(Some(&writing), "infumap_add", into(&day, note)).await;
     assert!(error_of(&filled).is_none() && !filled.contains("\"problems\""), "{filled}");
     assert_eq!(writing.take_made(Some("call_1")), [day]);
     assert!(writing.take_made(Some("call_1")).is_empty());
@@ -3748,7 +3290,7 @@ mod tests {
     let outside = f.call(Some(&scoped), "infumap_get_fragment", get(&f.x1)).await;
     assert!(error_of(&outside).unwrap().starts_with("This item is outside this chat's scope"), "{outside}");
     let read = f.call(Some(&scoped), "infumap_get_fragment", get(&f.a1)).await;
-    let (line, _) = chat_tool_finished_activity("infumap_get_fragment", &Value::Null, &read);
+    let (line, _) = tool_finished_activity("infumap_get_fragment", &Value::Null, &read);
     assert_eq!(line, format!("{} properties read", note["set"].as_object().unwrap().len()));
     let empty = f.call(Some(&f.infumap_data(false).await), "infumap_get_fragment", get(&placeholder)).await;
     assert_eq!(error_of(&empty).as_deref(), Some("This item has no properties that infumap_update can set."));
@@ -3874,7 +3416,7 @@ mod tests {
 
     let read = "<fragment>\n[Notes](infumap://n) (page, list layout) in [test](infumap://h) · fragment 3 of 0–6\nab\n\
                 </fragment>\n\nThe item continues. For the next fragment, call infumap_get_fragment again with fragmentOrdinal 4.";
-    let (summary, preview) = chat_tool_finished_activity("infumap_get_fragment", &Value::Null, read);
+    let (summary, preview) = tool_finished_activity("infumap_get_fragment", &Value::Null, read);
     assert_eq!(summary, format!("\"Notes\" · fragment 3 of 0–6 · {} chars", read.chars().count()));
     // The item and fragment, for the chat's context list. "n" is not an item id, so there is none.
     assert_eq!(
@@ -3885,7 +3427,7 @@ mod tests {
     let id = new_uid();
     let read =
       format!("<fragment>\n[a \\] b](infumap://{id}) (note) in [test](infumap://{})\nab\n</fragment>", new_uid());
-    let (_, preview) = chat_tool_finished_activity("infumap_get_fragment", &Value::Null, &read);
+    let (_, preview) = tool_finished_activity("infumap_get_fragment", &Value::Null, &read);
     assert_eq!(
       (&preview["itemId"], &preview["title"], &preview["lastFragment"]),
       (&serde_json::json!(id), &serde_json::json!("a ] b"), &serde_json::json!(0))
@@ -3988,40 +3530,6 @@ mod tests {
     );
   }
 
-  #[test]
-  fn tool_arguments_accept_what_models_commonly_send() {
-    let id = "da9dcb125d644d92a4a1ea635a77149b";
-    for given in [
-      id.to_owned(),
-      format!("infumap://{id}"),
-      format!("  infumap://{}.", id.to_uppercase()),
-      format!("[Tasks](infumap://{id})"),
-      format!("<infumap://{id}>"),
-      format!("\"infumap://{id}\""),
-    ] {
-      assert_eq!(item_id_argument(&given).as_deref(), Some(id), "{given}");
-    }
-    for unusable in ["", "Tasks", "infumap://da9dcb12", &format!("{id}0")] {
-      assert_eq!(item_id_argument(unusable), None, "{unusable}");
-    }
-
-    let parse = |arguments: Value| serde_json::from_value::<ChatFragmentToolArguments>(arguments);
-    let parsed = parse(serde_json::json!({ "link": id, "ordinal": "2", "count": 1 })).unwrap();
-    assert_eq!(parsed.fragment_ordinal, Some(2), "count is ignored");
-    assert_eq!(parse(serde_json::json!({ "link": id, "fragment_ordinal": 1.0 })).unwrap().fragment_ordinal, Some(1));
-    assert!(parse(serde_json::json!({ "link": id, "fragmentOrdinal": "two" })).is_err());
-    assert!(parse(serde_json::json!({ "link": id, "fragmentOrdinal": 1.5 })).is_err());
-    assert_eq!(parsed.block_links, None);
-    assert_eq!(parse(serde_json::json!({ "link": id, "blockLinks": true })).unwrap().block_links, Some(true));
-    assert_eq!(parse(serde_json::json!({ "link": id, "block_links": "False" })).unwrap().block_links, Some(false));
-    assert!(parse(serde_json::json!({ "link": id, "blockLinks": 1 })).is_err());
-    let search = serde_json::from_value::<ChatSearchToolArguments>(
-      serde_json::json!({ "query": "acme", "numResults": 5, "pageNum": "2" }),
-    )
-    .unwrap();
-    assert_eq!((search.text.as_deref(), search.page_num), (Some("acme"), Some(2)), "numResults is ignored");
-  }
-
   #[tokio::test]
   async fn infumap_tools_are_refused_when_infumap_data_is_off() {
     let f = fixture().await;
@@ -4053,7 +3561,7 @@ mod tests {
 
     let reading = f.infumap_data(true).await;
     for data in [None, Some(&reading)] {
-      let result = f.call(data, add::TOOL_NAME, add(&f.a, "No")).await;
+      let result = f.call(data, "infumap_add", add(&f.a, "No")).await;
       assert_eq!(error_of(&result).as_deref(), Some("Infumap writes are not enabled for this chat."));
     }
     assert_eq!(children(&*f.db.lock().await, &f.a), before);
@@ -4062,22 +3570,21 @@ mod tests {
     writing.write = true;
     // A is in the scope, which doesn't let the chat write to it: the user gives it, here as the page a message was
     // sent from.
-    let refused = f.call(Some(&writing), add::TOOL_NAME, add(&f.a, "Not given")).await;
+    let refused = f.call(Some(&writing), "infumap_add", add(&f.a, "Not given")).await;
     assert!(refused.contains("is none of these"), "{refused}");
     writing.granted.lock().unwrap().insert(f.a.clone());
-    let result =
-      serde_json::from_str::<Value>(&f.call(Some(&writing), add::TOOL_NAME, add(&f.a, "Yes")).await).unwrap();
+    let result = serde_json::from_str::<Value>(&f.call(Some(&writing), "infumap_add", add(&f.a, "Yes")).await).unwrap();
     assert_eq!(result["summary"], format!("Added 1 item to [A](infumap://{}).", f.a), "{result}");
     assert_eq!(children(&*f.db.lock().await, &f.a), before + 1);
-    let (line, _) = chat_tool_finished_activity(add::TOOL_NAME, &Value::Null, &result.to_string());
+    let (line, _) = tool_finished_activity("infumap_add", &Value::Null, &result.to_string());
     assert_eq!(line, "Added 1 item to A.");
 
     // X is hidden from the scope, until the user attaches it to a message.
-    let refused = f.call(Some(&writing), add::TOOL_NAME, add(&f.x, "Hidden")).await;
-    let (line, _) = chat_tool_finished_activity(add::TOOL_NAME, &Value::Null, &refused);
+    let refused = f.call(Some(&writing), "infumap_add", add(&f.x, "Hidden")).await;
+    let (line, _) = tool_finished_activity("infumap_add", &Value::Null, &refused);
     assert!(line.starts_with("Nothing added: 1 problem"), "{line}\n{refused}");
     writing.granted.lock().unwrap().insert(f.x.clone());
-    let result = f.call(Some(&writing), add::TOOL_NAME, add(&f.x, "Attached")).await;
+    let result = f.call(Some(&writing), "infumap_add", add(&f.x, "Attached")).await;
     assert!(error_of(&result).is_none() && !result.contains("\"problems\""), "{result}");
   }
 
@@ -4095,9 +3602,25 @@ mod tests {
       assert!(prompt.contains(WRITE_WHERE));
       assert!(prompt.contains(guidance));
     }
-    assert!(add::tool_spec(true).function.description.contains("fromUrl"));
-    assert!(add::tool_spec(true).function.description.contains("notAdded"));
-    assert!(!add::tool_spec(false).function.description.contains("fromUrl"));
+  }
+
+  #[tokio::test]
+  async fn a_grant_does_not_substitute_for_the_callers_work_history() {
+    let f = fixture().await;
+    let writer =
+      || InfumapData { write: true, granted: Mutex::new(HashSet::from([f.a.clone()])), ..Default::default() };
+    let original = writer();
+    let add = write_request!({"additions": [{"at": {"into": format!("infumap://{}", f.a)},
+      "items": [{"type":"work","instruction":"Report progress."}]}]});
+    let created = f.call(Some(&original), "infumap_add", add).await;
+    let ids = original.take_made_work(Some("call_1")).unwrap_or_else(|| panic!("{created}"));
+    assert_eq!(ids.len(), 1);
+    let remove = write_request!({"action":"remove","items":[format!("infumap://{}",ids[0])]});
+    let other = writer();
+    let refused = f.call(Some(&other), "infumap_work", remove.clone()).await;
+    assert!(error_of(&refused).is_some_and(|e| e.contains("recorded as created")), "{refused}");
+    let removed = f.call(Some(&original), "infumap_work", remove).await;
+    assert_eq!(serde_json::from_str::<Value>(&removed).unwrap()["removed"], 1, "{removed}");
   }
 
   #[tokio::test]
@@ -4125,12 +3648,12 @@ mod tests {
     let tool = |resources: &ChatResources, name: &str| {
       resources.tools.iter().find(|tool| tool.function.name == name).map(|tool| tool.function.parameters.clone())
     };
-    let offers = |resources: &ChatResources| tool(resources, add::TOOL_NAME).is_some();
+    let offers = |resources: &ChatResources| tool(resources, "infumap_add").is_some();
     let both = serde_json::json!(["infumap_data", "infumap_write"]);
 
     let writing = prepare(request(both.clone(), "guarded")).await;
     assert!(offers(&writing) && writing.infumap_data.as_ref().unwrap().write);
-    assert!(tool(&writing, update::TOOL_NAME).is_some());
+    assert!(tool(&writing, "infumap_update").is_some());
     assert!(tool(&writing, "infumap_get_fragment").unwrap()["properties"].get("fields").is_some());
     assert_eq!(writing.infumap_data.unwrap().privacy_mode, PrivacyMode::Guarded);
     let private = prepare(request(both, "private")).await;
@@ -4138,7 +3661,7 @@ mod tests {
     // A chat that only reads keeps the read tool it always had.
     let reading = prepare(request(serde_json::json!(["infumap_data"]), "guarded")).await;
     assert_eq!(tool(&reading, "infumap_get_fragment").unwrap(), get_fragment_tool_spec().function.parameters);
-    assert!(tool(&reading, update::TOOL_NAME).is_none());
+    assert!(tool(&reading, "infumap_update").is_none());
     for capabilities in [serde_json::json!(["infumap_write"]), serde_json::json!(["infumap_data"])] {
       let resources = prepare(request(capabilities.clone(), "guarded")).await;
       assert!(!offers(&resources), "{capabilities}");
@@ -4183,8 +3706,8 @@ mod tests {
     let f = fixture().await;
     let download = write_request!({"additions": [{"at": {"into": format!("infumap://{}", f.x)},
       "items": [{"type": "text", "title": "report.md", "fromUrl": "https://example.org/report"}]}]});
-    assert!(add::download_requests(&download).is_some());
-    for (name, args) in [("web_search", serde_json::json!({"query":"sensitive"})), (add::TOOL_NAME, download)] {
+    assert!(write::download_requests("infumap_add", &download).is_some());
+    for (name, args) in [("web_search", serde_json::json!({"query":"sensitive"})), ("infumap_add", download)] {
       for mode in [PrivacyMode::Private, PrivacyMode::Guarded] {
         let (url, bodies) = fake_model_server_with({
           let args = args.clone();
@@ -4215,7 +3738,7 @@ url = "http://127.0.0.1:9/mcp"
             .build()
             .unwrap(),
         );
-        let capabilities = if name == add::TOOL_NAME { vec!["infumap_data", "infumap_write"] } else { vec![] };
+        let capabilities = if name == "infumap_add" { vec!["infumap_data", "infumap_write"] } else { vec![] };
         let request: ChatRequest = serde_json::from_value(serde_json::json!({
           "messages": [{"role":"user", "content":"Research this"}],
           "configuration": { "privacyMode": mode, "scope": {"kind":"everything"}, "capabilities": capabilities,
@@ -4474,7 +3997,7 @@ mod live_chat_tests {
       "text":"Unique page text", "truncated":false, "totalChars":16
     })
     .to_string();
-    let (summary, preview) = chat_tool_finished_activity("web_fetch", &args, &page);
+    let (summary, preview) = tool_finished_activity("web_fetch", &args, &page);
     let records = [
       json!({"type":"header","version":7}),
       json!({"type":"user","requestId":"r","startedAt":1,"text":"read","settings":{}}),
@@ -6235,7 +5758,7 @@ mod live_chat_tests {
       ),
       ("not text", with(&|a| a.mime_type = "application/pdf".to_owned())),
       ("empty", with(&|a| a.text = " \n ".to_owned())),
-      ("larger", with(&|a| a.text = "x".repeat(CHAT_ATTACHMENT_MAX_BYTES + 1))),
+      ("larger", with(&|a| a.text = "x".repeat(ATTACHMENT_MAX_BYTES + 1))),
       ("item id", with(&|a| a.item_id = Some("not-a-uid".to_owned()))),
       ("already in the chat", with(&|a| a.id = reused_id.clone())),
     ];
@@ -6248,7 +5771,7 @@ mod live_chat_tests {
     assert_eq!(f.transcript().await.revision(), 1);
 
     let mut at_limit = request(&f.query_item_id, 1, "q2");
-    at_limit.attachments = vec![attachment_request("Pasted text", &"x".repeat(CHAT_ATTACHMENT_MAX_BYTES))];
+    at_limit.attachments = vec![attachment_request("Pasted text", &"x".repeat(ATTACHMENT_MAX_BYTES))];
     assert!(f.start(&mut at_limit, "r2").await.is_ok());
   }
 

@@ -346,7 +346,9 @@ pub enum InputSpec {
   Children(Uid),
 }
 
-pub(in crate::web::routes::command::chat) fn parse_work_inputs(value: &Value) -> Result<Vec<InputSpec>, String> {
+pub(in crate::web::routes::command::workspace_tools) fn parse_work_inputs(
+  value: &Value,
+) -> Result<Vec<InputSpec>, String> {
   let values = value.as_array().ok_or("\"inputs\" must be a list of work inputs.")?;
   let mut reader = Reader::default();
   let inputs = values
@@ -1125,7 +1127,7 @@ impl Reader {
 #[cfg(test)]
 mod tests {
   use super::*;
-  use crate::web::routes::command::chat::fields::SettingValue;
+  use crate::web::routes::command::workspace_tools::fields::SettingValue;
   use infusdk::item::TableColumnAlign;
   use serde_json::json;
   use time::Month;

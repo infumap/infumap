@@ -30,13 +30,13 @@ use infusdk::web::WebApiJsonSerializable;
 use serde_json::{Map, Value, json};
 use time::{Date, OffsetDateTime};
 
-use crate::web::routes::command::chat::add::visible_columns;
-use crate::web::routes::command::chat::container_fragments::note_markdown_with_marks;
-use crate::web::routes::command::chat::fields::{
+use crate::web::routes::command::workspace_tools::add::visible_columns;
+use crate::web::routes::command::workspace_tools::container_fragments::note_markdown_with_marks;
+use crate::web::routes::command::workspace_tools::fields::{
   ALIGN_FLAGS, ALIGNS, ColumnSpec, LAYOUTS, NOTE_INDENT_FLAGS, NOTE_INDENT_SHIFT, NoteStyle, RATING_DISPLAYS, SETTINGS,
   Setting, Sort, has_pinned_bands, layout_without_sort,
 };
-use crate::web::routes::command::chat::markdown::note_inline_text;
+use crate::web::routes::command::workspace_tools::markdown::note_inline_text;
 
 pub const PINS: &[(&str, Option<PinnedTo>)] =
   &[("top", Some(PinnedTo::Top)), ("bottom", Some(PinnedTo::Bottom)), ("none", None)];

@@ -39,17 +39,18 @@ use super::spec::{Change, UpdateCall};
 use crate::ai::search_eligibility::is_in_trash;
 use crate::storage::db::Db;
 use crate::util::ordering::compare_orderings;
-use crate::web::routes::command::chat::container_fragments::{Access, item_link, spatial_prefix};
-use crate::web::routes::command::chat::fields::{
+use crate::web::routes::command::scope::readable;
+use crate::web::routes::command::workspace_tools::Access;
+use crate::web::routes::command::workspace_tools::access::{Grant, ancestry};
+use crate::web::routes::command::workspace_tools::container_fragments::{item_link, spatial_prefix};
+use crate::web::routes::command::workspace_tools::fields::{
   ColumnSpec, Fields, LAYOUTS, MAX_INDENT, MAX_SIZE_BL, NOTE_INDENT_FLAGS, NOTE_INDENT_SHIFT, NOTE_STYLE_FLAGS,
   NoteStyle, Problem, ProblemCode, RATING_DISPLAYS, Report, STYLES, Setting, SettingValue, block_markdown, capitalized,
   has_pinned_bands, layout_without_sort, midday, settings, sort, title,
 };
-use crate::web::routes::command::chat::geometry::{Rect, gr, is_spatial_page};
-use crate::web::routes::command::chat::grant::{Grant, ancestry};
-use crate::web::routes::command::chat::markdown::note_inline_text;
-use crate::web::routes::command::chat::scope_name;
-use crate::web::routes::command::scope::readable;
+use crate::web::routes::command::workspace_tools::geometry::{Rect, gr, is_spatial_page};
+use crate::web::routes::command::workspace_tools::markdown::note_inline_text;
+use crate::web::routes::command::workspace_tools::scope_name;
 use moves::{GroupMove, Moved, Target};
 
 const MAX_POSITION_BL: f64 = 1000.0;
@@ -132,7 +133,7 @@ pub fn plan(db: &Db, grant: &Grant, call: &UpdateCall) -> Result<UpdatePlan, Vec
 
 /// Only infumap_work can authorize these items. Reuse the trash move so removing a cell
 /// leaves the remaining columns in place, without opening work items to arbitrary updates.
-pub(in crate::web::routes::command::chat) fn plan_work_trash(
+pub(in crate::web::routes::command::workspace_tools) fn plan_work_trash(
   db: &Db,
   grant: &Grant,
   items: &[&Item],

@@ -4,16 +4,10 @@
 //! Keep grants outside the transcript. A shared, imported or continued chat must
 //! never supply a permission, even if it contains identical user messages.
 
+use super::workspace_tools::topics::{Topic, read_topics};
 use super::*;
 use crate::ai::artifact_io::atomic_write;
 use crate::query_configuration::{MAX_CHAT_TOPICS, MAX_TOPIC_BYTES, validate_text};
-use infusdk::item::work::WorkTopics;
-
-#[derive(Serialize, Deserialize)]
-struct Topic {
-  id: Uid,
-  topic: String,
-}
 
 #[derive(Deserialize)]
 #[serde(tag = "operation", rename_all = "camelCase", deny_unknown_fields)]
@@ -29,15 +23,6 @@ struct Request {
   query_item_id: Uid,
   #[serde(flatten)]
   operation: Operation,
-}
-
-async fn read_topics(dir: &str, user: &Uid, chat: &Uid) -> InfuResult<Vec<Topic>> {
-  let path = transcript::transcript_path(dir, user, chat)?.with_extension("topics.json");
-  match tokio::fs::read(path).await {
-    Ok(bytes) => Ok(serde_json::from_slice(&bytes)?),
-    Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(Vec::new()),
-    Err(error) => Err(error.into()),
-  }
 }
 
 pub(in super::super) async fn handle_chat_topics(
@@ -89,39 +74,4 @@ async fn update_topics(
   let result = serde_json::to_string(&topics)?;
   atomic_write(&path, result.as_bytes()).await?;
   Ok(result)
-}
-
-/// A job can use only grants that still exist and were active when it was queued.
-/// Revoking and later adding the same topic creates a different permission.
-pub(super) async fn queued_topics(
-  db: &Arc<tokio::sync::Mutex<Db>>,
-  user: &Uid,
-  chat: Option<&Uid>,
-) -> InfuResult<Option<WorkTopics>> {
-  let Some(chat) = chat else { return Ok(None) };
-  let dir = db.lock().await.item.data_dir().to_owned();
-  let topics = read_topics(&dir, user, chat).await?;
-  Ok((!topics.is_empty()).then(|| WorkTopics { chat: chat.clone(), ids: topics.into_iter().map(|t| t.id).collect() }))
-}
-
-pub(in super::super) async fn authorized_topics(
-  db: &Arc<tokio::sync::Mutex<Db>>,
-  user: &Uid,
-  chat: Option<&Uid>,
-  queued: Option<&[Uid]>,
-) -> InfuResult<Vec<String>> {
-  let dir = {
-    let db = db.lock().await;
-    db.user.get(user).ok_or("Account not found.")?;
-    db.item.data_dir().to_owned()
-  };
-  let Some(chat) = chat else { return Ok(Vec::new()) };
-  Ok(
-    read_topics(&dir, user, chat)
-      .await?
-      .into_iter()
-      .filter(|topic| queued.is_none_or(|ids| ids.contains(&topic.id)))
-      .map(|t| t.topic)
-      .collect(),
-  )
 }

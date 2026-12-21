@@ -28,12 +28,12 @@ use serde_json::{Map, Value, json};
 use super::{Planner, current};
 use crate::ai::search_eligibility::is_in_trash;
 use crate::util::ordering::{compare_orderings, new_ordering, new_ordering_after, new_ordering_within};
-use crate::web::routes::command::chat::add::{Destination, Place};
-use crate::web::routes::command::chat::container_fragments::{children_order, is_tabular, item_link};
-use crate::web::routes::command::chat::fields::{ProblemCode, has_pinned_bands};
-use crate::web::routes::command::chat::scope_name;
-use crate::web::routes::command::chat::update::current::Holder;
 use crate::web::routes::command::scope::readable;
+use crate::web::routes::command::workspace_tools::add::{Destination, Place};
+use crate::web::routes::command::workspace_tools::container_fragments::{children_order, is_tabular, item_link};
+use crate::web::routes::command::workspace_tools::fields::{ProblemCode, has_pinned_bands};
+use crate::web::routes::command::workspace_tools::scope_name;
+use crate::web::routes::command::workspace_tools::update::current::Holder;
 
 /// Where a change sends an item.
 #[derive(Clone, Copy)]

@@ -322,7 +322,7 @@ improve citation checking once while keeping the two methods independent.
 |---|---|---|
 | Bind inputs | [Named fields and relative work inputs](../../infusdk/src/item/work.rs) | Initialize an investigation from a template, with fresh local destinations |
 | Run | [Shared recipes and read-only tool calls](../../infumap/src/web/routes/command/work_items/runner/agent.rs) | Select and start a whole method with a visible plan |
-| Collect | Chat can [save text](../../infumap/src/web/routes/command/chat/add/download_explanation.md) and [download PDFs](../../infumap/src/web/routes/command/chat/add/file_download_explanation.md) when configured | A resumable operation over discovered URLs with a defined write destination |
+| Collect | Chat can [save text](../../infumap/src/web/routes/command/workspace_tools/add/download_explanation.md) and [download PDFs](../../infumap/src/web/routes/command/workspace_tools/add/file_download_explanation.md) when configured | A resumable operation over discovered URLs with a defined write destination |
 | Apply | [Fill](../../infumap/src/web/routes/command/work_items/fill.rs) creates work in missing fields on existing holders | Maintain the rule as new documents arrive |
 | Combine | A work item can read one field across direct children of a specified container | Resolve the container relative to the investigation and combine in groups when necessary |
 | Expand and repeat | A model can return a table of proposed tasks | Turn selected rows into ordinary work, with review and overall limits |

@@ -26,9 +26,9 @@ use infusdk::util::uid::Uid;
 
 use super::spec::{ColumnSpec, Spec, SpecKind};
 use crate::util::ordering::new_ordering_within;
-use crate::web::routes::command::chat::fields::midday;
-use crate::web::routes::command::chat::geometry::gr;
-use crate::web::routes::command::chat::markdown::note_inline_text;
+use crate::web::routes::command::workspace_tools::fields::midday;
+use crate::web::routes::command::workspace_tools::geometry::gr;
+use crate::web::routes::command::workspace_tools::markdown::note_inline_text;
 
 // The client's defaults for new items (the `create` functions in web/src/items), in blocks. A composite takes a note's
 // width: the UI only makes one by wrapping an item, and gives it that item's width. The bare constructor's 4 is never
@@ -160,11 +160,7 @@ pub(in crate::web::routes::command) trait Build {
         let columns = match &page.columns {
           Some(columns) => table_columns(columns, None),
           None => {
-            vec![TableColumn {
-              width_gr: PAGE_COLUMN_WIDTH_BL * GRID_SIZE,
-              name: "Title".to_owned(),
-              align: None,
-            }]
+            vec![TableColumn { width_gr: PAGE_COLUMN_WIDTH_BL * GRID_SIZE, name: "Title".to_owned(), align: None }]
           }
         };
         let column_count = columns.len() as i64;
@@ -350,11 +346,7 @@ pub(super) fn table_columns(columns: &[ColumnSpec], total_gr: Option<i64>) -> Ve
   };
   columns
     .iter()
-    .map(|column| TableColumn {
-      width_gr: column.w.map_or(shared, gr),
-      name: column.name.clone(),
-      align: column.align,
-    })
+    .map(|column| TableColumn { width_gr: column.w.map_or(shared, gr), name: column.name.clone(), align: column.align })
     .collect()
 }
 

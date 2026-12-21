@@ -17,25 +17,15 @@
 //! Scoped workspace tools. Search stays inside the selected scope. A direct read
 //! can also see items explicitly granted by the caller. Neither requires a live session.
 
+pub(in super::super) use super::search::search_tool_spec;
 use super::*;
 
-/// Results per page of the search tool. The model pages for more rather than choosing a size: a weak model does not
-/// know how many it needs, and asks for the most it can.
-const CHAT_SEARCH_TOOL_PAGE_SIZE: i64 = 10;
-
-// Tool arguments accept what models commonly send besides the schema: a near-miss name, or a number as a string.
+pub(in super::super) const SEARCH: &str = "infumap_search";
+pub(in super::super) const GET_FRAGMENT: &str = "infumap_get_fragment";
+pub(in super::super) const NAMES: [&str; 2] = [SEARCH, GET_FRAGMENT];
 
 #[derive(Deserialize)]
-pub(super) struct ChatSearchToolArguments {
-  #[serde(alias = "query")]
-  pub(super) text: Option<String>,
-  within: Option<String>,
-  #[serde(rename = "pageNum", alias = "page_num", default, deserialize_with = "lenient_i64")]
-  pub(super) page_num: Option<i64>,
-}
-
-#[derive(Deserialize)]
-pub(super) struct ChatFragmentToolArguments {
+struct FragmentToolArguments {
   link: Option<String>,
   #[serde(
     rename = "fragmentOrdinal",
@@ -44,9 +34,9 @@ pub(super) struct ChatFragmentToolArguments {
     default,
     deserialize_with = "lenient_i64"
   )]
-  pub(super) fragment_ordinal: Option<i64>,
+  fragment_ordinal: Option<i64>,
   #[serde(rename = "blockLinks", alias = "block_links", default, deserialize_with = "lenient_bool")]
-  pub(super) block_links: Option<bool>,
+  block_links: Option<bool>,
   /// The item's fields as an `infumap_update` change, instead of its text.
   #[serde(default, deserialize_with = "lenient_bool")]
   fields: Option<bool>,
@@ -69,7 +59,7 @@ fn lenient_bool<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<Opt
 }
 
 /// A whole number given as a JSON number, including `2.0`, or as a string such as `"2"`.
-fn lenient_i64<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<Option<i64>, D::Error> {
+pub(super) fn lenient_i64<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<Option<i64>, D::Error> {
   let whole = |number: f64| (number.fract() == 0.0).then_some(number as i64);
   match Option::<Value>::deserialize(deserializer)? {
     None | Some(Value::Null) => Some(None),
@@ -80,44 +70,11 @@ fn lenient_i64<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<Opti
   .ok_or_else(|| serde::de::Error::custom("expected a whole number"))
 }
 
-pub(super) fn search_tool_spec() -> OpenAiToolSpec {
+pub(in crate::web::routes::command) fn get_fragment_tool_spec() -> OpenAiToolSpec {
   OpenAiToolSpec {
     tool_type: "function".to_owned(),
     function: OpenAiToolFunctionSpec {
-      name: "infumap_search".to_owned(),
-      description: "Search the user's Infumap workspace: item titles, document text and image descriptions. It is a \
-        stemmed keyword search, not a semantic one: it matches any of the words, ranking items that match more of them \
-        first. infumap:// links in results can be read with infumap_get_fragment."
-        .to_owned(),
-      parameters: serde_json::json!({
-        "type": "object",
-        "properties": {
-          "text": {
-            "type": "string",
-            "description": "A few distinctive words; no quotes, Boolean operators or field syntax."
-          },
-          "within": {
-            "type": ["string", "null"],
-            "description": "A page or table link, to search only inside it, including items linked into it."
-          },
-          "pageNum": {
-            "type": "integer",
-            "minimum": 1,
-            "description": "Page of 10 results, from 1."
-          }
-        },
-        "required": ["text"],
-        "additionalProperties": false
-      }),
-    },
-  }
-}
-
-pub(super) fn get_fragment_tool_spec() -> OpenAiToolSpec {
-  OpenAiToolSpec {
-    tool_type: "function".to_owned(),
-    function: OpenAiToolFunctionSpec {
-      name: "infumap_get_fragment".to_owned(),
+      name: GET_FRAGMENT.to_owned(),
       description:
         "Read an Infumap item by its link. A document or image gives its extracted text, a note its text, and a page, \
         table, composite or group its items as lines with links; a page or table inside one is a single line, read by its \
@@ -157,103 +114,50 @@ pub(super) fn get_fragment_tool_spec() -> OpenAiToolSpec {
   }
 }
 
-pub(in crate::web::routes::command) fn specs() -> Vec<OpenAiToolSpec> {
-  vec![search_tool_spec(), get_fragment_tool_spec()]
+pub(in crate::web::routes::command) fn specs(editable_fields: bool) -> Vec<OpenAiToolSpec> {
+  let mut fragment = get_fragment_tool_spec();
+  if editable_fields {
+    fragment.function.parameters["properties"]["fields"] = serde_json::json!({
+      "type": "boolean",
+      "description": "Return editable properties as an infumap_update change {\"item\": …, \"set\": {…}}. \
+        For a link item this gives the link's own properties. Read normally for named attachments."
+    });
+  }
+  vec![search_tool_spec(), fragment]
 }
 
-/// The read ids let work items track sources discovered during a run.
-/// Search stays inside the scope. A direct read can also use an explicit grant.
-pub(in crate::web::routes::command) async fn execute(
+/// Callers decide how to record the items a tool used. A work run tracks them
+/// for staleness. A live conversation already records the tool result.
+pub(in super::super) struct ReadResult {
+  pub text: String,
+  pub item_ids: Vec<Uid>,
+}
+
+pub(in super::super) async fn execute(
   db: &Arc<tokio::sync::Mutex<Db>>,
-  user_id: &Uid,
-  scope: Option<&ResolvedScope>,
-  granted: Option<&HashSet<Uid>>,
-  call: &OpenAiToolCall,
-) -> InfuResult<(String, Vec<Uid>)> {
-  let mut reads = Vec::new();
-  let text = match call.function.name.as_str() {
-    "infumap_search" => search(db, user_id, scope, call, &mut reads).await?,
-    "infumap_get_fragment" => get_fragment(db, user_id, scope, granted, call, &mut reads).await?,
+  access: &Access<'_>,
+  name: &str,
+  arguments: &Value,
+) -> InfuResult<ReadResult> {
+  let mut item_ids = Vec::new();
+  let text = match name {
+    // Discovery is confined to the scope. Only a direct read may use explicit grants.
+    SEARCH => search::execute(db, access.user_id, access.scope, arguments, &mut item_ids).await?,
+    GET_FRAGMENT => get_fragment(db, access, arguments, &mut item_ids).await?,
     _ => return Err("Unknown Infumap read tool.".into()),
   };
-  Ok((text, reads))
-}
-
-async fn search(
-  db: &Arc<tokio::sync::Mutex<Db>>,
-  user_id: &Uid,
-  scope: Option<&ResolvedScope>,
-  tool_call: &OpenAiToolCall,
-  reads: &mut Vec<Uid>,
-) -> InfuResult<String> {
-  let arguments = match tool_call_arguments_value(tool_call) {
-    Ok(arguments) => arguments,
-    Err(e) => return Ok(tool_error_json(&e.to_string())),
-  };
-  let arguments: ChatSearchToolArguments = match serde_json::from_value(arguments) {
-    Ok(arguments) => arguments,
-    Err(e) => return Ok(tool_error_json(&format!("Could not parse infumap_search tool arguments: {}", e))),
-  };
-
-  let search_text = arguments.text.unwrap_or_default().trim().to_owned();
-  if search_text.is_empty() {
-    return Ok(tool_error_json("infumap_search tool argument 'text' is required."));
-  }
-
-  let page_num = arguments.page_num.map(|page_num| page_num.max(1));
-  let page_id =
-    match arguments.within.as_deref().map(str::trim).filter(|within| !within.is_empty() && *within != "null") {
-      None => None,
-      Some(within) => match item_id_argument(within) {
-        Some(page_id) => Some(page_id),
-        None => return Ok(tool_error_json("infumap_search tool argument 'within' must be a page or table link.")),
-      },
-    };
-  // Searching within a page outside the scope would find nothing, which reads as "not there"; say why instead.
-  if let Some(page_id) = &page_id {
-    let db = db.lock().await;
-    let access = container_fragments::Access { user_id, scope, granted: None };
-    let in_scope = db.item.get(page_id).ok().and_then(|item| access.content(&db, item)).is_some()
-      || container_fragments::group_members(&db, &access, page_id).is_some();
-    if !in_scope {
-      return Ok(unreadable_item_error(&db, user_id, scope, page_id));
-    }
-  }
-  let search_request = search::SearchRequest {
-    page_id,
-    text: search_text.clone(),
-    num_results: CHAT_SEARCH_TOOL_PAGE_SIZE,
-    page_num,
-    // The run's resolved scope is passed separately.
-    scope: ScopeRef::Everything,
-  };
-
-  match search::run_lexical_search(db, search_request, user_id, scope).await {
-    Ok(response) => {
-      let item_ids = response.results.iter().filter_map(|result| result.path.last()).map(|item| item.id.clone());
-      let item_ids = item_ids.collect::<Vec<_>>();
-      let access = container_fragments::Access { user_id, scope, granted: None };
-      let listings = container_fragments::hit_listings(db, &access, &item_ids, &search_text).await;
-      *reads = item_ids;
-      Ok(search_results::search_results_text(&response, &listings, page_num.unwrap_or(1) as usize))
-    }
-    Err(e) => Ok(tool_error_json(&format!("infumap_search failed: {}", e))),
-  }
+  Ok(ReadResult { text, item_ids })
 }
 
 async fn get_fragment(
   db: &Arc<tokio::sync::Mutex<Db>>,
-  user_id: &Uid,
-  scope: Option<&ResolvedScope>,
-  granted: Option<&HashSet<Uid>>,
-  tool_call: &OpenAiToolCall,
+  access: &Access<'_>,
+  arguments: &Value,
   reads: &mut Vec<Uid>,
 ) -> InfuResult<String> {
-  let arguments = match tool_call_arguments_value(tool_call) {
-    Ok(arguments) => arguments,
-    Err(e) => return Ok(tool_error_json(&e.to_string())),
-  };
-  let arguments: ChatFragmentToolArguments = match serde_json::from_value(arguments) {
+  let user_id = access.user_id;
+  let scope = access.scope;
+  let arguments = match FragmentToolArguments::deserialize(arguments) {
     Ok(arguments) => arguments,
     Err(e) => return Ok(tool_error_json(&format!("Could not parse infumap_get_fragment tool arguments: {}", e))),
   };
@@ -282,7 +186,6 @@ async fn get_fragment(
     Text(Vec<String>),
     Stored,
   }
-  let access = container_fragments::Access { user_id, scope, granted };
   // The item with this id, not a link's target: a link item's fields are its own.
   if arguments.fields.unwrap_or(false) {
     let db = db.lock().await;
@@ -299,7 +202,7 @@ async fn get_fragment(
     let db = db.lock().await;
     // A group is not an item; its id reads as its members.
     if db.item.get(&item_id).is_err()
-      && let Some((_, members)) = container_fragments::group_members(&db, &access, &item_id)
+      && let Some((_, members)) = container_fragments::group_members(&db, access, &item_id)
     {
       if inspect {
         return Ok(tool_error_json("A group has no fields of its own. Inspect its page or table instead."));
@@ -315,12 +218,12 @@ async fn get_fragment(
       // Container answers have their own headers. Keep the work item's link and state on every fragment.
       // Note and rating answers already have both in item_heading.
       let (content, work_heading) = match container_fragments::work_reads_as_answer(&db, content) {
-        Some(answer) if !inspect => (answer, Some(container_fragments::work_heading(&db, &access, content))),
+        Some(answer) if !inspect => (answer, Some(container_fragments::work_heading(&db, access, content))),
         // A link can also point straight at an answer or a block inside it.
         _ => {
           let heading = super::super::work_items::answer_holder(&db, content)
             .filter(|work| access.can_read(&db, work))
-            .map(|work| container_fragments::work_heading(&db, &access, work));
+            .map(|work| container_fragments::work_heading(&db, access, work));
           (content, heading)
         }
       };
@@ -331,8 +234,8 @@ async fn get_fragment(
       }
       let source = if inspect {
         match content.item_type {
-          ItemType::Work => Source::Text(inspect::work(&db, &access, content)),
-          _ if container => match inspect::inventory(&db, &access, content) {
+          ItemType::Work => Source::Text(inspect::work(&db, access, content)),
+          _ if container => match inspect::inventory(&db, access, content) {
             Ok(fragments) => Source::Text(fragments),
             Err(_) => return Ok(tool_error_json("Could not inspect these fields. Try a smaller container.")),
           },
@@ -343,7 +246,7 @@ async fn get_fragment(
       } else if content.item_type == ItemType::Note {
         Source::Text(container_fragments::note_fragments(content))
       } else if content.item_type == ItemType::Work {
-        Source::Text(container_fragments::work_fragments_with_access(&db, &access, content))
+        Source::Text(container_fragments::work_fragments_with_access(&db, access, content))
       } else if is_data_item_type(content.item_type) || content.item_type == ItemType::Search {
         Source::Stored
       } else {
@@ -356,7 +259,7 @@ async fn get_fragment(
       } else if matches!(source, Source::Container) {
         None
       } else {
-        Some(container_fragments::item_heading(&db, &access, content))
+        Some(container_fragments::item_heading(&db, access, content))
       };
       (
         content.id.clone(),
@@ -374,8 +277,8 @@ async fn get_fragment(
   let (heading, location, records, headed, clamped) = match source {
     source @ (Source::Container | Source::Group) => {
       let fragments = match source {
-        Source::Group => container_fragments::group_fragments(db, &access, &content_id, block_links).await,
-        _ => container_fragments::container_fragments(db, &access, &content_id, block_links).await,
+        Source::Group => container_fragments::group_fragments(db, access, &content_id, block_links).await,
+        _ => container_fragments::container_fragments(db, access, &content_id, block_links).await,
       };
       match fragments {
         Ok(fragments) => {
@@ -433,10 +336,10 @@ async fn get_fragment(
     }
     text.push('\n');
     let (body, truncated) =
-      if clamped { clamp_text_chars(&record.text, CHAT_FRAGMENT_TOOL_DEFAULT_MAX_CHARS) } else { (record.text, false) };
+      if clamped { clamp_text_chars(&record.text, FRAGMENT_TOOL_MAX_CHARS) } else { (record.text, false) };
     text.push_str(&body);
     if truncated {
-      text.push_str(&format!("{FRAGMENT_CUT_MARKER}{CHAT_FRAGMENT_TOOL_DEFAULT_MAX_CHARS} characters)"));
+      text.push_str(&format!("{FRAGMENT_CUT_MARKER}{FRAGMENT_TOOL_MAX_CHARS} characters)"));
     }
     text
   };
@@ -450,7 +353,7 @@ async fn get_fragment(
 
   // An item read on its own shows its attachments as its listing does, after the header, so a note holding a page is
   // seen to hold it.
-  if !inspect && let Some(line) = container_fragments::attached_line(db, &access, &content_id, block_links).await {
+  if !inspect && let Some(line) = container_fragments::attached_line(db, access, &content_id, block_links).await {
     let header_end = text.find('\n').unwrap_or(text.len());
     text.insert_str(header_end, &format!("\n{line}"));
   }
@@ -476,8 +379,8 @@ fn computed_fragment_records(texts: Vec<String>) -> Vec<crate::ai::fragment::Ite
 /// What a tool says of an item it can't read: that it is outside the chat's scope, when the user could read it
 /// without the scope, so the model stops trying it and knows why; else that it was not found. Not found also stands
 /// for an item the user can't read at all, so an error never tells that one exists.
-fn unreadable_item_error(db: &Db, user_id: &str, scope: Option<&ResolvedScope>, item_id: &Uid) -> String {
-  let unscoped = container_fragments::Access { user_id, scope: None, granted: None };
+pub(super) fn unreadable_item_error(db: &Db, user_id: &str, scope: Option<&ResolvedScope>, item_id: &Uid) -> String {
+  let unscoped = Access { user_id, scope: None, granted: None };
   let readable = db.item.get(item_id).ok().and_then(|item| unscoped.content(db, item)).is_some()
     || container_fragments::group_members(db, &unscoped, item_id).is_some();
   match scope.filter(|_| readable).and_then(scope_name) {
@@ -486,5 +389,57 @@ fn unreadable_item_error(db: &Db, user_id: &str, scope: Option<&ResolvedScope>, 
       message, or send one from its page."
     )),
     None => tool_error_json("Item was not found."),
+  }
+}
+
+#[cfg(test)]
+mod tests {
+  use super::*;
+
+  #[tokio::test]
+  async fn a_direct_grant_records_the_read_without_widening_search() {
+    use crate::web::routes::command::scope::{resolve_item_scope, test_db::TestDb};
+    let mut t = TestDb::new().await;
+    let home = t.home_id.clone();
+    let source = t.page(&home, "In scope").await;
+    let given = t.page(&home, "Given").await;
+    let scope = resolve_item_scope(&t.db, &t.user_id, &[source]).unwrap();
+    let granted = std::collections::HashSet::from([given.clone()]);
+    let access = Access { user_id: &t.user_id, scope: Some(&scope), granted: Some(&granted) };
+    let db = Arc::new(tokio::sync::Mutex::new(t.db));
+    let direct = execute(&db, &access, GET_FRAGMENT, &serde_json::json!({"link":given})).await.unwrap();
+    assert_eq!(direct.item_ids, [given.clone()]);
+    let search = execute(&db, &access, SEARCH, &serde_json::json!({"within":given, "text":"match"})).await.unwrap();
+    assert!(search.item_ids.is_empty());
+    assert!(search.text.contains("outside this chat's scope"), "{}", search.text);
+  }
+
+  #[test]
+  fn tool_arguments_accept_what_models_commonly_send() {
+    let id = "da9dcb125d644d92a4a1ea635a77149b";
+    for given in [
+      id.to_owned(),
+      format!("infumap://{id}"),
+      format!("  infumap://{}.", id.to_uppercase()),
+      format!("[Tasks](infumap://{id})"),
+      format!("<infumap://{id}>"),
+      format!("\"infumap://{id}\""),
+    ] {
+      assert_eq!(item_id_argument(&given).as_deref(), Some(id), "{given}");
+    }
+    for unusable in ["", "Tasks", "infumap://da9dcb12", &format!("{id}0")] {
+      assert_eq!(item_id_argument(unusable), None, "{unusable}");
+    }
+
+    let parse = |arguments: Value| serde_json::from_value::<FragmentToolArguments>(arguments);
+    let parsed = parse(serde_json::json!({ "link": id, "ordinal": "2", "count": 1 })).unwrap();
+    assert_eq!(parsed.fragment_ordinal, Some(2), "count is ignored");
+    assert_eq!(parse(serde_json::json!({ "link": id, "fragment_ordinal": 1.0 })).unwrap().fragment_ordinal, Some(1));
+    assert!(parse(serde_json::json!({ "link": id, "fragmentOrdinal": "two" })).is_err());
+    assert!(parse(serde_json::json!({ "link": id, "fragmentOrdinal": 1.5 })).is_err());
+    assert_eq!(parsed.block_links, None);
+    assert_eq!(parse(serde_json::json!({ "link": id, "blockLinks": true })).unwrap().block_links, Some(true));
+    assert_eq!(parse(serde_json::json!({ "link": id, "block_links": "False" })).unwrap().block_links, Some(false));
+    assert!(parse(serde_json::json!({ "link": id, "blockLinks": 1 })).is_err());
   }
 }

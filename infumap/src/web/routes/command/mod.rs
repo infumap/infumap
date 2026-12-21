@@ -83,6 +83,14 @@ use crate::web::serve::{cors_response, incoming_json_with_limit, json_response};
 use crate::web::session::get_and_validate_session;
 use std::collections::{HashMap, HashSet};
 
+// Keep ordinary write fixtures on the live contract. Tests of the version check use literal JSON.
+#[cfg(test)]
+macro_rules! write_request {
+  ({ $($fields:tt)* }) => {
+    serde_json::json!({ "version": $crate::ai::write_contract::VERSION, $($fields)* })
+  };
+}
+
 mod backlinks;
 mod chat;
 mod collections;
@@ -96,19 +104,23 @@ mod query_profiles;
 mod scope;
 mod search;
 mod skills;
+#[cfg(test)]
+mod test_model_server;
 mod work_items;
+mod workspace_tools;
 
 pub use chat::{
   serve_chat_cancel_route, serve_chat_models_route, serve_chat_resume_route, serve_chat_stream_route,
   serve_chat_title_route, serve_chat_tool_approval_route, serve_chat_tool_route,
 };
-pub(crate) use chat::{serve_live_chat_file, serve_live_chat_json_file, web_download_url_from_config};
+pub(crate) use chat::{serve_live_chat_file, serve_live_chat_json_file};
 pub(crate) use item_markdown::serve_item_markdown_file;
 pub use item_ops::add_item_for_user;
 pub(crate) use page_export::serve_page_export_file;
 #[cfg(test)]
 pub(super) use scope::test_db::TestDb;
 pub(crate) use work_items::{serve_work_run, start_work_item_runner, work_item_concurrency};
+pub(crate) use workspace_tools::web_download_url_from_config;
 
 // Uploads are sent as base64 inside JSON. 256 MiB request limit supports roughly
 // 190+ MiB raw files while remaining bounded.

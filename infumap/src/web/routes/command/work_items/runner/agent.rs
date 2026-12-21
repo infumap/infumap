@@ -17,7 +17,7 @@
 //! An unattended run can read selected sources and return exactly one structured answer.
 //! It has no chat session, write tools, or ability to queue further work.
 
-use super::super::super::chat::read_tools;
+use super::super::super::workspace_tools::{authorized_topics, read};
 use super::super::stale::{tool_read, tools_unchanged};
 use super::*;
 use crate::ai::inference::{
@@ -67,8 +67,7 @@ impl ToolHost for &Session<'_> {
   type Approval = RunAccess;
 
   fn local_read_only(&self, name: &str) -> bool {
-    matches!(name, "infumap_search" | "infumap_get_fragment")
-      && self.prepared.tools.iter().any(|id| id == CAPABILITY_INFUMAP_DATA)
+    read::NAMES.contains(&name) && self.prepared.tools.iter().any(|id| id == CAPABILITY_INFUMAP_DATA)
   }
 
   async fn before_request(&self) -> InfuResult<()> {
@@ -79,13 +78,8 @@ impl ToolHost for &Session<'_> {
   async fn reviewing(&self) -> InfuResult<Vec<String>> {
     let access = self.access().await?;
     let topics = access.topics.as_ref();
-    super::super::super::chat::authorized_topics(
-      &self.runner.db,
-      &access.owner_id,
-      topics.map(|t| &t.chat),
-      topics.map(|t| t.ids.as_slice()),
-    )
-    .await
+    authorized_topics(&self.runner.db, &access.owner_id, topics.map(|t| &t.chat), topics.map(|t| t.ids.as_slice()))
+      .await
   }
 
   async fn reviewed(&self, mut review: inference::PrivacyReview) {
@@ -100,37 +94,37 @@ impl ToolHost for &Session<'_> {
   async fn authorize(
     &self,
     _: usize,
-    call: &OpenAiToolCall,
-    _: &Value,
+    _: &OpenAiToolCall,
+    arguments: &Value,
     approval_reason: Option<&str>,
     _suggested_topic: Option<&str>,
   ) -> Result<RunAccess, String> {
     if let Some(reason) = approval_reason {
       return Err(format!("This tool needs approval and cannot run in background work. {reason}"));
     }
-    if !tool_call_arguments_value(call).map_err(|e| e.to_string())?.is_object() {
+    if !arguments.is_object() {
       return Err("Tool arguments must be an object.".to_owned());
     }
     self.access().await
   }
 
-  async fn local(&self, call: &OpenAiToolCall, _: &Value, access: RunAccess) -> InfuResult<String> {
+  async fn local(&self, call: &OpenAiToolCall, arguments: &Value, access: RunAccess) -> InfuResult<String> {
     let name = call.function.name.as_str();
     if !self.local_read_only(name) {
       return Ok(format!("Tool '{name}' is unavailable for this work item."));
     }
     let db = &self.runner.db;
     let view = access.view();
-    let (text, ids) = read_tools::execute(db, &access.owner_id, view.scope, view.granted, call).await?;
+    let result = read::execute(db, &view, name, arguments).await?;
     let db = db.lock().await;
     let mut reads = self.reads.lock().unwrap();
-    for id in ids {
+    for id in result.item_ids {
       if &id == self.id || reads.iter().any(|read| read.id == id) {
         continue;
       }
       reads.push(tool_read(&db, &view, self.id, &id).ok_or(ACCESS_DENIED)?);
     }
-    Ok(text)
+    Ok(result.text)
   }
 
   async fn started(&self, _: usize, _: &OpenAiToolCall, _: &Value) {}
@@ -145,8 +139,7 @@ async fn read_only_tools(
 ) -> InfuResult<(Vec<OpenAiToolSpec>, HashMap<String, mcp::MappedMcpToolTarget>)> {
   let plugins = sources.iter().filter(|id| *id != CAPABILITY_INFUMAP_DATA).cloned().collect::<Vec<_>>();
   let (mut specs, mut targets) =
-    mcp::mapped_tools_for_capabilities(config, &plugins, &[ANSWER_TOOL, "infumap_search", "infumap_get_fragment"])
-      .await?;
+    mcp::mapped_tools_for_capabilities(config, &plugins, &[ANSWER_TOOL, read::SEARCH, read::GET_FRAGMENT]).await?;
   // Filter the dispatch table too. A model can guess a name it wasn't offered.
   targets.retain(|_, target| target.read_only);
   specs.retain(|spec| targets.contains_key(&spec.function.name));
@@ -156,7 +149,7 @@ async fn read_only_tools(
     }
   }
   if sources.iter().any(|id| id == CAPABILITY_INFUMAP_DATA) {
-    specs.extend(read_tools::specs());
+    specs.extend(read::specs(false));
   }
   Ok((specs, targets))
 }

@@ -36,22 +36,27 @@ use super::spec::{
 use crate::ai::search_eligibility::is_in_trash;
 use crate::storage::db::Db;
 use crate::util::ordering::{compare_orderings, new_ordering, new_ordering_within};
-use crate::web::routes::command::chat::container_fragments::{
-  Access, children_order, is_tabular, item_link, spatial_prefix,
-};
-use crate::web::routes::command::chat::fields::has_pinned_bands;
-use crate::web::routes::command::chat::geometry::{Rect, is_spatial_page};
-pub use crate::web::routes::command::chat::grant::Grant;
-use crate::web::routes::command::chat::grant::ancestry;
-use crate::web::routes::command::chat::scope_name;
 use crate::web::routes::command::scope::{readable, resolve_content};
 use crate::web::routes::command::work_items::{
   ACCESS_DENIED, is_recipe, validate_placements, validate_recipe_reference,
 };
+use crate::web::routes::command::workspace_tools::Access;
+pub use crate::web::routes::command::workspace_tools::access::Grant;
+use crate::web::routes::command::workspace_tools::access::ancestry;
+use crate::web::routes::command::workspace_tools::container_fragments::{
+  children_order, is_tabular, item_link, spatial_prefix,
+};
+use crate::web::routes::command::workspace_tools::fields::has_pinned_bands;
+use crate::web::routes::command::workspace_tools::geometry::{Rect, is_spatial_page};
+use crate::web::routes::command::workspace_tools::scope_name;
 
 impl InputSpec {
   /// Check access to the source and its link target before retaining a reference.
-  pub(in crate::web::routes::command::chat) fn resolve(&self, db: &Db, access: &Access) -> Result<WorkInput, String> {
+  pub(in crate::web::routes::command::workspace_tools) fn resolve(
+    &self,
+    db: &Db,
+    access: &Access,
+  ) -> Result<WorkInput, String> {
     let source = |id: &Uid| {
       db.item
         .get(id)
@@ -1242,10 +1247,10 @@ mod tests {
   use super::super::build::{DIVIDER_WIDTH_BL, PAGE_WIDTH_BL};
   use super::super::spec::parse_call;
   use super::*;
-  use crate::web::routes::command::chat::container_fragments::readable_children_in_display_order;
-  use crate::web::routes::command::chat::grant::pages_below;
   use crate::web::routes::command::scope::test_db::TestDb;
   use crate::web::routes::command::scope::{ResolvedScope, resolve_item_scope};
+  use crate::web::routes::command::workspace_tools::access::pages_below;
+  use crate::web::routes::command::workspace_tools::container_fragments::readable_children_in_display_order;
   use infusdk::item::{DividerDirection, NoteFlags, TableColumn, TableFlags};
   use infusdk::web::WebApiJsonSerializable;
   use std::collections::HashSet;
@@ -1798,5 +1803,4 @@ mod tests {
       "{found:?}"
     );
   }
-
 }

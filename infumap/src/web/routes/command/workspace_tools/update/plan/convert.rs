@@ -26,13 +26,13 @@ use infusdk::web::WebApiJsonSerializable;
 use serde_json::{Map, Value};
 
 use super::{CLEARABLE, Planner, Undo};
-use crate::web::routes::command::chat::container_fragments::item_link;
-use crate::web::routes::command::chat::fields::{ProblemCode, SETTINGS, capitalized};
-use crate::web::routes::command::chat::update::current::item_fields;
 use crate::web::routes::command::item_ops::{
   convert_composite_to_page, convert_page_to_composite, convert_page_to_table, convert_table_to_page,
   promotable_heading,
 };
+use crate::web::routes::command::workspace_tools::container_fragments::item_link;
+use crate::web::routes::command::workspace_tools::fields::{ProblemCode, SETTINGS, capitalized};
+use crate::web::routes::command::workspace_tools::update::current::item_fields;
 
 /// What a conversion did, for its undo.
 pub struct Conversion {

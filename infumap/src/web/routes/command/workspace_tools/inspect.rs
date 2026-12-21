@@ -14,7 +14,7 @@ use serde_json::{Value, json};
 use super::super::work_items::{
   is_recipe, is_stale_for, readable_recipe, recipe_counts_for, resolve_references, work_answer,
 };
-use super::{Access, CHAT_FRAGMENT_TOOL_DEFAULT_MAX_CHARS, container_fragments, is_tabular, item_link};
+use super::{Access, FRAGMENT_TOOL_MAX_CHARS, container_fragments, is_tabular, item_link};
 use crate::storage::db::Db;
 
 const SOURCE_SAMPLE: usize = 10;
@@ -94,12 +94,7 @@ fn sources(db: &Db, access: &Access, item: &Item, inputs: &[WorkInput]) -> Value
 pub(super) fn work(db: &Db, access: &Access, item: &Item) -> Vec<String> {
   // Unlike prose, JSON must retain whitespace inside strings when the fragments are joined.
   let text = work_info(db, access, item).to_string();
-  text
-    .chars()
-    .collect::<Vec<_>>()
-    .chunks(CHAT_FRAGMENT_TOOL_DEFAULT_MAX_CHARS)
-    .map(|chunk| chunk.iter().collect())
-    .collect()
+  text.chars().collect::<Vec<_>>().chunks(FRAGMENT_TOOL_MAX_CHARS).map(|chunk| chunk.iter().collect()).collect()
 }
 
 fn work_info(db: &Db, access: &Access, item: &Item) -> Value {
@@ -266,5 +261,5 @@ pub(super) fn inventory(db: &Db, access: &Access, container: &Item) -> InfuResul
   for recipe in container_fragments::attached_recipes(db, access, container)? {
     lines.push(format!("Recipe {}", item_link(recipe)));
   }
-  Ok(container_fragments::split_text(&lines.join("\n"), CHAT_FRAGMENT_TOOL_DEFAULT_MAX_CHARS))
+  Ok(container_fragments::split_text(&lines.join("\n"), FRAGMENT_TOOL_MAX_CHARS))
 }

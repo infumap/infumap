@@ -35,7 +35,7 @@ use tokio::sync::{Notify, OwnedMutexGuard, mpsc};
 use tokio::time::{Instant, Sleep, sleep, sleep_until};
 
 use super::activity::{ActivityPhase, ActivitySnapshot, ChatActivity};
-use super::markdown::chat_response_items_json;
+use super::chat_response_items_json;
 use super::{
   ChatStreamEventKind, LoadChatAttachment, cancel_pending_tool_approvals, chat_stream_event_bytes,
   pending_tool_approval_ids,

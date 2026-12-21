@@ -25,8 +25,8 @@ use infusdk::util::geometry::{GRID_SIZE, Vector};
 use infusdk::util::uid::new_uid;
 use serde_json::json;
 
-use super::super::chat::test_model_server::{FakeReply, fake_model_server_with};
 use super::super::scope::test_db::{TempDir, TestDb};
+use super::super::test_model_server::{FakeReply, fake_model_server_with};
 use super::runner::last_run_log_path;
 use super::test_answers::{answer_text, give_answer, give_note};
 use super::*;
@@ -298,6 +298,40 @@ async fn only_the_owner_can_inspect_the_request_and_tool_rounds() {
   assert_eq!(answer["callId"], read["callId"]);
   assert_eq!(answer["arguments"]["text"], "12%");
   assert!(answer.get("resultPreview").is_none());
+}
+
+#[tokio::test]
+async fn a_work_run_cannot_dispatch_an_unadvertised_workspace_write() {
+  let respond = |_: &Value, before: usize| {
+    if before == 0 {
+      FakeReply::tool_call("infumap_add", &write_request!({"additions": []}))
+    } else {
+      FakeReply::tool_call("answer", &json!({"text":"Finished"}))
+    }
+  };
+  let (f, id) = fixture("", respond, async |t| {
+    let home = t.home_id.clone();
+    let mut fields = recipe("Read only.", WorkAnswerType::Note, vec![]);
+    fields.tools = vec!["infumap_data".to_owned()];
+    work(t, &home, RelationshipToParent::Child, fields).await
+  })
+  .await;
+  f.runner.spawn_loop();
+  f.run(json!({"ids":[id]})).await;
+  f.settle().await;
+
+  let requests = f.bodies();
+  let names = requests[0]["tools"]
+    .as_array()
+    .unwrap()
+    .iter()
+    .map(|t| t["function"]["name"].as_str().unwrap())
+    .collect::<Vec<_>>();
+  assert!(names.contains(&"infumap_search") && names.contains(&"infumap_get_fragment"));
+  assert!(!names.iter().any(|name| crate::ai::write_contract::TOOLS.contains(name)));
+  assert!(requests[1]["messages"].as_array().unwrap().iter().any(|message| {
+    message["role"] == "tool" && message["content"] == "Tool 'infumap_add' is unavailable for this work item."
+  }));
 }
 
 #[tokio::test]

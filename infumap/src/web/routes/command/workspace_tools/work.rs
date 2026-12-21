@@ -34,11 +34,11 @@ use infusdk::item::{Item, ItemType, RelationshipToParent, is_container_item_type
 use infusdk::util::uid::Uid;
 use serde_json::{Value, json};
 
+use super::access::Grant;
 use super::add::InputSpec;
-use super::container_fragments::{Access, item_label, item_link, work_state};
-use super::grant::Grant;
+use super::container_fragments::{item_label, item_link, work_state};
 use super::preview::{Entry, labels, preview_json};
-use super::{OpenAiToolFunctionSpec, OpenAiToolSpec, item_id_argument};
+use super::{Access, OpenAiToolFunctionSpec, OpenAiToolSpec, item_id_argument};
 use crate::storage::db::Db;
 use crate::web::routes::command::scope::ResolvedScope;
 use crate::web::routes::command::work_items::{
@@ -636,7 +636,7 @@ fn run_preview(
   replacing: usize,
 ) -> Value {
   let access = grant.access();
-  let chat = context.chat.and_then(|(data, _)| data.work_model.as_ref());
+  let chat = context.model;
   let mut entries = vec![first];
   let mut warnings = Vec::new();
   let mut groups = HashMap::new();
@@ -1166,9 +1166,9 @@ mod tests {
   use infusdk::util::geometry::{GRID_SIZE, Vector};
 
   use super::*;
-  use crate::web::routes::command::chat::add;
-  use crate::web::routes::command::chat::container_fragments::{container_fragments, work_fragments};
   use crate::web::routes::command::scope::test_db::TestDb;
+  use crate::web::routes::command::workspace_tools::add;
+  use crate::web::routes::command::workspace_tools::container_fragments::{container_fragments, work_fragments};
 
   fn link(id: &Uid) -> String {
     format!("infumap://{id}")
@@ -1200,7 +1200,7 @@ mod tests {
   }
 
   async fn add_call(db: &Arc<tokio::sync::Mutex<Db>>, user_id: &Uid, granted: &HashSet<Uid>, call: Value) -> Value {
-    let (result, _) = add::run(db, None, None, user_id, None, granted, &call, None).await;
+    let (result, _) = add::run(db, None, None, user_id, None, granted, &call).await;
     serde_json::from_str(&result).unwrap()
   }
 
@@ -1605,7 +1605,7 @@ mod tests {
     let granted = HashSet::from([page.clone()]);
     let into = |item: Value| write_request!({"additions": [{"at": {"into": link(&page)}, "items": [item]}]});
     let found = async |call: Value| {
-      let (result, _) = add::run(&db, None, None, &user_id, Some(&scope), &granted, &call, None).await;
+      let (result, _) = add::run(&db, None, None, &user_id, Some(&scope), &granted, &call).await;
       problems(&serde_json::from_str(&result).unwrap())
     };
 
@@ -1820,8 +1820,8 @@ mod tests {
   /// left and said why; and the refusals that point a chat at it.
   #[tokio::test]
   async fn a_chat_replaces_a_recipes_work_items_with_their_answers_and_is_told_what_was_left() {
-    use crate::web::routes::command::chat::update;
     use crate::web::routes::command::work_items::test_answers::give_answer;
+    use crate::web::routes::command::workspace_tools::update;
 
     let mut t = TestDb::new().await;
     let home = t.home_id.clone();
@@ -1930,7 +1930,8 @@ mod tests {
     let granted = HashSet::from([page.clone()]);
     let chat_model = WorkModel { backend: "mbp".to_owned(), model: "q6".to_owned(), reasoning_effort: None };
     let add = async |call: Value| -> Value {
-      let (result, _) = add::run(&db, None, None, &user_id, None, &granted, &call, Some(&chat_model)).await;
+      let context = super::super::WriteContext { model: Some(&chat_model), ..(&granted).into() };
+      let (result, _) = add::run(&db, None, None, &user_id, None, context, &call).await;
       serde_json::from_str(&result).unwrap()
     };
     let created = |result: &Value| {

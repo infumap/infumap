@@ -14,7 +14,7 @@
 // You should have received a copy of the GNU Affero General Public License
 // along with this program.  If not, see <https://www.gnu.org/licenses/>.
 
-//! What a chat may write to, which `infumap_add` and `infumap_update` share.
+//! Scope limits discovery. Explicit grants permit direct access and bound workspace writes.
 
 use std::collections::HashSet;
 
@@ -22,8 +22,58 @@ use infusdk::item::{Item, ItemType};
 use infusdk::util::uid::Uid;
 
 use crate::storage::db::Db;
-use crate::web::routes::command::chat::container_fragments::item_link;
-use crate::web::routes::command::scope::ResolvedScope;
+use crate::web::routes::command::scope::{ResolvedScope, readable, resolve_content};
+use crate::web::routes::command::workspace_tools::container_fragments::item_link;
+
+/// The caller's readable items, restricted by scope and extended by explicit grants.
+pub(in crate::web::routes::command) struct Access<'a> {
+  pub user_id: &'a str,
+  pub scope: Option<&'a ResolvedScope>,
+  /// Items the caller was given, readable outside its scope with what is directly on them.
+  pub granted: Option<&'a HashSet<Uid>>,
+}
+
+impl Access<'_> {
+  pub fn restricted(&self) -> bool {
+    self.scope.is_some() || self.granted.is_some()
+  }
+
+  /// Whether `item` may be read, or listed where it is. A page directly on something granted is listed, but its
+  /// contents are not readable unless it is granted too (`can_read_contents`): the grant reaches as far as writes do.
+  pub fn can_read(&self, db: &Db, item: &Item) -> bool {
+    self.allowed(db, item)
+      && (self.in_scope(db, item)
+        || self.granted_holds(db, item)
+        || (item.item_type == ItemType::Page
+          && item
+            .parent_id
+            .as_ref()
+            .and_then(|id| db.item.get(id).ok())
+            .is_some_and(|parent| self.granted_holds(db, parent))))
+  }
+
+  /// Whether what is in a container may be read: it is in scope, or on something granted.
+  pub fn can_read_contents(&self, db: &Db, container: &Item) -> bool {
+    self.allowed(db, container) && (self.in_scope(db, container) || self.granted_holds(db, container))
+  }
+
+  fn allowed(&self, db: &Db, item: &Item) -> bool {
+    readable(item, self.user_id) && !crate::ai::search_eligibility::is_in_trash(db, item)
+  }
+
+  fn in_scope(&self, db: &Db, item: &Item) -> bool {
+    self.scope.is_none_or(|scope| scope.contains(db, item))
+  }
+
+  fn granted_holds(&self, db: &Db, item: &Item) -> bool {
+    self.granted.is_some_and(|granted| holds(granted, db, item))
+  }
+
+  /// The item a placement displays. A link whose target is outside the scope has no content.
+  pub fn content<'a>(&self, db: &'a Db, item: &'a Item) -> Option<&'a Item> {
+    resolve_content(db, item, self.user_id).filter(|content| self.can_read(db, content))
+  }
+}
 
 const MAX_ANCESTORS: usize = 64;
 
@@ -44,8 +94,8 @@ pub struct Grant<'a> {
 }
 
 impl Grant<'_> {
-  pub fn access(&self) -> super::Access<'_> {
-    super::Access { user_id: self.user_id, scope: self.scope, granted: Some(self.granted) }
+  pub fn access(&self) -> Access<'_> {
+    Access { user_id: self.user_id, scope: self.scope, granted: Some(self.granted) }
   }
 
   pub fn in_scope(&self, db: &Db, item: &Item) -> bool {

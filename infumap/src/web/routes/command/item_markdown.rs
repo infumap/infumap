@@ -18,7 +18,7 @@
 
 use hyper::header::HOST;
 
-use super::chat::{Access, item_markdown};
+use super::workspace_tools::{Access, item_markdown};
 use super::*;
 use crate::web::serve::{full_body, internal_server_error_response, not_found_response};
 

@@ -33,10 +33,10 @@ use log::{debug, info, warn};
 use serde_json::{Value, json};
 use tokio::sync::Notify;
 
-use super::super::chat::{Access, Grant, markdown_answer_notes};
 use super::super::flush_container_sync_changes;
 use super::super::item_ops::{item_added, write_item_update};
 use super::super::scope::ResolvedScope;
+use super::super::workspace_tools::{Access, Grant, markdown_answer_notes};
 use super::answer::{ANSWER_TOOL, ReadAnswer, answer_tool, build_answer, problems_text, read_answer};
 use super::inputs::{ACCESS_DENIED, ResolvedReference, input_text_with_access, run_inputs};
 use super::stale::{StalenessWatch, ran_with, recipe_stamp};
@@ -886,7 +886,7 @@ mod tests {
   fn note_text(read: Result<ReadAnswer, String>) -> String {
     match read {
       Ok(ReadAnswer::Answer(spec)) => match spec.kind {
-        super::super::super::chat::SpecKind::Note(note) => note.text,
+        super::super::super::workspace_tools::SpecKind::Note(note) => note.text,
         _ => panic!("not a note"),
       },
       other => panic!("not an answer: {other:?}"),
@@ -922,7 +922,7 @@ mod tests {
     assert!(prose(WorkAnswerType::Note, false, "Line one\nline two").is_err());
     match prose(WorkAnswerType::Composite, false, "# Veg\n\n- **Carrot**\n- Leek") {
       Ok(ReadAnswer::Answer(spec)) => match spec.kind {
-        super::super::super::chat::SpecKind::Composite { items, .. } => assert_eq!(items.len(), 3),
+        super::super::super::workspace_tools::SpecKind::Composite { items, .. } => assert_eq!(items.len(), 3),
         _ => panic!("not a composite"),
       },
       other => panic!("not an answer: {other:?}"),

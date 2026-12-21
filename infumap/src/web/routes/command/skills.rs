@@ -2,7 +2,7 @@
 
 use super::*;
 use crate::web::routes::prompts_page_id;
-use chat::{Access, document_body_markdown, readable_children_in_display_order};
+use workspace_tools::{Access, document_body_markdown, readable_children_in_display_order};
 
 pub(super) const MAX_SKILLS_PER_MESSAGE: usize = 10;
 const MAX_SKILL_BYTES_PER_MESSAGE: usize = 1024 * 1024;

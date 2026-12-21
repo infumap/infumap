@@ -108,7 +108,7 @@ enum ChatMarkdownItem {
   Table(ChatMarkdownTable),
 }
 
-pub(super) fn chat_response_items_json(owner_id: &Uid, assistant_text: &str) -> Value {
+pub(in crate::web::routes::command) fn chat_response_items_json(owner_id: &Uid, assistant_text: &str) -> Value {
   let now = unix_now_secs_u64().unwrap();
   let composite_id = new_uid();
   let display_text = assistant_text.trim();

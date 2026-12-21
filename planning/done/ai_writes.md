@@ -172,7 +172,7 @@ spec placed there, including inside a page created by the same call. Ranges: `x`
 
 - **Note text.** One block: a paragraph, a heading, one list item or one code block. Inline `**bold**`, `*italic*`
   and `[text](https://…)` are converted to the note's inline marks and links, reusing the chat's Markdown converter
-  ([markdown.rs](../../infumap/src/web/routes/command/chat/markdown.rs)). Block Markdown in a non-code note fails, with
+  ([markdown.rs](../../infumap/src/web/routes/command/workspace_tools/markdown.rs)). Block Markdown in a non-code note fails, with
   an error saying which style to use instead: an ATX heading (`## ` but not `#1`), a list marker (`- `, `* `, `+ `,
   `1. `, `1) `), a code fence, a Markdown table, or a blank line between paragraphs. This is the failure expected
   most often, so it is made loud, at the cost of rejecting the rare text that legitimately looks like that. A code
@@ -490,11 +490,11 @@ reused by the add tool.
    - The height estimate: one font-independent model, measured against two fonts (read change 3).
    - The remaining open questions can wait until step 6.
 1. **Read changes 2–4, in every chat.** Done 2026-12-07, except the comparison with rendered heights. All in
-   [container_fragments.rs](../../infumap/src/web/routes/command/chat/container_fragments.rs):
+   [container_fragments.rs](../../infumap/src/web/routes/command/workspace_tools/container_fragments.rs):
    - each column's slot on the Columns line of a table read on its own;
    - how children are ordered, in container headings;
    - estimated note heights on spatial pages, in a function step 4 reuses, with the legend line updated. The
-     estimate is in [geometry.rs](../../infumap/src/web/routes/command/chat/geometry.rs); composites add up their
+     estimate is in [geometry.rs](../../infumap/src/web/routes/command/workspace_tools/geometry.rs); composites add up their
      members, and files and other one-line items are `~1`.
 
    Unit tests beside the existing ones. Compare the estimates with rendered heights on a few real pages before
@@ -504,7 +504,7 @@ reused by the add tool.
    without the links.
    - Test: the same page gives the same fragment ordinals with and without links.
 3. **Specs and shape validation.** Done 2026-12-07, in
-   [add/spec.rs](../../infumap/src/web/routes/command/chat/add/spec.rs). A new module, `chat/add/`, so `chat/mod.rs`
+   [add/spec.rs](../../infumap/src/web/routes/command/workspace_tools/add/spec.rs). A new module, `chat/add/`, so `chat/mod.rs`
    (6,800 lines) doesn't grow.
    - Types for the call, destinations and each spec type, with unknown fields denied. The JSON is read by hand, not
      with serde's derive, which stops at the first problem and gives no field path.
@@ -518,7 +518,7 @@ reused by the add tool.
      - nesting depth and the item limit.
    - Problems are collected with their input paths rather than stopping at the first.
    - Pure functions, tested exhaustively.
-4. **Resolution and building.** Done 2026-12-07, in [add/plan.rs](../../infumap/src/web/routes/command/chat/add/plan.rs):
+4. **Resolution and building.** Done 2026-12-07, in [add/plan.rs](../../infumap/src/web/routes/command/workspace_tools/add/plan.rs):
    `plan(db, grant, call)` gives the items to add (parents first), the placeholders they replace, the created list
    and warnings, or every problem. Nothing is written.
    - **Resolving destinations, anchors and link targets** by the authorization rule (Setup). The caller passes the
@@ -553,7 +553,7 @@ reused by the add tool.
      - Errors: `problems_json` puts the first problem's code at the top, and gives each problem its own code where
        it differs.
    - Tested against a test database, with a helper that writes a plan, so display order is checked as well.
-5. **Writing.** Done 2026-12-07, in [add/write.rs](../../infumap/src/web/routes/command/chat/add/write.rs):
+5. **Writing.** Done 2026-12-07, in [add/write.rs](../../infumap/src/web/routes/command/workspace_tools/add/write.rs):
    `execute(&mut guard, grant, call)` plans and writes under the lock the caller holds, and returns `Done` (the plan
    and what to index) or the problems, having written nothing. No sync ack: no client sent the write (step 6).
    - Removes the placeholders the plan replaces, then adds each item in the plan's order.
@@ -574,7 +574,7 @@ reused by the add tool.
      - `infumap_write` in [query_configuration.rs](../../infumap/src/query_configuration.rs). Normalizing drops it
        without `infumap_data`, and it is reserved as a tool server id.
      - `infumap_add` is offered only in chat mode, never in research runs, and only with `infumap_data`.
-     - The write section of the system prompt is [add/explanation.md](../../infumap/src/web/routes/command/chat/add/explanation.md),
+     - The write section of the system prompt is [add/explanation.md](../../infumap/src/web/routes/command/workspace_tools/add/explanation.md),
        the draft below unwrapped. It adds an "Item fields" list, drops "30 high" (see step 4) and drops passwords
        from the types with attachments.
      - `infumap_add` is added to the tools `always_ask` stops for.

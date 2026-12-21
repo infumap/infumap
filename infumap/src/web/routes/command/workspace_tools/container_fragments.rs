@@ -34,15 +34,19 @@
 
 use super::*;
 use crate::ai::fragment::read_item_fragment_metadata;
-use crate::web::routes::command::scope::{ResolvedScope, readable, resolve_content};
+use crate::web::routes::command::scope::readable;
 use crate::web::routes::command::search::{normalized_search_terms, sentence_matches_query_terms};
 use futures_util::{StreamExt, stream};
 use infusdk::item::sort_order::{SortKey, SortOrder, SortValue, compare_sort_values, item_sort_value};
 use infusdk::item::table_row::{RowCell, TableRow};
+use infusdk::item::{ArrangeAlgorithm, Item, PinnedTo, RelationshipToParent};
 use infusdk::item::{NoteFlags, NoteUrl, TableFlags};
+use infusdk::util::geometry::GRID_SIZE;
+use infusdk::util::uid::is_empty_uid;
+use std::collections::{HashMap, HashSet};
 
 /// Body text per fragment, excluding its header. The same budget infumap_get_fragment applies to documents.
-const FRAGMENT_MAX_CHARS: usize = CHAT_FRAGMENT_TOOL_DEFAULT_MAX_CHARS;
+const FRAGMENT_MAX_CHARS: usize = FRAGMENT_TOOL_MAX_CHARS;
 /// Notes outside document pages are cut here; their full text is read as fragments of the note.
 const NOTE_INLINE_MAX_CHARS: usize = 600;
 const CELL_MAX_CHARS: usize = 200;
@@ -65,57 +69,6 @@ const HIT_BACKLINKS_MAX: usize = 3;
 const HIT_ANCESTOR_BACKLINKS_MAX: usize = 2;
 const NOTE_INLINE_MARK_BOLD: i64 = 0x001;
 const NOTE_INLINE_MARK_ITALIC: i64 = 0x002;
-
-/// What the chat tools may read: the user's readable items, limited to the chat's scope if it has one, and what the
-/// user gave the chat whatever its scope (see `grant::Grant`).
-pub(in crate::web::routes::command) struct Access<'a> {
-  pub user_id: &'a str,
-  pub scope: Option<&'a ResolvedScope>,
-  /// What a chat run was given, readable outside its scope with what is directly on it. None outside chat runs.
-  pub granted: Option<&'a HashSet<Uid>>,
-}
-
-impl Access<'_> {
-  pub fn restricted(&self) -> bool {
-    self.scope.is_some() || self.granted.is_some()
-  }
-
-  /// Whether `item` may be read, or listed where it is. A page directly on something granted is listed, but its
-  /// contents are not readable unless it is granted too (`can_read_contents`): the grant reaches as far as writes do.
-  pub fn can_read(&self, db: &Db, item: &Item) -> bool {
-    self.allowed(db, item)
-      && (self.in_scope(db, item)
-        || self.granted_holds(db, item)
-        || (item.item_type == ItemType::Page
-          && item
-            .parent_id
-            .as_ref()
-            .and_then(|id| db.item.get(id).ok())
-            .is_some_and(|parent| self.granted_holds(db, parent))))
-  }
-
-  /// Whether what is in a container may be read: it is in scope, or on something granted.
-  pub fn can_read_contents(&self, db: &Db, container: &Item) -> bool {
-    self.allowed(db, container) && (self.in_scope(db, container) || self.granted_holds(db, container))
-  }
-
-  fn allowed(&self, db: &Db, item: &Item) -> bool {
-    readable(item, self.user_id) && !crate::ai::search_eligibility::is_in_trash(db, item)
-  }
-
-  fn in_scope(&self, db: &Db, item: &Item) -> bool {
-    self.scope.is_none_or(|scope| scope.contains(db, item))
-  }
-
-  fn granted_holds(&self, db: &Db, item: &Item) -> bool {
-    self.granted.is_some_and(|granted| super::grant::holds(granted, db, item))
-  }
-
-  /// The item a placement displays. A link whose target is outside the scope has no content.
-  pub fn content<'a>(&self, db: &'a Db, item: &'a Item) -> Option<&'a Item> {
-    resolve_content(db, item, self.user_id).filter(|content| self.can_read(db, content))
-  }
-}
 
 /// Ancestors are only checked for ownership, not scope. An excluded item's descendants are all excluded, so an
 /// in-scope container never has an excluded ancestor; ancestors above an include root are shown for navigation.
@@ -843,7 +796,7 @@ pub(super) fn fragment_position(ordinal: usize, last: usize) -> String {
 
 /// The start of a note's or document's fragment headers, as for containers: its link and kind, then " in " and its
 /// breadcrumb. The location is left out when the chat cannot read the item's ancestors.
-pub(super) fn item_heading(db: &Db, access: &Access, content: &Item) -> (String, String) {
+pub(in crate::web::routes::command) fn item_heading(db: &Db, access: &Access, content: &Item) -> (String, String) {
   let heading = match content.item_type {
     ItemType::Search => format!("{} (chat)", item_link(content)),
     // A note's text follows its header, so the label need only identify it.
@@ -1255,7 +1208,7 @@ fn breadcrumb(db: &Db, access: &Access, path: &[&Item], marks: &HashMap<Uid, Pat
 
 /// One listing line per item, in order, with stored fragment counts: the members of a collection a chat is limited to,
 /// for its system prompt. Items the access can't read are left out.
-pub(super) async fn item_lines(
+pub(in crate::web::routes::command) async fn item_lines(
   db: &Arc<tokio::sync::Mutex<Db>>,
   access: &Access<'_>,
   item_ids: &[Uid],
@@ -2845,8 +2798,11 @@ impl<'a> Renderer<'a, '_> {
 #[cfg(test)]
 mod tests {
   use super::*;
+
   use crate::web::routes::command::scope::test_db::TestDb;
-  use infusdk::item::TableFlags;
+  use infusdk::item::{TableColumn, TableFlags};
+  use infusdk::util::geometry::{Dimensions, Vector};
+  use infusdk::util::uid::new_uid;
 
   fn columns(names: &[&str]) -> Vec<TableColumn> {
     names.iter().map(|name| TableColumn { width_gr: 4 * GRID_SIZE, name: (*name).to_owned(), align: None }).collect()

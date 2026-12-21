@@ -36,9 +36,9 @@ use crate::ai::text_extraction::delete_item_text_dir;
 use crate::ai::title_indexing::enqueue_item_title_index_update;
 use crate::storage::db::Db;
 use crate::storage::db::container_sync::ContainerSyncDelta;
-use crate::web::routes::command::chat::fields::{Problem, ProblemCode};
-use crate::web::routes::command::chat::grant::Grant;
 use crate::web::routes::command::item_ops::{UpdateFollowUp, after_item_update, write_item_update};
+use crate::web::routes::command::workspace_tools::access::Grant;
+use crate::web::routes::command::workspace_tools::fields::{Problem, ProblemCode};
 use crate::web::routes::command::{
   add_attachment_snapshot_delta_for_parent, build_child_upsert_delta, flush_container_sync_changes,
   maybe_container_id_for_attachment_parent, merge_container_delta,
@@ -96,7 +96,7 @@ pub async fn execute(
   Ok(Ok(write_plan(db, grant, plan).await?))
 }
 
-pub(in crate::web::routes::command::chat) async fn write_plan(
+pub(in crate::web::routes::command::workspace_tools) async fn write_plan(
   db: &mut MutexGuard<'_, Db>,
   grant: &Grant<'_>,
   plan: UpdatePlan,

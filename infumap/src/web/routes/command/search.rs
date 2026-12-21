@@ -1423,7 +1423,7 @@ mod tests {
       ))
       .await;
     let link = t.link(&home, &chat).await;
-    let access = super::super::chat::Access { user_id: &t.user_id, scope: None, granted: None };
+    let access = super::super::workspace_tools::Access { user_id: &t.user_id, scope: None, granted: None };
     for id in [&chat, &link] {
       assert!(access.content(&t.db, t.db.item.get(id).unwrap()).is_none());
     }

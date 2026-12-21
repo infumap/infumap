@@ -195,7 +195,7 @@ page), but deferred in favour of email. Notes for when it comes back:
   rows on every arrange. Measure first (synthetic 10k/50k-row table on the throwaway server): if per-arrange work
   dominates, caching fixes it far more cheaply than partial loading.
 - Chat doesn't pay for big tables: a table on a page is one line (`table, N rows; columns: …`) in
-  [container_fragments.rs](../../infumap/src/web/routes/command/chat/container_fragments.rs).
+  [container_fragments.rs](../../infumap/src/web/routes/command/workspace_tools/container_fragments.rs).
 - Expensive: ~175 uses of `computed_children` in 45 client files assume the full list; container sync is
   snapshot-based and would delete unloaded children; sort order must be computed server-side identically; justified,
   spatial and document layouts don't window by order.
