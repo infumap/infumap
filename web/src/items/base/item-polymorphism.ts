@@ -42,7 +42,7 @@ import { HitboxFlags, HitboxMeta } from '../../layout/hitbox';
 import { linkTriangleHitbox } from '../../layout/link-triangle';
 import { LINE_HEIGHT_PX } from '../../constants';
 import { arrangeNow, requestArrange } from '../../layout/arrange';
-import { navigateToContainingPageOfItem, switchToItem, switchToPage } from '../../layout/navigation';
+import { switchToItem, switchToPage } from '../../layout/navigation';
 import { VesCache } from '../../layout/ves-cache';
 import { VisualElementFlags, VeFns } from '../../layout/visual-element';
 import { CursorEventState } from '../../input/state';
@@ -342,11 +342,7 @@ export const ItemFns = {
       return;
     }
     if (hitboxMeta?.openActualItem) {
-      if (isQueryItem(item)) {
-        // A query shows its chat or search only as the selected item of the Queries page; on its own it is drawn as
-        // a title.
-        void navigateToContainingPageOfItem(store, item.id);
-      } else if (isPage(item)) {
+      if (isPage(item)) {
         switchToPage(store, { itemId: item.id, linkIdMaybe: null }, true, false, false);
       } else {
         switchToItem(store, item.id, false);
@@ -391,7 +387,7 @@ export const ItemFns = {
     else if (isPassword(item)) { panic("handleLinkClick: password"); }
     else if (isRating(item)) { panic("handleLinkClick: rating"); }
     else if (isLink(item)) { panic("handleLinkClick: link"); }
-    else if (isQueryItem(item)) { QueryFns.handleLinkClick(visualElement); }
+    else if (isQueryItem(item)) { QueryFns.handleClick(visualElement, store); }
     else if (isDivider(item)) { panic("handleLinkClick: divider"); }
     else if (isWork(item)) { panic("handleLinkClick: work item"); }
     else if (isPlaceholder(item)) { panic("handleLinkClick: placeholder"); }

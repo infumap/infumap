@@ -18,8 +18,7 @@
 
 import { Component, Show } from "solid-js";
 import { ClickState } from "../../../input/state";
-import { isLiveQueryChat, queryChatHasContent } from "../../../items/chat";
-import { asQueryItem } from "../../../items/query-item";
+import { asQueryItem, chatTranscriptUrl, getQueryRuntime } from "../../../items/query-item";
 import { useStore } from "../../../store/StoreProvider";
 import { InfuIconButton } from "../../library/InfuIconButton";
 import { getToolbarFocusItem } from "../toolbarFocus";
@@ -31,10 +30,10 @@ export const Toolbar_Search: Component = () => {
   let openFileDiv: HTMLDivElement | undefined;
 
   const queryItem = () => asQueryItem(getToolbarFocusItem(store));
-  const canOpenChatFile = () => isLiveQueryChat(store, queryItem()) && queryChatHasContent(store, queryItem());
+  const canOpenChatFile = () => getQueryRuntime(store, queryItem()).chat.revision > 0;
 
   const handleOpenFile = () => {
-    window.open(`/files/${queryItem().id}`, "_blank", "noopener");
+    window.open(chatTranscriptUrl(queryItem(), false), "_blank", "noopener");
   };
   const handleOpenFileDown = () => {
     ClickState.setButtonClickBoundsPx(openFileDiv!.getBoundingClientRect());

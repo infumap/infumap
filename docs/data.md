@@ -42,7 +42,9 @@ With the server stopped, `infumap extract pdf --delete-all --dry-run` lists both
 
 ### Chats
 
-`chats/<query_item_id>.chat` holds the working copy of each conversation in [Queries](chats.md).
+`chats/<query_item_id>.chat` holds the working copy of each [chat](chats.md).
+[Moving a chat](chats.md#moving-and-sharing-chats) keeps its item ID, file and object versions.
+A chat on a public page shares its entire transcript, including private tool results.
 
 - The newest chat stays local until the server accepts the first message in another chat.
   Continuing an older chat uploads a new snapshot after the turn ends. Existing local chats
@@ -75,14 +77,15 @@ them when a turn finishes or you delete turns. It checks them against the transc
 Do not edit or delete chat transcripts while the server runs. At startup, Infumap removes transcript files
 whose query items no longer exist and temporary files left by interrupted writes.
 
-If a local-only transcript is missing after a restore, the chat appears empty. If the restored item
+If a local-only transcript is missing after a restore, the chat appears empty in Queries. On another
+page it cannot be opened until you restore the file. If the restored item
 log references a published snapshot, Infumap retrieves that exact version from object storage when
 the chat or search index needs it. Recovery requires hard links in the `chats` directory. A failed
 recovery blocks loading and continuing the chat until the snapshot is available again. Infumap keeps
 existing working copies. In the `chats` directory, `newest` identifies the chat whose upload is
 deferred. Each `<query_item_id>.storage.json` file records the last published version, if any,
 and whether the local copy has unpublished changes. Keep these files with the transcripts.
-On startup, Infumap retries pending uploads for older chats in Queries in the background.
+On startup, Infumap retries pending uploads for older chats outside the trash in the background.
 Chats in the trash keep their files until permanent deletion.
 
 Each encrypted snapshot includes the full transcript, including attachments and tool results.

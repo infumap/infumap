@@ -16,6 +16,7 @@
   along with this program.  If not, see <https://www.gnu.org/licenses/>.
 */
 
+import { canContinueQueryChat } from "../../items/chat";
 import type { SearchResult } from "../../server";
 import { LinkFns, LinkItem, asLinkItem } from "../../items/link-item";
 import {
@@ -215,6 +216,7 @@ export function arrangeQueryWorkspacePathMaybe(
     queryItemGeometry.boundsPx,
     runtime.chat.composerHeightPx ?? undefined,
     runtime.chat.activityHeightPx ?? undefined,
+    !canContinueQueryChat(store, queryItem),
   );
   const pageGeometry: ItemGeometry = {
     boundsPx: transcriptBoundsPx,

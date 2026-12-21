@@ -67,6 +67,11 @@ export const QueryFns = {
   asQueryMeasurable: SearchFns.asSearchMeasurable,
 };
 
+/** The formatted view shows previews. The JSON Lines file contains the complete tool results. */
+export function chatTranscriptUrl(query: QueryItem, raw: boolean): string {
+  return new URL(`/files/${query.id}${raw ? "/chat" : ""}`, query.origin ?? window.location.origin).href;
+}
+
 export function queryIconClass(queryItem: QueryItem): string {
   return queryItem.pinnedTo == PinnedTo.Top ? "fas fa-search" : "far fa-comment";
 }
@@ -123,8 +128,9 @@ export function calcQueryChatTranscriptBoundsPx(
   boundsPx: BoundingBox,
   composerHeightPx: number = QUERY_WORKSPACE_CONTROLS_HEIGHT_PX,
   activityHeightPx: number = 0,
+  readOnly = false,
 ): BoundingBox {
-  const reservedBottomPx = QUERY_CHAT_COMPOSER_BOTTOM_PX +
+  const reservedBottomPx = readOnly ? QUERY_WORKSPACE_CONTROLS_HEIGHT_PX : QUERY_CHAT_COMPOSER_BOTTOM_PX +
     QUERY_CHAT_SETTINGS_HEIGHT_PX +
     Math.max(QUERY_WORKSPACE_CONTROLS_HEIGHT_PX, composerHeightPx) +
     Math.max(0, activityHeightPx) +

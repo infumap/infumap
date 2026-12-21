@@ -133,7 +133,7 @@ function sourceKey(textItem: TextItem): string {
 
 /** Keyed by the attachment, not the item, so items showing the same attachment share its text. */
 function chatAttachmentSourceKey(source: ChatAttachmentSource): string {
-  return `chat-attachment|${source.queryItemId}|${source.attachmentId}`;
+  return `chat-attachment|${source.origin ?? ""}|${source.queryItemId}|${source.attachmentId}`;
 }
 
 export function textDocumentUrl(textItem: TextItem): string {
@@ -160,7 +160,7 @@ export async function fetchTextItemContent(textItem: TextItem): Promise<string> 
 
   const attachment = textItem.chatAttachmentSource;
   const promise = (attachment != null
-    ? server.loadChatAttachment(attachment.queryItemId, attachment.attachmentId)
+    ? server.loadChatAttachment(attachment.queryItemId, attachment.attachmentId, attachment.origin)
     : textItem.origin == null
       ? fetchLocalFileText(textItem.id)
       : fetchRemoteFileText(textItem.origin, textItem.id))

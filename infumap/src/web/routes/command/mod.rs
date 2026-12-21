@@ -746,47 +746,12 @@ fn is_unpinned(item: &Item) -> bool {
   item.pinned_to != Some(PinnedTo::Top)
 }
 
-fn is_in_trash(db: &MutexGuard<'_, Db>, item: &Item) -> bool {
-  item.relationship_to_parent == RelationshipToParent::Child
-    && item
-      .parent_id
-      .as_ref()
-      .is_some_and(|parent_id| db.user.get(&item.owner_id).is_some_and(|user| &user.trash_page_id == parent_id))
-}
-
-/// An earlier chat in the Queries page moved into the trash, which is how a chat is deleted. The current (pinned) chat
-/// stays where it is.
-fn is_chat_moved_to_trash(db: &MutexGuard<'_, Db>, old_item: &Item, new_item: &Item) -> bool {
-  is_queries_page_query_item(db, old_item)
-    && is_unpinned(old_item)
-    && is_unpinned(new_item)
-    && is_in_trash(db, new_item)
-}
-
-/// A query item in the trash moved back to the Queries page, as an earlier chat.
-fn is_chat_restored_from_trash(db: &MutexGuard<'_, Db>, old_item: &Item, new_item: &Item) -> bool {
-  old_item.item_type == ItemType::Search
-    && is_in_trash(db, old_item)
-    && is_queries_page_query_item(db, new_item)
-    && is_unpinned(new_item)
-}
-
-/// A query item leaving the trash for anywhere but the Queries page, where its chat could not be reached.
-fn is_query_item_moved_from_trash_elsewhere(db: &MutexGuard<'_, Db>, old_item: &Item, new_item: &Item) -> bool {
-  old_item.item_type == ItemType::Search
-    && is_in_trash(db, old_item)
-    && !is_in_trash(db, new_item)
-    && !is_queries_page_query_item(db, new_item)
-}
-
 fn item_spatial_position_matches(item: &Item, position_gr: &Vector<i64>) -> bool {
   item.spatial_position_gr.as_ref().is_some_and(|item_position_gr| item_position_gr == position_gr)
 }
 
 fn item_move_fields_changed_to_disallowed_layout(old_item: &Item, new_item: &Item) -> bool {
-  old_item.parent_id != new_item.parent_id
-    || old_item.relationship_to_parent != new_item.relationship_to_parent
-    || old_item.ordering != new_item.ordering
+  old_item.ordering != new_item.ordering
     || (old_item.spatial_position_gr != new_item.spatial_position_gr
       && !item_spatial_position_matches(new_item, &queries_page_query_item_position_gr()))
 }
@@ -818,7 +783,7 @@ fn item_to_api_json_map_with_capabilities(
     item_json.insert(String::from("arrangeAlgorithm"), Value::String(ArrangeAlgorithm::List.as_str().to_owned()));
   }
   if is_queries_page_query_item(db, item) && is_unpinned(item) {
-    // An earlier chat can be dragged, to the trash only; the update guard rejects any other move.
+    // The Queries list controls width. On other pages the owner can resize the same item.
     item_json.insert(String::from("capabilities"), non_resizable_item_capabilities_json());
   } else if is_queries_subpage_item(item) {
     item_json.insert(
@@ -2044,7 +2009,7 @@ mod tests {
   }
 
   #[tokio::test]
-  async fn earlier_chats_move_only_to_and_from_the_trash() {
+  async fn earlier_chats_move_between_pages_and_trash_but_new_query_stays_pinned() {
     let mut t = TestDb::new().await;
     let user = t.db.user.get(&t.user_id).unwrap().clone();
     let query = |pinned_to: Option<PinnedTo>| {
@@ -2099,7 +2064,7 @@ mod tests {
     }
 
     assert!(update(moved_to(get(&pinned_id).await, &user.trash_page_id)).await.is_err(), "current chat to trash");
-    assert!(update(moved_to(get(&earlier_id).await, &user.home_page_id)).await.is_err(), "earlier chat elsewhere");
+    assert!(update(moved_to(get(&pinned_id).await, &user.home_page_id)).await.is_err(), "current chat to home");
     let mut attached = moved_to(get(&earlier_id).await, &user.trash_page_id);
     attached.relationship_to_parent = RelationshipToParent::Attachment;
     assert!(update(attached).await.is_err(), "earlier chat attached to trash");
@@ -2107,9 +2072,14 @@ mod tests {
     reordered.ordering = vec![1];
     assert!(update(reordered).await.is_err(), "earlier chat reordered");
 
+    update(moved_to(get(&earlier_id).await, &user.home_page_id)).await.unwrap();
+    let mut resized = get(&earlier_id).await;
+    resized.spatial_width_gr = Some(9 * GRID_SIZE);
+    update(resized).await.unwrap();
+    assert!(update(moved_to(get(&earlier_id).await, &pinned_id)).await.is_err(), "moved onto another chat");
     update(moved_to(get(&earlier_id).await, &user.trash_page_id)).await.unwrap();
     assert_eq!(get(&earlier_id).await.parent_id.as_ref(), Some(&user.trash_page_id));
-    assert!(update(moved_to(get(&earlier_id).await, &user.home_page_id)).await.is_err(), "trash to elsewhere");
+    update(moved_to(get(&earlier_id).await, &user.home_page_id)).await.unwrap();
     let mut restored_attachment = moved_to(get(&earlier_id).await, &user.queries_page_id);
     restored_attachment.relationship_to_parent = RelationshipToParent::Attachment;
     assert!(update(restored_attachment).await.is_err(), "restored as an attachment");

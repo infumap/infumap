@@ -1,7 +1,7 @@
 # Chats
 
 Infumap saves each chat on the server as you go. You can reload the page or close the browser, then return
-to **Queries** to continue the chat or copy parts of it into your pages.
+to the page that holds the chat to continue it or copy parts of it into your pages.
 
 ## New Query and earlier chats
 
@@ -24,6 +24,28 @@ If the model ran out of context, increase its context window or choose a model w
 If you stop a response or the Infumap server shuts down mid-response, the turn stays visible in the chat.
 Infumap leaves that turn out of later model requests.
 
+## Moving and sharing chats
+
+Drag an earlier chat out of **Queries** onto a page you own. You can use the dock to carry it
+between pages. Click its title to open the conversation, or select its row on a list page.
+You can continue the chat there or drag it back to Queries. **New Query** stays pinned in Queries.
+Shift-dragging the chat creates a link. To copy the text of a single turn, [drag its handle](#copying-part-of-a-chat).
+
+Moving keeps the same chat, links, attachments, model settings and tool permissions. It leaves
+the [storage schedule](#where-chats-are-stored) unchanged. Opening the chat on another page
+doesn't automatically attach that page to your next message.
+
+**Anyone who can read a public page can read the entire chat you put on it, even without
+signing in.** This includes earlier and future messages, prompts, reasoning, privacy reviews,
+attachment text and full tool results, even when the original items are private. Check the
+transcript before you move a chat or make its page public.
+
+Readers can choose **Formatted JSON** for the grouped view or **Open full transcript** for the
+original JSON Lines records, including complete tool results. Only the owner can continue the
+chat, change its settings or delete turns. A link to a private chat grants no access. Moving
+the chat back to Queries or making its page private stops further reads. Readers can keep
+copies they already received.
+
 ## Chat shortcuts
 
 | Action | Mac | Windows and Linux |
@@ -35,7 +57,7 @@ Infumap leaves that turn out of later model requests.
 The shortcut takes you there even if you have a chat open.
 
 On pages where the panel is available, pressing its shortcut again focuses the composer and keeps the chat pinned.
-To expand the panel into Queries, click **Open in Queries** (↗) in its header. You can expand even before sending
+To see the whole chat, click **Expand chat** (↗) in its header. You can expand even before sending
 your first message. The draft, attachments, page and settings follow you. Use Back to return to the panel.
 
 ## Pinned chat
@@ -43,13 +65,13 @@ your first message. The draft, attachments, page and settings follow you. Use Ba
 Pin a chat to keep it with you as you move between pages. One chat is pinned at a time. It is shown in the chat panel,
 over the bottom right of the window on every page except Queries.
 
-- **To pin a chat,** click the pin beside its model in Queries, or choose it from the panel's title.
-  Click the pin again or close the panel to unpin it. The conversation stays in Queries.
+- **To pin a chat,** click the pin beside its model or choose a recent chat from Queries in the panel's title.
+  Click the pin again or close the panel to unpin it. The conversation stays on its page.
 - **The toolbar's chat button,** left of the collections button, opens and closes the panel. It is disabled in Queries.
 - **The panel's title chooses the chat.** Choose **New chat** to unpin the current chat, or select a recent chat.
   A new chat starts with New Query's setup. Change the profile, scope, model and tools under the input.
   Sending the first message pins the chat.
-- **The panel shows the latest exchange only.** Use **Open in Queries** (↗) to read the whole conversation,
+- **The panel shows the latest exchange only.** Use **Expand chat** (↗) to read the whole conversation,
   including a response in progress.
 - **To move the panel,** drag its header to any corner of the window. Drag its edges away from that corner to resize
   it. It grows with the answer until you drag its top or bottom edge, which sets its height; double-click that edge
@@ -67,7 +89,7 @@ Drag an item or selection onto the panel to attach it without moving it, or past
 A Shift-drag makes a copy, which can't be attached.
 
 Attachments are read whatever the chat's scope. The draft and its attachments stay as you move between pages, but a
-reload clears them. To select skills with `/`, open the chat in Queries.
+reload clears them. To select skills with `/`, expand the chat.
 
 ## Chat history and activity
 
@@ -77,7 +99,7 @@ at a time.
 
 ### Response info
 
-Expand **Response info** above an answer in Queries or below the latest answer in the pinned
+Expand **Response info** above an answer in the full chat or below the latest answer in the pinned
 chat. While the model is responding, use **Activity** in the pinned chat. Each round represents
 one model request. The turn time also includes time spent running tools and waiting for approvals.
 
@@ -99,7 +121,7 @@ data may show fewer fields.
 
 ### Transcript and privacy reviews
 
-Select a chat in **Queries** and click **Open text file** in the toolbar to read it as indented JSON.
+Select a chat and click **Open text file** in the toolbar to read it as indented JSON.
 The chat's setup appears once at the top. Each entry in `turns` contains your message, its settings and
 the model rounds that followed. `user.content` appears only when the model received different text,
 for example when you attached a file.
@@ -519,7 +541,7 @@ you have an off-site backup. See [Chat data and recovery](data.md#chats).
 
 ## Deleting turns and continuing a chat
 
-In **Queries**, find the first message you want to remove. Click the trash icon (**Delete this turn and after**)
+Open the chat and find the first message you want to remove. Click the trash icon (**Delete this turn and after**)
 beside **You** and confirm. If a response is running, stop it or wait for it to finish first.
 
 This removes that message, its reply and all later turns from the current conversation,
@@ -534,13 +556,13 @@ its title, scope and tools intact.
 
 ## Deleting an earlier chat
 
-Drag an earlier chat from Queries to the trash. If a response is running, stop it or wait for it to finish.
-New Query cannot be deleted. You can drag a trashed chat back to Queries until you empty the trash.
+Drag an earlier chat to the trash. If a response is running, stop it or wait for it to finish.
+New Query cannot be deleted. Until you empty the trash, you can restore a chat to Queries or another page you own.
 Moving the chat leaves its stored versions in place. Emptying the trash deletes the working copy
 and all stored versions, including those referenced by older account backups. If the chat is
 busy uploading, wait for it to finish and retry.
 
-Chats stay in Queries. If you saved a chat on another page in an earlier version, its `.chat` item
+If you saved a chat on another page in an earlier version, its `.chat` item
 still shows its title. You can drag it to the trash and empty the trash to delete it permanently.
 You can no longer open that item or continue the conversation from it.
 

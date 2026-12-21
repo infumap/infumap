@@ -37,12 +37,50 @@ pub(crate) fn is_queries_page_query_item(db: &Db, item: &Item) -> bool {
     && db.user.get(&item.owner_id).is_some_and(|user| item.parent_id.as_ref() == Some(&user.queries_page_id))
 }
 
+pub(crate) fn active_query(db: &Db, item: &Item) -> bool {
+  // A page can be converted to a table or composite without rewriting its children.
+  item.item_type == ItemType::Search
+    && item.relationship_to_parent == RelationshipToParent::Child
+    && item
+      .parent_id
+      .as_ref()
+      .and_then(|id| db.item.get(id).ok())
+      .is_some_and(|parent| parent.owner_id == item.owner_id)
+    && !crate::ai::search_eligibility::is_in_trash(db, item)
+}
+
 pub(crate) fn authorized_query<'a>(db: &'a Db, owner: &Uid, id: &Uid) -> InfuResult<&'a Item> {
   db.item
     .get(id)
     .ok()
-    .filter(|item| &item.owner_id == owner && is_queries_page_query_item(db, item))
+    .filter(|item| &item.owner_id == owner && active_query(db, item))
     .ok_or_else(|| "The chat was not found.".into())
+}
+
+/// A query outside Queries can be a search box without a conversation. A published
+/// chat still exists if it needs to recover its missing working copy.
+pub(crate) struct ChatSource {
+  pub data_dir: String,
+  key: Option<ObjectKey>,
+}
+
+impl ChatSource {
+  async fn find(db: &AsyncMutex<Db>, owner: &Uid, id: &Uid) -> InfuResult<Option<Self>> {
+    let guard = db.lock().await;
+    let item = authorized_query(&guard, owner, id)?;
+    let data_dir = guard.item.data_dir().to_owned();
+    let key = object_refs(item).next();
+    let needs_file = key.is_none() && !is_queries_page_query_item(&guard, item);
+    drop(guard);
+    if needs_file && !fs::try_exists(transcript_path(&data_dir, owner, id)?).await? {
+      return Ok(None);
+    }
+    Ok(Some(Self { data_dir, key }))
+  }
+
+  pub async fn open(db: &AsyncMutex<Db>, owner: &Uid, id: &Uid) -> InfuResult<Self> {
+    Self::find(db, owner, id).await?.ok_or_else(|| "The chat was not found.".into())
+  }
 }
 
 struct Published<'a> {
@@ -60,10 +98,18 @@ pub(crate) struct ChatFile<'a> {
 
 impl<'a> ChatFile<'a> {
   pub async fn open(db: &'a AsyncMutex<Db>, store: &'a ObjectStore, owner: &'a Uid, id: &'a Uid) -> InfuResult<Self> {
-    let guard = db.lock().await;
-    let item = authorized_query(&guard, owner, id)?;
-    let published = object_refs(item).next().map(|key| Published { db, store, key });
-    Ok(Self { owner, id, path: transcript_path(guard.item.data_dir(), owner, id)?, published })
+    Self::from_source(db, store, owner, id, ChatSource::open(db, owner, id).await?)
+  }
+
+  fn from_source(
+    db: &'a AsyncMutex<Db>,
+    store: &'a ObjectStore,
+    owner: &'a Uid,
+    id: &'a Uid,
+    source: ChatSource,
+  ) -> InfuResult<Self> {
+    let published = source.key.map(|key| Published { db, store, key });
+    Ok(Self { owner, id, path: transcript_path(&source.data_dir, owner, id)?, published })
   }
 
   #[cfg(test)]
@@ -183,10 +229,11 @@ pub async fn local_for_startup(data_dir: &str, item: &Item) -> InfuResult<Option
 /// Other query items (for example a search box on a page) have no chat content.
 /// Always authorize the current item again before reading a background worker's snapshot.
 pub async fn read_for_search(db: &AsyncMutex<Db>, store: &ObjectStore, item: &Item) -> InfuResult<Vec<u8>> {
-  if !is_queries_page_query_item(&*db.lock().await, item) {
+  if !active_query(&*db.lock().await, item) {
     return Ok(vec![]);
   }
-  let file = ChatFile::open(db, store, &item.owner_id, &item.id).await?;
+  let Some(source) = ChatSource::find(db, &item.owner_id, &item.id).await? else { return Ok(vec![]) };
+  let file = ChatFile::from_source(db, store, &item.owner_id, &item.id, source)?;
   if file.version() != item.object_version_id {
     return Err("Chat changed during search processing.".into());
   }

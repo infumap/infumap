@@ -933,7 +933,7 @@ function addLocalQueryUserTurn(
 function addLocalQueryAttachment(
   queryItem: QueryItem, compositeId: Uid, ordering: Uint8Array, attachment: LoadChatAttachment,
 ): Item {
-  const attachmentItem = createChatAttachmentItem(queryItem.ownerId, compositeId, ordering, attachment, queryItem.id);
+  const attachmentItem = createChatAttachmentItem(queryItem.ownerId, compositeId, ordering, attachment, queryItem.id, queryItem.origin);
   attachmentItem.clientOnly = true;
   makeQueryChatItemReadOnly(attachmentItem);
   makeQueryChatTurnCopyable(attachmentItem);
@@ -1223,7 +1223,7 @@ async function archiveQueryChatAfterFirstTurn(
   isCurrent: () => boolean,
 ): Promise<void> {
   const user = store.user.getUserMaybe();
-  if (user == null || !isLiveQueryChat(store, queryItemMaybeStale)) {
+  if (user == null || queryItemMaybeStale.parentId != user.queriesPageId || !canContinueQueryChat(store, queryItemMaybeStale)) {
     return;
   }
   await ensureQueryEntryUnderQueries(store, user.queriesPageId, queryItemMaybeStale.id, isCurrent);
@@ -1243,6 +1243,7 @@ export async function submitQueryChatMessage(
   skillMentions: Array<ChatSkillMention> = [],
   sentFromPageId: Uid | null = null,
 ): Promise<boolean> {
+  if (!canContinueQueryChat(store, queryItem)) { return false; }
   if (rawText.trim() == "" && attachments.length == 0) { return true; }
   const chat = getQueryRuntime(store, queryItem).chat;
   if (chat.requestId != null || chat.runningElsewhere || activeQueryChatRequestByQueryId.has(queryItem.id)) {
@@ -1560,9 +1561,7 @@ const queryChatGenerations = new Map<Uid, number>();
 
 /** Loads a live chat's transcript into the chat view, once until the chat is next cleared. */
 export async function ensureQueryChatLoaded(store: StoreContextModel, queryItem: QueryItem): Promise<void> {
-  if (!isLiveQueryChat(store, queryItem)) {
-    return;
-  }
+  if (queryItem.parentId == store.user.getUserMaybe()?.trashPageId) { return; }
   const loadState = getQueryRuntime(store, queryItem).chat.loadState;
   if (loadState == "loaded" || loadState == "failed") {
     return;
@@ -1587,7 +1586,7 @@ async function loadQueryChat(store: StoreContextModel, queryItem: QueryItem, gen
     (queryChatGenerations.get(queryItem.id) ?? 0) == generation;
   updateQueryRuntime(store, queryItem, current => ({ ...current, chat: { ...current.chat, loadState: "loading" } }));
   try {
-    const response = await server.loadChat(queryItem.id);
+    const response = await server.loadChat(queryItem.id, queryItem.origin);
     if (isCurrent()) {
       applyLoadedQueryChat(store, queryItem, response);
     }
@@ -1612,7 +1611,7 @@ export function queryForDeletableTurn(store: StoreContextModel, root: Item): Que
   const page = itemState.get(root.parentId);
   if (page?.clientOnlyKind != ClientOnlyItemKind.QueryChatPage) { return null; }
   const query = itemState.get(page.parentId);
-  if (!isQueryItem(query) || !isLiveQueryChat(store, query)) { return null; }
+  if (!isQueryItem(query) || !canContinueQueryChat(store, query)) { return null; }
   const chat = getQueryRuntime(store, query).chat;
   return chat.loadState == "loaded" && chat.requestId == null && !chat.runningElsewhere &&
     chat.userTurns[root.id] != null ? query : null;
@@ -1662,11 +1661,11 @@ export function deleteQueryChatTurns(store: StoreContextModel, root: Item): void
 /** Poll only while no stream is attached, including while another tab deletes turns. */
 export async function refreshQueryChatRunningElsewhere(store: StoreContextModel, queryItem: QueryItem): Promise<void> {
   const chat = getQueryRuntime(store, queryItem).chat;
-  if (!chat.runningElsewhere || chat.requestId != null || activeQueryChatRequestByQueryId.has(queryItem.id) || !isLiveQueryChat(store, queryItem)) { return; }
+  if (!chat.runningElsewhere || chat.requestId != null || activeQueryChatRequestByQueryId.has(queryItem.id) || !canContinueQueryChat(store, queryItem)) { return; }
   const generation = queryChatGenerations.get(queryItem.id) ?? 0;
   const accountId = store.user.getUserMaybe()?.userId;
   try {
-    const response = await server.loadChat(queryItem.id);
+    const response = await server.loadChat(queryItem.id, queryItem.origin);
     if (accountId != store.user.getUserMaybe()?.userId || generation != (queryChatGenerations.get(queryItem.id) ?? 0)) { return; }
     const current = getQueryRuntime(store, queryItem).chat;
     if (!current.runningElsewhere || current.requestId != null || activeQueryChatRequestByQueryId.has(queryItem.id)) { return; }
@@ -1685,10 +1684,11 @@ export async function refreshQueryChatRunningElsewhere(store: StoreContextModel,
   }
 }
 
-/** Only query items in the Queries page have transcripts. */
-export function isLiveQueryChat(store: StoreContextModel, queryItem: QueryItem): boolean {
+/** Shared conversations are read-only, even for a signed-in reader. */
+export function canContinueQueryChat(store: StoreContextModel, queryItem: QueryItem): boolean {
   const user = store.user.getUserMaybe();
-  return user != null && queryItem.parentId == user.queriesPageId && queryItem.origin == null;
+  return user != null && queryItem.ownerId == user.userId && queryItem.origin == null &&
+    queryItem.parentId != user.trashPageId;
 }
 
 function applyLoadedQueryChat(
@@ -1696,14 +1696,14 @@ function applyLoadedQueryChat(
 ): void {
   batch(() => {
     const settings = response.lastSettings;
-    if (settings != null) { restoreQueryConfiguration(store, queryItem, settings); }
+    if (settings != null && canContinueQueryChat(store, queryItem)) { restoreQueryConfiguration(store, queryItem, settings); }
     updateQueryRuntime(store, queryItem, current => ({
       ...current,
       chat: {
         ...current.chat,
         revision: response.revision,
         loadState: "loaded",
-        runningElsewhere: response.running,
+        runningElsewhere: response.running && canContinueQueryChat(store, queryItem),
         contextTokens: response.contextTokens?.tokens ?? null,
         contextTokensExact: response.contextTokens?.exact ?? false,
         fixedSetup: response.setup,
@@ -1751,7 +1751,7 @@ function attachLoadedQueryChatRun(
   store: StoreContextModel, queryItem: QueryItem, turn: LoadChatTurn, cancellationRequested = false,
 ): void {
   if (getQueryRuntime(store, queryItem).chat.requestId != null || activeQueryChatRequestByQueryId.has(queryItem.id) ||
-      !isLiveQueryChat(store, queryItem)) { return; }
+      !canContinueQueryChat(store, queryItem)) { return; }
   updateQueryRuntime(store, queryItem, current => ({
     ...current, chat: { ...current.chat, requestId: turn.requestId, runningElsewhere: false },
   }));

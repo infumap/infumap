@@ -742,26 +742,30 @@ async fn update_item(
       return Err(format!("Item '{}' cannot be pinned or unpinned in the Queries page.", item.id).into());
     }
   }
-  let chat_moved_to_trash = is_chat_moved_to_trash(&db, &old_item, &item);
-  let chat_restored_from_trash = is_chat_restored_from_trash(&db, &old_item, &item);
-  if chat_moved_to_trash && crate::ai::chat_transcripts::chat_is_locked(&session.user_id, &item.id) {
-    return Err(format!("Chat '{}' is busy. Retry moving it to the trash when it finishes.", item.id).into());
-  }
-  if is_query_item_moved_from_trash_elsewhere(&db, &old_item, &item) {
-    return Err(format!("Query item '{}' can only be restored from the trash to the Queries page.", item.id).into());
-  }
-  let chat_trash_move = chat_moved_to_trash || chat_restored_from_trash;
-  if !chat_trash_move
-    && (is_queries_page_query_item(&db, &old_item) || is_queries_page_query_item(&db, &item))
-    && item_move_fields_changed_to_disallowed_layout(&old_item, &item)
-  {
-    return Err(format!("Queries page query item '{}' cannot be moved.", item.id).into());
-  }
-  if !chat_trash_move
-    && (is_queries_page_query_item(&db, &old_item) || is_queries_page_query_item(&db, &item))
-    && item_resize_fields_changed_to_disallowed_layout(&old_item, &item)
-  {
-    return Err(format!("Queries page query item '{}' cannot be resized.", item.id).into());
+  if old_item.item_type == ItemType::Search {
+    let changes_parent =
+      old_item.parent_id != item.parent_id || old_item.relationship_to_parent != item.relationship_to_parent;
+    if changes_parent {
+      let owned_page = item.relationship_to_parent == RelationshipToParent::Child
+        && item
+          .parent_id
+          .as_ref()
+          .and_then(|id| db.item.get(id).ok())
+          .is_some_and(|parent| is_page_item(parent) && parent.owner_id == session.user_id);
+      if !is_unpinned(&old_item) || item.pinned_to.is_some() || !owned_page {
+        return Err("Only earlier chats can be moved, directly onto a page you own.".into());
+      }
+      if is_in_trash(&db, &item) && crate::ai::chat_transcripts::chat_is_locked(&session.user_id, &item.id) {
+        return Err(format!("Chat '{}' is busy. Retry moving it to the trash when it finishes.", item.id).into());
+      }
+    } else if is_queries_page_query_item(&db, &old_item) {
+      if item_move_fields_changed_to_disallowed_layout(&old_item, &item) {
+        return Err(format!("Queries page query item '{}' cannot be moved.", item.id).into());
+      }
+      if item_resize_fields_changed_to_disallowed_layout(&old_item, &item) {
+        return Err(format!("Queries page query item '{}' cannot be resized.", item.id).into());
+      }
+    }
   }
   if is_queries_subpage_item(&old_item) && (client_request || queries_subpage_update_disallowed(&old_item, &item)) {
     let name = queries_subpage_name(&old_item.owner_id, &old_item.id).unwrap_or("Special");

@@ -14,7 +14,7 @@
 // You should have received a copy of the GNU Affero General Public License
 // along with this program.  If not, see <https://www.gnu.org/licenses/>.
 
-//! Live chat transcripts: one JSONL file per query item in the Queries page, at
+//! Live chat transcripts: one JSONL file per conversation, at
 //! `user_{id}/chats/{query_item_id}.chat`. The file is the authoritative transcript of the chat: a request carries
 //! only the new message and the revision it expects, and the model history is built from the file. If the client
 //! sent the history, a reload, a second tab or a cancelled turn would leave two copies that disagree.

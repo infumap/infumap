@@ -19,6 +19,7 @@
 import { LINE_HEIGHT_PX } from "../../constants";
 import { CursorEventState, MouseActionState } from "../../input/state";
 import { PageFlags } from "../../items/base/flags-item";
+import { isQueryItem } from "../../items/query-item";
 import { ItemType } from "../../items/base/item";
 import { ItemFns } from "../../items/base/item-polymorphism";
 import { asLinkItem, isLink, LinkItem, StandInItem } from "../../items/link-item";
@@ -149,7 +150,9 @@ export function arrange_single_cell_page(
     const childItemIsEmbeddedInteractive = isPage(childItem) && pageUsesEmbeddedInteractiveMode(asPageItem(childItem));
     const renderChildrenAsFull = !(flags & ArrangeItemFlags.IsPreview) && arrangeFlagIsRoot(flags);
 
-    const cellGeometry = ItemFns.calcGeometry_InCell(childItem, cellBoundsPx, false, !!(flags & ArrangeItemFlags.IsPopupRoot), false, false, false, false, false, false, store.smallScreenMode());
+    const soloChat = displayItem_pageWithChildren.id == SOLO_ITEM_HOLDER_PAGE_UID && isQueryItem(childItem);
+    const cellGeometry = ItemFns.calcGeometry_InCell(childItem, cellBoundsPx, false, !!(flags & ArrangeItemFlags.IsPopupRoot), false, false, false, false, soloChat, false, store.smallScreenMode());
+    if (soloChat) { cellGeometry.hitboxes = []; }
 
     childrenPaths.push(arrangeItemPath(
       store, pageWithChildrenVePath, ArrangeAlgorithm.Grid, childItem, actualLinkItemMaybe, cellGeometry,

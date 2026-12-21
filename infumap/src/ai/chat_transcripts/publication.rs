@@ -9,7 +9,6 @@ use crate::ai::artifact_io::atomic_write;
 use crate::storage::db::Db;
 use crate::storage::object::ObjectStore;
 use crate::util::fs::expand_tilde;
-use infusdk::item::ItemType;
 use infusdk::util::infu::InfuResult;
 use infusdk::util::uid::{Uid, is_uid};
 use serde::{Deserialize, Serialize};
@@ -76,10 +75,9 @@ async fn newest_at_startup(db: &Db, owner: &Uid) -> InfuResult<Option<Uid>> {
     Err(e) if e.kind() == ErrorKind::NotFound => {}
     Err(e) => return Err(e.into()),
   }
-  let user = db.user.get(owner).ok_or("Chat owner not found.")?;
   let mut latest = None;
-  for item in db.item.get_children(&user.queries_page_id)? {
-    if item.item_type != ItemType::Search {
+  for item in db.item.user_items(owner) {
+    if !super::active_query(db, item) {
       continue;
     }
     match existing_created_at(dir, owner, &item.id).await {

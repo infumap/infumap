@@ -1232,12 +1232,12 @@ function chatDropRejectionMessage(store: StoreContextModel, targetVe: VisualElem
     if (item == null || !isQueryItem(item)) {
       continue;
     }
-    if (entry.parentId == user.queriesPageId && (attaching || targetId != user.trashPageId)) {
-      return "An earlier chat can only be moved to the trash";
+    if (attaching || !isPage(targetVe.displayItem) || targetVe.displayItem.ownerId != user.userId ||
+      targetVe.displayItem.origin != null) {
+      return "Move a chat directly onto a page you own";
     }
-    if (entry.parentId == user.trashPageId &&
-      (attaching || (targetId != user.queriesPageId && targetId != user.trashPageId))) {
-      return "A chat can only be restored to the Queries page";
+    if (entry.parentId == user.queriesPageId && targetId == user.queriesPageId) {
+      return "Chats in Queries are ordered automatically";
     }
   }
   return null;

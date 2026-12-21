@@ -142,7 +142,7 @@ export interface ChatRequest extends QueryChatSettings {
   requestId: string,
   /** The model history, for a chat without a transcript. Omitted for a live chat. */
   messages?: Array<ChatMessage>,
-  /** A query item in the Queries page whose transcript holds the chat. */
+  /** The query item whose transcript holds the chat, wherever the item is placed. */
   queryItemId?: Uid,
   /** For a new live turn: the revision last seen. An existing request ID recovers its original turn. */
   expectedRevision?: number,
@@ -1727,8 +1727,9 @@ export const server = {
   },
 
   /** A live chat's transcript, for the chat view. */
-  loadChat: async (queryItemId: Uid): Promise<LoadChatResponse> => {
-    return constructCommandPromise(null, COMMAND_LOAD_CHAT, { queryItemId }, null);
+  loadChat: async (queryItemId: Uid, origin: string | null): Promise<LoadChatResponse> => {
+    const send = origin == null ? constructCommandPromise : constructCommandPromise_remote;
+    return send(origin, COMMAND_LOAD_CHAT, { queryItemId }, null);
   },
 
   deleteChatTurns: async (
@@ -1737,8 +1738,9 @@ export const server = {
     return constructCommandPromise(null, COMMAND_DELETE_CHAT_TURNS, { queryItemId, requestId, expectedRevision }, null);
   },
 
-  loadChatAttachment: async (queryItemId: Uid, attachmentId: Uid): Promise<string> => {
-    return constructCommandPromise(null, COMMAND_LOAD_CHAT_ATTACHMENT, { queryItemId, attachmentId }, null)
+  loadChatAttachment: async (queryItemId: Uid, attachmentId: Uid, origin: string | null = null): Promise<string> => {
+    const send = origin == null ? constructCommandPromise : constructCommandPromise_remote;
+    return send(origin, COMMAND_LOAD_CHAT_ATTACHMENT, { queryItemId, attachmentId }, null)
       .then((response: { text: string }) => response.text);
   },
 

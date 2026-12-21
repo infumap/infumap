@@ -115,10 +115,11 @@ export function createChatAttachmentItem(
   ordering: Uint8Array,
   attachment: LoadChatAttachment,
   queryItemId: Uid,
+  origin: string | null,
 ): TextItem {
   const item = TextFns.create(ownerId, parentId, RelationshipToParent.Child, attachment.title, ordering);
   item.mimeType = attachment.mimeType;
   item.fileSizeBytes = attachment.sizeBytes;
-  item.chatAttachmentSource = { queryItemId, attachmentId: attachment.id };
+  item.chatAttachmentSource = { queryItemId, attachmentId: attachment.id, origin };
   return item;
 }

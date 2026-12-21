@@ -21,11 +21,11 @@ import { arrangeNow } from "../layout/arrange";
 import { HitboxFlags, HitboxFns } from "../layout/hitbox";
 import { ItemGeometry } from "../layout/item-geometry";
 import { RelationshipToParent } from "../layout/relationship-to-parent";
-import { VisualElement, VeFns } from "../layout/visual-element";
+import { VisualElement, VisualElementFlags, VeFns } from "../layout/visual-element";
 import { StoreContextModel } from "../store/StoreProvider";
 import { BoundingBox, cloneBoundingBox, Dimensions, zeroBoundingBoxTopLeft } from "../util/geometry";
 import { currentUnixTimeSeconds, panic } from "../util/lang";
-import { EMPTY_UID, Uid, newUid } from "../util/uid";
+import { EMPTY_UID, POPUP_LINK_UID, Uid, newUid } from "../util/uid";
 import { calcGeometryOfAttachmentItemImpl } from "./base/attachments-item";
 import { normalizeItemCapabilities } from "./base/capabilities-item";
 import { FlagsMixin, SearchFlags } from "./base/flags-item";
@@ -336,12 +336,8 @@ export const SearchFns = {
       }
       return;
     }
-    store.history.setFocus(VeFns.veToPath(visualElement));
-    arrangeNow(store, "search-click");
-  },
-
-  handleLinkClick: (_visualElement: VisualElement): void => {
-    // Search is a placeholder item type for now.
+    if (visualElement.flags & (VisualElementFlags.Popup | VisualElementFlags.ListPageRoot)) { return; }
+    openQueryPopup(store, asSearchItem(visualElement.displayItem), visualElement);
   },
 
   cloneMeasurableFields: (search: SearchMeasurable): SearchMeasurable => {
@@ -372,6 +368,16 @@ export const SearchFns = {
   },
 };
 
+
+/** Use the same workspace as a selected list row, without changing the containing page. */
+export function openQueryPopup(store: StoreContextModel, item: SearchItem, source?: VisualElement): void {
+  const pagePath = store.history.currentPagePath();
+  if (pagePath == null || item.parentId == store.user.getUserMaybe()?.trashPageId) { return; }
+  const actualVeid = source ? VeFns.actualVeidFromVe(source) : { itemId: item.id, linkIdMaybe: null };
+  store.history.pushPopup({ actualVeid, vePath: source ? VeFns.veToPath(source) : pagePath });
+  store.history.setFocus(VeFns.addVeidToPath({ itemId: item.id, linkIdMaybe: POPUP_LINK_UID }, pagePath));
+  arrangeNow(store, "query-popup");
+}
 
 export function isSearch(item: ItemTypeMixin | null): boolean {
   if (item == null) { return false; }

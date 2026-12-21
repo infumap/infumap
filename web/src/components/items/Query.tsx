@@ -18,6 +18,9 @@
 
 import { Component, For, Show, batch, createEffect, createMemo, createSignal, onCleanup, untrack } from "solid-js";
 import { Portal } from "solid-js/web";
+import { navigateBack } from "../../layout/navigation";
+import { itemState } from "../../store/ItemState";
+import { PermissionFlags } from "../../items/base/permission-flags-item";
 import { arrangeNow, requestArrange } from "../../layout/arrange";
 import { VeFns, VisualElementFlags } from "../../layout/visual-element";
 import { useStore } from "../../store/StoreProvider";
@@ -40,7 +43,7 @@ import { QuerySearchStatusLinks } from "./QuerySearchStatusLinks";
 import { ChatStorageIndicator } from "./ChatStorageIndicator";
 import { initializeQueryConfiguration, queryConfigurationChangeBlockedReason } from "../../items/query-configuration-state";
 import { queryConfigurationUnavailableReason } from "../../items/query-configuration-availability";
-import { LIST_PAGE_MAIN_ITEM_LINK_ITEM } from "../../layout/arrange/page_list";
+import { showsQueryWorkspace } from "../../layout/arrange/item";
 import { setCaretPosition } from "../../util/caret";
 import { itemCanEdit, itemCanResize } from "../../items/base/capabilities-item";
 import { ItemType } from "../../items/base/item";
@@ -70,6 +73,7 @@ import {
   QUERY_CHAT_COMPOSER_BOTTOM_PX,
   QUERY_CHAT_SETTINGS_HEIGHT_PX,
   QUERY_CHAT_TRANSCRIPT_COMPOSER_GAP_PX,
+  chatTranscriptUrl,
   calcQueryWorkspaceControlsWidthPx,
   calcQueryWorkspaceResultsTopPx,
   getQueryMode,
@@ -90,7 +94,7 @@ import {
 } from "../../items/query-item";
 import { materializeSearchResults } from "../../layout/search_materialize";
 import { TransientMessageType } from "../../store/StoreProvider_Overlay";
-import { ArrangeAlgorithm } from "../../items/page-item";
+import { ArrangeAlgorithm, asPageItem, isPage } from "../../items/page-item";
 import {
   clearQuerySearchSelection,
   loadMoreQuerySearchResults,
@@ -101,10 +105,11 @@ import {
 } from "../../items/query";
 import {
   cancelQueryChatRequest,
+  clearQueryChat,
   queryChatConnectionStatus,
   chatStreamingStateForQuery,
   ensureQueryChatLoaded,
-  isLiveQueryChat,
+  canContinueQueryChat,
   queryChatContextTokenDisplay,
   queryChatHasContent,
   queryChatUsesInfumapData,
@@ -180,11 +185,17 @@ const QueryView: Component<VisualElementProps> = (props: VisualElementProps) => 
   /** The request serial of the search in flight, so only the latest search clears it. */
   const [searchingSerial, setSearchingSerial] = createSignal<number | null>(null);
   const isSearching = () => searchingSerial() != null;
-  const isListPageMainRoot = () =>
-    !!(props.visualElement.flags & VisualElementFlags.ListPageRoot) ||
-    props.visualElement.linkItemMaybe?.id == LIST_PAGE_MAIN_ITEM_LINK_ITEM;
+  const isPopup = () => !!(props.visualElement.flags & VisualElementFlags.Popup);
+  const isWorkspace = () => showsQueryWorkspace(props.visualElement);
   const queryItem = () => asQueryItem(props.visualElement.displayItem);
-  const sharedDraft = isListPageMainRoot() ? expandedChatDraft(queryItem().id) : null;
+  const owner = () => canContinueQueryChat(store, queryItem());
+  // A reader has no live connection to the owner's run. Reopen against the current
+  // permissions and transcript, even if the owner has continued the chat elsewhere.
+  if (isWorkspace() && !owner()) {
+    const item = queryItem();
+    onCleanup(() => clearQueryChat(store, item));
+  }
+  const sharedDraft = isWorkspace() ? expandedChatDraft(queryItem().id) : null;
   const draft = sharedDraft ?? createChatDraft();
   const {
     text: chatText, setText: setChatText, attachments: draftAttachments, setAttachments: setDraftAttachments,
@@ -292,7 +303,13 @@ const QueryView: Component<VisualElementProps> = (props: VisualElementProps) => 
     }
     setChatActivityFollowingLatest(chatActivityIsNearBottom(chatActivityBody));
   };
-  const canEdit = () => itemCanEdit(queryItem());
+  const canEdit = () => owner() && itemCanEdit(queryItem());
+  const sharedPage = () => {
+    store.touchToolbarDependency();
+    const id = queryItem().parentId;
+    const parent = id == null ? null : itemState.get(id);
+    return parent != null && isPage(parent) && asPageItem(parent).permissionFlags == PermissionFlags.Public;
+  };
   const canResize = () => itemCanResize(queryItem());
   // New Query normally commits text on blur. The expanded panel needs each edit immediately for Back.
   const queryText = () => sharedDraft && !isSearchMode() ? chatText() : getQueryText(store, queryItem());
@@ -302,7 +319,7 @@ const QueryView: Component<VisualElementProps> = (props: VisualElementProps) => 
   const searchHasMoreResults = () => getQuerySearchHasMoreResults(store, queryItem());
   const hasSubmittedQuery = () => queryMode() != null;
   const hasSearchResults = () => (getQuerySearchResults(store, queryItem())?.length ?? 0) > 0;
-  /** An earlier chat in the Queries page can only be continued, not used to search. */
+  /** An earlier chat can only be continued, not used to search. */
   const isChatHistoryEntry = () => isQueryChatHistoryEntry(store, queryItem());
   const queryProfileBlockedReason = () => queryConfigurationChangeBlockedReason(store, queryItem()) ??
     (isChatHistoryEntry() && getQueryRuntime(store, queryItem()).chat.loadState == "unloaded" ? "Wait for this chat to load before changing settings." : null);
@@ -634,7 +651,7 @@ const QueryView: Component<VisualElementProps> = (props: VisualElementProps) => 
   };
 
   createEffect(() => {
-    if (!isListPageMainRoot()) { return; }
+    if (!isWorkspace()) { return; }
     onCleanup(registerQuerySearchLoadMoreHandler(queryItem().id, loadMoreSearchResults));
   });
 
@@ -667,7 +684,7 @@ const QueryView: Component<VisualElementProps> = (props: VisualElementProps) => 
   };
 
   createEffect(() => {
-    if (!isListPageMainRoot() || store.overlay.discardQuerySearchRequest.get() != queryItem().id) {
+    if (!isWorkspace() || store.overlay.discardQuerySearchRequest.get() != queryItem().id) {
       return;
     }
     store.overlay.discardQuerySearchRequest.set(null);
@@ -974,7 +991,7 @@ const QueryView: Component<VisualElementProps> = (props: VisualElementProps) => 
   };
 
   createEffect(() => {
-    initializeQueryConfiguration(store, queryItem());
+    if (isWorkspace() && owner()) { initializeQueryConfiguration(store, queryItem()); }
   });
 
   createEffect(() => {
@@ -1010,7 +1027,7 @@ const QueryView: Component<VisualElementProps> = (props: VisualElementProps) => 
   });
 
   createEffect(() => {
-    if (!isChatMode()) {
+    if (!isWorkspace() || !owner() || !isChatMode()) {
       return;
     }
     const nextHeightPx = chatTextareaHeightPx() + draftAttachmentsRowPx();
@@ -1022,6 +1039,7 @@ const QueryView: Component<VisualElementProps> = (props: VisualElementProps) => 
   });
 
   createEffect(() => {
+    if (!isWorkspace() || !owner()) { return; }
     const nextHeightPx = chatActivityPanelHeightPx();
     const currentHeightPx = getQueryRuntime(store, queryItem()).chat.activityHeightPx ?? 0;
     if (currentHeightPx == nextHeightPx) {
@@ -1033,7 +1051,7 @@ const QueryView: Component<VisualElementProps> = (props: VisualElementProps) => 
 
   createEffect(() => {
     // A chat's transcript is on the server; show it when the query item is shown, including after a reload.
-    if (isListPageMainRoot() && getQueryRuntime(store, queryItem()).chat.loadState == "unloaded") {
+    if (isWorkspace() && getQueryRuntime(store, queryItem()).chat.loadState == "unloaded") {
       void ensureQueryChatLoaded(store, queryItem());
     }
   });
@@ -1041,7 +1059,7 @@ const QueryView: Component<VisualElementProps> = (props: VisualElementProps) => 
   createEffect(() => {
     const item = queryItem();
     const chat = getQueryRuntime(store, item).chat;
-    if (!isListPageMainRoot() || !chat.runningElsewhere || chat.requestId != null) { return; }
+    if (!isWorkspace() || !chat.runningElsewhere || chat.requestId != null) { return; }
     let refreshing = false;
     const interval = window.setInterval(() => {
       if (refreshing) { return; }
@@ -1059,12 +1077,12 @@ const QueryView: Component<VisualElementProps> = (props: VisualElementProps) => 
   });
 
   createEffect(() => {
-    if (isListPageMainRoot() && isChatMode() && pendingInputFocus() != null) {
+    if (isWorkspace() && isChatMode() && pendingInputFocus() != null) {
       // A loaded transcript switched the query item to its chat, which has no query input.
       setPendingInputFocus(null);
       return;
     }
-    if (!isListPageMainRoot() || pendingInputFocus() == null || !isEditing()) {
+    if (!isWorkspace() || pendingInputFocus() == null || !isEditing()) {
       return;
     }
     const pendingFocus = pendingInputFocus()!;
@@ -1095,7 +1113,7 @@ const QueryView: Component<VisualElementProps> = (props: VisualElementProps) => 
 
   createEffect(() => {
     // A chat has no query input. Leaves the request for the New Query item that has one.
-    if (!isListPageMainRoot() || isChatMode()) {
+    if (!isWorkspace() || !owner() || isChatMode()) {
       return;
     }
     if (!store.overlay.autoFocusSearchInput.get()) {
@@ -1111,7 +1129,7 @@ const QueryView: Component<VisualElementProps> = (props: VisualElementProps) => 
   });
 
   createEffect(() => {
-    if (!isListPageMainRoot() || !store.overlay.autoFocusChatInput.get()) { return; }
+    if (!isWorkspace() || !owner() || !store.overlay.autoFocusChatInput.get()) { return; }
     if (!isChatMode()) {
       store.overlay.autoFocusChatInput.set(false);
       store.general.setQueryInputMode("chat");
@@ -1128,7 +1146,7 @@ const QueryView: Component<VisualElementProps> = (props: VisualElementProps) => 
 
   createEffect(() => {
     const requestActive = isSendingChat();
-    if (!isListPageMainRoot() || !isChatMode()) {
+    if (!isWorkspace() || !isChatMode()) {
       chatRequestWasActive = requestActive;
       return;
     }
@@ -1145,7 +1163,7 @@ const QueryView: Component<VisualElementProps> = (props: VisualElementProps) => 
   });
 
   createEffect(() => {
-    if (!isListPageMainRoot() || !isSearchMode() || !searchHasMoreResults()) {
+    if (!isWorkspace() || !isSearchMode() || !searchHasMoreResults()) {
       setMoreButtonHost(null);
       return;
     }
@@ -1447,6 +1465,11 @@ const QueryView: Component<VisualElementProps> = (props: VisualElementProps) => 
             <div class="flex shrink-0">
               <QueryProfilePicker queryItem={queryItem} disabled={chatRequestActive} blockedReason={queryProfileBlockedReason} />
             </div>
+            <Show when={sharedPage()}>
+              <span class="truncate text-xs text-amber-800" title="Readers can see the entire transcript, including tool results, attachments and future messages.">
+                Full transcript public
+              </span>
+            </Show>
             <Show when={!chatActivityHeaderVisible() && chatContextTokens()}>
               {(display) =>
                 <span
@@ -1471,9 +1494,7 @@ const QueryView: Component<VisualElementProps> = (props: VisualElementProps) => 
               </div>
             </Show>
             <div class="ml-auto flex min-w-0 items-center gap-2 pl-2">
-              <Show when={isLiveQueryChat(store, queryItem())}>
-                <ChatContextPicker queryItem={queryItem} />
-              </Show>
+              <ChatContextPicker queryItem={queryItem} />
               {/* Pinned, the chat stays with the user on other pages, in the chat panel. Here, beside the chat's own
                   setup, because this is where the user is reading the chat they want to take with them. */}
               <Show when={canPinChat(store, queryItem())}>
@@ -1493,7 +1514,7 @@ const QueryView: Component<VisualElementProps> = (props: VisualElementProps) => 
                   <i class={chatPanelActiveChatId() == queryItem().id ? "bi-pin-angle-fill" : "bi-pin-angle"} />
                 </button>
               </Show>
-              <Show when={isLiveQueryChat(store, queryItem()) && getQueryRuntime(store, queryItem()).chat.revision > 0}>
+              <Show when={getQueryRuntime(store, queryItem()).chat.revision > 0}>
                 <ChatStorageIndicator id={queryItem().id} revision={getQueryRuntime(store, queryItem()).chat.revision}
                   active={chatRequestActive()} />
               </Show>
@@ -1758,15 +1779,27 @@ const QueryView: Component<VisualElementProps> = (props: VisualElementProps) => 
       </div>
     </>;
     return (
-      <div class="absolute bg-white"
-        style={`left: ${boundsPx().x}px; top: ${boundsPx().y}px; width: ${boundsPx().w}px; height: ${boundsPx().h}px; ` +
-          `${desktopStackRootStyle(props.visualElement)}`}>
+      <div class="bg-white" classList={{ "rounded-item shadow-xl ring-1 ring-black/15 overflow-hidden": isPopup() }}
+        style={`position: ${props.visualElement.flags & VisualElementFlags.Fixed ? "fixed" : "absolute"}; ` +
+          `left: ${boundsPx().x}px; top: ${boundsPx().y + (props.visualElement.flags & VisualElementFlags.Fixed ? store.topToolbarHeightPx() : 0)}px; ` +
+          `width: ${boundsPx().w}px; height: ${boundsPx().h}px; ${desktopStackRootStyle(props.visualElement)}`}>
+        <Show when={isPopup()}>
+          <button class="absolute right-3 top-3 flex h-7 w-7 cursor-pointer items-center justify-center rounded-control bg-white hover:bg-control-hover"
+            style={{ "z-index": Z_INDEX_LOCAL_OVERLAY }} title="Close chat" aria-label="Close chat"
+            onMouseDown={ev => ev.stopPropagation()} onMouseUp={ev => ev.stopPropagation()}
+            onClick={ev => { ev.stopPropagation(); void navigateBack(store); }}>
+            <i class="bi-x-lg" />
+          </button>
+        </Show>
         <Show when={props.visualElement.flags & VisualElementFlags.FindHighlighted}>
           <div class="absolute pointer-events-none"
             style={`left: 0px; top: 0px; width: ${boundsPx().w}px; height: ${boundsPx().h}px; ` +
               `background-color: ${FIND_HIGHLIGHT_COLOR};`} />
         </Show>
-        <Show when={!isChatMode()}>
+        <Show when={getQueryRuntime(store, queryItem()).chat.loadState == "failed"}>
+          <div class="absolute inset-x-0 top-1/2 text-center text-sm text-neutral-600">Could not load this chat</div>
+        </Show>
+        <Show when={owner() && !isChatMode() && queryItem().parentId == store.user.getUserMaybe()?.queriesPageId}>
           <div class="absolute bg-white"
             classList={{ "border-b": isSearchMode(), "border-neutral-300": isSearchMode() }}
             style={`left: 0px; top: 0px; width: ${boundsPx().w}px; height: ${isSearchMode() ? lowerTopPx : boundsPx().h}px;`}>
@@ -1780,8 +1813,18 @@ const QueryView: Component<VisualElementProps> = (props: VisualElementProps) => 
             </div>
           </div>
         </Show>
-        <Show when={isChatMode()}>
+        <Show when={isChatMode() && owner()}>
           {renderQueryChatSurface()}
+        </Show>
+        <Show when={isChatMode() && !owner() && getQueryRuntime(store, queryItem()).chat.revision > 0}>
+          <div class="absolute inset-x-0 bottom-3 flex justify-center gap-5 text-sm"
+            onMouseDown={ev => ev.stopPropagation()} onMouseUp={ev => ev.stopPropagation()}
+            onClick={ev => ev.stopPropagation()}>
+            <a class="text-blue-700 hover:underline" target="_blank" rel="noopener"
+              href={chatTranscriptUrl(queryItem(), false)}>Formatted JSON</a>
+            <a class="text-blue-700 hover:underline" target="_blank" rel="noopener"
+              href={chatTranscriptUrl(queryItem(), true)}>Open full transcript</a>
+          </div>
         </Show>
         <Show when={!hasSubmittedQuery() && queryItem().parentId == store.user.getUserMaybe()?.queriesPageId}>
           <QuerySearchStatusLinks style="right: 12px; bottom: 8px;" />
@@ -1880,7 +1923,7 @@ const QueryView: Component<VisualElementProps> = (props: VisualElementProps) => 
     );
   };
 
-  if (isListPageMainRoot()) {
+  if (isWorkspace()) {
     return renderSearchWorkspace();
   }
 

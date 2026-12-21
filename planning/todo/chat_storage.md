@@ -5,13 +5,13 @@ starts another chat, publish any pending changes to the previous conversation. U
 continue an older chat under the same item ID. The common case costs one transcript upload
 per conversation, replicated to the configured stores.
 
-The saved-chat removal and steps 1–5 are complete. The server automatically publishes
+The saved-chat removal and steps 1–6 are complete. The server automatically publishes
 older eligible chats, retries pending uploads at startup and recovers missing working copies.
-Moving chats onto ordinary pages remains a separate question.
+Moving a chat changes its parent and read access without triggering a storage operation.
 
 ## Starting point
 
-- Chats stay in Queries. An earlier chat can move to the trash and back. Opening a transcript,
+- Chats start in Queries. Earlier chats can move to other pages and back. Opening a transcript,
   copying turns and attachments, the chat panel, search and AI retrieval all use the live chat.
   A chat's tools exclude the chat itself.
 - The old save and continue flow converted a query into a separate `.chat` Text item and copied
@@ -53,7 +53,7 @@ to the same path. Subsequent reads use that file. Preserve any unpublished local
 
 Leave existing transcripts on disk at upgrade. They remain outside backups until published.
 Use `createdAt` in the [transcript header](../../infumap/src/web/routes/command/chat/transcript.rs)
-to identify each user's newest chat in Queries. Ignore the empty pinned **New Query** entry.
+to identify each user's newest chat outside the trash. Ignore the empty pinned **New Query** entry.
 
 Existing chats, including those already in the trash at upgrade, stay local until the user
 continues them. Restoring a chat to Queries, opening it, renaming it or starting another chat
@@ -86,10 +86,8 @@ entry leaves the conversation that just started local-only.
 5. **[Connect the lifecycle and UI](#step-5-connect-the-lifecycle-and-ui) (done).** The first
    accepted message selects the newest chat. The cloud indicator shows the open chat's status.
 
-6. **Consider ordinary page placement separately.** If moving chats returns, move the same item
-   and reuse the live renderer and composer. Placement should affect visibility and scope without
-   changing storage. Decide who can read a transcript containing private tool results before
-   allowing placement on a shared page.
+6. **[Move and share chats](#step-6-move-and-share-chats) (done).** The same item and
+   conversation can move between Queries and ordinary pages. Readers get the full transcript.
 
 ## Step 1. Version backing objects
 
@@ -230,9 +228,9 @@ to the trash keeps all versions. Reconciliation never deletes objects.
 
 ## Step 3. Centralise transcript reads and recovery
 
-[`ChatFile`](../../infumap/src/ai/chat_transcripts.rs) checks ownership and placement in Queries.
+[`ChatFile`](../../infumap/src/ai/chat_transcripts.rs) checks ownership and excludes the trash.
 An existing local file takes priority, including after a restore. A missing local-only transcript
-still loads as an empty chat. If the item log references an object, recovery must succeed before
+loads as an empty chat only in Queries. If the item log references an object, recovery must succeed before
 the missing transcript can be read or edited.
 
 Recovery takes the chat lock, rechecks the file and downloads the exact version outside the
@@ -251,8 +249,8 @@ the download. An existing file cannot be overwritten.
 
 Startup queues missing published transcripts for the search worker without waiting for the
 object stores. [Rebuilding search](../../infumap/src/cli/rebuild_search_index.rs) recovers them
-inline. Search includes only user messages and completed answers. The full transcript and
-attachments remain accessible only to the owner.
+inline. Search includes only user messages and completed answers. Full transcript and attachment
+access follows the read rules in step 6.
 
 ## Step 4. Publish immutable snapshots
 
@@ -261,7 +259,7 @@ and holds the chat lock until publication finishes. This keeps the transcript st
 several records share the same revision. Reads of an existing file continue. An edit or deletion
 that encounters a busy chat needs a retry. Other chats can proceed during the upload.
 
-1. Check ownership and placement in Queries. Skip a clean copy of the current version.
+1. Check ownership and exclude the trash. Skip a clean copy of the current version.
 2. Validate the local transcript and persist the dirty marker before the first PUT.
 3. Upload a full snapshot outside the database lock. After every store acknowledges the
    version, recheck the owner, placement and previous version and advance the item log.
@@ -269,7 +267,7 @@ that encounters a busy chat needs a retry. Other chats can proceed during the up
    version. Keep it with the other snapshots until permanent deletion.
 
 The [startup sweep](../../infumap/src/web/routes/command/chat/transcript.rs) collects storage
-markers. A background task retries older dirty chats in Queries once per startup, using the
+markers. A background task retries older dirty chats outside the trash once per startup, using the
 latest local bytes. Unmarked chats and chats in the trash stay untouched.
 
 [Direct deletion and emptying the trash](../../infumap/src/web/routes/command/item_ops.rs)
@@ -285,7 +283,7 @@ after that listing could still leave an orphan.
 The [publication service](../../infumap/src/ai/chat_transcripts/publication.rs) uses the
 first accepted user record at revision zero to rotate the newest chat for that account.
 When there is no `chats/newest` file, it compares the creation times of existing conversations
-in Queries. Recording the selected ID preserves acceptance order across restarts, including
+outside the trash. Recording the selected ID preserves acceptance order across restarts, including
 when timestamps tie. Permanent deletion clears the selection without promoting another chat.
 
 An accepted message marks an unmarked transcript eligible. The server queues an older chat
@@ -298,6 +296,20 @@ owner-only `chat-storage` status and polls while an upload is pending after the 
 It distinguishes untouched local history, the deferred chat, pending and failed uploads,
 and published snapshots. See [Chats](../../docs/chats.md#where-chats-are-stored),
 [Data](../../docs/data.md#chats) and [Scopes](../../docs/scopes.md).
+
+## Step 6. Move and share chats
+
+Only **New Query** stays pinned. The [move checks](../../infumap/src/web/routes/command/item_ops.rs)
+allow earlier chats to move directly onto owned pages, including the dock, Queries and trash.
+The same [chat workspace](../../web/src/components/items/Query.tsx) opens in a list, a popup
+or a direct link. Only the owner can continue the chat. Moving leaves its setup, storage,
+attachment references and self-exclusion intact. Search follows the new location.
+
+The [read endpoints](../../infumap/src/web/routes/command/chat/mod.rs) check access to the
+chat itself before opening the owner's working copy and again after a possible download.
+Queries stays private. Readers of a public page can see the entire transcript, including
+private tool results, attachment text and later turns. Run control, storage status, edits
+and privacy settings use the session owner's identity.
 
 ## Follow-up
 

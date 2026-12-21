@@ -24,9 +24,10 @@ import { PageFlags } from "../../items/base/flags-item";
 import { asTableItem, isTable } from "../../items/table-item";
 import { isImage } from "../../items/image-item";
 import { asQueryItem, isQueryItem } from "../../items/query-item";
-import { VisualElementFlags, VisualElementPath, VisualElementRelationships, VisualElementSpec, VeFns, Veid } from "../visual-element";
+import { VisualElement, VisualElementFlags, VisualElementPath, VisualElementRelationships, VisualElementSpec, VeFns, Veid } from "../visual-element";
 import { VisualElementSignal } from "../../util/signals";
 import { LinkItem, isLink, StandInItem } from "../../items/link-item";
+import { SOLO_ITEM_HOLDER_PAGE_UID } from "../../util/uid";
 import { panic } from "../../util/lang";
 import { initiateLoadChildItemsMaybe } from "../load";
 import { VesCache } from "../ves-cache";
@@ -294,6 +295,13 @@ export const arrangeItemPath = (
   ).get());
 }
 
+/** Only full views get a transcript. The title can be visible behind its own popup. */
+export function showsQueryWorkspace(ve: VisualElementSpec | VisualElement): boolean {
+  return !!((ve.flags ?? 0) & (VisualElementFlags.Popup | VisualElementFlags.ListPageRoot)) ||
+    ve.linkItemMaybe?.id == LIST_PAGE_MAIN_ITEM_LINK_ITEM ||
+    (ve.parentPath != null && VeFns.veidFromPath(ve.parentPath).itemId == SOLO_ITEM_HOLDER_PAGE_UID);
+}
+
 export const arrangeItemNoChildren = (
   store: StoreContextModel,
   parentVePath: VisualElementPath,
@@ -356,7 +364,7 @@ export const arrangeItemNoChildren = (
   } else {
     itemRelationships.attachmentsPaths = [];
   }
-  if (!shallowTrashLink && isQueryItem(displayItem) && (flags & ArrangeItemFlags.RenderChildrenAsFull)) {
+  if (!shallowTrashLink && isQueryItem(displayItem) && showsQueryWorkspace(itemVisualElementSpec)) {
     const workspacePath = arrangeQueryWorkspacePathMaybe(store, asQueryItem(displayItem), currentVePath, itemGeometry);
     itemRelationships.childrenPaths = workspacePath == null ? [] : [workspacePath];
   }

@@ -1451,6 +1451,9 @@ mod tests {
     let query = || Item::new_query(&queries, vec![], Vector { x: 0, y: 0 }, GRID_SIZE, RelationshipToParent::Child);
     let earlier = t.add(query()).await;
     let current = t.add(query()).await;
+    let mut moved = t.db.item.get(&current).unwrap().clone();
+    moved.parent_id = Some(t.home_id.clone());
+    t.db.item.update(&moved).await.unwrap();
     for id in [&earlier, &current] {
       let path = transcript_path(&data_dir, &user_id, id).unwrap();
       tokio::fs::create_dir_all(path.parent().unwrap()).await.unwrap();

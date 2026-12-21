@@ -30,7 +30,7 @@ import { PinnedTo } from "./base/item";
 import {
   clearQueryChat,
   ensureTemporaryQueryChatPage,
-  isLiveQueryChat,
+  canContinueQueryChat,
   submitQueryChatMessage,
 } from "./chat";
 import {
@@ -211,7 +211,7 @@ export async function startQueryChat(
   return await submitQueryChatMessage(store, queryItem, initialText, attachments, skillMentions, sentFromPageId);
 }
 
-/** Whether a query item is a chat in the Queries history rather than New Query. */
+/** Whether a query item is an existing conversation rather than New Query. */
 export function isQueryChatHistoryEntry(store: StoreContextModel, queryItem: QueryItem): boolean {
-  return isLiveQueryChat(store, queryItem) && queryItem.pinnedTo != PinnedTo.Top;
+  return canContinueQueryChat(store, queryItem) && queryItem.pinnedTo != PinnedTo.Top;
 }

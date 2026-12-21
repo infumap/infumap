@@ -57,6 +57,7 @@ export interface TextItem extends TextMeasurable, XSizableItem, AttachmentsItem,
 }
 
 export interface ChatAttachmentSource {
+  origin?: string | null,
   queryItemId: Uid,
   attachmentId: Uid,
 }

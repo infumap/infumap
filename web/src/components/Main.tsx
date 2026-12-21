@@ -270,7 +270,7 @@ export const Main: Component = () => {
 
   onMount(async () => {
     // Fetch before the chat composer renders so its setup control has a stable size.
-    void store.general.retrieveChatBackends();
+    if (store.user.getUserMaybe() != null) { void store.general.retrieveChatBackends(); }
     // App may have restored a page before switching away from an auth route.
     if (!store.history.isCurrentBrowserEntryReady()) {
       await loadInitialPage();

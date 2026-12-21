@@ -36,6 +36,7 @@ import { asYSizableItem, isYSizableItem } from "../../items/base/y-sizeable-item
 import { Item } from "../../items/base/item";
 import { ImageFns, asImageItem, isImage } from "../../items/image-item";
 import { asNoteItem, isNote, NoteFns } from "../../items/note-item";
+import { isQueryItem } from "../../items/query-item";
 import { isComposite } from "../../items/composite-item";
 import { itemCanResize } from "../../items/base/capabilities-item";
 import { NoteFlags } from "../../items/base/flags-item";
@@ -337,6 +338,17 @@ function calcCellPopupGeometry(
   }
 
   const visibleBoundsPx = renderAsFixed ? desktopBoundsPx : desktopLocalBoundsPx;
+  // A chat's one-line title has no bearing on the space needed for the conversation.
+  if (isQueryItem(popupItem)) {
+    const margin = Math.min(32, visibleBoundsPx.w * 0.04, visibleBoundsPx.h * 0.04);
+    const w = Math.min(1080, visibleBoundsPx.w - 2 * margin);
+    const boundsPx = {
+      x: visibleBoundsPx.x + (visibleBoundsPx.w - w) / 2, y: visibleBoundsPx.y + margin,
+      w, h: visibleBoundsPx.h - 2 * margin,
+    };
+    const geometry = { boundsPx, viewportBoundsPx: null, blockSizePx: NATURAL_BLOCK_SIZE_PX, hitboxes: [] };
+    return { geometry, renderAsFixed, linkItem: li, actualLinkItemMaybe, wasAutoAdjusted: false };
+  }
   const buildGeometry = (nextPositionNorm: typeof positionNorm, nextWidthNorm: number): ItemGeometry => {
     const popupWidthPx = desktopLocalBoundsPx.w * nextWidthNorm;
     if (useNaturalBlocks) {

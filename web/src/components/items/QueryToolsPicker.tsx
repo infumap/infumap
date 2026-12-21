@@ -1,7 +1,7 @@
 /* Copyright (C) The Infumap Authors. SPDX-License-Identifier: AGPL-3.0-or-later */
 
 import { For, Show, createMemo, onMount } from "solid-js";
-import { queryChatCapabilities, setQueryChatUsesCapability } from "../../items/chat";
+import { canContinueQueryChat, queryChatCapabilities, setQueryChatUsesCapability } from "../../items/chat";
 import { getQueryRuntime } from "../../items/query-item";
 import { queryChatSetupFixedReason, queryConfigurationChangeBlockedReason, updateQueryConfiguration } from "../../items/query-configuration-state";
 import { queryPrivacyModeLabel } from "../../items/query-configuration-labels";
@@ -50,7 +50,7 @@ export function QueryToolsPicker(props: ToolsPickerProps) {
   const privacy = () => getQueryRuntime(store, props.queryItem()).configuration.privacyMode;
   const liveChatId = () => {
     const item = props.queryItem();
-    return item.parentId != null && item.parentId == store.user.getUserMaybe()?.queriesPageId ? item.id : null;
+    return canContinueQueryChat(store, item) ? item.id : null;
   };
   const issues = () => {
     const runtime = getQueryRuntime(store, props.queryItem());

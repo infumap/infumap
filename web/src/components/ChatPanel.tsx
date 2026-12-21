@@ -29,7 +29,7 @@ import {
   chatPanelChatItem, chatPanelChatTitle, chatPanelDraftAttachments, chatPanelDraftText, chatPanelFocusRequest,
   chatPanelImplicitPageId, chatPanelOpen, chatPanelPendingAttachments, chatPanelStarting, clearChatPanelAttachmentError,
   closeChatPanel, ensureChatPanelChatLoaded, loadChatsToPin, newQueryItemMaybe,
-  noteChatPanelPage, openChatPanelChatInQueries, pinChat, recentChatsToPin, removeChatPanelAttachment,
+  noteChatPanelPage, expandChatPanelChat, pinChat, recentChatsToPin, removeChatPanelAttachment,
   restoreChatPanelState, setChatPanelDraftText, setChatPanelElement, startNewChatInPanel, submitChatPanelMessage,
   userTurnText,
 } from "../items/chat-panel";
@@ -61,7 +61,7 @@ const chatTitle = (queryItem: QueryItem) => queryItem.title.trim() == "" ? "Unti
 /**
  * The chat panel, which shows the pinned chat: its latest exchange and a composer, over the bottom right of the window
  * on every page but Queries, where the chat is shown whole. It shows only the latest exchange, not the conversation: a whole chat is
- * the size of a page, and the panel has to leave the page usable. "Open in Queries" goes to the rest.
+ * the size of a page, and the panel has to leave the page usable. "Expand chat" shows the whole conversation.
  *
  * It floats over the page rather than taking space from it, because the page's layout depends on the window size and
  * would rearrange every time the panel opened. Its close button and the toolbar's chat button both hide it, and
@@ -83,7 +83,8 @@ export const ChatPanel: Component = () => {
     const u = user();
     return u != null && store.history.currentPageVeid()?.itemId == u.queriesPageId;
   };
-  const visible = () => chatPanelOpen() && user() != null && !store.smallScreenMode() && !onQueriesPage();
+  const visible = () => chatPanelOpen() && user() != null && !store.smallScreenMode() && !onQueriesPage() &&
+    (chatPanelActiveChatId() == null || store.history.currentPopupSpec()?.actualVeid.itemId != chatPanelActiveChatId());
 
   const chatItem = () => chatPanelChatItem(store);
   const chat = () => { const item = chatItem(); return item == null ? null : getQueryRuntime(store, item).chat; };
@@ -318,10 +319,9 @@ export const ChatPanel: Component = () => {
               </div>}
             </QueryPickerPopover>
           </div>
-          {headerButton("bi-box-arrow-up-right", "Open in Queries",
-            () => void openChatPanelChatInQueries(store))}
-          {/* The same as the toolbar's chat button: hiding unpins the chat, which stays in the Queries page. */}
-          {headerButton("bi-x-lg", "Close. The chat stays in the Queries page.", closeChatPanel)}
+          {headerButton("bi-box-arrow-up-right", "Expand chat",
+            () => void expandChatPanelChat(store))}
+          {headerButton("bi-x-lg", "Close and unpin this chat", closeChatPanel)}
         </div>
 
         {/* The dragged item is drawn under the panel, so the panel says what a drop will do. */}

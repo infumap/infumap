@@ -31,6 +31,7 @@ import { asYSizableItem, isYSizableItem } from "../items/base/y-sizeable-item";
 import { asCompositeItem, isComposite } from "../items/composite-item";
 import { asFileItem, isFile } from "../items/file-item";
 import { asTextItem, isChatAttachmentItem, isText, type TextItem } from "../items/text-item";
+import { isQueryItem } from "../items/query-item";
 import { createQueryChatTurnMarkdownItem } from "../items/chat-turn-markdown";
 import { queryChatCompletedActivityPlacementForComposite } from "../items/query-chat-activity-ui";
 import { canOpenTextItem, createPendingTextDocumentPage, isMarkdownTextDocumentPage } from "../items/text-document";
@@ -242,7 +243,7 @@ function copyContentsForShiftDrag(source: Item, cloned: Item): Array<string> {
     for (const id of [...childIds, ...attachmentIds]) {
       const sourceItem = itemState.get(id);
       if (sourceItem == null) { continue; }
-      if (isContainer(sourceItem) || isDataItem(sourceItem)) {
+      if (isContainer(sourceItem) || isQueryItem(sourceItem) || isDataItem(sourceItem)) {
         const link = LinkFns.createFromItem(
           sourceItem, clonedParent.id, sourceItem.relationshipToParent, new Uint8Array(sourceItem.ordering));
         link.field = sourceItem.field;
@@ -342,7 +343,7 @@ function copySelectionForMove(
       copyVeid = { itemId: entry.veid.itemId, linkIdMaybe: link.id };
     } else if (displayItem == null) {
       continue;
-    } else if (linkOnly || (isDataItem(displayItem) && !isChatAttachmentItem(displayItem))) {
+    } else if (linkOnly || isQueryItem(displayItem) || (isDataItem(displayItem) && !isChatAttachmentItem(displayItem))) {
       const link = LinkFns.createFromItem(displayItem, treeItem.parentId, treeItem.relationshipToParent, ordering);
       link.groupId = groupId;
       itemState.add(link);
@@ -660,8 +661,10 @@ export function moving_initiate(store: StoreContextModel, activeItem: Positional
   // A data item's copy would need its content; a chat attachment's is in its chat (`clientTextCopyData`).
   const shiftWantsClone = shiftDown &&
     (!isDataItem(activeVisualElement.displayItem) || isChatAttachmentItem(activeVisualElement.displayItem));
-  const shouldCreateLink = copiedGroup == null && (ctrlDown || (shiftWantsClone && isActiveLinkItem));
-  const shouldClone = copiedGroup == null && shiftWantsClone && !isActiveLinkItem; // For link items, shift behaves like ctrl (create link)
+  // Copying the query's fields alone would leave the new item without a transcript.
+  const linkInstead = isActiveLinkItem || isQueryItem(activeVisualElement.displayItem);
+  const shouldCreateLink = copiedGroup == null && (ctrlDown || (shiftWantsClone && linkInstead));
+  const shouldClone = copiedGroup == null && shiftWantsClone && !linkInstead;
   // The originals of copies stay where they are, so the list's selected item doesn't need preserving.
   if (copiedGroup == null && isPage(parentItem) && asPageItem(parentItem).arrangeAlgorithm == ArrangeAlgorithm.List) {
     const movingChild = itemState.get(movingChildIdFromVe(activeVisualElement));

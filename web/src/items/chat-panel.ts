@@ -17,13 +17,11 @@
 */
 
 /**
- * The pinned chat: any chat in the Queries page can be pinned, one at a time, and then stays with the user on other
- * pages, in the chat panel, so they can bring it things from wherever they are. It is a view of an ordinary chat, not a
- * second kind of chat: the same transcript and setup. The Queries page stays the place to read a whole chat and to
- * change its setup.
+ * The panel follows the user across pages and shows one chat at a time. It shares the transcript and setup
+ * with the full view, whether that opens in Queries or on another page.
  *
  * Pinned and shown are the same: hiding the panel, from the toolbar's chat button or the panel's close button, unpins
- * the chat, which stays in the Queries page. Showing it again starts with a new chat. An earlier version kept the pin
+ * the chat. Showing it again starts with a new chat. An earlier version kept the pin
  * while hidden, so the panel needed an unpin control and the toolbar had to name the hidden chat and say how it was
  * doing; making hiding the same as unpinning replaced all of that.
  *
@@ -44,6 +42,8 @@
  */
 
 import { createSignal } from "solid-js";
+import { initiateLoadItemMaybe, InitiateLoadResult } from "../layout/load";
+import { openQueryPopup } from "./search-item";
 import { VeFns } from "../layout/visual-element";
 import { ensureQueryItemUnderQueries, navigateToQueries, preloadQueries, showQueryEntry } from "../layout/navigation";
 import { ATTACHMENT_LIMIT_MESSAGE, createChatDraft } from "./chat-draft";
@@ -53,7 +53,7 @@ import { itemState } from "../store/ItemState";
 import type { StoreContextModel } from "../store/StoreProvider";
 import type { Uid } from "../util/uid";
 import {
-  clearQueryChat, ensureQueryChatLoaded, ensureTemporaryQueryChatPage, isLiveQueryChat,
+  clearQueryChat, ensureQueryChatLoaded, ensureTemporaryQueryChatPage, canContinueQueryChat,
   isQueryChatSentFromNote, queryChatHasContent, submitQueryChatMessage,
 } from "./chat";
 import {
@@ -150,7 +150,7 @@ function saveChatPanelState(): void {
 // ---- The pinned chat ----------------------------------------------------------------------------------------------
 
 /**
- * A pinned chat must still be in Queries. A chat started in the panel is New Query until its first answer.
+ * A chat started in the panel is New Query until its first answer.
  */
 export function chatPanelChatItem(store: StoreContextModel): QueryItem | null {
   store.touchToolbarDependency();
@@ -160,7 +160,7 @@ export function chatPanelChatItem(store: StoreContextModel): QueryItem | null {
   const item = id == null ? null : itemState.get(id);
   if (item == null || !isQueryItem(item)) { return null; }
   const queryItem = asQueryItem(item);
-  if (!isLiveQueryChat(store, queryItem)) { return null; }
+  if (!canContinueQueryChat(store, queryItem)) { return null; }
   return queryItem;
 }
 
@@ -195,10 +195,10 @@ export function chatPanelChatTitle(store: StoreContextModel): string {
 }
 
 /**
- * Earlier chats in Queries can always be pinned. New Query can be pinned once it has a message.
+ * Earlier chats can always be pinned. New Query can be pinned once it has a message.
  */
 export function canPinChat(store: StoreContextModel, queryItem: QueryItem): boolean {
-  return isLiveQueryChat(store, queryItem) &&
+  return canContinueQueryChat(store, queryItem) &&
     (queryItem.pinnedTo != PinnedTo.Top || queryChatHasContent(store, queryItem));
 }
 
@@ -214,7 +214,7 @@ export function pinChat(store: StoreContextModel, queryItem: QueryItem): void {
   void ensureQueryChatLoaded(store, queryItem);
 }
 
-/** Unpins the chat, which stays where it is in the Queries page, and hides the panel: the same as hiding it. */
+/** Unpins the chat and hides the panel: the same as hiding it. */
 export function unpinChat(): void {
   closeChatPanel();
 }
@@ -272,7 +272,7 @@ export function openChatPanel(focus: boolean = true): void {
 }
 
 /**
- * Hides the panel and unpins its chat, which stays in the Queries page, along with a response still running in it.
+ * Hides the panel and unpins its chat. A running response continues.
  * The draft stays, so an accidental toggle loses no typing; it goes to the new chat the panel shows next.
  */
 export function closeChatPanel(): void {
@@ -282,7 +282,7 @@ export function closeChatPanel(): void {
 }
 
 /**
- * Unpins the chat, which stays in the Queries page, and leaves the panel shown, empty: the next message starts a new
+ * Unpins the chat and leaves the panel shown, empty: the next message starts a new
  * chat. Offered in the chooser beside the recent chats; the panel has no separate new-chat button, as toggling the
  * panel also starts one.
  */
@@ -295,30 +295,22 @@ export function toggleChatPanel(): void {
   if (panelOpen()) { closeChatPanel(); } else { openChatPanel(); }
 }
 
-/**
- * Loads the Queries page if the panel's chat is not loaded yet, as after a reload on another page, then drops the chat
- * if it is gone, so the panel and the toolbar stop naming it.
- */
+/** A pinned chat can live on any page. After a reload, fetch just that item by its stable ID. */
 export async function ensureChatPanelChatLoaded(store: StoreContextModel): Promise<void> {
   const user = store.user.getUserMaybe();
   const id = activeChatId();
   if (user == null || id == null || itemState.get(id) != null) { return; }
-  await preloadQueries(store);
+  if (await initiateLoadItemMaybe(store, id) == InitiateLoadResult.Failed) { return; }
   if (store.user.getUserMaybe()?.userId != user.userId || activeChatId() != id) { return; }
-  if (itemState.get(id) != null) {
-    setRevision(revision() + 1);
-    return;
-  }
-  // Only once Queries is known to be loaded: before that, every chat looks missing. A failed load leaves it be.
-  const queriesPage = itemState.get(user.queriesPageId);
-  if (queriesPage != null && isPage(queriesPage) && asPageItem(queriesPage).childrenLoaded) {
+  if (chatPanelChatItem(store) == null) {
     setActiveChatId(null);
     saveChatPanelState();
   }
+  setRevision(revision() + 1);
 }
 
 /** Select the target before mounting the composer, so New Query never takes focus on the way to an earlier chat. */
-export async function openChatPanelChatInQueries(store: StoreContextModel): Promise<void> {
+export async function expandChatPanelChat(store: StoreContextModel): Promise<void> {
   const user = store.user.getUserMaybe();
   if (user == null) { return; }
   const onQueries = store.history.currentPageVeid()?.itemId == user.queriesPageId;
@@ -331,7 +323,11 @@ export async function openChatPanelChatInQueries(store: StoreContextModel): Prom
   const item = chatPanelChatItem(store);
   if (item != null) {
     if (!onQueries) { setExpanded({ queryId: item.id, pageId }); }
-    showQueryEntry(store, user.queriesPageId, item.id, false);
+    if (item.parentId == user.queriesPageId) {
+      showQueryEntry(store, user.queriesPageId, item.id, false);
+    } else {
+      openQueryPopup(store, item);
+    }
     return;
   }
   await navigateToQueries(store, true, id => {
@@ -405,6 +401,8 @@ export function dismissChatPanelImplicitPage(store: StoreContextModel): void {
 /** Called as the user moves between pages, to end a removal of the implicit chip once they leave its page. */
 export function noteChatPanelPage(store: StoreContextModel): void {
   const page = store.history.currentPageVeid();
+  const popup = store.history.currentPopupSpec();
+  if (popup != null && popup.actualVeid.itemId == expanded()?.queryId) { return; }
   if (page != null && page.itemId == store.user.getUserMaybe()?.queriesPageId) {
     // A different row can fill New Query with its own draft, for example via Run again.
     const selected = store.perItem.getSelectedListPageItem(page);

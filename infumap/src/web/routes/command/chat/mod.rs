@@ -16,7 +16,7 @@
 
 use super::*;
 use crate::ai::chat_transcripts::publication::{self, Edit};
-use crate::ai::chat_transcripts::{ChatFile, authorized_query, chat_is_locked, chat_lock};
+use crate::ai::chat_transcripts::{ChatFile, ChatSource, active_query, chat_is_locked, chat_lock};
 use futures_util::FutureExt as _;
 use http_body_util::{BodyExt as _, StreamBody};
 use hyper::body::Frame;
@@ -335,7 +335,7 @@ struct ChatRequest {
   /// transcript and is filled in when its turn starts.
   #[serde(default)]
   messages: Vec<ChatHistoryMessage>,
-  /// A query item in the Queries page whose transcript holds the chat.
+  /// The query item whose transcript holds the chat, wherever the item is placed.
   #[serde(rename = "queryItemId", default)]
   query_item_id: Option<Uid>,
   /// When a live chat started, from its transcript, filled in when its turn starts. None for a chat without one.
@@ -1028,13 +1028,13 @@ pub async fn serve_chat_stream_route(
   if request.query_item_id.is_none() && !request.attachments.is_empty() {
     return single_chat_stream_event_response(
       stream_request_id,
-      ChatStreamEventKind::error("Attachments are only supported in a chat in the Queries page."),
+      ChatStreamEventKind::error("Attachments are only supported in a live chat."),
     );
   }
   if request.query_item_id.is_none() && request.has_skills() {
     return single_chat_stream_event_response(
       stream_request_id,
-      ChatStreamEventKind::error("Skills are only supported in a chat in the Queries page."),
+      ChatStreamEventKind::error("Skills are only supported in a live chat."),
     );
   }
   // Reject unavailable resources before recording a user turn, so the client can keep its draft.
@@ -1836,16 +1836,42 @@ pub async fn remove_orphan_chat_transcripts(db: &Arc<tokio::sync::Mutex<Db>>) ->
   Ok(markers)
 }
 
-/// The data directory holding a live chat's transcript, if `query_item_id` is a query item of the session user in
-/// their Queries page. Only those have transcripts.
+/// Owner-only operations, including changes to a chat's privacy settings.
 async fn live_chat_data_dir(
   db: &Arc<tokio::sync::Mutex<Db>>,
   session: &Session,
   query_item_id: &Uid,
 ) -> InfuResult<String> {
+  Ok(ChatSource::open(db, &session.user_id, query_item_id).await?.data_dir)
+}
+
+/// Page readers get the full transcript, including tool results. Only the read endpoints
+/// resolve a viewer to the owner's storage. Writes and run control always use the session.
+async fn readable_chat_owner(db: &tokio::sync::Mutex<Db>, viewer: &Option<Uid>, id: &Uid) -> InfuResult<Uid> {
   let db = db.lock().await;
-  authorized_query(&db, &session.user_id, query_item_id)?;
-  Ok(db.item.data_dir().to_owned())
+  let item = db.item.get(id)?;
+  if !active_query(&db, item)
+    || (viewer.as_ref() != Some(&item.owner_id) && is_queries_page_query_item(&db, item))
+    || authorize_item(&db, item, viewer, 0).is_err()
+  {
+    return Err("The chat was not found.".into());
+  }
+  Ok(item.owner_id.clone())
+}
+
+async fn readable_transcript(
+  db: &tokio::sync::Mutex<Db>,
+  store: &object::ObjectStore,
+  session: &Option<Session>,
+  id: &Uid,
+) -> InfuResult<(Uid, Option<Transcript>)> {
+  let viewer = session.as_ref().map(|s| s.user_id.clone());
+  let owner = readable_chat_owner(db, &viewer, id).await?;
+  let file = ChatFile::open(db, store, &owner, id).await?;
+  let transcript = read_transcript(&file).await?;
+  // A recovery can take long enough for the chat to have moved off the shared page.
+  readable_chat_owner(db, &viewer, id).await?;
+  Ok((owner, transcript))
 }
 
 /// Serves the compact transcript at the older `/chat` address.
@@ -1875,10 +1901,10 @@ async fn serve_live_chat_file_with_format(
   query_item_id: &Uid,
   pretty: bool,
 ) -> Response<BoxBody<Bytes, hyper::Error>> {
-  let Some(user_id) = session_user_id else {
-    return forbidden_response();
+  let Ok(user_id) = readable_chat_owner(db, session_user_id, query_item_id).await else {
+    return not_found_response();
   };
-  let Ok(file) = ChatFile::open(db, object_store, user_id, query_item_id).await else {
+  let Ok(file) = ChatFile::open(db, object_store, &user_id, query_item_id).await else {
     return not_found_response();
   };
   let bytes = match file.read_bytes().await {
@@ -1897,6 +1923,9 @@ async fn serve_live_chat_file_with_format(
   } else {
     bytes
   };
+  if readable_chat_owner(db, session_user_id, query_item_id).await.is_err() {
+    return not_found_response();
+  }
   Response::builder()
     .header(hyper::header::CONTENT_TYPE, "text/plain; charset=utf-8")
     .header(hyper::header::CONTENT_DISPOSITION, format!("inline; filename=\"{}.chat\"", query_item_id))
@@ -2139,14 +2168,12 @@ pub(super) async fn handle_load_chat(
   json_data: &str,
   session_maybe: &Option<Session>,
 ) -> InfuResult<Option<String>> {
-  let session = session_maybe.as_ref().ok_or("Session is required to load a chat.")?;
   let request: LoadChatRequest = serde_json::from_str(json_data)?;
   let id = &request.query_item_id;
-  let file = ChatFile::open(db, object_store, &session.user_id, id).await?;
-  let transcript = read_transcript(&file).await?;
-  let running = chat_is_locked(&session.user_id, id);
-  let response = load_chat_response(&session.user_id, transcript.as_ref(), running);
-  debug!("Executed 'load-chat' command for user '{}'.", session.user_id);
+  let (owner, transcript) = readable_transcript(db, object_store, session_maybe, id).await?;
+  let running = chat_is_locked(&owner, id);
+  let response = load_chat_response(&owner, transcript.as_ref(), running);
+  debug!("Loaded chat '{}' of user '{}'.", id, owner);
   Ok(Some(serde_json::to_string(&response)?))
 }
 
@@ -2169,11 +2196,9 @@ pub(super) async fn handle_load_chat_attachment(
   json_data: &str,
   session_maybe: &Option<Session>,
 ) -> InfuResult<Option<String>> {
-  let session = session_maybe.as_ref().ok_or("Session is required to load a chat attachment.")?;
   let request: LoadChatAttachmentRequest = serde_json::from_str(json_data)?;
   let id = &request.query_item_id;
-  let file = ChatFile::open(db, object_store, &session.user_id, id).await?;
-  let transcript = read_transcript(&file).await?;
+  let (owner, transcript) = readable_transcript(db, object_store, session_maybe, id).await?;
   let text = transcript
     .iter()
     .flat_map(|transcript| &transcript.turns)
@@ -2181,7 +2206,7 @@ pub(super) async fn handle_load_chat_attachment(
     .find(|attachment| attachment.id == request.attachment_id)
     .map(|attachment| attachment.text.clone())
     .ok_or_else(|| format!("Attachment '{}' was not found in the chat.", request.attachment_id))?;
-  debug!("Executed 'load-chat-attachment' command for user '{}'.", session.user_id);
+  debug!("Loaded attachment of chat '{}' of user '{}'.", id, owner);
   Ok(Some(serde_json::to_string(&LoadChatAttachmentResponse { text })?))
 }
 
@@ -5043,7 +5068,7 @@ mod live_chat_tests {
   }
 
   #[tokio::test]
-  async fn only_query_items_in_the_queries_page_are_chats() {
+  async fn only_queries_can_start_a_chat_without_an_existing_transcript() {
     let f = fixture().await;
     for id in [&f.home_query_item_id, &f.note_id, &new_uid()] {
       let mut request = request(id, 0, "q");
@@ -5233,6 +5258,13 @@ mod live_chat_tests {
       Ok(serde_json::from_str(&response.unwrap()).unwrap())
     }
 
+    async fn move_chat(&self, parent: &Uid) {
+      let mut item = self.db.lock().await.item.get(&self.query_item_id).unwrap().clone();
+      item.parent_id = Some(parent.clone());
+      let json = serde_json::to_string(&item.to_api_json().unwrap()).unwrap();
+      item_ops::handle_update_item(&self.db, &json, &Some(self.session.clone())).await.unwrap();
+    }
+
     async fn start_publication(&self) {
       let markers = remove_orphan_chat_transcripts(&self.db).await.unwrap();
       publication::start(&self.db, self.store.clone(), markers).await.unwrap();
@@ -5305,6 +5337,80 @@ mod live_chat_tests {
   }
 
   #[tokio::test]
+  async fn moving_a_chat_changes_read_access_without_changing_its_transcript_or_granting_control() {
+    let f = fixture().await;
+    let id = &f.query_item_id;
+    let user = f.db.lock().await.user.get(&f.session.user_id).unwrap().clone();
+    let other = Session { user_id: new_uid(), ..f.session.clone() };
+    let load = serde_json::json!({"queryItemId": id}).to_string();
+    let mut req = request(id, 0, "question");
+    let attachment = attachment_request("notes", "private attachment");
+    let attachment_json = serde_json::json!({"queryItemId": id, "attachmentId": attachment.id}).to_string();
+    req.attachments.push(attachment);
+    let mut turn = f.start(&mut req, "first").await.ok().unwrap();
+    let mut call = message("assistant", "looking up a note");
+    call.tool_calls = Some(vec![OpenAiToolCall {
+      id: "lookup".into(),
+      tool_type: default_tool_call_type(),
+      function: OpenAiToolCallFunction { name: "infumap_get_fragment".into(), arguments: serde_json::json!({}) },
+    }]);
+    let mut result = message("tool", "private tool result");
+    result.tool_call_id = Some("lookup".into());
+    req.messages.extend([call, result]);
+    let mut answer = message("assistant", "answer");
+    answer.reasoning_content = Some("private reasoning".to_owned());
+    req.messages.push(answer);
+    finish(&mut turn, req.messages, "answer").await;
+    drop(turn);
+    let path = f.file().await.path;
+    let bytes = tokio::fs::read(&path).await.unwrap();
+    f.move_chat(&user.home_page_id).await;
+    assert_eq!(f.file().await.path, path);
+    assert_eq!(f.file().await.version(), None);
+    assert!(handle_load_chat(&f.db, &f.store, &load, &None).await.is_err());
+    assert_eq!(serve_live_chat_file(&f.db, &f.store, &None, id).await.status(), 404);
+    let set_shared = async |shared: bool| {
+      let mut db = f.db.lock().await;
+      let mut page = db.item.get(&user.home_page_id).unwrap().clone();
+      page.permission_flags = Some(if shared { PermissionFlags::Public as i64 } else { 0 });
+      db.item.update(&page).await.unwrap();
+    };
+    set_shared(true).await;
+    for viewer in [None, Some(other.clone())] {
+      let result = handle_load_chat(&f.db, &f.store, &load, &viewer).await.unwrap().unwrap();
+      assert_eq!(serde_json::from_str::<Value>(&result).unwrap()["turns"][0]["assistantText"], "answer");
+      let result = handle_load_chat_attachment(&f.db, &f.store, &attachment_json, &viewer).await.unwrap().unwrap();
+      assert_eq!(serde_json::from_str::<Value>(&result).unwrap()["text"], "private attachment");
+      assert!(handle_chat_storage(&f.db, &load, &viewer).await.is_err());
+      let delete = serde_json::json!({"queryItemId":id,"requestId":"first","expectedRevision":1}).to_string();
+      assert!(handle_delete_chat_turns(&f.db, &f.store, &delete, &viewer).await.is_err());
+    }
+    let mut attempt = request(id, 1, "continue");
+    assert!(start_live_chat_turn(&f.db, &f.store, &other, &mut attempt, "other", None, None).await.is_err());
+    let raw = serve_live_chat_file(&f.db, &f.store, &None, id).await;
+    let raw = raw.into_body().collect().await.unwrap().to_bytes();
+    assert_eq!(raw, bytes);
+    assert!(std::str::from_utf8(&raw).unwrap().contains("private tool result"));
+    f.complete_turn(1, "continued", "second answer").await;
+    let published = f.publish_then_lose_working_copy().await;
+    let pretty = serve_live_chat_json_file(&f.db, &f.store, &None, id).await;
+    let body = pretty.into_body().collect().await.unwrap().to_bytes();
+    let text = std::str::from_utf8(&body).unwrap();
+    assert!(text.contains("private reasoning") && text.contains("second answer"), "{text}");
+    assert!(!text.contains("private tool result"), "the grouped view only shows previews");
+    assert_eq!(tokio::fs::read(&path).await.unwrap(), published);
+    set_shared(false).await;
+    assert!(handle_load_chat(&f.db, &f.store, &load, &Some(other)).await.is_err());
+    assert!(handle_load_chat_attachment(&f.db, &f.store, &attachment_json, &None).await.is_err());
+    set_shared(true).await;
+    f.move_chat(&user.queries_page_id).await;
+    assert_eq!(serve_live_chat_json_file(&f.db, &f.store, &None, id).await.status(), 404);
+    assert_eq!(f.load(id).await.unwrap()["revision"], 2);
+    assert_eq!(f.file().await.version(), Some(1));
+    assert_eq!(tokio::fs::read(path).await.unwrap(), published);
+  }
+
+  #[tokio::test]
   async fn only_an_accepted_new_conversation_rotates_storage_and_publication_waits_for_the_turn() {
     let mut f = fixture().await;
     let (store, bucket) = object::TestBucket::with_local_store(&f.data_dir).await;
@@ -5312,6 +5418,8 @@ mod live_chat_tests {
     f.start_publication().await;
     let a = f.query_item_id.clone();
     f.complete_turn(0, "first", "answer").await;
+    let home = f.db.lock().await.user.get(&f.session.user_id).unwrap().home_page_id.clone();
+    f.move_chat(&home).await;
     f.complete_turn(1, "more", "another").await;
     f.restart().await;
     let b = f.new_query().await;
