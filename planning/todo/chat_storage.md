@@ -53,7 +53,7 @@ to the same path. Subsequent reads use that file. Preserve any unpublished local
 ### Existing local transcripts
 
 Leave existing transcripts on disk at upgrade. They remain outside backups until published.
-Use `createdAt` in the [transcript header](../../infumap/src/web/routes/command/chat/transcript.rs)
+Use `createdAt` in the [transcript header](../../infumap/src/ai/chat_transcripts/format.rs)
 to identify each user's newest chat outside the trash. Ignore the empty pinned **New Query** entry.
 
 Existing chats, including those already in the trash at upgrade, stay local until the user
@@ -235,7 +235,7 @@ loads as an empty chat only in Queries. If the item log references an object, re
 the missing transcript can be read or edited.
 
 Recovery takes the chat lock, rechecks the file and downloads the exact version outside the
-database lock. The [transcript parser](../../infumap/src/web/routes/command/chat/transcript.rs)
+database lock. The [transcript parser](../../infumap/src/ai/chat_transcripts/format.rs)
 checks the query ID and complete JSON Lines records. Before installing the synced file with a
 hard link, the server checks the owner, placement and version again. Concurrent readers share
 the download. An existing file cannot be overwritten.
@@ -267,7 +267,7 @@ that encounters a busy chat needs a retry. Other chats can proceed during the up
 4. Mark the local copy clean. A crash after the upload or log update can leave an extra
    version. Keep it with the other snapshots until permanent deletion.
 
-The [startup sweep](../../infumap/src/web/routes/command/chat/transcript.rs) collects storage
+The [startup sweep](../../infumap/src/ai/chat_transcripts/cleanup.rs) collects storage
 markers. A background task retries older dirty chats outside the trash once per startup, using the
 latest local bytes. Unmarked chats and chats in the trash stay untouched.
 

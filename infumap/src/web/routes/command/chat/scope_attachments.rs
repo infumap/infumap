@@ -24,8 +24,8 @@
 //! a note about tool reads in place of the attachment's body.
 
 use super::container_fragments::{self, Access};
-use super::transcript::ChatAttachment;
 use super::*;
+use crate::ai::chat_transcripts::ChatAttachment;
 use crate::ai::fragment::sources::{
   is_local_text_copy_item, load_pdf_markdown_artifact, read_or_create_local_text_copy,
 };

@@ -160,42 +160,6 @@ pub async fn build_text_fragment_artifact(
   Ok(ObjectTextFragmentBuildResult { had_fragment_source, outcome })
 }
 
-/// The visible conversation of a chat transcript: each turn's user text and, for a completed turn, the assistant's
-/// answer, in order. Not reasoning, tool calls and results, or activity: search is for the conversation, not what was
-/// fetched along the way. Without labels, so words like "assistant" do not match every chat. The format is the chat
-/// route's (transcript.rs); it is read loosely here, and an unreadable line is skipped.
-fn chat_visible_text(bytes: &[u8], item_id: &str) -> InfuResult<Option<String>> {
-  use serde_json::Value;
-  let text = std::str::from_utf8(bytes).map_err(|e| format!("Chat '{}' is not valid UTF-8: {}", item_id, e))?;
-  let mut parts = vec![];
-  // A turn's answer is its last full reply, kept once the turn has ended as completed.
-  let mut answer: Option<String> = None;
-  for line in text.lines() {
-    let Ok(record) = serde_json::from_str::<Value>(line) else { continue };
-    let part = match record.get("type").and_then(Value::as_str) {
-      Some("user") => {
-        answer = None;
-        record.get("text").and_then(Value::as_str).map(str::to_owned)
-      }
-      Some("response") if record.get("partial").and_then(Value::as_bool) != Some(true) => {
-        answer = record
-          .get("message")
-          .filter(|message| message.get("role").and_then(Value::as_str) == Some("assistant"))
-          .and_then(|message| message.get("content"))
-          .and_then(Value::as_str)
-          .map(str::to_owned);
-        None
-      }
-      Some("end") if record.get("outcome").and_then(Value::as_str) == Some("completed") => answer.take(),
-      _ => None,
-    };
-    if let Some(part) = part.as_deref().map(str::trim).filter(|part| !part.is_empty()) {
-      parts.push(part.to_owned());
-    }
-  }
-  Ok(normalize_text_source(&parts.join("\n\n")))
-}
-
 /// Only the visible conversation is searchable. Never make a generic text copy of a transcript.
 pub async fn build_live_chat_fragment_artifact(
   data_dir: &str,
@@ -203,10 +167,10 @@ pub async fn build_live_chat_fragment_artifact(
   store: &ObjectStore,
   item: &Item,
 ) -> InfuResult<FragmentBuildOutcome> {
-  let bytes = crate::ai::chat_transcripts::read_for_search(db, store, item).await?;
+  let chat = crate::ai::chat_transcripts::read_for_search(db, store, item).await?;
   let source =
-    chat_visible_text(&bytes, &item.id)?.and_then(|text| markdown_fragment_source(FragmentSourceKind::Chat, &text));
-  write_fragment_source_artifact(data_dir, item, source, FragmentSourceKind::Chat, sha256(&bytes)).await
+    normalize_text_source(&chat.text).and_then(|text| markdown_fragment_source(FragmentSourceKind::Chat, &text));
+  write_fragment_source_artifact(data_dir, item, source, FragmentSourceKind::Chat, chat.fingerprint).await
 }
 
 fn normalize_utf8_text_source(bytes: &[u8], item_id: &str, source_label: &str) -> InfuResult<Option<String>> {
@@ -328,35 +292,4 @@ fn decode_windows_1252(bytes: &[u8]) -> String {
 struct DecodedText {
   text: String,
   encoding: &'static str,
-}
-
-#[cfg(test)]
-mod tests {
-  use super::*;
-
-  #[test]
-  /// Attachment text is not indexed: the answer usually says what an attachment was about, and copying an attachment
-  /// out of the chat makes it a searchable text item.
-  fn chat_visible_text_is_the_questions_and_completed_answers() {
-    let transcript = [
-      r#"{"type":"header","version":5,"queryItemId":"q","createdAt":1}"#,
-      r#"{"type":"user","requestId":"r1","startedAt":1,"text":"How do lifetimes work?","content":"<attachment name=\"Notes\">\nattached text\n</attachment>\n\nHow do lifetimes work?","attachments":[{"id":"a","title":"Notes","mimeType":"text/plain","start":27,"end":40}],"settings":{"mode":"chat"}}"#,
-      r#"{"type":"request","requestId":"r1","number":1,"provider":"p","messages":2,"tools":true,"params":{},"startedAt":1}"#,
-      r#"{"type":"response","requestId":"r1","number":1,"endedAt":1,"message":{"role":"assistant","content":"calling","toolCalls":[]}}"#,
-      r#"{"type":"message","requestId":"r1","message":{"role":"tool","content":"fetched page text"}}"#,
-      r#"{"type":"request","requestId":"r1","number":2,"provider":"p","messages":4,"tools":true,"params":{},"startedAt":1}"#,
-      r#"{"type":"response","requestId":"r1","number":2,"endedAt":2,"message":{"role":"assistant","content":"They bound borrows.","reasoningContent":"hidden"}}"#,
-      r#"{"type":"end","requestId":"r1","endedAt":2,"outcome":"completed"}"#,
-      r#"{"type":"user","requestId":"r2","startedAt":3,"text":"And traits?","content":"And traits?","settings":{"mode":"chat"}}"#,
-      r#"{"type":"response","requestId":"r2","number":1,"endedAt":4,"message":{"role":"assistant","content":"partial"},"partial":true}"#,
-      r#"{"type":"end","requestId":"r2","endedAt":4,"outcome":"cancelled"}"#,
-      "not json",
-      r#"{"type":"user","requestId":"r3","startedAt":5,"text":"Interrupted question""#,
-    ]
-    .join("\n");
-    let text = chat_visible_text(transcript.as_bytes(), "item").unwrap().unwrap();
-    assert_eq!(text, "How do lifetimes work?\n\nThey bound borrows.\n\nAnd traits?");
-    assert!(chat_visible_text(b"", "item").unwrap().is_none());
-    assert!(chat_visible_text(&[0xff, 0xfe, 0x00], "item").is_err());
-  }
 }

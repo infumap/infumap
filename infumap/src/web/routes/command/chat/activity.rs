@@ -22,7 +22,8 @@ use serde::Serialize;
 use serde_json::Value;
 
 use super::ChatStreamEventKind;
-use super::transcript::{ActivityRound, ActivityToolCall, ActivityToolCallStatus, ContextTokenCount};
+use crate::ai::chat_transcripts::ContextTokenCount;
+use crate::ai::model_activity::{ActivityRound, ActivityToolCall, ActivityToolCallStatus};
 
 #[derive(Clone, Copy, Default, Serialize)]
 #[serde(rename_all = "snake_case")]

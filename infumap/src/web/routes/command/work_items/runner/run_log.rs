@@ -3,15 +3,13 @@
 //! One log per attempt. The editor reads the same exchanges while the runner fills them
 //! and after the last-run file replaces them. Never include these in item or container sync.
 
-use super::super::super::{
-  chat::chat_tool_finished_activity,
-  model_activity::{ActivityRound, ActivityToolCall, ActivityToolCallStatus},
-};
+use super::super::super::chat::chat_tool_finished_activity;
 use super::*;
 use crate::ai::inference::{
   ModelProgress, OpenAiChatCompletionRequest, OpenAiChatMessage, OpenAiToolCall, RunLog, backend::ChatEndpoint,
   new_chat_request_id, split_thinking, tool_call_arguments_value,
 };
+use crate::ai::model_activity::{ActivityRound, ActivityToolCall, ActivityToolCallStatus};
 use crate::web::serve::{forbidden_response, full_body, internal_server_error_response, not_found_response};
 use bytes::Bytes;
 use http_body_util::combinators::BoxBody;

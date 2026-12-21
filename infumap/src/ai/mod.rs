@@ -12,6 +12,7 @@ pub mod image_tagging;
 pub(crate) mod inference;
 pub mod lexical_index;
 pub mod metrics;
+pub(crate) mod model_activity;
 pub mod processing_retry;
 pub mod search_eligibility;
 pub mod search_index_paths;

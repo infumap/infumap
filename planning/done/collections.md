@@ -276,7 +276,7 @@ Relevant code:
 - [Scope resolution](../../infumap/src/web/routes/command/scope.rs): the page-based scope listing here is replaced.
 - [Query configuration](../../infumap/src/query_configuration.rs), [search](../../infumap/src/web/routes/command/search.rs),
   [user record](../../infumap/src/storage/db/user.rs) (query profiles) and
-  [transcripts](../../infumap/src/web/routes/command/chat/transcript.rs): bare `scopeId` becomes a `ScopeRef`.
+  [transcripts](../../infumap/src/ai/chat_transcripts/format.rs): bare `scopeId` becomes a `ScopeRef`.
 - [Chosen-scope attachments](../../infumap/src/web/routes/command/chat/scope_attachments.rs).
 - [Scope picker](../../web/src/components/items/QueryScopePicker.tsx) and [query scope state](../../web/src/items/query-scope.ts).
 - [Page flags](../../web/src/items/base/flags-item.ts): the Collection flag.

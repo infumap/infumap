@@ -90,7 +90,6 @@ mod field_rename;
 mod item_markdown;
 mod item_ops;
 mod link_targets;
-mod model_activity;
 mod page_export;
 mod prompts;
 mod query_profiles;
@@ -100,12 +99,10 @@ mod skills;
 mod work_items;
 
 pub use chat::{
-  remove_orphan_chat_transcripts, serve_chat_cancel_route, serve_chat_models_route, serve_chat_resume_route,
-  serve_chat_stream_route, serve_chat_title_route, serve_chat_tool_approval_route, serve_chat_tool_route,
+  serve_chat_cancel_route, serve_chat_models_route, serve_chat_resume_route, serve_chat_stream_route,
+  serve_chat_title_route, serve_chat_tool_approval_route, serve_chat_tool_route,
 };
-pub(crate) use chat::{
-  serve_live_chat_file, serve_live_chat_json_file, validate_chat_snapshot, web_download_url_from_config,
-};
+pub(crate) use chat::{serve_live_chat_file, serve_live_chat_json_file, web_download_url_from_config};
 pub(crate) use item_markdown::serve_item_markdown_file;
 pub use item_ops::add_item_for_user;
 pub(crate) use page_export::serve_page_export_file;

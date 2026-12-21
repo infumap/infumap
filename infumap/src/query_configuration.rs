@@ -17,6 +17,8 @@ use serde_json::Value;
 
 pub const MAX_CAPABILITIES: usize = 64;
 pub const MAX_PROFILE_NAME_BYTES: usize = 120;
+/// The most items a chat can be limited to.
+pub const MAX_SCOPE_ITEMS: usize = 32;
 pub const MAX_CHAT_TOPICS: usize = 8;
 pub const MAX_TOPIC_BYTES: usize = 128;
 

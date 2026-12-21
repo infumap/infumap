@@ -15,6 +15,7 @@
 // along with this program.  If not, see <https://www.gnu.org/licenses/>.
 
 use super::*;
+use crate::ai::chat_transcripts;
 use crate::ai::document_pipeline::requeue_document_fragment_item_now;
 use crate::ai::fragment::sources::{is_local_text_copy_item, write_local_text_copy};
 use crate::ai::fragment_indexing::enqueue_fragment_lexical_index_update;
@@ -1501,7 +1502,7 @@ pub(super) async fn handle_delete_item<'a>(
 
   let data_dir = db.item.data_dir().to_owned();
   let item = db.item.get(&request.id)?.clone();
-  let _chat_guard = chat::lock_for_deletion(&item)?;
+  let _chat_guard = chat_transcripts::lock_for_deletion(&item)?;
   let old_child_container_id = maybe_container_id_for_child_item(&item);
   let old_attachment_parent_id =
     if item.relationship_to_parent == RelationshipToParent::Attachment { item.parent_id.clone() } else { None };
@@ -1523,7 +1524,7 @@ pub(super) async fn handle_delete_item<'a>(
   delete_item_image_tag_dir(&data_dir, &session.user_id, &request.id).await?;
   delete_item_geo_artifacts(&data_dir, &session.user_id, &request.id).await?;
   delete_item_fragment_artifacts(&data_dir, &session.user_id, &request.id).await?;
-  chat::delete_query_item_transcript(&mut db, &item).await?;
+  chat_transcripts::delete_query_item_transcript(&mut db, &item).await?;
   super::work_items::delete_last_run_log(&data_dir, &session.user_id, &item).await;
   enqueue_item_search_index_removal(&session.user_id, &request.id);
 
@@ -1739,7 +1740,7 @@ async fn delete_recursive(
   if delete_item {
     let data_dir = db.item.data_dir().to_owned();
     let item = db.item.get(&item_id)?.clone();
-    let _chat_guard = chat::lock_for_deletion(&item)?;
+    let _chat_guard = chat_transcripts::lock_for_deletion(&item)?;
     let old_child_container_id = maybe_container_id_for_child_item(&item);
     let old_attachment_parent_id =
       if item.relationship_to_parent == RelationshipToParent::Attachment { item.parent_id.clone() } else { None };
@@ -1762,7 +1763,7 @@ async fn delete_recursive(
     delete_item_image_tag_dir(&data_dir, user_id, &item.id).await?;
     delete_item_geo_artifacts(&data_dir, user_id, &item.id).await?;
     delete_item_fragment_artifacts(&data_dir, user_id, &item.id).await?;
-    chat::delete_query_item_transcript(db, &item).await?;
+    chat_transcripts::delete_query_item_transcript(db, &item).await?;
     super::work_items::delete_last_run_log(&data_dir, user_id, &item).await;
     enqueue_item_search_index_removal(user_id, &item.id);
 
@@ -1899,7 +1900,7 @@ mod tests {
     assert_eq!(item.object_version_id, None);
     item.parent_id = Some(t.trash_id);
     db.lock().await.item.update(&item).await.unwrap();
-    let markers = chat::remove_orphan_chat_transcripts(&db).await.unwrap();
+    let markers = chat_transcripts::remove_orphan_chat_transcripts(&db).await.unwrap();
     crate::ai::chat_transcripts::publication::start(&db, store.clone(), markers).await.unwrap();
     assert_eq!(bucket.lock().unwrap().objects.len(), 1);
     // Even a restore that lost the local marker must find the unrecorded remote version.

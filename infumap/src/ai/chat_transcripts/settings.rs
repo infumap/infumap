@@ -1,8 +1,7 @@
 // Copyright (C) The Infumap Authors
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
-use super::super::scope::MAX_SCOPE_ITEMS;
-use crate::query_configuration::{QueryConfiguration, normalize_profile_identity};
+use crate::query_configuration::{MAX_SCOPE_ITEMS, QueryConfiguration, normalize_profile_identity};
 use infusdk::util::infu::InfuResult;
 use infusdk::util::uid::{Uid, is_uid};
 use serde::{Deserialize, Serialize};
@@ -10,28 +9,28 @@ use serde::{Deserialize, Serialize};
 /// Older records also contain a nested configuration. Ignore it on read:
 /// the turn's own configuration records the settings that were actually used.
 #[derive(Clone, Deserialize, Serialize)]
-pub(super) struct AppliedProfile {
-  pub(super) id: Uid,
-  pub(super) name: String,
+pub(crate) struct AppliedProfile {
+  pub(crate) id: Uid,
+  pub(crate) name: String,
 }
 
 /// Settings captured for one chat turn.
 #[derive(Clone, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
-pub(super) struct TurnSettings {
-  pub(super) configuration: QueryConfiguration,
+pub(crate) struct TurnSettings {
+  pub(crate) configuration: QueryConfiguration,
   /// Items chosen in the chat, each covering itself and its descendants. When there are any, they limit Infumap
   /// tools in place of `configuration.scope_id`, which is kept so that removing them restores it. They are not part
   /// of the configuration, so profiles never carry them. Absent in turns recorded before they existed.
   #[serde(default, skip_serializing_if = "Vec::is_empty")]
-  pub(super) scope_item_ids: Vec<Uid>,
+  pub(crate) scope_item_ids: Vec<Uid>,
   #[serde(deserialize_with = "Option::deserialize")]
-  pub(super) applied_profile: Option<AppliedProfile>,
+  pub(crate) applied_profile: Option<AppliedProfile>,
 }
 
 impl TurnSettings {
   /// Normalizes settings from a client before they are used or recorded in the transcript.
-  pub(super) fn normalize(&mut self) -> InfuResult<()> {
+  pub(crate) fn normalize(&mut self) -> InfuResult<()> {
     self.configuration.normalize()?;
     if self.scope_item_ids.iter().any(|id| !is_uid(id)) {
       return Err("Invalid scope item ID.".into());

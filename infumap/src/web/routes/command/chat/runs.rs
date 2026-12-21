@@ -36,11 +36,12 @@ use tokio::time::{Instant, Sleep, sleep, sleep_until};
 
 use super::activity::{ActivityPhase, ActivitySnapshot, ChatActivity};
 use super::markdown::chat_response_items_json;
-use super::transcript::{ActivityRound, ContextTokenCount, Transcript, TurnOutcome};
 use super::{
   ChatStreamEventKind, LoadChatAttachment, cancel_pending_tool_approvals, chat_stream_event_bytes,
   pending_tool_approval_ids,
 };
+use crate::ai::chat_transcripts::{ContextTokenCount, Transcript, TurnOutcome};
+use crate::ai::model_activity::ActivityRound;
 
 const SUBSCRIBER_QUEUE_CAPACITY: usize = 64;
 const DETACH_GRACE: Duration = Duration::from_secs(5 * 60);

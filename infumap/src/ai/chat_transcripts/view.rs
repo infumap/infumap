@@ -277,7 +277,7 @@ impl Turn {
   }
 }
 
-pub(super) fn format(bytes: &[u8]) -> InfuResult<Vec<u8>> {
+pub(crate) fn format(bytes: &[u8]) -> InfuResult<Vec<u8>> {
   let mut lines = bytes.split(|b| *b == b'\n').filter(|line| !line.iter().all(u8::is_ascii_whitespace));
   let mut header = serde_json::from_slice::<Fields>(lines.next().ok_or("Empty transcript.")?)?;
   if string(&mut header, "type")? != "header" || header.contains_key("turns") {
@@ -341,39 +341,6 @@ mod tests {
     assert_eq!(rounds[1]["toolCalls"][0]["resultPreview"], "short preview");
     assert!(rounds[1]["toolCalls"][0].get("result").is_none());
     assert!(turn.get("toolCalls").is_none());
-  }
-
-  #[test]
-  fn web_fetch_shows_the_page_once_in_the_preview() {
-    use serde_json::json;
-
-    let args = json!({"url":"https://example.org/page"});
-    let page = json!({
-      "url":args["url"], "finalUrl":"https://example.org/article",
-      "text":"Unique page text", "truncated":false, "totalChars":16
-    })
-    .to_string();
-    let (summary, preview) = super::super::chat_tool_finished_activity("web_fetch", &args, &page);
-    let records = [
-      json!({"type":"header","version":7}),
-      json!({"type":"user","requestId":"r","startedAt":1,"text":"read","settings":{}}),
-      json!({"type":"request","requestId":"r","number":1}),
-      json!({"type":"response","requestId":"r","number":1,"message":{"toolCalls":[
-        {"id":"a","function":{"name":"web_fetch","arguments":args.to_string()}}
-      ]}}),
-      json!({"type":"message","requestId":"r","message":{"role":"tool","toolCallId":"a","content":page}}),
-      json!({"type":"end","requestId":"r","toolCalls":[
-        {"callId":"a","name":"web_fetch","arguments":args,"summary":summary,"resultPreview":preview}
-      ]}),
-    ];
-    let log = records.iter().map(Value::to_string).collect::<Vec<_>>().join("\n");
-    let text = String::from_utf8(format(log.as_bytes()).unwrap()).unwrap();
-    assert_eq!(text.matches("Unique page text").count(), 1);
-    let view: Value = serde_json::from_str(&text).unwrap();
-    let call = &view["turns"][0]["rounds"][0]["toolCalls"][0];
-    assert!(call.get("result").is_none());
-    assert_eq!(call["resultPreview"]["text"], "Unique page text");
-    assert_eq!(call["resultPreview"]["finalUrl"], "https://example.org/article");
   }
 
   #[test]

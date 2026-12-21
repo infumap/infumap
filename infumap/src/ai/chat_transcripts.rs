@@ -1,7 +1,27 @@
 //! The local working copy is shared by live chat, file routes and search. Only a missing
 //! published transcript needs an object read. Publication runs separately from the turn.
 
+mod cleanup;
+mod edit;
+mod format;
+mod history;
 pub(crate) mod publication;
+mod search;
+mod settings;
+#[cfg(test)]
+mod tests;
+pub(crate) mod view;
+
+#[cfg(test)]
+use cleanup::remove_orphan_transcripts;
+#[cfg(test)]
+pub(crate) use cleanup::remove_transcript_unless_locked;
+pub(crate) use cleanup::{delete_query_item_transcript, lock_for_deletion, remove_orphan_chat_transcripts};
+pub(crate) use edit::LockedTranscript;
+pub(crate) use format::*;
+pub(crate) use history::ChatHistoryMessage;
+pub(crate) use search::read_for_search;
+pub(crate) use settings::TurnSettings;
 
 use std::collections::HashMap;
 use std::io::ErrorKind;
@@ -89,6 +109,44 @@ struct Published<'a> {
   key: ObjectKey,
 }
 
+/// A recovered object has already passed the full parser. Keep that result for
+/// callers that need the transcript. Raw downloads only need the bytes.
+#[derive(Default)]
+struct WorkingCopy {
+  bytes: Vec<u8>,
+  recovered: Option<Transcript>,
+}
+
+impl WorkingCopy {
+  fn local(bytes: Vec<u8>) -> Self {
+    Self { bytes, recovered: None }
+  }
+
+  fn parse(self, id: &Uid) -> InfuResult<TranscriptSnapshot> {
+    let transcript = match self.recovered {
+      Some(chat) => Some(chat),
+      None => parse_for_query(&self.bytes, id)?,
+    };
+    Ok(TranscriptSnapshot { bytes: self.bytes, transcript })
+  }
+}
+
+/// A short-lived read for a single turn startup, never shared across requests.
+pub(crate) struct TranscriptSnapshot {
+  bytes: Vec<u8>,
+  transcript: Option<Transcript>,
+}
+
+impl TranscriptSnapshot {
+  pub fn setup(&self) -> Option<&ChatSetup> {
+    self.transcript.as_ref()?.header.setup.as_ref()
+  }
+
+  pub fn transcript(&self) -> Option<&Transcript> {
+    self.transcript.as_ref()
+  }
+}
+
 pub(crate) struct ChatFile<'a> {
   pub owner: &'a Uid,
   pub id: &'a Uid,
@@ -123,25 +181,50 @@ impl<'a> ChatFile<'a> {
 
   /// An in-progress turn must remain readable without waiting for the writer. Only recovery
   /// needs exclusive access. Recheck the file after waiting for another reader's download.
-  pub async fn read_bytes(&self) -> InfuResult<Option<Vec<u8>>> {
-    let mut bytes = local_bytes(&self.path, self.id, self.version()).await?;
-    if bytes.is_none() && self.published.is_some() {
+  async fn load(&self) -> InfuResult<Option<WorkingCopy>> {
+    let local = local_bytes(&self.path, self.id, self.version()).await?;
+    if local.is_none() && self.published.is_some() {
       let _guard = chat_lock(self.owner, self.id).lock_owned().await;
-      bytes = self.read_locked().await?;
+      return self.load_locked().await;
     }
-    if let Some(bytes) = &mut bytes {
-      bytes.truncate(complete_len(bytes));
+    Ok(local.map(WorkingCopy::local))
+  }
+
+  pub async fn read_bytes(&self) -> InfuResult<Option<Vec<u8>>> {
+    Ok(self.load().await?.map(|mut copy| {
+      copy.bytes.truncate(complete_len(&copy.bytes));
+      copy.bytes
+    }))
+  }
+
+  pub async fn read(&self) -> InfuResult<Option<Transcript>> {
+    Ok(self.load().await?.unwrap_or_default().parse(self.id)?.transcript)
+  }
+
+  /// A missing request or an interrupted last turn is authoritative only under
+  /// the lock. Older turns and finished replies are immutable even while another
+  /// turn runs. Release the lock before provider discovery, which can take seconds.
+  pub async fn snapshot_for_request(&self, request_id: &str) -> InfuResult<Option<TranscriptSnapshot>> {
+    if let Ok(_guard) = chat_lock(self.owner, self.id).try_lock_owned() {
+      return Ok(Some(self.load_locked().await?.unwrap_or_default().parse(self.id)?));
     }
-    Ok(bytes)
+
+    let Some(copy) = self.load().await? else { return Ok(None) };
+    let snapshot = copy.parse(self.id)?;
+    let Some(chat) = snapshot.transcript() else { return Ok(None) };
+    let Some(index) = chat.request_index(request_id) else { return Ok(None) };
+    if chat.turn_status(index, true) == TurnStatus::Running {
+      return Ok(None);
+    }
+    Ok(Some(snapshot))
   }
 
   /// Caller holds the chat lock. Keep a partial tail here so the writer can repair it.
-  pub async fn read_locked(&self) -> InfuResult<Option<Vec<u8>>> {
-    let local = local_bytes(&self.path, self.id, self.version()).await?;
-    let Some(source) = &self.published else { return Ok(local) };
-    if local.is_some() {
-      return Ok(local);
+  async fn load_locked(&self) -> InfuResult<Option<WorkingCopy>> {
+    if let Some(bytes) = local_bytes(&self.path, self.id, self.version()).await? {
+      return Ok(Some(WorkingCopy::local(bytes)));
     }
+    let Some(source) = &self.published else { return Ok(None) };
     let base_version = source.key.version_id().ok_or("Missing transcript version.")?;
     let secret = {
       let db = source.db.lock().await;
@@ -149,7 +232,7 @@ impl<'a> ChatFile<'a> {
       db.user.get(self.owner).ok_or("Chat owner not found.")?.object_encryption_key.clone()
     };
     let bytes = get_by_key(source.store, &source.key, &secret).await?;
-    crate::web::routes::command::validate_chat_snapshot(&bytes, self.id)?;
+    let transcript = validate_chat_snapshot(&bytes, self.id)?;
 
     // Stage a complete file outside the DB lock. Install exclusively so a working copy that
     // appeared during the download always wins, even if another process supplied it.
@@ -164,11 +247,11 @@ impl<'a> ChatFile<'a> {
       match install {
         Ok(()) => {
           CopyState { base_version: Some(base_version), dirty: false }.save(&self.path).await?;
-          Ok(Some(bytes))
+          Ok(Some(WorkingCopy { bytes, recovered: Some(transcript) }))
         }
         Err(e) if e.kind() == ErrorKind::AlreadyExists => {
           let existing = local_bytes(&self.path, self.id, self.version()).await?;
-          Ok(Some(existing.ok_or("Chat changed during recovery.")?))
+          Ok(Some(WorkingCopy::local(existing.ok_or("Chat changed during recovery.")?)))
         }
         Err(e) => Err(e.into()),
       }
@@ -224,20 +307,6 @@ pub async fn local_for_startup(data_dir: &str, item: &Item) -> InfuResult<Option
     None if item.object_version_id.is_none() => Ok(Some(vec![])),
     None => Ok(None),
   }
-}
-
-/// Other query items (for example a search box on a page) have no chat content.
-/// Always authorize the current item again before reading a background worker's snapshot.
-pub async fn read_for_search(db: &AsyncMutex<Db>, store: &ObjectStore, item: &Item) -> InfuResult<Vec<u8>> {
-  if !active_query(&*db.lock().await, item) {
-    return Ok(vec![]);
-  }
-  let Some(source) = ChatSource::find(db, &item.owner_id, &item.id).await? else { return Ok(vec![]) };
-  let file = ChatFile::from_source(db, store, &item.owner_id, &item.id, source)?;
-  if file.version() != item.object_version_id {
-    return Err("Chat changed during search processing.".into());
-  }
-  Ok(file.read_bytes().await?.unwrap_or_default())
 }
 
 /// A dirty marker with no base version means the first upload is due once this chat
@@ -335,7 +404,7 @@ async fn publish_locked(
 
   // A missing working copy must never cause a previous snapshot to be republished as an edit.
   let bytes = fs::read(&path).await?;
-  crate::web::routes::command::validate_chat_snapshot(&bytes, id)?;
+  validate_chat_snapshot(&bytes, id)?;
   if state != Some(pending) {
     pending.save(&path).await?;
   }
@@ -351,7 +420,7 @@ async fn publish_locked(
   CopyState { base_version: Some(version), dirty: false }.save(&path).await
 }
 
-pub(crate) fn complete_len(bytes: &[u8]) -> usize {
+fn complete_len(bytes: &[u8]) -> usize {
   bytes.iter().rposition(|byte| *byte == b'\n').map_or(0, |index| index + 1)
 }
 
@@ -362,7 +431,7 @@ fn chat_locks() -> &'static Mutex<HashMap<ChatLockKey, Weak<tokio::sync::Mutex<(
   LOCKS.get_or_init(|| Mutex::new(HashMap::new()))
 }
 
-pub(crate) fn chat_lock(user_id: &Uid, query_item_id: &Uid) -> Arc<tokio::sync::Mutex<()>> {
+fn chat_lock(user_id: &Uid, query_item_id: &Uid) -> Arc<tokio::sync::Mutex<()>> {
   let mut locks = chat_locks().lock().unwrap_or_else(|poisoned| poisoned.into_inner());
   let key = (user_id.clone(), query_item_id.clone());
   if let Some(lock) = locks.get(&key).and_then(Weak::upgrade) {

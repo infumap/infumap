@@ -25,12 +25,10 @@
 
 use super::*;
 use crate::ai::search_eligibility::is_in_trash;
-use crate::query_configuration::ScopeRef;
+use crate::query_configuration::{MAX_SCOPE_ITEMS, ScopeRef};
 use infusdk::item::PAGE_COLLECTION_FLAG;
 use infusdk::item::work::{WorkExecution, WorkScope, WorkTopics};
 
-/// The most items a chat can be limited to.
-pub(super) const MAX_SCOPE_ITEMS: usize = 32;
 const SCOPE_ITEM_TITLE_MAX_CHARS: usize = 120;
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]

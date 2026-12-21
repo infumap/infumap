@@ -8,57 +8,57 @@ use serde_json::Value;
 
 /// One model round, in the shape of the client's `QueryChatActivityModelRound`.
 #[derive(Clone, Deserialize, Serialize)]
-pub(super) struct ActivityRound {
-  pub(super) number: usize,
+pub(crate) struct ActivityRound {
+  pub(crate) number: usize,
   #[serde(default, skip_serializing_if = "Option::is_none")]
-  pub(super) info: Option<crate::ai::inference::ResponseInfo>,
+  pub(crate) info: Option<crate::ai::inference::ResponseInfo>,
   #[serde(rename = "privacyReview", default, skip_serializing_if = "Option::is_none")]
-  pub(super) privacy_review: Option<crate::ai::inference::PrivacyReview>,
+  pub(crate) privacy_review: Option<crate::ai::inference::PrivacyReview>,
   #[serde(default)]
-  pub(super) reasoning: String,
+  pub(crate) reasoning: String,
   #[serde(default)]
-  pub(super) answer: String,
+  pub(crate) answer: String,
   #[serde(rename = "toolCalls", default)]
-  pub(super) tool_calls: Vec<ActivityToolCall>,
-  pub(super) complete: bool,
+  pub(crate) tool_calls: Vec<ActivityToolCall>,
+  pub(crate) complete: bool,
 }
 
 /// One tool call, in the shape of the client's `QueryChatActivityToolCall`.
 #[derive(Clone, Deserialize, Serialize)]
-pub(super) struct ActivityToolCall {
+pub(crate) struct ActivityToolCall {
   #[serde(rename = "callId")]
-  pub(super) call_id: String,
-  pub(super) name: String,
+  pub(crate) call_id: String,
+  pub(crate) name: String,
   #[serde(default, skip_serializing_if = "Option::is_none")]
-  pub(super) source: Option<String>,
-  pub(super) status: ActivityToolCallStatus,
+  pub(crate) source: Option<String>,
+  pub(crate) status: ActivityToolCallStatus,
   #[serde(default)]
-  pub(super) summary: Option<String>,
+  pub(crate) summary: Option<String>,
   #[serde(default, skip_serializing_if = "Option::is_none")]
-  pub(super) arguments: Option<Value>,
+  pub(crate) arguments: Option<Value>,
   #[serde(default, skip_serializing_if = "Option::is_none")]
-  pub(super) query: Option<String>,
+  pub(crate) query: Option<String>,
   #[serde(default, skip_serializing_if = "Option::is_none")]
-  pub(super) url: Option<String>,
+  pub(crate) url: Option<String>,
   #[serde(rename = "durationMs", default, skip_serializing_if = "Option::is_none")]
-  pub(super) duration_ms: Option<u64>,
+  pub(crate) duration_ms: Option<u64>,
   #[serde(rename = "resultPreview", default, skip_serializing_if = "Option::is_none")]
-  pub(super) result_preview: Option<Value>,
+  pub(crate) result_preview: Option<Value>,
   /// What a write call awaiting approval would do. Dropped once it is decided, so a transcript never keeps one.
   #[serde(default, skip_serializing_if = "Option::is_none")]
-  pub(super) preview: Option<Value>,
+  pub(crate) preview: Option<Value>,
 }
 
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "snake_case")]
-pub(super) enum ActivityToolCallStatus {
+pub(crate) enum ActivityToolCallStatus {
   Running,
   Complete,
   AwaitingApproval,
 }
 
 impl ActivityToolCall {
-  pub(super) fn from_call(call: &OpenAiToolCall) -> Self {
+  pub(crate) fn from_call(call: &OpenAiToolCall) -> Self {
     Self {
       call_id: call.id.clone(),
       name: call.function.name.clone(),
