@@ -913,6 +913,10 @@ pub(super) struct LockedTranscript {
 }
 
 impl LockedTranscript {
+  pub(super) fn has_storage_marker(&self) -> bool {
+    self.state.is_some()
+  }
+
   pub(super) fn transcript(&self) -> Option<&Transcript> {
     self.transcript.as_ref()
   }

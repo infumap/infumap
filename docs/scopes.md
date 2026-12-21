@@ -145,3 +145,7 @@ may appear in search result paths.
 A chat keeps its earlier answers and the material the model read for them. A later search can find a
 [chat in Queries](chats.md#search) whose answers quote items outside the search scope. A chat's own
 tools cannot retrieve that same chat. Older `.chat` items saved on other pages are excluded from every scope.
+
+[Uploading or restoring a chat](chats.md#where-chats-are-stored) keeps its scope and identity.
+When an earlier chat appears in search or a tool result, only its user messages and completed
+answers are indexed. The index excludes older snapshots, reasoning, attachments and tool exchanges.

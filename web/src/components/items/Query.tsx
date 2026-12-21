@@ -37,6 +37,7 @@ import {
 } from "../../items/query-skill";
 import { QueryProfilePicker } from "./QueryProfilePicker";
 import { QuerySearchStatusLinks } from "./QuerySearchStatusLinks";
+import { ChatStorageIndicator } from "./ChatStorageIndicator";
 import { initializeQueryConfiguration, queryConfigurationChangeBlockedReason } from "../../items/query-configuration-state";
 import { queryConfigurationUnavailableReason } from "../../items/query-configuration-availability";
 import { LIST_PAGE_MAIN_ITEM_LINK_ITEM } from "../../layout/arrange/page_list";
@@ -1492,15 +1493,9 @@ const QueryView: Component<VisualElementProps> = (props: VisualElementProps) => 
                   <i class={chatPanelActiveChatId() == queryItem().id ? "bi-pin-angle-fill" : "bi-pin-angle"} />
                 </button>
               </Show>
-              <Show when={isLiveQueryChat(store, queryItem()) && queryChatHasContent(store, queryItem())}>
-                {/* Chats in the Queries page are kept in the server's data directory, outside backups. */}
-                <span
-                  class="flex shrink-0 items-center text-[#999]"
-                  style="font-size: 13px; line-height: 20px;"
-                  title="Chats are stored on the server and excluded from backups."
-                  aria-label="Not backed up">
-                  <i class="bi-cloud-slash" />
-                </span>
+              <Show when={isLiveQueryChat(store, queryItem()) && getQueryRuntime(store, queryItem()).chat.revision > 0}>
+                <ChatStorageIndicator id={queryItem().id} revision={getQueryRuntime(store, queryItem()).chat.revision}
+                  active={chatRequestActive()} />
               </Show>
               <QueryScopePicker
                 queryItem={queryItem} disabled={chatSettingsDisabled} inUse={() => queryChatUsesInfumapData(store, queryItem())} note={chatSettingsNote} />

@@ -277,6 +277,7 @@ pub async fn serve_command_route(
     "chat-topics" => chat::handle_chat_topics(db, &request.json_data, &session_maybe).await,
     "delete-chat-turns" => chat::handle_delete_chat_turns(db, object_store, &request.json_data, &session_maybe).await,
     "load-chat" => chat::handle_load_chat(db, object_store, &request.json_data, &session_maybe).await,
+    "chat-storage" => chat::handle_chat_storage(db, &request.json_data, &session_maybe).await,
     "prepare-chat-item-attachment" => {
       chat::handle_prepare_chat_item_attachment(db, object_store.clone(), &request.json_data, &session_maybe).await
     }

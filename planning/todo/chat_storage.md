@@ -5,9 +5,9 @@ starts another chat, publish any pending changes to the previous conversation. U
 continue an older chat under the same item ID. The common case costs one transcript upload
 per conversation, replicated to the configured stores.
 
-The saved-chat removal and steps 1–4 are complete. The server can publish immutable
-snapshots, retry pending uploads at startup and recover a missing working copy.
-New chats still stay local. Step 5 decides when to request the first upload and replacements.
+The saved-chat removal and steps 1–5 are complete. The server automatically publishes
+older eligible chats, retries pending uploads at startup and recovers missing working copies.
+Moving chats onto ordinary pages remains a separate question.
 
 ## Starting point
 
@@ -20,13 +20,14 @@ New chats still stay local. Step 5 decides when to request the first upload and 
   No conversion or automatic deletion of these objects is planned.
 - Infumap still creates each transcript locally in `user_<id>/chats/<query_item_id>.chat`.
   These local JSONL files are primary data. [Account backups](../../infumap/src/storage/backup/mod.rs)
-  contain the item and user logs. Losing the server disk can therefore lose every conversation.
+  contain the item and user logs. Losing the server disk can lose unpublished changes and
+  any snapshots held only in a local object store on that disk.
 - Leave work items out of this change. Their instructions, run state and answers are in the item
   database. The [last run log](../../infumap/src/web/routes/command/work_items/runner.rs) is local
   diagnostic history. [Atomic answer replacement](work_items.md#make-answer-replacement-atomic-when-itemdb-supports-transactions)
   is a separate database problem.
 
-## Proposed behaviour
+## Behaviour
 
 | Event | Transcript storage |
 |---|---|
@@ -64,8 +65,8 @@ leaves it local. A missing `objectVersionId` alone never triggers an upload.
 - Deleting turns alone never triggers a first upload. If an upload is already pending, ensure
   the published snapshot reflects the deletion. For an already published chat, queue a replacement.
 
-After upgrade, the first accepted message starts a new chat. Count it once across retries,
-concurrent tabs and restarts. Creating the next empty [New Query](../../infumap/src/web/routes/command/chat/mod.rs)
+A new chat starts with its first accepted message. Count it once across retries, concurrent
+tabs and restarts. Creating the next empty [New Query](../../infumap/src/web/routes/command/chat/mod.rs)
 entry leaves the conversation that just started local-only.
 
 ## Suggested implementation order
@@ -82,12 +83,8 @@ entry leaves the conversation that just started local-only.
 4. **[Publish immutable snapshots](#step-4-publish-immutable-snapshots) (done).** Serialise uploads,
    edits and permanent deletion per chat. Retry pending uploads on restart.
 
-5. **Connect the lifecycle and UI.** On the first accepted message of the next chat, queue any
-   pending changes to the previous chat. For older chats, publish pending changes after a turn
-   ends or turns are deleted. Avoid uploads for streaming events, reads, renames and moves.
-   Show which chats are local-only and which uploads are pending or failed. Update the cloud
-   tooltip and the [chat](../../docs/chats.md),
-   [data](../../docs/data.md) and [scope](../../docs/scopes.md) guides when the behaviour ships.
+5. **[Connect the lifecycle and UI](#step-5-connect-the-lifecycle-and-ui) (done).** The first
+   accepted message selects the newest chat. The cloud indicator shows the open chat's status.
 
 6. **Consider ordinary page placement separately.** If moving chats returns, move the same item
    and reuse the live renderer and composer. Placement should affect visibility and scope without
@@ -246,8 +243,8 @@ the download. An existing file cannot be overwritten.
 
 | Working copy | Local state |
 |---|---|
-| Local-only query | No marker until the first publication request. |
-| First upload pending | `baseVersion: null` and `dirty: true`. |
+| Untouched local chat | No marker until the user sends a message. |
+| First upload deferred or pending | `baseVersion: null` and `dirty: true`. The account's `chats/newest` file selects the deferred chat. |
 | Recovered snapshot | `chats/<queryItemId>.storage.json` records `baseVersion` and `dirty: false`. |
 | Unpublished edits | Set `dirty` before the first append or turn deletion. Streaming records need no further marker writes. |
 | Existing file with a missing marker or a different base version | Preserve the file and treat it as dirty when taking the edit lock. |
@@ -272,9 +269,8 @@ that encounters a busy chat needs a retry. Other chats can proceed during the up
    version. Keep it with the other snapshots until permanent deletion.
 
 The [startup sweep](../../infumap/src/web/routes/command/chat/transcript.rs) collects storage
-markers. A background task retries dirty chats in Queries once per startup, using the latest
-local bytes. Unmarked chats and chats in the trash stay untouched. Step 5 still needs to
-distinguish a newly eligible local chat from pre-upgrade history before requesting publication.
+markers. A background task retries older dirty chats in Queries once per startup, using the
+latest local bytes. Unmarked chats and chats in the trash stay untouched.
 
 [Direct deletion and emptying the trash](../../infumap/src/web/routes/command/item_ops.rs)
 take the same chat lock before listing any versions. They already hold the database lock,
@@ -284,7 +280,26 @@ If listing or deleting fails, the item remains available for retry. Cleanup cove
 visible to the stores at deletion time. A remote write that completes after a timeout and
 after that listing could still leave an orphan.
 
-## Decisions before rollout
+## Step 5. Connect the lifecycle and UI
+
+The [publication service](../../infumap/src/ai/chat_transcripts/publication.rs) uses the
+first accepted user record at revision zero to rotate the newest chat for that account.
+When there is no `chats/newest` file, it compares the creation times of existing conversations
+in Queries. Recording the selected ID preserves acceptance order across restarts, including
+when timestamps tie. Permanent deletion clears the selection without promoting another chat.
+
+An accepted message marks an unmarked transcript eligible. The server queues an older chat
+immediately and the worker waits for the chat lock, so cancellation and error records are
+included too. Turn deletion can queue a marked older chat. Reading, searching, renaming,
+moving and retrying an already accepted message leave the selection unchanged.
+
+The [storage indicator](../../web/src/components/items/ChatStorageIndicator.tsx) reads the
+owner-only `chat-storage` status and polls while an upload is pending after the turn.
+It distinguishes untouched local history, the deferred chat, pending and failed uploads,
+and published snapshots. See [Chats](../../docs/chats.md#where-chats-are-stored),
+[Data](../../docs/data.md#chats) and [Scopes](../../docs/scopes.md).
+
+## Follow-up
 
 - **Write frequency.** A full snapshot is simple but repeatedly continuing a long chat rewrites
   its entire history. Measure bytes and requests. Consider batching or immutable segments if this

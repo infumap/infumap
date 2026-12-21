@@ -44,8 +44,12 @@ With the server stopped, `infumap extract pdf --delete-all --dry-run` lists both
 
 `chats/<query_item_id>.chat` holds the working copy of each conversation in [Queries](chats.md).
 
-- New chats stay local. Account backups exclude these files. Back up the data directory separately
-  to protect local-only conversations and unpublished changes.
+- The newest chat stays local until the server accepts the first message in another chat.
+  Continuing an older chat uploads a new snapshot after the turn ends. Existing local chats
+  stay local across the upgrade until continued. See [chat storage status](chats.md#where-chats-are-stored).
+- Account backups include the item log with its snapshot references. Back up the data directory
+  separately to protect local-only conversations and unpublished changes. Keep the object stores
+  available to recover snapshots referenced by account backups.
 - Local transcripts are plain text.
 - Infumap appends and syncs JSON Lines records as the chat runs. The header holds the fixed system prompt,
   tool definitions and scope. Each turn records your message as sent, including skills and attachment text
@@ -75,9 +79,15 @@ If a local-only transcript is missing after a restore, the chat appears empty. I
 log references a published snapshot, Infumap retrieves that exact version from object storage when
 the chat or search index needs it. Recovery requires hard links in the `chats` directory. A failed
 recovery blocks loading and continuing the chat until the snapshot is available again. Infumap keeps
-existing working copies. The file `<query_item_id>.storage.json` records the last published version
-and whether an upload is pending. On startup, Infumap retries pending uploads for chats in Queries
-in the background. Chats in the trash keep their files until permanent deletion.
+existing working copies. In the `chats` directory, `newest` identifies the chat whose upload is
+deferred. Each `<query_item_id>.storage.json` file records the last published version, if any,
+and whether the local copy has unpublished changes. Keep these files with the transcripts.
+On startup, Infumap retries pending uploads for older chats in Queries in the background.
+Chats in the trash keep their files until permanent deletion.
+
+Each encrypted snapshot includes the full transcript, including attachments and tool results.
+Older snapshots remain available for restoring earlier account backups until permanent deletion
+of the query removes all its versions from every configured store.
 
 Older `.chat` items saved on other pages retain their objects in the object store. Infumap leaves those
 objects in place until you [delete the items](chats.md#deleting-an-earlier-chat).

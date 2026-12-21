@@ -493,13 +493,40 @@ If an extraction upgrade requires restarting from page 1, expand that
 PDF and choose **Retry** individually. Multiple links to one PDF count once. Each PDF runs independently.
 Expand a row to inspect its results or retry a failure.
 
+## Where chats are stored
+
+Infumap keeps a working copy on the server. Your newest chat stays there until you send the
+first message in another chat. Opening **New Query** or running a search has no effect.
+If the previous chat is still answering, Infumap waits for it to finish before uploading
+an encrypted copy to each configured object store.
+
+You can continue an older chat. Infumap uploads a new version after that turn ends.
+The newest chat stays local. Chats from before the upgrade stay local until you send another
+message in them, even if you restore them from the trash.
+
+Hover over the icon beside the chat settings to check the current conversation.
+
+| Icon | What it means |
+|---|---|
+| Crossed-out cloud | The only copy is on this server. The tooltip explains when it will upload. |
+| Cloud with an up arrow | The latest changes are waiting to upload or the upload is in progress. |
+| Warning triangle | The upload failed. The server keeps the working copy and retries pending uploads on restart. |
+| Cloud with a check mark | All configured stores have accepted the latest snapshot. |
+| Question mark | Infumap could not confirm the storage status. |
+
+An object store can be on the same disk as the server. A check mark alone does not mean
+you have an off-site backup. See [Chat data and recovery](data.md#chats).
+
 ## Deleting turns and continuing a chat
 
 In **Queries**, find the first message you want to remove. Click the trash icon (**Delete this turn and after**)
 beside **You** and confirm. If a response is running, stop it or wait for it to finish first.
 
-This permanently removes that message, its reply and all later turns, including their attachments and tool
-results. Changes made by tools and allowed privacy topics stay in place.
+This removes that message, its reply and all later turns from the current conversation,
+including their attachments and tool results. Changes made by tools and allowed privacy
+topics stay in place. If the chat was already uploaded, Infumap saves a shortened version.
+**Earlier snapshots can still contain the deleted turns** until you permanently delete the chat.
+Deleting turns alone never starts the first upload of an older local chat.
 
 Send a new message to continue with the remaining history. Check the model and privacy mode before sending.
 Infumap restores them from the last remaining turn. Deleting from the first turn leaves the chat empty with
@@ -509,6 +536,9 @@ its title, scope and tools intact.
 
 Drag an earlier chat from Queries to the trash. If a response is running, stop it or wait for it to finish.
 New Query cannot be deleted. You can drag a trashed chat back to Queries until you empty the trash.
+Moving the chat leaves its stored versions in place. Emptying the trash deletes the working copy
+and all stored versions, including those referenced by older account backups. If the chat is
+busy uploading, wait for it to finish and retry.
 
 Chats stay in Queries. If you saved a chat on another page in an earlier version, its `.chat` item
 still shows its title. You can drag it to the trash and empty the trash to delete it permanently.
@@ -532,9 +562,7 @@ or the response, including tables and lists, as editable items. The chat stays u
 
 ## Things to know
 
-- **Chats in Queries are excluded from backups.** Losing the server’s data directory loses these chats.
-  The crossed-out cloud beside the chat settings is a reminder.
-- **Chats in the Queries page are not encrypted on disk.** Unlike your files in the object store, they are stored as
-  plain text in the data directory. See [Data](data.md#chats).
+- **Local transcripts are plain text.** Protect the server's data directory and back it up
+  separately to preserve local-only chats and pending changes.
 - **A scope limits what the model can retrieve.** The model still receives items you attach and keeps the
   conversation so far. An earlier answer may quote material outside the current scope.

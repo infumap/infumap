@@ -1,5 +1,7 @@
 //! The local working copy is shared by live chat, file routes and search. Only a missing
-//! published transcript needs an object read. Neither a read nor a local edit uploads anything.
+//! published transcript needs an object read. Publication runs separately from the turn.
+
+pub(crate) mod publication;
 
 use std::collections::HashMap;
 use std::io::ErrorKind;
@@ -191,8 +193,8 @@ pub async fn read_for_search(db: &AsyncMutex<Db>, store: &ObjectStore, item: &It
   Ok(file.read_bytes().await?.unwrap_or_default())
 }
 
-/// A dirty marker with no base version means the first upload is pending.
-/// Local-only chats without a publication request need no marker.
+/// A dirty marker with no base version means the first upload is due once this chat
+/// is no longer the newest. Pre-upgrade chats stay unmarked until continued.
 #[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct CopyState {
@@ -252,6 +254,22 @@ pub(crate) async fn publish_chat(
   retry_only: bool,
 ) -> InfuResult<()> {
   let _guard = chat_lock(owner, id).lock_owned().await;
+  let result = publish_locked(db, store, owner, id, retry_only).await;
+  // Clear the pending flag before releasing the chat. Otherwise an edit immediately
+  // following this upload can mistake it for an upload of the new bytes.
+  if let Some(state) = &mut db.lock().await.chat_publications {
+    state.finished(id, result.is_ok());
+  }
+  result
+}
+
+async fn publish_locked(
+  db: &AsyncMutex<Db>,
+  store: &ObjectStore,
+  owner: &Uid,
+  id: &Uid,
+  retry_only: bool,
+) -> InfuResult<()> {
   let (query, path, secret) = {
     let db = db.lock().await;
     let query = authorized_query(&db, owner, id)?.clone();

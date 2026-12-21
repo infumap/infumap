@@ -1519,7 +1519,7 @@ pub(super) async fn handle_delete_item<'a>(
   delete_item_image_tag_dir(&data_dir, &session.user_id, &request.id).await?;
   delete_item_geo_artifacts(&data_dir, &session.user_id, &request.id).await?;
   delete_item_fragment_artifacts(&data_dir, &session.user_id, &request.id).await?;
-  chat::delete_query_item_transcript(&data_dir, &item).await?;
+  chat::delete_query_item_transcript(&mut db, &item).await?;
   super::work_items::delete_last_run_log(&data_dir, &session.user_id, &item).await;
   enqueue_item_search_index_removal(&session.user_id, &request.id);
 
@@ -1758,7 +1758,7 @@ async fn delete_recursive(
     delete_item_image_tag_dir(&data_dir, user_id, &item.id).await?;
     delete_item_geo_artifacts(&data_dir, user_id, &item.id).await?;
     delete_item_fragment_artifacts(&data_dir, user_id, &item.id).await?;
-    chat::delete_query_item_transcript(&data_dir, &item).await?;
+    chat::delete_query_item_transcript(db, &item).await?;
     super::work_items::delete_last_run_log(&data_dir, user_id, &item).await;
     enqueue_item_search_index_removal(user_id, &item.id);
 
@@ -1895,7 +1895,9 @@ mod tests {
     assert_eq!(item.object_version_id, None);
     item.parent_id = Some(t.trash_id);
     db.lock().await.item.update(&item).await.unwrap();
-    assert!(chat::remove_orphan_chat_transcripts(&db).await.unwrap().is_empty());
+    let markers = chat::remove_orphan_chat_transcripts(&db).await.unwrap();
+    crate::ai::chat_transcripts::publication::start(&db, store.clone(), markers).await.unwrap();
+    assert_eq!(bucket.lock().unwrap().objects.len(), 1);
     // Even a restore that lost the local marker must find the unrecorded remote version.
     tokio::fs::remove_file(path.with_extension("storage.json")).await.unwrap();
     bucket.lock().unwrap().reject_delete = true;

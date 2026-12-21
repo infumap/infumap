@@ -357,14 +357,7 @@ pub async fn start_server_controlled(
   init_image_background_pipeline_loop(config.clone(), db.clone(), object_store.clone(), startup_work)?;
   crate::ai::search_processing_activity::spawn_progress_logger(db.clone());
 
-  let (chat_db, chat_store) = (db.clone(), object_store.clone());
-  task::spawn(async move {
-    for (owner, id) in chat_markers {
-      if let Err(e) = crate::ai::chat_transcripts::publish_chat(&chat_db, &chat_store, &owner, &id, true).await {
-        warn!("Could not retry publication of chat '{id}': {e}");
-      }
-    }
-  });
+  crate::ai::chat_transcripts::publication::start(&db, object_store.clone(), chat_markers).await?;
 
   let result = listen(
     addr,

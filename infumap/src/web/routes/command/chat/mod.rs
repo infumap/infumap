@@ -15,6 +15,7 @@
 // along with this program.  If not, see <https://www.gnu.org/licenses/>.
 
 use super::*;
+use crate::ai::chat_transcripts::publication::{self, Edit};
 use crate::ai::chat_transcripts::{ChatFile, authorized_query, chat_is_locked, chat_lock};
 use futures_util::FutureExt as _;
 use http_body_util::{BodyExt as _, StreamBody};
@@ -1808,9 +1809,10 @@ pub(super) fn lock_for_deletion(item: &Item) -> InfuResult<Option<tokio::sync::O
   Ok(Some(guard))
 }
 
-pub(super) async fn delete_query_item_transcript(data_dir: &str, item: &Item) -> InfuResult<()> {
+pub(super) async fn delete_query_item_transcript(db: &mut Db, item: &Item) -> InfuResult<()> {
   if item.item_type == ItemType::Search {
-    transcript::remove_transcript(data_dir, &item.owner_id, &item.id).await?;
+    publication::forget(db, &item.owner_id, &item.id).await?;
+    transcript::remove_transcript(db.item.data_dir(), &item.owner_id, &item.id).await?;
   }
   Ok(())
 }
@@ -1826,11 +1828,7 @@ pub async fn remove_orphan_chat_transcripts(db: &Arc<tokio::sync::Mutex<Db>>) ->
     let is_live =
       |id: &Uid| db.item.get(id).is_ok_and(|item| item.owner_id == user_id && item.item_type == ItemType::Search);
     let (removed, ids) = transcript::remove_orphan_transcripts(&data_dir, &user_id, is_live).await?;
-    for id in ids {
-      if authorized_query(&db, &user_id, &id).is_ok() {
-        markers.push((user_id.clone(), id));
-      }
-    }
+    markers.extend(ids.into_iter().map(|id| (user_id.clone(), id)));
     if removed > 0 {
       log::info!("Removed {} chat transcript(s) without a query item for user '{}'.", removed, user_id);
     }
@@ -1936,7 +1934,7 @@ struct LoadChatRequest {
 struct LoadChatResponse {
   /// The revision to send as `expectedRevision` with the next turn.
   revision: usize,
-  /// Whether a turn holds the chat lock now. Briefly also true during deletion.
+  /// Whether the chat is busy with a turn, upload or deletion.
   running: bool,
   /// The settings of the last turn, to restore into the query runtime. None before the first turn.
   #[serde(rename = "lastSettings")]
@@ -2111,6 +2109,7 @@ pub(super) async fn handle_delete_chat_turns(
   let chat = if let Some(mut locked) = try_lock_transcript(&file).await?
     && locked.delete_from(&request.request_id, request.expected_revision).await?
   {
+    publication::edited(db, &session.user_id, id, Edit::DeleteTurns, locked.has_storage_marker()).await;
     if let Ok(item) = db.lock().await.item.get(id) {
       crate::ai::document_pipeline::enqueue_document_fragment_item_if_active(item);
     }
@@ -2119,6 +2118,18 @@ pub(super) async fn handle_delete_chat_turns(
     None
   };
   Ok(Some(serde_json::to_string(&chat)?))
+}
+
+/// Polling a pending upload needs only its status, without fetching a transcript.
+pub(super) async fn handle_chat_storage(
+  db: &Arc<tokio::sync::Mutex<Db>>,
+  json_data: &str,
+  session_maybe: &Option<Session>,
+) -> InfuResult<Option<String>> {
+  let session = session_maybe.as_ref().ok_or("Session is required to check chat storage.")?;
+  let request: LoadChatRequest = serde_json::from_str(json_data)?;
+  let status = publication::status(&*db.lock().await, &session.user_id, &request.query_item_id)?;
+  Ok(Some(serde_json::json!({ "status": status }).to_string()))
 }
 
 /// A query with neither a local transcript nor a published version loads at revision 0.
@@ -2407,7 +2418,7 @@ async fn start_live_chat_turn(
   let mut transcript = try_lock_transcript(&file)
     .await
     .map_err(transcript_error)?
-    .ok_or_else(|| error("A response is already running in this chat."))?;
+    .ok_or_else(|| error("A response or upload is already running in this chat."))?;
   // Recheck under the transcript lock as the final gate before appending. This also protects callers that do
   // not use the HTTP startup reservation, and never restarts a recorded request after a server crash.
   if let Some(existing) = transcript.transcript() {
@@ -2452,6 +2463,14 @@ async fn start_live_chat_turn(
   let content = user.model_content();
   let resolved_attachments = LoadChatAttachment::resolved(&user.attachments);
   transcript.append_user(user).await.map_err(transcript_error)?;
+  publication::edited(
+    db,
+    &session.user_id,
+    &query_item_id,
+    Edit::Message { first: revision == 0 },
+    transcript.has_storage_marker(),
+  )
+  .await;
 
   let mut messages = transcript.transcript().map(Transcript::history).unwrap_or_default();
   messages.push(ChatHistoryMessage {
@@ -5214,6 +5233,44 @@ mod live_chat_tests {
       Ok(serde_json::from_str(&response.unwrap()).unwrap())
     }
 
+    async fn start_publication(&self) {
+      let markers = remove_orphan_chat_transcripts(&self.db).await.unwrap();
+      publication::start(&self.db, self.store.clone(), markers).await.unwrap();
+    }
+
+    async fn restart(&mut self) {
+      let mut db = Db::new(&self.data_dir).await.unwrap();
+      db.item.load_user_items(&self.session.user_id, false).await.unwrap();
+      self.db = Arc::new(tokio::sync::Mutex::new(db));
+      self.start_publication().await;
+    }
+
+    async fn new_query(&self) -> Uid {
+      let mut db = self.db.lock().await;
+      let parent = &db.user.get(&self.session.user_id).unwrap().queries_page_id;
+      let mut item = Item::new_query(parent, vec![], Vector { x: 0, y: 0 }, GRID_SIZE, RelationshipToParent::Child);
+      item.owner_id = self.session.user_id.clone();
+      let id = item.id.clone();
+      db.item.add(item).await.unwrap();
+      id
+    }
+
+    async fn storage(&self, id: &Uid) -> String {
+      let request = serde_json::json!({ "queryItemId": id }).to_string();
+      let response = handle_chat_storage(&self.db, &request, &Some(self.session.clone())).await.unwrap().unwrap();
+      serde_json::from_str::<Value>(&response).unwrap()["status"].as_str().unwrap().to_owned()
+    }
+
+    async fn wait_for_storage(&self, id: &Uid, status: &str) {
+      tokio::time::timeout(Duration::from_secs(5), async {
+        while self.storage(id).await != status {
+          tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+      })
+      .await
+      .unwrap();
+    }
+
     async fn snapshot(&self, bytes: &[u8], advance: bool) -> object::ObjectKey {
       let (query, secret) = {
         let db = self.db.lock().await;
@@ -5245,6 +5302,148 @@ mod live_chat_tests {
       tokio::fs::remove_file(path).await.unwrap();
       bytes
     }
+  }
+
+  #[tokio::test]
+  async fn only_an_accepted_new_conversation_rotates_storage_and_publication_waits_for_the_turn() {
+    let mut f = fixture().await;
+    let (store, bucket) = object::TestBucket::with_local_store(&f.data_dir).await;
+    f.store = store;
+    f.start_publication().await;
+    let a = f.query_item_id.clone();
+    f.complete_turn(0, "first", "answer").await;
+    f.complete_turn(1, "more", "another").await;
+    f.restart().await;
+    let b = f.new_query().await;
+    assert_eq!(f.load(&b).await.unwrap()["revision"], 0);
+    assert!(f.start(&mut request(&b, 1, "stale"), "stale").await.is_err());
+    assert_eq!(f.storage(&a).await, "deferred");
+    let mut turn = f.start(&mut request(&a, 2, "still running"), "last").await.ok().unwrap();
+    f.query_item_id = b.clone();
+    f.complete_turn(0, "next", "new chat").await;
+    assert_eq!(f.storage(&a).await, "pending");
+    assert_eq!(f.storage(&b).await, "deferred");
+    assert!(bucket.lock().unwrap().objects.is_empty());
+    turn.end(TurnOutcome::Cancelled, None).await.unwrap();
+    drop(turn);
+    f.wait_for_storage(&a, "published").await;
+    assert_eq!(bucket.lock().unwrap().objects.len(), 1);
+    assert_eq!(f.load(&a).await.unwrap()["turns"][2]["status"], "cancelled");
+    assert!(f.start(&mut request(&b, 0, "next"), "r-next").await.is_err());
+    f.query_item_id = a.clone();
+    f.complete_turn(3, "continued", "replacement").await;
+    f.wait_for_storage(&a, "published").await;
+    assert_eq!(f.file().await.version(), Some(2));
+    assert_eq!(f.delete_from("r-continued", 4).await["revision"], 5);
+    f.wait_for_storage(&a, "published").await;
+    assert_eq!(f.file().await.version(), Some(3));
+    f.restart().await;
+    assert_eq!(f.storage(&b).await, "deferred");
+    assert_eq!(f.storage(&a).await, "published");
+    assert_eq!(bucket.lock().unwrap().objects.len(), 3);
+    let request = serde_json::json!({ "queryItemId": a }).to_string();
+    let other = Session { user_id: new_uid(), ..f.session.clone() };
+    assert!(handle_chat_storage(&f.db, &request, &Some(other)).await.is_err());
+    assert!(handle_chat_storage(&f.db, &request, &None).await.is_err());
+  }
+
+  #[tokio::test]
+  async fn upgrade_uses_creation_order_and_ignores_unmarked_history_even_after_restore_and_deletion() {
+    let mut f = fixture().await;
+    let a = f.query_item_id.clone();
+    f.complete_turn(0, "old", "answer").await;
+    let b = f.new_query().await;
+    f.query_item_id = b.clone();
+    tokio::time::sleep(Duration::from_millis(2)).await;
+    f.complete_turn(0, "newer", "answer").await;
+    f.query_item_id = a.clone();
+    f.complete_turn(1, "edited later", "answer").await;
+    let c = f.new_query().await;
+    f.start_publication().await;
+    assert_eq!(f.storage(&b).await, "local");
+    f.query_item_id = b.clone();
+    f.complete_turn(1, "newest", "still deferred").await;
+    assert_eq!(f.storage(&b).await, "deferred");
+    f.query_item_id = c.clone();
+    f.complete_turn(0, "first after upgrade", "answer").await;
+    f.wait_for_storage(&b, "published").await;
+    assert_eq!(f.storage(&a).await, "local");
+    let mut item = f.db.lock().await.item.get(&a).unwrap().clone();
+    let parent = item.parent_id.clone();
+    item.parent_id = Some(f.db.lock().await.user.get(&f.session.user_id).unwrap().trash_page_id.clone());
+    f.db.lock().await.item.update(&item).await.unwrap();
+    f.restart().await;
+    item.parent_id = parent;
+    f.db.lock().await.item.update(&item).await.unwrap();
+    f.query_item_id = a.clone();
+    assert_eq!(f.delete_from("r-edited later", 2).await["revision"], 3);
+    f.restart().await;
+    assert_eq!(f.storage(&a).await, "local");
+    assert_eq!(f.file().await.version(), None);
+    f.complete_turn(3, "continue", "now eligible").await;
+    f.wait_for_storage(&a, "published").await;
+    assert_eq!(f.storage(&c).await, "deferred");
+  }
+
+  #[tokio::test]
+  async fn starting_another_chat_never_uploads_untouched_history_and_deletion_removes_all_versions() {
+    let mut f = fixture().await;
+    let (store, bucket) = object::TestBucket::with_local_store(&f.data_dir).await;
+    f.store = store;
+    let legacy = f.query_item_id.clone();
+    f.complete_turn(0, "pre-upgrade", "answer").await;
+    f.start_publication().await;
+    let a = f.new_query().await;
+    f.query_item_id = a.clone();
+    f.complete_turn(0, "after upgrade", "answer").await;
+    f.restart().await;
+    assert_eq!(f.storage(&legacy).await, "local");
+    assert!(bucket.lock().unwrap().objects.is_empty());
+
+    let b = f.new_query().await;
+    f.query_item_id = b.clone();
+    f.complete_turn(0, "newest", "answer").await;
+    f.wait_for_storage(&a, "published").await;
+    f.query_item_id = a.clone();
+    f.complete_turn(1, "one more", "second version").await;
+    f.wait_for_storage(&a, "published").await;
+    assert_eq!(bucket.lock().unwrap().objects.len(), 2);
+    let cache = storage_cache::new(&format!("{}/cache", f.data_dir), 10).await.unwrap();
+    for id in [&a, &b] {
+      let path = transcript::transcript_path(&f.data_dir, &f.session.user_id, id).unwrap();
+      let json = serde_json::json!({"id": id}).to_string();
+      item_ops::handle_delete_item(&f.db, f.store.clone(), cache.clone(), &json, &Some(f.session.clone()))
+        .await
+        .unwrap();
+      assert!(!path.exists());
+      assert!(!path.with_extension("storage.json").exists());
+      assert!(bucket.lock().unwrap().objects.is_empty());
+    }
+    f.restart().await;
+    assert_eq!(f.storage(&legacy).await, "local");
+    f.query_item_id = legacy.clone();
+    f.complete_turn(1, "older", "continued").await;
+    f.wait_for_storage(&legacy, "published").await;
+  }
+
+  #[tokio::test]
+  async fn failed_first_publication_retries_on_restart_without_uploading_the_newest() {
+    let mut f = fixture().await;
+    let (store, bucket) = object::TestBucket::with_local_store(&f.data_dir).await;
+    f.store = store;
+    f.start_publication().await;
+    let a = f.query_item_id.clone();
+    f.complete_turn(0, "first", "answer").await;
+    bucket.lock().unwrap().reject_put = Some(403);
+    f.query_item_id = f.new_query().await;
+    f.complete_turn(0, "second", "answer").await;
+    f.wait_for_storage(&a, "failed").await;
+    assert_eq!(f.load(&a).await.unwrap()["revision"], 1);
+    bucket.lock().unwrap().reject_put = None;
+    f.restart().await;
+    f.wait_for_storage(&a, "published").await;
+    assert_eq!(f.storage(&f.query_item_id).await, "deferred");
+    assert_eq!(bucket.lock().unwrap().objects.len(), 1);
   }
 
   #[tokio::test]

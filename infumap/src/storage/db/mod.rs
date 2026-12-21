@@ -45,6 +45,7 @@ pub struct Db {
   pub session: SessionDb,
   pub ingest_session: IngestSessionDb,
   pub container_sync: ContainerSyncState,
+  pub(crate) chat_publications: Option<crate::ai::chat_transcripts::publication::ChatPublications>,
 }
 
 impl Db {
@@ -63,6 +64,7 @@ impl Db {
         .map_err(|e| format!("Failed to initialize IngestSessionDb: {}", e))?,
       item: ItemDb::init(data_dir),
       container_sync: ContainerSyncState::new(),
+      chat_publications: None,
     })
   }
 

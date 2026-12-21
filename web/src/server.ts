@@ -557,6 +557,8 @@ export interface LoadChatTurn {
   rounds: Array<QueryChatActivityModelRound>,
 }
 
+export type ChatStorageStatus = "local" | "deferred" | "pending" | "failed" | "published";
+
 export interface LoadChatResponse {
   revision: number,
   running: boolean,
@@ -701,6 +703,7 @@ const COMMAND_DESCRIBE_SCOPE_ITEMS = "describe-scope-items";
 const COMMAND_CHAT_TOPICS = "chat-topics";
 const COMMAND_QUERY_PROFILES = "query-profiles";
 const COMMAND_LOAD_CHAT = "load-chat";
+const COMMAND_CHAT_STORAGE = "chat-storage";
 const COMMAND_DELETE_CHAT_TURNS = "delete-chat-turns";
 const COMMAND_LOAD_CHAT_ATTACHMENT = "load-chat-attachment";
 const COMMAND_PREPARE_CHAT_ITEM_ATTACHMENT = "prepare-chat-item-attachment";
@@ -733,6 +736,7 @@ const PDF_RECONSTRUCTION_WRITES = new Set(Object.values(PDF_RECONSTRUCTION_COMMA
 
 const PARALLEL_READ_COMMANDS = new Set<string>([
   COMMAND_GET_ITEMS,
+  COMMAND_CHAT_STORAGE,
   COMMAND_SYNC_CONTAINERS,
   COMMAND_LINK_TARGET_CANDIDATES,
   COMMAND_LINK_TARGET_TRASH,
@@ -1717,7 +1721,12 @@ export const server = {
     });
   },
 
-  /** A live chat's transcript, for the chat view. A query item without one loads as an empty chat. */
+  chatStorage: async (queryItemId: Uid): Promise<ChatStorageStatus> => {
+    const result = await constructCommandPromise(null, COMMAND_CHAT_STORAGE, { queryItemId }, null);
+    return result.status;
+  },
+
+  /** A live chat's transcript, for the chat view. */
   loadChat: async (queryItemId: Uid): Promise<LoadChatResponse> => {
     return constructCommandPromise(null, COMMAND_LOAD_CHAT, { queryItemId }, null);
   },

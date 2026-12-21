@@ -1246,7 +1246,7 @@ export async function submitQueryChatMessage(
   if (rawText.trim() == "" && attachments.length == 0) { return true; }
   const chat = getQueryRuntime(store, queryItem).chat;
   if (chat.requestId != null || chat.runningElsewhere || activeQueryChatRequestByQueryId.has(queryItem.id)) {
-    showChatMessage(store, "A response is already running in this chat.", TransientMessageType.Info);
+    showChatMessage(store, "Wait for the current response or upload to finish.", TransientMessageType.Info);
     return false;
   }
   const requestId = newUid();
@@ -1310,7 +1310,7 @@ async function submitQueryChatTurn(
   if (!isCurrent()) { return false; }
   const loaded = getQueryRuntime(store, queryItem).chat;
   if (loaded.loadState == "failed" || loaded.runningElsewhere) {
-    showChatMessage(store, loaded.runningElsewhere ? "A response is already running in this chat." : "Could not load this chat. Reload before sending.", TransientMessageType.Error);
+    showChatMessage(store, loaded.runningElsewhere ? "Wait for the current response or upload to finish." : "Could not load this chat. Reload before sending.", TransientMessageType.Error);
     return false;
   }
   try {
@@ -1625,8 +1625,9 @@ export function deleteQueryChatTurns(store: StoreContextModel, root: Item): void
   const roots = chat.rootItemIds.filter(id => chat.userTurns[id] != null);
   const count = roots.length - roots.indexOf(root.id);
   const target = count == 1 ? "this turn" : `this turn and all later turns (${count} total)`;
-  if (!window.confirm(`Permanently delete ${target}?\n\n` +
-    "This removes the messages, replies and attachments from this chat. Changes made by tools will remain.")) {
+  if (!window.confirm(`Delete ${target} from this chat?\n\n` +
+    "This removes the messages, replies and attachments from the current conversation. " +
+    "Older stored versions may keep them until you permanently delete the chat. Changes made by tools will remain.")) {
     return;
   }
 

@@ -21,7 +21,7 @@ import {
 export function queryConfigurationChangeBlockedReason(store: StoreContextModel, queryItem: QueryItem): string | null {
   const chat = getQueryRuntime(store, queryItem).chat;
   if (chat.requestId != null) { return "Wait for the current response to finish."; }
-  if (chat.runningElsewhere) { return "A response is running in another window. This chat will refresh when it finishes."; }
+  if (chat.runningElsewhere) { return "This chat will refresh when the current response or upload finishes."; }
   if (chat.loadState == "loading") { return "Wait for this chat to load before changing settings."; }
   if (chat.loadState == "failed") { return "This chat could not be loaded. Reload it before changing settings."; }
   return null;
