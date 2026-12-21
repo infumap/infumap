@@ -126,7 +126,6 @@ pub(crate) use workspace_tools::web_download_url_from_config;
 // 190+ MiB raw files while remaining bounded.
 const COMMAND_REQUEST_MAX_BYTES: usize = 256 * 1024 * 1024;
 const SEARCH_STATUS_PAGE_BACKGROUND_COLOR_INDEX: i64 = 7;
-const SEARCH_STATUS_CONTAINER_VERSION_MULTIPLIER: u64 = 1_000_000_000;
 /// Deliberate trade-off: during large backlogs a search status page lists only
 /// this many items (its title gives the full count). Listing every item made
 /// the page megabytes large and it was resent whenever an item finished; the
@@ -669,6 +668,17 @@ pub struct SyncContainersSubscription {
 #[derive(Deserialize, Serialize)]
 pub struct SyncContainersRequest {
   pub subscriptions: Vec<SyncContainersSubscription>,
+  #[serde(default, rename = "searchStatus")]
+  pub search_status: bool,
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SearchStatus {
+  pub attention_count: usize,
+  pub processing_count: usize,
+  pub checking: bool,
+  pub page_limit: usize,
 }
 
 #[derive(Deserialize, Serialize, Clone)]
@@ -700,6 +710,8 @@ pub struct SyncContainerUpdate {
 #[derive(Deserialize, Serialize)]
 pub struct SyncContainersResponse {
   pub updates: Vec<SyncContainerUpdate>,
+  #[serde(rename = "searchStatus", skip_serializing_if = "Option::is_none")]
+  pub search_status: Option<SearchStatus>,
   #[serde(rename = "trashRevision", skip_serializing_if = "Option::is_none")]
   pub trash_revision: Option<Uid>,
   #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -864,23 +876,13 @@ fn build_authoritative_child_attachment_snapshot(
   db: &MutexGuard<'_, Db>,
   item_id: &Uid,
   session_user_id_maybe: &Option<String>,
-  search_status_view_maybe: Option<&SearchStatusView>,
 ) -> InfuResult<SyncContainerSnapshot> {
   let child_items = get_children_authorized(db, item_id, session_user_id_maybe)?;
-  let mut children = child_items
+  let children = child_items
     .iter()
     .map(|item| item_to_api_json_map_with_capabilities(db, item))
     .collect::<InfuResult<Vec<_>>>()
     .map_err(|e| format!("Error occurred getting children for container '{}': {}", item_id, e))?;
-  append_virtual_search_status_pages_to_queries_snapshot(
-    db,
-    item_id,
-    session_user_id_maybe,
-    search_status_view_maybe,
-    &child_items,
-    &mut children,
-  )?;
-
   let mut attachments = serde_json::Map::new();
   for child in &child_items {
     if !is_attachments_item_type(child.item_type) {
@@ -906,41 +908,6 @@ fn build_authoritative_child_attachment_snapshot(
   }
 
   Ok(SyncContainerSnapshot { children, attachments })
-}
-
-fn append_virtual_search_status_pages_to_queries_snapshot(
-  db: &MutexGuard<'_, Db>,
-  item_id: &Uid,
-  session_user_id_maybe: &Option<String>,
-  search_status_view_maybe: Option<&SearchStatusView>,
-  child_items: &[&Item],
-  children: &mut Vec<serde_json::Map<String, serde_json::Value>>,
-) -> InfuResult<()> {
-  let Some(session_user_id) = session_user_id_maybe else {
-    return Ok(());
-  };
-  let user = db.user.get(session_user_id).ok_or(format!("Unknown user '{}'.", session_user_id))?;
-  if &user.queries_page_id != item_id {
-    return Ok(());
-  }
-
-  let empty_view = SearchStatusView::empty();
-  let search_status_view = search_status_view_maybe.unwrap_or(&empty_view);
-  let mut ordering = new_ordering_at_end(child_items.iter().map(|item| item.ordering.clone()).collect());
-  for page_kind in [SearchStatusPageKind::Attention, SearchStatusPageKind::Processing] {
-    let child_count = virtual_search_status_page_child_count(db, session_user_id, page_kind, search_status_view);
-    let item = virtual_search_status_page(
-      session_user_id,
-      page_kind,
-      Some(item_id),
-      ordering.clone(),
-      child_count,
-      search_status_view.checking,
-    );
-    children.push(virtual_search_status_item_to_api_json_map(&item)?);
-    ordering = new_ordering_after(&ordering);
-  }
-  Ok(())
 }
 
 fn build_item_attachment_snapshot_authorized(
@@ -1195,33 +1162,29 @@ async fn handle_sync_containers(
 
   let mut updates = Vec::new();
   let mut unavailable = Vec::new();
-  let mut search_status_view_for_session = None;
-  if let Some(session) = session_maybe {
-    if !virtual_search_status_subscriptions.is_empty() {
-      let view = SearchStatusView::for_user(&session.user_id);
-      {
-        let db = db.lock().await;
-        for (subscription, page_kind) in virtual_search_status_subscriptions {
-          if let Some(update) =
-            virtual_search_status_sync_update(&db, &session.user_id, &subscription, page_kind, &view)?
-          {
-            updates.push(update);
-          }
-        }
+  // Take one activity snapshot before locking the database, only for the
+  // signed-in user's counters or an open virtual page.
+  let status_view = session_user_id_maybe
+    .as_ref()
+    .filter(|_| request.search_status || !virtual_search_status_subscriptions.is_empty())
+    .map(|user_id| (user_id, SearchStatusView::for_user(user_id)));
+  let db = &mut db.lock().await;
+  let mut search_status = None;
+  if let Some((user_id, view)) = status_view {
+    if request.search_status {
+      search_status = Some(SearchStatus {
+        attention_count: virtual_search_status_page_child_count(db, user_id, SearchStatusPageKind::Attention, &view),
+        processing_count: virtual_search_status_page_child_count(db, user_id, SearchStatusPageKind::Processing, &view),
+        checking: view.checking,
+        page_limit: SEARCH_STATUS_PAGE_MAX_LINKS,
+      });
+    }
+    for (subscription, page_kind) in virtual_search_status_subscriptions {
+      if let Some(update) = virtual_search_status_sync_update(db, user_id, &subscription, page_kind, &view)? {
+        updates.push(update);
       }
-      search_status_view_for_session = Some(view);
     }
   }
-
-  let search_status_view_for_queries_snapshot = maybe_search_status_view_for_queries_subscription(
-    db,
-    &db_subscriptions,
-    session_maybe,
-    search_status_view_for_session.as_ref(),
-  )
-  .await?;
-
-  let db = &mut db.lock().await;
 
   for subscription in db_subscriptions {
     // A rerun can delete a subscribed answer. Its parent's update is in this same batch
@@ -1231,43 +1194,6 @@ async fn handle_sync_containers(
       unavailable.push(subscription.id);
       continue;
     };
-
-    let search_status_view_for_subscription = if let Some(session_user_id) = &session_user_id_maybe {
-      match db.user.get(session_user_id) {
-        Some(user) if user.queries_page_id == subscription.id => search_status_view_for_queries_snapshot.as_ref(),
-        _ => None,
-      }
-    } else {
-      None
-    };
-
-    if let Some(search_status_view) = search_status_view_for_subscription {
-      let epoch = db.container_sync.epoch_for_user(&item.owner_id);
-      let real_version = db.container_sync.version_for_container(&item.owner_id, &subscription.id);
-      let version = queries_container_sync_version(real_version, search_status_view);
-      db.container_sync.mark_client_access(&item.owner_id, &subscription.id);
-      if subscription.known_epoch == Some(epoch) && subscription.known_version == Some(version) {
-        continue;
-      }
-      updates.push(SyncContainerUpdate {
-        id: subscription.id.clone(),
-        epoch,
-        version,
-        strategy: String::from("snapshot"),
-        item: None,
-        children: None,
-        child_deletes: None,
-        attachment_upserts: None,
-        attachment_deletes: None,
-        snapshot: Some(build_authoritative_child_attachment_snapshot(
-          db,
-          &subscription.id,
-          &session_user_id_maybe,
-          Some(search_status_view),
-        )?),
-      });
-      continue;
-    }
 
     // A container's own type can change without advancing its children/attachments
     // version. Send the authoritative item as well as a snapshot in that case.
@@ -1294,12 +1220,7 @@ async fn handle_sync_containers(
           child_deletes: None,
           attachment_upserts: None,
           attachment_deletes: None,
-          snapshot: Some(build_authoritative_child_attachment_snapshot(
-            db,
-            &subscription.id,
-            &session_user_id_maybe,
-            None,
-          )?),
+          snapshot: Some(build_authoritative_child_attachment_snapshot(db, &subscription.id, &session_user_id_maybe)?),
         });
         continue;
       }
@@ -1342,19 +1263,14 @@ async fn handle_sync_containers(
           child_deletes: None,
           attachment_upserts: None,
           attachment_deletes: None,
-          snapshot: Some(build_authoritative_child_attachment_snapshot(
-            db,
-            &subscription.id,
-            &session_user_id_maybe,
-            None,
-          )?),
+          snapshot: Some(build_authoritative_child_attachment_snapshot(db, &subscription.id, &session_user_id_maybe)?),
         });
       }
     }
   }
 
   let trash_revision = session_user_id_maybe.as_ref().map(|id| db.container_sync.trash_revision(id));
-  Ok(Some(serde_json::to_string(&SyncContainersResponse { updates, unavailable, trash_revision })?))
+  Ok(Some(serde_json::to_string(&SyncContainersResponse { updates, unavailable, trash_revision, search_status })?))
 }
 
 fn virtual_search_status_sync_update(
@@ -1365,7 +1281,7 @@ fn virtual_search_status_sync_update(
   view: &SearchStatusView,
 ) -> InfuResult<Option<SyncContainerUpdate>> {
   let epoch = 0;
-  let version = view.sync_version();
+  let version = view.sync_version(page_kind);
   if subscription.known_epoch == Some(epoch) && subscription.known_version == Some(version) {
     return Ok(None);
   }
@@ -1375,7 +1291,7 @@ fn virtual_search_status_sync_update(
     epoch,
     version,
     strategy: String::from("snapshot"),
-    item: None,
+    item: Some(virtual_search_status_page(user_id, page_kind, db, view)?),
     children: None,
     child_deletes: None,
     attachment_upserts: None,
@@ -1416,12 +1332,6 @@ async fn handle_get_items(
     return Ok(Some(response));
   }
 
-  let search_status_view_for_queries_snapshot = if get_items_mode_includes_children(&mode) {
-    maybe_search_status_view_for_queries_container(db, &item_id, session_maybe).await?
-  } else {
-    None
-  };
-
   let mut db_guard = db.lock().await;
   let item = match db_guard.item.get(&item_id) {
     Ok(item) => {
@@ -1455,12 +1365,7 @@ async fn handle_get_items(
   if mode == GetItemsMode::ChildrenAndTheirAttachmentsOnly
     || mode == GetItemsMode::ItemAttachmentsChildrenAndTheirAttachments
   {
-    let snapshot = build_authoritative_child_attachment_snapshot(
-      db,
-      &item_id,
-      &session_user_id_maybe,
-      search_status_view_for_queries_snapshot.as_ref(),
-    )?;
+    let snapshot = build_authoritative_child_attachment_snapshot(db, &item_id, &session_user_id_maybe)?;
     children_result = snapshot.children;
     attachments_result = snapshot.attachments;
   } else {
@@ -1495,11 +1400,7 @@ async fn handle_get_items(
   result.insert(String::from("attachments"), Value::from(attachments_result));
   let sync_version = match mode {
     GetItemsMode::ChildrenAndTheirAttachmentsOnly | GetItemsMode::ItemAttachmentsChildrenAndTheirAttachments => {
-      let real_version = db.container_sync.version_for_container(&item.owner_id, &item_id);
-      Some(match search_status_view_for_queries_snapshot.as_ref() {
-        Some(search_status_view) => queries_container_sync_version(real_version, search_status_view),
-        None => real_version,
-      })
+      Some(db.container_sync.version_for_container(&item.owner_id, &item_id))
     }
     GetItemsMode::ItemAndAttachmentsOnly => None,
   };
@@ -1576,45 +1477,24 @@ async fn maybe_handle_get_virtual_search_status_page_items(
   };
 
   let view = SearchStatusView::for_user(&session.user_id);
-  let sync_version = view.sync_version();
-
   let db = db.lock().await;
-  let parent_id_maybe = search_status_page_parent_id(&db, &session.user_id);
-  let ordering = match &parent_id_maybe {
-    Some(parent_id) => virtual_search_status_page_ordering(&db, parent_id, page_kind)?,
-    None => new_ordering(),
-  };
-  let child_items = if get_items_mode_includes_children(mode) {
-    virtual_search_status_page_child_items(&db, &session.user_id, page_kind, &view)?
+  let mut result = serde_json::Map::new();
+  if get_items_mode_includes_item(mode) {
+    result
+      .insert(String::from("item"), Value::from(virtual_search_status_page(&session.user_id, page_kind, &db, &view)?));
+  }
+  let children = if get_items_mode_includes_children(mode) {
+    virtual_search_status_page_children(&db, &session.user_id, page_kind, &view)?
   } else {
     Vec::new()
   };
-  // The listed children are capped; the title reports the full count.
-  let child_count = virtual_search_status_page_child_count(&db, &session.user_id, page_kind, &view);
-  let page = virtual_search_status_page(
-    &session.user_id,
-    page_kind,
-    parent_id_maybe.as_ref(),
-    ordering,
-    child_count,
-    view.checking,
-  );
-  let children = child_items
-    .into_iter()
-    .map(|item| virtual_search_status_item_to_api_json_map(&item))
-    .collect::<InfuResult<Vec<_>>>()?;
-
-  let mut result = serde_json::Map::new();
-  if get_items_mode_includes_item(mode) {
-    result.insert(String::from("item"), Value::from(virtual_search_status_item_to_api_json_map(&page)?));
-  }
   result.insert(String::from("children"), Value::from(children));
   result.insert(String::from("attachments"), Value::from(serde_json::Map::new()));
   result.insert(
     String::from("syncVersion"),
     match mode {
       GetItemsMode::ChildrenAndTheirAttachmentsOnly | GetItemsMode::ItemAttachmentsChildrenAndTheirAttachments => {
-        Value::Number(sync_version.into())
+        Value::Number(view.sync_version(page_kind).into())
       }
       GetItemsMode::ItemAndAttachmentsOnly => Value::Null,
     },
@@ -1676,49 +1556,6 @@ async fn maybe_handle_get_virtual_search_status_link_items(
   Ok(Some(serde_json::to_string(&result)?))
 }
 
-async fn maybe_search_status_view_for_queries_container(
-  db: &Arc<tokio::sync::Mutex<Db>>,
-  item_id: &Uid,
-  session_maybe: &Option<Session>,
-) -> InfuResult<Option<SearchStatusView>> {
-  let Some(session) = session_maybe else {
-    return Ok(None);
-  };
-
-  let db = db.lock().await;
-  let user = db.user.get(&session.user_id).ok_or(format!("Unknown user '{}'.", session.user_id))?;
-  if &user.queries_page_id != item_id {
-    return Ok(None);
-  }
-  Ok(Some(SearchStatusView::for_user(&session.user_id)))
-}
-
-async fn maybe_search_status_view_for_queries_subscription(
-  db: &Arc<tokio::sync::Mutex<Db>>,
-  subscriptions: &[SyncContainersSubscription],
-  session_maybe: &Option<Session>,
-  view_maybe: Option<&SearchStatusView>,
-) -> InfuResult<Option<SearchStatusView>> {
-  let Some(session) = session_maybe else {
-    return Ok(None);
-  };
-
-  let db = db.lock().await;
-  let user = db.user.get(&session.user_id).ok_or(format!("Unknown user '{}'.", session.user_id))?;
-  if !subscriptions.iter().any(|subscription| subscription.id == user.queries_page_id) {
-    return Ok(None);
-  }
-  Ok(Some(view_maybe.cloned().unwrap_or_else(|| SearchStatusView::for_user(&session.user_id))))
-}
-
-fn queries_container_sync_version(real_version: u64, search_status_view: &SearchStatusView) -> u64 {
-  search_status_view
-    .sync_version()
-    .saturating_mul(SEARCH_STATUS_CONTAINER_VERSION_MULTIPLIER)
-    .saturating_add(real_version)
-    .saturating_add(1)
-}
-
 fn get_items_mode_includes_children(mode: &GetItemsMode) -> bool {
   matches!(
     mode,
@@ -1740,31 +1577,14 @@ fn search_status_page_kind_for_id(user_id: &str, item_id: &str) -> Option<Search
   None
 }
 
-fn search_status_page_parent_id(db: &MutexGuard<'_, Db>, user_id: &str) -> Option<Uid> {
-  db.user.get(&user_id.to_owned()).map(|user| user.queries_page_id.clone())
-}
-
-fn virtual_search_status_page_ordering(
-  db: &MutexGuard<'_, Db>,
-  parent_id: &Uid,
-  page_kind: SearchStatusPageKind,
-) -> InfuResult<Vec<u8>> {
-  let attention_ordering =
-    new_ordering_at_end(db.item.get_children(parent_id)?.iter().map(|item| item.ordering.clone()).collect());
-  Ok(match page_kind {
-    SearchStatusPageKind::Attention => attention_ordering,
-    SearchStatusPageKind::Processing => new_ordering_after(&attention_ordering),
-  })
-}
-
 fn virtual_search_status_page(
   user_id: &str,
   page_kind: SearchStatusPageKind,
-  parent_id_maybe: Option<&Uid>,
-  ordering: Vec<u8>,
-  child_count: usize,
-  checking: bool,
-) -> Item {
+  db: &MutexGuard<'_, Db>,
+  view: &SearchStatusView,
+) -> InfuResult<serde_json::Map<String, Value>> {
+  // The page lists a bounded sample, but its title and the counters use the full count.
+  let child_count = virtual_search_status_page_child_count(db, user_id, page_kind, view);
   let spatial_page_width_bl = 3;
   let inner_page_width_bl = 60;
   let spatial_position_gr = match page_kind {
@@ -1772,13 +1592,13 @@ fn virtual_search_status_page(
     SearchStatusPageKind::Processing => Vector { x: GRID_SIZE, y: GRID_SIZE },
   };
   let natural_aspect = 2.0;
-  let title = search_status_page_title(page_kind, child_count, checking);
+  let title = search_status_page_title(page_kind, child_count, view.checking);
   let mut item = Item::new_page(
-    parent_id_maybe,
-    ordering,
+    None,
+    new_ordering(),
     spatial_position_gr,
     spatial_page_width_bl * GRID_SIZE,
-    if parent_id_maybe.is_some() { RelationshipToParent::Child } else { RelationshipToParent::NoParent },
+    RelationshipToParent::NoParent,
     &title,
     "",
     SEARCH_STATUS_PAGE_BACKGROUND_COLOR_INDEX,
@@ -1796,15 +1616,9 @@ fn virtual_search_status_page(
     1,
   );
   item.owner_id = user_id.to_owned();
-  item.id = match page_kind {
-    SearchStatusPageKind::Attention => search_attention_page_id(user_id),
-    SearchStatusPageKind::Processing => search_processing_page_id(user_id),
-  };
+  item.id = search_status_page_id(user_id, page_kind);
   item.flags = Some(item.flags.unwrap_or(0) | PAGE_DISABLE_LINE_ITEM_EXPAND_FLAG);
-  if item.relationship_to_parent == RelationshipToParent::Child {
-    item.pinned_to = Some(PinnedTo::Bottom);
-  }
-  item
+  virtual_search_status_item_to_api_json_map(&item)
 }
 
 fn search_status_page_title(page_kind: SearchStatusPageKind, child_count: usize, checking: bool) -> String {
@@ -1944,6 +1758,84 @@ mod tests {
     let mut unpinned = old_item.clone();
     unpinned.pinned_to = None;
     assert!(queries_subpage_update_disallowed(&old_item, &unpinned));
+  }
+
+  #[tokio::test]
+  async fn search_status_is_opt_in_and_independent_of_chats() {
+    use crate::ai::search_processing_activity::{Stage, forget, queued, stopped};
+    use serde_json::json;
+
+    let t = TestDb::new().await;
+    let chats = t.db.user.get(&t.user_id).unwrap().queries_page_id.clone();
+    let db = Arc::new(tokio::sync::Mutex::new(t.db));
+    let session = Some(Session {
+      id: new_uid(),
+      user_id: t.user_id.clone(),
+      expires: 0,
+      issued_at: 0,
+      username: String::new(),
+      successor_id: None,
+      predecessor_id: None,
+    });
+    let get = async |id: &str| -> Value {
+      let request = json!({"id":id, "mode":"item-attachments-children-and-their-attachments"});
+      let result = handle_get_items(&db, &request.to_string(), &session).await.unwrap().unwrap();
+      serde_json::from_str(&result).unwrap()
+    };
+    let sync = async |request: Value| -> Value {
+      let result = handle_sync_containers(&db, &request.to_string(), &session).await.unwrap().unwrap();
+      serde_json::from_str(&result).unwrap()
+    };
+
+    let attention = search_attention_page_id(&t.user_id);
+    let processing = search_processing_page_id(&t.user_id);
+    let initial = get(&chats).await;
+    assert!(initial["children"].as_array().unwrap().iter().all(|c| c["id"] != attention && c["id"] != processing));
+    let watch_chats = json!({"id":chats, "knownEpoch":initial["syncEpoch"], "knownVersion":initial["syncVersion"]});
+    let missing = new_uid();
+    queued(&t.user_id, &missing, Stage::Title);
+    queued(&t.user_id, &t.home_id, Stage::Title);
+    let plain = sync(json!({"subscriptions":[watch_chats]})).await;
+    assert!(plain.get("searchStatus").is_none());
+    assert_eq!(plain["updates"], json!([]));
+
+    // Count only items the user can still open. No container subscription is needed.
+    let progress = sync(json!({"subscriptions":[], "searchStatus":true})).await;
+    assert_eq!(progress["updates"], json!([]));
+    assert_eq!(progress["searchStatus"]["processingCount"], 1);
+    assert_eq!(progress["searchStatus"]["attentionCount"], 0);
+    assert!(progress["searchStatus"]["checking"].is_boolean());
+    assert_eq!(progress["searchStatus"]["pageLimit"], SEARCH_STATUS_PAGE_MAX_LINKS);
+    let page = get("search/processing").await;
+    assert_eq!(page["item"]["id"], processing);
+    assert!(page["item"]["parentId"].is_null());
+    assert_eq!(page["item"]["capabilities"]["edit"], false);
+    assert_eq!(page["children"][0]["linkTo"], t.home_id);
+    let watch_page = json!({"id":processing, "knownEpoch":page["syncEpoch"], "knownVersion":page["syncVersion"]});
+
+    stopped(&t.user_id, &t.home_id, Stage::Title, "Failed to index");
+    let changed = sync(json!({"subscriptions":[watch_chats, watch_page], "searchStatus":true})).await;
+    assert_eq!(changed["searchStatus"]["processingCount"], 0);
+    assert_eq!(changed["searchStatus"]["attentionCount"], 1);
+    assert_eq!(changed["updates"].as_array().unwrap().len(), 1);
+    let update = &changed["updates"][0];
+    assert_eq!(update["id"], processing);
+    assert!(update["item"]["title"].as_str().unwrap().starts_with("Search processing (0"));
+    assert_eq!(update["snapshot"]["children"], json!([]));
+    let page = get(&attention).await;
+    assert_eq!(page["children"][0]["linkTo"], t.home_id);
+    assert_eq!(get(&chats).await["syncVersion"], initial["syncVersion"]);
+    forget(&t.user_id, &t.home_id);
+    forget(&t.user_id, &missing);
+  }
+
+  #[tokio::test]
+  async fn anonymous_sync_does_not_expose_search_status() {
+    let t = TestDb::new().await;
+    let db = Arc::new(tokio::sync::Mutex::new(t.db));
+    let result =
+      handle_sync_containers(&db, r#"{"subscriptions": [], "searchStatus": true}"#, &None).await.unwrap().unwrap();
+    assert!(serde_json::from_str::<Value>(&result).unwrap().get("searchStatus").is_none());
   }
 
   #[tokio::test]

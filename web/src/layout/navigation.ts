@@ -17,7 +17,8 @@
 */
 
 import { ROOT_USERNAME } from "../constants";
-import { requestContainerSyncSoon } from "../server";
+import { GET_ITEMS_MODE__ITEM_ATTACHMENTS_CHILDREN_AND_THEIR_ATTACHMENTS, requestContainerSyncSoon, server } from "../server";
+import { TransientMessageType } from "../store/StoreProvider_Overlay";
 import { Item, PinnedTo } from "../items/base/item";
 import { ArrangeAlgorithm, PageFns, asPageItem, isPage } from "../items/page-item";
 import { ensureQueryEntryUnderQueries } from "../items/query-entry";
@@ -29,7 +30,7 @@ import { itemState } from "../store/ItemState";
 import { assert, panic } from "../util/lang";
 import { EMPTY_UID, SEARCH_WORKSPACE_UID, SOLO_ITEM_HOLDER_PAGE_UID, UMBRELLA_PAGE_UID, Uid, isUid } from "../util/uid";
 import { arrangeNow, requestArrange } from "./arrange";
-import { groupPageIdMaybe, initiateLoadChildItemsMaybe, initiateLoadItemMaybe, InitiateLoadResult } from "./load";
+import { groupPageIdMaybe, initiateLoadChildItemsMaybe, initiateLoadItemMaybe, InitiateLoadResult, markChildrenLoadAsInitiatedOrComplete } from "./load";
 import { isEmptyVeid, isTableView, VeFns, Veid, VisualElementPath } from "./visual-element";
 import { RelationshipToParent } from "./relationship-to-parent";
 import { VesCache } from "./ves-cache";
@@ -412,6 +413,25 @@ export function switchToPage(store: StoreContextModel, pageVeid: Veid, updateHis
   const url = sourceTextItemMaybe != null ? textDocumentUrl(sourceTextItemMaybe) : currentUrl(store, null);
   store.history.writeBrowserEntry(url, updateHistory ? (replace && !clearHistory ? "replace" : "push") : "restore");
   store.currentUrlPath.set(updateHistory ? url : window.location.pathname);
+}
+
+/** A status page has no parent snapshot. Load its title and links together, including on a return visit. */
+export async function navigateToSearchStatus(store: StoreContextModel, itemId: Uid): Promise<void> {
+  const request = store.history.beginNavigationRequest();
+  try {
+    const result = await server.fetchItems(itemId, GET_ITEMS_MODE__ITEM_ATTACHMENTS_CHILDREN_AND_THEIR_ATTACHMENTS);
+    if (!store.history.isNavigationRequestCurrent(request)) { return; }
+    const page = itemState.upsertItemFromServerObject(result.item, null);
+    itemState.applyContainerSnapshotFromServerObjects(itemId, result.children, result.attachments, null);
+    asPageItem(page).childrenLoaded = true;
+    markChildrenLoadAsInitiatedOrComplete(itemId);
+  } catch (error) {
+    if (!store.history.isNavigationRequestCurrent(request)) { return; }
+    console.error("Could not load search status", error);
+    store.overlay.toolbarTransientMessage.set({ text: "Could not load search status.", type: TransientMessageType.Error });
+    return;
+  }
+  switchToPage(store, { itemId, linkIdMaybe: null }, true, false, false);
 }
 
 export async function ensureQueryItemUnderQueries(store: StoreContextModel, queriesPageId: Uid): Promise<Uid | null> {

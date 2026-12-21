@@ -620,7 +620,15 @@ export interface SyncContainerUpdate {
   snapshot?: SyncContainerSnapshot,
 }
 
+export interface SearchStatus {
+  attentionCount: number,
+  processingCount: number,
+  checking: boolean,
+  pageLimit: number,
+}
+
 interface SyncContainersResponse {
+  searchStatus?: SearchStatus,
   updates: Array<SyncContainerUpdate>,
   unavailable?: Array<Uid>,
   trashRevision?: string,
@@ -1047,7 +1055,8 @@ function serveWaiting() {
   while (commandQueue.length > 0) {
     const next = commandQueue[0];
 
-    if (next.command == COMMAND_SYNC_CONTAINERS && textEditInProgressForContainerSync(activeContainerSyncStore)) {
+    if (next.command == COMMAND_SYNC_CONTAINERS && textEditInProgressForContainerSync(activeContainerSyncStore)
+        && (next.payload as { subscriptions: SyncContainerSubscription[] }).subscriptions.length > 0) {
       const command = commandQueue.shift() as ServerCommand;
       command.resolve({ updates: [] });
       syncBaseNetworkStatus();
@@ -1321,10 +1330,10 @@ async function streamChatCommand(
 
 const localContainerSyncVersions = new Map<Uid, { epoch: number | null, version: number | null }>();
 
-// The Chats page combines a real item version with a hash of search processing status. Its version is an equality
-// token, not a monotonically increasing number.
-function isQueriesContainer(containerId: Uid): boolean {
-  return activeContainerSyncStore?.user.getUserMaybe()?.queriesPageId == containerId;
+// Virtual pages use content hashes, so a lower version is also authoritative.
+function isSearchStatusPage(containerId: Uid): boolean {
+  const user = activeContainerSyncStore?.user.getUserMaybe();
+  return containerId === user?.searchAttentionPageId || containerId === user?.searchProcessingPageId;
 }
 
 // A failed mutation can leave local state the server does not have. Rather than undoing the local change,
@@ -1358,7 +1367,7 @@ function setLocalContainerSyncVersion(
       return;
     }
   }
-  if (allowRegression && !isQueriesContainer(containerId) && existing && existing.epoch === normalizedEpoch &&
+  if (allowRegression && !isSearchStatusPage(containerId) && existing && existing.epoch === normalizedEpoch &&
       existing.version != null && normalizedVersion != null && existing.version > normalizedVersion) {
     console.warn(
       `Container sync version regressed for '${containerId}' within epoch ${normalizedEpoch}; accepting authoritative server state ${normalizedVersion} after local cache held ${existing.version}.`
@@ -1387,8 +1396,6 @@ function applySyncAck(syncAck: ContainerSyncAck | null | undefined): void {
   }
   observeTrashRevision(syncAck.trashRevision);
   for (const container of syncAck.containers) {
-    // Mutation acknowledgements contain the real item version, not the Chats page's combined token.
-    if (isQueriesContainer(container.id)) { continue; }
     setLocalContainerSyncVersion(container.id, container.epoch, container.version);
   }
   requestContainerSyncSoon();
@@ -1396,7 +1403,7 @@ function applySyncAck(syncAck: ContainerSyncAck | null | undefined): void {
 
 export function recordLoadedContainerVersion(containerId: Uid, response: ItemsAndTheirAttachments): void {
   setLocalContainerSyncVersion(
-    containerId, response.syncEpoch ?? null, response.syncVersion ?? null, isQueriesContainer(containerId));
+    containerId, response.syncEpoch ?? null, response.syncVersion ?? null, isSearchStatusPage(containerId));
 }
 
 function normalizeFetchedItemsResponse(
@@ -1871,8 +1878,9 @@ export const server = {
 
   syncContainers: async (
     subscriptions: Array<SyncContainerSubscription>,
+    searchStatus: boolean,
   ): Promise<SyncContainersResponse> => {
-    return constructCommandPromise(null, COMMAND_SYNC_CONTAINERS, { subscriptions }, null);
+    return constructCommandPromise(null, COMMAND_SYNC_CONTAINERS, { subscriptions, searchStatus }, null);
   }
 }
 
@@ -2062,7 +2070,7 @@ export function requestContainerSyncSoon(store?: StoreContextModel): void {
     return;
   }
 
-  if (containerSyncPausedForTextEdit(targetStore)) {
+  if (containerSyncPausedForTextEdit(targetStore) && !targetStore.search.statusSubscriber()) {
     clearContainerSyncRetryTimeout();
     return;
   }
@@ -2075,7 +2083,7 @@ export function requestContainerSyncSoon(store?: StoreContextModel): void {
 }
 
 function scheduleContainerSyncRetry(store: StoreContextModel, delayMs: number): void {
-  if (containerSyncPausedForTextEdit(store)) {
+  if (containerSyncPausedForTextEdit(store) && !store.search.statusSubscriber()) {
     return;
   }
   if (containerSyncRetryTimeoutId != null) {
@@ -2421,11 +2429,12 @@ function currentPageWithin(store: StoreContextModel, ids: Set<Uid>): boolean {
 }
 
 async function performContainerSync(store: StoreContextModel): Promise<void> {
-  if (containerSyncPausedForTextEdit(store)) {
-    return;
-  }
+  // Search autofocuses its editor. Counts are safe to refresh while editing,
+  // but item reconciliation and container snapshots must stay paused.
+  const paused = containerSyncPausedForTextEdit(store);
+  if (paused && !store.search.statusSubscriber()) { return; }
 
-  if (getTrackedLocalContainerSubscriptions().length === 0 && itemsToReconcile.size === 0) {
+  if (!store.search.statusSubscriber() && itemsToReconcile.size === 0 && getTrackedLocalContainerSubscriptions().length === 0) {
     return;
   }
 
@@ -2441,17 +2450,20 @@ async function performContainerSync(store: StoreContextModel): Promise<void> {
 
   containerSyncInFlight = true;
   try {
-    if (itemsToReconcile.size > 0 && !await reconcileFailedItems(store)) {
+    if (!paused && itemsToReconcile.size > 0 && !await reconcileFailedItems(store)) {
       containerSyncRerunRequested = true;
       return;
     }
     // After reconciling, which can request snapshots.
-    const subscriptions = getTrackedLocalContainerSubscriptions();
-    if (subscriptions.length === 0) {
+    const subscriptions = paused ? [] : getTrackedLocalContainerSubscriptions();
+    const receiveStatus = store.search.statusSubscriber();
+    if (subscriptions.length === 0 && !receiveStatus) {
       return;
     }
 
-    const { updates, unavailable = [], trashRevision } = await server.syncContainers(subscriptions);
+    const { updates, unavailable = [], trashRevision, searchStatus } =
+      await server.syncContainers(subscriptions, receiveStatus != null);
+    if (searchStatus) { receiveStatus?.(searchStatus); }
     const trashChanged = trashRevision != null && observeTrashRevision(trashRevision);
     if (containerSyncPausedForTextEdit(store)) {
       return;
@@ -2557,9 +2569,7 @@ async function performContainerSync(store: StoreContextModel): Promise<void> {
     containerSyncInFlight = false;
     if (containerSyncRerunRequested) {
       containerSyncRerunRequested = false;
-      if (!textEditInProgressForContainerSync(store)) {
-        requestContainerSyncSoon(store);
-      }
+      requestContainerSyncSoon(store);
     }
   }
 }

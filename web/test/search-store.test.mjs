@@ -71,3 +71,24 @@ test("leaving Search cancels pending work while logout or discard also clears th
   assert.equal(search.text(), "");
   assert.deepEqual(search.layout, { pageId: null, linkIds: [] });
 });
+
+test("only the current status subscriber receives progress, including after clearing empty input", () => {
+  const search = makeSearchStore();
+  const received = [];
+  const status = { attentionCount: 4, processingCount: 1200, checking: true, pageLimit: 200 };
+  assert.equal(search.statusSubscriber(), null);
+  const first = search.subscribeStatus(value => received.push(value));
+  const delayed = search.statusSubscriber();
+  const second = search.subscribeStatus(value => received.push(value));
+  first();
+  delayed(status);
+  assert.deepEqual(received, []);
+  search.clear();
+  const active = search.statusSubscriber();
+  active(status);
+  assert.deepEqual(received, [status]);
+  second();
+  assert.equal(search.statusSubscriber(), null);
+  active(status);
+  assert.equal(received.length, 1);
+});

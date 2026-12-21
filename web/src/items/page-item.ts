@@ -233,21 +233,9 @@ function isRenderableListPageSelectedVeid(veid: Veid): boolean {
   return true;
 }
 
-/**
- * The search status pages are opened from the empty query. Skills has its own pinned row in the list.
- */
-function listPageHiddenChildIds(store: StoreContextModel, page: PageItem): ReadonlyArray<Uid> {
-  const user = store.user.getUserMaybe();
-  return user != null && page.id == user.queriesPageId
-    ? [user.searchAttentionPageId, user.searchProcessingPageId]
-    : [];
-}
-
-function getDirectListPageVisibleRows(store: StoreContextModel, page: PageItem): Array<ListPageVisibleRow> {
+function getDirectListPageVisibleRows(page: PageItem): Array<ListPageVisibleRow> {
   const rows: Array<ListPageVisibleRow> = [];
-  const hiddenChildIds = listPageHiddenChildIds(store, page);
   for (const childId of page.computed_children) {
-    if (hiddenChildIds.includes(childId)) { continue; }
     const row = getListPageVisibleRowMaybe(childId, 0, page.id, []);
     if (row != null) {
       rows.push(row);
@@ -262,11 +250,9 @@ function getListPageVisibleRowsImpl(
   listPagePath: VisualElementPath,
 ): Array<ListPageVisibleRow> {
   const rows: Array<ListPageVisibleRow> = [];
-  const hiddenChildIds = listPageHiddenChildIds(store, page);
 
   const walk = (container: ContainerItem, depth: number, ancestorIds: Array<Uid>) => {
     for (const childId of container.computed_children) {
-      if (depth == 0 && hiddenChildIds.includes(childId)) { continue; }
       const row = getListPageVisibleRowMaybe(childId, depth, container.id, ancestorIds);
       if (row == null) { continue; }
 
@@ -1916,7 +1902,7 @@ export const PageFns = {
       return selectedVeid;
     }
 
-    const rows = visibleRowsMaybe ?? getDirectListPageVisibleRows(store, page);
+    const rows = visibleRowsMaybe ?? getDirectListPageVisibleRows(page);
     let selectedIdx = -1;
     for (let idx = 0; idx < rows.length; ++idx) {
       if (VeFns.compareVeids(rows[idx].veid, selectedVeid) == 0) {
@@ -2157,7 +2143,7 @@ export const PageFns = {
     if (isPage(item)) {
       const page = asPageItem(item);
       if (page.arrangeAlgorithm == ArrangeAlgorithm.List) {
-        const veid = findFirstSelectableListPageChildVeid(page, null, getDirectListPageVisibleRows(store, page));
+        const veid = findFirstSelectableListPageChildVeid(page, null, getDirectListPageVisibleRows(page));
         if (!isEmptyVeid(veid)) {
           store.perItem.setSelectedListPageItem(itemVeid, veid);
         }

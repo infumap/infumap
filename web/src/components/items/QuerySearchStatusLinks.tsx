@@ -1,60 +1,57 @@
 /* Copyright (C) The Infumap Authors. SPDX-License-Identifier: AGPL-3.0-or-later */
 
-import { For } from "solid-js";
-import { asTitledItem, isTitledItem } from "../../items/base/titled-item";
-import { switchToPage } from "../../layout/navigation";
-import { itemState } from "../../store/ItemState";
+import { For, createEffect, createSignal, on, onCleanup } from "solid-js";
+import { navigateToSearchStatus } from "../../layout/navigation";
+import { requestContainerSyncSoon, type SearchStatus } from "../../server";
 import { useStore } from "../../store/StoreProvider";
-import type { Uid } from "../../util/uid";
 
-/**
- * Search shows status pages which the server sends as virtual children of Chats.
- * Their titles include counts ("Search processing (7, checking)") and container sync
- * keeps them current. Clicking one navigates to its page, so right click comes back.
- */
 export function QuerySearchStatusLinks(props: { style: string }) {
   const store = useStore();
+  const [status, setStatus] = createSignal<SearchStatus | null>(null);
 
-  const pages = (): Array<{ id: Uid, icon: string, attention: boolean }> => {
+  createEffect(on(() => store.user.getUserMaybe()?.userId, userId => {
+    setStatus(null);
+    if (!userId) { return; }
+    onCleanup(store.search.subscribeStatus(setStatus));
+    requestContainerSyncSoon(store);
+  }));
+
+  const pages = () => {
     const user = store.user.getUserMaybe();
-    if (user == null) { return []; }
+    if (!user) { return []; }
     return [
-      { id: user.searchAttentionPageId, icon: "bi-exclamation-triangle", attention: true },
-      { id: user.searchProcessingPageId, icon: "bi-hourglass-split", attention: false },
+      { id: user.searchAttentionPageId, icon: "bi-exclamation-triangle", name: "Search needs attention", attention: true },
+      { id: user.searchProcessingPageId, icon: "bi-hourglass-split", name: "Search processing", attention: false },
     ];
-  };
-
-  // Container sync touches the toolbar after applying changes, which is how a title change reaches here.
-  const title = (id: Uid): string | null => {
-    store.touchToolbarDependency();
-    const item = itemState.get(id);
-    return item != null && isTitledItem(item) ? asTitledItem(item).title : null;
-  };
-
-  const count = (title: string): number => {
-    const match = /\((\d+)/.exec(title);
-    return match ? parseInt(match[1]) : 0;
   };
 
   return (
     <div class="absolute flex items-center gap-3 text-[12px] text-neutral-400" style={props.style}>
       <For each={pages()}>{page => {
-        const pageTitle = () => title(page.id);
+        const count = () => (page.attention ? status()?.attentionCount : status()?.processingCount) ?? 0;
+        const title = () => {
+          const current = status();
+          if (!current) { return ""; }
+          const notes = [String(count())];
+          if (count() > current.pageLimit) { notes.push(`showing ${current.pageLimit}`); }
+          if (current.checking) { notes.push("checking"); }
+          return `${page.name} (${notes.join(", ")})`;
+        };
         return (
           <button type="button" class="flex cursor-pointer items-center gap-1 hover:text-neutral-700"
-            classList={{ "hidden": pageTitle() == null, "text-amber-600": page.attention && count(pageTitle() ?? "") > 0 }}
-            title={pageTitle() ?? ""} aria-label={pageTitle() ?? ""}
+            classList={{ "hidden": status() == null, "text-amber-600": page.attention && count() > 0 }}
+            title={title()} aria-label={title()}
             onMouseDown={ev => {
               ev.preventDefault();
               ev.stopPropagation();
-              switchToPage(store, { itemId: page.id, linkIdMaybe: null }, true, false, false);
+              void navigateToSearchStatus(store, page.id);
             }}
             onMouseUp={ev => {
               ev.preventDefault();
               ev.stopPropagation();
             }}>
             <i class={page.icon} />
-            <span>{count(pageTitle() ?? "")}</span>
+            <span>{count()}</span>
           </button>
         );
       }}</For>

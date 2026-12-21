@@ -13,8 +13,8 @@ pub const SEARCH_PROCESSING_PAGE_ROUTE_ID: &str = "search/processing";
 const LEGACY_SEARCH_FAILED_PAGE_ROUTE_ID: &str = "search/failed";
 const LEGACY_SEARCH_PENDING_PAGE_ROUTE_ID: &str = "search/pending";
 
-/// Largest version component that keeps combined container versions exact in JavaScript.
-const SYNC_VERSION_MASK: u64 = (1 << 22) - 1;
+/// Content hashes travel as exact JavaScript integers.
+const SYNC_VERSION_MASK: u64 = (1 << 53) - 1;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum SearchStatusPageKind {
@@ -48,10 +48,6 @@ pub struct SearchStatusView {
 }
 
 impl SearchStatusView {
-  pub fn empty() -> SearchStatusView {
-    SearchStatusView { attention_item_ids: Vec::new(), processing_item_ids: Vec::new(), checking: false }
-  }
-
   pub fn for_user(user_id: &str) -> SearchStatusView {
     let summary = user_summary(user_id);
     SearchStatusView {
@@ -68,16 +64,13 @@ impl SearchStatusView {
     }
   }
 
-  /// Changes whenever page contents change, including across restarts. Nonzero.
-  pub fn sync_version(&self) -> u64 {
+  /// Each virtual page watches its own membership and the startup check.
+  pub fn sync_version(&self, page_kind: SearchStatusPageKind) -> u64 {
     let mut hasher = Sha256::new();
     hasher.update([self.checking as u8]);
-    for item_ids in [&self.attention_item_ids, &self.processing_item_ids] {
-      hasher.update([0xff]);
-      for item_id in item_ids {
-        hasher.update(item_id.as_bytes());
-        hasher.update([0]);
-      }
+    for item_id in self.item_ids_for_page_kind(page_kind) {
+      hasher.update(item_id.as_bytes());
+      hasher.update([0]);
     }
     let digest = hasher.finalize();
     let value = u64::from_be_bytes(digest[..8].try_into().expect("digest has at least 8 bytes"));

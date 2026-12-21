@@ -2,7 +2,7 @@
 
 import { batch, createSignal } from "solid-js";
 import type { ScopeRef } from "../items/query-configuration";
-import type { SearchResponse } from "../server";
+import type { SearchResponse, SearchStatus } from "../server";
 import type { Uid } from "../util/uid";
 
 /** The text and scope that produced these pages can differ from the current input and scope picker. */
@@ -23,6 +23,19 @@ export function makeSearchStore() {
   const [session, setSession] = createSignal<SearchSession | null>(null);
   const [focusedIndex, setFocusedIndex] = createSignal(-1);
   const [pending, setPending] = createSignal<SearchRequest | null>(null);
+  // Only the empty Search view subscribes. Unmounting or switching accounts invalidates
+  // the callback captured by an in-flight sync, even if Search has already reopened.
+  let statusSubscriber: ((status: SearchStatus) => void) | null = null;
+  const subscribeStatus = (receive: (status: SearchStatus) => void) => {
+    const subscriber = (status: SearchStatus) => {
+      if (statusSubscriber === subscriber) { receive(status); }
+    };
+    statusSubscriber = subscriber;
+    return () => {
+      if (statusSubscriber === subscriber) { statusSubscriber = null; }
+    };
+  };
+
   let moreReturnIndex = -1;
   const focusMore = (fromIndex: number) => {
     moreReturnIndex = fromIndex;
@@ -69,6 +82,7 @@ export function makeSearchStore() {
   return {
     text, setText, session, pending, begin, beginMore, finish, cancelPending: () => setPending(null),
     focusedIndex, setFocusedIndex, focusMore, moreReturnIndex: () => moreReturnIndex,
+    subscribeStatus, statusSubscriber: () => statusSubscriber,
     layout, clear,
   };
 }
