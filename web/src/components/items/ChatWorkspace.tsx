@@ -886,6 +886,9 @@ export function ChatWorkspace(props: VisualElementProps) {
 
 
   const width = () => Math.max(0, Math.min(boundsPx().w - 28, calcQueryWorkspaceControlsWidthPx(boundsPx().w)));
+  // Center a typical setup, keeping the profile buttons still when the selected model or tools
+  // change the height below them. Narrow layouts need more space for wrapped rows.
+  const newChatTopPx = () => Math.max(16, Math.round((boundsPx().h - (width() < 640 ? 540 : 380)) / 2));
   const updateCaret = (ev: { currentTarget: HTMLTextAreaElement }) => setQueryCaret(caretIn(ev.currentTarget));
   return (
     <>
@@ -893,8 +896,8 @@ export function ChatWorkspace(props: VisualElementProps) {
         <div class="absolute inset-x-0 top-1/2 text-center text-sm text-neutral-600">Could not load this chat</div>
       </Show>
       <Show when={owner() && !started() && queryItem().parentId == store.user.getUserMaybe()?.queriesPageId}>
-        <div class="absolute inset-0 flex flex-col items-center overflow-y-auto overscroll-contain py-4">
-          <div class="my-auto shrink-0" style={{ width: `${width()}px` }}>
+        <div class="absolute inset-0 overflow-y-auto overscroll-contain pb-4" style={{ "padding-top": `${newChatTopPx()}px` }}>
+          <div class="mx-auto" style={{ width: `${width()}px` }}>
             <Show when={hasDraftAttachmentRow()}>
               <div style={`margin-bottom: ${QUERY_DRAFT_ATTACHMENTS_ROW_GAP_PX}px;`}>
                 {renderDraftAttachments()}

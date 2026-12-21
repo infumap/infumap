@@ -390,6 +390,7 @@ export interface ChatBackends {
   backends: Array<ChatBackendInfo>,
   infumapTools?: Array<Record<string, unknown>>,
   infumapWriteTools?: Array<Record<string, unknown>>,
+  webDownloadsEnabled: boolean,
   toolServers?: Array<ChatToolServerInfo>,
   /** Where a new query starts when the account has no default profile. Derived from this catalog, never saved. */
   defaultConfiguration: QueryConfiguration,

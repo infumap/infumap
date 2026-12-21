@@ -2593,12 +2593,15 @@ pub async fn serve_chat_models_route(
     catalog: backend::ChatBackendsResponse,
     infumap_tools: Vec<OpenAiToolSpec>,
     infumap_write_tools: Vec<OpenAiToolSpec>,
+    web_downloads_enabled: bool,
   }
 
+  let web_downloads_enabled = web_download_url_from_config(&config).is_ok_and(|url| url.is_some());
   json_response(&ModelsResponse {
     catalog: chat_backends(config.as_ref()).await,
     infumap_tools: read::specs(false),
-    infumap_write_tools: write::specs(web_download_url_from_config(&config).is_ok_and(|url| url.is_some())),
+    infumap_write_tools: write::specs(web_downloads_enabled),
+    web_downloads_enabled,
   })
 }
 

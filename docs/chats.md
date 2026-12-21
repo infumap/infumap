@@ -9,10 +9,11 @@ Open **Chats** from the toolbar or choose **All chats** in the chat panel's titl
 Select **New Chat** at the top of the list to start a conversation. Choose a provider under
 **Model** and send your first message.
 
-Before you send, **New Chat** shows the settings below the message box. You can switch to one
-of up to three other profiles or pick a starred model in one click. Open **Profile** or **Model**
-for the full list. Check the tools you want and use **Details** to see what each can do.
-Enable **Infumap** to choose a search scope.
+Before you send, **New Chat** shows the settings below the message box. Choose a profile by
+clicking its button. Pick a starred model in one click or open **Model** for the full list.
+Use **Generation settings** beside the model to set reasoning effort and other model options.
+Check the tools you want and use **Details** to see what each can do. Enable **Infumap** to
+choose a search scope.
 
 When the server accepts that message, the conversation moves into the list below **New Chat**,
 newest first. It stays open while the response runs. You can start another chat immediately
@@ -173,10 +174,13 @@ remembers its own ([Choosing a scope](scopes.md#choosing-a-scope)), so the profi
 Profiles are optional. New chats start with the first profile in **Manage profiles…**. Without a profile,
 they start with Guarded privacy, every item in scope, the first available trusted model, Infumap tools
 and any tool sources enabled by default. Changing Scope, Model, Tools or Privacy affects only the current
-chat. The profile control then shows a dot. To go back to the profile's saved settings, choose **Reset to
-“Profile name”** in its menu, or choose the profile again. To update the saved profile, choose **Save changes to
-“Profile name”**. To keep a setup under a new name, use **Save as new…**. **Manage profiles…** orders, renames
-and deletes profiles; move a profile to the top to start new chats with it. Saving or managing profiles leaves
+chat. The selected profile then shows a dot. Click the profile again to restore its saved settings.
+
+Click **Save as new profile…** to save your first profile. Once you have profiles, open **…** beside
+the buttons on **New Chat**, or the profile menu in the pinned panel or an existing chat.
+Choose **Save changes to “Profile name”** to update the saved profile. To keep a setup under
+a new name, use **Save as new…**. **Manage profiles…** lets you reorder, rename and delete
+profiles. Move a profile to the top to start new chats with it. Saving or managing profiles leaves
 other chats and their recorded turns unchanged. Each turn records its actual settings and, if a
 profile was applied, the profile ID and name at the time it was applied.
 
@@ -202,17 +206,18 @@ others. A missing scope is harmless in Chat while Infumap tools are off.
 
 ### Generation settings
 
-Change **Reasoning effort** beside the model on **New Chat**, or open **Model and provider**
-in the pinned panel or an existing chat. With GPU tools or a
+On **New Chat**, open **Generation settings** beside the model. In the pinned panel or an
+existing chat, open **Model and provider** to change **Reasoning effort** or open
+**Generation settings** for the other options. With GPU tools or a
 [llama.cpp, oMLX or DwarfStar4 adapter](configuration.md#gpu-tools-and-chat), Infumap selects
 **High** by default whenever the provider advertises it. This also applies to
 existing chats and profiles saved with **Default**. Pick **Server default** to leave the effort
 up to the server, or choose a specific level. If the provider reports no levels, new chats
 use the server default and the picker hides the effort selector.
 
-Open the model picker and choose **Generation settings**. Enter just the values you want to override
-and choose **Apply**. Blank fields inherit server settings. A grey value shows a default reported
-by the server. **Reset all** followed by **Apply** clears the generation overrides.
+Enter just the values you want to override and choose **Apply**. Blank fields inherit server settings.
+A grey value shows a default reported by the server. **Reset all** followed by **Apply** clears
+the generation overrides, including reasoning effort on **New Chat**.
 
 - **Temperature**, **Top P**, **Top K** and **Min P** affect how the next token is sampled.
   Use **Seed** to request a repeatable starting point. Outputs can still vary.
@@ -237,7 +242,7 @@ to control what the current turn can send outside your trusted environment.
 |---|---|---|
 | **Private** | Trusted only | Blocked, including web search and fetch |
 | **Guarded** (default) | Trusted only | GPU tools reviews each request and either allows it or asks for your approval |
-| **Unrestricted** | Trusted or external | Run automatically unless the tool server requires approval |
+| **Unrestricted** | Trusted or external | Run without privacy review |
 
 In Guarded mode the GPU tools model uses a built-in system prompt to review each round of
 outgoing requests. It sees your current instruction, allowed topics, limited information about
@@ -262,9 +267,11 @@ When a chat has allowed topics, open **Tools** and expand the topic count to rev
 choose **Revoke**. You can allow up to eight topics of 128 bytes each. They survive reopening
 that chat and switching modes. A profile or saved transcript cannot grant permission to a new chat.
 
-Trusted tools run within the access you granted. A tool server can require approval in any mode.
-The prompt shows the source and arguments. **Deny request** lets the model continue without that call.
-**Write to Infumap** grants write access separately. Local changes can run without a prompt in every mode.
+Open **Tools → Details** on **New Chat**, or **Tools** in a chat, to see how the selected mode
+handles each source. Your Infumap administrator can require manual approval for every call to a
+source, even in Unrestricted mode. The prompt shows the source and arguments. **Deny request**
+lets the model continue without that call. **Write to Infumap** grants write access separately.
+Local changes run automatically in every mode. Downloads follow the selected privacy mode.
 
 **Switching to an external model sends the conversation history to that provider**, including previous
 tool results and attachments. Changing back to Private cannot recall earlier disclosures. The model
@@ -357,14 +364,16 @@ For example, enable **Infumap**, add the row as an input and set the instruction
 notes for the company’s latest earnings call. Read the two most recent matches. Give the revenue
 figure and link to its source. Say if the figure is missing.” Try one row before running a column.
 
+Background work cannot show approval prompts. It refuses individual calls that need manual approval,
+including calls to sources that always require it. Other calls can still run.
+
 **Work started from chat** keeps the initiating turn's privacy mode, including after a restart.
-A blocked provider fails the run. The runner refuses any tool call that needs approval because
-background work cannot show prompts. For these runs the reviewer gets the work instruction, which
+A blocked provider fails the run. For these runs the reviewer gets the work instruction, which
 may come from a recipe, in place of a chat message. Work can use only topic permissions active
 when queued and still active at review time.
 Earlier pending chat runs resume as Guarded without topic permissions.
 
-**Work started directly** runs without the chat privacy policy or tool approval prompts.
+**Work started directly** skips chat privacy review.
 A model or tool server can receive private information from the instruction, inputs or other tools.
 Enable external sources only when you want that access.
 Each run allows up to 8 tool rounds and 24 calls. Changes to the recipe or items read by the
@@ -431,8 +440,8 @@ with the **Document** arrangement directly inside it. The page title is the skil
 in the document body. Existing notes and composites from the former Prompts page stay where they are.
 
 In Chat, type `/` at the start of the message or after a space in your draft, then type part
-of a skill name. Use ↑ and ↓ to choose, Enter to insert the mention, or Esc to dismiss the picker. You can also
-click a result. The mention stays in your message. Delete it to remove the skill from the draft.
+of a skill name. Use ↑ and ↓ to choose, then press Tab or Enter to insert the mention. You can also
+click a result. Press Esc to dismiss the picker. Delete a mention to remove the skill from the draft.
 
 You can use multiple skills in one message. For example, write “Use `/review-code` on this diff, then use
 `/release-notes` to draft the changelog,” selecting each skill from the picker as you type.

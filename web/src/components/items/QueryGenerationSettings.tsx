@@ -1,6 +1,6 @@
 /* Copyright (C) The Infumap Authors. SPDX-License-Identifier: AGPL-3.0-or-later */
 
-import { For, Show, createSignal, onMount } from "solid-js";
+import { For, Show, createSignal, onMount, type JSX } from "solid-js";
 import type { ChatModelInfo } from "../../server";
 import { generationKeys, generationLabels, type GenerationSettings, type NumericParameter } from "../../items/generation";
 import { DialogHeader, DIALOG_INPUT_CLASS, DIALOG_NOTE_CLASS, dialogButtonClass } from "../library/dialogStyle";
@@ -18,6 +18,8 @@ interface Props {
   model?: ChatModelInfo,
   settings?: GenerationSettings,
   reasoningOff: boolean,
+  children?: JSX.Element,
+  onReset?: () => void,
   disabled: boolean,
   onApply: (settings: GenerationSettings) => void,
   onCancel: () => void,
@@ -32,12 +34,13 @@ export function QueryGenerationSettings(props: Props) {
   const supported = () => props.model?.generationParameters ?? [];
   const unavailable = () => generationKeys(props.settings).filter(key => !supported().includes(key));
   const reset = () => {
+    props.onReset?.();
     setCleared(true);
     form.querySelectorAll<HTMLInputElement | HTMLTextAreaElement>("input,textarea").forEach(el => { el.value = ""; });
     setError("");
     setStops(1);
   };
-  onMount(() => queueMicrotask(() => form.querySelector<HTMLElement>("input,textarea,button")?.focus()));
+  onMount(() => queueMicrotask(() => form.querySelector<HTMLElement>("select,input,textarea,button")?.focus()));
   const save = () => {
     if (props.disabled) { return; }
     const data = new FormData(form);
@@ -64,7 +67,7 @@ export function QueryGenerationSettings(props: Props) {
     props.onApply(settings);
   };
   return <form ref={form} class="flex min-h-0 flex-col text-[12px]" onInput={() => setError("")} onSubmit={ev => { ev.preventDefault(); save(); }}>
-    <DialogHeader title="Generation settings" description="Leave a field blank to use the server setting.">
+    <DialogHeader title="Generation settings" description={supported().length ? "Leave a field blank to use the server setting." : undefined}>
       <Show when={props.model}><div class="mt-1 truncate text-neutral-600">{props.model!.name}</div></Show>
     </DialogHeader>
     <div class="min-h-0 overflow-y-auto px-3 py-2">
@@ -74,6 +77,7 @@ export function QueryGenerationSettings(props: Props) {
         </div>
       </Show>
       <div class="grid gap-x-3 gap-y-2" style={{"grid-template-columns": "repeat(auto-fit, minmax(min(100%, 150px), 1fr))"}}>
+        {props.children}
         <For each={supported().filter((key): key is NumericParameter => key != "stop")}>{key =>
           <label class="flex min-w-0 flex-col gap-0.5">
             <span>{generationLabels[key]}</span>

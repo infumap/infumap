@@ -625,8 +625,10 @@ export const Toolbar_WorkItemPopup: Component = () => {
         const annotations = tool.annotations as { readOnlyHint?: boolean } | undefined;
         return annotations?.readOnlyHint === true;
       }).map(tool => String(tool.name));
-      options.push({ id: server.id, label: server.id, available: server.available && names.length > 0,
-        detail: !server.available ? server.unavailableReason ?? "Unavailable" : names.join(", ") || "No read-only tools" });
+      options.push({ id: server.id, label: server.id, available: server.available && names.length > 0 && !server.requireApproval,
+        detail: !server.available ? server.unavailableReason ?? "Unavailable"
+          : server.requireApproval ? "Requires manual approval"
+          : names.join(", ") || "No read-only tools" });
     }
     for (const id of selectedTools()) {
       if (!options.some(source => source.id == id)) {
@@ -653,13 +655,15 @@ export const Toolbar_WorkItemPopup: Component = () => {
         }</For>
       </Show>
       <Show when={selectedTools().length > 0}>
-        <div class={`mt-1 ${DIALOG_NOTE_CLASS}`}>Runs without approval prompts. Up to 8 rounds, 24 calls and 10 minutes per run.</div>
+        <div class={`mt-1 ${DIALOG_NOTE_CLASS}`}>Background work refuses calls that need approval. Up to 8 rounds, 24 calls and 10 minutes per run.</div>
         <Show when={selectedTools().some(id => id != "infumap_data")}>
           <div class="mt-1 text-[12px] text-amber-800">Tool servers may receive private data from the instruction, inputs and other tools.</div>
         </Show>
-        <Show when={sources().some(source => !source.available && selectedTools().includes(source.id))}>
-          <div class="mt-1 text-[12px] text-red-700">A selected source is unavailable. {isInstance() ? "Check the recipe." : "Remove it or retry when available."}</div>
-        </Show>
+        <For each={sources().filter(source => !source.available && selectedTools().includes(source.id))}>{source =>
+          <div class="mt-1 text-[12px] text-red-700">{source.label} is unavailable for background work. {isInstance() ? "Check the recipe." : "Remove it or check the source settings."}
+            <Show when={isInstance()}><div>{source.detail}</div></Show>
+          </div>
+        }</For>
       </Show>
     </div>;
 

@@ -47,7 +47,7 @@ export function createQuerySkillSuggestions(
     if (options.length == 0) { return false; }
     if (ev.key == "ArrowDown" || ev.key == "ArrowUp") {
       setActive((active() + (ev.key == "ArrowDown" ? 1 : -1) + options.length) % options.length);
-    } else if (ev.key == "Enter" && !ev.shiftKey) {
+    } else if ((ev.key == "Enter" || ev.key == "Tab") && !ev.shiftKey) {
       choose(options[Math.min(active(), options.length - 1)]);
     } else {
       return false;
@@ -134,7 +134,7 @@ export function QuerySkillSuggestionList(props: QuerySkillSuggestionListProps) {
             active={props.suggestions.active} setActive={props.suggestions.setActive} onChoose={props.onChoose} />
         </div>
         <div class="flex shrink-0 items-center gap-2 border-t border-chrome-line px-3 py-1.5 text-[11px] text-neutral-500">
-          <span class="min-w-0 truncate">↑↓ choose · Enter mention · Esc dismiss</span>
+          <span class="min-w-0 truncate">↑↓ choose · Tab or Enter insert · Esc dismiss</span>
         </div>
       </div>
     </Portal>

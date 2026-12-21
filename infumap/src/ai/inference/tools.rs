@@ -284,7 +284,8 @@ impl<'t, H: ToolHost> Tools<'t, H> {
       };
       item.route = Some((target, server));
     }
-    let Some(privacy) = self.privacy else { return item };
+    // Independently started work skips chat privacy review. Source approval still applies.
+    let privacy = self.privacy.unwrap_or(PrivacyMode::Unrestricted);
     let (disclosure, mandatory) = match &item.route {
       Some((_, server)) => (server.external_requests.then_some(Disclosure::AllArguments), server.require_approval),
       None => (self.host.local_disclosure(name, &item.arguments).map(Disclosure::Downloads), false),

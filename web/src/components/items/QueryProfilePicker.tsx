@@ -12,7 +12,6 @@ import { queryConfigurationIssues } from "../../items/query-configuration-availa
 import { refreshQueryCollections } from "../../items/query-scope";
 import { useStore } from "../../store/StoreProvider";
 import { TransientMessageType } from "../../store/StoreProvider_Overlay";
-import { shortcutClass } from "./NewChatSetting";
 import { QueryPickerPopover } from "./QueryPickerPopover";
 import { QueryProfileManager, profileNameProblem } from "./QueryProfileManager";
 import { DIALOG_INPUT_CLASS, dialogButtonClass } from "../library/dialogStyle";
@@ -30,13 +29,7 @@ interface QueryProfilePickerProps {
 
 const actionClass = "flex w-full min-w-0 cursor-pointer items-center gap-2 rounded px-2 py-1.5 text-left text-[12px] text-neutral-700 hover:bg-control-hover focus-visible:outline-2 focus-visible:outline-focus disabled:cursor-default disabled:opacity-40";
 
-/**
- * The applied profile, as the first of the setup controls: the scope, model and tools beside it show what it set and
- * take the query's own changes. The menu lists names only. A summary of each profile's setup was dropped: users
- * remember what their profiles are for, and choosing one shows its setup in the controls beside it.
- *
- * New Chat also has room for quick choices. The menu remains available for every profile and saved changes.
- */
+/** New Chat lists the profiles in saved order. Compact views put the same choices in the actions menu. */
 export function QueryProfilePicker(props: QueryProfilePickerProps) {
   const store = useStore();
   const [managing, setManaging] = createSignal<DOMRect | null | false>(false);
@@ -50,7 +43,6 @@ export function QueryProfilePicker(props: QueryProfilePickerProps) {
   const runtime = () => getChatRuntime(store, props.queryItem());
   const active = () => appliedSavedProfile(store, props.queryItem());
   const isActive = (profile: QueryProfile) => active()?.id == profile.id;
-  const shortcuts = () => profiles().filter(profile => !isActive(profile)).slice(0, 3);
   const modified = () => isQueryConfigurationModified(store, props.queryItem());
   const unavailable = (profile: QueryProfile) => queryConfigurationIssues(store, profile.configuration)
     .filter(issue => issue.active && issue.status == "unavailable");
@@ -128,43 +120,83 @@ export function QueryProfilePicker(props: QueryProfilePickerProps) {
       </Show>
     </button>;
 
+  const firstProfile = () => props.expanded == true && collection() != null && profiles().length == 0;
+  const actionsLabel = () => firstProfile() ? "Save as new profile" : "Profile actions";
+  const open = () => {
+    setNaming(firstProfile());
+    if (firstProfile()) { props.beforeChange?.(); setNewName(""); }
+    void store.general.queryProfiles.refresh();
+    void refreshQueryCollections(store);
+    void store.general.retrieveChatBackends();
+  };
+
   return <>
-    <QueryPickerPopover expanded={props.expanded} width={260} ariaLabel={`Profile: ${label()}`} title={title()}
-      buttonAppearance={props.expanded ? undefined : {
+    <Show when={props.expanded}>
+      <For each={profiles()}>{profile =>
+        <button type="button" aria-pressed={isActive(profile)} disabled={applyBlockedReason() != null}
+          class={`relative flex h-8 min-w-0 max-w-full cursor-pointer items-center gap-1 rounded-control border px-3 focus-visible:outline-2 focus-visible:outline-focus disabled:cursor-default disabled:opacity-50 ` +
+            (isActive(profile) ? "border-control-border bg-control-selected text-black" : "border-chrome-line bg-white hover:bg-control-hover")}
+          title={isActive(profile) ? title() : [profile.name, ...unavailable(profile).map(issue => issue.message)].join("\n")}
+          onClick={() => apply(profile)}>
+          <span class="truncate">{profile.name}</span>
+          <Show when={isActive(profile) && modified()}>
+            <span class="absolute right-1 top-1 h-[6px] w-[6px] rounded-full bg-amber-500" aria-label="modified" />
+          </Show>
+          <Show when={unavailable(profile).length > 0}>
+            <i class="bi-exclamation-triangle shrink-0 text-[11px] text-amber-600" aria-label="unavailable" />
+          </Show>
+        </button>
+      }</For>
+      <Show when={collection() == null}>
+        <span class="text-[13px] text-neutral-500">{store.general.queryProfiles.error() ?? "Loading profiles…"}</span>
+      </Show>
+    </Show>
+    <QueryPickerPopover width={260} ariaLabel={props.expanded ? actionsLabel() : `Profile: ${label()}`}
+      title={props.expanded ? actionsLabel() : title()} onOpen={open}
+      buttonAppearance={props.expanded ? {
+        class: "flex h-8 cursor-pointer items-center gap-1 rounded-control px-2 text-[13px] text-neutral-600 hover:bg-control-hover",
+      } : {
         class: "flex h-[22px] shrink-0 cursor-pointer items-center gap-1 rounded-control px-1 text-neutral-800 hover:bg-control-hover disabled:cursor-default disabled:opacity-50",
         style: "font-size: 12px; line-height: 18px;",
       }}
       buttonRef={el => { button = el; props.buttonRef?.(el); }} onTabKey={props.onTabKey}
-      label={<>
+      label={props.expanded ? <Show when={firstProfile()} fallback={<i class="bi-three-dots" aria-hidden="true" />}>
+        <i class="bi-plus-lg" aria-hidden="true" />Save as new profile…
+      </Show> : <>
         <i class="bi-bookmark shrink-0 text-[11px] text-neutral-600" />
-        <span class={props.expanded ? "min-w-0 truncate" : "whitespace-nowrap font-medium"}>{label()}</span>
+        <span class="whitespace-nowrap font-medium">{label()}</span>
         <Show when={active() != null && modified()}>
           <span class="h-[6px] w-[6px] shrink-0 rounded-full bg-amber-500" aria-label="modified" />
         </Show>
         <Show when={active() != null && unavailable(active()!).length > 0}>
           <i class="bi-exclamation-triangle shrink-0 text-[11px] text-amber-600" />
         </Show>
-        <Show when={!props.expanded}><i class="bi-chevron-down shrink-0 text-[10px] text-neutral-500" /></Show>
-      </>}
-      onOpen={() => { setNaming(false); void store.general.queryProfiles.refresh(); void refreshQueryCollections(store); void store.general.retrieveChatBackends(); }}>
+        <i class="bi-chevron-down shrink-0 text-[10px] text-neutral-500" />
+      </>}>
       {close => <>
-        <div class="min-h-0 grow overflow-y-auto p-1" role="radiogroup" aria-label="Saved profiles">
-          <Show when={store.general.queryProfiles.error()}>{error =>
-            <div class="px-2 py-1.5 text-[12px] text-red-700">{error()}
-              <button type="button" class="ml-2 underline" onClick={() => { void store.general.queryProfiles.refresh(); }}>Retry</button>
-            </div>
-          }</Show>
-          <Show when={collection() == null && store.general.queryProfiles.error() == null}>
-            <div class="px-2 py-1.5 text-[12px] text-neutral-500">Loading profiles…</div>
-          </Show>
-          <Show when={applyBlockedReason()}><div class="px-2 py-1 text-[11px] text-neutral-500">{applyBlockedReason()}</div></Show>
-          <Show when={collection() != null && profiles().length == 0}>
-            <div class="px-2 py-1.5 text-[12px] text-neutral-500">No saved profiles.</div>
-          </Show>
-          <For each={profiles()}>{profile => menuRow(profile, close)}</For>
-        </div>
+        <Show when={!props.expanded || store.general.queryProfiles.error() != null}>
+          <div class="min-h-0 grow overflow-y-auto p-1">
+            <Show when={store.general.queryProfiles.error()}>{error =>
+              <div class="px-2 py-1.5 text-[12px] text-red-700">{error()}
+                <button type="button" class="ml-2 underline" onClick={() => { void store.general.queryProfiles.refresh(); }}>Retry</button>
+              </div>
+            }</Show>
+            <Show when={collection() == null && store.general.queryProfiles.error() == null}>
+              <div class="px-2 py-1.5 text-[12px] text-neutral-500">Loading profiles…</div>
+            </Show>
+            <Show when={applyBlockedReason()}><div class="px-2 py-1 text-[11px] text-neutral-500">{applyBlockedReason()}</div></Show>
+            <Show when={collection() != null && profiles().length == 0}>
+              <div class="px-2 py-1.5 text-[12px] text-neutral-500">No saved profiles.</div>
+            </Show>
+            <Show when={!props.expanded}>
+              <div role="radiogroup" aria-label="Saved profiles">
+                <For each={profiles()}>{profile => menuRow(profile, close)}</For>
+              </div>
+            </Show>
+          </div>
+        </Show>
         <Show when={naming()} fallback={
-          <div class="shrink-0 border-t border-chrome-line p-1">
+          <div class="shrink-0 border-chrome-line p-1" classList={{ "border-t": !props.expanded }}>
             <Show when={modified() ? active() : null}>{profile => <>
               <button type="button" class={actionClass}
                 disabled={applyBlockedReason() != null}
@@ -194,7 +226,7 @@ export function QueryProfilePicker(props: QueryProfilePickerProps) {
             </button>
           </div>
         }>
-          <form class="shrink-0 space-y-2 border-t border-chrome-line px-3 py-2 text-[12px]" onSubmit={ev => saveAsNew(ev, close)}>
+          <form class="shrink-0 space-y-2 border-chrome-line px-3 py-2 text-[12px]" classList={{ "border-t": !props.expanded }} onSubmit={ev => saveAsNew(ev, close)}>
             <div class="flex items-center gap-2">
               <input ref={el => queueMicrotask(() => el.focus())} aria-label="New profile name" placeholder="Profile name"
                 class={`min-w-0 grow ${DIALOG_INPUT_CLASS}`}
@@ -202,24 +234,12 @@ export function QueryProfilePicker(props: QueryProfilePickerProps) {
                 onKeyDown={ev => { if (ev.key == "Escape") { ev.preventDefault(); ev.stopPropagation(); setNaming(false); } }} />
               <button type="submit" class={dialogButtonClass()}
                 disabled={busy() || profileNameProblem(newName()) != null}>Save</button>
-              <button type="button" class={dialogButtonClass()} onClick={() => setNaming(false)}>Cancel</button>
+              <button type="button" class={dialogButtonClass()} onClick={() => firstProfile() ? close() : setNaming(false)}>Cancel</button>
             </div>
           </form>
         </Show>
       </>}
     </QueryPickerPopover>
-    <Show when={props.expanded && shortcuts().length > 0}>
-      <div class="flex min-w-0 max-w-full flex-wrap @min-[580px]:flex-1 @min-[580px]:flex-nowrap">
-        <For each={shortcuts()}>{profile =>
-          <button type="button" class={shortcutClass} disabled={applyBlockedReason() != null}
-            title={[`Apply ${profile.name}`, ...unavailable(profile).map(issue => issue.message)].join("\n")}
-            onClick={() => { apply(profile); button?.focus(); }}>
-            {profile.name}
-            <Show when={unavailable(profile).length}><i class="bi-exclamation-triangle ml-1 text-[11px] text-amber-600" /></Show>
-          </button>
-        }</For>
-      </div>
-    </Show>
     <Show when={managing() !== false}>
       <QueryProfileManager anchor={managing() || null} onClose={() => setManaging(false)} />
     </Show>

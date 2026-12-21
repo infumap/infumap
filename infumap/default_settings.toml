@@ -107,8 +107,9 @@
 # docs/configuration.md.
 # Guarded reviews external calls using gpu_tools_url and asks for manual approval
 # if review is unavailable. Private blocks external calls and Unrestricted allows them. Set
-# require_approval = true on a source to always ask. external_requests defaults
-# to true; set false only for a trusted source that never forwards arguments
+# require_approval = true to require manual approval in chat. Background work
+# refuses calls to such sources. external_requests defaults to true.
+# Set false only for a trusted source that never forwards arguments
 # outside Infumap's trusted environment. Read-only tool annotations do not affect it.
 
 # Optional HTTP or HTTPS endpoint for chat downloads. The chat add tool uses it

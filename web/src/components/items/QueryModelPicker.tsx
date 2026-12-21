@@ -136,9 +136,17 @@ export function QueryModelPicker(props: QueryPickerProps) {
   const showGeneration = () => !!model()?.generationParameters?.length || generationCount() > 0;
   const showEffort = () => !!model()?.reasoningEfforts.length || selection()?.reasoningEffort != null || selection()?.serverDefaultEffort;
   const defaultsToHigh = () => model()?.defaultEffort == "high" && model()?.reasoningEfforts.includes("high");
-  // Show the effective default without turning a saved default into an explicit override.
-  const selectedEffort = () => selection()?.serverDefaultEffort ? "server"
-    : selection()?.reasoningEffort ?? (defaultsToHigh() ? "high" : "");
+  const selectedEffort = () => selection()?.serverDefaultEffort ? "server" : selection()?.reasoningEffort ?? "";
+  const effortSettings = (value: string) => ({
+    reasoningEffort: value == "server" ? null : value || null,
+    serverDefaultEffort: value == "server" || undefined,
+  });
+  const effortSummary = () => {
+    if (selectedEffort() == "server") { return "Server default"; }
+    const effort = selectedEffort() || model()?.defaultEffort;
+    if (!effort) { return "Default reasoning"; }
+    return effort == "none" ? "Reasoning off" : `${reasoningEffortLabel(effort)} reasoning`;
+  };
   const label = () => {
     if (!ready()) { return store.general.queryProfiles.error() != null || store.general.chatBackendsError() != null ? "Unavailable" : "Loading…"; }
     const current = selection();
@@ -221,20 +229,13 @@ export function QueryModelPicker(props: QueryPickerProps) {
     </>;
   };
 
-  const EffortPicker = () => (
-    <label class="flex min-w-0 grow items-center gap-2">
-      <span>Reasoning<span class="max-[360px]:sr-only"> effort</span></span>
-      <select class={`min-w-0 grow ${DIALOG_INPUT_CLASS} ${props.expanded ? "h-8!" : ""}`} disabled={!canChange()}
-        value={selectedEffort()}
-        onChange={ev => {
-          const chosen = selection();
-          if (chosen == null || !canChange()) { return; }
-          const effort = ev.currentTarget.value || null;
-          props.beforeChange?.();
-          setQueryChatModelSelection(store, props.queryItem(), {
-            ...chosen, reasoningEffort: effort == "server" ? null : effort, serverDefaultEffort: effort == "server" || undefined,
-          });
-        }}>
+  const EffortPicker = (input: { value: string, onChange: (value: string) => void }) => (
+    <label class={props.expanded ? "flex min-w-0 flex-col gap-0.5" : "flex min-w-0 grow items-center gap-2"}>
+      <span>Reasoning<span class={props.expanded ? "" : "max-[360px]:sr-only"}> effort</span></span>
+      {/* High can be the effective default. Keep the stored default implicit until the user changes it. */}
+      <select class={`min-w-0 grow ${DIALOG_INPUT_CLASS}`} disabled={!canChange()}
+        value={input.value || (defaultsToHigh() ? "high" : "")}
+        onChange={ev => input.onChange(ev.currentTarget.value)}>
         <Show when={!defaultsToHigh()}>
           <option value="">Default{model()?.defaultEffort == null ? "" : ` (${reasoningEffortLabel(model()!.defaultEffort!)})`}</option>
         </Show>
@@ -247,6 +248,29 @@ export function QueryModelPicker(props: QueryPickerProps) {
     </label>
   );
 
+  const GenerationEditor = (editor: { close: () => void }) => {
+    // The expanded editor applies effort and sampling together, so Cancel discards both and
+    // thinking budget validation uses the effort the user is about to apply.
+    const [effort, setEffort] = createSignal(selectedEffort());
+    return <QueryGenerationSettings model={model()} settings={selection()?.generation} disabled={!canChange()}
+      reasoningOff={effort() == "none"} onCancel={editor.close}
+      onReset={() => { if (props.expanded) { setEffort(""); } }}
+      onApply={settings => {
+        const chosen = selection();
+        if (!chosen || !canChange()) { return; }
+        props.beforeChange?.();
+        setQueryChatModelSelection(store, props.queryItem(), {
+          ...chosen, ...(props.expanded ? effortSettings(effort()) : {}),
+          generation: generationKeys(settings).length ? settings : undefined,
+        });
+        editor.close();
+      }}>
+      <Show when={props.expanded && showEffort()}>
+        <EffortPicker value={effort()} onChange={setEffort} />
+      </Show>
+    </QueryGenerationSettings>;
+  };
+
   const picker = <QueryPickerPopover expanded={props.expanded} buttonRef={props.buttonRef} onTabKey={props.onTabKey} compact={props.compact} disabled={props.disabled?.() || blockedReason() != null}
     buttonClass="max-w-[260px] cursor-pointer" ariaLabel="Choose model and provider"
     title={[`Model: ${ready() && selection() != null ? queryModelRouteLabel(store, selection()) : label()}`, ...selectionIssues().map(issue => issue.message), blockedReason(), props.note?.()].filter(Boolean).join("\n")}
@@ -255,19 +279,7 @@ export function QueryModelPicker(props: QueryPickerProps) {
       <span class={!props.expanded && label().length <= 12 ? "shrink-0" : "min-w-0 truncate"}>{label()}</span>
       <Show when={ready() && selectionIssues().length > 0}><i class="bi-exclamation-triangle shrink-0 text-[11px] text-amber-600" /></Show></>}
     onOpen={() => { setEditing(false); setProviderId(null); setFilter(""); setFavoriteError(null); void store.general.queryProfiles.refresh(); void store.general.refreshChatBackends(); }}>
-    {close => <Show when={!editing()} fallback={
-      <QueryGenerationSettings model={model()} settings={selection()?.generation} disabled={!canChange()}
-        reasoningOff={selection()?.reasoningEffort == "none"} onCancel={finishEditing}
-        onApply={settings => {
-          const chosen = selection();
-          if (!chosen || !canChange()) { return; }
-          props.beforeChange?.();
-          setQueryChatModelSelection(store, props.queryItem(), {
-            ...chosen, generation: generationKeys(settings).length ? settings : undefined,
-          });
-          finishEditing();
-        }} />
-    }>
+    {close => <Show when={!editing()} fallback={<GenerationEditor close={finishEditing} />}>
       <DialogHeader title={browsedProvider()?.label ?? "Model and provider"}>
         <Show when={browsedProvider() != null}>
           <button type="button" class="mt-1 flex cursor-pointer items-center gap-1 rounded px-1 py-0.5 text-[12px] text-neutral-700 hover:bg-control-hover"
@@ -321,10 +333,15 @@ export function QueryModelPicker(props: QueryPickerProps) {
           }</For>
         </Show>
       </div>
-      <Show when={(!props.expanded && showEffort()) || showGeneration()}>
+      <Show when={!props.expanded && (showEffort() || showGeneration())}>
         <div class="flex shrink-0 items-center gap-2 whitespace-nowrap border-t border-chrome-line px-3 py-2 text-[12px]">
-          <Show when={!props.expanded && showEffort()}>
-            <EffortPicker />
+          <Show when={showEffort()}>
+            <EffortPicker value={selectedEffort()} onChange={value => {
+              const chosen = selection();
+              if (chosen == null || !canChange()) { return; }
+              props.beforeChange?.();
+              setQueryChatModelSelection(store, props.queryItem(), { ...chosen, ...effortSettings(value) });
+            }} />
           </Show>
           <Show when={showGeneration()}>
             <button type="button" ref={generationButton} disabled={!canChange()} onClick={() => setEditing(true)}
@@ -343,7 +360,21 @@ export function QueryModelPicker(props: QueryPickerProps) {
   if (!props.expanded) { return picker; }
   return <>
     {picker}
-    <Show when={showEffort()}><EffortPicker /></Show>
+    <Show when={showEffort() || showGeneration()}>
+      <QueryPickerPopover ariaLabel="Generation settings" disabled={!canChange()}
+        title={["Generation settings", showEffort() ? effortSummary() : null, showGeneration() ? generationSummary() : null].filter(Boolean).join(" · ")}
+        buttonAppearance={{
+          class: "flex h-8 min-w-0 max-w-full cursor-pointer items-center gap-2 rounded-control border border-control-border bg-white px-2.5 text-[13px] hover:bg-control-hover disabled:cursor-default disabled:opacity-50",
+        }}
+        label={<>
+          <i class="bi-sliders shrink-0" aria-hidden="true" />
+          <span class="truncate">Generation settings</span>
+          <Show when={showEffort()}><span class="truncate border-l border-chrome-line pl-2 text-neutral-600">{effortSummary()}</span></Show>
+          <Show when={generationCount() > 0}><span class="shrink-0 text-neutral-600">{showEffort() ? `+${generationCount()}` : generationSummary()}</span></Show>
+        </>}>
+        {close => <GenerationEditor close={close} />}
+      </QueryPickerPopover>
+    </Show>
     <Show when={favoriteModels().length > 0}>
       <div class="flex w-full min-w-0 items-center gap-1">
         <i class="bi-star-fill shrink-0 text-[11px] text-amber-600" aria-label="Favorite models" />

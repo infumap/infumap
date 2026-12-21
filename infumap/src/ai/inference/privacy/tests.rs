@@ -366,6 +366,45 @@ async fn gpu_chat_keeps_server_default_when_high_is_missing() {
 }
 
 #[tokio::test]
+async fn independent_work_skips_review_but_still_needs_mandatory_approval() {
+  let (url, log) = server(Value::Null).await;
+  let endpoint = format!("{url}/mcp");
+  let servers = json!([
+    {"id":"trusted","url":endpoint,"external_requests":false,"require_approval":true},
+    {"id":"external","url":endpoint,"require_approval":true},
+    {"id":"automatic","url":endpoint}
+  ]);
+  let cfg = Config::builder().set_override("chat_tool_servers", servers.to_string()).unwrap().build().unwrap();
+  let ids = ["trusted".into(), "external".into(), "automatic".into()];
+  let (specs, targets) = mcp::mapped_tools_for_capabilities(&cfg, &ids, &[]).await.unwrap();
+  let mut tools = Tools {
+    config: &cfg,
+    targets: &targets,
+    host: Host::default(),
+    privacy: None,
+    mode: "work",
+    review_context: ReviewContext::default(),
+  };
+  let calls = [
+    call("a", &specs[0].function.name, json!({"query":"trusted"})),
+    call("b", &specs[1].function.name, json!({"query":"external"})),
+    call("c", &specs[2].function.name, json!({"query":"automatic"})),
+  ];
+  let counts = CallCounts::default();
+  let replies = tools.execute_round(&calls, 1, &counts, "r", "work", &[]).await.unwrap();
+  for reply in &replies[..2] {
+    assert!(reply.content.as_deref().unwrap().contains("server requires approval"));
+  }
+  assert_eq!(replies[2].content.as_deref(), Some("public result"));
+  assert!(tools.host.reviews.lock().unwrap().is_empty());
+  assert_eq!(counts.total("web_search"), 1);
+  let log = log.lock().unwrap();
+  let mut sent = log.iter().filter(|(_, body, _)| body["method"] == "tools/call");
+  assert_eq!(sent.next().unwrap().1["params"]["arguments"]["query"], "automatic");
+  assert!(sent.next().is_none());
+}
+
+#[tokio::test]
 async fn one_isolated_review_per_round_applies_each_decision_to_the_right_call() {
   let mut reply = response(json!([
     {"id":3,"decision":"allow","reason":"Public."},

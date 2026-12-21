@@ -226,8 +226,9 @@ calls in that round require manual approval.
 
 Each `chat_tool_servers` entry also accepts these settings.
 
-- `require_approval` (default `false`) requires approval for permitted calls in any chat privacy mode
-  when set to `true`. Setting it to `false` leaves the privacy checks in place.
+- `require_approval` (default `false`) requires manual approval for every permitted call when set to
+  `true`, even in Unrestricted mode or after a successful Guarded review. Background work refuses
+  these calls. Setting it to `false` leaves the privacy checks in place.
 - `external_requests` (default `true`): the source may forward tool arguments to external services.
   Set `false` only for a trusted source that keeps arguments inside the trusted environment.
   The classification comes from server configuration, never from tool descriptions or read-only hints.
@@ -262,8 +263,9 @@ The runner offers only MCP tools with `annotations.readOnlyHint` set to `true`. 
 a declaration by the server. Configure only servers you trust. An unavailable selected source or a
 server with no read-only tools fails the run.
 
-**Work queued by a chat** retains its privacy mode and refuses calls requiring approval.
-**Independently started work** skips chat privacy checks and approval prompts, including `require_approval`.
+**Work queued by a chat** retains its privacy mode. **Independently started work** skips chat
+privacy checks. Neither can show approval prompts. Both refuse individual calls that need manual
+approval, including calls to sources with `require_approval = true`. Other calls can still run.
 Tool arguments may include private data. Tool-enabled work allows up to
 8 rounds and 24 calls per item, with a 10-minute timeout for tool discovery and inference.
 The last-run log in `user_<user-id>/work/<work-item-id>.json` contains model requests, replies and tool

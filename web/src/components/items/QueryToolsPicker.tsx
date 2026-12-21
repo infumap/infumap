@@ -3,6 +3,7 @@
 import { For, Index, Show, createMemo, onMount } from "solid-js";
 import { canContinueQueryChat, queryChatCapabilities, setQueryChatUsesCapability } from "../../items/chat";
 import { getChatRuntime } from "../../items/chat-runtime";
+import type { PrivacyMode } from "../../items/query-configuration";
 import { queryChatSetupFixedReason, queryConfigurationChangeBlockedReason, updateQueryConfiguration } from "../../items/query-configuration-state";
 import { queryPrivacyModeLabel } from "../../items/query-configuration-labels";
 import { queryConfigurationIssues } from "../../items/query-configuration-availability";
@@ -26,6 +27,28 @@ interface ToolSource {
   tools: Array<Record<string, unknown>>,
   requireApproval: boolean,
   externalRequests: boolean,
+  webDownloadsEnabled?: boolean,
+}
+
+function toolPolicy(source: ToolSource, privacy: PrivacyMode): { detail: string, notice?: string } {
+  if (!source.available) { return { detail: source.reason ?? "Unavailable" }; }
+  if (source.id == "infumap_data") { return { detail: "Local · Automatic" }; }
+  if (source.id == "infumap_write") {
+    if (!source.webDownloadsEnabled) { return { detail: "Local changes run automatically." }; }
+    if (privacy == "unrestricted") { return { detail: "Local changes and downloads run automatically." }; }
+    const downloads = privacy == "private" ? "Downloads are blocked." : "Downloads require LLM review.";
+    return { detail: `Local changes run automatically. ${downloads}` };
+  }
+  if (source.externalRequests && privacy == "private") {
+    return { detail: "External · Blocked in Private mode", notice: "Blocked" };
+  }
+  const scope = source.externalRequests ? "External" : "Trusted";
+  const review = source.externalRequests && privacy == "guarded";
+  if (source.requireApproval) {
+    const action = review ? "LLM review and manual approval" : "Manual approval required";
+    return { detail: `${scope} · ${action}`, notice: "Approval required" };
+  }
+  return { detail: `${scope} · ${review ? "LLM review" : "Automatic"}` };
 }
 
 function toolFunction(tool: Record<string, unknown>): Record<string, unknown> {
@@ -70,9 +93,9 @@ export function QueryToolsPicker(props: ToolsPickerProps) {
       description: "Search the selected scope. Also read items you attach and pages you send messages from.",
       available: true, reason: null, tools: catalog?.infumapTools ?? [], requireApproval: false, externalRequests: false },
     { id: "infumap_write", label: "Write to Infumap",
-      description: "Add, edit, move and trash items, and manage work and recipes without prompting for local changes. Covers pages you send messages from, items you attach and pages this chat creates, up to the next page. Search scope alone grants no write access. Never empties the trash.",
+      description: "Add, edit, move and trash items, and manage work and recipes. Covers pages you send messages from, items you attach and pages this chat creates, up to the next page. Search scope alone grants no write access. Never empties the trash.",
       available: enabled().has("infumap_data"), reason: "Needs Infumap.", tools: catalog?.infumapWriteTools ?? [],
-      requireApproval: false, externalRequests: false }];
+      requireApproval: false, externalRequests: false, webDownloadsEnabled: catalog?.webDownloadsEnabled }];
     for (const server of catalog?.toolServers ?? []) {
       const names = server.tools.map(functionName);
       const webSearch = names.includes("web_search");
@@ -104,8 +127,8 @@ export function QueryToolsPicker(props: ToolsPickerProps) {
 
   const privacyOptions = [
     { value: "private", description: "Use trusted models and tools only. Block web requests and downloads." },
-    { value: "guarded", description: "GPU tools reviews external calls and downloads. You decide uncertain requests. Trusted models only." },
-    { value: "unrestricted", description: "Allow external models, tools and downloads. Required server approvals still apply." },
+    { value: "guarded", description: "LLM reviews external calls and downloads. Escalates to you when uncertain. No external models." },
+    { value: "unrestricted", description: "Allow external models, tools and downloads without privacy review." },
   ] as const;
   const PrivacyRadio = (input: { option: typeof privacyOptions[number] }) => (
     <input type="radio" name={`privacy-mode-${props.queryItem().id}`} class="accent-neutral-700" classList={{ "mt-1": !props.expanded }}
@@ -139,7 +162,7 @@ export function QueryToolsPicker(props: ToolsPickerProps) {
       </Show></>}
     onOpen={() => { void store.general.queryProfiles.refresh(); void store.general.refreshChatBackends(); }}>
     {close => <>
-      <DialogHeader title="Tools">
+      <DialogHeader title={props.expanded ? `Tools · ${queryPrivacyModeLabel(privacy())}` : "Tools"}>
         <Show when={props.note?.()}><div class={`mt-1 ${DIALOG_NOTE_CLASS}`}>{props.note?.()}</div></Show>
         <Show when={lockedReason()}><div class={`mt-1 ${DIALOG_NOTE_CLASS}`}>{lockedReason()}</div></Show>
         <Show when={sourcesFixedReason()}>{reason => <div class={`mt-1 ${DIALOG_NOTE_CLASS}`}>Tool sources: {reason()}</div>}</Show>
@@ -167,11 +190,10 @@ export function QueryToolsPicker(props: ToolsPickerProps) {
             <div class="min-w-0 grow">
               <div class="flex items-center gap-1.5"><i class={source.id == "infumap_data" ? "bi-database shrink-0 text-[12px]" : source.id == "infumap_write" ? "bi-database-add shrink-0 text-[12px]" : "bi-tools shrink-0 text-[12px]"} /><span class="min-w-0 break-words">{source.label}</span></div>
               <Show when={source.description != ""}><div class="text-[11px] text-neutral-500">{source.description}</div></Show>
-              <Show when={source.requireApproval}><div class="text-[11px] text-neutral-500">Always requires approval.</div></Show>
-              <Show when={source.externalRequests}><div class="text-[11px] text-neutral-500">
-                {privacy() == "private" ? "Blocked in Private mode." : "May send arguments to external services."}
-              </div></Show>
-              <Show when={!source.available}><div class="text-[11px] text-amber-700">{store.general.chatBackendsRefreshing() && source.id != "infumap_write" ? "Checking availability…" : source.reason ?? "Unavailable"}</div></Show>
+              <div class="mt-0.5 text-[12px]" classList={{ "text-neutral-700": source.available, "text-amber-700": !source.available }}>
+                {!source.available && store.general.chatBackendsRefreshing() && source.id != "infumap_write"
+                  ? "Checking availability…" : toolPolicy(source, privacy()).detail}
+              </div>
             </div>
           </label>
           <Show when={source.tools.length > 0}>
@@ -195,16 +217,15 @@ export function QueryToolsPicker(props: ToolsPickerProps) {
   if (!props.expanded) { return picker; }
   return <>
     <NewChatSetting label="Tools">
-      <Index each={sources()}>{source =>
-        <label class="flex min-w-0 cursor-pointer items-center gap-2 py-1 has-disabled:cursor-default has-disabled:text-neutral-400"
-          title={[source().description, source().reason, source().requireApproval ? "Always requires approval." : null].filter(Boolean).join("\n")}>
+      <Index each={sources()}>{source => {
+        const policy = createMemo(() => toolPolicy(source(), privacy()));
+        return <label class="flex min-w-0 cursor-pointer items-center gap-2 py-1 has-disabled:cursor-default has-disabled:text-neutral-400"
+          title={[source().description, policy().detail].filter(Boolean).join("\n")}>
           <ToolCheckbox inline source={source()} />
           <span class="truncate">{source().label}</span>
-          <Show when={source().externalRequests && privacy() == "private"}>
-            <span class="text-[12px] text-neutral-500">Blocked</span>
-          </Show>
-        </label>
-      }</Index>
+          <Show when={policy().notice}>{notice => <span class="shrink-0 text-[12px] text-neutral-500">{notice()}</span>}</Show>
+        </label>;
+      }}</Index>
       {picker}
       <Show when={enabled().has("infumap_write")}>
         <div class="w-full text-[13px] text-neutral-600">The model can make local changes without asking for approval.</div>
