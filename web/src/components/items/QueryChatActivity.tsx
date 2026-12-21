@@ -411,7 +411,8 @@ const QueryChatToolApproval: Component<{
 
 export const QueryChatActivityRounds: Component<{
   rounds: () => Array<QueryChatActivityModelRound>,
-  hideFinalAnswer?: boolean,
+  /** Completed chat turn. The transcript already shows the final answer. */
+  responseInfo?: boolean,
   errorMessage?: () => string | null,
   running: () => boolean,
   requestId?: () => string | null,
@@ -432,7 +433,7 @@ export const QueryChatActivityRounds: Component<{
             </Show>
             <Show when={round().info}>{info => <ResponseInfo info={info()} />}</Show>
             <Show when={round().reasoning.trim() != ""}>
-              <details class="mb-2" open={round().info == null || (props.running() && !round().complete)}>
+              <details class="mb-2" open={props.responseInfo || round().info == null || (props.running() && !round().complete)}>
                 <summary class="cursor-pointer select-none text-[12px] font-medium text-neutral-600">Thinking</summary>
                 <div class="mt-1 select-text whitespace-pre-wrap text-[12px] leading-[18px] text-neutral-600 [overflow-wrap:anywhere]">
                   {round().reasoning.trim()}
@@ -442,7 +443,7 @@ export const QueryChatActivityRounds: Component<{
             <Show when={round().info != null && round().complete && round().reasoning.trim() == ""}>
               <div class="mb-2 text-[11px] text-neutral-500">No separate reasoning text returned.</div>
             </Show>
-            <Show when={round().answer.trim() != "" && !(props.hideFinalAnswer && index == props.rounds().length - 1)}>
+            <Show when={round().answer.trim() != "" && !(props.responseInfo && index == props.rounds().length - 1)}>
               <div class="mb-2">
                 <div class="mb-1 text-[11px] font-medium uppercase tracking-wide text-neutral-400">
                   {round().toolCalls.length > 0 || round().complete ? "Answer" : "Answering"}
@@ -455,7 +456,8 @@ export const QueryChatActivityRounds: Component<{
               </div>
             </Show>
             <Show when={round().privacyReview}>{review =>
-              <QueryPrivacyReview id={reviewId} review={review()} duration={queryChatToolDurationLabel(review().durationMs)} />
+              <QueryPrivacyReview id={reviewId} review={review()} duration={queryChatToolDurationLabel(review().durationMs)}
+                responseInfo={props.responseInfo} />
             }</Show>
             <Index each={round().toolCalls}>{(toolCall, toolIndex) =>
               <div class={`flex items-start gap-2 py-1.5 ${
@@ -621,7 +623,7 @@ export const QueryChatCompletedActivityTrace: Component<{
           <div ref={observeBody} class="px-3 py-2 text-[13px] text-neutral-700">
             <QueryChatActivityRounds
               rounds={() => props.activity.rounds}
-              hideFinalAnswer
+              responseInfo
               running={() => false} />
           </div>
         </div>

@@ -384,7 +384,7 @@ export const ChatPanel: Component = () => {
                   Response info · {formatChatActivityElapsed(activity.startedAt, activity.completedAt)}
                 </summary>
                 <div class="mt-2">
-                  <QueryChatActivityRounds rounds={() => activity.rounds} running={() => false} hideFinalAnswer />
+                  <QueryChatActivityRounds rounds={() => activity.rounds} running={() => false} responseInfo />
                 </div>
               </details>
             </>}</Show>

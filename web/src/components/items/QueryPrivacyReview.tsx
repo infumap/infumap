@@ -44,13 +44,15 @@ function openRaw(review: PrivacyReview) {
 
 const pre = "mt-1 max-h-44 select-text overflow-auto whitespace-pre-wrap break-all text-[11px] text-neutral-700";
 
-export function QueryPrivacyReview(props: { review: PrivacyReview, duration: string, id: string }) {
+export function QueryPrivacyReview(props: { review: PrivacyReview, duration: string, id: string, responseInfo?: boolean }) {
   const [expanded, setExpanded] = createSignal(false);
   const input = createMemo(() => expanded() ? readInput(props.review) : null);
   const model = () => props.review.request?.model;
-  return <details id={props.id} class="my-1 rounded-sm border border-chrome-line bg-neutral-50 px-2 py-1.5 text-[12px]"
+  return <details id={props.id} class={props.responseInfo
+    ? "mb-2 text-[12px] text-neutral-600"
+    : "my-1 rounded-sm border border-chrome-line bg-neutral-50 px-2 py-1.5 text-[12px]"}
     onToggle={ev => setExpanded(ev.currentTarget.open)}>
-    <summary class="cursor-pointer select-none font-medium text-neutral-700">
+    <summary class="cursor-pointer select-none font-medium" classList={{ "text-neutral-700": !props.responseInfo }}>
       Privacy review
       <span class="ml-2 font-normal text-neutral-600">{summary(props.review)} · {props.duration}</span>
     </summary>
