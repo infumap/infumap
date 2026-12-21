@@ -616,8 +616,13 @@ const QueryView: Component<VisualElementProps> = (props: VisualElementProps) => 
       return await loadMoreQuerySearchResults(store, queryItem(), {
         shouldApply: () => !disposed && requestSerial == activeSearchRequestSerial,
       });
+    } catch (error) {
+      if (!disposed && requestSerial == activeSearchRequestSerial) {
+        showTransientMessage(error instanceof Error ? error.message : String(error), TransientMessageType.Error);
+      }
+      return false;
     } finally {
-      setIsLoadingMore(false);
+      if (requestSerial == activeSearchRequestSerial) { setIsLoadingMore(false); }
     }
   };
 
@@ -1729,7 +1734,7 @@ const QueryView: Component<VisualElementProps> = (props: VisualElementProps) => 
               style={`width: ${QUERY_WORKSPACE_MORE_BUTTON_WIDTH_PX}px; height: ${QUERY_WORKSPACE_MORE_BUTTON_HEIGHT_PX}px;` +
                 (moreButtonHasFocusRing() ? ` outline: 2px solid ${FOCUS_RING_COLOR}; outline-offset: 1px;` : "")}
               type="button"
-              disabled={isEditing() || isLoadingMore()}
+              disabled={isEditing() || isSearching() || isLoadingMore()}
               onMouseDown={(ev) => {
                 ev.preventDefault();
                 ev.stopPropagation();

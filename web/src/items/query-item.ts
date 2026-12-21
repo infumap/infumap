@@ -169,31 +169,11 @@ export function updateQueryRuntime(
 }
 
 export function getQuerySearchResults(store: StoreContextModel, queryItemOrId: QueryItemOrId): Array<SearchResult> | null {
-  return store.perItem.getSearchResults(queryItemId(queryItemOrId));
-}
-
-export function setQuerySearchResults(
-  store: StoreContextModel,
-  queryItemOrId: QueryItemOrId,
-  results: Array<SearchResult> | null,
-): void {
-  store.perItem.setSearchResults(queryItemId(queryItemOrId), results);
+  return getQueryRuntime(store, queryItemOrId).search.session?.results ?? null;
 }
 
 export function getQuerySearchHasMoreResults(store: StoreContextModel, queryItemOrId: QueryItemOrId): boolean {
-  return store.perItem.getSearchHasMoreResults(queryItemId(queryItemOrId));
-}
-
-export function setQuerySearchHasMoreResults(store: StoreContextModel, queryItemOrId: QueryItemOrId, hasMore: boolean): void {
-  store.perItem.setSearchHasMoreResults(queryItemId(queryItemOrId), hasMore);
-}
-
-export function getQuerySearchLoadedPageCount(store: StoreContextModel, queryItemOrId: QueryItemOrId): number {
-  return store.perItem.getSearchLoadedPageCount(queryItemId(queryItemOrId));
-}
-
-export function setQuerySearchLoadedPageCount(store: StoreContextModel, queryItemOrId: QueryItemOrId, pageCount: number): void {
-  store.perItem.setSearchLoadedPageCount(queryItemId(queryItemOrId), pageCount);
+  return getQueryRuntime(store, queryItemOrId).search.session?.hasMore ?? false;
 }
 
 /**

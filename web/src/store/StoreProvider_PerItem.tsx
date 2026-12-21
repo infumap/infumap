@@ -20,8 +20,11 @@ import { EMPTY_VEID, Veid } from "../layout/visual-element";
 import { BooleanSignal, InfuSignal, NumberSignal, createBooleanSignal, createInfuSignal, createNumberSignal } from "../util/signals";
 import { createChatDraft } from "../items/chat-draft";
 import type { GenerationSettings } from "../items/generation";
-import type { LoadChatAttachment, SearchResult } from "../server";
-import { EVERYTHING_SCOPE, appliedProfileRef, cloneQueryConfiguration, type AppliedProfile, type InitialQuerySetup, type QueryChatFixedSetup, type QueryConfiguration } from "../items/query-configuration";
+import type { LoadChatAttachment, SearchResponse } from "../server";
+import {
+  EVERYTHING_SCOPE, appliedProfileRef, cloneQueryConfiguration,
+  type AppliedProfile, type InitialQuerySetup, type QueryChatFixedSetup, type QueryConfiguration, type ScopeRef,
+} from "../items/query-configuration";
 import type { ArrangeAlgorithm } from "../items/page-item";
 import type { Uid } from "../util/uid";
 
@@ -102,6 +105,13 @@ export interface QueryChatCompletedActivity {
 
 export type QueryChatLoadState = "unloaded" | "loading" | "loaded" | "failed";
 
+/** The successful search behind the visible pages. The input and scope picker can already have changed. */
+export interface SearchSession extends SearchResponse {
+  text: string,
+  scope: ScopeRef,
+  page: number,
+}
+
 export interface QueryRuntime {
   draft: ReturnType<typeof createChatDraft>,
   mode: QueryMode,
@@ -113,6 +123,7 @@ export interface QueryRuntime {
   /** Items chosen in the chat as its scope, in the order added. Applying a profile leaves them unchanged. */
   scopeItemIds: Array<Uid>,
   search: {
+    session: SearchSession | null,
     resultsPageId: Uid | null,
     resultLinkIds: Array<Uid>,
   },
@@ -183,16 +194,6 @@ export interface PerItemStoreContextModel {
   getQueryRuntime: (itemId: string) => QueryRuntime,
   updateQueryRuntime: (itemId: string, update: (runtime: QueryRuntime) => QueryRuntime) => QueryRuntime,
 
-  getSearchResults: (itemId: string) => Array<SearchResult> | null,
-  setSearchResults: (itemId: string, results: Array<SearchResult> | null) => void,
-
-  getSearchHasMoreResults: (itemId: string) => boolean,
-  setSearchHasMoreResults: (itemId: string, hasMore: boolean) => void,
-
-  getSearchLoadedPageCount: (itemId: string) => number,
-  setSearchLoadedPageCount: (itemId: string, pageCount: number) => void,
-
-
   getSearchFocusedResultIndex: (itemId: string) => number,
   setSearchFocusedResultIndex: (itemId: string, index: number) => void,
 
@@ -216,9 +217,6 @@ export function makePerItemStore(
   const selectedItems = new Map<string, InfuSignal<Veid>>();
   const focusedItems = new Map<string, InfuSignal<Veid>>();
   const queryRuntimes = new Map<string, InfuSignal<QueryRuntime>>();
-  const searchResults = new Map<string, InfuSignal<Array<SearchResult> | null>>();
-  const searchHasMoreResults = new Map<string, InfuSignal<boolean>>();
-  const searchLoadedPageCounts = new Map<string, NumberSignal>();
   const searchFocusedResultIndexes = new Map<string, NumberSignal>();
   const searchArrangeAlgorithms = new Map<string, InfuSignal<ArrangeAlgorithm>>();
 
@@ -238,6 +236,7 @@ export function makePerItemStore(
       appliedProfile: appliedProfileRef(setup?.profile ?? null),
       scopeItemIds: [],
       search: {
+        session: null,
         resultsPageId: null,
         resultLinkIds: [],
       },
@@ -396,51 +395,6 @@ export function makePerItemStore(
     updateQueryRuntime(itemId, runtime => ({ ...runtime, mode }));
   };
 
-  const getSearchResults = (itemId: string): Array<SearchResult> | null => {
-    if (!searchResults.get(itemId)) {
-      searchResults.set(itemId, createInfuSignal<Array<SearchResult> | null>(null));
-    }
-    return searchResults.get(itemId)!.get();
-  };
-
-  const setSearchResults = (itemId: string, results: Array<SearchResult> | null): void => {
-    if (!searchResults.get(itemId)) {
-      searchResults.set(itemId, createInfuSignal<Array<SearchResult> | null>(results));
-      return;
-    }
-    searchResults.get(itemId)!.set(results);
-  };
-
-  const getSearchHasMoreResults = (itemId: string): boolean => {
-    if (!searchHasMoreResults.get(itemId)) {
-      searchHasMoreResults.set(itemId, createInfuSignal<boolean>(false));
-    }
-    return searchHasMoreResults.get(itemId)!.get();
-  };
-
-  const setSearchHasMoreResults = (itemId: string, hasMore: boolean): void => {
-    if (!searchHasMoreResults.get(itemId)) {
-      searchHasMoreResults.set(itemId, createInfuSignal<boolean>(hasMore));
-      return;
-    }
-    searchHasMoreResults.get(itemId)!.set(hasMore);
-  };
-
-  const getSearchLoadedPageCount = (itemId: string): number => {
-    if (!searchLoadedPageCounts.get(itemId)) {
-      searchLoadedPageCounts.set(itemId, createNumberSignal(0));
-    }
-    return searchLoadedPageCounts.get(itemId)!.get();
-  };
-
-  const setSearchLoadedPageCount = (itemId: string, pageCount: number): void => {
-    if (!searchLoadedPageCounts.get(itemId)) {
-      searchLoadedPageCounts.set(itemId, createNumberSignal(pageCount));
-      return;
-    }
-    searchLoadedPageCounts.get(itemId)!.set(pageCount);
-  };
-
   const getSearchFocusedResultIndex = (itemId: string): number => {
     if (!searchFocusedResultIndexes.get(itemId)) {
       searchFocusedResultIndexes.set(itemId, createNumberSignal(-1));
@@ -519,9 +473,6 @@ export function makePerItemStore(
     selectedItems.clear();
     focusedItems.clear();
     queryRuntimes.clear();
-    searchResults.clear();
-    searchHasMoreResults.clear();
-    searchLoadedPageCounts.clear();
     searchFocusedResultIndexes.clear();
     searchArrangeAlgorithms.clear();
   }
@@ -538,9 +489,6 @@ export function makePerItemStore(
     getSearchQuery, setSearchQuery,
     getQueryMode, setQueryMode,
     getQueryRuntime, updateQueryRuntime,
-    getSearchResults, setSearchResults,
-    getSearchHasMoreResults, setSearchHasMoreResults,
-    getSearchLoadedPageCount, setSearchLoadedPageCount,
     getSearchFocusedResultIndex, setSearchFocusedResultIndex,
     getSearchArrangeAlgorithm, setSearchArrangeAlgorithm,
     clear

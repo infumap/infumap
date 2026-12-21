@@ -23,6 +23,7 @@ import { VisualElementPath, VeFns } from "../layout/visual-element";
 import { server, type ChatSkillMention } from "../server";
 import { itemState } from "../store/ItemState";
 import { StoreContextModel } from "../store/StoreProvider";
+import type { SearchSession } from "../store/StoreProvider_PerItem";
 import type { ChatDraftAttachment } from "./chat-attachment";
 import { asContainerItem, isContainer } from "./base/container-item";
 import type { Uid } from "../util/uid";
@@ -35,16 +36,10 @@ import {
 } from "./chat";
 import {
   QueryItem,
-  getQuerySearchLoadedPageCount,
-  getQuerySearchResults,
   getQueryRuntime,
-  getQueryText,
   setQueryMode,
   setQuerySearchFocusedResultIndex,
-  setQuerySearchHasMoreResults,
   setQuerySearchArrangeAlgorithm,
-  setQuerySearchLoadedPageCount,
-  setQuerySearchResults,
   setQueryText,
   updateQueryRuntime,
 } from "./query-item";
@@ -57,30 +52,21 @@ export function clearQuerySearchSelection(store: StoreContextModel, queryItem: Q
   setQuerySearchFocusedResultIndex(store, queryItem, -1);
 }
 
-export function clearQuerySearchRuntime(store: StoreContextModel, queryItemId: string): void {
-  const runtime = getQueryRuntime(store, queryItemId);
-  if (runtime.search.resultsPageId != null) {
-    itemState.pruneRelationshipSubtreeIfCurrent(
-      runtime.search.resultsPageId,
-      queryItemId,
-      RelationshipToParent.Child,
-    );
+function setSearchSession(store: StoreContextModel, queryItem: QueryItem, session: SearchSession | null): void {
+  const empty = session == null || session.results.length == 0;
+  const pageId = getQueryRuntime(store, queryItem).search.resultsPageId;
+  if (empty && pageId != null) {
+    itemState.pruneRelationshipSubtreeIfCurrent(pageId, queryItem.id, RelationshipToParent.Child);
   }
-  updateQueryRuntime(store, queryItemId, current => ({
+  updateQueryRuntime(store, queryItem, current => ({
     ...current,
-    search: {
-      resultsPageId: null,
-      resultLinkIds: [],
-    },
+    search: empty ? { session, resultsPageId: null, resultLinkIds: [] } : { ...current.search, session },
   }));
 }
 
 export function clearQuerySearch(store: StoreContextModel, queryItem: QueryItem, arrangeReason?: string): void {
-  clearQuerySearchRuntime(store, queryItem.id);
+  setSearchSession(store, queryItem, null);
   setQueryMode(store, queryItem, null);
-  setQuerySearchResults(store, queryItem, null);
-  setQuerySearchHasMoreResults(store, queryItem, false);
-  setQuerySearchLoadedPageCount(store, queryItem, 0);
   clearQuerySearchSelection(store, queryItem);
   if (arrangeReason != null) {
     requestArrange(store, arrangeReason);
@@ -133,19 +119,18 @@ export async function runQuerySearch(
   setQuerySearchArrangeAlgorithm(store, queryItem, store.general.searchResultsArrangeAlgorithm());
   requestArrange(store, "query-search-start");
 
-  const response = await server.search(
-    null, text, 1, scope,
-  );
+  const response = await server.search(null, text, 1, scope).catch(error => {
+    // Keep the previous results visible while loading, but don't leave them under a failed query.
+    if (!options.shouldApply || options.shouldApply()) {
+      clearQuerySearch(store, queryItem, "search-failed");
+    }
+    throw error;
+  });
   if (options.shouldApply && !options.shouldApply()) {
     return false;
   }
 
-  if (response.results.length == 0) {
-    clearQuerySearchRuntime(store, queryItem.id);
-  }
-  setQuerySearchResults(store, queryItem, response.results);
-  setQuerySearchHasMoreResults(store, queryItem, response.hasMore);
-  setQuerySearchLoadedPageCount(store, queryItem, 1);
+  setSearchSession(store, queryItem, { text, scope, page: 1, ...response });
   setQuerySearchFocusedResultIndex(store, queryItem, -1);
   requestArrange(store, "search-results");
   warmQuerySearchResults(store, response.results);
@@ -157,25 +142,18 @@ export async function loadMoreQuerySearchResults(
   queryItem: QueryItem,
   options: QuerySearchOptions = {},
 ): Promise<boolean> {
-  const existingResults = getQuerySearchResults(store, queryItem);
-  const requestedQuery = getQueryText(store, queryItem);
-  if (!existingResults || requestedQuery == "") {
+  const session = getQueryRuntime(store, queryItem).search.session;
+  if (!session?.hasMore) { return false; }
+
+  const page = session.page + 1;
+  const response = await server.search(null, session.text, page, session.scope);
+  if ((options.shouldApply && !options.shouldApply()) || getQueryRuntime(store, queryItem).search.session !== session) {
     return false;
   }
 
-  const scope = store.general.searchScope();
-  const loadedPageCount = getQuerySearchLoadedPageCount(store, queryItem);
-  const nextPage = Math.max(1, loadedPageCount + 1);
-  const response = await server.search(
-    null, requestedQuery, nextPage, scope,
-  );
-  if (options.shouldApply && !options.shouldApply()) {
-    return false;
-  }
-
-  setQuerySearchResults(store, queryItem, [...existingResults, ...response.results]);
-  setQuerySearchHasMoreResults(store, queryItem, response.hasMore);
-  setQuerySearchLoadedPageCount(store, queryItem, nextPage);
+  setSearchSession(store, queryItem, {
+    ...session, page, results: [...session.results, ...response.results], hasMore: response.hasMore,
+  });
   requestArrange(store, "search-more-results");
   warmQuerySearchResults(store, response.results);
   return true;
