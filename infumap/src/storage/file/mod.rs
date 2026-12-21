@@ -16,17 +16,19 @@
 
 use async_trait::async_trait;
 use infusdk::util::infu::InfuResult;
-use infusdk::util::uid::{Uid, uid_chars};
+use infusdk::util::uid::{Uid, new_uid, uid_chars};
 use std::collections::HashSet;
-use std::path::PathBuf;
+use std::io::ErrorKind;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use tokio::fs;
+use tokio::io::AsyncWriteExt;
 
 use log::{info, warn};
 
 use crate::util::fs::{construct_file_subpath, ensure_256_subdirs, expand_tilde, path_exists};
 
-use super::object::{IndividualObjectStore, ObjectKey};
+use super::object::{IndividualObjectStore, ObjectKey, PutOutcome};
 
 pub struct FileStore {
   data_dir: PathBuf,
@@ -48,33 +50,33 @@ pub fn new(data_dir: &str) -> InfuResult<Arc<Mutex<FileStore>>> {
   Ok(Arc::new(Mutex::new(FileStore::new(data_dir)?)))
 }
 
-/// Read the named object under the user's files directory.
-pub async fn get(file_store: Arc<Mutex<FileStore>>, user_id: Uid, filename: String) -> InfuResult<Vec<u8>> {
-  let files_dir = ensure_files_dir(file_store, &user_id).await?;
-  let path = construct_file_subpath(&files_dir, &filename)?;
-  let buffer = tokio::fs::read(&path).await?;
-  Ok(buffer)
+async fn object_path(store: Arc<Mutex<FileStore>>, key: &ObjectKey) -> InfuResult<PathBuf> {
+  let files_dir = ensure_files_dir(store, key.owner_id()).await?;
+  construct_file_subpath(&files_dir, &key.local_filename())
 }
 
-/// Write the named object under the user's files directory.
-pub async fn put(
-  file_store: Arc<Mutex<FileStore>>,
-  user_id: Uid,
-  filename: String,
-  val: Arc<Vec<u8>>,
-) -> InfuResult<()> {
-  let files_dir = ensure_files_dir(file_store, &user_id).await?;
-  let path = construct_file_subpath(&files_dir, &filename)?;
-  let contents = &*val;
-  tokio::fs::write(&path, contents).await?;
-  Ok(())
-}
-
-/// Delete data for the specified item for the specified user.
-pub async fn delete(file_store: Arc<Mutex<FileStore>>, user_id: Uid, item_id: Uid) -> InfuResult<()> {
-  let files_dir = ensure_files_dir(file_store, &user_id).await?;
-  tokio::fs::remove_file(construct_file_subpath(&files_dir, &item_id)?).await?;
-  Ok(())
+/// Publish only complete files. A hard link creates the final name exclusively, while a rename
+/// could silently replace an existing version. Staging outside the prefix directories keeps partial writes out of listings.
+async fn create_version(path: &Path, bytes: &[u8]) -> InfuResult<PutOutcome> {
+  let files_dir = path.parent().and_then(Path::parent).ok_or("Invalid object path.")?;
+  let temp = files_dir.join(format!(".{}.tmp", new_uid()));
+  let mut file = fs::OpenOptions::new().create_new(true).write(true).open(&temp).await?;
+  let result = async {
+    file.write_all(bytes).await?;
+    file.flush().await?;
+    file.sync_all().await?;
+    drop(file);
+    match fs::hard_link(&temp, path).await {
+      Ok(()) => Ok(PutOutcome::Written),
+      Err(e) if e.kind() == ErrorKind::AlreadyExists => Ok(PutOutcome::AlreadyExists),
+      Err(e) => Err(e.into()),
+    }
+  }
+  .await;
+  if let Err(e) = fs::remove_file(&temp).await {
+    warn!("Could not remove temporary object '{}': {e}", temp.display());
+  }
+  result
 }
 
 /// List all stored objects for the specified user.
@@ -85,9 +87,10 @@ async fn list(file_store: Arc<Mutex<FileStore>>, user_id: &Uid) -> InfuResult<Ve
   path.push("files");
 
   let mut result = vec![];
-  for i in 0..uid_chars().len() {
-    for j in 0..uid_chars().len() {
-      path.push(format!("{}{}", uid_chars().get(i).unwrap(), uid_chars().get(j).unwrap()));
+  for i in uid_chars() {
+    for j in uid_chars() {
+      let prefix = format!("{i}{j}");
+      path.push(&prefix);
       if !path_exists(&path).await {
         return Err(format!("Files directory for user {} does not contain all expected subdirs.", user_id).into());
       }
@@ -103,7 +106,11 @@ async fn list(file_store: Arc<Mutex<FileStore>>, user_id: &Uid) -> InfuResult<Ve
         }
         let entry_name = entry.file_name();
         if let Some(filename) = entry_name.to_str() {
-          result.push(ObjectKey::from_local_filename(user_id, filename)?);
+          let key = ObjectKey::from_local_filename(user_id, filename)?;
+          if !filename.starts_with(&prefix) {
+            return Err(format!("Object '{key}' is in the wrong subdirectory '{prefix}'.").into());
+          }
+          result.push(key);
         } else {
           return Err(format!("Unexpected file: {:?}", entry.file_name()).into());
         }
@@ -182,11 +189,25 @@ async fn all_user_data_dirs(path: PathBuf) -> InfuResult<Vec<String>> {
 #[async_trait]
 impl IndividualObjectStore for Arc<Mutex<FileStore>> {
   async fn get(&self, key: &ObjectKey) -> InfuResult<Vec<u8>> {
-    get(self.clone(), key.owner_id().clone(), key.local_filename()).await
+    Ok(fs::read(object_path(self.clone(), key).await?).await?)
   }
 
-  async fn put(&self, key: &ObjectKey, val: Arc<Vec<u8>>) -> InfuResult<()> {
-    put(self.clone(), key.owner_id().clone(), key.local_filename(), val).await
+  async fn put(&self, key: &ObjectKey, val: &[u8]) -> InfuResult<PutOutcome> {
+    let path = object_path(self.clone(), key).await?;
+    if key.is_versioned() {
+      return create_version(&path, val).await;
+    }
+    fs::write(path, val).await?;
+    Ok(PutOutcome::Written)
+  }
+
+  async fn delete(&self, key: &ObjectKey) -> InfuResult<()> {
+    let path = object_path(self.clone(), key).await?;
+    match fs::remove_file(path).await {
+      Ok(()) => Ok(()),
+      Err(e) if key.is_versioned() && e.kind() == ErrorKind::NotFound => Ok(()),
+      Err(e) => Err(e.into()),
+    }
   }
 
   async fn list(&self) -> InfuResult<Vec<ObjectKey>> {
@@ -201,5 +222,33 @@ impl IndividualObjectStore for Arc<Mutex<FileStore>> {
       result.extend(list(self.clone(), &user_id).await?);
     }
     Ok(result)
+  }
+}
+
+#[cfg(test)]
+mod tests {
+  use super::*;
+
+  #[tokio::test]
+  async fn concurrent_creates_install_one_complete_version_and_listings_reject_bad_paths() {
+    let (db, owner, id, _dir) = crate::web::routes::command::test_pdf_db().await;
+    let store = new(db.item.data_dir()).unwrap();
+    let key = ObjectKey::new(&owner, &id, Some(1)).unwrap();
+    let path = object_path(store.clone(), &key).await.unwrap();
+    let (a, b) = tokio::join!(store.put(&key, b"first"), store.put(&key, b"second"));
+    let expected: &[u8] = match (a.unwrap(), b.unwrap()) {
+      (PutOutcome::Written, PutOutcome::AlreadyExists) => b"first",
+      (PutOutcome::AlreadyExists, PutOutcome::Written) => b"second",
+      outcomes => panic!("Expected exactly one writer, got {outcomes:?}"),
+    };
+    assert_eq!(fs::read(&path).await.unwrap(), expected);
+    assert_eq!(store.list().await.unwrap(), [key.clone()]);
+    let invalid = path.with_file_name(format!("{id}_01"));
+    fs::rename(&path, &invalid).await.unwrap();
+    assert!(store.list().await.unwrap_err().to_string().contains("Invalid object key"));
+    let wrong_prefix = if id.starts_with("00") { "01" } else { "00" };
+    let misplaced = path.parent().unwrap().parent().unwrap().join(wrong_prefix).join(key.local_filename());
+    fs::rename(&invalid, misplaced).await.unwrap();
+    assert!(store.list().await.unwrap_err().to_string().contains("wrong subdirectory"));
   }
 }

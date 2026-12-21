@@ -30,8 +30,26 @@ pub struct ObjectKey {
 }
 
 impl ObjectKey {
+  /// Bare IDs also come from upload requests. Parsing a suffix here would let an ordinary file name a transcript.
+  pub fn new(owner_id: &str, item_id: &str, version_id: Option<u32>) -> InfuResult<Self> {
+    let key = Self { owner_id: owner_id.to_owned(), item_id: item_id.to_owned(), version_id };
+    key.validate()?;
+    Ok(key)
+  }
+
+  pub(super) fn validate(&self) -> InfuResult<()> {
+    if !is_uid(&self.owner_id) || !is_uid(&self.item_id) || self.version_id == Some(0) {
+      return Err(format!("Invalid object key '{self}'.").into());
+    }
+    Ok(())
+  }
+
   pub fn owner_id(&self) -> &Uid {
     &self.owner_id
+  }
+
+  pub fn is_versioned(&self) -> bool {
+    self.version_id.is_some()
   }
 
   pub fn local_filename(&self) -> String {
@@ -48,16 +66,13 @@ impl ObjectKey {
       Some((item_id, suffix)) => {
         // An alternate spelling would cause a listed object to be read back under a different name.
         let version = suffix.parse::<u32>().map_err(|_| invalid())?;
-        if version == 0 || version.to_string() != suffix {
+        if version.to_string() != suffix {
           return Err(invalid().into());
         }
         (item_id, Some(version))
       }
     };
-    if !is_uid(owner_id) || !is_uid(item_id) {
-      return Err(invalid().into());
-    }
-    Ok(Self { owner_id: owner_id.to_owned(), item_id: item_id.to_owned(), version_id })
+    Self::new(owner_id, item_id, version_id)
   }
 }
 
@@ -107,6 +122,9 @@ mod tests {
 
   #[test]
   fn rejects_malformed_ids_and_noncanonical_versions() {
+    assert!(ObjectKey::new(OWNER, ITEM, Some(0)).is_err());
+    assert!(ObjectKey::new(OWNER, &format!("{ITEM}_1"), None).is_err());
+    assert!(ObjectKey::new(&format!("{OWNER}_1"), ITEM, Some(1)).is_err());
     for bad_id in ["", "ab", "z123456789abcdef0123456789abcdef", "0123456789abcdef0123456789abcdef0"] {
       assert!(format!("{bad_id}_{ITEM}").parse::<ObjectKey>().is_err());
       assert!(format!("{OWNER}_{bad_id}_1").parse::<ObjectKey>().is_err());

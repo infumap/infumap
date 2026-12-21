@@ -32,7 +32,7 @@ use crate::config::{
 use crate::setup::get_config;
 use crate::storage::db::Db;
 use crate::storage::file as storage_file;
-use crate::storage::object::{IndividualObjectStore, ObjectKey, ObjectStoreName, object_refs};
+use crate::storage::object::{IndividualObjectStore, ObjectKey, ObjectStoreName, PutOutcome, object_refs};
 use crate::storage::s3 as storage_s3;
 
 /// Stop rather than work through every remaining file if, for example, the credentials or the network have failed.
@@ -303,7 +303,11 @@ async fn copy_file(
 ) -> InfuResult<usize> {
   let val = source_store.get(file).await?;
   let num_bytes = val.len();
-  destination_store.put(file, Arc::new(val)).await?;
+  // A concurrent copy or a lost response can leave this version present after the initial listing.
+  if destination_store.put(file, &val).await? == PutOutcome::AlreadyExists && destination_store.get(file).await? != val
+  {
+    return Err(format!("Destination already contains different bytes for '{file}'.").into());
+  }
   Ok(num_bytes)
 }
 
@@ -494,12 +498,12 @@ mod tests {
     let store = storage_file::new(db.item.data_dir()).unwrap();
     let name = format!("{owner}_{id}");
     let encrypted = encrypt_file_data(encryption_key, b"original", &filename(&owner, &id)).unwrap();
-    storage_file::put(store.clone(), owner.clone(), id.clone(), Arc::new(encrypted)).await.unwrap();
     let original = name.parse::<ObjectKey>().unwrap();
+    store.put(&original, &encrypted).await.unwrap();
     let first = format!("{name}_1").parse::<ObjectKey>().unwrap();
     let second = format!("{name}_2").parse::<ObjectKey>().unwrap();
-    store.put(&first, Arc::new(vec![1])).await.unwrap();
-    store.put(&second, Arc::new(vec![2])).await.unwrap();
+    store.put(&first, &[1]).await.unwrap();
+    store.put(&second, &[2]).await.unwrap();
 
     let listed = store.list().await.unwrap();
     let replica = std::path::Path::new(db.item.data_dir()).join("replica");
@@ -511,6 +515,11 @@ mod tests {
     assert_eq!(destination.get(&first).await.unwrap(), [1]);
     assert_eq!(destination.get(&second).await.unwrap(), [2]);
     assert_eq!(destination.list().await.unwrap().len(), 3);
+
+    // A retry can encounter its own completed copy, or a different object under the same name.
+    assert_eq!(copy_file(&store, &destination, &first).await.unwrap(), 1);
+    assert!(copy_file(&FakeStore::default(), &destination, &first).await.is_err());
+    assert_eq!(destination.get(&first).await.unwrap(), [1]);
   }
 
   #[derive(Default)]
@@ -529,7 +538,7 @@ mod tests {
       Ok(vec![0; 3])
     }
 
-    async fn put(&self, key: &ObjectKey, _val: Arc<Vec<u8>>) -> InfuResult<()> {
+    async fn put(&self, key: &ObjectKey, _val: &[u8]) -> InfuResult<PutOutcome> {
       self.put_attempts.fetch_add(1, Ordering::SeqCst);
       let in_flight = self.in_flight.fetch_add(1, Ordering::SeqCst) + 1;
       self.max_in_flight.fetch_max(in_flight, Ordering::SeqCst);
@@ -542,7 +551,11 @@ mod tests {
         return Err("put failed".into());
       }
       self.stored.lock().unwrap().insert(key.clone());
-      Ok(())
+      Ok(PutOutcome::Written)
+    }
+
+    async fn delete(&self, _key: &ObjectKey) -> InfuResult<()> {
+      panic!("Reconciliation must never delete objects")
     }
 
     async fn list(&self) -> InfuResult<Vec<ObjectKey>> {

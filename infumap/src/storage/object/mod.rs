@@ -20,16 +20,19 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Instant;
 
 use async_trait::async_trait;
+use futures_util::future::join_all;
+use infusdk::item::{Item, ItemType};
 use infusdk::util::infu::InfuResult;
 use infusdk::util::uid::Uid;
 use log::{info, warn};
-use tokio::task::JoinSet;
 
 use crate::storage::file as storage_file;
 use crate::storage::s3 as storage_s3;
 use crate::util::crypto::{decrypt_file_data, encrypt_file_data};
 
 mod key;
+#[cfg(test)]
+mod version_tests;
 pub use key::{ObjectKey, object_refs};
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -149,19 +152,18 @@ impl ObjectStore {
     Ok(object_store)
   }
 
-  fn is_enabled(&self, name: ObjectStoreName) -> bool {
+  fn store(&self, name: ObjectStoreName) -> Option<&dyn IndividualObjectStore> {
     match name {
-      ObjectStoreName::Local => self.file_store.is_some(),
-      ObjectStoreName::S3_1 => self.s3_1_data_store.is_some(),
-      ObjectStoreName::S3_2 => self.s3_2_data_store.is_some(),
+      ObjectStoreName::Local => self.file_store.as_ref().map(|s| s as &dyn IndividualObjectStore),
+      ObjectStoreName::S3_1 => self.s3_1_data_store.as_ref().map(|s| s as &dyn IndividualObjectStore),
+      ObjectStoreName::S3_2 => self.s3_2_data_store.as_ref().map(|s| s as &dyn IndividualObjectStore),
     }
   }
 
-  fn enabled_stores(&self) -> Vec<ObjectStoreName> {
+  fn stores(&self) -> impl Iterator<Item = (ObjectStoreName, &dyn IndividualObjectStore)> {
     [ObjectStoreName::Local, ObjectStoreName::S3_1, ObjectStoreName::S3_2]
       .into_iter()
-      .filter(|name| self.is_enabled(*name))
-      .collect()
+      .filter_map(|name| self.store(name).map(|store| (name, store)))
   }
 
   /// When not configured, reads go to the first enabled store in the order local, s3_1, s3_2, which is the policy that
@@ -169,12 +171,12 @@ impl ObjectStore {
   fn parse_read_from(&self, read_from: Option<&str>) -> InfuResult<Vec<ObjectStoreName>> {
     let read_from = read_from.map(|v| v.trim()).unwrap_or("");
     if read_from.is_empty() {
-      return Ok(self.enabled_stores().into_iter().take(1).collect());
+      return Ok(self.stores().map(|(name, _)| name).take(1).collect());
     }
     let mut result = vec![];
     for part in read_from.split(',').map(|p| p.trim()).filter(|p| !p.is_empty()) {
       let name = ObjectStoreName::from_str(part)?;
-      if !self.is_enabled(name) {
+      if self.store(name).is_none() {
         return Err(
           format!("object_storage_read_from lists '{}', but that object store is not enabled.", name.as_str()).into(),
         );
@@ -197,29 +199,12 @@ impl ObjectStore {
       order.extend_from_slice(&self.read_from[start..]);
       order.extend_from_slice(&self.read_from[..start]);
     }
-    for name in self.enabled_stores() {
+    for (name, _) in self.stores() {
       if !order.contains(&name) {
         order.push(name);
       }
     }
     order
-  }
-
-  async fn get_ciphertext(&self, name: ObjectStoreName, user_id: Uid, id: Uid) -> InfuResult<Vec<u8>> {
-    match name {
-      ObjectStoreName::Local => match &self.file_store {
-        Some(file_store) => storage_file::get(file_store.clone(), user_id, id).await,
-        None => Err("Local object store is not enabled.".into()),
-      },
-      ObjectStoreName::S3_1 => match &self.s3_1_data_store {
-        Some(s3_store) => storage_s3::get(s3_store.clone(), user_id, id).await,
-        None => Err("s3_1 object store is not enabled.".into()),
-      },
-      ObjectStoreName::S3_2 => match &self.s3_2_data_store {
-        Some(s3_store) => storage_s3::get(s3_store.clone(), user_id, id).await,
-        None => Err("s3_2 object store is not enabled.".into()),
-      },
-    }
   }
 }
 
@@ -260,18 +245,22 @@ pub fn new(
 }
 
 pub async fn get(object_store: Arc<ObjectStore>, user_id: Uid, id: Uid, encryption_key: &str) -> InfuResult<Vec<u8>> {
-  // Any fetch failure (S3 first-byte timeout, error, missing object) moves on to the next store. A decryption failure
-  // does not, as it more likely indicates a wrong key than a bad copy.
-  let order = object_store.read_order();
+  get_by_key(&object_store, &ObjectKey::new(&user_id, &id, None)?, encryption_key).await
+}
+
+pub async fn get_by_key(store: &ObjectStore, key: &ObjectKey, encryption_key: &str) -> InfuResult<Vec<u8>> {
+  key.validate()?;
+  // A fetch error permits fallback to another replica of this exact key. A decryption failure is more
+  // likely to indicate a wrong key than a bad copy.
+  let order = store.read_order();
   let mut last_err = None;
   for (i, name) in order.iter().enumerate() {
-    match object_store.get_ciphertext(*name, user_id.clone(), id.clone()).await {
-      Ok(ciphertext) => {
-        return Ok(decrypt_file_data(encryption_key, ciphertext.as_slice(), filename(&user_id, &id).as_str())?);
-      }
+    let replica = store.store(*name).ok_or("Object store is disabled.")?;
+    match replica.get(key).await {
+      Ok(ciphertext) => return decrypt_file_data(encryption_key, &ciphertext, &key.to_string()),
       Err(e) => {
         if let Some(next) = order.get(i + 1) {
-          warn!("Object '{}' get from {} failed ({}), falling back to {}", id, name.as_str(), e, next.as_str());
+          warn!("Object '{key}' get from {} failed ({e}), falling back to {}", name.as_str(), next.as_str());
         }
         last_err = Some(e);
       }
@@ -284,153 +273,118 @@ pub async fn put(
   object_store: Arc<ObjectStore>,
   user_id: &Uid,
   id: &Uid,
-  val: &Vec<u8>,
+  val: &[u8],
   encryption_key: &str,
 ) -> InfuResult<()> {
-  let put_started = Instant::now();
-  let mut set = JoinSet::new();
-
-  let encrypted_val = Arc::new(encrypt_file_data(encryption_key, val, filename(user_id, id).as_str())?);
-  info!(
-    "Object upload '{}' encrypted {} bytes in {} ms; stores: local={}, s3_1={}, s3_2={}",
-    id,
-    val.len(),
-    put_started.elapsed().as_millis(),
-    object_store.file_store.is_some(),
-    object_store.s3_1_data_store.is_some(),
-    object_store.s3_2_data_store.is_some()
-  );
-
-  if let Some(file_store) = &object_store.file_store {
-    let (file_store, user_id, id, encrypted_val) =
-      (file_store.clone(), user_id.clone(), id.clone(), encrypted_val.clone());
-    set.spawn(async move {
-      let started = Instant::now();
-      let result = storage_file::put(file_store, user_id, id, encrypted_val).await;
-      (ObjectStoreName::Local, started.elapsed(), result)
-    });
+  let key = ObjectKey::new(user_id, id, None)?;
+  match write_replicas(&object_store, &key, val, encryption_key).await? {
+    PutOutcome::Written => Ok(()),
+    PutOutcome::AlreadyExists => Err(format!("Object '{key}' already exists.").into()),
   }
-
-  if let Some(s3_1_store) = &object_store.s3_1_data_store {
-    let (s3_store, user_id, id, encrypted_val) =
-      (s3_1_store.clone(), user_id.clone(), id.clone(), encrypted_val.clone());
-    set.spawn(async move {
-      let started = Instant::now();
-      let result = storage_s3::put(s3_store, user_id, id, encrypted_val).await;
-      (ObjectStoreName::S3_1, started.elapsed(), result)
-    });
-  }
-
-  if let Some(s3_2_store) = &object_store.s3_2_data_store {
-    let (s3_store, user_id, id, encrypted_val) =
-      (s3_2_store.clone(), user_id.clone(), id.clone(), encrypted_val.clone());
-    set.spawn(async move {
-      let started = Instant::now();
-      let result = storage_s3::put(s3_store, user_id, id, encrypted_val).await;
-      (ObjectStoreName::S3_2, started.elapsed(), result)
-    });
-  }
-
-  let mut errors = vec![];
-  let mut succeeded = vec![];
-  loop {
-    let next_result = set.join_next().await;
-    let Some(res) = next_result else {
-      break;
-    };
-    let res = res.map_err(|e| format!("Async join error: {}", e))?;
-    let (store_name, elapsed, result) = res;
-    match result {
-      Err(e) => {
-        warn!("Object upload '{}' to {} failed after {} ms: {}", id, store_name.as_str(), elapsed.as_millis(), e);
-        errors.push(e);
-      }
-      Ok(()) => {
-        info!("Object upload '{}' to {} completed in {} ms", id, store_name.as_str(), elapsed.as_millis());
-        succeeded.push(store_name);
-      }
-    }
-  }
-
-  if errors.len() == 0 {
-    return Ok(());
-  }
-
-  // The item is not added when any store fails, so the copies that did land would otherwise be orphaned: a retry
-  // uploads under a new id. Only the stores that reported success are cleaned up. A PUT that failed on a timeout may
-  // still land at the provider after this, and deleting there could race it, so that case is left to
-  // `reconcile orphaned`. A failed cleanup is logged and doesn't replace the upload error the caller reports.
-  for store_name in succeeded {
-    if let Err(e) = delete_from(&object_store, store_name, user_id, id).await {
-      warn!("Could not remove orphaned object '{}' from {} after a failed upload: {}", id, store_name.as_str(), e);
-    } else {
-      info!("Removed object '{}' from {} after a failed upload", id, store_name.as_str());
-    }
-  }
-
-  Err(errors.iter().map(|e| format!("{}", e)).collect::<Vec<String>>().join(", ").into())
 }
 
-async fn delete_from(object_store: &ObjectStore, name: ObjectStoreName, user_id: &Uid, id: &Uid) -> InfuResult<()> {
-  match name {
-    ObjectStoreName::Local => match &object_store.file_store {
-      Some(file_store) => storage_file::delete(file_store.clone(), user_id.clone(), id.clone()).await,
-      None => Err("Local object store is not enabled.".into()),
-    },
-    ObjectStoreName::S3_1 => match &object_store.s3_1_data_store {
-      Some(s3_store) => storage_s3::delete(s3_store.clone(), user_id.clone(), id.clone()).await,
-      None => Err("s3_1 object store is not enabled.".into()),
-    },
-    ObjectStoreName::S3_2 => match &object_store.s3_2_data_store {
-      Some(s3_store) => storage_s3::delete(s3_store.clone(), user_id.clone(), id.clone()).await,
-      None => Err("s3_2 object store is not enabled.".into()),
-    },
+/// Store a complete snapshot without changing the item. The publisher must still commit the returned
+/// version against the same previous reference under the database lock.
+#[cfg_attr(not(test), allow(dead_code))]
+pub(crate) async fn put_next_version(
+  store: &ObjectStore,
+  query: &Item,
+  val: &[u8],
+  encryption_key: &str,
+) -> InfuResult<u32> {
+  if query.item_type != ItemType::Search || query.object_version_id == Some(0) {
+    return Err("Expected a query with a valid previous object version.".into());
   }
+  let mut version = query.object_version_id.unwrap_or(0);
+  loop {
+    version = version.checked_add(1).ok_or("Query object versions exhausted.")?;
+    let key = ObjectKey::new(&query.owner_id, &query.id, Some(version))?;
+    // A different version changes the authenticated name, so even identical bytes must be encrypted again.
+    if write_replicas(store, &key, val, encryption_key).await? == PutOutcome::Written {
+      return Ok(version);
+    }
+  }
+}
+
+async fn write_replicas(
+  store: &ObjectStore,
+  key: &ObjectKey,
+  val: &[u8],
+  encryption_key: &str,
+) -> InfuResult<PutOutcome> {
+  let started = Instant::now();
+  let encrypted = encrypt_file_data(encryption_key, val, &key.to_string())?;
+  info!("Object upload '{key}' encrypted {} bytes in {} ms", val.len(), started.elapsed().as_millis());
+
+  // Wait for every result, even after a collision. Only acknowledged writes belong to this attempt.
+  let attempts = store.stores().map(|(name, replica)| {
+    let bytes = encrypted.as_slice();
+    async move {
+      let start = Instant::now();
+      let result = replica.put(key, bytes).await;
+      (name, replica, start.elapsed(), result)
+    }
+  });
+  let mut errors = vec![];
+  let mut written = vec![];
+  let mut collision = false;
+  for (name, replica, elapsed, result) in join_all(attempts).await {
+    match result {
+      Ok(PutOutcome::Written) => {
+        info!("Object upload '{key}' to {} completed in {} ms", name.as_str(), elapsed.as_millis());
+        written.push((name, replica));
+      }
+      Ok(PutOutcome::AlreadyExists) => collision = true,
+      Err(error) => {
+        warn!("Object upload '{key}' to {} failed after {} ms: {error}", name.as_str(), elapsed.as_millis());
+        errors.push(format!("{}: {error}", name.as_str()));
+      }
+    }
+  }
+
+  if errors.is_empty() && !collision {
+    if written.is_empty() {
+      return Err("No object store configured.".into());
+    }
+    return Ok(PutOutcome::Written);
+  }
+  // Never delete a conflicting object or a PUT with an unknown outcome. A transport error can arrive
+  // after the provider stored the object. Reconciliation can find such an unreferenced copy later.
+  for (name, replica) in written {
+    if let Err(e) = replica.delete(key).await {
+      errors.push(format!("Could not roll back '{key}' on {}: {e}", name.as_str()));
+    }
+  }
+  if errors.is_empty() { Ok(PutOutcome::AlreadyExists) } else { Err(errors.join(", ").into()) }
 }
 
 pub async fn delete(object_store: Arc<ObjectStore>, user_id: &Uid, id: &Uid) -> InfuResult<()> {
-  let mut set = JoinSet::new();
+  delete_by_key(&object_store, &ObjectKey::new(user_id, id, None)?).await
+}
 
-  if let Some(file_store) = &object_store.file_store {
-    set.spawn(storage_file::delete(file_store.clone(), user_id.clone(), id.clone()));
-  }
-
-  if let Some(s3_1_store) = &object_store.s3_1_data_store {
-    set.spawn(storage_s3::delete(s3_1_store.clone(), user_id.clone(), id.clone()));
-  }
-
-  if let Some(s3_2_store) = &object_store.s3_2_data_store {
-    set.spawn(storage_s3::delete(s3_2_store.clone(), user_id.clone(), id.clone()));
-  }
-
-  let mut errors = vec![];
-  loop {
-    let next_result = set.join_next().await;
-    let Some(res) = next_result else {
-      break;
-    };
-    let res = res.map_err(|e| format!("Async join error: {}", e))?;
-    match res {
-      Err(e) => errors.push(e),
-      Ok(_) => {}
-    };
-  }
-
-  if errors.len() == 0 {
-    Ok(())
-  } else {
-    Err(errors.iter().map(|e| format!("{}", e)).collect::<Vec<String>>().join(", ").into())
-  }
+pub async fn delete_by_key(store: &ObjectStore, key: &ObjectKey) -> InfuResult<()> {
+  key.validate()?;
+  let results = join_all(store.stores().map(|(_, replica)| replica.delete(key))).await;
+  let errors = results.into_iter().filter_map(Result::err).map(|e| e.to_string()).collect::<Vec<_>>();
+  if errors.is_empty() { Ok(()) } else { Err(errors.join(", ").into()) }
 }
 
 pub fn filename(user_id: &Uid, id: &Uid) -> String {
   format!("{}_{}", user_id, id)
 }
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum PutOutcome {
+  Written,
+  AlreadyExists,
+}
+
 #[async_trait]
-pub trait IndividualObjectStore {
+pub trait IndividualObjectStore: Sync {
   async fn get(&self, key: &ObjectKey) -> InfuResult<Vec<u8>>;
-  async fn put(&self, key: &ObjectKey, val: Arc<Vec<u8>>) -> InfuResult<()>;
+  /// Versioned keys must be created exclusively, including during raw replica copies.
+  async fn put(&self, key: &ObjectKey, val: &[u8]) -> InfuResult<PutOutcome>;
+  async fn delete(&self, key: &ObjectKey) -> InfuResult<()>;
   async fn list(&self) -> InfuResult<Vec<ObjectKey>>;
 }
 

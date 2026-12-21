@@ -5,8 +5,9 @@ starts another chat, publish any pending changes to the previous conversation. U
 continue an older chat under the same item ID. The common case costs one transcript upload
 per conversation, replicated to the configured stores.
 
-The saved-chat removal and steps 1a and 1b are complete. Item log v47 supports a server-managed
-transcript reference. No code publishes transcripts yet. Step 1c adds versioned storage operations.
+The saved-chat removal and step 1 are complete. Item log v47 supports a server-managed transcript
+reference, and both stores support immutable versions. Chats still use local transcripts only.
+Step 2 covers maintenance before publication is enabled.
 
 ## Starting point
 
@@ -69,9 +70,8 @@ entry leaves the conversation that just started local-only.
 
 ## Suggested implementation order
 
-1. **[Version backing objects](#step-1-version-backing-objects).** The item log and inventory
-   support optional `objectVersionId` references. Add versioned reads, create-only writes and
-   deletion before enabling uploads.
+1. **[Version backing objects](#step-1-version-backing-objects) (done).** The item log, inventory
+   and storage adapters support optional `objectVersionId` references.
 
 2. **Teach maintenance tools about references before writing new objects.**
    Extend [reconciliation](../../infumap/src/cli/reconcile.rs) to find referenced objects missing
@@ -141,17 +141,19 @@ A backup taken between publications still refers to version 1.
 
 ### Allocate a version
 
-Serialise publications per item. Try version 1 for the first upload, otherwise use
-`current.checked_add(1)`. Report exhaustion instead of wrapping to zero. A crash after upload
-or a restore from an older backup can leave the next number occupied.
+The publisher must serialise publications per item. [`put_next_version`](../../infumap/src/storage/object/mod.rs)
+starts at 1 or the current version plus one, checks for overflow and returns the version accepted
+by every store. It leaves the item log unchanged. Use `get_by_key` and `delete_by_key` for a
+specific version. The full object name authenticates the encrypted bytes on every store.
 
-- Attempt a create-only write on each configured store without a preliminary existence check.
-  Use exclusive creation locally and a conditional PUT where the S3 provider supports it.
-- If a store explicitly reports that the key exists, advance to the next number for **all**
-  stores. For example, if the log points to 7 and one store already has 8, try 9 everywhere.
-- Treat timeouts, permission errors and other failures as upload failures. Preserve the local
-  changes for retry. During rollback, delete only copies known to have been created by this attempt.
-- Record the new version in the item log only after every store accepts the same snapshot.
+- [Local storage](../../infumap/src/storage/file/mod.rs) syncs a temporary file and creates the
+  final name with a hard link. The filesystem must support hard links.
+- [S3](../../infumap/src/storage/s3/mod.rs) uses a [conditional PUT](https://docs.aws.amazon.com/AmazonS3/latest/API/API_PutObject.html)
+  with `If-None-Match: *`. Confirm each provider honours this condition before enabling publication.
+  The tests exercise the S3 client against a local HTTP server.
+- A collision in any store advances the version for **all** stores. For example, if the log
+  points to 7 and one store already has 8, try 9 everywhere. Rollback removes only confirmed
+  writes from this attempt. An ambiguous response or other error stops the upload.
 
 ### Resolve the current version
 
@@ -225,7 +227,7 @@ recovery and recovery from a remote backup each require separate checks.
 |---|---|
 | 1a. Introduce typed keys and enumerate existing originals (done) | Tests cover ownership after log replay, malformed keys and copying an encrypted original alongside two versions between local stores. |
 | 1b. Add the optional version ID and guarded update (done) | Tests cover migration, guarded replacement, retries, stale edits, competing updates, deletion, API rejection, overflow, replay and compaction. |
-| 1c. Support versioned reads, create-only writes and deletion | Round-trip both formats through local and S3 listing, read and deletion. Test a collision on one store and verify rollback preserves existing objects. Reject malformed keys. |
+| 1c. Support versioned reads, create-only writes and deletion (done) | Tests cover both formats, collisions across stores, concurrent local writes, rollback, lost responses, malformed keys and overflow. |
 
 Stop before enabling automatic publication. Step 2 must first make reconciliation, rekey, restore
 and cleanup safe for the new keys.

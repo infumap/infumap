@@ -20,7 +20,6 @@ use std::time::Duration;
 
 use async_trait::async_trait;
 use infusdk::util::infu::{InfuError, InfuResult};
-use infusdk::util::uid::Uid;
 use log::{debug, info, warn};
 use s3::creds::Credentials;
 use s3::error::S3Error;
@@ -28,7 +27,7 @@ use s3::request::ResponseData;
 use s3::{Bucket, Region};
 use tokio_stream::StreamExt;
 
-use super::object::{IndividualObjectStore, ObjectKey, filename};
+use super::object::{IndividualObjectStore, ObjectKey, PutOutcome};
 
 /// Timeout for receiving the first byte from S3. If no data is received within this
 /// duration, the request is considered failed (likely a connectivity/routing issue).
@@ -107,6 +106,15 @@ pub struct S3Store {
 }
 
 impl S3Store {
+  #[cfg(test)]
+  pub(super) fn for_test(addr: std::net::SocketAddr) -> Arc<Self> {
+    assert!(addr.ip().is_loopback());
+    let region = Region::Custom { region: "test".into(), endpoint: format!("http://{addr}") };
+    let credentials = Credentials::new(Some("test"), Some("secret"), None, None, None).unwrap();
+    let bucket = *Bucket::new("bucket", region, credentials).unwrap().with_path_style();
+    Arc::new(Self { name: "test", bucket })
+  }
+
   fn new(
     name: &'static str,
     region: Option<&String>,
@@ -190,10 +198,6 @@ async fn get_streaming(s3_store: &S3Store, s3_path: &str) -> InfuResult<Vec<u8>>
   }
 
   Ok(buffer)
-}
-
-pub async fn get(s3_store: Arc<S3Store>, user_id: Uid, id: Uid) -> InfuResult<Vec<u8>> {
-  get_by_path(&s3_store, &filename(&user_id, &id)).await
 }
 
 async fn get_by_path(s3_store: &S3Store, s3_path: &str) -> InfuResult<Vec<u8>> {
@@ -303,31 +307,6 @@ pub(super) async fn delete_object_with_retry(bucket: &Bucket, path: &str) -> Res
   retry_write_once("DELETE", path, || bucket.delete_object(path)).await
 }
 
-pub async fn put(s3_store: Arc<S3Store>, user_id: Uid, id: Uid, val: Arc<Vec<u8>>) -> InfuResult<()> {
-  put_by_path(&s3_store, &filename(&user_id, &id), &val).await
-}
-
-async fn put_by_path(s3_store: &S3Store, s3_path: &str, val: &[u8]) -> InfuResult<()> {
-  let result = put_object_with_retry(&s3_store.bucket, s3_path, val)
-    .await
-    .map_err(|e| format!("Error occurred putting S3 object: {}", error_with_causes(&e)))?;
-  if result.status_code() != 200 {
-    return Err(format!("Unexpected status code putting S3 object: {}.", result.status_code()).into());
-  }
-  Ok(())
-}
-
-pub async fn delete(s3_store: Arc<S3Store>, user_id: Uid, id: Uid) -> InfuResult<()> {
-  let s3_path = filename(&user_id, &id);
-  let result = delete_object_with_retry(&s3_store.bucket, &s3_path)
-    .await
-    .map_err(|e| format!("Error occurred deleting S3 object: {}", e))?;
-  if result.status_code() != 204 {
-    return Err(format!("Unexpected status code deleting S3 object: {}", result.status_code()).into());
-  }
-  Ok(())
-}
-
 async fn list(s3_store: Arc<S3Store>) -> InfuResult<Vec<ObjectKey>> {
   let mut result = vec![];
   let mut lb_rs = s3_store
@@ -367,9 +346,39 @@ impl IndividualObjectStore for Arc<S3Store> {
   async fn get(&self, key: &ObjectKey) -> InfuResult<Vec<u8>> {
     get_by_path(self, &key.to_string()).await
   }
-  async fn put(&self, key: &ObjectKey, val: Arc<Vec<u8>>) -> InfuResult<()> {
-    put_by_path(self, &key.to_string(), &val).await
+
+  async fn put(&self, key: &ObjectKey, val: &[u8]) -> InfuResult<PutOutcome> {
+    let path = key.to_string();
+    let result = if key.is_versioned() {
+      // A lost response followed by a conditional retry could turn an unknown outcome into a false
+      // collision. Leave that decision to the publisher. Never fall back to an unconditional PUT.
+      let mut bucket = self
+        .bucket
+        .with_request_timeout(Duration::from_secs(put_timeout_secs(val.len())))
+        .map_err(|e| format!("Cannot configure S3 PUT timeout: {e}"))?;
+      bucket.add_header("If-None-Match", "*");
+      bucket.put_object(&path, val).await
+    } else {
+      put_object_with_retry(&self.bucket, &path, val).await
+    }
+    .map_err(|e| format!("Error occurred putting S3 object '{key}': {}", error_with_causes(&e)))?;
+    match result.status_code() {
+      200 => Ok(PutOutcome::Written),
+      412 if key.is_versioned() => Ok(PutOutcome::AlreadyExists),
+      status => Err(format!("Unexpected status code putting S3 object '{key}': {status}.").into()),
+    }
   }
+
+  async fn delete(&self, key: &ObjectKey) -> InfuResult<()> {
+    let result = delete_object_with_retry(&self.bucket, &key.to_string())
+      .await
+      .map_err(|e| format!("Error occurred deleting S3 object '{key}': {e}"))?;
+    if result.status_code() != 204 {
+      return Err(format!("Unexpected status code deleting S3 object '{key}': {}.", result.status_code()).into());
+    }
+    Ok(())
+  }
+
   async fn list(&self) -> InfuResult<Vec<ObjectKey>> {
     list(self.clone()).await
   }
