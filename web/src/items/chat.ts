@@ -819,21 +819,12 @@ export function queryChatUsesCapability(
   return queryChatCapabilities(store, queryItem).includes(capability);
 }
 
-function setQueryChatCapability(
-  store: StoreContextModel,
-  queryItem: QueryItem,
-  capability: ChatCapability,
-  enabled: boolean,
-): void {
-  setQueryConfigurationCapability(store, queryItem, capability, enabled);
-}
-
 export function setQueryChatUsesInfumapData(
   store: StoreContextModel,
   queryItem: QueryItem,
   enabled: boolean,
 ): void {
-  setQueryChatCapability(store, queryItem, "infumap_data", enabled);
+  setQueryConfigurationCapability(store, queryItem, "infumap_data", enabled);
 }
 
 export function setQueryChatUsesCapability(
@@ -842,11 +833,7 @@ export function setQueryChatUsesCapability(
   capability: ChatCapability,
   enabled: boolean,
 ): void {
-  setQueryChatCapability(store, queryItem, capability, enabled);
-  // Writing needs the read tools: the server drops infumap_write without infumap_data.
-  if (capability == "infumap_data" && !enabled && queryChatUsesCapability(store, queryItem, "infumap_write")) {
-    setQueryChatCapability(store, queryItem, "infumap_write", false);
-  }
+  setQueryConfigurationCapability(store, queryItem, capability, enabled);
 }
 
 /** The exact selection in this query, including unresolved provider/model references. */

@@ -108,8 +108,14 @@ export function setQueryConfigurationCapability(
   }
   assertQueryChatSetupEditable(store, queryItem);
   const capabilities = new Set(getChatRuntime(store, queryItem).configuration.capabilities);
-  if (enabled) { capabilities.add(capability); }
-  else { capabilities.delete(capability); }
+  // The server requires read access for writes. Change both in one update.
+  if (enabled) {
+    if (capability == "infumap_write") { capabilities.add("infumap_data"); }
+    capabilities.add(capability);
+  } else {
+    capabilities.delete(capability);
+    if (capability == "infumap_data") { capabilities.delete("infumap_write"); }
+  }
   updateQueryConfiguration(store, queryItem, { capabilities: [...capabilities] });
 }
 

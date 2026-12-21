@@ -275,7 +275,10 @@ that chat and switching modes. A profile or saved transcript cannot grant permis
 Open **Tools → Details** on **New Chat**, or **Tools** in a chat, to see how the selected mode
 handles each source. Your Infumap administrator can require manual approval for every call to a
 source, even in Unrestricted mode. The prompt shows the source and arguments. **Deny request**
-lets the model continue without that call. **Write to Infumap** grants write access separately.
+lets the model continue without that call.
+
+Turning on **Infumap write** also turns on **Infumap**. Turning off **Infumap** turns both off.
+To keep read access only, turn off **Infumap write**.
 Local changes run automatically in every mode. Downloads follow the selected privacy mode.
 
 **Switching to an external model sends the conversation history to that provider**, including previous

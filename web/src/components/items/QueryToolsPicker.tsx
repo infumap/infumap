@@ -5,7 +5,7 @@ import { canContinueQueryChat, queryChatCapabilities, setQueryChatUsesCapability
 import { getChatRuntime } from "../../items/chat-runtime";
 import type { PrivacyMode } from "../../items/query-configuration";
 import { queryChatSetupFixedReason, queryConfigurationChangeBlockedReason, updateQueryConfiguration } from "../../items/query-configuration-state";
-import { queryPrivacyModeLabel } from "../../items/query-configuration-labels";
+import { queryPrivacyModeLabel, queryToolLabel } from "../../items/query-configuration-labels";
 import { queryConfigurationIssues } from "../../items/query-configuration-availability";
 import { useStore } from "../../store/StoreProvider";
 import { NewChatSetting } from "./NewChatSetting";
@@ -89,12 +89,12 @@ export function QueryToolsPicker(props: ToolsPickerProps) {
   const sourcesFixedReason = () => queryChatSetupFixedReason(store, props.queryItem());
   const sources = createMemo(() => {
     const catalog = store.general.chatBackends();
-    const result: ToolSource[] = [{ id: "infumap_data", label: "Infumap",
+    const result: ToolSource[] = [{ id: "infumap_data", label: queryToolLabel("infumap_data"),
       description: "Search the selected scope. Also read items you attach and pages you send messages from.",
       available: true, reason: null, tools: catalog?.infumapTools ?? [], requireApproval: false, externalRequests: false },
-    { id: "infumap_write", label: "Write to Infumap",
+    { id: "infumap_write", label: queryToolLabel("infumap_write"),
       description: "Add, edit, move and trash items, and manage work and recipes. Covers pages you send messages from, items you attach and pages this chat creates, up to the next page. Search scope alone grants no write access. Never empties the trash.",
-      available: enabled().has("infumap_data"), reason: "Needs Infumap.", tools: catalog?.infumapWriteTools ?? [],
+      available: true, reason: null, tools: catalog?.infumapWriteTools ?? [],
       requireApproval: false, externalRequests: false, webDownloadsEnabled: catalog?.webDownloadsEnabled }];
     for (const server of catalog?.toolServers ?? []) {
       const names = server.tools.map(functionName);
@@ -191,7 +191,7 @@ export function QueryToolsPicker(props: ToolsPickerProps) {
               <div class="flex items-center gap-1.5"><i class={source.id == "infumap_data" ? "bi-database shrink-0 text-[12px]" : source.id == "infumap_write" ? "bi-database-add shrink-0 text-[12px]" : "bi-tools shrink-0 text-[12px]"} /><span class="min-w-0 break-words">{source.label}</span></div>
               <Show when={source.description != ""}><div class="text-[11px] text-neutral-500">{source.description}</div></Show>
               <div class="mt-0.5 text-[12px]" classList={{ "text-neutral-700": source.available, "text-amber-700": !source.available }}>
-                {!source.available && store.general.chatBackendsRefreshing() && source.id != "infumap_write"
+                {!source.available && store.general.chatBackendsRefreshing()
                   ? "Checking availability…" : toolPolicy(source, privacy()).detail}
               </div>
             </div>
