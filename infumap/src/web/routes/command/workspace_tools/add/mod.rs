@@ -286,7 +286,7 @@ mod tests {
       let tools = super::super::write::specs(enabled);
       assert!(tools.iter().any(|tool| tool.function.name == TOOL_NAME));
       assert_eq!(tools.iter().any(|tool| tool.function.name == IMPORT_TOOL_NAME), enabled);
-      let help = super::super::help::tool_spec(enabled);
+      let help = tools.iter().find(|tool| tool.function.name == "infumap_help").unwrap();
       let topics = &help.function.parameters["properties"]["topic"]["enum"];
       assert_eq!(topics.as_array().unwrap().iter().any(|topic| topic == "downloads"), enabled);
       let text = super::super::help::run(&json!({"topic":"downloads"}), enabled, &config);

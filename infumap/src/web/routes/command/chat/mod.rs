@@ -2818,7 +2818,6 @@ fn chat_tool_specs(
   }
   if uses_infumap_write {
     tools.extend(write::specs(downloads));
-    tools.push(help::tool_spec(downloads));
   }
   tools.extend(mcp_tools);
   tools
@@ -3664,6 +3663,7 @@ mod tests {
     let writing = prepare(request(both.clone(), "guarded")).await;
     assert!(offers(&writing) && writing.infumap_data.as_ref().unwrap().write);
     assert!(tool(&writing, "infumap_update").is_some());
+    assert_eq!(writing.tools.iter().filter(|tool| tool.function.name == "infumap_help").count(), 1);
     assert!(tool(&writing, "infumap_get_fragment").unwrap()["properties"].get("fields").is_some());
     assert_eq!(writing.infumap_data.unwrap().privacy_mode, PrivacyMode::Guarded);
     let private = prepare(request(both, "private")).await;
@@ -3672,6 +3672,7 @@ mod tests {
     let reading = prepare(request(serde_json::json!(["infumap_data"]), "guarded")).await;
     assert_eq!(tool(&reading, "infumap_get_fragment").unwrap(), get_fragment_tool_spec().function.parameters);
     assert!(tool(&reading, "infumap_update").is_none());
+    assert!(tool(&reading, "infumap_help").is_none());
     for capabilities in [serde_json::json!(["infumap_write"]), serde_json::json!(["infumap_data"])] {
       let resources = prepare(request(capabilities.clone(), "guarded")).await;
       assert!(!offers(&resources), "{capabilities}");

@@ -61,7 +61,7 @@ function functionName(tool: Record<string, unknown>): string {
 }
 function functionTitle(tool: Record<string, unknown>): string {
   const fn = toolFunction(tool);
-  return typeof fn.title == "string" ? fn.title : functionName(tool).replaceAll("_", " ");
+  return typeof fn.title == "string" ? fn.title : functionName(tool);
 }
 function functionDescription(tool: Record<string, unknown>): string {
   const description = toolFunction(tool).description;
@@ -222,7 +222,7 @@ export function QueryToolsPicker(props: ToolsPickerProps) {
                 <div class="mt-0.5 whitespace-pre-wrap break-words">{functionDescription(tool)}</div>
                 <details class="mt-1">
                   <summary class="cursor-pointer">Raw schema: {functionName(tool)}</summary>
-                  <pre class="mt-1 max-h-[240px] overflow-auto whitespace-pre text-[10px] leading-4 select-text">{JSON.stringify(tool, null, 2)}</pre>
+                  <pre class="mt-1 whitespace-pre-wrap wrap-anywhere text-[10px] leading-4 select-text">{JSON.stringify(tool, null, 2)}</pre>
                 </details>
               </div>}</For>
             </details>

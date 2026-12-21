@@ -2,7 +2,7 @@
 
 //! Planning and executing a workspace write are separate. A host may ask
 //! for approval between them and supplies its own history and queue policy.
-use super::{OpenAiToolSpec, ResolvedScope, add, tool_error_json, update, work};
+use super::{OpenAiToolSpec, ResolvedScope, add, help, tool_error_json, update, work};
 use crate::storage::db::Db;
 use crate::storage::object::ObjectStore;
 use infusdk::util::uid::Uid;
@@ -21,6 +21,7 @@ pub(in super::super) fn specs(downloads: bool) -> Vec<OpenAiToolSpec> {
   if downloads {
     tools.push(add::import_tool_spec());
   }
+  tools.push(help::tool_spec(downloads));
   tools
 }
 
