@@ -7,8 +7,9 @@ import type { Uid } from "../../util/uid";
 const indicators = {
   local: { icon: "bi-cloud-slash", text: "Stored only on this server. Infumap will leave it here unless you send another message in this chat." },
   deferred: { icon: "bi-cloud-slash", text: "Stored only on this server. Sending the first message in a new chat will upload this one." },
+  daily: { icon: "bi-cloud-slash", text: "The latest changes are only on this server. Infumap will upload them during the next daily update or on server restart." },
   pending: { icon: "bi-cloud-arrow-up", text: "Upload pending. The latest changes are only on this server until the upload finishes." },
-  failed: { icon: "bi-exclamation-triangle-fill", text: "Upload failed. The latest changes are only on this server. Infumap retries pending uploads on server restart." },
+  failed: { icon: "bi-exclamation-triangle-fill", text: "Upload failed. The latest changes are only on this server. Infumap retries older chats daily and on server restart." },
   published: { icon: "bi-cloud-check", text: "The latest transcript is saved in the configured object stores." },
   unknown: { icon: "bi-question-circle", text: "Chat storage status unavailable." },
 };
@@ -22,6 +23,7 @@ export function ChatStorageIndicator(props: { id: Uid, revision: number, active:
   const revision = createMemo(() => props.revision);
   const running = createMemo(() => props.active);
   let previousId: Uid | undefined;
+  let refreshOnHover: (() => void) | undefined;
   createEffect(() => {
     const id = chatId();
     const active = running();
@@ -41,6 +43,8 @@ export function ChatStorageIndicator(props: { id: Uid, revision: number, active:
       setStatus(next);
       if (!active && next == "pending") { timer = window.setTimeout(refresh, 2000); }
     };
+    // A daily upload can finish while this chat stays open. Check on hover to avoid polling all day.
+    refreshOnHover = refresh;
     void refresh();
     window.addEventListener("focus", refresh);
     document.addEventListener("visibilitychange", refresh);
@@ -52,7 +56,7 @@ export function ChatStorageIndicator(props: { id: Uid, revision: number, active:
     });
   });
   return (
-    <span role="img" title={indicator().text} aria-label={indicator().text}
+    <span role="img" title={indicator().text} aria-label={indicator().text} onMouseEnter={() => refreshOnHover?.()}
       class="flex shrink-0 items-center text-[13px] leading-5"
       classList={{ "text-amber-700": status() == "failed", "text-[#999]": status() != "failed" }}>
       <i class={indicator().icon} aria-hidden="true" />

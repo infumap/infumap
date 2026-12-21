@@ -522,17 +522,21 @@ first message in another chat. Opening **New Query** or running a search has no 
 If the previous chat is still answering, Infumap waits for it to finish before uploading
 an encrypted copy to each configured object store.
 
-You can continue an older chat. Infumap uploads a new version after that turn ends.
-The newest chat stays local. Chats from before the upgrade stay local until you send another
-message in them, even if you restore them from the trash.
+When you continue an older chat, Infumap saves each turn on the server. Every 24 hours it
+uploads one snapshot per changed older chat, combining all the turns since the last upload.
+Restarting the server also triggers an upload of outstanding changes. If the server disk
+fails before the upload succeeds, you can lose those changes.
+
+Both checks skip the newest chat and chats in the trash. Chats from before the upgrade
+stay local until you send another message in them, even if you restore them from the trash.
 
 Hover over the icon beside the chat settings to check the current conversation.
 
 | Icon | What it means |
 |---|---|
-| Crossed-out cloud | The only copy is on this server. The tooltip explains when it will upload. |
-| Cloud with an up arrow | The latest changes are waiting to upload or the upload is in progress. |
-| Warning triangle | The upload failed. The server keeps the working copy and retries pending uploads on restart. |
+| Crossed-out cloud | The latest changes are only on this server. The tooltip explains when they will upload. |
+| Cloud with an up arrow | The upload is queued or in progress. |
+| Warning triangle | The upload failed. The server keeps the working copy and retries older chats daily and on restart. |
 | Cloud with a check mark | All configured stores have accepted the latest snapshot. |
 | Question mark | Infumap could not confirm the storage status. |
 
@@ -546,7 +550,7 @@ beside **You** and confirm. If a response is running, stop it or wait for it to 
 
 This removes that message, its reply and all later turns from the current conversation,
 including their attachments and tool results. Changes made by tools and allowed privacy
-topics stay in place. If the chat was already uploaded, Infumap saves a shortened version.
+topics stay in place. If the chat was already uploaded, Infumap immediately queues a shortened version.
 **Earlier snapshots can still contain the deleted turns** until you permanently delete the chat.
 Deleting turns alone never starts the first upload of an older local chat.
 

@@ -557,7 +557,7 @@ export interface LoadChatTurn {
   rounds: Array<QueryChatActivityModelRound>,
 }
 
-export type ChatStorageStatus = "local" | "deferred" | "pending" | "failed" | "published";
+export type ChatStorageStatus = "local" | "deferred" | "daily" | "pending" | "failed" | "published";
 
 export interface LoadChatResponse {
   revision: number,
@@ -1723,7 +1723,7 @@ export const server = {
 
   chatStorage: async (queryItemId: Uid): Promise<ChatStorageStatus> => {
     const result = await constructCommandPromise(null, COMMAND_CHAT_STORAGE, { queryItemId }, null);
-    return result.status;
+    return result.daily ? "daily" : result.status;
   },
 
   /** A live chat's transcript, for the chat view. */

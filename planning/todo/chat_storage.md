@@ -5,8 +5,8 @@ starts another chat, publish any pending changes to the previous conversation. U
 continue an older chat under the same item ID. The common case costs one transcript upload
 per conversation, replicated to the configured stores.
 
-The saved-chat removal and steps 1–6 are complete. The server automatically publishes
-older eligible chats, retries pending uploads at startup and recovers missing working copies.
+The saved-chat removal and steps 1–6 are complete. The server batches further messages in
+older chats into daily snapshots, retries pending uploads at startup and recovers missing working copies.
 Moving a chat changes its parent and read access without triggering a storage operation.
 
 ## Starting point
@@ -35,7 +35,8 @@ Moving a chat changes its parent and read access without triggering a storage op
 | Open New Query, run a search or reopen A | No change. |
 | Send the first accepted message in B | B becomes the local-only chat. Queue a snapshot of A, waiting for any running turn in A to finish. |
 | Read A | Use the local working copy. If it is missing, restore it from the published version. |
-| Continue A or delete turns in A | Edit locally, then publish a snapshot. B remains the newest chat. |
+| Continue A | Save locally. Upload one snapshot of A at the next daily sweep or server restart. B stays local. |
+| Delete turns in published A | Queue a replacement immediately, including any outstanding edits. |
 | Move A to the trash and restore it | Preserve its object reference and pending state. Neither move queues an upload. Exclude it from retrieval while trashed. |
 | Empty the trash | Delete the transcript, its derived files and its owned objects. A late upload must never recreate the item. |
 
@@ -60,7 +61,7 @@ continues them. Restoring a chat to Queries, opening it, renaming it or starting
 leaves it local. A missing `objectVersionId` alone never triggers an upload.
 
 - An accepted new message makes the transcript eligible for its first full snapshot, including
-  the remaining pre-upgrade history. Publish an older chat when the turn ends. For the newest
+  the remaining pre-upgrade history. Publish an older chat at the next sweep or restart. For the newest
   chat, defer publication until the next chat starts.
 - Deleting turns alone never triggers a first upload. If an upload is already pending, ensure
   the published snapshot reflects the deletion. For an already published chat, queue a replacement.
@@ -242,7 +243,7 @@ the download. An existing file cannot be overwritten.
 | Working copy | Local state |
 |---|---|
 | Untouched local chat | No marker until the user sends a message. |
-| First upload deferred or pending | `baseVersion: null` and `dirty: true`. The account's `chats/newest` file selects the deferred chat. |
+| First upload deferred or pending | `baseVersion: null` and `dirty: true`. The account's `chats/newest` file selects the chat excluded from the sweep. |
 | Recovered snapshot | `chats/<queryItemId>.storage.json` records `baseVersion` and `dirty: false`. |
 | Unpublished edits | Set `dirty` before the first append or turn deletion. Streaming records need no further marker writes. |
 | Existing file with a missing marker or a different base version | Preserve the file and treat it as dirty when taking the edit lock. |
@@ -286,14 +287,21 @@ When there is no `chats/newest` file, it compares the creation times of existing
 outside the trash. Recording the selected ID preserves acceptance order across restarts, including
 when timestamps tie. Permanent deletion clears the selection without promoting another chat.
 
-An accepted message marks an unmarked transcript eligible. The server queues an older chat
-immediately and the worker waits for the chat lock, so cancellation and error records are
-included too. Turn deletion can queue a marked older chat. Reading, searching, renaming,
-moving and retrying an already accepted message leave the selection unchanged.
+An accepted message marks an unmarked transcript eligible. Starting a chat queues the previous
+eligible chat immediately. Continuing an older chat leaves its changes on disk. Every 24 hours
+one server task checks the in-memory list of outstanding changes, skipping each owner's newest
+chat, chats in the trash and uploads already in progress. It queues one snapshot per remaining
+chat, including failed uploads. A restart can trigger an earlier upload. No additional state
+needs to be persisted.
+
+Each upload waits for the chat lock so it includes cancellation and error records too. Deleting
+turns from a published chat queues an immediate replacement to keep the recovery copy current.
+Reading, searching, renaming, moving and retrying an already accepted message leave the
+selection unchanged.
 
 The [storage indicator](../../web/src/components/items/ChatStorageIndicator.tsx) reads the
 owner-only `chat-storage` status and polls while an upload is pending after the turn.
-It distinguishes untouched local history, the deferred chat, pending and failed uploads,
+It distinguishes untouched local history, the newest chat, daily uploads, pending and failed uploads,
 and published snapshots. See [Chats](../../docs/chats.md#where-chats-are-stored),
 [Data](../../docs/data.md#chats) and [Scopes](../../docs/scopes.md).
 
@@ -313,9 +321,6 @@ and privacy settings use the session owner's identity.
 
 ## Follow-up
 
-- **Write frequency.** A full snapshot is simple but repeatedly continuing a long chat rewrites
-  its entire history. Measure bytes and requests. Consider batching or immutable segments if this
-  becomes common. Decide whether users need a way to protect the newest chat without starting another.
 - **Abandoned uploads.** Decide how to confirm that an unreferenced upload is abandoned before
   adding any cleanup. A newer version may still belong to a backup made before a restore.
   A local-only object store still shares the server disk's failure risk.
@@ -324,12 +329,13 @@ and privacy settings use the session owner's identity.
 
 - Upgrade an account where A was continued after B started and New Query is empty. Verify that
   B remains the newest chat based on its transcript's `createdAt`. Start C and restart the server.
-  Neither A nor B should upload. Continue A and verify that only A publishes its first snapshot.
+  Neither A nor B should upload. Continue A and verify that only A publishes at the next sweep.
 - Upgrade with an older chat already in the trash. Restore it to Queries, delete a turn and
   restart. Verify zero uploads until a new message is accepted. After publication, trash and
   restore it again and verify that the version stays unchanged.
 - Exercise A → B → A and verify item IDs, object write counts, attachment access and self-exclusion.
   Start B while A is streaming. Retry the same first message and restart the server mid-upload.
+  Add several turns to A and run two sweeps. Verify one replacement for A and no upload for B.
 - Publish A, restart and verify that opening A, reading its attachments and rebuilding search
   require no object downloads. Remove the working copy in the test fixture and verify that one
   successful fetch restores it for subsequent reads.

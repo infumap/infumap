@@ -1,8 +1,8 @@
 // Copyright (C) The Infumap Authors
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
-//! The first accepted user record changes which chat is deferred. Every other publication
-//! decision uses that choice, including after a restart. Empty query items have no effect.
+//! Starting a conversation publishes the previous one. Further messages in older chats
+//! share a daily upload. Empty query items have no effect on the selection.
 
 use super::{CopyState, authorized_query, publish_chat, transcript_path};
 use crate::ai::artifact_io::atomic_write;
@@ -16,18 +16,27 @@ use std::collections::HashMap;
 use std::io::ErrorKind;
 use std::path::PathBuf;
 use std::sync::Arc;
+use std::time::Duration;
 use tokio::fs;
 use tokio::io::{AsyncBufReadExt, BufReader};
 use tokio::sync::Mutex;
 
+const SWEEP_INTERVAL: Duration = Duration::from_secs(24 * 60 * 60);
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
-pub(crate) enum StorageStatus {
+enum StorageStatus {
   Local,
   Deferred,
   Pending,
   Failed,
   Published,
+}
+
+#[derive(Serialize)]
+pub(crate) struct StorageInfo {
+  status: StorageStatus,
+  daily: bool,
 }
 
 pub(crate) struct ChatPublications {
@@ -108,12 +117,8 @@ pub(crate) async fn start(db: &Arc<Mutex<Db>>, store: Arc<ObjectStore>, markers:
     let path = transcript_path(guard.item.data_dir(), &owner, &id)?;
     match CopyState::read(&path).await {
       Ok(Some(marker)) if marker.dirty => {
-        if marker.base_version.is_none() && state.newest.get(&owner) == Some(&id) {
+        if state.newest.get(&owner) == Some(&id) || authorized_query(&guard, &owner, &id).is_err() {
           state.status.insert(id, StorageStatus::Deferred);
-        } else if authorized_query(&guard, &owner, &id).is_err() {
-          // A chat in the trash can be restored while the server is running. Retain the
-          // warning about unsaved edits without starting an upload on either move.
-          state.status.insert(id, StorageStatus::Failed);
         } else {
           state.status.insert(id.clone(), StorageStatus::Pending);
           retries.push((owner, id));
@@ -127,19 +132,51 @@ pub(crate) async fn start(db: &Arc<Mutex<Db>>, store: Arc<ObjectStore>, markers:
     }
   }
   guard.chat_publications = Some(state);
+  let server = Arc::downgrade(db);
   let db = db.clone();
   tokio::spawn(async move {
     for (owner, id) in retries {
       upload(&db, &store, &owner, &id).await;
     }
   });
+  tokio::spawn(async move {
+    loop {
+      tokio::time::sleep(SWEEP_INTERVAL).await;
+      let Some(db) = server.upgrade() else { return };
+      sweep(&db).await;
+    }
+  });
   Ok(())
 }
 
-pub(crate) fn status(db: &Db, owner: &Uid, id: &Uid) -> InfuResult<StorageStatus> {
+/// Only inspect chats with outstanding work. Recheck placement because they can move
+/// to the trash and back without any change to the transcript.
+pub(crate) async fn sweep(db: &Arc<Mutex<Db>>) {
+  let mut guard = db.lock().await;
+  let Some(state) = &guard.chat_publications else { return };
+  let mut due = Vec::new();
+  for (id, status) in &state.status {
+    if !matches!(status, StorageStatus::Deferred | StorageStatus::Failed) {
+      continue;
+    }
+    let Ok(item) = guard.item.get(id) else { continue };
+    if state.newest.get(&item.owner_id) != Some(id) && super::active_query(&guard, item) {
+      due.push((item.owner_id.clone(), id.clone()));
+    }
+  }
+  let Some(state) = &mut guard.chat_publications else { return };
+  for (owner, id) in due {
+    state.queue(db, &owner, &id);
+  }
+}
+
+pub(crate) fn status(db: &Db, owner: &Uid, id: &Uid) -> InfuResult<StorageInfo> {
   let item = authorized_query(db, owner, id)?;
   let fallback = if item.object_version_id.is_some() { StorageStatus::Published } else { StorageStatus::Local };
-  Ok(db.chat_publications.as_ref().and_then(|s| s.status.get(id)).copied().unwrap_or(fallback))
+  let state = db.chat_publications.as_ref();
+  let status = state.and_then(|s| s.status.get(id)).copied().unwrap_or(fallback);
+  let daily = status == StorageStatus::Deferred && state.and_then(|s| s.newest.get(owner)) != Some(id);
+  Ok(StorageInfo { status, daily })
 }
 
 async fn upload(db: &Mutex<Db>, store: &ObjectStore, owner: &Uid, id: &Uid) {
@@ -205,19 +242,18 @@ pub(crate) async fn edited(db: &Arc<Mutex<Db>>, owner: &Uid, id: &Uid, edit: Edi
     state.newest.insert(owner.clone(), id.clone());
     if let Some(previous) = previous
       && previous != *id
+      && can_publish_previous
       && state.status.get(&previous) == Some(&StorageStatus::Deferred)
     {
-      if can_publish_previous {
-        state.queue(db, owner, &previous);
-      } else {
-        state.status.remove(&previous);
-      }
+      state.queue(db, owner, &previous);
     }
   }
-  if local && state.newest.get(owner) == Some(id) {
-    state.status.insert(id.clone(), StorageStatus::Deferred);
-  } else {
+  if matches!(edit, Edit::DeleteTurns) && !local {
+    // Replace the recovery copy promptly so a restore won't bring back deleted turns.
     state.queue(db, owner, id);
+  } else {
+    // A queued upload already waits for this turn. Keep failures visible until retry.
+    state.status.entry(id.clone()).or_insert(StorageStatus::Deferred);
   }
 }
 

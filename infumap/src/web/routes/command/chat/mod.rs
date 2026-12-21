@@ -2158,7 +2158,7 @@ pub(super) async fn handle_chat_storage(
   let session = session_maybe.as_ref().ok_or("Session is required to check chat storage.")?;
   let request: LoadChatRequest = serde_json::from_str(json_data)?;
   let status = publication::status(&*db.lock().await, &session.user_id, &request.query_item_id)?;
-  Ok(Some(serde_json::json!({ "status": status }).to_string()))
+  Ok(Some(serde_json::to_string(&status)?))
 }
 
 /// A query with neither a local transcript nor a published version loads at revision 0.
@@ -5287,10 +5287,14 @@ mod live_chat_tests {
       id
     }
 
-    async fn storage(&self, id: &Uid) -> String {
+    async fn storage_info(&self, id: &Uid) -> Value {
       let request = serde_json::json!({ "queryItemId": id }).to_string();
       let response = handle_chat_storage(&self.db, &request, &Some(self.session.clone())).await.unwrap().unwrap();
-      serde_json::from_str::<Value>(&response).unwrap()["status"].as_str().unwrap().to_owned()
+      serde_json::from_str(&response).unwrap()
+    }
+
+    async fn storage(&self, id: &Uid) -> String {
+      self.storage_info(id).await["status"].as_str().unwrap().to_owned()
     }
 
     async fn wait_for_storage(&self, id: &Uid, status: &str) {
@@ -5440,10 +5444,31 @@ mod live_chat_tests {
     assert!(f.start(&mut request(&b, 0, "next"), "r-next").await.is_err());
     f.query_item_id = a.clone();
     f.complete_turn(3, "continued", "replacement").await;
+    assert_eq!(f.storage_info(&a).await, serde_json::json!({"status":"deferred", "daily":true}));
+    assert_eq!(f.storage_info(&b).await, serde_json::json!({"status":"deferred", "daily":false}));
+    f.complete_turn(4, "again", "same snapshot").await;
+    assert_eq!(f.file().await.version(), Some(1));
+    let mut turn = f.start(&mut request(&a, 5, "at sweep time"), "busy").await.ok().unwrap();
+    publication::sweep(&f.db).await;
+    publication::sweep(&f.db).await;
+    assert_eq!(f.storage(&a).await, "pending");
+    assert_eq!(f.storage(&b).await, "deferred");
+    assert_eq!(bucket.lock().unwrap().objects.len(), 1);
+    turn.end(TurnOutcome::Cancelled, None).await.unwrap();
+    drop(turn);
     f.wait_for_storage(&a, "published").await;
     assert_eq!(f.file().await.version(), Some(2));
-    assert_eq!(f.delete_from("r-continued", 4).await["revision"], 5);
+    let secret = f.db.lock().await.user.get(&f.session.user_id).unwrap().object_encryption_key.clone();
+    let key = object::ObjectKey::new(&f.session.user_id, &a, Some(2)).unwrap();
+    assert_eq!(
+      object::get_by_key(&f.store, &key, &secret).await.unwrap(),
+      tokio::fs::read(f.file().await.path).await.unwrap()
+    );
+    f.complete_turn(6, "more edits", "unpublished").await;
+    assert_eq!(f.delete_from("r-continued", 7).await["revision"], 8);
     f.wait_for_storage(&a, "published").await;
+    publication::sweep(&f.db).await;
+    assert_eq!(f.storage(&a).await, "published");
     assert_eq!(f.file().await.version(), Some(3));
     f.restart().await;
     assert_eq!(f.storage(&b).await, "deferred");
@@ -5453,6 +5478,47 @@ mod live_chat_tests {
     let other = Session { user_id: new_uid(), ..f.session.clone() };
     assert!(handle_chat_storage(&f.db, &request, &Some(other)).await.is_err());
     assert!(handle_chat_storage(&f.db, &request, &None).await.is_err());
+  }
+
+  #[tokio::test]
+  async fn daily_sweep_retries_failed_chats_and_skips_the_newest_and_trash() {
+    let mut f = fixture().await;
+    let (store, bucket) = object::TestBucket::with_local_store(&f.data_dir).await;
+    f.store = store;
+    f.start_publication().await;
+    let a = f.query_item_id.clone();
+    f.complete_turn(0, "first", "answer").await;
+    let b = f.new_query().await;
+    f.query_item_id = b.clone();
+    f.complete_turn(0, "second", "answer").await;
+    f.wait_for_storage(&a, "published").await;
+    f.query_item_id = a.clone();
+    f.complete_turn(1, "continued", "wait for the sweep").await;
+
+    let user = f.db.lock().await.user.get(&f.session.user_id).unwrap().clone();
+    f.query_item_id = b.clone();
+    f.move_chat(&user.trash_page_id).await;
+    let c = f.new_query().await;
+    f.query_item_id = c.clone();
+    f.complete_turn(0, "third", "answer").await;
+    assert_eq!(f.storage_info(&a).await["daily"], true);
+    assert_eq!(bucket.lock().unwrap().objects.len(), 1);
+
+    bucket.lock().unwrap().reject_put = Some(403);
+    publication::sweep(&f.db).await;
+    f.wait_for_storage(&a, "failed").await;
+    assert_eq!(f.storage(&c).await, "deferred");
+    f.query_item_id = b.clone();
+    f.move_chat(&user.queries_page_id).await;
+    assert_eq!(f.storage_info(&b).await["daily"], true);
+    assert_eq!(f.file().await.version(), None);
+
+    bucket.lock().unwrap().reject_put = None;
+    publication::sweep(&f.db).await;
+    f.wait_for_storage(&a, "published").await;
+    f.wait_for_storage(&b, "published").await;
+    assert_eq!(f.storage(&c).await, "deferred");
+    assert_eq!(bucket.lock().unwrap().objects.len(), 3);
   }
 
   #[tokio::test]
@@ -5486,9 +5552,13 @@ mod live_chat_tests {
     f.query_item_id = a.clone();
     assert_eq!(f.delete_from("r-edited later", 2).await["revision"], 3);
     f.restart().await;
+    publication::sweep(&f.db).await;
     assert_eq!(f.storage(&a).await, "local");
     assert_eq!(f.file().await.version(), None);
     f.complete_turn(3, "continue", "now eligible").await;
+    assert_eq!(f.delete_from("r-continue", 4).await["revision"], 5);
+    assert_eq!(f.storage_info(&a).await["daily"], true);
+    publication::sweep(&f.db).await;
     f.wait_for_storage(&a, "published").await;
     assert_eq!(f.storage(&c).await, "deferred");
   }
@@ -5514,8 +5584,10 @@ mod live_chat_tests {
     f.wait_for_storage(&a, "published").await;
     f.query_item_id = a.clone();
     f.complete_turn(1, "one more", "second version").await;
+    publication::sweep(&f.db).await;
     f.wait_for_storage(&a, "published").await;
     assert_eq!(bucket.lock().unwrap().objects.len(), 2);
+    f.complete_turn(2, "unsaved", "delete before the sweep").await;
     let cache = storage_cache::new(&format!("{}/cache", f.data_dir), 10).await.unwrap();
     for id in [&a, &b] {
       let path = transcript::transcript_path(&f.data_dir, &f.session.user_id, id).unwrap();
@@ -5525,12 +5597,14 @@ mod live_chat_tests {
         .unwrap();
       assert!(!path.exists());
       assert!(!path.with_extension("storage.json").exists());
+      publication::sweep(&f.db).await;
       assert!(bucket.lock().unwrap().objects.is_empty());
     }
     f.restart().await;
     assert_eq!(f.storage(&legacy).await, "local");
     f.query_item_id = legacy.clone();
     f.complete_turn(1, "older", "continued").await;
+    f.restart().await;
     f.wait_for_storage(&legacy, "published").await;
   }
 

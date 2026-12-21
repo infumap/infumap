@@ -47,8 +47,9 @@ With the server stopped, `infumap extract pdf --delete-all --dry-run` lists both
 A chat on a public page shares its entire transcript, including private tool results.
 
 - The newest chat stays local until the server accepts the first message in another chat.
-  Continuing an older chat uploads a new snapshot after the turn ends. Existing local chats
-  stay local across the upgrade until continued. See [chat storage status](chats.md#where-chats-are-stored).
+  Infumap groups further messages in each older chat into a single daily snapshot. Deleting
+  turns from a published chat queues a replacement immediately. Existing local chats stay
+  local across the upgrade until continued. See [chat storage status](chats.md#where-chats-are-stored).
 - Account backups include the item log with its snapshot references. Back up the data directory
   separately to protect local-only conversations and unpublished changes. Keep the object stores
   available to recover snapshots referenced by account backups.
@@ -82,10 +83,10 @@ page it cannot be opened until you restore the file. If the restored item
 log references a published snapshot, Infumap retrieves that exact version from object storage when
 the chat or search index needs it. Recovery requires hard links in the `chats` directory. A failed
 recovery blocks loading and continuing the chat until the snapshot is available again. Infumap keeps
-existing working copies. In the `chats` directory, `newest` identifies the chat whose upload is
-deferred. Each `<query_item_id>.storage.json` file records the last published version, if any,
+existing working copies. In the `chats` directory, `newest` identifies the chat excluded from
+daily uploads. Each `<query_item_id>.storage.json` file records the last published version, if any,
 and whether the local copy has unpublished changes. Keep these files with the transcripts.
-On startup, Infumap retries pending uploads for older chats outside the trash in the background.
+On startup and every 24 hours, Infumap uploads outstanding changes to older chats outside the trash.
 Chats in the trash keep their files until permanent deletion.
 
 Each encrypted snapshot includes the full transcript, including attachments and tool results.
