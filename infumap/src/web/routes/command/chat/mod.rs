@@ -17,6 +17,7 @@
 use super::*;
 use crate::ai::chat_transcripts::publication::{self, Edit};
 use crate::ai::chat_transcripts::{ChatFile, ChatSource, active_query, chat_is_locked, chat_lock};
+use crate::ai::document_pipeline::enqueue_chat_fragment_ids_if_active;
 use futures_util::FutureExt as _;
 use http_body_util::{BodyExt as _, StreamBody};
 use hyper::body::Frame;
@@ -1075,12 +1076,8 @@ pub async fn serve_chat_stream_route(
   }
 
   let (progress, registration, response) = if let Some(turn) = live_turn.as_mut() {
-    let registered = runs::register(
-      session.user_id.clone(),
-      request.query_item_id.clone().unwrap(),
-      stream_request_id.clone(),
-      turn.activity.clone(),
-    );
+    let registered =
+      runs::register(turn.user_id.clone(), turn.query_item_id.clone(), turn.request_id.clone(), turn.activity.clone());
     let (registration, subscriber) = match registered {
       Ok(registered) => registered,
       Err(message) => {
@@ -1091,11 +1088,7 @@ pub async fn serve_chat_stream_route(
       }
     };
     (
-      ChatProgressReporter::for_live_run(
-        stream_request_id,
-        request.query_item_id.clone().unwrap(),
-        turn.activity.clone(),
-      ),
+      ChatProgressReporter::for_live_run(stream_request_id, turn.query_item_id.clone(), turn.activity.clone()),
       Some(registration),
       chat_stream_response(subscriber),
     )
@@ -1179,12 +1172,6 @@ pub async fn serve_chat_stream_route(
       };
       match result {
         Ok(result) => {
-          if let Some(query_item_id) = &request.query_item_id {
-            let db = db.lock().await;
-            if let Ok(item) = db.item.get(query_item_id) {
-              crate::ai::document_pipeline::enqueue_document_fragment_item_if_active(item);
-            }
-          }
           progress.send(ChatStreamEventKind::Materializing).await;
           let response = chat_response_items_json(&user_id, &result.assistant_text);
           let items = response.get("items").cloned().unwrap_or_else(|| Value::Array(Vec::new()));
@@ -1372,6 +1359,8 @@ async fn recover_chat_run(file: &ChatFile<'_>, request: &ChatRunControlRequest) 
 /// deletion of the chat is rejected meanwhile.
 struct LiveChatTurn {
   transcript: LockedTranscript,
+  user_id: Uid,
+  query_item_id: Uid,
   request_id: String,
   /// Filled in by the turn's progress reporter.
   activity: Arc<Mutex<runs::RunState>>,
@@ -1444,6 +1433,8 @@ impl LiveChatTurn {
     }
     self.transcript.append_end(end_record(&self.request_id, outcome, error, rounds, context_tokens)).await?;
     self.ended = true;
+    // Every saved question is searchable, even when the answer failed or was cancelled.
+    enqueue_chat_fragment_ids_if_active(&self.user_id, &self.query_item_id);
     Ok(())
   }
 
@@ -2140,9 +2131,7 @@ pub(super) async fn handle_delete_chat_turns(
     && locked.delete_from(&request.request_id, request.expected_revision).await?
   {
     publication::edited(db, &session.user_id, id, Edit::DeleteTurns, locked.has_storage_marker()).await;
-    if let Ok(item) = db.lock().await.item.get(id) {
-      crate::ai::document_pipeline::enqueue_document_fragment_item_if_active(item);
-    }
+    enqueue_chat_fragment_ids_if_active(&session.user_id, id);
     Some(load_chat_response(&session.user_id, locked.transcript(), false))
   } else {
     None
@@ -2512,7 +2501,15 @@ async fn start_live_chat_turn(
     started_at,
     resolved_attachments,
   )));
-  Ok(LiveChatTurn { transcript, request_id: request_id.to_owned(), activity, ended: false, last_request: None })
+  Ok(LiveChatTurn {
+    transcript,
+    user_id: session.user_id.clone(),
+    query_item_id,
+    request_id: request_id.to_owned(),
+    activity,
+    ended: false,
+    last_request: None,
+  })
 }
 
 #[derive(Deserialize)]
@@ -4984,6 +4981,43 @@ mod live_chat_tests {
       contents(&transcript.history()),
       pairs(&[("user", "first question"), ("assistant", "calling"), ("tool", "result"), ("assistant", "answer")])
     );
+  }
+
+  #[tokio::test]
+  async fn each_saved_turn_queues_its_searchable_text() {
+    use crate::ai::document_pipeline::process_queued_fragments_for_test;
+    use crate::ai::fragment_indexing::load_item_search_fragments;
+
+    let f = fixture().await;
+    let id = &f.query_item_id;
+    let mut expected = Vec::new();
+    for (revision, (question, outcome)) in [
+      ("cancelledquestion", TurnOutcome::Cancelled),
+      ("failedquestion", TurnOutcome::Error),
+      ("completedquestion", TurnOutcome::Completed),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+      let mut req = request(id, revision, question);
+      let mut turn = f.start(&mut req, question).await.ok().unwrap();
+      expected.push(question);
+      process_queued_fragments_for_test(f.db.clone(), f.store.clone(), async {
+        match outcome {
+          TurnOutcome::Cancelled => turn.end(outcome, None).await.unwrap(),
+          TurnOutcome::Error => turn.end(outcome, Some("privateerror".to_owned())).await.unwrap(),
+          TurnOutcome::Completed => {
+            req.messages.push(message("assistant", "visibleanswer"));
+            finish(&mut turn, req.messages, "visibleanswer").await;
+            expected.push("visibleanswer");
+          }
+        }
+      })
+      .await;
+      let fragments = load_item_search_fragments(&f.data_dir, &f.session.user_id, id).await.unwrap();
+      let words: Vec<_> = fragments.iter().flat_map(|fragment| fragment.text.split_whitespace()).collect();
+      assert_eq!(words, expected);
+    }
   }
 
   #[tokio::test]

@@ -92,21 +92,11 @@ struct DocumentFragmentCandidate {
 
 impl DocumentFragmentCandidate {
   fn from_item(item: &Item) -> Option<DocumentFragmentCandidate> {
-    Some(DocumentFragmentCandidate {
-      user_id: item.owner_id.clone(),
-      item_id: item.id.clone(),
-      kind: DocumentFragmentKind::from_item(item)?,
-      caption_fallback: false,
-    })
+    Some(Self::new(&item.owner_id, &item.id, DocumentFragmentKind::from_item(item)?))
   }
 
-  fn pdf(user_id: &str, item_id: &str) -> DocumentFragmentCandidate {
-    DocumentFragmentCandidate {
-      user_id: user_id.to_owned(),
-      item_id: item_id.to_owned(),
-      kind: DocumentFragmentKind::Pdf,
-      caption_fallback: false,
-    }
+  fn new(user_id: &str, item_id: &str, kind: DocumentFragmentKind) -> Self {
+    Self { user_id: user_id.to_owned(), item_id: item_id.to_owned(), kind, caption_fallback: false }
   }
 
   fn activity_stage(&self) -> Stage {
@@ -195,7 +185,11 @@ pub fn enqueue_pdf_fragment_item_if_active(item: &Item) {
 }
 
 pub fn enqueue_pdf_fragment_ids_if_active(user_id: &str, item_id: &str) {
-  enqueue_candidate_if_active(DocumentFragmentCandidate::pdf(user_id, item_id));
+  enqueue_candidate_if_active(DocumentFragmentCandidate::new(user_id, item_id, DocumentFragmentKind::Pdf));
+}
+
+pub fn enqueue_chat_fragment_ids_if_active(user_id: &str, item_id: &str) {
+  enqueue_candidate_if_active(DocumentFragmentCandidate::new(user_id, item_id, DocumentFragmentKind::Chat));
 }
 
 pub fn dequeue_document_fragment_item_if_active(item_id: &str) {
@@ -537,7 +531,37 @@ async fn populate_initial_document_fragment_queue(
   info!("Queued {} document item(s) for content preparation after the startup check.", count);
 }
 
+#[cfg(test)]
+tokio::task_local! {
+  static TEST_QUEUE: std::cell::RefCell<DocumentFragmentPipelineState>;
+}
+
+/// Run the work queued by one test without starting process-wide background workers.
+#[cfg(test)]
+pub(crate) async fn process_queued_fragments_for_test(
+  db: Arc<Mutex<Db>>,
+  object_store: Arc<ObjectStore>,
+  work: impl Future<Output = ()>,
+) {
+  let data_dir = db.lock().await.item.data_dir().to_owned();
+  let config = DocumentFragmentPipelineConfig { data_dir, object_store, gpu_tools_url: None };
+  let mut state = TEST_QUEUE
+    .scope(Default::default(), async {
+      work.await;
+      TEST_QUEUE.with(|queue| queue.take())
+    })
+    .await;
+  while let Some(candidate) = pop_candidate(&mut state, false) {
+    reconcile_document_fragment_item(&config, db.clone(), &candidate).await.unwrap();
+    activity::done(&candidate.user_id, &candidate.item_id, candidate.activity_stage());
+  }
+}
+
 fn enqueue_candidate_if_active(candidate: DocumentFragmentCandidate) {
+  #[cfg(test)]
+  if TEST_QUEUE.try_with(|queue| enqueue_due_candidate(&mut queue.borrow_mut(), candidate.clone())).is_ok() {
+    return;
+  }
   let Some(state) = DOCUMENT_FRAGMENT_PIPELINE_STATE.get() else {
     return;
   };
