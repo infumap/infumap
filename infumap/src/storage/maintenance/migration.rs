@@ -315,6 +315,16 @@ fn migration_for(descriptor: LogDescriptor) -> InfuResult<Migration> {
         writer.flush()?;
         Ok(())
       },
+      // v47 reserves objectVersionId for the server. Keep the epoch and all existing items unchanged.
+      // A v46 log could never legitimately claim a published object.
+      46 => |output, descriptor, records| {
+        migrate_records(output, descriptor, records, |record| {
+          if record.contains_key(infusdk::item::OBJECT_VERSION_ID_FIELD) {
+            return Err("Unexpected objectVersionId in a v46 item log.".into());
+          }
+          Ok(record.clone())
+        })
+      },
       _ => return Err(format!("Unsupported item log migration from version {}.", descriptor.version).into()),
     },
     LogKind::User => match descriptor.version {
@@ -380,4 +390,46 @@ fn write_log(output: &Path, descriptor: &Map<String, Value>, records: &[Map<Stri
   }
   writer.flush()?;
   Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+  use super::*;
+  use crate::storage::maintenance::{inspect_startup_logs, migrate_account_logs};
+  use infusdk::item::{Item, RelationshipToParent};
+  use infusdk::util::geometry::{GRID_SIZE, Vector};
+  use std::fs;
+
+  #[tokio::test]
+  async fn v46_startup_migration_keeps_items_epoch_and_original_log() {
+    let (mut db, owner, _, _dir) = crate::web::routes::command::test_pdf_db().await;
+    let user = db.user.get(&owner).unwrap();
+    let mut query =
+      Item::new_query(&user.queries_page_id, vec![128], Vector { x: 0, y: 0 }, GRID_SIZE, RelationshipToParent::Child);
+    query.owner_id = owner.clone();
+    db.item.add(query.clone()).await.unwrap();
+    query.title = Some("Existing chat".to_owned());
+    db.item.update(&query).await.unwrap();
+    let data_dir = db.item.data_dir().to_owned();
+    drop(db);
+
+    let path = Path::new(&data_dir).join(format!("user_{owner}/items.json"));
+    let current = fs::read_to_string(&path).unwrap();
+    let (_, records) = current.split_once('\n').unwrap();
+    let old =
+      format!("{{\"__recordType\":\"descriptor\",\"valueType\":\"item\",\"version\":46,\"epoch\":9}}\n{records}");
+    fs::write(&path, &old).unwrap();
+    let account = inspect_startup_logs(&data_dir, std::slice::from_ref(&owner)).unwrap().remove(0);
+    migrate_account_logs(&account, None).await.unwrap();
+    assert_eq!(fs::read_to_string(path.with_file_name("items.v46.before-migration")).unwrap(), old);
+    assert_eq!(read_log_descriptor(&path).unwrap().version, 47);
+    assert_eq!(fs::read_to_string(&path).unwrap().split_once('\n').unwrap().1, records);
+    let mut replay = item_db::ItemDb::init(&data_dir);
+    replay.load_user_items(&owner, false).await.unwrap();
+    assert_eq!(replay.loaded_log_epoch_for_user(&owner), 9);
+    let item = replay.get(&query.id).unwrap();
+    assert_eq!(item.title, query.title);
+    assert_eq!(item.object_version_id, None);
+    assert!(item_db::validate_item_log_version(path.to_str().unwrap(), 46).await.is_err());
+  }
 }

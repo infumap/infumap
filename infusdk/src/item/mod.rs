@@ -648,10 +648,13 @@ pub fn is_popup_positionable_item_type(item_type: ItemType) -> bool {
   item_type == ItemType::Page || item_type == ItemType::Image
 }
 
-const ALL_JSON_FIELDS: [&'static str; 70] = [
+pub const OBJECT_VERSION_ID_FIELD: &str = "objectVersionId";
+
+const ALL_JSON_FIELDS: [&'static str; 71] = [
   "__recordType",
   "itemType",
   "ownerId",
+  OBJECT_VERSION_ID_FIELD,
   "id",
   "parentId",
   "relationshipToParent",
@@ -736,6 +739,8 @@ pub struct Item {
   pub item_type: ItemType,
   pub owner_id: Uid,
   pub id: Uid,
+  /// Current published transcript of a query. Only the server's item log carries this reference.
+  pub object_version_id: Option<u32>,
   pub parent_id: Option<Uid>,
   pub relationship_to_parent: RelationshipToParent,
   /// Name on the attachment relationship, independent of the item's title.
@@ -852,6 +857,7 @@ impl Clone for Item {
       item_type: self.item_type.clone(),
       owner_id: self.owner_id.clone(),
       id: self.id.clone(),
+      object_version_id: self.object_version_id,
       parent_id: self.parent_id.clone(),
       relationship_to_parent: self.relationship_to_parent.clone(),
       field: self.field.clone(),
@@ -1087,6 +1093,22 @@ fn validate_datetime_range(
   Ok(())
 }
 
+fn validate_object_version(item_type: ItemType, previous: Option<u32>, version: u32) -> InfuResult<()> {
+  if item_type != ItemType::Search {
+    return Err("Only a query can have an objectVersionId.".into());
+  }
+  if version <= previous.unwrap_or(0) {
+    return Err("objectVersionId must be positive and increase on replacement.".into());
+  }
+  Ok(())
+}
+
+fn read_object_version(item_type: ItemType, previous: Option<u32>, value: &Value) -> InfuResult<u32> {
+  let version = u32::deserialize(value).map_err(|_| "objectVersionId must be a positive 32-bit integer.")?;
+  validate_object_version(item_type, previous, version)?;
+  Ok(version)
+}
+
 impl WebApiJsonSerializable<Item> for Item {
   fn to_api_json(&self) -> InfuResult<Map<String, Value>> {
     let mut result = to_json(self)?;
@@ -1099,6 +1121,9 @@ impl WebApiJsonSerializable<Item> for Item {
   }
 
   fn from_api_json(map: &Map<String, Value>) -> InfuResult<Item> {
+    if map.contains_key(OBJECT_VERSION_ID_FIELD) {
+      return Err("Only the server may set objectVersionId.".into());
+    }
     if map.contains_key(work::WORK_EXECUTION_FIELD) {
       return Err("Only the server may set work execution access.".into());
     }
@@ -1121,6 +1146,10 @@ impl JsonLogSerializable<Item> for Item {
 
   fn to_json(&self) -> InfuResult<serde_json::Map<String, serde_json::Value>> {
     let mut result = to_json(self)?;
+    if let Some(version) = self.object_version_id {
+      validate_object_version(self.item_type, None, version)?;
+      result.insert(OBJECT_VERSION_ID_FIELD.to_owned(), version.into());
+    }
     if let Some(execution) = &self.work_execution {
       result.insert(work::WORK_EXECUTION_FIELD.to_owned(), serde_json::to_value(execution)?);
     }
@@ -1171,6 +1200,11 @@ impl JsonLogSerializable<Item> for Item {
     let mut result = Map::new();
     result.insert(String::from("__recordType"), Value::String(String::from("update")));
     result.insert(String::from("id"), Value::String(new.id.clone()));
+    if old.object_version_id != new.object_version_id {
+      let version = new.object_version_id.ok_or("Cannot clear a published objectVersionId.")?;
+      validate_object_version(new.item_type, old.object_version_id, version)?;
+      result.insert(OBJECT_VERSION_ID_FIELD.to_owned(), version.into());
+    }
 
     if old.parent_id.is_none() && new.parent_id.is_some() {
       return Err(format!("An attempt was made to create an item update that adds the field '{}' (value '{}') to item '{}', but this is not allowed.", "parentId", new.parent_id.as_ref().unwrap(), old.id).into());
@@ -1827,6 +1861,9 @@ impl JsonLogSerializable<Item> for Item {
 
     json::validate_map_fields(map, &ALL_JSON_FIELDS)?;
 
+    if let Some(value) = map.get(OBJECT_VERSION_ID_FIELD) {
+      self.object_version_id = Some(read_object_version(self.item_type, self.object_version_id, value)?);
+    }
     if json::get_string_field(map, "itemType")?.is_some() {
       cannot_update_err("itemType", &self.id)?;
     }
@@ -2760,6 +2797,7 @@ fn from_json(map: &serde_json::Map<String, serde_json::Value>) -> InfuResult<Ite
   let r = Item {
     item_type: item_type.clone(),
     id: id.clone(),
+    object_version_id: map.get(OBJECT_VERSION_ID_FIELD).map(|v| read_object_version(item_type, None, v)).transpose()?,
     owner_id: json::get_string_field(map, "ownerId")?.ok_or("'owner_id' field was missing.")?,
     parent_id,
     relationship_to_parent,
@@ -3523,6 +3561,7 @@ impl Item {
       item_type: ItemType::Note,
       owner_id: EMPTY_UID.to_owned(),
       id: new_uid(),
+      object_version_id: None,
       parent_id: Some(parent_id.to_owned()),
       relationship_to_parent: relationship,
       group_id: None,
@@ -3597,6 +3636,7 @@ impl Item {
       item_type: ItemType::Link,
       owner_id: EMPTY_UID.to_owned(),
       id: new_uid(),
+      object_version_id: None,
       parent_id: Some(parent_id.to_owned()),
       relationship_to_parent: relationship,
       group_id: None,
@@ -3675,6 +3715,7 @@ impl Item {
       item_type: ItemType::Table,
       owner_id: EMPTY_UID.to_owned(),
       id: new_uid(),
+      object_version_id: None,
       parent_id: Some(parent_id.to_owned()),
       relationship_to_parent: relationship,
       group_id: None,
@@ -3741,6 +3782,7 @@ impl Item {
       item_type: ItemType::Placeholder,
       owner_id: EMPTY_UID.to_owned(),
       id: new_uid(),
+      object_version_id: None,
       parent_id: Some(parent_id.to_owned()),
       relationship_to_parent: RelationshipToParent::Attachment,
       group_id: None,
@@ -3813,6 +3855,7 @@ impl Item {
       item_type: ItemType::Search,
       owner_id: EMPTY_UID.to_owned(),
       id: new_uid(),
+      object_version_id: None,
       parent_id: Some(parent_id.to_owned()),
       relationship_to_parent: relationship,
       group_id: None,
@@ -3983,6 +4026,7 @@ impl Item {
       item_type: ItemType::Divider,
       owner_id: EMPTY_UID.to_owned(),
       id: new_uid(),
+      object_version_id: None,
       parent_id: Some(parent_id.to_owned()),
       relationship_to_parent: relationship,
       group_id: None,
@@ -4078,6 +4122,7 @@ impl Item {
       item_type: ItemType::Page,
       owner_id: EMPTY_UID.to_owned(),
       id: new_uid(),
+      object_version_id: None,
       parent_id: parent_id.map(|id| id.to_owned()),
       relationship_to_parent: relationship,
       group_id: None,
@@ -4432,6 +4477,61 @@ mod tests {
       Item::new_query(&new_uid(), vec![128], Vector { x: 0, y: 0 }, 4 * GRID_SIZE, RelationshipToParent::Child);
     item.owner_id = new_uid();
     item
+  }
+
+  #[test]
+  fn object_version_is_log_only_and_survives_later_edits() {
+    let mut replay = query_item();
+    let api = replay.to_api_json().unwrap();
+    assert!(!replay.to_json().unwrap().contains_key(OBJECT_VERSION_ID_FIELD));
+    for version in [1, 3, u32::MAX] {
+      let mut next = replay.clone();
+      next.object_version_id = Some(version);
+      let update = Item::create_json_update(&replay, &next).unwrap();
+      assert_eq!(update.len(), 3);
+      assert_eq!(update[OBJECT_VERSION_ID_FIELD], version);
+      replay.apply_json_update(&update).unwrap();
+      assert_eq!(replay.object_version_id, Some(version));
+      assert_eq!(replay.to_api_json().unwrap(), api);
+      let full = replay.to_json().unwrap();
+      assert_eq!(Item::from_json(&full).unwrap().object_version_id, Some(version));
+      assert!(Item::from_api_json(&full).is_err());
+    }
+    let mut renamed = replay.clone();
+    renamed.title = Some("After publication".into());
+    let update = Item::create_json_update(&replay, &renamed).unwrap();
+    assert!(!update.contains_key(OBJECT_VERSION_ID_FIELD));
+    replay.apply_json_update(&update).unwrap();
+    assert_eq!(replay.object_version_id, Some(u32::MAX));
+  }
+
+  #[test]
+  fn object_version_rejects_invalid_values_types_and_regressions() {
+    let mut query = query_item();
+    for bad in serde_json::json!([0, -1, 4294967296_u64, 1.5, "1", null, true]).as_array().unwrap() {
+      let mut entry = query.to_json().unwrap();
+      entry.insert(OBJECT_VERSION_ID_FIELD.into(), bad.clone());
+      assert!(Item::from_json(&entry).is_err(), "{bad}");
+      let update = Map::from_iter([(OBJECT_VERSION_ID_FIELD.to_owned(), bad.clone())]);
+      assert!(query.apply_json_update(&update).is_err(), "{bad}");
+    }
+    let mut work = work_item();
+    let mut entry = work.to_json().unwrap();
+    entry.insert(OBJECT_VERSION_ID_FIELD.into(), 1.into());
+    assert!(Item::from_json(&entry).is_err());
+    let update = Map::from_iter([(OBJECT_VERSION_ID_FIELD.to_owned(), 1.into())]);
+    assert!(work.apply_json_update(&update).is_err());
+    work.object_version_id = Some(1);
+    assert!(work.to_json().is_err());
+    query.object_version_id = Some(0);
+    assert!(query.to_json().is_err());
+    query.object_version_id = Some(2);
+    assert!(query.apply_json_update(&update).is_err());
+    let mut stale = query.clone();
+    for version in [Some(1), None] {
+      stale.object_version_id = version;
+      assert!(Item::create_json_update(&query, &stale).is_err());
+    }
   }
 
   #[test]

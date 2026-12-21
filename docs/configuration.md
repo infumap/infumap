@@ -19,6 +19,10 @@ shared `pending_users.json` is migrated with a local pre-migration snapshot and 
 and automatic compaction. See [migration](cli.md#migrate), [compaction](cli.md#compact), and
 [restoring maintenance archives](cli.md#restore) for recovery behavior.
 
+The v46 to v47 item log upgrade preserves existing items and leaves chat transcripts on local disk.
+Older servers cannot open v47 logs. If you need to roll back, the v46 copy in
+`items.v46.before-migration` contains only changes made before the upgrade.
+
 Each account log has two independent local recovery slots, named from the source schema version:
 `<stem>.vN.before-migration` and `<stem>.vN.before-compaction`. Migration v37 → v40 followed by compaction
 retains both `items.v37.before-migration` and `items.v40.before-compaction`. Keep the latest snapshot of each

@@ -5,8 +5,8 @@ starts another chat, publish any pending changes to the previous conversation. U
 continue an older chat under the same item ID. The common case costs one transcript upload
 per conversation, replicated to the configured stores.
 
-The saved-chat removal and step 1a are complete. Reconciliation understands versioned names.
-Queries still have no object references. Step 1b adds the server-managed version field.
+The saved-chat removal and steps 1a and 1b are complete. Item log v47 supports a server-managed
+transcript reference. No code publishes transcripts yet. Step 1c adds versioned storage operations.
 
 ## Starting point
 
@@ -69,10 +69,9 @@ entry leaves the conversation that just started local-only.
 
 ## Suggested implementation order
 
-1. **[Version backing objects](#step-1-version-backing-objects).** Keep existing file keys and
-   add an optional `objectVersionId` to identify a query's current published transcript.
-   Give the server one way to resolve the objects an item owns. Prove this works through
-   edits, log replay and compaction before enabling uploads.
+1. **[Version backing objects](#step-1-version-backing-objects).** The item log and inventory
+   support optional `objectVersionId` references. Add versioned reads, create-only writes and
+   deletion before enabling uploads.
 
 2. **Teach maintenance tools about references before writing new objects.**
    Extend [reconciliation](../../infumap/src/cli/reconcile.rs) to find referenced objects missing
@@ -166,9 +165,9 @@ the item log records the upload and no newer edits remain. On read, authorise ac
 and check the fetched transcript's `queryItemId` before installing it. Preserve unpublished
 local changes during recovery.
 
-[`object_refs(item)`](../../infumap/src/storage/object/key.rs) enumerates the originals an item
-owns without disk or network access. Extend it to return each key's role (original or published
-transcript), then use it for reads and deletion as well as inventory.
+[`object_refs(item)`](../../infumap/src/storage/object/key.rs) enumerates original objects and
+published transcript references without disk or network access. Use it for reads and deletion
+as well as inventory.
 
 | Item | References returned |
 |---|---|
@@ -202,42 +201,37 @@ Grouping by owner and item finds every version even after the reference changes.
 log to select the current version during restore. Check pending uploads and backup retention
 before treating any other version as disposable. Flag malformed keys for review.
 
-### Make the reference server-managed
+### Server-managed reference
 
-1. Follow the separation between log and API fields used by `work_execution` in
-   [the SDK item model](../../infusdk/src/item/mod.rs). Cover construction, cloning, validation,
-   full log records, update records and replay. Reject zero and out-of-range versions. Reject the field in
-   client adds and edits. Expose only the storage status the UI needs.
-2. Preserve the stored reference across ordinary edits in [item operations](../../infumap/src/web/routes/command/item_ops.rs).
-   This includes server edits that round-trip through API JSON, such as
-   [query archiving](../../infumap/src/web/routes/command/chat/mod.rs). A rename from a tab that
-   loaded A before publication must preserve the current version.
-3. Give [ItemDb](../../infumap/src/storage/db/item_db.rs) a narrow operation to switch the
-   version. Under the database lock, load the latest item, verify the owner, type and expected
-   previous version, then update only `objectVersionId`.
-   If another snapshot won or A was deleted, discard the stale result. Coordinate with the
-   transcript lock so a newer local edit remains pending. Keep uploads outside both locks.
-4. Use the item log's normal backup tracking and keep container versions consistent across replay
-   and compaction. Check the durability boundary before retiring the previous version. An ordinary
-   [KVStore append](../../infusdk/src/db/kv_store.rs) flushes its writer. Power-loss recovery and
-   recovery from a remote backup each require separate checks.
+Startup migrates v46 to v47 automatically. The migration preserves the item log epoch and leaves
+existing chats local. Older servers reject v47. The [SDK](../../infusdk/src/item/mod.rs) keeps
+`objectVersionId` out of API JSON and rejects client-supplied values. [Item edits](../../infumap/src/web/routes/command/item_ops.rs)
+preserve the stored version, including renames, trash moves and server-side query archiving.
+
+After upload, call [`ItemDb::advance_query_object_version`](../../infumap/src/storage/db/item_db.rs)
+under the database lock with the owner, query ID, expected previous version and new version.
+It updates only the reference and marks the account dirty for backup. The change leaves the
+client-visible container version unchanged. A false result means no write. Check the current
+reference before cleaning up, since a retry can refer to the already published version.
+
+The publisher still needs to coordinate with the transcript lock so a newer local edit remains
+pending. Keep uploads outside both locks. Check durability before retiring the previous version.
+An ordinary [KVStore append](../../infusdk/src/db/kv_store.rs) flushes its writer. Power-loss
+recovery and recovery from a remote backup each require separate checks.
 
 ### Small reviewable changes
 
 | Change | Proof before proceeding |
 |---|---|
 | 1a. Introduce typed keys and enumerate existing originals (done) | Tests cover ownership after log replay, malformed keys and copying an encrypted original alongside two versions between local stores. |
-| 1b. Add the optional version ID and guarded update | Test first publication, replacement, retry, a stale rename, a racing upload and deletion. Replay and compact the log. Reject client-supplied versions and check overflow. |
+| 1b. Add the optional version ID and guarded update (done) | Tests cover migration, guarded replacement, retries, stale edits, competing updates, deletion, API rejection, overflow, replay and compaction. |
 | 1c. Support versioned reads, create-only writes and deletion | Round-trip both formats through local and S3 listing, read and deletion. Test a collision on one store and verify rollback preserves existing objects. Reject malformed keys. |
 
 Stop before enabling automatic publication. Step 2 must first make reconciliation, rekey, restore
-and cleanup safe for the new keys. Decide the log version and upgrade policy before writing the
-new field to real accounts. In particular, check whether an older server could silently discard
-the field on compaction.
+and cleanup safe for the new keys.
 
 ## Decisions before rollout
 
-- **Compatibility.** Decide how to upgrade the item log and handle older servers.
 - **Write frequency.** A full snapshot is simple but repeatedly continuing a long chat rewrites
   its entire history. Measure bytes and requests. Consider batching or immutable segments if this
   becomes common. Decide whether users need a way to protect the newest chat without starting another.

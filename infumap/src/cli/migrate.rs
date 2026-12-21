@@ -50,8 +50,8 @@ pub async fn execute(sub_matches: &ArgMatches) -> InfuResult<()> {
   if previous == expanded_log_path {
     return Err("Use a working copy with a different name from its .vN backup.".into());
   }
-  let work = descriptor.kind == LogKind::Item && descriptor.version == 45;
-  let source_digest = (tables || work).then(|| file_digest(&expanded_log_path)).transpose()?;
+  let verify_items = descriptor.kind == LogKind::Item && descriptor.version >= 44;
+  let source_digest = verify_items.then(|| file_digest(&expanded_log_path)).transpose()?;
   if (previous.is_symlink() || previous.try_exists()?)
     && (source_digest.is_none()
       || !previous.symlink_metadata()?.is_file()
@@ -64,7 +64,7 @@ pub async fn execute(sub_matches: &ArgMatches) -> InfuResult<()> {
   let candidate = create_log_temporary(&expanded_log_path)?;
   let result: InfuResult<()> = async {
     let migrated = migrate_log_step(&expanded_log_path, &candidate)?;
-    if tables || work {
+    if verify_items {
       validate_item_log_version(candidate.to_str().ok_or("Invalid item log path.")?, migrated.version).await?;
     }
     install_log_candidate(&expanded_log_path, &candidate, &previous, |path| {
@@ -79,14 +79,14 @@ pub async fn execute(sub_matches: &ArgMatches) -> InfuResult<()> {
       }
       Ok(())
     })?;
-    if work {
-      println!("Installed v46. Full original saved at '{}'.", previous.display());
-    } else if tables {
+    if tables {
       println!(
         "Installed v45. Review '{}'. Full original saved at '{}'.",
         table_report_path(&expanded_log_path).display(),
         previous.display()
       );
+    } else if verify_items {
+      println!("Installed v{}. Full original saved at '{}'.", migrated.version, previous.display());
     }
     Ok(())
   }

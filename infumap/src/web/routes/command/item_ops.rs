@@ -697,6 +697,8 @@ async fn update_item(
   }
   let old_item = db.item.get(&item.id)?.clone();
   let mut item = item;
+  // Client edits and server-side query archiving both round-trip through API JSON, which omits this field.
+  item.object_version_id = old_item.object_version_id;
   // API JSON deliberately omits the pending run's access. An edit must leave it intact.
   if item.item_type == ItemType::Work {
     item.work_execution = old_item.work_execution.clone();
@@ -1852,6 +1854,54 @@ mod tests {
     assert!(db.lock().await.item.get(&id).is_err());
     assert!(object::get(store, t.user_id, id, &key).await.is_err());
     assert!(!cached.exists());
+  }
+
+  #[tokio::test]
+  async fn query_edits_preserve_publication_and_reject_client_supplied_versions() {
+    let mut t = TestDb::new().await;
+    let queries = t.db.user.get(&t.user_id).unwrap().queries_page_id.clone();
+    let query = Item::new_query(&queries, vec![], Vector { x: 0, y: 0 }, GRID_SIZE, RelationshipToParent::Child);
+    let id = t.add(query).await;
+    let session = session(&t.user_id);
+    let mut stale = t.db.item.get(&id).unwrap().to_api_json().unwrap();
+    assert!(t.db.item.advance_query_object_version(&t.user_id, &id, None, 1).await.unwrap());
+    let db = Arc::new(tokio::sync::Mutex::new(t.db));
+    stale.insert("title".into(), "Renamed".into());
+    handle_update_item(&db, &serde_json::to_string(&stale).unwrap(), &session).await.unwrap();
+    {
+      let mut db = db.lock().await;
+      let stored = db.item.get(&id).unwrap();
+      assert_eq!(stored.title.as_deref(), Some("Renamed"));
+      assert_eq!(stored.object_version_id, Some(1));
+      assert!(!item_to_api_json_map_with_capabilities(&db, stored).unwrap().contains_key("objectVersionId"));
+      assert!(db.item.advance_query_object_version(&t.user_id, &id, Some(1), 2).await.unwrap());
+    }
+    stale.insert("title".into(), "Archived".into());
+    update_item_for_server(&db, &serde_json::to_string(&stale).unwrap(), &session).await.unwrap();
+    for parent in [&t.trash_id, &queries] {
+      stale.insert("parentId".into(), parent.clone().into());
+      handle_update_item(&db, &serde_json::to_string(&stale).unwrap(), &session).await.unwrap();
+      let db = db.lock().await;
+      let stored = db.item.get(&id).unwrap();
+      assert_eq!(stored.parent_id.as_ref(), Some(parent));
+      assert_eq!(stored.object_version_id, Some(2));
+    }
+
+    let data_dir = db.lock().await.item.data_dir().to_owned();
+    let store =
+      object::new(&data_dir, true, false, None, None, None, None, None, false, None, None, None, None, None, None)
+        .unwrap();
+    for value in [Value::Null, 3.into()] {
+      stale.insert("objectVersionId".into(), value);
+      let edit = serde_json::to_string(&stale).unwrap();
+      assert!(handle_update_item(&db, &edit, &session).await.unwrap_err().to_string().contains("objectVersionId"));
+      let mut add = stale.clone();
+      add.insert("id".into(), new_uid().into());
+      let add = serde_json::to_string(&add).unwrap();
+      let error = add_item_for_user(&db, store.clone(), &add, &None, &t.user_id).await.unwrap_err();
+      assert!(error.to_string().contains("objectVersionId"), "{error}");
+    }
+    assert_eq!(db.lock().await.item.get(&id).unwrap().object_version_id, Some(2));
   }
 
   #[tokio::test]

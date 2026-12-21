@@ -17,7 +17,7 @@
 use std::fmt;
 use std::str::FromStr;
 
-use infusdk::item::{Item, is_data_item_type};
+use infusdk::item::{Item, ItemType, is_data_item_type};
 use infusdk::util::infu::{InfuError, InfuResult};
 use infusdk::util::uid::{Uid, is_uid};
 
@@ -78,15 +78,15 @@ impl FromStr for ObjectKey {
 
 /// Moving an item to the trash leaves its objects referenced until permanent deletion.
 pub fn object_refs(item: &Item) -> impl Iterator<Item = ObjectKey> {
-  is_data_item_type(item.item_type)
-    .then(|| ObjectKey { owner_id: item.owner_id.clone(), item_id: item.id.clone(), version_id: None })
+  let version_id = if item.item_type == ItemType::Search { item.object_version_id } else { None };
+  (is_data_item_type(item.item_type) || version_id.is_some())
+    .then(|| ObjectKey { owner_id: item.owner_id.clone(), item_id: item.id.clone(), version_id })
     .into_iter()
 }
 
 #[cfg(test)]
 mod tests {
   use super::*;
-  use infusdk::item::ItemType;
   use infusdk::util::uid::new_uid;
 
   const OWNER: &str = "0123456789abcdef0123456789abcdef";

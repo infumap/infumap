@@ -22,7 +22,7 @@ use infusdk::item::holds_children_item_type;
 use infusdk::item::is_attachments_item_type;
 use infusdk::item::is_positionable_type;
 use infusdk::item::work::WorkInput;
-use infusdk::item::{Item, ItemType, RelationshipToParent};
+use infusdk::item::{Item, ItemType, OBJECT_VERSION_ID_FIELD, RelationshipToParent};
 use infusdk::util::geometry::GRID_SIZE;
 use infusdk::util::geometry::Vector;
 use infusdk::util::infu::InfuResult;
@@ -46,7 +46,7 @@ use super::user::User;
 pub(crate) mod legacy_tables;
 pub(crate) mod legacy_work;
 
-pub const CURRENT_ITEM_LOG_VERSION: i64 = 46;
+pub const CURRENT_ITEM_LOG_VERSION: i64 = 47;
 
 /// Replay a staged log without adding its items to the live database's indexes.
 pub(crate) async fn validate_item_log(path: &str) -> InfuResult<()> {
@@ -324,7 +324,11 @@ impl LogReplayObserver<Item> for ContainerVersionReplayState {
     Ok(())
   }
 
-  fn on_update(&mut self, old: &Item, new: &Item, _update_record: &Map<String, Value>) -> InfuResult<()> {
+  fn on_update(&mut self, old: &Item, new: &Item, update_record: &Map<String, Value>) -> InfuResult<()> {
+    // The server-only reference changes neither the container snapshot nor its live sync version.
+    if update_record.len() == 3 && update_record.contains_key(OBJECT_VERSION_ID_FIELD) {
+      return Ok(());
+    }
     self.apply_update(old, new);
     Ok(())
   }
@@ -903,6 +907,9 @@ impl ItemDb {
   }
 
   pub async fn add(&mut self, item: Item) -> InfuResult<()> {
+    if item.object_version_id.is_some() {
+      return Err("A new item cannot already own a published transcript.".into());
+    }
     validate_work_definition(&item)?;
     if item.field.is_some() {
       self.validate_new_parent(&item)?;
@@ -963,6 +970,44 @@ impl ItemDb {
     Ok(item)
   }
 
+  /// Commit a completed upload while holding the database lock. A retry, a competing publication or
+  /// a deletion can make the result stale. False means no write, including when this key is already live.
+  #[cfg_attr(not(test), allow(dead_code))]
+  pub(crate) async fn advance_query_object_version(
+    &mut self,
+    owner_id: &Uid,
+    item_id: &Uid,
+    expected: Option<u32>,
+    version: u32,
+  ) -> InfuResult<bool> {
+    let Some(owner) = self.owner_id_by_item_id.get(item_id) else {
+      return Ok(false);
+    };
+    if owner != owner_id {
+      return Err("Query owner mismatch.".into());
+    }
+    let store = self.store_by_user_id.get_mut(owner_id).ok_or("Query item store is not loaded.")?;
+    let current = store.get(item_id).ok_or("Indexed query is missing from its item store.")?;
+    if current.item_type != ItemType::Search || &current.owner_id != owner_id {
+      return Err("Expected a query owned by the publishing user.".into());
+    }
+    if current.object_version_id != expected {
+      return Ok(false);
+    }
+    let minimum = expected.unwrap_or(0).checked_add(1).ok_or("Query object versions exhausted.")?;
+    if version < minimum {
+      return Err("A published object version must advance.".into());
+    }
+
+    // Start from the latest item so edits made during the upload survive. No indexed or client-visible
+    // field changes, so only the item log and backup tracking need updating.
+    let mut updated = current.clone();
+    updated.object_version_id = Some(version);
+    store.update(updated).await.map_err(|e| e.with_context(format!("Failed to publish query '{item_id}'")))?;
+    self.dirty_user_ids.insert(owner_id.clone());
+    Ok(true)
+  }
+
   pub async fn update(&mut self, item: &Item) -> InfuResult<()> {
     validate_work_definition(item)?;
     let old_item = self
@@ -973,6 +1018,9 @@ impl ItemDb {
       .ok_or(format!("Request was made to update item '{}', but it does not exist.", item.id))?
       .clone();
 
+    if old_item.object_version_id != item.object_version_id {
+      return Err("Ordinary item edits cannot change objectVersionId.".into());
+    }
     let update_json_map = Item::create_json_update(&old_item, item)?;
     if update_json_map.len() == 2 {
       // "__recordType" and "id" and nothing else.
@@ -3623,6 +3671,82 @@ mod tests {
   fn sorted(mut ids: Vec<Uid>) -> Vec<Uid> {
     ids.sort();
     ids
+  }
+
+  #[tokio::test]
+  async fn query_publication_checks_the_previous_version_and_never_recreates_an_item() {
+    let (mut db, owner, file, _dir) = crate::web::routes::command::test_pdf_db().await;
+    let queries = &db.user.get(&owner).unwrap().queries_page_id;
+    let mut query = Item::new_query(queries, vec![128], Vector { x: 0, y: 0 }, GRID_SIZE, RelationshipToParent::Child);
+    query.owner_id = owner.clone();
+    let id = query.id.clone();
+    let items = &mut db.item;
+    items.add(query.clone()).await.unwrap();
+    items.all_dirty_user_ids();
+    assert!(items.advance_query_object_version(&owner, &file, None, 1).await.is_err());
+    assert!(items.advance_query_object_version(&new_uid(), &id, None, 1).await.is_err());
+    assert!(items.advance_query_object_version(&owner, &id, None, 0).await.is_err());
+    assert!(items.all_dirty_user_ids().is_empty());
+    assert!(items.advance_query_object_version(&owner, &id, None, 1).await.unwrap());
+    assert_eq!(items.all_dirty_user_ids(), [owner.clone()]);
+    let path = items.log_path(&owner).unwrap();
+    let published = std::fs::read(&path).unwrap();
+    assert!(!items.advance_query_object_version(&owner, &id, None, 1).await.unwrap());
+    assert!(!items.advance_query_object_version(&owner, &id, None, 2).await.unwrap());
+    assert!(items.advance_query_object_version(&owner, &id, Some(1), 1).await.is_err());
+    assert!(items.update(&query).await.is_err());
+    assert_eq!(std::fs::read(&path).unwrap(), published);
+    assert!(items.all_dirty_user_ids().is_empty());
+
+    // Both uploads started with version 1. Only the first completion may change the reference.
+    assert!(items.advance_query_object_version(&owner, &id, Some(1), 3).await.unwrap());
+    assert!(!items.advance_query_object_version(&owner, &id, Some(1), 4).await.unwrap());
+    assert!(items.advance_query_object_version(&owner, &id, Some(3), u32::MAX).await.unwrap());
+    assert!(items.advance_query_object_version(&owner, &id, Some(u32::MAX), 1).await.is_err());
+    assert_eq!(items.get(&id).unwrap().object_version_id, Some(u32::MAX));
+    items.remove(&id).await.unwrap();
+    assert!(!items.advance_query_object_version(&owner, &id, Some(3), 5).await.unwrap());
+    assert!(items.get(&id).is_err());
+  }
+
+  #[tokio::test]
+  async fn published_query_survives_replay_and_compaction_without_changing_client_versions() {
+    use crate::storage::object::object_refs;
+    let (mut db, owner, _, _dir) = crate::web::routes::command::test_pdf_db().await;
+    let user = db.user.get(&owner).unwrap();
+    let mut query =
+      Item::new_query(&user.queries_page_id, vec![128], Vector { x: 0, y: 0 }, GRID_SIZE, RelationshipToParent::Child);
+    query.owner_id = owner.clone();
+    let id = query.id.clone();
+    db.item.add(query.clone()).await.unwrap();
+    assert!(db.item.advance_query_object_version(&owner, &id, None, 1).await.unwrap());
+    let mut renamed = db.item.get(&id).unwrap().clone();
+    renamed.title = Some("Renamed during upload".into());
+    db.item.update(&renamed).await.unwrap();
+    let versions = db.item.loaded_container_versions_for_user(&owner);
+    assert!(db.item.advance_query_object_version(&owner, &id, Some(1), 2).await.unwrap());
+    assert_eq!(db.item.loaded_container_versions_for_user(&owner), versions);
+    let expected = format!("{owner}_{id}_2");
+    let check = |item: &Item| {
+      assert_eq!(item.title, renamed.title);
+      assert_eq!(item.last_modified_date, renamed.last_modified_date);
+      assert_eq!(item.object_version_id, Some(2));
+      assert_eq!(object_refs(item).map(|key| key.to_string()).collect::<Vec<_>>(), [expected.clone()]);
+    };
+    check(db.item.get(&id).unwrap());
+    let mut replay = ItemDb::init(db.item.data_dir());
+    replay.load_user_items(&owner, false).await.unwrap();
+    check(replay.get(&id).unwrap());
+    assert_eq!(replay.loaded_container_versions_for_user(&owner), versions);
+    replay.compact(user).await.unwrap();
+    let path = replay.log_path(&owner).unwrap().with_file_name("items.json.compacted");
+    let mut observer = ContainerVersionReplayState::new();
+    let compacted =
+      KVStore::<Item>::init_with_observer(path.to_str().unwrap(), CURRENT_ITEM_LOG_VERSION, &mut observer)
+        .await
+        .unwrap();
+    check(compacted.get(&id).unwrap());
+    assert_eq!(observer.version_by_container[&user.queries_page_id], versions[&user.queries_page_id]);
   }
 
   #[tokio::test]
