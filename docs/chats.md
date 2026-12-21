@@ -107,9 +107,13 @@ at a time.
 
 ### Response info
 
-Expand **Response info** above an answer in the full chat or below the latest answer in the pinned
-chat. While the model is responding, use **Activity** in the pinned chat. Each round represents
-one model request. The turn time also includes time spent running tools and waiting for approvals.
+While the model is responding, the full chat shows its activity above the message box. Expand
+**Model details** for a round to see its settings and timings. Scroll up to read earlier activity,
+then choose **Jump to latest** to follow the response again. In the pinned chat, choose **Activity**.
+
+After the response finishes, expand **Response info** above the answer in the full chat or below
+the latest answer in the pinned chat. Each round represents one model request. The turn time also
+includes time spent running tools and waiting for approvals.
 
 - **Thinking** shows reasoning text or a summary the provider returned separately. The requested
   effort is the setting Infumap sent. A model can use a different effort or omit its reasoning.

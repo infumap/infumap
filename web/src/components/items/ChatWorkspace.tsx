@@ -60,11 +60,7 @@ import {
 } from "../../items/chat-panel";
 import { ATTACHMENT_LIMIT_MESSAGE, createChatDraft } from "../../items/chat-draft";
 import { ChatPageAttachment } from "./ChatPageAttachment";
-import {
-  QUERY_CHAT_ACTIVITY_HEADER_HEIGHT_PX,
-  QUERY_CHAT_ACTIVITY_MAX_HEIGHT_PX,
-  QUERY_CHAT_ACTIVITY_MIN_HEIGHT_PX,
-} from "../../items/query-chat-activity-ui";
+import { QUERY_CHAT_ACTIVITY_HEADER_HEIGHT_PX, QUERY_CHAT_ACTIVITY_MIN_HEIGHT_PX } from "../../items/query-chat-activity-ui";
 import {
   QueryChatActivityRounds,
   formatChatActivityElapsed,
@@ -81,7 +77,6 @@ import {
 import { formatBytes } from "../../util/item-metadata";
 
 const QUERY_CHAT_ACTIVITY_FOLLOW_THRESHOLD_PX = 24;
-const QUERY_CHAT_ACTIVITY_EXPANDED_TOP_INSET_PX = 12;
 const QUERY_CHAT_SEND_BUTTON_WIDTH_PX = QUERY_WORKSPACE_CONTROLS_HEIGHT_PX;
 const QUERY_DRAFT_ATTACHMENTS_ROW_HEIGHT_PX = 30;
 const QUERY_DRAFT_ATTACHMENTS_ROW_GAP_PX = 6;
@@ -134,7 +129,8 @@ export function ChatWorkspace(props: VisualElementProps) {
   const boundsPx = () => props.visualElement.boundsPx;
   const vePath = () => VeFns.veToPath(props.visualElement);
 
-  const liveChatActivity = () => chatStreamingStateForQuery(queryItem().id);
+  const started = () => getChatRuntime(store, id).started;
+  const liveChatActivity = createMemo(() => chatStreamingStateForQuery(queryItem().id));
   const chatStreamingRequestId = createMemo(() => liveChatActivity()?.requestId ?? null);
   const chatContextTokens = () => queryChatContextTokenDisplay(store, queryItem(), chatText(), draftAttachments());
   const hasDraftAttachmentRow = () => implicitPageId() != null || draftAttachments().length > 0 || pendingItemAttachments() > 0 || itemAttachmentError() != null;
@@ -142,47 +138,21 @@ export function ChatWorkspace(props: VisualElementProps) {
     ? QUERY_DRAFT_ATTACHMENTS_ROW_HEIGHT_PX + QUERY_DRAFT_ATTACHMENTS_ROW_GAP_PX
     : 0;
   const chatActivityHeaderVisible = () => liveChatActivity() != null && chatActivityPanelHeightPx() > 0;
-  const chatActivityContentRevision = createMemo(() => {
+  const wrapperHeightPx = () => chatTextareaHeightPx() + draftAttachmentsRowPx() + QUERY_CHAT_SETTINGS_HEIGHT_PX;
+  const activityBottomPx = () =>
+    QUERY_CHAT_COMPOSER_BOTTOM_PX + wrapperHeightPx() + QUERY_CHAT_TRANSCRIPT_COMPOSER_GAP_PX / 2;
+  const chatActivityPanelHeightPx = createMemo(() => {
     const live = liveChatActivity();
-    if (live == null) {
-      return null;
-    }
-    const roundsRevision = live.rounds.map(round =>
-      `${round.number}:${round.reasoning.length}:${round.answer.length}:` +
-      round.toolCalls.map(toolCall =>
-        `${toolCall.callId}:${toolCall.status}:${toolCall.summary ?? ""}:${toolCall.durationMs ?? ""}:${toolCall.query ?? ""}:${toolCall.url ?? ""}`
-      ).join(",")
-    ).join("|");
-    return `${live.requestId}:${live.phase}:${roundsRevision}:${live.answerPreview.length}`;
+    if (!started() || live == null) { return 0; }
+    const availablePx = boundsPx().h - activityBottomPx() - QUERY_CHAT_TRANSCRIPT_COMPOSER_GAP_PX / 2;
+    if (chatActivityExpanded()) { return Math.max(QUERY_CHAT_ACTIVITY_HEADER_HEIGHT_PX, availablePx); }
+    // Leave room for the prompt while waiting. Once output starts, keep the split stable as lines stream in.
+    const first = live.rounds[0];
+    const waiting = !first || (live.rounds.length == 1 && !first.reasoning && !first.answer &&
+      !first.toolCalls.length && !first.privacyReview && !first.complete);
+    const height = Math.max(QUERY_CHAT_ACTIVITY_HEADER_HEIGHT_PX, Math.round(availablePx * 2 / 3));
+    return waiting ? Math.min(height, QUERY_CHAT_ACTIVITY_MIN_HEIGHT_PX) : height;
   });
-  const chatActivityPanelHeightPx = () => {
-    if (!started() || liveChatActivity() == null) {
-      return 0;
-    }
-    const headersPx = QUERY_CHAT_ACTIVITY_HEADER_HEIGHT_PX;
-    if (chatActivityExpanded()) {
-      const activityBottomPx = QUERY_CHAT_COMPOSER_BOTTOM_PX +
-        QUERY_CHAT_SETTINGS_HEIGHT_PX +
-        chatTextareaHeightPx() +
-        draftAttachmentsRowPx() +
-        QUERY_CHAT_TRANSCRIPT_COMPOSER_GAP_PX / 2;
-      return Math.max(
-        headersPx,
-        boundsPx().h - activityBottomPx - QUERY_CHAT_ACTIVITY_EXPANDED_TOP_INSET_PX,
-      );
-    }
-    const reservedWithoutActivityPx = QUERY_CHAT_COMPOSER_BOTTOM_PX +
-      QUERY_CHAT_SETTINGS_HEIGHT_PX +
-      chatTextareaHeightPx() +
-      draftAttachmentsRowPx() +
-      QUERY_CHAT_TRANSCRIPT_COMPOSER_GAP_PX;
-    const availablePx = Math.max(0, boundsPx().h - reservedWithoutActivityPx - 80);
-    const preferredPx = Math.max(QUERY_CHAT_ACTIVITY_MIN_HEIGHT_PX, Math.round(boundsPx().h * 0.34));
-    return Math.min(
-      QUERY_CHAT_ACTIVITY_MAX_HEIGHT_PX,
-      Math.max(headersPx, Math.min(preferredPx, availablePx)),
-    );
-  };
   const chatActivityIsNearBottom = (el: HTMLDivElement): boolean =>
     Math.max(0, el.scrollHeight - el.clientHeight - el.scrollTop) <= QUERY_CHAT_ACTIVITY_FOLLOW_THRESHOLD_PX;
   const scrollChatActivityToLatest = () => {
@@ -207,7 +177,6 @@ export function ChatWorkspace(props: VisualElementProps) {
   };
   // New Chat normally commits text on blur. The expanded panel needs each edit immediately for Back.
   const queryText = () => sharedDraft ? chatText() : getQueryText(store, id);
-  const started = () => getChatRuntime(store, id).started;
   let newChatSettings: HTMLDivElement | undefined;
   const editor = createQueryEditor(props, {
     text: queryText,
@@ -455,9 +424,8 @@ export function ChatWorkspace(props: VisualElementProps) {
   });
 
   createEffect(() => {
-    const contentRevision = chatActivityContentRevision();
-    const followingLatest = chatActivityFollowingLatest();
-    if (contentRevision == null || !followingLatest) {
+    // Follow new activity and panel resizes, including restoring the smaller panel after expanding it.
+    if (!chatActivityFollowingLatest() || liveChatActivity() == null || chatActivityPanelHeightPx() == 0) {
       return;
     }
     const raf = window.requestAnimationFrame(() => {
@@ -626,9 +594,6 @@ export function ChatWorkspace(props: VisualElementProps) {
       960,
     );
     const contentLeftPx = () => Math.max(0, Math.round((boundsPx().w - contentWidthPx()) / 2));
-    const wrapperHeightPx = () => chatTextareaHeightPx() + draftAttachmentsRowPx() + QUERY_CHAT_SETTINGS_HEIGHT_PX;
-    const activityBottomPx = () =>
-      QUERY_CHAT_COMPOSER_BOTTOM_PX + wrapperHeightPx() + QUERY_CHAT_TRANSCRIPT_COMPOSER_GAP_PX / 2;
     const activityIsRunning = () => {
       const phase = liveChatActivity()?.phase;
       return phase != null && queryChatActivityIsRunning(phase);
@@ -721,10 +686,10 @@ export function ChatWorkspace(props: VisualElementProps) {
             </div>
             <div
               ref={chatActivityBody}
-              class="min-h-0 grow overflow-y-auto px-3 py-2 text-[13px] text-neutral-700"
-              style={`padding-bottom: ${chatActivityFollowingLatest() ? 8 : 44}px;`}
+              class="min-h-0 grow overflow-y-auto overscroll-contain px-4 pt-3 text-[13px] text-neutral-700"
+              style={`padding-bottom: ${chatActivityFollowingLatest() ? 12 : 44}px;`}
               onScroll={chatActivityScrollHandler}>
-              <QueryChatActivityRounds
+              <QueryChatActivityRounds liveChat
                 rounds={() => liveChatActivity()!.rounds}
                 errorMessage={() => liveChatActivity()!.errorMessage}
                 running={activityIsRunning}

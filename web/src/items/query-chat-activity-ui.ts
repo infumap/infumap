@@ -112,17 +112,24 @@ export function toggleQueryChatCompletedActivityExpanded(queryId: Uid, requestId
   bumpQueryChatCompletedActivityUi();
 }
 
-export function queryChatCompletedActivityReservePx(queryId: Uid, requestId: string): number {
-  const expanded = isQueryChatCompletedActivityExpanded(queryId, requestId);
-  if (!expanded) {
-    return QUERY_CHAT_ACTIVITY_HEADER_HEIGHT_PX;
-  }
+function expandedActivityBodyHeightPx(queryId: Uid, requestId: string): number {
   const bodyPx = completedActivityBodyHeightPxByQueryId.get(queryId)?.get(requestId) ??
     (QUERY_CHAT_ACTIVITY_MIN_HEIGHT_PX - QUERY_CHAT_ACTIVITY_HEADER_HEIGHT_PX);
-  return Math.min(
-    QUERY_CHAT_ACTIVITY_MAX_HEIGHT_PX,
-    Math.max(QUERY_CHAT_ACTIVITY_HEADER_HEIGHT_PX, QUERY_CHAT_ACTIVITY_HEADER_HEIGHT_PX + bodyPx),
-  );
+  return Math.min(QUERY_CHAT_ACTIVITY_MAX_HEIGHT_PX - QUERY_CHAT_ACTIVITY_HEADER_HEIGHT_PX, bodyPx);
+}
+
+export function queryChatCompletedActivityReservePx(queryId: Uid, requestId: string): number {
+  return QUERY_CHAT_ACTIVITY_HEADER_HEIGHT_PX +
+    (isQueryChatCompletedActivityExpanded(queryId, requestId) ? expandedActivityBodyHeightPx(queryId, requestId) : 0);
+}
+
+/** Sample during transcript layout, after the new heights have been included in the scroll range. */
+export function queryChatExpandedActivityHeightPx(queryId: Uid): number {
+  let height = 0;
+  for (const requestId of expandedCompletedActivityIdsByQueryId.get(queryId) ?? []) {
+    height += expandedActivityBodyHeightPx(queryId, requestId);
+  }
+  return height;
 }
 
 export function setQueryChatCompletedActivityBodyHeightPx(

@@ -411,6 +411,8 @@ const QueryChatToolApproval: Component<{
 
 export const QueryChatActivityRounds: Component<{
   rounds: () => Array<QueryChatActivityModelRound>,
+  /** The live panel above the full chat composer. */
+  liveChat?: boolean,
   /** Completed chat turn. The transcript already shows the final answer. */
   responseInfo?: boolean,
   errorMessage?: () => string | null,
@@ -420,27 +422,50 @@ export const QueryChatActivityRounds: Component<{
 }> = (props) => {
   const visibleRoundCount = () => props.rounds().filter(queryChatRoundHasContent).length;
   const errorMessage = () => props.errorMessage?.() ?? null;
+  const ToolDetails = (input: { label: string, value: unknown }) => (
+    <Show when={queryChatHasJsonValue(input.value)}>
+      <details class={props.liveChat ? "mt-1 min-w-0 text-[12px] text-neutral-500 open:w-full" : "mt-1 text-[11px] text-neutral-500"}>
+        <summary class="cursor-pointer select-none" classList={{ "text-neutral-400": !props.liveChat }}>{input.label}</summary>
+        <pre class="mt-1 select-text whitespace-pre-wrap wrap-anywhere text-neutral-600">{queryChatPrettyJson(input.value)}</pre>
+      </details>
+    </Show>
+  );
   return (
     <>
       <Index each={props.rounds()}>{(round, index) => {
         const reviewId = "privacy-" + createUniqueId();
         return <Show when={queryChatRoundHasContent(round())}>
-          <div class="mb-3 last:mb-0">
-            <Show when={visibleRoundCount() > 1}>
-              <div class="mb-1 text-[10px] font-medium uppercase tracking-wide text-neutral-400">
-                Round {round().number}
+          <div class={props.liveChat ? "border-t border-chrome-line py-3 first:border-0 first:pt-0 last:pb-0" : "mb-3 last:mb-0"}>
+            <Show when={props.liveChat} fallback={<>
+              <Show when={visibleRoundCount() > 1}>
+                <div class="mb-1 text-[10px] font-medium uppercase tracking-wide text-neutral-400">
+                  Round {round().number}
+                </div>
+              </Show>
+              <Show when={round().info}>{info => <ResponseInfo info={info()} />}</Show>
+            </>}>
+              <div class="mb-2 flex items-baseline gap-3 text-[12px]">
+                <span class="shrink-0 font-medium text-neutral-800">Round {round().number}</span>
+                <Show when={round().info}>{info =>
+                  <details class="min-w-0 grow text-neutral-500">
+                    <summary class="cursor-pointer select-none hover:text-neutral-800">
+                      Model details · <span class="wrap-anywhere">{info().model}</span>
+                    </summary>
+                    <div class="mt-2"><ResponseInfo info={info()} /></div>
+                  </details>
+                }</Show>
               </div>
             </Show>
-            <Show when={round().info}>{info => <ResponseInfo info={info()} />}</Show>
             <Show when={round().reasoning.trim() != ""}>
               <details class="mb-2" open={props.responseInfo || round().info == null || (props.running() && !round().complete)}>
                 <summary class="cursor-pointer select-none text-[12px] font-medium text-neutral-600">Thinking</summary>
-                <div class="mt-1 select-text whitespace-pre-wrap text-[12px] leading-[18px] text-neutral-600 [overflow-wrap:anywhere]">
+                <div class={`mt-1 select-text whitespace-pre-wrap wrap-anywhere ${props.liveChat
+                  ? "text-[14px] leading-[22px] text-neutral-700" : "text-[12px] leading-[18px] text-neutral-600"}`}>
                   {round().reasoning.trim()}
                 </div>
               </details>
             </Show>
-            <Show when={round().info != null && round().complete && round().reasoning.trim() == ""}>
+            <Show when={!props.liveChat && round().info != null && round().complete && round().reasoning.trim() == ""}>
               <div class="mb-2 text-[11px] text-neutral-500">No separate reasoning text returned.</div>
             </Show>
             <Show when={round().answer.trim() != "" && !(props.responseInfo && index == props.rounds().length - 1)}>
@@ -448,16 +473,15 @@ export const QueryChatActivityRounds: Component<{
                 <div class="mb-1 text-[11px] font-medium uppercase tracking-wide text-neutral-400">
                   {round().toolCalls.length > 0 || round().complete ? "Answer" : "Answering"}
                 </div>
-                <div
-                  class="select-text whitespace-pre-wrap text-[13px] leading-5 text-neutral-700"
-                  style="overflow-wrap: anywhere;">
+                <div class={`select-text whitespace-pre-wrap wrap-anywhere ${props.liveChat
+                  ? "text-[15px] leading-6 text-neutral-800" : "text-[13px] leading-5 text-neutral-700"}`}>
                   {round().answer.trim()}
                 </div>
               </div>
             </Show>
             <Show when={round().privacyReview}>{review =>
               <QueryPrivacyReview id={reviewId} review={review()} duration={queryChatToolDurationLabel(review().durationMs)}
-                responseInfo={props.responseInfo} />
+                plain={props.responseInfo || props.liveChat} />
             }</Show>
             <Index each={round().toolCalls}>{(toolCall, toolIndex) =>
               <div class={`flex items-start gap-2 py-1.5 ${
@@ -479,31 +503,15 @@ export const QueryChatActivityRounds: Component<{
                   </Show>
                   <Show when={toolCall().status != "awaiting_approval" && queryChatToolCallHeadline(toolCall()) != null}>
                     <div
-                      class="truncate text-[11px] text-neutral-400"
+                      class={props.liveChat ? "mt-0.5 line-clamp-2 wrap-anywhere text-[12px] text-neutral-600" : "truncate text-[11px] text-neutral-400"}
                       title={queryChatToolCallHeadline(toolCall()) ?? undefined}>
                       {queryChatToolCallHeadline(toolCall())}
                     </div>
                   </Show>
-                  <Show when={toolCall().status != "awaiting_approval" && queryChatHasJsonValue(toolCall().arguments)}>
-                    <details class="mt-1 text-[11px] text-neutral-500">
-                      <summary class="cursor-pointer select-none text-neutral-400">Arguments</summary>
-                      <pre
-                        class="mt-1 select-text whitespace-pre-wrap text-neutral-600"
-                        style="overflow-wrap: anywhere;">
-                        {queryChatPrettyJson(toolCall().arguments)}
-                      </pre>
-                    </details>
-                  </Show>
-                  <Show when={queryChatHasJsonValue(toolCall().resultPreview)}>
-                    <details class="mt-1 text-[11px] text-neutral-500">
-                      <summary class="cursor-pointer select-none text-neutral-400">Result</summary>
-                      <pre
-                        class="mt-1 select-text whitespace-pre-wrap text-neutral-600"
-                        style="overflow-wrap: anywhere;">
-                        {queryChatPrettyJson(toolCall().resultPreview)}
-                      </pre>
-                    </details>
-                  </Show>
+                  <div class={props.liveChat ? "flex flex-wrap gap-x-4" : "contents"}>
+                    <ToolDetails label="Arguments" value={toolCall().status == "awaiting_approval" ? null : toolCall().arguments} />
+                    <ToolDetails label="Result" value={toolCall().resultPreview} />
+                  </div>
                 </div>
               </div>
             }</Index>

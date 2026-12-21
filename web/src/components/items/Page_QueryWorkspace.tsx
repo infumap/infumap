@@ -25,6 +25,7 @@ import { VesCache } from "../../layout/ves-cache";
 import { PageVisualElementProps } from "./Page";
 import { itemCanEdit } from "../../items/base/capabilities-item";
 import { ClientOnlyItemKind } from "../../items/base/item";
+import { queryChatExpandedActivityHeightPx } from "../../items/query-chat-activity-ui";
 import { desktopStackRootStyle, miniatureChildItemRadiusStyle, scrollGestureStyleForArrangeAlgorithm } from "./helper";
 import { PageGroupBoxes } from "./PageGroupBoxes";
 import { LinearSelectionGapCover, linearSelectionGapAfterBoundsPx } from "./LinearSelectionGapCover";
@@ -46,6 +47,7 @@ export const Page_QueryWorkspace: Component<PageVisualElementProps> = (props: Pa
   let scrollDiv: HTMLDivElement | undefined;
   let updatingScrollTop = false;
   let previousChildAreaHeightPx: number | null = null;
+  let previousActivityHeightPx = 0;
   let latestScrollTopPx = 0;
   let followingLatestChatTurn = true;
 
@@ -89,11 +91,18 @@ export const Page_QueryWorkspace: Component<PageVisualElementProps> = (props: Pa
       // it would stop this effect following later scroll changes (e.g. arrow keys moving the focus through search
       // results after more of them were loaded).
       const scrollYProp = store.perItem.getPageScrollYProp(pageVeid);
-      // More catalog results were loaded below: keep the ones in view where they are.
-      const shouldPreserveAbsoluteScrollTop =
-        pageFns().hasCatalogResultContext() &&
-        previousChildAreaHeightPx != null &&
-        pageFns().childAreaBoundsPx().h > previousChildAreaHeightPx;
+      const heightPx = pageFns().childAreaBoundsPx().h;
+      const catalogGrew = pageFns().hasCatalogResultContext() &&
+        previousChildAreaHeightPx != null && heightPx > previousChildAreaHeightPx;
+      // Response info grows below its heading, first by an estimate and then by the measured height.
+      // Following the bottom or scaling the scroll offset would move the heading on both passes.
+      let activityResized = false;
+      if (isChat() && heightPx != previousChildAreaHeightPx) {
+        const activityHeightPx = queryChatExpandedActivityHeightPx(pageFns().pageItem().parentId);
+        activityResized = previousChildAreaHeightPx != null && activityHeightPx != previousActivityHeightPx;
+        previousActivityHeightPx = activityHeightPx;
+        if (activityResized) { followingLatestChatTurn = latestScrollTopPx >= maxPx; }
+      }
 
       if (isChat() && followingLatestChatTurn) {
         scrollDiv.scrollTop = maxPx;
@@ -101,7 +110,7 @@ export const Page_QueryWorkspace: Component<PageVisualElementProps> = (props: Pa
         // The scroll signal has equals: false and this effect reads it above, so an unconditional write here re-runs
         // the effect forever (stack overflow in Solid's runUpdates).
         if (scrollYProp != 1) { store.perItem.setPageScrollYProp(pageVeid, 1); }
-      } else if (shouldPreserveAbsoluteScrollTop) {
+      } else if (catalogGrew || activityResized) {
         const preservedScrollTopPx = Math.min(latestScrollTopPx, maxPx);
         scrollDiv.scrollTop = preservedScrollTopPx;
         latestScrollTopPx = preservedScrollTopPx;
