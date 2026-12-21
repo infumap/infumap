@@ -10,6 +10,7 @@ use tokio::fs;
 
 use crate::ai::artifact_io::{atomic_write, sha256};
 use crate::ai::artifact_paths::{item_text_content_path, item_text_manifest_path};
+use crate::storage::db::Db;
 use crate::storage::object::{self as storage_object, ObjectStore};
 
 use super::pdf::markdown_fragment_source;
@@ -195,9 +196,14 @@ fn chat_visible_text(bytes: &[u8], item_id: &str) -> InfuResult<Option<String>> 
   Ok(normalize_text_source(&parts.join("\n\n")))
 }
 
-/// Live transcripts are mutable local primary data, never object-store text copies.
-pub async fn build_live_chat_fragment_artifact(data_dir: &str, item: &Item) -> InfuResult<FragmentBuildOutcome> {
-  let bytes = crate::ai::chat_transcripts::read_transcript_bytes(data_dir, &item.owner_id, &item.id).await?;
+/// Only the visible conversation is searchable. Never make a generic text copy of a transcript.
+pub async fn build_live_chat_fragment_artifact(
+  data_dir: &str,
+  db: &tokio::sync::Mutex<Db>,
+  store: &ObjectStore,
+  item: &Item,
+) -> InfuResult<FragmentBuildOutcome> {
+  let bytes = crate::ai::chat_transcripts::read_for_search(db, store, item).await?;
   let source =
     chat_visible_text(&bytes, &item.id)?.and_then(|text| markdown_fragment_source(FragmentSourceKind::Chat, &text));
   write_fragment_source_artifact(data_dir, item, source, FragmentSourceKind::Chat, sha256(&bytes)).await

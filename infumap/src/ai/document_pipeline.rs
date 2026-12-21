@@ -415,6 +415,7 @@ async fn reconcile_document_fragment_item(
   };
   let outcome = build_document_fragment_artifact(
     config,
+    &db,
     &item_snapshot,
     candidate.kind,
     object_encryption_key,
@@ -449,6 +450,7 @@ async fn reconcile_document_fragment_item(
 
 async fn build_document_fragment_artifact(
   config: &DocumentFragmentPipelineConfig,
+  db: &Mutex<Db>,
   item: &Item,
   kind: DocumentFragmentKind,
   object_encryption_key: Option<String>,
@@ -456,7 +458,9 @@ async fn build_document_fragment_artifact(
   pdf_caption_url: Option<String>,
 ) -> InfuResult<FragmentBuildOutcome> {
   match kind {
-    DocumentFragmentKind::Chat => build_live_chat_fragment_artifact(&config.data_dir, item).await,
+    DocumentFragmentKind::Chat => {
+      build_live_chat_fragment_artifact(&config.data_dir, db, &config.object_store, item).await
+    }
     DocumentFragmentKind::Pdf => {
       build_pdf_fragment_artifact(
         &config.data_dir,

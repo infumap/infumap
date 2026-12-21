@@ -411,6 +411,10 @@ async fn item_check_stamp(
     index_identity,
     files,
   ))?);
+  if let Some(version) = item.object_version_id {
+    // A restored item log can select a different snapshot without changing any file timestamps.
+    return Ok(sha256(&serde_json::to_vec(&(stamp, version))?)[..32].to_owned());
+  }
   if let Some(pdf) = published {
     let stamp = sha256(&serde_json::to_vec(&(stamp, pdf.manifest.fragment_input_sha256()?))?);
     return Ok(stamp[..32].to_owned());
@@ -433,9 +437,10 @@ async fn reconcile_item_artifacts(data_dir: &str, item: &Item, context: Option<&
     return Ok(false);
   };
   let input = match kind {
-    SearchContentKind::Chat => {
-      sha256(&super::chat_transcripts::read_transcript_bytes(data_dir, &item.owner_id, &item.id).await?)
-    }
+    SearchContentKind::Chat => match super::chat_transcripts::local_for_startup(data_dir, item).await? {
+      Some(bytes) => sha256(&bytes),
+      None => return Ok(false),
+    },
     // Without a local copy the worker must read the original once to make one.
     SearchContentKind::Markdown | SearchContentKind::Text => match read_local_text_copy(data_dir, item).await? {
       Some(bytes) => sha256(&bytes),

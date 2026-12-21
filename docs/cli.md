@@ -272,6 +272,11 @@ Options:
 
 Build fresh per-user lexical search indexes from the current item database and search-fragment artifacts. This command rebuilds both item-title and document-fragment lexical indexes.
 
+For chats, the rebuild reads the [local transcript](data.md#chats) and indexes only user messages
+and completed answers. If the local file is missing and the item log references a published snapshot,
+the command restores that version from the configured stores. If recovery fails, fix access to the
+snapshot and rerun the command.
+
 Stop the Infumap web server before running this command. The existing lexical indexes remain in place while temporary replacements are built. After a user's temporary indexes are complete, they are compacted and installed for that user.
 
 The rebuild commits work and writes a checkpoint after each batch. It is safe to interrupt with Ctrl-C. Running the same command again resumes from a valid checkpoint. If the set of users or items changed after the checkpoint was written, the partial rebuild is discarded and a fresh one begins.

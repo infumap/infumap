@@ -19,21 +19,18 @@
 //! only the new message and the revision it expects, and the model history is built from the file. If the client
 //! sent the history, a reload, a second tab or a cancelled turn would leave two copies that disagree.
 //!
-//! A live chat is kept here rather than in the object store because object content is immutable. Rewriting a blob
-//! on every turn would need writes to every configured store with no atomicity across them, and would invalidate
-//! everything derived from the content by item id: fragments, the content index and the search startup check.
-//! These files are primary data and are neither backed up nor encrypted.
+//! Local files hold the latest edits. If a published file is lost, recover its exact snapshot before
+//! reading or appending. A local-only transcript is still primary data.
 //!
 //! JSONL rather than Markdown: a transcript holds tool calls, reasoning and activity, and Markdown can't be parsed
 //! back reliably, since separators such as `**You**` can appear in user text.
 //!
 //! Each append is one complete newline-terminated record, followed by a sync. A reader ignores an
 //! incomplete last line; taking the chat lock truncates it before anything else is appended.
-//! Readers do not take the lock.
+//! Readers of existing files do not take the lock.
 
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, HashSet};
 use std::path::PathBuf;
-use std::sync::{Arc, Mutex, OnceLock, Weak};
 
 use infusdk::util::infu::InfuResult;
 use infusdk::util::uid::{Uid, is_uid};
@@ -48,6 +45,7 @@ use super::configuration::TurnSettings;
 use super::mcp::MappedMcpToolTarget;
 use super::{ChatHistoryMessage, OpenAiChatMessage, OpenAiToolSpec, ResponseInfo};
 use crate::ai::artifact_io::atomic_write;
+use crate::ai::chat_transcripts::{ChatFile, CopyState, chat_lock, complete_len};
 use crate::ai::inference::{OpenAiChatCompletionRequest, backend::ChatAdapter, messages_for_adapter};
 use crate::query_configuration::ScopeRef;
 use crate::util::fs::expand_tilde;
@@ -805,11 +803,6 @@ pub(super) fn transcript_path(data_dir: &str, user_id: &Uid, query_item_id: &Uid
   crate::ai::chat_transcripts::transcript_path(data_dir, user_id, query_item_id)
 }
 
-/// The length of the complete records: everything up to and including the last newline.
-fn complete_len(bytes: &[u8]) -> usize {
-  bytes.iter().rposition(|byte| *byte == b'\n').map_or(0, |index| index + 1)
-}
-
 /// Parses the complete records. None if there is not even a complete header line. A malformed record
 /// before the last line is an error, never skipped.
 pub(super) fn parse_transcript(bytes: &[u8]) -> InfuResult<Option<Transcript>> {
@@ -864,91 +857,53 @@ fn parse_v5_record(line: &[u8]) -> InfuResult<TranscriptRecord> {
   Ok(serde_json::from_value(value)?)
 }
 
-/// Reads a transcript without the chat lock. A record being appended concurrently is an incomplete
-/// last line and is ignored.
-pub(super) async fn read_transcript(
-  data_dir: &str,
-  user_id: &Uid,
-  query_item_id: &Uid,
-) -> InfuResult<Option<Transcript>> {
-  match read_transcript_bytes(data_dir, user_id, query_item_id).await? {
-    Some(bytes) => parse_transcript(&bytes),
+/// Unlike a live append, an immutable snapshot must contain only complete records.
+pub(crate) fn validate_chat_snapshot(bytes: &[u8], id: &Uid) -> InfuResult<()> {
+  if !bytes.ends_with(b"\n") || parse_for_query(bytes, id)?.is_none() {
+    return Err("Incomplete published transcript.".into());
+  }
+  Ok(())
+}
+
+fn parse_for_query(bytes: &[u8], id: &Uid) -> InfuResult<Option<Transcript>> {
+  let transcript = parse_transcript(bytes)?;
+  if transcript.as_ref().is_some_and(|t| &t.header.query_item_id != id) {
+    return Err("Transcript belongs to a different query.".into());
+  }
+  Ok(transcript)
+}
+
+pub(super) async fn read_transcript(file: &ChatFile<'_>) -> InfuResult<Option<Transcript>> {
+  match file.read_bytes().await? {
+    Some(bytes) => parse_for_query(&bytes, file.id),
     None => Ok(None),
   }
-}
-
-/// A snapshot of the complete records, without taking the chat lock or changing the file.
-pub(super) async fn read_transcript_bytes(
-  data_dir: &str,
-  user_id: &Uid,
-  query_item_id: &Uid,
-) -> InfuResult<Option<Vec<u8>>> {
-  let path = transcript_path(data_dir, user_id, query_item_id)?;
-  let mut bytes = match fs::read(&path).await {
-    Ok(bytes) => bytes,
-    Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
-    Err(e) => return Err(e.into()),
-  };
-  bytes.truncate(complete_len(&bytes));
-  Ok(Some(bytes))
-}
-
-type ChatLockKey = (Uid, Uid);
-
-fn chat_locks() -> &'static Mutex<HashMap<ChatLockKey, Weak<tokio::sync::Mutex<()>>>> {
-  static LOCKS: OnceLock<Mutex<HashMap<ChatLockKey, Weak<tokio::sync::Mutex<()>>>>> = OnceLock::new();
-  LOCKS.get_or_init(|| Mutex::new(HashMap::new()))
-}
-
-fn chat_lock(user_id: &Uid, query_item_id: &Uid) -> Arc<tokio::sync::Mutex<()>> {
-  let mut locks = chat_locks().lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-  let key = (user_id.clone(), query_item_id.clone());
-  if let Some(lock) = locks.get(&key).and_then(Weak::upgrade) {
-    return lock;
-  }
-  locks.retain(|_, lock| lock.strong_count() > 0);
-  let lock = Arc::new(tokio::sync::Mutex::new(()));
-  locks.insert(key, Arc::downgrade(&lock));
-  lock
-}
-
-/// Whether the chat lock is held: a turn is running, or, briefly, a deletion.
-pub(super) fn chat_is_locked(user_id: &Uid, query_item_id: &Uid) -> bool {
-  let locks = chat_locks().lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-  let key = (user_id.clone(), query_item_id.clone());
-  locks.get(&key).and_then(Weak::upgrade).is_some_and(|lock| lock.try_lock().is_err())
 }
 
 /// Takes the chat lock, or returns None if it is held. A turn holds it for its whole length, and a
 /// concurrent turn or deletion fails immediately. Truncates an incomplete last line left by a failed
 /// append before anything else can be appended.
-pub(super) async fn try_lock_transcript(
-  data_dir: &str,
-  user_id: &Uid,
-  query_item_id: &Uid,
-) -> InfuResult<Option<LockedTranscript>> {
-  let path = transcript_path(data_dir, user_id, query_item_id)?;
-  let Ok(guard) = chat_lock(user_id, query_item_id).try_lock_owned() else {
+pub(super) async fn try_lock_transcript(file: &ChatFile<'_>) -> InfuResult<Option<LockedTranscript>> {
+  let Ok(guard) = chat_lock(file.owner, file.id).try_lock_owned() else {
     return Ok(None);
   };
-  let bytes = match fs::read(&path).await {
-    Ok(bytes) => bytes,
-    Err(e) if e.kind() == std::io::ErrorKind::NotFound => vec![],
-    Err(e) => return Err(e.into()),
-  };
-  let transcript = parse_transcript(&bytes)?;
+  let path = file.path.clone();
+  let bytes = file.read_locked().await?.unwrap_or_default();
+  let transcript = parse_for_query(&bytes, file.id)?;
+  let state = CopyState::load_for_edit(&path, file.version()).await?;
   let complete_len = complete_len(&bytes);
   if transcript.is_some() && complete_len < bytes.len() {
     let file = fs::OpenOptions::new().write(true).open(&path).await?;
     file.set_len(complete_len as u64).await?;
     file.sync_all().await?;
   }
-  Ok(Some(LockedTranscript { _guard: guard, path, transcript, failed: false }))
+  Ok(Some(LockedTranscript { _guard: guard, path, state, transcript, failed: false }))
 }
 
 /// A transcript under the chat lock.
 pub(super) struct LockedTranscript {
   _guard: OwnedMutexGuard<()>,
+  state: Option<CopyState>,
   path: PathBuf,
   /// None if the file does not exist, or has no complete header line.
   transcript: Option<Transcript>,
@@ -999,6 +954,9 @@ impl LockedTranscript {
     for line in original.split_inclusive(|b| *b == b'\n').skip(1).take(keep) {
       bytes.extend_from_slice(line);
     }
+    if let Some(state) = &mut self.state {
+      state.mark_dirty(&self.path).await?;
+    }
     atomic_write(&self.path, &bytes).await?;
     chat.header = header;
     chat.turns.truncate(index);
@@ -1039,6 +997,9 @@ impl LockedTranscript {
     let transcript = self.transcript.as_mut().ok_or("Transcript does not exist.")?;
     transcript.check(&record)?;
     let line = record_line(&record)?;
+    if let Some(state) = &mut self.state {
+      state.mark_dirty(&self.path).await?;
+    }
     let result: InfuResult<()> = async {
       let mut file = fs::OpenOptions::new().append(true).open(&self.path).await?;
       file.write_all(line.as_bytes()).await?;
@@ -1074,6 +1035,7 @@ pub(super) async fn remove_transcript_unless_locked(
     return Ok(false);
   };
   remove_file_if_present(&path.with_extension("topics.json")).await?;
+  remove_file_if_present(&path.with_extension("storage.json")).await?;
   remove_file_if_present(&path).await?;
   Ok(true)
 }
@@ -1100,7 +1062,9 @@ pub(super) async fn remove_orphan_transcripts(
       remove_file_if_present(&entry.path()).await?;
       continue;
     }
-    if let Some(id) = name.strip_suffix(".topics.json").filter(|id| is_uid(id)) {
+    if let Some(id) =
+      name.strip_suffix(".topics.json").or_else(|| name.strip_suffix(".storage.json")).filter(|id| is_uid(id))
+    {
       if !is_live(&id.to_owned()) {
         remove_file_if_present(&entry.path()).await?;
       }
@@ -1128,6 +1092,16 @@ mod tests {
   use crate::query_configuration::QueryConfiguration;
   use infusdk::util::uid::new_uid;
   use std::path::Path;
+
+  use crate::ai::chat_transcripts::chat_is_locked;
+
+  async fn try_lock_transcript(dir: &str, owner: &Uid, id: &Uid) -> InfuResult<Option<LockedTranscript>> {
+    super::try_lock_transcript(&ChatFile::local(dir, owner, id)?).await
+  }
+
+  async fn read_transcript(dir: &str, owner: &Uid, id: &Uid) -> InfuResult<Option<Transcript>> {
+    super::read_transcript(&ChatFile::local(dir, owner, id)?).await
+  }
 
   struct TempDir(PathBuf);
 
@@ -1892,6 +1866,10 @@ mod tests {
     let chats_dir = f.path().parent().unwrap().to_path_buf();
     fs::write(chats_dir.join(".artifact-x.tmp"), b"partial").await.unwrap();
     fs::write(chats_dir.join("notes.txt"), b"unrelated").await.unwrap();
+    let orphan_marker = chats_dir.join(format!("{}.storage.json", new_uid()));
+    let live_marker = f.path().with_extension("storage.json");
+    fs::write(&orphan_marker, b"orphan").await.unwrap();
+    fs::write(&live_marker, b"live").await.unwrap();
 
     let live = f.query_item_id.clone();
     let removed = remove_orphan_transcripts(f.data_dir(), &f.user_id, |id| *id == live).await.unwrap();
@@ -1900,6 +1878,8 @@ mod tests {
     assert!(read_transcript(f.data_dir(), &f.user_id, &orphan_id).await.unwrap().is_none());
     assert!(!chats_dir.join(".artifact-x.tmp").exists());
     assert!(chats_dir.join("notes.txt").exists());
+    assert!(!orphan_marker.exists());
+    assert!(live_marker.exists());
     assert_eq!(remove_orphan_transcripts(f.data_dir(), &new_uid(), |_| false).await.unwrap(), 0);
   }
 

@@ -13,6 +13,7 @@ use infusdk::util::geometry::{GRID_SIZE, Vector};
 use std::collections::{HashMap, HashSet};
 use std::io;
 use tokio::net::TcpListener;
+use tokio::sync::Notify;
 
 // Exercise the actual rust-s3 requests, including conditional headers, error statuses and listing XML.
 #[derive(Default)]
@@ -23,6 +24,7 @@ struct Bucket {
   reject_put: Option<u16>,
   reject_delete: bool,
   disconnect_after_put: bool,
+  pause_get: Option<(Arc<Notify>, Arc<Notify>)>,
 }
 
 impl Bucket {
@@ -30,6 +32,13 @@ impl Bucket {
     let (parts, body) = req.into_parts();
     let bytes = body.collect().await.unwrap().to_bytes();
     let path = parts.uri.path().strip_prefix("/bucket").unwrap().trim_start_matches('/');
+    if parts.method == Method::GET && !path.is_empty() {
+      let pause = state.lock().unwrap().pause_get.take();
+      if let Some((started, resume)) = pause {
+        started.notify_one();
+        resume.notified().await;
+      }
+    }
     let mut bucket = state.lock().unwrap();
     bucket.requests.push(format!("{} {path}", parts.method));
     let (status, body) = match parts.method {
@@ -128,6 +137,59 @@ async fn local_store() -> (ObjectStore, Item, String, impl Drop) {
   )
   .unwrap();
   (store, query, user.object_encryption_key.clone(), dir)
+}
+
+#[tokio::test]
+async fn concurrent_chat_recovery_fetches_once_and_rechecks_the_reference_before_install() {
+  use crate::ai::chat_transcripts::ChatFile;
+
+  let (mut db, owner, _, _dir) = crate::web::routes::command::test_pdf_db().await;
+  let user = db.user.get(&owner).unwrap();
+  let mut query =
+    Item::new_query(&user.queries_page_id, vec![128], Vector { x: 0, y: 0 }, GRID_SIZE, RelationshipToParent::Child);
+  query.owner_id = owner.clone();
+  let id = &query.id;
+  let secret = user.object_encryption_key.clone();
+  db.item.add(query.clone()).await.unwrap();
+  let (s3, bucket) = Bucket::start().await;
+  let mut store = local_for_test(db.item.data_dir());
+  let stores = Arc::get_mut(&mut store).unwrap();
+  stores.s3_1_data_store = Some(s3);
+  stores.read_from = vec![ObjectStoreName::S3_1];
+  let snapshot = |n| format!("{{\"type\":\"header\",\"version\":7,\"queryItemId\":\"{id}\",\"createdAt\":{n}}}\n");
+  for version in 1..=2 {
+    let v = put_next_version(&store, &query, snapshot(version).as_bytes(), &secret).await.unwrap();
+    query.object_version_id = Some(v);
+  }
+  db.item.advance_query_object_version(&owner, id, None, 1).await.unwrap();
+  let db = tokio::sync::Mutex::new(db);
+  let stale = ChatFile::open(&db, &store, &owner, id).await.unwrap();
+  let (started, resume) = (Arc::new(Notify::new()), Arc::new(Notify::new()));
+  bucket.lock().unwrap().pause_get = Some((started.clone(), resume.clone()));
+  let advance = async {
+    started.notified().await;
+    // A database operation must be able to complete while a GET is in flight.
+    assert!(db.lock().await.item.advance_query_object_version(&owner, id, Some(1), 2).await.unwrap());
+    resume.notify_one();
+  };
+  tokio::time::timeout(std::time::Duration::from_secs(5), async {
+    let (result, ()) = tokio::join!(stale.read_bytes(), advance);
+    assert!(result.is_err());
+    assert!(!stale.path.exists());
+  })
+  .await
+  .unwrap();
+
+  let current = ChatFile::open(&db, &store, &owner, id).await.unwrap();
+  let (first, second) = tokio::join!(current.read_bytes(), current.read_bytes());
+  for result in [first, second, current.read_bytes().await] {
+    assert_eq!(result.unwrap().unwrap(), snapshot(2).as_bytes());
+  }
+  let requests = &bucket.lock().unwrap().requests;
+  assert_eq!(
+    requests.iter().filter(|s| s.starts_with("GET ")).collect::<Vec<_>>(),
+    [&format!("GET {owner}_{id}_1"), &format!("GET {owner}_{id}_2")]
+  );
 }
 
 #[tokio::test]

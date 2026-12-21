@@ -209,6 +209,38 @@ impl ObjectStore {
   }
 }
 
+pub fn from_config(config: &config::Config, data_dir: &str) -> InfuResult<Arc<ObjectStore>> {
+  use crate::config::{
+    CONFIG_ENABLE_LOCAL_OBJECT_STORAGE, CONFIG_ENABLE_S3_1_OBJECT_STORAGE, CONFIG_ENABLE_S3_2_OBJECT_STORAGE,
+    CONFIG_OBJECT_STORAGE_READ_FROM, CONFIG_S3_1_BUCKET, CONFIG_S3_1_ENDPOINT, CONFIG_S3_1_KEY, CONFIG_S3_1_REGION,
+    CONFIG_S3_1_SECRET, CONFIG_S3_2_BUCKET, CONFIG_S3_2_ENDPOINT, CONFIG_S3_2_KEY, CONFIG_S3_2_REGION,
+    CONFIG_S3_2_SECRET,
+  };
+  new(
+    data_dir,
+    config.get_bool(CONFIG_ENABLE_LOCAL_OBJECT_STORAGE).map_err(|e| e.to_string())?,
+    config.get_bool(CONFIG_ENABLE_S3_1_OBJECT_STORAGE).map_err(|e| e.to_string())?,
+    config.get_string(CONFIG_S3_1_REGION).ok(),
+    config.get_string(CONFIG_S3_1_ENDPOINT).ok(),
+    config.get_string(CONFIG_S3_1_BUCKET).ok(),
+    config.get_string(CONFIG_S3_1_KEY).ok(),
+    config.get_string(CONFIG_S3_1_SECRET).ok(),
+    config.get_bool(CONFIG_ENABLE_S3_2_OBJECT_STORAGE).map_err(|e| e.to_string())?,
+    config.get_string(CONFIG_S3_2_REGION).ok(),
+    config.get_string(CONFIG_S3_2_ENDPOINT).ok(),
+    config.get_string(CONFIG_S3_2_BUCKET).ok(),
+    config.get_string(CONFIG_S3_2_KEY).ok(),
+    config.get_string(CONFIG_S3_2_SECRET).ok(),
+    config.get_string(CONFIG_OBJECT_STORAGE_READ_FROM).ok(),
+  )
+  .map_err(|e| format!("Failed to initialize object store: {}", e).into())
+}
+
+#[cfg(test)]
+pub(crate) fn local_for_test(data_dir: &str) -> Arc<ObjectStore> {
+  new(data_dir, true, false, None, None, None, None, None, false, None, None, None, None, None, None).unwrap()
+}
+
 pub fn new(
   data_dir: &str,
   enable_local_object_storage: bool,

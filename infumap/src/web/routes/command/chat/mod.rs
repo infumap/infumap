@@ -15,6 +15,7 @@
 // along with this program.  If not, see <https://www.gnu.org/licenses/>.
 
 use super::*;
+use crate::ai::chat_transcripts::{ChatFile, authorized_query, chat_is_locked};
 use futures_util::FutureExt as _;
 use http_body_util::{BodyExt as _, StreamBody};
 use hyper::body::Frame;
@@ -24,6 +25,7 @@ use std::sync::{Mutex, OnceLock};
 use time::OffsetDateTime;
 use tokio::sync::{mpsc, oneshot};
 use tokio_stream::wrappers::ReceiverStream;
+pub(crate) use transcript::validate_chat_snapshot;
 
 use super::scope::{MAX_SCOPE_ITEMS, ResolvedScope, ScopeSource, resolve_item_scope, resolve_scope_ref};
 use super::skills::{MAX_SKILLS_PER_MESSAGE, read_skills};
@@ -88,7 +90,7 @@ async fn ensure_query_entry_locked(
   session: &Session,
   first_turn_query_item_id: Option<Uid>,
 ) -> InfuResult<(Uid, Vec<Uid>)> {
-  let (queries_page_id, data_dir, pinned_ids) = {
+  let (queries_page_id, pinned_ids) = {
     let db = db.lock().await;
     let user = db.user.get(&session.user_id).ok_or("The user was not found.")?;
     let children = db.item.get_children(&user.queries_page_id)?;
@@ -97,17 +99,19 @@ async fn ensure_query_entry_locked(
       .filter(|item| item.item_type == ItemType::Search && !super::is_unpinned(item))
       .map(|item| item.id.clone())
       .collect::<Vec<_>>();
-    (user.queries_page_id.clone(), db.item.data_dir().to_owned(), pinned_ids)
+    (user.queries_page_id.clone(), pinned_ids)
   };
 
   let mut archived_ids = Vec::<Uid>::new();
   for id in pinned_ids {
-    if archive_used_query_entry(db, session, &data_dir, &queries_page_id, &id).await? {
+    if archive_used_query_entry(db, session, &object_store, &queries_page_id, &id).await? {
       archived_ids.push(id);
     }
   }
   if let Some(id) = first_turn_query_item_id {
-    if !archived_ids.contains(&id) && archive_used_query_entry(db, session, &data_dir, &queries_page_id, &id).await? {
+    if !archived_ids.contains(&id)
+      && archive_used_query_entry(db, session, &object_store, &queries_page_id, &id).await?
+    {
       archived_ids.push(id);
     }
   }
@@ -131,7 +135,8 @@ async fn ensure_query_entry_locked(
   let pinned_id = if let Some(id) = pinned_id {
     id
   } else if let Some(id) = reusable_id {
-    let unused = read_transcript(&data_dir, &session.user_id, &id).await?.is_none_or(|t| t.turns.is_empty());
+    let file = ChatFile::open(db, &object_store, &session.user_id, &id).await?;
+    let unused = read_transcript(&file).await?.is_none_or(|t| t.turns.is_empty());
     if unused {
       let mut item = {
         let db = db.lock().await;
@@ -154,21 +159,12 @@ async fn ensure_query_entry_locked(
 async fn archive_used_query_entry(
   db: &Arc<tokio::sync::Mutex<Db>>,
   session: &Session,
-  data_dir: &str,
+  object_store: &object::ObjectStore,
   queries_page_id: &Uid,
   id: &Uid,
 ) -> InfuResult<bool> {
-  {
-    let db = db.lock().await;
-    let item = db.item.get(id)?;
-    if item.owner_id != session.user_id
-      || item.parent_id.as_ref() != Some(queries_page_id)
-      || item.item_type != ItemType::Search
-    {
-      return Err("The query item is not in the user's Queries page.".into());
-    }
-  }
-  let Some(first_user) = first_user_record(data_dir, &session.user_id, id).await? else {
+  let file = ChatFile::open(db, object_store, &session.user_id, id).await?;
+  let Some(first_turn) = read_transcript(&file).await?.and_then(|chat| chat.turns.into_iter().next()) else {
     return Ok(false);
   };
   let mut item = {
@@ -187,19 +183,13 @@ async fn archive_used_query_entry(
     item.pinned_to = None;
   }
   if was_untitled {
-    item.title = Some(title_from_prompt(&first_user));
+    item.title = Some(title_from_prompt(&first_turn.user));
   }
   if was_pinned || was_untitled {
     let json = serde_json::to_string(&item.to_api_json()?)?;
     super::item_ops::update_item_for_server(db, &json, &Some(session.clone())).await?;
   }
   Ok(true)
-}
-
-/// The first message of a query item's chat, if it has started.
-async fn first_user_record(data_dir: &str, user_id: &Uid, query_item_id: &Uid) -> InfuResult<Option<UserRecord>> {
-  let transcript = read_transcript(data_dir, user_id, query_item_id).await?;
-  Ok(transcript.and_then(|chat| chat.turns.into_iter().next()).map(|turn| turn.user))
 }
 
 async fn add_empty_query_entry(
@@ -281,8 +271,7 @@ pub(super) use markdown::markdown_answer_notes;
 pub(super) use scope_attachments::item_full_text;
 use transcript::{
   ActivityRound, ChatAttachment, ChatSetup, ContextTokenCount, LockedTranscript, SentFrom, TRANSCRIPT_FORMAT_VERSION,
-  Transcript, TranscriptHeader, TurnOutcome, TurnStatus, UserRecord, chat_is_locked, read_transcript,
-  try_lock_transcript,
+  Transcript, TranscriptHeader, TurnOutcome, TurnStatus, UserRecord, read_transcript, try_lock_transcript,
 };
 
 // A backstop against a model that loops forever, not a budget: a turn reaches it only if something has gone wrong.
@@ -979,8 +968,8 @@ pub async fn serve_chat_stream_route(
   let start_reservation = if let Some(query_item_id) = &request.query_item_id {
     let reservation = runs::reserve_start(&session.user_id, query_item_id, &stream_request_id).await;
     // A retry can wait for resource preparation. Authorize the chat after waiting, before exposing any output.
-    let data_dir = match live_chat_data_dir(db, &session, query_item_id).await {
-      Ok(data_dir) => data_dir,
+    let file = match ChatFile::open(db, &object_store, &session.user_id, query_item_id).await {
+      Ok(file) => file,
       Err(_) => return not_found_response(),
     };
     if let Some(run) = runs::find(&session.user_id, query_item_id, &stream_request_id) {
@@ -990,7 +979,7 @@ pub async fn serve_chat_stream_route(
     }
     let identity =
       ChatRunControlRequest { query_item_id: query_item_id.clone(), request_id: stream_request_id.clone() };
-    match recover_chat_run(&data_dir, &session.user_id, &identity).await {
+    match recover_chat_run(&file, &identity).await {
       Ok(SavedChatRun::Snapshot(snapshot)) => {
         return single_chat_stream_event_response(stream_request_id, ChatStreamEventKind::Snapshot { snapshot });
       }
@@ -1006,7 +995,7 @@ pub async fn serve_chat_stream_route(
     }
     // Read without the chat lock: the fixed setup never changes once written, and a chat started meanwhile in another
     // tab is caught by the revision check when the turn starts.
-    fixed_setup = match transcript::read_transcript(&data_dir, &session.user_id, query_item_id).await {
+    fixed_setup = match read_transcript(&file).await {
       Ok(transcript) => transcript.and_then(|transcript| transcript.header.setup),
       Err(e) => {
         warn!("Could not read the transcript of chat '{}' for user '{}': {}", query_item_id, session.user_id, e);
@@ -1062,10 +1051,14 @@ pub async fn serve_chat_stream_route(
   };
   let chosen_scope = resources.infumap_data.as_ref().and_then(InfumapData::scope);
   let mut live_turn = match request.query_item_id.is_some() {
-    true => match start_live_chat_turn(db, &session, &mut request, &stream_request_id, chosen_scope, new_chat).await {
-      Ok(turn) => Some(turn),
-      Err(event) => return single_chat_stream_event_response(stream_request_id, event),
-    },
+    true => {
+      match start_live_chat_turn(db, &object_store, &session, &mut request, &stream_request_id, chosen_scope, new_chat)
+        .await
+      {
+        Ok(turn) => Some(turn),
+        Err(event) => return single_chat_stream_event_response(stream_request_id, event),
+      }
+    }
     false => None,
   };
   if let Some(data) = resources.infumap_data.as_mut() {
@@ -1254,21 +1247,24 @@ struct ChatRunControlRequest {
 /// POST {queryItemId, requestId}: a snapshot followed by live NDJSON, or a single terminal snapshot.
 pub async fn serve_chat_resume_route(
   db: &Arc<tokio::sync::Mutex<Db>>,
+  object_store: &object::ObjectStore,
   request: Request<hyper::body::Incoming>,
 ) -> Response<BoxBody<Bytes, hyper::Error>> {
-  serve_chat_run_control(db, request, false).await
+  serve_chat_run_control(db, object_store, request, false).await
 }
 
 /// POST {queryItemId, requestId}: request cancellation and return the authoritative terminal snapshot as JSON.
 pub async fn serve_chat_cancel_route(
   db: &Arc<tokio::sync::Mutex<Db>>,
+  object_store: &object::ObjectStore,
   request: Request<hyper::body::Incoming>,
 ) -> Response<BoxBody<Bytes, hyper::Error>> {
-  serve_chat_run_control(db, request, true).await
+  serve_chat_run_control(db, object_store, request, true).await
 }
 
 async fn serve_chat_run_control(
   db: &Arc<tokio::sync::Mutex<Db>>,
+  object_store: &object::ObjectStore,
   request: Request<hyper::body::Incoming>,
   cancel: bool,
 ) -> Response<BoxBody<Bytes, hyper::Error>> {
@@ -1294,10 +1290,9 @@ async fn serve_chat_run_control(
   // than mistaking its not-yet-written user record for an unknown request.
   let _start_reservation = runs::reserve_start(&session.user_id, &request.query_item_id, &request.request_id).await;
   // Check current ownership and location even when this request ID is still in the worker registry.
-  let data_dir = match live_chat_data_dir(db, &session, &request.query_item_id).await {
-    Ok(data_dir) => data_dir,
-    Err(_) => return not_found_response(),
-  };
+  if live_chat_data_dir(db, &session, &request.query_item_id).await.is_err() {
+    return not_found_response();
+  }
   if let Some(run) = runs::find(&session.user_id, &request.query_item_id, &request.request_id) {
     if cancel {
       run.cancel();
@@ -1309,10 +1304,10 @@ async fn serve_chat_run_control(
     }
   }
   // Cancellation can wait on a worker. Recheck access before returning any saved output.
-  if live_chat_data_dir(db, &session, &request.query_item_id).await.is_err() {
+  let Ok(file) = ChatFile::open(db, object_store, &session.user_id, &request.query_item_id).await else {
     return not_found_response();
-  }
-  match recover_chat_run(&data_dir, &session.user_id, &request).await {
+  };
+  match recover_chat_run(&file, &request).await {
     Ok(SavedChatRun::Snapshot(snapshot)) if cancel => json_response(&snapshot),
     Ok(SavedChatRun::Snapshot(snapshot)) => {
       single_chat_stream_event_response(request.request_id, ChatStreamEventKind::Snapshot { snapshot })
@@ -1341,10 +1336,11 @@ fn chat_busy_response() -> Response<BoxBody<Bytes, hyper::Error>> {
   response
 }
 
-async fn recover_chat_run(data_dir: &str, user_id: &Uid, request: &ChatRunControlRequest) -> InfuResult<SavedChatRun> {
+async fn recover_chat_run(file: &ChatFile<'_>, request: &ChatRunControlRequest) -> InfuResult<SavedChatRun> {
+  let user_id = file.owner;
   // End records are immutable and synced before publication, so old completed requests can recover even while
   // a later turn holds the chat lock. A missing or unfinished record needs a locked reread to rule out startup.
-  if let Some(transcript) = read_transcript(data_dir, user_id, &request.query_item_id).await? {
+  if let Some(transcript) = read_transcript(file).await? {
     // A worker may have registered after the route's first lookup. Do not expose a just-written end record
     // while that worker is still syncing it or preparing its authoritative terminal event.
     if runs::find(user_id, &request.query_item_id, &request.request_id).is_some_and(|run| !run.is_finished()) {
@@ -1358,7 +1354,7 @@ async fn recover_chat_run(data_dir: &str, user_id: &Uid, request: &ChatRunContro
       }
     }
   }
-  let Some(locked) = try_lock_transcript(data_dir, user_id, &request.query_item_id).await? else {
+  let Some(locked) = try_lock_transcript(file).await? else {
     return Ok(SavedChatRun::Busy);
   };
   let Some(transcript) = locked.transcript() else {
@@ -1736,12 +1732,12 @@ async fn generate_initial_chat_title(
 async fn generate_live_chat_title(
   config: &Config,
   db: &Arc<tokio::sync::Mutex<Db>>,
+  object_store: &object::ObjectStore,
   session: &Session,
   query_item_id: &Uid,
 ) -> InfuResult<String> {
-  let data_dir = live_chat_data_dir(db, session, query_item_id).await?;
-  let transcript =
-    read_transcript(&data_dir, &session.user_id, query_item_id).await?.ok_or("The chat has no turns.")?;
+  let file = ChatFile::open(db, object_store, &session.user_id, query_item_id).await?;
+  let transcript = read_transcript(&file).await?.ok_or("The chat has no turns.")?;
   let first_turn = transcript.turns.first().ok_or("The chat has no turns.")?;
   let derived = title_from_prompt(&first_turn.user);
   let current = db.lock().await.item.get(query_item_id)?.title.clone().unwrap_or_default();
@@ -1771,6 +1767,7 @@ struct ChatTitleResponse {
 pub async fn serve_chat_title_route(
   config: Arc<Config>,
   db: &Arc<tokio::sync::Mutex<Db>>,
+  object_store: &object::ObjectStore,
   request: Request<hyper::body::Incoming>,
 ) -> Response<BoxBody<Bytes, hyper::Error>> {
   if request.method() == "OPTIONS" {
@@ -1790,7 +1787,7 @@ pub async fn serve_chat_title_route(
       return Response::builder().status(400).body(empty_body()).unwrap();
     }
   };
-  match generate_live_chat_title(config.as_ref(), db, &session, &request.query_item_id).await {
+  match generate_live_chat_title(config.as_ref(), db, object_store, &session, &request.query_item_id).await {
     Ok(title) => json_response(&ChatTitleResponse { title }),
     Err(e) => {
       warn!("Could not generate a title for chat '{}' of user '{}': {}", request.query_item_id, session.user_id, e);
@@ -1799,7 +1796,7 @@ pub async fn serve_chat_title_route(
   }
 }
 
-/// Whether a turn of a live chat is running, so its query item must not be deleted now.
+/// A turn or transcript recovery in progress prevents deletion of the query item.
 pub(super) fn chat_turn_running(user_id: &Uid, query_item_id: &Uid) -> bool {
   chat_is_locked(user_id, query_item_id)
 }
@@ -1842,36 +1839,33 @@ async fn live_chat_data_dir(
   query_item_id: &Uid,
 ) -> InfuResult<String> {
   let db = db.lock().await;
-  let is_chat = db
-    .item
-    .get(query_item_id)
-    .is_ok_and(|item| item.owner_id == session.user_id && super::is_queries_page_query_item(&db, item));
-  if !is_chat {
-    return Err("The chat was not found.".into());
-  }
+  authorized_query(&db, &session.user_id, query_item_id)?;
   Ok(db.item.data_dir().to_owned())
 }
 
 /// Serves the compact transcript at the older `/chat` address.
 pub(crate) async fn serve_live_chat_file(
   db: &Arc<tokio::sync::Mutex<Db>>,
+  object_store: &object::ObjectStore,
   session_user_id: &Option<Uid>,
   query_item_id: &Uid,
 ) -> Response<BoxBody<Bytes, hyper::Error>> {
-  serve_live_chat_file_with_format(db, session_user_id, query_item_id, false).await
+  serve_live_chat_file_with_format(db, object_store, session_user_id, query_item_id, false).await
 }
 
 /// Opens a live chat grouped by turn and round.
 pub(crate) async fn serve_live_chat_json_file(
   db: &Arc<tokio::sync::Mutex<Db>>,
+  object_store: &object::ObjectStore,
   session_user_id: &Option<Uid>,
   query_item_id: &Uid,
 ) -> Response<BoxBody<Bytes, hyper::Error>> {
-  serve_live_chat_file_with_format(db, session_user_id, query_item_id, true).await
+  serve_live_chat_file_with_format(db, object_store, session_user_id, query_item_id, true).await
 }
 
 async fn serve_live_chat_file_with_format(
   db: &Arc<tokio::sync::Mutex<Db>>,
+  object_store: &object::ObjectStore,
   session_user_id: &Option<Uid>,
   query_item_id: &Uid,
   pretty: bool,
@@ -1879,18 +1873,10 @@ async fn serve_live_chat_file_with_format(
   let Some(user_id) = session_user_id else {
     return forbidden_response();
   };
-  let data_dir = {
-    let db = db.lock().await;
-    let is_chat = db
-      .item
-      .get(query_item_id)
-      .is_ok_and(|item| item.owner_id == *user_id && super::is_queries_page_query_item(&db, item));
-    if !is_chat {
-      return not_found_response();
-    }
-    db.item.data_dir().to_owned()
+  let Ok(file) = ChatFile::open(db, object_store, user_id, query_item_id).await else {
+    return not_found_response();
   };
-  let bytes = match transcript::read_transcript_bytes(&data_dir, user_id, query_item_id).await {
+  let bytes = match file.read_bytes().await {
     Ok(Some(bytes)) => bytes,
     Ok(None) => return not_found_response(),
     Err(e) => {
@@ -2107,14 +2093,15 @@ struct DeleteChatTurnsRequest {
 /// Return the shortened chat, or null if the caller must reload before choosing what to delete.
 pub(super) async fn handle_delete_chat_turns(
   db: &Arc<tokio::sync::Mutex<Db>>,
+  object_store: &object::ObjectStore,
   json_data: &str,
   session_maybe: &Option<Session>,
 ) -> InfuResult<Option<String>> {
   let session = session_maybe.as_ref().ok_or("Session is required to delete chat turns.")?;
   let request: DeleteChatTurnsRequest = serde_json::from_str(json_data)?;
   let id = &request.query_item_id;
-  let data_dir = live_chat_data_dir(db, session, id).await?;
-  let chat = if let Some(mut locked) = try_lock_transcript(&data_dir, &session.user_id, id).await?
+  let file = ChatFile::open(db, object_store, &session.user_id, id).await?;
+  let chat = if let Some(mut locked) = try_lock_transcript(&file).await?
     && locked.delete_from(&request.request_id, request.expected_revision).await?
   {
     if let Ok(item) = db.lock().await.item.get(id) {
@@ -2127,18 +2114,19 @@ pub(super) async fn handle_delete_chat_turns(
   Ok(Some(serde_json::to_string(&chat)?))
 }
 
-/// A query item without a transcript loads as an empty chat at revision 0.
+/// A query with neither a local transcript nor a published version loads at revision 0.
 pub(super) async fn handle_load_chat(
   db: &Arc<tokio::sync::Mutex<Db>>,
+  object_store: &object::ObjectStore,
   json_data: &str,
   session_maybe: &Option<Session>,
 ) -> InfuResult<Option<String>> {
   let session = session_maybe.as_ref().ok_or("Session is required to load a chat.")?;
   let request: LoadChatRequest = serde_json::from_str(json_data)?;
   let id = &request.query_item_id;
-  let data_dir = live_chat_data_dir(db, session, id).await?;
+  let file = ChatFile::open(db, object_store, &session.user_id, id).await?;
+  let transcript = read_transcript(&file).await?;
   let running = chat_is_locked(&session.user_id, id);
-  let transcript = read_transcript(&data_dir, &session.user_id, id).await?;
   let response = load_chat_response(&session.user_id, transcript.as_ref(), running);
   debug!("Executed 'load-chat' command for user '{}'.", session.user_id);
   Ok(Some(serde_json::to_string(&response)?))
@@ -2159,14 +2147,15 @@ struct LoadChatAttachmentResponse {
 /// Load attachment text on demand to keep it out of the response for the entire chat.
 pub(super) async fn handle_load_chat_attachment(
   db: &Arc<tokio::sync::Mutex<Db>>,
+  object_store: &object::ObjectStore,
   json_data: &str,
   session_maybe: &Option<Session>,
 ) -> InfuResult<Option<String>> {
   let session = session_maybe.as_ref().ok_or("Session is required to load a chat attachment.")?;
   let request: LoadChatAttachmentRequest = serde_json::from_str(json_data)?;
   let id = &request.query_item_id;
-  let data_dir = live_chat_data_dir(db, session, id).await?;
-  let transcript = read_transcript(&data_dir, &session.user_id, id).await?;
+  let file = ChatFile::open(db, object_store, &session.user_id, id).await?;
+  let transcript = read_transcript(&file).await?;
   let text = transcript
     .iter()
     .flat_map(|transcript| &transcript.turns)
@@ -2378,6 +2367,7 @@ async fn message_sent_from(
 
 async fn start_live_chat_turn(
   db: &Arc<tokio::sync::Mutex<Db>>,
+  object_store: &object::ObjectStore,
   session: &Session,
   request: &mut ChatRequest,
   request_id: &str,
@@ -2400,13 +2390,14 @@ async fn start_live_chat_turn(
     .expected_revision
     .ok_or_else(|| error("A chat request with a query item id needs an expected revision."))?;
 
-  let data_dir = live_chat_data_dir(db, session, &query_item_id).await.map_err(|e| error(&e.message()))?;
+  let file =
+    ChatFile::open(db, object_store, &session.user_id, &query_item_id).await.map_err(|e| error(&e.message()))?;
 
   let transcript_error = |e: infusdk::util::infu::InfuError| {
     warn!("Could not use the transcript of chat '{}' for user '{}': {}", query_item_id, session.user_id, e);
     error("Could not read or write the chat transcript.")
   };
-  let mut transcript = try_lock_transcript(&data_dir, &session.user_id, &query_item_id)
+  let mut transcript = try_lock_transcript(&file)
     .await
     .map_err(transcript_error)?
     .ok_or_else(|| error("A response is already running in this chat."))?;
@@ -4505,6 +4496,7 @@ mod live_chat_tests {
     db: Arc<tokio::sync::Mutex<Db>>,
     session: Session,
     data_dir: String,
+    store: Arc<object::ObjectStore>,
     query_item_id: Uid,
     home_query_item_id: Uid,
     note_id: Uid,
@@ -4534,6 +4526,7 @@ mod live_chat_tests {
     Fixture {
       db: Arc::new(tokio::sync::Mutex::new(t.db)),
       session,
+      store: object::local_for_test(&data_dir),
       data_dir,
       query_item_id,
       home_query_item_id,
@@ -4708,7 +4701,7 @@ mod live_chat_tests {
 
   impl Fixture {
     async fn start(&self, request: &mut ChatRequest, request_id: &str) -> Result<LiveChatTurn, ChatStreamEventKind> {
-      start_live_chat_turn(&self.db, &self.session, request, request_id, None, None).await
+      start_live_chat_turn(&self.db, &self.store, &self.session, request, request_id, None, None).await
     }
 
     /// Runs a turn whose model answers `answer`, recording it as completed.
@@ -4720,8 +4713,12 @@ mod live_chat_tests {
       finish(&mut turn, messages, answer).await;
     }
 
+    async fn file(&self) -> ChatFile<'_> {
+      ChatFile::open(&self.db, &self.store, &self.session.user_id, &self.query_item_id).await.unwrap()
+    }
+
     async fn transcript(&self) -> Transcript {
-      transcript::read_transcript(&self.data_dir, &self.session.user_id, &self.query_item_id).await.unwrap().unwrap()
+      read_transcript(&self.file().await).await.unwrap().unwrap()
     }
   }
 
@@ -4761,7 +4758,9 @@ mod live_chat_tests {
       let scope = &scope;
       async move {
         let mut request = request(&f.query_item_id, revision, text);
-        let turn = start_live_chat_turn(&f.db, &f.session, &mut request, &format!("r-{text}"), Some(scope), None).await;
+        let turn =
+          start_live_chat_turn(&f.db, &f.store, &f.session, &mut request, &format!("r-{text}"), Some(scope), None)
+            .await;
         (turn.ok().unwrap(), request)
       }
     };
@@ -4806,7 +4805,8 @@ mod live_chat_tests {
     let missing = ChatAttachmentRequest { item_id: Some(new_uid()), ..attachment_request("gone", "deleted since") };
     let mut request1 = request(&f.query_item_id, 0, "first");
     request1.attachments = vec![attached, missing];
-    let mut turn = start_live_chat_turn(&f.db, &f.session, &mut request1, "r1", Some(&scope), None).await.ok().unwrap();
+    let mut turn =
+      start_live_chat_turn(&f.db, &f.store, &f.session, &mut request1, "r1", Some(&scope), None).await.ok().unwrap();
 
     // The scope item the user attached is not attached a second time, nor reported back as read from scope.
     let user = &turn.transcript.transcript().unwrap().turns[0].user;
@@ -4822,7 +4822,8 @@ mod live_chat_tests {
 
     // Its text is in the history, so the scope does not attach it again.
     let mut request2 = request(&f.query_item_id, 1, "second");
-    let turn = start_live_chat_turn(&f.db, &f.session, &mut request2, "r2", Some(&scope), None).await.ok().unwrap();
+    let turn =
+      start_live_chat_turn(&f.db, &f.store, &f.session, &mut request2, "r2", Some(&scope), None).await.ok().unwrap();
     assert!(turn.transcript.transcript().unwrap().turns[1].user.attachments.is_empty());
     drop(turn);
 
@@ -4841,7 +4842,7 @@ mod live_chat_tests {
     let turn = f.start(&mut request, "r2").await.ok().unwrap();
     let original = turn.transcript.bytes().await.unwrap();
     let owner = Some(f.session.user_id.clone());
-    let response = serve_live_chat_json_file(&f.db, &owner, &f.query_item_id).await;
+    let response = serve_live_chat_json_file(&f.db, &f.store, &owner, &f.query_item_id).await;
     assert_eq!(response.status(), hyper::StatusCode::OK);
     let bytes = response.into_body().collect().await.unwrap().to_bytes();
     let view: Value = serde_json::from_slice(&bytes).unwrap();
@@ -4857,7 +4858,7 @@ mod live_chat_tests {
     assert!(turns[1].get("outcome").is_none());
     assert!(turns[1].get("endedAt").is_none());
 
-    let raw = serve_live_chat_file(&f.db, &owner, &f.query_item_id).await;
+    let raw = serve_live_chat_file(&f.db, &f.store, &owner, &f.query_item_id).await;
     assert_eq!(raw.into_body().collect().await.unwrap().to_bytes(), original);
     assert_eq!(turn.transcript.bytes().await.unwrap(), original);
   }
@@ -4928,7 +4929,8 @@ mod live_chat_tests {
       let json = serde_json::json!({
         "queryItemId": self.query_item_id, "requestId": request_id, "expectedRevision": expected_revision,
       });
-      let response = handle_delete_chat_turns(&self.db, &json.to_string(), &Some(self.session.clone())).await.unwrap();
+      let response =
+        handle_delete_chat_turns(&self.db, &self.store, &json.to_string(), &Some(self.session.clone())).await.unwrap();
       serde_json::from_str(&response.unwrap()).unwrap()
     }
   }
@@ -4982,8 +4984,8 @@ mod live_chat_tests {
     let json = serde_json::json!({"queryItemId": f.query_item_id, "requestId":"r-first", "expectedRevision":2});
     let mut other = f.session.clone();
     other.user_id = new_uid();
-    assert!(handle_delete_chat_turns(&f.db, &json.to_string(), &Some(other)).await.is_err());
-    assert!(handle_delete_chat_turns(&f.db, &json.to_string(), &None).await.is_err());
+    assert!(handle_delete_chat_turns(&f.db, &f.store, &json.to_string(), &Some(other)).await.is_err());
+    assert!(handle_delete_chat_turns(&f.db, &f.store, &json.to_string(), &None).await.is_err());
     assert_eq!(f.transcript().await.turns.len(), 2);
     assert_eq!(f.delete_from("r2", 2).await["revision"], 3);
     assert_eq!(f.transcript().await.turns.len(), 1);
@@ -5023,7 +5025,7 @@ mod live_chat_tests {
     }
     let other_user = Session { user_id: new_uid(), ..f.session.clone() };
     let mut request = request(&f.query_item_id, 0, "q");
-    assert!(start_live_chat_turn(&f.db, &other_user, &mut request, "r", None, None).await.is_err());
+    assert!(start_live_chat_turn(&f.db, &f.store, &other_user, &mut request, "r", None, None).await.is_err());
   }
 
   #[tokio::test]
@@ -5037,7 +5039,7 @@ mod live_chat_tests {
     let mut no_revision = request(&f.query_item_id, 0, "q");
     no_revision.expected_revision = None;
     assert!(f.start(&mut no_revision, "r").await.is_err());
-    assert!(transcript::read_transcript(&f.data_dir, &f.session.user_id, &f.query_item_id).await.unwrap().is_none());
+    assert!(read_transcript(&f.file().await).await.unwrap().is_none());
   }
 
   #[tokio::test]
@@ -5200,9 +5202,226 @@ mod live_chat_tests {
   impl Fixture {
     async fn load(&self, query_item_id: &Uid) -> InfuResult<Value> {
       let json = serde_json::json!({ "queryItemId": query_item_id }).to_string();
-      let response = handle_load_chat(&self.db, &json, &Some(self.session.clone())).await?;
+      let response = handle_load_chat(&self.db, &self.store, &json, &Some(self.session.clone())).await?;
       Ok(serde_json::from_str(&response.unwrap()).unwrap())
     }
+
+    async fn snapshot(&self, bytes: &[u8], advance: bool) -> object::ObjectKey {
+      let (query, secret) = {
+        let db = self.db.lock().await;
+        (
+          db.item.get(&self.query_item_id).unwrap().clone(),
+          db.user.get(&self.session.user_id).unwrap().object_encryption_key.clone(),
+        )
+      };
+      let version = object::put_next_version(&self.store, &query, bytes, &secret).await.unwrap();
+      if advance {
+        assert!(
+          self
+            .db
+            .lock()
+            .await
+            .item
+            .advance_query_object_version(&query.owner_id, &query.id, query.object_version_id, version)
+            .await
+            .unwrap()
+        );
+      }
+      object::ObjectKey::new(&query.owner_id, &query.id, Some(version)).unwrap()
+    }
+
+    async fn publish_then_lose_working_copy(&self) -> Vec<u8> {
+      let path = self.file().await.path;
+      let bytes = tokio::fs::read(&path).await.unwrap();
+      self.snapshot(&bytes, true).await;
+      tokio::fs::remove_file(path).await.unwrap();
+      bytes
+    }
+  }
+
+  #[tokio::test]
+  async fn recovery_uses_the_exact_reference_and_keeps_unpublished_edits_across_reopening() {
+    use crate::ai::chat_transcripts::CopyState;
+    let f = fixture().await;
+    let id = &f.query_item_id;
+    f.complete_turn(0, "first", "answer").await;
+    let bytes = f.publish_then_lose_working_copy().await;
+    f.snapshot(b"a newer uncommitted object", false).await;
+    let file = f.file().await;
+    let key = object::ObjectKey::new(&f.session.user_id, id, Some(1)).unwrap();
+    let (loaded, raw) = tokio::join!(f.load(id), file.read_bytes());
+    assert_eq!(loaded.unwrap()["revision"], 1);
+    assert_eq!(raw.unwrap().unwrap(), bytes);
+    assert_eq!(tokio::fs::read(&file.path).await.unwrap(), bytes);
+    let state = async || {
+      serde_json::from_slice::<CopyState>(&tokio::fs::read(file.path.with_extension("storage.json")).await.unwrap())
+        .unwrap()
+    };
+    assert_eq!(state().await, CopyState { base_version: 1, dirty: false });
+    // No subsequent read, retry, or edit can succeed via another download.
+    object::delete_by_key(&f.store, &key).await.unwrap();
+    assert!(f.delete_from("r-first", 0).await.is_null());
+    assert!(!state().await.dirty);
+    let mut continuation = request(id, 1, "second");
+    let mut turn = f.start(&mut continuation, "r2").await.ok().unwrap();
+    assert_eq!(
+      contents(&continuation.messages),
+      pairs(&[("user", "first"), ("assistant", "answer"), ("user", "second")])
+    );
+    assert_eq!(state().await, CopyState { base_version: 1, dirty: true });
+    assert_eq!(f.load(id).await.unwrap()["turns"][1]["text"], "second");
+    turn.end(TurnOutcome::Cancelled, None).await.unwrap();
+    drop(turn);
+
+    let mut reopened = Db::new(&f.data_dir).await.unwrap();
+    reopened.item.load_user_items(&f.session.user_id, false).await.unwrap();
+    let db = tokio::sync::Mutex::new(reopened);
+    let file = ChatFile::open(&db, &f.store, &f.session.user_id, id).await.unwrap();
+    assert_eq!(read_transcript(&file).await.unwrap().unwrap().turns.len(), 2);
+    assert!(CopyState::load_for_edit(&file.path, file.version()).await.unwrap().unwrap().dirty);
+  }
+
+  #[tokio::test]
+  async fn a_local_chat_without_a_marker_survives_a_restore_and_can_resume() {
+    use crate::ai::chat_transcripts::CopyState;
+    let f = fixture().await;
+    let id = &f.query_item_id;
+    f.complete_turn(0, "first", "answer").await;
+    let path = f.file().await.path;
+    let first = tokio::fs::read(&path).await.unwrap();
+    f.complete_turn(1, "second", "local edit").await;
+    assert!(!path.with_extension("storage.json").exists());
+    // The restored log only knows the first turn. The local file has additional history.
+    f.snapshot(&first, true).await;
+    let file = f.file().await;
+    let request = ChatRunControlRequest { query_item_id: id.clone(), request_id: "r-second".into() };
+    assert!(matches!(recover_chat_run(&file, &request).await.unwrap(), SavedChatRun::Snapshot(_)));
+    assert_eq!(f.load(id).await.unwrap()["revision"], 2);
+    f.complete_turn(2, "third", "also local").await;
+    let state: CopyState =
+      serde_json::from_slice(&tokio::fs::read(path.with_extension("storage.json")).await.unwrap()).unwrap();
+    assert_eq!(state, CopyState { base_version: 1, dirty: true });
+    assert_eq!(f.transcript().await.turns.len(), 3);
+  }
+
+  #[tokio::test]
+  async fn recovery_precedes_continuation_and_turn_deletion() {
+    use crate::ai::chat_transcripts::CopyState;
+    let f = fixture().await;
+    let id = &f.query_item_id;
+    f.complete_turn(0, "one", "answer").await;
+    f.publish_then_lose_working_copy().await;
+    let mut next = request(id, 1, "two");
+    let mut turn = f.start(&mut next, "second").await.ok().unwrap();
+    assert_eq!(next.messages.len(), 3);
+    turn.end(TurnOutcome::Cancelled, None).await.unwrap();
+    drop(turn);
+    f.publish_then_lose_working_copy().await;
+    let shortened = f.delete_from("second", 2).await;
+    assert_eq!(shortened["revision"], 3);
+    let file = f.file().await;
+    assert_eq!(
+      CopyState::load_for_edit(&file.path, file.version()).await.unwrap(),
+      Some(CopyState { base_version: 2, dirty: true })
+    );
+    assert_eq!(f.transcript().await.turns.len(), 1);
+    assert!(transcript::remove_transcript_unless_locked(&f.data_dir, &f.session.user_id, id).await.unwrap());
+    assert!(!file.path.with_extension("storage.json").exists());
+  }
+
+  #[tokio::test]
+  async fn invalid_or_missing_publication_never_becomes_a_new_chat() {
+    let f = fixture().await;
+    let id = &f.query_item_id;
+    let path = f.file().await.path;
+    let header = |id: &Uid| format!(r#"{{"type":"header","version":7,"queryItemId":"{id}","createdAt":1}}"#);
+    for bad in [
+      String::new(),
+      header(id),
+      format!("{}\n", header(&new_uid())),
+      format!("{}\ninvalid\n", header(id)),
+      format!("{}\npartial", header(id)),
+    ] {
+      f.snapshot(bad.as_bytes(), true).await;
+      assert!(f.load(id).await.is_err());
+      assert!(f.start(&mut request(id, 0, "start over"), "retry").await.is_err());
+      assert!(!path.exists());
+    }
+    let key = f.snapshot(format!("{}\n", header(id)).as_bytes(), true).await;
+    object::delete_by_key(&f.store, &key).await.unwrap();
+    assert!(f.load(id).await.is_err());
+    assert!(f.start(&mut request(id, 0, "first"), "first").await.is_err());
+    let chat = f.db.lock().await.item.get(id).unwrap().clone();
+    assert!(
+      crate::ai::fragment::sources::build_live_chat_fragment_artifact(&f.data_dir, &f.db, &f.store, &chat)
+        .await
+        .is_err()
+    );
+    let owner = Some(f.session.user_id.clone());
+    assert_eq!(serve_live_chat_json_file(&f.db, &f.store, &owner, id).await.status(), 500);
+    assert!(!path.exists());
+    tokio::fs::create_dir_all(path.parent().unwrap()).await.unwrap();
+    tokio::fs::write(&path, b"damaged").await.unwrap();
+    assert!(f.start(&mut request(id, 0, "first"), "first").await.is_err());
+    assert_eq!(tokio::fs::read(&path).await.unwrap(), b"damaged");
+  }
+
+  #[tokio::test]
+  async fn recovered_attachments_and_transcript_files_are_private_and_search_omits_hidden_text() {
+    use crate::ai::fragment_indexing::load_item_search_fragments;
+    use crate::cli::rebuild_search_index;
+    let f = fixture().await;
+    let id = &f.query_item_id;
+    let mut req = request(id, 0, "question");
+    let attachment = attachment_request("hiddenname", "secretattachment");
+    let query = serde_json::json!({"queryItemId":id, "attachmentId":attachment.id}).to_string();
+    req.attachments = vec![attachment];
+    let mut turn = f.start(&mut req, "r1").await.ok().unwrap();
+    let mut answer = message("assistant", "visibleanswer");
+    answer.reasoning_content = Some("privatereasoning".to_owned());
+    req.messages.push(answer);
+    finish(&mut turn, req.messages, "visibleanswer").await;
+    drop(turn);
+    let bytes = f.publish_then_lose_working_copy().await;
+    let path = f.file().await.path;
+    let owner = Some(f.session.user_id.clone());
+    let other = Session { user_id: new_uid(), ..f.session.clone() };
+    assert_eq!(serve_live_chat_file(&f.db, &f.store, &Some(other.user_id.clone()), id).await.status(), 404);
+    assert!(handle_load_chat_attachment(&f.db, &f.store, &query, &Some(other)).await.is_err());
+    assert!(!path.exists());
+    let response =
+      handle_load_chat_attachment(&f.db, &f.store, &query, &Some(f.session.clone())).await.unwrap().unwrap();
+    assert_eq!(serde_json::from_str::<Value>(&response).unwrap()["text"], "secretattachment");
+    tokio::fs::remove_file(&path).await.unwrap();
+    let pretty = serve_live_chat_json_file(&f.db, &f.store, &owner, id).await;
+    assert_eq!(pretty.status(), 200);
+    assert_eq!(pretty.headers()[hyper::header::CACHE_CONTROL], "no-store");
+    let raw = serve_live_chat_file(&f.db, &f.store, &owner, id).await;
+    assert_eq!(raw.into_body().collect().await.unwrap().to_bytes(), bytes);
+    tokio::fs::remove_file(&path).await.unwrap();
+    let settings = std::path::Path::new(&f.data_dir).join("settings.toml");
+    tokio::fs::write(&settings, format!("data_dir = {:?}\nenable_local_object_storage = true\n", f.data_dir))
+      .await
+      .unwrap();
+    let args = rebuild_search_index::make_clap_subcommand()
+      .try_get_matches_from(["rebuild-search-index", "-s", settings.to_str().unwrap()])
+      .unwrap();
+    rebuild_search_index::execute(&args).await.unwrap();
+    assert_eq!(tokio::fs::read(&path).await.unwrap(), bytes);
+    let fragments = load_item_search_fragments(&f.data_dir, &f.session.user_id, id).await.unwrap();
+    let indexed = fragments.iter().map(|f| f.text.as_str()).collect::<Vec<_>>().join(" ");
+    assert!(indexed.contains("question") && indexed.contains("visibleanswer"), "{indexed}");
+    for secret in ["secretattachment", "hiddenname", "privatereasoning", "queryItemId"] {
+      assert!(!indexed.contains(secret));
+    }
+    tokio::fs::remove_file(&path).await.unwrap();
+    let work =
+      crate::ai::search_reconciliation::reconcile_search_at_startup(&f.data_dir, f.db.clone(), false).await.unwrap();
+    assert!(work.content_item_ids.contains(id));
+    assert!(!path.exists());
+    let chat = f.db.lock().await.item.get(id).unwrap().clone();
+    crate::ai::fragment::sources::build_live_chat_fragment_artifact(&f.data_dir, &f.db, &f.store, &chat).await.unwrap();
+    assert_eq!(tokio::fs::read(&path).await.unwrap(), bytes);
   }
 
   #[tokio::test]
@@ -5273,12 +5492,12 @@ mod live_chat_tests {
     assert!(f.load(&f.note_id).await.is_err());
     let other_user = Session { user_id: new_uid(), ..f.session.clone() };
     let json = serde_json::json!({ "queryItemId": f.query_item_id }).to_string();
-    assert!(handle_load_chat(&f.db, &json, &Some(other_user)).await.is_err());
-    assert!(handle_load_chat(&f.db, &json, &None).await.is_err());
+    assert!(handle_load_chat(&f.db, &f.store, &json, &Some(other_user)).await.is_err());
+    assert!(handle_load_chat(&f.db, &f.store, &json, &None).await.is_err());
     let both = serde_json::json!({ "queryItemId": f.query_item_id, "chatItemId": f.note_id }).to_string();
-    assert!(handle_load_chat(&f.db, &both, &Some(f.session.clone())).await.is_err());
+    assert!(handle_load_chat(&f.db, &f.store, &both, &Some(f.session.clone())).await.is_err());
     let not_a_chat = serde_json::json!({ "chatItemId": f.note_id }).to_string();
-    assert!(handle_load_chat(&f.db, &not_a_chat, &Some(f.session.clone())).await.is_err());
+    assert!(handle_load_chat(&f.db, &f.store, &not_a_chat, &Some(f.session.clone())).await.is_err());
   }
 
   #[tokio::test]
@@ -5295,7 +5514,7 @@ mod live_chat_tests {
     drop(turn);
 
     let json = serde_json::json!({ "queryItemId": f.query_item_id }).to_string();
-    let raw = handle_load_chat(&f.db, &json, &Some(f.session.clone())).await.unwrap().unwrap();
+    let raw = handle_load_chat(&f.db, &f.store, &json, &Some(f.session.clone())).await.unwrap().unwrap();
     assert!(!raw.contains("the transcript text") && !raw.contains("# notes"), "{raw}");
     let loaded: Value = serde_json::from_str(&raw).unwrap();
     assert_eq!(loaded["turns"][0]["text"], "summarize");
@@ -5310,10 +5529,11 @@ mod live_chat_tests {
     let load_attachment = |session: Option<Session>, attachment_id: &Uid| {
       let json = serde_json::json!({ "queryItemId": f.query_item_id, "attachmentId": attachment_id }).to_string();
       let db = f.db.clone();
-      async move { handle_load_chat_attachment(&db, &json, &session).await }
+      let store = f.store.clone();
+      async move { handle_load_chat_attachment(&db, &store, &json, &session).await }
     };
     let saved = serde_json::json!({ "chatItemId": f.note_id, "attachmentId": ids[1] }).to_string();
-    assert!(handle_load_chat_attachment(&f.db, &saved, &Some(f.session.clone())).await.is_err());
+    assert!(handle_load_chat_attachment(&f.db, &f.store, &saved, &Some(f.session.clone())).await.is_err());
     let response = load_attachment(Some(f.session.clone()), &ids[1]).await.unwrap().unwrap();
     assert_eq!(serde_json::from_str::<Value>(&response).unwrap(), serde_json::json!({ "text": "# notes" }));
     let message = load_attachment(Some(f.session.clone()), &new_uid()).await.err().unwrap().message().to_owned();
@@ -5604,12 +5824,8 @@ mod live_chat_tests {
       }))
       .unwrap()
     };
-    let saved_setup = || async {
-      transcript::read_transcript(&f.data_dir, &f.session.user_id, &f.query_item_id)
-        .await
-        .unwrap()
-        .and_then(|transcript| transcript.header.setup)
-    };
+    let saved_setup =
+      || async { read_transcript(&f.file().await).await.unwrap().and_then(|transcript| transcript.header.setup) };
 
     for (revision, text) in ["q1", "q2", "continue", "q3"].into_iter().enumerate() {
       let mut request = chat_request(revision, text);
@@ -5621,8 +5837,10 @@ mod live_chat_tests {
         (started_at, first_turn_chat_setup(&db, &request, &resources, started_at))
       });
       let request_id = format!("r-{text}");
-      let mut turn =
-        start_live_chat_turn(&f.db, &f.session, &mut request, &request_id, None, new_chat).await.ok().unwrap();
+      let mut turn = start_live_chat_turn(&f.db, &f.store, &f.session, &mut request, &request_id, None, new_chat)
+        .await
+        .ok()
+        .unwrap();
       let progress = ChatProgressReporter::for_live_run(request_id, f.query_item_id.clone(), turn.activity.clone());
       let result =
         run_chat_with_tools(config.clone(), &f.db, &f.session, &request, resources, &progress, Some(&mut turn)).await;

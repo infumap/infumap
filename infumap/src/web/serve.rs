@@ -95,15 +95,15 @@ pub async fn http_serve(
   } else if req.uri().path() == "/chat/stream" {
     (serve_chat_stream_route(config.clone(), &db, object_store.clone(), req).await, CorsPolicy::EmbedAllowed)
   } else if req.uri().path() == "/chat/resume" {
-    (serve_chat_resume_route(&db, req).await, CorsPolicy::EmbedAllowed)
+    (serve_chat_resume_route(&db, &object_store, req).await, CorsPolicy::EmbedAllowed)
   } else if req.uri().path() == "/chat/cancel" {
-    (serve_chat_cancel_route(&db, req).await, CorsPolicy::EmbedAllowed)
+    (serve_chat_cancel_route(&db, &object_store, req).await, CorsPolicy::EmbedAllowed)
   } else if req.uri().path() == "/chat/tool" {
     (serve_chat_tool_route(config.clone(), &db, req).await, CorsPolicy::EmbedAllowed)
   } else if req.uri().path() == "/chat/tool-approval" {
     (serve_chat_tool_approval_route(&db, req).await, CorsPolicy::EmbedAllowed)
   } else if req.uri().path() == "/chat/title" {
-    (serve_chat_title_route(config.clone(), &db, req).await, CorsPolicy::EmbedAllowed)
+    (serve_chat_title_route(config.clone(), &db, &object_store, req).await, CorsPolicy::EmbedAllowed)
   } else if req.uri().path() == "/chat/models" {
     (serve_chat_models_route(config.clone(), &db, req).await, CorsPolicy::EmbedAllowed)
   } else if req.uri().path().starts_with("/account/") {

@@ -13,12 +13,7 @@ use crate::ai::fragment::sources::{
 };
 use crate::ai::fragment::{FragmentBuildOutcome, FragmentSource, clear_item_fragments};
 use crate::ai::image_tagging::should_tag_image_item;
-use crate::config::{
-  CONFIG_DATA_DIR, CONFIG_ENABLE_LOCAL_OBJECT_STORAGE, CONFIG_ENABLE_S3_1_OBJECT_STORAGE,
-  CONFIG_ENABLE_S3_2_OBJECT_STORAGE, CONFIG_OBJECT_STORAGE_READ_FROM, CONFIG_S3_1_BUCKET, CONFIG_S3_1_ENDPOINT,
-  CONFIG_S3_1_KEY, CONFIG_S3_1_REGION, CONFIG_S3_1_SECRET, CONFIG_S3_2_BUCKET, CONFIG_S3_2_ENDPOINT, CONFIG_S3_2_KEY,
-  CONFIG_S3_2_REGION, CONFIG_S3_2_SECRET,
-};
+use crate::config::CONFIG_DATA_DIR;
 use crate::setup::get_config;
 use crate::storage::db::Db;
 use crate::storage::object::{self as storage_object, ObjectStore};
@@ -305,24 +300,7 @@ async fn load_db_and_items(
 
 async fn load_object_store(sub_matches: &ArgMatches, data_dir: &str) -> InfuResult<Arc<ObjectStore>> {
   let config = get_config(sub_matches.get_one::<String>("settings_path")).await?;
-  storage_object::new(
-    data_dir,
-    config.get_bool(CONFIG_ENABLE_LOCAL_OBJECT_STORAGE).map_err(|e| e.to_string())?,
-    config.get_bool(CONFIG_ENABLE_S3_1_OBJECT_STORAGE).map_err(|e| e.to_string())?,
-    config.get_string(CONFIG_S3_1_REGION).ok(),
-    config.get_string(CONFIG_S3_1_ENDPOINT).ok(),
-    config.get_string(CONFIG_S3_1_BUCKET).ok(),
-    config.get_string(CONFIG_S3_1_KEY).ok(),
-    config.get_string(CONFIG_S3_1_SECRET).ok(),
-    config.get_bool(CONFIG_ENABLE_S3_2_OBJECT_STORAGE).map_err(|e| e.to_string())?,
-    config.get_string(CONFIG_S3_2_REGION).ok(),
-    config.get_string(CONFIG_S3_2_ENDPOINT).ok(),
-    config.get_string(CONFIG_S3_2_BUCKET).ok(),
-    config.get_string(CONFIG_S3_2_KEY).ok(),
-    config.get_string(CONFIG_S3_2_SECRET).ok(),
-    config.get_string(CONFIG_OBJECT_STORAGE_READ_FROM).ok(),
-  )
-  .map_err(|e| format!("Failed to initialize object store: {}", e).into())
+  storage_object::from_config(&config, data_dir)
 }
 
 async fn apply_fragment_source(

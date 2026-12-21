@@ -42,10 +42,11 @@ With the server stopped, `infumap extract pdf --delete-all --dry-run` lists both
 
 ### Chats
 
-`chats/<query_item_id>.chat` holds the chats in the Queries page, one file per query item (see [Chats](chats.md)). Unlike everything else here, these are primary data, not derived:
+`chats/<query_item_id>.chat` holds the working copy of each conversation in [Queries](chats.md).
 
-- They are not in backups, and nothing regenerates them. Losing the data directory loses them.
-- They are stored as plain text, not encrypted like objects.
+- New chats stay local. Account backups exclude these files. Back up the data directory separately
+  to protect local-only conversations and unpublished changes.
+- Local transcripts are plain text.
 - Infumap appends and syncs JSON Lines records as the chat runs. The header holds the fixed system prompt,
   tool definitions and scope. Each turn records your message as sent, including skills and attachment text
   with its offsets. It also records model requests, replies, tool results, messages added by the server and
@@ -68,8 +69,13 @@ contain user messages and completed assistant answers, excluding reasoning and t
 them when a turn finishes or you delete turns. It checks them against the transcript at startup.
 
 Do not edit or delete chat transcripts while the server runs. At startup, Infumap removes transcript files
-whose query items no longer exist and temporary files left by interrupted writes. A query item whose file
-is missing, as after restoring the item database from a backup, shows as an empty chat.
+whose query items no longer exist and temporary files left by interrupted writes.
+
+If a local-only transcript is missing after a restore, the chat appears empty. If the restored item
+log references a published snapshot, Infumap retrieves that exact version from object storage when
+the chat or search index needs it. Recovery requires hard links in the `chats` directory. A failed
+recovery blocks loading and continuing the chat until the snapshot is available again. Infumap keeps
+existing working copies and tracks changes to published chats in `<query_item_id>.storage.json`.
 
 Older `.chat` items saved on other pages retain their objects in the object store. Infumap leaves those
 objects in place until you [delete the items](chats.md#deleting-an-earlier-chat).

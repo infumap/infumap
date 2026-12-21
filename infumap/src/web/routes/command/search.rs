@@ -1455,12 +1455,16 @@ mod tests {
       let path = transcript_path(&data_dir, &user_id, id).unwrap();
       tokio::fs::create_dir_all(path.parent().unwrap()).await.unwrap();
       tokio::fs::write(path, b"{\"type\":\"user\",\"text\":\"kiwi\"}\n").await.unwrap();
-      build_live_chat_fragment_artifact(&data_dir, t.db.item.get(id).unwrap()).await.unwrap();
     }
     let scope = ResolvedScope::for_chat(&t.db, &user_id, None, HashSet::from([current.clone()])).unwrap();
     let scoped = search_bounds(&t.db, None, Some(&scope), true, &user_id).unwrap();
     let home = SearchBounds::UnderRoot(t.home_id);
     let db = Arc::new(tokio::sync::Mutex::new(t.db));
+    let store = crate::storage::object::local_for_test(&data_dir);
+    for id in [&earlier, &current] {
+      let item = db.lock().await.item.get(id).unwrap().clone();
+      build_live_chat_fragment_artifact(&data_dir, &db, &store, &item).await.unwrap();
+    }
     reconcile_search_at_startup(&data_dir, db.clone(), false).await.unwrap();
     let hits = indexed_search_results(&db, &data_dir, &user_id, &home, "kiwi", 0, 10).await.unwrap();
     assert_eq!(

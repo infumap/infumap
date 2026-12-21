@@ -260,42 +260,7 @@ pub async fn start_server_controlled(
     }
   }));
 
-  let enable_local_object_storage = config.get_bool(CONFIG_ENABLE_LOCAL_OBJECT_STORAGE).map_err(|e| e.to_string())?;
-  let enable_s3_1_object_storage = config.get_bool(CONFIG_ENABLE_S3_1_OBJECT_STORAGE).map_err(|e| e.to_string())?;
-  let s3_1_region = config.get_string(CONFIG_S3_1_REGION).ok();
-  let s3_1_endpoint = config.get_string(CONFIG_S3_1_ENDPOINT).ok();
-  let s3_1_bucket = config.get_string(CONFIG_S3_1_BUCKET).ok();
-  let s3_1_key = config.get_string(CONFIG_S3_1_KEY).ok();
-  let s3_1_secret = config.get_string(CONFIG_S3_1_SECRET).ok();
-  let enable_s3_2_object_storage = config.get_bool(CONFIG_ENABLE_S3_2_OBJECT_STORAGE).map_err(|e| e.to_string())?;
-  let s3_2_region = config.get_string(CONFIG_S3_2_REGION).ok();
-  let s3_2_endpoint = config.get_string(CONFIG_S3_2_ENDPOINT).ok();
-  let s3_2_bucket = config.get_string(CONFIG_S3_2_BUCKET).ok();
-  let s3_2_key = config.get_string(CONFIG_S3_2_KEY).ok();
-  let s3_2_secret = config.get_string(CONFIG_S3_2_SECRET).ok();
-  let object_storage_read_from = config.get_string(CONFIG_OBJECT_STORAGE_READ_FROM).ok();
-  let object_store = match storage_object::new(
-    &data_dir,
-    enable_local_object_storage,
-    enable_s3_1_object_storage,
-    s3_1_region,
-    s3_1_endpoint,
-    s3_1_bucket,
-    s3_1_key,
-    s3_1_secret,
-    enable_s3_2_object_storage,
-    s3_2_region,
-    s3_2_endpoint,
-    s3_2_bucket,
-    s3_2_key,
-    s3_2_secret,
-    object_storage_read_from,
-  ) {
-    Ok(object_store) => object_store,
-    Err(e) => {
-      return Err(format!("Failed to initialize object store: {}", e).into());
-    }
-  };
+  let object_store = storage_object::from_config(&config, &data_dir)?;
 
   let cache_dir = config.get_string(CONFIG_CACHE_DIR).map_err(|e| e.to_string())?;
   let cache_max_mb = usize::try_from(config.get_int(CONFIG_CACHE_MAX_MB).map_err(|e| e.to_string())?)?;

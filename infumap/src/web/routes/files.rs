@@ -271,7 +271,7 @@ pub async fn serve_files_route(
     if !is_uid(uid) {
       return not_found_response();
     }
-    super::command::serve_live_chat_file(db, &session_user_id_maybe, &uid.to_owned()).await
+    super::command::serve_live_chat_file(db, &object_store, &session_user_id_maybe, &uid.to_owned()).await
   } else if let Some(uid) = name.strip_suffix("/work-run") {
     if !is_uid(uid) || req.method() != "GET" {
       return not_found_response();
@@ -284,7 +284,7 @@ pub async fn serve_files_route(
     .await
   } else if is_query_item(db, name).await {
     // The local transcript changes as the chat runs, so serve it uncached.
-    super::command::serve_live_chat_json_file(db, &session_user_id_maybe, &name.to_owned()).await
+    super::command::serve_live_chat_json_file(db, &object_store, &session_user_id_maybe, &name.to_owned()).await
   } else if let Some((uid, suffix)) = name.split_once("/pdf-extraction") {
     if !is_uid(uid) {
       return not_found_response();

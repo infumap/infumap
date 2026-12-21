@@ -46,6 +46,7 @@ use std::time::{Duration, Instant};
 use tokio::sync::MutexGuard;
 
 use super::link_titles;
+use crate::ai::chat_transcripts::is_queries_page_query_item;
 use crate::ai::document_pipeline::{
   dequeue_document_fragment_item_if_active, enqueue_document_fragment_item_if_active, is_document_fragment_item,
 };
@@ -102,7 +103,9 @@ pub use chat::{
   remove_orphan_chat_transcripts, serve_chat_cancel_route, serve_chat_models_route, serve_chat_resume_route,
   serve_chat_stream_route, serve_chat_title_route, serve_chat_tool_approval_route, serve_chat_tool_route,
 };
-pub(crate) use chat::{serve_live_chat_file, serve_live_chat_json_file, web_download_url_from_config};
+pub(crate) use chat::{
+  serve_live_chat_file, serve_live_chat_json_file, validate_chat_snapshot, web_download_url_from_config,
+};
 pub(crate) use item_markdown::serve_item_markdown_file;
 pub use item_ops::add_item_for_user;
 pub(crate) use page_export::serve_page_export_file;
@@ -272,12 +275,14 @@ pub async fn serve_command_route(
     "describe-scope-items" => scope::handle_describe_scope_items(db, &request.json_data, &session_maybe).await,
     "query-profiles" => query_profiles::handle_query_profiles(db, &request.json_data, &session_maybe).await,
     "chat-topics" => chat::handle_chat_topics(db, &request.json_data, &session_maybe).await,
-    "delete-chat-turns" => chat::handle_delete_chat_turns(db, &request.json_data, &session_maybe).await,
-    "load-chat" => chat::handle_load_chat(db, &request.json_data, &session_maybe).await,
+    "delete-chat-turns" => chat::handle_delete_chat_turns(db, object_store, &request.json_data, &session_maybe).await,
+    "load-chat" => chat::handle_load_chat(db, object_store, &request.json_data, &session_maybe).await,
     "prepare-chat-item-attachment" => {
       chat::handle_prepare_chat_item_attachment(db, object_store.clone(), &request.json_data, &session_maybe).await
     }
-    "load-chat-attachment" => chat::handle_load_chat_attachment(db, &request.json_data, &session_maybe).await,
+    "load-chat-attachment" => {
+      chat::handle_load_chat_attachment(db, object_store, &request.json_data, &session_maybe).await
+    }
     "ensure-query-entry" => {
       chat::handle_ensure_query_entry(db, object_store.clone(), &request.json_data, &session_maybe).await
     }
@@ -730,15 +735,6 @@ fn is_queries_page_item(db: &MutexGuard<'_, Db>, item: &Item) -> bool {
 
 fn is_queries_page_child(db: &MutexGuard<'_, Db>, item: &Item) -> bool {
   item.relationship_to_parent == RelationshipToParent::Child
-    && item
-      .parent_id
-      .as_ref()
-      .is_some_and(|parent_id| db.user.get(&item.owner_id).is_some_and(|user| &user.queries_page_id == parent_id))
-}
-
-fn is_queries_page_query_item(db: &MutexGuard<'_, Db>, item: &Item) -> bool {
-  item.item_type == ItemType::Search
-    && item.relationship_to_parent == RelationshipToParent::Child
     && item
       .parent_id
       .as_ref()

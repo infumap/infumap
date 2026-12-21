@@ -5,9 +5,9 @@ starts another chat, publish any pending changes to the previous conversation. U
 continue an older chat under the same item ID. The common case costs one transcript upload
 per conversation, replicated to the configured stores.
 
-The saved-chat removal and steps 1 and 2 are complete. Item log v47, both stores and the
-maintenance tools support immutable transcript versions. Chats still use local transcripts
-only. Step 3 centralises reads and recovery before publication is enabled.
+The saved-chat removal and steps 1–3 are complete. Item log v47, both stores and the
+maintenance tools support immutable transcript versions. A query with a published version
+can recover a missing working copy. New chats still stay local. Step 4 adds publication.
 
 ## Starting point
 
@@ -18,7 +18,7 @@ only. Step 3 centralises reads and recovery before publication is enabled.
   it back to a new query. That flow and its viewer are gone. Existing items remain visible by
   title and can be trashed and deleted. Leave them out of rendering, search and AI retrieval.
   No conversion or automatic deletion of these objects is planned.
-- Today **every** query transcript lives only in `user_<id>/chats/<query_item_id>.chat`.
+- Infumap still creates each transcript locally in `user_<id>/chats/<query_item_id>.chat`.
   These local JSONL files are primary data. [Account backups](../../infumap/src/storage/backup/mod.rs)
   contain the item and user logs. Losing the server disk can therefore lose every conversation.
 - Leave work items out of this change. Their instructions, run state and answers are in the item
@@ -76,12 +76,8 @@ entry leaves the conversation that just started local-only.
 2. **[Maintain versioned objects](#step-2-maintain-versioned-objects) (done).** Reconcile, rekey,
    restore and permanent deletion use the full object identity.
 
-3. **Centralise transcript reads and recovery.** Route chat loading, continuation, attachment reads,
-   formatted JSON, [search](../../infumap/src/ai/chat_transcripts.rs) and index rebuilds through the
-   same storage rules. Distinguish a local-only transcript, a local copy matching a published object
-   and unpublished local changes. A missing file for a backed chat requires a fetch. A failed fetch
-   must never turn an existing conversation into an empty one. Keep the full transcript private and
-   continue indexing only user messages and completed answers.
+3. **[Centralise transcript reads and recovery](#step-3-centralise-transcript-reads-and-recovery) (done).**
+   Chat commands, transcript downloads, search and index rebuilds share one recovery path.
 
 4. **Publish immutable snapshots safely.** Capture a consistent copy under the
    [transcript lock](../../infumap/src/web/routes/command/chat/transcript.rs). Upload it under a fresh
@@ -234,12 +230,37 @@ to the trash keeps all versions. Reconciliation never deletes objects.
   and preserve its local path. Report malformed names and misplaced objects.
 - **Restore.** Tests exercise both [CLI](../../infumap/src/cli/restore.rs) and
   [startup](../../infumap/src/web/mod.rs) recovery. The restored item log selects the exact published
-  version even when a newer one exists. Step 3 still needs to reconstruct the working copy.
+  version even when a newer one exists.
 - **[Permanent deletion](../../infumap/src/storage/object/mod.rs).** Both single-item deletion and
   emptying the trash enumerate a published query's versions by owner and item in each store.
   List only its local shard and S3 prefix. Delete historical and uncommitted versions before the
   referenced version. Local-only queries make no store requests. Ordinary files and legacy
   `.chat` items retain their single-object deletion path.
+
+## Step 3. Centralise transcript reads and recovery
+
+[`ChatFile`](../../infumap/src/ai/chat_transcripts.rs) checks ownership and placement in Queries.
+An existing local file takes priority, including after a restore. A missing local-only transcript
+still loads as an empty chat. If the item log references an object, recovery must succeed before
+the missing transcript can be read or edited.
+
+Recovery takes the chat lock, rechecks the file and downloads the exact version outside the
+database lock. The [transcript parser](../../infumap/src/web/routes/command/chat/transcript.rs)
+checks the query ID and complete JSON Lines records. Before installing the synced file with a
+hard link, the server checks the owner, placement and version again. Concurrent readers share
+the download. An existing file cannot be overwritten.
+
+| Working copy | Local state |
+|---|---|
+| Local-only query | No marker required. Step 4 still needs to track eligibility for first publication. |
+| Recovered snapshot | `chats/<queryItemId>.storage.json` records `baseVersion` and `dirty: false`. |
+| Unpublished edits | Set `dirty` before the first append or turn deletion. Streaming records need no further marker writes. |
+| Existing file with a missing marker or a different base version | Preserve the file and treat it as dirty when taking the edit lock. |
+
+Startup queues missing published transcripts for the search worker without waiting for the
+object stores. [Rebuilding search](../../infumap/src/cli/rebuild_search_index.rs) recovers them
+inline. Search includes only user messages and completed answers. The full transcript and
+attachments remain accessible only to the owner.
 
 ## Decisions before rollout
 

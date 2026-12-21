@@ -28,6 +28,7 @@ const DEFAULT_BATCH_SIZE: usize = 100;
 struct RebuildItem {
   user_id: String,
   item_id: String,
+  object_version_id: Option<u32>,
 }
 
 #[derive(Clone, Deserialize, Serialize)]
@@ -77,14 +78,19 @@ pub async fn execute(sub_matches: &ArgMatches) -> InfuResult<()> {
     .item
     .all_loaded_items()
     .into_iter()
-    .filter(|key| {
-      db.item.get(&key.item_id).is_ok_and(|item| {
-        crate::ai::search_eligibility::is_searchable(item) && !crate::ai::search_eligibility::is_in_trash(&db, item)
-      })
+    .filter_map(|key| {
+      let item = db.item.get(&key.item_id).ok()?;
+      (crate::ai::search_eligibility::is_searchable(item) && !crate::ai::search_eligibility::is_in_trash(&db, item))
+        .then_some(RebuildItem {
+          object_version_id: item.object_version_id,
+          user_id: key.user_id,
+          item_id: key.item_id,
+        })
     })
-    .map(|key| RebuildItem { user_id: key.user_id, item_id: key.item_id })
     .collect::<Vec<_>>();
   items.sort_by(|a, b| a.user_id.cmp(&b.user_id).then(a.item_id.cmp(&b.item_id)));
+  let store = crate::storage::object::from_config(&config, &data_dir)?;
+  let mut db = tokio::sync::Mutex::new(db);
   let corpus_digest = rebuild_corpus_digest(&user_ids, &items);
   let checkpoint_path = checkpoint_path(&data_dir)?;
   let mut checkpoint = load_checkpoint(&checkpoint_path).await?.filter(|checkpoint| {
@@ -137,16 +143,18 @@ pub async fn execute(sub_matches: &ArgMatches) -> InfuResult<()> {
     let mut document_updates = Vec::<(String, Vec<LexicalFragment>)>::new();
     let mut title_updates = Vec::<(String, Vec<LexicalFragment>)>::new();
     for item in &items[batch_start..batch_end] {
-      let current = db.item.get(&item.item_id)?;
+      let current = db.get_mut().item.get(&item.item_id)?;
       if current.item_type == infusdk::item::ItemType::Search {
-        build_live_chat_fragment_artifact(&data_dir, current).await?;
+        let chat = current.clone();
+        build_live_chat_fragment_artifact(&data_dir, &db, &store, &chat).await?;
       }
       let document_fragments = load_item_search_fragments(&data_dir, &item.user_id, &item.item_id).await?;
       indexed_fragments += document_fragments.len();
       document_updates.push((item.item_id.clone(), document_fragments));
 
-      let title_item = db.item.get(&item.item_id).map_err(|e| e.to_string())?;
-      let title_fragment = item_title_fragment_for_item(&db, title_item)?
+      let db = db.get_mut();
+      let title_item = db.item.get(&item.item_id)?;
+      let title_fragment = item_title_fragment_for_item(db, title_item)?
         .map(lexical_fragment_from_item_title_fragment)
         .into_iter()
         .collect::<Vec<_>>();
@@ -340,6 +348,9 @@ fn rebuild_corpus_digest(user_ids: &[String], items: &[RebuildItem]) -> String {
     hasher.update(item.user_id.as_bytes());
     hasher.update([0_u8]);
     hasher.update(item.item_id.as_bytes());
+    if let Some(version) = item.object_version_id {
+      hasher.update(version.to_be_bytes());
+    }
     hasher.update([0xff_u8]);
   }
   format!("{:x}", hasher.finalize())
