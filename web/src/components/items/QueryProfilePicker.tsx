@@ -12,12 +12,14 @@ import { queryConfigurationIssues } from "../../items/query-configuration-availa
 import { refreshQueryCollections } from "../../items/query-scope";
 import { useStore } from "../../store/StoreProvider";
 import { TransientMessageType } from "../../store/StoreProvider_Overlay";
+import { shortcutClass } from "./NewChatSetting";
 import { QueryPickerPopover } from "./QueryPickerPopover";
 import { QueryProfileManager, profileNameProblem } from "./QueryProfileManager";
 import { DIALOG_INPUT_CLASS, dialogButtonClass } from "../library/dialogStyle";
 
 interface QueryProfilePickerProps {
   queryItem: () => QueryItem,
+  expanded?: boolean,
   disabled?: () => boolean,
   blockedReason?: () => string | null,
   beforeChange?: () => void,
@@ -33,11 +35,7 @@ const actionClass = "flex w-full min-w-0 cursor-pointer items-center gap-2 round
  * take the query's own changes. The menu lists names only. A summary of each profile's setup was dropped: users
  * remember what their profiles are for, and choosing one shows its setup in the controls beside it.
  *
- * Replaces a row of one-click profile chips above the input, which needed the full width of a row of its own and could
- * not fit in the chat panel, which had its own dropdown.
- *
- * It is drawn as text, not a pill like the controls it sets, because it is a different kind of thing: a preset, not a
- * value. Rows put it at their left end, so it does not move as the controls to its right change width.
+ * New Chat also has room for quick choices. The menu remains available for every profile and saved changes.
  */
 export function QueryProfilePicker(props: QueryProfilePickerProps) {
   const store = useStore();
@@ -52,6 +50,7 @@ export function QueryProfilePicker(props: QueryProfilePickerProps) {
   const runtime = () => getChatRuntime(store, props.queryItem());
   const active = () => appliedSavedProfile(store, props.queryItem());
   const isActive = (profile: QueryProfile) => active()?.id == profile.id;
+  const shortcuts = () => profiles().filter(profile => !isActive(profile)).slice(0, 3);
   const modified = () => isQueryConfigurationModified(store, props.queryItem());
   const unavailable = (profile: QueryProfile) => queryConfigurationIssues(store, profile.configuration)
     .filter(issue => issue.active && issue.status == "unavailable");
@@ -130,23 +129,22 @@ export function QueryProfilePicker(props: QueryProfilePickerProps) {
     </button>;
 
   return <>
-    <QueryPickerPopover width={260} ariaLabel={`Profile: ${label()}`} title={title()}
-      buttonAppearance={{
+    <QueryPickerPopover expanded={props.expanded} width={260} ariaLabel={`Profile: ${label()}`} title={title()}
+      buttonAppearance={props.expanded ? undefined : {
         class: "flex h-[22px] shrink-0 cursor-pointer items-center gap-1 rounded-control px-1 text-neutral-800 hover:bg-control-hover disabled:cursor-default disabled:opacity-50",
         style: "font-size: 12px; line-height: 18px;",
       }}
       buttonRef={el => { button = el; props.buttonRef?.(el); }} onTabKey={props.onTabKey}
       label={<>
         <i class="bi-bookmark shrink-0 text-[11px] text-neutral-600" />
-        {/* Never truncated: the profile is the control that matters most, so the controls after it give way. */}
-        <span class="whitespace-nowrap font-medium">{label()}</span>
+        <span class={props.expanded ? "min-w-0 truncate" : "whitespace-nowrap font-medium"}>{label()}</span>
         <Show when={active() != null && modified()}>
           <span class="h-[6px] w-[6px] shrink-0 rounded-full bg-amber-500" aria-label="modified" />
         </Show>
         <Show when={active() != null && unavailable(active()!).length > 0}>
           <i class="bi-exclamation-triangle shrink-0 text-[11px] text-amber-600" />
         </Show>
-        <i class="bi-chevron-down shrink-0 text-[10px] text-neutral-500" />
+        <Show when={!props.expanded}><i class="bi-chevron-down shrink-0 text-[10px] text-neutral-500" /></Show>
       </>}
       onOpen={() => { setNaming(false); void store.general.queryProfiles.refresh(); void refreshQueryCollections(store); void store.general.retrieveChatBackends(); }}>
       {close => <>
@@ -210,6 +208,18 @@ export function QueryProfilePicker(props: QueryProfilePickerProps) {
         </Show>
       </>}
     </QueryPickerPopover>
+    <Show when={props.expanded && shortcuts().length > 0}>
+      <div class="flex min-w-0 max-w-full flex-wrap @min-[580px]:flex-1 @min-[580px]:flex-nowrap">
+        <For each={shortcuts()}>{profile =>
+          <button type="button" class={shortcutClass} disabled={applyBlockedReason() != null}
+            title={[`Apply ${profile.name}`, ...unavailable(profile).map(issue => issue.message)].join("\n")}
+            onClick={() => { apply(profile); button?.focus(); }}>
+            {profile.name}
+            <Show when={unavailable(profile).length}><i class="bi-exclamation-triangle ml-1 text-[11px] text-amber-600" /></Show>
+          </button>
+        }</For>
+      </div>
+    </Show>
     <Show when={managing() !== false}>
       <QueryProfileManager anchor={managing() || null} onClose={() => setManaging(false)} />
     </Show>

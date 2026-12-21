@@ -70,7 +70,9 @@ export function ChatScopePicker(props: QueryPickerProps & { inUse: () => boolean
     }
     return store.general.queryProfiles.error() ?? store.general.chatBackendsError() ?? "Loading the default query settings…";
   };
-  return <Show when={props.inUse()}>
+  return <Show when={props.inUse()} fallback={props.expanded &&
+    <span class="text-[13px] text-neutral-500">Enable Infumap tools to search your items.</span>
+  }>
     <ScopePicker {...props} selected={() => queryScope(store, props.queryItem())}
       select={scope => setQueryChatScope(store, props.queryItem(), scope)}
       blockedReason={blockedReason} previousScopeItems={previousScopeItems}
@@ -167,7 +169,7 @@ function ScopePicker(props: ScopePickerProps) {
   const showFilter = () => (queryCollections()?.length ?? 0) >= COLLECTION_FILTER_MIN_COUNT;
   const sectionHeading = (text: string) => <div class="px-3 pb-0.5 pt-2 text-[11px] font-medium text-neutral-500">{text}</div>;
 
-  return <QueryPickerPopover width={340} compact={props.compact} disabled={disabled()} buttonRef={props.buttonRef} onTabKey={props.onTabKey}
+  return <QueryPickerPopover expanded={props.expanded} width={340} compact={props.compact} disabled={disabled()} buttonRef={props.buttonRef} onTabKey={props.onTabKey}
     buttonClass="max-w-[220px] shrink-[3] cursor-pointer" ariaLabel={`Scope: ${label()}`} title={title()}
     label={<><i class={warning() ? "bi-exclamation-triangle shrink-0 text-[11px] text-amber-600" : "bi-funnel shrink-0 text-[11px]"} />
       <span class="min-w-0 truncate">{label()}</span></>}

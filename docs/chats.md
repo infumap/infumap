@@ -9,6 +9,11 @@ Open **Chats** from the toolbar or choose **All chats** in the chat panel's titl
 Select **New Chat** at the top of the list to start a conversation. Choose a provider under
 **Model** and send your first message.
 
+Before you send, **New Chat** shows the settings below the message box. You can switch to one
+of up to three other profiles or pick a starred model in one click. Open **Profile** or **Model**
+for the full list. Check the tools you want and use **Details** to see what each can do.
+Enable **Infumap** to choose a search scope.
+
 When the server accepts that message, the conversation moves into the list below **New Chat**,
 newest first. It stays open while the response runs. You can start another chat immediately
 by selecting **New Chat**, or select an earlier chat to read it and continue the conversation.
@@ -161,8 +166,7 @@ reads no workspace data, makes no changes and sends no external request.
 ## Query profiles
 
 A profile saves **Scope**, **Model** (including reasoning effort and generation settings), **Tools** and **Privacy** under a
-name. The profile control is the first of the controls under the input: click it and choose a profile to
-apply its complete setup, which the Scope, Model and Tools controls beside it then show. Selecting a profile
+name. Choose a profile under the input to apply its complete setup. Selecting a profile
 leaves the draft and attachments unchanged. Search uses only a scope, and
 remembers its own ([Choosing a scope](scopes.md#choosing-a-scope)), so the profile control is hidden there.
 
@@ -198,14 +202,15 @@ others. A missing scope is harmless in Chat while Infumap tools are off.
 
 ### Generation settings
 
-Open **Model and provider** to change **Reasoning effort**. With GPU tools or a
+Change **Reasoning effort** beside the model on **New Chat**, or open **Model and provider**
+in the pinned panel or an existing chat. With GPU tools or a
 [llama.cpp, oMLX or DwarfStar4 adapter](configuration.md#gpu-tools-and-chat), Infumap selects
 **High** by default whenever the provider advertises it. This also applies to
 existing chats and profiles saved with **Default**. Pick **Server default** to leave the effort
 up to the server, or choose a specific level. If the provider reports no levels, new chats
 use the server default and the picker hides the effort selector.
 
-Open **Generation settings** in the same picker. Enter just the values you want to override
+Open the model picker and choose **Generation settings**. Enter just the values you want to override
 and choose **Apply**. Blank fields inherit server settings. A grey value shows a default reported
 by the server. **Reset all** followed by **Apply** clears the generation overrides.
 
@@ -225,7 +230,8 @@ keeps its own settings and chat titles always request reasoning Off.
 
 ### Privacy
 
-Choose **Tools → Privacy** to control what the current turn can send outside your trusted environment.
+Choose **Privacy** on **New Chat**, or **Tools → Privacy** in the pinned panel or an existing chat,
+to control what the current turn can send outside your trusted environment.
 
 | Mode | Model providers | External tool calls and downloads |
 |---|---|---|

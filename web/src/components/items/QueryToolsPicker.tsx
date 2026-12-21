@@ -1,12 +1,13 @@
 /* Copyright (C) The Infumap Authors. SPDX-License-Identifier: AGPL-3.0-or-later */
 
-import { For, Show, createMemo, onMount } from "solid-js";
+import { For, Index, Show, createMemo, onMount } from "solid-js";
 import { canContinueQueryChat, queryChatCapabilities, setQueryChatUsesCapability } from "../../items/chat";
 import { getChatRuntime } from "../../items/chat-runtime";
 import { queryChatSetupFixedReason, queryConfigurationChangeBlockedReason, updateQueryConfiguration } from "../../items/query-configuration-state";
 import { queryPrivacyModeLabel } from "../../items/query-configuration-labels";
 import { queryConfigurationIssues } from "../../items/query-configuration-availability";
 import { useStore } from "../../store/StoreProvider";
+import { NewChatSetting } from "./NewChatSetting";
 import { ChatTopicPermissions } from "./QueryPrivacy";
 import { QueryPickerPopover, type QueryPickerProps } from "./QueryPickerPopover";
 import { DIALOG_NOTE_CLASS, DialogHeader } from "../library/dialogStyle";
@@ -101,9 +102,38 @@ export function QueryToolsPicker(props: ToolsPickerProps) {
     ...issues().map(issue => issue.message), lockedReason(), sourcesFixedReason() == null ? null : `Tool sources: ${sourcesFixedReason()}`,
     props.note?.()].filter(Boolean).join("\n");
 
-  return <QueryPickerPopover buttonRef={props.buttonRef} onTabKey={props.onTabKey} compact={props.compact}
+  const privacyOptions = [
+    { value: "private", description: "Use trusted models and tools only. Block web requests and downloads." },
+    { value: "guarded", description: "GPU tools reviews external calls and downloads. You decide uncertain requests. Trusted models only." },
+    { value: "unrestricted", description: "Allow external models, tools and downloads. Required server approvals still apply." },
+  ] as const;
+  const PrivacyRadio = (input: { option: typeof privacyOptions[number] }) => (
+    <input type="radio" name={`privacy-mode-${props.queryItem().id}`} class="accent-neutral-700" classList={{ "mt-1": !props.expanded }}
+      checked={privacy() == input.option.value} disabled={locked()} onChange={() => {
+        if (locked()) { return; }
+        props.beforeChange?.();
+        updateQueryConfiguration(store, props.queryItem(), { privacyMode: input.option.value });
+      }} />
+  );
+  const ToolCheckbox = (input: { source: ToolSource, inline?: boolean }) => (
+    <input type="checkbox" data-picker-autofocus={input.source.id == "infumap_data" ? true : undefined} class="shrink-0 accent-neutral-700"
+      classList={{ "mt-1": !input.inline }} checked={enabled().has(input.source.id)}
+      disabled={locked() || sourcesFixedReason() != null || (!input.source.available && !enabled().has(input.source.id))}
+      aria-label={`Enable ${input.source.label}`}
+      onChange={ev => {
+        if (locked() || sourcesFixedReason() != null) { return; }
+        const isEnabled = ev.currentTarget.checked;
+        props.beforeChange?.();
+        setQueryChatUsesCapability(store, props.queryItem(), input.source.id, isEnabled);
+      }} />
+  );
+
+  const picker = <QueryPickerPopover buttonRef={props.buttonRef} onTabKey={props.onTabKey} compact={props.compact}
     buttonClass="max-w-[240px] shrink-[2] cursor-pointer" ariaLabel="Choose tools" title={title()}
-    label={<><i class="bi-tools shrink-0 text-[11px]" /><span class="min-w-0 truncate">{label()}</span>
+    buttonAppearance={props.expanded ? {
+      class: "flex cursor-pointer items-center gap-1 rounded-control px-2 py-1 text-[13px] text-neutral-600 hover:bg-control-hover",
+    } : undefined}
+    label={props.expanded ? <><i class="bi-info-circle text-[12px]" />Details</> : <><i class="bi-tools shrink-0 text-[11px]" /><span class="min-w-0 truncate">{label()}</span>
       <Show when={ready() && issues().length > 0}>
         <i class="bi-exclamation-triangle shrink-0 text-[11px] text-amber-600" />
       </Show></>}
@@ -116,22 +146,15 @@ export function QueryToolsPicker(props: ToolsPickerProps) {
         <For each={issues()}>{issue => <div role="status" class="mt-1 text-[11px] text-amber-700">{issue.message}</div>}</For>
       </DialogHeader>
       <div class="min-h-0 grow overflow-y-auto py-1">
-        <fieldset class="border-b border-chrome-line px-3 py-2" disabled={locked()}>
-          <legend class="px-0 pt-2 text-[12px] font-medium text-neutral-600">Privacy</legend>
-          <For each={[
-            { value: "private", description: "Use trusted models and tools only. Block web requests and downloads." },
-            { value: "guarded", description: "GPU tools reviews external calls and downloads. You decide uncertain requests. Trusted models only." },
-            { value: "unrestricted", description: "Allow external models, tools and downloads. Required server approvals still apply." },
-          ] as const}>{option => <label class="flex cursor-pointer items-start gap-2 py-1 text-[13px]">
-            <input type="radio" name={`privacy-mode-${props.queryItem().id}`} class="mt-1 accent-neutral-700"
-              checked={privacy() == option.value} disabled={locked()} onChange={() => {
-                if (locked()) { return; }
-                props.beforeChange?.();
-                updateQueryConfiguration(store, props.queryItem(), { privacyMode: option.value });
-              }} />
-            <div><div>{queryPrivacyModeLabel(option.value)}</div><div class="text-[11px] text-neutral-500">{option.description}</div></div>
-          </label>}</For>
-        </fieldset>
+        <Show when={!props.expanded}>
+          <fieldset class="border-b border-chrome-line px-3 py-2" disabled={locked()}>
+            <legend class="px-0 pt-2 text-[12px] font-medium text-neutral-600">Privacy</legend>
+            <For each={privacyOptions}>{option => <label class="flex cursor-pointer items-start gap-2 py-1 text-[13px]">
+              <PrivacyRadio option={option} />
+              <div><div>{queryPrivacyModeLabel(option.value)}</div><div class="text-[11px] text-neutral-500">{option.description}</div></div>
+            </label>}</For>
+          </fieldset>
+        </Show>
         <Show when={liveChatId()} keyed>{id => <ChatTopicPermissions chatId={id} />}</Show>
         <Show when={store.general.queryProfiles.error()}><div class="px-3 py-1 text-[12px] text-red-700">{store.general.queryProfiles.error()}</div></Show>
         <Show when={store.general.chatBackendsError()}><div class="px-3 py-1 text-[12px] text-red-700">{store.general.chatBackendsError()}</div></Show>
@@ -140,15 +163,7 @@ export function QueryToolsPicker(props: ToolsPickerProps) {
         </Show>
         <For each={sources()}>{source => <div class="border-b border-chrome-line px-3 py-2 last:border-b-0">
           <label class="flex items-start gap-2 text-[13px]">
-            <input type="checkbox" data-picker-autofocus={source.id == "infumap_data" ? true : undefined} class="mt-1 accent-neutral-700" checked={enabled().has(source.id)}
-              disabled={locked() || sourcesFixedReason() != null || (!source.available && !enabled().has(source.id))}
-              aria-label={`Enable ${source.label}`}
-              onChange={ev => {
-                if (locked() || sourcesFixedReason() != null) { return; }
-                const isEnabled = ev.currentTarget.checked;
-                props.beforeChange?.();
-                setQueryChatUsesCapability(store, props.queryItem(), source.id, isEnabled);
-              }} />
+            <ToolCheckbox source={source} />
             <div class="min-w-0 grow">
               <div class="flex items-center gap-1.5"><i class={source.id == "infumap_data" ? "bi-database shrink-0 text-[12px]" : source.id == "infumap_write" ? "bi-database-add shrink-0 text-[12px]" : "bi-tools shrink-0 text-[12px]"} /><span class="min-w-0 break-words">{source.label}</span></div>
               <Show when={source.description != ""}><div class="text-[11px] text-neutral-500">{source.description}</div></Show>
@@ -176,4 +191,34 @@ export function QueryToolsPicker(props: ToolsPickerProps) {
       </div>
     </>}
   </QueryPickerPopover>;
+
+  if (!props.expanded) { return picker; }
+  return <>
+    <NewChatSetting label="Tools">
+      <Index each={sources()}>{source =>
+        <label class="flex min-w-0 cursor-pointer items-center gap-2 py-1 has-disabled:cursor-default has-disabled:text-neutral-400"
+          title={[source().description, source().reason, source().requireApproval ? "Always requires approval." : null].filter(Boolean).join("\n")}>
+          <ToolCheckbox inline source={source()} />
+          <span class="truncate">{source().label}</span>
+          <Show when={source().externalRequests && privacy() == "private"}>
+            <span class="text-[12px] text-neutral-500">Blocked</span>
+          </Show>
+        </label>
+      }</Index>
+      {picker}
+      <Show when={enabled().has("infumap_write")}>
+        <div class="w-full text-[13px] text-neutral-600">The model can make local changes without asking for approval.</div>
+      </Show>
+      <For each={issues()}>{issue => <div role="status" class="w-full text-[12px] text-amber-700">{issue.message}</div>}</For>
+    </NewChatSetting>
+    <NewChatSetting label="Privacy">
+      <For each={privacyOptions}>{option =>
+        <label class="flex cursor-pointer items-center gap-2 py-1 has-disabled:cursor-default has-disabled:opacity-50" title={option.description}>
+          <PrivacyRadio option={option} />
+          {queryPrivacyModeLabel(option.value)}
+        </label>
+      }</For>
+      <div class="w-full text-[13px] text-neutral-500">{privacyOptions.find(option => option.value == privacy())?.description}</div>
+    </NewChatSetting>
+  </>;
 }

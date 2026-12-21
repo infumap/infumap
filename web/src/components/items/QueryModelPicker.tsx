@@ -1,7 +1,8 @@
 /* Copyright (C) The Infumap Authors. SPDX-License-Identifier: AGPL-3.0-or-later */
 
-import { For, Show, createMemo, createSignal, onMount } from "solid-js";
+import { For, Index, Show, createMemo, createSignal, onMount } from "solid-js";
 import { queryChatModelSelection, setQueryChatModelSelection } from "../../items/chat";
+import { shortcutClass } from "./NewChatSetting";
 import { QueryGenerationSettings } from "./QueryGenerationSettings";
 import { generationKeys } from "../../items/generation";
 import { getChatRuntime } from "../../items/chat-runtime";
@@ -102,8 +103,9 @@ export function QueryModelPicker(props: QueryPickerProps) {
     return Array.from(catalogChoices().values()).filter(choice => (provider == null || choice.backend == provider.id) && matchesFilter(choice))
       .sort((a, b) => a.name.localeCompare(b.name) || a.provider.localeCompare(b.provider));
   });
-  const favoriteChoices = createMemo(() => favorites().map(favorite => catalogChoices().get(keyFor(favorite)))
-    .filter((choice): choice is ModelChoice => choice != null && matchesFilter(choice)));
+  const favoriteModels = createMemo(() => favorites().map(favorite => catalogChoices().get(keyFor(favorite)))
+    .filter((choice): choice is ModelChoice => choice != null));
+  const favoriteChoices = createMemo(() => favoriteModels().filter(matchesFilter));
   const resultChoices = () => browsedProvider() != null ? choices() : choices().filter(choice => !favoriteKeys().has(keyFor(choice)));
   const retainedSelection = () => {
     const current = selection();
@@ -139,13 +141,15 @@ export function QueryModelPicker(props: QueryPickerProps) {
     : selection()?.reasoningEffort ?? (defaultsToHigh() ? "high" : "");
   const label = () => {
     if (!ready()) { return store.general.queryProfiles.error() != null || store.general.chatBackendsError() != null ? "Unavailable" : "Loading…"; }
-    return selection() == null ? "Choose a model"
-      : props.compact ? queryModelCompactLabel(store, selection()) : queryModelLabel(store, selection(), true);
+    const current = selection();
+    if (props.expanded && current) { return queryModelLabel(store, { ...current, reasoningEffort: null }, true); }
+    return current == null ? "Choose a model"
+      : props.compact ? queryModelCompactLabel(store, current) : queryModelLabel(store, current, true);
   };
   const rank = (effort: string) => REASONING_EFFORTS.indexOf(effort) < 0 ? 99 : REASONING_EFFORTS.indexOf(effort);
   const efforts = () => [...(model()?.reasoningEfforts ?? [])]
     .sort((a, b) => rank(a) - rank(b));
-  const select = (choice: ModelChoice, close: () => void) => {
+  const select = (choice: ModelChoice, close?: () => void) => {
     if (!canChange() || !choice.available) { return; }
     props.beforeChange?.();
     const current = selection();
@@ -157,7 +161,7 @@ export function QueryModelPicker(props: QueryPickerProps) {
         reasoningEffort: effort != null && choice.info?.reasoningEfforts.includes(effort) ? effort : null,
       });
     }
-    close();
+    close?.();
   };
   const toggleFavorite = async (choice: ModelChoice) => {
     if (favoriteBusy() || store.general.queryProfiles.collection() == null) { return; }
@@ -217,12 +221,38 @@ export function QueryModelPicker(props: QueryPickerProps) {
     </>;
   };
 
-  return <QueryPickerPopover buttonRef={props.buttonRef} onTabKey={props.onTabKey} compact={props.compact} disabled={props.disabled?.() || blockedReason() != null}
+  const EffortPicker = () => (
+    <label class="flex min-w-0 grow items-center gap-2">
+      <span>Reasoning<span class="max-[360px]:sr-only"> effort</span></span>
+      <select class={`min-w-0 grow ${DIALOG_INPUT_CLASS} ${props.expanded ? "h-8!" : ""}`} disabled={!canChange()}
+        value={selectedEffort()}
+        onChange={ev => {
+          const chosen = selection();
+          if (chosen == null || !canChange()) { return; }
+          const effort = ev.currentTarget.value || null;
+          props.beforeChange?.();
+          setQueryChatModelSelection(store, props.queryItem(), {
+            ...chosen, reasoningEffort: effort == "server" ? null : effort, serverDefaultEffort: effort == "server" || undefined,
+          });
+        }}>
+        <Show when={!defaultsToHigh()}>
+          <option value="">Default{model()?.defaultEffort == null ? "" : ` (${reasoningEffortLabel(model()!.defaultEffort!)})`}</option>
+        </Show>
+        <Show when={defaultsToHigh() || selection()?.serverDefaultEffort}><option value="server">Server default</option></Show>
+        <Show when={selection()?.reasoningEffort != null && !efforts().includes(selection()!.reasoningEffort!)}>
+          <option disabled value={selection()!.reasoningEffort!}>{reasoningEffortLabel(selection()!.reasoningEffort!)} ({selectionIssues().some(issue => issue.status == "unavailable") ? "unavailable" : "unverified"})</option>
+        </Show>
+        <For each={efforts()}>{effort => <option value={effort}>{reasoningEffortLabel(effort)}</option>}</For>
+      </select>
+    </label>
+  );
+
+  const picker = <QueryPickerPopover expanded={props.expanded} buttonRef={props.buttonRef} onTabKey={props.onTabKey} compact={props.compact} disabled={props.disabled?.() || blockedReason() != null}
     buttonClass="max-w-[260px] cursor-pointer" ariaLabel="Choose model and provider"
     title={[`Model: ${ready() && selection() != null ? queryModelRouteLabel(store, selection()) : label()}`, ...selectionIssues().map(issue => issue.message), blockedReason(), props.note?.()].filter(Boolean).join("\n")}
     label={<><i class="bi-cpu shrink-0 text-[11px]" />
       {/* Short backend/model labels stay visible; the scope and tools pills give way first. */}
-      <span class={label().length <= 12 ? "shrink-0" : "min-w-0 truncate"}>{label()}</span>
+      <span class={!props.expanded && label().length <= 12 ? "shrink-0" : "min-w-0 truncate"}>{label()}</span>
       <Show when={ready() && selectionIssues().length > 0}><i class="bi-exclamation-triangle shrink-0 text-[11px] text-amber-600" /></Show></>}
     onOpen={() => { setEditing(false); setProviderId(null); setFilter(""); setFavoriteError(null); void store.general.queryProfiles.refresh(); void store.general.refreshChatBackends(); }}>
     {close => <Show when={!editing()} fallback={
@@ -291,32 +321,10 @@ export function QueryModelPicker(props: QueryPickerProps) {
           }</For>
         </Show>
       </div>
-      <Show when={showEffort() || showGeneration()}>
+      <Show when={(!props.expanded && showEffort()) || showGeneration()}>
         <div class="flex shrink-0 items-center gap-2 whitespace-nowrap border-t border-chrome-line px-3 py-2 text-[12px]">
-          <Show when={showEffort()}>
-            <label class="flex min-w-0 grow items-center gap-2">
-              <span>Reasoning<span class="max-[360px]:sr-only"> effort</span></span>
-              <select class={`min-w-0 grow ${DIALOG_INPUT_CLASS}`} disabled={!canChange()}
-                value={selectedEffort()}
-                onChange={ev => {
-                  const chosen = selection();
-                  if (chosen == null || !canChange()) { return; }
-                  const effort = ev.currentTarget.value || null;
-                  props.beforeChange?.();
-                  setQueryChatModelSelection(store, props.queryItem(), {
-                    ...chosen, reasoningEffort: effort == "server" ? null : effort, serverDefaultEffort: effort == "server" || undefined,
-                  });
-                }}>
-                <Show when={!defaultsToHigh()}>
-                  <option value="">Default{model()?.defaultEffort == null ? "" : ` (${reasoningEffortLabel(model()!.defaultEffort!)})`}</option>
-                </Show>
-                <Show when={defaultsToHigh() || selection()?.serverDefaultEffort}><option value="server">Server default</option></Show>
-                <Show when={selection()?.reasoningEffort != null && !efforts().includes(selection()!.reasoningEffort!)}>
-                  <option disabled value={selection()!.reasoningEffort!}>{reasoningEffortLabel(selection()!.reasoningEffort!)} ({selectionIssues().some(issue => issue.status == "unavailable") ? "unavailable" : "unverified"})</option>
-                </Show>
-                <For each={efforts()}>{effort => <option value={effort}>{reasoningEffortLabel(effort)}</option>}</For>
-              </select>
-            </label>
+          <Show when={!props.expanded && showEffort()}>
+            <EffortPicker />
           </Show>
           <Show when={showGeneration()}>
             <button type="button" ref={generationButton} disabled={!canChange()} onClick={() => setEditing(true)}
@@ -331,4 +339,25 @@ export function QueryModelPicker(props: QueryPickerProps) {
       </Show>
     </Show>}
   </QueryPickerPopover>;
+
+  if (!props.expanded) { return picker; }
+  return <>
+    {picker}
+    <Show when={showEffort()}><EffortPicker /></Show>
+    <Show when={favoriteModels().length > 0}>
+      <div class="flex w-full min-w-0 items-center gap-1">
+        <i class="bi-star-fill shrink-0 text-[11px] text-amber-600" aria-label="Favorite models" />
+        <Index each={favoriteModels().slice(0, 3)}>{choice => {
+          const selected = () => selection() != null && keyFor(selection()!) == keyFor(choice());
+          return <button type="button" class={shortcutClass} classList={{ "bg-control-selected": selected() }}
+            aria-pressed={selected()} disabled={!canChange() || !choice().available}
+            title={[`${choice().provider}: ${choice().name}`, choice().reason].filter(Boolean).join("\n")}
+            onClick={() => select(choice())}>
+            {queryModelCompactLabel(store, { ...choice(), reasoningEffort: null })}
+            <Show when={choice().external}><span class="ml-1 text-[11px]">External</span></Show>
+          </button>;
+        }}</Index>
+      </div>
+    </Show>
+  </>;
 }

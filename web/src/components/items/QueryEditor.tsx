@@ -27,7 +27,8 @@ export function resizeComposer(el: HTMLTextAreaElement): number {
 
 interface EditorOptions {
   text: () => string,
-  controls: readonly string[],
+  controls?: readonly string[],
+  settings?: () => HTMLElement | undefined,
   enabled?: () => boolean,
   onEdit?: () => void,
   onFocusHandled?: () => void,
@@ -84,17 +85,18 @@ export function createQueryEditor(props: VisualElementProps, options: EditorOpti
   };
 
   const buttons = new Map<string, HTMLButtonElement>();
-  const tab = (ev: KeyboardEvent, current: string) => {
+  const tab = (ev: KeyboardEvent) => {
     ev.preventDefault();
     ev.stopPropagation();
-    const order = ["input", "send", ...options.controls].filter(name => {
-      const el = name == "input" ? queryInput : buttons.get(name);
-      return el?.isConnected && !el.disabled;
-    });
+    // New Chat can add or remove controls as profiles, models and tools change. Tab follows the
+    // rendered order, with just the selected radio as a stop within a native radio group.
+    const settings = options.settings?.()?.querySelectorAll<HTMLElement>("button, select, input:not([type=radio]), input:checked");
+    const order = [queryInput, buttons.get("send"), ...(options.controls ?? []).map(name => buttons.get(name)),
+      ...Array.from(settings ?? [])].filter((el): el is HTMLElement => !!el?.isConnected && !el.matches(":disabled"));
     if (order.length == 0) { return; }
-    const index = Math.max(0, order.indexOf(current));
+    const index = Math.max(0, order.indexOf(ev.target as HTMLElement));
     const next = order[(index + (ev.shiftKey ? -1 : 1) + order.length) % order.length];
-    if (next != "input") { buttons.get(next)?.focus(); return; }
+    if (next != queryInput) { next.focus(); return; }
     if (!isEditing()) { requestEditMode(queryText().length, false, false); }
     requestAnimationFrame(() => {
       queryInput?.focus();
@@ -103,7 +105,7 @@ export function createQueryEditor(props: VisualElementProps, options: EditorOpti
   };
   const control = (name: string) => ({
     buttonRef: (el: HTMLButtonElement) => { buttons.set(name, el); },
-    onTabKey: (ev: KeyboardEvent) => tab(ev, name),
+    onTabKey: tab,
   });
 
   const queryInputMouseDown = (ev: MouseEvent) => {
@@ -186,7 +188,7 @@ export function createQueryEditor(props: VisualElementProps, options: EditorOpti
   }) {
     const keyDownHandler = (ev: KeyboardEvent) => {
       if (ev.isComposing || input.onKey?.(ev)) { ev.stopPropagation(); return; }
-      if (ev.key == "Tab") { tab(ev, "input"); return; }
+      if (ev.key == "Tab") { tab(ev); return; }
       if (ev.key == "Escape" || (ev.key == "Enter" && !ev.shiftKey)) {
         ev.preventDefault();
         ev.stopPropagation();
@@ -237,7 +239,7 @@ export function createQueryEditor(props: VisualElementProps, options: EditorOpti
             onKeyDown={(ev) => {
               ev.stopPropagation();
               if (ev.key == "Tab") {
-                tab(ev, "send");
+                tab(ev);
                 return;
               }
               if (ev.key == "Enter") {
@@ -253,7 +255,7 @@ export function createQueryEditor(props: VisualElementProps, options: EditorOpti
   }
 
   return {
-    Input, control, initialTopPx, commit, save, exitEditMode, requestEditMode, isEditing, resize,
+    Input, control, tab, initialTopPx, commit, save, exitEditMode, requestEditMode, isEditing, resize,
     input: () => queryInput, shell: () => queryInputShell, focusPending: () => pendingInputFocus() != null,
   };
 }

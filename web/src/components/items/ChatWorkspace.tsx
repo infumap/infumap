@@ -24,7 +24,8 @@ import { useStore } from "../../store/StoreProvider";
 import { TransientMessageType } from "../../store/StoreProvider_Overlay";
 import { LIGHT_BORDER_COLOR } from "../../style";
 import { VisualElement_Desktop, type VisualElementProps } from "../VisualElement";
-import { createQueryEditor, QuerySettingsRow, resizeComposer } from "./QueryEditor";
+import { createQueryEditor, resizeComposer } from "./QueryEditor";
+import { NewChatSetting } from "./NewChatSetting";
 import { QueryModelPicker } from "./QueryModelPicker";
 import { QueryToolsPicker } from "./QueryToolsPicker";
 import { ChatScopePicker } from "./QueryScopePicker";
@@ -207,10 +208,11 @@ export function ChatWorkspace(props: VisualElementProps) {
   // New Chat normally commits text on blur. The expanded panel needs each edit immediately for Back.
   const queryText = () => sharedDraft ? chatText() : getQueryText(store, id);
   const started = () => getChatRuntime(store, id).started;
+  let newChatSettings: HTMLDivElement | undefined;
   const editor = createQueryEditor(props, {
     text: queryText,
     enabled: () => owner() && !started(),
-    controls: ["profile", "scope", "model", "tools"],
+    settings: () => newChatSettings,
   });
   const { isEditing, requestEditMode } = editor;
   const isChatHistoryEntry = () => isQueryChatHistoryEntry(store, queryItem());
@@ -883,7 +885,7 @@ export function ChatWorkspace(props: VisualElementProps) {
   };
 
 
-  const width = () => calcQueryWorkspaceControlsWidthPx(boundsPx().w);
+  const width = () => Math.max(0, Math.min(boundsPx().w - 28, calcQueryWorkspaceControlsWidthPx(boundsPx().w)));
   const updateCaret = (ev: { currentTarget: HTMLTextAreaElement }) => setQueryCaret(caretIn(ev.currentTarget));
   return (
     <>
@@ -891,45 +893,54 @@ export function ChatWorkspace(props: VisualElementProps) {
         <div class="absolute inset-x-0 top-1/2 text-center text-sm text-neutral-600">Could not load this chat</div>
       </Show>
       <Show when={owner() && !started() && queryItem().parentId == store.user.getUserMaybe()?.queriesPageId}>
-        <div class="absolute"
-          style={`left: ${Math.max(0, Math.round((boundsPx().w - width()) / 2))}px; ` +
-            `top: ${editor.initialTopPx(draftAttachmentsRowPx())}px; width: ${width()}px;`}>
-          <Show when={hasDraftAttachmentRow()}>
-            <div style={`margin-bottom: ${QUERY_DRAFT_ATTACHMENTS_ROW_GAP_PX}px;`}>
-              {renderDraftAttachments()}
+        <div class="absolute inset-0 flex flex-col items-center overflow-y-auto overscroll-contain py-4">
+          <div class="my-auto shrink-0" style={{ width: `${width()}px` }}>
+            <Show when={hasDraftAttachmentRow()}>
+              <div style={`margin-bottom: ${QUERY_DRAFT_ATTACHMENTS_ROW_GAP_PX}px;`}>
+                {renderDraftAttachments()}
+              </div>
+            </Show>
+            <editor.Input width={width()} label="Send chat" placeholder="Ask or type / for skills" icon="fa fa-arrow-up"
+              title={configurationUnavailableReason() ?? undefined}
+              disabled={queryRequestActive() || configurationUnavailableReason() != null || !itemCanEdit(queryItem()) || pendingItemAttachments() > 0}
+              submit={() => void sendChatMessage()}
+              onKey={ev => querySkillSuggestions.keyDown(ev, chooseQuerySkill)}
+              onInput={updateQueryComposerInput}
+              events={{
+                onKeyUp: updateCaret, onSelect: updateCaret, onClick: updateCaret,
+                onFocus: ev => batch(() => {
+                  setDraftSkillSelection(draft => updateDraftSkillSelection(draft, ev.currentTarget.value));
+                  setQueryInputText(ev.currentTarget.value);
+                  updateCaret(ev);
+                  setQueryInputFocused(true);
+                }),
+                onBlur: () => setQueryInputFocused(false),
+                onPaste: ev => { if (isEditing()) { attachPastedContent(ev); } },
+              }}>
+              <QuerySkillSuggestionList suggestions={querySkillSuggestions} anchor={editor.shell} onChoose={chooseQuerySkill} />
+            </editor.Input>
+            <div ref={newChatSettings} class="@container mt-5 grid gap-3 text-[14px] leading-5 text-control-text"
+              onMouseDown={ev => ev.stopPropagation()} onMouseUp={ev => ev.stopPropagation()} onClick={ev => ev.stopPropagation()}
+              on:keydown={ev => {
+                if (ev.key == "Tab") { editor.tab(ev); }
+                else { ev.stopPropagation(); }
+              }}>
+              <NewChatSetting label="Profile">
+                <QueryProfilePicker expanded queryItem={queryItem} disabled={queryRequestActive} blockedReason={queryProfileBlockedReason}
+                  beforeChange={editor.save} />
+              </NewChatSetting>
+              <NewChatSetting label="Model">
+                <QueryModelPicker expanded queryItem={queryItem} disabled={queryRequestActive} beforeChange={editor.save} />
+              </NewChatSetting>
+              <NewChatSetting label="Scope">
+                <ChatScopePicker expanded queryItem={queryItem} disabled={queryRequestActive}
+                  inUse={() => queryChatUsesInfumapData(store, queryItem())} beforeChange={editor.save} />
+              </NewChatSetting>
+              <div class="border-t border-chrome-line" />
+              <QueryToolsPicker expanded queryItem={queryItem} locked={queryRequestActive} lockedReason="Wait for the chat to start."
+                beforeChange={editor.save} />
             </div>
-          </Show>
-          <editor.Input width={width()} label="Send chat" placeholder="Ask or type / for skills" icon="fa fa-arrow-up"
-            title={configurationUnavailableReason() ?? undefined}
-            disabled={queryRequestActive() || configurationUnavailableReason() != null || !itemCanEdit(queryItem()) || pendingItemAttachments() > 0}
-            submit={() => void sendChatMessage()}
-            onKey={ev => querySkillSuggestions.keyDown(ev, chooseQuerySkill)}
-            onInput={updateQueryComposerInput}
-            events={{
-              onKeyUp: updateCaret, onSelect: updateCaret, onClick: updateCaret,
-              onFocus: ev => batch(() => {
-                setDraftSkillSelection(draft => updateDraftSkillSelection(draft, ev.currentTarget.value));
-                setQueryInputText(ev.currentTarget.value);
-                updateCaret(ev);
-                setQueryInputFocused(true);
-              }),
-              onBlur: () => setQueryInputFocused(false),
-              onPaste: ev => { if (isEditing()) { attachPastedContent(ev); } },
-            }}>
-            <QuerySkillSuggestionList suggestions={querySkillSuggestions} anchor={editor.shell} onChoose={chooseQuerySkill} />
-          </editor.Input>
-          <QuerySettingsRow>
-            <div class="mr-auto flex shrink-0">
-              <QueryProfilePicker queryItem={queryItem} disabled={queryRequestActive} blockedReason={queryProfileBlockedReason}
-                beforeChange={editor.save} {...editor.control("profile")} />
-            </div>
-            <ChatScopePicker queryItem={queryItem} disabled={queryRequestActive}
-              inUse={() => queryChatUsesInfumapData(store, queryItem())} beforeChange={editor.save} {...editor.control("scope")} />
-            <QueryModelPicker queryItem={queryItem} disabled={queryRequestActive}
-              beforeChange={editor.save} {...editor.control("model")} />
-            <QueryToolsPicker queryItem={queryItem} locked={queryRequestActive} lockedReason="Wait for the chat to start."
-              beforeChange={editor.save} {...editor.control("tools")} />
-          </QuerySettingsRow>
+          </div>
         </div>
       </Show>
       <Show when={started() && owner()}>

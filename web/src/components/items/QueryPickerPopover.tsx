@@ -13,17 +13,20 @@ export interface QueryPickerProps {
   note?: () => string | null,
   buttonRef?: (el: HTMLButtonElement) => void,
   onTabKey?: (ev: KeyboardEvent) => void,
+  /** Full-size field on the New Chat page. */
+  expanded?: boolean,
   /** Shorter labels, for the chat panel's narrow row. */
   compact?: boolean,
 }
 
 interface PopoverProps {
+  expanded?: boolean,
   label: JSX.Element,
   title: string,
   ariaLabel: string,
   buttonClass?: string,
   /** Replaces the pill style, and its chevron, for a button that sits among other buttons rather than pills. */
-  buttonAppearance?: { class: string, style: string },
+  buttonAppearance?: { class: string, style?: string },
   width?: number,
   /** No chevron and less padding, for a narrow row such as the chat panel's. The button still reads as a pill. */
   compact?: boolean,
@@ -127,11 +130,17 @@ export function QueryPickerPopover(props: PopoverProps) {
     else if (!ev.shiftKey && document.activeElement == last) { ev.preventDefault(); first?.focus(); }
   };
 
+  const buttonClass = () => {
+    if (props.buttonAppearance) { return props.buttonAppearance.class; }
+    const base = "flex min-w-0 items-center border border-control-border bg-white text-control-text hover:bg-control-hover disabled:cursor-default disabled:opacity-50";
+    return props.expanded
+      ? `${base} h-8 w-[320px] max-w-full cursor-pointer gap-2 rounded-control px-2.5`
+      : `${base} h-[22px] gap-1 overflow-hidden rounded-md ${props.compact ? "px-1.5" : "px-2"} text-[12px] leading-[18px] ${props.buttonClass ?? ""}`;
+  };
   return <>
     <button
       ref={el => { button = el; props.buttonRef?.(el); }} type="button" disabled={props.disabled}
-      class={props.buttonAppearance?.class ?? `flex h-[22px] min-w-0 items-center gap-1 overflow-hidden rounded-md border border-control-border bg-white ${props.compact ? "px-1.5" : "px-2"} text-control-text hover:bg-control-hover disabled:cursor-default disabled:opacity-50 ${props.buttonClass ?? ""}`}
-      style={props.buttonAppearance?.style ?? "font-size: 12px; line-height: 18px;"} title={props.title}
+      class={buttonClass()} style={props.buttonAppearance?.style} title={props.title}
       aria-label={props.ariaLabel} aria-haspopup="dialog" aria-expanded={open()}
       onMouseDown={stopQueryPickerEvent} onMouseUp={stopQueryPickerEvent}
       onClick={ev => {
