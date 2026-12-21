@@ -8,8 +8,8 @@ import { useStore } from "../../store/StoreProvider";
 import type { Uid } from "../../util/uid";
 
 /**
- * Icons for the search status pages, which are not listed in the queries page. The server sends them as virtual
- * children of the queries page, with the count in the title ("Search processing (7, checking)"), and container sync
+ * Search shows status pages which the server sends as virtual children of Chats.
+ * Their titles include counts ("Search processing (7, checking)") and container sync
  * keeps them current. Clicking one navigates to its page, so right click comes back.
  */
 export function QuerySearchStatusLinks(props: { style: string }) {

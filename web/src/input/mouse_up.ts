@@ -49,6 +49,7 @@ import { isQueryItem, isQuerySearchResultsPage } from "../items/query-item";
 import { TableFns, asTableItem, isTable } from "../items/table-item";
 import { newOrderingAfter, newOrderingAtBeginning, newOrderingAtEnd, newOrderingBetween } from "../util/ordering";
 import { arrangeNow, requestArrange } from "../layout/arrange";
+import { queryChatFocusPath } from "../layout/arrange/item";
 import { navigateToContainingPageOfItemAndFocus, switchToPage } from "../layout/navigation";
 import { HitboxFlags } from "../layout/hitbox";
 import { RelationshipToParent } from "../layout/relationship-to-parent";
@@ -335,7 +336,7 @@ function focusQueryItemFromChatPageClickMaybe(
     return false;
   }
 
-  store.history.setFocus(activeVisualElement.parentPath);
+  store.history.setFocus(queryChatFocusPath(queryVe));
   arrangeNow(store, "mouse-up-focus-query-from-chat-page");
   return true;
 }
@@ -1237,7 +1238,7 @@ function chatDropRejectionMessage(store: StoreContextModel, targetVe: VisualElem
       return "Move a chat directly onto a page you own";
     }
     if (entry.parentId == user.queriesPageId && targetId == user.queriesPageId) {
-      return "Chats in Queries are ordered automatically";
+      return "The Chats page orders conversations automatically";
     }
   }
   return null;

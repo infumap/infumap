@@ -77,7 +77,7 @@ function QuerySkillList(props: QuerySkillListProps) {
     </Show>
     <Show when={querySkillsError()}><div role="alert" class="px-3 py-2 text-[12px] text-red-700">{querySkillsError()}</div></Show>
     <Show when={querySkills() != null && props.skills().length == 0}>
-      <div class="px-3 py-2 text-[12px] text-neutral-500">To add a skill, create a named document page in Skills at the bottom of Queries.</div>
+      <div class="px-3 py-2 text-[12px] text-neutral-500">To add a skill, create a named document page in Skills at the bottom of Chats.</div>
     </Show>
     <For each={props.skills()}>{(skill, index) =>
       <div id={`${props.listId}-${index()}`} role="option" aria-selected={props.active() == index()}

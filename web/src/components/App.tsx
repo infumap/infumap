@@ -20,7 +20,7 @@ import { Component, Match, onCleanup, onMount, Show, Switch } from 'solid-js';
 import { deferredAuthComponent } from './deferred';
 import { Main } from './Main';
 import { useStore } from '../store/StoreProvider';
-import { navigateBack, switchToItem, switchToNonPage, switchToPage } from '../layout/navigation';
+import { navigateBack, navigateToSearch, SEARCH_PATH, switchToItem, switchToNonPage, switchToPage } from '../layout/navigation';
 import { isEmptyVeid, VeFns, type Veid } from '../layout/visual-element';
 import { ArrangeAlgorithm, asPageItem, isPage } from '../items/page-item';
 import { isUid, POPUP_LINK_UID } from '../util/uid';
@@ -223,6 +223,10 @@ const App: Component = () => {
     let itemId: string | null;
     try {
       if (restoreSavedPage()) { return; }
+      if (p == SEARCH_PATH && store.user.getUserMaybe()) {
+        navigateToSearch(store, true);
+        return;
+      }
       const parts = p.split("/");
       let urlItemId = parts[parts.length - 1];
       if (parts.length >= 4 && parts[1] == "remote") {

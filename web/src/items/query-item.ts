@@ -19,53 +19,48 @@
 import type { SearchResult } from "../server";
 import type { QueryMode, QueryRuntime } from "../store/StoreProvider_PerItem";
 import type { StoreContextModel } from "../store/StoreProvider";
-import type { Uid } from "../util/uid";
+import { SEARCH_WORKSPACE_UID, type Uid } from "../util/uid";
 import type { BoundingBox } from "../util/geometry";
 import { ArrangeAlgorithm, type ArrangeAlgorithm as ArrangeAlgorithmType } from "./page-item";
 import type { SearchItem, SearchMeasurable } from "./search-item";
-import { PinnedTo, type ItemTypeMixin } from "./base/item";
-import {
-  SearchFns,
-  asSearchItem,
-  calcSearchWorkspaceControlsWidthPx,
-  calcSearchWorkspaceInputWidthPx,
-  calcSearchWorkspaceMoreButtonTopPx,
-  calcSearchWorkspaceResultsBoundsPx,
-  calcSearchWorkspaceResultsFooterHeightPx,
-  calcSearchWorkspaceResultsTopPx,
-  isQuerySearchResultLink,
-  isQuerySearchResultsPage,
-  isSearch,
-  markAsQuerySearchResultLink,
-  markAsQuerySearchResultsPage,
-  searchResultsFooterHostId,
-  SEARCH_WORKSPACE_ARRANGE_SELECTOR_HEIGHT_PX,
-  SEARCH_WORKSPACE_ARRANGE_SELECTOR_RESULTS_GAP_PX,
-  SEARCH_WORKSPACE_ARRANGE_SELECTOR_RESULTS_OVERLAP_PX,
-  SEARCH_WORKSPACE_ARRANGE_SELECTOR_RIGHT_INSET_PX,
-  SEARCH_WORKSPACE_ARRANGE_SELECTOR_WIDTH_PX,
-  SEARCH_WORKSPACE_BUTTON_WIDTH_PX,
-  SEARCH_WORKSPACE_CONTROLS_GAP_PX,
-  SEARCH_WORKSPACE_CONTROLS_HEIGHT_PX,
-  SEARCH_WORKSPACE_SETTINGS_ROW_GAP_PX,
-  SEARCH_WORKSPACE_SETTINGS_ROW_HEIGHT_PX,
-  SEARCH_WORKSPACE_MATERIALIZE_BUTTON_WIDTH_PX,
-  SEARCH_WORKSPACE_MORE_BUTTON_HEIGHT_PX,
-  SEARCH_WORKSPACE_MORE_BUTTON_WIDTH_PX,
-  SEARCH_WORKSPACE_MORE_SECTION_BOTTOM_INSET_PX,
-  SEARCH_WORKSPACE_MORE_SECTION_GAP_PX,
-  SEARCH_WORKSPACE_RESULTS_TOP_GAP_PX,
-  SEARCH_WORKSPACE_SIDE_INSET_PX,
-  SEARCH_WORKSPACE_TOP_INSET_PX,
-} from "./search-item";
+import type { ItemTypeMixin } from "./base/item";
+import { asSearchItem, isSearch, SEARCH_WORKSPACE_CONTROLS_HEIGHT_PX as QUERY_WORKSPACE_CONTROLS_HEIGHT_PX } from "./search-item";
 
 export type QueryItem = SearchItem;
 export type QueryMeasurable = SearchMeasurable;
 
-export const QueryFns = {
-  ...SearchFns,
-  asQueryMeasurable: SearchFns.asSearchMeasurable,
-};
+// Navigation also imports this module. Use live exports so loading it never reads a partially initialized SearchFns.
+export {
+  SearchFns as QueryFns,
+  isQuerySearchResultLink,
+  isQuerySearchResultsPage,
+  markAsQuerySearchResultLink,
+  markAsQuerySearchResultsPage,
+  SEARCH_WORKSPACE_TOP_INSET_PX as QUERY_WORKSPACE_TOP_INSET_PX,
+  SEARCH_WORKSPACE_SIDE_INSET_PX as QUERY_WORKSPACE_SIDE_INSET_PX,
+  SEARCH_WORKSPACE_CONTROLS_HEIGHT_PX as QUERY_WORKSPACE_CONTROLS_HEIGHT_PX,
+  SEARCH_WORKSPACE_SETTINGS_ROW_GAP_PX as QUERY_WORKSPACE_SETTINGS_ROW_GAP_PX,
+  SEARCH_WORKSPACE_SETTINGS_ROW_HEIGHT_PX as QUERY_WORKSPACE_SETTINGS_ROW_HEIGHT_PX,
+  SEARCH_WORKSPACE_RESULTS_TOP_GAP_PX as QUERY_WORKSPACE_RESULTS_TOP_GAP_PX,
+  SEARCH_WORKSPACE_BUTTON_WIDTH_PX as QUERY_WORKSPACE_BUTTON_WIDTH_PX,
+  SEARCH_WORKSPACE_CONTROLS_GAP_PX as QUERY_WORKSPACE_CONTROLS_GAP_PX,
+  SEARCH_WORKSPACE_MORE_BUTTON_WIDTH_PX as QUERY_WORKSPACE_MORE_BUTTON_WIDTH_PX,
+  SEARCH_WORKSPACE_MORE_BUTTON_HEIGHT_PX as QUERY_WORKSPACE_MORE_BUTTON_HEIGHT_PX,
+  SEARCH_WORKSPACE_MORE_SECTION_GAP_PX as QUERY_WORKSPACE_MORE_SECTION_GAP_PX,
+  SEARCH_WORKSPACE_MORE_SECTION_BOTTOM_INSET_PX as QUERY_WORKSPACE_MORE_SECTION_BOTTOM_INSET_PX,
+  SEARCH_WORKSPACE_ARRANGE_SELECTOR_HEIGHT_PX as QUERY_WORKSPACE_ARRANGE_SELECTOR_HEIGHT_PX,
+  SEARCH_WORKSPACE_ARRANGE_SELECTOR_WIDTH_PX as QUERY_WORKSPACE_ARRANGE_SELECTOR_WIDTH_PX,
+  SEARCH_WORKSPACE_ARRANGE_SELECTOR_RIGHT_INSET_PX as QUERY_WORKSPACE_ARRANGE_SELECTOR_RIGHT_INSET_PX,
+  SEARCH_WORKSPACE_ARRANGE_SELECTOR_RESULTS_OVERLAP_PX as QUERY_WORKSPACE_ARRANGE_SELECTOR_RESULTS_OVERLAP_PX,
+  SEARCH_WORKSPACE_ARRANGE_SELECTOR_RESULTS_GAP_PX as QUERY_WORKSPACE_ARRANGE_SELECTOR_RESULTS_GAP_PX,
+  searchResultsFooterHostId as querySearchResultsFooterHostId,
+  calcSearchWorkspaceControlsWidthPx as calcQueryWorkspaceControlsWidthPx,
+  calcSearchWorkspaceInputWidthPx as calcQueryWorkspaceInputWidthPx,
+  calcSearchWorkspaceResultsTopPx as calcQueryWorkspaceResultsTopPx,
+  calcSearchWorkspaceResultsFooterHeightPx as calcQueryWorkspaceResultsFooterHeightPx,
+  calcSearchWorkspaceMoreButtonTopPx as calcQueryWorkspaceMoreButtonTopPx,
+  calcSearchWorkspaceResultsBoundsPx as calcQueryWorkspaceResultsBoundsPx,
+} from "./search-item";
 
 /** The formatted view shows previews. The JSON Lines file contains the complete tool results. */
 export function chatTranscriptUrl(query: QueryItem, raw: boolean): string {
@@ -73,7 +68,7 @@ export function chatTranscriptUrl(query: QueryItem, raw: boolean): string {
 }
 
 export function queryIconClass(queryItem: QueryItem): string {
-  return queryItem.pinnedTo == PinnedTo.Top ? "fas fa-search" : "far fa-comment";
+  return queryItem.id == SEARCH_WORKSPACE_UID ? "fas fa-search" : "far fa-comment";
 }
 
 export function asQueryItem(item: ItemTypeMixin): QueryItem {
@@ -86,42 +81,10 @@ export function isQueryItem(item: ItemTypeMixin | null): item is QueryItem {
 
 export const isQuery = isQueryItem;
 
-export {
-  isQuerySearchResultLink,
-  isQuerySearchResultsPage,
-  markAsQuerySearchResultLink,
-  markAsQuerySearchResultsPage,
-};
-
-export const QUERY_WORKSPACE_TOP_INSET_PX = SEARCH_WORKSPACE_TOP_INSET_PX;
-export const QUERY_WORKSPACE_SIDE_INSET_PX = SEARCH_WORKSPACE_SIDE_INSET_PX;
-export const QUERY_WORKSPACE_CONTROLS_HEIGHT_PX = SEARCH_WORKSPACE_CONTROLS_HEIGHT_PX;
-export const QUERY_WORKSPACE_SETTINGS_ROW_GAP_PX = SEARCH_WORKSPACE_SETTINGS_ROW_GAP_PX;
-export const QUERY_WORKSPACE_SETTINGS_ROW_HEIGHT_PX = SEARCH_WORKSPACE_SETTINGS_ROW_HEIGHT_PX;
-export const QUERY_WORKSPACE_RESULTS_TOP_GAP_PX = SEARCH_WORKSPACE_RESULTS_TOP_GAP_PX;
-export const QUERY_WORKSPACE_BUTTON_WIDTH_PX = SEARCH_WORKSPACE_BUTTON_WIDTH_PX;
-export const QUERY_WORKSPACE_CONTROLS_GAP_PX = SEARCH_WORKSPACE_CONTROLS_GAP_PX;
-export const QUERY_WORKSPACE_MORE_BUTTON_WIDTH_PX = SEARCH_WORKSPACE_MORE_BUTTON_WIDTH_PX;
-export const QUERY_WORKSPACE_MORE_BUTTON_HEIGHT_PX = SEARCH_WORKSPACE_MORE_BUTTON_HEIGHT_PX;
-export const QUERY_WORKSPACE_MORE_SECTION_GAP_PX = SEARCH_WORKSPACE_MORE_SECTION_GAP_PX;
-export const QUERY_WORKSPACE_MORE_SECTION_BOTTOM_INSET_PX = SEARCH_WORKSPACE_MORE_SECTION_BOTTOM_INSET_PX;
-export const QUERY_WORKSPACE_ARRANGE_SELECTOR_HEIGHT_PX = SEARCH_WORKSPACE_ARRANGE_SELECTOR_HEIGHT_PX;
-export const QUERY_WORKSPACE_MATERIALIZE_BUTTON_WIDTH_PX = SEARCH_WORKSPACE_MATERIALIZE_BUTTON_WIDTH_PX;
-export const QUERY_WORKSPACE_ARRANGE_SELECTOR_WIDTH_PX = SEARCH_WORKSPACE_ARRANGE_SELECTOR_WIDTH_PX;
-export const QUERY_WORKSPACE_ARRANGE_SELECTOR_RIGHT_INSET_PX = SEARCH_WORKSPACE_ARRANGE_SELECTOR_RIGHT_INSET_PX;
-export const QUERY_WORKSPACE_ARRANGE_SELECTOR_RESULTS_OVERLAP_PX = SEARCH_WORKSPACE_ARRANGE_SELECTOR_RESULTS_OVERLAP_PX;
-export const QUERY_WORKSPACE_ARRANGE_SELECTOR_RESULTS_GAP_PX = SEARCH_WORKSPACE_ARRANGE_SELECTOR_RESULTS_GAP_PX;
 export const QUERY_CHAT_COMPOSER_BOTTOM_PX = 18;
 /** Space for the scope, model and tools controls underneath the composer. */
 export const QUERY_CHAT_SETTINGS_HEIGHT_PX = 38;
 export const QUERY_CHAT_TRANSCRIPT_COMPOSER_GAP_PX = 24;
-
-export const querySearchResultsFooterHostId = searchResultsFooterHostId;
-export const calcQueryWorkspaceControlsWidthPx = calcSearchWorkspaceControlsWidthPx;
-export const calcQueryWorkspaceInputWidthPx = calcSearchWorkspaceInputWidthPx;
-export const calcQueryWorkspaceResultsTopPx = calcSearchWorkspaceResultsTopPx;
-export const calcQueryWorkspaceResultsFooterHeightPx = calcSearchWorkspaceResultsFooterHeightPx;
-export const calcQueryWorkspaceMoreButtonTopPx = calcSearchWorkspaceMoreButtonTopPx;
 
 /** `composerHeightPx` is everything above the settings row: the input and draft attachments. */
 export function calcQueryChatTranscriptBoundsPx(
@@ -142,7 +105,6 @@ export function calcQueryChatTranscriptBoundsPx(
     h: Math.max(0, boundsPx.h - reservedBottomPx),
   };
 }
-export const calcQueryWorkspaceResultsBoundsPx = calcSearchWorkspaceResultsBoundsPx;
 
 type QueryItemOrId = QueryItem | Uid;
 

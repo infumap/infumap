@@ -152,7 +152,7 @@ export interface ChatRequest extends QueryChatSettings {
   attachments?: Array<{ id: Uid, itemId?: Uid, title: string, mimeType: string, text: string }>,
   /** For a live chat: confirmed skill mentions in message order. */
   skillMentions?: Array<ChatSkillMention>,
-  /** The page the user sent the message from, when not the Queries page. */
+  /** The page the user sent the message from, when not the Chats page. */
   sentFromPageId?: Uid,
 }
 
@@ -817,7 +817,7 @@ function getCommandDescription(command: string, payload: any): { description: st
       description = "Deleting chat turns";
       break;
     case COMMAND_ENSURE_QUERY_ENTRY:
-      description = "Preparing New Query";
+      description = "Preparing New Chat";
       break;
     case COMMAND_EMPTY_TRASH:
       description = "Emptying trash";
@@ -1321,7 +1321,7 @@ async function streamChatCommand(
 
 const localContainerSyncVersions = new Map<Uid, { epoch: number | null, version: number | null }>();
 
-// The Queries page combines a real item version with a hash of search processing status. Its version is an equality
+// The Chats page combines a real item version with a hash of search processing status. Its version is an equality
 // token, not a monotonically increasing number.
 function isQueriesContainer(containerId: Uid): boolean {
   return activeContainerSyncStore?.user.getUserMaybe()?.queriesPageId == containerId;
@@ -1387,7 +1387,7 @@ function applySyncAck(syncAck: ContainerSyncAck | null | undefined): void {
   }
   observeTrashRevision(syncAck.trashRevision);
   for (const container of syncAck.containers) {
-    // Mutation acknowledgements contain the real item version, not the Queries page's combined token.
+    // Mutation acknowledgements contain the real item version, not the Chats page's combined token.
     if (isQueriesContainer(container.id)) { continue; }
     setLocalContainerSyncVersion(container.id, container.epoch, container.version);
   }

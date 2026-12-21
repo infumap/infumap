@@ -780,7 +780,7 @@ mod tests {
       scope = Some(t.scope_hiding(&[&unrelated], &[]).await);
     })
     .await;
-    // Attached, which doesn't get past the trash, the Queries page or the dock.
+    // Attached, which doesn't get past the trash, the Chats page or the dock.
     let special = HashSet::from([trash.clone(), queries.clone(), dock.clone()]);
     let call = write_request!({"changes": [
       {"item": link(&trashed), "set": {"text": "x"}},

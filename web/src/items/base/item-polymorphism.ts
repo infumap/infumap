@@ -402,6 +402,10 @@ export const ItemFns = {
       PageFns.handleOpenPopupClick(visualElement, store, false);
       return;
     }
+    if (isQueryItem(item)) {
+      QueryFns.handleOpenPopupClick(visualElement, store);
+      return;
+    }
 
     // Text line items in list and table pages pop up as a (virtual) document page.
     if (isText(item) && !isFromAttachment && TextFns.isPageLineItem(visualElement)) {

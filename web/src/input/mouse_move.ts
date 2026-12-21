@@ -36,6 +36,7 @@ import { HitInfoFns } from "./hit";
 import { asPositionalItem, isPositionalItem, PositionalItem } from "../items/base/positional-item";
 import { asLinkItem, isLink, isStandInType, StandInItem } from "../items/link-item";
 import { isText } from "../items/text-item";
+import { isQueryItem } from "../items/query-item";
 import { isVirtualTextDocumentPage } from "../items/text-document";
 import { VesCache } from "../layout/ves-cache";
 import { MouseAction, MouseActionState, CursorEventState, UserSettingsMoveState, GroupResizeItem } from "./state";
@@ -1961,5 +1962,10 @@ export function mouseMove_handleNoButtonDown(store: StoreContextModel, hasUser: 
     }
   } else if (hasModal) {
     document.body.style.cursor = "default";
+  } else if (!hasUser) {
+    // Shared chats can be opened without signing in.
+    const overChat = !isInsideToolbarPopup && isQueryItem(overElementVe.displayItem) &&
+      (hitInfo.hitboxType & HitboxFlags.ShowPointer);
+    document.body.style.cursor = overChat ? "pointer" : "";
   }
 }

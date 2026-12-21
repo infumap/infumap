@@ -3,18 +3,18 @@
 Infumap saves each chat on the server as you go. You can reload the page or close the browser, then return
 to the page that holds the chat to continue it or copy parts of it into your pages.
 
-## New Query and earlier chats
+## New Chat and earlier chats
 
-**New Query**, pinned at the top of the Queries page, is where you start a search or a chat.
+Open **Chats** from the toolbar or choose **All chats** in the chat panel's title menu.
+Select **New Chat** at the top of the list to start a conversation. Choose a provider under
+**Model** and send your first message.
 
-- **Starting a chat** moves it down into the list, as the newest earlier chat, as soon as your first message is
-  accepted. The chat stays open while its response runs, and a new, empty New Query takes its place at the top. To
-  start another search or chat while the response is still running, select New Query. In **Model**,
-  you can choose a different configured provider for the new query.
-- **Earlier chats** are listed below New Query, newest first. Select one to read it, and send a message to
-  continue it. Earlier chats are only for chatting: their search mode is not offered.
-- A chat is named from the first words of its first message. When it becomes an earlier chat, it is given a short
-  title describing it, unless you have renamed it.
+When the server accepts that message, the conversation moves into the list below **New Chat**,
+newest first. It stays open while the response runs. You can start another chat immediately
+by selecting **New Chat**, or select an earlier chat to read it and continue the conversation.
+
+The first words of your message give the chat its initial name. Infumap replaces it with a short
+description unless you rename it yourself.
 
 If a response fails, Infumap keeps your message, attachments and the full results of completed tool rounds
 in the conversation history. The model sees a short failure notice in place of the unfinished answer.
@@ -26,9 +26,13 @@ Infumap leaves that turn out of later model requests.
 
 ## Moving and sharing chats
 
-Drag an earlier chat out of **Queries** onto a page you own. You can use the dock to carry it
-between pages. Click its title to open the conversation, or select its row on a list page.
-You can continue the chat there or drag it back to Queries. **New Query** stays pinned in Queries.
+Drag an earlier chat out of **Chats** onto a page you own. You can use the dock to carry it
+between pages. Click its title to open the conversation full screen. On a list page,
+click the title to read the chat beside the list.
+
+Click the speech bubble to preview a chat in a popup. Click the popup title bar to open it
+full screen, or use **Back** or **Esc** to close the popup. You can continue the chat in
+either view or drag the item back to Chats. **New Chat** stays pinned in Chats.
 Shift-dragging the chat creates a link. To copy the text of a single turn, [drag its handle](#copying-part-of-a-chat).
 
 Moving keeps the same chat, links, attachments, model settings and tool permissions. It leaves
@@ -43,18 +47,16 @@ transcript before you move a chat or make its page public.
 Readers can choose **Formatted JSON** for the grouped view or **Open full transcript** for the
 original JSON Lines records, including complete tool results. Only the owner can continue the
 chat, change its settings or delete turns. A link to a private chat grants no access. Moving
-the chat back to Queries or making its page private stops further reads. Readers can keep
+the chat back to Chats or making its page private stops further reads. Readers can keep
 copies they already received.
 
 ## Chat shortcuts
 
 | Action | Mac | Windows and Linux |
 | --- | --- | --- |
-| Open New Query in Queries | ⌘⇧F | Ctrl+Shift+F |
-| Open or focus the chat panel | ⌘⇧K | Ctrl+Shift+K |
-
-**New Query** uses the last mode you chose in this tab, defaulting to Search when you load Infumap.
-The shortcut takes you there even if you have a chat open.
+| Open Search | ⌘⇧F | Ctrl+Shift+F |
+| Open Chats and focus New Chat | ⌘⇧K | Ctrl+Shift+K |
+| Open or focus the chat panel on the current page | ⌘K | Ctrl+K |
 
 On pages where the panel is available, pressing its shortcut again focuses the composer and keeps the chat pinned.
 To see the whole chat, click **Expand chat** (↗) in its header. You can expand even before sending
@@ -63,13 +65,13 @@ your first message. The draft, attachments, page and settings follow you. Use Ba
 ## Pinned chat
 
 Pin a chat to keep it with you as you move between pages. One chat is pinned at a time. It is shown in the chat panel,
-over the bottom right of the window on every page except Queries.
+over the bottom right of the window on every page except Chats.
 
-- **To pin a chat,** click the pin beside its model or choose a recent chat from Queries in the panel's title.
+- **To pin a chat,** click the pin beside its model or choose a recent chat from Chats in the panel's title.
   Click the pin again or close the panel to unpin it. The conversation stays on its page.
-- **The toolbar's chat button,** left of the collections button, opens and closes the panel. It is disabled in Queries.
-- **The panel's title chooses the chat.** Choose **New chat** to unpin the current chat, or select a recent chat.
-  A new chat starts with New Query's setup. Change the profile, scope, model and tools under the input.
+- **The toolbar's chat button,** left of the collections button, opens and closes the panel. It is disabled in Chats.
+- **The panel's title chooses the chat.** Choose **New Chat** to unpin the current chat, or select a recent chat.
+  The panel uses the settings from **New Chat**. Change the profile, scope, model and tools under the input.
   Sending the first message pins the chat.
 - **The panel shows the latest exchange only.** Use **Expand chat** (↗) to read the whole conversation,
   including a response in progress.
@@ -164,13 +166,13 @@ apply its complete setup, which the Scope, Model and Tools controls beside it th
 leaves the draft and attachments unchanged. Search uses only a scope, and
 remembers its own ([Choosing a scope](scopes.md#choosing-a-scope)), so the profile control is hidden there.
 
-Profiles are optional. New queries start with the first profile in **Manage profiles…**. Without a profile,
+Profiles are optional. New chats start with the first profile in **Manage profiles…**. Without a profile,
 they start with Guarded privacy, every item in scope, the first available trusted model, Infumap tools
 and any tool sources enabled by default. Changing Scope, Model, Tools or Privacy affects only the current
-query. The profile control then shows a dot. To go back to the profile's saved settings, choose **Reset to
+chat. The profile control then shows a dot. To go back to the profile's saved settings, choose **Reset to
 “Profile name”** in its menu, or choose the profile again. To update the saved profile, choose **Save changes to
 “Profile name”**. To keep a setup under a new name, use **Save as new…**. **Manage profiles…** orders, renames
-and deletes profiles; move a profile to the top to start new queries with it. Saving or managing profiles leaves
+and deletes profiles; move a profile to the top to start new chats with it. Saving or managing profiles leaves
 other chats and their recorded turns unchanged. Each turn records its actual settings and, if a
 profile was applied, the profile ID and name at the time it was applied.
 
@@ -266,7 +268,7 @@ Existing chats and profiles using Automatic or Always ask open in Guarded. Check
 profiles that previously asked before every change.
 
 Profiles, pins, ordering and model favorites are saved with your account and included in
-account backups. Changes to a query's setup and unsent drafts are local.
+account backups. Changes to a chat's setup and unsent drafts are local.
 
 ## What the model can read
 
@@ -418,7 +420,7 @@ calls and work inputs.
 
 ## Skills
 
-Skills give the model reusable instructions. Open **Skills** at the bottom of **Queries** and create a page
+Skills give the model reusable instructions. Open **Skills** at the bottom of **Chats** and create a page
 with the **Document** arrangement directly inside it. The page title is the skill's name. Write the instructions
 in the document body. Existing notes and composites from the former Prompts page stay where they are.
 
@@ -447,7 +449,7 @@ attachment is shown above the input, with its size and an estimate of its tokens
   descriptions. A page, table or composite attaches a listing of its direct contents, with nested pages and tables
   shown as references. An item you cannot read or whose text is unavailable shows an error above the input.
 
-You can attach in the chat input, and in New Query when Chat is selected. A message can be
+You can attach items in **New Chat** or in an existing conversation. A message can be
 attachments alone, with no text.
 
 A message can have up to 10 attachments, of up to 1 MB each. If the model reports its context limit and the
@@ -518,7 +520,7 @@ Expand a row to inspect its results or retry a failure.
 ## Where chats are stored
 
 Infumap keeps a working copy on the server. Your newest chat stays there until you send the
-first message in another chat. Opening **New Query** or running a search has no effect.
+first message in another chat. Opening **New Chat** or running a search has no effect.
 If the previous chat is still answering, Infumap waits for it to finish before uploading
 an encrypted copy to each configured object store.
 
@@ -561,7 +563,7 @@ its title, scope and tools intact.
 ## Deleting an earlier chat
 
 Drag an earlier chat to the trash. If a response is running, stop it or wait for it to finish.
-New Query cannot be deleted. Until you empty the trash, you can restore a chat to Queries or another page you own.
+New Chat cannot be deleted. Until you empty the trash, you can restore a chat to Chats or another page you own.
 Moving the chat leaves its stored versions in place. Emptying the trash deletes the working copy
 and all stored versions, including those referenced by older account backups. If the chat is
 busy uploading, wait for it to finish and retry.
@@ -577,7 +579,14 @@ or the response, including tables and lists, as editable items. The chat stays u
 
 ## Search
 
-- Default search covers your home page tree and chats in Queries. It finds your messages and completed
+Click the magnifying glass or press **⌘⇧F** (**Ctrl+Shift+F** on Windows and Linux).
+Search fills the main area. Type your search and press Enter. Click a result preview to go to its
+location, then use Back to return to the results. Use **×** to clear the search.
+
+Results are temporary. Searching creates no chat or page. Pages you previously created
+from search results keep their links.
+
+- Default search covers your home page tree and chats in Chats. It finds your messages and completed
   assistant answers. The index updates after turns finish or you delete them, so changes may take a little
   time to appear.
 - Search skips reasoning, tool calls, tool results and attachments. To make an attachment searchable, copy

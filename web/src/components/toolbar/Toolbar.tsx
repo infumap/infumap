@@ -56,7 +56,8 @@ import { isLink } from '../../items/link-item';
 import { Toolbar_Link } from './item/Toolbar_Link';
 import { isComposite } from '../../items/composite-item';
 import { Toolbar_Composite } from './item/Toolbar_Composite';
-import { isQueryItem } from '../../items/query-item';
+import { isQueryItem, QueryFns } from '../../items/query-item';
+import { SOLO_ITEM_HOLDER_PAGE_UID } from '../../util/uid';
 import { Toolbar_Search } from './item/Toolbar_Search';
 import { isDivider } from '../../items/divider-item';
 import { Toolbar_Divider } from './item/Toolbar_Divider';
@@ -187,6 +188,7 @@ export const Toolbar: Component = () => {
       return [{ title: "", idx: 0, lPosPx: 0, rPosPx: -1, bg: defaultBg, col: defaultCol, hasFocus: false, nextHasFocus: false, borderColor: ' ', borderWidthPx: 1, canEdit: false, isCollection: false }];
     }
     const firstTopPage = asPageItem(firstTopPageMaybe);
+    const soloItem = firstTopPage.id == SOLO_ITEM_HOLDER_PAGE_UID ? itemState.get(firstTopPage.computed_children[0]) : null;
 
     let focusPageIdx = -1;
     let focusPageItem = null;
@@ -208,7 +210,7 @@ export const Toolbar: Component = () => {
     let rPosPx = (firstTopPage.listWidthGr / GRID_SIZE) * LINE_HEIGHT_PX;
     if (topPageVeids.length == 1) { rPosPx = -1; }
     r.push({
-      title: firstTopPage.title,
+      title: isQueryItem(soloItem) ? QueryFns.displayTitle(soloItem) : firstTopPage.title,
       idx: 0,
       lPosPx,
       rPosPx,

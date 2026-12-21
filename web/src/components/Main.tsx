@@ -40,7 +40,7 @@ import {
   markChildrenLoadAsInitiatedOrComplete,
 } from "../layout/load";
 import { itemState } from "../store/ItemState";
-import { ensureQueryItemUnderQueries, highlightGroup, navigateToLocalRoot, navigateToQueries, preloadQueries, replaceUrlWithCurrentPage, switchToItem, switchToNonPage, switchToPage } from "../layout/navigation";
+import { ensureQueryItemUnderQueries, highlightGroup, navigateToLocalRoot, navigateToQueries, navigateToSearch, preloadQueries, SEARCH_PATH, replaceUrlWithCurrentPage, switchToItem, switchToNonPage, switchToPage } from "../layout/navigation";
 import { panic } from "../util/lang";
 import { VesCache } from "../layout/ves-cache";
 import { Toolbar } from "./toolbar/Toolbar";
@@ -154,6 +154,12 @@ export const Main: Component = () => {
       return;
     }
 
+    if (store.currentUrlPath.get() == SEARCH_PATH && store.user.getUserMaybe()) {
+      await preloadDockForInitialArrange(store);
+      if (isCurrent()) { navigateToSearch(store, true); }
+      return;
+    }
+
     let id;
     let origin: string | null = null;
     let parts = store.currentUrlPath.get().split("/");
@@ -233,7 +239,7 @@ export const Main: Component = () => {
         if (!isCurrent()) { return; }
         if (queryItemId != null) {
           store.perItem.setSelectedListPageItem({ itemId, linkIdMaybe: null }, { itemId: queryItemId, linkIdMaybe: null });
-          store.overlay.autoFocusSearchInput.set(true);
+          store.overlay.autoFocusChatInput.set(true);
         }
       }
 
@@ -277,7 +283,7 @@ export const Main: Component = () => {
     }
     if (disposed) { return; }
 
-    // Also warm Queries when App has already restored the initial page.
+    // Also warm Chats when App has already restored the initial page.
     void preloadQueries(store);
     startContainerSyncLoop(store);
 
@@ -394,15 +400,18 @@ export const Main: Component = () => {
     if (edit_structuralKeyDownGuard(store, ev) || ev.defaultPrevented) { return; }
     const user = store.user.getUserMaybe();
     // Capture these shortcuts even while a search or chat input has focus.
-    if ((ev.code == "KeyF" || ev.code == "KeyK") && (ev.ctrlKey || ev.metaKey) && ev.shiftKey && !ev.altKey &&
+    if (((ev.code == "KeyF" && ev.shiftKey) || ev.code == "KeyK") && (ev.ctrlKey || ev.metaKey) && !ev.altKey &&
         user != null && !ev.isComposing && (ev.metaKey || !ev.getModifierState("AltGraph"))) {
-      if (ev.code == "KeyK" && (store.smallScreenMode() || store.history.currentPageVeid()?.itemId == user.queriesPageId)) {
+      if (ev.code == "KeyK" && !ev.shiftKey && (store.smallScreenMode() || store.history.currentPageVeid()?.itemId == user.queriesPageId)) {
         return;
       }
       ev.preventDefault();
       ev.stopPropagation();
+      if (ev.repeat) { return; }
       if (ev.code == "KeyF") {
-        if (!ev.repeat) { void navigateToQueries(store, true); }
+        navigateToSearch(store);
+      } else if (ev.shiftKey) {
+        void navigateToQueries(store);
       } else {
         openChatPanel();
       }

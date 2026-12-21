@@ -663,7 +663,7 @@ pub(super) async fn handle_update_item(
 }
 
 /// An update made by the server itself, which may change what a client may not, e.g. which chat is pinned as the
-/// current one in the Queries page.
+/// current one in the Chats page.
 pub(super) async fn update_item_for_server(
   db: &Arc<tokio::sync::Mutex<Db>>,
   json_data: &str,
@@ -727,9 +727,9 @@ async fn update_item(
   if (is_queries_page_item(&db, &old_item) || is_queries_page_item(&db, &item))
     && !queries_page_arrange_algorithm_allowed(&item)
   {
-    return Err(format!("Queries page '{}' must use list arrangement.", item.id).into());
+    return Err(format!("Chats page '{}' must use list arrangement.", item.id).into());
   }
-  // The server pins the current chat and the Skills page in the Queries page, and nothing else is pinned there by a
+  // The server pins the current chat and the Skills page in the Chats page, and nothing else is pinned there by a
   // client. An ordinary page may be unpinned: the Scopes page of earlier versions is one now, still pinned to the
   // bottom, and must stay movable and deletable.
   if client_request
@@ -739,7 +739,7 @@ async fn update_item(
     let unpins_ordinary_item =
       item.pinned_to.is_none() && !is_queries_page_query_item(&db, &old_item) && !is_queries_subpage_item(&old_item);
     if !unpins_ordinary_item {
-      return Err(format!("Item '{}' cannot be pinned or unpinned in the Queries page.", item.id).into());
+      return Err(format!("Item '{}' cannot be pinned or unpinned in the Chats page.", item.id).into());
     }
   }
   if old_item.item_type == ItemType::Search {
@@ -760,10 +760,10 @@ async fn update_item(
       }
     } else if is_queries_page_query_item(&db, &old_item) {
       if item_move_fields_changed_to_disallowed_layout(&old_item, &item) {
-        return Err(format!("Queries page query item '{}' cannot be moved.", item.id).into());
+        return Err(format!("Chats page item '{}' cannot be moved.", item.id).into());
       }
       if item_resize_fields_changed_to_disallowed_layout(&old_item, &item) {
-        return Err(format!("Queries page query item '{}' cannot be resized.", item.id).into());
+        return Err(format!("Chats page item '{}' cannot be resized.", item.id).into());
       }
     }
   }

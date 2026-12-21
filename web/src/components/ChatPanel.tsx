@@ -60,7 +60,7 @@ const chatTitle = (queryItem: QueryItem) => queryItem.title.trim() == "" ? "Unti
 
 /**
  * The chat panel, which shows the pinned chat: its latest exchange and a composer, over the bottom right of the window
- * on every page but Queries, where the chat is shown whole. It shows only the latest exchange, not the conversation: a whole chat is
+ * on every page but Chats, where the chat is shown whole. It shows only the latest exchange, not the conversation: a whole chat is
  * the size of a page, and the panel has to leave the page usable. "Expand chat" shows the whole conversation.
  *
  * It floats over the page rather than taking space from it, because the page's layout depends on the window size and
@@ -84,7 +84,8 @@ export const ChatPanel: Component = () => {
     return u != null && store.history.currentPageVeid()?.itemId == u.queriesPageId;
   };
   const visible = () => chatPanelOpen() && user() != null && !store.smallScreenMode() && !onQueriesPage() &&
-    (chatPanelActiveChatId() == null || store.history.currentPopupSpec()?.actualVeid.itemId != chatPanelActiveChatId());
+    (chatPanelActiveChatId() == null || (store.history.currentRootItemId() != chatPanelActiveChatId() &&
+      store.history.currentPopupSpec()?.actualVeid.itemId != chatPanelActiveChatId()));
 
   const chatItem = () => chatPanelChatItem(store);
   const chat = () => { const item = chatItem(); return item == null ? null : getQueryRuntime(store, item).chat; };
@@ -96,7 +97,7 @@ export const ChatPanel: Component = () => {
   const busy = () => running() || chat()?.requestId != null || chat()?.runningElsewhere == true ||
     chat()?.loadState == "loading" || chatPanelStarting();
 
-  // A chat started here gets New Query's setup, which is shown in the composer until the first message.
+  // A chat started here gets New Chat's setup, which is shown in the composer until the first message.
   const newQuery = () => chatItem() == null ? newQueryItemMaybe(store) : null;
   createEffect(() => {
     if (visible() && chatItem() == null && newQuery() == null) { void loadChatsToPin(store); }
@@ -108,7 +109,7 @@ export const ChatPanel: Component = () => {
     }
   });
 
-  // After a reload on another page the Queries page, which holds the chat, may not be loaded yet.
+  // After a reload on another page the Chats page, which holds the chat, may not be loaded yet.
   createEffect(() => {
     if (user() != null && chatPanelActiveChatId() != null && chatItem() == null) { void ensureChatPanelChatLoaded(store); }
   });
@@ -226,7 +227,7 @@ export const ChatPanel: Component = () => {
     ev.stopPropagation();
   };
 
-  const headerTitle = () => chatItem() == null ? "New chat" : chatPanelChatTitle(store);
+  const headerTitle = () => chatItem() == null ? "New Chat" : chatPanelChatTitle(store);
   const dropping = () => store.anItemIsMoving.get() && dropHover();
 
   const recent = () => recentChatsToPin(store);
@@ -246,14 +247,14 @@ export const ChatPanel: Component = () => {
       onClick={() => { close(); goToQueries(); }}>
       <i class="bi-arrow-right w-[14px] shrink-0 text-center text-[12px] text-neutral-500" aria-hidden="true" />
       <span class="min-w-0 truncate">
-        All chats in Queries{recent().more > 0 ? ` (${recent().more} more)` : ""}
+        All chats{recent().more > 0 ? ` (${recent().more} more)` : ""}
       </span>
     </button>;
 
   const implicitPageId = () => chatPanelImplicitPageId(store);
   const hasContext = () => { const item = chatItem(); return item != null && chatContextEntries(store, item).length > 0; };
 
-  /** The query whose setup the panel's pickers change: the panel's chat, or New Query for a chat not started yet. */
+  /** The query whose setup the panel's pickers change: the panel's chat, or New Chat for a chat not started yet. */
   const setupItem = () => chatItem() ?? newQuery();
 
   // Moved by its header to any corner, and resized by its edges away from that corner.
@@ -308,7 +309,7 @@ export const ChatPanel: Component = () => {
                   <button type="button" class={`${menuItemClass()} flex items-center gap-1.5`}
                     onClick={() => { close(); startNewChatInPanel(); }}>
                     <i class="bi-plus-lg w-[14px] shrink-0 text-center text-[12px] text-neutral-500" aria-hidden="true" />
-                    <span>New chat</span>
+                    <span>New Chat</span>
                   </button>
                   <div class={MENU_SEPARATOR_CLASS} />
                 </Show>
@@ -395,7 +396,7 @@ export const ChatPanel: Component = () => {
         {/* With no body, the header's bottom border already separates the composer. */}
         <div class={`shrink-0 border-chrome-line px-2 pb-2 pt-1.5 ${chatItem() != null ? "border-t" : ""}`}>
           {/* What goes with the message: the chat's context so far, the page the user is on, and attachments. The
-              Queries page has its context list in the settings row, which is too narrow here. */}
+              Chats page has its context list in the settings row, which is too narrow here. */}
           <Show when={hasContext() || implicitPageId() != null || chatPanelDraftAttachments().length > 0 || chatPanelPendingAttachments() > 0}>
             <div class="mb-1.5 flex flex-wrap items-center gap-1">
               <Show when={chatItem()}>{item => <ChatContextPicker queryItem={item} />}</Show>
@@ -446,9 +447,9 @@ export const ChatPanel: Component = () => {
               </button>
             </Show>
           </div>
-          {/* The chat's profile, scope, model and tools, as under the Queries page's composer, with shorter labels.
-              For a new chat they are New Query's, which the first message starts. An earlier version sent the user
-              to the Queries page to change them, which lost the panel's draft and landed wherever that page was
+          {/* The chat's profile, scope, model and tools, as under the Chats page's composer, with shorter labels.
+              For a new chat they are New Chat's, which the first message starts. An earlier version sent the user
+              to the Chats page to change them, which lost the panel's draft and landed wherever that page was
               left. */}
           <Show when={setupItem()}>{item =>
             <div class="mt-1 flex min-w-0 items-center justify-end gap-1.5 text-control-text"

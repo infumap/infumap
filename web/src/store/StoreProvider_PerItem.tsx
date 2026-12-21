@@ -18,6 +18,7 @@
 
 import { EMPTY_VEID, Veid } from "../layout/visual-element";
 import { BooleanSignal, InfuSignal, NumberSignal, createBooleanSignal, createInfuSignal, createNumberSignal } from "../util/signals";
+import { createChatDraft } from "../items/chat-draft";
 import type { GenerationSettings } from "../items/generation";
 import type { LoadChatAttachment, SearchResult } from "../server";
 import { EVERYTHING_SCOPE, appliedProfileRef, cloneQueryConfiguration, type AppliedProfile, type InitialQuerySetup, type QueryChatFixedSetup, type QueryConfiguration } from "../items/query-configuration";
@@ -102,6 +103,7 @@ export interface QueryChatCompletedActivity {
 export type QueryChatLoadState = "unloaded" | "loading" | "loaded" | "failed";
 
 export interface QueryRuntime {
+  draft: ReturnType<typeof createChatDraft>,
   mode: QueryMode,
   text: string,
   configuration: QueryConfiguration,
@@ -226,6 +228,7 @@ export function makePerItemStore(
   const newQueryRuntime = (): QueryRuntime => {
     const setup = initialSetup();
     return {
+      draft: createChatDraft(),
       mode: null,
       text: "",
       configuration: setup == null

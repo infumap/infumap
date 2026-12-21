@@ -295,11 +295,22 @@ export const arrangeItemPath = (
   ).get());
 }
 
+function soloQueryPagePath(ve: VisualElementSpec | VisualElement): VisualElementPath | null {
+  if ((ve.flags ?? 0) & VisualElementFlags.Popup) { return null; }
+  return ve.parentPath != null && VeFns.itemIdFromPath(ve.parentPath) == SOLO_ITEM_HOLDER_PAGE_UID
+    ? ve.parentPath : null;
+}
+
 /** Only full views get a transcript. The title can be visible behind its own popup. */
 export function showsQueryWorkspace(ve: VisualElementSpec | VisualElement): boolean {
   return !!((ve.flags ?? 0) & (VisualElementFlags.Popup | VisualElementFlags.ListPageRoot)) ||
     ve.linkItemMaybe?.id == LIST_PAGE_MAIN_ITEM_LINK_ITEM ||
-    (ve.parentPath != null && VeFns.veidFromPath(ve.parentPath).itemId == SOLO_ITEM_HOLDER_PAGE_UID);
+    soloQueryPagePath(ve) != null;
+}
+
+export function queryChatFocusPath(ve: VisualElement): VisualElementPath {
+  // A standalone chat shares its page's title and focus outline. Lists and popups focus the chat itself.
+  return soloQueryPagePath(ve) ?? VeFns.veToPath(ve);
 }
 
 export const arrangeItemNoChildren = (
@@ -365,6 +376,10 @@ export const arrangeItemNoChildren = (
     itemRelationships.attachmentsPaths = [];
   }
   if (!shallowTrashLink && isQueryItem(displayItem) && showsQueryWorkspace(itemVisualElementSpec)) {
+    itemVisualElementSpec.viewportBoundsPx = itemGeometry.viewportBoundsPx ?? undefined;
+    if (flags & ArrangeItemFlags.IsPopupRoot && store.history.getFocusItem().id == displayItem.id) {
+      itemVisualElementSpec.flags! |= VisualElementFlags.HasToolbarFocus;
+    }
     const workspacePath = arrangeQueryWorkspacePathMaybe(store, asQueryItem(displayItem), currentVePath, itemGeometry);
     itemRelationships.childrenPaths = workspacePath == null ? [] : [workspacePath];
   }

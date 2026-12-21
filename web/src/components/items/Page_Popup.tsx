@@ -17,14 +17,14 @@
 */
 
 import { Component, For, Match, Show, Switch, createEffect, onMount } from "solid-js";
-import { LINE_HEIGHT_PX, CALENDAR_DAY_LABEL_LEFT_MARGIN_PX, GRID_SIZE, LINK_TRIANGLE_SIZE_PX } from "../../constants";
+import { LINE_HEIGHT_PX, CALENDAR_DAY_LABEL_LEFT_MARGIN_PX, GRID_SIZE } from "../../constants";
 import { VeFns, VisualElementFlags, VisualElement } from "../../layout/visual-element";
 import { VesCache } from "../../layout/ves-cache";
 
 
 
 import { useStore } from "../../store/StoreProvider";
-import { BorderType, Colors, LIGHT_BORDER_COLOR, MOVE_SOURCE_BORDER_COLOR, MOVE_SOURCE_FILL_COLOR, borderColorForColorIdx, linearGradient } from "../../style";
+import { Colors, LIGHT_BORDER_COLOR, MOVE_SOURCE_BORDER_COLOR, MOVE_SOURCE_FILL_COLOR } from "../../style";
 import { hexToRGBA } from "../../util/color";
 import { VisualElement_Desktop, VisualElement_LineItem } from "../VisualElement";
 import { VisualElement_DesktopShadowLayer } from "../VisualElementShadow";
@@ -48,11 +48,10 @@ import {
   isCurrentDay,
 } from "../../util/calendar-layout";
 import { requestArrange } from "../../layout/arrange";
-import { autoMovedIntoViewBackgroundImage, createPageTitleEditHandlers, scrollGestureStyleForArrangeAlgorithm } from "./helper";
-import { InfuLinkTriangle } from "../library/InfuLinkTriangle";
+import { createPageTitleEditHandlers, scrollGestureStyleForArrangeAlgorithm } from "./helper";
+import { POPUP_BOTTOM_CORNERS_STYLE, POPUP_CORNER_RADIUS_PX, PopupBorder, PopupShadow, PopupTitleBar } from "./PopupFrame";
 import { CollectionTitleGlyph } from "../library/CollectionGlyph";
 import { isCollectionPage } from "../../items/collection";
-import { linkHasTriangle } from "../../layout/link-triangle";
 import { appendNewlineIfEmpty } from "../../util/string";
 import { DocumentPageTitle } from "./DocumentPageTitle";
 import { PopupActionStrip } from "../library/PopupActionStrip";
@@ -70,13 +69,6 @@ import { createDocumentTextContainerHandlers } from "./document-text-container";
 
 
 // REMINDER: it is not valid to access VesCache in the item components (will result in heisenbugs)
-
-// Popups are window sized, so have a larger corner radius than items. The popup is drawn as separate title, content and
-// border layers, which are each rounded to match.
-const POPUP_CORNER_RADIUS_PX = 6;
-const POPUP_BORDER_WIDTH_PX = 2;
-const POPUP_TOP_CORNERS_STYLE = `border-top-left-radius: ${POPUP_CORNER_RADIUS_PX}px; border-top-right-radius: ${POPUP_CORNER_RADIUS_PX}px; `;
-const POPUP_BOTTOM_CORNERS_STYLE = `border-bottom-left-radius: ${POPUP_CORNER_RADIUS_PX}px; border-bottom-right-radius: ${POPUP_CORNER_RADIUS_PX}px; `;
 
 export const Page_Popup: Component<PageVisualElementProps> = (props: PageVisualElementProps) => {
   const store = useStore();
@@ -179,16 +171,7 @@ export const Page_Popup: Component<PageVisualElementProps> = (props: PageVisualE
     }, 0);
   });
 
-  const borderColorVal = () => {
-    if (props.visualElement.flags & VisualElementFlags.HasToolbarFocus) {
-      return `${borderColorForColorIdx(pageFns().pageItem().backgroundColorIndex, BorderType.Popup)}; `
-    }
-    return LIGHT_BORDER_COLOR;
-  };
-
   const titleScale = () => (pageFns().boundsPx().h - pageFns().viewportBoundsPx().h) / LINE_HEIGHT_PX;
-
-  const headerHeightPx = () => pageFns().boundsPx().h - pageFns().viewportBoundsPx().h;
 
   const titleColor = () => hexToRGBA(Colors[pageFns().pageItem().backgroundColorIndex], 1.0);
 
@@ -215,24 +198,6 @@ export const Page_Popup: Component<PageVisualElementProps> = (props: PageVisualE
         ? appendNewlineIfEmpty(pageFns().pageItem().title)
         : (props.visualElement.evaluatedTitle ?? pageFns().pageItem().title)}
     </span>;
-
-  const renderLinkTriangleMaybe = () =>
-    <Show when={linkHasTriangle(props.visualElement.actualLinkItemMaybe)}>
-      {/* Inset inside the popup border, which is drawn over the title. */}
-      <div class="absolute pointer-events-none"
-        style={`left: ${POPUP_BORDER_WIDTH_PX}px; top: ${POPUP_BORDER_WIDTH_PX}px; ` +
-          `width: ${LINK_TRIANGLE_SIZE_PX + 12}px; height: ${LINK_TRIANGLE_SIZE_PX + 1}px; ` +
-          `overflow: hidden; border-top-left-radius: ${POPUP_CORNER_RADIUS_PX - POPUP_BORDER_WIDTH_PX}px;`}>
-        <InfuLinkTriangle visualElement={props.visualElement} />
-      </div>
-    </Show>;
-  const popupWasAutoAdjusted = () => store.perVe.getAutoMovedIntoView(VeFns.veToPath(props.visualElement));
-  const titleBackgroundImage = () => popupWasAutoAdjusted()
-    ? `${autoMovedIntoViewBackgroundImage()}, ${linearGradient(pageFns().pageItem().backgroundColorIndex, 0.9)}`
-    : linearGradient(pageFns().pageItem().backgroundColorIndex, 0.9);
-  const titleWarningChromeStyle = () => popupWasAutoAdjusted()
-    ? `box-shadow: inset 0 -2px 0 rgba(245, 158, 11, 0.95), inset 0 0 0 1px rgba(255, 251, 235, 0.75); `
-    : "";
 
   const popupScrollHandler = (_ev: Event) => {
     if (!popupDiv) { return; }
@@ -265,15 +230,6 @@ export const Page_Popup: Component<PageVisualElementProps> = (props: PageVisualE
       store.perItem.setPageScrollYProp(popupVeid, scrollYProp);
     }
   };
-
-  const renderShadow = () =>
-    <div class={`${props.visualElement.flags & VisualElementFlags.Fixed ? "fixed" : "absolute"} text-xl font-bold rounded-md p-8 blur-md`}
-      style={`left: ${pageFns().boundsPx().x - 10}px; ` +
-        `top: ${pageFns().boundsPx().y - 10 + (props.visualElement.flags & VisualElementFlags.Fixed ? store.topToolbarHeightPx() : 0)}px; ` +
-        `width: ${pageFns().boundsPx().w + 20}px; height: ${pageFns().boundsPx().h + 20}px; ` +
-        `background-color: #606060e8;` +
-        `${VeFns.zIndexStyle(props.visualElement)}`}>
-    </div>;
 
   // Collect all nested pages by traversing through selectedVes
   const getPopupTitledPages = (): Array<{ ve: VisualElement; pageItem: ReturnType<typeof asPageItem>; leftPx: number; widthPx: number }> => {
@@ -349,32 +305,12 @@ export const Page_Popup: Component<PageVisualElementProps> = (props: PageVisualE
     // If no nested list pages (or not a list page), render original single title
     if (titledPages.length === 0) {
       return (
-        <div data-infumap-popup-title-path={VeFns.veToPath(props.visualElement)}
-          class={`${props.visualElement.flags & VisualElementFlags.Fixed ? "fixed" : "absolute"}`}
-          style={`left: ${pageFns().boundsPx().x}px; top: ${pageFns().boundsPx().y + (props.visualElement.flags & VisualElementFlags.Fixed ? store.topToolbarHeightPx() : 0)}px; width: ${pageFns().boundsPx().w}px; height: ${headerHeightPx()}px; ` +
-            `background-color: #fff; ` +
-            POPUP_TOP_CORNERS_STYLE +
-            `${VeFns.zIndexStyle(props.visualElement)}` +
-            `background-image: ${titleBackgroundImage()};` +
-            `${titleWarningChromeStyle()}`}>
-          <div class="absolute font-bold"
-            style={`left: 0px; top: ${headerHeightPx() / titleScale() * 0.05}px; ` +
-              `width: ${pageFns().boundsPx().w / titleScale() * 0.92}px; ` +
-              `height: ${headerHeightPx() / titleScale() * 0.9}px; ` +
-              `line-height: ${LINE_HEIGHT_PX}px; transform: scale(${titleScale() * 0.9}); ` +
-              `transform-origin: top left; ` +
-              `overflow-wrap: break-word; ` +
-              `padding-left: 6px; ` +
-              `margin-left: 4px; ` +
-              `letter-spacing: -0.035em; ` +
-              `color: ${titleColor()};`}>
-            {renderOwnTitleText()}
-            <Show when={isCollectionPage(pageFns().pageItem())}>
-              <CollectionTitleGlyph color={titleColor()} />
-            </Show>
-          </div>
-          {renderLinkTriangleMaybe()}
-        </div>
+        <PopupTitleBar visualElement={props.visualElement} colorIndex={pageFns().pageItem().backgroundColorIndex}>
+          {renderOwnTitleText()}
+          <Show when={isCollectionPage(pageFns().pageItem())}>
+            <CollectionTitleGlyph color={titleColor()} />
+          </Show>
+        </PopupTitleBar>
       );
     }
 
@@ -382,14 +318,7 @@ export const Page_Popup: Component<PageVisualElementProps> = (props: PageVisualE
     const titleBarHeight = pageFns().boundsPx().h - pageFns().viewportBoundsPx().h;
 
     return (
-      <div data-infumap-popup-title-path={VeFns.veToPath(props.visualElement)}
-        class={`${props.visualElement.flags & VisualElementFlags.Fixed ? "fixed" : "absolute"} flex flex-row`}
-        style={`left: ${pageFns().boundsPx().x}px; top: ${pageFns().boundsPx().y + (props.visualElement.flags & VisualElementFlags.Fixed ? store.topToolbarHeightPx() : 0)}px; width: ${pageFns().boundsPx().w}px; height: ${titleBarHeight}px; ` +
-          `background-color: #fff; ` +
-          POPUP_TOP_CORNERS_STYLE +
-          `${VeFns.zIndexStyle(props.visualElement)}` +
-          `background-image: ${titleBackgroundImage()};` +
-          `${titleWarningChromeStyle()}`}>
+      <PopupTitleBar visualElement={props.visualElement} colorIndex={pageFns().pageItem().backgroundColorIndex} segmented>
         <For each={titledPages}>{(titledPage, idx) => {
           const isLast = idx() === titledPages.length - 1;
           const titleWidth = isLast ? pageFns().boundsPx().w - titledPage.leftPx : titledPage.widthPx;
@@ -418,8 +347,7 @@ export const Page_Popup: Component<PageVisualElementProps> = (props: PageVisualE
             </div>
           );
         }}</For>
-        {renderLinkTriangleMaybe()}
-      </div>
+      </PopupTitleBar>
     );
   };
 
@@ -815,19 +743,9 @@ export const Page_Popup: Component<PageVisualElementProps> = (props: PageVisualE
     return result;
   };
 
-  const renderBorder = () =>
-    <div class={`${props.visualElement.flags & VisualElementFlags.Fixed ? "fixed" : "absolute"} pointer-events-none`}
-      style={`left: ${pageFns().boundsPx().x}px; ` +
-        `top: ${pageFns().boundsPx().y + (props.visualElement.flags & VisualElementFlags.Fixed ? store.topToolbarHeightPx() : 0)}px; ` +
-        `border-width: ${POPUP_BORDER_WIDTH_PX}px;` +
-        `border-color: ${borderColorVal()}; ` +
-        `border-radius: ${POPUP_CORNER_RADIUS_PX}px; ` +
-        `width: ${pageFns().boundsPx().w}px; height: ${pageFns().boundsPx().h}px; ` +
-        `${VeFns.zIndexStyle(props.visualElement)}`} />;
-
   return (
     <>
-      {renderShadow()}
+      <PopupShadow visualElement={props.visualElement} />
       <Switch>
         <Match when={props.visualElement.tableBodyViewportBoundsPx != null}>
           <div class={`${props.visualElement.flags & VisualElementFlags.Fixed ? "fixed" : "absolute"}`}
@@ -851,7 +769,7 @@ export const Page_Popup: Component<PageVisualElementProps> = (props: PageVisualE
       </Switch>
       {renderPopupTitle()}
       {renderPopupActionStripMaybe()}
-      {renderBorder()}
+      <PopupBorder visualElement={props.visualElement} colorIndex={pageFns().pageItem().backgroundColorIndex} />
       <PageAttachments visualElement={props.visualElement}
         positionStyle={`position: ${props.visualElement.flags & VisualElementFlags.Fixed ? "fixed" : "absolute"}; ` +
           `left: ${pageFns().boundsPx().x}px; ` +

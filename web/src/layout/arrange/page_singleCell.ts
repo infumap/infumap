@@ -28,7 +28,7 @@ import { itemState } from "../../store/ItemState";
 import { StoreContextModel } from "../../store/StoreProvider";
 import { BoundingBox, cloneBoundingBox, zeroBoundingBoxTopLeft } from "../../util/geometry";
 import { assert } from "../../util/lang";
-import { SOLO_ITEM_HOLDER_PAGE_UID } from "../../util/uid";
+import { SEARCH_WORKSPACE_UID, SOLO_ITEM_HOLDER_PAGE_UID } from "../../util/uid";
 import { ItemGeometry } from "../item-geometry";
 import { VesCache } from "../ves-cache";
 import { VeFns, VisualElementFlags, VisualElementPath, VisualElementRelationships, VisualElementSpec } from "../visual-element";
@@ -134,6 +134,7 @@ export function arrange_single_cell_page(
       h: childAreaBoundsPx.h
     };
     if ((flags & ArrangeItemFlags.IsTopRoot) && displayItem_pageWithChildren.id == SOLO_ITEM_HOLDER_PAGE_UID) {
+      if (pageItem.computed_children[0] == SEARCH_WORKSPACE_UID) { return result; }
       return insetBoundsPx(result, calcSoloItemDisplayGapPx(result));
     }
     return result;

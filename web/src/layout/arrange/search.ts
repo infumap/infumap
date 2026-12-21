@@ -212,12 +212,15 @@ export function arrangeQueryWorkspacePathMaybe(
     return null;
   }
   const runtime = getQueryRuntime(store, queryItem);
+  const viewport = queryItemGeometry.viewportBoundsPx ?? queryItemGeometry.boundsPx;
   const transcriptBoundsPx = calcQueryChatTranscriptBoundsPx(
-    queryItemGeometry.boundsPx,
+    viewport,
     runtime.chat.composerHeightPx ?? undefined,
     runtime.chat.activityHeightPx ?? undefined,
     !canContinueQueryChat(store, queryItem),
   );
+  // Non-page children are positioned relative to the outer bounds, including the popup title.
+  transcriptBoundsPx.y += viewport.y - queryItemGeometry.boundsPx.y;
   const pageGeometry: ItemGeometry = {
     boundsPx: transcriptBoundsPx,
     viewportBoundsPx: transcriptBoundsPx,

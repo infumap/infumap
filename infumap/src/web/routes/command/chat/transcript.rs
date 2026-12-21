@@ -146,7 +146,7 @@ pub(super) struct UserRecord {
   /// The model, effort and privacy mode this turn used. Scope and tools are the chat's (`ChatSetup`).
   pub(super) settings: TurnSettings,
   /// The page the user sent this message from, named in the message as context for it. It also lets the chat read and
-  /// change that page for the rest of the chat (see `grant::Grant`). None for a message sent from the Queries page, in
+  /// change that page for the rest of the chat (see `grant::Grant`). None for a message sent from the Chats page, in
   /// a chat that could do nothing with it, or in a turn recorded before this was sent.
   pub(super) sent_from: Option<SentFrom>,
   content: String,

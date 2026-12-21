@@ -313,7 +313,7 @@ impl Planner<'_, '_> {
       self.problem(
         ProblemCode::Protected,
         path,
-        "The Queries page and everything in it hold chats and their settings. Nothing can be moved there.",
+        "The Chats page and everything in it hold chats and their settings. Nothing can be moved there.",
       );
       return None;
     }
@@ -592,7 +592,7 @@ impl Planner<'_, '_> {
     }
     let parent = anchor.parent_id.as_ref().and_then(|id| self.current(id)).cloned();
     if self.within(&anchor.id, &self.queries_page_id.clone()) {
-      self.problem(ProblemCode::Protected, &below_path, "The Queries page and everything in it can't be changed.");
+      self.problem(ProblemCode::Protected, &below_path, "The Chats page and everything in it can't be changed.");
       return None;
     }
     match Holder::of(&anchor, parent.as_ref()) {

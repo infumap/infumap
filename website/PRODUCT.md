@@ -59,7 +59,7 @@ Hosted workspace tools can't make the second claim; local-file note tools don't 
   No Windows build. The site must not imply otherwise.
 - Item types include notes, links, ratings, documents (including PDFs), images, tables, pages and groups.
 - Search covers titles and content, including text extracted from PDFs and descriptions of images.
-- You can move a chat from Queries to a page or copy individual turns. A public page shares the whole transcript.
+- You can move a chat from Chats to a page or copy individual turns. A public page shares the whole transcript.
 - A Chrome extension (MVP, not in the Web Store) adds the
   current page as a note.
 - Optional S3-compatible backups, encrypted with a user-held key.

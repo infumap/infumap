@@ -686,8 +686,8 @@ fn search_result_path_for_item(
     return Ok(None);
   };
   if let Some(root_id) = root_id_maybe {
-    // Queries are a separate root. Default home search also discovers their conversations, without exposing
-    // the other configuration pages stored beneath Queries or changing an explicit page restriction.
+    // The Chats page is a separate root. Default home search includes its conversations without
+    // exposing its configuration pages or changing an explicit page restriction.
     let default_chat = db.user.get(user_id).is_some_and(|user| &user.home_page_id == root_id)
       && db.item.get(item_id).is_ok_and(|item| super::scope::is_query_chat(db, item));
     if !search_result_is_under_root_path(&path, root_id) && !default_chat {

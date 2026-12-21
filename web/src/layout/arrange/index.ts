@@ -23,7 +23,7 @@ import { mouseMove_handleNoButtonDown } from "../../input/mouse_move";
 import { StoreContextModel } from "../../store/StoreProvider";
 import { itemState } from "../../store/ItemState";
 import { getPanickedMessage } from "../../util/lang";
-import { SOLO_ITEM_HOLDER_PAGE_UID } from "../../util/uid";
+import { SEARCH_WORKSPACE_UID, SOLO_ITEM_HOLDER_PAGE_UID } from "../../util/uid";
 import { VesCache } from "../ves-cache";
 import { VeFns, Veid, VisualElementFlags, VisualElementRelationships, VisualElementSpec } from "../visual-element";
 import { renderDockMaybe } from "./dock";
@@ -201,6 +201,11 @@ export function fullArrange(store: StoreContextModel, virtualPageVeid?: Veid): v
     if (currentPage.id === SOLO_ITEM_HOLDER_PAGE_UID) {
       const soloItemId = asPageItem(currentPage).computed_children[0];
       const soloItem = soloItemId == null ? null : itemState.get(soloItemId);
+      // Search processing counts arrive with the chats list's container snapshot.
+      const queriesId = store.user.getUserMaybe()?.queriesPageId;
+      if (soloItemId == SEARCH_WORKSPACE_UID && queriesId) {
+        VesCache.watch.addContainerUid(queriesId, null);
+      }
       if (soloItem && isContainer(soloItem)) {
         VesCache.watch.addContainerUid(soloItem.id, soloItem.origin);
       }

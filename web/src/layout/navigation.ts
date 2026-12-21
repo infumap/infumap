@@ -17,17 +17,17 @@
 */
 
 import { ROOT_USERNAME } from "../constants";
-import { requestContainerSyncSoon, server } from "../server";
+import { requestContainerSyncSoon } from "../server";
 import { Item, PinnedTo } from "../items/base/item";
 import { ArrangeAlgorithm, PageFns, asPageItem, isPage } from "../items/page-item";
 import { ensureQueryEntryUnderQueries } from "../items/query-entry";
-import { asQueryItem, getQueryMode, isQueryItem } from "../items/query-item";
+import { asQueryItem, QueryFns, isQueryItem } from "../items/query-item";
 import { queryChatHasContent } from "../items/chat";
 import { sourceTextItemForVirtualTextDocumentPage, textDocumentUrl } from "../items/text-document";
 import { StoreContextModel } from "../store/StoreProvider";
 import { itemState } from "../store/ItemState";
 import { assert, panic } from "../util/lang";
-import { EMPTY_UID, SOLO_ITEM_HOLDER_PAGE_UID, UMBRELLA_PAGE_UID, Uid, isUid } from "../util/uid";
+import { EMPTY_UID, SEARCH_WORKSPACE_UID, SOLO_ITEM_HOLDER_PAGE_UID, UMBRELLA_PAGE_UID, Uid, isUid } from "../util/uid";
 import { arrangeNow, requestArrange } from "./arrange";
 import { groupPageIdMaybe, initiateLoadChildItemsMaybe, initiateLoadItemMaybe, InitiateLoadResult } from "./load";
 import { isEmptyVeid, isTableView, VeFns, Veid, VisualElementPath } from "./visual-element";
@@ -99,9 +99,32 @@ export function switchToItem(store: StoreContextModel, itemId: Uid, clearHistory
   arrangeNow(store, "switch-to-item");
   requestContainerSyncSoon(store);
 
-  const url = currentUrl(store, itemId);
+  const url = itemId == SEARCH_WORKSPACE_UID ? SEARCH_PATH : currentUrl(store, itemId);
   store.history.writeBrowserEntry(url, updateHistory ? (replace && !clearHistory ? "replace" : "push") : "restore");
   store.currentUrlPath.set(updateHistory ? url : window.location.pathname);
+}
+
+// /search can be an account's home page. The first segment here cannot be a username.
+export const SEARCH_PATH = "/~/search";
+
+export function navigateToSearch(store: StoreContextModel, restore = false): void {
+  const user = store.user.getUserMaybe();
+  if (!user) { return; }
+  store.history.beginNavigationRequest();
+  store.overlay.autoFocusChatInput.set(false);
+  if (!itemState.get(SEARCH_WORKSPACE_UID)) {
+    // Share the full-window item layout and history, without adding a row to the user's chats.
+    const search = QueryFns.create(user.userId, SOLO_ITEM_HOLDER_PAGE_UID, RelationshipToParent.Child, new Uint8Array([128]));
+    search.id = SEARCH_WORKSPACE_UID;
+    search.title = "Search";
+    search.clientOnly = true;
+    search.capabilities = { move: false, copy: false, resize: false, editChildren: false };
+    itemState.upsertItemFromServerObject(search, null);
+  }
+  if (restore || store.history.currentRootItemId() != SEARCH_WORKSPACE_UID || store.history.currentPopupSpec()) {
+    switchToItem(store, SEARCH_WORKSPACE_UID, restore, !restore);
+  }
+  store.overlay.autoFocusSearchInput.set(true);
 }
 
 function fallbackToItem(store: StoreContextModel, item: Item): boolean {
@@ -188,7 +211,7 @@ async function navigateToContainingPageOfItemWithOptions(
       const page = asPageItem(parentItem);
       const pageVeid = { itemId: parentId, linkIdMaybe: null };
       // Select the item in a list page even without focusing it: otherwise the page opens on its previous selection,
-      // e.g. New Query rather than the chat a search result points to.
+      // e.g. New Chat rather than the chat a search result points to.
       if (page.arrangeAlgorithm == ArrangeAlgorithm.List) {
         const directChildVeid = bottomUpItemChain[bottomUpItemChain.length - 1];
         store.perItem.setSelectedListPageItem(pageVeid, directChildVeid);
@@ -402,7 +425,7 @@ export async function ensureQueryItemUnderQueries(store: StoreContextModel, quer
   try {
     return (await ensureQueryEntryUnderQueries(store, queriesPageId))?.queryItemId ?? null;
   } catch (e) {
-    console.error("Failed to ensure New Query under the Queries page:", e);
+    console.error("Failed to ensure New Chat under the Chats page:", e);
     return null;
   }
 }
@@ -425,17 +448,11 @@ export async function preloadQueries(store: StoreContextModel): Promise<void> {
     return;
   }
 
-  const queriesPage = asPageItem(queriesPageMaybe);
-  if (queriesPage.title == "Searches") {
-    queriesPage.title = "Queries";
-    void server.updateItem(queriesPage);
-  }
-
   await initiateLoadChildItemsMaybe(store, { itemId: queriesPageId, linkIdMaybe: null });
 }
 
 /**
- * The pinned New Query already in the loaded Queries page, if it has no chat yet. Normally there is one: the first
+ * The pinned New Chat already in the loaded Chats page, if it has no chat yet. Normally there is one: the first
  * turn of a chat archives it and pins a new one (see archiveQueryChatAfterFirstTurn).
  */
 function loadedBlankQueryEntryId(store: StoreContextModel, queriesPageId: Uid): Uid | null {
@@ -450,12 +467,9 @@ function loadedBlankQueryEntryId(store: StoreContextModel, queriesPageId: Uid): 
   return null;
 }
 
-/**
- * Shows New Query in the Queries page. discardSearch clears the current search as its X button does, so the
- * toolbar's Search button always lands on a fresh input.
- */
+/** Select the pinned entry and focus its composer. */
 export async function navigateToQueries(
-  store: StoreContextModel, discardSearch: boolean = false, prepareNewQuery?: (id: Uid) => void,
+  store: StoreContextModel, prepareNewQuery?: (id: Uid) => void,
 ): Promise<void> {
   const userMaybe = store.user.getUserMaybe();
   if (!userMaybe) { return; }
@@ -465,13 +479,13 @@ export async function navigateToQueries(
 
   const queriesPageId = userMaybe.queriesPageId;
 
-  // Show the loaded New Query at once and let the server confirm it afterwards. Awaiting ensureQueryEntry first made
+  // Show the loaded New Chat at once and let the server confirm it afterwards. Awaiting ensureQueryEntry first made
   // navigation wait behind every queued mutation plus a transcript read, and repeated requests could land after
   // the user had navigated elsewhere.
   const loadedQueryItemId = loadedBlankQueryEntryId(store, queriesPageId);
   if (loadedQueryItemId != null) {
     prepareNewQuery?.(loadedQueryItemId);
-    showQueryEntry(store, queriesPageId, loadedQueryItemId, discardSearch);
+    showQueryEntry(store, queriesPageId, loadedQueryItemId);
     void confirmQueryEntry(store, queriesPageId, loadedQueryItemId, prepareNewQuery);
     return;
   }
@@ -487,10 +501,10 @@ export async function navigateToQueries(
   const queryItemId = await ensureQueryItemUnderQueries(store, queriesPageId);
   if (!store.history.isNavigationRequestCurrent(navigationRequestId)) { return; }
   if (queryItemId != null) { prepareNewQuery?.(queryItemId); }
-  showQueryEntry(store, queriesPageId, queryItemId, discardSearch);
+  showQueryEntry(store, queriesPageId, queryItemId);
 }
 
-/** Another tab may have used the shown New Query. Moves to the server's one only if the user is still on the shown one. */
+/** Another tab may have used the shown New Chat. Moves to the server's one only if the user is still on the shown one. */
 async function confirmQueryEntry(
   store: StoreContextModel, queriesPageId: Uid, shownQueryItemId: Uid, prepareNewQuery?: (id: Uid) => void,
 ): Promise<void> {
@@ -506,22 +520,21 @@ async function confirmQueryEntry(
   if (queryItemId != null && queryItemId != shownQueryItemId) {
     prepareNewQuery?.(queryItemId);
     store.perItem.setSelectedListPageItem(queriesPageVeid, { itemId: queryItemId, linkIdMaybe: null });
-    store.overlay.autoFocusSearchInput.set(true);
+    store.overlay.autoFocusChatInput.set(true);
   }
   // The reply may also have added chats archived elsewhere. Buffered presses share one arrange.
   requestArrange(store, "navigate-to-queries-confirmed");
 }
 
-export function showQueryEntry(store: StoreContextModel, queriesPageId: Uid, queryItemId: Uid | null, discardSearch: boolean): void {
+export function showQueryEntry(store: StoreContextModel, queriesPageId: Uid, queryItemId: Uid | null): void {
   if (queryItemId != null) {
     store.perItem.setSelectedListPageItem({ itemId: queriesPageId, linkIdMaybe: null }, { itemId: queryItemId, linkIdMaybe: null });
-    if (discardSearch) { store.overlay.discardQuerySearchRequest.set(queryItemId); }
   }
 
   const currentPageVeid = store.history.currentPageVeid();
   if (currentPageVeid?.itemId == queriesPageId && currentPageVeid.linkIdMaybe == null &&
     store.history.currentPopupSpec() == null) {
-    // Drop focus on the previous selection before arranging New Query.
+    // Drop focus on the previous selection before arranging New Chat.
     store.history.setFocus(VeFns.addVeidToPath(currentPageVeid, UMBRELLA_PAGE_UID));
     arrangeNow(store, "navigate-to-queries");
   } else {
@@ -529,9 +542,7 @@ export function showQueryEntry(store: StoreContextModel, queriesPageId: Uid, que
   }
 
   // Request focus after the new selection is rendered so the old input cannot consume it.
-  const chat = queryItemId != null && getQueryMode(store, queryItemId) == "chat";
-  store.overlay.autoFocusSearchInput.set(!chat);
-  store.overlay.autoFocusChatInput.set(chat);
+  store.overlay.autoFocusChatInput.set(queryItemId != null);
 }
 
 
@@ -647,7 +658,8 @@ export async function navigateUp(store: StoreContextModel, mode: NavigationHisto
   navigateUpInProgress = true;
 
   const userMaybe = store.user.getUserMaybe();
-  if (userMaybe && currentPageVeid.itemId == userMaybe.queriesPageId && currentPageVeid.linkIdMaybe == null) {
+  if (userMaybe && (currentPageVeid.itemId == userMaybe.queriesPageId || store.history.currentRootItemId() == SEARCH_WORKSPACE_UID) &&
+      currentPageVeid.linkIdMaybe == null) {
     await navigateToLocalRoot(store, mode);
     navigateUpInProgress = false;
     return;

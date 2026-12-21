@@ -99,7 +99,7 @@ pub(super) fn edit(
   }
   let user = db.user.get(&old.owner_id).ok_or("The user was not found.")?;
   if ancestry(db, old).iter().any(|item| item.id == user.queries_page_id) {
-    return Err("The Queries page and its contents are protected.".to_owned());
+    return Err("The Chats page and its contents are protected.".to_owned());
   }
   let mut new = old.clone();
   let work = new.work.as_mut().unwrap();

@@ -105,6 +105,8 @@ export interface HistoryStoreContextModel {
    */
   returnToPreviousPage: (expectedVeid: Veid) => string | null,
   currentPageVeid: () => Veid | null,
+  /** For a non-page opened as root, this identifies the item inside the single-cell holder. */
+  currentRootItemId: () => Uid | null,
   currentPagePath: () => string | null,
   peekPrevPageVeid: () => Veid | null,
 
@@ -257,7 +259,7 @@ export function makeHistoryStore(beforeNavigation: () => void): HistoryStoreCont
   };
 
   // Synthetic links are never in itemState. Missing the list page main item link made Back into a list page whose
-  // selected item had focus (e.g. New Query after clicking Search) drop the rest of the breadcrumb chain.
+  // selected item had focus (e.g. New Chat after opening Chats) drop the rest of the breadcrumb chain.
   const linkIsAvailable = (linkIdMaybe: Uid | null): boolean =>
     linkIdMaybe == null || linkIdMaybe == POPUP_LINK_UID || linkIdMaybe == LIST_PAGE_MAIN_ITEM_LINK_ITEM ||
     itemState.get(linkIdMaybe) != null;
@@ -426,6 +428,7 @@ export function makeHistoryStore(beforeNavigation: () => void): HistoryStoreCont
     if (breadcrumbs().length == 0) { return null; }
     return breadcrumbs()[breadcrumbs().length - 1].pageVeid;
   };
+  const currentRootItemId = () => breadcrumbs().at(-1)?.sourceItemId ?? null;
 
   const parentPageBreadcrumb = (): PageBreadcrumb | null => {
     if (breadcrumbs().length < 2) { return null; }
@@ -741,6 +744,7 @@ export function makeHistoryStore(beforeNavigation: () => void): HistoryStoreCont
     returnToPreviousPage,
     replacePageVeid,
     currentPageVeid,
+    currentRootItemId,
     currentPagePath,
     peekPrevPageVeid,
 

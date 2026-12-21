@@ -23,7 +23,7 @@ import { MOD } from "../../util/platform";
 import { setChatPanelButtonWidthPx } from "./toolbarDividers";
 
 /**
- * The panel stays pinned while visiting Queries, but it isn't visible there. Only show the button as pressed
+ * The panel stays pinned while visiting Chats, but it isn't visible there. Only show the button as pressed
  * on pages where the panel can be used.
  */
 export function Toolbar_ChatPanel() {
@@ -31,9 +31,9 @@ export function Toolbar_ChatPanel() {
   const onQueriesPage = () => store.history.currentPageVeid()?.itemId == store.user.getUserMaybe()?.queriesPageId;
   const panelVisible = () => !onQueriesPage() && chatPanelOpen();
   const title = () => {
-    if (onQueriesPage()) { return "The chat panel is unavailable in Queries"; }
+    if (onQueriesPage()) { return "The chat panel is unavailable in Chats"; }
     return chatPanelOpen() ? "Hide the chat panel"
-      : `Show the chat panel (${MOD}+Shift+K): a new chat that stays with you as you move between pages`;
+      : `Show the chat panel (${MOD}+K)`;
   };
   const click = (ev: MouseEvent) => {
     ev.stopPropagation();

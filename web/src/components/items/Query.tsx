@@ -16,9 +16,9 @@
   along with this program.  If not, see <https://www.gnu.org/licenses/>.
 */
 
-import { Component, For, Show, batch, createEffect, createMemo, createSignal, onCleanup, untrack } from "solid-js";
+import { Component, For, Show, batch, createEffect, createMemo, createSignal, onCleanup } from "solid-js";
 import { Portal } from "solid-js/web";
-import { navigateBack } from "../../layout/navigation";
+import { POPUP_CORNER_RADIUS_PX, PopupBorder, PopupShadow, PopupTitleBar } from "./PopupFrame";
 import { itemState } from "../../store/ItemState";
 import { PermissionFlags } from "../../items/base/permission-flags-item";
 import { arrangeNow, requestArrange } from "../../layout/arrange";
@@ -43,7 +43,7 @@ import { QuerySearchStatusLinks } from "./QuerySearchStatusLinks";
 import { ChatStorageIndicator } from "./ChatStorageIndicator";
 import { initializeQueryConfiguration, queryConfigurationChangeBlockedReason } from "../../items/query-configuration-state";
 import { queryConfigurationUnavailableReason } from "../../items/query-configuration-availability";
-import { showsQueryWorkspace } from "../../layout/arrange/item";
+import { queryChatFocusPath, showsQueryWorkspace } from "../../layout/arrange/item";
 import { setCaretPosition } from "../../util/caret";
 import { itemCanEdit, itemCanResize } from "../../items/base/capabilities-item";
 import { ItemType } from "../../items/base/item";
@@ -62,7 +62,6 @@ import {
   QUERY_WORKSPACE_CONTROLS_HEIGHT_PX,
   QUERY_WORKSPACE_SETTINGS_ROW_GAP_PX,
   QUERY_WORKSPACE_SETTINGS_ROW_HEIGHT_PX,
-  QUERY_WORKSPACE_MATERIALIZE_BUTTON_WIDTH_PX,
   QUERY_WORKSPACE_MORE_BUTTON_HEIGHT_PX,
   QUERY_WORKSPACE_MORE_BUTTON_WIDTH_PX,
   QUERY_WORKSPACE_SIDE_INSET_PX,
@@ -92,13 +91,12 @@ import {
   setQueryChatComposerHeightPx,
   setQueryText,
 } from "../../items/query-item";
-import { materializeSearchResults } from "../../layout/search_materialize";
 import { TransientMessageType } from "../../store/StoreProvider_Overlay";
 import { ArrangeAlgorithm, asPageItem, isPage } from "../../items/page-item";
 import {
   clearQuerySearchSelection,
   loadMoreQuerySearchResults,
-  clearQuerySearch,
+  resetQuerySearchSession,
   isQueryChatHistoryEntry,
   runQuerySearch,
   startQueryChat,
@@ -143,7 +141,7 @@ import {
   pastedTextIsAttachment,
 } from "../../items/chat-attachment";
 import { formatBytes } from "../../util/item-metadata";
-import type { QueryInputMode } from "../../store/StoreProvider_General";
+import { SEARCH_WORKSPACE_UID } from "../../util/uid";
 
 const normalizeSearchText = (text: string): string =>
   text.replace(/\u200B/g, "").trim();
@@ -151,13 +149,6 @@ const QUERY_SEARCH_ARRANGE_OPTIONS = [
   { arrangeAlgorithm: ArrangeAlgorithm.Catalog, label: "catalog" },
   { arrangeAlgorithm: ArrangeAlgorithm.Grid, label: "grid" },
 ] as const;
-const QUERY_INPUT_MODE_OPTIONS = [
-  { value: "search", label: "Search", icon: "bi-search" },
-  { value: "chat", label: "Chat", icon: "far fa-comments" },
-] as const;
-/** Square buttons whose adjacent borders overlap by 1px. */
-const QUERY_WORKSPACE_MODE_SELECTOR_WIDTH_PX =
-  QUERY_INPUT_MODE_OPTIONS.length * QUERY_WORKSPACE_CONTROLS_HEIGHT_PX - (QUERY_INPUT_MODE_OPTIONS.length - 1);
 const QUERY_WORKSPACE_SEND_BUTTON_WIDTH_PX = 34;
 const QUERY_WORKSPACE_DISCARD_BUTTON_WIDTH_PX = QUERY_WORKSPACE_CONTROLS_HEIGHT_PX;
 const QUERY_CHAT_MAX_COMPOSER_HEIGHT_PX = 164;
@@ -188,15 +179,18 @@ const QueryView: Component<VisualElementProps> = (props: VisualElementProps) => 
   const isPopup = () => !!(props.visualElement.flags & VisualElementFlags.Popup);
   const isWorkspace = () => showsQueryWorkspace(props.visualElement);
   const queryItem = () => asQueryItem(props.visualElement.displayItem);
-  const owner = () => canContinueQueryChat(store, queryItem());
+  const id = queryItem().id;
+  const isSearchWorkspace = id == SEARCH_WORKSPACE_UID;
+  const owner = () => isSearchWorkspace || canContinueQueryChat(store, queryItem());
   // A reader has no live connection to the owner's run. Reopen against the current
   // permissions and transcript, even if the owner has continued the chat elsewhere.
   if (isWorkspace() && !owner()) {
     const item = queryItem();
     onCleanup(() => clearQueryChat(store, item));
   }
-  const sharedDraft = isWorkspace() ? expandedChatDraft(queryItem().id) : null;
-  const draft = sharedDraft ?? createChatDraft();
+  const sharedDraft = !isSearchWorkspace && isWorkspace() ? expandedChatDraft(id) : null;
+  const ownsDraft = !isSearchWorkspace && isWorkspace() && owner() && !sharedDraft;
+  const draft = sharedDraft ?? (ownsDraft ? getQueryRuntime(store, id).draft : createChatDraft());
   const {
     text: chatText, setText: setChatText, attachments: draftAttachments, setAttachments: setDraftAttachments,
     skills: draftSkillSelection, setSkills: setDraftSkillSelection, pending: pendingItemAttachments,
@@ -205,7 +199,11 @@ const QueryView: Component<VisualElementProps> = (props: VisualElementProps) => 
   let disposed = false;
   onCleanup(() => {
     disposed = true;
-    if (!sharedDraft) { draft.reset(); }
+    // Opening the popup as root and going Back both remount the composer for the same chat.
+    if (!ownsDraft || store.history.currentRootItemId() == id || store.history.currentPopupSpec()?.actualVeid.itemId == id) { return; }
+    const page = store.history.currentPageVeid();
+    if (page && store.perItem.getSelectedListPageItem(page).itemId == id) { return; }
+    draft.reset();
   });
   const implicitPageId = () => sharedDraft && expandedChatPageId(queryItem().id) != null
     ? chatPanelImplicitPageId(store) : null;
@@ -224,7 +222,6 @@ const QueryView: Component<VisualElementProps> = (props: VisualElementProps) => 
   const [queryInputText, setQueryInputText] = createSignal("");
   let queryInput: HTMLTextAreaElement | undefined;
   let queryInputShell: HTMLDivElement | undefined;
-  const queryModeButtons: Partial<Record<QueryInputMode, HTMLButtonElement>> = {};
   let querySendButton: HTMLButtonElement | undefined;
   let queryDiscardButton: HTMLButtonElement | undefined;
   let queryScopeButton: HTMLButtonElement | undefined;
@@ -311,15 +308,14 @@ const QueryView: Component<VisualElementProps> = (props: VisualElementProps) => 
     return parent != null && isPage(parent) && asPageItem(parent).permissionFlags == PermissionFlags.Public;
   };
   const canResize = () => itemCanResize(queryItem());
-  // New Query normally commits text on blur. The expanded panel needs each edit immediately for Back.
-  const queryText = () => sharedDraft && !isSearchMode() ? chatText() : getQueryText(store, queryItem());
+  // New Chat normally commits text on blur. The expanded panel needs each edit immediately for Back.
+  const queryText = () => sharedDraft ? chatText() : getQueryText(store, queryItem());
   const queryMode = () => getQueryMode(store, queryItem());
   const isSearchMode = () => queryMode() == "search";
   const isChatMode = () => queryMode() == "chat";
   const searchHasMoreResults = () => getQuerySearchHasMoreResults(store, queryItem());
   const hasSubmittedQuery = () => queryMode() != null;
   const hasSearchResults = () => (getQuerySearchResults(store, queryItem())?.length ?? 0) > 0;
-  /** An earlier chat can only be continued, not used to search. */
   const isChatHistoryEntry = () => isQueryChatHistoryEntry(store, queryItem());
   const queryProfileBlockedReason = () => queryConfigurationChangeBlockedReason(store, queryItem()) ??
     (isChatHistoryEntry() && getQueryRuntime(store, queryItem()).chat.loadState == "unloaded" ? "Wait for this chat to load before changing settings." : null);
@@ -329,9 +325,6 @@ const QueryView: Component<VisualElementProps> = (props: VisualElementProps) => 
     (isChatMode() && getQueryRuntime(store, queryItem()).chat.loadState == "loading");
   const chatSettingsNote = () => queryChatHasContent(store, queryItem())
     ? "Changes apply from your next message." : null;
-  /** Search mode hides the mode selector, so a submit from there always refines the search. */
-  const selectedInputMode = (): QueryInputMode =>
-    isSearchMode() ? "search" : (isChatHistoryEntry() ? "chat" : store.general.queryInputMode());
   const draftAttachmentContextWarning = () => {
     const attachments = draftAttachments();
     if (attachments.length == 0) { return null; }
@@ -345,14 +338,14 @@ const QueryView: Component<VisualElementProps> = (props: VisualElementProps) => 
   };
   const configurationUnavailableReason = () => {
     // Search sends an unavailable collection anyway and finds nothing; the scope control says why.
-    if (selectedInputMode() == "search") { return null; }
+    if (isSearchWorkspace) { return null; }
     const runtime = getQueryRuntime(store, queryItem());
     return runtime.configurationInitialized
       ? queryConfigurationUnavailableReason(
-        store, runtime.configuration, selectedInputMode(), runtime.scopeItemIds, runtime.chat.fixedSetup != null,
+        store, runtime.configuration, "chat", runtime.scopeItemIds, runtime.chat.fixedSetup != null,
       ) : null;
   };
-  const sendButtonTitle = () => selectedInputMode() == "chat" ? "Send chat" : "Run search";
+  const sendButtonTitle = () => isSearchWorkspace ? "Run search" : "Send chat";
   const searchArrangeAlgorithm = () =>
     getQuerySearchArrangeAlgorithm(store, queryItem()) == ArrangeAlgorithm.Grid
       ? ArrangeAlgorithm.Grid
@@ -443,23 +436,17 @@ const QueryView: Component<VisualElementProps> = (props: VisualElementProps) => 
     arrangeNow(store, "search-workspace-arrange-algorithm");
   };
 
-  const runSearch = async (
-    editingElMaybe?: HTMLElement | null,
-    keepSearchWorkspaceFocus: boolean = false,
-  ) => {
-    const unavailable = configurationUnavailableReason();
-    if (unavailable != null) { showTransientMessage(unavailable, TransientMessageType.Error); return; }
+  const runSearch = async (editingElMaybe?: HTMLElement | null) => {
     const text = commitEditingQuery(editingElMaybe);
     const requestSerial = ++activeSearchRequestSerial;
     setIsLoadingMore(false);
     setSearchingSerial(requestSerial);
     try {
       await runQuerySearch(store, queryItem(), text, {
-        keepQueryFocusPath: keepSearchWorkspaceFocus ? vePath() : undefined,
-        shouldApply: () => requestSerial == activeSearchRequestSerial,
+        shouldApply: () => !disposed && requestSerial == activeSearchRequestSerial,
       });
     } catch (error) {
-      if (requestSerial == activeSearchRequestSerial) {
+      if (!disposed && requestSerial == activeSearchRequestSerial) {
         showTransientMessage(error instanceof Error ? error.message : String(error), TransientMessageType.Error);
       }
     } finally {
@@ -487,16 +474,12 @@ const QueryView: Component<VisualElementProps> = (props: VisualElementProps) => 
     // The user can edit or leave while the page is being read. Never send a different draft on their behalf.
     if (page === false || disposed || queryRequestActive() || pendingItemAttachments() > 0 ||
         attachments != draftAttachments() || (sharedDraft && value != chatText()) ||
-        (first && (isChatMode() || selectedInputMode() != "chat"))) { return; }
+        (first && isChatMode())) { return; }
     const outgoing = page == null ? attachments : [page, ...attachments];
     const skillDraft = updateDraftSkillSelection(draftSkillSelection(), value);
     const skills = selectedDraftSkills(skillDraft);
     const text = first ? commitEditingQuery(editingElMaybe) : value;
-    if (first) {
-      activeSearchRequestSerial++;
-      setSearchingSerial(null);
-      if (sharedDraft) { startExpandedChat(item.id); }
-    }
+    if (first && sharedDraft) { startExpandedChat(item.id); }
     setIsSendingChat(true);
     draft.reset();
     resizeChatTextareaSoon();
@@ -540,15 +523,6 @@ const QueryView: Component<VisualElementProps> = (props: VisualElementProps) => 
     });
   };
 
-  const focusModeSelector = () => {
-    const button = queryModeButtons[selectedInputMode()];
-    if (!button || button.disabled) {
-      focusQueryInputControl();
-      return;
-    }
-    button.focus();
-  };
-
   const focusSendButton = () => {
     if (!querySendButton || querySendButton.disabled) {
       focusQueryInputControl();
@@ -565,12 +539,11 @@ const QueryView: Component<VisualElementProps> = (props: VisualElementProps) => 
     queryDiscardButton.focus();
   };
 
-  type QueryControlName = "mode" | "input" | "send" | "discard" | "profile" | "scope" | "model" | "tools";
+  type QueryControlName = "input" | "send" | "discard" | "profile" | "scope" | "model" | "tools";
 
   const queryControlButton = (control: QueryControlName): HTMLButtonElement | undefined => {
     switch (control) {
       case "profile": return queryProfileButton;
-      case "mode": return queryModeButtons[selectedInputMode()];
       case "send": return querySendButton;
       case "discard": return queryDiscardButton;
       case "scope": return queryScopeButton;
@@ -581,11 +554,11 @@ const QueryView: Component<VisualElementProps> = (props: VisualElementProps) => 
   };
 
   const queryControlOrder = (): Array<QueryControlName> => {
-    const controls: Array<QueryControlName> = isSearchMode() ? ["input", "send"] : ["mode", "input", "send"];
+    const controls: Array<QueryControlName> = ["input", "send"];
     if (hasSubmittedQuery()) { controls.push("discard"); }
-    if (selectedInputMode() == "chat" && queryProfileButton?.isConnected && !queryProfileButton.disabled) { controls.push("profile"); }
+    if (!isSearchWorkspace && queryProfileButton?.isConnected && !queryProfileButton.disabled) { controls.push("profile"); }
     if (queryScopeButton?.isConnected && !queryScopeButton.disabled) { controls.push("scope"); }
-    if (selectedInputMode() == "chat") {
+    if (!isSearchWorkspace) {
       if (queryModelButton?.isConnected && !queryModelButton.disabled) { controls.push("model"); }
       if (queryToolsButton?.isConnected && !queryToolsButton.disabled) { controls.push("tools"); }
     }
@@ -597,9 +570,7 @@ const QueryView: Component<VisualElementProps> = (props: VisualElementProps) => 
   };
 
   const focusQueryControl = (control: QueryControlName) => {
-    if (control == "mode") {
-      focusModeSelector();
-    } else if (control == "input") {
+    if (control == "input") {
       focusQueryInputControl();
     } else if (control == "send") {
       focusSendButton();
@@ -627,11 +598,11 @@ const QueryView: Component<VisualElementProps> = (props: VisualElementProps) => 
   };
 
   const submitQueryInput = (editingElMaybe?: HTMLElement | null) => {
-    if (selectedInputMode() == "chat") {
+    if (!isSearchWorkspace) {
       void sendChatMessage(editingElMaybe);
       return;
     }
-    void runSearch(editingElMaybe, false);
+    void runSearch(editingElMaybe);
   };
 
   const loadMoreSearchResults = async (): Promise<boolean> => {
@@ -643,7 +614,7 @@ const QueryView: Component<VisualElementProps> = (props: VisualElementProps) => 
     setIsLoadingMore(true);
     try {
       return await loadMoreQuerySearchResults(store, queryItem(), {
-        shouldApply: () => requestSerial == activeSearchRequestSerial,
+        shouldApply: () => !disposed && requestSerial == activeSearchRequestSerial,
       });
     } finally {
       setIsLoadingMore(false);
@@ -651,68 +622,18 @@ const QueryView: Component<VisualElementProps> = (props: VisualElementProps) => 
   };
 
   createEffect(() => {
-    if (!isWorkspace()) { return; }
+    if (!isSearchWorkspace || !isWorkspace()) { return; }
     onCleanup(registerQuerySearchLoadMoreHandler(queryItem().id, loadMoreSearchResults));
   });
 
-  const resetLocalQuerySessionUi = () => {
+  const discardCurrentSearch = () => {
+    exitEditMode();
     activeSearchRequestSerial++;
     setIsLoadingMore(false);
     setSearchingSerial(null);
     setMoreButtonHost(null);
-    if (!sharedDraft) { draft.reset(); }
-    setChatTextareaHeightPx(QUERY_WORKSPACE_CONTROLS_HEIGHT_PX);
-    store.overlay.autoFocusSearchInput.set(false);
-    store.overlay.autoFocusChatInput.set(false);
-  };
-
-  const focusNewQueryInput = () => {
-    setForceNonEditing(false);
-    store.history.setFocus(vePath());
-    store.overlay.autoFocusSearchInput.set(true);
-  };
-
-  const discardCurrentSearch = () => {
-    if (isSendingChat()) {
-      return;
-    }
-    exitEditMode();
-    resetLocalQuerySessionUi();
-    // Keeps the query text, so switching to chat doesn't mean retyping it.
-    clearQuerySearch(store, queryItem(), "query-search-discard");
-    focusNewQueryInput();
-  };
-
-  createEffect(() => {
-    if (!isWorkspace() || store.overlay.discardQuerySearchRequest.get() != queryItem().id) {
-      return;
-    }
-    store.overlay.discardQuerySearchRequest.set(null);
-    // As the X button, which is shown only once a query is submitted and is disabled while a request runs. A chat has
-    // no search to discard.
-    untrack(() => {
-      if (isSearchMode() && !queryRequestActive()) {
-        discardCurrentSearch();
-      }
-    });
-  });
-
-  const materializeCurrentResults = async (editingElMaybe?: HTMLElement | null) => {
-    const title = commitEditingQuery(editingElMaybe);
-    const results = getQuerySearchResults(store, queryItem());
-    if (!results || results.length == 0) {
-      showTransientMessage("no search results to materialize", TransientMessageType.Error);
-      return;
-    }
-
-    try {
-      await materializeSearchResults(store, queryItem(), title);
-      resetLocalQuerySessionUi();
-      setForceNonEditing(false);
-      showTransientMessage("search results materialized", TransientMessageType.Info);
-    } catch (_e) {
-      showTransientMessage("failed to materialize search results", TransientMessageType.Error);
-    }
+    resetQuerySearchSession(store, queryItem(), "query-search-discard");
+    requestEditMode(0);
   };
 
   const resizeChatTextarea = (elMaybe?: HTMLTextAreaElement) => {
@@ -822,7 +743,7 @@ const QueryView: Component<VisualElementProps> = (props: VisualElementProps) => 
   };
   const updateQueryComposerInput = (input: HTMLTextAreaElement) => {
     batch(() => {
-      syncSkillDraft(input);
+      if (!isSearchWorkspace) { syncSkillDraft(input); }
       if (sharedDraft) { setChatText(input.value); }
       setQueryInputText(input.value);
       setQueryCaret(caretIn(input));
@@ -838,7 +759,7 @@ const QueryView: Component<VisualElementProps> = (props: VisualElementProps) => 
       ? null : slash;
   };
   const chatSlash = () => chatTextareaFocused() ? unconfirmedSlash(chatText(), chatCaret()) : null;
-  const querySlash = () => selectedInputMode() == "chat" && isEditing() && queryInputFocused()
+  const querySlash = () => !isSearchWorkspace && isEditing() && queryInputFocused()
     ? unconfirmedSlash(queryInputText(), queryCaret()) : null;
   const chatSkillSuggestions = createQuerySkillSuggestions(store, chatSlash);
   const querySkillSuggestions = createQuerySkillSuggestions(store, querySlash);
@@ -981,7 +902,7 @@ const QueryView: Component<VisualElementProps> = (props: VisualElementProps) => 
    * edited query is left alone: its results would not match it, and leaving would discard the edit.
    */
   const moveFromQueryInputToSearchResultsMaybe = (target: EventTarget | null): boolean => {
-    if (selectedInputMode() != "search" || !hasSearchResults()) { return false; }
+    if (!isSearchWorkspace || !hasSearchResults()) { return false; }
     if (!(target instanceof HTMLTextAreaElement)) { return false; }
     if (target.selectionStart != target.value.length || target.selectionEnd != target.value.length) { return false; }
     if (normalizeSearchText(target.value) != queryText()) { return false; }
@@ -991,7 +912,7 @@ const QueryView: Component<VisualElementProps> = (props: VisualElementProps) => 
   };
 
   createEffect(() => {
-    if (isWorkspace() && owner()) { initializeQueryConfiguration(store, queryItem()); }
+    if (!isSearchWorkspace && isWorkspace() && owner()) { initializeQueryConfiguration(store, queryItem()); }
   });
 
   createEffect(() => {
@@ -1051,7 +972,7 @@ const QueryView: Component<VisualElementProps> = (props: VisualElementProps) => 
 
   createEffect(() => {
     // A chat's transcript is on the server; show it when the query item is shown, including after a reload.
-    if (isWorkspace() && getQueryRuntime(store, queryItem()).chat.loadState == "unloaded") {
+    if (!isSearchWorkspace && isWorkspace() && getQueryRuntime(store, queryItem()).chat.loadState == "unloaded") {
       void ensureQueryChatLoaded(store, queryItem());
     }
   });
@@ -1112,10 +1033,7 @@ const QueryView: Component<VisualElementProps> = (props: VisualElementProps) => 
   });
 
   createEffect(() => {
-    // A chat has no query input. Leaves the request for the New Query item that has one.
-    if (!isWorkspace() || !owner() || isChatMode()) {
-      return;
-    }
+    if (!isSearchWorkspace || !isWorkspace() || !owner()) { return; }
     if (!store.overlay.autoFocusSearchInput.get()) {
       return;
     }
@@ -1125,14 +1043,21 @@ const QueryView: Component<VisualElementProps> = (props: VisualElementProps) => 
     if (forceNonEditing()) {
       setForceNonEditing(false);
     }
-    requestEditMode(queryText().length, !sharedDraft);
+    requestEditMode(queryText().length, true);
   });
 
   createEffect(() => {
-    if (!isWorkspace() || !owner() || !store.overlay.autoFocusChatInput.get()) { return; }
+    // A list can keep its selected chat mounted behind another chat's popup.
+    // Typing there must never send a message to the obscured conversation.
+    if (isWorkspace() && !isPopup() && store.history.currentPopupSpec() && document.activeElement == chatTextarea) {
+      chatTextarea?.blur();
+    }
+  });
+
+  createEffect(() => {
+    if (isSearchWorkspace || !isWorkspace() || !owner() || !store.overlay.autoFocusChatInput.get()) { return; }
     if (!isChatMode()) {
       store.overlay.autoFocusChatInput.set(false);
-      store.general.setQueryInputMode("chat");
       requestEditMode(queryInput?.value.length ?? queryText().length);
       return;
     }
@@ -1300,7 +1225,7 @@ const QueryView: Component<VisualElementProps> = (props: VisualElementProps) => 
       if (ev.key == "Escape") {
         ev.preventDefault();
         chatTextarea?.blur();
-        store.history.setFocus(vePath());
+        store.history.setFocus(queryChatFocusPath(props.visualElement));
         arrangeNow(store, "query-chat-exit-edit");
         return;
       }
@@ -1530,7 +1455,7 @@ const QueryView: Component<VisualElementProps> = (props: VisualElementProps) => 
     );
   };
 
-  const renderSearchWorkspace = () => {
+  const renderWorkspace = () => {
     const showDiscardButton = () => hasSubmittedQuery();
     const controlsWidthPx = () => {
       if (!showDiscardButton()) {
@@ -1541,11 +1466,9 @@ const QueryView: Component<VisualElementProps> = (props: VisualElementProps) => 
         Math.max(360, boundsPx().w - QUERY_WORKSPACE_SIDE_INSET_PX * 2),
       );
     };
-    const showModeSelector = () => !isSearchMode() && !isChatHistoryEntry();
     const inputShellWidthPx = () => Math.max(
       160,
       controlsWidthPx()
-        - (showModeSelector() ? QUERY_WORKSPACE_MODE_SELECTOR_WIDTH_PX + QUERY_WORKSPACE_CONTROLS_GAP_PX : 0)
         - (showDiscardButton() ? QUERY_WORKSPACE_DISCARD_BUTTON_WIDTH_PX + QUERY_WORKSPACE_CONTROLS_GAP_PX : 0),
     );
     const lowerTopPx = calcQueryWorkspaceResultsTopPx();
@@ -1562,85 +1485,22 @@ const QueryView: Component<VisualElementProps> = (props: VisualElementProps) => 
       const maxTopPx = Math.max(0, boundsPx().h - groupHeightPx - 24);
       return Math.max(0, Math.min(maxTopPx, preferredTopPx));
     };
-    /** Attachments are for a chat; a search ignores them, but they stay for a chat started later. */
-    const showDraftAttachments = () => selectedInputMode() == "chat" && hasDraftAttachmentRow();
+    const showDraftAttachments = () => !isSearchWorkspace && hasDraftAttachmentRow();
     const renderQueryControls = () => <>
       <Show when={showDraftAttachments()}>
         <div
-          style={`width: ${inputShellWidthPx()}px; margin-bottom: ${QUERY_DRAFT_ATTACHMENTS_ROW_GAP_PX}px; ` +
-            `margin-left: ${showModeSelector() ? QUERY_WORKSPACE_MODE_SELECTOR_WIDTH_PX + QUERY_WORKSPACE_CONTROLS_GAP_PX : 0}px;`}>
+          style={`width: ${inputShellWidthPx()}px; margin-bottom: ${QUERY_DRAFT_ATTACHMENTS_ROW_GAP_PX}px;`}>
           {renderDraftAttachments()}
         </div>
       </Show>
       <div class="flex items-start" style={`gap: ${QUERY_WORKSPACE_CONTROLS_GAP_PX}px;`}>
-        <Show when={showModeSelector()}>
-          <div
-            class="relative flex shrink-0"
-            style={`width: ${QUERY_WORKSPACE_MODE_SELECTOR_WIDTH_PX}px; height: ${QUERY_WORKSPACE_CONTROLS_HEIGHT_PX}px;`}
-            role="radiogroup"
-            aria-label="Query mode">
-            <For each={QUERY_INPUT_MODE_OPTIONS}>{(option, idx) => {
-              const selected = () => selectedInputMode() == option.value;
-              return (
-                <button
-                  ref={(el) => { queryModeButtons[option.value] = el; }}
-                  class="flex shrink-0 cursor-pointer items-center justify-center border border-[#999] outline-hidden focus-visible:z-10 focus-visible:ring-2 focus-visible:ring-blue-500 focus-visible:ring-offset-1 disabled:cursor-default disabled:opacity-40"
-                  classList={{
-                    "-ml-px": idx() > 0,
-                    "rounded-l-xs": idx() == 0,
-                    "rounded-r-xs": idx() == QUERY_INPUT_MODE_OPTIONS.length - 1,
-                  }}
-                  style={`width: ${QUERY_WORKSPACE_CONTROLS_HEIGHT_PX}px; height: ${QUERY_WORKSPACE_CONTROLS_HEIGHT_PX}px; font-size: 17px; ` +
-                    `background-color: ${selected() ? SELECTED_DARK : "white"}; color: black;`}
-                  type="button"
-                  role="radio"
-                  aria-checked={selected()}
-                  aria-label={option.label}
-                  title={option.label}
-                  tabIndex={selected() ? 0 : -1}
-                  disabled={queryRequestActive()}
-                  onMouseDown={(ev) => {
-                    ev.preventDefault();
-                    ev.stopPropagation();
-                    store.general.setQueryInputMode(option.value);
-                  }}
-                  onMouseUp={(ev) => {
-                    ev.preventDefault();
-                    ev.stopPropagation();
-                  }}
-                  onClick={(ev) => ev.stopPropagation()}
-                  onKeyDown={(ev) => {
-                    ev.stopPropagation();
-                    if (ev.key == "Tab") {
-                      handleQueryControlTab(ev, "mode");
-                      return;
-                    }
-                    if (ev.key == "ArrowLeft" || ev.key == "ArrowRight") {
-                      ev.preventDefault();
-                      const n = QUERY_INPUT_MODE_OPTIONS.length;
-                      const next = QUERY_INPUT_MODE_OPTIONS[(idx() + (ev.key == "ArrowLeft" ? n - 1 : 1)) % n].value;
-                      store.general.setQueryInputMode(next);
-                      queryModeButtons[next]?.focus();
-                    }
-                  }}>
-                  <i class={option.icon} />
-                </button>
-              );
-            }}</For>
-            <div
-              class="pointer-events-none absolute left-0 w-full text-center text-control-text"
-              style={`top: ${QUERY_WORKSPACE_CONTROLS_HEIGHT_PX + 4}px; font-size: 12px; line-height: 16px;`}>
-              {QUERY_INPUT_MODE_OPTIONS.find(o => o.value == selectedInputMode())!.label}
-            </div>
-          </div>
-        </Show>
         <div ref={queryInputShell}
           class="border border-[#999] rounded-xs bg-white overflow-hidden"
           style={`width: ${inputShellWidthPx()}px; height: ${queryTextareaHeightPx()}px;`}
           onMouseDown={queryInputMouseDown}>
           <div class="relative flex items-end h-full overflow-hidden pl-2.5 pr-[4px]"
             style="font-size: 16px;">
-            <Show when={selectedInputMode() == "chat"}>
+            <Show when={!isSearchWorkspace}>
               <QuerySkillSuggestionList suggestions={querySkillSuggestions} anchor={() => queryInputShell} onChoose={chooseQuerySkill} />
             </Show>
             <textarea id={editingDomId()}
@@ -1649,7 +1509,7 @@ const QueryView: Component<VisualElementProps> = (props: VisualElementProps) => 
               style={`height: ${queryTextareaHeightPx()}px; font-size: 16px; line-height: 24px; user-select: text;`}
               value={queryText()}
               rows={1}
-              placeholder={selectedInputMode() == "chat" ? "Ask or type / for skills" : "Query..."}
+              placeholder={isSearchWorkspace ? "Search…" : "Ask or type / for skills"}
               readOnly={!canEdit() || !isEditing()}
               spellcheck={canEdit() && isEditing()}
               onMouseDown={queryInputMouseDown}
@@ -1659,7 +1519,7 @@ const QueryView: Component<VisualElementProps> = (props: VisualElementProps) => 
               onClick={ev => setQueryCaret(caretIn(ev.currentTarget))}
               onFocus={(ev) => {
                 batch(() => {
-                  setDraftSkillSelection(draft => updateDraftSkillSelection(draft, ev.currentTarget.value));
+                  if (!isSearchWorkspace) { setDraftSkillSelection(draft => updateDraftSkillSelection(draft, ev.currentTarget.value)); }
                   setQueryInputText(ev.currentTarget.value);
                   setQueryCaret(caretIn(ev.currentTarget));
                   setQueryInputFocused(true);
@@ -1667,7 +1527,7 @@ const QueryView: Component<VisualElementProps> = (props: VisualElementProps) => 
               }}
               onBlur={() => setQueryInputFocused(false)}
               onPaste={(ev) => {
-                if (selectedInputMode() == "chat" && isEditing()) {
+                if (!isSearchWorkspace && isEditing()) {
                   attachPastedContent(ev);
                 }
               }}
@@ -1683,7 +1543,7 @@ const QueryView: Component<VisualElementProps> = (props: VisualElementProps) => 
               title={configurationUnavailableReason() ?? sendButtonTitle()}
               aria-label={sendButtonTitle()}
               disabled={queryRequestActive() || configurationUnavailableReason() != null ||
-                (selectedInputMode() == "chat" && (!canEdit() || pendingItemAttachments() > 0))}
+                (!isSearchWorkspace && (!canEdit() || pendingItemAttachments() > 0))}
               onMouseDown={(ev) => {
                 ev.preventDefault();
                 ev.stopPropagation();
@@ -1704,7 +1564,7 @@ const QueryView: Component<VisualElementProps> = (props: VisualElementProps) => 
                   submitQueryInput();
                 }
               }}>
-              <i class={isSearching() ? "fa fa-circle-notch fa-spin" : "fa fa-arrow-up"} />
+              <i class={isSearching() ? "fa fa-circle-notch fa-spin" : isSearchWorkspace ? "bi-search" : "fa fa-arrow-up"} />
             </button>
           </div>
         </div>
@@ -1741,12 +1601,9 @@ const QueryView: Component<VisualElementProps> = (props: VisualElementProps) => 
           </button>
         </Show>
       </div>
-      {/* Spans the input, not the mode selector (whose caption sits below it) or the discard button, so the
-          controls stay put once a search runs. */}
       <div
         class="flex w-full items-center justify-end gap-2 text-control-text"
         style={`height: ${QUERY_WORKSPACE_SETTINGS_ROW_HEIGHT_PX}px; margin-top: ${QUERY_WORKSPACE_SETTINGS_ROW_GAP_PX}px; ` +
-          `padding-left: ${showModeSelector() ? QUERY_WORKSPACE_MODE_SELECTOR_WIDTH_PX + QUERY_WORKSPACE_CONTROLS_GAP_PX : 0}px; ` +
           `padding-right: ${showDiscardButton() ? QUERY_WORKSPACE_DISCARD_BUTTON_WIDTH_PX + QUERY_WORKSPACE_CONTROLS_GAP_PX : 0}px; ` +
           `font-size: 13px; line-height: 20px;`}
         onMouseDown={(ev) => ev.stopPropagation()}
@@ -1754,7 +1611,7 @@ const QueryView: Component<VisualElementProps> = (props: VisualElementProps) => 
         onClick={(ev) => ev.stopPropagation()}>
         {/* Search uses only the scope, so it has no profile. The profile sits at the left end, under the input's
             start, and the controls it sets stay on the right. */}
-        <Show when={selectedInputMode() == "chat"}>
+        <Show when={!isSearchWorkspace}>
           <div class="mr-auto flex shrink-0">
             <QueryProfilePicker queryItem={queryItem} disabled={queryRequestActive} blockedReason={queryProfileBlockedReason}
               beforeChange={() => setQueryText(store, queryItem(), readQueryTextFromDom())}
@@ -1763,12 +1620,12 @@ const QueryView: Component<VisualElementProps> = (props: VisualElementProps) => 
         </Show>
         <QueryScopePicker
           queryItem={queryItem} disabled={queryRequestActive}
-          inUse={() => selectedInputMode() == "search" || queryChatUsesInfumapData(store, queryItem())}
-          searchScope={() => selectedInputMode() == "search"}
+          inUse={() => isSearchWorkspace || queryChatUsesInfumapData(store, queryItem())}
+          searchScope={() => isSearchWorkspace}
           beforeChange={() => setQueryText(store, queryItem(), readQueryTextFromDom())}
           onChange={() => { if (isSearchMode()) { void runSearch(); } }}
           buttonRef={el => { queryScopeButton = el; }} onTabKey={ev => handleQueryControlTab(ev, "scope")} />
-        <Show when={selectedInputMode() == "chat"}>
+        <Show when={!isSearchWorkspace}>
           <QueryModelPicker queryItem={queryItem} disabled={queryRequestActive}
             beforeChange={() => setQueryText(store, queryItem(), readQueryTextFromDom())}
             buttonRef={el => { queryModelButton = el; }} onTabKey={ev => handleQueryControlTab(ev, "model")} />
@@ -1778,19 +1635,12 @@ const QueryView: Component<VisualElementProps> = (props: VisualElementProps) => 
         </Show>
       </div>
     </>;
-    return (
-      <div class="bg-white" classList={{ "rounded-item shadow-xl ring-1 ring-black/15 overflow-hidden": isPopup() }}
-        style={`position: ${props.visualElement.flags & VisualElementFlags.Fixed ? "fixed" : "absolute"}; ` +
+    const workspace = (
+      <div class="bg-white" classList={{ "overflow-hidden": isPopup() }}
+        style={(isPopup() ? `border-radius: ${POPUP_CORNER_RADIUS_PX}px; ` : "") +
+          `position: ${props.visualElement.flags & VisualElementFlags.Fixed ? "fixed" : "absolute"}; ` +
           `left: ${boundsPx().x}px; top: ${boundsPx().y + (props.visualElement.flags & VisualElementFlags.Fixed ? store.topToolbarHeightPx() : 0)}px; ` +
           `width: ${boundsPx().w}px; height: ${boundsPx().h}px; ${desktopStackRootStyle(props.visualElement)}`}>
-        <Show when={isPopup()}>
-          <button class="absolute right-3 top-3 flex h-7 w-7 cursor-pointer items-center justify-center rounded-control bg-white hover:bg-control-hover"
-            style={{ "z-index": Z_INDEX_LOCAL_OVERLAY }} title="Close chat" aria-label="Close chat"
-            onMouseDown={ev => ev.stopPropagation()} onMouseUp={ev => ev.stopPropagation()}
-            onClick={ev => { ev.stopPropagation(); void navigateBack(store); }}>
-            <i class="bi-x-lg" />
-          </button>
-        </Show>
         <Show when={props.visualElement.flags & VisualElementFlags.FindHighlighted}>
           <div class="absolute pointer-events-none"
             style={`left: 0px; top: 0px; width: ${boundsPx().w}px; height: ${boundsPx().h}px; ` +
@@ -1799,7 +1649,7 @@ const QueryView: Component<VisualElementProps> = (props: VisualElementProps) => 
         <Show when={getQueryRuntime(store, queryItem()).chat.loadState == "failed"}>
           <div class="absolute inset-x-0 top-1/2 text-center text-sm text-neutral-600">Could not load this chat</div>
         </Show>
-        <Show when={owner() && !isChatMode() && queryItem().parentId == store.user.getUserMaybe()?.queriesPageId}>
+        <Show when={owner() && !isChatMode() && (isSearchWorkspace || queryItem().parentId == store.user.getUserMaybe()?.queriesPageId)}>
           <div class="absolute bg-white"
             classList={{ "border-b": isSearchMode(), "border-neutral-300": isSearchMode() }}
             style={`left: 0px; top: 0px; width: ${boundsPx().w}px; height: ${isSearchMode() ? lowerTopPx : boundsPx().h}px;`}>
@@ -1826,7 +1676,7 @@ const QueryView: Component<VisualElementProps> = (props: VisualElementProps) => 
               href={chatTranscriptUrl(queryItem(), true)}>Open full transcript</a>
           </div>
         </Show>
-        <Show when={!hasSubmittedQuery() && queryItem().parentId == store.user.getUserMaybe()?.queriesPageId}>
+        <Show when={isSearchWorkspace && !hasSubmittedQuery()}>
           <QuerySearchStatusLinks style="right: 12px; bottom: 8px;" />
         </Show>
         {/* Results stay visible but faded while a new search runs. The delay avoids a flicker for fast searches. */}
@@ -1845,27 +1695,6 @@ const QueryView: Component<VisualElementProps> = (props: VisualElementProps) => 
         <Show when={isSearchMode()}>
           <div class="absolute flex items-center gap-[4px]"
             style={`right: ${QUERY_WORKSPACE_ARRANGE_SELECTOR_RIGHT_INSET_PX}px; top: ${arrangeSelectorTopPx}px; height: ${QUERY_WORKSPACE_ARRANGE_SELECTOR_HEIGHT_PX}px; z-index: ${Z_INDEX_LOCAL_OVERLAY};`}>
-            <button
-              class="flex items-center justify-center border border-neutral-300 rounded-[5px] bg-white text-neutral-600 cursor-pointer disabled:cursor-default disabled:opacity-40"
-              style={`width: ${QUERY_WORKSPACE_MATERIALIZE_BUTTON_WIDTH_PX}px; height: ${QUERY_WORKSPACE_ARRANGE_SELECTOR_HEIGHT_PX}px; margin-right: 14px; ` +
-                `box-shadow: 0 1px 2px rgba(15, 23, 42, 0.08);`}
-              type="button"
-              title="Create page from results"
-              aria-label="Create page from results"
-              disabled={!hasSearchResults()}
-              onMouseDown={(ev) => {
-                ev.preventDefault();
-                ev.stopPropagation();
-                if (hasSearchResults()) {
-                  void materializeCurrentResults();
-                }
-              }}
-              onMouseUp={(ev) => {
-                ev.preventDefault();
-                ev.stopPropagation();
-              }}>
-              <i class="bi-file-earmark-plus" />
-            </button>
             <For each={QUERY_SEARCH_ARRANGE_OPTIONS}>{option => {
               const selected = () => searchArrangeAlgorithm() == option.arrangeAlgorithm;
               return (
@@ -1921,10 +1750,21 @@ const QueryView: Component<VisualElementProps> = (props: VisualElementProps) => 
         </Show>
       </div>
     );
+    if (!isPopup()) { return workspace; }
+    return (
+      <>
+        <PopupShadow visualElement={props.visualElement} />
+        {workspace}
+        <PopupTitleBar visualElement={props.visualElement} colorIndex={0}>
+          <span class="block truncate">{QueryFns.displayTitle(queryItem())}</span>
+        </PopupTitleBar>
+        <PopupBorder visualElement={props.visualElement} colorIndex={0} />
+      </>
+    );
   };
 
   if (isWorkspace()) {
-    return renderSearchWorkspace();
+    return renderWorkspace();
   }
 
   return (
@@ -1935,6 +1775,10 @@ const QueryView: Component<VisualElementProps> = (props: VisualElementProps) => 
         <div class="absolute pointer-events-none"
           style={`left: 0px; top: 0px; width: ${boundsPx().w}px; height: ${boundsPx().h}px; ` +
             `${highlightStyle(props.visualElement.flags)}`} />
+      </Show>
+      <Show when={store.perVe.getMouseIsOverOpenPopup(vePath())}>
+        <div class="absolute top-0 left-0 rounded-item border border-item-line bg-[#0044ff0a] pointer-events-none"
+          style={`width: ${desktopBlockSizePx().w}px; height: ${desktopBlockSizePx().h}px;`} />
       </Show>
       <div class="absolute text-center pointer-events-none"
         style={`left: 0px; top: ${desktopIconTopPx()}px; ` +

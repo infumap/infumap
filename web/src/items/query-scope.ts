@@ -19,7 +19,7 @@
 import { createSignal } from "solid-js";
 import { CollectionSummary, ListCollectionsResponse, ScopeItemDescription, server } from "../server";
 import { StoreContextModel } from "../store/StoreProvider";
-import type { Uid } from "../util/uid";
+import { SOLO_ITEM_HOLDER_PAGE_UID, type Uid } from "../util/uid";
 import { itemState } from "../store/ItemState";
 import { asLinkItem, isLink } from "./link-item";
 import { asTitledItem, isTitledItem } from "./base/titled-item";
@@ -60,14 +60,13 @@ export function queryHereCollections(): Array<CollectionSummary> {
     .sort((a, b) => b.hereDepth! - a.hereDepth!);
 }
 
-/**
- * The page collections are ranked against for Here: the page being viewed, or, from the Queries page, the page the
- * user came from. Search and chat open on the Queries page, so ranking against it would put nothing under Here.
- */
+/** Search and Chats rank nearby collections against the page the user came from. */
 function collectionRankingPageId(store: StoreContextModel): Uid | null {
   const current = store.history.currentPageVeid()?.itemId ?? null;
-  if (current == null || current != store.user.getUserMaybe()?.queriesPageId) { return current; }
-  return store.history.peekPrevPageVeid()?.itemId ?? null;
+  const chats = store.user.getUserMaybe()?.queriesPageId;
+  const page = current == chats || current == SOLO_ITEM_HOLDER_PAGE_UID
+    ? store.history.peekPrevPageVeid()?.itemId : current;
+  return page == SOLO_ITEM_HOLDER_PAGE_UID || page == chats ? null : page ?? null;
 }
 
 /**

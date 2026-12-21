@@ -42,7 +42,7 @@ use crate::query_configuration::ScopeRef;
 use crate::web::serve::{empty_body, forbidden_response, not_found_response};
 
 // Item operations take the DB lock separately, so each user's guard covers the whole inspect, archive, and create
-// sequence across their tabs without holding up another user's Queries page.
+// sequence across their tabs without holding up another user's Chats page.
 static QUERY_ENTRY_LOCKS: Lazy<tokio::sync::Mutex<HashMap<Uid, Arc<tokio::sync::Mutex<()>>>>> =
   Lazy::new(|| tokio::sync::Mutex::new(HashMap::new()));
 
@@ -63,7 +63,7 @@ pub(super) async fn handle_ensure_query_entry(
   json_data: &str,
   session_maybe: &Option<Session>,
 ) -> InfuResult<Option<String>> {
-  let session = session_maybe.as_ref().ok_or("Session is required to ensure the Queries entry point.")?;
+  let session = session_maybe.as_ref().ok_or("Session is required to ensure the Chats entry point.")?;
   let request: EnsureQueryEntryRequest = serde_json::from_str(json_data)?;
   let entry_lock = query_entry_lock(&session.user_id).await;
   let _guard = entry_lock.lock().await;
@@ -176,7 +176,7 @@ async fn archive_used_query_entry(
     || item.parent_id.as_ref() != Some(queries_page_id)
     || item.item_type != ItemType::Search
   {
-    return Err("The query item is not in the user's Queries page.".into());
+    return Err("The query item is not in the user's Chats page.".into());
   }
   let was_pinned = !super::is_unpinned(&item);
   let was_untitled = item.title.as_deref().unwrap_or("").is_empty();
@@ -354,7 +354,7 @@ struct ChatRequest {
   /// For a live chat: text attached to the new user message.
   #[serde(default)]
   attachments: Vec<ChatAttachmentRequest>,
-  /// For a live chat: the page the user sent the new message from, when that is not the Queries page. Recorded as
+  /// For a live chat: the page the user sent the new message from, when that is not the Chats page. Recorded as
   /// the message's `sent_from` if the chat can use it (see `message_sent_from`).
   #[serde(rename = "sentFromPageId", default)]
   sent_from_page_id: Option<Uid>,
@@ -2375,7 +2375,7 @@ async fn message_attachments(
 
 /// The page a new message was sent from, to name in the message, or None. Recorded only for a chat that can use it:
 /// one with Infumap tools, which can read and change it, or one that has the page's contents already, attached to
-/// this message or an earlier one. A page the user can't read, one in the trash and the Queries page are ignored, so a
+/// this message or an earlier one. A page the user can't read, one in the trash and the Chats page are ignored, so a
 /// request can't name a page that would let the chat reach another user's items.
 async fn message_sent_from(
   db: &Arc<tokio::sync::Mutex<Db>>,
@@ -6059,7 +6059,7 @@ mod live_chat_tests {
   }
 
   /// A message names the page it was sent from only when the chat can use it, and only a page of the user's that isn't
-  /// in the trash or the Queries page, so a request can't give the chat another user's page.
+  /// in the trash or the Chats page, so a request can't give the chat another user's page.
   #[tokio::test]
   async fn a_message_names_the_page_it_was_sent_from_only_when_the_chat_can_use_it() {
     let mut t = TestDb::new().await;

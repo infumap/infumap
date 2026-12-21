@@ -18,14 +18,14 @@
 
 /**
  * The panel follows the user across pages and shows one chat at a time. It shares the transcript and setup
- * with the full view, whether that opens in Queries or on another page.
+ * with the full view, whether that opens in Chats or on another page.
  *
  * Pinned and shown are the same: hiding the panel, from the toolbar's chat button or the panel's close button, unpins
  * the chat. Showing it again starts with a new chat. An earlier version kept the pin
  * while hidden, so the panel needed an unpin control and the toolbar had to name the hidden chat and say how it was
  * doing; making hiding the same as unpinning replaced all of that.
  *
- * Each message names the page it was sent from (`sentFromPageId`), unless that is the Queries page: with the chat open
+ * Each message names the page it was sent from (`sentFromPageId`), unless that is the Chats page: with the chat open
  * on a page, the user asks about it and expects the model to know which page they mean, even after removing the page
  * chip. An earlier version sent the page and selection with every message and was dropped, before the panel had been
  * used much: it was a second context channel, and the model could not read a page outside the chat's scope. Use showed
@@ -43,7 +43,7 @@
 
 import { createSignal } from "solid-js";
 import { initiateLoadItemMaybe, InitiateLoadResult } from "../layout/load";
-import { openQueryPopup } from "./search-item";
+import { openQueryAsRoot } from "./search-item";
 import { VeFns } from "../layout/visual-element";
 import { ensureQueryItemUnderQueries, navigateToQueries, preloadQueries, showQueryEntry } from "../layout/navigation";
 import { ATTACHMENT_LIMIT_MESSAGE, createChatDraft } from "./chat-draft";
@@ -51,7 +51,7 @@ import { selectedDraftSkills, updateDraftSkillSelection } from "./query-skill";
 import { PinnedTo } from "./base/item";
 import { itemState } from "../store/ItemState";
 import type { StoreContextModel } from "../store/StoreProvider";
-import type { Uid } from "../util/uid";
+import { SOLO_ITEM_HOLDER_PAGE_UID, type Uid } from "../util/uid";
 import {
   clearQueryChat, ensureQueryChatLoaded, ensureTemporaryQueryChatPage, canContinueQueryChat,
   isQueryChatSentFromNote, queryChatHasContent, submitQueryChatMessage,
@@ -66,7 +66,7 @@ import { asCompositeItem, isComposite } from "./composite-item";
 import { asNoteItem, isNote } from "./note-item";
 import { ensureQueryConfigurationReady } from "./query-configuration-state";
 
-/** How many recent chats the panel's chooser lists before "All chats in Queries". */
+/** How many recent chats the panel's chooser lists before "All chats". */
 const RECENT_CHATS_SHOWN = 8;
 
 const panelDraft = createChatDraft();
@@ -74,7 +74,7 @@ const {
   text: draftText, setText: setDraftText, attachments: draftAttachments, setAttachments: setDraftAttachments,
   pending: pendingAttachments, setPending: setPendingAttachments, error: attachmentError, setError: setAttachmentError,
 } = panelDraft;
-// Only an explicit expansion shares the draft. Visiting Queries via Search must never attach the current page.
+// Only an explicit expansion shares the draft. Opening Chats with its shortcut must never attach the current page.
 const [expanded, setExpanded] = createSignal<{ queryId: Uid, pageId: Uid | null } | null>(null);
 
 const [activeChatId, setActiveChatId] = createSignal<Uid | null>(null);
@@ -82,11 +82,11 @@ const [panelOpen, setPanelOpen] = createSignal(false);
 /** The page whose implicit chip the user removed, until they go to another page. */
 const [dismissedPageId, setDismissedPageId] = createSignal<Uid | null>(null);
 const [starting, setStarting] = createSignal(false);
-/** Bumped when the user opens the panel to type in it. Not when it reappears after leaving Queries: taking the
+/** Bumped when the user opens the panel to type in it. Not when it reappears after leaving Chats: taking the
  *  keyboard then would stop the page's keys working. */
 const [focusRequest, setFocusRequest] = createSignal(0);
 let panelElement: HTMLElement | null = null;
-/** Item state is not reactive: bumped when something the panel reads from it has changed, such as Queries loading. */
+/** Item state is not reactive: bumped when something the panel reads from it has changed, such as Chats loading. */
 const [revision, setRevision] = createSignal(0);
 let restoredForUserId: Uid | null = null;
 
@@ -150,7 +150,7 @@ function saveChatPanelState(): void {
 // ---- The pinned chat ----------------------------------------------------------------------------------------------
 
 /**
- * A chat started in the panel is New Query until its first answer.
+ * A chat started in the panel is New Chat until its first answer.
  */
 export function chatPanelChatItem(store: StoreContextModel): QueryItem | null {
   store.touchToolbarDependency();
@@ -195,7 +195,7 @@ export function chatPanelChatTitle(store: StoreContextModel): string {
 }
 
 /**
- * Earlier chats can always be pinned. New Query can be pinned once it has a message.
+ * Earlier chats can always be pinned. New Chat can be pinned once it has a message.
  */
 export function canPinChat(store: StoreContextModel, queryItem: QueryItem): boolean {
   return canContinueQueryChat(store, queryItem) &&
@@ -220,8 +220,8 @@ export function unpinChat(): void {
 }
 
 /**
- * Earlier chats to pin, in the Queries page's order (newest first unless the user reordered them), without the
- * pinned one. More is the number left out, which "All chats in Queries" leads to.
+ * Earlier chats to pin, in the Chats page's order (newest first unless the user reordered them), without the
+ * pinned one. More is the number left out, which "All chats" leads to.
  */
 export function recentChatsToPin(store: StoreContextModel): { chats: Array<QueryItem>, more: number } {
   const user = store.user.getUserMaybe();
@@ -240,15 +240,15 @@ export function recentChatsToPin(store: StoreContextModel): { chats: Array<Query
   return { chats: chats.slice(0, RECENT_CHATS_SHOWN), more: Math.max(0, chats.length - RECENT_CHATS_SHOWN) };
 }
 
-/** Loads the Queries page for the chooser, which lists its chats, and redraws once they are there. */
+/** Loads the Chats page for the chooser, which lists its chats, and redraws once they are there. */
 export async function loadChatsToPin(store: StoreContextModel): Promise<void> {
   await preloadQueries(store);
   setRevision(revision() + 1);
 }
 
 /**
- * New Query as it is in the Queries page, before its first message: the setup a chat started in the panel gets. Null
- * when Queries is not loaded yet.
+ * New Chat as it is in the Chats page, before its first message: the setup a chat started in the panel gets. Null
+ * when Chats is not loaded yet.
  */
 export function newQueryItemMaybe(store: StoreContextModel): QueryItem | null {
   const user = store.user.getUserMaybe();
@@ -309,7 +309,7 @@ export async function ensureChatPanelChatLoaded(store: StoreContextModel): Promi
   setRevision(revision() + 1);
 }
 
-/** Select the target before mounting the composer, so New Query never takes focus on the way to an earlier chat. */
+/** Select the target before mounting the composer, so New Chat never takes focus on the way to an earlier chat. */
 export async function expandChatPanelChat(store: StoreContextModel): Promise<void> {
   const user = store.user.getUserMaybe();
   if (user == null) { return; }
@@ -324,14 +324,13 @@ export async function expandChatPanelChat(store: StoreContextModel): Promise<voi
   if (item != null) {
     if (!onQueries) { setExpanded({ queryId: item.id, pageId }); }
     if (item.parentId == user.queriesPageId) {
-      showQueryEntry(store, user.queriesPageId, item.id, false);
+      showQueryEntry(store, user.queriesPageId, item.id);
     } else {
-      openQueryPopup(store, item);
+      openQueryAsRoot(store, item);
     }
     return;
   }
-  await navigateToQueries(store, true, id => {
-    store.general.setQueryInputMode("chat");
+  await navigateToQueries(store, id => {
     setExpanded({ queryId: id, pageId });
   });
 }
@@ -365,6 +364,8 @@ function currentPageId(store: StoreContextModel): Uid | null {
     const item = itemState.get(popup.actualVeid.itemId);
     if (item != null && isPage(item)) { return item.id; }
   }
+  // The single-item holder exists only in the browser and cannot be sent as page context.
+  if (store.history.currentPageVeid()?.itemId == SOLO_ITEM_HOLDER_PAGE_UID) { return null; }
   const titled = store.topTitledPages.get();
   if (titled.length > 0) { return VeFns.veidFromPath(titled[titled.length - 1]).itemId; }
   return store.history.currentPageVeid()?.itemId ?? null;
@@ -372,7 +373,7 @@ function currentPageId(store: StoreContextModel): Uid | null {
 
 /**
  * The page the implicit chip offers: the one the user is on, sent with the next message unless they remove the chip.
- * Not the Queries page, and not a page the chat already has: its text is in the chat, and sending it again would
+ * Not the Chats page, and not a page the chat already has: its text is in the chat, and sending it again would
  * repeat it. A change made to the page since is not looked for: the chat keeps the copy it was given. Null when there
  * is nothing to offer.
  */
@@ -387,7 +388,7 @@ export function chatPanelImplicitPageId(store: StoreContextModel): Uid | null {
   return pageId;
 }
 
-/** The page a message sent now is sent from, named in it as context: the page the user is on, unless that is Queries. */
+/** The page a message sent now is sent from, named in it as context: the page the user is on, unless that is Chats. */
 function sentFromPage(store: StoreContextModel): Uid | null {
   const pageId = currentPageId(store);
   return pageId == null || pageId == store.user.getUserMaybe()?.queriesPageId ? null : pageId;
@@ -401,10 +402,9 @@ export function dismissChatPanelImplicitPage(store: StoreContextModel): void {
 /** Called as the user moves between pages, to end a removal of the implicit chip once they leave its page. */
 export function noteChatPanelPage(store: StoreContextModel): void {
   const page = store.history.currentPageVeid();
-  const popup = store.history.currentPopupSpec();
-  if (popup != null && popup.actualVeid.itemId == expanded()?.queryId) { return; }
+  if (page?.itemId == SOLO_ITEM_HOLDER_PAGE_UID && store.history.currentRootItemId() == expanded()?.queryId) { return; }
   if (page != null && page.itemId == store.user.getUserMaybe()?.queriesPageId) {
-    // A different row can fill New Query with its own draft, for example via Run again.
+    // A different row can fill New Chat with its own draft, for example via Run again.
     const selected = store.perItem.getSelectedListPageItem(page);
     setExpanded(current => current?.queryId == selected.itemId ? current : null);
     return;
@@ -458,8 +458,8 @@ export function attachItemsToChatPanel(store: StoreContextModel, itemIds: Array<
 // ---- Sending ------------------------------------------------------------------------------------------------------
 
 /**
- * New Query, ready to start a chat from the panel with the setup chosen there (the default profile unless changed).
- * Starting it makes it an earlier chat, as starting it in the Queries page does, and the panel keeps showing it.
+ * New Chat, ready to start a chat from the panel with the setup chosen there (the default profile unless changed).
+ * Starting it makes it an earlier chat, as starting it in the Chats page does, and the panel keeps showing it.
  */
 async function newQueryForPanel(store: StoreContextModel): Promise<QueryItem | null> {
   const user = store.user.getUserMaybe();
@@ -526,7 +526,7 @@ export async function submitChatPanelMessage(store: StoreContextModel): Promise<
       setStarting(false);
     }
     if (queryItem == null) {
-      setAttachmentError("Could not start a chat. Try again, or start it from the Queries page.");
+      setAttachmentError("Could not start a chat. Try again, or start it from the Chats page.");
       return;
     }
     setActiveChatId(queryItem.id);

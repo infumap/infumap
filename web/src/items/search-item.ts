@@ -18,6 +18,7 @@
 
 import { ATTACH_AREA_SIZE_PX, GRID_SIZE, ITEM_BORDER_WIDTH_PX, LINE_HEIGHT_PX, LIST_PAGE_TOP_PADDING_PX, RESIZE_BOX_SIZE_PX } from "../constants";
 import { arrangeNow } from "../layout/arrange";
+import { switchToItem } from "../layout/navigation";
 import { HitboxFlags, HitboxFns } from "../layout/hitbox";
 import { ItemGeometry } from "../layout/item-geometry";
 import { RelationshipToParent } from "../layout/relationship-to-parent";
@@ -29,7 +30,7 @@ import { EMPTY_UID, POPUP_LINK_UID, Uid, newUid } from "../util/uid";
 import { calcGeometryOfAttachmentItemImpl } from "./base/attachments-item";
 import { normalizeItemCapabilities } from "./base/capabilities-item";
 import { FlagsMixin, SearchFlags } from "./base/flags-item";
-import { calcBoundsInCellFromSizeBl, handleListPageLineItemClickMaybe } from "./base/item-common-fns";
+import { calcBoundsInCellFromSizeBl, handleListPageLineItemClickMaybe, isInsidePopupHierarchy } from "./base/item-common-fns";
 import { ClientOnlyItemKind, Item, ItemType, ItemTypeMixin, LEGACY_SEARCH_ITEM_TYPE, PinnedTo } from "./base/item";
 import { PositionalMixin } from "./base/positional-item";
 import { TitledMixin } from "./base/titled-item";
@@ -37,8 +38,8 @@ import { XSizableMixin } from "./base/x-sizeable-item";
 
 
 const DEFAULT_WIDTH_GR = GRID_SIZE * 4;
-const UNTITLED_QUERY_DISPLAY_TITLE = "Query";
-const NEW_QUERY_DISPLAY_TITLE = "New Query";
+const UNTITLED_QUERY_DISPLAY_TITLE = "Chat";
+const NEW_QUERY_DISPLAY_TITLE = "New Chat";
 export const SEARCH_WORKSPACE_TOP_INSET_PX = 25;
 export const SEARCH_WORKSPACE_SIDE_INSET_PX = 26;
 export const SEARCH_WORKSPACE_CONTROLS_HEIGHT_PX = 44;
@@ -53,7 +54,6 @@ export const SEARCH_WORKSPACE_MORE_BUTTON_HEIGHT_PX = 38;
 export const SEARCH_WORKSPACE_MORE_SECTION_GAP_PX = 14;
 export const SEARCH_WORKSPACE_MORE_SECTION_BOTTOM_INSET_PX = 18;
 export const SEARCH_WORKSPACE_ARRANGE_SELECTOR_HEIGHT_PX = 20;
-export const SEARCH_WORKSPACE_MATERIALIZE_BUTTON_WIDTH_PX = 28;
 export const SEARCH_WORKSPACE_ARRANGE_SELECTOR_WIDTH_PX = 64;
 export const SEARCH_WORKSPACE_ARRANGE_SELECTOR_RIGHT_INSET_PX = 30;
 export const SEARCH_WORKSPACE_ARRANGE_SELECTOR_RESULTS_OVERLAP_PX = Math.round(SEARCH_WORKSPACE_ARRANGE_SELECTOR_HEIGHT_PX / 2);
@@ -135,8 +135,24 @@ export function calcSearchWorkspaceResultsBoundsPx(boundsPx: BoundingBox): Bound
 }
 
 export interface SearchItem extends SearchMeasurable, TitledMixin, Item { }
-export interface SearchMeasurable extends ItemTypeMixin, PositionalMixin, XSizableMixin, FlagsMixin { }
+export interface SearchMeasurable extends ItemTypeMixin, PositionalMixin, XSizableMixin, FlagsMixin, Pick<Item, "pinnedTo"> { }
 
+function queryHitboxes(search: SearchMeasurable, blockSizePx: Dimensions, innerBoundsPx: BoundingBox) {
+  const isChat = search.pinnedTo != PinnedTo.Top;
+  const hitboxes = [
+    HitboxFns.create(isChat ? HitboxFlags.Click | HitboxFlags.ShowPointer : HitboxFlags.Click, innerBoundsPx),
+    HitboxFns.create(HitboxFlags.Move, innerBoundsPx),
+  ];
+  if (isChat) {
+    hitboxes.unshift(HitboxFns.create(HitboxFlags.OpenPopup, { x: 0, y: 0, ...blockSizePx }));
+  }
+  return hitboxes;
+}
+
+export function openQueryAsRoot(store: StoreContextModel, item: Item): void {
+  if (item.parentId == store.user.getUserMaybe()?.trashPageId || item.id == store.history.currentRootItemId()) { return; }
+  switchToItem(store, item.id, false);
+}
 
 export const SearchFns = {
   create: (ownerId: Uid, parentId: Uid, relationshipToParent: string, ordering: Uint8Array): SearchItem => {
@@ -231,8 +247,7 @@ export const SearchFns = {
       viewportBoundsPx: null,
       blockSizePx,
       hitboxes: emitHitboxes ? [
-        HitboxFns.create(HitboxFlags.Click, innerBoundsPx),
-        HitboxFns.create(HitboxFlags.Move, innerBoundsPx),
+        ...queryHitboxes(search, blockSizePx, innerBoundsPx),
         HitboxFns.create(HitboxFlags.Resize, {
           x: innerBoundsPx.w - RESIZE_BOX_SIZE_PX,
           y: innerBoundsPx.h - RESIZE_BOX_SIZE_PX,
@@ -243,7 +258,7 @@ export const SearchFns = {
     };
   },
 
-  calcGeometry_InComposite: (_search: SearchMeasurable, blockSizePx: Dimensions, compositeWidthBl: number, leftMarginBl: number, topPx: number): ItemGeometry => {
+  calcGeometry_InComposite: (search: SearchMeasurable, blockSizePx: Dimensions, compositeWidthBl: number, leftMarginBl: number, topPx: number): ItemGeometry => {
     const boundsPx = {
       x: leftMarginBl * blockSizePx.w,
       y: topPx,
@@ -256,8 +271,7 @@ export const SearchFns = {
       viewportBoundsPx: null,
       blockSizePx,
       hitboxes: [
-        HitboxFns.create(HitboxFlags.Click, innerBoundsPx),
-        HitboxFns.create(HitboxFlags.Move, innerBoundsPx),
+        ...queryHitboxes(search, blockSizePx, innerBoundsPx),
         HitboxFns.create(HitboxFlags.AttachComposite, {
           x: 0,
           y: innerBoundsPx.h - ATTACH_AREA_SIZE_PX,
@@ -272,7 +286,7 @@ export const SearchFns = {
     return calcGeometryOfAttachmentItemImpl(search, parentBoundsPx, parentInnerSizeBl, index, isSelected, false);
   },
 
-  calcGeometry_ListItem: (_search: SearchMeasurable, blockSizePx: Dimensions, row: number, col: number, widthBl: number, padTop: boolean, _expandable: boolean): ItemGeometry => {
+  calcGeometry_ListItem: (search: SearchMeasurable, blockSizePx: Dimensions, row: number, col: number, widthBl: number, padTop: boolean, _expandable: boolean): ItemGeometry => {
     const scale = blockSizePx.h / LINE_HEIGHT_PX;
     const innerBoundsPx = {
       x: 0.0,
@@ -290,10 +304,7 @@ export const SearchFns = {
       boundsPx,
       viewportBoundsPx: null,
       blockSizePx,
-      hitboxes: [
-        HitboxFns.create(HitboxFlags.Click, innerBoundsPx),
-        HitboxFns.create(HitboxFlags.Move, innerBoundsPx),
-      ],
+      hitboxes: queryHitboxes(search, blockSizePx, innerBoundsPx),
     };
   },
 
@@ -310,8 +321,7 @@ export const SearchFns = {
       viewportBoundsPx: null,
       blockSizePx,
       hitboxes: [
-        HitboxFns.create(HitboxFlags.Click, innerBoundsPx),
-        HitboxFns.create(HitboxFlags.Move, innerBoundsPx),
+        ...queryHitboxes(search, blockSizePx, innerBoundsPx),
         HitboxFns.create(HitboxFlags.Resize, {
           x: innerBoundsPx.w - RESIZE_BOX_SIZE_PX,
           y: innerBoundsPx.h - RESIZE_BOX_SIZE_PX,
@@ -322,27 +332,42 @@ export const SearchFns = {
     });
   },
 
-  asSearchMeasurable: (item: ItemTypeMixin): SearchMeasurable => {
+  asQueryMeasurable: (item: ItemTypeMixin): SearchMeasurable => {
     if (isSearch(item)) { return item as SearchMeasurable; }
     panic("not search measurable.");
   },
 
   handleClick: (visualElement: VisualElement, store: StoreContextModel): void => {
     if (handleListPageLineItemClickMaybe(visualElement, store)) {
-      // Clicking New Query starts afresh, as the Queries shortcut does (see navigateToQueries).
-      const search = asSearchItem(visualElement.displayItem);
-      if (search.pinnedTo == PinnedTo.Top && search.parentId == store.user.getUserMaybe()?.queriesPageId) {
-        store.overlay.discardQuerySearchRequest.set(search.id);
+      const item = visualElement.displayItem;
+      if (item.pinnedTo == PinnedTo.Top && item.parentId == store.user.getUserMaybe()?.queriesPageId) {
+        store.overlay.autoFocusChatInput.set(true);
       }
       return;
     }
     if (visualElement.flags & (VisualElementFlags.Popup | VisualElementFlags.ListPageRoot)) { return; }
-    openQueryPopup(store, asSearchItem(visualElement.displayItem), visualElement);
+    openQueryAsRoot(store, visualElement.displayItem);
+  },
+
+  handleOpenPopupClick: (visualElement: VisualElement, store: StoreContextModel): void => {
+    const item = visualElement.displayItem;
+    const pagePath = store.history.currentPagePath();
+    if (pagePath == null || item.parentId == store.user.getUserMaybe()?.trashPageId) { return; }
+    // A chat needs the full workspace even when its title is a single block high.
+    const popup = { actualVeid: VeFns.actualVeidFromVe(visualElement), vePath: VeFns.veToPath(visualElement) };
+    if (isInsidePopupHierarchy(visualElement)) {
+      store.history.pushPopup(popup);
+    } else {
+      store.history.replacePopup(popup);
+    }
+    store.history.setFocus(VeFns.addVeidToPath({ itemId: item.id, linkIdMaybe: POPUP_LINK_UID }, pagePath));
+    arrangeNow(store, "query-popup");
   },
 
   cloneMeasurableFields: (search: SearchMeasurable): SearchMeasurable => {
     return ({
       itemType: search.itemType,
+      pinnedTo: search.pinnedTo,
       spatialPositionGr: search.spatialPositionGr,
       spatialWidthGr: search.spatialWidthGr,
       flags: search.flags,
@@ -368,16 +393,6 @@ export const SearchFns = {
   },
 };
 
-
-/** Use the same workspace as a selected list row, without changing the containing page. */
-export function openQueryPopup(store: StoreContextModel, item: SearchItem, source?: VisualElement): void {
-  const pagePath = store.history.currentPagePath();
-  if (pagePath == null || item.parentId == store.user.getUserMaybe()?.trashPageId) { return; }
-  const actualVeid = source ? VeFns.actualVeidFromVe(source) : { itemId: item.id, linkIdMaybe: null };
-  store.history.pushPopup({ actualVeid, vePath: source ? VeFns.veToPath(source) : pagePath });
-  store.history.setFocus(VeFns.addVeidToPath({ itemId: item.id, linkIdMaybe: POPUP_LINK_UID }, pagePath));
-  arrangeNow(store, "query-popup");
-}
 
 export function isSearch(item: ItemTypeMixin | null): boolean {
   if (item == null) { return false; }

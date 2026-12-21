@@ -71,7 +71,7 @@ impl Planner<'_, '_> {
     let path = format!("{path}.convertTo");
     let special = [&self.home_page_id, &self.trash_page_id, &self.dock_page_id, &self.queries_page_id];
     if special.contains(&&old.id) {
-      self.problem(ProblemCode::Protected, &path, "The home, trash, dock and Queries pages can't be converted.");
+      self.problem(ProblemCode::Protected, &path, "The home, trash, dock and Chats pages can't be converted.");
       return None;
     }
     let article = |item_type: ItemType| match item_type {

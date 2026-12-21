@@ -78,7 +78,7 @@ them when a turn finishes or you delete turns. It checks them against the transc
 Do not edit or delete chat transcripts while the server runs. At startup, Infumap removes transcript files
 whose query items no longer exist and temporary files left by interrupted writes.
 
-If a local-only transcript is missing after a restore, the chat appears empty in Queries. On another
+If a local-only transcript is missing after a restore, the chat appears empty in Chats. On another
 page it cannot be opened until you restore the file. If the restored item
 log references a published snapshot, Infumap retrieves that exact version from object storage when
 the chat or search index needs it. Recovery requires hard links in the `chats` directory. A failed
@@ -98,7 +98,7 @@ objects in place until you [delete the items](chats.md#deleting-an-earlier-chat)
 
 ### Deleting derived files
 
-Stop the web server before deleting or editing these files. On the next start, Infumap notices what is missing or changed, removes stale search entries, and regenerates in the background. Progress is shown on the `Search processing` page, opened from the hourglass icon at the bottom right of a new query.
+Stop the web server before deleting or editing these files. On the next start, Infumap notices what is missing or changed, removes stale search entries, and regenerates in the background. Progress is shown on the `Search processing` page, opened from the hourglass icon at the bottom right of the empty Search screen.
 
 When a new version changes how the indexes store text, as when stemming was added, indexes built by an older version are removed at startup and rebuilt in the same way. Search returns nothing until the rebuild completes.
 

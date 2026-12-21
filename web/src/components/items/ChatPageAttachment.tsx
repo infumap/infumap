@@ -5,7 +5,7 @@ import { itemState } from "../../store/ItemState";
 import { useStore } from "../../store/StoreProvider";
 import type { Uid } from "../../util/uid";
 
-/** The dashed chip follows the draft into Queries. Its contents are only read on send. */
+/** The dashed chip follows the draft into Chats. Its contents are only read on send. */
 export function ChatPageAttachment(props: { pageId: Uid }) {
   const store = useStore();
   const title = () => (itemState.get(props.pageId) as { title?: string } | undefined)?.title?.trim() || "Untitled";

@@ -104,8 +104,7 @@ under **Here**, those nearest the page you were on before opening search, neares
 Search remembers the last scope you chose for it, separately for each account in each browser. Until you choose
 one, search covers everything. Chats instead copy the scope from the first [query profile](chats.md#query-profiles), and cover
 everything when there is none.
-A chat's scope is chosen before its first message and fixed after it; to use another scope, start a new chat. On
-New Query, switching between Search and Chat switches the scope shown.
+Choose a chat's scope before sending the first message. To use another scope, start a new chat.
 Items you add to a chat's context yourself are always sent, whatever the scope. Choosing a collection
 does not send its contents to the model; it only limits what the model can find.
 
@@ -124,7 +123,7 @@ that the collection is gone.
 
 Earlier versions defined scopes as pages in a **Scopes** page. Those definitions are no longer used: a
 profile, chat or search that used one shows **Old scope (unavailable)** until you choose again. The pages
-themselves are kept: the **Scopes** page is now an ordinary page listed in the Queries page, which you can
+themselves are kept: the **Scopes** page is now an ordinary page listed in the Chats page, which you can
 move or delete. A scope page whose links were all includes can become a collection with **Make
 collection**, since its links are already the members. Its **Exclude** page is not a member and is
 ignored. For an exclusion, make a separate collection of what to hide and choose **Except** beside it.

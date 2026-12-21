@@ -783,7 +783,7 @@ fn item_to_api_json_map_with_capabilities(
     item_json.insert(String::from("arrangeAlgorithm"), Value::String(ArrangeAlgorithm::List.as_str().to_owned()));
   }
   if is_queries_page_query_item(db, item) && is_unpinned(item) {
-    // The Queries list controls width. On other pages the owner can resize the same item.
+    // The Chats list controls width. On other pages the owner can resize the same item.
     item_json.insert(String::from("capabilities"), non_resizable_item_capabilities_json());
   } else if is_queries_subpage_item(item) {
     item_json.insert(
@@ -1937,7 +1937,23 @@ mod tests {
     assert!(queries_subpage_update_disallowed(&old_item, &unpinned));
   }
 
-  /// The Skills page stays pinned in Queries. A page pinned there by an earlier version, such as the Scopes page,
+  #[tokio::test]
+  async fn only_default_chat_page_titles_are_renamed() {
+    let mut t = TestDb::new().await;
+    let id = t.db.user.get(&t.user_id).unwrap().queries_page_id.clone();
+    assert_eq!(t.db.item.get(&id).unwrap().title.as_deref(), Some("Chats"));
+    let saved = t.page(&id, "Queries").await;
+    for (before, after) in [("Queries", "Chats"), ("Searches", "Chats"), ("My chats", "My chats")] {
+      let mut page = t.db.item.get(&id).unwrap().clone();
+      page.title = Some(before.to_owned());
+      t.db.item.update(&page).await.unwrap();
+      crate::web::routes::rename_default_chats_page(&mut t.db, &t.user_id).await.unwrap();
+      assert_eq!(t.db.item.get(&id).unwrap().title.as_deref(), Some(after));
+      assert_eq!(t.db.item.get(&saved).unwrap().title.as_deref(), Some("Queries"));
+    }
+  }
+
+  /// The Skills page stays pinned in Chats. A page pinned there by an earlier version, such as the Scopes page,
   /// is ordinary: it can be unpinned, moved and deleted.
   #[tokio::test]
   async fn prompts_page_stays_put_and_other_pinned_pages_in_queries_are_ordinary() {

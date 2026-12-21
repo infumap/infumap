@@ -22,6 +22,7 @@ import { ClientOnlyItemKind, Item, ItemType } from "../items/base/item";
 import { CompositeFns, CompositeItem, asCompositeItem, isComposite } from "../items/composite-item";
 import { isTable, TableFns } from "../items/table-item";
 import { arrangeNow } from "../layout/arrange";
+import { queryChatFocusPath } from "../layout/arrange/item";
 import { popupUsesParentBlockCoordinates } from "../layout/arrange/popup";
 import { HitboxFlags } from "../layout/hitbox";
 import { navigateBack, navigateUp } from "../layout/navigation";
@@ -68,7 +69,7 @@ export const MOUSE_LEFT = 0;
 export const MOUSE_RIGHT = 2;
 
 
-function owningQueryChatPathMaybe(focusPath: string): string | null {
+function owningQueryChatFocusPathMaybe(focusPath: string): string | null {
   let path: string | null = focusPath;
   while (path != null && path != "" && path != UMBRELLA_PAGE_UID) {
     const ve = VesCache.current.readNode(path);
@@ -81,7 +82,7 @@ function owningQueryChatPathMaybe(focusPath: string): string | null {
         return null;
       }
       const parentVe = VesCache.current.readNode(parentPath);
-      return parentVe != null && isQueryItem(parentVe.displayItem) ? parentPath : null;
+      return parentVe != null && isQueryItem(parentVe.displayItem) ? queryChatFocusPath(parentVe) : null;
     }
     path = ve.parentPath;
   }
@@ -737,7 +738,7 @@ export async function mouseDownHandler(store: StoreContextModel, buttonNumber: n
     if (focusSearchForBackMaybe(store)) { return defaultResult; }
     const focusItem = store.history.getFocusItem();
     const focusPath = store.history.getFocusPath();
-    const owningQueryChatPath = owningQueryChatPathMaybe(focusPath);
+    const owningQueryChatPath = owningQueryChatFocusPathMaybe(focusPath);
     if (owningQueryChatPath != null && owningQueryChatPath != focusPath) {
       store.history.setFocus(owningQueryChatPath);
       arrangeNow(store, "mouse-right-focus-query-from-chat");

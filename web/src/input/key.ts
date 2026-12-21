@@ -48,7 +48,7 @@ import { VesCache } from "../layout/ves-cache";
 import { serverOrRemote } from "../server";
 import { Item, ItemType } from "../items/base/item";
 import { HitInfoFns } from "./hit";
-import { EMPTY_UID, UMBRELLA_PAGE_UID, type Uid } from "../util/uid";
+import { EMPTY_UID, SEARCH_WORKSPACE_UID, UMBRELLA_PAGE_UID, type Uid } from "../util/uid";
 import { clearRowRangeSelectionMaybe, extendRowRangeSelection, extendTableCellSelection, selectTableColumn, tableCellVeid } from "./row_selection";
 import { asContainerItem, isContainer } from "../items/base/container-item";
 import { MOUSE_RIGHT, focusPathInPopupForBackMaybe, mouseDownHandler } from "./mouse_down";
@@ -179,39 +179,19 @@ function getActiveSearchWorkspace(store: StoreContextModel): ActiveSearchWorkspa
   if (store.overlay.anOverlayIsVisible()) { return null; }
   if (store.history.currentPopupSpec()) { return null; }
 
-  const listPagePath = store.history.currentPagePath();
-  const listPageVeid = store.history.currentPageVeid();
-  if (!listPageVeid || !listPagePath) { return null; }
-
-  const listPageItem = itemState.get(listPageVeid.itemId);
-  if (!listPageItem || !isPage(listPageItem) || asPageItem(listPageItem).arrangeAlgorithm != ArrangeAlgorithm.List) {
-    return null;
-  }
-
-  const selectedVeid = store.perItem.getSelectedListPageItem(listPageVeid);
-  if (isEmptyVeid(selectedVeid)) {
-    return null;
-  }
-
-  const selectedItem = itemState.get(selectedVeid.itemId);
-  if (!selectedItem || !isQueryItem(selectedItem)) {
-    return null;
-  }
-
-  const selectedVeSignal = VesCache.render.getSelected(listPagePath)();
-  const selectedVe = selectedVeSignal?.get() ?? null;
-  if (!selectedVe || !isQueryItem(selectedVe.displayItem)) {
-    return null;
-  }
+  const rootPath = store.history.currentPagePath();
+  if (!rootPath || store.history.currentRootItemId() != SEARCH_WORKSPACE_UID) { return null; }
+  const searchVe = VesCache.render.getChildren(rootPath)()[0]?.get();
+  if (searchVe?.displayItem.id != SEARCH_WORKSPACE_UID) { return null; }
   const focusPath = store.history.getFocusPathMaybe();
-  const searchVePath = VeFns.veToPath(selectedVe);
-  if (!focusPath || !pathIsSameOrDescendant(focusPath, searchVePath)) {
+  const searchVePath = VeFns.veToPath(searchVe);
+  if (!focusPath || (focusPath != rootPath && !pathIsSameOrDescendant(focusPath, searchVePath))) {
     return null;
   }
 
-  const searchItemId = selectedVe.displayItem.id;
+  const searchItemId = searchVe.displayItem.id;
   const results = getQuerySearchResults(store, searchItemId) ?? [];
-  const resultsPageVeSignal = VesCache.render.getChildren(VeFns.veToPath(selectedVe))()[0];
+  const resultsPageVeSignal = VesCache.render.getChildren(searchVePath)()[0];
   const resultsPageVe = resultsPageVeSignal?.get() ?? null;
   const resultChildVes = resultsPageVe
     ? VesCache.render.getChildren(VeFns.veToPath(resultsPageVe))().map(sig => sig.get())
@@ -428,15 +408,6 @@ function focusSearchWorkspace(store: StoreContextModel, workspace: ActiveSearchW
   arrangeNow(store, "key-search-focus-workspace");
 }
 
-function focusListFromSearchWorkspaceMaybe(store: StoreContextModel, workspace: ActiveSearchWorkspace): boolean {
-  const currentPagePath = store.history.currentPagePath();
-  if (!currentPagePath) { return false; }
-  setQuerySearchFocusedResultIndex(store, workspace.searchItemId, -1);
-  store.history.setFocus(currentPagePath);
-  arrangeNow(store, "key-search-to-list");
-  return true;
-}
-
 /**
  * Enter or Down from the search workspace (or its query input, once editing has ended) puts the focus ring on the
  * first result. Returns false if there are none.
@@ -502,11 +473,7 @@ function handleSearchMoreButtonKeyMaybe(store: StoreContextModel, workspace: Act
     return true;
   }
 
-  // As from the first column of results: back to the list.
-  if (code == "ArrowLeft") { return focusListFromSearchWorkspaceMaybe(store, workspace); }
-
-  // Down and Right have nowhere to go, and are not passed on to the page behind.
-  return code == "ArrowDown" || code == "ArrowRight";
+  return code == "ArrowLeft" || code == "ArrowDown" || code == "ArrowRight";
 }
 
 function openSearchResultPopup(store: StoreContextModel, resultVe: VisualElement): void {
@@ -531,11 +498,11 @@ function handleSearchWorkspaceArrowMaybe(store: StoreContextModel, ev: KeyboardE
   const numCols = getSearchWorkspaceColumnCount(workspace);
 
   if (ev.code == "ArrowLeft" && (focusedIndex < 0 || focusedIndex % numCols == 0)) {
-    return focusListFromSearchWorkspaceMaybe(store, workspace);
+    return true;
   }
 
   if (focusedIndex < 0) {
-    if (ev.code == "ArrowDown" && store.history.getFocusPathMaybe() == workspace.searchVePath) {
+    if (ev.code == "ArrowDown") {
       return enterSearchResultsMaybe(store);
     }
     return false;
@@ -566,7 +533,6 @@ function handleSearchWorkspaceEnterMaybe(store: StoreContextModel): boolean {
     return true;
   }
 
-  if (store.history.getFocusPathMaybe() != workspace.searchVePath) { return false; }
   if (!enterSearchResultsMaybe(store)) {
     editSearchWorkspaceInput(store, workspace);
   }
@@ -1595,7 +1561,7 @@ function currentPageIsInTable(currentPageVeid: Veid): boolean {
 
 /**
  * The current root page's path in the previous page in history, arranged in the virtual scene, if the user came down
- * from it. After any other move (Home, Up, Queries, a search result) the previous page is just where they came from,
+ * from it. After any other move (Home, Up, Chats, a search result) the previous page is just where they came from,
  * and its focus can be on an unrelated page, whose neighbor an arrow key would then open.
  */
 function historyParentFocusPathMaybe(store: StoreContextModel, reason: string): VisualElementPath | null {
@@ -2287,7 +2253,7 @@ function buildTablePopupReplacementSpec(
 
   const actualVeid = VeFns.veidFromPath(targetPath);
   const targetItem = targetVe.displayItem;
-  if (isPage(targetItem) || isImage(targetItem)) {
+  if (isPage(targetItem) || isImage(targetItem) || isQueryItem(targetItem)) {
     return { vePath: targetPath, actualVeid };
   }
 

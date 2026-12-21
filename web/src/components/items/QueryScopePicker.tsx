@@ -51,8 +51,10 @@ interface QueryScopePickerProps extends QueryPickerProps {
 export function QueryScopePicker(props: QueryScopePickerProps) {
   const store = useStore();
   onMount(() => {
-    void store.general.queryProfiles.retrieve();
-    void store.general.retrieveChatBackends();
+    if (!props.searchScope?.()) {
+      void store.general.queryProfiles.retrieve();
+      void store.general.retrieveChatBackends();
+    }
     if (queryCollections() == null) { void refreshQueryCollections(store); }
   });
   const [filter, setFilter] = createSignal("");

@@ -18,7 +18,7 @@ Give up to 500 changes in order, one per item. Read with infumap_get_fragment an
 - To attach a value to Toyota, use "moveTo":{"attachTo":"infumap://<toyota>","field":"Summary"}. That field must be empty. Omit "field" to retain its name or use "field":"" for an unnamed attachment. Moving an attachment into a container as a child clears its name.
 - A composite left with one item becomes that item. An empty composite disappears. Move a whole group to the same page in one call to keep it grouped.
 - "convertTo" works on items directly on a page. Convert between a table and a table-layout page, or between a composite and a document page. Set a page's layout in an earlier call. Children stay together. "set" in the conversion applies to the new type. Move separately.
-- Use "trash":true alone with "item". Home, trash, dock, Queries and everything inside Queries are protected from moves and trashing. To restore a trashed item, give only "item" and "moveTo".
+- Use "trash":true alone with "item". Home, trash, dock, Chats and everything inside Chats are protected from moves and trashing. To restore a trashed item, give only "item" and "moveTo".
 
 Rename a file, style a note, move a page and trash an old note.
 

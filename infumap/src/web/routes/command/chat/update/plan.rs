@@ -419,7 +419,7 @@ impl<'a> Planner<'a, '_> {
       self.problem(
         ProblemCode::Protected,
         path,
-        "The Queries page and everything in it hold chats and their settings. They can't be changed.",
+        "The Chats page and everything in it hold chats and their settings. They can't be changed.",
       );
       return None;
     }

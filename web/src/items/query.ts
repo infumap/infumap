@@ -49,12 +49,7 @@ import {
   updateQueryRuntime,
 } from "./query-item";
 
-export interface QuerySearchRunOptions {
-  keepQueryFocusPath?: VisualElementPath,
-  shouldApply?: () => boolean,
-}
-
-export interface QuerySearchMoreOptions {
+export interface QuerySearchOptions {
   shouldApply?: () => boolean,
 }
 
@@ -124,13 +119,8 @@ export async function runQuerySearch(
   store: StoreContextModel,
   queryItem: QueryItem,
   text: string,
-  options: QuerySearchRunOptions,
+  options: QuerySearchOptions,
 ): Promise<boolean> {
-  clearQueryChat(store, queryItem);
-  if (options.keepQueryFocusPath != null) {
-    store.history.setFocus(options.keepQueryFocusPath);
-  }
-
   if (text == "") {
     clearQuerySearch(store, queryItem, "search-clear-results");
     return true;
@@ -165,7 +155,7 @@ export async function runQuerySearch(
 export async function loadMoreQuerySearchResults(
   store: StoreContextModel,
   queryItem: QueryItem,
-  options: QuerySearchMoreOptions = {},
+  options: QuerySearchOptions = {},
 ): Promise<boolean> {
   const existingResults = getQuerySearchResults(store, queryItem);
   const requestedQuery = getQueryText(store, queryItem);
@@ -211,7 +201,7 @@ export async function startQueryChat(
   return await submitQueryChatMessage(store, queryItem, initialText, attachments, skillMentions, sentFromPageId);
 }
 
-/** Whether a query item is an existing conversation rather than New Query. */
+/** Whether a query item is an existing conversation rather than New Chat. */
 export function isQueryChatHistoryEntry(store: StoreContextModel, queryItem: QueryItem): boolean {
   return canContinueQueryChat(store, queryItem) && queryItem.pinnedTo != PinnedTo.Top;
 }

@@ -431,13 +431,13 @@ impl<'a> Planner<'a, '_> {
     self.grant.writable(self.db, item)
   }
 
-  /// The client gives the Queries page and everything in it capabilities that forbid edits, so nothing is added there.
+  /// The client gives the Chats page and everything in it capabilities that forbid edits, so nothing is added there.
   fn in_queries(&mut self, item: &'a Item, path: &str) -> bool {
     let inside = ancestry(self.db, item).iter().any(|ancestor| ancestor.id == self.queries_page_id);
     if inside {
       self.invalid(
         path,
-        "The Queries page and everything in it hold chats and their settings. Nothing can be added there.",
+        "The Chats page and everything in it hold chats and their settings. Nothing can be added there.",
       );
     }
     inside
@@ -1563,14 +1563,14 @@ mod tests {
     assert_eq!((found[0].0, found[0].1.as_str()), (ProblemCode::NotFound, "additions[0].at.into"));
     let found = problems(run(&t, into(&note)));
     assert!(found[0].2.contains("is a note. Items go into a page, table or composite"), "{found:?}");
-    // Outside the home page, but attached, which doesn't get past the trash or the Queries page.
+    // Outside the home page, but attached, which doesn't get past the trash or the Chats page.
     let only = |id: &Uid| HashSet::from([id.clone()]);
     let trashed = t.page(&t.trash_id.clone(), "Old").await;
     let found = problems(run_with(&t, None, &only(&trashed), into(&trashed)));
     assert!(found[0].2.contains("is in the trash"), "{found:?}");
     let queries = t.db.user.get(&t.user_id).unwrap().queries_page_id.clone();
     let found = problems(run_with(&t, None, &only(&queries), into(&queries)));
-    assert!(found[0].2.contains("The Queries page"), "{found:?}");
+    assert!(found[0].2.contains("The Chats page"), "{found:?}");
     let chat = t.note(&queries, "A chat", RelationshipToParent::Child).await;
     let found = problems(run_with(
       &t,
@@ -1578,7 +1578,7 @@ mod tests {
       &only(&queries),
       write_request!({"additions": [{"at": {"attachTo": link(&chat)}, "items": [{"type": "note", "text": "x"}]}]}),
     ));
-    assert!(found[0].2.contains("The Queries page"), "{found:?}");
+    assert!(found[0].2.contains("The Chats page"), "{found:?}");
 
     // A chat that reads everything writes the same way: to what it was given, and not to the pages inside it.
     let found = problems(run_with(&t, None, &none, into(&inside)));

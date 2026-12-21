@@ -48,7 +48,9 @@ export const Toolbar_Search: Component = () => {
             <InfuIconButton icon="bi-download" highlighted={false} clickHandler={handleOpenFile} title="Open text file" />
           </div>
         </Show>
-        <Toolbar_InfoAndId infoClass="inline-block pl-[2px]" />
+        <Show when={!queryItem().clientOnly}>
+          <Toolbar_InfoAndId infoClass="inline-block pl-[2px]" />
+        </Show>
       </div>
     </div>
   );

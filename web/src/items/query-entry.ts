@@ -48,7 +48,7 @@ export async function ensureQueryEntryUnderQueries(
   for (const itemObject of [...response.archivedQueryItems, response.queryItem]) {
     const item = itemState.upsertItemFromServerObject(itemObject, null);
     if (!isQueryItem(item) || item.parentId != queriesPageId) {
-      throw new Error("The server returned a query entry outside the Queries page.");
+      throw new Error("The server returned a query entry outside the Chats page.");
     }
     if (!queriesPage.computed_children.includes(item.id)) {
       queriesPage.computed_children = [...queriesPage.computed_children, item.id];

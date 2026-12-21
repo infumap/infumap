@@ -1687,7 +1687,7 @@ export async function refreshQueryChatRunningElsewhere(store: StoreContextModel,
 /** Shared conversations are read-only, even for a signed-in reader. */
 export function canContinueQueryChat(store: StoreContextModel, queryItem: QueryItem): boolean {
   const user = store.user.getUserMaybe();
-  return user != null && queryItem.ownerId == user.userId && queryItem.origin == null &&
+  return user != null && !queryItem.clientOnly && queryItem.ownerId == user.userId && queryItem.origin == null &&
     queryItem.parentId != user.trashPageId;
 }
 
@@ -1736,11 +1736,6 @@ function applyLoadedQueryChat(
       }
     }
     setQueryMode(store, queryItem, "chat");
-    if (store.overlay.autoFocusSearchInput.get()) {
-      // The query input that was to be focused is replaced by the chat's composer.
-      store.overlay.autoFocusSearchInput.set(false);
-      store.overlay.autoFocusChatInput.set(true);
-    }
   });
   const runningTurn = response.turns.find(turn => turn.status == "running");
   if (runningTurn != null) { attachLoadedQueryChatRun(store, queryItem, runningTurn, cancellationRequested); }

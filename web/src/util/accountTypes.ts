@@ -57,10 +57,9 @@ export type User = {
   trashPageId: Uid,
   dockPageId: Uid,
   queriesPageId: Uid,
-  /** Hidden from the queries page, so reached from the scope picker. */
-  /** Hidden from the queries page, so reached from the prompt pickers. */
+  /** Skills, pinned at the bottom of Chats. */
   promptsPageId: Uid,
-  /** Virtual pages hidden from the queries page, so reached from icons on an empty query. */
+  /** Virtual pages reached from the status icons on Search. */
   searchAttentionPageId: Uid,
   searchProcessingPageId: Uid,
   hasTotp: boolean,

@@ -16,7 +16,7 @@
   along with this program.  If not, see <https://www.gnu.org/licenses/>.
 */
 
-import { GRID_SIZE, ITEM_BORDER_WIDTH_PX, NATURAL_BLOCK_SIZE_PX } from "../../constants";
+import { GRID_SIZE, ITEM_BORDER_WIDTH_PX, NATURAL_BLOCK_SIZE_PX, PAGE_POPUP_TITLE_HEIGHT_BL } from "../../constants";
 import { ItemFns } from "../../items/base/item-polymorphism";
 import { LinkFns, LinkItem, asLinkItem, StandInItem } from "../../items/link-item";
 import { standInMaybe } from "./util";
@@ -40,7 +40,7 @@ import { isQueryItem } from "../../items/query-item";
 import { isComposite } from "../../items/composite-item";
 import { itemCanResize } from "../../items/base/capabilities-item";
 import { NoteFlags } from "../../items/base/flags-item";
-import { HitboxFlags } from "../hitbox";
+import { HitboxFlags, HitboxFns } from "../hitbox";
 import { linkHasTriangle, linkTriangleHitbox } from "../link-triangle";
 
 
@@ -346,8 +346,18 @@ function calcCellPopupGeometry(
       x: visibleBoundsPx.x + (visibleBoundsPx.w - w) / 2, y: visibleBoundsPx.y + margin,
       w, h: visibleBoundsPx.h - 2 * margin,
     };
-    const geometry = { boundsPx, viewportBoundsPx: null, blockSizePx: NATURAL_BLOCK_SIZE_PX, hitboxes: [] };
-    return { geometry, renderAsFixed, linkItem: li, actualLinkItemMaybe, wasAutoAdjusted: false };
+    const titleHeightPx = Math.min(PAGE_POPUP_TITLE_HEIGHT_BL * NATURAL_BLOCK_SIZE_PX.h, boundsPx.h);
+    const geometry: ItemGeometry = {
+      boundsPx,
+      viewportBoundsPx: { ...boundsPx, y: boundsPx.y + titleHeightPx, h: boundsPx.h - titleHeightPx },
+      blockSizePx: NATURAL_BLOCK_SIZE_PX,
+      hitboxes: [HitboxFns.create(HitboxFlags.Click | HitboxFlags.ShowPointer,
+        { x: 0, y: 0, w, h: titleHeightPx }, { openActualItem: true })],
+    };
+    return {
+      geometry: withPopupLinkTriangleHitbox(geometry, actualLinkItemMaybe),
+      renderAsFixed, linkItem: li, actualLinkItemMaybe, wasAutoAdjusted: false,
+    };
   }
   const buildGeometry = (nextPositionNorm: typeof positionNorm, nextWidthNorm: number): ItemGeometry => {
     const popupWidthPx = desktopLocalBoundsPx.w * nextWidthNorm;

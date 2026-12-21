@@ -44,8 +44,6 @@ interface LocalStorageData {
   searchScopeIds?: { [accountId: string]: Uid },
 }
 
-export type QueryInputMode = "search" | "chat";
-
 export type NetworkRequestKind = "write" | "read" | "sync" | "chat";
 
 export type SyncPausedReason = "text-edit";
@@ -125,9 +123,6 @@ export interface GeneralStoreContextModel {
    */
   searchScope: () => ScopeRef,
   setSearchScope: (scope: ScopeRef) => void,
-
-  queryInputMode: () => QueryInputMode,
-  setQueryInputMode: (mode: QueryInputMode) => void,
 
   /** Called by the request queues whenever a listed (non-sync) request starts or the last one finishes. */
   setNetworkActive: (active: boolean) => void,
@@ -216,13 +211,10 @@ export function makeGeneralStore(accountId: () => Uid | null): GeneralStoreConte
   const [lastSyncOkMs, setLastSyncOkMs] = createSignal<number | null>(null);
   const [consecutiveSyncFailures, setConsecutiveSyncFailures] = createSignal<number>(0);
   const [syncPausedReason, setSyncPausedReason] = createSignal<SyncPausedReason | null>(null);
-  const [queryInputMode, setQueryInputModeSignal] = createSignal<QueryInputMode>("search");
   const recentNetworkRequestTimeouts = new Map<number, number>();
 
   const normalizeSearchResultsArrangeAlgorithm = (arrangeAlgorithm: string | null | undefined): string =>
     arrangeAlgorithm == "grid" ? "grid" : "catalog";
-  const normalizeQueryInputMode = (mode: string | null | undefined): QueryInputMode =>
-    mode == "chat" ? "chat" : "search";
 
   const readLocalStorageData = (): LocalStorageData => {
     const lcDs = localStorageDataString();
@@ -382,9 +374,6 @@ export function makeGeneralStore(accountId: () => Uid | null): GeneralStoreConte
     else { searchScopes[id] = scope; }
     writeLocalStorageData({ ...data, searchScopes, searchScopeIds });
   };
-  const setQueryInputMode = (mode: QueryInputMode) => {
-    setQueryInputModeSignal(normalizeQueryInputMode(mode));
-  };
 
   return {
     installationState, retrieveInstallationState, clearInstallationState,
@@ -393,7 +382,6 @@ export function makeGeneralStore(accountId: () => Uid | null): GeneralStoreConte
     prefer2fa, setPrefer2fa,
     searchResultsArrangeAlgorithm, setSearchResultsArrangeAlgorithm,
     searchScope, setSearchScope,
-    queryInputMode, setQueryInputMode,
     setNetworkActive, networkBusy,
     inProgressNetworkRequests, setInProgressNetworkRequests,
     recentNetworkRequests, addRecentNetworkRequest,

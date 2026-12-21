@@ -135,6 +135,20 @@ pub fn default_dock_page(owner_id: &str, dock_page_id: Uid, natural_aspect: f64)
   item
 }
 
+const CHATS_PAGE_TITLE: &str = "Chats";
+
+/// Rename only the account root. A saved search is an ordinary child page and can have any title.
+pub async fn rename_default_chats_page(db: &mut Db, user_id: &Uid) -> InfuResult<()> {
+  let user = db.user.get(user_id).ok_or(format!("Unknown user '{}'.", user_id))?;
+  let page = db.item.get(&user.queries_page_id)?;
+  if matches!(page.title.as_deref(), Some("Queries" | "Searches")) {
+    let mut page = page.clone();
+    page.title = Some(CHATS_PAGE_TITLE.to_owned());
+    db.item.update(&page).await?;
+  }
+  Ok(())
+}
+
 pub fn default_queries_page(owner_id: &str, queries_page_id: Uid, natural_aspect: f64) -> Item {
   let inner_spatial_width_br: i64 = 60;
 
@@ -144,7 +158,7 @@ pub fn default_queries_page(owner_id: &str, queries_page_id: Uid, natural_aspect
     Vector { x: 0, y: 0 },
     inner_spatial_width_br * GRID_SIZE,
     RelationshipToParent::NoParent,
-    "Queries",
+    CHATS_PAGE_TITLE,
     "",
     0,
     0,
@@ -201,7 +215,7 @@ fn queries_subpage_id(domain: &[u8], user_id: &str) -> Uid {
 
 const SKILLS_PAGE_TITLE: &str = "Skills";
 
-/// The name of the system page pinned to the bottom of Queries.
+/// The name of the system page pinned to the bottom of Chats.
 pub fn queries_subpage_name(user_id: &str, id: &str) -> Option<&'static str> {
   (id == prompts_page_id(user_id)).then_some(SKILLS_PAGE_TITLE)
 }
@@ -263,7 +277,7 @@ fn default_queries_subpage(
   item
 }
 
-/// Places Skills at the end of Queries, keeping the original page ID and its children.
+/// Places Skills at the end of Chats, keeping the original page ID and its children.
 pub async fn ensure_prompts_page(db: &mut Db, user_id: &Uid) -> InfuResult<bool> {
   let prompts_page_id = prompts_page_id(user_id);
   let user = db.user.get(user_id).ok_or(format!("Unknown user '{}'.", user_id))?;

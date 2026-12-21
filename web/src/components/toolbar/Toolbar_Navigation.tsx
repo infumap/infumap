@@ -17,8 +17,9 @@
 */
 
 import { Component, Show } from "solid-js";
+import { NATURAL_BLOCK_SIZE_PX } from "../../constants";
 import { useStore } from "../../store/StoreProvider";
-import { navigateBack, navigateToLocalRoot, navigateToQueries, navigateUp } from '../../layout/navigation';
+import { navigateBack, navigateToLocalRoot, navigateToQueries, navigateToSearch, navigateUp } from '../../layout/navigation';
 import { MOD } from '../../util/platform';
 import { InfuIconButton } from "../library/InfuIconButton";
 
@@ -34,16 +35,19 @@ export const Toolbar_Navigation: Component = () => {
 
   const handleUp = async () => { await navigateUp(store, "push"); };
 
-  const handleSearchClick = async () => {
-    await navigateToQueries(store, true);
-  };
+  const handleSearchClick = () => navigateToSearch(store);
+  const handleChatsClick = () => void navigateToQueries(store);
 
   return (
-    <div class="inline-block p-[4px]" style="height: 30px; overflow-y: hidden;">
+    <div class="inline-block py-[4px]" style="height: 30px; overflow-y: hidden;">
       <Show when={store.user.getUserMaybe()}>
         <InfuIconButton icon="bi-house-fill" highlighted={false} clickHandler={handleHome} title={`Home (${MOD}+Shift+H)`} />
+        <InfuIconButton icon="bi-search" highlighted={false} clickHandler={handleSearchClick} title={`Search (${MOD}+Shift+F)`} />
+        {/* Keep Up and Back visible when the dock has less than five buttons’ worth of space beside the logo. */}
+        <Show when={store.getCurrentDockWidthPx() >= 7 * NATURAL_BLOCK_SIZE_PX.w}>
+          <InfuIconButton icon="bi-chat-left-text" highlighted={false} clickHandler={handleChatsClick} title={`Chats (${MOD}+Shift+K)`} />
+        </Show>
       </Show>
-      <InfuIconButton icon="bi-search" highlighted={false} clickHandler={handleSearchClick} title={`New Query (${MOD}+Shift+F)`} />
       <InfuIconButton icon="bi-arrow-up-circle-fill" highlighted={false} clickHandler={handleUp} title="Up" />
       <InfuIconButton icon="bi-arrow-left-circle-fill" highlighted={false} clickHandler={handleBack} title="Back (right-click)" />
     </div>
