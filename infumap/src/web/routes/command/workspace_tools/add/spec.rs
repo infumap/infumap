@@ -14,7 +14,7 @@
 // You should have received a copy of the GNU Affero General Public License
 // along with this program.  If not, see <https://www.gnu.org/licenses/>.
 
-//! An `infumap_add` call read into specs, with every check that needs no database: required fields, value ranges,
+//! Parse `infumap_add` and `infumap_import` and check required fields, ranges,
 //! fields that don't apply where an item is placed (when that is known from the call itself), block Markdown in
 //! notes, composites in composites, attachments only on items that hold them, nesting depth and the item limit.
 //!
@@ -92,26 +92,15 @@ impl AddCall {
 
   /// Download targets, in call order within each kind.
   pub fn downloads_mut(&mut self) -> (Vec<&mut TextSpec>, Vec<&mut FileSpec>) {
-    fn collect<'a>(
-      specs: impl IntoIterator<Item = &'a mut Spec>,
-      texts: &mut Vec<&'a mut TextSpec>,
-      files: &mut Vec<&'a mut FileSpec>,
-    ) {
-      for spec in specs {
-        match &mut spec.kind {
-          SpecKind::Text(text) if text.from_url.is_some() => texts.push(text),
-          SpecKind::File(file) => files.push(file),
-          SpecKind::Page(PageSpec { items, .. })
-          | SpecKind::Table(TableSpec { items, .. })
-          | SpecKind::Composite { items, .. } => collect(items.iter_mut(), texts, files),
-          _ => {}
-        }
-        collect(spec.attachments.iter_mut(), texts, files);
-      }
-    }
     let mut texts = Vec::new();
     let mut files = Vec::new();
-    collect(self.additions.iter_mut().flat_map(|addition| addition.items.iter_mut()), &mut texts, &mut files);
+    for spec in self.additions.iter_mut().flat_map(|addition| &mut addition.items) {
+      match &mut spec.kind {
+        SpecKind::Text(text) if text.from_url.is_some() => texts.push(text),
+        SpecKind::File(file) => files.push(file),
+        _ => {}
+      }
+    }
     (texts, files)
   }
 
@@ -134,11 +123,12 @@ impl AddCall {
     give(self.additions.iter_mut().flat_map(|addition| addition.items.iter_mut()), model);
   }
 
-  /// Every item that requests a download, including nested items and attachments.
+  /// Only top-level import items can request a download.
   pub fn downloads(&self) -> Vec<&Spec> {
     self
-      .specs()
-      .into_iter()
+      .additions
+      .iter()
+      .flat_map(|addition| &addition.items)
       .filter(|spec| matches!(&spec.kind, SpecKind::Text(TextSpec { from_url: Some(_), .. }) | SpecKind::File(_)))
       .collect()
   }
@@ -146,7 +136,7 @@ impl AddCall {
 
 #[derive(Debug)]
 pub struct Addition {
-  pub path: String,
+  pub at_path: String,
   pub at: Destination,
   pub items: Vec<Spec>,
 }
@@ -257,7 +247,7 @@ pub struct TextSpec {
   /// Given in the call, or, for one with `from_url`, downloaded once the call has been checked.
   pub text: String,
   pub mime_type: &'static str,
-  /// The address to download the text from ("fromUrl").
+  /// The source address for an imported text item.
   pub from_url: Option<String>,
   /// Where the downloaded text came from, after redirects, as the download service reports it.
   pub final_url: Option<String>,
@@ -329,9 +319,23 @@ pub struct TableSpec {
 pub fn parse_call(arguments: &Value) -> Result<AddCall, Vec<Problem>> {
   let mut reader = Reader::default();
   let call = reader.call(arguments);
-  match call {
-    Some(call) if reader.problems.is_empty() => Ok(call),
-    _ => Err(reader.problems),
+  reader.finish(call)
+}
+
+pub fn parse_import(arguments: &Value) -> Result<AddCall, Vec<Problem>> {
+  let mut reader = Reader { importing: true, ..Reader::default() };
+  let call = Fields::write_arguments(arguments, r#"{"at": …, "items": […]}"#, &mut reader)
+    .and_then(|fields| reader.addition(fields))
+    .map(|addition| AddCall { additions: vec![addition] });
+  reader.finish(call)
+}
+
+impl Reader {
+  fn finish(self, call: Option<AddCall>) -> Result<AddCall, Vec<Problem>> {
+    match call {
+      Some(call) if self.problems.is_empty() => Ok(call),
+      _ => Err(self.problems),
+    }
   }
 }
 
@@ -488,7 +492,6 @@ const TYPES: &[(&str, &str)] = &[
   ("link", "a link"),
   ("divider", "a divider"),
   ("text", "a text item"),
-  ("file", "a file"),
   ("work", "a work item"),
   ("recipe", "a recipe"),
 ];
@@ -544,6 +547,7 @@ pub fn note_spec(fields: &mut Fields, with_url: bool, reader: &mut dyn Report) -
 
 #[derive(Default)]
 struct Reader {
+  importing: bool,
   problems: Vec<Problem>,
   created: usize,
   /// The text of the call's text items so far, in bytes.
@@ -576,18 +580,21 @@ impl Reader {
     let additions = additions
       .iter()
       .enumerate()
-      .filter_map(|(index, addition)| self.addition(addition, &format!("additions[{index}]")))
+      .filter_map(|(index, addition)| {
+        let fields = Fields::of(addition, &format!("additions[{index}]"), "An addition", self)?;
+        self.addition(fields)
+      })
       .collect::<Vec<_>>();
     Some(AddCall { additions })
   }
 
-  fn addition(&mut self, value: &Value, path: &str) -> Option<Addition> {
-    let mut fields = Fields::of(value, path, "An addition", self)?;
-    let at = fields.value("at").map(|at| (at, fields.path("at")));
+  fn addition(&mut self, mut fields: Fields) -> Option<Addition> {
+    let at_path = fields.path("at");
+    let at = fields.value("at");
     let items = fields.array("items", true, self);
     fields.finish(self);
     let at = match at {
-      Some((at, at_path)) => destination(at, &at_path, self),
+      Some(at) => destination(at, &at_path, self),
       None => {
         self.problem(
           &fields.path("at"),
@@ -625,7 +632,7 @@ impl Reader {
     {
       value.field = Some(name.clone());
     }
-    Some(Addition { path: path.to_owned(), at, items })
+    Some(Addition { at_path, at, items })
   }
 
   fn specs(&mut self, values: &[Value], path: &str, parent: Parent, depth: usize) -> Vec<Spec> {
@@ -647,7 +654,14 @@ impl Reader {
       return None;
     }
     let mut fields = Fields::of(value, path, "An item", self)?;
-    let type_name = fields.choice("type", TYPES, true, self)?;
+    // Imported documents can carry ordinary attachments. Only the documents
+    // themselves use the import syntax and request network access.
+    let importing = self.importing && depth == 1;
+    let type_name = if importing {
+      fields.choice("format", &[("markdown", "a text item"), ("pdf", "a file")], true, self)?
+    } else {
+      fields.choice("type", TYPES, true, self)?
+    };
     let item_type = item_type(type_name);
     self.created += 1;
     if self.created == MAX_CREATED_ITEMS + 1 {
@@ -699,8 +713,8 @@ impl Reader {
         }
       }
       "a link" => fields.link("target", true, self).map(|target| SpecKind::Link { target }),
+      "a text item" | "a file" if importing => self.import(&mut fields, item_type),
       "a text item" => self.text(&mut fields),
-      "a file" => self.file(&mut fields),
       "a work item" | "a recipe" => self.work(&mut fields, type_name == "a recipe"),
       _ => Some(SpecKind::Divider),
     };
@@ -854,39 +868,39 @@ impl Reader {
     note_spec(fields, true, self).map(SpecKind::Note)
   }
 
-  fn check_from_url(&mut self, fields: &Fields, url: &str) {
-    let web = reqwest::Url::parse(url)
-      .is_ok_and(|parsed| matches!(parsed.scheme(), "http" | "https") && parsed.host_str().is_some());
-    if !web {
-      self.problem(&fields.path("fromUrl"), "\"fromUrl\" is a web address starting https:// or http://.");
+  fn import(&mut self, fields: &mut Fields, item_type: ItemType) -> Option<SpecKind> {
+    let title = title(fields, self);
+    let url = fields.string("url", true, self)?;
+    if !reqwest::Url::parse(&url)
+      .is_ok_and(|parsed| matches!(parsed.scheme(), "http" | "https") && parsed.host_str().is_some())
+    {
+      self.problem(&fields.path("url"), "Give an HTTP or HTTPS address.");
+    }
+    let title = title?;
+    let mime = mime_type_from_title_extension(&title);
+    if item_type == ItemType::File {
+      if mime.as_deref() != Some("application/pdf") {
+        self.problem(&fields.path("title"), "End the original PDF's file name in .pdf.");
+      }
+      Some(SpecKind::File(FileSpec { id: new_uid(), title, from_url: url, downloaded: None, failed: None }))
+    } else {
+      if mime.as_deref() != Some("text/markdown") {
+        self.problem(&fields.path("title"), "End the Markdown file name in .md.");
+      }
+      Some(SpecKind::Text(TextSpec {
+        id: new_uid(),
+        title,
+        text: String::new(),
+        mime_type: "text/markdown",
+        from_url: Some(url),
+        final_url: None,
+        failed: None,
+      }))
     }
   }
 
-  /// A text item is a file, so its title ends in the extension that says how it shows: Markdown, or plain text. Its
-  /// text is given, or downloaded from "fromUrl".
   fn text(&mut self, fields: &mut Fields) -> Option<SpecKind> {
     let title = title(fields, self);
-    let from_url = fields.string("fromUrl", false, self);
-    if let Some(url) = &from_url {
-      self.check_from_url(fields, url);
-      if fields.has("text") {
-        self.problem(
-          &fields.path("text"),
-          "Give a text item \"text\" or \"fromUrl\", not both: with \"fromUrl\", its text is downloaded.",
-        );
-      }
-      fields.value("text");
-      let mime_type = text_mime_type(fields, title.as_deref(), self);
-      return Some(SpecKind::Text(TextSpec {
-        id: new_uid(),
-        title: title?,
-        text: String::new(),
-        mime_type: mime_type?,
-        from_url,
-        final_url: None,
-        failed: None,
-      }));
-    }
     let text = fields.string("text", true, self);
     let mime_type = text_mime_type(fields, title.as_deref(), self);
     let text = text?;
@@ -919,20 +933,6 @@ impl Reader {
       final_url: None,
       failed: None,
     }))
-  }
-
-  fn file(&mut self, fields: &mut Fields) -> Option<SpecKind> {
-    let title = title(fields, self);
-    let from_url = fields.string("fromUrl", true, self);
-    if let Some(url) = &from_url {
-      self.check_from_url(fields, url);
-    }
-    let title = title?;
-    if mime_type_from_title_extension(&title).as_deref() != Some("application/pdf") {
-      self.problem(&fields.path("title"), "A downloaded file's title is its file name. End it in .pdf.");
-      return None;
-    }
-    Some(SpecKind::File(FileSpec { id: new_uid(), title, from_url: from_url?, downloaded: None, failed: None }))
   }
 
   /// Relative inputs are checked at the eventual placement, including when applying a recipe.
@@ -1257,7 +1257,7 @@ mod tests {
     assert_eq!(one_problem(into_page(json!(["a note"]))).1, "An item is an object; additions[0].items[0] is a string.");
     assert_eq!(
       one_problem(into_page(json!([{ "type": "heading" }]))).1,
-      "\"type\" can't be \"heading\". It is one of \"note\", \"page\", \"composite\", \"table\", \"rating\", \"link\", \"divider\", \"text\", \"file\", \"work\", \"recipe\"."
+      "\"type\" can't be \"heading\". It is one of \"note\", \"page\", \"composite\", \"table\", \"rating\", \"link\", \"divider\", \"text\", \"work\", \"recipe\"."
     );
   }
 
@@ -1655,40 +1655,48 @@ mod tests {
   }
 
   #[test]
-  fn a_text_item_is_given_its_text_or_where_to_download_it() {
-    let text = |fields: Value| {
-      let mut item = json!({ "type": "text", "title": "release.md" });
-      item.as_object_mut().unwrap().extend(fields.as_object().unwrap().clone());
-      into_page(json!([item]))
-    };
-    let call = parse_call(&text(json!({ "fromUrl": "https://acme.example/news/1" }))).unwrap();
-    let SpecKind::Text(spec) = &call.additions[0].items[0].kind else { panic!() };
-    assert_eq!((spec.from_url.as_deref(), spec.text.as_str()), (Some("https://acme.example/news/1"), ""));
-    assert_eq!(call.downloads().len(), 1);
-    // Text given in the call is nothing to download.
-    assert!(parse_call(&text(json!({ "text": "x" }))).unwrap().downloads().is_empty());
-    assert_eq!(
-      one_problem(text(json!({ "fromUrl": "https://acme.example/news/1", "text": "x" }))),
-      (
-        "additions[0].items[0].text".to_owned(),
-        "Give a text item \"text\" or \"fromUrl\", not both: with \"fromUrl\", its text is downloaded.".to_owned()
-      )
-    );
-    for url in ["acme.example/news/1", "ftp://acme.example/a", "https://", "infumap://0123456789abcdef0123456789abcdef"]
-    {
-      assert_eq!(
-        one_problem(text(json!({ "fromUrl": url }))),
-        (
-          "additions[0].items[0].fromUrl".to_owned(),
-          "\"fromUrl\" is a web address starting https:// or http://.".to_owned()
-        ),
-        "{url}"
-      );
+  fn add_rejects_downloads_at_any_depth_and_keeps_note_links_local() {
+    for kind in ["text", "file"] {
+      let old = json!({"type":kind, "title":"a.md", "fromUrl":"https://example.org/a"});
+      for item in [old.clone(), json!({"type":"note","text":"row","attachments":[old]})] {
+        let (path, message) = one_problem(into_page(json!([item])));
+        assert!(path.ends_with(".fromUrl"));
+        assert!(message.contains("infumap_import") && message.contains("start a new chat"));
+      }
     }
-    // The title still names the file, whatever the download is served as.
-    let mut named = text(json!({ "fromUrl": "https://acme.example/report.pdf" }));
-    named["additions"][0]["items"][0]["title"] = json!("report.pdf");
-    assert_eq!(one_problem(named).0, "additions[0].items[0].title");
+    let local = into_page(json!([
+      {"type":"note","text":"Link","url":"https://example.org"},
+      {"type":"text","title":"a.md","text":"My text"}
+    ]));
+    assert!(parse_call(&local).unwrap().downloads().is_empty());
+  }
+
+  #[test]
+  fn import_validates_documents_at_their_original_paths() {
+    let call =
+      |item: Value| write_request!({"at":{"into":"infumap://0123456789abcdef0123456789abcdef"}, "items":[item]});
+    let doc = json!({"url":"https://example.org/a","format":"markdown","title":"a.md"});
+    let parsed = parse_import(&call(doc.clone())).unwrap();
+    assert_eq!(parsed.downloads().len(), 1);
+    assert_eq!(parsed.downloads()[0].path, "items[0]");
+    for (key, value) in [
+      ("url", "ftp://example.org/x"),
+      ("url", "https://"),
+      ("url", "example.org"),
+      ("format", "unknown"),
+      ("title", "a.pdf"),
+      ("text", "inline"),
+      ("type", "note"),
+    ] {
+      let mut item = doc.clone();
+      item[key] = json!(value);
+      let problems = parse_import(&call(item)).unwrap_err();
+      assert_eq!(problems[0].path, format!("items[0].{key}"), "{problems:?}");
+    }
+    let mut pdf = doc;
+    pdf["format"] = json!("pdf");
+    assert_eq!(parse_import(&call(pdf)).unwrap_err()[0].path, "items[0].title");
+    assert!(parse_import(&into_page(json!([{"type":"note","text":"local"}]))).is_err());
   }
 
   #[test]

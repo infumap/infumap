@@ -112,7 +112,7 @@
 # Set false only for a trusted source that never forwards arguments
 # outside Infumap's trusted environment. Read-only tool annotations do not affect it.
 
-# Optional HTTP or HTTPS endpoint for chat downloads. The chat add tool uses it
+# Optional HTTP or HTTPS endpoint for chat downloads. The chat import tool uses it
 # to save web pages as Text items and original PDFs as File items. IMWebSearch
 # provides this endpoint.
 #web_download_url = "http://127.0.0.1:8791/download"

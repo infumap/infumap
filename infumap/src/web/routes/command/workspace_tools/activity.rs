@@ -10,7 +10,7 @@ fn json_object_str<'a>(value: &'a Value, key: &str) -> Option<&'a str> {
 }
 
 pub(in super::super) fn tool_finished_activity(name: &str, arguments: &Value, result_json: &str) -> (String, Value) {
-  if name == add::TOOL_NAME {
+  if matches!(name, add::TOOL_NAME | add::IMPORT_TOOL_NAME) {
     return add::activity(result_json);
   }
   if name == update::TOOL_NAME {

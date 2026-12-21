@@ -5,7 +5,7 @@
 use serde_json::Value;
 
 pub const VERSION: u64 = 2;
-pub const TOOLS: [&str; 4] = ["infumap_add", "infumap_update", "infumap_apply", "infumap_work"];
+pub const TOOLS: [&str; 5] = ["infumap_add", "infumap_import", "infumap_update", "infumap_apply", "infumap_work"];
 
 pub fn obsolete(arguments: &Value) -> Option<(String, &'static str)> {
   // Give the specific repair before the version error. Simply adding the
@@ -16,6 +16,8 @@ pub fn obsolete(arguments: &Value) -> Option<(String, &'static str)> {
   if arguments.get("version").and_then(Value::as_u64) != Some(VERSION) {
     let example = if arguments.get("changes").is_some() {
       r#"Review the original change and undo data. Use {"version":2,"changes":[{"item":"infumap://<item>","set":{"title":"New title"}}]}."#
+    } else if arguments.get("at").is_some() && arguments.get("items").is_some() {
+      r#"Use "version":2 with infumap_import. See the downloads topic in infumap_help."#
     } else if arguments.get("action").is_some() {
       r#"Review the original selectors. For example, use infumap_work with {"version":2,"action":"status","items":["infumap://<work>"]}."#
     } else if arguments.get("recipe").is_some() {
@@ -53,6 +55,12 @@ fn check(value: &Value, path: &str) -> Option<(String, &'static str)> {
       }
       _ => {}
     }
+  }
+  if map.get("fromUrl").is_some_and(|url| !url.is_null()) {
+    return Some((
+      format!("{path}.fromUrl"),
+      "Use infumap_import to save URLs. If this chat lacks infumap_import, start a new chat with writing enabled.",
+    ));
   }
   if action == Some("apply") {
     return Some(("action".into(), APPLY_EXAMPLE));

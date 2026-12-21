@@ -1,9 +1,13 @@
-#### Downloading text items
+## Saving documents with infumap_import
 
-A text item can take "fromUrl" instead of "text": an https:// or http:// address. Infumap downloads the page or PDF and stores its whole text in the item, as Markdown for a web page or PDF. The text doesn't pass through this chat, so to save documents, such as a site's articles or press releases, give their addresses here rather than reading them and writing their text out. The item still needs its "title", its file name ending in .md, and goes wherever items go.
+Use one destination per call. Infumap downloads the documents directly into the workspace without sending their full contents through chat. Give each item an HTTP or HTTPS "url", a "format" and a file name in "title".
 
-For each downloaded text item, the result gives "source", where its text came from, and "start", the first 300 characters of it. Check that it is the document you meant, and take what the title needs from it, such as a date. To rename an item, use infumap_update. To read more of it, read it by its link.
+{"version":2,"at":{"into":"infumap://<page>"},"items":[
+  {"url":"https://example.org/news","format":"markdown","title":"News.md"},
+  {"url":"https://example.org/report.pdf","format":"pdf","title":"Report.pdf"}]}
 
-A download can fail on its own, for example when the page is gone or the site refuses it. Then that item, and anything attached to it, isn't added; the rest of the call is. The result's "notAdded" gives each one's path and reason. Then decide: try again in a later call, try another address, or tell the user.
+Use "markdown" with a .md title for the extracted text of a web page or PDF. Each successful import returns a link and "source" in "created". For Markdown, check "start" (the first 300 characters) to verify the document. Use infumap_update to rename it.
 
-Downloads are slow, up to a minute or more each. Put a task's downloads in calls of up to about 20, and check each result before the next.
+Read the destination first. Use the same "at" and placement fields as infumap_add, including "x" and "y" on spatial pages or "date" on calendars. See help topic "placement". To attach a document to a new row, create the row first and use its returned link in "at" with {"attachTo":"infumap://<row>","field":"Report"}. A named field takes one document. A document can carry ordinary "attachments" as in the items topic.
+
+Validation errors prevent the entire import. A failed download skips that document and its attachments. Check "notAdded" for paths and reasons, and retry only failed items. Downloads can take minutes. Send about 20 at a time and check each result before continuing.

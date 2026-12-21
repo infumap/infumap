@@ -449,7 +449,7 @@ impl<'a> Planner<'a, '_> {
   }
 
   fn into(&mut self, addition: &Addition, container_id: &Uid, place: &Place) {
-    let path = format!("{}.at.into", addition.path);
+    let path = format!("{}.into", addition.at_path);
     let Some((_, container)) = self.resolve(container_id, &path, true) else {
       return;
     };
@@ -516,7 +516,7 @@ impl<'a> Planner<'a, '_> {
   /// in it, as dropping an item on the bottom of another does in the client (mouseUpHandler_moving_
   /// hitboxAttachToComposite).
   fn below(&mut self, addition: &Addition, anchor_id: &Uid) {
-    let path = format!("{}.at.below", addition.path);
+    let path = format!("{}.below", addition.at_path);
     let Some(anchor) =
       self.db.item.get(anchor_id).ok().filter(|item| readable(item, self.grant.user_id) && self.visible(item))
     else {
@@ -642,7 +642,7 @@ impl<'a> Planner<'a, '_> {
     holder: Holder,
     place: &Place,
   ) -> Option<(Option<Vec<u8>>, Option<Vec<u8>>, Option<PinnedTo>)> {
-    let path = format!("{}.at", addition.path);
+    let path = addition.at_path.as_str();
     let mut orderings = self
       .db
       .item
@@ -666,14 +666,14 @@ impl<'a> Planner<'a, '_> {
     };
     if let Some(unordered) = unordered {
       self.invalid(
-        &path,
+        path,
         format!("{} {unordered} \"position\", \"after\" and \"before\" don't apply.", item_link(container)),
       );
       return None;
     }
     let Some(anchor_id) = anchor_id else {
       if let Some(sort) = sort {
-        self.sorted(&path, container, &sort);
+        self.sorted(path, container, &sort);
         return None;
       }
       return Some((None, orderings.first().cloned(), None));
@@ -802,7 +802,7 @@ impl<'a> Planner<'a, '_> {
   }
 
   fn attach_to(&mut self, addition: &Addition, item_id: &Uid, field: Option<&str>) {
-    let path = format!("{}.at.attachTo", addition.path);
+    let path = format!("{}.attachTo", addition.at_path);
     let Some((given, item)) = self.resolve(item_id, &path, true) else {
       return;
     };
@@ -837,7 +837,7 @@ impl<'a> Planner<'a, '_> {
       }) {
         self.problem(
           ProblemCode::OccupiedCell,
-          &format!("{}.at.field", addition.path),
+          &format!("{}.field", addition.at_path),
           format!("{} already has field {name:?}. Read the holder with blockLinks to inspect it.", item_link(item)),
         );
         return;

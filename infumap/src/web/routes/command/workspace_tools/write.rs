@@ -10,14 +10,18 @@ use serde_json::Value;
 use std::collections::HashSet;
 use std::sync::Arc;
 
-pub(in super::super) use super::add::Downloader;
+pub(in super::super) use super::add::{Downloader, IMPORT_TOOL_NAME};
 
 pub(in super::super) fn download_requests(name: &str, arguments: &Value) -> Option<Value> {
-  if name == add::TOOL_NAME { add::download_requests(arguments) } else { None }
+  if name == add::IMPORT_TOOL_NAME { add::download_requests(arguments) } else { None }
 }
 
 pub(in super::super) fn specs(downloads: bool) -> Vec<OpenAiToolSpec> {
-  vec![add::tool_spec(downloads), update::tool_spec(), work::apply_tool_spec(), work::tool_spec()]
+  let mut tools = vec![add::tool_spec(), update::tool_spec(), work::apply_tool_spec(), work::tool_spec()];
+  if downloads {
+    tools.push(add::import_tool_spec());
+  }
+  tools
 }
 
 pub(in super::super) fn needs_default_model(name: &str, arguments: &Value) -> bool {
@@ -75,7 +79,10 @@ impl Writes<'_> {
   pub fn preview(self, db: &Db, name: &str, arguments: &Value) -> Option<Preview> {
     let mut rename_token = None;
     let display = match name {
-      add::TOOL_NAME => add::preview(db, self.user_id, self.scope, self.context.granted, arguments),
+      add::TOOL_NAME => add::preview(db, self.user_id, self.scope, self.context.granted, add::parse_call(arguments)),
+      add::IMPORT_TOOL_NAME => {
+        add::preview(db, self.user_id, self.scope, self.context.granted, add::parse_import(arguments))
+      }
       update::TOOL_NAME => {
         let mut result = update::preview(db, self.user_id, self.scope, self.context.granted, arguments);
         // Keep the scope token on the server. A failed preview must never
@@ -106,7 +113,11 @@ impl Writes<'_> {
   ) -> (String, Vec<Uid>) {
     match name {
       add::TOOL_NAME => {
-        add::run(db, self.store, self.downloader, self.user_id, self.scope, self.context, arguments).await
+        add::run(db, self.store, None, self.user_id, self.scope, self.context, add::parse_call(arguments)).await
+      }
+      add::IMPORT_TOOL_NAME => {
+        add::run(db, self.store, self.downloader, self.user_id, self.scope, self.context, add::parse_import(arguments))
+          .await
       }
       update::TOOL_NAME => {
         update::run_with_approval(db, self.user_id, self.scope, self.context.granted, arguments, approved_rename).await

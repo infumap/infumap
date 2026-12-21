@@ -245,7 +245,7 @@ IMWebSearch provides the service with this setting.
 web_download_url = "http://127.0.0.1:8791/download"
 ```
 
-Only `infumap_add` calls the service. It sends a JSON `POST` with `{"url":"…"}` for a text response
+Only `infumap_import` calls the service. It sends a JSON `POST` with `{"url":"…"}` for a text response
 or `{"url":"…","format":"pdf"}` for the original bytes as `application/pdf`. Successful responses
 include the URL after redirects in `X-Final-Url`. Errors use an error status and `{"error":"…"}`.
 Text downloads can also return a PDF's extracted text. A tool call can download up to 16 MiB of text

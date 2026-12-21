@@ -37,6 +37,7 @@ impl<'a> inference::ToolHost for ChatTools<'a> {
   }
 
   fn local_disclosure(&self, name: &str, arguments: &Value) -> Option<Value> {
+    self.resources.infumap_data.as_ref()?.downloader.as_ref()?;
     write::download_requests(name, arguments)
   }
 

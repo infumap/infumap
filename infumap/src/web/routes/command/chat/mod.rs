@@ -394,7 +394,7 @@ struct InfumapData {
   made_work: Mutex<HashMap<String, Vec<Uid>>>,
   /// Where a writing run stores the text of the text items it adds. Given once the run is prepared.
   object_store: Option<Arc<object::ObjectStore>>,
-  /// The download service text items' "fromUrl" goes through (`web_download_url`), for a writing run, if set up.
+  /// The download service for infumap_import (`web_download_url`), for a writing run, if set up.
   downloader: Option<write::Downloader>,
   /// The model this run talks to, as sent: given to new recipes and standalone work.
   work_model: Option<infusdk::item::work::WorkModel>,
@@ -895,7 +895,8 @@ pub async fn serve_chat_stream_route(
   // session with the old contract or change its immutable history.
   if fixed_setup.is_some_and(|setup| {
     setup.tools.iter().any(|tool| {
-      crate::ai::write_contract::TOOLS.contains(&tool.function.name.as_str())
+      !setup.tool_targets.contains_key(&tool.function.name)
+        && crate::ai::write_contract::TOOLS.contains(&tool.function.name.as_str())
         && tool.function.parameters["properties"]["version"]["enum"][0] != crate::ai::write_contract::VERSION
     })
   }) {
@@ -2894,9 +2895,15 @@ async fn prepare_chat_resources(
       _ => None,
     };
     let write = request.uses_infumap_write();
-    let downloader = match write {
+    // A saved chat can still advertise the former fromUrl syntax. Keep its
+    // other writes available without granting a new tool mid-conversation.
+    let imports = setup.is_none_or(|setup| {
+      !setup.tool_targets.contains_key(write::IMPORT_TOOL_NAME)
+        && setup.tools.iter().any(|tool| tool.function.name == write::IMPORT_TOOL_NAME)
+    });
+    let downloader = match write && imports {
       true => write::Downloader::from_config(config).unwrap_or_else(|e| {
-        warn!("Downloads into text items are unavailable: {e}");
+        warn!("URL imports are unavailable: {e}");
         None
       }),
       false => None,
@@ -3673,6 +3680,50 @@ mod tests {
   }
 
   #[tokio::test]
+  async fn a_saved_chat_without_import_keeps_local_writes_only() {
+    let f = fixture().await;
+    let config = config::Config::builder()
+      .add_source(config::File::from_str(
+        r#"
+web_download_url = "http://127.0.0.1:9/download"
+[[chat_providers]]
+id = "a"
+url = "http://127.0.0.1:9/v1"
+adapter = "openai_compatible"
+discover_models = false
+trusted = true
+"#,
+        config::FileFormat::Toml,
+      ))
+      .build()
+      .unwrap();
+    let request: ChatRequest = serde_json::from_value(serde_json::json!({
+      "configuration": {"privacyMode":"guarded", "scope":{"kind":"everything"},
+        "capabilities":["infumap_data","infumap_write"],
+        "model":{"backend":"a", "model":"default", "reasoningEffort":null}},
+      "appliedProfile":null,
+    }))
+    .unwrap();
+    let fresh = prepare_chat_resources(&config, &f.db, &f.session, &request, None).await.unwrap();
+    let mut setup = first_turn_chat_setup(&*f.db.lock().await, &request, &fresh, 0);
+    let resumed = prepare_chat_resources(&config, &f.db, &f.session, &request, Some(&setup)).await.unwrap();
+    assert!(resumed.infumap_data.unwrap().downloader.is_some());
+    setup.tools.retain(|tool| tool.function.name != "infumap_import");
+    let old = prepare_chat_resources(&config, &f.db, &f.session, &request, Some(&setup)).await.unwrap();
+    let data = old.infumap_data.unwrap();
+    assert!(data.write && data.downloader.is_none());
+    data.granted.lock().unwrap().insert(f.a.clone());
+    let add =
+      |item: Value| write_request!({"additions":[{"at":{"into":format!("infumap://{}", f.a)}, "items":[item]}]});
+    let legacy = add(serde_json::json!({"type":"text","title":"a.md","fromUrl":"https://example.org/a"}));
+    let refused = f.call(Some(&data), "infumap_add", legacy).await;
+    assert!(refused.contains("start a new chat"), "{refused}");
+    let local = add(serde_json::json!({"type":"note","text":"Local"}));
+    let result = f.call(Some(&data), "infumap_add", local).await;
+    assert_eq!(serde_json::from_str::<Value>(&result).unwrap()["created"][0]["type"], "note");
+  }
+
+  #[tokio::test]
   async fn a_small_collection_is_listed_in_the_system_prompt() {
     let f = fixture().await;
     let scope = f.infumap_data(true).await.scope.unwrap();
@@ -3707,10 +3758,11 @@ mod tests {
   async fn disclosure_checks_cover_saved_tool_mappings_and_downloads_before_dispatch() {
     use test_model_server::{FakeReply, fake_model_server_with};
     let f = fixture().await;
-    let download = write_request!({"additions": [{"at": {"into": format!("infumap://{}", f.x)},
-      "items": [{"type": "text", "title": "report.md", "fromUrl": "https://example.org/report"}]}]});
-    assert!(write::download_requests("infumap_add", &download).is_some());
-    for (name, args) in [("web_search", serde_json::json!({"query":"sensitive"})), ("infumap_add", download)] {
+    let download = write_request!({"at": {"into": format!("infumap://{}", f.x)},
+      "items": [{"format": "markdown", "title": "report.md", "url": "https://example.org/report"}]});
+    assert!(write::download_requests("infumap_import", &download).is_some());
+    assert!(write::download_requests("infumap_add", &download).is_none());
+    for (name, args) in [("web_search", serde_json::json!({"query":"sensitive"})), ("infumap_import", download)] {
       for mode in [PrivacyMode::Private, PrivacyMode::Guarded] {
         let (url, bodies) = fake_model_server_with({
           let args = args.clone();
@@ -3741,7 +3793,7 @@ url = "http://127.0.0.1:9/mcp"
             .build()
             .unwrap(),
         );
-        let capabilities = if name == "infumap_add" { vec!["infumap_data", "infumap_write"] } else { vec![] };
+        let capabilities = if name == "infumap_import" { vec!["infumap_data", "infumap_write"] } else { vec![] };
         let request: ChatRequest = serde_json::from_value(serde_json::json!({
           "messages": [{"role":"user", "content":"Research this"}],
           "configuration": { "privacyMode": mode, "scope": {"kind":"everything"}, "capabilities": capabilities,

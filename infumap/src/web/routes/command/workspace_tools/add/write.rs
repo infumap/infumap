@@ -14,9 +14,9 @@
 // You should have received a copy of the GNU Affero General Public License
 // along with this program.  If not, see <https://www.gnu.org/licenses/>.
 
-//! An `infumap_add` call planned and written under one database lock, with the container sync deltas the add-item
+//! An `infumap_add` or `infumap_import` call planned and written under one database lock, with the container sync deltas the add-item
 //! command records, so open views pick up the new items. Text and file objects are stored first, outside the lock,
-//! as in the add-item command. Items with "fromUrl" are downloaded before storage.
+//! as in the add-item command. Imports are downloaded before storage.
 
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
@@ -107,9 +107,7 @@ pub async fn write(
   grant: &Grant<'_>,
   call: &mut AddCall,
 ) -> Result<Done, Failed> {
-  let downloads = call.downloads();
-  let has_files = downloads.iter().any(|spec| matches!(spec.kind, SpecKind::File(_)));
-  let downloads = !downloads.is_empty();
+  let downloads = !call.downloads().is_empty();
   let outcome = |result: InfuResult<Result<Done, Vec<Problem>>>| match result {
     Ok(Ok(done)) => Ok(done),
     Ok(Err(problems)) => Err(Failed::Problems(problems)),
@@ -118,25 +116,20 @@ pub async fn write(
   if !downloads && call.texts().is_empty() {
     return outcome(execute(&mut db.lock().await, grant, call).await);
   }
-  let Some(object_store) = object_store else {
-    return Err(Failed::Problems(vec![Problem {
-      code: ProblemCode::InvalidInput,
-      path: String::new(),
-      message: if has_files { "File items can't be added here." } else { "Text items can't be added here." }.to_owned(),
-    }]));
-  };
   if downloads && downloader.is_none() {
     return Err(Failed::Problems(vec![Problem {
       code: ProblemCode::InvalidInput,
       path: String::new(),
-      message: if has_files {
-        "\"fromUrl\" isn't available: no download service is set up."
-      } else {
-        "\"fromUrl\" isn't available: no download service is set up. Give text items their \"text\"."
-      }
-      .to_owned(),
+      message: "infumap_import is unavailable because no download service is configured for this chat.".to_owned(),
     }]));
   }
+  let Some(object_store) = object_store else {
+    return Err(Failed::Problems(vec![Problem {
+      code: ProblemCode::InvalidInput,
+      path: String::new(),
+      message: "Text and file items can't be added here.".to_owned(),
+    }]));
+  };
   let key = {
     let db = db.lock().await;
     if let Err(problems) = plan(&db, grant, call) {
@@ -274,7 +267,7 @@ async fn execute(
 
 #[cfg(test)]
 mod tests {
-  use super::super::spec::parse_call;
+  use super::super::spec::{parse_call, parse_import};
   use super::*;
   use crate::storage::db::container_sync::ContainerSyncLookup;
   use crate::web::routes::command::scope::test_db::TestDb;
@@ -530,7 +523,7 @@ mod tests {
       {"type": "text", "title": "a.md", "text": "a"}]}]}))
     .unwrap();
     let Err(Failed::Problems(problems)) = write_call(&db, None, &user_id, &mut call).await else { panic!("written") };
-    assert_eq!(problems[0].message, "Text items can't be added here.");
+    assert_eq!(problems[0].message, "Text and file items can't be added here.");
     let mut call = parse_call(&write_request!({"additions": [{"at": {"into": link(&table)}, "items": [
       {"type": "note", "text": "a"}]}]}))
     .unwrap();
@@ -554,74 +547,48 @@ mod tests {
 
   #[tokio::test]
   async fn a_failed_download_leaves_out_only_its_item() {
-    let (db, user_id, _, table, row, comment, _dir) = setup().await;
+    let (db, user_id, _, table, _, _, _dir) = setup().await;
     let db = Arc::new(db);
     let object_store = local_object_store(&*db.lock().await);
     let downloader = super::super::download::tests::downloader(super::super::download::tests::fake_service().await);
-    let download = |title: &str, path: &str| json!({"type": "text", "title": title, "fromUrl": format!("https://news.example{path}")});
-    let mut call = parse_call(&write_request!({"additions": [
-      {"at": {"into": link(&table)}, "items": [
-        {"type": "note", "text": "20240312_A", "attachments": [download("a.md", "/ok/a"), {"type": "rating", "field": "Rating", "value": 4}]},
-        {"type": "note", "text": "B", "attachments": [download("b.md", "/missing"), {"type": "rating", "field": "Rating", "value": 2}]},
-        {"type": "note", "text": "C", "attachments": [{"type": "rating", "value": 3}, download("e.md", "/missing")]},
-        {"type": "text", "title": "c.md", "fromUrl": "https://news.example/missing", "attachments": [{"type": "rating", "value": 1}]}]},
-      {"at": {"attachTo": link(&row), "field": "Rating"}, "items": [download("d.md", "/missing")]}]}))
+    let mut call = parse_import(&write_request!({"at": {"into": link(&table)}, "items": [
+      {"format":"markdown", "title":"a.md", "url":"https://news.example/ok/a",
+       "attachments":[{"type":"rating", "field":"Rating", "value":4}]},
+      {"format":"markdown", "title":"b.md", "url":"https://news.example/missing",
+       "attachments":[{"type":"rating", "field":"Rating", "value":1}]},
+      {"format":"pdf", "title":"report.pdf", "url":"https://news.example/report"}
+    ]}))
     .unwrap();
     let ids = call.texts().into_iter().map(|text| text.id.clone()).collect::<Vec<_>>();
+    let SpecKind::File(file) = &call.additions[0].items[2].kind else { panic!() };
+    let pdf_id = file.id.clone();
     let mut done = written(write_with(&db, Some(&object_store), Some(&downloader), &user_id, &mut call).await);
     done.finish().await;
-
     let result = done.plan.result_json();
     assert_eq!(
       result["notAdded"],
       json!([
-        {"path": "additions[0].items[1].attachments[0]", "reason": "Not added: Failed to fetch URL: HTTP 404."},
-        {"path": "additions[0].items[2].attachments[1]", "reason": "Not added: Failed to fetch URL: HTTP 404."},
-        {"path": "additions[0].items[3]", "reason": "Not added: Failed to fetch URL: HTTP 404."},
-        {"path": "additions[1].items[0]", "reason": "Not added: Failed to fetch URL: HTTP 404."},
+        {"path":"items[1]", "reason":"Not added: Failed to fetch URL: HTTP 404."}
       ])
     );
-    assert!(
-      result["summary"]
-        .as_str()
-        .unwrap()
-        .ends_with(" 4 text items not added: their download failed, as notAdded says."),
-      "{result}"
-    );
-    let downloaded = result["created"]
-      .as_array()
-      .unwrap()
-      .iter()
-      .find(|created| created["path"] == "additions[0].items[0].attachments[0]")
-      .unwrap();
-    assert_eq!(downloaded["source"], "https://news.example/ok/a");
-    assert_eq!(downloaded["start"], "# a\n\nText of a.");
+    let created = result["created"].as_array().unwrap();
+    assert_eq!(created.len(), 3);
+    let entry = |path: &str| created.iter().find(|item| item["path"] == path).unwrap();
+    assert_eq!(entry("items[0]")["source"], "https://news.example/ok/a");
+    assert_eq!(entry("items[0]")["start"], "# a\n\nText of a.");
+    assert_eq!(entry("items[0].attachments[0]")["field"], "Rating");
+    assert_eq!(entry("items[2]")["source"], "https://news.example/report");
+    assert_eq!(entry("items[2]")["type"], "file");
 
     let db = db.lock().await;
     let key = db.user.get(&user_id).unwrap().object_encryption_key.clone();
-    let stored = object::get(object_store.clone(), user_id.clone(), ids[0].clone(), &key).await.unwrap();
-    assert_eq!(stored, b"# a\n\nText of a.");
-    assert_eq!(db.item.get(&ids[0]).unwrap().file_size_bytes, Some(stored.len() as i64));
-    for id in &ids[1..] {
-      assert!(db.item.get(id).is_err());
-      assert!(object::get(object_store.clone(), user_id.clone(), id.clone(), &key).await.is_err(), "{id}");
+    for (id, bytes) in [(&ids[0], b"# a\n\nText of a.".as_slice()), (&pdf_id, b"%PDF-1.7\n%%EOF".as_slice())] {
+      let stored = object::get(object_store.clone(), user_id.clone(), id.clone(), &key).await.unwrap();
+      assert_eq!(stored, bytes);
+      assert_eq!(db.item.get(id).unwrap().file_size_bytes, Some(stored.len() as i64));
     }
-    // A failed download leaves the other field intact.
-    let rows = db.item.get_children(&table).unwrap();
-    let b = rows.iter().find(|item| item.title.as_deref() == Some("B")).unwrap();
-    let cells = attachments_in_order(&db, &b.id).into_iter().map(|item| item.item_type).collect::<Vec<_>>();
-    assert_eq!(cells, [ItemType::Rating]);
-    assert_eq!(db.item.get_attachments(&b.id).unwrap()[0].field.as_deref(), Some("Rating"));
-    // A failed last cell leaves no empty cell behind.
-    let c = rows.iter().find(|item| item.title.as_deref() == Some("C")).unwrap();
-    let cells = attachments_in_order(&db, &c.id).into_iter().map(|item| item.item_type).collect::<Vec<_>>();
-    assert_eq!(cells, [ItemType::Rating]);
-    // The text item that failed was a row: neither it nor its rating was added.
-    assert_eq!(rows.len(), 4);
-    // The failed download leaves only the existing comment on this row.
-    let remaining = db.item.get_attachments(&row).unwrap();
-    assert_eq!(remaining.len(), 1);
-    assert_eq!(remaining[0].id, comment);
+    assert!(db.item.get(&ids[1]).is_err());
+    assert!(object::get(object_store.clone(), user_id.clone(), ids[1].clone(), &key).await.is_err());
   }
 
   #[tokio::test]
@@ -648,9 +615,9 @@ mod tests {
     let db = Arc::new(db);
     let object_store = local_object_store(&*db.lock().await);
     let downloader = super::super::download::tests::downloader(super::super::download::tests::fake_service().await);
-    let mut call = parse_call(&write_request!({"additions": [{"at": {"attachTo": link(&note)}, "items": [
-      {"type": "text", "title": "x.md", "fromUrl": "https://news.example/missing"},
-      {"type": "text", "title": "y.md", "fromUrl": "https://news.example/ok/y"}]}]}))
+    let mut call = parse_import(&write_request!({"at": {"attachTo": link(&note)}, "items": [
+      {"format": "markdown", "title": "x.md", "url": "https://news.example/missing"},
+      {"format": "markdown", "title": "y.md", "url": "https://news.example/ok/y"}]}))
     .unwrap();
     let done = written(write_with(&db, Some(&object_store), Some(&downloader), &user_id, &mut call).await);
     assert_eq!(done.plan.not_added.len(), 1);
@@ -683,8 +650,8 @@ mod tests {
     let object_store = local_object_store(&*db.lock().await);
     let downloader = super::super::download::tests::downloader(super::super::download::tests::fake_service().await);
     let before = db.lock().await.item.get_children(&home).unwrap().len();
-    let mut call = parse_call(&write_request!({"additions": [{"at": {"below": link(&kyoto)}, "items": [
-      {"type": "text", "title": "x.md", "fromUrl": "https://news.example/missing"}]}]}))
+    let mut call = parse_import(&write_request!({"at": {"below": link(&kyoto)}, "items": [
+      {"format": "markdown", "title": "x.md", "url": "https://news.example/missing"}]}))
     .unwrap();
     let done = written(write_with(&db, Some(&object_store), Some(&downloader), &user_id, &mut call).await);
     assert_eq!(done.plan.summary, "Nothing was added. 1 text item not added: its download failed, as notAdded says.");
@@ -695,17 +662,17 @@ mod tests {
   }
 
   #[tokio::test]
-  async fn without_a_download_service_from_url_is_refused() {
+  async fn without_a_download_service_import_is_refused() {
     let (db, user_id, _, table, _, _, _dir) = setup().await;
     let db = Arc::new(db);
     let object_store = local_object_store(&*db.lock().await);
-    let mut call = parse_call(&write_request!({"additions": [{"at": {"into": link(&table)}, "items": [
-      {"type": "text", "title": "x.md", "fromUrl": "https://news.example/ok/x"}]}]}))
+    let mut call = parse_import(&write_request!({"at": {"into": link(&table)}, "items": [
+      {"format": "markdown", "title": "x.md", "url": "https://news.example/ok/x"}]}))
     .unwrap();
     let Err(Failed::Problems(problems)) = write_call(&db, Some(&object_store), &user_id, &mut call).await else {
       panic!("written")
     };
-    assert!(problems[0].message.starts_with("\"fromUrl\" isn't available"), "{problems:?}");
+    assert!(problems[0].message.starts_with("infumap_import is unavailable"), "{problems:?}");
   }
 
   #[tokio::test]

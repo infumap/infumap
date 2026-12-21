@@ -14,12 +14,11 @@
 // You should have received a copy of the GNU Affero General Public License
 // along with this program.  If not, see <https://www.gnu.org/licenses/>.
 
-//! The `infumap_add` chat tool: a model adds notes, pages, composites, tables, ratings, links and dividers to the
-//! user's pages and tables, and attachments to items.
+//! `infumap_add` and `infumap_import` share placement, previews and storage.
 //!
 //! `spec` reads a call into specs and makes every check that needs no database. `plan` resolves the specs against the
 //! database into the items to add and the result, with the checks that depend on where items go. `write` plans and
-//! writes a call under one lock. `download` gets the text of text items given "fromUrl".
+//! writes a call under one lock. `download` fetches Markdown and original PDFs for imports.
 
 mod build;
 mod download;
@@ -45,23 +44,21 @@ pub(in crate::web::routes::command) use build::{At, Build, Holder};
 pub(in crate::web::routes::command) use download::Downloader;
 pub(crate) use download::web_download_url_from_config;
 pub(super) use plan::{Grant, problems_json, visible_columns};
-pub(super) use spec::{Destination, InputSpec, Place, destination, parse_call, parse_work_inputs};
+pub(super) use spec::{Destination, InputSpec, Place, destination, parse_call, parse_import, parse_work_inputs};
 pub(in crate::web::routes::command) use spec::{NoteSpec, Spec, SpecKind, TableSpec, note_spec};
 use write::{Failed, write};
 
 pub(super) const TOOL_NAME: &str = "infumap_add";
 
-/// Loose on purpose: the call is checked strictly when it runs, and every problem is reported at its path. Deep
-/// recursive schemas are where providers and llama-server's grammar support differ. `downloads` is whether an item
-/// can use "fromUrl", the one thing that can fail for an item on its own.
-pub(super) fn tool_spec(downloads: bool) -> OpenAiToolSpec {
-  let mut description =
+pub(in crate::web::routes::command) const IMPORT_TOOL_NAME: &str = "infumap_import";
+
+/// The provider sees only the envelope. Recursive schemas vary in support
+/// across providers, so the server checks each item and reports its path.
+pub(super) fn tool_spec() -> OpenAiToolSpec {
+  let description =
     "Add items and attachments, including reusable recipes (type recipe) and single tasks (type work). \
     Use infumap_help for item properties, placement or recipe examples."
       .to_owned();
-  if downloads {
-    description.push_str(" For fromUrl use the downloads help topic. Check notAdded for individual failures.");
-  }
   OpenAiToolSpec {
     tool_type: "function".to_owned(),
     function: OpenAiToolFunctionSpec {
@@ -92,6 +89,28 @@ pub(super) fn tool_spec(downloads: bool) -> OpenAiToolSpec {
   }
 }
 
+pub(super) fn import_tool_spec() -> OpenAiToolSpec {
+  OpenAiToolSpec {
+    tool_type: "function".to_owned(),
+    function: OpenAiToolFunctionSpec {
+      name: IMPORT_TOOL_NAME.to_owned(),
+      description: "Save web pages or PDFs from URLs. See infumap_help topic downloads for syntax.".to_owned(),
+      parameters: json!({
+        "type": "object",
+        "properties": {
+          "version": { "type": "integer", "enum": [crate::ai::write_contract::VERSION] },
+          "at": { "type": "object" },
+          "items": { "type": "array", "minItems": 1, "items": { "type": "object" } }
+        },
+        "required": ["version", "at", "items"],
+        "additionalProperties": false
+      }),
+    },
+  }
+}
+
+type Parsed = Result<spec::AddCall, Vec<spec::Problem>>;
+
 /// The caller may grant the returned pages to later calls. New recipes and
 /// standalone work inherit the model supplied by the caller.
 pub(super) async fn run<'a>(
@@ -101,9 +120,9 @@ pub(super) async fn run<'a>(
   user_id: &Uid,
   scope: Option<&ResolvedScope>,
   context: impl Into<super::WriteContext<'a>>,
-  arguments: &Value,
+  parsed: Parsed,
 ) -> (String, Vec<Uid>) {
-  let mut call = match parse_call(arguments) {
+  let mut call = match parsed {
     Ok(call) => call,
     Err(problems) => return (problems_json(&problems).to_string(), vec![]),
   };
@@ -136,10 +155,9 @@ pub(super) async fn run<'a>(
   (result, vec![])
 }
 
-/// Only the addresses and requested formats leave Infumap. Bind all nested
-/// downloads to a single decision because the add operation runs as one call.
+/// Review the whole batch together, disclosing only the requested addresses and formats.
 pub(super) fn download_requests(arguments: &Value) -> Option<Value> {
-  let call = parse_call(arguments).ok()?;
+  let call = parse_import(arguments).ok()?;
   let requests = call
     .downloads()
     .into_iter()
@@ -158,9 +176,9 @@ pub(super) fn preview(
   user_id: &Uid,
   scope: Option<&ResolvedScope>,
   granted: &HashSet<Uid>,
-  arguments: &Value,
+  parsed: Parsed,
 ) -> Value {
-  let call = match parse_call(arguments) {
+  let call = match parsed {
     Ok(call) => call,
     Err(problems) => return problems_preview(&problems),
   };
@@ -262,10 +280,19 @@ mod tests {
   use infusdk::web::WebApiJsonSerializable;
 
   #[test]
-  fn download_parameters_are_described_only_when_enabled() {
-    assert!(tool_spec(true).function.description.contains("fromUrl"));
-    assert!(tool_spec(true).function.description.contains("notAdded"));
-    assert!(!tool_spec(false).function.description.contains("fromUrl"));
+  fn import_and_its_help_are_offered_only_with_downloads() {
+    let config = config::Config::default();
+    for enabled in [false, true] {
+      let tools = super::super::write::specs(enabled);
+      assert!(tools.iter().any(|tool| tool.function.name == TOOL_NAME));
+      assert_eq!(tools.iter().any(|tool| tool.function.name == IMPORT_TOOL_NAME), enabled);
+      let help = super::super::help::tool_spec(enabled);
+      let topics = &help.function.parameters["properties"]["topic"]["enum"];
+      assert_eq!(topics.as_array().unwrap().iter().any(|topic| topic == "downloads"), enabled);
+      let text = super::super::help::run(&json!({"topic":"downloads"}), enabled, &config);
+      assert_eq!(text.contains("infumap_import"), enabled);
+    }
+    assert!(!tool_spec().function.description.contains("fromUrl"));
   }
 
   /// The pages a call makes are given back, so the chat may fill them; nothing else is.
@@ -279,14 +306,14 @@ mod tests {
     let call = write_request!({"additions": [{"at": {"into": format!("infumap://{trip}")}, "items": [
       {"type": "page", "title": "Day 1", "layout": "list", "items": [{"type": "page", "title": "Morning", "layout": "list"}]},
       {"type": "note", "text": "Packing list"}]}]});
-    let (result, pages) = run(&db, None, None, &user_id, None, &HashSet::from([trip.clone()]), &call).await;
+    let (result, pages) = run(&db, None, None, &user_id, None, &HashSet::from([trip.clone()]), parse_call(&call)).await;
     let parsed: Value = serde_json::from_str(&result).unwrap();
     let created = parsed["created"].as_array().unwrap_or_else(|| panic!("{result}"));
     let id = |index: usize| created[index]["link"].as_str().unwrap().strip_prefix("infumap://").unwrap().to_owned();
     let made = (0..created.len()).filter(|&index| created[index]["type"] == "page").map(id).collect::<Vec<_>>();
     assert_eq!(made.len(), 2, "{result}");
     assert_eq!(pages.iter().collect::<HashSet<_>>(), made.iter().collect::<HashSet<_>>());
-    let (refused, pages) = run(&db, None, None, &user_id, None, &HashSet::new(), &call).await;
+    let (refused, pages) = run(&db, None, None, &user_id, None, &HashSet::new(), parse_call(&call)).await;
     assert!(refused.contains("\"problems\"") && pages.is_empty(), "{refused}");
   }
 
@@ -305,10 +332,10 @@ mod tests {
       &t.user_id,
       Some(&scope),
       &HashSet::from([trip.clone()]),
-      &write_request!({"additions": [
+      parse_call(&write_request!({"additions": [
         {"at": {"into": link(&trip)}, "items": [
           {"type": "note", "text": "Packing list", "attachments": [{"type": "rating", "value": 4}]}]},
-        {"at": {"below": link(&anchor)}, "items": [{"type": "note", "text": "Kyoto"}]}]}),
+        {"at": {"below": link(&anchor)}, "items": [{"type": "note", "text": "Kyoto"}]}]})),
     );
     assert!(!shown["summary"].as_str().unwrap().contains("infumap://"), "{shown}");
     assert_eq!(
@@ -328,7 +355,9 @@ mod tests {
       &t.user_id,
       Some(&scope),
       &HashSet::new(),
-      &write_request!({"additions": [{"at": {"into": link(&anchor)}, "items": [{"type": "note", "text": "A"}]}]}),
+      parse_call(
+        &write_request!({"additions": [{"at": {"into": link(&anchor)}, "items": [{"type": "note", "text": "A"}]}]}),
+      ),
     );
     assert!(refused["problems"][0].as_str().unwrap().starts_with("additions[0].at.into: "), "{refused}");
   }
@@ -339,16 +368,26 @@ mod tests {
     let mut t = TestDb::new().await;
     let home = t.home_id.clone();
     let trip = t.page(&home, "Trip").await;
-    let call =
-      |item: Value| write_request!({"additions": [{"at": {"into": format!("infumap://{trip}")}, "items": [item]}]});
-    let download = call(json!({"type": "text", "title": "a.md", "fromUrl": "https://acme.example/news/1"}));
-    assert_eq!(download_requests(&download), Some(json!([{"url":"https://acme.example/news/1"}])));
-    assert!(download_requests(&call(json!({"type": "text", "title": "a.md", "text": "x"}))).is_none());
-    assert!(download_requests(&write_request!({"additions": "not a call"})).is_none());
-    let shown = preview(&t.db, &t.user_id, None, &HashSet::from([trip.clone()]), &download);
+    let download = write_request!({"at": {"into": format!("infumap://{trip}")}, "items": [
+      {"format":"markdown", "title":"a.md", "url":"https://acme.example/news/1"},
+      {"format":"pdf", "title":"b.pdf", "url":"https://acme.example/report"}
+    ]});
+    assert_eq!(
+      download_requests(&download),
+      Some(json!([
+        {"url":"https://acme.example/news/1"}, {"url":"https://acme.example/report", "format":"pdf"}
+      ]))
+    );
+    assert!(download_requests(&write_request!({"items": "not a call"})).is_none());
+    let shown = preview(&t.db, &t.user_id, None, &HashSet::from([trip.clone()]), parse_import(&download));
     assert_eq!(
       shown["entries"],
-      json!([{"label": "a.md", "lines": ["new text in Trip, downloaded from https://acme.example/news/1"]}])
+      json!([
+        {"label":"a.md", "lines":["new text in Trip, downloaded from https://acme.example/news/1"]},
+        {"label":"b.pdf", "lines":["new file in Trip, downloaded from https://acme.example/report"]}
+      ])
     );
+    let refused = preview(&t.db, &t.user_id, None, &HashSet::new(), parse_import(&download));
+    assert!(refused["problems"][0].as_str().unwrap().starts_with("at.into: "), "{refused}");
   }
 }

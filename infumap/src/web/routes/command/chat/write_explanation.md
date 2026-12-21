@@ -1,6 +1,6 @@
 ## Writing to Infumap
 
-Use "version":2 in every add, update, apply or work call. Copy infumap:// links from messages and results. Check results for problems, skipped items and new links. After a partial failure, read the destination before retrying.
+Use "version":2 in every write call. Copy infumap:// links from messages and results. Check results for problems, skipped items and new links. After a partial failure, read the destination before retrying.
 
 Use infumap_help for specialized syntax, for example {"topic":"tables"}. Reuse help already in this chat. Simple edits need no lookup.
 

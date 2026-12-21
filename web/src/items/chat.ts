@@ -295,6 +295,9 @@ function chatStatusTextFromEvent(event: ChatStreamEvent): string {
       if (event.name == "infumap_add") {
         return "Adding to Infumap";
       }
+      if (event.name == "infumap_import") {
+        return "Importing into Infumap";
+      }
       if (event.name == "infumap_update") {
         return "Changing Infumap items";
       }
@@ -1494,7 +1497,7 @@ async function followQueryChatRun(
         setQueryChatContextTokens(store, queryItem, event.tokens, event.exact);
       }
       // The server wrote items without a command from this client, so open views learn of them by a container sync.
-      if (event.type == "tool_call_finished" && ["infumap_add", "infumap_update", "infumap_apply", "infumap_work"].includes(event.name)) {
+      if (event.type == "tool_call_finished" && ["infumap_add", "infumap_import", "infumap_update", "infumap_apply", "infumap_work"].includes(event.name)) {
         requestContainerSyncSoon(store);
       }
       applyQueryChatStreamEvent(queryItem.id, event);

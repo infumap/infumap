@@ -198,6 +198,11 @@ A chat keeps the tools it started with. If a tool source becomes unavailable lat
 the model is told the source is unavailable when it tries to use it. If a chat's collection is deleted, the chat
 can't continue; start a new one.
 
+If your server has a [download service](configuration.md#gpu-tools-and-chat), enable Infumap writing
+and ask the chat to save web pages or PDFs to a destination. You can save the extracted text as Markdown
+or keep the original PDF. Each `infumap_import` call uses one destination. If a download fails, the other
+documents can still be saved. Start a new chat for imports if your chat predates this tool.
+
 An unavailable resource, marked with a warning, needs an explicit repair before sending: choose another
 scope or model, choose a supported reasoning effort, or disable a missing tool source. A profile
 with missing resources can still be applied and repaired. If availability could not be checked, the
@@ -247,7 +252,7 @@ to control what the current turn can send outside your trusted environment.
 In Guarded mode the GPU tools model uses a built-in system prompt to review each round of
 outgoing requests. It sees your current instruction, allowed topics, limited information about
 sources available to the chat, and the proposed destinations and arguments. For downloads it sees
-the URLs and formats. One decision covers all downloads in the same add operation. The review
+the URLs and formats. One decision covers all downloads in the same import call. The review
 runs separately from the conversation.
 
 Routine public research can proceed automatically. If a request could reveal a sensitive interest

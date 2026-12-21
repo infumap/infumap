@@ -14,7 +14,7 @@
 // You should have received a copy of the GNU Affero General Public License
 // along with this program.  If not, see <https://www.gnu.org/licenses/>.
 
-//! Downloads for "fromUrl" items, through the service `web_download_url` names.
+//! Downloads for `infumap_import`, through the service `web_download_url` names.
 //!
 //! Infumap doesn't fetch pages itself. Getting a page's text can take a real browser, a person passing a challenge in
 //! one, and PDF extraction; a separate service (IMWebSearch's `/download`) does that, and Infumap only needs its
@@ -47,7 +47,7 @@ const FINAL_URL_HEADER: &str = "x-final-url";
 /// article; an item past it is not added rather than cut short, since a cut document would pass for a whole one.
 pub const MAX_DOWNLOAD_BYTES: usize = 16 * 1024 * 1024;
 pub const MAX_CALL_DOWNLOAD_BYTES: usize = 64 * 1024 * 1024;
-/// The sidecar's per-PDF limit also bounds the combined PDF bytes streamed for one add call.
+/// The sidecar's per-PDF limit also bounds the combined PDF bytes streamed for one import call.
 const MAX_PDF_DOWNLOAD_BYTES: usize = 128 * 1024 * 1024;
 pub(super) const PDF_MIME_TYPE: &str = "application/pdf";
 const CONCURRENT_TEXT_DOWNLOADS: usize = 4;
@@ -248,7 +248,7 @@ async fn download_files(downloader: &Downloader, files: Vec<&mut FileSpec>) {
 
 #[cfg(test)]
 pub(super) mod tests {
-  use super::super::spec::parse_call;
+  use super::super::spec::parse_import;
   use super::*;
   use config::{File, FileFormat};
   use std::net::SocketAddr;
@@ -286,7 +286,9 @@ pub(super) mod tests {
           let body: Value = serde_json::from_slice(&request[head_end..]).unwrap();
           let url = body["url"].as_str().unwrap().to_owned();
           let path = Url::parse(&url).unwrap().path().to_owned();
-          let (status, headers, text) = if let Some(rest) = path.strip_prefix("/ok/") {
+          let (status, headers, text) = if path == "/report" && body["format"] == "pdf" {
+            ("200 OK", format!("content-type: application/pdf\r\nx-final-url: {url}\r\n"), "%PDF-1.7\n%%EOF".to_owned())
+          } else if let Some(rest) = path.strip_prefix("/ok/") {
             ("200 OK", format!("x-final-url: {url}\r\n"), format!("# {rest}\n\nText of {rest}."))
           } else if path == "/redirected" {
             ("200 OK", "x-final-url: https://elsewhere.example/final\r\n".to_owned(), "Moved text.".to_owned())
@@ -334,18 +336,17 @@ pub(super) mod tests {
   #[tokio::test]
   async fn each_download_gets_its_text_or_its_failure() {
     let downloader = downloader(fake_service().await);
-    let text = |title: &str, url: &str| json!({"type": "text", "title": title, "fromUrl": url});
-    let mut call =
-      parse_call(&write_request!({"additions": [{"at": {"into": "infumap://0123456789abcdef0123456789abcdef"},
+    let text = |title: &str, url: &str| json!({"format": "markdown", "title": title, "url": url});
+    let mut call = parse_import(&write_request!({"at": {"into": "infumap://0123456789abcdef0123456789abcdef"},
       "items": [
-        text("a.md", "https://news.example/ok/a"),
-        {"type": "text", "title": "given.md", "text": "Given."},
+        {"format":"markdown", "title":"a.md", "url":"https://news.example/ok/a",
+          "attachments":[{"type":"text", "title":"given.md", "text":"Given."}]},
         text("missing.md", "https://news.example/missing"),
         text("moved.md", "https://news.example/redirected"),
         text("big.md", "https://news.example/big"),
         text("empty.md", "https://news.example/empty"),
-        {"type": "note", "text": "Row", "attachments": [text("b.md", "https://news.example/ok/b")]}]}]}))
-      .unwrap();
+        text("b.md", "https://news.example/ok/b")]}))
+    .unwrap();
     download_all(&downloader, &mut call).await;
     let texts = call.texts();
     let outcome =
@@ -364,10 +365,9 @@ pub(super) mod tests {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
     drop(listener);
-    let mut call =
-      parse_call(&write_request!({"additions": [{"at": {"into": "infumap://0123456789abcdef0123456789abcdef"},
-      "items": [{"type": "text", "title": "a.md", "fromUrl": "https://news.example/ok/a"}]}]}))
-      .unwrap();
+    let mut call = parse_import(&write_request!({"at": {"into": "infumap://0123456789abcdef0123456789abcdef"},
+      "items": [{"format": "markdown", "title": "a.md", "url": "https://news.example/ok/a"}]}))
+    .unwrap();
     download_all(&downloader(addr), &mut call).await;
     assert!(call.texts()[0].failed.as_deref().unwrap().starts_with("the download service couldn't be reached"));
   }

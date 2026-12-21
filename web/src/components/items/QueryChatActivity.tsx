@@ -57,6 +57,8 @@ function queryChatToolDisplayName(name: string): string {
       return "Read Infumap help";
     case "infumap_add":
       return "Add to Infumap";
+    case "infumap_import":
+      return "Import from URL";
     case "infumap_update":
       return "Change Infumap items";
     case "infumap_apply":
@@ -155,6 +157,10 @@ function queryChatToolCallSignature(name: string, args: unknown): string | null 
   if (name == "infumap_add") {
     const additions = Array.isArray(record?.additions) ? record.additions : null;
     return additions == null ? `${name}()` : `${name}(${additions.length} addition${additions.length == 1 ? "" : "s"})`;
+  }
+  if (name == "infumap_import") {
+    const count = Array.isArray(record?.items) ? record.items.length : null;
+    return count == null ? `${name}()` : `${name}(${count} URL${count == 1 ? "" : "s"})`;
   }
   if (name == "infumap_update") {
     const changes = Array.isArray(record?.changes) ? record.changes : null;

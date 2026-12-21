@@ -1200,7 +1200,7 @@ mod tests {
   }
 
   async fn add_call(db: &Arc<tokio::sync::Mutex<Db>>, user_id: &Uid, granted: &HashSet<Uid>, call: Value) -> Value {
-    let (result, _) = add::run(db, None, None, user_id, None, granted, &call).await;
+    let (result, _) = add::run(db, None, None, user_id, None, granted, add::parse_call(&call)).await;
     serde_json::from_str(&result).unwrap()
   }
 
@@ -1605,7 +1605,7 @@ mod tests {
     let granted = HashSet::from([page.clone()]);
     let into = |item: Value| write_request!({"additions": [{"at": {"into": link(&page)}, "items": [item]}]});
     let found = async |call: Value| {
-      let (result, _) = add::run(&db, None, None, &user_id, Some(&scope), &granted, &call).await;
+      let (result, _) = add::run(&db, None, None, &user_id, Some(&scope), &granted, add::parse_call(&call)).await;
       problems(&serde_json::from_str(&result).unwrap())
     };
 
@@ -1931,7 +1931,7 @@ mod tests {
     let chat_model = WorkModel { backend: "mbp".to_owned(), model: "q6".to_owned(), reasoning_effort: None };
     let add = async |call: Value| -> Value {
       let context = super::super::WriteContext { model: Some(&chat_model), ..(&granted).into() };
-      let (result, _) = add::run(&db, None, None, &user_id, None, context, &call).await;
+      let (result, _) = add::run(&db, None, None, &user_id, None, context, add::parse_call(&call)).await;
       serde_json::from_str(&result).unwrap()
     };
     let created = |result: &Value| {
