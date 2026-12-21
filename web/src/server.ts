@@ -712,6 +712,7 @@ const COMMAND_DESCRIBE_SCOPE_ITEMS = "describe-scope-items";
 const COMMAND_CHAT_TOPICS = "chat-topics";
 const COMMAND_QUERY_PROFILES = "query-profiles";
 const COMMAND_LOAD_CHAT = "load-chat";
+const COMMAND_LOAD_CHAT_TOOL_RESULT = "load-chat-tool-result";
 const COMMAND_CHAT_STORAGE = "chat-storage";
 const COMMAND_DELETE_CHAT_TURNS = "delete-chat-turns";
 const COMMAND_LOAD_CHAT_ATTACHMENT = "load-chat-attachment";
@@ -821,6 +822,9 @@ function getCommandDescription(command: string, payload: any): { description: st
       break;
     case COMMAND_CHAT:
       description = "Generating query response";
+      break;
+    case COMMAND_LOAD_CHAT_TOOL_RESULT:
+      description = "Loading chat tool result";
       break;
     case COMMAND_DELETE_CHAT_TURNS:
       description = "Deleting chat turns";
@@ -1738,6 +1742,13 @@ export const server = {
   loadChat: async (queryItemId: Uid, origin: string | null): Promise<LoadChatResponse> => {
     const send = origin == null ? constructCommandPromise : constructCommandPromise_remote;
     return send(origin, COMMAND_LOAD_CHAT, { queryItemId }, null);
+  },
+
+  loadChatToolResult: async (
+    queryItemId: Uid, requestId: string, round: number, callId: string, origin: string | null,
+  ): Promise<string | null> => {
+    const send = origin == null ? constructCommandPromise : constructCommandPromise_remote;
+    return send(origin, COMMAND_LOAD_CHAT_TOOL_RESULT, { queryItemId, requestId, round, callId }, null);
   },
 
   deleteChatTurns: async (

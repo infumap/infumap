@@ -364,6 +364,7 @@ export const ChatPanel: Component = () => {
                 <Show when={activityOpen() || (state().pendingApprovals?.length ?? 0) > 0}>
                   <div class="mb-2 rounded-control border border-chrome-line p-2 text-[12px]">
                     <QueryChatActivityRounds rounds={() => state().rounds} running={running}
+                      chatTurn={{ queryId: chatItem()!.id, requestId: state().requestId }}
                       errorMessage={() => state().errorMessage} requestId={() => state().requestId}
                       pendingApprovals={() => state().pendingApprovals} />
                   </div>
@@ -384,7 +385,8 @@ export const ChatPanel: Component = () => {
                   Response info · {formatChatActivityElapsed(activity.startedAt, activity.completedAt)}
                 </summary>
                 <div class="mt-2">
-                  <QueryChatActivityRounds rounds={() => activity.rounds} running={() => false} responseInfo />
+                  <QueryChatActivityRounds rounds={() => activity.rounds} running={() => false} responseInfo
+                    chatTurn={{ queryId: chatItem()!.id, requestId: activity.requestId }} />
                 </div>
               </details>
             </>}</Show>

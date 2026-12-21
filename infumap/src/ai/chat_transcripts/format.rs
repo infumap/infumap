@@ -36,7 +36,7 @@ use infusdk::util::infu::InfuResult;
 use infusdk::util::uid::Uid;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 
 /// Version 7 stores only the applied profile ID and name. Earlier files keep
 /// their headers and may contain compact turns appended after the upgrade.
@@ -489,9 +489,31 @@ impl TranscriptTurn {
     })
   }
 
+  /// The recorded tool message, including its original formatting. Call IDs can repeat across rounds.
+  pub(crate) fn tool_result(&self, round: usize, call_id: &str) -> Option<&str> {
+    let mut in_round = false;
+    for entry in &self.entries {
+      match entry {
+        TurnEntry::Request(request) => in_round = request.number == round,
+        TurnEntry::Message(record, _) if in_round => {
+          let message = &record.message;
+          if message.role == "tool" && message.tool_call_id.as_deref() == Some(call_id) {
+            return message.content.as_deref();
+          }
+        }
+        _ => {}
+      }
+    }
+    None
+  }
+
   /// The turn's activity, for showing it: a round per model request, with its reasoning, answer and tool calls.
   pub(crate) fn rounds(&self) -> Vec<ActivityRound> {
-    let annotations = self.end.as_ref().map(|end| end.tool_calls.as_slice()).unwrap_or_default();
+    // End records list annotations in round order. Match each one only once, like the grouped transcript view.
+    let mut annotations = HashMap::<_, VecDeque<_>>::new();
+    for call in self.end.iter().flat_map(|end| &end.tool_calls) {
+      annotations.entry((&call.call_id, &call.name)).or_default().push_back(call);
+    }
     let mut rounds: Vec<ActivityRound> = vec![];
     let mut started_at = None;
     for entry in &self.entries {
@@ -541,8 +563,8 @@ impl TranscriptTurn {
             .flatten()
             .map(|call| {
               annotations
-                .iter()
-                .find(|annotation| annotation.call_id == call.id)
+                .get_mut(&(&call.id, &call.function.name))
+                .and_then(VecDeque::pop_front)
                 .cloned()
                 .unwrap_or_else(|| ActivityToolCall::from_call(call))
             })

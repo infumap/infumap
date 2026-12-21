@@ -25,6 +25,8 @@ import { MOUSE_RIGHT } from "../../input/mouse_down";
 import { ResponseInfo } from "./ChatResponseInfo";
 import { PrivacyReviewLink, QueryPrivacyReview } from "./QueryPrivacyReview";
 import { submitQueryChatToolApproval } from "../../items/chat";
+import { server } from "../../server";
+import { itemState } from "../../store/ItemState";
 import type { QueryChatActivityModelRound, QueryChatActivityToolCall, QueryChatCompletedActivity } from "../../store/StoreProvider_PerItem";
 import { useStore } from "../../store/StoreProvider";
 import {
@@ -411,6 +413,8 @@ const QueryChatToolApproval: Component<{
 
 export const QueryChatActivityRounds: Component<{
   rounds: () => Array<QueryChatActivityModelRound>,
+  /** Identifies recorded results independently of whether this viewer can approve calls. */
+  chatTurn?: { queryId: Uid, requestId: string },
   /** The live panel above the full chat composer. */
   liveChat?: boolean,
   /** Completed chat turn. The transcript already shows the final answer. */
@@ -422,14 +426,54 @@ export const QueryChatActivityRounds: Component<{
 }> = (props) => {
   const visibleRoundCount = () => props.rounds().filter(queryChatRoundHasContent).length;
   const errorMessage = () => props.errorMessage?.() ?? null;
+  const detailsClass = () => props.liveChat ? "mt-1 min-w-0 text-[12px] text-neutral-500 open:w-full" : "mt-1 text-[11px] text-neutral-500";
+  const preClass = "mt-1 select-text whitespace-pre-wrap wrap-anywhere text-neutral-600";
   const ToolDetails = (input: { label: string, value: unknown }) => (
     <Show when={queryChatHasJsonValue(input.value)}>
-      <details class={props.liveChat ? "mt-1 min-w-0 text-[12px] text-neutral-500 open:w-full" : "mt-1 text-[11px] text-neutral-500"}>
+      <details class={detailsClass()}>
         <summary class="cursor-pointer select-none" classList={{ "text-neutral-400": !props.liveChat }}>{input.label}</summary>
-        <pre class="mt-1 select-text whitespace-pre-wrap wrap-anywhere text-neutral-600">{queryChatPrettyJson(input.value)}</pre>
+        <pre class={preClass}>{queryChatPrettyJson(input.value)}</pre>
       </details>
     </Show>
   );
+  const ChatResult = (input: { turn: { queryId: Uid, requestId: string }, round: number, call: QueryChatActivityToolCall }) => {
+    const [text, setText] = createSignal<string>();
+    const [loading, setLoading] = createSignal(false);
+    const [error, setError] = createSignal("");
+    const load = async () => {
+      if (loading() || text() != null) { return; }
+      const { queryId, requestId } = input.turn;
+      setLoading(true);
+      setError("");
+      try {
+        const query = itemState.get(queryId);
+        if (!query) { throw new Error("Chat unavailable"); }
+        const result = await server.loadChatToolResult(queryId, requestId, input.round, input.call.callId, query.origin);
+        if (result == null) { setError(props.running() ? "Full result not yet saved." : "No full result was recorded."); }
+        else { setText(result); }
+      } catch {
+        setError("Could not load the full result.");
+      } finally {
+        setLoading(false);
+      }
+    };
+    return <details class={detailsClass()} onToggle={ev => { if (ev.currentTarget.open) { void load(); } }}>
+      <summary class="cursor-pointer select-none" classList={{ "text-neutral-400": !props.liveChat }}>Result</summary>
+      <Show when={loading()}><div role="status">Loading result…</div></Show>
+      <Show when={error()}>
+        <div role="status">{error()} <button type="button" class="cursor-pointer text-blue-700 hover:underline" onClick={load}>Retry</button></div>
+        <Show when={queryChatHasJsonValue(input.call.resultPreview)}>
+          <div class="mt-1">Result preview</div>
+          <pre class={preClass}>{queryChatPrettyJson(input.call.resultPreview)}</pre>
+        </Show>
+      </Show>
+      <Show when={text() != null}>
+        <Show when={text() != ""} fallback={<div>Empty result</div>}>
+          <pre class={preClass}>{text()}</pre>
+        </Show>
+      </Show>
+    </details>;
+  };
   return (
     <>
       <Index each={props.rounds()}>{(round, index) => {
@@ -510,7 +554,12 @@ export const QueryChatActivityRounds: Component<{
                   </Show>
                   <div class={props.liveChat ? "flex flex-wrap gap-x-4" : "contents"}>
                     <ToolDetails label="Arguments" value={toolCall().status == "awaiting_approval" ? null : toolCall().arguments} />
-                    <ToolDetails label="Result" value={toolCall().resultPreview} />
+                    <Show when={props.chatTurn} fallback={<ToolDetails label="Result preview" value={toolCall().resultPreview} />}>
+                      {turn => <Show keyed when={toolCall().status == "complete" &&
+                        JSON.stringify([turn().queryId, turn().requestId, round().number, toolCall().callId])}>
+                        {_key => <ChatResult turn={turn()} round={round().number} call={toolCall()} />}
+                      </Show>}
+                    </Show>
                   </div>
                 </div>
               </div>
@@ -630,6 +679,7 @@ export const QueryChatCompletedActivityTrace: Component<{
         <div class="min-h-0 grow overflow-y-auto">
           <div ref={observeBody} class="px-3 py-2 text-[13px] text-neutral-700">
             <QueryChatActivityRounds
+              chatTurn={{ queryId: props.queryId, requestId: props.activity.requestId }}
               rounds={() => props.activity.rounds}
               responseInfo
               running={() => false} />

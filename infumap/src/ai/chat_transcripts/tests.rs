@@ -395,6 +395,47 @@ async fn rounds_come_from_requests_and_replies() {
 }
 
 #[tokio::test]
+async fn tool_results_and_previews_are_scoped_to_the_round() {
+  let f = Fixture::new();
+  let mut locked = f.create().await;
+  locked.append_user(user("r", "help")).await.unwrap();
+  let mut ended = end("r", TurnOutcome::Completed);
+  for (number, topic, text) in [(1, "items", "# Items\n\n  Example\n"), (2, "tables", "Table guide")] {
+    let call = crate::ai::inference::OpenAiToolCall {
+      id: "same".into(),
+      tool_type: "function".into(),
+      function: crate::ai::inference::OpenAiToolCallFunction {
+        name: "infumap_help".into(),
+        arguments: serde_json::json!({"topic":topic}),
+      },
+    };
+    let mut activity = ActivityToolCall::from_call(&call);
+    activity.result_preview = Some(call.function.arguments.clone());
+    ended.tool_calls.push(activity);
+    let mut reply = message("assistant", "");
+    reply.tool_calls = Some(vec![call]);
+    locked.append_request(request("r", number, number * 2)).await.unwrap();
+    locked.append_response(response("r", number, reply, false)).await.unwrap();
+    locked
+      .append_message(MessageRecord {
+        request_id: "r".into(),
+        message: ChatHistoryMessage { tool_call_id: Some("same".into()), ..message("tool", text) },
+        made: vec![],
+      })
+      .await
+      .unwrap();
+  }
+  locked.append_end(ended).await.unwrap();
+  let turn = &locked.transcript().unwrap().turns[0];
+  assert_eq!(turn.tool_result(1, "same"), Some("# Items\n\n  Example\n"));
+  assert_eq!(turn.tool_result(2, "same"), Some("Table guide"));
+  assert_eq!(turn.tool_result(3, "same"), None);
+  assert_eq!(turn.tool_result(2, "other"), None);
+  let rounds = turn.rounds();
+  assert_eq!(rounds[1].tool_calls[0].result_preview.as_ref().unwrap()["topic"], "tables");
+}
+
+#[tokio::test]
 async fn consecutive_errors_keep_whole_tool_rounds_without_dangling_calls_or_partial_answers() {
   let f = Fixture::new();
   let mut locked = f.create().await;

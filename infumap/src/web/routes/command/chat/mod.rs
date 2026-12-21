@@ -1998,6 +1998,31 @@ pub(super) async fn handle_load_chat(
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct LoadChatToolResultRequest {
+  query_item_id: Uid,
+  request_id: String,
+  round: usize,
+  call_id: String,
+}
+
+/// Read one result on demand. A live call can finish before the round's messages have been recorded.
+pub(super) async fn handle_load_chat_tool_result(
+  db: &Arc<tokio::sync::Mutex<Db>>,
+  object_store: &object::ObjectStore,
+  json_data: &str,
+  session_maybe: &Option<Session>,
+) -> InfuResult<Option<String>> {
+  let request: LoadChatToolResultRequest = serde_json::from_str(json_data)?;
+  let (_, transcript) = readable_transcript(db, object_store, session_maybe, &request.query_item_id).await?;
+  let result = transcript.as_ref().and_then(|chat| {
+    let index = chat.request_index(&request.request_id)?;
+    chat.turns[index].tool_result(request.round, &request.call_id)
+  });
+  Ok(Some(serde_json::to_string(&result)?))
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct LoadChatAttachmentRequest {
   query_item_id: Uid,
   attachment_id: Uid,
@@ -5010,6 +5035,7 @@ mod live_chat_tests {
     let user = f.db.lock().await.user.get(&f.session.user_id).unwrap().clone();
     let other = Session { user_id: new_uid(), ..f.session.clone() };
     let load = serde_json::json!({"queryItemId": id}).to_string();
+    let tool_result = serde_json::json!({"queryItemId":id,"requestId":"first","round":1,"callId":"lookup"}).to_string();
     let mut req = request(id, 0, "question");
     let attachment = attachment_request("notes", "private attachment");
     let attachment_json = serde_json::json!({"queryItemId": id, "attachmentId": attachment.id}).to_string();
@@ -5035,6 +5061,7 @@ mod live_chat_tests {
     assert_eq!(f.file().await.path, path);
     assert_eq!(f.file().await.version(), None);
     assert!(handle_load_chat(&f.db, &f.store, &load, &None).await.is_err());
+    assert!(handle_load_chat_tool_result(&f.db, &f.store, &tool_result, &None).await.is_err());
     assert_eq!(serve_live_chat_file(&f.db, &f.store, &None, id).await.status(), 404);
     let set_shared = async |shared: bool| {
       let mut db = f.db.lock().await;
@@ -5048,6 +5075,8 @@ mod live_chat_tests {
       assert_eq!(serde_json::from_str::<Value>(&result).unwrap()["turns"][0]["assistantText"], "answer");
       let result = handle_load_chat_attachment(&f.db, &f.store, &attachment_json, &viewer).await.unwrap().unwrap();
       assert_eq!(serde_json::from_str::<Value>(&result).unwrap()["text"], "private attachment");
+      let result = handle_load_chat_tool_result(&f.db, &f.store, &tool_result, &viewer).await.unwrap().unwrap();
+      assert_eq!(serde_json::from_str::<String>(&result).unwrap(), "private tool result");
       assert!(handle_chat_storage(&f.db, &load, &viewer).await.is_err());
       let delete = serde_json::json!({"queryItemId":id,"requestId":"first","expectedRevision":1}).to_string();
       assert!(handle_delete_chat_turns(&f.db, &f.store, &delete, &viewer).await.is_err());
@@ -5071,6 +5100,7 @@ mod live_chat_tests {
     set_shared(false).await;
     assert!(handle_load_chat(&f.db, &f.store, &load, &Some(other)).await.is_err());
     assert!(handle_load_chat_attachment(&f.db, &f.store, &attachment_json, &None).await.is_err());
+    assert!(handle_load_chat_tool_result(&f.db, &f.store, &tool_result, &None).await.is_err());
     set_shared(true).await;
     f.move_chat(&user.queries_page_id).await;
     assert_eq!(serve_live_chat_json_file(&f.db, &f.store, &None, id).await.status(), 404);

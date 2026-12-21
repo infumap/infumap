@@ -117,6 +117,9 @@ includes time spent running tools and waiting for approvals.
 
 - **Thinking** shows reasoning text or a summary the provider returned separately. The requested
   effort is the setting Infumap sent. A model can use a different effort or omit its reasoning.
+- **Result** under a completed tool call loads the full text recorded for the model. For example,
+  **Read Infumap help** shows the guide itself. If you see **Result preview** while the round is
+  being saved, choose **Retry** to load the full text.
 - **Requested settings** lists the generation overrides sent for that round. Servers can
   enforce their own settings. Fields left at the server default are omitted.
 - **First token** measures the wait for the first output received by the Infumap server, including
@@ -139,7 +142,7 @@ the model rounds that followed. `user.content` appears only when the model recei
 for example when you attached a file.
 
 Each round groups the request, response, privacy review and tool calls. Tool calls show `resultPreview`
-when available. Full results stay in the stored transcript so Infumap can reconstruct model requests.
+when available. To read the full result, expand **Result** in the chat's **Response info**.
 If the recorded arguments differ from the model's original output, `modelArguments` shows
 the original. While a response runs, the view includes only what has been recorded so far. If Infumap can't
 match the records to turns and rounds, it displays an error. Opening the view leaves the
@@ -391,7 +394,7 @@ Enable external sources only when you want that access.
 Each run allows up to 8 tool rounds and 24 calls. Changes to the recipe or items read by the
 tools can mark the answer out of date. Rerun to pick up new search matches or changes on the web.
 
-To follow a work item, open **Edit → Run activity**. Expand **Arguments** or **Result** under a tool
+To follow a work item, open **Edit → Run activity**. Expand **Arguments** or **Result preview** under a tool
 call to inspect it. The view updates during the run and shows any thinking text the model supplies.
 Choose **Open raw JSON** or the toolbar’s download icon to open a snapshot of the requests, replies
 and tool results in a new tab. Only the work item’s owner can open these views.

@@ -690,6 +690,7 @@ export function ChatWorkspace(props: VisualElementProps) {
               style={`padding-bottom: ${chatActivityFollowingLatest() ? 12 : 44}px;`}
               onScroll={chatActivityScrollHandler}>
               <QueryChatActivityRounds liveChat
+                chatTurn={{ queryId: id, requestId: liveChatActivity()!.requestId }}
                 rounds={() => liveChatActivity()!.rounds}
                 errorMessage={() => liveChatActivity()!.errorMessage}
                 running={activityIsRunning}
