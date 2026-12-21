@@ -55,7 +55,7 @@ const QueryView: Component<VisualElementProps> = (props: VisualElementProps) => 
     // The client-only search and persisted chats share item geometry, but have independent lifetimes.
     const Workspace = queryItem().id == SEARCH_WORKSPACE_UID ? SearchWorkspace : ChatWorkspace;
     const workspace = (
-      <div class="bg-white" classList={{ "overflow-hidden": isPopup() }}
+      <div data-query-workspace class="bg-white" classList={{ "overflow-hidden": isPopup() }}
         style={(isPopup() ? `border-radius: ${POPUP_CORNER_RADIUS_PX}px; ` : "") +
           `position: ${props.visualElement.flags & VisualElementFlags.Fixed ? "fixed" : "absolute"}; ` +
           `left: ${boundsPx().x}px; top: ${boundsPx().y + (props.visualElement.flags & VisualElementFlags.Fixed ? store.topToolbarHeightPx() : 0)}px; ` +

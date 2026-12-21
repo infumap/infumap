@@ -152,7 +152,7 @@ export function QueryToolsPicker(props: ToolsPickerProps) {
   );
 
   const picker = <QueryPickerPopover buttonRef={props.buttonRef} onTabKey={props.onTabKey} compact={props.compact}
-    buttonClass="max-w-[240px] shrink-[2] cursor-pointer" ariaLabel="Choose tools" title={title()}
+    fillWorkspace={!props.compact} buttonClass="max-w-[240px] shrink-[2] cursor-pointer" ariaLabel="Choose tools" title={title()}
     buttonAppearance={props.expanded ? {
       class: "flex cursor-pointer items-center gap-1 rounded-control px-2 py-1 text-[13px] text-neutral-600 hover:bg-control-hover",
     } : undefined}
@@ -162,13 +162,14 @@ export function QueryToolsPicker(props: ToolsPickerProps) {
       </Show></>}
     onOpen={() => { void store.general.queryProfiles.refresh(); void store.general.refreshChatBackends(); }}>
     {close => <>
-      <DialogHeader title={props.expanded ? `Tools · ${queryPrivacyModeLabel(privacy())}` : "Tools"}>
+      <DialogHeader title={props.expanded ? `Tools · ${queryPrivacyModeLabel(privacy())}` : "Tools"}
+        onClose={props.compact ? undefined : close} closeLabel="Close tools">
         <Show when={props.note?.()}><div class={`mt-1 ${DIALOG_NOTE_CLASS}`}>{props.note?.()}</div></Show>
         <Show when={lockedReason()}><div class={`mt-1 ${DIALOG_NOTE_CLASS}`}>{lockedReason()}</div></Show>
         <Show when={sourcesFixedReason()}>{reason => <div class={`mt-1 ${DIALOG_NOTE_CLASS}`}>Tool sources: {reason()}</div>}</Show>
         <For each={issues()}>{issue => <div role="status" class="mt-1 text-[11px] text-amber-700">{issue.message}</div>}</For>
       </DialogHeader>
-      <div class="min-h-0 grow overflow-y-auto py-1">
+      <div class="min-h-0 grow overflow-y-auto overscroll-contain py-1">
         <Show when={!props.expanded}>
           <fieldset class="border-b border-chrome-line px-3 py-2" disabled={locked()}>
             <legend class="px-0 pt-2 text-[12px] font-medium text-neutral-600">Privacy</legend>

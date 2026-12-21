@@ -28,6 +28,8 @@ interface PopoverProps {
   /** Replaces the pill style, and its chevron, for a button that sits among other buttons rather than pills. */
   buttonAppearance?: { class: string, style?: string },
   width?: number,
+  /** Fill the visible query workspace instead of opening next to the button. */
+  fillWorkspace?: boolean,
   /** No chevron and less padding, for a narrow row such as the chat panel's. The button still reads as a pill. */
   compact?: boolean,
   disabled?: boolean,
@@ -49,7 +51,8 @@ export function QueryPickerPopover(props: PopoverProps) {
     setOpen(false);
     queueMicrotask(() => { if (button?.isConnected) { button.focus(); } });
   };
-  const updateAnchor = () => setAnchor(button?.getBoundingClientRect() ?? null);
+  const workspace = () => props.fillWorkspace ? button?.closest("[data-query-workspace]") : null;
+  const updateAnchor = () => setAnchor((workspace() ?? button)?.getBoundingClientRect() ?? null);
   // A right click means Back in Infumap, and over a picker it closes it, as a press outside it does. The panel is
   // portalled outside the app's main div, so the app's own handling (and its suppression of the browser menu) does not
   // reach it. Shift+right-click in the filter field keeps the browser's menu, as in the app's text editors.
@@ -78,6 +81,12 @@ export function QueryPickerPopover(props: PopoverProps) {
     window.addEventListener("keydown", escape, true);
     window.addEventListener("resize", updateAnchor);
     window.addEventListener("scroll", updateAnchor, true);
+    const pane = workspace();
+    if (pane) {
+      const observer = new ResizeObserver(updateAnchor);
+      observer.observe(pane);
+      onCleanup(() => observer.disconnect());
+    }
     onCleanup(() => {
       window.removeEventListener("keydown", escape, true);
       window.removeEventListener("resize", updateAnchor);
@@ -88,6 +97,13 @@ export function QueryPickerPopover(props: PopoverProps) {
   const panelStyle = () => {
     const rect = anchor();
     const margin = 8;
+    if (rect && workspace()) {
+      const left = Math.max(0, rect.left) + margin;
+      const top = Math.max(0, rect.top) + margin;
+      const width = Math.max(0, Math.min(window.innerWidth, rect.right) - left - margin);
+      const height = Math.max(0, Math.min(window.innerHeight, rect.bottom) - top - margin);
+      return `left: ${left}px; top: ${top}px; width: ${width}px; height: ${height}px; z-index: ${Z_INDEX_GLOBAL_APP_OVERLAY + 1};`;
+    }
     const gap = 6;
     const width = Math.min(props.width ?? 420, Math.max(0, window.innerWidth - margin * 2));
     const above = rect == null ? 0 : rect.top - margin - gap;
