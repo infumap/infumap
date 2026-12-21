@@ -23,7 +23,7 @@ use infusdk::util::infu::InfuResult;
 use infusdk::util::uid::{is_uid, uid_chars};
 use rpassword::prompt_password;
 
-use crate::storage::object::filename as object_filename;
+use crate::storage::object::ObjectKey;
 use crate::util::crypto::{decrypt_file_data, encrypt_file_data};
 use crate::util::fs::expand_tilde;
 
@@ -155,43 +155,46 @@ fn rekey_files(
       }
       // All 256 are created up front because the local object store fails to list a files directory without them.
       fs::create_dir_all(dest_files_dir.join(&subdir))?;
-      let mut names = vec![];
       for entry in fs::read_dir(&src_subdir)? {
         let entry = entry?;
         let name = entry.file_name().to_string_lossy().into_owned();
-        if !entry.file_type()?.is_file() || !is_uid(&name) {
+        if !entry.file_type()?.is_file() {
           failures.push(format!("{}/{}: unexpected entry, not processed.", subdir, name));
           continue;
         }
-        names.push(name);
+        match ObjectKey::from_local_entry(user_id, &subdir, &name) {
+          Ok(key) => to_process.push(key),
+          Err(e) => failures.push(format!("{subdir}/{name}: {e}")),
+        }
       }
-      names.sort();
-      to_process.extend(names.into_iter().map(|name| (subdir.clone(), name)));
     }
   }
 
+  to_process.sort_unstable();
   let total = to_process.len();
   let mut written = 0;
   let mut skipped = 0;
   let mut attempt_failures = 0;
-  for (n, (subdir, item_id)) in to_process.iter().enumerate() {
-    let dest_path = dest_files_dir.join(subdir).join(item_id);
+  for (n, key) in to_process.iter().enumerate() {
+    let subdir = &key.item_id()[..2];
+    let filename = key.local_filename();
+    let dest_path = dest_files_dir.join(subdir).join(&filename);
     // Destination files are only created by renaming a complete, verified file into place, so any that exists is done.
     if dest_path.exists() {
       skipped += 1;
       continue;
     }
-    let src_path = src_files_dir.join(subdir).join(item_id);
-    let tmp_path = tmp_dir.join(item_id);
-    let aad = object_filename(&user_id.to_owned(), item_id);
+    let src_path = src_files_dir.join(subdir).join(&filename);
+    let tmp_path = tmp_dir.join(&filename);
+    let aad = key.to_string();
     match rekey_file(&src_path, &dest_path, &tmp_path, &aad, old_key, new_key) {
       Ok(num_bytes) => {
         written += 1;
-        println!("Re-encrypted {}/{}: {} [{} bytes]", n + 1, total, item_id, num_bytes);
+        println!("Re-encrypted {}/{}: {} [{} bytes]", n + 1, total, filename, num_bytes);
       }
       Err(e) => {
-        println!("FAILED {}/{}: {}: {}", n + 1, total, item_id, e);
-        failures.push(format!("{}/{}: {}", subdir, item_id, e));
+        println!("FAILED {}/{}: {}: {}", n + 1, total, filename, e);
+        failures.push(format!("{}/{}: {}", subdir, filename, e));
         attempt_failures += 1;
         if written == 0 && attempt_failures >= MAX_FAILURES_BEFORE_FIRST_SUCCESS {
           return Err(
@@ -265,7 +268,7 @@ mod tests {
     let mut items = vec![];
     for content in contents {
       let item_id = new_uid();
-      let encrypted = encrypt_file_data(key, content, &object_filename(&user_id.to_owned(), &item_id)).unwrap();
+      let encrypted = encrypt_file_data(key, content, &format!("{user_id}_{item_id}")).unwrap();
       fs::write(files_dir.join(&item_id[..2]).join(&item_id), encrypted).unwrap();
       items.push((item_id, content.to_vec()));
     }
@@ -277,15 +280,22 @@ mod tests {
     let tmp = temp_dir();
     let user_id = new_uid();
     let (old_key, new_key) = (generate_key(), generate_key());
-    let (src_files_dir, items) = make_src(&tmp.0, &user_id, &old_key, &[b"one", b"two", b""]);
+    let (src_files_dir, mut items) = make_src(&tmp.0, &user_id, &old_key, &[b"one", b"two", b""]);
+    let query = new_uid();
+    for version in [1, 12] {
+      let name = format!("{query}_{version}");
+      let bytes = encrypt_file_data(&old_key, &[version], &format!("{user_id}_{name}")).unwrap();
+      fs::write(src_files_dir.join(&query[..2]).join(&name), bytes).unwrap();
+      items.push((name, vec![version]));
+    }
     let dest_files_dir = tmp.0.join("dest").join(format!("user_{}", user_id)).join("files");
     let src_before: Vec<Vec<u8>> =
       items.iter().map(|(id, _)| fs::read(src_files_dir.join(&id[..2]).join(id)).unwrap()).collect();
 
     let summary = rekey_files(&user_id, &src_files_dir, &dest_files_dir, &old_key, &new_key).unwrap();
-    assert_eq!((summary.written, summary.skipped, summary.failures.len()), (3, 0, 0));
+    assert_eq!((summary.written, summary.skipped, summary.failures.len()), (5, 0, 0));
     for (n, (item_id, content)) in items.iter().enumerate() {
-      let aad = object_filename(&user_id, item_id);
+      let aad = format!("{user_id}_{item_id}");
       let rekeyed = fs::read(dest_files_dir.join(&item_id[..2]).join(item_id)).unwrap();
       assert_eq!(&decrypt_file_data(&new_key, &rekeyed, &aad).unwrap(), content);
       assert!(decrypt_file_data(&old_key, &rekeyed, &aad).is_err());
@@ -295,7 +305,23 @@ mod tests {
     assert!(!dest_files_dir.parent().unwrap().join("rekey_tmp").exists());
 
     let summary = rekey_files(&user_id, &src_files_dir, &dest_files_dir, &old_key, &new_key).unwrap();
-    assert_eq!((summary.written, summary.skipped, summary.failures.len()), (0, 3, 0));
+    assert_eq!((summary.written, summary.skipped, summary.failures.len()), (0, 5, 0));
+  }
+
+  #[test]
+  fn reports_malformed_and_misplaced_versions() {
+    let tmp = temp_dir();
+    let owner = new_uid();
+    let old_key = generate_key();
+    let (src, _) = make_src(&tmp.0, &owner, &old_key, &[]);
+    let id = new_uid();
+    let other = if id.starts_with("00") { "01" } else { "00" };
+    fs::write(src.join(&id[..2]).join(format!("{id}_01")), b"bad").unwrap();
+    fs::write(src.join(other).join(format!("{id}_1")), b"misplaced").unwrap();
+    let result = rekey_files(&owner, &src, &tmp.0.join("dest/files"), &old_key, &generate_key()).unwrap();
+    assert_eq!((result.written, result.failures.len()), (0, 2));
+    assert!(result.failures.iter().any(|e| e.contains("Invalid object key")));
+    assert!(result.failures.iter().any(|e| e.contains("wrong subdirectory")));
   }
 
   #[test]

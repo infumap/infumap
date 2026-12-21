@@ -14,14 +14,15 @@
 // You should have received a copy of the GNU Affero General Public License
 // along with this program.  If not, see <https://www.gnu.org/licenses/>.
 
-use std::collections::HashSet;
-use std::sync::Arc;
+use std::collections::{HashMap, HashSet};
 use std::time::Duration;
 
 use clap::{Arg, ArgAction, ArgMatches, Command};
 use config::Config;
 use futures_util::{StreamExt, stream};
+use infusdk::item::ItemType;
 use infusdk::util::infu::InfuResult;
+use infusdk::util::uid::Uid;
 use log::warn;
 
 use crate::config::{
@@ -30,8 +31,9 @@ use crate::config::{
   CONFIG_S3_2_REGION, CONFIG_S3_2_SECRET,
 };
 use crate::setup::get_config;
-use crate::storage::db::Db;
+use crate::storage::db::item_db::ItemDb;
 use crate::storage::file as storage_file;
+use crate::storage::maintenance::discover_account_ids;
 use crate::storage::object::{IndividualObjectStore, ObjectKey, ObjectStoreName, PutOutcome, object_refs};
 use crate::storage::s3 as storage_s3;
 
@@ -73,13 +75,20 @@ fn make_missing_subcommand() -> Command {
         .num_args(1)
         .required(false),
     )
-    .arg(Arg::new("a").short('a').long("a").help("The source object store.").num_args(1).required(true))
+    .arg(
+      Arg::new("a")
+        .short('a')
+        .long("a")
+        .help("The source store, or db to check current item references (list only).")
+        .num_args(1)
+        .required(true),
+    )
     .arg(Arg::new("b").short('b').long("b").help("The destination object store.").num_args(1).required(true))
     .arg(
       Arg::new("copy")
         .short('c')
         .long("copy")
-        .help("If specified, missing items will be copied to the destination, else they will just be listed.")
+        .help("Copy missing files between object stores. Unavailable with -a db.")
         .num_args(0)
         .action(ArgAction::SetTrue)
         .required(false),
@@ -129,59 +138,17 @@ pub async fn execute_missing(sub_matches: &ArgMatches, config: &Config) -> InfuR
   let copying = sub_matches.get_flag("copy");
   let concurrency = *sub_matches.get_one::<u16>("concurrency").unwrap() as usize;
 
-  let a = match sub_matches.get_one::<String>("a") {
-    Some(a) => match ObjectStoreName::from_str(a) {
-      Ok(v) => v,
-      Err(_e) => return Err(format!("Unknown source object store name '{}'.", a).into()),
-    },
-    None => return Err("Source object store ('a') was not specified.".into()),
+  let a = sub_matches.get_one::<String>("a").ok_or("Source ('a') was not specified.")?;
+  let source = match a.as_str() {
+    "db" if copying => return Err("Cannot use --copy with -a db. Select a source object store to copy files.".into()),
+    "db" => None,
+    _ => {
+      let name = ObjectStoreName::from_str(a)?;
+      Some((name, open_store(name, config)?))
+    }
   };
-
-  let b = match sub_matches.get_one::<String>("b") {
-    Some(b) => match ObjectStoreName::from_str(b) {
-      Ok(v) => v,
-      Err(_e) => return Err(format!("Unknown destination object store name '{}'.", b).into()),
-    },
-    None => return Err("Destination object store ('b') was not specified.".into()),
-  };
-
-  let s3_1_maybe = create_s3_1_data_store_maybe(&config)?;
-  let s3_2_maybe = create_s3_2_data_store_maybe(&config)?;
-  let local_maybe = if config.get_bool(CONFIG_ENABLE_LOCAL_OBJECT_STORAGE).map_err(|e| e.to_string())? {
-    Some(storage_file::new(&config.get_string(CONFIG_DATA_DIR).map_err(|e| e.to_string())?)?)
-  } else {
-    None
-  };
-
-  let source_store = match a {
-    ObjectStoreName::S3_1 => match &s3_1_maybe {
-      Some(s) => s as &dyn IndividualObjectStore,
-      None => return Err("S3_1 data store is not configured/enabled.".into()),
-    },
-    ObjectStoreName::S3_2 => match &s3_2_maybe {
-      Some(s) => s as &dyn IndividualObjectStore,
-      None => return Err("S3_2 data store is not configured/enabled.".into()),
-    },
-    ObjectStoreName::Local => match &local_maybe {
-      Some(s) => s as &dyn IndividualObjectStore,
-      None => return Err("Local data store is not enabled.".into()),
-    },
-  };
-
-  let destination_store = match b {
-    ObjectStoreName::S3_1 => match &s3_1_maybe {
-      Some(s) => s as &dyn IndividualObjectStore,
-      None => return Err("S3_1 data store is not configured/enabled.".into()),
-    },
-    ObjectStoreName::S3_2 => match &s3_2_maybe {
-      Some(s) => s as &dyn IndividualObjectStore,
-      None => return Err("S3_2 data store is not configured/enabled.".into()),
-    },
-    ObjectStoreName::Local => match &local_maybe {
-      Some(s) => s as &dyn IndividualObjectStore,
-      None => return Err("Local data store is not enabled.".into()),
-    },
-  };
+  let b = ObjectStoreName::from_str(sub_matches.get_one::<String>("b").ok_or("Destination ('b') was not specified.")?)?;
+  let destination_store = open_store(b, config)?;
 
   // Local writes are not atomic, so stopping a run part way can leave a partial file that the next run treats as
   // present. That is manageable with one file in flight (delete the newest), but not with many.
@@ -189,32 +156,47 @@ pub async fn execute_missing(sub_matches: &ArgMatches, config: &Config) -> InfuR
     return Err("--concurrency must be 1 if the destination is local.".into());
   }
 
-  println!("Source (-a):      {}", describe_store(&a, config));
+  match &source {
+    Some((name, _)) => println!("Source (-a):      {}", describe_store(name, config)),
+    None => println!(
+      "Source (-a):      db: item logs in '{}'",
+      config.get_string(CONFIG_DATA_DIR).map_err(|e| e.to_string())?
+    ),
+  }
   println!("Destination (-b): {}", describe_store(&b, config));
   if copying {
     println!("Mode:             copy missing files to {}, {} at a time\n", b.as_str(), concurrency);
+  } else if source.is_none() {
+    println!("Mode:             check current references (list only)\n");
   } else {
     println!("Mode:             list only (pass --copy to copy)\n");
   }
 
-  println!("Retrieving {} file list...", a.as_str());
-  let source_files = source_store.list().await?;
-  println!("Number of files in {}: {}.", a.as_str(), source_files.len());
+  println!("Retrieving {a} file list...");
+  let source_files = match &source {
+    Some((_, store)) => store.list().await?,
+    None => Inventory::load(config).await?.current,
+  };
+  println!("Number of files in {a}: {}.", source_files.len());
   println!("Retrieving {} file list...", b.as_str());
   let destination_files = HashSet::<ObjectKey>::from_iter(destination_store.list().await?);
   println!("Number of files in {}: {}.", b.as_str(), destination_files.len());
 
-  let missing_files = source_files.iter().filter(|f| !destination_files.contains(*f)).collect::<Vec<_>>();
-  println!("Number of files in {} that are missing from {}: {}.\n", a.as_str(), b.as_str(), missing_files.len());
+  let missing_files = missing_from(&source_files, &destination_files);
+  println!("Number of files in {a} that are missing from {}: {}.\n", b.as_str(), missing_files.len());
 
-  if copying {
-    return copy_files(source_store, destination_store, &missing_files, concurrency, &COPY_RETRY_DELAYS).await;
+  if copying && let Some((_, store)) = source {
+    return copy_files(&*store, &*destination_store, &missing_files, concurrency, &COPY_RETRY_DELAYS).await;
   }
   for s_file in &missing_files {
     println!("{s_file}");
   }
 
   Ok(())
+}
+
+fn missing_from<'a>(source: &'a [ObjectKey], destination: &HashSet<ObjectKey>) -> Vec<&'a ObjectKey> {
+  source.iter().filter(|key| !destination.contains(*key)).collect()
 }
 
 /// Copy the files, carrying on past a failure so that one bad file does not hold up the rest of a long run.
@@ -312,57 +294,123 @@ async fn copy_file(
 }
 
 pub async fn execute_orphaned(sub_matches: &ArgMatches, config: &Config) -> InfuResult<()> {
-  let o = match sub_matches.get_one::<String>("o") {
-    Some(a) => match ObjectStoreName::from_str(a) {
-      Ok(v) => v,
-      Err(_e) => return Err(format!("Unknown object store name '{}'.", a).into()),
-    },
-    None => return Err("Object store ('o') was not specified.".into()),
-  };
+  let o =
+    ObjectStoreName::from_str(sub_matches.get_one::<String>("o").ok_or("Object store ('o') was not specified.")?)?;
 
-  let s3_1_maybe = create_s3_1_data_store_maybe(&config)?;
-  let s3_2_maybe = create_s3_2_data_store_maybe(&config)?;
-  let local_maybe = if config.get_bool(CONFIG_ENABLE_LOCAL_OBJECT_STORAGE).map_err(|e| e.to_string())? {
-    Some(storage_file::new(&config.get_string(CONFIG_DATA_DIR).map_err(|e| e.to_string())?)?)
-  } else {
-    None
-  };
-
-  let source_store = match o {
-    ObjectStoreName::S3_1 => match &s3_1_maybe {
-      Some(s) => s as &dyn IndividualObjectStore,
-      None => return Err("S3_1 data store is not configured/enabled.".into()),
-    },
-    ObjectStoreName::S3_2 => match &s3_2_maybe {
-      Some(s) => s as &dyn IndividualObjectStore,
-      None => return Err("S3_2 data store is not configured/enabled.".into()),
-    },
-    ObjectStoreName::Local => match &local_maybe {
-      Some(s) => s as &dyn IndividualObjectStore,
-      None => return Err("Local data store is not enabled.".into()),
-    },
-  };
-
+  let source_store = open_store(o, config)?;
   println!("Object store (-o): {}\n", describe_store(&o, config));
 
-  let mut db = create_db(config).await?;
-
-  println!("Retrieving db file list...");
-  let db_files = list_all_db_files(&mut db).await?;
+  println!("Loading item logs...");
+  let inventory = Inventory::load(config).await?;
   println!("Retrieving {} file list...", o.as_str());
   let source_files = source_store.list().await?;
 
-  println!("Orphaned files:");
-  let mut cnt = 0;
-  for s_file in &source_files {
-    if !db_files.contains(s_file) {
-      cnt += 1;
-      println!("{s_file}");
+  let mut superseded = vec![];
+  let mut unpublished = vec![];
+  let mut orphaned = vec![];
+  for key in source_files {
+    match inventory.status(&key) {
+      ObjectStatus::Current => continue,
+      ObjectStatus::Superseded => superseded.push(key),
+      ObjectStatus::PossiblyUnpublished => unpublished.push(key),
+      ObjectStatus::Orphaned => orphaned.push(key),
     }
   }
-  println!("Number of orphaned files: {}.", cnt);
-
+  for (label, mut keys) in [
+    ("Superseded versions", superseded),
+    ("Possibly unpublished versions or versions left after a restore", unpublished),
+    ("Orphaned files", orphaned),
+  ] {
+    println!("{label}:");
+    keys.sort_unstable();
+    for key in &keys {
+      println!("{key}");
+    }
+    println!("Number of {}: {}.", label.to_lowercase(), keys.len());
+  }
   Ok(())
+}
+
+#[derive(Debug, Eq, PartialEq)]
+enum ObjectStatus {
+  Current,
+  Superseded,
+  PossiblyUnpublished,
+  Orphaned,
+}
+
+struct Inventory {
+  current: Vec<ObjectKey>,
+  // Include local-only queries so an unfinished first upload is distinguishable from a missing owner.
+  queries_by_owner: HashMap<Uid, HashMap<Uid, Option<u32>>>,
+}
+
+impl Inventory {
+  async fn load(config: &Config) -> InfuResult<Self> {
+    let data_dir = config.get_string(CONFIG_DATA_DIR).map_err(|e| e.to_string())?;
+    let mut current = vec![];
+    let mut queries_by_owner = HashMap::new();
+    for owner in discover_account_ids(&data_dir)? {
+      // Opening a full Db can create unrelated logs. Replay only existing item logs, one account at a time.
+      let mut items = ItemDb::init(&data_dir);
+      items.load_user_items(&owner, false).await?;
+      let mut queries = HashMap::new();
+      for item in items.user_items(&owner) {
+        if item.owner_id != owner {
+          return Err(format!("Item '{}' has the wrong owner in the log for '{owner}'.", item.id).into());
+        }
+        current.extend(object_refs(item));
+        if item.item_type == ItemType::Search {
+          queries.insert(item.id.clone(), item.object_version_id);
+        }
+      }
+      queries_by_owner.insert(owner, queries);
+    }
+    current.sort_unstable();
+    Ok(Self { current, queries_by_owner })
+  }
+
+  fn status(&self, key: &ObjectKey) -> ObjectStatus {
+    if self.current.binary_search(key).is_ok() {
+      return ObjectStatus::Current;
+    }
+    if let Some(version) = key.version_id()
+      && let Some(current) = self.queries_by_owner.get(key.owner_id()).and_then(|queries| queries.get(key.item_id()))
+    {
+      // A restore can move the log backwards. The key alone can't prove an upload was abandoned.
+      if current.is_some_and(|current| version < current) {
+        return ObjectStatus::Superseded;
+      }
+      return ObjectStatus::PossiblyUnpublished;
+    }
+    ObjectStatus::Orphaned
+  }
+}
+
+fn open_store(name: ObjectStoreName, config: &Config) -> InfuResult<Box<dyn IndividualObjectStore>> {
+  let (region, endpoint, bucket, key, secret) = match name {
+    ObjectStoreName::S3_1 => {
+      (CONFIG_S3_1_REGION, CONFIG_S3_1_ENDPOINT, CONFIG_S3_1_BUCKET, CONFIG_S3_1_KEY, CONFIG_S3_1_SECRET)
+    }
+    ObjectStoreName::S3_2 => {
+      (CONFIG_S3_2_REGION, CONFIG_S3_2_ENDPOINT, CONFIG_S3_2_BUCKET, CONFIG_S3_2_KEY, CONFIG_S3_2_SECRET)
+    }
+    ObjectStoreName::Local => {
+      if !config.get_bool(CONFIG_ENABLE_LOCAL_OBJECT_STORAGE).map_err(|e| e.to_string())? {
+        return Err("Local data store is not enabled.".into());
+      }
+      return Ok(Box::new(storage_file::new(&config.get_string(CONFIG_DATA_DIR).map_err(|e| e.to_string())?)?));
+    }
+  };
+  let required = |field: &str| config.get_string(field).map_err(|_| format!("Missing {field} for {}.", name.as_str()));
+  Ok(Box::new(storage_s3::new(
+    name.as_str(),
+    config.get_string(region).ok().as_ref(),
+    config.get_string(endpoint).ok().as_ref(),
+    &required(bucket)?,
+    &required(key)?,
+    &required(secret)?,
+  )?))
 }
 
 /// Where a store's files live, from the settings, so the user can confirm which buckets a command is reading and writing.
@@ -384,65 +432,6 @@ fn describe_store(store: &ObjectStoreName, config: &Config) -> String {
   format!("{}: bucket '{}'{}", store.as_str(), bucket, location)
 }
 
-fn create_s3_1_data_store_maybe(config: &Config) -> InfuResult<Option<Arc<storage_s3::S3Store>>> {
-  let s3_1_region = config.get_string(CONFIG_S3_1_REGION).ok();
-  let s3_1_endpoint = config.get_string(CONFIG_S3_1_ENDPOINT).ok();
-  let s3_1_bucket = config.get_string(CONFIG_S3_1_BUCKET).ok();
-  let s3_1_key = config.get_string(CONFIG_S3_1_KEY).ok();
-  let s3_1_secret = config.get_string(CONFIG_S3_1_SECRET).ok();
-  if s3_1_key.is_none() {
-    return Ok(None);
-  }
-  Ok(Some(storage_s3::new(
-    "s3_1",
-    s3_1_region.as_ref(),
-    s3_1_endpoint.as_ref(),
-    &s3_1_bucket.unwrap(),
-    &s3_1_key.unwrap(),
-    &s3_1_secret.unwrap(),
-  )?))
-}
-
-fn create_s3_2_data_store_maybe(config: &Config) -> InfuResult<Option<Arc<storage_s3::S3Store>>> {
-  let s3_2_region = config.get_string(CONFIG_S3_2_REGION).ok();
-  let s3_2_endpoint = config.get_string(CONFIG_S3_2_ENDPOINT).ok();
-  let s3_2_bucket = config.get_string(CONFIG_S3_2_BUCKET).ok();
-  let s3_2_key = config.get_string(CONFIG_S3_2_KEY).ok();
-  let s3_2_secret = config.get_string(CONFIG_S3_2_SECRET).ok();
-  if s3_2_key.is_none() {
-    return Ok(None);
-  }
-  Ok(Some(storage_s3::new(
-    "s3_2",
-    s3_2_region.as_ref(),
-    s3_2_endpoint.as_ref(),
-    &s3_2_bucket.unwrap(),
-    &s3_2_key.unwrap(),
-    &s3_2_secret.unwrap(),
-  )?))
-}
-
-async fn create_db(config: &Config) -> InfuResult<Db> {
-  let data_dir = config.get_string(CONFIG_DATA_DIR).map_err(|e| e.to_string())?;
-  let db = match Db::new(&data_dir).await {
-    Ok(db) => db,
-    Err(e) => {
-      return Err(format!("Failed to initialize database: {}", e).into());
-    }
-  };
-  Ok(db)
-}
-
-async fn list_all_db_files(db: &mut Db) -> InfuResult<HashSet<ObjectKey>> {
-  let mut files = HashSet::new();
-  for user_id in db.user.all_user_ids() {
-    db.item.load_user_items(&user_id, false).await?;
-    files.extend(db.item.user_items(&user_id).flat_map(object_refs));
-  }
-
-  Ok(files)
-}
-
 #[cfg(test)]
 mod tests {
   use std::sync::Mutex;
@@ -454,13 +443,12 @@ mod tests {
   use infusdk::util::uid::new_uid;
 
   use super::*;
-  use crate::storage::object::filename;
   use crate::util::crypto::{decrypt_file_data, encrypt_file_data};
   use crate::util::mime::CHAT_TRANSCRIPT_MIME_TYPE;
   use crate::web::routes::command::test_pdf_db;
 
   #[tokio::test]
-  async fn inventory_includes_trashed_files_and_legacy_chats_but_excludes_links_and_queries() {
+  async fn inventory_includes_trashed_files_and_legacy_chats_but_excludes_links_and_local_queries() {
     let (mut db, owner, pdf, _dir) = test_pdf_db().await;
     let user = db.user.get(&owner).unwrap();
     let position = Vector { x: 0, y: 0 };
@@ -486,9 +474,63 @@ mod tests {
 
     let data_dir = db.item.data_dir().to_owned();
     drop(db);
-    let mut reopened = Db::new(&data_dir).await.unwrap();
-    let keys = list_all_db_files(&mut reopened).await.unwrap();
+    let config = Config::builder().set_override(CONFIG_DATA_DIR, data_dir).unwrap().build().unwrap();
+    let keys = Inventory::load(&config).await.unwrap().current;
     assert_eq!(keys.iter().map(ToString::to_string).collect::<HashSet<_>>(), HashSet::from(expected));
+  }
+
+  #[tokio::test]
+  async fn reconcile_uses_the_exact_reference_even_in_trash_and_reports_other_versions_separately() {
+    use ObjectStatus::*;
+    let (mut db, owner, pdf, _dir) = test_pdf_db().await;
+    let user = db.user.get(&owner).unwrap();
+    let mut query = Item::new_query(&user.trash_page_id, vec![128], Vector { x: 0, y: 0 }, GRID_SIZE, Child);
+    query.owner_id = owner.clone();
+    let id = query.id.clone();
+    db.item.add(query).await.unwrap();
+    let version = |v| ObjectKey::new(&owner, &id, Some(v)).unwrap();
+    let data_dir = db.item.data_dir().to_owned();
+    let config = Config::builder().set_override(CONFIG_DATA_DIR, data_dir.clone()).unwrap().build().unwrap();
+    assert_eq!(Inventory::load(&config).await.unwrap().status(&version(1)), PossiblyUnpublished);
+    assert!(db.item.advance_query_object_version(&owner, &id, None, 3).await.unwrap());
+    drop(db);
+    let pending = std::path::Path::new(&data_dir).join("pending_users.json");
+    std::fs::remove_file(&pending).unwrap();
+    let inventory = Inventory::load(&config).await.unwrap();
+    assert!(!pending.exists());
+    let original = ObjectKey::new(&owner, &pdf, None).unwrap();
+    let store = storage_file::new(&data_dir).unwrap();
+    assert!(store.list().await.unwrap().is_empty());
+    for key in [&original, &version(1), &version(4)] {
+      store.put(key, b"present").await.unwrap();
+    }
+    let stored = HashSet::from_iter(store.list().await.unwrap());
+    assert_eq!(missing_from(&inventory.current, &stored), [&version(3)]);
+    assert_eq!(inventory.status(&original), Current);
+    assert_eq!(inventory.status(&version(1)), Superseded);
+    assert_eq!(inventory.status(&version(3)), Current);
+    assert_eq!(inventory.status(&version(4)), PossiblyUnpublished);
+    for key in [
+      ObjectKey::new(&new_uid(), &id, Some(1)).unwrap(),
+      ObjectKey::new(&owner, &new_uid(), Some(1)).unwrap(),
+      ObjectKey::new(&owner, &pdf, Some(1)).unwrap(),
+      ObjectKey::new(&owner, &id, None).unwrap(),
+    ] {
+      assert_eq!(inventory.status(&key), Orphaned);
+    }
+  }
+
+  #[tokio::test]
+  async fn the_database_is_only_a_read_only_source() {
+    let args =
+      make_missing_subcommand().try_get_matches_from(["missing", "-a", "db", "-b", "local", "--copy"]).unwrap();
+    assert!(execute_missing(&args, &Config::default()).await.unwrap_err().to_string().contains("--copy"));
+    assert!(
+      make_missing_subcommand()
+        .try_get_matches_from(["missing", "-a", "db", "-b", "local", "--concurrency", "2"])
+        .is_err()
+    );
+    assert!(ObjectStoreName::from_str("db").is_err());
   }
 
   #[tokio::test]
@@ -497,7 +539,7 @@ mod tests {
     let encryption_key = &db.user.get(&owner).unwrap().object_encryption_key;
     let store = storage_file::new(db.item.data_dir()).unwrap();
     let name = format!("{owner}_{id}");
-    let encrypted = encrypt_file_data(encryption_key, b"original", &filename(&owner, &id)).unwrap();
+    let encrypted = encrypt_file_data(encryption_key, b"original", &name).unwrap();
     let original = name.parse::<ObjectKey>().unwrap();
     store.put(&original, &encrypted).await.unwrap();
     let first = format!("{name}_1").parse::<ObjectKey>().unwrap();
@@ -560,6 +602,10 @@ mod tests {
 
     async fn list(&self) -> InfuResult<Vec<ObjectKey>> {
       Ok(vec![])
+    }
+
+    async fn list_versions(&self, _key: &ObjectKey) -> InfuResult<Vec<ObjectKey>> {
+      panic!("Reconciliation lists the whole store")
     }
   }
 

@@ -307,36 +307,32 @@ pub(super) async fn delete_object_with_retry(bucket: &Bucket, path: &str) -> Res
   retry_write_once("DELETE", path, || bucket.delete_object(path)).await
 }
 
-async fn list(s3_store: Arc<S3Store>) -> InfuResult<Vec<ObjectKey>> {
+async fn list(s3_store: &S3Store, prefix: &str) -> InfuResult<Vec<ObjectKey>> {
   let mut result = vec![];
-  let mut lb_rs = s3_store
-    .bucket
-    .list_page("".to_owned(), None, None, None, None)
-    .await
-    .map_err(|e| format!("S3 list_page server request failed: {}", e))?;
-  if lb_rs.1 != 200 {
-    // status code.
-    return Err(format!("Expected list_page status code to be 200, not {}", lb_rs.1).into());
-  }
+  let mut continuation = None;
   loop {
-    for c in lb_rs.0.contents {
-      result.push(c.key.parse()?);
+    let (page, status) = s3_store
+      .bucket
+      .list_page(prefix.to_owned(), None, continuation, None, None)
+      .await
+      .map_err(|e| format!("S3 list_page server request failed: {e}"))?;
+    if status != 200 {
+      return Err(format!("Expected list_page status code to be 200, not {status}").into());
     }
-    // Listing a large bucket takes minutes (one request per 1000 objects), so report progress.
-    info!("Listed {} objects so far.", result.len());
-    if let Some(ct) = lb_rs.0.next_continuation_token {
-      lb_rs = s3_store
-        .bucket
-        .list_page("".to_owned(), None, Some(ct), None, None)
-        .await
-        .map_err(|e| format!("S3 list_page server request (continuation) failed: {}", e))?;
-      if lb_rs.1 != 200 {
-        // status code.
-        return Err(format!("Expected list_page status code to be 200, not {}", lb_rs.1).into());
+    for entry in page.contents {
+      if !entry.key.starts_with(prefix) {
+        return Err(format!("S3 listed '{}' outside requested prefix '{prefix}'.", entry.key).into());
       }
-    } else {
+      result.push(entry.key.parse()?);
+    }
+    continuation = page.next_continuation_token;
+    if continuation.is_none() {
+      if page.is_truncated {
+        return Err("S3 returned a truncated listing without a continuation token.".into());
+      }
       break;
     }
+    info!("Listed {} objects so far.", result.len());
   }
   Ok(result)
 }
@@ -380,7 +376,11 @@ impl IndividualObjectStore for Arc<S3Store> {
   }
 
   async fn list(&self) -> InfuResult<Vec<ObjectKey>> {
-    list(self.clone()).await
+    list(self, "").await
+  }
+
+  async fn list_versions(&self, key: &ObjectKey) -> InfuResult<Vec<ObjectKey>> {
+    list(self, &format!("{}_{}_", key.owner_id(), key.item_id())).await
   }
 }
 

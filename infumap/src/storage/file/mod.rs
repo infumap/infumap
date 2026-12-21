@@ -79,46 +79,27 @@ async fn create_version(path: &Path, bytes: &[u8]) -> InfuResult<PutOutcome> {
   result
 }
 
-/// List all stored objects for the specified user.
-async fn list(file_store: Arc<Mutex<FileStore>>, user_id: &Uid) -> InfuResult<Vec<ObjectKey>> {
-  let mut path = file_store.lock().unwrap().data_dir.clone();
-
-  path.push(format!("{}{}", String::from("user_"), user_id));
-  path.push("files");
-
-  let mut result = vec![];
-  for i in uid_chars() {
-    for j in uid_chars() {
-      let prefix = format!("{i}{j}");
-      path.push(&prefix);
-      if !path_exists(&path).await {
-        return Err(format!("Files directory for user {} does not contain all expected subdirs.", user_id).into());
-      }
-      let mut iter = fs::read_dir(&path).await?;
-      loop {
-        let next_entry = iter.next_entry().await?;
-        let Some(entry) = next_entry else {
-          break;
-        };
-        let file_type = entry.file_type().await?;
-        if !file_type.is_file() {
-          return Err(format!("File directory should only contain files: '{}'", path.display()).into());
-        }
-        let entry_name = entry.file_name();
-        if let Some(filename) = entry_name.to_str() {
-          let key = ObjectKey::from_local_filename(user_id, filename)?;
-          if !filename.starts_with(&prefix) {
-            return Err(format!("Object '{key}' is in the wrong subdirectory '{prefix}'.").into());
-          }
-          result.push(key);
-        } else {
-          return Err(format!("Unexpected file: {:?}", entry.file_name()).into());
-        }
-      }
-      path.pop();
+async fn list_subdir(
+  files_dir: &Path,
+  user_id: &Uid,
+  subdir: &str,
+  prefix: &str,
+  result: &mut Vec<ObjectKey>,
+) -> InfuResult<()> {
+  let path = files_dir.join(subdir);
+  let mut iter = fs::read_dir(&path).await.map_err(|e| format!("Could not list '{}': {e}", path.display()))?;
+  while let Some(entry) = iter.next_entry().await? {
+    let name = entry.file_name();
+    let filename = name.to_str().ok_or_else(|| format!("Unexpected file: {name:?}"))?;
+    if !filename.starts_with(prefix) {
+      continue;
     }
+    if !entry.file_type().await?.is_file() {
+      return Err(format!("File directory should only contain files: '{}'", path.display()).into());
+    }
+    result.push(ObjectKey::from_local_entry(user_id, subdir, filename)?);
   }
-  Ok(result)
+  Ok(())
 }
 
 async fn ensure_files_dir(file_store: Arc<Mutex<FileStore>>, user_id: &Uid) -> InfuResult<PathBuf> {
@@ -152,7 +133,7 @@ async fn ensure_files_dir(file_store: Arc<Mutex<FileStore>>, user_id: &Uid) -> I
   Ok(files_dir)
 }
 
-async fn all_user_data_dirs(path: PathBuf) -> InfuResult<Vec<String>> {
+async fn all_user_data_dirs(path: &Path) -> InfuResult<Vec<String>> {
   let mut result = vec![];
   let mut iter = tokio::fs::read_dir(&path).await?;
   loop {
@@ -216,10 +197,29 @@ impl IndividualObjectStore for Arc<Mutex<FileStore>> {
       file_store.data_dir.clone()
     };
 
-    let all_users = all_user_data_dirs(path).await?;
+    let all_users = all_user_data_dirs(&path).await?;
     let mut result = vec![];
     for user_id in all_users {
-      result.extend(list(self.clone(), &user_id).await?);
+      let files_dir = path.join(format!("user_{user_id}/files"));
+      // A new account or restored log can have no local objects yet.
+      if !fs::try_exists(&files_dir).await? {
+        continue;
+      }
+      for i in uid_chars() {
+        for j in uid_chars() {
+          list_subdir(&files_dir, &user_id, &format!("{i}{j}"), "", &mut result).await?;
+        }
+      }
+    }
+    Ok(result)
+  }
+
+  async fn list_versions(&self, key: &ObjectKey) -> InfuResult<Vec<ObjectKey>> {
+    let files_dir = self.lock().unwrap().data_dir.join(format!("user_{}/files", key.owner_id()));
+    let mut result = vec![];
+    if fs::try_exists(&files_dir).await? {
+      let prefix = format!("{}_", key.item_id());
+      list_subdir(&files_dir, key.owner_id(), &key.item_id()[..2], &prefix, &mut result).await?;
     }
     Ok(result)
   }

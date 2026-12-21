@@ -14,6 +14,7 @@
 // You should have received a copy of the GNU Affero General Public License
 // along with this program.  If not, see <https://www.gnu.org/licenses/>.
 
+use std::collections::HashMap;
 use std::sync::Arc;
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -369,8 +370,45 @@ pub async fn delete_by_key(store: &ObjectStore, key: &ObjectKey) -> InfuResult<(
   if errors.is_empty() { Ok(()) } else { Err(errors.join(", ").into()) }
 }
 
-pub fn filename(user_id: &Uid, id: &Uid) -> String {
-  format!("{}_{}", user_id, id)
+/// Permanent deletion also retires retained snapshots and incomplete publications. A local-only
+/// query has no references and must not incur any store requests.
+pub async fn delete_item_objects(store: &ObjectStore, item: &Item) -> InfuResult<u64> {
+  let mut count = 0;
+  for key in object_refs(item) {
+    if key.is_versioned() {
+      count += delete_other_versions(store, &key).await?;
+    }
+    delete_by_key(store, &key).await?;
+    count += 1;
+  }
+  Ok(count)
+}
+
+async fn delete_other_versions(store: &ObjectStore, current: &ObjectKey) -> InfuResult<u64> {
+  current.validate()?;
+  // Finish all listings before deleting anything. A failure cleaning up history must leave
+  // the referenced snapshot readable. Count each version once even if several stores hold it.
+  let listings = join_all(
+    store.stores().map(|(name, replica)| async move { (name, replica, replica.list_versions(current).await) }),
+  )
+  .await;
+  if listings.is_empty() {
+    return Err("No object store configured.".into());
+  }
+  let mut versions = HashMap::<ObjectKey, Vec<_>>::new();
+  for (name, replica, result) in listings {
+    for key in result.map_err(|e| format!("Could not list versions of '{current}' on {}: {e}", name.as_str()))? {
+      if key != *current {
+        versions.entry(key).or_default().push(replica);
+      }
+    }
+  }
+  for (key, copies) in &versions {
+    for result in join_all(copies.iter().map(|replica| replica.delete(key))).await {
+      result?;
+    }
+  }
+  Ok(versions.len() as u64)
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -386,6 +424,8 @@ pub trait IndividualObjectStore: Sync {
   async fn put(&self, key: &ObjectKey, val: &[u8]) -> InfuResult<PutOutcome>;
   async fn delete(&self, key: &ObjectKey) -> InfuResult<()>;
   async fn list(&self) -> InfuResult<Vec<ObjectKey>>;
+  /// All versioned keys for this owner and item, excluding the unversioned original.
+  async fn list_versions(&self, key: &ObjectKey) -> InfuResult<Vec<ObjectKey>>;
 }
 
 #[cfg(test)]

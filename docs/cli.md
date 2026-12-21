@@ -48,62 +48,74 @@ retrying and preserve any conflicting backups or reports separately.
 
 ### reconcile
 
-Use this command to check / reconcile the contents of the configured object stores and item database. Generally, these
-should stay in sync, however deviations can occur in some error scenarios, or if you manually modify the contents of the
-Infumap data directory or object stores. There are two subcommands `missing` and `orphaned`:
+Compare item references with stored objects or compare two stores. Store names are `local`,
+`s3_1` and `s3_2`. Both subcommands accept `-s` or `--settings` for the settings path.
+The default is `~/.infumap/settings.toml`. Check the printed counts and error messages when
+running this command in a script. The CLI can report an error and still exit with status 0.
 
 #### missing sub-command
 
-Identify files that are present in the source object store but not the destination. By default, files are just listed. If the --copy flag is specified, they are copied from source to destination.
+Use `-a db` to list the objects required by the current item logs that are missing from the
+store given by `-b`. Run this check for each store to find objects missing everywhere.
+The long forms of these options are `--a` and `--b`.
 
-- **-s --settings (optional):** Path to the settings file. If not specified, `~/.infumap/settings.toml` will be assumed.
-- **-a --a (required):** The source object store.
-- **-b --b (required):** The destination object store.
-- **-c --copy (optional):** If specified, items present in the source but not destination object store will be copied to the destination. Else, they will just be listed. A file that fails to copy is retried for about 4 minutes, then reported while the others carry on, unless 20 fail in a row. Run the command again to retry the failures.
-- **--concurrency (optional):** With `--copy`, the number of files to copy at the same time (default 1). Must be 1 if the destination is `local`.
-
-Examples:
-
-List all files in `s3_1` that are not present in `s3_2`:
-
+```sh
+infumap reconcile missing -a db -b local
+infumap reconcile missing -a db -b s3_1
 ```
+
+The check includes items in the trash. Each version is a separate object. For example, if a
+query references version 3, a store with only versions 1 and 4 is missing version 3. Local-only
+chats have no object to check. The database can only be used as a source for listing.
+
+Use two store names to list all objects present in the source (`-a`) and absent from the
+destination (`-b`). This includes older versions and any unreferenced objects. Add `--copy`
+or `-c` to copy those objects. Existing destination keys are skipped.
+
+```sh
 infumap reconcile missing -a s3_1 -b s3_2
-```
-
-Copy all files in `s3_2` that are not present in the `local` object store to the `local` object store:
-
-```
 infumap reconcile missing -a s3_1 -b local --copy
 ```
 
+With `--copy`, `--concurrency` controls how many files are copied at once. It defaults to 1 and
+must be 1 for a local destination. A failed copy is retried for about four minutes. The command
+reports failures and continues until 20 files fail in a row. Run it again to retry failed copies.
+
 #### orphaned sub-command
 
-List object files in an object store that have no counterpart in the item database. TODO: options to remove or get these files.
+Use `-o` or `--o` to check a store for objects outside the current references. This command
+only reports findings.
 
-- **-s --settings (optional):** Path to the settings file. If not specified, `~/.infumap/settings.toml` will be assumed.
-- **-o --o (required):** The object store to check.
-
-Examples:
-
-List all files in `s3_2` that have no corresponding entry in the item database.
-
-```
+```sh
 infumap reconcile orphaned -o s3_2
 ```
+
+- **Superseded versions** have lower numbers than the version recorded for the query.
+  Older backups may still reference them.
+- **Possibly unpublished versions** have higher numbers, or belong to a query with no published
+  version. An incomplete upload or restoring an older backup can produce this result.
+- **Orphaned files** have no matching item of the right type and owner in the current logs.
+
+Keep superseded versions for recovery. Permanently deleting a published query removes all
+its versions from the configured stores, including versions referenced by older backups.
+Moving the query to the trash leaves them in place.
 
 
 ### rekey
 
 Re-encrypt a user's object files in a local object store with a new object encryption key, writing them to another data directory. The source files are never modified. The current and new keys are prompted for, without echo. Use `keygen` to generate the new key.
 
-The item database is not read or changed, and the key stored for the user must be updated separately (see below).
+The command processes originals and every stored version, including superseded snapshots. It preserves each filename and reports malformed or misplaced objects. It leaves the item database unchanged. Update the user's key separately as described below.
 
 Options:
 - **--user-id (required):** The id of the user whose files are re-encrypted.
 - **--src (required):** The data directory holding the files to re-encrypt, in `<src>/user_<id>/files/`.
 - **--dest (required):** The data directory to write the re-encrypted files to, in `<dest>/user_<id>/files/`. It is created if it does not exist, and cannot be the source.
 
-Files already in the destination are skipped, so an interrupted run can be repeated. A file that can't be re-encrypted is reported while the others carry on, and the command then exits with an error. Run it again to retry the failures. If the first 5 files attempted all fail, it stops, because the old key is probably wrong.
+Files already in the destination are skipped, so an interrupted run can be repeated. Check
+the failure count before switching keys. The command reports files it cannot re-encrypt and
+continues with the others. Run it again to retry failures. If the first 5 files attempted
+all fail, it stops because the old key is probably wrong.
 
 To change a user's key:
 
@@ -133,6 +145,10 @@ The old key can still decrypt every copy made with it: the files moved aside and
 ### restore
 
 Decrypt / unpack a user backup file. A backup file includes the `user.json` and `items.json` log files. These will be output to the current directory, and you need to move them manually into the relevant user folder in the configured Infumap data directory.
+
+The item log selects the exact version to read, even if newer objects exist. The archive contains
+no object bytes or local chat transcripts. After restoring the logs, use `reconcile missing -a db`
+with each destination store to check the referenced objects.
 
 Options:
 - **-b --backup-file (required):** Path to the backup file.

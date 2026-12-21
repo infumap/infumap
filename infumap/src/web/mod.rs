@@ -673,6 +673,69 @@ async fn process_and_restore_backup(
   Ok(())
 }
 
+#[cfg(test)]
+#[tokio::test]
+async fn cli_and_startup_restore_select_the_backed_up_version_even_when_a_newer_object_exists() {
+  use infusdk::item::{Item, RelationshipToParent};
+  use infusdk::util::geometry::{GRID_SIZE, Vector};
+  use std::path::Path;
+
+  let (mut db, owner, _, _dir) = routes::command::test_pdf_db().await;
+  let user = db.user.get(&owner).unwrap();
+  let secret = user.object_encryption_key.clone();
+  let mut query =
+    Item::new_query(&user.queries_page_id, vec![128], Vector { x: 0, y: 0 }, GRID_SIZE, RelationshipToParent::Child);
+  query.owner_id = owner.clone();
+  let id = query.id.clone();
+  db.item.add(query).await.unwrap();
+  let data_dir = db.item.data_dir().to_owned();
+  let store = storage_object::new(
+    &data_dir, true, false, None, None, None, None, None, false, None, None, None, None, None, None,
+  )
+  .unwrap();
+  let backup_key = crate::util::crypto::generate_key();
+  let name = format!("{owner}_123");
+  let mut archive = vec![];
+  for (previous, contents) in [(None, "first"), (Some(1), "second")] {
+    let query = db.item.get(&id).unwrap();
+    let version = storage_object::put_next_version(&store, query, contents.as_bytes(), &secret).await.unwrap();
+    assert!(db.item.advance_query_object_version(&owner, &id, previous, version).await.unwrap());
+    if version == 1 {
+      let raw = db.create_user_backup_raw(&owner).await.unwrap();
+      archive = encrypt_file_data(&backup_key, &storage_backup::compress_backup(&raw).unwrap(), &name).unwrap();
+    }
+  }
+  let newer = storage_object::object_refs(db.item.get(&id).unwrap()).next().unwrap();
+
+  for mode in ["cli", "startup"] {
+    let root = Path::new(&data_dir).join(mode);
+    let account = root.join(format!("user_{owner}"));
+    fs::create_dir_all(&account).await.unwrap();
+    let root = root.to_str().unwrap();
+    if mode == "startup" {
+      process_and_restore_backup(&archive, root, &owner, &backup_key, &name).await.unwrap();
+    } else {
+      crate::cli::restore::process_backup(
+        &archive,
+        account.join("items.json").to_str().unwrap(),
+        account.join("user.json").to_str().unwrap(),
+        &backup_key,
+        &owner,
+        &name,
+      )
+      .await
+      .unwrap();
+    }
+    let mut restored = Db::new(root).await.unwrap();
+    restored.item.load_user_items(&owner, false).await.unwrap();
+    let key = storage_object::object_refs(restored.item.get(&id).unwrap()).next().unwrap();
+    let secret = &restored.user.get(&owner).unwrap().object_encryption_key;
+    assert_eq!(key.version_id(), Some(1));
+    assert_eq!(storage_object::get_by_key(&store, &key, secret).await.unwrap(), b"first");
+    assert_eq!(storage_object::get_by_key(&store, &newer, secret).await.unwrap(), b"second");
+  }
+}
+
 async fn validate_backup_tracking(
   data_dir: &str,
   account_ids: &[String],

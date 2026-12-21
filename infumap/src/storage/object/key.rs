@@ -22,7 +22,7 @@ use infusdk::util::infu::{InfuError, InfuResult};
 use infusdk::util::uid::{Uid, is_uid};
 
 /// The canonical name includes the owner. On disk the user directory supplies that part.
-#[derive(Clone, Debug, Eq, Hash, PartialEq)]
+#[derive(Clone, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
 pub struct ObjectKey {
   owner_id: Uid,
   item_id: Uid,
@@ -48,6 +48,14 @@ impl ObjectKey {
     &self.owner_id
   }
 
+  pub fn item_id(&self) -> &Uid {
+    &self.item_id
+  }
+
+  pub fn version_id(&self) -> Option<u32> {
+    self.version_id
+  }
+
   pub fn is_versioned(&self) -> bool {
     self.version_id.is_some()
   }
@@ -59,7 +67,15 @@ impl ObjectKey {
     }
   }
 
-  pub fn from_local_filename(owner_id: &str, filename: &str) -> InfuResult<Self> {
+  pub fn from_local_entry(owner_id: &str, subdir: &str, filename: &str) -> InfuResult<Self> {
+    let key = Self::from_local_filename(owner_id, filename)?;
+    if subdir != &key.item_id[..2] {
+      return Err(format!("Object '{key}' is in the wrong subdirectory '{subdir}'.").into());
+    }
+    Ok(key)
+  }
+
+  fn from_local_filename(owner_id: &str, filename: &str) -> InfuResult<Self> {
     let invalid = || format!("Invalid object key '{owner_id}_{filename}'.");
     let (item_id, version_id) = match filename.split_once('_') {
       None => (filename, None),

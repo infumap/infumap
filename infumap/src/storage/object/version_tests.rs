@@ -19,7 +19,9 @@ use tokio::net::TcpListener;
 struct Bucket {
   objects: HashMap<String, Bytes>,
   requests: Vec<String>,
+  list_prefixes: Vec<String>,
   reject_put: Option<u16>,
+  reject_delete: bool,
   disconnect_after_put: bool,
 }
 
@@ -45,8 +47,24 @@ impl Bucket {
         }
       }
       Method::GET if path.is_empty() => {
-        let mut xml = String::from("<ListBucketResult><Name>bucket</Name><IsTruncated>false</IsTruncated>");
-        for (name, bytes) in &bucket.objects {
+        let url = reqwest::Url::parse(&format!("http://localhost{}", parts.uri)).unwrap();
+        let params: HashMap<_, _> = url.query_pairs().collect();
+        let prefix = params.get("prefix").map(|p| p.as_ref()).unwrap_or("");
+        bucket.list_prefixes.push(prefix.to_owned());
+        let mut entries = bucket.objects.iter().filter(|(name, _)| name.starts_with(prefix)).collect::<Vec<_>>();
+        entries.sort_by_key(|(name, _)| *name);
+        let mut xml = String::from("<ListBucketResult><Name>bucket</Name>");
+        // Exercise the continuation request, including its prefix, without creating 1000 objects.
+        if !prefix.is_empty() && entries.len() > 1 && !params.contains_key("continuation-token") {
+          xml.push_str("<IsTruncated>true</IsTruncated><NextContinuationToken>next</NextContinuationToken>");
+          entries.truncate(1);
+        } else {
+          xml.push_str("<IsTruncated>false</IsTruncated>");
+          if params.contains_key("continuation-token") {
+            entries.remove(0);
+          }
+        }
+        for (name, bytes) in entries {
           xml.push_str(&format!(
             "<Contents><Key>{name}</Key><LastModified>2026-01-01T00:00:00Z</LastModified><Size>{}</Size></Contents>",
             bytes.len()
@@ -59,6 +77,7 @@ impl Bucket {
         Some(bytes) => (200, bytes.clone()),
         None => (404, Bytes::new()),
       },
+      Method::DELETE if bucket.reject_delete => (403, Bytes::new()),
       Method::DELETE => {
         bucket.objects.remove(path);
         (204, Bytes::new())
@@ -150,6 +169,73 @@ async fn original_and_versions_round_trip_and_delete_independently_on_both_store
   for (_, replica) in store.stores() {
     assert!(replica.list().await.unwrap().is_empty());
   }
+}
+
+#[tokio::test]
+async fn permanent_deletion_lists_only_the_published_query_and_removes_versions_unique_to_either_store() {
+  let (mut store, mut query, _, _dir) = local_store().await;
+  let (s3, state) = Bucket::start().await;
+  store.s3_1_data_store = Some(s3.clone());
+  assert_eq!(delete_item_objects(&store, &query).await.unwrap(), 0);
+  assert!(state.lock().unwrap().requests.is_empty());
+
+  query.object_version_id = Some(3);
+  let (owner, id) = (&query.owner_id, &query.id);
+  let local = store.file_store.as_ref().unwrap();
+  let version = |v| ObjectKey::new(owner, id, Some(v)).unwrap();
+  let original = ObjectKey::new(owner, id, None).unwrap();
+  let sibling = ObjectKey::new(owner, &infusdk::util::uid::new_uid(), Some(1)).unwrap();
+  let other_owner = ObjectKey::new(&infusdk::util::uid::new_uid(), id, Some(1)).unwrap();
+  for (_, replica) in store.stores() {
+    for key in [&original, &sibling, &version(1), &version(3)] {
+      replica.put(key, b"retained").await.unwrap();
+    }
+  }
+  local.put(&version(2), b"local only").await.unwrap();
+  s3.put(&version(4), b"remote only").await.unwrap();
+  s3.put(&other_owner, b"unrelated").await.unwrap();
+
+  assert_eq!(delete_item_objects(&store, &query).await.unwrap(), 4);
+  let prefix = format!("{owner}_{id}_");
+  assert_eq!(state.lock().unwrap().list_prefixes, [prefix.clone(), prefix]);
+  let remaining = |keys: Vec<ObjectKey>| keys.into_iter().collect::<HashSet<_>>();
+  assert_eq!(remaining(local.list().await.unwrap()), HashSet::from([original.clone(), sibling.clone()]));
+  assert_eq!(remaining(s3.list().await.unwrap()), HashSet::from([original, sibling, other_owner]));
+}
+
+#[tokio::test]
+async fn a_malformed_remote_version_stops_permanent_deletion_before_any_copy_is_removed() {
+  let (mut store, mut query, secret, _dir) = local_store().await;
+  let (s3, state) = Bucket::start().await;
+  store.s3_1_data_store = Some(s3);
+  query.object_version_id = Some(put_next_version(&store, &query, b"first", &secret).await.unwrap());
+  put_next_version(&store, &query, b"second", &secret).await.unwrap();
+  let bad = format!("{}_{}_03", query.owner_id, query.id);
+  state.lock().unwrap().objects.insert(bad.clone(), Bytes::new());
+  assert!(delete_item_objects(&store, &query).await.unwrap_err().to_string().contains(&bad));
+  assert_eq!(store.file_store.as_ref().unwrap().list().await.unwrap().len(), 2);
+  assert_eq!(state.lock().unwrap().objects.len(), 3);
+  state.lock().unwrap().objects.remove(&bad);
+  assert_eq!(delete_item_objects(&store, &query).await.unwrap(), 2);
+}
+
+#[tokio::test]
+async fn failed_history_cleanup_keeps_the_current_snapshot_and_can_be_retried() {
+  let (mut store, mut query, secret, _dir) = local_store().await;
+  let (s3, state) = Bucket::start().await;
+  store.s3_1_data_store = Some(s3);
+  for bytes in [b"old", b"new"] {
+    query.object_version_id = Some(put_next_version(&store, &query, bytes, &secret).await.unwrap());
+  }
+  state.lock().unwrap().reject_delete = true;
+  assert!(delete_item_objects(&store, &query).await.is_err());
+  let current = object_refs(&query).next().unwrap();
+  assert_eq!(store.file_store.as_ref().unwrap().list().await.unwrap(), [current.clone()]);
+  assert!(state.lock().unwrap().objects.contains_key(&current.to_string()));
+  state.lock().unwrap().reject_delete = false;
+  assert_eq!(delete_item_objects(&store, &query).await.unwrap(), 2);
+  assert!(state.lock().unwrap().objects.is_empty());
+  assert!(store.file_store.as_ref().unwrap().list().await.unwrap().is_empty());
 }
 
 #[tokio::test]

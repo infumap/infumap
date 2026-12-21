@@ -5,9 +5,9 @@ starts another chat, publish any pending changes to the previous conversation. U
 continue an older chat under the same item ID. The common case costs one transcript upload
 per conversation, replicated to the configured stores.
 
-The saved-chat removal and step 1 are complete. Item log v47 supports a server-managed transcript
-reference, and both stores support immutable versions. Chats still use local transcripts only.
-Step 2 covers maintenance before publication is enabled.
+The saved-chat removal and steps 1 and 2 are complete. Item log v47, both stores and the
+maintenance tools support immutable transcript versions. Chats still use local transcripts
+only. Step 3 centralises reads and recovery before publication is enabled.
 
 ## Starting point
 
@@ -73,12 +73,8 @@ entry leaves the conversation that just started local-only.
 1. **[Version backing objects](#step-1-version-backing-objects) (done).** The item log, inventory
    and storage adapters support optional `objectVersionId` references.
 
-2. **Teach maintenance tools about references before writing new objects.**
-   Extend [reconciliation](../../infumap/src/cli/reconcile.rs) to find referenced objects missing
-   from each store, including objects missing everywhere.
-   Distinguish uploads in progress, superseded snapshots and genuine orphans. Check local and S3
-   listings, [rekey](../../infumap/src/cli/rekey.rs), restore and permanent deletion. Use the actual
-   object key for encryption and decryption. Keep access checks on the owning item.
+2. **[Maintain versioned objects](#step-2-maintain-versioned-objects) (done).** Reconcile, rekey,
+   restore and permanent deletion use the full object identity.
 
 3. **Centralise transcript reads and recovery.** Route chat loading, continuation, attachment reads,
    formatted JSON, [search](../../infumap/src/ai/chat_transcripts.rs) and index rebuilds through the
@@ -93,7 +89,8 @@ entry leaves the conversation that just started local-only.
    locks. After all configured stores acknowledge it, recheck the owner, item, previous reference
    and local content before committing the new reference in the item log. A turn's revision alone
    cannot identify its bytes while responses are still being appended. Preserve newer local edits,
-   retry failed uploads after restart and retire the old object only when safe.
+   retry failed uploads after restart and keep previous versions. Coordinate with permanent deletion
+   so an in-flight upload cannot leave a new object behind.
 
 5. **Connect the lifecycle and UI.** On the first accepted message of the next chat, queue any
    pending changes to the previous chat. For older chats, publish pending changes after a turn
@@ -194,15 +191,6 @@ Validate the owner and item IDs as complete [UIDs](../../infusdk/src/util/uid.rs
 version as a decimal integer in `1..=u32::MAX`. Ordinary [uploads](../../infumap/src/web/routes/command/item_ops.rs)
 can supply an item ID, so reject composite values such as `A_1` before constructing a key.
 
-Local and S3 inventories return `ObjectKey` values. `reconcile orphaned` compares them with
-`object_refs(item)`. `reconcile missing` compares and copies complete keys between stores.
-The next check should find missing references even when no store has a copy. If A points to
-version 2 and a store contains only `U_A_1`, report version 2 missing there.
-
-Grouping by owner and item finds every version even after the reference changes. Use the item
-log to select the current version during restore. Check pending uploads and backup retention
-before treating any other version as disposable. Flag malformed keys for review.
-
 ### Server-managed reference
 
 Startup migrates v46 to v47 automatically. The migration preserves the item log epoch and leaves
@@ -217,7 +205,7 @@ client-visible container version unchanged. A false result means no write. Check
 reference before cleaning up, since a retry can refer to the already published version.
 
 The publisher still needs to coordinate with the transcript lock so a newer local edit remains
-pending. Keep uploads outside both locks. Check durability before retiring the previous version.
+pending. Keep uploads outside both locks. Retain previous versions for recovery.
 An ordinary [KVStore append](../../infusdk/src/db/kv_store.rs) flushes its writer. Power-loss
 recovery and recovery from a remote backup each require separate checks.
 
@@ -229,19 +217,38 @@ recovery and recovery from a remote backup each require separate checks.
 | 1b. Add the optional version ID and guarded update (done) | Tests cover migration, guarded replacement, retries, stale edits, competing updates, deletion, API rejection, overflow, replay and compaction. |
 | 1c. Support versioned reads, create-only writes and deletion (done) | Tests cover both formats, collisions across stores, concurrent local writes, rollback, lost responses, malformed keys and overflow. |
 
-Stop before enabling automatic publication. Step 2 must first make reconciliation, rekey, restore
-and cleanup safe for the new keys.
+## Step 2. Maintain versioned objects
+
+**Retention policy.** Keep superseded snapshots indefinitely. Older account backups may still
+reference them. Permanent deletion of a published query removes every version in each configured
+store, even if that makes the transcript in an earlier backup unrecoverable. Moving an item
+to the trash keeps all versions. Reconciliation never deletes objects.
+
+- **[Reconcile](../../infumap/src/cli/reconcile.rs).** Run `reconcile missing -a db -b <store>` for
+  each store. This checks exact references from all item logs, including trash, even when no replica
+  exists. Only store-to-store comparisons can copy bytes. `reconcile orphaned` reports lower versions
+  separately from higher versions or possible first uploads. These may be left over after a restore.
+  Objects without a matching owner, item and type are orphans. Step 4 can identify active uploads
+  once local publication state exists.
+- **[Rekey](../../infumap/src/cli/rekey.rs).** Re-encrypt every version with its full canonical name
+  and preserve its local path. Report malformed names and misplaced objects.
+- **Restore.** Tests exercise both [CLI](../../infumap/src/cli/restore.rs) and
+  [startup](../../infumap/src/web/mod.rs) recovery. The restored item log selects the exact published
+  version even when a newer one exists. Step 3 still needs to reconstruct the working copy.
+- **[Permanent deletion](../../infumap/src/storage/object/mod.rs).** Both single-item deletion and
+  emptying the trash enumerate a published query's versions by owner and item in each store.
+  List only its local shard and S3 prefix. Delete historical and uncommitted versions before the
+  referenced version. Local-only queries make no store requests. Ordinary files and legacy
+  `.chat` items retain their single-object deletion path.
 
 ## Decisions before rollout
 
 - **Write frequency.** A full snapshot is simple but repeatedly continuing a long chat rewrites
   its entire history. Measure bytes and requests. Consider batching or immutable segments if this
   becomes common. Decide whether users need a way to protect the newest chat without starting another.
-- **Recovery and deletion.** Recovering version 2 after disk loss requires a recoverable item log
-  pointing to it. If the latest backup still points to version 1, deleting version 1 immediately can leave
-  neither version recoverable. Define how long to retain old objects, how explicit deletion affects
-  older backups, and how to clean up abandoned uploads. A local-only object store still shares the
-  server disk's failure risk.
+- **Abandoned uploads.** Decide how to confirm that an unreferenced upload is abandoned before
+  adding any cleanup. A newer version may still belong to a backup made before a restore.
+  A local-only object store still shares the server disk's failure risk.
 
 ## Acceptance checks
 

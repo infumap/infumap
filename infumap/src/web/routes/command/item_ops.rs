@@ -1509,10 +1509,7 @@ pub(super) async fn handle_delete_item<'a>(
     debug!("Deleted all {} entries related to item '{}' from image cache.", num_removed, request.id);
   }
 
-  if is_data_item_type(item.item_type) {
-    object::delete(object_store.clone(), &session.user_id, &request.id).await?;
-    debug!("Deleted item '{}' from object store.", request.id);
-  }
+  object::delete_item_objects(&object_store, &item).await?;
 
   delete_item_text_dir(&data_dir, &session.user_id, &request.id).await?;
   if item.mime_type.as_deref() == Some("application/pdf") {
@@ -1698,6 +1695,9 @@ async fn delete_recursive(
   touched_container_ids: &mut HashSet<Uid>,
   deleted_item_ids: &mut Vec<Uid>,
 ) -> InfuResult<()> {
+  if &db.item.get(&item_id)?.owner_id != user_id {
+    return Err(format!("User '{user_id}' does not own item '{item_id}'.").into());
+  }
   for attachment_id in db.item.get_attachment_ids(&item_id)? {
     delete_recursive(
       db,
@@ -1747,11 +1747,7 @@ async fn delete_recursive(
       *img_cache_count = *img_cache_count + num_removed as u64;
     }
 
-    if is_data_item_type(item.item_type) {
-      object::delete(object_store.clone(), &user_id, &item.id).await?;
-      debug!("Deleted item '{}' from object store.", item.id);
-      *object_count = *object_count + 1;
-    }
+    *object_count += object::delete_item_objects(&object_store, &item).await?;
 
     delete_item_text_dir(&data_dir, user_id, &item.id).await?;
     if item.mime_type.as_deref() == Some("application/pdf") {
@@ -1854,6 +1850,50 @@ mod tests {
     assert!(db.lock().await.item.get(&id).is_err());
     assert!(object::get(store, t.user_id, id, &key).await.is_err());
     assert!(!cached.exists());
+  }
+
+  #[tokio::test]
+  async fn direct_deletion_and_empty_trash_remove_local_and_retained_query_versions() {
+    for empty_trash in [false, true] {
+      let mut t = TestDb::new().await;
+      let query = Item::new_query(&t.trash_id, vec![], Vector { x: 0, y: 0 }, GRID_SIZE, RelationshipToParent::Child);
+      let id = t.add(query).await;
+      let data_dir = t.db.item.data_dir().to_owned();
+      let store =
+        object::new(&data_dir, true, false, None, None, None, None, None, false, None, None, None, None, None, None)
+          .unwrap();
+      let secret = t.db.user.get(&t.user_id).unwrap().object_encryption_key.clone();
+      let mut keys = vec![];
+      for version in 1..=3 {
+        let query = t.db.item.get(&id).unwrap();
+        let written = object::put_next_version(&store, query, b"transcript", &secret).await.unwrap();
+        assert_eq!(written, version);
+        keys.push(object::ObjectKey::new(&t.user_id, &id, Some(version)).unwrap());
+        // Leave a newer version in storage, as after restoring an older log.
+        if version < 3 {
+          let previous = query.object_version_id;
+          assert!(t.db.item.advance_query_object_version(&t.user_id, &id, previous, version).await.unwrap());
+        }
+      }
+      let transcript = crate::ai::chat_transcripts::transcript_path(&data_dir, &t.user_id, &id).unwrap();
+      tokio::fs::create_dir_all(transcript.parent().unwrap()).await.unwrap();
+      tokio::fs::write(&transcript, b"working copy").await.unwrap();
+      let cache = storage_cache::new(&format!("{data_dir}/cache"), 10).await.unwrap();
+      let db = Arc::new(tokio::sync::Mutex::new(t.db));
+      let session = session(&t.user_id);
+      if empty_trash {
+        let result = handle_empty_trash(&db, store.clone(), cache, &session).await.unwrap().unwrap();
+        assert_eq!(serde_json::from_str::<Value>(&result).unwrap()["objectCount"], 3);
+      } else {
+        let request = serde_json::json!({"id": id}).to_string();
+        handle_delete_item(&db, store.clone(), cache, &request, &session).await.unwrap();
+      }
+      assert!(db.lock().await.item.get(&id).is_err());
+      assert!(!transcript.exists());
+      for key in keys {
+        assert!(object::get_by_key(&store, &key, &secret).await.is_err());
+      }
+    }
   }
 
   #[tokio::test]
