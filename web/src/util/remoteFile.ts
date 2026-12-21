@@ -128,7 +128,7 @@ export async function openPdfPagePreview(host: string | null, itemId: string, re
   });
 }
 
-async function openPlainTextInNewTab(load: () => Promise<string | Blob>): Promise<void> {
+export async function openPlainTextInNewTab(load: () => Promise<string | Blob>): Promise<void> {
   // Reserve a single tab during the click. Passing noopener to window.open
   // returns null even on success, leaving a second open after fetch blocked.
   const popup = window.open("about:blank", "_blank");

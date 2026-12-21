@@ -1,6 +1,6 @@
 /* Copyright (C) The Infumap Authors. SPDX-License-Identifier: AGPL-3.0-or-later */
 
-import { For, Index, Show, createMemo, onMount } from "solid-js";
+import { For, Index, Show, createMemo, createSignal, onMount } from "solid-js";
 import { canContinueQueryChat, queryChatCapabilities, setQueryChatUsesCapability } from "../../items/chat";
 import { getChatRuntime } from "../../items/chat-runtime";
 import type { PrivacyMode } from "../../items/query-configuration";
@@ -8,10 +8,11 @@ import { queryChatSetupFixedReason, queryConfigurationChangeBlockedReason, updat
 import { queryPrivacyModeLabel, queryToolLabel } from "../../items/query-configuration-labels";
 import { queryConfigurationIssues } from "../../items/query-configuration-availability";
 import { useStore } from "../../store/StoreProvider";
+import { openPlainTextInNewTab } from "../../util/remoteFile";
 import { NewChatSetting } from "./NewChatSetting";
 import { ChatTopicPermissions } from "./QueryPrivacy";
 import { QueryPickerPopover, type QueryPickerProps } from "./QueryPickerPopover";
-import { DIALOG_NOTE_CLASS, DialogHeader } from "../library/dialogStyle";
+import { DIALOG_NOTE_CLASS, DialogHeader, dialogButtonClass } from "../library/dialogStyle";
 
 interface ToolsPickerProps extends QueryPickerProps {
   locked: () => boolean,
@@ -117,6 +118,17 @@ export function QueryToolsPicker(props: ToolsPickerProps) {
     }
     return result;
   });
+  const [definitionsError, setDefinitionsError] = createSignal<string | null>(null);
+  const definitions = () => sources().filter(source => source.tools.length > 0);
+  const openDefinitions = async () => {
+    setDefinitionsError(null);
+    try {
+      const tools = Object.fromEntries(definitions().map(source => [source.id, source.tools]));
+      await openPlainTextInNewTab(async () => JSON.stringify(tools, null, 2));
+    } catch (error) {
+      setDefinitionsError(error instanceof Error ? error.message : "Could not open tool definitions.");
+    }
+  };
   const selected = () => sources().filter(source => enabled().has(source.id));
   const summary = () => !ready() ? store.general.queryProfiles.error() == null && store.general.chatBackendsError() == null ? "Loading…" : "Unavailable" : selected().length == 0 ? "No tools" : selected().map(source => source.label).join(" + ");
   /** Two or more sources are counted, with the names in the tooltip; one is still named, so swapping it shows. */
@@ -160,10 +172,15 @@ export function QueryToolsPicker(props: ToolsPickerProps) {
       <Show when={ready() && issues().length > 0}>
         <i class="bi-exclamation-triangle shrink-0 text-[11px] text-amber-600" />
       </Show></>}
-    onOpen={() => { void store.general.queryProfiles.refresh(); void store.general.refreshChatBackends(); }}>
+    onOpen={() => { setDefinitionsError(null); void store.general.queryProfiles.refresh(); void store.general.refreshChatBackends(); }}>
     {close => <>
-      <DialogHeader title={props.expanded ? `Tools · ${queryPrivacyModeLabel(privacy())}` : "Tools"}
-        onClose={props.compact ? undefined : close} closeLabel="Close tools">
+      <DialogHeader title="Tools" onClose={props.compact ? undefined : close} action={
+        <button type="button" class={dialogButtonClass()} disabled={definitions().length == 0}
+          title="Open all tool definitions as plain text in a new tab" onClick={openDefinitions}>
+          Open definitions as text <i class="bi-box-arrow-up-right ml-1" aria-hidden="true" />
+        </button>
+      }>
+        <Show when={definitionsError()}><div role="alert" class="mt-1 text-[12px] text-red-700">{definitionsError()}</div></Show>
         <Show when={props.note?.()}><div class={`mt-1 ${DIALOG_NOTE_CLASS}`}>{props.note?.()}</div></Show>
         <Show when={lockedReason()}><div class={`mt-1 ${DIALOG_NOTE_CLASS}`}>{lockedReason()}</div></Show>
         <Show when={sourcesFixedReason()}>{reason => <div class={`mt-1 ${DIALOG_NOTE_CLASS}`}>Tool sources: {reason()}</div>}</Show>

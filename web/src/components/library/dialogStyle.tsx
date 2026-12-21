@@ -88,6 +88,7 @@ const DIALOG_CLOSE_BUTTON_CLASS =
  */
 export const DialogHeader: Component<{
   title: string,
+  action?: JSX.Element,
   description?: JSX.Element,
   onClose?: () => void,
   closeLabel?: string,
@@ -95,6 +96,7 @@ export const DialogHeader: Component<{
 }> = (props) => (
   <div class="shrink-0 border-b border-chrome-line px-3 py-2">
     <div class="flex items-center gap-2 text-[13px] font-medium text-neutral-800">{props.title}
+      {props.action}
       <Show when={props.onClose}>{onClose =>
         <button type="button" class={DIALOG_CLOSE_BUTTON_CLASS} aria-label={props.closeLabel ?? `Close ${props.title.toLowerCase()}`}
           onClick={() => onClose()()}><i class="bi-x-lg" /></button>
