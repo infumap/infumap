@@ -42,9 +42,9 @@ function openRaw(review: PrivacyReview) {
   window.setTimeout(() => URL.revokeObjectURL(url), 60_000);
 }
 
-const pre = "mt-1 max-h-44 select-text overflow-auto whitespace-pre-wrap break-all text-[11px] text-neutral-700";
-
-export function QueryPrivacyReview(props: { review: PrivacyReview, duration: string, id: string, plain?: boolean }) {
+export function QueryPrivacyReview(props: { review: PrivacyReview, duration: string, id: string, plain?: boolean, inResponseInfo: boolean }) {
+  const pre = () => "mt-1 select-text whitespace-pre-wrap break-all text-[11px] text-neutral-700" +
+    (props.inResponseInfo ? "" : " max-h-44 overflow-auto");
   const [expanded, setExpanded] = createSignal(false);
   const input = createMemo(() => expanded() ? readInput(props.review) : null);
   const model = () => props.review.request?.model;
@@ -66,11 +66,11 @@ export function QueryPrivacyReview(props: { review: PrivacyReview, duration: str
       <Show when={props.review.request} fallback={<div class="my-1">No judge request was sent.</div>}>
         <details class="mt-1">
           <summary class="cursor-pointer">Instructions</summary>
-          <pre class={pre}>{props.review.request?.messages?.[0]?.content}</pre>
+          <pre class={pre()}>{props.review.request?.messages?.[0]?.content}</pre>
         </details>
         <details class="mt-1">
           <summary class="cursor-pointer">Context and permissions</summary>
-          <pre class={pre}>{JSON.stringify({ context: input()?.context, earlierTools: input()?.earlierTools }, null, 2)}</pre>
+          <pre class={pre()}>{JSON.stringify({ context: input()?.context, earlierTools: input()?.earlierTools }, null, 2)}</pre>
         </details>
       </Show>
       <div class="mt-2 text-[11px] font-medium text-neutral-500">Requests and decisions</div>
@@ -92,7 +92,7 @@ export function QueryPrivacyReview(props: { review: PrivacyReview, duration: str
           <Show when={proposal()}>
             <details class="mt-1">
               <summary class="cursor-pointer text-[11px] text-neutral-600">{proposal().destination} · {proposal().tool} · Arguments</summary>
-              <pre class={pre}>{JSON.stringify(args(), null, 2)}</pre>
+              <pre class={pre()}>{JSON.stringify(args(), null, 2)}</pre>
             </details>
           </Show>
         </div>;

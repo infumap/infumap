@@ -29,7 +29,6 @@ import { Uid } from "../util/uid";
 
 export const QUERY_CHAT_ACTIVITY_HEADER_HEIGHT_PX = 36;
 export const QUERY_CHAT_ACTIVITY_MIN_HEIGHT_PX = 140;
-export const QUERY_CHAT_ACTIVITY_MAX_HEIGHT_PX = 300;
 export const QUERY_CHAT_ACTIVITY_ABOVE_GAP_PX = 8;
 export const QUERY_CHAT_ACTIVITY_BELOW_GAP_PX = 16;
 
@@ -113,9 +112,8 @@ export function toggleQueryChatCompletedActivityExpanded(queryId: Uid, requestId
 }
 
 function expandedActivityBodyHeightPx(queryId: Uid, requestId: string): number {
-  const bodyPx = completedActivityBodyHeightPxByQueryId.get(queryId)?.get(requestId) ??
+  return completedActivityBodyHeightPxByQueryId.get(queryId)?.get(requestId) ??
     (QUERY_CHAT_ACTIVITY_MIN_HEIGHT_PX - QUERY_CHAT_ACTIVITY_HEADER_HEIGHT_PX);
-  return Math.min(QUERY_CHAT_ACTIVITY_MAX_HEIGHT_PX - QUERY_CHAT_ACTIVITY_HEADER_HEIGHT_PX, bodyPx);
 }
 
 export function queryChatCompletedActivityReservePx(queryId: Uid, requestId: string): number {

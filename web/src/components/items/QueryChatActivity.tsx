@@ -31,9 +31,7 @@ import type { QueryChatActivityModelRound, QueryChatActivityToolCall, QueryChatT
 import { useStore } from "../../store/StoreProvider";
 import {
   QUERY_CHAT_ACTIVITY_HEADER_HEIGHT_PX,
-  QUERY_CHAT_ACTIVITY_MAX_HEIGHT_PX,
   isQueryChatCompletedActivityExpanded,
-  queryChatCompletedActivityReservePx,
   queryChatTurnMarkdownButtonBoundsPx,
   setQueryChatCompletedActivityBodyHeightPx,
   toggleQueryChatCompletedActivityExpanded,
@@ -258,9 +256,10 @@ function queryChatWritePreview(value: unknown): QueryChatWritePreview | null {
   };
 }
 
-const QueryChatWritePreviewView: Component<{ preview: QueryChatWritePreview }> = (props) => (
+const QueryChatWritePreviewView: Component<{ preview: QueryChatWritePreview, inResponseInfo: boolean }> = (props) => (
   <div
-    class="mt-1 max-h-[320px] select-text overflow-y-auto rounded-xs border border-neutral-200 bg-neutral-50 px-2 py-1 text-[12px] leading-[18px] text-neutral-700"
+    class="mt-1 select-text rounded-xs border border-neutral-200 bg-neutral-50 px-2 py-1 text-[12px] leading-[18px] text-neutral-700"
+    classList={{ "max-h-[320px] overflow-y-auto": !props.inResponseInfo }}
     style="overflow-wrap: anywhere;">
     <Show when={props.preview.problems != null}>
       <div class="font-medium text-red-700">This call would fail; nothing would change.</div>
@@ -332,6 +331,7 @@ const approvalButton = "max-w-full cursor-pointer rounded-xs border border-[#999
 const QueryChatToolApproval: Component<{
   requestId: string | null,
   toolCall: QueryChatActivityToolCall,
+  inResponseInfo: boolean,
 }> = (props) => {
   const [submittingApproval, setSubmittingApproval] = createSignal<{ requestId: string, callId: string } | null>(null);
   const submitting = () => {
@@ -379,7 +379,7 @@ const QueryChatToolApproval: Component<{
         </>}>
         {preview => <>
           <div class="mt-1 text-[10px] font-medium uppercase tracking-wide text-neutral-400">What it would do</div>
-          <QueryChatWritePreviewView preview={preview()} />
+          <QueryChatWritePreviewView preview={preview()} inResponseInfo={props.inResponseInfo} />
           <details class="mt-1 text-[11px] text-neutral-500">
             <summary class="cursor-pointer select-none text-neutral-400">{prompt().label}</summary>
             <pre
@@ -526,7 +526,7 @@ export const QueryChatActivityRounds: Component<{
             </Show>
             <Show when={round().privacyReview}>{review =>
               <QueryPrivacyReview id={reviewId} review={review()} duration={queryChatToolDurationLabel(review().durationMs)}
-                plain={props.responseInfo != null || props.liveChat} />
+                plain={props.responseInfo != null || props.liveChat} inResponseInfo={props.responseInfo != null} />
             }</Show>
             <Index each={round().toolCalls}>{(toolCall, toolIndex) =>
               <div class={`flex items-start gap-2 py-1.5 ${
@@ -546,6 +546,7 @@ export const QueryChatActivityRounds: Component<{
                   </div>
                   <Show when={toolCall().status == "awaiting_approval"}>
                     <QueryChatToolApproval
+                      inResponseInfo={props.responseInfo != null}
                       requestId={props.running() && (props.pendingApprovals?.()?.includes(toolCall().callId) ?? true)
                         ? (props.requestId?.() ?? null) : null}
                       toolCall={toolCall()} />
@@ -597,15 +598,10 @@ export const QueryChatCompletedActivityTrace: Component<{
   const store = useStore();
 
   const expanded = () => isQueryChatCompletedActivityExpanded(props.queryId, props.activity.requestId);
-  const reservePx = () => queryChatCompletedActivityReservePx(props.queryId, props.activity.requestId);
   const observeBody = (body: HTMLDivElement) => {
     // Expanding thinking or a tool result changes the required space after the turn has been laid out.
     const observer = new ResizeObserver(() => {
-      const nextBodyPx = Math.min(
-        QUERY_CHAT_ACTIVITY_MAX_HEIGHT_PX - QUERY_CHAT_ACTIVITY_HEADER_HEIGHT_PX,
-        body.offsetHeight,
-      );
-      if (setQueryChatCompletedActivityBodyHeightPx(props.queryId, props.activity.requestId, nextBodyPx)) {
+      if (setQueryChatCompletedActivityBodyHeightPx(props.queryId, props.activity.requestId, body.offsetHeight)) {
         requestArrange(store, "query-chat-completed-activity-resize");
       }
     });
@@ -629,9 +625,9 @@ export const QueryChatCompletedActivityTrace: Component<{
 
   return (
     <div
-      class="absolute flex flex-col overflow-hidden rounded-xs border bg-white pointer-events-auto"
+      class="absolute rounded-xs border bg-white pointer-events-auto"
       style={`left: ${props.boundsPx.x}px; top: ${props.boundsPx.y}px; ` +
-        `width: ${props.boundsPx.w}px; height: ${reservePx()}px; ` +
+        `width: ${props.boundsPx.w}px; ` +
         `border-color: ${LIGHT_BORDER_COLOR};`}
       role="region"
       aria-label={`Turn ${props.turnNumber} assistant activity`}
@@ -641,9 +637,9 @@ export const QueryChatCompletedActivityTrace: Component<{
       onKeyDown={stopQueryChatActivityEvent}
       onKeyUp={stopQueryChatActivityEvent}>
       <div
-        class="flex h-9 shrink-0 cursor-pointer select-none items-center gap-2 border-b px-3 text-neutral-700"
+        class="flex cursor-pointer select-none items-center gap-2 border-b px-3 text-neutral-700"
         contentEditable={false}
-        style={`background-color: #fafafa; border-color: ${LIGHT_BORDER_COLOR};`}
+        style={`height: ${QUERY_CHAT_ACTIVITY_HEADER_HEIGHT_PX - 2}px; background-color: #fafafa; border-color: ${LIGHT_BORDER_COLOR};`}
         role="button"
         tabIndex={0}
         title="Response information and activity"
@@ -690,14 +686,12 @@ export const QueryChatCompletedActivityTrace: Component<{
         </div>
       </Show>
       <Show when={expanded()}>
-        <div class="min-h-0 grow overflow-y-auto">
-          <div ref={observeBody} class="px-3 py-2 text-[13px] text-neutral-700">
-            <QueryChatActivityRounds
-              chatTurn={{ queryId: props.queryId, requestId: props.activity.requestId }}
-              rounds={() => props.activity.rounds}
-              responseInfo={props.activity.assistantText == null ? "unsuccessful" : "completed"}
-              running={() => false} />
-          </div>
+        <div ref={observeBody} class="px-3 py-2 text-[13px] text-neutral-700">
+          <QueryChatActivityRounds
+            chatTurn={{ queryId: props.queryId, requestId: props.activity.requestId }}
+            rounds={() => props.activity.rounds}
+            responseInfo={props.activity.assistantText == null ? "unsuccessful" : "completed"}
+            running={() => false} />
         </div>
       </Show>
     </div>
