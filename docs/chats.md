@@ -65,7 +65,7 @@ copies they already received.
 | Open or focus the chat panel on the current page | ⌘K | Ctrl+K |
 
 On pages where the panel is available, pressing its shortcut again focuses the composer and keeps the chat pinned.
-To see the whole chat, click **Expand chat** (↗) in its header. You can expand even before sending
+To open the chat in the full workspace, click **Expand chat** (↗) in its header. You can expand even before sending
 your first message. The draft, attachments, page and settings follow you. Use Back to return to the panel.
 
 ## Pinned chat
@@ -79,9 +79,11 @@ over the bottom right of the window on every page except Chats.
 - **The panel's title chooses the chat.** Choose **New Chat** to unpin the current chat, or select a recent chat.
   The panel uses the settings from **New Chat**. Change the profile, scope, model and tools under the input.
   Sending the first message pins the chat. Open **Tools** between messages to change which tools the model can use.
-- **The panel shows the latest exchange only.** Click a shortened message or **Show more** to read it in full.
-  Click it again or choose **Show less** to collapse it. Use **Expand chat** (↗) to read the whole conversation,
-  including a response in progress.
+- **Scroll up to read earlier messages.** The panel opens at the bottom of the conversation. Scrolling up pauses
+  automatic scrolling, even while a response is arriving. Scroll back to the bottom or click **Jump to latest**
+  to follow the response again. Sending a new message also takes you to the bottom.
+- **Click a shortened message** or **Show more** to read it in full. Click it again or choose **Show less**
+  to collapse it. Drag across a question or answer to select text.
 - **To move the panel,** drag its header to any corner of the window. Drag its edges away from that corner to resize
   it. It grows with the answer until you drag its top or bottom edge, which sets its height; double-click that edge
   to let it grow again, or a side edge for the default width. Its corner and size are kept in this browser.
@@ -110,10 +112,11 @@ at a time.
 
 While the model is responding, the full chat shows its activity above the message box. Expand
 **Model details** for a round to see its settings and timings. Scroll up to read earlier activity,
-then choose **Jump to latest** to follow the response again. In the pinned chat, choose **Activity**.
+then choose **Jump to latest** to follow the response again. In the pinned chat, choose **Activity** to see
+the model's progress. **Thinking** collapses when the answer starts. You can reopen it while the answer streams.
 
 After the response finishes, expand **Response info** above the answer in the full chat or below
-the latest answer in the pinned chat. Each round represents one model request. The turn time also
+any answer in the pinned chat. Each round represents one model request. The turn time also
 includes time spent running tools and waiting for approvals.
 
 If a response failed, was stopped or was interrupted, expand **Response info** beside the outcome

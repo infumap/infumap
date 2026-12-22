@@ -50,7 +50,7 @@ type Gesture =
  * it follows the pointer, then snaps to the nearest corner. Its edges away from that corner resize it.
  *
  * Height: until the user sets one, the panel grows with its content up to the window's height, as it did before it
- * could be resized. Dragging a top or bottom edge sets a fixed height, and the latest exchange then scrolls inside
+ * could be resized. Dragging a top or bottom edge sets a fixed height, and the conversation then scrolls inside
  * it. Treating the set height as a cap that the content grows into was rejected: dragging an edge past short content
  * would do nothing, or the panel would jump back on release. Double-clicking a top or bottom edge returns to growing
  * with the content, and double-clicking a side edge restores the default width. A new chat has no body to scroll, so it always takes the composer's own height.

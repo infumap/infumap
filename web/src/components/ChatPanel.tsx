@@ -16,7 +16,7 @@
   along with this program.  If not, see <https://www.gnu.org/licenses/>.
 */
 
-import { Component, For, Show, createEffect, createMemo, createSignal, on, onCleanup } from "solid-js";
+import { Component, For, Show, createEffect, createSignal, on, onCleanup } from "solid-js";
 import { Z_INDEX_GLOBAL_POPUP } from "../constants";
 import { MOUSE_RIGHT } from "../input/mouse_down";
 import {
@@ -31,7 +31,6 @@ import {
   closeChatPanel, ensureChatPanelChatLoaded, loadChatsToPin, newQueryItemMaybe,
   noteChatPanelPage, expandChatPanelChat, pinChat, recentChatsToPin, removeChatPanelAttachment,
   restoreChatPanelState, setChatPanelDraftText, setChatPanelElement, startNewChatInPanel, submitChatPanelMessage,
-  userTurnText,
 } from "../items/chat-panel";
 import { chatContextEntries } from "../items/chat-context";
 import { navigateToQueries, pastedItemId } from "../layout/navigation";
@@ -41,10 +40,9 @@ import { ensureQueryConfigurationReady, queryConfigurationChangeBlockedReason } 
 import { useStore } from "../store/StoreProvider";
 import { ChatPageAttachment } from "./items/ChatPageAttachment";
 import { ChatContextPicker } from "./items/ChatContextPicker";
-import { ChatPanelMarkdown } from "./items/ChatPanelMarkdown";
+import { ChatPanelTranscript } from "./items/ChatPanelTranscript";
 import { ChatDraftAttachmentButton } from "./items/ChatDraftAttachmentButton";
-import { ChatSkillText, chatPromptSkills } from "./items/ChatSkillText";
-import { QueryChatActivityRounds, queryChatActivityIsRunning, formatChatActivityElapsed } from "./items/QueryChatActivity";
+import { queryChatActivityIsRunning } from "./items/QueryChatActivity";
 import { createChatPanelGeometry } from "./chatPanelGeometry";
 import { QueryPickerPopover } from "./items/QueryPickerPopover";
 import { QueryModelPicker } from "./items/QueryModelPicker";
@@ -60,9 +58,7 @@ const COMPOSER_MAX_HEIGHT_PX = 132;
 const chatTitle = (queryItem: QueryItem) => queryItem.title.trim() == "" ? "Untitled chat" : queryItem.title.trim();
 
 /**
- * The chat panel, which shows the pinned chat: its latest exchange and a composer, over the bottom right of the window
- * on every page but Chats, where the chat is shown whole. It shows only the latest exchange, not the conversation: a whole chat is
- * the size of a page, and the panel has to leave the page usable. "Expand chat" shows the whole conversation.
+ * The pinned conversation and composer float over the current page except on Chats or while the same chat is open.
  *
  * It floats over the page rather than taking space from it, because the page's layout depends on the window size and
  * would rearrange every time the panel opened. Its close button and the toolbar's chat button both hide it, and
@@ -71,10 +67,8 @@ const chatTitle = (queryItem: QueryItem) => queryItem.title.trim() == "" ? "Unti
 export const ChatPanel: Component = () => {
   const store = useStore();
   let textarea: HTMLTextAreaElement | undefined;
-  let scrollBody: HTMLDivElement | undefined;
   let panelElement: HTMLDivElement | undefined;
   const [dropHover, setDropHover] = createSignal(false);
-  const [activityOpen, setActivityOpen] = createSignal(false);
 
   createEffect(() => restoreChatPanelState(store.user.getUserMaybe()?.userId ?? null));
   createEffect(() => noteChatPanelPage(store));
@@ -133,51 +127,6 @@ export const ChatPanel: Component = () => {
     }, 2000);
     onCleanup(() => window.clearInterval(interval));
   });
-
-  /** The latest exchange: the last message, then its answer, the response running, or how it ended. */
-  const latest = () => {
-    const state = chat();
-    if (state == null) { return null; }
-    const roots = state.rootItemIds;
-    let prompt: { text: string, attachmentCount: number } | null = null;
-    let promptIndex = -1;
-    for (let i = roots.length - 1; i >= 0; --i) {
-      prompt = userTurnText(roots[i]);
-      if (prompt != null) { promptIndex = i; break; }
-    }
-    const latestActivity = state.turnActivities.at(-1);
-    const promptId = promptIndex >= 0 ? roots[promptIndex] : null;
-    const requestId = promptId ? state.userTurns[promptId]?.requestId : null;
-    const skills = promptId ? chatPromptSkills(store, promptId) : null;
-    return { promptId, prompt, skills, activity: latestActivity?.requestId == requestId && !running() ? latestActivity : null };
-  };
-
-  const [promptExpanded, setPromptExpanded] = createSignal(false);
-  const [promptOverflows, setPromptOverflows] = createSignal(false);
-  const observePrompt = (el: HTMLDivElement) => {
-    // Two different messages can both measure three lines when clamped. Measure each new one and any panel resize.
-    const promptId = createMemo(() => latest()?.promptId);
-    createEffect(on(promptId, () => {
-      setPromptExpanded(false);
-      const observer = new ResizeObserver(() => {
-        const overflows = el.scrollHeight > 3 * parseFloat(getComputedStyle(el).lineHeight);
-        setPromptOverflows(overflows);
-        if (!overflows) { setPromptExpanded(false); }
-      });
-      observer.observe(el);
-      onCleanup(() => observer.disconnect());
-    }));
-  };
-  const canTogglePrompt = () => promptOverflows() && !latest()?.skills;
-  const togglePrompt = () => {
-    setPromptExpanded(!promptExpanded());
-    if (scrollBody) { scrollBody.scrollTop = 0; }
-  };
-
-  // Keep the newest text in view unless the user is reading the expanded message.
-  createEffect(on([() => streaming()?.answerPreview, () => latest()?.activity?.requestId], () => {
-    if (scrollBody && !promptExpanded()) { scrollBody.scrollTop = scrollBody.scrollHeight; }
-  }));
 
   const resizeTextarea = () => {
     if (textarea == null) { return; }
@@ -344,82 +293,9 @@ export const ChatPanel: Component = () => {
           </div>
         </Show>
 
-        {/* With no chat yet there is nothing to show: the composer starts one, and the title's menu pins another. */}
-        <Show when={chatItem() != null}>
-          <div ref={scrollBody} class="min-h-0 grow overflow-y-auto px-3 py-2">
-            <Show when={chat()?.loadState == "loading"}>
-              <div class="text-[12px] text-neutral-500">Loading…</div>
-            </Show>
-            <Show when={latest()?.prompt}>{prompt =>
-              <div class="mb-2 rounded-control bg-neutral-50 px-2 py-1 text-[12px] leading-[17px] text-neutral-600">
-                <div ref={observePrompt} class="select-text whitespace-pre-wrap wrap-anywhere"
-                  classList={{ "line-clamp-3": !latest()?.skills && !promptExpanded(), "cursor-pointer": canTogglePrompt() }}
-                  onClick={() => {
-                    if (canTogglePrompt() && window.getSelection()?.isCollapsed !== false) { togglePrompt(); }
-                  }}>
-                  <Show when={latest()?.skills} fallback={prompt().text}>
-                    {skills => <ChatSkillText text={prompt().text} skills={skills()} />}
-                  </Show>
-                </div>
-                <Show when={canTogglePrompt()}>
-                  <button type="button" class="cursor-pointer text-blue-700 hover:underline"
-                    aria-expanded={promptExpanded()} onClick={togglePrompt}>
-                    {promptExpanded() ? "Show less" : "Show more"}
-                  </button>
-                </Show>
-                <Show when={prompt().attachmentCount > 0}>
-                  <div class="text-neutral-400">
-                    {prompt().attachmentCount} attachment{prompt().attachmentCount == 1 ? "" : "s"}
-                  </div>
-                </Show>
-              </div>
-            }</Show>
-            <Show when={running() && streaming()}>{state =>
-              <>
-                <div class="mb-1 flex items-center gap-1.5 text-[12px] text-neutral-500">
-                  <i class="bi-arrow-repeat animate-spin" aria-hidden="true" />
-                  <span class="min-w-0 grow truncate">{state().statusText || "Responding…"}</span>
-                  <button type="button" class="cursor-pointer text-[12px] text-blue-700 hover:underline"
-                    aria-expanded={activityOpen() || (state().pendingApprovals?.length ?? 0) > 0}
-                    onClick={() => setActivityOpen(!activityOpen())}>
-                    <i class="bi-info-circle mr-1" aria-hidden="true" />{activityOpen() ? "Hide activity" : "Activity"}
-                  </button>
-                </div>
-                {/* Tool approvals are asked for in the activity, so it opens by itself when one is waiting. */}
-                <Show when={activityOpen() || (state().pendingApprovals?.length ?? 0) > 0}>
-                  <div class="mb-2 rounded-control border border-chrome-line p-2 text-[12px]">
-                    <QueryChatActivityRounds rounds={() => state().rounds} running={running}
-                      chatTurn={{ queryId: chatItem()!.id, requestId: state().requestId }}
-                      errorMessage={() => state().errorMessage} requestId={() => state().requestId}
-                      pendingApprovals={() => state().pendingApprovals} />
-                  </div>
-                </Show>
-                <Show when={state().answerPreview.trim() != ""}>
-                  <ChatPanelMarkdown text={state().answerPreview} />
-                </Show>
-              </>
-            }</Show>
-            <Show when={!running() && chat()?.runningElsewhere}>
-              <div class="text-[12px] text-neutral-500">A response is running in another window or tab.</div>
-            </Show>
-            <Show when={latest()?.activity} keyed>{activity => <>
-              {activity.assistantText == null
-                ? <div class="wrap-anywhere text-[12px] text-neutral-500">{activity.outcome}</div>
-                : <ChatPanelMarkdown text={activity.assistantText} />}
-              <details class="mt-2 text-[12px] text-neutral-600">
-                <summary class="cursor-pointer select-none hover:text-neutral-900">
-                  <i class="bi-info-circle mx-1" aria-hidden="true" />
-                  Response info{activity.completedAt != null && " · " + formatChatActivityElapsed(activity.startedAt, activity.completedAt)}
-                </summary>
-                <div class="mt-2">
-                  <QueryChatActivityRounds rounds={() => activity.rounds} running={() => false}
-                    responseInfo={activity.assistantText == null ? "unsuccessful" : "completed"}
-                    chatTurn={{ queryId: chatItem()!.id, requestId: activity.requestId }} />
-                </div>
-              </details>
-            </>}</Show>
-          </div>
-        </Show>
+        <Show when={chatItem()?.id} keyed>{id =>
+          <ChatPanelTranscript queryId={id} streaming={streaming()} />
+        }</Show>
 
         {/* With no body, the header's bottom border already separates the composer. */}
         <div class={`shrink-0 border-chrome-line px-2 pb-2 pt-1.5 ${chatItem() != null ? "border-t" : ""}`}>

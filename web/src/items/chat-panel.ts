@@ -164,18 +164,15 @@ export function chatPanelChatItem(store: StoreContextModel): QueryItem | null {
   return queryItem;
 }
 
-/** The text of a "You" turn in a chat's page, and how many attachments it had. Null for any other root. */
-export function userTurnText(rootId: Uid): { text: string, attachmentCount: number } | null {
+/** The text of a "You" turn, empty for an attachment-only message. Null for any other root. */
+export function userTurnText(rootId: Uid): string | null {
   const root = itemState.get(rootId);
   if (root == null || !isComposite(root) || asCompositeItem(root).title != "You") { return null; }
-  let text = "";
-  let attachmentCount = 0;
   for (const childId of asCompositeItem(root).computed_children) {
     const child = itemState.get(childId);
-    if (child == null || isQueryChatSentFromNote(child.id)) { continue; }
-    if (isNote(child)) { text = asNoteItem(child).title; } else { attachmentCount++; }
+    if (child != null && isNote(child) && !isQueryChatSentFromNote(child.id)) { return asNoteItem(child).title; }
   }
-  return { text, attachmentCount };
+  return "";
 }
 
 /**
@@ -188,7 +185,7 @@ export function chatPanelChatTitle(store: StoreContextModel): string {
   const title = item.title.trim();
   if (title != "") { return title; }
   for (const rootId of getChatRuntime(store, item).transcript.rootItemIds) {
-    const line = userTurnText(rootId)?.text.split("\n").find(line => line.trim() != "")?.trim();
+    const line = userTurnText(rootId)?.split("\n").find(line => line.trim() != "")?.trim();
     if (line != null) { return line; }
   }
   return "Chat";

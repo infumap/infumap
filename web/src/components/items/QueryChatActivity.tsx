@@ -16,7 +16,7 @@
   along with this program.  If not, see <https://www.gnu.org/licenses/>.
 */
 
-import { Component, Index, Show, createSignal, createUniqueId, onCleanup } from "solid-js";
+import { Component, Index, Show, createMemo, createSignal, createUniqueId, onCleanup } from "solid-js";
 import { requestArrange } from "../../layout/arrange";
 import { LIGHT_BORDER_COLOR } from "../../style";
 import { BoundingBox } from "../../util/geometry";
@@ -417,7 +417,8 @@ export const QueryChatActivityRounds: Component<{
   chatTurn?: { queryId: Uid, requestId: string },
   /** The live panel above the full chat composer. */
   liveChat?: boolean,
-  /** Only a completed turn has its final answer elsewhere in the transcript. */
+  /** The popover renders the current round's answer separately as Markdown. */
+  panelAnswerVisible?: boolean,
   responseInfo?: "completed" | "unsuccessful",
   errorMessage?: () => string | null,
   running: () => boolean,
@@ -478,6 +479,12 @@ export const QueryChatActivityRounds: Component<{
     <>
       <Index each={props.rounds()}>{(round, index) => {
         const reviewId = "privacy-" + createUniqueId();
+        const answerShownSeparately = () => (props.panelAnswerVisible || props.responseInfo == "completed") &&
+          index == props.rounds().length - 1;
+        // Change the disclosure only on a transition. Reapplying "open" for every token would undo a manual toggle.
+        const thinkingOpen = createMemo(() => props.panelAnswerVisible != null
+          ? !round().complete && !answerShownSeparately()
+          : props.responseInfo != null || round().info == null || (props.running() && !round().complete));
         return <Show when={queryChatRoundHasContent(round())}>
           <div class={props.liveChat ? "border-t border-chrome-line py-3 first:border-0 first:pt-0 last:pb-0" : "mb-3 last:mb-0"}>
             <Show when={props.liveChat} fallback={<>
@@ -501,7 +508,7 @@ export const QueryChatActivityRounds: Component<{
               </div>
             </Show>
             <Show when={round().reasoning.trim() != ""}>
-              <details class="mb-2" open={props.responseInfo != null || round().info == null || (props.running() && !round().complete)}>
+              <details class="mb-2" open={thinkingOpen()}>
                 <summary class="cursor-pointer select-none text-[12px] font-medium text-neutral-600">Thinking</summary>
                 <div class={`mt-1 select-text whitespace-pre-wrap wrap-anywhere ${props.liveChat
                   ? "text-[14px] leading-[22px] text-neutral-700" : "text-[12px] leading-[18px] text-neutral-600"}`}>
@@ -512,7 +519,7 @@ export const QueryChatActivityRounds: Component<{
             <Show when={!props.liveChat && round().info != null && round().complete && round().reasoning.trim() == ""}>
               <div class="mb-2 text-[11px] text-neutral-500">No separate reasoning text returned.</div>
             </Show>
-            <Show when={round().answer.trim() != "" && !(props.responseInfo == "completed" && index == props.rounds().length - 1)}>
+            <Show when={round().answer.trim() != "" && !answerShownSeparately()}>
               <div class="mb-2">
                 <div class="mb-1 text-[11px] font-medium uppercase tracking-wide text-neutral-400">
                   {props.responseInfo == "unsuccessful" && index == props.rounds().length - 1 && !round().toolCalls.length
