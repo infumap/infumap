@@ -33,17 +33,18 @@ import { itemState } from "../../store/ItemState";
 import { StoreContextModel } from "../../store/StoreProvider";
 import { BoundingBox, Dimensions, EMPTY_BOUNDING_BOX, cloneBoundingBox, getBoundingBoxSize, zeroBoundingBoxTopLeft } from "../../util/geometry";
 import { VisualElementSignal } from "../../util/signals";
+import { Uid } from "../../util/uid";
 import { itemCanEditChildren } from "../../items/base/capabilities-item";
 import { HitboxFlags, HitboxFns } from "../hitbox";
 import { ItemGeometry } from "../item-geometry";
 import { initiateLoadChildItemsMaybe } from "../load";
 import { RelationshipToParent } from "../relationship-to-parent";
-import { TabularContainerItem, TabularRowsExtent, hiddenAttachmentsWidthBl, tableControlCount, tableStripLayout, tabularColumnAlign, tabularColumnLayouts, tabularMoveSourceOutlines, walkTabularRows } from "../tabular";
+import { TabularContainerItem, TabularRowsExtent, hiddenAttachmentsWidthBl, tableCellStripLayout, tableStripLayout, tabularColumnAlign, tabularColumnLayouts, tabularMoveSourceOutlines, walkTabularRows } from "../tabular";
 
 import { VesCache } from "../ves-cache";
 import { VeFns, Veid, VisualElement, VisualElementFlags, VisualElementPath, VisualElementRelationships, VisualElementSpec, isTableView } from "../visual-element";
 
-import { PlannedAttachments, arrangeItemAttachments, attachmentsStripWidthBl, planLineAttachments } from "./attachments";
+import { arrangeItemAttachments, planLineAttachments } from "./attachments";
 import { ArrangeItemFlags, arrangedItemIsInOverlaySelection, getCommonVisualElementFlags } from "./item";
 import { getVePropertiesForItem } from "./util";
 
@@ -758,19 +759,12 @@ function buildTableRowRenderPlan(
     }
     tableChildVeSpec.hitboxes = hitboxes;
 
-    const inline = planLineAttachments(store, mapping.inline.slice(0, strip.visible), tableChildVePath,
-      bounds.x + anchorPx, bounds.y, strip.visible * blockSizePx.h, blockSizePx.h);
+    const inline = planTableStrip(store, mapping.inline, tableChildVePath, bounds, blockSizePx, strip);
+    tableChildVeSpec.attachmentsOverflowMarkerPx = inline.overflowMarkerPx;
     for (const tile of inline.attachments) {
       tile.spec.flags! |= VisualElementFlags.InsideTable;
       if (tile.path == highlightedPath) { tile.spec.flags! |= VisualElementFlags.FindHighlighted; }
       attachmentPlans.push({ ...tile, attachments: [] });
-    }
-    if (strip.visible < mapping.inline.length && strip.markerBl > 0) {
-      tableChildVeSpec.attachmentsOverflowMarkerPx = {
-        rightX: bounds.x + anchorPx - strip.visible * blockSizePx.h,
-        centerY: bounds.y + blockSizePx.h / 2,
-        blockSizePx: strip.markerBl * blockSizePx.w,
-      };
     }
 
     for (const cell of columns.slice(1)) {
@@ -813,13 +807,12 @@ function buildTableRowRenderPlan(
         parentPath: tableChildVePath,
         blockSizePx
       };
-      const reservedPx = cell.isLast ? markerBl * blockSizePx.w : 0;
-      const controlsPx = tableControlCount(displayItem_attachment, false) * blockSizePx.h;
-      const cellBounds = { ...geometry.boundsPx, w: Math.max(0, geometry.boundsPx.w - reservedPx - controlsPx) };
-      tableChildAttachmentVeSpec.attachmentAnchorRightPx = cellBounds.w;
-      const cellAttachments = planCellAttachments(store, displayItem_attachment, cellBounds, blockSizePx, tableChildAttachmentVePath);
+      const reservedBl = cell.isLast ? markerBl : 0;
+      const cellStrip = tableCellStripLayout(displayItem_attachment, cell.endBl - cell.startBl - reservedBl, blockSizePx.h / blockSizePx.w);
+      const cellAttachments = planTableStrip(store, cellStrip.ids, tableChildAttachmentVePath, geometry.boundsPx, blockSizePx, cellStrip);
+      tableChildAttachmentVeSpec.attachmentAnchorRightPx = cellStrip.anchorBl * blockSizePx.w;
       tableChildAttachmentVeSpec.attachmentsOverflowMarkerPx = cellAttachments.overflowMarkerPx;
-      tableChildAttachmentVeSpec.lineItemTextRightPaddingPx = cellAttachments.textRightPaddingPx + reservedPx;
+      tableChildAttachmentVeSpec.lineItemTextRightPaddingPx = (cellStrip.paddingBl + reservedBl) * blockSizePx.w;
       const tableChildAttachmentRelationships: VisualElementRelationships = {
         attachmentsPaths: cellAttachments.attachments.map(attachment => attachment.path),
       };
@@ -847,32 +840,24 @@ function buildTableRowRenderPlan(
 }
 
 
-/**
- * The attachments of an item shown in an attachment cell (column 2+) are laid out as for a spatial item: right to left
- * from the top right corner of the cell. Unlike on a spatial page they sit inside the cell, centred on its first line,
- * rather than straddling its top edge: the row above is directly there, and the table viewport would clip them in the
- * first visible row. Their bounds are relative to the table child area, like those of the cell. The text of the cell
- * stops short of them (textRightPaddingPx), which the height of wrapped rows allows for (see tabular.ts).
- */
-function planCellAttachments(
-  store: StoreContextModel,
-  cellItem: Item,
-  cellBoundsPx: BoundingBox,
-  blockSizePx: Dimensions,
-  cellVePath: VisualElementPath): PlannedAttachments & { textRightPaddingPx: number } {
-
-  const none = { attachments: [], overflowMarkerPx: null, textRightPaddingPx: 0 };
-  if (!isAttachmentsItem(cellItem)) { return none; }
-  const attachmentIds = asAttachmentsItem(cellItem).computed_attachments;
-  if (attachmentIds.length == 0) { return none; }
-
-  // Size to the row height, which can differ from the block width (e.g. a table item with a width override).
-  const planned = planLineAttachments(store, attachmentIds, cellVePath,
-    cellBoundsPx.x + cellBoundsPx.w, cellBoundsPx.y, cellBoundsPx.w, blockSizePx.h);
-  return {
-    ...planned,
-    textRightPaddingPx: attachmentsStripWidthBl(attachmentIds, cellBoundsPx.w / blockSizePx.h) * blockSizePx.h,
-  };
+// Both row and field tiles sit on the first line, in table body coordinates. Use the same
+// marker width that was reserved when measuring wrapped text, even for a fraction of a block.
+function planTableStrip(
+  store: StoreContextModel, ids: Uid[], path: VisualElementPath, bounds: BoundingBox, blockSizePx: Dimensions,
+  strip: { anchorBl: number, visible: number, markerBl: number },
+) {
+  if (!ids.length) { return { attachments: [], overflowMarkerPx: null }; }
+  const rightPx = bounds.x + strip.anchorBl * blockSizePx.w;
+  const widthPx = strip.visible * blockSizePx.h;
+  const planned = planLineAttachments(store, ids.slice(0, strip.visible), path, rightPx, bounds.y, widthPx, blockSizePx.h);
+  if (strip.visible < ids.length && strip.markerBl > 0) {
+    planned.overflowMarkerPx = {
+      rightX: rightPx - widthPx,
+      centerY: bounds.y + blockSizePx.h / 2,
+      blockSizePx: strip.markerBl * blockSizePx.w,
+    };
+  }
+  return planned;
 }
 
 

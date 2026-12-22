@@ -79,38 +79,26 @@ export interface ArrangedAttachments {
  * that don't fit between the left of the item and the anchor are not rendered. If any of these are not
  * placeholders (gaps), space is reserved for a marker to the left of the visible attachments.
  */
-function calcVisibleAttachments(attachmentIds: Array<Uid>, anchorRightPx: number, blockSizePx: number): { visibleCount: number, overflowMarkerPx: AttachmentsOverflowMarker | null } {
+export function attachmentStripLayout(attachmentIds: Array<Uid>, widthBl: number, markerSpaceBl: number) {
   const EPSILON = 0.001;
-  const slotsThatFit = Math.max(0, Math.floor(anchorRightPx / blockSizePx + EPSILON));
+  const slotsThatFit = Math.max(0, Math.floor(widthBl + EPSILON));
   if (attachmentIds.length <= slotsThatFit) {
-    return { visibleCount: attachmentIds.length, overflowMarkerPx: null };
+    return { visibleCount: attachmentIds.length, markerBl: 0 };
   }
   const overflowIncludesItem = attachmentIds.slice(slotsThatFit).some(id => {
     const item = itemState.get(id);
     return item != null && !isPlaceholder(item);
   });
   if (!overflowIncludesItem) {
-    return { visibleCount: slotsThatFit, overflowMarkerPx: null };
+    return { visibleCount: slotsThatFit, markerBl: 0 };
   }
-  const visibleCount = Math.max(0, Math.floor(anchorRightPx / blockSizePx - OVERFLOW_MARKER_SPACE_PROP + EPSILON));
-  return {
-    visibleCount,
-    overflowMarkerPx: {
-      rightX: anchorRightPx - visibleCount * blockSizePx - OVERFLOW_MARKER_GAP_PROP * blockSizePx,
-      centerY: 0,
-      blockSizePx,
-    },
-  };
+  const visibleCount = Math.max(0, Math.floor(widthBl - markerSpaceBl + EPSILON));
+  return { visibleCount, markerBl: markerSpaceBl };
 }
 
-/**
- * The width, in blocks, that the attachments of an item take along its top (including any overflow marker) when laid
- * out from the top right corner of an item widthBl blocks wide.
- */
 export function attachmentsStripWidthBl(attachmentIds: Array<Uid>, widthBl: number): number {
-  if (attachmentIds.length == 0) { return 0; }
-  const { visibleCount, overflowMarkerPx } = calcVisibleAttachments(attachmentIds, widthBl, 1);
-  return visibleCount + (overflowMarkerPx != null ? OVERFLOW_MARKER_SPACE_PROP : 0);
+  const { visibleCount, markerBl } = attachmentStripLayout(attachmentIds, widthBl, OVERFLOW_MARKER_SPACE_PROP);
+  return visibleCount + markerBl;
 }
 
 export function arrangeItemAttachments(
@@ -162,8 +150,13 @@ export function planItemAttachments(
   }
 
   const anchorRightPx = anchorRightPxMaybe ?? parentItemBoundsPx.w;
-  const { visibleCount, overflowMarkerPx } =
-    calcVisibleAttachments(attachmentIds, anchorRightPx, parentItemBoundsPx.w / parentItemSizeBl.w);
+  const blockSizePx = parentItemBoundsPx.w / parentItemSizeBl.w;
+  const { visibleCount, markerBl } = attachmentStripLayout(attachmentIds, anchorRightPx / blockSizePx, OVERFLOW_MARKER_SPACE_PROP);
+  const overflowMarkerPx = markerBl > 0 ? {
+    rightX: anchorRightPx - visibleCount * blockSizePx - OVERFLOW_MARKER_GAP_PROP * blockSizePx,
+    centerY: 0,
+    blockSizePx,
+  } : null;
 
   const attachments: Array<PlannedAttachment> = [];
   for (let i = 0; i < visibleCount; ++i) {

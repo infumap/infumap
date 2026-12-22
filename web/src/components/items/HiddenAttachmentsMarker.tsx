@@ -16,11 +16,12 @@
   along with this program.  If not, see <https://www.gnu.org/licenses/>.
 */
 
-import { Component, Show } from "solid-js";
+import { Component, Show, createMemo } from "solid-js";
 import { Z_INDEX_LOCAL_HIGHLIGHT } from "../../constants";
 import { attachmentTableView, openAttachments } from "../../input/attachments";
-import { hiddenAttachmentsWidthBl } from "../../layout/tabular";
-import { VisualElement } from "../../layout/visual-element";
+import { hiddenAttachmentsWidthBl, tableCellShowsIcon } from "../../layout/tabular";
+import { VesCache } from "../../layout/ves-cache";
+import { VeFns, VisualElement, VisualElementFlags } from "../../layout/visual-element";
 import { TableFns } from "../../items/table-item";
 import { useStore } from "../../store/StoreProvider";
 import { lineItemControlsRightPx } from "./helper";
@@ -34,16 +35,28 @@ export const HiddenAttachmentsMarker: Component<{ tableVe: VisualElement, rowVe:
   const count = () => props.rowVe.hiddenAttachmentCount;
   const height = () => Math.min(24, props.rowVe.boundsPx.h, props.rowVe.blockSizePx?.h ?? 24);
   const block = () => Math.min(24, props.rowVe.blockSizePx?.w ?? height());
-  const width = () => {
+  const width = createMemo(() => {
+    if (!count()) { return 0; }
     const desired = hiddenAttachmentsWidthBl(count()) * block();
-    if (TableFns.visibleColumnCount(props.tableVe) > 1) { return desired; }
+    if (TableFns.visibleColumnCount(props.tableVe) > 1) {
+      const cells = VesCache.render.getAttachments(VeFns.veToPath(props.rowVe))();
+      // A narrow final column can put the row count over a field icon.
+      for (let i = cells.length - 1; i >= 0; --i) {
+        const cell = cells[i].get();
+        if (cell.col == null) { break; }
+        const room = props.rowWidthPx - cell.boundsPx.x - cell.blockSizePx!.w;
+        if (room >= desired) { break; }
+        if (tableCellShowsIcon(cell.displayItem)) { return Math.max(0, room); }
+      }
+      return desired;
+    }
     const bounds = props.rowVe.boundsPx;
     return Math.min(desired, Math.max(0, bounds.x + bounds.w - lineItemControlsRightPx(props.rowVe)));
-  };
+  });
   const label = () => `Show all attachments in this row (${count()} hidden)`;
   return (
-    <Show when={count() > 0}>
-      <button type="button" class={`${markerClass} font-medium`} title={label()} aria-label={label()} aria-haspopup="dialog"
+    <Show when={width() > 0}>
+      <button type="button" class={`${markerClass} font-medium overflow-hidden focus-visible:-outline-offset-2`} title={label()} aria-label={label()} aria-haspopup="dialog"
         style={`left:${props.rowWidthPx}px; width:${width()}px; transform:translateX(-100%); z-index:${Z_INDEX_LOCAL_HIGHLIGHT};
           top:${props.rowVe.boundsPx.y + (props.rowVe.boundsPx.h - height()) / 2}px;
           line-height:${height()}px; font-size:${Math.min(13, height() * 0.8, width() / hiddenAttachmentsWidthBl(count()) * 0.58)}px;`}
@@ -62,12 +75,15 @@ export const AttachmentsOverflowMarker: Component<{ visualElement: VisualElement
   const store = useStore();
   const label = () => props.tableVe ? "Show unnamed attachments" : "Show all attachments";
   const marker = () => props.visualElement.attachmentsOverflowMarkerPx;
+  const inTable = () => !!(props.visualElement.flags & VisualElementFlags.InsideTable);
   return (
     <Show when={marker()}>{m =>
-      <button type="button" class={markerClass} title={label()} aria-label={label()} aria-haspopup="dialog"
+      <button type="button" class={markerClass} classList={{ "overflow-hidden focus-visible:-outline-offset-2": inTable() }}
+        title={label()} aria-label={label()} aria-haspopup="dialog"
         style={`left:${m().rightX}px; top:${m().centerY}px; transform:translate(-100%,-50%); z-index:${Z_INDEX_LOCAL_HIGHLIGHT};
-          width:${props.tableVe ? m().blockSizePx : Math.max(14, m().blockSizePx * 0.32)}px; line-height:${props.tableVe ? props.visualElement.attachmentBlockSizePx : Math.max(18, m().blockSizePx)}px;
-          font-size:${props.tableVe ? Math.min(16, m().blockSizePx) + "px" : "inherit"};`}
+          width:${inTable() ? m().blockSizePx : Math.max(14, m().blockSizePx * 0.32)}px;
+          line-height:${inTable() ? props.visualElement.blockSizePx!.h : Math.max(18, m().blockSizePx)}px;
+          font-size:${inTable() ? Math.min(16, m().blockSizePx) + "px" : "inherit"};`}
         on:mousedown={ev => ev.stopPropagation()} on:mouseup={ev => ev.stopPropagation()}
         on:keydown={ev => ev.stopPropagation()}
         onClick={ev => openAttachments(store, ev.currentTarget, {

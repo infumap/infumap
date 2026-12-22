@@ -20,12 +20,16 @@ import { GRID_SIZE, RESIZE_BOX_SIZE_PX, TABLE_WRAPPED_ROW_MAX_HEIGHT_BL } from "
 import { asAttachmentsItem, calcSpatialAttachmentStripWidthPx, isAttachmentsItem } from "../items/base/attachments-item";
 import { ContainerItem, asContainerItem, isContainer } from "../items/base/container-item";
 import { FlagsMixin, NoteFlags, PageFlags, TableFlags, itemCanExpandInLineItem } from "../items/base/flags-item";
+import { ItemIconRenderContext } from "../items/base/icon-item";
 import { Item, ItemType } from "../items/base/item";
 import { fieldKey, fieldName, resolveTableRow, TableRow } from "../items/base/table-row";
 import { TableColumnAlign, TabularItem, TabularMixin, tabularRow } from "../items/base/tabular-item";
+import { FileFns, asFileItem, isFile } from "../items/file-item";
 import { asLinkItem, isLink } from "../items/link-item";
 import { NoteFns, asNoteItem, isNote } from "../items/note-item";
 import { isPage } from "../items/page-item";
+import { PasswordFns, asPasswordItem, isPassword } from "../items/password-item";
+import { TextFns, asTextItem, isText } from "../items/text-item";
 import { itemState } from "../store/ItemState";
 import { StoreContextModel } from "../store/StoreProvider";
 import { Dimensions } from "../util/geometry";
@@ -35,7 +39,7 @@ import { initiateLoadChildItemsMaybe } from "./load";
 import { MoveSourceOutline, VeFns, VisualElementPath } from "./visual-element";
 import { getMovingTreeItemInParentMaybe, getVePropertiesForItem, moveSourceGapIds } from "./arrange/util";
 import { MouseAction, MouseActionState } from "../input/state";
-import { attachmentsStripWidthBl } from "./arrange/attachments";
+import { attachmentStripLayout } from "./arrange/attachments";
 import { orderedGroupMoveItems } from "../input/move_group";
 import { linkHasTriangle } from "./link-triangle";
 
@@ -134,13 +138,38 @@ export function tableControlCount(item: Item, isRow: boolean): number {
   return 0;
 }
 
+const TABLE_MARKER_WIDTH_PROP = 0.7;
+
+export function tableCellShowsIcon(item: Item): boolean {
+  const context = ItemIconRenderContext.TableAttachment;
+  if (isNote(item)) { return NoteFns.showsIcon(asNoteItem(item), context); }
+  if (isFile(item)) { return FileFns.showsIcon(asFileItem(item), context); }
+  if (isText(item)) { return TextFns.showsIcon(asTextItem(item), context); }
+  if (isPassword(item)) { return PasswordFns.showsIcon(asPasswordItem(item), context); }
+  return true;
+}
+
+// The icon occupies one horizontal block. Tiles are square, so their width follows the line height instead.
+export function tableCellStripLayout(item: Item, widthBl: number, tileBl: number) {
+  const anchorBl = Math.max(0, widthBl - tileBl * tableControlCount(item, false));
+  const ids = isAttachmentsItem(item) ? asAttachmentsItem(item).computed_attachments : [];
+  const availableBl = ids.length ? anchorBl - (tableCellShowsIcon(item) ? 1 : 0) : 0;
+  if (availableBl <= 0 || tileBl <= 0) {
+    return { ids, anchorBl, visible: 0, markerBl: 0, paddingBl: 0 };
+  }
+  const layout = attachmentStripLayout(ids, availableBl / tileBl, TABLE_MARKER_WIDTH_PROP);
+  const visible = layout.visibleCount;
+  const markerBl = Math.min(layout.markerBl * tileBl, Math.max(0, availableBl - visible * tileBl));
+  return { ids, anchorBl, visible, markerBl, paddingBl: visible * tileBl + markerBl };
+}
+
 // Table strips contain only real unnamed attachments. Measure by count so rows being
 // created (whose items are not in itemState yet) wrap exactly like live rows.
 export function tableStripLayout(item: Item, widthBl: number, tileBl: number, count: number, hiddenWidthBl: number) {
   // Leave one block for the icon and two for the title before allocating whole tiles.
   // On narrow columns let the two overflow controls share what remains.
   const width = Math.max(0, widthBl - tileBl * tableControlCount(item, true));
-  const markerSpace = tileBl * 0.7;
+  const markerSpace = tileBl * TABLE_MARKER_WIDTH_PROP;
   const desired = hiddenWidthBl + (count ? markerSpace : 0);
   const budget = width - Math.min(width / 2, 1);
   const markerScale = desired > budget ? budget / desired : 1;
@@ -184,9 +213,8 @@ function wrappedRowHeightBl(
     if (attachmentDisplayItem == null || !isNote(attachmentDisplayItem)) { continue; }
     // The text stops short of the attachments of the cell's item, drawn along its top right.
     const cellWidthBl = Math.max(0, cell.endBl - cell.startBl - (cell.isLast ? marker : 0));
-    const anchorBl = Math.max(0, cellWidthBl - tileBl * tableControlCount(attachmentDisplayItem, false));
-    const textWidthBl = cellWidthBl - tileBl * attachmentsStripWidthBl(
-      asAttachmentsItem(attachmentDisplayItem).computed_attachments, anchorBl / tileBl);
+    const strip = tableCellStripLayout(attachmentDisplayItem, cellWidthBl, tileBl);
+    const textWidthBl = cellWidthBl - strip.paddingBl;
     heightBl = Math.max(heightBl, NoteFns.calcTableCellHeightBl(asNoteItem(attachmentDisplayItem), textWidthBl, true, false, tileBl));
   }
   return Math.min(heightBl, TABLE_WRAPPED_ROW_MAX_HEIGHT_BL);
