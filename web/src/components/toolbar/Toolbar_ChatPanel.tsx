@@ -16,11 +16,9 @@
   along with this program.  If not, see <https://www.gnu.org/licenses/>.
 */
 
-import { onCleanup } from "solid-js";
 import { chatPanelOpen, toggleChatPanel } from "../../items/chat-panel";
 import { useStore } from "../../store/StoreProvider";
 import { MOD } from "../../util/platform";
-import { setChatPanelButtonWidthPx } from "./toolbarDividers";
 
 /**
  * The panel stays pinned while visiting Chats, but it isn't visible there. Only show the button as pressed
@@ -41,16 +39,9 @@ export function Toolbar_ChatPanel() {
     toggleChatPanel();
   };
 
-  // The toolbar's divider lines are placed from the window's right edge, so they move with this button's width.
-  const measure = (el: HTMLElement) => {
-    const observer = new ResizeObserver(() => { if (el.isConnected) { setChatPanelButtonWidthPx(el.offsetWidth); } });
-    observer.observe(el);
-    onCleanup(() => observer.disconnect());
-  };
-
   // Styled as the toolbar's other icon buttons.
   return (
-    <button type="button" ref={measure} title={title()} aria-label={title()} aria-pressed={panelVisible()} disabled={onQueriesPage()}
+    <button type="button" title={title()} aria-label={title()} aria-pressed={panelVisible()} disabled={onQueriesPage()}
       class={"relative ml-[3px] inline-block h-[21px] w-[21px] rounded-control text-center align-top text-[14px] text-neutral-800 " +
         "enabled:cursor-pointer disabled:cursor-default disabled:opacity-40 " +
         (panelVisible() ? "bg-control-selected" : "enabled:hover:bg-control-hover")}

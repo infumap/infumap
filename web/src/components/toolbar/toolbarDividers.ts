@@ -18,35 +18,24 @@
 
 // The toolbar's divider lines are fixed, positioned from the window's right edge. TODO (LOW): don't use fixed layout.
 
-import { createSignal } from "solid-js";
+import { createSignal, onCleanup } from "solid-js";
 import type { StoreContextModel } from "../../store/StoreProvider";
 
 const ICON_BUTTON_WIDTH_PX = 24; // InfuIconButton: 21px wide, 3px left margin.
 
-/** How much wider than an icon button the collections button is: in collection mode it also names the collection. */
-const [collectionsButtonExtraWidthPx, setCollectionsButtonExtraWidthPx] = createSignal(0);
+const [buttonsWidthPx, setButtonsWidthPx] = createSignal(0);
 
-/** Called with the collections button's rendered width, whenever it changes. */
-export function setCollectionsButtonWidthPx(widthPx: number): void {
-  setCollectionsButtonExtraWidthPx(Math.max(0, Math.round(widthPx) - (ICON_BUTTON_WIDTH_PX - 3)));
+/** The work badge and collection name can both change width while the toolbar is open. */
+export function measureToolbarButtons(el: HTMLElement): void {
+  const observer = new ResizeObserver(() => { if (el.isConnected) { setButtonsWidthPx(el.offsetWidth); } });
+  observer.observe(el);
+  onCleanup(() => observer.disconnect());
 }
 
-/** The same for the chat panel button, which names the chat panel's chat when it has one. */
-const [chatPanelButtonExtraWidthPx, setChatPanelButtonExtraWidthPx] = createSignal(0);
-
-export function setChatPanelButtonWidthPx(widthPx: number): void {
-  setChatPanelButtonExtraWidthPx(Math.max(0, Math.round(widthPx) - (ICON_BUTTON_WIDTH_PX - 3)));
-}
-
-/**
- * Before the right-most icons: chat panel and collections (when logged in), user, help, network status, hide toolbar.
- * Midway between the icon either side, so it allows for each button's 3px left margin.
- */
+/** Midway between the icons either side. Estimate the width until the first measurement. */
 export function toolbarRightDividerRightPx(store: StoreContextModel): number {
-  const loggedIn = store.user.getUserMaybe() != null;
-  const iconCount = loggedIn ? 6 : 4;
-  const extraPx = loggedIn ? collectionsButtonExtraWidthPx() + chatPanelButtonExtraWidthPx() : 0;
-  return 8 + iconCount * ICON_BUTTON_WIDTH_PX + extraPx + 5;
+  const iconCount = store.user.getUserMaybe() ? 7 : 4;
+  return (buttonsWidthPx() || 8 + iconCount * ICON_BUTTON_WIDTH_PX) + 5;
 }
 
 /** Before an item's info and id buttons, midway between the info button and the 16px of space left of it. */

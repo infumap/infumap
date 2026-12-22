@@ -50,7 +50,7 @@ The queue will be empty at deployment. No migration or special handling for earl
   stopped count and refresh the snapshot. Keep existing cancellation and retry behaviour,
   including that **Retry failed** can pick up cancelled work.
 
-### 4. Render one shared row in two places
+### 4. Render one shared row in two places (done)
 
 - Show the label, running and queued counts and **Stop batch**. Disable Stop while the request
   is pending. Report how many stopped or show the error. Leave remaining work accessible.

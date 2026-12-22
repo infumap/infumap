@@ -33,6 +33,7 @@ import { BORDER_COLOR, BorderType, Colors, LIGHT_BORDER_COLOR, borderColorForCol
 import { InfuIconButton } from '../library/InfuIconButton';
 import { Toolbar_Collections } from './Toolbar_Collections';
 import { Toolbar_ChatPanel } from './Toolbar_ChatPanel';
+import { Toolbar_BackgroundWork } from './Toolbar_BackgroundWork';
 import { CollectionTitleGlyph } from '../library/CollectionGlyph';
 import { isCollectionPage } from '../../items/collection';
 import { Toolbar_Page } from './item/Toolbar_Page';
@@ -67,7 +68,7 @@ import { VesCache } from '../../layout/ves-cache';
 import { logout } from '../Main';
 import { getFocusedChatWorkspaceChromeSpec } from '../../util/chat-focus-chrome';
 import { getToolbarFocusItem } from './toolbarFocus';
-import { toolbarRightDividerRightPx } from "./toolbarDividers";
+import { measureToolbarButtons, toolbarRightDividerRightPx } from "./toolbarDividers";
 import { MOD } from '../../util/platform';
 import { InfuRevealCaret } from '../library/InfuRevealCaret';
 
@@ -413,12 +414,13 @@ export const Toolbar: Component = () => {
         <div class="fixed border-r border-chrome-line" style={`height: 25px; right: ${toolbarRightDividerRightPx(store)}px; top: 7px;`}></div>
       </div>
 
-      <div class="grow-0 pr-[8px]" style="flex-order: 2;">
+      <div ref={el => measureToolbarButtons(el)} class="shrink-0 pr-[8px]" style="flex-order: 2;">
         <Show when={!store.user.getUserMaybe()}>
           <InfuIconButton icon="bi-box-arrow-in-right" highlighted={false} clickHandler={handleLogin} title="Log in" />
         </Show>
         <Show when={store.user.getUserMaybe()}>
           <Toolbar_ChatPanel />
+          <Toolbar_BackgroundWork />
           <Toolbar_Collections />
           <InfuIconButton icon="bi-person-fill" highlighted={false} clickHandler={showUserSettings} title="User settings" />
         </Show>

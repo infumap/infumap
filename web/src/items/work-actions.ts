@@ -52,6 +52,13 @@ export function showWorkItemMessage(store: StoreContextModel, text: string, type
   }, MESSAGE_MS);
 }
 
+export function workActionErrorText(message: string, error: unknown): string {
+  const reason = networkFailureReason(error);
+  return reason == "unknown"
+    ? `${message}. ${error instanceof Error ? error.message : ""}`.trim()
+    : `${message} because ${failReasonText(reason)}.`;
+}
+
 function confirmPlacement(store: StoreContextModel, preview: WorkPlacementPreview, run: boolean, sourceUnnamed = false): boolean {
   const { field, added, skipped, ineligible, unwritable, outsideView } = preview;
   const action = run ? "Add and run" : "Add";
@@ -316,12 +323,7 @@ async function changeWorkRun(store: StoreContextModel, work: WorkItem, action: "
     showWorkItemMessage(store, action == "run" ? "No work was queued." : "No work was stopped.", TransientMessageType.Info);
   } catch (e) {
     console.error(`Could not ${action} work item:`, e);
-    const reason = networkFailureReason(e);
-    const message = `Could not ${action} the work item`;
-    const text = reason == "unknown"
-      ? `${message}. ${e instanceof Error ? e.message : ""}`.trim()
-      : `${message} because ${failReasonText(reason)}.`;
-    showWorkItemMessage(store, text, TransientMessageType.Error);
+    showWorkItemMessage(store, workActionErrorText(`Could not ${action} the work item`, e), TransientMessageType.Error);
   } finally {
     pendingRunChanges.delete(optimistic);
   }

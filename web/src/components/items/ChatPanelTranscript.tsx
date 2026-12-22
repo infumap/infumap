@@ -4,12 +4,14 @@ import { For, Show, createEffect, createMemo, createSignal, on, onCleanup, onMou
 import type { ChatStreamingState } from "../../items/chat";
 import { userTurnText } from "../../items/chat-panel";
 import { getChatRuntime } from "../../items/chat-runtime";
+import type { WorkBatch } from "../../server";
 import { useStore } from "../../store/StoreProvider";
 import type { QueryChatTurnActivity } from "../../store/StoreProvider_PerItem";
 import type { Uid } from "../../util/uid";
 import { ChatPanelMarkdown } from "./ChatPanelMarkdown";
 import { ChatSkillText, chatPromptSkills } from "./ChatSkillText";
 import { QueryChatActivityRounds, formatChatActivityElapsed, queryChatActivityIsRunning } from "./QueryChatActivity";
+import { WorkBatchRow } from "./WorkBatchRow";
 
 function PanelPrompt(props: { rootId: Uid, queryId: Uid, onExpand: () => void }) {
   const store = useStore();
@@ -89,6 +91,16 @@ export function ChatPanelTranscript(props: { queryId: Uid, streaming: ChatStream
   });
   const records = createMemo(() => chat().turnActivities);
   const activities = createMemo(() => new Map(records().map(activity => [activity.requestId, activity])));
+  const batchesByRequest = createMemo(() => {
+    const batches = new Map<string, WorkBatch[]>();
+    for (const batch of store.user.workBatches()) {
+      if (batch.origin?.queryItemId != props.queryId) { continue; }
+      const id = batch.origin.requestId;
+      if (!batches.has(id)) { batches.set(id, []); }
+      batches.get(id)!.push(batch);
+    }
+    return batches;
+  });
   const [activityOpen, setActivityOpen] = createSignal(false);
   const [following, setFollowing] = createSignal(true);
   let body!: HTMLDivElement;
@@ -148,6 +160,11 @@ export function ChatPanelTranscript(props: { queryId: Uid, streaming: ChatStream
           const approvalPending = () => (live()?.pendingApprovals?.length ?? 0) > 0;
           return <div class="mb-4 last:mb-0">
             <PanelPrompt rootId={rootId} queryId={props.queryId} onExpand={pause} />
+            <For each={batchesByRequest().get(requestId)}>{batch =>
+              <div class="mb-2 rounded-control border border-chrome-line">
+                <WorkBatchRow batch={batch} />
+              </div>
+            }</For>
             <Show when={running()}>{state =>
               <>
                 <div class="mb-1 flex items-center gap-1.5 text-[12px] text-neutral-500">

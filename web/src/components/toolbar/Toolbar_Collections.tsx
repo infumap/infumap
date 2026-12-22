@@ -16,7 +16,7 @@
   along with this program.  If not, see <https://www.gnu.org/licenses/>.
 */
 
-import { For, Show, createEffect, createSignal, on, onCleanup } from "solid-js";
+import { For, Show, createEffect, createSignal, on } from "solid-js";
 import { refreshCollectionMarks } from "../../items/collection-marks";
 import {
   collectionModeCollectionId, collectionModeCollectionListed, collectionModeSummary, enterCollectionMode, exitCollectionMode,
@@ -31,7 +31,6 @@ import { COLLECTION_ICON_CLASS } from "../library/CollectionGlyph";
 import { DIALOG_INPUT_CLASS, DIALOG_NOTE_CLASS, MENU_SEPARATOR_CLASS, menuItemClass } from "../library/dialogStyle";
 import { QueryPickerPopover } from "../items/QueryPickerPopover";
 import { IS_MAC } from "../../util/platform";
-import { setCollectionsButtonWidthPx } from "./toolbarDividers";
 
 /** Below this many collections, the list is short enough to scan without a filter. As in the scope picker. */
 const COLLECTION_FILTER_MIN_COUNT = 7;
@@ -56,13 +55,6 @@ export function Toolbar_Collections() {
   // Marks already known are checked again on navigation, which picks up changes this tab was not syncing, such as
   // members added in another tab to a collection page not loaded here.
   createEffect(on(() => store.history.currentPageVeid()?.itemId, () => refreshCollectionMarks(0), { defer: true }));
-
-  // The toolbar's divider lines are placed from the window's right edge, so they move with this button's width.
-  const measure = (el: HTMLElement) => {
-    const observer = new ResizeObserver(() => { if (el.isConnected) { setCollectionsButtonWidthPx(el.offsetWidth); } });
-    observer.observe(el);
-    onCleanup(() => observer.disconnect());
-  };
 
   const matchesFilter = (collection: CollectionSummary) => {
     const words = filter().trim().toLowerCase().split(/\s+/).filter(word => word != "");
@@ -121,14 +113,14 @@ export function Toolbar_Collections() {
   };
 
   return <Show when={collectionModeSummary()} fallback={
-    <QueryPickerPopover width={340} buttonAppearance={buttonAppearance} buttonRef={measure}
+    <QueryPickerPopover width={340} buttonAppearance={buttonAppearance}
       title="Collections" ariaLabel="Collections"
       label={<i class={COLLECTION_ICON_CLASS} aria-hidden="true" />}
       onOpen={() => { setFilter(""); void refreshQueryCollections(store); }}>
       {picker}
     </QueryPickerPopover>
   }>{collection =>
-    <button type="button" ref={measure} aria-label={`Stop curating ${queryCollectionTitle(collection())}`}
+    <button type="button" aria-label={`Stop curating ${queryCollectionTitle(collection())}`}
       title={curatingTitle()}
       class="relative ml-[3px] inline-flex h-[21px] max-w-[220px] cursor-pointer items-center gap-1 rounded-control border-2 px-1 align-top text-[13px] font-medium text-neutral-800 hover:bg-control-hover"
       style={`top: 2px; border-color: ${collectionModeCollectionListed() ? COLLECTION_MODE_COLOR : COLLECTION_MODE_UNAVAILABLE_COLOR};`}
