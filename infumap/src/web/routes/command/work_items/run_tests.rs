@@ -30,7 +30,7 @@ use infusdk::web::WebApiJsonSerializable;
 use serde_json::json;
 
 use super::super::scope::test_db::{TempDir, TestDb};
-use super::super::test_model_server::{FakeReply, fake_model_server_with};
+use super::super::test_model_server::{FakeReply, ReplyGate, fake_model_server_with};
 use super::super::workspace_tools::Grant;
 use super::runner::last_run_log_path;
 use super::test_answers::{answer_text, give_answer, give_note};
@@ -111,6 +111,15 @@ fn session(user_id: &Uid) -> Option<Session> {
 }
 
 impl Fixture {
+  async fn sync(&self, session: Option<Session>) -> Value {
+    let response =
+      super::super::handle_sync_containers(&self.db, r#"{"subscriptions":[]}"#, &session, Some(&self.runner))
+        .await
+        .unwrap()
+        .unwrap();
+    serde_json::from_str(&response).unwrap()
+  }
+
   async fn run(&self, request: Value) -> usize {
     let json = request.to_string();
     let response = handle_run_work_items(&self.db, &self.runner, &json, &session(&self.user_id)).await.unwrap();
@@ -213,7 +222,7 @@ async fn separate_batches_from_one_chat_turn_survive_log_replay_and_stay_private
 
 #[tokio::test]
 async fn sync_shows_only_the_owners_active_batches_without_container_subscriptions() {
-  let respond = |_: &Value, _: usize| FakeReply { delay: Duration::from_secs(30), ..FakeReply::text("late") };
+  let respond = |_: &Value, _: usize| FakeReply { gate: Some(Arc::default()), ..FakeReply::text("late") };
   let (f, (page, cells)) = fixture("", respond, async |t| {
     let page = t.page(&t.home_id.clone(), "Companies").await;
     let mut cells = Vec::new();
@@ -227,13 +236,6 @@ async fn sync_shows_only_the_owners_active_batches_without_container_subscriptio
     (page, cells)
   })
   .await;
-  let sync = async |session: Option<Session>| -> Value {
-    let response = super::super::handle_sync_containers(&f.db, r#"{"subscriptions":[]}"#, &session, Some(&f.runner))
-      .await
-      .unwrap()
-      .unwrap();
-    serde_json::from_str(&response).unwrap()
-  };
   let owner = || session(&f.user_id);
   let origin = WorkChatOrigin { query_item_id: new_uid(), request_id: "turn-1".into() };
   let grant = Grant { user_id: &f.user_id, scope: None, granted: &HashSet::from([page]) };
@@ -246,7 +248,7 @@ async fn sync_shows_only_the_owners_active_batches_without_container_subscriptio
 
   f.runner.spawn_loop();
   f.wait_for_status(&cells[0], WorkStatus::Running).await;
-  let result = sync(owner()).await;
+  let result = f.sync(owner()).await;
   let batches = result["workBatches"].as_array().unwrap();
   assert_eq!(batches.len(), 2);
   assert!(batches.contains(&json!({
@@ -255,50 +257,70 @@ async fn sync_shows_only_the_owners_active_batches_without_container_subscriptio
   assert!(batches.contains(&json!({
     "batchId": other, "label": "Companies · Summary", "queued": 1, "running": 0,
   })));
-  assert_eq!(sync(session(&new_uid())).await["workBatches"], json!([]));
-  assert!(sync(None).await.get("workBatches").is_none());
+  assert_eq!(f.sync(session(&new_uid())).await["workBatches"], json!([]));
+  assert!(f.sync(None).await.get("workBatches").is_none());
   assert_eq!(f.stop_batch(&new_uid(), &batch_id).await, 0);
   assert_eq!(f.stop_batch(&f.user_id, &batch_id).await, 2);
   assert_eq!(f.stop_batch(&f.user_id, &batch_id).await, 0);
   f.wait_for_status(&cells[2], WorkStatus::Running).await;
-  let remaining = sync(owner()).await;
+  let remaining = f.sync(owner()).await;
   assert_eq!(remaining["workBatches"].as_array().unwrap().len(), 1);
   assert_eq!(remaining["workBatches"][0]["batchId"], other);
   assert_eq!(f.stop_batch(&f.user_id, &other).await, 1);
-  assert_eq!(sync(owner()).await["workBatches"], json!([]));
+  assert_eq!(f.sync(owner()).await["workBatches"], json!([]));
   f.settle().await;
 }
 
 #[tokio::test]
 async fn stopping_a_batch_counts_only_remaining_runs_and_preserves_answers() {
-  let respond = |_: &Value, index: usize| {
-    let mut reply = FakeReply::tool_call("answer", &json!({ "text": "saved" }));
-    if index >= 23 {
-      reply.delay = Duration::from_secs(30);
+  let gate = Arc::new(ReplyGate::default());
+  let hold = gate.clone();
+  let respond = move |_: &Value, index: usize| {
+    if index < 23 {
+      return FakeReply::tool_call("answer", &json!({ "text": "saved" }));
     }
-    reply
+    FakeReply { gate: Some(hold.clone()), ..FakeReply::tool_call("answer", &json!({ "text": "late" })) }
   };
-  let (f, ids) = fixture("work_item_concurrency = 1", respond, async |t| {
+  let (f, (home, ids)) = fixture("work_item_concurrency = 1", respond, async |t| {
     let home = t.home_id.clone();
     let mut ids = Vec::new();
     for _ in 0..117 {
       let fields = recipe("Say.", WorkAnswerType::Note, vec![]);
       ids.push(work(t, &home, RelationshipToParent::Child, fields).await);
     }
-    ids
+    (home, ids)
   })
   .await;
-  assert_eq!(f.runner.enqueue(&ids).await, 117);
-  let Some(WorkExecution::Owner { batch_id }) = f.execution(&ids[0]).await else { panic!() };
+  let grant = Grant { user_id: &f.user_id, scope: None, granted: &HashSet::from([home]) };
+  let origin = WorkChatOrigin { query_item_id: new_uid(), request_id: "turn-1".into() };
+  assert_eq!(
+    f.runner.enqueue_from_chat(&ids, grant, PrivacyMode::Unrestricted, None, Some(origin.clone())).await.unwrap(),
+    117
+  );
   f.runner.spawn_loop();
-  f.wait_for_status(&ids[23], WorkStatus::Running).await;
+  tokio::time::timeout(Duration::from_secs(10), gate.received.notified()).await.unwrap();
+  let result = f.sync(session(&f.user_id)).await;
+  let batches = result["workBatches"].as_array().unwrap();
+  assert_eq!(batches.len(), 1);
+  let batch_id = batches[0]["batchId"].as_str().unwrap().to_owned();
+  assert_eq!(batches[0]["origin"], json!(origin));
+  assert_eq!(batches[0]["running"], 1);
+  assert_eq!(batches[0]["queued"], 93);
   assert_eq!(f.stop_batch(&f.user_id, &batch_id).await, 94);
+  gate.release.notify_one();
+  tokio::time::timeout(Duration::from_secs(5), gate.sent.notified()).await.unwrap();
   f.settle().await;
+  assert_eq!(f.bodies().len(), 24);
+  assert_eq!(f.stop_batch(&f.user_id, &batch_id).await, 0);
+  assert_eq!(f.sync(session(&f.user_id)).await["workBatches"], json!([]));
   for id in &ids[..23] {
+    assert_eq!(f.work_run(id).await.status, WorkStatus::Done);
     assert_eq!(f.answer(id).await.as_deref(), Some("saved"));
   }
   for id in &ids[23..] {
-    assert_eq!(f.work_run(id).await.error.as_deref(), Some("Cancelled."));
+    let run = f.work_run(id).await;
+    assert_eq!(run.status, WorkStatus::Failed);
+    assert_eq!(run.error.as_deref(), Some("Cancelled."));
     assert!(f.answer(id).await.is_none());
   }
 }
@@ -519,7 +541,7 @@ async fn failed_stream_keeps_partial_reasoning_and_does_not_replace_the_answer()
         json!({"choices": [{"index": 0, "delta": {"reasoning_content": "Still thinking"}}]}),
         json!({"choices": [{"index": 0, "delta": {}, "finish_reason": "length"}]}),
       ],
-      delay: Duration::ZERO,
+      gate: None,
     }
   };
   let (f, id) = fixture("", respond, async |t| {
@@ -724,7 +746,7 @@ async fn two_work_items_reading_each_other_still_run() {
 
 #[tokio::test]
 async fn cancelling_a_running_work_item_keeps_its_earlier_answer() {
-  let respond = |_: &Value, _: usize| FakeReply { delay: Duration::from_secs(30), ..FakeReply::text("late") };
+  let respond = |_: &Value, _: usize| FakeReply { gate: Some(Arc::default()), ..FakeReply::text("late") };
   let (f, id) = fixture("", respond, async |t| {
     let home = t.home_id.clone();
     let fields = with_run(recipe("Say.", WorkAnswerType::Note, vec![]), WorkStatus::Done);
@@ -761,25 +783,30 @@ async fn cancelling_a_running_work_item_keeps_its_earlier_answer() {
 
 #[tokio::test]
 async fn a_restart_queues_what_was_running() {
-  let (f, (running, queued, done, untracked)) = fixture("", answer(json!({ "text": "x" })), async |t| {
+  let (f, (running, queued, done, untracked, batch_id)) = fixture("", answer(json!({ "text": "x" })), async |t| {
     let home = t.home_id.clone();
     let fields = || recipe("Say.", WorkAnswerType::Note, vec![]);
     let running = work(t, &home, RelationshipToParent::Child, with_run(fields(), WorkStatus::Running)).await;
     let queued = work(t, &home, RelationshipToParent::Child, with_run(fields(), WorkStatus::Queued)).await;
     let done = work(t, &home, RelationshipToParent::Child, with_run(fields(), WorkStatus::Done)).await;
+    let batch_id = new_uid();
     for id in [&running, &queued] {
       let mut item = t.db.item.get(id).unwrap().clone();
-      item.work_execution = Some(Box::new(WorkExecution::Owner { batch_id: new_uid() }));
+      item.work_execution = Some(Box::new(WorkExecution::Owner { batch_id: batch_id.clone() }));
       t.db.item.update(&item).await.unwrap();
     }
     let untracked = work(t, &home, RelationshipToParent::Child, with_run(fields(), WorkStatus::Queued)).await;
     give_note(&mut t.db, &done, "old").await;
-    (running, queued, done, untracked)
+    (running, queued, done, untracked, batch_id)
   })
   .await;
-  let execution = f.execution(&running).await;
   assert_eq!(f.runner.recover().await.unwrap(), 2);
-  assert_eq!(f.execution(&running).await, execution);
+  let recovered = f.sync(session(&f.user_id)).await;
+  let batches = recovered["workBatches"].as_array().unwrap();
+  assert_eq!(batches.len(), 1);
+  assert_eq!(batches[0]["batchId"], batch_id);
+  assert_eq!(batches[0]["queued"], 2);
+  assert_eq!(batches[0]["running"], 0);
   let refused = f.work_run(&untracked).await;
   assert_eq!(refused.status, WorkStatus::Failed);
   assert!(refused.error.unwrap().contains("access tracking"));

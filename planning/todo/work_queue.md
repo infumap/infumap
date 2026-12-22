@@ -62,7 +62,10 @@ The queue will be empty at deployment. No migration or special handling for earl
   Use the [existing sync after tool completion](../../web/src/items/chat.ts) so Stop is available
   while the model responds. Keep it available after the response ends or the chat reopens.
 
-### 5. Verify the 117-item case
+### 5. Verify the 117-item case (done)
+
+Both the runner tests and the Chromium check used temporary data and scripted replies on
+`127.0.0.1`. The browser check ran against a local Infumap server with two test accounts.
 
 - In [runner tests](../../infumap/src/web/routes/command/work_items/run_tests.rs), finish 23 items,
   hold further model replies and check for 1 running and 93 queued. Stop the batch. Verify 94

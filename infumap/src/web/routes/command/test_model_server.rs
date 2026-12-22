@@ -17,17 +17,24 @@
 //! A stand-in for llama-server in tests: it records each request body and streams back what the test says to.
 
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
 
 use serde_json::Value;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::sync::Notify;
+
+/// Lets a test hold an in-flight request and know when the server tried to send its reply.
+#[derive(Default)]
+pub struct ReplyGate {
+  pub received: Notify,
+  pub release: Notify,
+  pub sent: Notify,
+}
 
 /// What the fake server sends for one request.
 pub struct FakeReply {
   /// The `data:` payloads, in order. `[DONE]` follows them.
   pub chunks: Vec<Value>,
-  /// How long to wait before replying, to test what happens while a request is in flight.
-  pub delay: Duration,
+  pub gate: Option<Arc<ReplyGate>>,
 }
 
 impl FakeReply {
@@ -38,7 +45,7 @@ impl FakeReply {
         serde_json::json!({ "choices": [{ "index": 0, "delta": { "content": text } }] }),
         serde_json::json!({ "choices": [{ "index": 0, "delta": {}, "finish_reason": "stop" }] }),
       ],
-      delay: Duration::ZERO,
+      gate: None,
     }
   }
 
@@ -53,7 +60,7 @@ impl FakeReply {
         serde_json::json!({ "choices": [{ "index": 0, "delta": { "tool_calls": [call] } }] }),
         serde_json::json!({ "choices": [{ "index": 0, "delta": {}, "finish_reason": "tool_calls" }] }),
       ],
-      delay: Duration::ZERO,
+      gate: None,
     }
   }
 }
@@ -111,7 +118,10 @@ pub async fn fake_model_server_recording<T: Send + 'static>(
           recorded.push(body);
           reply
         };
-        tokio::time::sleep(reply.delay).await;
+        if let Some(gate) = &reply.gate {
+          gate.received.notify_one();
+          gate.release.notified().await;
+        }
         let mut response = "HTTP/1.1 200 OK\r\ncontent-type: text/event-stream\r\nconnection: close\r\n\r\n".to_owned();
         for chunk in reply.chunks {
           response.push_str(&format!("data: {chunk}\n\n"));
@@ -120,6 +130,9 @@ pub async fn fake_model_server_recording<T: Send + 'static>(
         // The client may have gone, when a test cancels a request in flight.
         let _ = socket.write_all(response.as_bytes()).await;
         socket.shutdown().await.ok();
+        if let Some(gate) = reply.gate {
+          gate.sent.notify_one();
+        }
       });
     }
   });
