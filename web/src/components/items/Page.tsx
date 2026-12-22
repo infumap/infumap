@@ -20,6 +20,7 @@ import { Component, For, Match, Show, Switch } from "solid-js";
 
 import { VesCache } from "../../layout/ves-cache";
 import { ArrangeAlgorithm, PageFns, asPageItem, isPage } from "../../items/page-item";
+import { CHAT_ICON_CLASS } from "../../items/query-item";
 import { ATTACH_AREA_SIZE_PX, COMPOSITE_ITEM_GAP_BL, COMPOSITE_MOVE_OUT_AREA_MARGIN_PX, COMPOSITE_MOVE_OUT_AREA_SIZE_PX, CONTAINER_IN_COMPOSITE_PADDING_PX, FONT_SIZE_PX, GRID_SIZE, LINE_HEIGHT_PX, LIST_PAGE_TOP_PADDING_PX, MIN_DETAILED_CHILD_SCALE, NATURAL_BLOCK_SIZE_PX, PAGE_DOCUMENT_LEFT_MARGIN_BL, PAGE_DOCUMENT_RIGHT_MARGIN_BL, PAGE_DOCUMENT_TOP_MARGIN_PX } from "../../constants";
 import { useStore } from "../../store/StoreProvider";
 import { MoveSourceOutlines } from "./MoveSourceOutlines";
@@ -137,7 +138,7 @@ export const Page_Desktop: Component<VisualElementProps> = (props: VisualElement
         <Match when={itemType == ItemType.Text}><i class="far fa-file-lines" /></Match>
         <Match when={itemType == ItemType.Image}><i class="fa fa-image" /></Match>
         <Match when={itemType == ItemType.Link}><i class="fa fa-link" /></Match>
-        <Match when={itemType == ItemType.Query}><i class="far fa-comment" /></Match>
+        <Match when={itemType == ItemType.Query}><i class={CHAT_ICON_CLASS} /></Match>
         <Match when={itemType == ItemType.Password}><i class="fa fa-eye-slash" /></Match>
         <Match when={itemType == ItemType.Rating}><i class="fa fa-star" /></Match>
         <Match when={itemType == ItemType.Divider}><i class="fa fa-arrows-h" /></Match>

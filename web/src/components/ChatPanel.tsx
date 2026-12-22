@@ -34,7 +34,7 @@ import {
 } from "../items/chat-panel";
 import { chatContextEntries } from "../items/chat-context";
 import { navigateToQueries, pastedItemId } from "../layout/navigation";
-import { type QueryItem } from "../items/query-item";
+import { CHAT_ICON_CLASS, type QueryItem } from "../items/query-item";
 import { getChatRuntime } from "../items/chat-runtime";
 import { ensureQueryConfigurationReady, queryConfigurationChangeBlockedReason } from "../items/query-configuration-state";
 import { useStore } from "../store/StoreProvider";
@@ -199,7 +199,7 @@ export const ChatPanel: Component = () => {
     <button type="button" class={`${menuItemClass()} flex items-center gap-1.5`}
       title={`Pin ${chatTitle(queryItem)}`}
       onClick={() => { close(); pinChat(store, queryItem); }}>
-      <i class="far fa-comment w-[14px] shrink-0 text-center text-[12px] text-neutral-500" aria-hidden="true" />
+      <i class={`${CHAT_ICON_CLASS} w-[14px] shrink-0 text-center text-[12px] text-neutral-500`} aria-hidden="true" />
       <span class="min-w-0 truncate">{chatTitle(queryItem)}</span>
     </button>;
 
@@ -260,7 +260,7 @@ export const ChatPanel: Component = () => {
               }}
               onOpen={() => void loadChatsToPin(store)}
               label={<>
-                <i class={`${chatItem() == null ? "bi-chat-dots" : "bi-pin-angle-fill"} shrink-0 text-[12px] text-neutral-600`}
+                <i class={`${chatItem() == null ? CHAT_ICON_CLASS : "bi-pin-angle-fill"} shrink-0 text-[12px] text-neutral-600`}
                   aria-hidden="true" />
                 <span class="min-w-0 truncate text-[13px] font-medium">{headerTitle()}</span>
                 <i class="bi-chevron-down shrink-0 text-[10px] text-neutral-500" aria-hidden="true" />

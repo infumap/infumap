@@ -17,6 +17,7 @@
 */
 
 import { chatPanelOpen, toggleChatPanel } from "../../items/chat-panel";
+import { CHAT_ICON_CLASS } from "../../items/query-item";
 import { useStore } from "../../store/StoreProvider";
 import { MOD } from "../../util/platform";
 
@@ -47,7 +48,7 @@ export function Toolbar_ChatPanel() {
         (panelVisible() ? "bg-control-selected" : "enabled:hover:bg-control-hover")}
       style="line-height: 21px; top: 2px;"
       onMouseDown={ev => ev.stopPropagation()} onMouseUp={ev => ev.stopPropagation()} onClick={click}>
-      <i class="bi-chat-dots" aria-hidden="true" />
+      <i class={CHAT_ICON_CLASS} aria-hidden="true" />
     </button>
   );
 }

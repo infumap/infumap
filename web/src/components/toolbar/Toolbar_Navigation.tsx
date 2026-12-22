@@ -18,6 +18,7 @@
 
 import { Component, Show } from "solid-js";
 import { NATURAL_BLOCK_SIZE_PX } from "../../constants";
+import { CHAT_ICON_CLASS } from "../../items/query-item";
 import { useStore } from "../../store/StoreProvider";
 import { navigateBack, navigateToLocalRoot, navigateToQueries, navigateToSearch, navigateUp } from '../../layout/navigation';
 import { MOD } from '../../util/platform';
@@ -51,7 +52,7 @@ export const Toolbar_Navigation: Component = () => {
           <InfuIconButton icon="bi-search" highlighted={false} clickHandler={handleSearchClick} title={`Search (${MOD}+Shift+F)`} />
         </Show>
         <Show when={hasRoomFor(3)}>
-          <InfuIconButton icon="bi-chat-left-text" highlighted={false} clickHandler={handleChatsClick} title={`Chats (${MOD}+Shift+K)`} />
+          <InfuIconButton icon={CHAT_ICON_CLASS} highlighted={false} clickHandler={handleChatsClick} title={`Chats (${MOD}+Shift+K)`} />
         </Show>
       </Show>
       <Show when={hasRoomFor(1)}>

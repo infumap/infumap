@@ -312,6 +312,8 @@ export function asQueryItem(item: ItemTypeMixin): QueryItem {
   panic(`item (id: ${id}) is a '${item.itemType}', not a query.`);
 }
 
+export const CHAT_ICON_CLASS = "bi-chat-left-text";
+
 export function queryIconClass(queryItem: QueryItem): string {
-  return queryItem.id == SEARCH_WORKSPACE_UID ? "fas fa-search" : "far fa-comment";
+  return queryItem.id == SEARCH_WORKSPACE_UID ? "fas fa-search" : CHAT_ICON_CLASS;
 }
