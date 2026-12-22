@@ -18,7 +18,7 @@
 
 import { GRID_SIZE, MOUSE_MOVE_AMBIGUOUS_PX, NATURAL_BLOCK_SIZE_PX } from "../constants";
 import { AttachmentsItem, asAttachmentsItem, isAttachmentsItem } from "../items/base/attachments-item";
-import { canChangeAttachments, isRowStrip, rowStripInsertionPosition } from "./attachments";
+import { canChangeAttachments, isRowStrip, isTableStrip, rowStripInsertionPosition } from "./attachments";
 import { cellPlacement, fieldOccupied } from "./table_cell";
 import { fieldKey, fieldName } from "../items/base/table-row";
 import { asTabularItem, tabularRow } from "../items/base/tabular-item";
@@ -2473,7 +2473,7 @@ function mouseUpHandler_moving_hitboxAttachTo(store: StoreContextModel, activeIt
   const attachToPath = VeFns.veToPath(attachToVisualElement);
   const displayedParent = asAttachmentsItem(attachToVisualElement.displayItem);
   const inline = isRowStrip(attachToVisualElement);
-  if (inline && !canChangeAttachments(store, displayedParent)) {
+  if (isTableStrip(attachToVisualElement) && !canChangeAttachments(store, displayedParent)) {
     rollbackInvalidMove(store);
     showMoveDropRejectedMessage(store, CANT_DROP_HERE_MESSAGE);
     MouseActionState.set(null);

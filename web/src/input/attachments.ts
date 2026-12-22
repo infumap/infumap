@@ -61,15 +61,19 @@ export function canChangeAttachment(store: StoreContextModel, holder: Attachment
     item.ownerId == holder.ownerId && !isPlaceholder(item) && itemCanEdit(item);
 }
 
+export function isTableStrip(ve: VisualElement): boolean {
+  return !!(ve.flags & VisualElementFlags.InsideTable) && ve.col != null;
+}
+
 export function isRowStrip(ve: VisualElement): boolean {
-  return !!(ve.flags & VisualElementFlags.InsideTable) && ve.col === 0;
+  return isTableStrip(ve) && ve.col === 0;
 }
 
 export function attachmentInsertIndex(store: StoreContextModel, ve: VisualElement, desktopX: number): number {
   const bounds = VeFns.veViewportBoundsRelativeToDesktopPx(store, ve);
   const right = attachmentAnchorRightPxForVe(ve, bounds.w);
   const block = attachmentBlockSizePxForVe(ve, bounds.w);
-  if (isRowStrip(ve)) {
+  if (isTableStrip(ve)) {
     // Choose the closest boundary, including after the last tile even on a full strip.
     const tiles = VesCache.render.getAttachments(VeFns.veToPath(ve))().filter(tile => tile.get().col == null);
     return Math.max(0, Math.min(tiles.length, Math.round((bounds.x + right - desktopX) / block)));

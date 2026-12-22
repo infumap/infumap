@@ -749,15 +749,9 @@ function buildTableRowRenderPlan(
     const strip = tableStripLayout(displayItem_childItem, widthBl - indentBl, blockSizePx.h / blockSizePx.w,
       mapping.inline.length, columns.length <= 1 ? markerBl : 0);
     const anchorPx = strip.anchorBl * blockSizePx.w;
-    const hitboxes = rowHitboxes(anchorPx, strip.textRightBl * blockSizePx.w);
-    tableChildVeSpec.attachmentBlockSizePx = blockSizePx.h;
-    tableChildVeSpec.attachmentAnchorRightPx = anchorPx;
+    tableChildVeSpec.hitboxes = rowHitboxes(anchorPx, strip.textRightBl * blockSizePx.w);
+    setTableStripTarget(tableChildVeSpec, strip, blockSizePx);
     tableChildVeSpec.lineItemTextRightPaddingPx = strip.paddingBl * blockSizePx.w;
-    if (itemCanEditChildren(displayItem_childItem) && strip.dropBl > 0) {
-      const dropPx = strip.dropBl * blockSizePx.w;
-      hitboxes.push(HitboxFns.create(HitboxFlags.Attach, { x: anchorPx - dropPx, y: 0, w: dropPx, h: blockSizePx.h }));
-    }
-    tableChildVeSpec.hitboxes = hitboxes;
 
     const inline = planTableStrip(store, mapping.inline, tableChildVePath, bounds, blockSizePx, strip);
     tableChildVeSpec.attachmentsOverflowMarkerPx = inline.overflowMarkerPx;
@@ -810,7 +804,7 @@ function buildTableRowRenderPlan(
       const reservedBl = cell.isLast ? markerBl : 0;
       const cellStrip = tableCellStripLayout(displayItem_attachment, cell.endBl - cell.startBl - reservedBl, blockSizePx.h / blockSizePx.w);
       const cellAttachments = planTableStrip(store, cellStrip.ids, tableChildAttachmentVePath, geometry.boundsPx, blockSizePx, cellStrip);
-      tableChildAttachmentVeSpec.attachmentAnchorRightPx = cellStrip.anchorBl * blockSizePx.w;
+      setTableStripTarget(tableChildAttachmentVeSpec, cellStrip, blockSizePx);
       tableChildAttachmentVeSpec.attachmentsOverflowMarkerPx = cellAttachments.overflowMarkerPx;
       tableChildAttachmentVeSpec.lineItemTextRightPaddingPx = (cellStrip.paddingBl + reservedBl) * blockSizePx.w;
       const tableChildAttachmentRelationships: VisualElementRelationships = {
@@ -839,6 +833,18 @@ function buildTableRowRenderPlan(
   };
 }
 
+
+function setTableStripTarget(
+  spec: VisualElementSpec, strip: { anchorBl: number, dropBl: number }, blockSizePx: Dimensions,
+) {
+  const anchorPx = strip.anchorBl * blockSizePx.w;
+  spec.attachmentAnchorRightPx = anchorPx;
+  spec.attachmentBlockSizePx = blockSizePx.h;
+  if (isAttachmentsItem(spec.displayItem) && itemCanEditChildren(spec.displayItem) && strip.dropBl > 0) {
+    const dropPx = strip.dropBl * blockSizePx.w;
+    spec.hitboxes!.push(HitboxFns.create(HitboxFlags.Attach, { x: anchorPx - dropPx, y: 0, w: dropPx, h: blockSizePx.h }));
+  }
+}
 
 // Both row and field tiles sit on the first line, in table body coordinates. Use the same
 // marker width that was reserved when measuring wrapped text, even for a fraction of a block.

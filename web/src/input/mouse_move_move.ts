@@ -24,7 +24,7 @@ import type { Item } from "../items/base/item";
 import { ItemFns } from "../items/base/item-polymorphism";
 import { GroupFns } from "../items/base/group-item";
 import { PositionalItem, asPositionalItem, isPositionalItem } from "../items/base/positional-item";
-import { attachmentHolder, attachmentInsertIndex, canChangeAttachment, isRowStrip } from "./attachments";
+import { attachmentHolder, attachmentInsertIndex, canChangeAttachment, isRowStrip, isTableStrip } from "./attachments";
 import { fieldKey, fieldName } from "../items/base/table-row";
 import { asXSizableItem, isXSizableItem } from "../items/base/x-sizeable-item";
 import { asYSizableItem, isYSizableItem } from "../items/base/y-sizeable-item";
@@ -968,7 +968,7 @@ export function mouseAction_moving(deltaPx: Vector, desktopPosPx: Vector, store:
   const isOverTableRootAttach =
     !!(hitInfo.hitboxType & HitboxFlags.Attach) &&
     hitInfo.overVes != null &&
-    !isRowStrip(hitInfo.overVes.get()) && isTable(hitInfo.overVes.get().displayItem);
+    !isTableStrip(hitInfo.overVes.get()) && isTable(hitInfo.overVes.get().displayItem);
   const shouldTreatTableHeaderAsFirstRow =
     isOverTableRootAttach &&
     tableContainerVeMaybe != null &&

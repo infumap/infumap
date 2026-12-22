@@ -36,7 +36,7 @@ import { ItemType } from "./items/base/item";
 import { ItemFns } from "./items/base/item-polymorphism";
 import { parseSortOrder } from "./items/base/sort-order";
 import { ArrangeAlgorithm, PageFns, PageItem, asPageItem, isPage } from "./items/page-item";
-import { attachmentInsertIndex, canChangeAttachments, isRowStrip, rowStripInsertionPosition } from "./input/attachments";
+import { attachmentInsertIndex, canChangeAttachments, isRowStrip, isTableStrip, rowStripInsertionPosition } from "./input/attachments";
 import { asTabularItem, isTabularItem, tabularRow } from "./items/base/tabular-item";
 import { cellPlacement } from "./input/table_cell";
 import type { EmptyCell } from "./items/base/table-row";
@@ -530,11 +530,9 @@ function resolveTableUploadTarget(
   syncHoverState: boolean,
 ): UploadTarget | null {
   const normalizedTableMoveDesktopPx = TableFns.normalizeMoveOverDesktopPx(store, tableContainerVe, desktopPx);
-  const inline = !!(hitInfo.hitboxType & HitboxFlags.Attach) && hitInfo.overVes != null && isRowStrip(hitInfo.overVes.get());
-  const isOverTableRootAttach =
-    !!(hitInfo.hitboxType & HitboxFlags.Attach) &&
-    hitInfo.overVes != null &&
-    isTable(hitInfo.overVes.get().displayItem);
+  const attachVe = hitInfo.hitboxType & HitboxFlags.Attach ? hitInfo.overVes?.get() : null;
+  const strip = attachVe != null && isTableStrip(attachVe);
+  const isOverTableRootAttach = attachVe != null && !strip && isTable(attachVe.displayItem);
   const shouldTreatTableHeaderAsFirstRow =
     isOverTableRootAttach &&
     normalizedTableMoveDesktopPx.y != desktopPx.y;
@@ -548,15 +546,15 @@ function resolveTableUploadTarget(
   let nextAttachInsertIndex = -1;
   let target: UploadTarget;
 
-  if ((inline || (isOverTableRootAttach && !shouldTreatTableHeaderAsFirstRow)) && hitInfo.overVes != null) {
-    if (inline && !canChangeAttachments(store, hitInfo.overVes.get().displayItem)) { return null; }
-    nextAttachHitboxPath = VeFns.veToPath(hitInfo.overVes.get());
-    nextAttachInsertIndex = attachmentInsertIndex(store, hitInfo.overVes.get(), desktopPx.x);
+  if (attachVe && (strip || (isOverTableRootAttach && !shouldTreatTableHeaderAsFirstRow))) {
+    if (strip && !canChangeAttachments(store, attachVe.displayItem)) { return null; }
+    nextAttachHitboxPath = VeFns.veToPath(attachVe);
+    nextAttachInsertIndex = attachmentInsertIndex(store, attachVe, desktopPx.x);
     target = {
       kind: "attach-hitbox",
-      parent: asAttachmentsItem(hitInfo.overVes.get().displayItem),
+      parent: asAttachmentsItem(attachVe.displayItem),
       insertPosition: nextAttachInsertIndex,
-      inline,
+      inline: isRowStrip(attachVe),
     };
     if (syncHoverState) {
       clearTableUploadHoverState(store, tablePath);

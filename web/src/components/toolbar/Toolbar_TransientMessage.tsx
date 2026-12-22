@@ -33,6 +33,8 @@ export const Toolbar_TransientMessage: Component = () => {
   return (
     <div class={`${TOOLBAR_POPUP_CLASS} px-[12px] py-[6px] text-[13px]`}
          classList={{
+           // Field hints can cover the drop target in the first rows of a table page.
+           "pointer-events-none": store.anItemIsMoving.get() || store.externalFileDragActive.get(),
            "text-neutral-800": !isError(),
            "text-white font-semibold": isError()
          }}

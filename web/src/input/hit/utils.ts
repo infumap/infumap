@@ -145,15 +145,18 @@ export function findTableRowAttachmentHit(
   hitboxOptions: HitboxScanOptions = {},
 ): { attachmentVes: VisualElementSignal, flags: HitboxFlags, meta: HitboxMeta | null } | null {
   const cellsVes = VesCache.render.getAttachments(VeFns.veToPath(rowVe))();
+  // During a drop, hit the strip on the owning row or field cell, even over a tile.
+  if (hitboxOptions.includeDropTargets) {
+    const fields = cellsVes.filter(cell => cell.get().col != null);
+    return findAttachmentHit(fields, posRelativeToTableChildAreaPx, ignoreItems, false, hitboxOptions);
+  }
   for (const cellVes of cellsVes) {
     if (cellVes.get().col == null) { continue; }
     const cellAttachmentsVes = VesCache.render.getAttachments(VeFns.veToPath(cellVes.get()))();
     const hit = findAttachmentHit(cellAttachmentsVes, posRelativeToTableChildAreaPx, ignoreItems, false, hitboxOptions);
     if (hit) { return hit; }
   }
-  // During a drop the row's strip receives the hit, including over an existing tile.
-  const targets = hitboxOptions.includeDropTargets ? cellsVes.filter(cell => cell.get().col != null) : cellsVes;
-  return findAttachmentHit(targets, posRelativeToTableChildAreaPx, ignoreItems, false, hitboxOptions);
+  return findAttachmentHit(cellsVes, posRelativeToTableChildAreaPx, ignoreItems, false, hitboxOptions);
 }
 
 function filteredHitboxType(ve: VisualElement, type: HitboxFlags, meta: HitboxMeta | null, hitboxOptions: HitboxScanOptions): HitboxFlags {

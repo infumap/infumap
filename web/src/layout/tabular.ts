@@ -153,14 +153,17 @@ export function tableCellShowsIcon(item: Item): boolean {
 export function tableCellStripLayout(item: Item, widthBl: number, tileBl: number) {
   const anchorBl = Math.max(0, widthBl - tileBl * tableControlCount(item, false));
   const ids = isAttachmentsItem(item) ? asAttachmentsItem(item).computed_attachments : [];
-  const availableBl = ids.length ? anchorBl - (tableCellShowsIcon(item) ? 1 : 0) : 0;
+  const availableBl = anchorBl - (tableCellShowsIcon(item) ? 1 : 0);
   if (availableBl <= 0 || tileBl <= 0) {
-    return { ids, anchorBl, visible: 0, markerBl: 0, paddingBl: 0 };
+    return { ids, anchorBl, visible: 0, markerBl: 0, paddingBl: 0, dropBl: 0 };
   }
   const layout = attachmentStripLayout(ids, availableBl / tileBl, TABLE_MARKER_WIDTH_PROP);
   const visible = layout.visibleCount;
   const markerBl = Math.min(layout.markerBl * tileBl, Math.max(0, availableBl - visible * tileBl));
-  return { ids, anchorBl, visible, markerBl, paddingBl: visible * tileBl + markerBl };
+  return {
+    ids, anchorBl, visible, markerBl, paddingBl: visible * tileBl + markerBl,
+    dropBl: calcSpatialAttachmentStripWidthPx(availableBl, tileBl, visible),
+  };
 }
 
 // Table strips contain only real unnamed attachments. Measure by count so rows being

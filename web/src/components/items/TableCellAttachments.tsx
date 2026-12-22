@@ -36,6 +36,7 @@ export const TableCellAttachments: Component<{ cellVe: VisualElement }> = props 
         <VisualElement_Desktop visualElement={attachment.get()} />
       }</For>
       <AttachmentsOverflowMarker visualElement={props.cellVe} />
+      <LineAttachmentInsertBar itemVe={props.cellVe} inTable />
     </>
   );
 }
