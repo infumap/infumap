@@ -352,7 +352,7 @@ export const ChatPanel: Component = () => {
             </Show>
             <Show when={latest()?.prompt}>{prompt =>
               <div class="mb-2 rounded-control bg-neutral-50 px-2 py-1 text-[12px] leading-[17px] text-neutral-600">
-                <div ref={observePrompt} class="whitespace-pre-wrap wrap-anywhere"
+                <div ref={observePrompt} class="select-text whitespace-pre-wrap wrap-anywhere"
                   classList={{ "line-clamp-3": !latest()?.skills && !promptExpanded(), "cursor-pointer": canTogglePrompt() }}
                   onClick={() => {
                     if (canTogglePrompt() && window.getSelection()?.isCollapsed !== false) { togglePrompt(); }
