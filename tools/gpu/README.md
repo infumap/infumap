@@ -277,11 +277,14 @@ model list can look identical across different quantizations.
 
 ### Context and image limits
 
-The managed server defaults to one slot and a 65,536-token context
-(`IMAGE_TAGGING_LLAMA_CTX`). Allow memory for weights, projector, context
-cache and image processing. A smaller context saves memory but can cut off
-a transcription. Each call needs space for the image, instructions, any
-PDF text hint and up to 12,288 output tokens (16,384 on a retry).
+The managed server uses one slot. The `qwen35b` profile defaults to a
+262,144-token context. All other selections default to 65,536 tokens.
+Set `IMAGE_TAGGING_LLAMA_CTX` to override the default.
+
+Allow memory for weights, projector, context cache and image processing.
+A smaller context saves memory but can cut off a transcription. Each call
+needs space for the image, instructions, any PDF text hint and up to 12,288
+output tokens (16,384 on a retry).
 
 The PDF worker normally reads each nonblank page in one call. It sends
 one full-page image at up to 2,880 pixels on the long edge and 5.4 megapixels.

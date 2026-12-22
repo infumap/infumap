@@ -137,8 +137,8 @@ and can include the repository and filename.
 
 Default llama-server runtime flags:
 
-- `IMAGE_TAGGING_LLAMA_CTX` default `65536`, sized for Infumap chat, which
-  shares this llama-server through the gateway
+- `IMAGE_TAGGING_LLAMA_CTX` defaults to `262144` for the `qwen35b` profile
+  and `65536` otherwise. Infumap chat shares this context through the gateway.
 - `IMAGE_TAGGING_LLAMA_BATCH_SIZE` default `2048`
 - `IMAGE_TAGGING_LLAMA_UBATCH_SIZE` default `512`
 - `IMAGE_TAGGING_LLAMA_NGL` default `all` when `nvidia-smi` is present, else `0`

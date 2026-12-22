@@ -31,12 +31,6 @@ readonly STARTUP_TIMEOUT_SECS="${IMAGE_TAGGING_STARTUP_TIMEOUT_SECS:-900}"
 readonly DEFAULT_LLAMA_EXTRA_ARGS=""
 
 readonly LLAMA_BIN_OVERRIDE="${IMAGE_TAGGING_LLAMA_BIN:-}"
-# Infumap chat also uses this llama-server through the gateway, and needs far more
-# context than image tagging. Qwen3.5 keeps a KV cache in only 8 of its 32
-# layers, so 64k with a q8_0 cache costs about 1 GiB, against 256 MiB for the
-# previous 8k at f16. llama-server allocates the whole cache up front, so there
-# is no way to give chat requests a larger context than image requests.
-readonly LLAMA_CTX="${IMAGE_TAGGING_LLAMA_CTX:-65536}"
 readonly LLAMA_BATCH_SIZE="${IMAGE_TAGGING_LLAMA_BATCH_SIZE:-2048}"
 readonly LLAMA_UBATCH_SIZE="${IMAGE_TAGGING_LLAMA_UBATCH_SIZE:-512}"
 readonly LLAMA_PARALLEL="1"
@@ -60,6 +54,9 @@ fail() {
 
 source "$GPU_ROOT_DIR/model_profiles.sh"
 select_gpu_model "$@"
+# Chat and image tagging share one llama-server, which allocates the entire
+# context cache at startup. Size it for chat even on image requests.
+readonly LLAMA_CTX="${IMAGE_TAGGING_LLAMA_CTX:-$DEFAULT_LLAMA_CTX}"
 source "$GPU_ROOT_DIR/python_runtime.sh"
 PYTHON_BIN="$(select_gpu_python_bin "$VENV_DIR")"
 readonly PYTHON_BIN

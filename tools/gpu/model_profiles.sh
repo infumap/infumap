@@ -29,6 +29,7 @@ select_gpu_model() {
 
     local projector="mmproj-BF16.gguf"
     local qwen9b_repo="unsloth/Qwen3.5-9B-GGUF"
+    DEFAULT_LLAMA_CTX=65536
     case "$selector" in
         "")
             # Only reachable through 'env'. Local files and external servers
@@ -47,6 +48,7 @@ select_gpu_model() {
         qwen35b)
             MODEL_REPO="unsloth/Qwen4-35B-A3B-GGUF"
             MODEL_FILE="UD-Q6_K/Qwen4-35B-A3B-UD-Q6_K-00001-of-00002.gguf"
+            DEFAULT_LLAMA_CTX=262144
             ;;
         *:*)
             MODEL_REPO="${selector%%:*}"
