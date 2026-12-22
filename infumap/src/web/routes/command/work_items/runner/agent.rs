@@ -128,7 +128,7 @@ impl ToolHost for &Session<'_> {
   }
 
   async fn started(&self, _: usize, _: &OpenAiToolCall, _: &Value) {}
-  async fn finished(&self, _: usize, call: &OpenAiToolCall, _: &Value, result: &str, _: u64) {
+  async fn finished(&self, _: usize, call: &OpenAiToolCall, _: &Value, result: &str, _: Option<u64>) {
     self.run.record_result(call, result);
   }
 }

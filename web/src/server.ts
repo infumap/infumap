@@ -18,7 +18,7 @@
 
 import { logout } from "./components/Main";
 import { validGeneration, type GenerationParameter, type GenerationSettings } from "./items/generation";
-import type { ChatBackendId, QueryChatFixedSetup, QueryChatSettings, QueryConfiguration, QueryProfileOperation, QueryProfilesResponse, ScopeRef } from "./items/query-configuration";
+import type { ChatBackendId, QueryChatSavedSetup, QueryChatSettings, QueryConfiguration, QueryProfileOperation, QueryProfilesResponse, ScopeRef } from "./items/query-configuration";
 import { Item, ItemType } from "./items/base/item";
 import { ItemFns } from "./items/base/item-polymorphism";
 import { clearLinkTargetTrash, observeTrashRevision, rememberLoadedTarget } from "./items/link-target-trash";
@@ -485,7 +485,7 @@ export type ChatStreamEvent = ChatStreamEventBase & (
   { type: "answer_delta", round: number, text: string } |
   { type: "tool_approval_required", round: number, callId: string, name: string, source?: string, query?: string, url?: string, arguments?: unknown, preview?: unknown } |
   { type: "tool_call_started", round: number, callId: string, name: string, arguments?: unknown } |
-  { type: "tool_call_finished", round: number, callId: string, name: string, summary: string, durationMs?: number, resultPreview?: unknown } |
+  { type: "tool_call_finished", round: number, callId: string, name: string, summary: string, arguments?: unknown, durationMs?: number, resultPreview?: unknown } |
   { type: "materializing" } |
   { type: "context_tokens", tokens: number, exact: boolean } |
   { type: "turn_accepted", revision: number, scopeAttachments?: Array<LoadChatAttachment> } |
@@ -567,8 +567,8 @@ export interface LoadChatResponse {
   running: boolean,
   lastSettings: QueryChatSettings | null,
   contextTokens: { tokens: number, exact: boolean } | null,
-  /** Null before the first turn, and in a chat started before setups were fixed. */
-  setup: QueryChatFixedSetup | null,
+  /** Null before the first turn or in older chats without a saved setup. */
+  setup: QueryChatSavedSetup | null,
   turns: Array<LoadChatTurn>,
 }
 

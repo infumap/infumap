@@ -18,7 +18,7 @@
 
 import { For, Show, createSignal, onMount } from "solid-js";
 import { getChatRuntime } from "../../items/chat-runtime";
-import { queryChatSetupFixedReason, queryConfigurationChangeBlockedReason, setQueryChatScope } from "../../items/query-configuration-state";
+import { queryChatScopeFixedReason, queryConfigurationChangeBlockedReason, setQueryChatScope } from "../../items/query-configuration-state";
 import { RETIRED_CHAT_SCOPE_MESSAGE } from "../../items/query-configuration-availability";
 import { EVERYTHING_SCOPE, scopeRefsEqual, type ScopeRef } from "../../items/query-configuration";
 import {
@@ -63,7 +63,7 @@ export function ChatScopePicker(props: QueryPickerProps & { inUse: () => boolean
   });
   const previousScopeItems = () => getChatRuntime(store, props.queryItem()).scopeItemIds;
   const blockedReason = () => {
-    const reason = queryConfigurationChangeBlockedReason(store, props.queryItem()) ?? queryChatSetupFixedReason(store, props.queryItem());
+    const reason = queryConfigurationChangeBlockedReason(store, props.queryItem()) ?? queryChatScopeFixedReason(store, props.queryItem());
     if (reason != null) { return reason; }
     if (getChatRuntime(store, props.queryItem()).configurationInitialized || store.general.initialQuerySetup() != null) {
       return null;

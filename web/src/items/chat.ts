@@ -42,7 +42,6 @@ import {
   updateQueryConfiguration,
 } from "./query-configuration-state";
 import { clearQueryChatCompletedActivityUi } from "./query-chat-activity-ui";
-import type { QueryChatFixedSetup } from "./query-configuration";
 import { queryConfigurationUnavailableReason, refreshQueryConfigurationAvailability } from "./query-configuration-availability";
 import {
   ChatStreamControl,
@@ -510,7 +509,7 @@ function reduceQueryChatStreamEvent(current: ChatStreamingState, event: ChatStre
             status: "complete" as const,
             source: existing?.source,
             summary: event.summary,
-            arguments: existing?.arguments,
+            arguments: existing?.arguments ?? event.arguments,
             query: existing?.query,
             url: existing?.url,
             durationMs: event.durationMs,
@@ -1229,10 +1228,6 @@ function removeQueryChatRoot(store: StoreContextModel, queryItem: QueryItem, roo
   setQueryChatRootIds(store, queryItem, queryChatRootIds(store, queryItem).filter(id => id != rootId));
 }
 
-function setQueryChatRevision(store: StoreContextModel, queryItem: QueryItem, revision: number): void {
-  updateChatRuntime(store, queryItem, current => ({ ...current, transcript: { ...current.transcript, revision } }));
-}
-
 /** On the first accepted turn, moves the current query into chat history and leaves a new query at the top. */
 async function archiveQueryChatAfterFirstTurn(
   store: StoreContextModel,
@@ -1340,7 +1335,7 @@ async function submitQueryChatTurn(
   if (!isCurrent()) { return false; }
   const settings = snapshotQueryChatSettings(store, queryItem);
   const unavailable = queryConfigurationUnavailableReason(
-    store, settings.configuration, settings.scopeItemIds, getChatRuntime(store, queryItem).transcript.fixedSetup != null,
+    store, settings.configuration, settings.scopeItemIds, getChatRuntime(store, queryItem).transcript.savedSetup,
   );
   if (unavailable != null) {
     showChatMessage(store, unavailable, TransientMessageType.Error);
@@ -1426,21 +1421,22 @@ async function followQueryChatRun(
     }
     const firstAcceptance = !accepted;
     accepted = true;
-    setQueryChatRevision(store, queryItem, revision);
-    if (firstAcceptance && revision == 1) {
-      void archiveQueryChatAfterFirstTurn(store, queryItem, ownsChat).catch(
-        e => console.error("Failed to archive the first query chat turn:", e),
-      );
-      // The server fixed the chat's setup from this first turn's settings.
-      const payload = options.submission?.payload;
-      if (payload != null) {
-        const fixedSetup: QueryChatFixedSetup = {
+    const payload = options.submission?.payload;
+    updateChatRuntime(store, queryItem, current => {
+      let savedSetup = current.transcript.savedSetup;
+      if (firstAcceptance && payload != null && (revision == 1 || savedSetup != null)) {
+        savedSetup = {
           scope: payload.configuration.scope,
           scopeItemIds: [...(payload.scopeItemIds ?? [])],
           capabilities: [...payload.configuration.capabilities],
         };
-        updateChatRuntime(store, queryItem, current => ({ ...current, transcript: { ...current.transcript, fixedSetup } }));
       }
+      return { ...current, transcript: { ...current.transcript, revision, savedSetup } };
+    });
+    if (firstAcceptance && revision == 1) {
+      void archiveQueryChatAfterFirstTurn(store, queryItem, ownsChat).catch(
+        e => console.error("Failed to archive the first query chat turn:", e),
+      );
     }
   };
   const recordOutcome = (state: ChatStreamingState | undefined, status: UnsuccessfulStatus, message: string | null) => {
@@ -1727,7 +1723,7 @@ function applyLoadedQueryChat(
         runningElsewhere: response.running && canContinueQueryChat(store, queryItem),
         contextTokens: response.contextTokens?.tokens ?? null,
         contextTokensExact: response.contextTokens?.exact ?? false,
-        fixedSetup: response.setup,
+        savedSetup: response.setup,
       },
     }));
     if (response.turns.length == 0 && response.revision == 0) { return; }
@@ -1817,7 +1813,7 @@ export function clearQueryChat(store: StoreContextModel, queryItem: QueryItem): 
       userTurns: {},
       contextTokens: null,
       contextTokensExact: false,
-      fixedSetup: null,
+      savedSetup: null,
     },
   }));
   clearQueryChatStreamingState(queryItem.id);

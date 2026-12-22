@@ -206,7 +206,7 @@ export function ChatWorkspace(props: VisualElementProps) {
     const runtime = getChatRuntime(store, queryItem());
     return runtime.configurationInitialized
       ? queryConfigurationUnavailableReason(
-        store, runtime.configuration, runtime.scopeItemIds, runtime.transcript.fixedSetup != null,
+        store, runtime.configuration, runtime.scopeItemIds, runtime.transcript.savedSetup,
       ) : null;
   };
   const showTransientMessage = (text: string, type: TransientMessageType) => {

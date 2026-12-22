@@ -2,7 +2,7 @@
 
 //! The activity shown for both a chat turn and a work item run.
 
-use crate::ai::inference::OpenAiToolCall;
+use crate::ai::inference::{OpenAiToolCall, tool_call_arguments_value};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
@@ -58,6 +58,11 @@ pub(crate) enum ActivityToolCallStatus {
 }
 
 impl ActivityToolCall {
+  /// Use the same object as an executed call, retaining malformed input when that caused a refusal.
+  pub(crate) fn model_arguments(call: &OpenAiToolCall) -> Value {
+    tool_call_arguments_value(call).ok().filter(Value::is_object).unwrap_or_else(|| call.function.arguments.clone())
+  }
+
   pub(crate) fn from_call(call: &OpenAiToolCall) -> Self {
     Self {
       call_id: call.id.clone(),

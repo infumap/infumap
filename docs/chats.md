@@ -78,7 +78,7 @@ over the bottom right of the window on every page except Chats.
 - **The toolbar's chat button,** left of the collections button, opens and closes the panel. It is disabled in Chats.
 - **The panel's title chooses the chat.** Choose **New Chat** to unpin the current chat, or select a recent chat.
   The panel uses the settings from **New Chat**. Change the profile, scope, model and tools under the input.
-  Sending the first message pins the chat.
+  Sending the first message pins the chat. Open **Tools** between messages to change which tools the model can use.
 - **The panel shows the latest exchange only.** Click a shortened message or **Show more** to read it in full.
   Click it again or choose **Show less** to collapse it. Use **Expand chat** (↗) to read the whole conversation,
   including a response in progress.
@@ -142,9 +142,10 @@ data may show fewer fields.
 ### Transcript and privacy reviews
 
 Select a chat and click **Open text file** in the toolbar to read it as indented JSON.
-The chat's setup appears once at the top. Each entry in `turns` contains your message, its settings and
-the model rounds that followed. `user.content` appears only when the model received different text,
-for example when you attached a file.
+The initial setup appears at the top. Each entry in `turns` contains your message, its settings and
+the model rounds that followed. When you change tools, `user.setup` records the new system prompt
+and tool definitions. `user.content` appears only when the model received different text, for example
+when you attached a file.
 
 Each round groups the request, response, privacy review and tool calls. Each tool call's `result`
 contains the full recorded text, including its original formatting. If no result was recorded,
@@ -160,9 +161,10 @@ and permissions** to see the instruction, source information and topics allowed 
 Each decision shows the reason and the arguments reviewed. A separate label shows any manual
 approval or refusal. The header reports elapsed time.
 
-Choose **Open raw JSON** inside the review to inspect the exact request and each decision.
+Choose **Open raw JSON** inside the review to inspect the exact request, each decision and any
+recorded token usage. Successful reviews generally do not record usage.
 Both this view and **Open text file** show the original prompt and inference settings, including
-temperature and reasoning effort. They omit the privacy reviewer’s token usage. Failed reviews include the fallback
+temperature and reasoning effort. **Open text file** omits the privacy reviewer's token usage. Failed reviews include the fallback
 and the provider's response when available.
 The same controls appear in **Run activity** for reviewed background work.
 
@@ -187,7 +189,8 @@ remembers its own ([Choosing a scope](scopes.md#choosing-a-scope)), so the profi
 Profiles are optional. New chats start with the first profile in **Manage profiles…**. Without a profile,
 they start with Guarded privacy, every item in scope, the first available trusted model, Infumap tools
 and any tool sources enabled by default. Changing Scope, Model, Tools or Privacy affects only the current
-chat. The selected profile then shows a dot. Click the profile again to restore its saved settings.
+chat. The selected profile then shows a dot. Before sending the first message, click the profile again
+to restore its saved settings.
 
 Click **Save as new profile…** to save your first profile. Once you have profiles, open **…** beside
 the buttons on **New Chat**, or the profile menu in the pinned panel or an existing chat.
@@ -197,27 +200,30 @@ profiles. Move a profile to the top to start new chats with it. Saving or managi
 other chats and their recorded turns unchanged. Each turn records its actual settings and, if a
 profile was applied, the profile ID and name at the time it was applied.
 
-A chat's **Scope** and **Tools** are fixed by its first message. They shape what the model is told at the start of
-every request, and keeping them fixed lets the model's server reuse its work on the earlier conversation instead
-of processing it again on each message. To use a different scope or tools, start a new chat. In an existing chat these controls show the chat's setup and can't be changed, and
-profiles can be saved from it but not applied to it.
+The first message fixes the chat's **Scope**. Start a new chat to use a different scope or apply
+another profile. You can still save a profile from an existing chat.
 
-**Model**, reasoning effort, generation settings and **Privacy** can still change in an existing chat, from the next message.
+Open **Tools** under the input in the panel or the full chat to enable or disable tool sources.
+The change applies to your next message and stays in effect until you change it again. Earlier tool
+results remain in the conversation. Changing tools can make the next reply slower because the model
+may need to process the conversation again.
+
+You can also change **Model**, reasoning effort, generation settings and **Privacy** between messages.
 Controls lock while a response runs or the chat loads. If a request is rejected before recording, the draft
 and its settings stay available for retry. Reloading restores the last submitted setup, while unsent changes remain
 local.
 
-A chat keeps the tools it started with. If a tool source becomes unavailable later, the chat still works, and
-the model is told the source is unavailable when it tries to use it. If a chat's collection is deleted, the chat
-can't continue; start a new one.
+If a tool source goes offline, you can continue with the same selection. Calls to that source will
+fail until it returns. Changing the selection refreshes all tool definitions, so disable any unavailable
+sources before sending. If the chat's collection is deleted, turn off Infumap tools or start a new chat.
 
 If your server has a [download service](configuration.md#gpu-tools-and-chat), enable Infumap writing
 and ask the chat to save web pages or PDFs to a destination. You can save the extracted text as Markdown
 or keep the original PDF. Each `infumap_import` call uses one destination. If a download fails, the other
 documents can still be saved. Start a new chat for imports if your chat predates this tool.
 
-An unavailable resource, marked with a warning, needs an explicit repair before sending: choose another
-scope or model, choose a supported reasoning effort, or disable a missing tool source. A profile
+On **New Chat**, resolve any availability warnings before sending. Choose another scope or model,
+choose a supported reasoning effort, or disable a missing tool source. A profile
 with missing resources can still be applied and repaired. If availability could not be checked, the
 setup can be tried as selected; the server rejects unavailable resources rather than substituting
 others. A missing scope is harmless in Chat while Infumap tools are off.

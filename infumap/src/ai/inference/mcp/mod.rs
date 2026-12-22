@@ -53,8 +53,8 @@ pub struct ChatToolServerInfo {
   pub tools: Vec<client::McpTool>,
 }
 
-/// How a tool offered to the model is called. Saved with a chat's fixed setup, so a later turn calls the same tool
-/// whatever the server offers by then.
+/// How a tool offered to the model is called. Saved with the schemas so that while the selection stays
+/// unchanged, later turns call the same tools even if the server's catalog changes.
 #[derive(Clone, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct MappedMcpToolTarget {
@@ -190,9 +190,7 @@ pub async fn mapped_tools_for_capabilities(
   let mut name_map = HashMap::new();
   for plugin_id in plugin_ids {
     let Some(server) = by_id.get(plugin_id) else {
-      return Err(
-        format!("Selected tool source '{plugin_id}' is not configured. Disable it or choose another profile.").into(),
-      );
+      return Err(format!("Selected tool source '{plugin_id}' is not configured. Disable it to continue.").into());
     };
     let snapshot = server_snapshot(server, "preparing tools for a chat request").await;
     if !snapshot.available {

@@ -23,7 +23,7 @@ import type { GenerationSettings } from "../items/generation";
 import type { LoadChatAttachment } from "../server";
 import {
   EVERYTHING_SCOPE, appliedProfileRef, cloneQueryConfiguration,
-  type AppliedProfile, type InitialQuerySetup, type QueryChatFixedSetup, type QueryConfiguration,
+  type AppliedProfile, type InitialQuerySetup, type QueryChatSavedSetup, type QueryConfiguration,
 } from "../items/query-configuration";
 import type { Uid } from "../util/uid";
 
@@ -50,6 +50,7 @@ export interface PrivacyReview {
   round: number,
   durationMs: number,
   request: { model: string, messages: Array<{ role: string, content: string }> } | null,
+  usage?: unknown,
   httpStatus?: number | null,
   response?: unknown,
   error?: string | null,
@@ -146,8 +147,8 @@ export interface ChatRuntime {
     userTurns: Record<Uid, { requestId: string, attachments: Array<LoadChatAttachment> }>,
     contextTokens: number | null,
     contextTokensExact: boolean,
-    /** Set by the chat's first turn, after which scope and tools can't change. */
-    fixedSetup: QueryChatFixedSetup | null,
+    /** The chat's fixed scope and last accepted tool selection. */
+    savedSetup: QueryChatSavedSetup | null,
   },
 }
 
@@ -228,7 +229,7 @@ export function makePerItemStore(
         userTurns: {},
         contextTokens: null,
         contextTokensExact: false,
-        fixedSetup: null,
+        savedSetup: null,
       },
     };
   };

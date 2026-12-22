@@ -159,9 +159,16 @@ impl<'a> inference::ToolHost for ChatTools<'a> {
     self.progress.tool_call_started(round, &call.id, &call.function.name, arguments.clone()).await;
   }
 
-  async fn finished(&self, round: usize, call: &OpenAiToolCall, arguments: &Value, result: &str, duration_ms: u64) {
+  async fn finished(
+    &self,
+    round: usize,
+    call: &OpenAiToolCall,
+    arguments: &Value,
+    result: &str,
+    duration_ms: Option<u64>,
+  ) {
     let (summary, preview) = tool_finished_activity(&call.function.name, arguments, result);
-    self.progress.tool_call_finished(round, &call.id, &call.function.name, &summary, duration_ms, preview).await;
+    self.progress.send(ChatStreamEventKind::tool_call_finished(round, call, summary, duration_ms, preview)).await;
   }
 
   fn after_round(&mut self, counts: &inference::CallCounts) -> Option<OpenAiChatMessage> {

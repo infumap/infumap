@@ -5,7 +5,7 @@ import { type QueryItem } from "../../items/query-item";
 import { getChatRuntime } from "../../items/chat-runtime";
 import { cloneQueryConfiguration, queryConfigurationsEqual, scopeRefsEqual, type QueryConfiguration, type QueryProfile } from "../../items/query-configuration";
 import {
-  appliedSavedProfile, applyQueryProfile, isQueryConfigurationModified, queryChatSetupFixedReason,
+  appliedSavedProfile, applyQueryProfile, isQueryConfigurationModified, queryChatScopeFixedReason,
   queryConfigurationChangeBlockedReason,
 } from "../../items/query-configuration-state";
 import { queryConfigurationIssues } from "../../items/query-configuration-availability";
@@ -49,8 +49,8 @@ export function QueryProfilePicker(props: QueryProfilePickerProps) {
   const reason = (): string | null => props.blockedReason?.() ?? queryConfigurationChangeBlockedReason(store, props.queryItem())
     ?? (props.disabled?.() ? "Wait for the current response to finish." : null);
   const saveBlockedReason = () => reason() ?? (!runtime().configurationInitialized ? "Wait for this query's setup to load." : null);
-  /** A profile sets scope and tools, which a chat's first message fixes. Saving a profile from the chat still works. */
-  const applyBlockedReason = () => reason() ?? queryChatSetupFixedReason(store, props.queryItem());
+  /** A profile sets the scope, which a chat's first message fixes. Saving a profile from the chat still works. */
+  const applyBlockedReason = () => reason() ?? queryChatScopeFixedReason(store, props.queryItem());
 
   const showError = (error: unknown) => {
     const text = error instanceof Error ? error.message : String(error);

@@ -3,7 +3,9 @@
 import { generationKeys, generationLabels } from "./generation";
 import type { StoreContextModel } from "../store/StoreProvider";
 import type { Uid } from "../util/uid";
-import type { ChatModelSelection, PrivacyMode, QueryConfiguration, ScopeRef } from "./query-configuration";
+import {
+  queryCapabilitiesEqual, type ChatModelSelection, type PrivacyMode, type QueryChatSavedSetup, type QueryConfiguration, type ScopeRef,
+} from "./query-configuration";
 import { queryModelRouteLabel, queryProviderLabel } from "./query-configuration-labels";
 import {
   queryCollectionsError, queryCollectionsLoading, queryScopeCollection, queryScopeEmptyText,
@@ -80,31 +82,31 @@ function queryScopeIssues(scope: ScopeRef): ResourceIssue[] {
 
 export const RETIRED_CHAT_SCOPE_MESSAGE = "This chat used an item limit. Choose a collection in Scope or turn off Infumap tools to continue.";
 
-const FIXED_SCOPE_UNAVAILABLE = "This chat's collection no longer exists, and a chat's scope can't change. Start a new chat.";
+const FIXED_SCOPE_UNAVAILABLE = "This chat's collection no longer exists. Turn off Infumap tools or start a new chat.";
 
 /**
- * Reports availability without substituting a saved resource. In a chat whose setup its first message fixed
- * (`fixedSetup`), a missing tool source doesn't stop the chat: it keeps the tools it was given, and calls to that
- * source fail until it is back. A missing scope does, and can only be fixed by starting a new chat.
+ * An unchanged selection can reuse saved tool definitions even if a source is offline.
+ * Changing it requires resolving all selected sources before the server can accept the message.
  */
 export function queryConfigurationIssues(
   store: StoreContextModel,
   configuration: QueryConfiguration,
   scopeItemIds: Array<Uid> = [],
-  fixedSetup = false,
+  savedSetup: QueryChatSavedSetup | null = null,
 ): QueryConfigurationIssue[] {
   const issues: QueryConfigurationIssue[] = [];
   const scopeActive = configuration.capabilities.includes("infumap_data") && scopeItemIds.length == 0;
   issues.push(...queryScopeIssues(configuration.scope).map(issue => ({
     ...issue,
     active: scopeActive,
-    message: fixedSetup && issue.status == "unavailable" ? FIXED_SCOPE_UNAVAILABLE : issue.message,
+    message: savedSetup && issue.status == "unavailable" ? FIXED_SCOPE_UNAVAILABLE : issue.message,
   })));
   if (scopeItemIds.length > 0) {
     issues.push({ resource: "scope", status: "unavailable", active: configuration.capabilities.includes("infumap_data"),
       subject: "Previous item limit", message: RETIRED_CHAT_SCOPE_MESSAGE });
   }
   issues.push(...queryModelIssues(store, configuration.model, configuration.privacyMode).map(issue => ({ ...issue, active: true })));
+  const reuseTools = savedSetup != null && queryCapabilitiesEqual(configuration.capabilities, savedSetup.capabilities);
   for (const id of new Set(configuration.capabilities)) {
     if (id == "infumap_data" || id == "infumap_write") { continue; }
     const catalog = store.general.chatBackends();
@@ -114,11 +116,11 @@ export function queryConfigurationIssues(
       const checking = catalog == null && store.general.chatBackendsRefreshing() && store.general.chatBackendsError() == null;
       const reason = sentence(source?.unavailableReason ?? "It is not configured on this server");
       issues.push({ resource: "tools", active: true,
-        status: checking ? "checking" : unverified ? "unverified" : fixedSetup ? "warning" : "unavailable",
+        status: checking ? "checking" : unverified ? "unverified" : reuseTools ? "warning" : "unavailable",
         subject: id,
         message: checking ? `Checking availability of tool source ${id}…` : unverified ? `Could not verify tool source ${id}.`
-          : fixedSetup ? `Tool source ${id} is unavailable. ${reason} Calls to it fail until it is back.`
-          : `Tool source ${id} is unavailable. ${reason} Disable it or choose another profile.` });
+          : reuseTools ? `Tool source ${id} is unavailable. ${reason} Calls to it fail until it is back.`
+          : `Tool source ${id} is unavailable. ${reason} Disable it or retry when it is available.` });
     }
   }
   return issues;
@@ -126,9 +128,9 @@ export function queryConfigurationIssues(
 
 export function queryConfigurationUnavailableReason(
   store: StoreContextModel, configuration: QueryConfiguration, scopeItemIds: Array<Uid> = [],
-  fixedSetup = false,
+  savedSetup: QueryChatSavedSetup | null = null,
 ): string | null {
-  const messages = queryConfigurationIssues(store, configuration, scopeItemIds, fixedSetup).filter(issue => issue.active && issue.status == "unavailable").map(issue => issue.message);
+  const messages = queryConfigurationIssues(store, configuration, scopeItemIds, savedSetup).filter(issue => issue.active && issue.status == "unavailable").map(issue => issue.message);
   return messages.length == 0 ? null : messages.join("\n");
 }
 

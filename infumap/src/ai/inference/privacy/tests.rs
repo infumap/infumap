@@ -131,7 +131,7 @@ impl ToolHost for Host {
     Ok("local".into())
   }
   async fn started(&self, _: usize, _: &OpenAiToolCall, _: &Value) {}
-  async fn finished(&self, _: usize, _: &OpenAiToolCall, _: &Value, _: &str, _: u64) {}
+  async fn finished(&self, _: usize, _: &OpenAiToolCall, _: &Value, _: &str, _: Option<u64>) {}
 }
 
 type Log = Arc<Mutex<Vec<(String, Value, Bytes)>>>;

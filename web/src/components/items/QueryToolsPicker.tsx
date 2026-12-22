@@ -3,8 +3,8 @@
 import { For, Index, Show, createMemo, createSignal, onMount } from "solid-js";
 import { canContinueQueryChat, queryChatCapabilities, setQueryChatUsesCapability } from "../../items/chat";
 import { getChatRuntime } from "../../items/chat-runtime";
-import type { PrivacyMode } from "../../items/query-configuration";
-import { queryChatSetupFixedReason, queryConfigurationChangeBlockedReason, updateQueryConfiguration } from "../../items/query-configuration-state";
+import { queryCapabilitiesEqual, type PrivacyMode } from "../../items/query-configuration";
+import { queryConfigurationChangeBlockedReason, updateQueryConfiguration } from "../../items/query-configuration-state";
 import { queryPrivacyModeLabel, queryToolLabel } from "../../items/query-configuration-labels";
 import { queryConfigurationIssues } from "../../items/query-configuration-availability";
 import { useStore } from "../../store/StoreProvider";
@@ -79,15 +79,18 @@ export function QueryToolsPicker(props: ToolsPickerProps) {
   };
   const issues = () => {
     const runtime = getChatRuntime(store, props.queryItem());
-    return queryConfigurationIssues(store, runtime.configuration, [], runtime.transcript.fixedSetup != null)
+    return queryConfigurationIssues(store, runtime.configuration, [], runtime.transcript.savedSetup)
       .filter(issue => issue.resource == "tools");
   };
   const ready = () => getChatRuntime(store, props.queryItem()).configurationInitialized || store.general.initialQuerySetup() != null;
   const lockedReason = () => queryConfigurationChangeBlockedReason(store, props.queryItem()) ??
     (props.locked() || props.disabled?.() == true ? props.lockedReason : !ready() ? "Wait for this query's setup to load." : null);
   const locked = () => lockedReason() != null;
-  /** A chat's tool sources are fixed by its first message; its privacy mode can still change. */
-  const sourcesFixedReason = () => queryChatSetupFixedReason(store, props.queryItem());
+  const toolsChanged = () => {
+    const runtime = getChatRuntime(store, props.queryItem());
+    const saved = runtime.transcript.savedSetup;
+    return saved != null && !queryCapabilitiesEqual(runtime.configuration.capabilities, saved.capabilities);
+  };
   const sources = createMemo(() => {
     const catalog = store.general.chatBackends();
     const result: ToolSource[] = [{ id: "infumap_data", label: queryToolLabel("infumap_data"),
@@ -134,8 +137,7 @@ export function QueryToolsPicker(props: ToolsPickerProps) {
   /** Two or more sources are counted, with the names in the tooltip; one is still named, so swapping it shows. */
   const label = () => props.compact && ready() && selected().length > 1 ? `${selected().length} tools` : summary();
   const title = () => [`Tools: ${summary()}`, `Privacy: ${queryPrivacyModeLabel(privacy())}`,
-    ...issues().map(issue => issue.message), lockedReason(), sourcesFixedReason() == null ? null : `Tool sources: ${sourcesFixedReason()}`,
-    props.note?.()].filter(Boolean).join("\n");
+    ...issues().map(issue => issue.message), lockedReason(), props.note?.()].filter(Boolean).join("\n");
 
   const privacyOptions = [
     { value: "private", description: "Use trusted models and tools only. Block web requests and downloads." },
@@ -153,10 +155,10 @@ export function QueryToolsPicker(props: ToolsPickerProps) {
   const ToolCheckbox = (input: { source: ToolSource, inline?: boolean }) => (
     <input type="checkbox" data-picker-autofocus={input.source.id == "infumap_data" ? true : undefined} class="shrink-0 accent-neutral-700"
       classList={{ "mt-1": !input.inline }} checked={enabled().has(input.source.id)}
-      disabled={locked() || sourcesFixedReason() != null || (!input.source.available && !enabled().has(input.source.id))}
+      disabled={locked() || (!input.source.available && !enabled().has(input.source.id))}
       aria-label={`Enable ${input.source.label}`}
       onChange={ev => {
-        if (locked() || sourcesFixedReason() != null) { return; }
+        if (locked()) { return; }
         const isEnabled = ev.currentTarget.checked;
         props.beforeChange?.();
         setQueryChatUsesCapability(store, props.queryItem(), input.source.id, isEnabled);
@@ -183,7 +185,9 @@ export function QueryToolsPicker(props: ToolsPickerProps) {
         <Show when={definitionsError()}><div role="alert" class="mt-1 text-[12px] text-red-700">{definitionsError()}</div></Show>
         <Show when={props.note?.()}><div class={`mt-1 ${DIALOG_NOTE_CLASS}`}>{props.note?.()}</div></Show>
         <Show when={lockedReason()}><div class={`mt-1 ${DIALOG_NOTE_CLASS}`}>{lockedReason()}</div></Show>
-        <Show when={sourcesFixedReason()}>{reason => <div class={`mt-1 ${DIALOG_NOTE_CLASS}`}>Tool sources: {reason()}</div>}</Show>
+        <Show when={toolsChanged()}>
+          <div class={`mt-1 ${DIALOG_NOTE_CLASS}`}>Changing tools may slow the next response while the model reprocesses the conversation.</div>
+        </Show>
         <For each={issues()}>{issue => <div role="status" class="mt-1 text-[11px] text-amber-700">{issue.message}</div>}</For>
       </DialogHeader>
       <div class="min-h-0 grow overflow-y-auto overscroll-contain py-1">

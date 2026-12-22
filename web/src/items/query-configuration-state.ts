@@ -28,14 +28,14 @@ export function queryConfigurationChangeBlockedReason(store: StoreContextModel, 
   return null;
 }
 
-/** Why this chat's scope and tools can't change, or null if they can. The model and privacy mode always can. */
-export function queryChatSetupFixedReason(store: StoreContextModel, queryItem: QueryItem): string | null {
-  return getChatRuntime(store, queryItem).transcript.fixedSetup == null ? null
-    : "Fixed by this chat's first message. Start a new chat to change it.";
+/** Applying a profile also sets the scope, so both actions share this check. */
+export function queryChatScopeFixedReason(store: StoreContextModel, queryItem: QueryItem): string | null {
+  return getChatRuntime(store, queryItem).transcript.savedSetup == null ? null
+    : "This chat’s first message fixed its scope. Start a new chat to change it.";
 }
 
-function assertQueryChatSetupEditable(store: StoreContextModel, queryItem: QueryItem): void {
-  const reason = queryChatSetupFixedReason(store, queryItem);
+function assertQueryChatScopeEditable(store: StoreContextModel, queryItem: QueryItem): void {
+  const reason = queryChatScopeFixedReason(store, queryItem);
   if (reason != null) { throw new Error(reason); }
 }
 
@@ -47,8 +47,8 @@ function assertQueryConfigurationEditable(store: StoreContextModel, queryItem: Q
 function setQuerySetup(store: StoreContextModel, queryItem: QueryItem, setup: InitialQuerySetup): void {
   updateChatRuntime(store, queryItem, current => ({
     ...current,
-    configuration: cloneQueryConfiguration(current.transcript.fixedSetup == null ? setup.configuration : {
-      ...setup.configuration, scope: current.transcript.fixedSetup.scope, capabilities: current.transcript.fixedSetup.capabilities,
+    configuration: cloneQueryConfiguration(current.transcript.savedSetup == null ? setup.configuration : {
+      ...setup.configuration, scope: current.transcript.savedSetup.scope, capabilities: current.transcript.savedSetup.capabilities,
     }),
     appliedProfile: appliedProfileRef(setup.profile),
     configurationInitialized: true,
@@ -58,7 +58,7 @@ function setQuerySetup(store: StoreContextModel, queryItem: QueryItem, setup: In
 /** Applies every resource in one update and records the profile as applied. Does not change mode or user defaults. */
 export function applyQueryProfile(store: StoreContextModel, queryItem: QueryItem, profile: QueryProfile): void {
   assertQueryConfigurationEditable(store, queryItem);
-  assertQueryChatSetupEditable(store, queryItem);
+  assertQueryChatScopeEditable(store, queryItem);
   setQuerySetup(store, queryItem, { configuration: profile.configuration, profile });
 }
 
@@ -106,7 +106,6 @@ export function setQueryConfigurationCapability(
   if (!initializeQueryConfiguration(store, queryItem)) {
     throw new Error("The default query settings have not loaded yet.");
   }
-  assertQueryChatSetupEditable(store, queryItem);
   const capabilities = new Set(getChatRuntime(store, queryItem).configuration.capabilities);
   // The server requires read access for writes. Change both in one update.
   if (enabled) {
@@ -122,7 +121,7 @@ export function setQueryConfigurationCapability(
 /** An explicit collection choice replaces a retired item limit for the next turn. */
 export function setQueryChatScope(store: StoreContextModel, queryItem: QueryItem, scope: ScopeRef): void {
   assertQueryConfigurationEditable(store, queryItem);
-  assertQueryChatSetupEditable(store, queryItem);
+  assertQueryChatScopeEditable(store, queryItem);
   if (!initializeQueryConfiguration(store, queryItem)) {
     throw new Error("The default query settings have not loaded yet.");
   }

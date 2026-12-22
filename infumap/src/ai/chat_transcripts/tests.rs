@@ -414,6 +414,8 @@ async fn tool_results_and_previews_are_scoped_to_the_round() {
       },
     };
     let mut activity = ActivityToolCall::from_call(&call);
+    // Previously a refusal could leave an annotation without the arguments saved in the model reply.
+    activity.arguments = if number == 1 { None } else { Some(serde_json::json!({"topic":"override"})) };
     activity.result_preview = Some(call.function.arguments.clone());
     ended.tool_calls.push(activity);
     let mut reply = message("assistant", "");
@@ -436,6 +438,8 @@ async fn tool_results_and_previews_are_scoped_to_the_round() {
   assert_eq!(turn.tool_result(3, "same"), None);
   assert_eq!(turn.tool_result(2, "other"), None);
   let rounds = turn.rounds();
+  assert_eq!(rounds[0].tool_calls[0].arguments, Some(serde_json::json!({"topic":"items"})));
+  assert_eq!(rounds[1].tool_calls[0].arguments, Some(serde_json::json!({"topic":"override"})));
   assert_eq!(rounds[1].tool_calls[0].result_preview.as_ref().unwrap()["topic"], "tables");
   let view: Value = serde_json::from_slice(&view::format(&locked.bytes().await.unwrap()).unwrap()).unwrap();
   let displayed = &view["turns"][0]["rounds"];

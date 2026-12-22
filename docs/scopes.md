@@ -114,8 +114,8 @@ The scope popup is labelled **Search within Infumap**: it does not constrain web
 
 If a chosen collection is deleted, moved to the trash or made an ordinary page, the control shows it
 as unavailable, such as **Key sources (unavailable)**, and it covers nothing. It never falls back to
-searching everything. Search finds nothing, and a chat using Infumap tools cannot send until you choose
-another scope. Restoring the page from the trash, or making it a collection again, makes it work again.
+searching everything. Search finds nothing. To continue an existing chat, turn off Infumap tools or
+restore the collection. To use a different scope, start a new chat.
 A failed request for the list of collections is labelled **Unverified**, rather than treated as evidence
 that the collection is gone.
 

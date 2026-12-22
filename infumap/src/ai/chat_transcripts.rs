@@ -139,7 +139,7 @@ pub(crate) struct TranscriptSnapshot {
 
 impl TranscriptSnapshot {
   pub fn setup(&self) -> Option<&ChatSetup> {
-    self.transcript.as_ref()?.header.setup.as_ref()
+    self.transcript.as_ref()?.current_setup()
   }
 
   pub fn transcript(&self) -> Option<&Transcript> {

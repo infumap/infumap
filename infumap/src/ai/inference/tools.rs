@@ -76,7 +76,15 @@ pub(crate) trait ToolHost {
   ) -> Result<Self::Approval, String>;
   async fn local(&self, call: &OpenAiToolCall, arguments: &Value, approval: Self::Approval) -> InfuResult<String>;
   async fn started(&self, round: usize, call: &OpenAiToolCall, arguments: &Value);
-  async fn finished(&self, round: usize, call: &OpenAiToolCall, arguments: &Value, result: &str, duration_ms: u64);
+  /// A refused call has no execution time, even though an executed call can finish in zero milliseconds.
+  async fn finished(
+    &self,
+    round: usize,
+    call: &OpenAiToolCall,
+    arguments: &Value,
+    result: &str,
+    duration_ms: Option<u64>,
+  );
   fn after_round(&mut self, _counts: &CallCounts) -> Option<OpenAiChatMessage> {
     None
   }
@@ -319,7 +327,7 @@ impl<'t, H: ToolHost> Tools<'t, H> {
       }
     };
     let (tool_result, duration_ms) = match authorization {
-      Err(reason) => (reason, 0),
+      Err(reason) => (reason, None),
       Ok(approval) => {
         self.host.started(round, tool_call, &arguments).await;
         let started_at = Instant::now();
@@ -344,7 +352,7 @@ impl<'t, H: ToolHost> Tools<'t, H> {
         } else {
           self.host.local(tool_call, &arguments, approval).await?
         };
-        (result, started_at.elapsed().as_millis() as u64)
+        (result, Some(started_at.elapsed().as_millis() as u64))
       }
     };
     self.host.finished(round, tool_call, &arguments, &tool_result, duration_ms).await;

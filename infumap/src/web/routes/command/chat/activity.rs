@@ -111,7 +111,15 @@ impl ChatActivity {
           preview: None,
         });
       }
-      ChatStreamEventKind::ToolCallFinished { round, call_id, name, summary, duration_ms, result_preview } => {
+      ChatStreamEventKind::ToolCallFinished {
+        round,
+        call_id,
+        name,
+        summary,
+        arguments,
+        duration_ms,
+        result_preview,
+      } => {
         let round = self.round(*round);
         round.complete = true;
         let existing_index = round.tool_calls.iter().position(|tool_call| tool_call.call_id == *call_id);
@@ -122,7 +130,7 @@ impl ChatActivity {
           status: ActivityToolCallStatus::Complete,
           source: existing.and_then(|e| e.source.clone()),
           summary: Some(summary.clone()),
-          arguments: existing.and_then(|e| e.arguments.clone()),
+          arguments: existing.and_then(|e| e.arguments.clone()).or_else(|| arguments.clone()),
           query: existing.and_then(|e| e.query.clone()),
           url: existing.and_then(|e| e.url.clone()),
           duration_ms: Some(*duration_ms),
@@ -288,7 +296,30 @@ mod tests {
   }
 
   #[test]
+  fn rejected_call_keeps_malformed_arguments() {
+    let call = serde_json::from_value(json!({
+      "id":"bad","function":{"name":"search","arguments":"{bad json"}
+    }))
+    .unwrap();
+    let event = ChatStreamEventKind::tool_call_finished(1, &call, "Invalid arguments".into(), None, Value::Null);
+    let activity = apply_all(vec![event]);
+    assert_eq!(activity.snapshot().rounds[0].tool_calls[0].arguments, Some(json!("{bad json")));
+  }
+
+  #[test]
   fn collects_rounds_text_and_tool_calls() {
+    let executed = serde_json::from_value(json!({
+      "id":"c1","function":{"name":"web_search","arguments":{"query":"rust"}}
+    }))
+    .unwrap();
+    let refused = serde_json::from_value(json!({
+      "id":"c2","function":{"name":"search","arguments":"{\"text\":\"blocked\"}"}
+    }))
+    .unwrap();
+    let finished = ChatStreamEventKind::tool_call_finished(1, &executed, "3 results".into(), Some(42), json!({"n":3}));
+    let rejected = ChatStreamEventKind::tool_call_finished(1, &refused, "Blocked".into(), None, Value::Null);
+    assert!(serde_json::to_value(&finished).unwrap().get("arguments").is_none());
+    assert_eq!(serde_json::to_value(&rejected).unwrap()["arguments"], json!({"text":"blocked"}));
     let activity = apply_all(vec![
       ChatStreamEventKind::status("Preparing request"),
       ChatStreamEventKind::ModelRoundStarted { round: 1, info: Box::default() },
@@ -304,8 +335,8 @@ mod tests {
         None,
       ),
       ChatStreamEventKind::tool_call_started(1, "c1", "web_search", Value::Null),
-      ChatStreamEventKind::tool_call_finished(1, "c1", "web_search", "3 results", 42, json!({ "n": 3 })),
-      ChatStreamEventKind::tool_call_finished(1, "c2", "search", "nothing", 5, Value::Null),
+      finished,
+      rejected,
       ChatStreamEventKind::ModelRoundStarted { round: 2, info: Box::default() },
       ChatStreamEventKind::AnswerDelta { round: 2, text: "The ".to_owned() },
       ChatStreamEventKind::AnswerDelta { round: 2, text: "answer".to_owned() },
@@ -325,6 +356,7 @@ mod tests {
     assert_eq!(web.duration_ms, Some(42));
     assert_eq!(web.result_preview, Some(json!({ "n": 3 })));
     assert_eq!(first.tool_calls[1].call_id, "c2");
+    assert_eq!(first.tool_calls[1].arguments, Some(json!({"text":"blocked"})));
     assert_eq!(first.tool_calls[1].result_preview, None);
 
     let second = &activity.rounds[1];

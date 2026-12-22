@@ -140,11 +140,8 @@ export function cloneQueryProfileCollection(collection: QueryProfileCollection):
   };
 }
 
-/**
- * The first message fixes the scope and tools for the chat. They shape the opening prompt, so changing them
- * would invalidate the provider's cache. The model, reasoning effort and privacy mode can still change.
- */
-export interface QueryChatFixedSetup {
+/** The first message fixes the scope. The latest accepted tool selection identifies the saved schemas. */
+export interface QueryChatSavedSetup {
   scope: ScopeRef,
   scopeItemIds: Array<Uid>,
   capabilities: Array<string>,
@@ -199,8 +196,12 @@ export function queryConfigurationsEqual(left: QueryConfiguration, right: QueryC
     !generationEqual(left.model.generation, right.model.generation)) {
     return false;
   }
-  const leftCapabilities = new Set(left.capabilities);
-  const rightCapabilities = new Set(right.capabilities);
+  return queryCapabilitiesEqual(left.capabilities, right.capabilities);
+}
+
+export function queryCapabilitiesEqual(left: string[], right: string[]): boolean {
+  const leftCapabilities = new Set(left);
+  const rightCapabilities = new Set(right);
   return leftCapabilities.size == rightCapabilities.size &&
     [...leftCapabilities].every(capability => rightCapabilities.has(capability));
 }

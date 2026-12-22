@@ -428,8 +428,8 @@ export const QueryChatActivityRounds: Component<{
   const errorMessage = () => props.errorMessage?.() ?? null;
   const detailsClass = () => props.liveChat ? "mt-1 min-w-0 text-[12px] text-neutral-500 open:w-full" : "mt-1 text-[11px] text-neutral-500";
   const preClass = "mt-1 select-text whitespace-pre-wrap wrap-anywhere text-neutral-600";
-  const ToolDetails = (input: { label: string, value: unknown }) => (
-    <Show when={queryChatHasJsonValue(input.value)}>
+  const ToolDetails = (input: { label: string, value: unknown, showEmpty?: boolean }) => (
+    <Show when={input.showEmpty ? input.value != null : queryChatHasJsonValue(input.value)}>
       <details class={detailsClass()}>
         <summary class="cursor-pointer select-none" classList={{ "text-neutral-400": !props.liveChat }}>{input.label}</summary>
         <pre class={preClass}>{queryChatPrettyJson(input.value)}</pre>
@@ -559,7 +559,7 @@ export const QueryChatActivityRounds: Component<{
                     </div>
                   </Show>
                   <div class={props.liveChat ? "flex flex-wrap gap-x-4" : "contents"}>
-                    <ToolDetails label="Arguments" value={toolCall().status == "awaiting_approval" ? null : toolCall().arguments} />
+                    <ToolDetails label="Arguments" showEmpty value={toolCall().status == "awaiting_approval" ? null : toolCall().arguments} />
                     <Show when={props.chatTurn} fallback={<ToolDetails label="Result preview" value={toolCall().resultPreview} />}>
                       {turn => <Show keyed when={toolCall().status == "complete" &&
                         JSON.stringify([turn().queryId, turn().requestId, round().number, toolCall().callId])}>

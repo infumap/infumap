@@ -29,15 +29,7 @@ function summary(review: PrivacyReview) {
 }
 
 function openRaw(review: PrivacyReview) {
-  // Older reviews and failed replies can include usage. Leave the request untouched.
-  const { response } = review;
-  const display = {
-    ...review,
-    usage: undefined,
-    response: response && typeof response == "object" && !Array.isArray(response)
-      ? { ...response, usage: undefined } : response,
-  };
-  const url = URL.createObjectURL(new Blob([JSON.stringify(display, null, 2)], { type: "text/plain;charset=utf-8" }));
+  const url = URL.createObjectURL(new Blob([JSON.stringify(review, null, 2)], { type: "text/plain;charset=utf-8" }));
   window.open(url, "_blank", "noopener");
   window.setTimeout(() => URL.revokeObjectURL(url), 60_000);
 }

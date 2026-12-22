@@ -155,7 +155,7 @@ impl Transcript {
       .ok_or("Unknown model request.")?;
     let adapter =
       request.adapter.ok_or("Exact reconstruction unavailable because the request has no recorded adapter.")?;
-    let setup = self.header.setup.as_ref().ok_or("Missing chat setup.")?;
+    let setup = self.setup_after(index + 1).ok_or("Missing chat setup.")?;
     let mut messages = vec![OpenAiChatMessage::text("system", setup.system_prompt.clone())];
     let mut history = self.history_before(index);
     history.push(user_message(&turn.user));

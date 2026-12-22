@@ -50,8 +50,8 @@ pub(crate) const SKILL_SNAPSHOT_MIME_TYPE: &str = "text/vnd.infumap.skill+markdo
 pub(crate) const INLINE_SKILL_SNAPSHOT_MIME_TYPE: &str = "text/vnd.infumap.inline-skill+markdown";
 
 /// A transcript is the record of what the model was given and what it returned. Each request a turn makes can be
-/// rebuilt from the header's system prompt and tools, the history before the turn, the messages of this turn up
-/// to the request and the request's other fields. Messages are stored in the server's form. The recorded adapter
+/// rebuilt from that turn's system prompt and tools, the history up to the request and the request's other
+/// fields. Messages are stored in the server's form. The recorded adapter
 /// determines which message roles and reasoning fields the provider received.
 #[derive(Clone, Deserialize, Serialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
@@ -86,15 +86,13 @@ pub(crate) struct TranscriptHeader {
   /// The server that wrote the header.
   #[serde(rename = "serverVersion", default)]
   pub(crate) server_version: String,
-  /// What every turn sends unchanged, fixed by the first turn. None only in tests.
+  /// The initial prompt and tools. Older chats may have no saved setup.
   #[serde(default, skip_serializing_if = "Option::is_none")]
   pub(crate) setup: Option<ChatSetup>,
 }
 
-/// A chat's scope and tools are fixed by its first turn, and every turn sends the system prompt and tool
-/// definitions that turn sent. They are the start of every request, so changing them part-way through a chat would
-/// make the provider's prompt cache miss for the whole conversation. To change them, the user starts a new chat.
-/// The model, its reasoning effort and privacy mode can still change: they are not in the prompt.
+/// Keep the exact prompt, schemas and dispatch targets until the user changes tools. Rebuilding them
+/// from live sources on every turn could invalidate the provider's cached prefix even with the same selection.
 #[derive(Clone, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct ChatSetup {
@@ -110,11 +108,12 @@ pub(crate) struct ChatSetup {
 }
 
 impl ChatSetup {
-  /// Whether `settings` select this chat's scope and tools.
-  pub(crate) fn matches(&self, settings: &TurnSettings) -> bool {
-    settings.configuration.scope == self.scope
-      && settings.configuration.capabilities == self.capabilities
-      && settings.scope_item_ids == self.scope_item_ids
+  pub(crate) fn matches_scope(&self, settings: &TurnSettings) -> bool {
+    settings.configuration.scope == self.scope && settings.scope_item_ids == self.scope_item_ids
+  }
+
+  pub(crate) fn matches_tools(&self, settings: &TurnSettings) -> bool {
+    settings.configuration.capabilities == self.capabilities
   }
 }
 
@@ -130,7 +129,8 @@ pub(crate) struct UserRecord {
   pub(crate) text: String,
   /// Text attached to the message, sent to the model before it.
   pub(crate) attachments: Vec<ChatAttachment>,
-  /// The model, effort and privacy mode this turn used. Scope and tools are the chat's (`ChatSetup`).
+  /// A new prompt and tool set take effect atomically with the message that changed them.
+  pub(crate) setup: Option<Box<ChatSetup>>,
   pub(crate) settings: TurnSettings,
   /// The page the user sent this message from, named in the message as context for it. It also lets the chat read and
   /// change that page for the rest of the chat (see `grant::Grant`). None for a message sent from the Chats page, in
@@ -163,6 +163,8 @@ struct StoredUserRecord {
   #[serde(default, skip_serializing_if = "Vec::is_empty")]
   attachments: Vec<StoredAttachment>,
   settings: TurnSettings,
+  #[serde(default, skip_serializing_if = "Option::is_none")]
+  setup: Option<Box<ChatSetup>>,
   #[serde(default, skip_serializing_if = "Option::is_none")]
   sent_from: Option<SentFrom>,
 }
@@ -197,7 +199,17 @@ impl UserRecord {
     sent_from: Option<SentFrom>,
   ) -> Self {
     let (content, _) = render_user_content(&text, &attachments, sent_from.as_ref());
-    Self { request_id, started_at, text, attachments, settings, sent_from, content, includes_previous_error: false }
+    Self {
+      request_id,
+      started_at,
+      text,
+      attachments,
+      settings,
+      setup: None,
+      sent_from,
+      content,
+      includes_previous_error: false,
+    }
   }
 
   /// The message exactly as the model got it.
@@ -286,6 +298,7 @@ impl From<UserRecord> for StoredUserRecord {
       includes_previous_error: user.includes_previous_error,
       attachments,
       settings: user.settings,
+      setup: user.setup,
       sent_from: user.sent_from,
     }
   }
@@ -321,6 +334,7 @@ impl TryFrom<StoredUserRecord> for UserRecord {
       text: stored.text,
       attachments,
       settings: stored.settings,
+      setup: stored.setup,
       sent_from: stored.sent_from,
       content: stored.content,
       includes_previous_error: stored.includes_previous_error,
@@ -383,7 +397,7 @@ pub(crate) struct RequestRecord {
   pub(crate) adapter: Option<ChatAdapter>,
   /// How many messages it sent: see `TranscriptRecord`.
   pub(crate) messages: usize,
-  /// Whether it sent the chat's tools.
+  /// Whether it sent the turn's tools.
   pub(crate) tools: bool,
   /// Every other field of the request body, as sent.
   pub(crate) params: Value,
@@ -565,7 +579,12 @@ impl TranscriptTurn {
               annotations
                 .get_mut(&(&call.id, &call.function.name))
                 .and_then(VecDeque::pop_front)
-                .map(|(_, activity)| activity.clone())
+                .map(|(_, activity)| {
+                  // A refusal before execution can have a summary but no start event carrying the arguments.
+                  let mut activity = activity.clone();
+                  activity.arguments.get_or_insert_with(|| ActivityToolCall::model_arguments(call));
+                  activity
+                })
                 .unwrap_or_else(|| {
                   let mut activity = ActivityToolCall::from_call(call);
                   // A model can request a tool just before the server stops. The request alone
@@ -607,6 +626,15 @@ pub(crate) enum TurnStatus {
 }
 
 impl Transcript {
+  /// Looking only at retained turns also restores the previous setup when later turns are deleted.
+  pub(super) fn setup_after(&self, turn_count: usize) -> Option<&ChatSetup> {
+    self.turns[..turn_count].iter().rev().find_map(|turn| turn.user.setup.as_deref()).or(self.header.setup.as_ref())
+  }
+
+  pub(crate) fn current_setup(&self) -> Option<&ChatSetup> {
+    self.setup_after(self.turns.len())
+  }
+
   /// Advances on each new user record and deletion. New request IDs must match
   /// this revision; an existing ID recovers its original operation before the submitted revision is checked.
   pub(crate) fn revision(&self) -> usize {

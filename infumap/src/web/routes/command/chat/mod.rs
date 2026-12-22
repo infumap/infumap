@@ -301,7 +301,7 @@ struct ChatRequest {
   /// When a live chat started, from its transcript, filled in when its turn starts. None for a chat without one.
   #[serde(skip)]
   chat_started_at: Option<i64>,
-  /// A live chat's fixed system prompt, from its transcript, filled in when its turn starts.
+  /// The live turn's system prompt, from its transcript, filled in when its turn starts.
   #[serde(skip)]
   system_prompt: Option<String>,
   /// For a new live turn: the transcript revision the client last saw. Existing request IDs recover their turn
@@ -380,7 +380,7 @@ struct InfumapData {
   /// Resolved once when the run starts, so every tool call in the run applies the same scope roots.
   scope: Option<ResolvedScope>,
   /// For a chat limited to a collection small enough to list: a line per member, for the system prompt. Only made
-  /// when the system prompt is, at a chat's first turn.
+  /// when building a new system prompt.
   collection_listing: Option<String>,
   /// Whether the run may add and change items (`infumap_write`).
   write: bool,
@@ -582,6 +582,8 @@ enum ChatStreamEventKind {
     call_id: String,
     name: String,
     summary: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    arguments: Option<Value>,
     #[serde(rename = "durationMs")]
     duration_ms: u64,
     #[serde(rename = "resultPreview")]
@@ -647,18 +649,19 @@ impl ChatStreamEventKind {
 
   fn tool_call_finished(
     round: usize,
-    call_id: &str,
-    name: &str,
-    summary: &str,
-    duration_ms: u64,
+    call: &OpenAiToolCall,
+    summary: String,
+    duration_ms: Option<u64>,
     result_preview: Value,
   ) -> Self {
     Self::ToolCallFinished {
       round,
-      call_id: call_id.to_owned(),
-      name: name.to_owned(),
-      summary: summary.to_owned(),
-      duration_ms,
+      call_id: call.id.clone(),
+      name: call.function.name.clone(),
+      summary,
+      // Only refused calls skip ToolCallStarted. Avoid resending large arguments for executed calls.
+      arguments: duration_ms.is_none().then(|| crate::ai::model_activity::ActivityToolCall::model_arguments(call)),
+      duration_ms: duration_ms.unwrap_or_default(),
       result_preview,
     }
   }
@@ -739,20 +742,6 @@ impl ChatProgressReporter {
 
   async fn tool_call_started(&self, round: usize, call_id: &str, name: &str, arguments: Value) {
     self.send(ChatStreamEventKind::tool_call_started(round, call_id, name, arguments)).await;
-  }
-
-  async fn tool_call_finished(
-    &self,
-    round: usize,
-    call_id: &str,
-    name: &str,
-    summary: &str,
-    duration_ms: u64,
-    result_preview: Value,
-  ) {
-    self
-      .send(ChatStreamEventKind::tool_call_finished(round, call_id, name, summary, duration_ms, result_preview))
-      .await;
   }
 }
 impl ModelProgress for ChatProgressReporter {
@@ -890,10 +879,10 @@ pub async fn serve_chat_stream_route(
   } else {
     (None, None)
   };
-  let fixed_setup = previous.as_ref().and_then(TranscriptSnapshot::setup);
-  // A chat pins its original tool schemas. Do not continue a write
+  let saved_setup = previous.as_ref().and_then(TranscriptSnapshot::setup);
+  // A chat can retain old tool schemas. Do not continue a write
   // session with the old contract or change its immutable history.
-  if fixed_setup.is_some_and(|setup| {
+  if saved_setup.is_some_and(|setup| {
     setup.tools.iter().any(|tool| {
       !setup.tool_targets.contains_key(&tool.function.name)
         && crate::ai::write_contract::TOOLS.contains(&tool.function.name.as_str())
@@ -923,20 +912,12 @@ pub async fn serve_chat_stream_route(
     );
   }
   // Reject unavailable resources before recording a user turn, so the client can keep its draft.
-  let mut resources = match prepare_chat_resources(config.as_ref(), db, &session, &request, fixed_setup).await {
+  let mut resources = match prepare_chat_resources(config.as_ref(), db, &session, &request, saved_setup).await {
     Ok(resources) => resources,
     Err(message) => return single_chat_stream_event_response(stream_request_id, ChatStreamEventKind::error(&message)),
   };
-  let new_chat = match (&request.query_item_id, fixed_setup) {
-    (Some(_), None) => {
-      let started_at = unix_now_millis();
-      Some((started_at, first_turn_chat_setup(&*db.lock().await, &request, &resources, started_at)))
-    }
-    _ => None,
-  };
   let mut live_turn = if request.query_item_id.is_some() {
-    let scope = resources.infumap_data.as_ref().and_then(InfumapData::scope);
-    let prepared = TurnPreparation { scope, new_chat, previous };
+    let prepared = TurnPreparation::new(&resources, previous);
     match start_live_chat_turn(db, &object_store, &session, &mut request, &stream_request_id, prepared).await {
       Ok(turn) => Some(turn),
       Err(event) => return single_chat_stream_event_response(stream_request_id, event),
@@ -1792,7 +1773,7 @@ struct LoadChatResponse {
   /// The last context token count recorded by an ended turn.
   #[serde(rename = "contextTokens")]
   context_tokens: Option<ContextTokenCount>,
-  /// The scope and tools fixed by the first turn, if the chat has a fixed setup.
+  /// The fixed scope and most recently recorded tool selection.
   setup: Option<LoadChatSetup>,
   turns: Vec<LoadChatTurn>,
 }
@@ -1930,7 +1911,7 @@ fn load_chat_response(owner_id: &Uid, transcript: Option<&Transcript>, running: 
     running,
     last_settings: transcript.turns.last().map(|turn| turn.user.settings.clone()),
     context_tokens: transcript.turns.iter().rev().find_map(|turn| turn.end.as_ref().and_then(|end| end.context_tokens)),
-    setup: transcript.header.setup.as_ref().map(LoadChatSetup::from),
+    setup: transcript.current_setup().map(LoadChatSetup::from),
     turns,
   }
 }
@@ -2254,8 +2235,15 @@ async fn message_sent_from(
 #[derive(Default)]
 struct TurnPreparation<'a> {
   scope: Option<&'a ResolvedScope>,
-  new_chat: Option<(i64, ChatSetup)>,
+  resources: Option<&'a ChatResources>,
   previous: Option<TranscriptSnapshot>,
+}
+
+impl<'a> TurnPreparation<'a> {
+  fn new(resources: &'a ChatResources, previous: Option<TranscriptSnapshot>) -> Self {
+    let scope = resources.infumap_data.as_ref().and_then(InfumapData::scope);
+    Self { scope, resources: Some(resources), previous }
+  }
 }
 
 async fn start_live_chat_turn(
@@ -2266,7 +2254,7 @@ async fn start_live_chat_turn(
   request_id: &str,
   prepared: TurnPreparation<'_>,
 ) -> Result<LiveChatTurn, ChatStreamEventKind> {
-  let TurnPreparation { scope, new_chat, previous } = prepared;
+  let TurnPreparation { scope, resources, previous } = prepared;
   let error = |message: &str| ChatStreamEventKind::error(message);
   let query_item_id = request.query_item_id.clone().ok_or_else(|| error("Chat request has no query item id."))?;
   if !request.messages.is_empty() {
@@ -2315,20 +2303,28 @@ async fn start_live_chat_turn(
   let attachments =
     message_attachments(db, session, request, &text, attachments, scope, transcript.transcript()).await?;
   let sent_from = message_sent_from(db, session, request, &attachments, transcript.transcript()).await;
-  if transcript.transcript().is_none() {
-    let (created_at, setup) = match new_chat {
-      Some((started_at, setup)) => (started_at, Some(setup)),
-      None => (unix_now_millis(), None),
+  let started_at = unix_now_millis();
+  let mut user =
+    UserRecord::new(request_id.to_owned(), started_at, text, attachments, request.settings.clone(), sent_from);
+  if let Some(existing) = transcript.transcript() {
+    if let Some(resources) = resources
+      && existing.current_setup().is_some_and(|setup| !setup.matches_tools(&request.settings))
+    {
+      let setup = chat_setup(&*db.lock().await, request, resources, existing.header.created_at);
+      user.setup = Some(Box::new(setup));
+    }
+  } else {
+    let setup = match resources {
+      Some(resources) => Some(chat_setup(&*db.lock().await, request, resources, started_at)),
+      None => None,
     };
-    transcript.create(created_at, setup).await.map_err(transcript_error)?;
+    transcript.create(started_at, setup).await.map_err(transcript_error)?;
   }
 
-  let started_at = unix_now_millis();
-  let user = UserRecord::new(request_id.to_owned(), started_at, text, attachments, request.settings.clone(), sent_from);
   let resolved_attachments = LoadChatAttachment::resolved(&user.attachments);
   let updated = transcript.append_user(user).await.map_err(transcript_error)?;
   request.chat_started_at = Some(updated.header.created_at);
-  request.system_prompt = updated.header.setup.as_ref().map(|setup| setup.system_prompt.clone());
+  request.system_prompt = updated.current_setup().map(|setup| setup.system_prompt.clone());
   request.messages = updated.history_for_open_turn();
   let activity = Arc::new(Mutex::new(runs::RunState::new(updated.revision(), started_at, resolved_attachments)));
   publication::edited(
@@ -2731,7 +2727,7 @@ fn chat_system_prompt(
         None => format!("{limit} Missing items may be outside it."),
         // A model with the titles in front of it may answer from them, so it is told they only say where to look.
         Some(listing) => format!(
-          "{limit} At the start of this chat it contained these items.\n\n\
+          "{limit} A snapshot of the collection lists these items.\n\n\
           {listing}\n\nUse the list to choose what to read, then open those items."
         ),
       })
@@ -2863,7 +2859,7 @@ fn completed_chat_result(
 /// Resolves the model route, scope and tool sources once, before the turn is recorded, so a rejected request
 /// leaves no turn and the client keeps its draft. Every error is a message for the user.
 ///
-/// A chat with a fixed setup keeps its initial scope and tool definitions, even when a server is unreachable.
+/// Reuse the saved definitions while the selection is unchanged, even when a server is unreachable.
 async fn prepare_chat_resources(
   config: &Config,
   db: &Arc<tokio::sync::Mutex<Db>>,
@@ -2871,11 +2867,10 @@ async fn prepare_chat_resources(
   request: &ChatRequest,
   setup: Option<&ChatSetup>,
 ) -> Result<ChatResources, String> {
-  if setup.is_some_and(|setup| !setup.matches(&request.settings)) {
-    return Err(
-      "This chat's scope and tools were fixed by its first message. Start a new chat to use different ones.".to_owned(),
-    );
+  if setup.is_some_and(|setup| !setup.matches_scope(&request.settings)) {
+    return Err("This chat's scope was fixed by its first message. Start a new chat to change it.".to_owned());
   }
+  let saved_tools = setup.filter(|setup| setup.matches_tools(&request.settings));
   let selection = request.settings.configuration.model.as_ref().ok_or("Choose a model and provider for Chat.")?;
   let privacy_mode = request.settings.configuration.privacy_mode;
   let endpoint = backend::resolve_validated_chat_endpoint(config, selection, privacy_mode)
@@ -2912,14 +2907,14 @@ async fn prepare_chat_resources(
     } else {
       scope
     };
-    let collection_listing = match (&scope, setup) {
+    let collection_listing = match (&scope, saved_tools) {
       (Some(scope), None) => collection_listing(db, &session.user_id, scope).await,
       _ => None,
     };
     let write = request.uses_infumap_write();
     // A saved chat can still advertise the former fromUrl syntax. Keep its
-    // other writes available without granting a new tool mid-conversation.
-    let imports = setup.is_none_or(|setup| {
+    // other writes available until the user changes the tool selection.
+    let imports = saved_tools.is_none_or(|setup| {
       !setup.tool_targets.contains_key(write::IMPORT_TOOL_NAME)
         && setup.tools.iter().any(|tool| tool.function.name == write::IMPORT_TOOL_NAME)
     });
@@ -2949,7 +2944,7 @@ async fn prepare_chat_resources(
     None
   };
   let writes = infumap_data.as_ref().is_some_and(|data| data.write);
-  let (tools, name_map) = match setup {
+  let (tools, name_map) = match saved_tools {
     Some(setup) => (setup.tools.clone(), setup.tool_targets.clone().into_iter().collect::<HashMap<_, _>>()),
     None => {
       let reserved = reserved_openai_names(infumap_data.is_some(), writes);
@@ -2963,11 +2958,10 @@ async fn prepare_chat_resources(
   Ok(ChatResources { endpoint, infumap_data, tools, name_map })
 }
 
-const FIXED_SCOPE_UNAVAILABLE: &str =
-  "The collection or items this chat is limited to no longer exist, and a chat's scope can't change. Start a new chat.";
+const FIXED_SCOPE_UNAVAILABLE: &str = "This chat's scope is unavailable. Turn off Infumap tools or start a new chat.";
 
-/// The setup a new live chat's first turn fixes for the whole chat.
-fn first_turn_chat_setup(db: &Db, request: &ChatRequest, resources: &ChatResources, started_at: i64) -> ChatSetup {
+/// A new prompt and tool snapshot always use the original start date.
+fn chat_setup(db: &Db, request: &ChatRequest, resources: &ChatResources, started_at: i64) -> ChatSetup {
   let settings = &request.settings;
   ChatSetup {
     system_prompt: chat_system_prompt(
@@ -2999,7 +2993,7 @@ async fn run_chat_with_tools(
   if messages.is_empty() {
     return Err("Chat request did not contain any message text.".into());
   }
-  // A live chat sends the prompt its first turn fixed. Others, and chats from before setups were fixed, build it.
+  // Chats without a saved setup build the prompt at inference time.
   let system_prompt = match &request.system_prompt {
     Some(system_prompt) => system_prompt.clone(),
     None => chat_system_prompt(
@@ -3729,7 +3723,7 @@ trusted = true
     }))
     .unwrap();
     let fresh = prepare_chat_resources(&config, &f.db, &f.session, &request, None).await.unwrap();
-    let mut setup = first_turn_chat_setup(&*f.db.lock().await, &request, &fresh, 0);
+    let mut setup = chat_setup(&*f.db.lock().await, &request, &fresh, 0);
     let resumed = prepare_chat_resources(&config, &f.db, &f.session, &request, Some(&setup)).await.unwrap();
     assert!(resumed.infumap_data.unwrap().downloader.is_some());
     setup.tools.retain(|tool| tool.function.name != "infumap_import");
@@ -3991,7 +3985,7 @@ url = "http://127.0.0.1:9/mcp"
     assert_eq!(scope_items_to_attach(&chosen_source), Some(&vec![f.x.clone(), f.a1.clone()]));
     assert_eq!(
       prepare(request(llama, collection(&f.collection_id), serde_json::json!(["web"]))).await.as_deref(),
-      Some("Selected tool source 'web' is not configured. Disable it or choose another profile.")
+      Some("Selected tool source 'web' is not configured. Disable it to continue.")
     );
   }
 
@@ -6003,11 +5997,10 @@ mod live_chat_tests {
 
   use test_model_server::fake_provider_config;
 
-  /// Every request a chat sends must start with everything the request before it sent, across turns too, or the
-  /// provider's prompt cache stops matching and the history is processed again. Each turn goes through the route's
-  /// steps: the first fixes the chat's setup, later ones send it unchanged.
+  /// Requests extend the cached prefix across turns until tools change. Historical requests must still
+  /// reconstruct exactly, including those sent before the change.
   #[tokio::test]
-  async fn every_request_extends_the_one_before_it_across_turns() {
+  async fn chat_reuses_the_request_prefix_until_tools_change() {
     let f = fixture().await;
     use test_model_server::FakeReply;
     let link = format!("infumap://{}", f.note_id);
@@ -6038,29 +6031,20 @@ mod live_chat_tests {
       }))
       .unwrap()
     };
-    let saved_setup = || async { f.file().await.read().await.unwrap().and_then(|transcript| transcript.header.setup) };
-
-    for (revision, text) in ["q1", "q2", "continue", "q3"].into_iter().enumerate() {
+    let turns = ["q1", "q2", "continue", "q3", "off", "still off", "write", "read"];
+    for (revision, text) in turns.into_iter().enumerate() {
       let mut request = chat_request(revision, text);
-      let setup = saved_setup().await;
-      let resources = prepare_chat_resources(&config, &f.db, &f.session, &request, setup.as_ref()).await.unwrap();
-      let new_chat = setup.is_none().then(|| {
-        let started_at = unix_now_millis();
-        let db = f.db.try_lock().unwrap();
-        (started_at, first_turn_chat_setup(&db, &request, &resources, started_at))
-      });
+      match text {
+        "off" | "still off" => request.settings.configuration.capabilities.clear(),
+        "write" => request.settings.configuration.capabilities.push("infumap_write".into()),
+        _ => {}
+      }
       let request_id = format!("r-{text}");
-      let mut turn = start_live_chat_turn(
-        &f.db,
-        &f.store,
-        &f.session,
-        &mut request,
-        &request_id,
-        TurnPreparation { new_chat, ..Default::default() },
-      )
-      .await
-      .ok()
-      .unwrap();
+      let previous = f.file().await.snapshot_for_request(&request_id).await.unwrap().unwrap();
+      let resources = prepare_chat_resources(&config, &f.db, &f.session, &request, previous.setup()).await.unwrap();
+      let prepared = TurnPreparation::new(&resources, Some(previous));
+      let mut turn =
+        start_live_chat_turn(&f.db, &f.store, &f.session, &mut request, &request_id, prepared).await.ok().unwrap();
       let progress = ChatProgressReporter::for_live_run(request_id, f.query_item_id.clone(), turn.activity.clone());
       let result =
         run_chat_with_tools(config.clone(), &f.db, &f.session, &request, resources, &progress, Some(&mut turn)).await;
@@ -6088,15 +6072,15 @@ mod live_chat_tests {
         (!title).then(|| (body, raw.clone()))
       })
       .unzip();
-    assert_eq!(bodies.len(), 5);
-    for pair in bodies.windows(2) {
+    assert_eq!(bodies.len(), 9);
+    for pair in bodies[..5].windows(2).chain(bodies[5..7].windows(2)) {
       let earlier = pair[0]["messages"].as_array().unwrap();
       let later = pair[1]["messages"].as_array().unwrap();
       assert!(
         later.len() > earlier.len() && later[..earlier.len()] == earlier[..],
         "{later:#?}\ndoes not extend\n{earlier:#?}"
       );
-      assert_eq!(pair[0].get("tools"), pair[1].get("tools"), "every turn sends the tools the first one fixed");
+      assert_eq!(pair[0].get("tools"), pair[1].get("tools"));
     }
     assert!(bodies[0]["tools"].as_array().is_some_and(|tools| !tools.is_empty()));
     // The next send extends even the request that ran out of context. The read is already in the prompt.
@@ -6109,29 +6093,55 @@ mod live_chat_tests {
     assert_eq!(resumed[7]["content"], "continue");
     assert_eq!(bodies[4]["messages"].as_array().unwrap().last().unwrap()["content"], "q3");
 
+    // Disabling tools removes the instructions and schemas, but the earlier tool result stays in history.
+    assert!(bodies[5]["tools"].is_null());
+    assert!(bodies[5]["messages"][0]["content"].as_str().unwrap().contains(CHAT_GENERAL_SYSTEM_PROMPT));
+    assert_eq!(bodies[5]["messages"][5], resumed[5]);
+    assert!(bodies[7]["messages"][0]["content"].as_str().unwrap().contains(WRITE_WHERE));
+    assert!(bodies[7]["tools"].as_array().unwrap().iter().any(|tool| tool["function"]["name"] == "infumap_add"));
+    assert_eq!(bodies[8]["tools"], bodies[0]["tools"]);
+    assert_eq!(bodies[8]["messages"][0], bodies[0]["messages"][0]);
+
     // No endpoint lookup: only the on-disk transcript may contribute to reconstruction.
     let transcript = f.transcript().await;
-    let requests = [("q1", 1), ("q2", 1), ("q2", 2), ("continue", 1), ("q3", 1)];
+    let changes: Vec<_> =
+      transcript.turns.iter().filter(|t| t.user.setup.is_some()).map(|t| t.user.text.as_str()).collect();
+    assert_eq!(changes, ["off", "write", "read"]);
+    let requests = [
+      ("q1", 1),
+      ("q2", 1),
+      ("q2", 2),
+      ("continue", 1),
+      ("q3", 1),
+      ("off", 1),
+      ("still off", 1),
+      ("write", 1),
+      ("read", 1),
+    ];
     for (body, (text, round)) in bytes.iter().zip(requests) {
       let rebuilt = transcript.rebuild_request(&format!("r-{text}"), round).unwrap();
       assert_eq!(&serde_json::to_vec(&rebuilt).unwrap(), body, "request for {text}");
     }
 
-    // The setup is fixed: another scope or set of tools is refused before anything is recorded.
-    let setup = saved_setup().await.unwrap();
+    let setup = transcript.current_setup().unwrap();
     assert!(setup.system_prompt.starts_with("This chat started on "));
-    let mut other_tools = chat_request(4, "q4");
-    other_tools.settings.configuration.capabilities = vec![];
-    let mut other_scope = chat_request(4, "q4");
-    other_scope.settings.configuration.scope = crate::query_configuration::ScopeRef::Unavailable;
-    for request in [other_tools, other_scope] {
-      let refused = prepare_chat_resources(&config, &f.db, &f.session, &request, Some(&setup)).await.err().unwrap();
-      assert!(refused.starts_with("This chat's scope and tools were fixed"), "{refused}");
-    }
-    // Settings outside the prompt can still change. (The model can too; `ChatSetup::matches` does not look at it.)
-    let mut private = chat_request(4, "q4");
+    let mut other_scope = chat_request(8, "q4");
+    other_scope.settings.configuration.scope = ScopeRef::Unavailable;
+    other_scope.settings.configuration.capabilities.clear();
+    let refused = prepare_chat_resources(&config, &f.db, &f.session, &other_scope, Some(setup)).await.err().unwrap();
+    assert!(refused.starts_with("This chat's scope was fixed"), "{refused}");
+    let mut missing = chat_request(8, "q4");
+    missing.settings.configuration.capabilities.push("offline".into());
+    let refused = prepare_chat_resources(&config, &f.db, &f.session, &missing, Some(setup)).await.err().unwrap();
+    assert!(refused.contains("tool source 'offline' is not configured"), "{refused}");
+    let mut private = chat_request(8, "q4");
     private.settings.configuration.privacy_mode = PrivacyMode::Private;
-    assert!(prepare_chat_resources(&config, &f.db, &f.session, &private, Some(&setup)).await.is_ok());
+    assert!(prepare_chat_resources(&config, &f.db, &f.session, &private, Some(setup)).await.is_ok());
+
+    let restored = f.delete_from("r-write", 8).await;
+    assert_eq!(restored["setup"]["capabilities"], serde_json::json!([]));
+    assert_eq!(restored["lastSettings"]["configuration"]["capabilities"], serde_json::json!([]));
+    assert!(f.transcript().await.current_setup().unwrap().tools.is_empty());
   }
 
   /// A system message the server adds during a turn, such as the web-search reminder, is kept with the turn and sent
