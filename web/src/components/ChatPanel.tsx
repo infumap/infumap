@@ -16,7 +16,7 @@
   along with this program.  If not, see <https://www.gnu.org/licenses/>.
 */
 
-import { Component, For, Show, createEffect, createSignal, on, onCleanup } from "solid-js";
+import { Component, For, Show, createEffect, createMemo, createSignal, on, onCleanup } from "solid-js";
 import { Z_INDEX_GLOBAL_POPUP } from "../constants";
 import { MOUSE_RIGHT } from "../input/mouse_down";
 import {
@@ -146,17 +146,38 @@ export const ChatPanel: Component = () => {
       if (prompt != null) { promptIndex = i; break; }
     }
     const latestActivity = state.turnActivities.at(-1);
-    const requestId = promptIndex >= 0 ? state.userTurns[roots[promptIndex]]?.requestId : null;
-    const skills = promptIndex >= 0 ? chatPromptSkills(store, roots[promptIndex]) : null;
-    return { prompt, skills, activity: latestActivity?.requestId == requestId && !running() ? latestActivity : null };
+    const promptId = promptIndex >= 0 ? roots[promptIndex] : null;
+    const requestId = promptId ? state.userTurns[promptId]?.requestId : null;
+    const skills = promptId ? chatPromptSkills(store, promptId) : null;
+    return { promptId, prompt, skills, activity: latestActivity?.requestId == requestId && !running() ? latestActivity : null };
   };
 
-  // Keep the newest text in view as it streams in, as the chat view does.
-  createEffect(() => {
-    streaming()?.answerPreview;
-    latest()?.activity?.requestId;
-    if (scrollBody != null) { scrollBody.scrollTop = scrollBody.scrollHeight; }
-  });
+  const [promptExpanded, setPromptExpanded] = createSignal(false);
+  const [promptOverflows, setPromptOverflows] = createSignal(false);
+  const observePrompt = (el: HTMLDivElement) => {
+    // Two different messages can both measure three lines when clamped. Measure each new one and any panel resize.
+    const promptId = createMemo(() => latest()?.promptId);
+    createEffect(on(promptId, () => {
+      setPromptExpanded(false);
+      const observer = new ResizeObserver(() => {
+        const overflows = el.scrollHeight > 3 * parseFloat(getComputedStyle(el).lineHeight);
+        setPromptOverflows(overflows);
+        if (!overflows) { setPromptExpanded(false); }
+      });
+      observer.observe(el);
+      onCleanup(() => observer.disconnect());
+    }));
+  };
+  const canTogglePrompt = () => promptOverflows() && !latest()?.skills;
+  const togglePrompt = () => {
+    setPromptExpanded(!promptExpanded());
+    if (scrollBody) { scrollBody.scrollTop = 0; }
+  };
+
+  // Keep the newest text in view unless the user is reading the expanded message.
+  createEffect(on([() => streaming()?.answerPreview, () => latest()?.activity?.requestId], () => {
+    if (scrollBody && !promptExpanded()) { scrollBody.scrollTop = scrollBody.scrollHeight; }
+  }));
 
   const resizeTextarea = () => {
     if (textarea == null) { return; }
@@ -331,11 +352,21 @@ export const ChatPanel: Component = () => {
             </Show>
             <Show when={latest()?.prompt}>{prompt =>
               <div class="mb-2 rounded-control bg-neutral-50 px-2 py-1 text-[12px] leading-[17px] text-neutral-600">
-                <div class="whitespace-pre-wrap wrap-anywhere" classList={{ "line-clamp-3": !latest()?.skills }}>
+                <div ref={observePrompt} class="whitespace-pre-wrap wrap-anywhere"
+                  classList={{ "line-clamp-3": !latest()?.skills && !promptExpanded(), "cursor-pointer": canTogglePrompt() }}
+                  onClick={() => {
+                    if (canTogglePrompt() && window.getSelection()?.isCollapsed !== false) { togglePrompt(); }
+                  }}>
                   <Show when={latest()?.skills} fallback={prompt().text}>
                     {skills => <ChatSkillText text={prompt().text} skills={skills()} />}
                   </Show>
                 </div>
+                <Show when={canTogglePrompt()}>
+                  <button type="button" class="cursor-pointer text-blue-700 hover:underline"
+                    aria-expanded={promptExpanded()} onClick={togglePrompt}>
+                    {promptExpanded() ? "Show less" : "Show more"}
+                  </button>
+                </Show>
                 <Show when={prompt().attachmentCount > 0}>
                   <div class="text-neutral-400">
                     {prompt().attachmentCount} attachment{prompt().attachmentCount == 1 ? "" : "s"}

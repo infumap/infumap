@@ -79,7 +79,8 @@ over the bottom right of the window on every page except Chats.
 - **The panel's title chooses the chat.** Choose **New Chat** to unpin the current chat, or select a recent chat.
   The panel uses the settings from **New Chat**. Change the profile, scope, model and tools under the input.
   Sending the first message pins the chat.
-- **The panel shows the latest exchange only.** Use **Expand chat** (↗) to read the whole conversation,
+- **The panel shows the latest exchange only.** Click a shortened message or **Show more** to read it in full.
+  Click it again or choose **Show less** to collapse it. Use **Expand chat** (↗) to read the whole conversation,
   including a response in progress.
 - **To move the panel,** drag its header to any corner of the window. Drag its edges away from that corner to resize
   it. It grows with the answer until you drag its top or bottom edge, which sets its height; double-click that edge
