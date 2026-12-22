@@ -27,7 +27,7 @@ use super::*;
 use crate::ai::search_eligibility::is_in_trash;
 use crate::query_configuration::{MAX_SCOPE_ITEMS, ScopeRef};
 use infusdk::item::PAGE_COLLECTION_FLAG;
-use infusdk::item::work::{WorkExecution, WorkScope, WorkTopics};
+use infusdk::item::work::WorkScope;
 
 const SCOPE_ITEM_TITLE_MAX_CHARS: usize = 120;
 
@@ -89,15 +89,8 @@ impl ResolvedScope {
     }
   }
 
-  /// Capture the initiating turn, including the current chat excluded from retrieval.
-  /// Later turns may receive more grants, but cannot enlarge the authority of an already queued request.
-  pub(super) fn work_execution(
-    user_id: &Uid,
-    scope: Option<&Self>,
-    granted: &HashSet<Uid>,
-    privacy_mode: crate::query_configuration::PrivacyMode,
-    topics: Option<WorkTopics>,
-  ) -> InfuResult<WorkExecution> {
+  /// Save the initiating turn's scope, including the current chat excluded from retrieval.
+  pub(super) fn capture_for_work(scope: Option<&Self>) -> InfuResult<(WorkScope, Vec<Uid>)> {
     let excluded = scope.map(|s| s.exclude_roots.iter().cloned().collect()).unwrap_or_default();
     let scope = match scope.map(|s| &s.source) {
       None | Some(ScopeSource::All) => WorkScope::Everything,
@@ -109,14 +102,7 @@ impl ResolvedScope {
       Some(ScopeSource::Except { id, .. }) => WorkScope::EverythingExcept { id: id.clone() },
       Some(ScopeSource::Unavailable) => return Err("This chat's scope is unavailable.".into()),
     };
-    Ok(WorkExecution::Chat {
-      user_id: user_id.clone(),
-      scope,
-      granted: granted.iter().cloned().collect(),
-      excluded,
-      privacy_mode,
-      topics,
-    })
+    Ok((scope, excluded))
   }
 
   pub(super) fn for_work(db: &Db, user_id: &Uid, scope: &WorkScope, excluded: &[Uid]) -> InfuResult<Self> {

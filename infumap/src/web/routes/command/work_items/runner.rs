@@ -23,12 +23,12 @@ use std::sync::{Arc, Mutex, OnceLock};
 
 use config::Config;
 use infusdk::item::work::{
-  WorkAnswer, WorkAnswerType, WorkExecution, WorkModel, WorkRead, WorkRun, WorkStatus, WorkTopics,
+  WorkAnswer, WorkAnswerType, WorkChatOrigin, WorkExecution, WorkModel, WorkRead, WorkRun, WorkStatus, WorkTopics,
 };
 use infusdk::item::{Item, ItemType};
 use infusdk::util::infu::InfuResult;
 use infusdk::util::time::unix_now_secs_i64;
-use infusdk::util::uid::Uid;
+use infusdk::util::uid::{Uid, new_uid};
 use log::{debug, info, warn};
 use serde_json::{Value, json};
 use tokio::sync::Notify;
@@ -222,10 +222,11 @@ impl WorkRunner {
   /// Queues `items`, each of which must be a work item not already queued or running. The answer each shows stays
   /// until a new one replaces it.
   pub async fn enqueue(&self, ids: &[Uid]) -> usize {
+    let execution = WorkExecution::Owner { batch_id: new_uid() };
     let mut queued = Vec::new();
     for id in ids {
       let mut db = self.db.lock().await;
-      if Self::queue_item(&mut db, id, &WorkExecution::Owner).await {
+      if Self::queue_item(&mut db, id, &execution).await {
         queued.push(id.clone());
       }
     }
@@ -235,18 +236,27 @@ impl WorkRunner {
   pub async fn enqueue_from_chat(
     &self,
     ids: &[Uid],
-    user_id: &Uid,
-    scope: Option<&ResolvedScope>,
-    granted: &HashSet<Uid>,
+    grant: Grant<'_>,
     privacy_mode: PrivacyMode,
     topics: Option<WorkTopics>,
+    origin: Option<WorkChatOrigin>,
   ) -> Result<usize, String> {
-    let execution =
-      ResolvedScope::work_execution(user_id, scope, granted, privacy_mode, topics).map_err(|_| ACCESS_DENIED)?;
+    // Later turns can receive more grants. Each batch keeps only the grants it started with.
+    let (scope, excluded) = ResolvedScope::capture_for_work(grant.scope).map_err(|_| ACCESS_DENIED)?;
+    let execution = WorkExecution::Chat {
+      batch_id: new_uid(),
+      origin,
+      user_id: grant.user_id.to_owned(),
+      scope,
+      granted: grant.granted.iter().cloned().collect(),
+      excluded,
+      privacy_mode,
+      topics,
+    };
     let mut db = self.db.lock().await;
     // The planner released the lock. Recheck the whole selection before changing the first
     // status, so a move in between cannot turn a refused batch into a partial run.
-    let access = RunAccess::resolve(&db, user_id, &execution)?;
+    let access = RunAccess::resolve(&db, grant.user_id, &execution)?;
     for id in ids {
       let item = db.item.get(id).map_err(|_| ACCESS_DENIED)?;
       access.check_destination(&db, item)?;
@@ -490,7 +500,7 @@ impl WorkRunner {
       return None;
     }
     let answer = match old_item.work_execution.as_deref() {
-      Some(WorkExecution::Owner) => answer,
+      Some(WorkExecution::Owner { .. }) => answer,
       Some(WorkExecution::Chat { .. }) => answer.and_then(|value| {
         // A move can replace a relative input with a different readable item. Rechecking
         // just the new placement would publish a reply made from the old source.
@@ -694,10 +704,10 @@ impl RunAccess {
     Ok(access)
   }
 
-  fn resolve(db: &Db, owner_id: &Uid, execution: &WorkExecution) -> Result<Self, String> {
+  fn resolve(db: &Db, owner_id: &str, execution: &WorkExecution) -> Result<Self, String> {
     let (chat, privacy, topics) = match execution {
-      WorkExecution::Owner => (None, None, None),
-      WorkExecution::Chat { user_id, scope, granted, excluded, privacy_mode, topics } => {
+      WorkExecution::Owner { .. } => (None, None, None),
+      WorkExecution::Chat { user_id, scope, granted, excluded, privacy_mode, topics, .. } => {
         if user_id != owner_id {
           return Err(ACCESS_DENIED.to_owned());
         }
@@ -705,7 +715,7 @@ impl RunAccess {
         (Some((scope, granted.iter().cloned().collect())), Some(*privacy_mode), topics.clone())
       }
     };
-    Ok(Self { owner_id: owner_id.clone(), chat, privacy, topics })
+    Ok(Self { owner_id: owner_id.to_owned(), chat, privacy, topics })
   }
 
   fn check_destination(&self, db: &Db, item: &Item) -> Result<(), String> {

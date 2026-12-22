@@ -75,13 +75,29 @@ pub struct WorkTopics {
   pub ids: Vec<Uid>,
 }
 
-/// Server-only authority for one pending run. Stored in the same log record as the queue transition.
+/// The live turn that queued work. This is independent of the chat's topic permissions.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct WorkChatOrigin {
+  pub query_item_id: Uid,
+  pub request_id: String,
+}
+
+/// Server-only identity and authority for one pending run. Stored in the same log record as the queue transition.
 /// Absence on a pending item means the run predates access tracking and cannot safely resume.
+/// Batch IDs default only because replay reads past queue entries even for runs that have since finished.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "camelCase", deny_unknown_fields)]
 pub enum WorkExecution {
-  Owner,
+  Owner {
+    #[serde(default, rename = "batchId")]
+    batch_id: Uid,
+  },
   Chat {
+    #[serde(default, rename = "batchId")]
+    batch_id: Uid,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    origin: Option<WorkChatOrigin>,
     user_id: Uid,
     scope: WorkScope,
     granted: Vec<Uid>,
@@ -716,6 +732,8 @@ mod tests {
   #[test]
   fn queued_chat_work_without_a_privacy_mode_resumes_guarded() {
     let queued = WorkExecution::Chat {
+      batch_id: new_uid(),
+      origin: None,
       user_id: new_uid(),
       scope: WorkScope::Everything,
       granted: vec![],

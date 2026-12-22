@@ -25,6 +25,7 @@ use crate::ai::document_pipeline::enqueue_chat_fragment_ids_if_active;
 use futures_util::FutureExt as _;
 use http_body_util::{BodyExt as _, StreamBody};
 use hyper::body::Frame;
+use infusdk::item::work::WorkChatOrigin;
 use std::collections::{HashMap, HashSet};
 use std::panic::AssertUnwindSafe;
 use std::sync::{Mutex, OnceLock};
@@ -399,7 +400,7 @@ struct InfumapData {
   /// The model this run talks to, as sent: given to new recipes and standalone work.
   work_model: Option<infusdk::item::work::WorkModel>,
   privacy_mode: PrivacyMode,
-  query_item_id: Option<Uid>,
+  work_origin: Option<WorkChatOrigin>,
 }
 
 impl write::WorkHistory for InfumapData {
@@ -911,6 +912,9 @@ pub async fn serve_chat_stream_route(
   };
   if let Some(data) = resources.infumap_data.as_mut() {
     data.object_store = Some(object_store);
+    data.work_origin = live_turn
+      .as_ref()
+      .map(|turn| WorkChatOrigin { query_item_id: turn.query_item_id.clone(), request_id: turn.request_id.clone() });
   }
   // What the chat was given, this turn's message included, which the run may read and write.
   if let (Some(turn), Some(data)) = (&live_turn, resources.infumap_data.as_mut())
@@ -2914,16 +2918,7 @@ async fn prepare_chat_resources(
       model: endpoint.model.clone(),
       reasoning_effort: selection.reasoning_effort.clone(),
     });
-    Some(InfumapData {
-      scope,
-      collection_listing,
-      write,
-      downloader,
-      work_model,
-      privacy_mode,
-      query_item_id: request.query_item_id.clone(),
-      ..Default::default()
-    })
+    Some(InfumapData { scope, collection_listing, write, downloader, work_model, privacy_mode, ..Default::default() })
   } else {
     None
   };

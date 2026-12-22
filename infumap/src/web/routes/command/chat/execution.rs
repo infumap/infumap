@@ -265,16 +265,17 @@ pub(super) async fn execute_chat_tool_call(
       let granted = infumap_data.granted();
       let enqueue = async |ids: Vec<Uid>| -> Result<usize, String> {
         let runner = super::super::work_items::runner().map_err(|e| e.message().to_owned())?;
+        let origin = infumap_data.work_origin.as_ref();
         let topics = if infumap_data.privacy_mode == PrivacyMode::Guarded {
-          queued_topics(db, &session.user_id, infumap_data.query_item_id.as_ref())
+          queued_topics(db, &session.user_id, origin.map(|turn| &turn.query_item_id))
             .await
             .map_err(|_| "Could not read chat permissions.")?
         } else {
           None
         };
-        runner
-          .enqueue_from_chat(&ids, &session.user_id, infumap_data.scope(), &granted, infumap_data.privacy_mode, topics)
-          .await
+        let grant =
+          workspace_tools::Grant { user_id: &session.user_id, scope: infumap_data.scope(), granted: &granted };
+        runner.enqueue_from_chat(&ids, grant, infumap_data.privacy_mode, topics, origin.cloned()).await
       };
       let writes = infumap_data.writes(&session.user_id, &granted, &tool_call.id);
       let (result, pages) = writes.execute(db, name, arguments, approved_rename, enqueue).await;

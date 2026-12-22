@@ -3,6 +3,7 @@
 ## Plans and follow-up
 
 - [Records and templates](planning/todo/records_and_templates.md) — deferred contacts trial and bulk field rename.
+- [Stop background work](planning/todo/work_queue.md) — global toolbar popover and live controls in the chat that started the work.
 - [Work items and recipes](planning/todo/work_items.md) — check the stuck spinner, finish the end-to-end checks
   and make answer replacement atomic once `ItemDb` supports transactions.
 - [AI writes](planning/todo/ai_writes.md) — evaluate the add tool and check updates in the browser.

@@ -16,20 +16,26 @@
 
 //! The runner against a stand-in for llama-server.
 
+use std::collections::HashSet;
 use std::sync::Mutex;
 use std::time::Duration;
 
-use infusdk::item::work::{WorkAnswer, WorkAnswerType, WorkFields, WorkModel, WorkRun, WorkStatus};
+use infusdk::item::work::{
+  WorkAnswer, WorkAnswerType, WorkChatOrigin, WorkExecution, WorkFields, WorkModel, WorkRun, WorkStatus,
+};
 use infusdk::item::{Item, RelationshipToParent};
 use infusdk::util::geometry::{GRID_SIZE, Vector};
 use infusdk::util::uid::new_uid;
+use infusdk::web::WebApiJsonSerializable;
 use serde_json::json;
 
 use super::super::scope::test_db::{TempDir, TestDb};
 use super::super::test_model_server::{FakeReply, fake_model_server_with};
+use super::super::workspace_tools::Grant;
 use super::runner::last_run_log_path;
 use super::test_answers::{answer_text, give_answer, give_note};
 use super::*;
+use crate::query_configuration::PrivacyMode;
 
 struct Fixture {
   db: Arc<tokio::sync::Mutex<Db>>,
@@ -120,6 +126,10 @@ impl Fixture {
     self.db.lock().await.item.get(id).unwrap().work.clone().unwrap().run.unwrap()
   }
 
+  async fn execution(&self, id: &Uid) -> Option<WorkExecution> {
+    self.db.lock().await.item.get(id).unwrap().work_execution.as_deref().cloned()
+  }
+
   async fn answer(&self, id: &Uid) -> Option<String> {
     answer_text(&*self.db.lock().await, id)
   }
@@ -160,9 +170,43 @@ fn answer(arguments: Value) -> impl Fn(&Value, usize) -> FakeReply + Send + Sync
 }
 
 #[tokio::test]
+async fn separate_batches_from_one_chat_turn_survive_log_replay_and_stay_private() {
+  let (f, (home, a, b, c)) = fixture("", answer(json!({ "text": "x" })), async |t| {
+    let home = t.home_id.clone();
+    let fields = || recipe("Say.", WorkAnswerType::Note, vec![]);
+    let a = work(t, &home, RelationshipToParent::Child, fields()).await;
+    let b = work(t, &home, RelationshipToParent::Child, fields()).await;
+    let c = work(t, &home, RelationshipToParent::Child, fields()).await;
+    (home, a, b, c)
+  })
+  .await;
+  let granted = HashSet::from([home]);
+  let origin = WorkChatOrigin { query_item_id: new_uid(), request_id: "turn-1".into() };
+  let enqueue = async |ids: &[Uid]| {
+    let grant = Grant { user_id: &f.user_id, scope: None, granted: &granted };
+    f.runner.enqueue_from_chat(ids, grant, PrivacyMode::Guarded, None, Some(origin.clone())).await.unwrap()
+  };
+  assert_eq!(enqueue(&[a.clone(), b.clone()]).await, 2);
+  assert_eq!(enqueue(&[b.clone(), c.clone()]).await, 1);
+
+  let mut replay = crate::storage::db::item_db::ItemDb::init(&f.data_dir);
+  replay.load_user_items(&f.user_id, false).await.unwrap();
+  let batch = |id: &Uid| {
+    let item = replay.get(id).unwrap();
+    assert!(!item.to_api_json().unwrap().contains_key("workExecution"));
+    let Some(WorkExecution::Chat { batch_id, origin: turn, .. }) = item.work_execution.as_deref() else {
+      panic!("missing chat execution for {id}");
+    };
+    assert_eq!(turn.as_ref(), Some(&origin));
+    assert!(is_uid(batch_id));
+    batch_id.clone()
+  };
+  assert_eq!(batch(&a), batch(&b));
+  assert_ne!(batch(&a), batch(&c));
+}
+
+#[tokio::test]
 async fn work_queued_by_chat_keeps_its_privacy_mode() {
-  use crate::query_configuration::PrivacyMode;
-  use std::collections::HashSet;
   let (f, (home, id)) = fixture("", answer(json!({ "text": "x" })), async |t| {
     let home = t.home_id.clone();
     let fields = recipe("Private instructions", WorkAnswerType::Note, vec![]);
@@ -173,8 +217,8 @@ async fn work_queued_by_chat_keeps_its_privacy_mode() {
   let granted = HashSet::from([home]);
   f.runner.spawn_loop();
   for mode in [PrivacyMode::Private, PrivacyMode::Guarded, PrivacyMode::Unrestricted] {
-    let count =
-      f.runner.enqueue_from_chat(std::slice::from_ref(&id), &f.user_id, None, &granted, mode, None).await.unwrap();
+    let grant = Grant { user_id: &f.user_id, scope: None, granted: &granted };
+    let count = f.runner.enqueue_from_chat(std::slice::from_ref(&id), grant, mode, None, None).await.unwrap();
     assert_eq!(count, 1);
     f.settle().await;
     let run = f.work_run(&id).await;
@@ -206,6 +250,7 @@ async fn a_queued_work_item_runs_and_records_its_answer() {
 
   let run = f.work_run(&cell).await;
   assert_eq!(run.status, WorkStatus::Done, "{:?}", run.error);
+  assert!(f.execution(&cell).await.is_none());
   assert_eq!(f.answer(&cell).await.as_deref(), Some("Why?\nHow much?"));
   let ran_with = run.ran_with.unwrap();
   assert_eq!(ran_with.iter().map(|read| &read.id).collect::<Vec<_>>(), vec![&filing]);
@@ -596,7 +641,7 @@ async fn a_restart_queues_what_was_running() {
     let done = work(t, &home, RelationshipToParent::Child, with_run(fields(), WorkStatus::Done)).await;
     for id in [&running, &queued] {
       let mut item = t.db.item.get(id).unwrap().clone();
-      item.work_execution = Some(Box::new(infusdk::item::work::WorkExecution::Owner));
+      item.work_execution = Some(Box::new(WorkExecution::Owner { batch_id: new_uid() }));
       t.db.item.update(&item).await.unwrap();
     }
     let untracked = work(t, &home, RelationshipToParent::Child, with_run(fields(), WorkStatus::Queued)).await;
@@ -604,7 +649,9 @@ async fn a_restart_queues_what_was_running() {
     (running, queued, done, untracked)
   })
   .await;
+  let execution = f.execution(&running).await;
   assert_eq!(f.runner.recover().await.unwrap(), 2);
+  assert_eq!(f.execution(&running).await, execution);
   let refused = f.work_run(&untracked).await;
   assert_eq!(refused.status, WorkStatus::Failed);
   assert!(refused.error.unwrap().contains("access tracking"));
@@ -669,13 +716,20 @@ async fn running_a_container_queues_the_unrun_work_items_under_it() {
   assert_eq!(f.work_run(&cell).await.status, WorkStatus::Queued);
   assert_eq!(f.work_run(&nested).await.status, WorkStatus::Queued);
   assert_eq!(f.work_run(&done).await.status, WorkStatus::Done);
+  let batch = f.execution(&cell).await.unwrap();
+  assert!(matches!(&batch, WorkExecution::Owner { batch_id } if is_uid(batch_id)));
+  assert_eq!(f.execution(&nested).await.unwrap(), batch);
   // Already queued: left as it is.
   assert_eq!(f.run(json!({ "ids": [cell] })).await, 0);
+  assert_eq!(f.execution(&cell).await.unwrap(), batch);
 
   let json = json!({ "containerId": page }).to_string();
   let response = handle_cancel_work_items(&f.db, &f.runner, &json, &session(&f.user_id)).await.unwrap().unwrap();
   assert_eq!(serde_json::from_str::<Value>(&response).unwrap()["count"], 2);
   assert!(!f.runner.busy());
+  assert!(f.execution(&cell).await.is_none());
+  assert_eq!(f.run(json!({ "ids": [cell] })).await, 1);
+  assert_ne!(f.execution(&cell).await.unwrap(), batch);
 
   let json = json!({ "ids": [page] }).to_string();
   assert!(handle_run_work_items(&f.db, &f.runner, &json, &session(&f.user_id)).await.is_err());
