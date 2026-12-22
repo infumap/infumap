@@ -45,7 +45,9 @@ pub(in crate::web::routes::command) use download::Downloader;
 pub(crate) use download::web_download_url_from_config;
 pub(super) use plan::{Grant, problems_json, visible_columns};
 pub(super) use spec::{Destination, InputSpec, Place, destination, parse_call, parse_import, parse_work_inputs};
-pub(in crate::web::routes::command) use spec::{NoteSpec, Spec, SpecKind, TableSpec, note_spec};
+pub(in crate::web::routes::command) use spec::{
+  MAX_TEXT_BYTES, NoteSpec, Spec, SpecKind, TableSpec, TextSpec, note_spec,
+};
 use write::{Failed, write};
 
 pub(super) const TOOL_NAME: &str = "infumap_add";

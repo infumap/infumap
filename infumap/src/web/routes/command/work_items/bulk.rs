@@ -203,30 +203,33 @@ struct DetachWorkItemsResponse {
 /// be are left, and listed with why.
 pub(in crate::web::routes::command) async fn handle_detach_work_items(
   db: &Arc<tokio::sync::Mutex<Db>>,
+  store: Option<&Arc<crate::storage::object::ObjectStore>>,
   json_data: &str,
   session_maybe: &Option<Session>,
 ) -> InfuResult<Option<String>> {
   let session = session_maybe.as_ref().ok_or("Session is required to detach work items.")?;
   let request: DetachWorkItemsRequest = serde_json::from_str(json_data)?;
-  let mut db = db.lock().await;
-  let (ids, recipe_id) = match (request.ids, request.recipe_id) {
-    (Some(ids), None) => (ids, None),
+  let select = |db: &Db| match (&request.ids, &request.recipe_id) {
+    (Some(ids), None) => Ok(ids.clone()),
     (None, Some(recipe_id)) => {
-      let recipe = own_recipe(&db, &session.user_id, &recipe_id)?;
-      (instances(&db, recipe).into_iter().map(|item| item.id.clone()).collect(), Some(recipe_id))
+      let recipe = own_recipe(db, &session.user_id, recipe_id)?;
+      Ok(instances(db, recipe).into_iter().map(|item| item.id.clone()).collect())
     }
-    _ => return Err("Name the work items with either 'ids' or 'recipeId'.".into()),
+    _ => Err("Name the work items with either 'ids' or 'recipeId'.".into()),
   };
-  let done = detach_each(&mut db, &session.user_id, ids).await?;
-  // Even with nothing replaced, so a count drawn out of step is brought up to date.
-  if let Some(recipe_id) = &recipe_id {
-    resend(&mut db, &session.user_id, recipe_id)?;
-  }
-  let summary = detach_summary(&done);
-  let response = DetachWorkItemsResponse { detached: done.detached.len(), skipped: done.skipped, summary };
-  let mut json = serde_json::to_value(&response)?.as_object().cloned().unwrap_or_default();
-  insert_sync_ack(&mut json, None)?;
-  Ok(Some(serde_json::to_string(&json)?))
+  super::with_detach(db, store, &session.user_id, select, async |db, ids| {
+    let done = detach_each(db, &session.user_id, ids).await?;
+    // Even with nothing replaced, so a count drawn out of step is brought up to date.
+    if let Some(recipe_id) = &request.recipe_id {
+      resend(db, &session.user_id, recipe_id)?;
+    }
+    let summary = detach_summary(&done);
+    let response = DetachWorkItemsResponse { detached: done.detached.len(), skipped: done.skipped, summary };
+    let mut json = serde_json::to_value(&response)?.as_object().cloned().unwrap_or_default();
+    insert_sync_ack(&mut json, None)?;
+    Ok(Some(serde_json::to_string(&json)?))
+  })
+  .await
 }
 
 #[derive(Deserialize)]

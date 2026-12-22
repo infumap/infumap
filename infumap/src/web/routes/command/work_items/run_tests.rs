@@ -34,6 +34,7 @@ use super::*;
 struct Fixture {
   db: Arc<tokio::sync::Mutex<Db>>,
   runner: Arc<WorkRunner>,
+  store: Arc<object::ObjectStore>,
   bodies: Arc<Mutex<Vec<Value>>>,
   user_id: Uid,
   data_dir: String,
@@ -60,8 +61,8 @@ async fn fixture<T>(
     object::new(&data_dir, true, false, None, None, None, None, None, false, None, None, None, None, None, None)
       .unwrap();
   let db = Arc::new(tokio::sync::Mutex::new(t.db));
-  let runner = WorkRunner::new(config, db.clone(), object_store).unwrap();
-  let fixture = Fixture { db, runner, bodies, user_id: t.user_id, data_dir, _dir: t.dir };
+  let runner = WorkRunner::new(config, db.clone(), object_store.clone()).unwrap();
+  let fixture = Fixture { db, runner, store: object_store, bodies, user_id: t.user_id, data_dir, _dir: t.dir };
   (fixture, built)
 }
 
@@ -796,4 +797,128 @@ async fn a_new_table_answer_gives_the_work_item_its_height_and_a_rerun_leaves_it
   f.settle().await;
   assert_eq!(f.answer_id(&id).await, Some(answer_id));
   assert_eq!(height().await, Some(8 * GRID_SIZE));
+}
+
+#[tokio::test]
+async fn markdown_reruns_replace_the_object_and_detach_preserves_the_work_link() {
+  use super::super::workspace_tools::item_full_text;
+  use crate::ai::fragment::sources::read_local_text_copy;
+  const FIRST: &str = "    indented code\n\nAn earlier version.  \n";
+  const SECOND: &str = "# Report\n\n| Year | Sales |\n| --- | --- |\n| 2026 | €42 |\n\n    code\n";
+  let (f, id) = fixture(
+    "",
+    |_, n| match n {
+      0 => FakeReply::text(FIRST),
+      1 => FakeReply::tool_call("answer", &json!({"text": SECOND})),
+      _ => FakeReply::tool_call("answer", &json!({"text": "  "})),
+    },
+    async |t| {
+      let home = t.home_id.clone();
+      work(t, &home, RelationshipToParent::Child, recipe("Write a report.", WorkAnswerType::Markdown, vec![])).await
+    },
+  )
+  .await;
+  let key = f.db.lock().await.user.get(&f.user_id).unwrap().object_encryption_key.clone();
+  let access = Access { user_id: &f.user_id, scope: None, granted: None };
+  f.runner.spawn_loop();
+  let mut previous = None;
+  for (expected, status) in [(FIRST, WorkStatus::Done), (SECOND, WorkStatus::Done), (SECOND, WorkStatus::Failed)] {
+    assert_eq!(f.run(json!({"ids":[id]})).await, 1);
+    f.settle().await;
+    let run = f.work_run(&id).await;
+    assert_eq!(run.status, status, "{:?}", run.error);
+    let doc = f.answer_id(&id).await.unwrap();
+    let input = item_full_text(&f.db, f.store.clone(), &access, &id).await.unwrap();
+    assert_eq!(input.item_id, id);
+    assert_eq!(input.text, expected);
+    assert_eq!(object::get(f.store.clone(), f.user_id.clone(), doc.clone(), &key).await.unwrap(), expected.as_bytes());
+    if let Some(old) = previous {
+      if status == WorkStatus::Failed {
+        assert_eq!(doc, old);
+      } else {
+        assert_ne!(doc, old);
+        assert!(object::get(f.store.clone(), f.user_id.clone(), old, &key).await.is_err());
+      }
+    }
+    previous = Some(doc);
+  }
+  // The read tool uses stored fragments, while downstream inputs read the whole document.
+  let doc = f.db.lock().await.item.get(previous.as_ref().unwrap()).unwrap().clone();
+  crate::ai::document_pipeline::process_queued_fragments_for_test(f.db.clone(), f.store.clone(), async {
+    crate::ai::document_pipeline::enqueue_document_fragment_item_if_active(&doc);
+  })
+  .await;
+  use super::super::workspace_tools::read;
+  let fragment =
+    read::execute(&f.db, &access, read::GET_FRAGMENT, &json!({"link":format!("infumap://{id}")})).await.unwrap();
+  assert!(fragment.text.contains("€42") && fragment.text.contains(&id), "{}", fragment.text);
+  let request = json!({"id": id}).to_string();
+  let result = handle_detach_work_item_result(&f.db, &f.store, &request, &session(&f.user_id)).await.unwrap().unwrap();
+  assert_eq!(serde_json::from_str::<Value>(&result).unwrap()["item"]["id"], id);
+  let item = f.db.lock().await.item.get(&id).unwrap().clone();
+  assert_eq!(item.item_type, ItemType::Text);
+  assert_eq!(item.title.as_deref(), Some("Report.md"));
+  assert_eq!(read_local_text_copy(&f.data_dir, &item).await.unwrap().unwrap(), SECOND.as_bytes());
+  assert_eq!(object::get(f.store.clone(), f.user_id.clone(), id, &key).await.unwrap(), SECOND.as_bytes());
+  assert!(object::get(f.store.clone(), f.user_id.clone(), previous.unwrap(), &key).await.is_err());
+}
+
+#[tokio::test]
+async fn bulk_detach_does_not_publish_partial_markdown_when_an_object_is_missing() {
+  let (f, ids) = fixture("", answer(json!({"text": "# Findings\n\n- One"})), async |t| {
+    let row = t.note(&t.home_id.clone(), "Source", RelationshipToParent::Child).await;
+    let mut ids = Vec::new();
+    for _ in 0..2 {
+      let fields = recipe("Summarize", WorkAnswerType::Markdown, vec![]);
+      ids.push(work(t, &row, RelationshipToParent::Attachment, fields).await);
+    }
+    ids.sort();
+    ids
+  })
+  .await;
+  f.runner.spawn_loop();
+  assert_eq!(f.run(json!({"ids": ids})).await, 2);
+  f.settle().await;
+  let key = f.db.lock().await.user.get(&f.user_id).unwrap().object_encryption_key.clone();
+  let last = f.answer_id(&ids[1]).await.unwrap();
+  let bytes = object::get(f.store.clone(), f.user_id.clone(), last.clone(), &key).await.unwrap();
+  object::delete(f.store.clone(), &f.user_id, &last).await.unwrap();
+  let request = json!({"ids": ids}).to_string();
+  assert!(handle_detach_work_items(&f.db, Some(&f.store), &request, &session(&f.user_id)).await.is_err());
+  assert!(object::get(f.store.clone(), f.user_id.clone(), ids[0].clone(), &key).await.is_err());
+  assert!(f.answer_id(&ids[0]).await.is_some());
+  object::put(f.store.clone(), &f.user_id, &last, &bytes, &key).await.unwrap();
+  let result = handle_detach_work_items(&f.db, Some(&f.store), &request, &session(&f.user_id)).await.unwrap().unwrap();
+  assert_eq!(serde_json::from_str::<Value>(&result).unwrap()["detached"], 2);
+  for id in ids {
+    assert_eq!(object::get(f.store.clone(), f.user_id.clone(), id, &key).await.unwrap(), bytes);
+  }
+}
+
+#[tokio::test]
+async fn an_irrelevant_rerun_removes_the_markdown_original_and_local_copy() {
+  use crate::ai::fragment::sources::read_local_text_copy;
+  let (f, id) = fixture(
+    "",
+    |_, n| FakeReply::tool_call("answer", &json!({"irrelevant": n > 0, "text": if n == 0 { "# Example" } else { "" }})),
+    async |t| {
+      let mut fields = recipe("Summarize the findings.", WorkAnswerType::Markdown, vec![]);
+      fields.answer.as_mut().unwrap().allow_irrelevant = true;
+      work(t, &t.home_id.clone(), RelationshipToParent::Child, fields).await
+    },
+  )
+  .await;
+  f.runner.spawn_loop();
+  f.run(json!({"ids": [id]})).await;
+  f.settle().await;
+  let doc_id = f.answer_id(&id).await.unwrap();
+  let doc = f.db.lock().await.item.get(&doc_id).unwrap().clone();
+  assert!(read_local_text_copy(&f.data_dir, &doc).await.unwrap().is_some());
+  f.run(json!({"ids": [id]})).await;
+  f.settle().await;
+  assert_eq!(f.work_run(&id).await.status, WorkStatus::Irrelevant);
+  assert!(f.answer_id(&id).await.is_none());
+  assert!(read_local_text_copy(&f.data_dir, &doc).await.unwrap().is_none());
+  let key = f.db.lock().await.user.get(&f.user_id).unwrap().object_encryption_key.clone();
+  assert!(object::get(f.store.clone(), f.user_id.clone(), doc_id, &key).await.is_err());
 }

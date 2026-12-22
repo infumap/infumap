@@ -40,6 +40,7 @@ pub(in super::super) trait WorkHistory: Sync {
 pub(in super::super) struct WriteContext<'a> {
   /// The account default at approval time, for work items that don't select a model.
   pub default_model: Option<crate::query_configuration::ChatModelSelection>,
+  pub store: Option<&'a Arc<ObjectStore>>,
   pub granted: &'a HashSet<Uid>,
   pub model: Option<&'a infusdk::item::work::WorkModel>,
   pub history: Option<(&'a dyn WorkHistory, &'a str)>,
@@ -47,7 +48,7 @@ pub(in super::super) struct WriteContext<'a> {
 
 impl<'a> From<&'a HashSet<Uid>> for WriteContext<'a> {
   fn from(granted: &'a HashSet<Uid>) -> Self {
-    Self { granted, history: None, model: None, default_model: None }
+    Self { granted, store: None, history: None, model: None, default_model: None }
   }
 }
 
@@ -67,7 +68,6 @@ pub(in super::super) struct Writes<'a> {
   pub user_id: &'a Uid,
   pub scope: Option<&'a ResolvedScope>,
   pub context: WriteContext<'a>,
-  pub store: Option<&'a Arc<ObjectStore>>,
   pub downloader: Option<&'a Downloader>,
 }
 
@@ -114,11 +114,19 @@ impl Writes<'_> {
   ) -> (String, Vec<Uid>) {
     match name {
       add::TOOL_NAME => {
-        add::run(db, self.store, None, self.user_id, self.scope, self.context, add::parse_call(arguments)).await
+        add::run(db, self.context.store, None, self.user_id, self.scope, self.context, add::parse_call(arguments)).await
       }
       add::IMPORT_TOOL_NAME => {
-        add::run(db, self.store, self.downloader, self.user_id, self.scope, self.context, add::parse_import(arguments))
-          .await
+        add::run(
+          db,
+          self.context.store,
+          self.downloader,
+          self.user_id,
+          self.scope,
+          self.context,
+          add::parse_import(arguments),
+        )
+        .await
       }
       update::TOOL_NAME => {
         update::run_with_approval(db, self.user_id, self.scope, self.context.granted, arguments, approved_rename).await

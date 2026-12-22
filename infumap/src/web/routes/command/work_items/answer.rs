@@ -27,12 +27,12 @@
 use infusdk::item::work::{WorkAnswer, WorkAnswerType};
 use infusdk::item::{Item, RatingType, RelationshipToParent};
 use infusdk::util::geometry::{GRID_SIZE, Vector};
-use infusdk::util::uid::Uid;
+use infusdk::util::uid::{Uid, new_uid};
 use serde_json::{Map, Value, json};
 
 use super::super::workspace_tools::{
-  Build, BuildAt, ColumnSpec, Fields, Holder, MAX_SIZE_BL, NoteSpec, NoteStyle, Problem, ProblemCode, Report, STYLES,
-  Spec, SpecKind, TableSpec, block_markdown, note_spec,
+  Build, BuildAt, ColumnSpec, Fields, Holder, MAX_SIZE_BL, MAX_TEXT_BYTES, NoteSpec, NoteStyle, Problem, ProblemCode,
+  Report, STYLES, Spec, SpecKind, TableSpec, TextSpec, block_markdown, note_spec,
 };
 use crate::util::ordering::new_ordering;
 
@@ -66,6 +66,13 @@ const ANSWER_TYPES: &[AnswerTypeDef] = &[
     form: note_form,
     empty: |_| "\"text\": \"\"".to_owned(),
     read: read_note,
+  },
+  AnswerTypeDef {
+    answer_type: WorkAnswerType::Markdown,
+    fields: |_| vec![("text", json!({ "type": "string", "description": "The complete Markdown document." }))],
+    form: |_| "Write Markdown in `text`. Start with a descriptive # heading. Omit any outer code fence.".to_owned(),
+    empty: |_| "\"text\": \"\"".to_owned(),
+    read: read_markdown,
   },
   AnswerTypeDef {
     answer_type: WorkAnswerType::Composite,
@@ -404,6 +411,34 @@ fn size(spec: &Spec) -> (usize, usize) {
   (count, depth + 1)
 }
 
+fn read_markdown(_: &WorkAnswer, fields: &mut Fields, reader: &mut AnswerReader) -> Option<Spec> {
+  let path = fields.path("text");
+  let text = fields.string("text", true, reader)?;
+  if text.trim().is_empty() {
+    reader.problem(&path, "Give a nonempty Markdown document.");
+    return None;
+  }
+  if text.len() > MAX_TEXT_BYTES {
+    reader.problem(&path, format!("A Markdown document can be at most {} KiB.", MAX_TEXT_BYTES / 1024));
+    return None;
+  }
+  // Only derive the filename. Preserve indentation, trailing spaces and newlines in the document itself.
+  let heading = text.trim_start().lines().next()?.strip_prefix("# ").unwrap_or("").trim();
+  let title = super::super::item_markdown::markdown_file_name(heading, "Answer");
+  Some(spec(
+    path,
+    SpecKind::Text(TextSpec {
+      id: new_uid(),
+      title,
+      text,
+      mime_type: "text/markdown",
+      from_url: None,
+      final_url: None,
+      failed: None,
+    }),
+  ))
+}
+
 fn read_note(_: &WorkAnswer, fields: &mut Fields, reader: &mut AnswerReader) -> Option<Spec> {
   let path = fields.path("text");
   let value = fields.value("text");
@@ -626,10 +661,8 @@ fn read_rating(_: &WorkAnswer, fields: &mut Fields, reader: &mut AnswerReader) -
 
 /// The items of an answer, its own item first, built for `work_item` to hold.
 ///
-/// With `existing`, the work item's current answer, a re-run rewrites that answer rather than replacing it, if it is
-/// of the same type: the answer's own item keeps its id and place, so links to it, a selection of it and, for pages,
-/// an open view of it survive a re-run. What is in it is all new, with new ids; the caller deletes what was in it
-/// before. An answer of another type is a new item.
+/// A rerun keeps the root ID of a mutable answer of the same type so links and selections survive.
+/// The caller replaces its children. Markdown answers and answers of a different type get a new root.
 pub fn build_answer(
   mut spec: Spec,
   owner_id: &Uid,
@@ -660,7 +693,10 @@ pub fn build_answer(
     return Err(builder.problems);
   }
   let mut items = builder.items;
-  if let Some(existing) = existing.filter(|existing| existing.item_type == items[0].item_type) {
+  // Text originals are immutable and keyed by item ID. A rerun publishes the newly stored object.
+  if !matches!(spec.kind, SpecKind::Text(_))
+    && let Some(existing) = existing.filter(|existing| existing.item_type == items[0].item_type)
+  {
     let built_id = std::mem::replace(&mut items[0].id, existing.id.clone());
     items[0].ordering = existing.ordering.clone();
     items[0].creation_date = existing.creation_date;
@@ -700,7 +736,7 @@ impl Build for AnswerBuilder {
   /// The answer reader leaves no cells beyond the columns, which is what the add code warns of.
 
   fn chat_item(&mut self, spec: &Spec, _at: &BuildAt, _position: Vector<i64>) -> Option<Item> {
-    self.report_invalid(&spec.path, "An answer can't hold links, text items or work items.");
+    self.report_invalid(&spec.path, "An answer can't hold links, files or work items.");
     None
   }
 }

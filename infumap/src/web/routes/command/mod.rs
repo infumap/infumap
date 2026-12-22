@@ -316,9 +316,11 @@ pub async fn serve_command_route(
       work_items::handle_work_item_info(db, object_store.clone(), &request.json_data, &session_maybe).await
     }
     "detach-work-item-result" => {
-      work_items::handle_detach_work_item_result(db, &request.json_data, &session_maybe).await
+      work_items::handle_detach_work_item_result(db, object_store, &request.json_data, &session_maybe).await
     }
-    "detach-work-items" => work_items::handle_detach_work_items(db, &request.json_data, &session_maybe).await,
+    "detach-work-items" => {
+      work_items::handle_detach_work_items(db, Some(object_store), &request.json_data, &session_maybe).await
+    }
     "detach-recipe" => work_items::handle_detach_recipe(db, &request.json_data, &session_maybe).await,
     "remap-column-inputs" => Err("Reload Infumap. Saved column selectors require manual repair.".into()),
     "apply-recipe" => work_items::handle_apply_recipe(db, &request.json_data, &session_maybe).await,

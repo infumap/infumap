@@ -41,7 +41,7 @@ export const RecipeTrashOffer: Component = () => {
     const users = `${count()} work item${count() == 1 ? " uses" : "s use"} ${one() ? "it" : "them"}`;
     return `${users}. Trashing without changes can break future runs. ` +
       "“Make independent” copies the settings so work can run again. " +
-      "“Replace with answers” keeps editable results and makes any remaining work independent.";
+      "“Replace with answers” keeps the results and makes any remaining work independent.";
   };
 
   const keyListener = (ev: KeyboardEvent) => {

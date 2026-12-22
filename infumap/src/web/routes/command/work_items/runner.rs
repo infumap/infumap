@@ -22,10 +22,10 @@ use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::{Arc, Mutex, OnceLock};
 
 use config::Config;
-use infusdk::item::Item;
 use infusdk::item::work::{
   WorkAnswer, WorkAnswerType, WorkExecution, WorkModel, WorkRead, WorkRun, WorkStatus, WorkTopics,
 };
+use infusdk::item::{Item, ItemType};
 use infusdk::util::infu::InfuResult;
 use infusdk::util::time::unix_now_secs_i64;
 use infusdk::util::uid::Uid;
@@ -36,11 +36,11 @@ use tokio::sync::Notify;
 use super::super::flush_container_sync_changes;
 use super::super::item_ops::{item_added, write_item_update};
 use super::super::scope::ResolvedScope;
-use super::super::workspace_tools::{Access, Grant, markdown_answer_notes};
+use super::super::workspace_tools::{Access, Grant, SpecKind, markdown_answer_notes};
 use super::answer::{ANSWER_TOOL, ReadAnswer, answer_tool, build_answer, problems_text, read_answer};
 use super::inputs::{ACCESS_DENIED, ResolvedReference, input_text_with_access, run_inputs};
 use super::stale::{StalenessWatch, ran_with, recipe_stamp};
-use super::work_answer;
+use super::{markdown, work_answer};
 use crate::ai::fragment_indexing::enqueue_item_search_index_removal;
 use crate::ai::inference::backend::default_model_selection;
 use crate::ai::search_eligibility::is_in_trash;
@@ -380,19 +380,32 @@ impl WorkRunner {
     }
     // Cancelling writes the outcome itself, so a stopped attempt just ends. An attempt only reads, so stopping it at
     // any await leaves nothing half done.
-    let attempt = tokio::select! {
+    let mut attempt = tokio::select! {
       attempt = self.attempt(id, &run) => attempt,
       _ = run.stop.notified() => {
         debug!("Work item '{}' was cancelled while running.", id);
         return;
       }
     };
+    // Upload outside the database lock and outside the cancellable model call. A cancellation
+    // or failed access check during upload leaves the new object unpublished.
+    let mut staged = None;
+    if let Ok(ReadAnswer::Answer(spec)) = &attempt.answer
+      && let SpecKind::Text(text) = &spec.kind
+    {
+      match markdown::store(&self.db, &self.object_store, &run.owner_id, &text.id, text.text.as_bytes()).await {
+        Ok(()) => staged = Some(text.id.clone()),
+        Err(e) => attempt.answer = Err(format!("Could not store the Markdown answer: {e}")),
+      }
+    }
     let finished_at = unix_now_secs_i64().unwrap_or_default();
-    let Some(outcome) =
-      self.write_outcome(id, attempt.answer, finished_at, attempt.ran_with, attempt.recipe, attempt.ran_on).await
-    else {
-      return;
-    };
+    let outcome = self.write_outcome(id, attempt, finished_at).await;
+    if let Some(staged) = staged
+      && self.db.lock().await.item.get(&staged).is_err()
+    {
+      markdown::discard(&self.object_store, &run.owner_id, &staged).await;
+    }
+    let Some(outcome) = outcome else { return };
     debug!("Ran work item '{}': {}.", id, outcome);
     run.finish(finished_at, outcome);
     self.write_last_run_log(id, &run).await;
@@ -467,15 +480,8 @@ impl WorkRunner {
   /// Writes the outcome of a run: the answer's items in place of the last, and the work item's run fields. All under
   /// one lock, so an edit made in between can't be lost and nothing sees a run that is done without its answer.
   /// Returns what the run came to, or None if nothing was written: the run was cancelled, or the work item deleted.
-  async fn write_outcome(
-    &self,
-    id: &Uid,
-    answer: Result<ReadAnswer, String>,
-    finished_at: i64,
-    ran_with: Vec<WorkRead>,
-    recipe: Option<String>,
-    ran_on: Option<WorkModel>,
-  ) -> Option<String> {
+  async fn write_outcome(&self, id: &Uid, attempt: Attempt, finished_at: i64) -> Option<String> {
+    let Attempt { answer, ran_with, recipe, ran_on } = attempt;
     let mut db = self.db.lock().await;
     let old_item = db.item.get(id).ok()?.clone();
     let run = old_item.work.as_ref()?.run.as_ref()?.clone();
@@ -502,13 +508,19 @@ impl WorkRunner {
     };
     let existing = work_answer(&db, &old_item).cloned();
     // Some(items) to replace the answer with: none for "not relevant", which leaves no answer.
+    let mut markdown_bytes = None;
     let built = answer.and_then(|answer| match answer {
-      ReadAnswer::Answer(spec) => build_answer(spec, &old_item.owner_id, &old_item, existing.as_ref())
-        .map_err(|problems| format!("The answer couldn't be built:\n{}", problems_text(&problems)))
-        .and_then(|items| {
-          db.item.validate_field_writes(&items).map_err(|error| error.to_string())?;
-          Ok(Some(items))
-        }),
+      ReadAnswer::Answer(spec) => {
+        if let SpecKind::Text(text) = &spec.kind {
+          markdown_bytes = Some(text.text.as_bytes().to_vec());
+        }
+        build_answer(spec, &old_item.owner_id, &old_item, existing.as_ref())
+          .map_err(|problems| format!("The answer couldn't be built:\n{}", problems_text(&problems)))
+          .and_then(|items| {
+            db.item.validate_field_writes(&items).map_err(|error| error.to_string())?;
+            Ok(Some(items))
+          })
+      }
       ReadAnswer::Irrelevant => Ok(None),
     });
     let mut item = old_item.clone();
@@ -565,6 +577,7 @@ impl WorkRunner {
     staleness.send_changes(&mut db);
     let trashed = is_in_trash(&db, &item);
     let data_dir = db.item.data_dir().to_owned();
+    let obsolete = existing.filter(|old| old.item_type == ItemType::Text && db.item.get(&old.id).is_err());
     drop(db);
     if let Some(follow_up) = follow_up {
       follow_up.queue();
@@ -573,7 +586,10 @@ impl WorkRunner {
       enqueue_item_search_index_removal(&item.owner_id, id);
     }
     for added in &changes.added {
-      item_added(&data_dir, added, None, trashed).await;
+      item_added(&data_dir, added, markdown_bytes.as_deref(), trashed).await;
+    }
+    if let Some(old) = obsolete {
+      markdown::remove(&self.object_store, &data_dir, &old.owner_id, &old.id).await;
     }
     Some(outcome)
   }
@@ -853,15 +869,15 @@ fn read_reply(
 }
 
 /// A reply in prose, from a provider that ignores `tool_choice`, as the `answer` tool's arguments, for the types prose
-/// can be read as without guessing: a note is the text, a composite its Markdown blocks, a rating a bare number. A
-/// table can't be, nor "not relevant", so then the model is asked again for a call.
+/// can be read without guessing. Notes and Markdown use the text, composites use its blocks, ratings a bare number.
+/// Tables and "not relevant" require another attempt at a tool call.
 fn prose_arguments(answer: &WorkAnswer, text: &str) -> Result<Value, String> {
   let call = format!("- Give the answer by calling `{ANSWER_TOOL}`, not as text.");
   if answer.allow_irrelevant {
     return Err(call);
   }
   match answer.answer_type {
-    WorkAnswerType::Note => Ok(json!({ "text": text })),
+    WorkAnswerType::Note | WorkAnswerType::Markdown => Ok(json!({ "text": text })),
     WorkAnswerType::Composite => Ok(json!({ "notes": markdown_answer_notes(text).ok_or(call)? })),
     WorkAnswerType::Rating => match text.trim().parse::<i64>() {
       Ok(rating) => Ok(json!({ "rating": rating })),

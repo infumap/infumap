@@ -68,7 +68,7 @@ export const DetachOffer: Component = () => {
            onmousedown={ev => ev.stopPropagation()}>
         <DialogHeader title="This is a work item's answer"
           description={`To ${TO_DO[info().gesture]}, replace the work item with its answer. ` +
-            "You can edit the answer but can no longer rerun this work item. Any shared recipe stays unchanged."} />
+            "You can no longer rerun this work item. Any shared recipe stays unchanged."} />
         <div class="flex items-center justify-end gap-2 px-3 py-2">
           <button type="button" class={dialogButtonClass()} onClick={() => info().cancel()}>Cancel</button>
           <button type="button" class={dialogButtonClass(true)} onClick={() => info().accept()}>Replace with answer</button>

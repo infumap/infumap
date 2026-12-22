@@ -22,6 +22,7 @@ import { GRID_SIZE } from "../constants";
 import { RelationshipToParent } from "../layout/relationship-to-parent";
 import { PageFlags, TableFlags } from "./base/flags-item";
 import { itemCanEdit } from "./base/capabilities-item";
+import { isAnswerOrInAnswer } from "./work-item";
 import { Item, ItemType } from "./base/item";
 import { ItemFns } from "./base/item-polymorphism";
 import { ItemIconMode, NoteFns, NoteItem } from "./note-item";
@@ -618,7 +619,7 @@ export function sourceTextItemForVirtualTextDocumentPage(pageId: Uid): TextItem 
  */
 export function titleEditableSourceForVirtualTextDocumentPage(pageId: Uid): TextItem | null {
   const source = sourceTextItemForVirtualTextDocumentPage(pageId);
-  if (source == null || source.clientOnly || source.chatAttachmentSource != null || !itemCanEdit(source)) { return null; }
+  if (source == null || source.clientOnly || source.chatAttachmentSource != null || !itemCanEdit(source) || isAnswerOrInAnswer(source)) { return null; }
   return source;
 }
 
@@ -656,7 +657,7 @@ export function openTextItemFileInNewTab(store: StoreContextModel, textItem: Tex
 
 export function persistVirtualTextDocumentPageOptions(store: StoreContextModel, page: PageItem): void {
   const source = sourceTextItemForVirtualTextDocumentPage(page.id);
-  if (source == null) { return; }
+  if (source == null || isAnswerOrInAnswer(source)) { return; }
   source.documentWidthBl = page.docWidthBl;
   source.documentShowTitle = !(page.flags & PageFlags.HideDocumentTitle);
   void serverOrRemote.updateItem(source)

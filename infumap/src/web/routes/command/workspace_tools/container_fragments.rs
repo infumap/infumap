@@ -911,10 +911,10 @@ pub(super) fn work_fragments_with_access(db: &Db, access: &Access, item: &Item) 
   split_text(&format!("Instruction: {instruction}\n\n{answer}"), FRAGMENT_MAX_CHARS)
 }
 
-/// The answer a work item reads as when read on its own: a composite or table, which is read as a container. A note
+/// The answer a work item reads as when read on its own: a container or stored document. A note
 /// or a rating is short enough to give with the instruction, in work_fragments.
 pub(in crate::web::routes::command) fn work_reads_as_answer<'a>(db: &'a Db, item: &Item) -> Option<&'a Item> {
-  answer(db, item).filter(|answer| is_container_item_type(answer.item_type))
+  answer(db, item).filter(|answer| is_container_item_type(answer.item_type) || answer.item_type == ItemType::Text)
 }
 
 /// The start of `text` where split_text would first cut it, and whether anything was left out. Only that cut is

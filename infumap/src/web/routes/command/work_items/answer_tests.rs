@@ -80,10 +80,16 @@ fn keywords(schema: &Value, out: &mut Vec<String>) {
 #[test]
 fn each_answer_type_has_a_tool_in_the_portable_subset() {
   let portable = ["type", "properties", "required", "items", "enum", "minimum", "maximum", "description"];
-  let mut answers = [WorkAnswerType::Note, WorkAnswerType::Composite, WorkAnswerType::Table, WorkAnswerType::Rating]
-    .into_iter()
-    .map(answer)
-    .collect::<Vec<_>>();
+  let mut answers = [
+    WorkAnswerType::Note,
+    WorkAnswerType::Markdown,
+    WorkAnswerType::Composite,
+    WorkAnswerType::Table,
+    WorkAnswerType::Rating,
+  ]
+  .into_iter()
+  .map(answer)
+  .collect::<Vec<_>>();
   answers.push(table(&["Company", "Date"]));
   for mut answer in answers {
     for allow_irrelevant in [false, true] {
@@ -106,6 +112,7 @@ fn each_answer_type_has_a_tool_in_the_portable_subset() {
   // a table's columns before its rows.
   for (answer_type, field) in [
     (WorkAnswerType::Note, "text"),
+    (WorkAnswerType::Markdown, "text"),
     (WorkAnswerType::Composite, "notes"),
     (WorkAnswerType::Table, "rows"),
     (WorkAnswerType::Rating, "rating"),
@@ -402,4 +409,27 @@ fn replies_seen_from_local_models_are_read_or_refused() {
   irrelevant.allow_irrelevant = true;
   assert!(matches!(read_answer(&irrelevant, &json!({ "irrelevant": true, "rows": [] })), Ok(ReadAnswer::Irrelevant)));
   assert!(answer_tool(&irrelevant).instructions.contains("give an empty answer (\"rows\": [])."));
+}
+
+#[test]
+fn markdown_accepts_one_document_and_preserves_the_original_bytes() {
+  let mut format = answer(WorkAnswerType::Markdown);
+  let text = "# Revenue / Q1\n\n    €10  \n\n|a|b|\n|-|-|\n|1|2|\n";
+  let ReadAnswer::Answer(spec) = read_answer(&format, &json!({"text": text})).unwrap() else { panic!() };
+  let SpecKind::Text(document) = &spec.kind else { panic!() };
+  assert_eq!(document.text, text);
+  let items = built(&format, json!({"text": text}));
+  assert_eq!(items.len(), 1);
+  assert_eq!(items[0].item_type, ItemType::Text);
+  assert_eq!(items[0].mime_type.as_deref(), Some("text/markdown"));
+  assert_eq!(items[0].file_size_bytes, Some(text.len() as i64));
+  assert_eq!(items[0].spatial_width_gr, work_item().spatial_width_gr);
+  assert!(!items[0].title.as_ref().unwrap().contains('/'));
+  for value in
+    [json!({}), json!({"text": false}), json!({"text":"  \n"}), json!({"text":"x".repeat(MAX_TEXT_BYTES + 1)})]
+  {
+    assert_eq!(one_problem(&format, value).0, "text");
+  }
+  format.allow_irrelevant = true;
+  assert!(matches!(read_answer(&format, &json!({"irrelevant": true, "text": ""})), Ok(ReadAnswer::Irrelevant)));
 }

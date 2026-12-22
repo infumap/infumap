@@ -498,6 +498,7 @@ const TYPES: &[(&str, &str)] = &[
 
 const ANSWERS: &[(&str, WorkAnswerType)] = &[
   ("note", WorkAnswerType::Note),
+  ("markdown", WorkAnswerType::Markdown),
   ("composite", WorkAnswerType::Composite),
   ("table", WorkAnswerType::Table),
   ("rating", WorkAnswerType::Rating),
@@ -1156,6 +1157,16 @@ mod tests {
 
   fn page_id() -> Uid {
     PAGE.trim_start_matches("infumap://").to_owned()
+  }
+
+  #[test]
+  fn markdown_is_available_for_work_and_recipes() {
+    for kind in ["work", "recipe"] {
+      let input = into_page(json!([{"type": kind, "title": "Report", "instruction": "Review", "answer": "markdown"}]));
+      let call = parse_call(&input).unwrap();
+      let SpecKind::Work(work) = &call.additions[0].items[0].kind else { panic!() };
+      assert_eq!(work.answer.as_ref().unwrap().answer_type, WorkAnswerType::Markdown);
+    }
   }
 
   #[test]

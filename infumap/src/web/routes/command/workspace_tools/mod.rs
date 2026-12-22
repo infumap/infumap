@@ -39,7 +39,9 @@ pub(super) use access::{Access, Grant};
 pub(super) use activity::fragment_result_position;
 pub(super) use activity::tool_finished_activity;
 pub(crate) use add::web_download_url_from_config;
-pub(super) use add::{At as BuildAt, Build, Holder, NoteSpec, Spec, SpecKind, TableSpec, note_spec};
+pub(super) use add::{
+  At as BuildAt, Build, Holder, MAX_TEXT_BYTES, NoteSpec, Spec, SpecKind, TableSpec, TextSpec, note_spec,
+};
 pub(super) use container_fragments::{
   document_body_markdown, document_note_markdown, is_tabular, item_heading, item_label, item_lines, item_link,
   item_markdown, mapped_row, page_export_markdown, readable_children_in_display_order,

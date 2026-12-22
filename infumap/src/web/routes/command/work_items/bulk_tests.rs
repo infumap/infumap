@@ -74,7 +74,7 @@ async fn detaching_all_of_a_recipe_replaces_its_work_items_and_leaves_those_with
   let db = Arc::new(tokio::sync::Mutex::new(t.db));
 
   let json = json!({ "recipeId": base }).to_string();
-  let response = parsed(handle_detach_work_items(&db, &json, &session(&user_id)).await);
+  let response = parsed(handle_detach_work_items(&db, None, &json, &session(&user_id)).await);
   assert_eq!(response["detached"], 2);
   assert_eq!(response["skipped"], json!([{ "id": unanswered, "why": "There is no answer to keep." }]));
   assert_eq!(response["summary"], "Replaced 2 work items with their answers. 1 had no answer to keep.");
@@ -100,15 +100,15 @@ async fn detaching_work_items_by_id_leaves_a_recipe_and_takes_one_way_of_naming_
   let db = Arc::new(tokio::sync::Mutex::new(t.db));
 
   let json = json!({ "ids": [base, answered] }).to_string();
-  let response = parsed(handle_detach_work_items(&db, &json, &session(&user_id)).await);
+  let response = parsed(handle_detach_work_items(&db, None, &json, &session(&user_id)).await);
   assert_eq!(response["detached"], 1);
   assert_eq!(response["skipped"], json!([{ "id": base, "why": "A recipe has no answer." }]));
   assert_eq!(response["summary"], "Replaced 1 work item with its answer. 1 was a recipe.");
 
   let json = json!({ "ids": [answered], "recipeId": base }).to_string();
-  assert!(handle_detach_work_items(&db, &json, &session(&user_id)).await.is_err());
+  assert!(handle_detach_work_items(&db, None, &json, &session(&user_id)).await.is_err());
   let json = json!({ "recipeId": answered }).to_string();
-  assert!(handle_detach_work_items(&db, &json, &session(&user_id)).await.is_err());
+  assert!(handle_detach_work_items(&db, None, &json, &session(&user_id)).await.is_err());
 }
 
 #[tokio::test]

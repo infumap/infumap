@@ -124,7 +124,7 @@ pub(super) fn rewrite_item_links(markdown: &str, mut target: impl FnMut(&str) ->
 
 /// A file name for the title: characters file systems refuse become "_", and runs of whitespace one space. The title
 /// is the file name, not a heading in the file, because a .md file opened in Infumap takes its title from its name.
-fn markdown_file_name(title: &str, fallback: &str) -> String {
+pub(super) fn markdown_file_name(title: &str, fallback: &str) -> String {
   format!("{}.md", file_name_stem(title, fallback))
 }
 

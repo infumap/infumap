@@ -22,6 +22,7 @@ mod bulk;
 mod detach;
 mod fill;
 mod inputs;
+mod markdown;
 mod recipe;
 mod runner;
 mod stale;
@@ -51,6 +52,7 @@ pub(super) use fill::{
 pub(super) use inputs::{
   ACCESS_DENIED, input_text, readable_recipe, resolve_references, run_inputs, validate_inputs, validate_placements,
 };
+pub(super) use markdown::with_detach;
 use recipe::{definition_item, repair_hint};
 pub(super) use recipe::{instances, validate_recipe_reference};
 use runner::WorkRunner;

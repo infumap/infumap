@@ -332,12 +332,15 @@ export const ItemFns = {
     const item = visualElement.displayItem;
     // An answer stands for its work item and is read-only: a click focuses it, with the work item's toolbar, rather
     // than editing it (or, for a rating, changing it). What's in an answer is hit as the answer (answerHitAsAWhole).
-    // A click on it once it's focused is one to edit it, as a click is on an item that isn't an answer: that's offered
-    // Detach, then made again on what replaces it.
+    // A second click opens a Markdown document for reading. For editable answers it offers to detach first.
     if (answerHolderMaybe(item) != null) {
       const alreadyFocused = store.history.getFocusPath() == VeFns.veToPath(visualElement);
       if (WorkFns.handleClick(visualElement, store) && alreadyFocused) {
-        offerDetachToClickAt(store, visualElement, CursorEventState.getLatestClientPx());
+        if (isText(item)) {
+          void TextFns.openDocumentPopup(visualElement, store);
+        } else {
+          offerDetachToClickAt(store, visualElement, CursorEventState.getLatestClientPx());
+        }
       }
       return;
     }
@@ -407,8 +410,8 @@ export const ItemFns = {
       return;
     }
 
-    // Text line items in list and table pages pop up as a (virtual) document page.
-    if (isText(item) && !isFromAttachment && TextFns.isPageLineItem(visualElement)) {
+    // Show the document directly for Markdown answers and text line items on list and table pages.
+    if (isText(item) && (answerHolderMaybe(item) != null || (!isFromAttachment && TextFns.isPageLineItem(visualElement)))) {
       void TextFns.openDocumentPopup(visualElement, store);
       return;
     }

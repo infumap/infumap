@@ -1163,6 +1163,7 @@ impl ItemDb {
         | (ItemType::Composite, ItemType::Page)
         // A work item replaced by its answer (Detach), which takes its place and id.
         | (ItemType::Work, ItemType::Note)
+        | (ItemType::Work, ItemType::Text)
         | (ItemType::Work, ItemType::Composite)
         | (ItemType::Work, ItemType::Table)
         | (ItemType::Work, ItemType::Rating)

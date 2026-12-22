@@ -294,7 +294,7 @@ export const Toolbar_WorkItemPopup: Component = () => {
         }</Show>
         <Show when={workItemCanDetachResult(workItem())}>
           <button type="button" class={`mt-1 ${DIALOG_LINK_CLASS}`}
-            title="Keep the editable answer. This work item can no longer run."
+            title="Keep the answer in place. This work item can no longer run."
             onClick={() => {
               const work = workItem();
               store.overlay.toolbarPopupInfoMaybe.set(null);
@@ -341,9 +341,10 @@ export const Toolbar_WorkItemPopup: Component = () => {
 
   const ANSWER_TYPES: Array<[WorkAnswerType, string, string]> = [
     ["note", "Note", "One paragraph"],
-    ["composite", "Composite", "Notes: headings, paragraphs, bullet points. For a list of things, or anything longer"],
-    ["table", "Table", "Rows, with a cell per column"],
-    ["rating", "Rating", "A whole number from 0 to 5: say in the instruction what the scale means"],
+    ["markdown", "Markdown", "A formatted document or report. Recommended for longer answers"],
+    ["composite", "Composite", "Separate notes you can edit individually after choosing “Replace with answer”"],
+    ["table", "Table", "Structured rows and columns"],
+    ["rating", "Rating", "A score from 0 to 5. Describe the scale in the instruction"],
   ];
   const answer = (): WorkAnswer =>
     (isInstance() ? current()?.recipe?.answer : workItem().workAnswer) ?? { type: "note" };
@@ -403,6 +404,7 @@ export const Toolbar_WorkItemPopup: Component = () => {
             May answer “not relevant”
           </label>
         </div>
+        <div class={`mt-1 ${DIALOG_NOTE_CLASS}`}>{ANSWER_TYPES.find(([type]) => type == answer().type)?.[2]}</div>
         <Show when={answer().type == "table"}>
           <div class={`mt-[8px] mb-[4px] ${DIALOG_LABEL_CLASS}`}>Columns</div>
           <textarea ref={columnsArea} rows={3}

@@ -20,6 +20,7 @@ import { isComposite } from "../../items/composite-item";
 import { ArrangeAlgorithm, asPageItem, isPage } from "../../items/page-item";
 import { isQueryItem } from "../../items/query-item";
 import { isTable } from "../../items/table-item";
+import { isText } from "../../items/text-item";
 import { isContainer } from "../../items/base/container-item";
 import { HitboxFlags, HitboxFns, HitboxMeta } from "../../layout/hitbox";
 import { getDockScrollYPx } from "../../layout/arrange/dock";
@@ -212,7 +213,9 @@ function answerHitAsAWhole(store: StoreContextModel, posOnDesktopPx: Vector, hit
     // Keep the selected column when the menu offers to detach the table.
     const keepMeta = hit.overElementMeta?.compositeMoveOut ||
       (hit.hitboxType & (HitboxFlags.TableColumnContextMenu | HitboxFlags.TableFieldHeading));
-    return { ...hit, hitboxType: hit.hitboxType & ANSWER_HITBOX_FLAGS, overElementMeta: keepMeta ? hit.overElementMeta : null };
+    // A compact Text attachment has only an OpenAttachment hitbox for reading the document.
+    const allowed = isText(overVe.displayItem) ? ANSWER_HITBOX_FLAGS | HitboxFlags.OpenAttachment : ANSWER_HITBOX_FLAGS;
+    return { ...hit, hitboxType: hit.hitboxType & allowed, overElementMeta: keepMeta ? hit.overElementMeta : null };
   }
   let answerVes = hit.overVes;
   while (answerHolderMaybe(answerVes.get().displayItem) == null) {

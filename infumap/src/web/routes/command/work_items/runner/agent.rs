@@ -159,7 +159,13 @@ fn read_response(answer: &WorkAnswer, reply: &OpenAiChatMessage) -> Result<ReadA
   if calls.len() > 1 {
     return Err("Give exactly one answer, in a separate call.".to_owned());
   }
-  let text = reply.content.as_deref().map(|s| without_thinking(s).trim().to_owned()).filter(|s| !s.is_empty());
+  // Indentation and trailing spaces can carry formatting in a Markdown document.
+  let text = reply
+    .content
+    .as_deref()
+    .map(without_thinking)
+    .filter(|s| !s.trim().is_empty())
+    .map(|s| if answer.answer_type == WorkAnswerType::Markdown { s.to_owned() } else { s.trim().to_owned() });
   let parsed = calls
     .iter()
     .map(|call| (call.function.name.clone(), tool_call_arguments_value(call).map_err(|e| e.to_string())))

@@ -50,7 +50,7 @@ import { itemState } from '../store/ItemState';
 
 
 /** The item type a work item's answer is. */
-export type WorkAnswerType = "note" | "composite" | "table" | "rating";
+export type WorkAnswerType = "note" | "markdown" | "composite" | "table" | "rating";
 
 export interface WorkAnswer {
   type: WorkAnswerType,

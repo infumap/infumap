@@ -14,7 +14,7 @@
 // You should have received a copy of the GNU Affero General Public License
 // along with this program.  If not, see <https://www.gnu.org/licenses/>.
 
-//! Replace a work item with its editable answer in place. Any shared recipe stays unchanged.
+//! Replace a work item with its answer in place. Any shared recipe stays unchanged.
 
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
@@ -211,22 +211,31 @@ fn refused(message: &str) -> serde_json::Map<String, Value> {
 /// `refused`.
 pub(in crate::web::routes::command) async fn handle_detach_work_item_result(
   db: &Arc<tokio::sync::Mutex<Db>>,
+  store: &Arc<crate::storage::object::ObjectStore>,
   json_data: &str,
   session_maybe: &Option<Session>,
 ) -> InfuResult<Option<String>> {
   let session = session_maybe.as_ref().ok_or("Session is required to detach a result.")?;
   let request: DetachRequest = serde_json::from_str(json_data)?;
-  let mut db = db.lock().await;
-  let staleness = super::StalenessWatch::before_fields(&db, &session.user_id, db.item.get(&request.id).ok());
-  let recipe = db.item.get(&request.id)?.work.as_ref().and_then(|work| work.archetype_id.clone());
-  let result = detach(&mut db, &session.user_id, &request.id).await?;
-  if !result.contains_key("refused")
-    && let Some(id) = recipe
-  {
-    super::resend(&mut db, &session.user_id, &id)?;
-  }
-  staleness.send_changes(&mut db);
-  Ok(Some(serde_json::to_string(&result)?))
+  super::with_detach(
+    db,
+    Some(store),
+    &session.user_id,
+    |_| Ok(vec![request.id.clone()]),
+    async |db, _| {
+      let staleness = super::StalenessWatch::before_fields(db, &session.user_id, db.item.get(&request.id).ok());
+      let recipe = db.item.get(&request.id)?.work.as_ref().and_then(|work| work.archetype_id.clone());
+      let result = detach(db, &session.user_id, &request.id).await?;
+      if !result.contains_key("refused")
+        && let Some(id) = recipe
+      {
+        super::resend(db, &session.user_id, &id)?;
+      }
+      staleness.send_changes(db);
+      Ok(Some(serde_json::to_string(&result)?))
+    },
+  )
+  .await
 }
 
 /// The answer takes the work item's id, not the other way round. Either way one set of references has to be moved: the

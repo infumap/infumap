@@ -114,7 +114,7 @@ pub(in crate::web::routes::command) trait Build {
   fn skip(&mut self, _spec: &Spec) -> bool {
     false
   }
-  /// Builds links, text, downloaded files and work items for a chat.
+  /// Builds links, downloaded files and work items for a chat.
   /// None leaves the spec out, with the problems reported.
   fn chat_item(&mut self, _spec: &Spec, _at: &At, _position: Vector<i64>) -> Option<Item> {
     None
@@ -229,12 +229,24 @@ pub(in crate::web::routes::command) trait Build {
         relationship,
         DividerDirection::Horizontal,
       ),
-      SpecKind::Link { .. } | SpecKind::Text(_) | SpecKind::File(_) | SpecKind::Work(_) => {
-        match self.chat_item(spec, &at, position) {
-          Some(item) => item,
-          None => return,
-        }
+      SpecKind::Text(text) => {
+        let mut item = Item::new_text(
+          parent_id,
+          ordering,
+          position,
+          width(TEXT_WIDTH_BL),
+          relationship,
+          &text.title,
+          text.mime_type,
+          text.text.len() as i64,
+        );
+        item.id = text.id.clone();
+        item
       }
+      SpecKind::Link { .. } | SpecKind::File(_) | SpecKind::Work(_) => match self.chat_item(spec, &at, position) {
+        Some(item) => item,
+        None => return,
+      },
     };
     for (setting, value) in &spec.settings {
       (setting.apply)(&mut item, value);

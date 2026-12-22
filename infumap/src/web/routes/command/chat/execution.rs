@@ -222,12 +222,12 @@ impl InfumapData {
       user_id,
       scope: self.scope(),
       context: write::WriteContext {
+        store: self.object_store.as_ref(),
         granted,
         model: self.work_model.as_ref(),
         default_model: None,
         history: Some((self, call_id)),
       },
-      store: self.object_store.as_ref(),
       downloader: self.downloader.as_ref(),
     }
   }

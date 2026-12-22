@@ -385,6 +385,12 @@ A recipe defines the instruction, input references, tools, answer format and mod
 it shares these settings. Relative inputs resolve where the work item sits, so Toyota and Ford
 can read different reports. Each has its own answer and run status. Recipes cannot use other recipes.
 
+Choose **Note** for one paragraph or **Markdown** for a longer answer such as a report with
+headings, lists and tables. Click the Markdown answer’s icon to read it without replacing the work
+item. Other work items can use the whole document as an input. Choose **Composite** for a collection
+of notes you want to rearrange or edit individually after replacing the work item. **Table** gives
+you rows and columns, and **Rating** gives you a whole number from 0 to 5.
+
 Open **Read-only tools** in the work item or recipe editor to let the model look up evidence
 before it answers. Leave every source unchecked to use just the instruction and inputs.
 **Infumap** allows workspace search and reading. A run started in chat keeps that chat’s scope
@@ -424,7 +430,8 @@ nested contents. Ask for a recipe’s instances across locations to include work
 
 - Applying a recipe skips linked rows and occupied fields. A blank note or work waiting for an answer
   already occupies a field.
-- **Replace with answer** makes the result editable and keeps the work item's link and field name.
+- **Replace with answer** keeps the result at the work item's link, with the same field name.
+  You can edit the result directly except for Markdown, which becomes a Text item with fixed contents.
   You can no longer rerun that work item. The shared recipe stays available.
 - **Edit recipe** changes the shared settings for every instance. Existing answers stay until rerun.
 - **Make independent** copies the current recipe settings into the work item. You can still run it.

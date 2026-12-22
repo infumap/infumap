@@ -1177,20 +1177,6 @@ impl<'a> Build for Planner<'a, '_> {
           &target.id,
         )
       }
-      SpecKind::Text(text) => {
-        let mut item = Item::new_text(
-          parent_id,
-          ordering,
-          position,
-          width(TEXT_WIDTH_BL),
-          relationship,
-          &text.title,
-          text.mime_type,
-          text.text.len() as i64,
-        );
-        item.id = text.id.clone();
-        item
-      }
       SpecKind::File(file) => Item {
         id: file.id.clone(),
         item_type: ItemType::File,

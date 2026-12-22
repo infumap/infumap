@@ -95,7 +95,7 @@ pub(super) fn tool_spec() -> OpenAiToolSpec {
     function: OpenAiToolFunctionSpec {
       name: TOOL_NAME.to_owned(),
       description: "Manage existing work. Run, check status, edit recipes or remove work this chat created. \
-        The detach action permanently replaces work items with their editable answers. Shared recipes stay unchanged. \
+        The detach action permanently replaces work items with their answers. Shared recipes stay unchanged. \
         Runs are asynchronous. For examples use infumap_help with topic work."
         .to_owned(),
       parameters: json!({
@@ -586,7 +586,7 @@ fn detach_summary(action: &str, from: &str, replaced: usize, left: &[&str], unwr
   }
   if replaced > 0 {
     summary.push_str(
-      " Each replacement is editable and keeps the work item's link and field. It can no longer run. \
+      " Each replacement keeps the work item's link and field. It can no longer run. \
        Any shared recipe stays unchanged.",
     );
   }
@@ -1057,33 +1057,30 @@ pub(super) async fn run<'a>(
       }
     }
     Call::Detach { target } => {
-      let mut db = db.lock().await;
-      let (ids, mut left, unwritable, from) = match plan_detach(&db, &grant, &target) {
-        Ok(plan) => (
-          plan.replace.iter().map(|item| item.id.clone()).collect::<Vec<_>>(),
-          plan.left.iter().map(|(item, why)| (item.id.clone(), why.clone())).collect::<Vec<_>>(),
-          plan.unwritable,
-          plan.source.phrase().to_owned(),
-        ),
-        Err(message) => return error(message),
-      };
-      let done = match detach_each(&mut db, &user_id.to_owned(), ids).await {
-        Ok(done) => done,
-        Err(e) => return error(e.message().to_owned()),
-      };
-      // Planned under the same hold of the lock, so detach leaves none the plan didn't: a guard.
-      left.extend(done.skipped.into_iter().map(|skipped| (skipped.id, skipped.why)));
-      let whys = left.iter().map(|(_, why)| why.as_str()).collect::<Vec<_>>();
-      let summary = detach_summary("Replaced", &from, done.detached.len(), &whys, unwritable);
-      let left = left
-        .iter()
-        .take(MAX_STATUS_LINES)
-        .map(|(id, why)| match db.item.get(id) {
-          Ok(item) => json!({ "item": named(&db, &grant.access(), item), "why": why }),
-          Err(_) => json!({ "item": format!("infumap://{id}"), "why": why }),
-        })
-        .collect::<Vec<_>>();
-      json!({ "summary": summary, "replaced": done.detached.len(), "left": left }).to_string()
+      let select =
+        |db: &Db| Ok(plan_detach(db, &grant, &target)?.replace.into_iter().map(|item| item.id.clone()).collect());
+      let result = super::super::work_items::with_detach(db, context.store, user_id, select, async |db, ids| {
+        let plan = plan_detach(db, &grant, &target)?;
+        let mut left = plan.left.iter().map(|(item, why)| (item.id.clone(), why.clone())).collect::<Vec<_>>();
+        let unwritable = plan.unwritable;
+        let from = plan.source.phrase().to_owned();
+        let done = detach_each(db, user_id, ids).await?;
+        // Planned under the same hold of the lock, so detach leaves none the plan didn't: a guard.
+        left.extend(done.skipped.into_iter().map(|skipped| (skipped.id, skipped.why)));
+        let whys = left.iter().map(|(_, why)| why.as_str()).collect::<Vec<_>>();
+        let summary = detach_summary("Replaced", &from, done.detached.len(), &whys, unwritable);
+        let left = left
+          .iter()
+          .take(MAX_STATUS_LINES)
+          .map(|(id, why)| match db.item.get(id) {
+            Ok(item) => json!({ "item": named(db, &grant.access(), item), "why": why }),
+            Err(_) => json!({ "item": format!("infumap://{id}"), "why": why }),
+          })
+          .collect::<Vec<_>>();
+        Ok(json!({ "summary": summary, "replaced": done.detached.len(), "left": left }).to_string())
+      })
+      .await;
+      result.unwrap_or_else(|e| error(e.message().to_owned()))
     }
     Call::Status { target } => {
       let db = db.lock().await;

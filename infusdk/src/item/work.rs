@@ -191,6 +191,7 @@ pub struct WorkModel {
 #[serde(rename_all = "lowercase")]
 pub enum WorkAnswerType {
   Note,
+  Markdown,
   Composite,
   Table,
   Rating,
@@ -200,6 +201,7 @@ impl WorkAnswerType {
   pub fn as_str(self) -> &'static str {
     match self {
       WorkAnswerType::Note => "note",
+      WorkAnswerType::Markdown => "markdown",
       WorkAnswerType::Composite => "composite",
       WorkAnswerType::Table => "table",
       WorkAnswerType::Rating => "rating",
