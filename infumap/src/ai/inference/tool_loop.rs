@@ -29,6 +29,10 @@ pub(crate) trait RunLog {
   async fn request(&mut self, endpoint: &ChatEndpoint, payload: &OpenAiChatCompletionRequest) -> InfuResult<usize>;
   async fn response(&mut self, number: usize, result: &InfuResult<OpenAiChatMessage>) -> InfuResult<()>;
   async fn message(&mut self, message: &OpenAiChatMessage) -> InfuResult<()>;
+  /// Commit a pending user correction between requests, after all tool results are recorded.
+  async fn apply_steer(&mut self, _messages: &mut Vec<OpenAiChatMessage>) -> InfuResult<Option<String>> {
+    Ok(None)
+  }
 }
 
 /// A structured run has one terminal tool. Its arguments go to the caller for
@@ -49,6 +53,7 @@ pub(crate) async fn run_with_tools(
   mut log: Option<impl RunLog>,
 ) -> InfuResult<()> {
   let counts = CallCounts::default();
+  let mut round = 0;
   let mut tool_rounds = 0;
   let mut calls = 0;
   let (answer, max_rounds, max_calls) = match mode {
@@ -61,7 +66,14 @@ pub(crate) async fn run_with_tools(
     offered
   });
   loop {
-    let round = tool_rounds + 1;
+    if let Some(log) = &mut log
+      && let Some(text) = log.apply_steer(messages).await?
+    {
+      // Only the user's own words belong in the privacy review, never the partial output.
+      tools.review_context.user_instruction.push_str("\n\n");
+      tools.review_context.user_instruction.push_str(&text);
+    }
+    round += 1;
     let final_only = tool_rounds >= max_rounds || calls >= max_calls || specs.is_empty();
     let available = match answer {
       Some(tool) if final_only => std::slice::from_ref(tool),
@@ -76,7 +88,13 @@ pub(crate) async fn run_with_tools(
       }
       None => None,
     };
-    let reply = send_chat_completion(endpoint, &payload, round, progress).await;
+    // Only interrupt inference. Dropping execute_round could lose a completed write,
+    // or leave a tool call without the corresponding result in the next request.
+    let reply = tokio::select! {
+      biased;
+      _ = tools.host.steering() => continue,
+      reply = send_chat_completion(endpoint, &payload, round, progress) => reply,
+    };
     if let Some((log, number)) = recording {
       log.response(number, &reply).await?;
     }

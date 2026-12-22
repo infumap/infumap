@@ -26,6 +26,8 @@ struct Turn {
   started_at: Value,
   user: User,
   settings: Value,
+  #[serde(skip_serializing_if = "Vec::is_empty")]
+  messages: Vec<Fields>,
   rounds: Vec<Round>,
   #[serde(flatten)]
   end: Option<Fields>,
@@ -202,6 +204,7 @@ impl Turn {
       started_at,
       user: User { text, content, details: fields },
       settings,
+      messages: vec![],
       rounds: vec![],
       end: None,
       ended_at: None,
@@ -221,6 +224,14 @@ impl Turn {
         self.rounds.push(Round { number, request: fields, ..Default::default() });
       }
       "response" => self.rounds.last_mut().ok_or("Reply without a request.")?.reply(fields)?,
+      "message" if self.rounds.is_empty() => {
+        let mut message = object(take(&mut fields, "message")?)?;
+        if message.get("role").and_then(Value::as_str) != Some("user") {
+          return Err("Only user messages can precede the first request.".into());
+        }
+        merge(&mut message, fields)?;
+        self.messages.push(message);
+      }
       "message" => self.rounds.last_mut().ok_or("Message without a request.")?.message(fields)?,
       "end" => self.finish(fields)?,
       _ => return Err("Unknown transcript record.".into()),
@@ -229,7 +240,7 @@ impl Turn {
   }
 
   fn finish(&mut self, mut end: Fields) -> InfuResult<()> {
-    if ["startedAt", "user", "settings", "rounds"].iter().any(|key| end.contains_key(*key)) {
+    if ["startedAt", "user", "settings", "messages", "rounds"].iter().any(|key| end.contains_key(*key)) {
       return Err("Conflicting turn fields.".into());
     }
     for review in list(&mut end, "privacyReviews")? {

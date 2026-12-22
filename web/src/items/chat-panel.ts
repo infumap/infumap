@@ -53,7 +53,7 @@ import type { StoreContextModel } from "../store/StoreProvider";
 import { SOLO_ITEM_HOLDER_PAGE_UID, type Uid } from "../util/uid";
 import {
   ensureQueryChatLoaded, prepareNewChat, canContinueQueryChat,
-  isQueryChatSentFromNote, queryChatHasContent, submitQueryChatMessage,
+  queryChatHasContent, submitQueryChatMessage,
 } from "./chat";
 import {
   CHAT_ATTACHMENTS_MAX_COUNT, ChatDraftAttachment, pastedItemAttachment, pastedTextAttachment,
@@ -62,14 +62,12 @@ import { chatAttachedItemIds } from "./chat-context";
 import { asPageItem, isPage } from "./page-item";
 import { asQueryItem, isQueryItem, openQueryAsRoot, type QueryItem } from "./query-item";
 import { getChatRuntime } from "./chat-runtime";
-import { asCompositeItem, isComposite } from "./composite-item";
-import { asNoteItem, isNote } from "./note-item";
 import { ensureQueryConfigurationReady } from "./query-configuration-state";
 
 /** How many recent chats the panel's chooser lists before "All chats". */
 const RECENT_CHATS_SHOWN = 8;
 
-const panelDraft = createChatDraft();
+export const panelDraft = createChatDraft();
 const {
   text: draftText, setText: setDraftText, attachments: draftAttachments, setAttachments: setDraftAttachments,
   pending: pendingAttachments, setPending: setPendingAttachments, error: attachmentError, setError: setAttachmentError,
@@ -164,17 +162,6 @@ export function chatPanelChatItem(store: StoreContextModel): QueryItem | null {
   return queryItem;
 }
 
-/** The text of a "You" turn, empty for an attachment-only message. Null for any other root. */
-export function userTurnText(rootId: Uid): string | null {
-  const root = itemState.get(rootId);
-  if (root == null || !isComposite(root) || asCompositeItem(root).title != "You") { return null; }
-  for (const childId of asCompositeItem(root).computed_children) {
-    const child = itemState.get(childId);
-    if (child != null && isNote(child) && !isQueryChatSentFromNote(child.id)) { return asNoteItem(child).title; }
-  }
-  return "";
-}
-
 /**
  * The panel's chat's title. A new chat's title is set by the server and reaches this tab later; until then its first
  * message names it, as the server will.
@@ -184,8 +171,9 @@ export function chatPanelChatTitle(store: StoreContextModel): string {
   if (item == null) { return ""; }
   const title = item.title.trim();
   if (title != "") { return title; }
-  for (const rootId of getChatRuntime(store, item).transcript.rootItemIds) {
-    const line = userTurnText(rootId)?.split("\n").find(line => line.trim() != "")?.trim();
+  const { rootItemIds, userTurns } = getChatRuntime(store, item).transcript;
+  for (const rootId of rootItemIds) {
+    const line = userTurns[rootId]?.text.split("\n").find(line => line.trim() != "")?.trim();
     if (line != null) { return line; }
   }
   return "Chat";

@@ -456,6 +456,7 @@ export class ChatStreamControl {
 
 export interface ChatRunSnapshot {
   revision: number,
+  steers?: string[],
   resolvedAttachments?: Array<LoadChatAttachment>,
   startedAt: number,
   endedAt: number | null,
@@ -476,6 +477,7 @@ interface ChatStreamEventBase {
 
 export type ChatStreamEvent = ChatStreamEventBase & (
   { type: "snapshot", snapshot: ChatRunSnapshot } |
+  { type: "steered", text: string } |
   { type: "status", text: string, response?: { round: number, info: ChatResponseInfo }, privacy?:
     | { type: "reviewed", review: PrivacyReview }
     | { type: "approval", round: number, callId: string, outcome: ReviewApproval }
@@ -547,6 +549,7 @@ export interface ChatSentFrom {
 export interface LoadChatTurn {
   requestId: string,
   text: string,
+  steers?: string[],
   status: ChatTurnStatus,
   inHistory: boolean,
   startedAt: number,
@@ -1875,6 +1878,17 @@ export const server = {
     return streamChatCommand({ queryItemId, requestId }, onEvent, signal, onConnectionChange, control, true);
   },
 
+  steerChat: async (queryItemId: Uid, requestId: string, expectedSteers: number, text: string, signal: AbortSignal): Promise<void> => {
+    const response = await localFetch("/chat/steer", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ queryItemId, requestId, expectedSteers, text }),
+      signal,
+    });
+    if (response.status == 409) { throw new Error("The response changed or ended. Check the chat before sending again."); }
+    if (!response.ok) { throw new Error("Could not steer this response."); }
+  },
+
   chatBackends: async (): Promise<ChatBackends> => {
     return fetchChatBackends();
   },
@@ -2738,6 +2752,7 @@ function validChatSnapshot(value: unknown): value is ChatRunSnapshot {
   if (!isChatRecord(value)) { return false; }
   const phases = ["submitted", "thinking", "answering", "awaiting_approval", "using_tools", "materializing", "complete", "cancelled", "error", "interrupted"];
   return chatNumber(value.revision) && value.revision > 0 && validChatAttachments(value.resolvedAttachments) && chatNumber(value.startedAt) &&
+    (value.steers == null || (Array.isArray(value.steers) && value.steers.every(text => typeof text == "string"))) &&
     (value.endedAt === null || chatNumber(value.endedAt)) && typeof value.phase == "string" && phases.includes(value.phase) &&
     typeof value.statusText == "string" && validChatRounds(value.rounds) && typeof value.answerPreview == "string" &&
     (value.contextTokens === null || (isChatRecord(value.contextTokens) && chatNumber(value.contextTokens.tokens) &&
@@ -2755,6 +2770,7 @@ function parseChatStreamEvent(value: unknown): ChatStreamEvent {
   let valid: boolean;
   switch (value.type) {
     case "snapshot": valid = validChatSnapshot(value.snapshot); break;
+    case "steered": valid = typeof value.text == "string"; break;
     case "status": {
       const update = value.privacy;
       const response = value.response;
@@ -2840,6 +2856,7 @@ async function reconcileMissingChatRun(
   return parseChatStreamEvent({
     requestId, type: "snapshot", snapshot: {
       revision: loaded.revision - loaded.turns.length + index + 1,
+      steers: turn.steers,
       resolvedAttachments,
       startedAt: turn.startedAt, endedAt: turn.endedAt, phase: phases[turn.status],
       statusText: turn.status == "completed" ? "Chat complete" : `Chat ${turn.status}`,

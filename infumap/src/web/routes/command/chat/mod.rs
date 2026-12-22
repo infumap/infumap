@@ -535,6 +535,9 @@ enum ChatStreamEventKind {
   Snapshot {
     snapshot: runs::RunSnapshot,
   },
+  Steered {
+    text: String,
+  },
   Status {
     text: String,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -715,6 +718,13 @@ impl ChatProgressReporter {
 
   async fn status(&self, text: &str) {
     self.send(ChatStreamEventKind::status(text)).await;
+  }
+
+  async fn steering(&self) {
+    match &self.activity {
+      Some(activity) => runs::RunState::steering(activity).await,
+      None => std::future::pending().await,
+    }
   }
 
   async fn review_update(&self, text: &str, update: ReviewUpdate) {
@@ -1082,56 +1092,66 @@ struct ChatRunControlRequest {
   request_id: String,
 }
 
-/// POST {queryItemId, requestId}: a snapshot followed by live NDJSON, or a single terminal snapshot.
-pub async fn serve_chat_resume_route(
+pub async fn serve_chat_run_control(
   db: &Arc<tokio::sync::Mutex<Db>>,
   object_store: &object::ObjectStore,
   request: Request<hyper::body::Incoming>,
-) -> Response<BoxBody<Bytes, hyper::Error>> {
-  serve_chat_run_control(db, object_store, request, false).await
-}
-
-/// POST {queryItemId, requestId}: request cancellation and return the authoritative terminal snapshot as JSON.
-pub async fn serve_chat_cancel_route(
-  db: &Arc<tokio::sync::Mutex<Db>>,
-  object_store: &object::ObjectStore,
-  request: Request<hyper::body::Incoming>,
-) -> Response<BoxBody<Bytes, hyper::Error>> {
-  serve_chat_run_control(db, object_store, request, true).await
-}
-
-async fn serve_chat_run_control(
-  db: &Arc<tokio::sync::Mutex<Db>>,
-  object_store: &object::ObjectStore,
-  request: Request<hyper::body::Incoming>,
-  cancel: bool,
 ) -> Response<BoxBody<Bytes, hyper::Error>> {
   use hyper::StatusCode;
 
+  #[derive(Deserialize)]
+  #[serde(rename_all = "camelCase")]
+  struct Control {
+    #[serde(flatten)]
+    run: ChatRunControlRequest,
+    text: Option<String>,
+    expected_steers: Option<usize>,
+  }
+
+  let cancel = request.uri().path() == "/chat/cancel";
+  let steer = request.uri().path() == "/chat/steer";
   if request.method() == "OPTIONS" {
     return cors_response();
   }
   if request.method() != "POST" {
-    return chat_tool_error_response(StatusCode::METHOD_NOT_ALLOWED, "Use POST for chat resume or cancellation.");
+    return chat_tool_error_response(StatusCode::METHOD_NOT_ALLOWED, "Use POST for chat controls.");
   }
   let Some(session) = get_and_validate_session(&request, db).await else {
     return chat_tool_error_response(StatusCode::FORBIDDEN, "A valid Infumap session is required.");
   };
-  let request: ChatRunControlRequest = match incoming_json_with_limit(request, CHAT_TOOL_REQUEST_MAX_BYTES).await {
+  let limit = if steer { crate::web::serve::DEFAULT_JSON_BODY_MAX_BYTES } else { CHAT_TOOL_REQUEST_MAX_BYTES };
+  let Control { run: request, text, expected_steers } = match incoming_json_with_limit(request, limit).await {
     Ok(request) => request,
     Err(_) => return chat_tool_error_response(StatusCode::BAD_REQUEST, "Invalid chat control request."),
   };
   if !is_uid(&request.query_item_id) || request.request_id.trim().is_empty() {
     return chat_tool_error_response(StatusCode::BAD_REQUEST, "A chat and request ID are required.");
   }
-  // Resume/Stop arriving before acceptance must wait for the matching startup to register or reject, rather
+  // Controls arriving before acceptance must wait for the matching startup to register or reject, rather
   // than mistaking its not-yet-written user record for an unknown request.
-  let _start_reservation = runs::reserve_start(&session.user_id, &request.query_item_id, &request.request_id).await;
+  let start_reservation = runs::reserve_start(&session.user_id, &request.query_item_id, &request.request_id).await;
   // Check current ownership and location even when this request ID is still in the worker registry.
   if live_chat_data_dir(db, &session, &request.query_item_id).await.is_err() {
     return not_found_response();
   }
-  if let Some(run) = runs::find(&session.user_id, &request.query_item_id, &request.request_id) {
+  let run = runs::find(&session.user_id, &request.query_item_id, &request.request_id);
+  if steer {
+    // Stop and reconnect must remain available while a tool finishes.
+    drop(start_reservation);
+    let Some(text) = text.as_deref().map(str::trim).filter(|text| !text.is_empty()) else {
+      return chat_tool_error_response(StatusCode::BAD_REQUEST, "Enter a message to steer this response.");
+    };
+    let Some(expected) = expected_steers else {
+      return chat_tool_error_response(StatusCode::BAD_REQUEST, "Missing steering message count.");
+    };
+    if let Some(run) = run
+      && run.steer(expected, text.to_owned()).await
+    {
+      return json_response(&serde_json::json!({"ok": true}));
+    }
+    return chat_tool_error_response(StatusCode::CONFLICT, "The response changed or ended before steering.");
+  }
+  if let Some(run) = run {
     if cancel {
       run.cancel();
       // An acknowledgement means a saved outcome, not just delivery of a cancellation signal. Completion may
@@ -1245,7 +1265,7 @@ impl LiveChatTurn {
     Ok(())
   }
 
-  /// Records a message the turn added that isn't a model reply: a tool result, or a system message from the server.
+  /// Records a tool result, system reminder or user correction.
   /// `made` is the pages a write call made, which the chat may fill in later turns.
   async fn record_message(&mut self, message: &OpenAiChatMessage, made: Vec<Uid>) -> InfuResult<()> {
     self.transcript.append_message(self.message_record(message, made)).await
@@ -1265,8 +1285,12 @@ impl LiveChatTurn {
       let activity = self.activity.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
       (activity.finished_rounds(), activity.context_tokens())
     };
-    if let Some(partial) = partial_response(&self.request_id, outcome, self.last_request, &rounds) {
-      self.transcript.append_response(partial).await?;
+    if outcome != TurnOutcome::Completed
+      && let Some((number, false)) = self.last_request
+      && let Some(round) = rounds.iter().find(|round| round.number == number)
+      && (!round.answer.is_empty() || !round.reasoning.is_empty())
+    {
+      self.transcript.append_response(partial_response(&self.request_id, number, Some(round))).await?;
     }
     self.transcript.append_end(end_record(&self.request_id, outcome, error, rounds, context_tokens)).await?;
     self.ended = true;
@@ -1336,25 +1360,14 @@ fn response_record(
   }
 }
 
-/// What had arrived of the reply to a request that a stop or failure cut short, from the activity shown: kept, marked
-/// partial, so it is shown, but never sent again. None if the last request had its reply, or nothing had arrived.
-fn partial_response(
-  request_id: &str,
-  outcome: TurnOutcome,
-  last_request: Option<(usize, bool)>,
-  rounds: &[ActivityRound],
-) -> Option<transcript::ResponseRecord> {
-  let Some((number, false)) = last_request else { return None };
-  let round = rounds.iter().find(|round| round.number == number)?;
-  if outcome == TurnOutcome::Completed || (round.answer.is_empty() && round.reasoning.is_empty()) {
-    return None;
-  }
-  Some(transcript::ResponseRecord {
+/// A steer can interrupt a request before even the first token arrives.
+fn partial_response(request_id: &str, number: usize, round: Option<&ActivityRound>) -> transcript::ResponseRecord {
+  transcript::ResponseRecord {
     request_id: request_id.to_owned(),
     number,
     ended_at: unix_now_millis(),
-    info: round.info.clone(),
-    message: Some(ChatHistoryMessage {
+    info: round.and_then(|round| round.info.clone()),
+    message: round.map(|round| ChatHistoryMessage {
       role: "assistant".to_owned(),
       content: Some(round.answer.clone()).filter(|answer| !answer.is_empty()),
       reasoning_content: Some(round.reasoning.clone()).filter(|reasoning| !reasoning.is_empty()),
@@ -1363,7 +1376,7 @@ fn partial_response(
     }),
     partial: true,
     error: None,
-  })
+  }
 }
 
 /// The end of a chat turn, with the tool calls' display details from the activity shown.
@@ -1460,6 +1473,9 @@ fn chat_title_input_messages(transcript: &Transcript) -> Vec<OpenAiChatMessage> 
   };
   for turn in &transcript.turns {
     push("user", &turn.user.text, &mut messages);
+    for text in turn.steers() {
+      push("user", &text, &mut messages);
+    }
     if let Some(answer) = turn.assistant_text() {
       push("assistant", &answer, &mut messages);
     }
@@ -1542,12 +1558,13 @@ async fn generate_initial_chat_title(
       return Ok(());
     }
     progress.status("Generating title").await;
-    let title = tokio::time::timeout(
-      INITIAL_CHAT_TITLE_TIMEOUT,
-      request_chat_title(&resources.endpoint, messages, &resources.tools),
-    )
-    .await
-    .map_err(|_| "Title generation timed out.")??;
+    let title = tokio::select! {
+      _ = progress.steering() => return Ok(()),
+      result = tokio::time::timeout(
+        INITIAL_CHAT_TITLE_TIMEOUT,
+        request_chat_title(&resources.endpoint, messages, &resources.tools),
+      ) => result.map_err(|_| "Title generation timed out.")??,
+    };
     save_generated_title(db, user_id, query_item_id, previous, derived, title).await?;
     Ok(())
   }
@@ -1789,6 +1806,8 @@ struct LoadChatTurn {
   #[serde(rename = "requestId")]
   request_id: String,
   text: String,
+  #[serde(skip_serializing_if = "Vec::is_empty")]
+  steers: Vec<String>,
   status: TurnStatus,
   #[serde(rename = "inHistory")]
   in_history: bool,
@@ -1881,6 +1900,7 @@ fn load_chat_response(owner_id: &Uid, transcript: Option<&Transcript>, running: 
       LoadChatTurn {
         request_id: turn.user.request_id.clone(),
         text: turn.user.text.clone(),
+        steers: turn.steers(),
         status,
         in_history: transcript.in_history(index),
         started_at: turn.user.started_at,
@@ -5975,6 +5995,182 @@ mod live_chat_tests {
   }
 
   use test_model_server::fake_provider_config;
+
+  fn steering_request(f: &Fixture, prompt: &str) -> ChatRequest {
+    let mut request = request(&f.query_item_id, 0, prompt);
+    request.settings.configuration.scope = ScopeRef::Everything;
+    let model = request.settings.configuration.model.as_mut().unwrap();
+    model.backend = "test".into();
+    model.model = Some("default".into());
+    request
+  }
+
+  #[tokio::test]
+  async fn steering_during_title_generation_updates_the_first_request_even_if_it_fails() {
+    use test_model_server::{FakeReply, ReplyGate, fake_model_server_with};
+    let f = fixture().await;
+    let gate = Arc::new(ReplyGate::default());
+    let hold = gate.clone();
+    let (url, recorded) = fake_model_server_with(move |_, before| {
+      let mut reply = FakeReply::text("");
+      if before == 0 {
+        reply.gate = Some(hold.clone());
+      }
+      reply
+    })
+    .await;
+    let config = fake_provider_config(&url);
+    let mut request = steering_request(&f, "Compare costs");
+    let resources = prepare_chat_resources(&config, &f.db, &f.session, &request, None).await.unwrap();
+    let mut turn =
+      start_live_chat_turn(&f.db, &f.store, &f.session, &mut request, "r", TurnPreparation::new(&resources, None))
+        .await
+        .ok()
+        .unwrap();
+    let progress = ChatProgressReporter::for_live_run("r".into(), f.query_item_id.clone(), turn.activity.clone());
+    let (registration, _subscriber) =
+      runs::register(f.session.user_id.clone(), f.query_item_id.clone(), "r".into(), turn.activity.clone()).unwrap();
+    let steer = async {
+      gate.received.notified().await;
+      assert!(registration.run.steer(0, "In euros".into()).await);
+      gate.release.notify_one();
+    };
+    let worker = run_chat_with_tools(config, &f.db, &f.session, &request, resources, &progress, Some(&mut turn));
+    let (result, ()) =
+      tokio::time::timeout(Duration::from_secs(5), async { tokio::join!(worker, steer) }).await.unwrap();
+    assert!(result.is_err());
+    turn.end(TurnOutcome::Error, Some("empty reply".into())).await.unwrap();
+    transcript::view::format(&turn.transcript.bytes().await.unwrap()).unwrap();
+    let transcript = f.transcript().await;
+    let recorded = recorded.lock().unwrap();
+    assert_eq!(recorded.len(), 2);
+    assert_eq!(recorded[1]["messages"][1]["content"], "Compare costs\n\nIn euros");
+    assert_eq!(serde_json::to_value(transcript.rebuild_request("r", 1).unwrap()).unwrap(), recorded[1]);
+    assert_eq!(transcript.history().len(), 2);
+    assert_eq!(transcript.history()[0].content.as_deref(), Some("Compare costs\n\nIn euros"));
+  }
+
+  #[tokio::test]
+  async fn steering_skips_pending_approvals_and_unstarted_calls_and_loses_to_stop() {
+    use inference::ToolHost;
+    let f = fixture().await;
+    let config = fake_provider_config(&"http://127.0.0.1:9/v1/chat/completions".parse().unwrap());
+    let request = steering_request(&f, "Look it up");
+    let resources = prepare_chat_resources(&config, &f.db, &f.session, &request, None).await.unwrap();
+    let state = Arc::new(Mutex::new(runs::RunState::new(1, 0, vec![])));
+    let progress = ChatProgressReporter::for_live_run("r".into(), f.query_item_id.clone(), state.clone());
+    let (registration, _subscriber) =
+      runs::register(f.session.user_id.clone(), f.query_item_id.clone(), "r".into(), state).unwrap();
+    let host = execution::ChatTools {
+      db: &f.db,
+      session: &f.session,
+      query_item_id: Some(&f.query_item_id),
+      guarded: true,
+      config: &config,
+      resources: &resources,
+      progress: &progress,
+      search_reminder_sent: false,
+    };
+    let call: OpenAiToolCall = serde_json::from_value(serde_json::json!({
+      "id":"search", "function":{"name":"web_search","arguments":{"query":"example"}}
+    }))
+    .unwrap();
+    let args = serde_json::json!({"query":"example"});
+    let run = &registration.run;
+    let ask = async {
+      assert!(host.authorize(1, &call, &args, Some("Confirm"), None).await.is_err());
+      assert!(pending_tool_approval_ids("r", &f.session.user_id).is_empty());
+      assert!(host.authorize(1, &call, &args, None, None).await.is_err());
+      run.cancel();
+      progress.send(ChatStreamEventKind::Cancelled).await;
+    };
+    let steer = async {
+      while pending_tool_approval_ids("r", &f.session.user_id).is_empty() {
+        tokio::task::yield_now().await;
+      }
+      assert!(!run.steer(0, "Do not search".into()).await);
+      assert!(!run.steer(0, "Too late".into()).await);
+    };
+    tokio::time::timeout(Duration::from_secs(5), async { tokio::join!(ask, steer) }).await.unwrap();
+  }
+
+  #[tokio::test]
+  async fn steering_interrupts_inference_and_keeps_the_completed_tool_round() {
+    use futures_util::StreamExt;
+    use test_model_server::{FakeReply, ReplyGate, fake_model_server_with};
+    let f = fixture().await;
+    let gate = Arc::new(ReplyGate::default());
+    let hold = gate.clone();
+    let link = format!("infumap://{}", f.note_id);
+    let (url, recorded) = fake_model_server_with(move |body, _| {
+      let last = body["messages"].as_array().unwrap().last().unwrap();
+      if last["role"] == "system" {
+        return FakeReply::text("Note");
+      }
+      if last["content"] == "Read my note" {
+        return FakeReply::tool_call("infumap_get_fragment", &serde_json::json!({ "link": link }));
+      }
+      if last["role"] == "tool" {
+        let mut reply = FakeReply::text("obsolete");
+        reply.gate = Some(hold.clone());
+        return reply;
+      }
+      FakeReply::text("Revised answer")
+    })
+    .await;
+    let config = fake_provider_config(&url);
+    let mut request = steering_request(&f, "Read my note");
+    let resources = prepare_chat_resources(&config, &f.db, &f.session, &request, None).await.unwrap();
+    let mut turn =
+      start_live_chat_turn(&f.db, &f.store, &f.session, &mut request, "r", TurnPreparation::new(&resources, None))
+        .await
+        .ok()
+        .unwrap();
+    let progress = ChatProgressReporter::for_live_run("r".into(), f.query_item_id.clone(), turn.activity.clone());
+    let (registration, _subscriber) =
+      runs::register(f.session.user_id.clone(), f.query_item_id.clone(), "r".into(), turn.activity.clone()).unwrap();
+    let run = &registration.run;
+    let steer = async {
+      gate.received.notified().await;
+      progress.reasoning_delta(2, "private reasoning".into()).await;
+      progress.answer_delta(2, "First point".into()).await;
+      assert!(run.steer(0, "Expand that point".into()).await);
+      assert!(!run.steer(0, "stale tab".into()).await);
+      let mut subscriber = run.subscribe().unwrap();
+      let snapshot = subscriber.next().await.unwrap().unwrap().into_data().unwrap();
+      let snapshot: Value = serde_json::from_slice(&snapshot).unwrap();
+      assert_eq!(snapshot["snapshot"]["steers"], serde_json::json!(["Expand that point"]));
+    };
+    let worker = run_chat_with_tools(config, &f.db, &f.session, &request, resources, &progress, Some(&mut turn));
+    // The replacement must finish while the old response is still blocked.
+    let (result, ()) =
+      tokio::time::timeout(Duration::from_secs(5), async { tokio::join!(worker, steer) }).await.unwrap();
+    gate.release.notify_one();
+    let result = turn.end_completed(result.unwrap()).await.unwrap();
+    assert_eq!(result.assistant_text, "Revised answer");
+    transcript::view::format(&turn.transcript.bytes().await.unwrap()).unwrap();
+    drop(registration);
+    drop(turn);
+
+    let transcript = f.transcript().await;
+    assert_eq!(transcript.revision(), 1);
+    let loaded = f.load(&f.query_item_id).await.unwrap();
+    assert_eq!(loaded["turns"][0]["steers"], serde_json::json!(["Expand that point"]));
+    assert_eq!(loaded["turns"][0]["rounds"][1]["answer"], "First point");
+    let recorded = recorded.lock().unwrap();
+    let revised = recorded.last().unwrap();
+    assert_eq!(serde_json::to_value(transcript.rebuild_request("r", 3).unwrap()).unwrap(), *revised);
+    let messages = revised["messages"].as_array().unwrap();
+    assert_eq!(messages[3]["role"], "tool");
+    assert!(messages[3]["content"].as_str().unwrap().contains("note"));
+    assert!(messages[4]["content"].as_str().unwrap().starts_with("First point"));
+    assert_eq!(messages[5], serde_json::json!({"role":"user","content":"Expand that point"}));
+    let history = transcript.history();
+    assert_eq!(history.len(), 6);
+    assert_eq!(history[4].content.as_deref(), Some("Expand that point"));
+    assert_eq!(history[5].content.as_deref(), Some("Revised answer"));
+    assert!(!serde_json::to_string(&history).unwrap().contains("private reasoning"));
+  }
 
   /// Requests extend the cached prefix across turns until tools change. Historical requests must still
   /// reconstruct exactly, including those sent before the change.

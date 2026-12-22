@@ -31,7 +31,7 @@ use infusdk::util::infu::InfuResult;
 use infusdk::util::uid::Uid;
 use serde::Serialize;
 use serde_json::Value;
-use tokio::sync::{Notify, OwnedMutexGuard, mpsc};
+use tokio::sync::{Notify, OwnedMutexGuard, mpsc, oneshot};
 use tokio::time::{Instant, Sleep, sleep, sleep_until};
 
 use super::activity::{ActivityPhase, ActivitySnapshot, ChatActivity};
@@ -95,6 +95,8 @@ pub(super) enum RunCancellation {
 #[serde(rename_all = "camelCase")]
 pub(super) struct RunSnapshot {
   revision: usize,
+  #[serde(skip_serializing_if = "Vec::is_empty")]
+  steers: Vec<String>,
   /// The initial snapshot can arrive before, or replace, the turn-accepted event.
   #[serde(skip_serializing_if = "Vec::is_empty")]
   resolved_attachments: Vec<LoadChatAttachment>,
@@ -140,6 +142,7 @@ impl RunSnapshot {
       .unwrap_or_else(|| rounds.last().map(|round| round.answer.clone()).unwrap_or_default());
     Ok(Self {
       revision: transcript.header.revision_base.unwrap_or(0) + index + 1,
+      steers: turn.steers(),
       resolved_attachments: LoadChatAttachment::resolved(&turn.user.attachments),
       started_at: turn.user.started_at,
       ended_at: end.map(|end| end.ended_at),
@@ -162,6 +165,8 @@ impl RunSnapshot {
 
 pub(super) struct RunState {
   activity: ChatActivity,
+  steers: Vec<String>,
+  pending_steer: Option<(String, oneshot::Sender<()>)>,
   revision: usize,
   resolved_attachments: Vec<LoadChatAttachment>,
   started_at: i64,
@@ -177,6 +182,8 @@ impl RunState {
   pub(super) fn new(revision: usize, started_at: i64, resolved_attachments: Vec<LoadChatAttachment>) -> Self {
     Self {
       activity: ChatActivity::default(),
+      steers: vec![],
+      pending_steer: None,
       revision,
       resolved_attachments,
       started_at,
@@ -191,6 +198,35 @@ impl RunState {
 
   pub(super) fn apply(&mut self, event: &ChatStreamEventKind) {
     self.activity.apply(event);
+  }
+
+  pub(super) fn pending_steer(&self) -> Option<&str> {
+    self.pending_steer.as_ref().map(|(text, _)| text.as_str())
+  }
+
+  pub(super) fn partial_reply(&self, request_id: &str, number: usize) -> crate::ai::chat_transcripts::ResponseRecord {
+    super::partial_response(request_id, number, self.activity.get_round(number))
+  }
+
+  pub(super) async fn steering(state: &Mutex<Self>) {
+    let changed = state.lock().unwrap_or_else(|e| e.into_inner()).changed.clone();
+    loop {
+      let notified = changed.notified();
+      if state.lock().unwrap_or_else(|e| e.into_inner()).pending_steer.is_some() {
+        return;
+      }
+      notified.await;
+    }
+  }
+
+  /// The worker has synced the message. Publish to existing viewers and future subscribers
+  /// under the same lock, then let the sender clear its draft.
+  pub(super) fn steered(&mut self, request_id: &str) {
+    if let Some((text, saved)) = self.pending_steer.take() {
+      self.steers.push(text.clone());
+      self.send(request_id, ChatStreamEventKind::Steered { text });
+      let _ = saved.send(());
+    }
   }
 
   pub(super) fn response_info(&self, number: usize) -> Option<super::ResponseInfo> {
@@ -231,6 +267,7 @@ impl RunState {
 
   fn finish(&mut self) {
     self.finished = true;
+    self.pending_steer = None;
     self.subscribers.clear();
     self.changed.notify_waiters();
   }
@@ -263,6 +300,7 @@ impl ChatRun {
       .collect();
     let snapshot = RunSnapshot {
       revision: state.revision,
+      steers: state.steers.clone(),
       resolved_attachments: state.resolved_attachments.clone(),
       started_at: state.started_at,
       ended_at: None,
@@ -295,6 +333,25 @@ impl ChatRun {
       state.cancellation.get_or_insert(RunCancellation::Requested);
       state.changed.notify_waiters();
     }
+  }
+
+  /// Reject a stale tab or a second submission while the first is being written. If
+  /// completion or Stop wins, finish drops the sender and the draft stays with the user.
+  pub(super) async fn steer(&self, expected: usize, text: String) -> bool {
+    let (saved, receipt) = oneshot::channel();
+    {
+      let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+      if state.finished
+        || state.cancellation.is_some()
+        || state.pending_steer.is_some()
+        || state.steers.len() != expected
+      {
+        return false;
+      }
+      state.pending_steer = Some((text, saved));
+      state.changed.notify_waiters();
+    }
+    receipt.await.is_ok()
   }
 
   pub(super) async fn finished(&self) {

@@ -15,6 +15,7 @@ export function createChatDraft() {
   const [attachments, setAttachments] = createSignal<Array<ChatDraftAttachment>>([]);
   const [skills, setSkills] = createSignal(EMPTY_SKILL_SELECTION);
   const [pending, setPending] = createSignal(0);
+  const [steering, setSteering] = createSignal(false);
   const [error, setError] = createSignal<string | null>(null);
   let generation = 0;
   let queue = Promise.resolve();
@@ -26,6 +27,7 @@ export function createChatDraft() {
     setAttachments([]);
     setSkills(EMPTY_SKILL_SELECTION);
     setPending(0);
+    setSteering(false);
     setError(null);
   };
 
@@ -58,6 +60,6 @@ export function createChatDraft() {
 
   return {
     text, setText, attachments, setAttachments, skills, setSkills, pending, setPending, error, setError,
-    reset, atLimit, attachItems, generation: () => generation,
+    reset, atLimit, attachItems, steering, setSteering, generation: () => generation,
   };
 }

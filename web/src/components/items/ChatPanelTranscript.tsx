@@ -2,7 +2,6 @@
 
 import { For, Show, createEffect, createMemo, createSignal, on, onCleanup, onMount } from "solid-js";
 import type { ChatStreamingState } from "../../items/chat";
-import { userTurnText } from "../../items/chat-panel";
 import { getChatRuntime } from "../../items/chat-runtime";
 import type { WorkBatch } from "../../server";
 import { useStore } from "../../store/StoreProvider";
@@ -19,7 +18,7 @@ function PanelPrompt(props: { rootId: Uid, queryId: Uid, onExpand: () => void })
   // Resolved attachments can arrive after the prompt was first drawn.
   const attachmentCount = createMemo(() => turn()?.attachments.filter(a => !a.inlineSkill).length ?? 0);
   const skills = createMemo(on(turn, () => chatPromptSkills(store, props.rootId)));
-  const text = userTurnText(props.rootId) ?? "";
+  const text = turn()?.text ?? "";
   const [expanded, setExpanded] = createSignal(false);
   const [overflows, setOverflows] = createSignal(false);
   const observePrompt = (el: HTMLDivElement) => {
@@ -160,6 +159,11 @@ export function ChatPanelTranscript(props: { queryId: Uid, streaming: ChatStream
           const approvalPending = () => (live()?.pendingApprovals?.length ?? 0) > 0;
           return <div class="mb-4 last:mb-0">
             <PanelPrompt rootId={rootId} queryId={props.queryId} onExpand={pause} />
+            <For each={chat().userTurns[rootId]?.steers}>{text =>
+              <div class="mb-2 select-text whitespace-pre-wrap wrap-anywhere rounded-control bg-neutral-50 px-2 py-1 text-[12px] leading-[17px] text-neutral-600">
+                ↳ {text}
+              </div>
+            }</For>
             <For each={batchesByRequest().get(requestId)}>{batch =>
               <div class="mb-2 rounded-control border border-chrome-line">
                 <WorkBatchRow batch={batch} />

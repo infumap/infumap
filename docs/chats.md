@@ -30,6 +30,20 @@ If the model ran out of context, increase its context window or choose a model w
 If you stop a response or the Infumap server shuts down mid-response, the turn stays visible in the chat.
 Infumap leaves that turn out of later model requests.
 
+## Steering a response
+
+While Infumap is answering, type a correction and press **Enter** or click **Steer** in the full chat or
+pinned panel. For example, if the model starts listing every company, send “Just compare the first two.”
+Use **Shift+Enter** for a new line.
+
+Infumap interrupts generation and asks the model to continue with your correction, the answer so far and
+completed tool results. A tool already running can finish. Infumap skips calls that haven't started,
+including calls waiting for approval. Steering leaves earlier changes and background work in place.
+
+Each correction appears under your original message in the same turn. Steering sends text only and keeps
+the turn's settings and page context. Send new attachments or skills after the response finishes.
+If the response finishes before Infumap can apply your correction, the text stays in the composer.
+
 ## Moving and sharing chats
 
 Drag an earlier chat out of **Chats** onto a page you own. You can use the dock to carry it

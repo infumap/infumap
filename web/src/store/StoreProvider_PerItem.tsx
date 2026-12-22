@@ -115,6 +115,13 @@ export type QueryChatTurnActivity = QueryChatCompletedActivity | QueryChatOutcom
 
 export type QueryChatLoadState = "unloaded" | "loading" | "loaded" | "failed";
 
+export interface QueryChatUserTurn {
+  requestId: string,
+  text: string,
+  attachments: Array<LoadChatAttachment>,
+  steers: string[],
+}
+
 export interface ChatRuntime {
   draft: ReturnType<typeof createChatDraft>,
   /** The initial editor is replaced by the transcript composer once a chat starts, even across reloads. */
@@ -144,7 +151,7 @@ export interface ChatRuntime {
     runningElsewhere: boolean,
     turnActivities: Array<QueryChatTurnActivity>,
     /** The recorded request and its attachments, keyed by the "You" composite, including unsuccessful turns. */
-    userTurns: Record<Uid, { requestId: string, attachments: Array<LoadChatAttachment> }>,
+    userTurns: Record<Uid, QueryChatUserTurn>,
     contextTokens: number | null,
     contextTokensExact: boolean,
     /** The chat's fixed scope and last accepted tool selection. */

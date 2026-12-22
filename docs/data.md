@@ -58,6 +58,10 @@ A chat on a public page shares its entire transcript, including private tool res
   tool definitions and scope. Each turn records your message as sent, including skills and attachment text
   with its offsets. It also records model requests, replies, tool results, messages added by the server and
   the turn's outcome. Replies cut short by a stop or failure are marked partial and excluded from later requests.
+- [Steering](chats.md#steering-a-response) adds a `message` record with role `user` to the same turn.
+  If it interrupts a model reply, Infumap marks the reply partial and sends its answer text with an
+  interruption notice before the correction. A correction received before the first model request
+  is appended to that request's user prompt.
 - Before each model request, Infumap records the message count, whether tools were sent, the remaining
   request parameters and the adapter used to format messages. Together with the header and message history,
   these let Infumap reconstruct the exact request body even if the provider configuration changes.

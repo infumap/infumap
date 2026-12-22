@@ -1,7 +1,7 @@
 // Copyright (C) The Infumap Authors. SPDX-License-Identifier: AGPL-3.0-or-later
 
 //! Model messages reconstructed from the exact content recorded for each turn.
-use super::{Transcript, TranscriptTurn, TurnEntry, UserRecord};
+use super::{ResponseRecord, Transcript, TranscriptTurn, TurnEntry};
 use crate::ai::inference::{OpenAiChatCompletionRequest, OpenAiChatMessage, OpenAiToolCall, messages_for_adapter};
 use infusdk::util::infu::InfuResult;
 use serde::{Deserialize, Serialize};
@@ -49,24 +49,54 @@ impl ChatHistoryMessage {
   }
 }
 
-fn user_message(user: &UserRecord) -> ChatHistoryMessage {
-  ChatHistoryMessage {
-    role: "user".to_owned(),
-    content: Some(user.model_content()),
-    reasoning_content: None,
-    tool_call_id: None,
-    tool_calls: None,
+impl ResponseRecord {
+  /// A correction can refer to something already on screen. Include just that text
+  /// and mark the cutoff, even when the provider hadn't produced any visible words.
+  pub(crate) fn interrupted_reply(&self) -> OpenAiChatMessage {
+    let mut text = self.message.as_ref().and_then(|m| m.content.clone()).unwrap_or_default();
+    if !text.is_empty() {
+      text.push_str("\n\n");
+    }
+    text.push_str("[Response interrupted by the user.]");
+    OpenAiChatMessage::text("assistant", text)
   }
 }
 
 impl TranscriptTurn {
+  /// During title generation there is no model round to interrupt. Keep these
+  /// corrections with the first prompt for templates requiring alternating roles.
+  pub(crate) fn user_message(&self) -> ChatHistoryMessage {
+    let mut text = self.user.model_content();
+    for entry in &self.entries {
+      let Some(steer) = entry.steer() else { break };
+      text.push_str("\n\n");
+      text.push_str(steer);
+    }
+    ChatHistoryMessage {
+      role: "user".to_owned(),
+      content: Some(text),
+      reasoning_content: None,
+      tool_call_id: None,
+      tool_calls: None,
+    }
+  }
+
+  pub(crate) fn steers(&self) -> Vec<String> {
+    self.entries.iter().filter_map(TurnEntry::steer).map(str::to_owned).collect()
+  }
+
   /// The messages the turn added after its user message, as later requests in it send them.
   pub(crate) fn added_messages(&self) -> Vec<ChatHistoryMessage> {
     self
       .entries
       .iter()
-      .filter_map(|entry| match entry {
+      .enumerate()
+      .skip_while(|(_, entry)| entry.steer().is_some())
+      .filter_map(|(index, entry)| match entry {
         TurnEntry::Response(response) if !response.partial => response.message.clone(),
+        TurnEntry::Response(response) if self.entries.get(index + 1).and_then(TurnEntry::steer).is_some() => {
+          Some(ChatHistoryMessage::from_wire(&response.interrupted_reply()))
+        }
         TurnEntry::Message(message, _) => Some(message.message.clone()),
         _ => None,
       })
@@ -79,6 +109,17 @@ impl TranscriptTurn {
     let mut messages = self.added_messages();
     let mut keep = 0;
     while let Some(reply) = messages.get(keep) {
+      if reply.role == "user" {
+        keep += 1;
+        continue;
+      }
+      if reply.role == "assistant"
+        && reply.tool_calls.is_none()
+        && messages.get(keep + 1).is_some_and(|m| m.role == "user")
+      {
+        keep += 2;
+        continue;
+      }
       let Some(calls) = reply.tool_calls.as_deref().filter(|calls| !calls.is_empty()) else { break };
       let results = &messages[keep + 1..];
       if reply.role != "assistant"
@@ -105,6 +146,15 @@ impl TranscriptTurn {
   }
 }
 
+impl TurnEntry {
+  fn steer(&self) -> Option<&str> {
+    match self {
+      Self::Message(record, _) if record.message.role == "user" => record.message.content.as_deref(),
+      _ => None,
+    }
+  }
+}
+
 impl Transcript {
   /// A trailing error is recovered on the next send. Once a follow-up exists, use what it recorded.
   pub(crate) fn in_history(&self, index: usize) -> bool {
@@ -119,7 +169,7 @@ impl Transcript {
     let mut messages = vec![];
     for (i, turn) in self.turns[..index].iter().enumerate() {
       if self.in_history(i) {
-        messages.push(user_message(&turn.user));
+        messages.push(turn.user_message());
         messages.extend(if turn.failed() { turn.recovered_messages() } else { turn.added_messages() });
       }
     }
@@ -135,7 +185,7 @@ impl Transcript {
   pub(crate) fn history_for_open_turn(&self) -> Vec<ChatHistoryMessage> {
     let mut messages = self.history();
     if let Some(turn) = self.turns.last().filter(|turn| turn.end.is_none()) {
-      messages.push(user_message(&turn.user));
+      messages.push(turn.user_message());
     }
     messages
   }
@@ -158,7 +208,7 @@ impl Transcript {
     let setup = self.setup_after(index + 1).ok_or("Missing chat setup.")?;
     let mut messages = vec![OpenAiChatMessage::text("system", setup.system_prompt.clone())];
     let mut history = self.history_before(index);
-    history.push(user_message(&turn.user));
+    history.push(turn.user_message());
     history.extend(turn.added_messages());
     messages.extend(history.iter().map(|message| message.into_wire(&message.role)));
     if request.messages > messages.len() {

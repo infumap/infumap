@@ -56,6 +56,9 @@ pub(crate) fn tool_call_arguments_value(tool_call: &OpenAiToolCall) -> InfuResul
 /// An approval may carry private host state bound to this particular call.
 pub(crate) trait ToolHost {
   type Approval;
+  async fn steering(&self) {
+    std::future::pending().await
+  }
   async fn before_request(&self) -> InfuResult<()> {
     Ok(())
   }
@@ -202,7 +205,11 @@ impl<'t, H: ToolHost> Tools<'t, H> {
       let verdicts = match self.host.reviewing().await {
         Ok(topics) => {
           self.review_context.authorized_topics = topics;
-          privacy::review(self.config, &self.review_context, &earlier_tools, &proposals, &mut trace).await
+          tokio::select! {
+            biased;
+            _ = self.host.steering() => privacy::require_approval(&mut trace, proposals.len(), "User changed the request."),
+            verdicts = privacy::review(self.config, &self.review_context, &earlier_tools, &proposals, &mut trace) => verdicts,
+          }
         }
         Err(_) => privacy::require_approval(&mut trace, proposals.len(), "Could not load topic permissions."),
       };

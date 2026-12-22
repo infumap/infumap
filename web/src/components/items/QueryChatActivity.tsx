@@ -522,7 +522,8 @@ export const QueryChatActivityRounds: Component<{
             <Show when={round().answer.trim() != "" && !answerShownSeparately()}>
               <div class="mb-2">
                 <div class="mb-1 text-[11px] font-medium uppercase tracking-wide text-neutral-400">
-                  {props.responseInfo == "unsuccessful" && index == props.rounds().length - 1 && !round().toolCalls.length
+                  {!round().toolCalls.length && (props.responseInfo == "unsuccessful" ||
+                    (props.chatTurn != null && index < props.rounds().length - 1))
                     ? "Partial answer" : round().toolCalls.length > 0 || round().complete ? "Answer" : "Answering"}
                 </div>
                 <div class={`select-text whitespace-pre-wrap wrap-anywhere ${props.liveChat

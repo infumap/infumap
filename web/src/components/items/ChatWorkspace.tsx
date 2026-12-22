@@ -43,6 +43,7 @@ import { queryConfigurationUnavailableReason } from "../../items/query-configura
 import {
   startQueryChat, isQueryChatHistoryEntry,
   cancelQueryChatRequest,
+  chatSteerBlockedReason,
   clearQueryChat,
   queryChatConnectionStatus,
   chatStreamingStateForQuery,
@@ -53,6 +54,7 @@ import {
   queryChatUsesInfumapData,
   refreshQueryChatRunningElsewhere,
   submitQueryChatMessage,
+  steerQueryChat,
 } from "../../items/chat";
 import {
   canPinChat, chatPanelActiveChatId, chatPanelImplicitPageId, chatPanelStarting, clearExpandedChatPage, expandedChatDraft,
@@ -108,7 +110,7 @@ export function ChatWorkspace(props: VisualElementProps) {
     if (page && store.perItem.getSelectedListPageItem(page).itemId == id) { return; }
     draft.reset();
   });
-  const implicitPageId = () => sharedDraft && expandedChatPageId(queryItem().id) != null
+  const implicitPageId = () => sharedDraft && !liveChatActivity() && expandedChatPageId(queryItem().id) != null
     ? chatPanelImplicitPageId(store) : null;
   const [isSendingChat, setIsSendingChat] = createSignal(false);
   const [chatTextareaHeightPx, setChatTextareaHeightPx] = createSignal(QUERY_WORKSPACE_CONTROLS_HEIGHT_PX);
@@ -221,6 +223,12 @@ export function ChatWorkspace(props: VisualElementProps) {
 
   const sendChatMessage = async () => {
     const first = !started();
+    if (draft.steering()) { return; }
+    if (!first && liveChatActivity() != null) {
+      await steerQueryChat(store, queryItem(), draft);
+      resizeChatTextareaSoon();
+      return;
+    }
     if (queryRequestActive() || pendingItemAttachments() > 0) { return; }
     const unavailable = configurationUnavailableReason();
     if (unavailable != null) { showTransientMessage(unavailable, TransientMessageType.Error); return; }
@@ -280,6 +288,7 @@ export function ChatWorkspace(props: VisualElementProps) {
   };
 
   const attachPastedContent = (ev: ClipboardEvent) => {
+    if (liveChatActivity()) { return; }
     const text = ev.clipboardData?.getData("text/plain") ?? "";
     const itemId = pastedItemId(text);
     const userId = store.user.getUserMaybe()?.userId;
@@ -364,7 +373,7 @@ export function ChatWorkspace(props: VisualElementProps) {
     return draftSkillSelection().mentions.some(mention => mention.start == slash.start && mention.mention == token)
       ? null : slash;
   };
-  const chatSlash = () => chatTextareaFocused() ? unconfirmedSlash(chatText(), chatCaret()) : null;
+  const chatSlash = () => chatTextareaFocused() && !liveChatActivity() ? unconfirmedSlash(chatText(), chatCaret()) : null;
   const querySlash = () => isEditing() && queryInputFocused()
     ? unconfirmedSlash(queryInputText(), queryCaret()) : null;
   const chatSkillSuggestions = createQuerySkillSuggestions(store, chatSlash);
@@ -591,6 +600,7 @@ export function ChatWorkspace(props: VisualElementProps) {
     const chatRequestActive = queryRequestActive;
     const chatSettingsDisabled = () => chatRequestActive() || queryProfileBlockedReason() != null;
     const chatRequestCanCancel = () => getChatRuntime(store, queryItem()).transcript.requestId != null && activityIsRunning();
+    const steerBlocked = () => chatSteerBlockedReason(liveChatActivity(), draft);
     const stopPending = () => activityIsRunning() && liveChatActivity()?.cancellationRequested == true;
     const stop = (ev: Event) => {
       if (ev instanceof MouseEvent && ev.button == MOUSE_RIGHT) {
@@ -730,8 +740,8 @@ export function ChatWorkspace(props: VisualElementProps) {
                 value={chatText()}
                 rows={1}
                 spellcheck={false}
-                placeholder="Ask or type / for skills"
-                disabled={!sharedDraft && chatRequestActive()}
+                placeholder={activityIsRunning() ? "Steer this response…" : "Ask or type / for skills"}
+                readOnly={draft.steering()}
                 onFocus={(ev) => {
                   ev.currentTarget.spellcheck = true;
                   setChatCaret(caretIn(ev.currentTarget));
@@ -749,6 +759,15 @@ export function ChatWorkspace(props: VisualElementProps) {
                 onMouseUp={stop}
                 onClick={ev => { stop(ev); setChatCaret(caretIn(ev.currentTarget)); }} />
             </div>
+            <Show when={chatRequestCanCancel()}>
+              <button type="button" aria-label="Steer" title={steerBlocked() ?? "Steer this response (Enter)"}
+                class="shrink-0 cursor-pointer rounded-xs border border-[#999] bg-white px-3 text-[14px] text-black hover:bg-control-hover disabled:cursor-default disabled:opacity-40"
+                style={`height: ${QUERY_WORKSPACE_CONTROLS_HEIGHT_PX}px;`}
+                disabled={steerBlocked() != null || chatText().trim() == ""}
+                onMouseDown={ev => ev.preventDefault()} onClick={() => void sendChatMessage()}>
+                {draft.steering() ? "Sending…" : "Steer"}
+              </button>
+            </Show>
             <button
               class="flex shrink-0 cursor-pointer items-center justify-center rounded-xs border border-[#999] bg-white text-black disabled:cursor-default disabled:opacity-40"
               style={`width: ${QUERY_CHAT_SEND_BUTTON_WIDTH_PX}px; height: ${QUERY_WORKSPACE_CONTROLS_HEIGHT_PX}px;`}
@@ -757,7 +776,7 @@ export function ChatWorkspace(props: VisualElementProps) {
               aria-label={stopPending() ? "Stopping" : chatRequestCanCancel() ? "Stop generating" : "Send"}
               disabled={chatRequestActive()
                 ? !chatRequestCanCancel() || stopPending()
-                : pendingItemAttachments() > 0 || configurationUnavailableReason() != null ||
+                : draft.steering() || pendingItemAttachments() > 0 || configurationUnavailableReason() != null ||
                   (chatText().trim() == "" && draftAttachments().length == 0)}
               onClick={() => {
                 if (chatRequestCanCancel()) {

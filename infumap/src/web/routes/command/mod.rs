@@ -102,8 +102,8 @@ mod work_items;
 mod workspace_tools;
 
 pub use chat::{
-  serve_chat_cancel_route, serve_chat_models_route, serve_chat_resume_route, serve_chat_stream_route,
-  serve_chat_title_route, serve_chat_tool_approval_route, serve_chat_tool_route,
+  serve_chat_models_route, serve_chat_run_control, serve_chat_stream_route, serve_chat_title_route,
+  serve_chat_tool_approval_route, serve_chat_tool_route,
 };
 pub(crate) use chat::{serve_live_chat_file, serve_live_chat_json_file};
 pub(crate) use item_markdown::serve_item_markdown_file;

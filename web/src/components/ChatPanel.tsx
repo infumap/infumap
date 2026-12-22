@@ -20,7 +20,7 @@ import { Component, For, Show, createEffect, createSignal, on, onCleanup } from 
 import { Z_INDEX_GLOBAL_POPUP } from "../constants";
 import { MOUSE_RIGHT } from "../input/mouse_down";
 import {
-  cancelQueryChatRequest, chatStreamingStateForQuery, ensureQueryChatLoaded, queryChatHasContent,
+  cancelQueryChatRequest, chatSteerBlockedReason, chatStreamingStateForQuery, ensureQueryChatLoaded, queryChatHasContent, steerQueryChat,
   queryChatUsesInfumapData, refreshQueryChatRunningElsewhere,
 } from "../items/chat";
 import { pastedTextIsAttachment } from "../items/chat-attachment";
@@ -29,7 +29,7 @@ import {
   chatPanelChatItem, chatPanelChatTitle, chatPanelDraftAttachments, chatPanelDraftText, chatPanelFocusRequest,
   chatPanelImplicitPageId, chatPanelOpen, chatPanelPendingAttachments, chatPanelStarting, clearChatPanelAttachmentError,
   closeChatPanel, ensureChatPanelChatLoaded, loadChatsToPin, newQueryItemMaybe,
-  noteChatPanelPage, expandChatPanelChat, pinChat, recentChatsToPin, removeChatPanelAttachment,
+  noteChatPanelPage, expandChatPanelChat, panelDraft, pinChat, recentChatsToPin, removeChatPanelAttachment,
   restoreChatPanelState, setChatPanelDraftText, setChatPanelElement, startNewChatInPanel, submitChatPanelMessage,
 } from "../items/chat-panel";
 import { chatContextEntries } from "../items/chat-context";
@@ -50,7 +50,7 @@ import { QueryProfilePicker } from "./items/QueryProfilePicker";
 import { ChatScopePicker } from "./items/QueryScopePicker";
 import { QueryToolsPicker } from "./items/QueryToolsPicker";
 import {
-  FLOATING_DIALOG_SURFACE_CLASS, MENU_ITEM_DISABLED_CLASS, MENU_SEPARATOR_CLASS, dialogIconButtonClass, menuItemClass,
+  FLOATING_DIALOG_SURFACE_CLASS, MENU_ITEM_DISABLED_CLASS, MENU_SEPARATOR_CLASS, dialogButtonClass, dialogIconButtonClass, menuItemClass,
 } from "./library/dialogStyle";
 
 const COMPOSER_MAX_HEIGHT_PX = 132;
@@ -148,6 +148,12 @@ export const ChatPanel: Component = () => {
   onCleanup(() => window.removeEventListener("mousedown", blurOnOutsidePress, true));
 
   const send = () => {
+    if (panelDraft.steering()) { return; }
+    const item = chatItem();
+    if (running() && item) {
+      void steerQueryChat(store, item, panelDraft);
+      return;
+    }
     if (busy()) { return; }
     void submitChatPanelMessage(store);
   };
@@ -166,6 +172,7 @@ export const ChatPanel: Component = () => {
   };
 
   const paste = (ev: ClipboardEvent) => {
+    if (running()) { return; }
     const text = ev.clipboardData?.getData("text/plain") ?? "";
     const itemId = pastedItemId(text);
     if (itemId != null) {
@@ -212,7 +219,8 @@ export const ChatPanel: Component = () => {
       </span>
     </button>;
 
-  const implicitPageId = () => chatPanelImplicitPageId(store);
+  const implicitPageId = () => running() ? null : chatPanelImplicitPageId(store);
+  const steerBlocked = () => chatSteerBlockedReason(streaming(), panelDraft);
   const hasContext = () => { const item = chatItem(); return item != null && chatContextEntries(store, item).length > 0; };
 
   /** The query whose setup the panel's pickers change: the panel's chat, or New Chat for a chat not started yet. */
@@ -327,8 +335,9 @@ export const ChatPanel: Component = () => {
           }</Show>
           <div class="flex items-end gap-1.5">
             <textarea ref={textarea} rows={1}
-              class="min-h-[28px] grow resize-none rounded-control border border-control-border bg-white px-2 py-[4px] text-[13px] leading-[18px] text-black placeholder:text-neutral-400 focus:border-focus focus:outline-1 focus:outline-focus"
-              placeholder={chatItem() == null ? "Start a chat…" : "Message…"}
+              class="min-h-[28px] min-w-0 grow resize-none rounded-control border border-control-border bg-white px-2 py-[4px] text-[13px] leading-[18px] text-black placeholder:text-neutral-400 focus:border-focus focus:outline-1 focus:outline-focus"
+              placeholder={running() ? "Steer this response…" : chatItem() == null ? "Start a chat…" : "Message…"}
+              readOnly={panelDraft.steering()}
               value={chatPanelDraftText()}
               onInput={ev => setChatPanelDraftText(ev.currentTarget.value, ev.currentTarget.selectionStart)}
               onKeyDown={keyDown}
@@ -336,12 +345,18 @@ export const ChatPanel: Component = () => {
             <Show when={running()} fallback={
               <button type="button" class={dialogIconButtonClass()} style="height: 28px; width: 28px;"
                 title="Send (Enter)" aria-label="Send"
-                disabled={busy() || chatPanelPendingAttachments() > 0 ||
+                disabled={busy() || panelDraft.steering() || chatPanelPendingAttachments() > 0 ||
                   (chatPanelDraftText().trim() == "" && chatPanelDraftAttachments().length == 0)}
                 onClick={send}>
                 <i class="bi-arrow-up" aria-hidden="true" />
               </button>
             }>
+              <button type="button" class={dialogButtonClass()} style="height: 28px;"
+                title={steerBlocked() ?? "Steer this response (Enter)"} aria-label="Steer"
+                disabled={steerBlocked() != null || chatPanelDraftText().trim() == ""}
+                onMouseDown={ev => ev.preventDefault()} onClick={send}>
+                {panelDraft.steering() ? "Sending…" : "Steer"}
+              </button>
               <button type="button" class={dialogIconButtonClass()} style="height: 28px; width: 28px;"
                 title="Stop" aria-label="Stop"
                 disabled={streaming()?.cancellationRequested == true}

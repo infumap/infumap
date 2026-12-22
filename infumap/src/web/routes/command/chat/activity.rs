@@ -169,6 +169,7 @@ impl ChatActivity {
         self.status_text = text.clone();
         return;
       }
+      ChatStreamEventKind::Steered { .. } => (ActivityPhase::Thinking, "Applying your message".to_owned()),
       ChatStreamEventKind::ModelRoundStarted { .. } => (ActivityPhase::Thinking, "Asking model".to_owned()),
       ChatStreamEventKind::ReasoningDelta { .. } => (ActivityPhase::Thinking, "Thinking".to_owned()),
       ChatStreamEventKind::AnswerDelta { .. } => (ActivityPhase::Answering, "Writing response".to_owned()),
@@ -187,7 +188,11 @@ impl ChatActivity {
   }
 
   pub(super) fn response_info(&self, number: usize) -> Option<super::ResponseInfo> {
-    self.rounds.iter().find(|round| round.number == number)?.info.clone()
+    self.get_round(number)?.info.clone()
+  }
+
+  pub(super) fn get_round(&self, number: usize) -> Option<&ActivityRound> {
+    self.rounds.iter().rev().find(|round| round.number == number)
   }
 
   pub(super) fn snapshot(&self) -> ActivitySnapshot {

@@ -404,7 +404,7 @@ pub(crate) struct RequestRecord {
   pub(crate) started_at: i64,
 }
 
-/// A model request's reply. `partial` is what had arrived when a turn was stopped or failed during the request.
+/// A model request's reply. `partial` marks output cut short by steering, Stop or an error.
 #[derive(Clone, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct ResponseRecord {
@@ -421,7 +421,7 @@ pub(crate) struct ResponseRecord {
   pub(crate) error: Option<String>,
 }
 
-/// A message the turn added other than the model's: a tool result, or a system message the server added.
+/// A tool result, a system reminder or a user correction during the turn.
 #[derive(Clone, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct MessageRecord {

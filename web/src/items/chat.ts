@@ -65,10 +65,12 @@ import { StoreContextModel } from "../store/StoreProvider";
 import { TransientMessageType } from "../store/StoreProvider_Overlay";
 import {
   type ChatCapability,
+  type ChatRuntime,
   type QueryChatActivityModelRound,
   type QueryChatActivityToolCall,
   type QueryChatCompletedActivity,
   type QueryChatOutcomeActivity,
+  type QueryChatUserTurn,
 } from "../store/StoreProvider_PerItem";
 import { compareOrderings, newOrdering, newOrderingAtEnd } from "../util/ordering";
 import { EMPTY_UID, Uid, newUid } from "../util/uid";
@@ -197,6 +199,55 @@ export function cancelQueryChatRequest(queryId: Uid): boolean {
   return true;
 }
 
+export function chatSteerBlockedReason(state: ChatStreamingState | null, draft: ChatRuntime["draft"]): string | null {
+  if (draft.steering()) { return "Sending your message…"; }
+  if (state?.connectionState != "connected" || state.cancellationRequested ||
+      ["materializing", "complete", "cancelled", "error"].includes(state.phase)) {
+    return "Wait for the response to connect or finish.";
+  }
+  if (draft.pending() || draft.attachments().length || draft.skills().mentions.length) {
+    return "Steering takes text only. Send attachments and skills after the response finishes.";
+  }
+  return null;
+}
+
+function chatPromptRoot(chat: ChatRuntime["transcript"], requestId: string): Uid | undefined {
+  return chat.rootItemIds.find(id => chat.userTurns[id]?.requestId == requestId);
+}
+
+export async function steerQueryChat(store: StoreContextModel, item: QueryItem, draft: ChatRuntime["draft"]): Promise<void> {
+  const state = chatStreamingStateForQuery(item.id);
+  if (!state || !canContinueQueryChat(store, item) || draft.steering()) { return; }
+  const reason = chatSteerBlockedReason(state, draft);
+  if (reason) { showChatMessage(store, reason, TransientMessageType.Info); return; }
+  const text = draft.text().trim();
+  if (!text) { return; }
+  const active = activeQueryChatRequestByQueryId.get(item.id);
+  const chat = () => getChatRuntime(store, item).transcript;
+  const root = chatPromptRoot(chat(), state.requestId);
+  if (!root || active?.requestId != state.requestId) { return; }
+  const expected = chat().userTurns[root].steers.length;
+  const generation = draft.generation();
+  draft.setSteering(true);
+  try {
+    await server.steerChat(item.id, state.requestId, expected, text, active.controller.signal);
+  } catch (error) {
+    if (generation != draft.generation()) { return; }
+    // The stream can finish (and abort its controller) before the HTTP acknowledgement arrives.
+    if (chat().userTurns[root]?.steers[expected] != text) {
+      showChatMessage(store, active.controller.signal.aborted ? "The response ended before steering."
+        : error instanceof Error ? error.message : String(error), TransientMessageType.Error);
+      return;
+    }
+  } finally {
+    if (generation == draft.generation()) { draft.setSteering(false); }
+  }
+  if (generation == draft.generation() && draft.text().trim() == text) {
+    draft.setText("");
+    draft.setSkills({ text: "", mentions: [] });
+  }
+}
+
 /** Clearing a view only detaches this viewer. Stop is a separate, explicit server operation. */
 function detachQueryChatRequest(queryId: Uid): void {
   const active = activeQueryChatRequestByQueryId.get(queryId);
@@ -265,6 +316,8 @@ function chatStatusTextFromEvent(event: ChatStreamEvent): string {
       return event.snapshot.statusText;
     case "status":
       return event.text;
+    case "steered":
+      return "Applying your message";
     case "model_round_started":
       return "Asking model";
     case "reasoning_delta":
@@ -413,6 +466,9 @@ function reduceQueryChatStreamEvent(current: ChatStreamingState, event: ChatStre
       }
       break;
     }
+    case "steered":
+      next = { ...current, phase: "thinking", statusText, answerPreview: "" };
+      break;
     case "model_round_started":
       next = {
         ...current,
@@ -893,14 +949,6 @@ function createTurnNote(
   return note;
 }
 
-/** The "from <page>" notes of "You" composites, which are not the message's text. */
-const sentFromNoteIds = new Set<Uid>();
-
-/** Whether a note in a "You" composite names the page the message was sent from, rather than being its text. */
-export function isQueryChatSentFromNote(id: Uid): boolean {
-  return sentFromNoteIds.has(id);
-}
-
 /** A "You" composite: the message's attachments, as text items, then its text, then the page it was sent from. */
 function addLocalQueryUserTurn(
   store: StoreContextModel,
@@ -920,7 +968,7 @@ function addLocalQueryUserTurn(
   );
   makeQueryChatTurnCopyable(composite);
   const items: Array<Item> = [composite];
-  setQueryChatUserTurn(store, queryItem, composite.id, requestId, attachments);
+  setQueryChatUserTurn(store, queryItem, composite.id, { requestId, text, attachments, steers: [] });
   for (const attachment of attachments) {
     if (attachment.inlineSkill) { continue; }
     items.push(addLocalQueryAttachment(queryItem, composite.id, itemState.newOrderingAtEndOfChildren(composite.id), attachment));
@@ -948,7 +996,6 @@ function addLocalQueryUserTurn(
     const end = prefix.length + sentFrom.title.length;
     note.urls = [{ start: prefix.length, end, url: `infumap://${sentFrom.itemId}` }];
     note.inlineMarks = [{ start: 0, end, flags: NoteInlineMarkFlags.Italic }];
-    sentFromNoteIds.add(note.id);
     items.push(note);
   }
   setQueryChatRootIds(store, queryItem, [...queryChatRootIds(store, queryItem), composite.id]);
@@ -967,12 +1014,25 @@ function addLocalQueryAttachment(
 }
 
 function setQueryChatUserTurn(
-  store: StoreContextModel, queryItem: QueryItem, rootId: Uid, requestId: string, attachments: Array<LoadChatAttachment>,
+  store: StoreContextModel, queryItem: QueryItem, rootId: Uid,
+  turn: QueryChatUserTurn,
 ): void {
   updateChatRuntime(store, queryItem, current => ({
     ...current,
-    transcript: { ...current.transcript, userTurns: { ...current.transcript.userTurns, [rootId]: { requestId, attachments } } },
+    transcript: { ...current.transcript, userTurns: { ...current.transcript.userTurns, [rootId]: turn } },
   }));
+}
+
+/** Keep each correction in the original You composite, so copying and deleting still operate on whole turns. */
+function addChatSteers(store: StoreContextModel, item: QueryItem, rootId: Uid, steers: string[]): void {
+  const turn = getChatRuntime(store, item).transcript.userTurns[rootId];
+  if (!turn || steers.length <= turn.steers.length) { return; }
+  for (const text of steers.slice(turn.steers.length)) {
+    const note = createTurnNote(item.ownerId, rootId, "↳ " + text, itemState.newOrderingAtEndOfChildren(rootId), true);
+    makeQueryChatTurnCopyable(note);
+  }
+  setQueryChatUserTurn(store, item, rootId, { ...turn, steers });
+  requestArrange(store, "query-chat-steered");
 }
 
 /** Items read by the server go before the user's pasted attachments. */
@@ -981,7 +1041,7 @@ function addResolvedAttachmentsToLocalUserTurn(
 ): void {
   if (attachments.length == 0 || itemState.get(compositeId) == null) { return; }
   const turn = getChatRuntime(store, queryItem).transcript.userTurns[compositeId];
-  setQueryChatUserTurn(store, queryItem, compositeId, turn.requestId, [...attachments, ...turn.attachments]);
+  setQueryChatUserTurn(store, queryItem, compositeId, { ...turn, attachments: [...attachments, ...turn.attachments] });
   for (const attachment of [...attachments].reverse()) {
     if (attachment.inlineSkill) { continue; }
     addLocalQueryAttachment(queryItem, compositeId, itemState.newOrderingAtBeginningOfChildren(compositeId), attachment);
@@ -1469,6 +1529,14 @@ async function followQueryChatRun(
   try {
     const onEvent = (event: ChatStreamEvent) => {
       requireCurrent();
+      if (event.type == "steered" || event.type == "snapshot") {
+        const chat = getChatRuntime(store, queryItem).transcript;
+        const root = chatPromptRoot(chat, requestId);
+        if (root) {
+          addChatSteers(store, queryItem, root, event.type == "steered"
+            ? [...chat.userTurns[root].steers, event.text] : event.snapshot.steers ?? []);
+        }
+      }
       if (event.type == "turn_accepted") {
         acceptTurn(event.revision, event.scopeAttachments);
         return;
@@ -1735,7 +1803,8 @@ function applyLoadedQueryChat(
       }));
     }
     for (const turn of response.turns) {
-      addLocalQueryUserTurn(store, queryItem, turn.requestId, turn.text, turn.attachments, turn.sentFrom ?? null);
+      const [prompt] = addLocalQueryUserTurn(store, queryItem, turn.requestId, turn.text, turn.attachments, turn.sentFrom ?? null);
+      if (turn.steers) { addChatSteers(store, queryItem, prompt.id, turn.steers); }
       if (turn.status == "completed" && turn.items != null && turn.assistantText != null) {
         insertQueryChatAssistantTurn(store, queryItem, turn.items, {
           requestId: turn.requestId,

@@ -32,6 +32,10 @@ pub(super) struct ChatTools<'a> {
 impl<'a> inference::ToolHost for ChatTools<'a> {
   type Approval = Option<String>;
 
+  async fn steering(&self) {
+    self.progress.steering().await;
+  }
+
   fn local_read_only(&self, name: &str) -> bool {
     read::NAMES.contains(&name) || name == help::TOOL_NAME
   }
@@ -59,6 +63,16 @@ impl<'a> inference::ToolHost for ChatTools<'a> {
     suggested_topic: Option<&str>,
   ) -> Result<Self::Approval, String> {
     let (db, session, config, progress) = (self.db, self.session, self.config, self.progress);
+    let steering = || {
+      progress
+        .activity
+        .as_ref()
+        .is_some_and(|state| state.lock().unwrap_or_else(|e| e.into_inner()).pending_steer().is_some())
+    };
+    let skipped = || tool_error_json("Skipped because the user changed the request.");
+    if steering() {
+      return Err(skipped());
+    }
     let ChatResources { infumap_data, name_map, .. } = self.resources;
     let infumap_data = infumap_data.as_ref();
     let mut rename_approval = None;
@@ -101,7 +115,13 @@ impl<'a> inference::ToolHost for ChatTools<'a> {
             Some(preview.clone()),
           )
           .await;
-        let decision = wait_for_tool_approval(&progress.request_id, &tool_call.id, &session.user_id, pending).await;
+        let decision = tokio::select! {
+          decision = wait_for_tool_approval(&progress.request_id, &tool_call.id, &session.user_id, pending) => decision,
+          _ = progress.steering() => {
+            resolve_pending_tool_approval(&progress.request_id, &tool_call.id, &session.user_id, ToolApprovalDecision::Denied);
+            ToolApprovalDecision::Denied
+          }
+        };
         let ToolApprovalDecision::AllowTopic(ref topic) = decision else { break decision };
         // Only the accepted decision for this live call can save its exact suggestion.
         let Some((id, offered)) = suggestion.take().filter(|(_, offered)| *offered == topic) else {
@@ -130,10 +150,11 @@ impl<'a> inference::ToolHost for ChatTools<'a> {
       match decision {
         ToolApprovalDecision::Approved | ToolApprovalDecision::AllowTopic(_) => {}
         ToolApprovalDecision::TimedOut => return Err(tool_error_json("Tool approval timed out.")),
+        ToolApprovalDecision::Denied if steering() => return Err(skipped()),
         ToolApprovalDecision::Denied => return Err(tool_error_json("User declined.")),
       }
     }
-    Ok(rename_approval)
+    if steering() { Err(skipped()) } else { Ok(rename_approval) }
   }
 
   async fn local(&self, call: &OpenAiToolCall, arguments: &Value, approval: Self::Approval) -> InfuResult<String> {
@@ -196,6 +217,35 @@ pub(super) struct ChatLog<'a> {
 }
 
 impl inference::RunLog for ChatLog<'_> {
+  async fn apply_steer(&mut self, messages: &mut Vec<OpenAiChatMessage>) -> InfuResult<Option<String>> {
+    let turn = &mut self.turn;
+    let (text, partial) = {
+      let state = turn.activity.lock().unwrap_or_else(|e| e.into_inner());
+      let Some(text) = state.pending_steer() else { return Ok(None) };
+      let partial = match turn.last_request {
+        Some((number, false)) => Some(state.partial_reply(&turn.request_id, number)),
+        _ => None,
+      };
+      (text.to_owned(), partial)
+    };
+    if let Some(partial) = partial {
+      let number = partial.number;
+      messages.push(partial.interrupted_reply());
+      turn.transcript.append_response(partial).await?;
+      turn.last_request = Some((number, true));
+    }
+    let message = OpenAiChatMessage::text("user", text.clone());
+    turn.record_message(&message, vec![]).await?;
+    if turn.last_request.is_none() {
+      let first = turn.transcript.transcript().and_then(|t| t.turns.last()).ok_or("Missing chat turn.")?;
+      *messages.last_mut().ok_or("Missing chat prompt.")? = first.user_message().into_wire("user");
+    } else {
+      messages.push(message);
+    }
+    turn.activity.lock().unwrap_or_else(|e| e.into_inner()).steered(&turn.request_id);
+    Ok(Some(text))
+  }
+
   async fn request(&mut self, endpoint: &ChatEndpoint, payload: &OpenAiChatCompletionRequest) -> InfuResult<usize> {
     self.turn.record_request(endpoint, payload, payload.messages.len()).await
   }

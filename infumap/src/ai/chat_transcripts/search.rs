@@ -69,6 +69,7 @@ fn visible_text(bytes: &[u8], item_id: &str) -> InfuResult<String> {
         answer = None;
         record.text
       }
+      "message" => record.message.filter(|message| message.role == "user").and_then(|message| message.content),
       "response" if !record.partial => {
         answer = record.message.filter(|reply| reply.role == "assistant").and_then(|reply| reply.content);
         None
@@ -100,6 +101,7 @@ mod tests {
       r#"{"type":"request","requestId":"r1","number":1,"provider":"p","messages":2,"tools":true,"params":{},"startedAt":1}"#,
       r#"{"type":"response","requestId":"r1","number":1,"endedAt":1,"message":{"role":"assistant","content":"calling","toolCalls":[]}}"#,
       r#"{"type":"message","requestId":"r1","message":{"role":"tool","content":"fetched page text"}}"#,
+      r#"{"type":"message","requestId":"r1","message":{"role":"user","content":"Keep it short."}}"#,
       r#"{"type":"request","requestId":"r1","number":2,"provider":"p","messages":4,"tools":true,"params":{},"startedAt":1}"#,
       r#"{"type":"response","requestId":"r1","number":2,"endedAt":2,"message":{"role":"assistant","content":"They bound borrows.","reasoningContent":"hidden"}}"#,
       r#"{"type":"end","requestId":"r1","endedAt":2,"outcome":"completed"}"#,
@@ -111,7 +113,7 @@ mod tests {
     ]
     .join("\n");
     let text = visible_text(transcript.as_bytes(), "item").unwrap();
-    assert_eq!(text, "How do lifetimes work?\n\nThey bound borrows.\n\nAnd traits?");
+    assert_eq!(text, "How do lifetimes work?\n\nKeep it short.\n\nThey bound borrows.\n\nAnd traits?");
     assert!(visible_text(b"", "item").unwrap().is_empty());
     assert!(visible_text(&[0xff, 0xfe, 0x00], "item").is_err());
   }
