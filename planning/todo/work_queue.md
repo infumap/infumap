@@ -29,7 +29,7 @@ The queue will be empty at deployment. No migration or special handling for earl
 - The existing item write, restart recovery and cleanup already handle the lifetime of this data.
   Keep permissions unchanged and origin IDs out of shared items and transcripts.
 
-### 2. Derive the active batches from the queue
+### 2. Derive the active batches from the queue (done)
 
 - Take the distinct IDs in the runner's `waiting` and `running` collections. Read each item's
   current status, keeping only the signed-in owner's queued and running items. The runner can

@@ -55,9 +55,7 @@ pub(super) use inputs::{
 pub(super) use markdown::with_detach;
 use recipe::{definition_item, repair_hint};
 pub(super) use recipe::{instances, validate_recipe_reference};
-use runner::WorkRunner;
-pub(super) use runner::delete_last_run_log;
-pub(super) use runner::runner;
+pub(super) use runner::{WorkBatch, WorkRunner, delete_last_run_log, runner};
 pub(crate) use runner::{serve_work_run, start_work_item_runner, work_item_concurrency};
 pub(super) use stale::{StalenessWatch, is_stale, is_stale_for};
 

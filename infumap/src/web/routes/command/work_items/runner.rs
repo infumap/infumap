@@ -18,18 +18,19 @@
 //! queue survives a restart. The runner keeps the ids in memory too, in the order they were queued, but every decision
 //! is checked against the item first.
 
-use std::collections::{HashMap, HashSet, VecDeque};
+use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::sync::{Arc, Mutex, OnceLock};
 
 use config::Config;
 use infusdk::item::work::{
   WorkAnswer, WorkAnswerType, WorkChatOrigin, WorkExecution, WorkModel, WorkRead, WorkRun, WorkStatus, WorkTopics,
 };
-use infusdk::item::{Item, ItemType};
+use infusdk::item::{Item, ItemType, RelationshipToParent};
 use infusdk::util::infu::InfuResult;
 use infusdk::util::time::unix_now_secs_i64;
 use infusdk::util::uid::{Uid, new_uid};
 use log::{debug, info, warn};
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use tokio::sync::Notify;
 
@@ -98,6 +99,33 @@ struct Queue {
   running: HashMap<Uid, Arc<Running>>,
 }
 
+#[derive(Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WorkBatch {
+  batch_id: Uid,
+  #[serde(skip_serializing_if = "Option::is_none")]
+  origin: Option<WorkChatOrigin>,
+  label: String,
+  queued: usize,
+  running: usize,
+}
+
+fn batch_label(db: &Db, item: &Item) -> String {
+  let parent = |child: &Item| db.item.get(child.parent_id.as_ref()?).ok().filter(|p| p.owner_id == item.owner_id);
+  // A cell belongs to its row. Name the table or page holding the rows.
+  let location = match item.relationship_to_parent {
+    RelationshipToParent::Attachment => parent(item).and_then(parent),
+    _ => parent(item),
+  };
+  let title = location.filter(|p| p.title.as_deref().is_some_and(|t| !t.trim().is_empty())).map(super::item_label);
+  match (title, item.field.as_deref()) {
+    (Some(title), Some(field)) => format!("{title} · {field:.80}"),
+    (Some(title), None) => title,
+    (None, Some(field)) => format!("{field:.80}"),
+    (None, None) => "Work items".to_owned(),
+  }
+}
+
 pub struct WorkRunner {
   config: Arc<Config>,
   db: Arc<tokio::sync::Mutex<Db>>,
@@ -153,6 +181,46 @@ impl WorkRunner {
 
   fn queue(&self) -> std::sync::MutexGuard<'_, Queue> {
     self.queue.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+  }
+
+  /// The running map can still hold a finished attempt while its log is published.
+  /// The same item may already be waiting again, so count its current run only once.
+  fn pending_items<'a>(&self, db: &'a Db, owner_id: &str) -> Vec<&'a Item> {
+    let queue = self.queue();
+    let mut seen = HashSet::new();
+    queue
+      .waiting
+      .iter()
+      .chain(queue.running.keys())
+      .filter(|id| seen.insert(*id))
+      .filter_map(|id| db.item.get(id).ok())
+      .filter(|item| item.owner_id == owner_id && is_pending(item))
+      .collect()
+  }
+
+  pub fn active_batches(&self, db: &Db, owner_id: &str) -> Vec<WorkBatch> {
+    // Keep rows in a stable order as items move between waiting and running.
+    let mut batches = BTreeMap::new();
+    for item in self.pending_items(db, owner_id) {
+      let (batch_id, origin) = match item.work_execution.as_deref() {
+        Some(WorkExecution::Owner { batch_id }) => (batch_id, None),
+        Some(WorkExecution::Chat { batch_id, origin, .. }) => (batch_id, origin.as_ref()),
+        None => continue,
+      };
+      let batch = batches.entry(batch_id).or_insert_with(|| WorkBatch {
+        batch_id: batch_id.clone(),
+        origin: origin.cloned(),
+        label: batch_label(db, item),
+        queued: 0,
+        running: 0,
+      });
+      if status(item) == Some(WorkStatus::Running) {
+        batch.running += 1;
+      } else {
+        batch.queued += 1;
+      }
+    }
+    batches.into_values().collect()
   }
 
   /// Restores pending runs with recorded access. An interrupted request starts again using the

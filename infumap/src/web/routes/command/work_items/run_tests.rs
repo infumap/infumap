@@ -206,6 +206,57 @@ async fn separate_batches_from_one_chat_turn_survive_log_replay_and_stay_private
 }
 
 #[tokio::test]
+async fn sync_shows_only_the_owners_active_batches_without_container_subscriptions() {
+  let respond = |_: &Value, _: usize| FakeReply { delay: Duration::from_secs(30), ..FakeReply::text("late") };
+  let (f, (page, cells)) = fixture("", respond, async |t| {
+    let page = t.page(&t.home_id.clone(), "Companies").await;
+    let mut cells = Vec::new();
+    for company in ["Toyota", "Honda", "Volvo"] {
+      let row = t.note(&page, company, RelationshipToParent::Child).await;
+      let fields = recipe("Summarise.", WorkAnswerType::Note, vec![WorkInput::Attached]);
+      let cell = work(t, &row, RelationshipToParent::Attachment, fields).await;
+      t.set_field(&cell, "Summary").await;
+      cells.push(cell);
+    }
+    (page, cells)
+  })
+  .await;
+  let sync = async |session: Option<Session>| -> Value {
+    let response = super::super::handle_sync_containers(&f.db, r#"{"subscriptions":[]}"#, &session, Some(&f.runner))
+      .await
+      .unwrap()
+      .unwrap();
+    serde_json::from_str(&response).unwrap()
+  };
+  let owner = || session(&f.user_id);
+  let origin = WorkChatOrigin { query_item_id: new_uid(), request_id: "turn-1".into() };
+  let grant = Grant { user_id: &f.user_id, scope: None, granted: &HashSet::from([page]) };
+  f.runner.enqueue_from_chat(&cells[..2], grant, PrivacyMode::Unrestricted, None, Some(origin.clone())).await.unwrap();
+  f.runner.enqueue(&cells[2..]).await;
+  let chat = f.execution(&cells[0]).await.unwrap();
+  let direct = f.execution(&cells[2]).await.unwrap();
+  let WorkExecution::Chat { batch_id, .. } = chat else { panic!() };
+  let WorkExecution::Owner { batch_id: other } = direct else { panic!() };
+
+  f.runner.spawn_loop();
+  f.wait_for_status(&cells[0], WorkStatus::Running).await;
+  let result = sync(owner()).await;
+  let batches = result["workBatches"].as_array().unwrap();
+  assert_eq!(batches.len(), 2);
+  assert!(batches.contains(&json!({
+    "batchId": batch_id, "label": "Companies · Summary", "queued": 1, "running": 1, "origin": origin,
+  })));
+  assert!(batches.contains(&json!({
+    "batchId": other, "label": "Companies · Summary", "queued": 1, "running": 0,
+  })));
+  assert_eq!(sync(session(&new_uid())).await["workBatches"], json!([]));
+  assert!(sync(None).await.get("workBatches").is_none());
+  f.runner.cancel(&cells).await;
+  assert_eq!(sync(owner()).await["workBatches"], json!([]));
+  f.settle().await;
+}
+
+#[tokio::test]
 async fn work_queued_by_chat_keeps_its_privacy_mode() {
   let (f, (home, id)) = fixture("", answer(json!({ "text": "x" })), async |t| {
     let home = t.home_id.clone();

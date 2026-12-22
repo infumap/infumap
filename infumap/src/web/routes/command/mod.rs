@@ -265,7 +265,9 @@ pub async fn serve_command_route(
     "delete-item" => {
       item_ops::handle_delete_item(db, object_store.clone(), image_cache, &request.json_data, &session_maybe).await
     }
-    "sync-containers" => handle_sync_containers(db, &request.json_data, &session_maybe).await,
+    "sync-containers" => {
+      handle_sync_containers(db, &request.json_data, &session_maybe, work_items::runner().ok().as_deref()).await
+    }
     "link-target-trash" => link_targets::handle_link_target_trash(db, &request.json_data, &session_maybe).await,
     "search" => search::handle_search(db, &request.json_data, &session_maybe).await,
     "list-collections" => scope::handle_list_collections(db, &request.json_data, &session_maybe).await,
@@ -709,6 +711,8 @@ pub struct SyncContainerUpdate {
 #[derive(Deserialize, Serialize)]
 pub struct SyncContainersResponse {
   pub updates: Vec<SyncContainerUpdate>,
+  #[serde(rename = "workBatches", skip_serializing_if = "Option::is_none")]
+  pub work_batches: Option<Vec<work_items::WorkBatch>>,
   #[serde(rename = "searchStatus", skip_serializing_if = "Option::is_none")]
   pub search_status: Option<SearchStatus>,
   #[serde(rename = "trashRevision", skip_serializing_if = "Option::is_none")]
@@ -1138,6 +1142,7 @@ async fn handle_sync_containers(
   db: &Arc<tokio::sync::Mutex<Db>>,
   json_data: &str,
   session_maybe: &Option<Session>,
+  runner: Option<&work_items::WorkRunner>,
 ) -> InfuResult<Option<String>> {
   let request: SyncContainersRequest =
     serde_json::from_str(json_data).map_err(|e| format!("could not parse json_data {json_data}: {e}"))?;
@@ -1269,7 +1274,14 @@ async fn handle_sync_containers(
   }
 
   let trash_revision = session_user_id_maybe.as_ref().map(|id| db.container_sync.trash_revision(id));
-  Ok(Some(serde_json::to_string(&SyncContainersResponse { updates, unavailable, trash_revision, search_status })?))
+  let work_batches = session_user_id_maybe.as_ref().zip(runner).map(|(id, runner)| runner.active_batches(db, id));
+  Ok(Some(serde_json::to_string(&SyncContainersResponse {
+    updates,
+    unavailable,
+    trash_revision,
+    search_status,
+    work_batches,
+  })?))
 }
 
 fn virtual_search_status_sync_update(
@@ -1782,7 +1794,7 @@ mod tests {
       serde_json::from_str(&result).unwrap()
     };
     let sync = async |request: Value| -> Value {
-      let result = handle_sync_containers(&db, &request.to_string(), &session).await.unwrap().unwrap();
+      let result = handle_sync_containers(&db, &request.to_string(), &session, None).await.unwrap().unwrap();
       serde_json::from_str(&result).unwrap()
     };
 
@@ -1832,8 +1844,10 @@ mod tests {
   async fn anonymous_sync_does_not_expose_search_status() {
     let t = TestDb::new().await;
     let db = Arc::new(tokio::sync::Mutex::new(t.db));
-    let result =
-      handle_sync_containers(&db, r#"{"subscriptions": [], "searchStatus": true}"#, &None).await.unwrap().unwrap();
+    let result = handle_sync_containers(&db, r#"{"subscriptions": [], "searchStatus": true}"#, &None, None)
+      .await
+      .unwrap()
+      .unwrap();
     assert!(serde_json::from_str::<Value>(&result).unwrap().get("searchStatus").is_none());
   }
 

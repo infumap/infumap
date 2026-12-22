@@ -17,7 +17,7 @@
 */
 
 import { createSignal } from "solid-js";
-import { post } from "../server";
+import { post, type WorkBatch } from "../server";
 import { setExpectedLocalUserId } from "../util/localSession";
 import { panic } from "../util/lang";
 import { LoginResult, LogoutResult, User } from "../util/accountTypes";
@@ -44,6 +44,8 @@ export interface UserStoreContextModel {
   hydrateFromServer: () => Promise<void>,
   getUserMaybe: () => User | null,
   getUser: () => User,
+  workBatches: () => WorkBatch[],
+  setWorkBatches: (batches: WorkBatch[]) => void,
   clear: () => void,
   updateHasTotp: (hasTotp: boolean) => void
 }
@@ -51,9 +53,14 @@ export interface UserStoreContextModel {
 
 export function makeUserStore(): UserStoreContextModel {
   const [sessionDataString, setSessionDataSignal] = createSignal<string | null>(null, { equals: false });
+  const [workBatches, setWorkBatches] = createSignal<WorkBatch[]>([], {
+    equals: (a, b) => a.length === 0 && b.length === 0,
+  });
   const setSessionDataString = (data: string | null) => {
+    const userId = data == null ? null : (JSON.parse(data) as User).userId;
+    if (userId !== value.getUserMaybe()?.userId) { setWorkBatches([]); }
+    setExpectedLocalUserId(userId);
     setSessionDataSignal(data);
-    setExpectedLocalUserId(data == null ? null : (JSON.parse(data) as User).userId);
   };
 
   const userFromResponse = (response: any, usernameMaybe: string | null): User | null => {
@@ -93,6 +100,8 @@ export function makeUserStore(): UserStoreContextModel {
   };
 
   const value: UserStoreContextModel = {
+    workBatches, setWorkBatches,
+
     login: async (username: string, password: string, totpToken: string | null): Promise<LoginResult> => {
       let r: any = await post(
         null,

@@ -630,8 +630,17 @@ export interface SearchStatus {
   pageLimit: number,
 }
 
+export interface WorkBatch {
+  batchId: Uid,
+  origin?: { queryItemId: Uid, requestId: string },
+  label: string,
+  queued: number,
+  running: number,
+}
+
 interface SyncContainersResponse {
   searchStatus?: SearchStatus,
+  workBatches?: WorkBatch[],
   updates: Array<SyncContainerUpdate>,
   unavailable?: Array<Uid>,
   trashRevision?: string,
@@ -2064,6 +2073,11 @@ function containerSyncPausedForTextEdit(store: StoreContextModel): boolean {
   return paused;
 }
 
+// The signed-in user's work queue and Search counts can refresh without syncing any items.
+function needsSyncStatus(store: StoreContextModel): boolean {
+  return store.user.getUserMaybe() != null || store.search.statusSubscriber() != null;
+}
+
 function clearContainerSyncRetryTimeout(): void {
   if (containerSyncRetryTimeoutId == null) {
     return;
@@ -2084,7 +2098,7 @@ export function requestContainerSyncSoon(store?: StoreContextModel): void {
     return;
   }
 
-  if (containerSyncPausedForTextEdit(targetStore) && !targetStore.search.statusSubscriber()) {
+  if (containerSyncPausedForTextEdit(targetStore) && !needsSyncStatus(targetStore)) {
     clearContainerSyncRetryTimeout();
     return;
   }
@@ -2097,7 +2111,7 @@ export function requestContainerSyncSoon(store?: StoreContextModel): void {
 }
 
 function scheduleContainerSyncRetry(store: StoreContextModel, delayMs: number): void {
-  if (containerSyncPausedForTextEdit(store) && !store.search.statusSubscriber()) {
+  if (containerSyncPausedForTextEdit(store) && !needsSyncStatus(store)) {
     return;
   }
   if (containerSyncRetryTimeoutId != null) {
@@ -2443,13 +2457,9 @@ function currentPageWithin(store: StoreContextModel, ids: Set<Uid>): boolean {
 }
 
 async function performContainerSync(store: StoreContextModel): Promise<void> {
-  // Search autofocuses its editor. Counts are safe to refresh while editing,
-  // but item reconciliation and container snapshots must stay paused.
   const paused = containerSyncPausedForTextEdit(store);
-  if (paused && !store.search.statusSubscriber()) { return; }
-
-  if (!store.search.statusSubscriber() && itemsToReconcile.size === 0 && getTrackedLocalContainerSubscriptions().length === 0) {
-    return;
+  if (!needsSyncStatus(store)) {
+    if (paused || (itemsToReconcile.size === 0 && getTrackedLocalContainerSubscriptions().length === 0)) { return; }
   }
 
   if (containerSyncInFlight) {
@@ -2471,12 +2481,15 @@ async function performContainerSync(store: StoreContextModel): Promise<void> {
     // After reconciling, which can request snapshots.
     const subscriptions = paused ? [] : getTrackedLocalContainerSubscriptions();
     const receiveStatus = store.search.statusSubscriber();
-    if (subscriptions.length === 0 && !receiveStatus) {
+    const userId = store.user.getUserMaybe()?.userId;
+    if (subscriptions.length === 0 && !receiveStatus && userId == null) {
       return;
     }
 
-    const { updates, unavailable = [], trashRevision, searchStatus } =
+    const { updates, unavailable = [], trashRevision, searchStatus, workBatches } =
       await server.syncContainers(subscriptions, receiveStatus != null);
+    if (store.user.getUserMaybe()?.userId !== userId) { return; }
+    if (userId != null) { store.user.setWorkBatches(workBatches ?? []); }
     if (searchStatus) { receiveStatus?.(searchStatus); }
     const trashChanged = trashRevision != null && observeTrashRevision(trashRevision);
     if (containerSyncPausedForTextEdit(store)) {
