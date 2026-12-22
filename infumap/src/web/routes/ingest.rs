@@ -717,7 +717,7 @@ async fn add_item(
     (ingest_session.id, ingest_session.user_id)
   };
 
-  if payload.version != crate::ai::write_contract::VERSION {
+  if payload.version != crate::web::routes::command::COMMAND_VERSION {
     return json_response(&IngestSimpleResponse {
       success: false,
       err: Some("Update the client. The request envelope requires \"version\":2.".to_owned()),

@@ -2,7 +2,7 @@
 
 Give up to 500 changes in order, one per item. Read with infumap_get_fragment and "fields":true for editable properties. Use a normal read for attachments. Copy the item link and send only what changes.
 
-{"version":2,"changes":[{"item":"infumap://<item>","set":{"title":"New title"}}]}
+{"changes":[{"item":"infumap://<item>","set":{"title":"New title"}}]}
 
 ### Editing properties
 
@@ -22,7 +22,7 @@ Give up to 500 changes in order, one per item. Read with infumap_get_fragment an
 
 Rename a file, style a note, move a page and trash an old note.
 
-{"version":2,"changes":[
+{"changes":[
   {"item":"infumap://<file>","set":{"title":"20240312_Acme expands into Europe.pdf"}},
   {"item":"infumap://<note>","set":{"text":"Kyoto options","style":"heading2"}},
   {"item":"infumap://<page>","moveTo":{"into":"infumap://<spatial page>"},"set":{"x":2,"y":14}},

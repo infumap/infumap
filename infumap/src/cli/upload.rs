@@ -180,7 +180,7 @@ pub async fn execute(sub_matches: &ArgMatches) -> InfuResult<()> {
   })
   .unwrap();
   let send_request = CommandRequest {
-    version: crate::ai::write_contract::VERSION,
+    version: crate::web::routes::command::COMMAND_VERSION,
     command: "get-items".to_owned(),
     json_data: get_children_request,
     base64_data: None,
@@ -324,7 +324,7 @@ pub async fn execute(sub_matches: &ArgMatches) -> InfuResult<()> {
 
     let add_item_request = serde_json::to_string(&item)?;
     let send_request = CommandRequest {
-      version: crate::ai::write_contract::VERSION,
+      version: crate::web::routes::command::COMMAND_VERSION,
       command: "add-item".to_owned(),
       json_data: add_item_request,
       base64_data: Some(base_64_encoded),

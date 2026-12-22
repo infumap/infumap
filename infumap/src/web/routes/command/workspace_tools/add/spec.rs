@@ -1145,7 +1145,7 @@ mod tests {
   }
 
   fn into_page(items: Value) -> Value {
-    write_request!({ "additions": [{ "at": { "into": PAGE }, "items": items }] })
+    json!({ "additions": [{ "at": { "into": PAGE }, "items": items }] })
   }
 
   fn one_problem(arguments: Value) -> (String, String) {
@@ -1160,7 +1160,7 @@ mod tests {
 
   #[test]
   fn a_call_reads_into_specs() {
-    let call = parse_call(&write_request!({ "additions": [
+    let call = parse_call(&json!({ "additions": [
       { "at": { "into": PAGE, "after": NOTE }, "items": [
         { "type": "composite", "x": 24, "y": 2, "w": 12, "items": [
           { "type": "note", "text": "Kyoto options", "style": "heading2" },
@@ -1209,7 +1209,7 @@ mod tests {
 
   #[test]
   fn every_problem_is_reported_at_its_path() {
-    let found = problems(write_request!({ "additions": [
+    let found = problems(json!({ "additions": [
       { "at": { "into": PAGE }, "items": [
         { "type": "note" },
         { "type": "rating", "value": 7 },
@@ -1241,13 +1241,12 @@ mod tests {
   #[test]
   fn the_call_and_its_additions_must_be_shaped_right() {
     let additions = json!([{"at": {"into": PAGE}, "items": [{"type": "note", "text": "New note"}]}]);
-    assert!(parse_call(&json!({"version": 2, "additions": additions})).is_ok());
-    assert_eq!(one_problem(json!({"additions": additions})).0, "version");
-    assert_eq!(one_problem(json!({"version": 1, "additions": additions})).0, "version");
-    assert_eq!(one_problem(write_request!({})), ("additions".to_owned(), "The call needs \"additions\".".to_owned()));
-    assert_eq!(one_problem(write_request!({ "additions": [] })).0, "additions");
+    assert!(parse_call(&json!({"additions": additions})).is_ok());
+    assert_eq!(one_problem(json!({"version": 2, "additions": additions})).0, "version");
+    assert_eq!(one_problem(json!({})), ("additions".to_owned(), "The call needs \"additions\".".to_owned()));
+    assert_eq!(one_problem(json!({ "additions": [] })).0, "additions");
     assert_eq!(
-      one_problem(write_request!({ "additions": [{ "items": [{ "type": "divider" }] }] })),
+      one_problem(json!({ "additions": [{ "items": [{ "type": "divider" }] }] })),
       (
         "additions[0].at".to_owned(),
         "An addition needs \"at\", its destination: {\"into\": …}, {\"attachTo\": …} or {\"below\": …}.".to_owned()
@@ -1263,7 +1262,7 @@ mod tests {
 
   #[test]
   fn destinations_are_into_with_one_place_or_attach_to_with_a_field() {
-    let at = |at: Value| problems(write_request!({ "additions": [{ "at": at, "items": [{ "type": "divider" }] }] }));
+    let at = |at: Value| problems(json!({ "additions": [{ "at": at, "items": [{ "type": "divider" }] }] }));
     assert!(at(json!({ "into": PAGE, "position": "start" })).is_empty());
     assert!(at(json!({ "into": format!("[Trip]({PAGE})") })).is_empty(), "a Markdown link is read as reads give it");
     assert_eq!(at(json!({ "into": PAGE, "attachTo": NOTE }))[0].0, "additions[0].at");
@@ -1361,7 +1360,7 @@ mod tests {
     );
 
     let attached = problems(
-      write_request!({ "additions": [{ "at": { "attachTo": NOTE }, "items": [{ "type": "divider", "x": 0, "y": 0 }] }] }),
+      json!({ "additions": [{ "at": { "attachTo": NOTE }, "items": [{ "type": "divider", "x": 0, "y": 0 }] }] }),
     );
     assert_eq!(attached[0].1, "Attachments belong to their holder. Omit position and size coordinates.");
     let in_composite =
@@ -1673,8 +1672,7 @@ mod tests {
 
   #[test]
   fn import_validates_documents_at_their_original_paths() {
-    let call =
-      |item: Value| write_request!({"at":{"into":"infumap://0123456789abcdef0123456789abcdef"}, "items":[item]});
+    let call = |item: Value| json!({"at":{"into":"infumap://0123456789abcdef0123456789abcdef"}, "items":[item]});
     let doc = json!({"url":"https://example.org/a","format":"markdown","title":"a.md"});
     let parsed = parse_import(&call(doc.clone())).unwrap();
     assert_eq!(parsed.downloads().len(), 1);

@@ -83,14 +83,6 @@ use crate::web::serve::{cors_response, incoming_json_with_limit, json_response};
 use crate::web::session::get_and_validate_session;
 use std::collections::{HashMap, HashSet};
 
-// Keep ordinary write fixtures on the live contract. Tests of the version check use literal JSON.
-#[cfg(test)]
-macro_rules! write_request {
-  ({ $($fields:tt)* }) => {
-    serde_json::json!({ "version": $crate::ai::write_contract::VERSION, $($fields)* })
-  };
-}
-
 mod backlinks;
 mod chat;
 mod collections;
@@ -147,6 +139,8 @@ pub static METRIC_COMMAND_FAILURES_TOTAL: Lazy<IntCounterVec> = Lazy::new(|| {
   )
   .expect("Could not create METRIC_COMMAND_FAILURES_TOTAL")
 });
+
+pub(crate) const COMMAND_VERSION: u64 = 2;
 
 #[derive(Deserialize, Serialize)]
 pub struct CommandRequest {
@@ -231,7 +225,7 @@ pub async fn serve_command_route(
 
   // An old tab may hold queued item snapshots whose unbound columns
   // and unnamed values mean something different. Reject before dispatch.
-  if request.version != crate::ai::write_contract::VERSION {
+  if request.version != COMMAND_VERSION {
     return json_response(&CommandResponse {
       success: false,
       fail_reason: Some("Reload Infumap. The command envelope requires \"version\":2.".to_owned()),

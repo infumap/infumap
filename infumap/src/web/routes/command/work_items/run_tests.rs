@@ -304,7 +304,7 @@ async fn only_the_owner_can_inspect_the_request_and_tool_rounds() {
 async fn a_work_run_cannot_dispatch_an_unadvertised_workspace_write() {
   let respond = |_: &Value, before: usize| {
     if before == 0 {
-      FakeReply::tool_call("infumap_add", &write_request!({"additions": []}))
+      FakeReply::tool_call("infumap_add", &json!({"additions": []}))
     } else {
       FakeReply::tool_call("answer", &json!({"text":"Finished"}))
     }

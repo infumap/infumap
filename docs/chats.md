@@ -444,7 +444,7 @@ To reorder columns, use `"set":{"columns":["Company","Rating","Country","Summary
 become hidden. To rename the field itself, send a separate call.
 
 ```json
-{"version":2,"changes":[{"item":"infumap://<companies>","renameField":{"from":"Summary","to":"Overview"}}]}
+{"changes":[{"item":"infumap://<companies>","renameField":{"from":"Summary","to":"Overview"}}]}
 ```
 
 In `infumap_add`, use `"type":"recipe"` for a reusable definition and `"type":"work"` for a single task.
@@ -455,7 +455,7 @@ To apply the recipe to one company, call `infumap_apply` with the following argu
 the example links with actual item links.
 
 ```json
-{"version":2,"recipe":"infumap://<recipe>","items":["infumap://<toyota>"],"field":"Summary","run":true}
+{"recipe":"infumap://<recipe>","items":["infumap://<toyota>"],"field":"Summary","run":true}
 ```
 
 For the remaining companies, replace `"items":[…]` with `"children":"infumap://<companies>"`.

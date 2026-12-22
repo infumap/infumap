@@ -4,7 +4,7 @@ Use infumap_add to put a table on a page. A page with "layout":"table" uses the 
 
 Add Companies to a document page. Toyota has no Summary yet.
 
-{"version":2,"additions":[{"at":{"into":"infumap://<page>"},"items":[
+{"additions":[{"at":{"into":"infumap://<page>"},"items":[
   {"type":"table","title":"Companies",
    "columns":["Company","Country","Summary","Rating"],
    "items":[
@@ -14,7 +14,7 @@ Add Companies to a document page. Toyota has no Summary yet.
 
 To add another row, use "at":{"into":"infumap://<companies>"} and give just the new row in "items". To fill a field on an existing row, use the row link.
 
-{"version":2,"additions":[{"at":{"attachTo":"infumap://<toyota>","field":"Summary"},"items":[{"type":"note","text":"Toyota makes cars."}]}]}
+{"additions":[{"at":{"attachTo":"infumap://<toyota>","field":"Summary"},"items":[{"type":"note","text":"Toyota makes cars."}]}]}
 
 Omit missing values. A blank note occupies its field. To change an existing value, read with "blockLinks":true and use infumap_update on the value's link. Attachment order is independent of column order. Unnamed attachments appear beside the row title. Open ▸N for fields outside the view.
 
@@ -28,4 +28,4 @@ Omit missing values. A blank note occupies its field. To change an existing valu
 
 To rename a field and its attachments on direct rows, use "renameField" alone in a call. This includes work outputs. Add "includeLinks":true only to include linked items you own and can edit. A row with both fields blocks the rename. Other views and work inputs keep their names. There is no automatic undo.
 
-{"version":2,"changes":[{"item":"infumap://<companies>","renameField":{"from":"Summary","to":"Overview"}}]}
+{"changes":[{"item":"infumap://<companies>","renameField":{"from":"Summary","to":"Overview"}}]}

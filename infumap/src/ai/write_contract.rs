@@ -4,33 +4,13 @@
 
 use serde_json::Value;
 
-pub const VERSION: u64 = 2;
 pub const TOOLS: [&str; 5] = ["infumap_add", "infumap_import", "infumap_update", "infumap_apply", "infumap_work"];
 
 pub fn obsolete(arguments: &Value) -> Option<(String, &'static str)> {
-  // Give the specific repair before the version error. Simply adding the
-  // version to a v1 request can turn positional cells into inline values.
-  if let Some(issue) = check(arguments, "") {
-    return Some(issue);
-  }
-  if arguments.get("version").and_then(Value::as_u64) != Some(VERSION) {
-    let example = if arguments.get("changes").is_some() {
-      r#"Review the original change and undo data. Use {"version":2,"changes":[{"item":"infumap://<item>","set":{"title":"New title"}}]}."#
-    } else if arguments.get("at").is_some() && arguments.get("items").is_some() {
-      r#"Use "version":2 with infumap_import. See the downloads topic in infumap_help."#
-    } else if arguments.get("action").is_some() {
-      r#"Review the original selectors. For example, use infumap_work with {"version":2,"action":"status","items":["infumap://<work>"]}."#
-    } else if arguments.get("recipe").is_some() {
-      APPLY_EXAMPLE
-    } else {
-      r#"Review unnamed attachments first. They now appear inline. Use {"version":2,"additions":[{"at":{"attachTo":"infumap://<row>","field":"Summary"},"items":[{"type":"note","text":"Example"}]}]}."#
-    };
-    return Some(("version".into(), example));
-  }
-  None
+  check(arguments, "")
 }
 
-const APPLY_EXAMPLE: &str = r#"Use infumap_apply without "action", for example {"version":2,"recipe":"infumap://<recipe>","items":["infumap://<holder>"],"field":"Summary"}. For direct children replace "items" with "children":"infumap://<table>". If this chat lacks infumap_apply, start a new chat."#;
+const APPLY_EXAMPLE: &str = r#"Use infumap_apply without "action", for example {"recipe":"infumap://<recipe>","items":["infumap://<holder>"],"field":"Summary"}. For direct children replace "items" with "children":"infumap://<table>". If this chat lacks infumap_apply, start a new chat."#;
 
 fn check(value: &Value, path: &str) -> Option<(String, &'static str)> {
   let map = value.as_object()?;

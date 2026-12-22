@@ -4,7 +4,7 @@ Group items by destination. Each addition has "at" and a list of "items". Each n
 
 Create a document page with editable blocks.
 
-{"version":2,"additions":[{"at":{"into":"infumap://<container>"},"items":[
+{"additions":[{"at":{"into":"infumap://<container>"},"items":[
   {"type":"page","title":"Notes","layout":"document","items":[
     {"type":"note","text":"Decisions","style":"heading2"},
     {"type":"note","text":"Review the **draft**.","style":"bullet"}]}]}]}

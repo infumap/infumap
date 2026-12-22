@@ -27,14 +27,14 @@ Choose each input by what the instruction needs.
 Each company has a report in Evidence. Replace example links with links from reads and results.
 
 1. Create a recipe with infumap_add.
-   {"version":2,"additions":[{"at":{"attachTo":"infumap://<companies>"},"items":[{"type":"recipe","title":"Summarize evidence","instruction":"Summarize the evidence in one sentence.","inputs":[{"field":"Evidence"}]}]}]}
+   {"additions":[{"at":{"attachTo":"infumap://<companies>"},"items":[{"type":"recipe","title":"Summarize evidence","instruction":"Summarize the evidence in one sentence.","inputs":[{"field":"Evidence"}]}]}]}
 2. Copy the recipe link from "created" into infumap_apply. Use "items" for exact holder links.
-   {"version":2,"recipe":"infumap://<recipe>","items":["infumap://<toyota>"],"field":"Summary","run":true}
+   {"recipe":"infumap://<recipe>","items":["infumap://<toyota>"],"field":"Summary","run":true}
 3. Copy a work link from the result's "items". Runs are asynchronous. Tell the user where they started and avoid repeated polling. Once finished, read the trial with infumap_get_fragment.
    {"link":"infumap://<work>"}
 4. If the trial is satisfactory, call infumap_apply with "children" for all direct children. It skips the trial and every other occupied Summary field.
-   {"version":2,"recipe":"infumap://<recipe>","children":"infumap://<companies>","field":"Summary","run":true}
-5. To combine the summaries, add one task with infumap_add, then call infumap_work with {"version":2,"action":"run","items":["infumap://<new-work>"]}.
-   {"version":2,"additions":[{"at":{"attachTo":"infumap://<companies>","field":"Overview"},"items":[{"type":"work","instruction":"Compare the summaries and state coverage.","inputs":[{"children":"infumap://<companies>","field":"Summary"}]}]}]}
+   {"recipe":"infumap://<recipe>","children":"infumap://<companies>","field":"Summary","run":true}
+5. To combine the summaries, add one task with infumap_add, then call infumap_work with {"action":"run","items":["infumap://<new-work>"]}.
+   {"additions":[{"at":{"attachTo":"infumap://<companies>","field":"Overview"},"items":[{"type":"work","instruction":"Compare the summaries and state coverage.","inputs":[{"children":"infumap://<companies>","field":"Summary"}]}]}]}
 
 infumap_apply fills missing fields only. Blank notes and unanswered work count as occupied. Mention when a field appears under ▸N outside the visible columns. Use the original holder's link for a linked row. Only new work is queued with "run":true. Results include up to ten new links. If nothing was added, check skipped counts. If queueing failed after creation, fix the issue and run the existing work.

@@ -841,7 +841,7 @@ pub async fn serve_chat_stream_route(
   // Use the header's identity when the body omits one; generating another ID here would defeat retries that
   // deliberately reuse the header after losing the acceptance response.
   let stream_request_id = request.stream_request_id(request_id);
-  if request.version != Some(crate::ai::write_contract::VERSION) {
+  if request.version != Some(COMMAND_VERSION) {
     return single_chat_stream_event_response(
       stream_request_id,
       ChatStreamEventKind::error("Reload Infumap before starting a chat. The request needs version 2."),
@@ -880,22 +880,6 @@ pub async fn serve_chat_stream_route(
     (None, None)
   };
   let saved_setup = previous.as_ref().and_then(TranscriptSnapshot::setup);
-  // A chat can retain old tool schemas. Do not continue a write
-  // session with the old contract or change its immutable history.
-  if saved_setup.is_some_and(|setup| {
-    setup.tools.iter().any(|tool| {
-      !setup.tool_targets.contains_key(&tool.function.name)
-        && crate::ai::write_contract::TOOLS.contains(&tool.function.name.as_str())
-        && tool.function.parameters["properties"]["version"]["enum"][0] != crate::ai::write_contract::VERSION
-    })
-  }) {
-    return single_chat_stream_event_response(
-      stream_request_id,
-      ChatStreamEventKind::error(
-        "This chat uses the previous table tools. Its history is still available. Start a new chat to make changes.",
-      ),
-    );
-  }
   if let Err(error) = request.settings.normalize() {
     return single_chat_stream_event_response(stream_request_id, ChatStreamEventKind::error(error.message()));
   }
@@ -3247,7 +3231,7 @@ mod tests {
     let mut writing = f.infumap_data(true).await;
     writing.write = true;
     writing.granted.lock().unwrap().insert(f.a.clone());
-    let into = |id: &str, item: Value| write_request!({ "additions": [{ "at": { "into": format!("infumap://{id}") }, "items": [item] }] });
+    let into = |id: &str, item: Value| serde_json::json!({ "additions": [{ "at": { "into": format!("infumap://{id}") }, "items": [item] }] });
     let page = serde_json::json!({ "type": "page", "title": "Day 1", "layout": "list" });
     let made: Value = serde_json::from_str(&f.call(Some(&writing), "infumap_add", into(&f.a, page)).await).unwrap();
     let day = made["created"][0]["link"].as_str().unwrap().strip_prefix("infumap://").unwrap().to_owned();
@@ -3579,7 +3563,7 @@ mod tests {
   async fn infumap_add_writes_only_in_a_chat_that_may() {
     let f = fixture().await;
     let add = |into: &Uid, text: &str| {
-      write_request!({ "additions": [{ "at": { "into": format!("infumap://{into}") },
+      serde_json::json!({ "additions": [{ "at": { "into": format!("infumap://{into}") },
         "items": [{ "type": "note", "text": text }] }] })
     };
     let children = |db: &Db, id: &Uid| db.item.get_children(id).unwrap().len();
@@ -3636,12 +3620,12 @@ mod tests {
     let writer =
       || InfumapData { write: true, granted: Mutex::new(HashSet::from([f.a.clone()])), ..Default::default() };
     let original = writer();
-    let add = write_request!({"additions": [{"at": {"into": format!("infumap://{}", f.a)},
+    let add = serde_json::json!({"additions": [{"at": {"into": format!("infumap://{}", f.a)},
       "items": [{"type":"work","instruction":"Report progress."}]}]});
     let created = f.call(Some(&original), "infumap_add", add).await;
     let ids = original.take_made_work(Some("call_1")).unwrap_or_else(|| panic!("{created}"));
     assert_eq!(ids.len(), 1);
-    let remove = write_request!({"action":"remove","items":[format!("infumap://{}",ids[0])]});
+    let remove = serde_json::json!({"action":"remove","items":[format!("infumap://{}",ids[0])]});
     let other = writer();
     let refused = f.call(Some(&other), "infumap_work", remove.clone()).await;
     assert!(error_of(&refused).is_some_and(|e| e.contains("recorded as created")), "{refused}");
@@ -3732,7 +3716,7 @@ trusted = true
     assert!(data.write && data.downloader.is_none());
     data.granted.lock().unwrap().insert(f.a.clone());
     let add =
-      |item: Value| write_request!({"additions":[{"at":{"into":format!("infumap://{}", f.a)}, "items":[item]}]});
+      |item: Value| serde_json::json!({"additions":[{"at":{"into":format!("infumap://{}", f.a)}, "items":[item]}]});
     let legacy = add(serde_json::json!({"type":"text","title":"a.md","fromUrl":"https://example.org/a"}));
     let refused = f.call(Some(&data), "infumap_add", legacy).await;
     assert!(refused.contains("start a new chat"), "{refused}");
@@ -3776,7 +3760,7 @@ trusted = true
   async fn disclosure_checks_cover_saved_tool_mappings_and_downloads_before_dispatch() {
     use test_model_server::{FakeReply, fake_model_server_with};
     let f = fixture().await;
-    let download = write_request!({"at": {"into": format!("infumap://{}", f.x)},
+    let download = serde_json::json!({"at": {"into": format!("infumap://{}", f.x)},
       "items": [{"format": "markdown", "title": "report.md", "url": "https://example.org/report"}]});
     assert!(write::download_requests("infumap_import", &download).is_some());
     assert!(write::download_requests("infumap_add", &download).is_none());

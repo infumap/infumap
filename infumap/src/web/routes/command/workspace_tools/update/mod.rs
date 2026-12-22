@@ -69,7 +69,6 @@ pub(super) fn tool_spec() -> OpenAiToolSpec {
       parameters: json!({
         "type": "object",
         "properties": {
-          "version": { "type": "integer", "enum": [crate::ai::write_contract::VERSION] },
           "changes": {
             "type": "array",
             "minItems": 1,
@@ -104,7 +103,7 @@ pub(super) fn tool_spec() -> OpenAiToolSpec {
             }
           }
         },
-        "required": ["version", "changes"],
+        "required": ["changes"],
         "additionalProperties": false
       }),
     },
@@ -336,7 +335,7 @@ mod tests {
       let mut undos =
         result["changed"].as_array().unwrap().iter().map(|changed| changed["undo"].clone()).collect::<Vec<_>>();
       undos.reverse();
-      self.call(write_request!({ "changes": undos })).await
+      self.call(json!({ "changes": undos })).await
     }
   }
 
@@ -415,7 +414,7 @@ mod tests {
     .await;
     let before = [&trip, &ideas, &a, &b, &c, &hotels].map(|id| f.db.try_lock().unwrap().item.get(id).unwrap().clone());
     let preview = f
-      .preview(write_request!({"changes": [
+      .preview(json!({"changes": [
         {"item": link(&a), "set": {"text": "Alpha\nsecond line"}},
         {"item": link(&b), "moveTo": {"into": link(&ideas)}},
         {"item": link(&c), "trash": true},
@@ -437,13 +436,11 @@ mod tests {
     }
 
     let refused = f
-      .preview(
-        write_request!({"changes": [{"item": link(&a), "set": {"text": "D"}}, {"item": link(&b), "set": {"x": 1}}]}),
-      )
+      .preview(json!({"changes": [{"item": link(&a), "set": {"text": "D"}}, {"item": link(&b), "set": {"x": 1}}]}))
       .await;
     assert_eq!(refused.as_object().unwrap().keys().collect::<Vec<_>>(), ["problems"], "{refused}");
     assert!(refused["problems"][0].as_str().unwrap().starts_with("changes[1].set"), "{refused}");
-    assert!(f.preview(write_request!({"changes": "no"})).await["problems"].as_array().is_some());
+    assert!(f.preview(json!({"changes": "no"})).await["problems"].as_array().is_some());
   }
 
   #[tokio::test]
@@ -457,7 +454,7 @@ mod tests {
     .await;
     let before = (stored(&f.item(&pdf).await), stored(&f.item(&text).await));
     let result = f
-      .call(write_request!({"changes": [
+      .call(json!({"changes": [
         {"item": link(&pdf), "set": {"title": "20240312_Acme expands into Europe.pdf"}},
         {"item": link(&text), "set": {"title": "notes.txt", "type": "text"}},
       ]}))
@@ -493,7 +490,7 @@ mod tests {
     .await;
     let before = stored(&f.item(&note).await);
     let result = f
-      .call(write_request!({"changes": [
+      .call(json!({"changes": [
         {"item": link(&note), "set": {"text": "Gion *House*, [map](https://map.example)", "style": "heading2"}},
         {"item": link(&linked), "set": {"url": "https://site.example"}},
       ]}))
@@ -512,27 +509,25 @@ mod tests {
     assert_eq!((site.urls.as_ref().unwrap()[0].start, site.urls.as_ref().unwrap()[0].end), (0, 4));
 
     // The whole-note link reads back as "url", so the text without it.
-    let result2 = f.call(write_request!({"changes": [{"item": link(&linked), "set": {"text": "The site"}}]})).await;
+    let result2 = f.call(json!({"changes": [{"item": link(&linked), "set": {"text": "The site"}}]})).await;
     assert_eq!(result2["changed"][0]["undo"]["set"], json!({"text": "Site"}));
     assert_eq!(f.item(&linked).await.urls.as_ref().unwrap()[0].end, 8, "the url stays over the new text");
     let found = problems(
-      &f.call(write_request!({"changes": [{"item": link(&linked), "set": {"text": "See [x](https://x.example)"}}]}))
-        .await,
+      &f.call(json!({"changes": [{"item": link(&linked), "set": {"text": "See [x](https://x.example)"}}]})).await,
     );
     assert!(found[0].2.starts_with("\"url\" links the whole note"), "{found:?}");
-    let found =
-      problems(&f.call(write_request!({"changes": [{"item": link(&note), "set": {"text": "# Title"}}]})).await);
+    let found = problems(&f.call(json!({"changes": [{"item": link(&note), "set": {"text": "# Title"}}]})).await);
     assert_eq!(found[0].1, "changes[0].set.text");
-    f.call(write_request!({"changes": [{"item": link(&linked), "clear": ["url"]}]})).await;
+    f.call(json!({"changes": [{"item": link(&linked), "clear": ["url"]}]})).await;
     assert!(f.item(&linked).await.urls.as_ref().unwrap().is_empty());
 
     f.undo(&result).await;
     assert_eq!(stored(&f.item(&note).await), before);
 
     // Literal * and [ in the old text are escaped, so the undo doesn't turn them into formatting.
-    f.call(write_request!({"changes": [{"item": link(&note), "set": {"text": "a\\*b\\* [c]"}}]})).await;
+    f.call(json!({"changes": [{"item": link(&note), "set": {"text": "a\\*b\\* [c]"}}]})).await;
     assert_eq!(f.item(&note).await.title.as_deref(), Some("a*b* [c]"));
-    let result = f.call(write_request!({"changes": [{"item": link(&note), "set": {"text": "plain"}}]})).await;
+    let result = f.call(json!({"changes": [{"item": link(&note), "set": {"text": "plain"}}]})).await;
     assert_eq!(result["changed"][0]["undo"]["set"]["text"], "a\\*b\\* \\[c\\]");
     f.undo(&result).await;
     assert_eq!(f.item(&note).await.title.as_deref(), Some("a*b* [c]"));
@@ -568,7 +563,7 @@ mod tests {
     .await;
     let before = (stored(&f.item(&note).await), stored(&f.item(&table).await));
     let result = f
-      .call(write_request!({"changes": [
+      .call(json!({"changes": [
         {"item": link(&note), "set": {"x": 9, "y": 0, "w": 6, "h": 3}},
         {"item": link(&table), "set": {"h": 8}},
       ]}))
@@ -588,8 +583,7 @@ mod tests {
     f.undo(&result).await;
     assert_eq!((stored(&f.item(&note).await), stored(&f.item(&table).await)), before);
 
-    let found =
-      problems(&f.call(write_request!({"changes": [{"item": link(&listed), "set": {"x": 1, "w": 4}}]})).await);
+    let found = problems(&f.call(json!({"changes": [{"item": link(&listed), "set": {"x": 1, "w": 4}}]})).await);
     assert_eq!(found.len(), 2);
     assert_eq!(
       found[0].2,
@@ -598,7 +592,7 @@ mod tests {
         link(&list)
       )
     );
-    let found = problems(&f.call(write_request!({"changes": [{"item": link(&note), "set": {"x": -1}}]})).await);
+    let found = problems(&f.call(json!({"changes": [{"item": link(&note), "set": {"x": -1}}]})).await);
     assert_eq!(found[0].2, "\"x\" is in blocks, from 0 to 1000.");
   }
 
@@ -612,7 +606,7 @@ mod tests {
     .await;
     // The page is a list page until the first change makes it spatial.
     let result = f
-      .call(write_request!({"changes": [
+      .call(json!({"changes": [
         {"item": link(&page), "set": {"layout": "spatial"}},
         {"item": link(&note), "set": {"x": 4, "y": 2}},
       ]}))
@@ -623,7 +617,7 @@ mod tests {
 
     let before = (stored(&f.item(&page).await), stored(&f.item(&note).await));
     let result = f
-      .call(write_request!({"changes": [
+      .call(json!({"changes": [
         {"item": link(&page), "set": {"title": "Renamed"}},
         {"item": link(&note), "set": {"style": "loud"}},
       ]}))
@@ -646,7 +640,7 @@ mod tests {
     })
     .await;
     let found = problems(
-      &f.call(write_request!({"changes": [
+      &f.call(json!({"changes": [
         {"item": link(&note), "set": {"type": "page", "title": "Kyoto"}},
         {"item": link(&text), "set": {"text": "new"}},
         {"item": link(&rating), "set": {"value": 9, "w": 3}},
@@ -670,7 +664,7 @@ mod tests {
     );
     // A list page sorts; the toolbar's options read and restore as add gives them.
     let result = f
-      .call(write_request!({"changes": [
+      .call(json!({"changes": [
         {"item": link(&page), "set": {"sort": "title_desc", "color": 3}},
         {"item": link(&note), "set": {"align": "center", "icon": "🏯"}},
         {"item": link(&rating), "set": {"value": 5, "display": "number"}},
@@ -721,7 +715,7 @@ mod tests {
       stored_before.push(stored(&f.item(id).await));
     }
     let result = f
-      .call(write_request!({"changes": [
+      .call(json!({"changes": [
         {"item": link(&divider), "set": {"direction": "vertical", "h": 9}},
         {"item": link(&link_item), "set": {"target": link(&other)}},
         {"item": link(&listed), "set": {"pinned": "top"}},
@@ -741,7 +735,7 @@ mod tests {
     }
 
     let found = problems(
-      &f.call(write_request!({"changes": [
+      &f.call(json!({"changes": [
         {"item": link(&divider), "set": {"w": 3}},
         {"item": link(&link_item), "set": {"target": link(&link_item)}},
         {"item": link(&dated), "set": {"pinned": "top", "endDate": "2020-01-01"}},
@@ -783,7 +777,7 @@ mod tests {
     .await;
     // Attached, which doesn't get past the trash, the Chats page or the dock.
     let special = HashSet::from([trash.clone(), queries.clone(), dock.clone()]);
-    let call = write_request!({"changes": [
+    let call = json!({"changes": [
       {"item": link(&trashed), "set": {"text": "x"}},
       {"item": link(&queries), "set": {"title": "x"}},
       {"item": link(&dock), "set": {"title": "x"}},
@@ -804,7 +798,7 @@ mod tests {
     // In a chat limited to a collection, the given page's own items can be changed, but not the pages in it, and
     // not what is in the scope: a scope says what to read.
     let attached = HashSet::from([attached_page.clone()]);
-    let change = |id: &Uid| write_request!({"changes": [{"item": link(id), "set": {"text": "Changed"}}]});
+    let change = |id: &Uid| json!({"changes": [{"item": link(id), "set": {"text": "Changed"}}]});
     let result = f.call_with(scope.as_ref(), &attached, change(&on_page)).await;
     assert!(result.get("error").is_none(), "{result}");
     let found = problems(&f.call_with(scope.as_ref(), &attached, change(&deep_note)).await);
@@ -983,7 +977,7 @@ mod tests {
       &json!({"text": "Gion House", "style": "paragraph", "border": true, "copyButton": false, "icon": "auto"})
     );
 
-    let result = f.call(write_request!({ "changes": changes })).await;
+    let result = f.call(json!({ "changes": changes })).await;
     assert!(result.get("error").is_none(), "{result}");
     assert_eq!(result["changed"].as_array().unwrap().len(), ids.len());
     // The pages on the home page overlap, as they did before: nothing moved, so nothing is said.
@@ -1006,7 +1000,7 @@ mod tests {
       let db = f.db.lock().await;
       (db.container_sync.epoch_for_user(&f.user_id), db.container_sync.version_for_container(&f.user_id, &page))
     };
-    f.call(write_request!({"changes": [{"item": link(&note), "set": {"text": "Gion"}}]})).await;
+    f.call(json!({"changes": [{"item": link(&note), "set": {"text": "Gion"}}]})).await;
     let mut db = f.db.lock().await;
     match db.container_sync.sync_lookup(&f.user_id, &page, Some(epoch), Some(version)) {
       ContainerSyncLookup::Delta { delta, .. } => {
@@ -1059,7 +1053,7 @@ mod tests {
     })
     .await;
     let result = f
-      .call(write_request!({"changes": [
+      .call(json!({"changes": [
         {"item": link(&b), "moveTo": {"into": link(&ideas), "position": "start"}},
         {"item": link(&c), "moveTo": {"into": link(&canvas)}, "set": {"x": 3, "y": 4}}]}))
       .await;
@@ -1089,9 +1083,7 @@ mod tests {
     assert_eq!(titles(&f, &ideas, false).await, ["Z"]);
     // The way back to a spatial page has the place it had there.
     let there = f
-      .call(
-        write_request!({"changes": [{"item": link(&a), "moveTo": {"into": link(&canvas)}, "set": {"x": 1, "y": 2}}]}),
-      )
+      .call(json!({"changes": [{"item": link(&a), "moveTo": {"into": link(&canvas)}, "set": {"x": 1, "y": 2}}]}))
       .await;
     let back = f.undo(&there).await;
     assert!(back.get("error").is_none(), "{back}");
@@ -1100,8 +1092,7 @@ mod tests {
     assert_eq!(f.item(&a).await.spatial_position_gr, Some(Vector { x: GRID_SIZE, y: 2 * GRID_SIZE }));
     assert_eq!(again["changed"][0]["undo"]["moveTo"], json!({"into": link(&trip), "before": link(&b)}));
 
-    let found =
-      problems(&f.call(write_request!({"changes": [{"item": link(&b), "moveTo": {"into": link(&canvas)}}]})).await);
+    let found = problems(&f.call(json!({"changes": [{"item": link(&b), "moveTo": {"into": link(&canvas)}}]})).await);
     assert_eq!(found[0].1, "changes[0].set");
     assert!(found[0].2.contains("\"x\" and \"y\""), "{}", found[0].2);
   }
@@ -1117,7 +1108,7 @@ mod tests {
       third = t.note(&note, "3", RelationshipToParent::Attachment).await;
     })
     .await;
-    let result = f.call(write_request!({"changes": [{"item": link(&second), "moveTo": {"into": link(&trip)}}]})).await;
+    let result = f.call(json!({"changes": [{"item": link(&second), "moveTo": {"into": link(&trip)}}]})).await;
     assert!(result.get("error").is_none(), "{result}");
     assert_eq!(titles(&f, &note, true).await, ["1", "3"]);
     assert_eq!(
@@ -1128,19 +1119,19 @@ mod tests {
     f.undo(&result).await;
     assert_eq!(titles(&f, &note, true).await, ["1", "2", "3"]);
 
-    f.call(write_request!({"changes": [{"item": link(&second), "moveTo": {"into": link(&trip)}}]})).await;
-    f.call(write_request!({"changes": [{"item": link(&third), "moveTo": {"into": link(&trip)}}]})).await;
+    f.call(json!({"changes": [{"item": link(&second), "moveTo": {"into": link(&trip)}}]})).await;
+    f.call(json!({"changes": [{"item": link(&third), "moveTo": {"into": link(&trip)}}]})).await;
     assert_eq!(titles(&f, &note, true).await, ["1"]);
     // Move the former third attachment before the first.
-    let result =
-      f.call(write_request!({"changes": [{"item": link(&third), "moveTo": {"attachTo": link(&note), "before": link(&first)}}]})).await;
+    let result = f
+      .call(json!({"changes": [{"item": link(&third), "moveTo": {"attachTo": link(&note), "before": link(&first)}}]}))
+      .await;
     assert!(result.get("error").is_none(), "{result}");
     assert_eq!(titles(&f, &note, true).await, ["3", "1"]);
     assert_eq!(titles(&f, &trip, false).await, ["Note", "2"]);
     assert_eq!(f.item(&third).await.spatial_position_gr, Some(Vector { x: 0, y: 0 }));
-    let found = problems(
-      &f.call(write_request!({"changes": [{"item": link(&note), "moveTo": {"attachTo": link(&third)}}]})).await,
-    );
+    let found =
+      problems(&f.call(json!({"changes": [{"item": link(&note), "moveTo": {"attachTo": link(&third)}}]})).await);
     assert!(found[0].2.contains("to itself"), "{found:?}");
   }
 
@@ -1165,7 +1156,7 @@ mod tests {
     })
     .await;
     // Below an item not in a composite: a composite takes its place, with the item first.
-    let result = f.call(write_request!({"changes": [{"item": link(&nara), "moveTo": {"below": link(&kyoto)}}]})).await;
+    let result = f.call(json!({"changes": [{"item": link(&nara), "moveTo": {"below": link(&kyoto)}}]})).await;
     assert!(result.get("error").is_none(), "{result}");
     let made = f.item(&kyoto).await.parent_id.unwrap();
     assert_ne!(made, canvas);
@@ -1177,11 +1168,11 @@ mod tests {
     assert_eq!(titles(&f, &made, false).await, ["Kyoto", "Nara"]);
     assert_eq!(result["changed"][0]["in"], link(&made));
     // Below an item in a composite: directly below it.
-    f.call(write_request!({"changes": [{"item": link(&osaka), "moveTo": {"below": link(&kyoto)}}]})).await;
+    f.call(json!({"changes": [{"item": link(&osaka), "moveTo": {"below": link(&kyoto)}}]})).await;
     assert_eq!(titles(&f, &made, false).await, ["Kyoto", "Osaka", "Nara"]);
 
     // A composite left with one member gives it its place; the undo stacks the item below it again.
-    let result = f.call(write_request!({"changes": [{"item": link(&two), "moveTo": {"into": link(&list)}}]})).await;
+    let result = f.call(json!({"changes": [{"item": link(&two), "moveTo": {"into": link(&list)}}]})).await;
     assert!(result.get("error").is_none(), "{result}");
     assert!(f.db.lock().await.item.get(&stack).is_err());
     let one_item = f.item(&one).await;
@@ -1196,18 +1187,15 @@ mod tests {
     assert_eq!(f.item(&restacked).await.spatial_position_gr, Some(Vector { x: 20 * GRID_SIZE, y: GRID_SIZE }));
 
     // A composite moved below an item in a composite is merged into it.
-    let result =
-      f.call(write_request!({"changes": [{"item": link(&restacked), "moveTo": {"below": link(&kyoto)}}]})).await;
+    let result = f.call(json!({"changes": [{"item": link(&restacked), "moveTo": {"below": link(&kyoto)}}]})).await;
     assert!(result.get("error").is_none(), "{result}");
     assert!(f.db.lock().await.item.get(&restacked).is_err());
     assert_eq!(titles(&f, &made, false).await, ["Kyoto", "One", "Two", "Osaka", "Nara"]);
     assert!(result["changed"][0].get("undo").is_none(), "{result}");
 
-    let found =
-      problems(&f.call(write_request!({"changes": [{"item": link(&made), "moveTo": {"into": link(&made)}}]})).await);
+    let found = problems(&f.call(json!({"changes": [{"item": link(&made), "moveTo": {"into": link(&made)}}]})).await);
     assert!(found[0].2.contains("into itself"), "{found:?}");
-    let found =
-      problems(&f.call(write_request!({"changes": [{"item": link(&nara), "moveTo": {"below": link(&made)}}]})).await);
+    let found = problems(&f.call(json!({"changes": [{"item": link(&nara), "moveTo": {"below": link(&made)}}]})).await);
     assert!(found[0].2.contains("is a composite"), "{found:?}");
   }
 
@@ -1224,11 +1212,8 @@ mod tests {
       t.note(&a, "Last", RelationshipToParent::Attachment).await;
     })
     .await;
-    let result = f
-      .call(
-        write_request!({"changes": [{"item": link(&b), "trash": true}, {"item": link(&attachment), "trash": true}]}),
-      )
-      .await;
+    let result =
+      f.call(json!({"changes": [{"item": link(&b), "trash": true}, {"item": link(&attachment), "trash": true}]})).await;
     assert!(result.get("error").is_none(), "{result}");
     assert_eq!(result["summary"], "Trashed 2 items.");
     assert_eq!(result["changed"][0]["trashed"], true);
@@ -1239,7 +1224,7 @@ mod tests {
     assert_eq!(f.item(&b).await.parent_id, Some(trash.clone()));
     assert_eq!(titles(&f, &a, true).await, ["Last"]);
     // An item in the trash can't be changed, only moved out.
-    let found = problems(&f.call(write_request!({"changes": [{"item": link(&b), "set": {"text": "C"}}]})).await);
+    let found = problems(&f.call(json!({"changes": [{"item": link(&b), "set": {"text": "C"}}]})).await);
     assert!(found[0].2.contains("restores it from the trash"), "{found:?}");
     let undone = f.undo(&result).await;
     assert!(undone.get("error").is_none(), "{undone}");
@@ -1249,14 +1234,12 @@ mod tests {
 
     let user = f.db.lock().await.user.get(&f.user_id).unwrap().clone();
     for id in [&home, &trash, &user.dock_page_id, &user.queries_page_id] {
-      let found = problems(&f.call(write_request!({"changes": [{"item": link(id), "trash": true}]})).await);
+      let found = problems(&f.call(json!({"changes": [{"item": link(id), "trash": true}]})).await);
       assert_eq!(found.len(), 1, "{id}: {found:?}");
     }
-    let found =
-      problems(&f.call(write_request!({"changes": [{"item": link(&a), "moveTo": {"into": link(&trash)}}]})).await);
+    let found = problems(&f.call(json!({"changes": [{"item": link(&a), "moveTo": {"into": link(&trash)}}]})).await);
     assert!(found[0].2.contains("\"trash\": true"), "{found:?}");
-    let found =
-      problems(&f.call(write_request!({"changes": [{"item": link(&trip), "moveTo": {"into": link(&a)}}]})).await);
+    let found = problems(&f.call(json!({"changes": [{"item": link(&trip), "moveTo": {"into": link(&a)}}]})).await);
     assert_eq!(found[0].1, "changes[0].moveTo.into");
   }
 
@@ -1275,7 +1258,7 @@ mod tests {
     })
     .await;
     let whole = f
-      .call(write_request!({"changes": [
+      .call(json!({"changes": [
         {"item": link(&a), "moveTo": {"into": link(&other)}, "set": {"x": 1, "y": 1}},
         {"item": link(&b), "moveTo": {"into": link(&other)}, "set": {"x": 1, "y": 3}},
         {"item": link(&c), "moveTo": {"into": link(&other)}, "set": {"x": 1, "y": 5}}]}))
@@ -1283,9 +1266,7 @@ mod tests {
     assert!(whole.get("warnings").is_none(), "{whole}");
     assert_eq!(f.item(&b).await.group_id, Some(group.clone()));
     let part = f
-      .call(
-        write_request!({"changes": [{"item": link(&a), "moveTo": {"into": link(&canvas)}, "set": {"x": 1, "y": 1}}]}),
-      )
+      .call(json!({"changes": [{"item": link(&a), "moveTo": {"into": link(&canvas)}, "set": {"x": 1, "y": 1}}]}))
       .await;
     assert!(part["warnings"][0].as_str().unwrap().contains("left its group"), "{part}");
     assert_eq!(f.item(&a).await.group_id, None);
@@ -1303,12 +1284,12 @@ mod tests {
     })
     .await;
     let attached = HashSet::from([attached_page.clone()]);
-    let call = write_request!({"changes": [{"item": link(&note), "moveTo": {"into": link(&other_page)}}]});
+    let call = json!({"changes": [{"item": link(&note), "moveTo": {"into": link(&other_page)}}]});
     let found = problems(&f.call_with(None, &attached, call).await);
     assert_eq!(found[0].0, "outside_scope", "{found:?}");
     assert_eq!(found[0].1, "changes[0].moveTo.into");
     let both = HashSet::from([attached_page.clone(), other_page.clone()]);
-    let call = write_request!({"changes": [{"item": link(&note), "moveTo": {"into": link(&other_page)}}]});
+    let call = json!({"changes": [{"item": link(&note), "moveTo": {"into": link(&other_page)}}]});
     let result = f.call_with(None, &both, call).await;
     assert!(result.get("error").is_none(), "{result}");
   }
@@ -1338,7 +1319,7 @@ mod tests {
       )
     };
     let result = f
-      .call(write_request!({"changes": [
+      .call(json!({"changes": [
         {"item": link(&note), "moveTo": {"into": link(&to)}}, {"item": link(&cell), "moveTo": {"into": link(&to)}}]}))
       .await;
     assert!(result.get("error").is_none(), "{result}");
@@ -1419,7 +1400,7 @@ mod tests {
     };
     let before = values().await;
     let result = f
-      .call(write_request!({"changes": [{"item": link(&table), "set": {"columns": [
+      .call(json!({"changes": [{"item": link(&table), "set": {"columns": [
       "Inn", {"name": "Website", "align": "right"}, "Booked", "Rating"]}}]}))
       .await;
     assert!(result.get("error").is_none(), "{result}");
@@ -1432,7 +1413,7 @@ mod tests {
     let undone = f.undo(&result).await;
     assert!(undone.get("error").is_none(), "{undone}");
     assert_eq!(stored(&f.item(&table).await), stored(&original));
-    let result = f.call(write_request!({"changes": [read]})).await;
+    let result = f.call(json!({"changes": [read]})).await;
     assert!(result.get("error").is_none(), "{result}");
     assert_eq!(stored(&f.item(&table).await), stored(&original));
     assert_eq!(values().await, before);
@@ -1447,7 +1428,7 @@ mod tests {
     })
     .await;
     let before = stored(&f.item(&table).await);
-    let result = f.call(write_request!({"changes": [{"item": link(&table), "set": {"hideColumn": "Rating"}}]})).await;
+    let result = f.call(json!({"changes": [{"item": link(&table), "set": {"hideColumn": "Rating"}}]})).await;
     assert!(result.get("error").is_none(), "{result}");
     assert_eq!(headings(&f.item(&table).await), ["Inn", "Website", "Notes"]);
     assert_eq!(titles(&f, &row, true).await, ["4", "kyoto.example", "Quiet"]);
@@ -1493,7 +1474,9 @@ mod tests {
       assert_eq!(db.item.get(&cell.id).unwrap().title.as_deref(), Some("kyoto.example"));
     };
     check().await;
-    let result = f.call(write_request!({"changes": [{"item": link(&table), "set": {"columns": ["Inn", "Website", "Booked", "Rating"]}}]})).await;
+    let result = f
+      .call(json!({"changes": [{"item": link(&table), "set": {"columns": ["Inn", "Website", "Booked", "Rating"]}}]}))
+      .await;
     assert!(result.get("error").is_none(), "{result}");
     check().await;
     let undone = f.undo(&result).await;
@@ -1516,19 +1499,17 @@ mod tests {
     })
     .await;
     let attached = HashSet::from([home]);
-    let rename = write_request!({"changes": [{"item": link(&table), "renameField": {"from": "Rating", "to": "Stars", "includeLinks": true}}]});
+    let rename = json!({"changes": [{"item": link(&table), "renameField": {"from": "Rating", "to": "Stars", "includeLinks": true}}]});
     let found = problems(&f.call_with(None, &attached, rename).await);
     assert_eq!(found[0].1, "changes[0].renameField", "{found:?}");
     assert_eq!(f.item(&value).await.field.as_deref(), Some("Rating"));
     assert_eq!(headings(&f.item(&table).await), ["Inn", "Rating", "Website", "Notes"]);
     for columns in [json!([]), json!(["Inn", "Rating", "rating"]), json!(["Inn", " "]), json!([{"from": 0}])] {
-      let result = f.call(write_request!({"changes": [{"item": link(&table), "set": {"columns": columns}}]})).await;
+      let result = f.call(json!({"changes": [{"item": link(&table), "set": {"columns": columns}}]})).await;
       assert!(problems(&result)[0].1.starts_with("changes[0].set.columns"), "{result}");
     }
     let result = f
-      .call(
-        write_request!({"changes": [{"item": link(&page), "set": {"layout": "table", "columns": ["Place", "When"]}}]}),
-      )
+      .call(json!({"changes": [{"item": link(&page), "set": {"layout": "table", "columns": ["Place", "When"]}}]}))
       .await;
     assert!(result.get("error").is_none(), "{result}");
     assert_eq!(headings(&f.item(&page).await), ["Place", "When"]);
@@ -1560,9 +1541,8 @@ mod tests {
     })
     .await;
     let before = f.item(&page).await;
-    let result = f
-      .call(write_request!({"changes": [{"item": link(&page), "convertTo": "table", "set": {"showTitle": false}}]}))
-      .await;
+    let result =
+      f.call(json!({"changes": [{"item": link(&page), "convertTo": "table", "set": {"showTitle": false}}]})).await;
     assert!(result.get("error").is_none(), "{result}");
     let table = f.item(&page).await;
     assert_eq!(table.item_type, ItemType::Table);
@@ -1590,17 +1570,17 @@ mod tests {
     })
     .await;
     let home_only = HashSet::from([home.clone()]);
-    let convert = write_request!({"changes": [{"item": link(&composite), "convertTo": "page"}]});
+    let convert = json!({"changes": [{"item": link(&composite), "convertTo": "page"}]});
     let (result, pages) = run(&f.db, &f.user_id, None, &home_only, &convert).await;
     assert!(!result.contains("\"error\""), "{result}");
     assert_eq!(pages, [composite.clone()]);
-    let change = write_request!({"changes": [{"item": link(&body), "set": {"text": "Moss."}}]});
+    let change = json!({"changes": [{"item": link(&body), "set": {"text": "Moss."}}]});
     assert!(f.call_with(None, &home_only, change.clone()).await.get("error").is_some());
     let granted = HashSet::from([home.clone(), composite.clone()]);
     let result = f.call_with(None, &granted, change).await;
     assert!(result.get("error").is_none(), "{result}");
     // A change that makes no page gives none back.
-    let rename = write_request!({"changes": [{"item": link(&body), "set": {"text": "Moss and stone."}}]});
+    let rename = json!({"changes": [{"item": link(&body), "set": {"text": "Moss and stone."}}]});
     assert!(run(&f.db, &f.user_id, None, &granted, &rename).await.1.is_empty());
   }
 
@@ -1616,7 +1596,7 @@ mod tests {
       body = t.note(&composite, "Temples and gardens.", RelationshipToParent::Child).await;
     })
     .await;
-    let result = f.call(write_request!({"changes": [{"item": link(&composite), "convertTo": "page"}]})).await;
+    let result = f.call(json!({"changes": [{"item": link(&composite), "convertTo": "page"}]})).await;
     assert!(result.get("error").is_none(), "{result}");
     let page = f.item(&composite).await;
     assert_eq!(page.item_type, ItemType::Page);
@@ -1638,9 +1618,9 @@ mod tests {
 
     // A document page made a composite loses its page settings; the undo gives back those a change can set.
     let result =
-      f.call(write_request!({"changes": [{"item": link(&composite), "convertTo": "page", "set": {"color": 3}}]})).await;
+      f.call(json!({"changes": [{"item": link(&composite), "convertTo": "page", "set": {"color": 3}}]})).await;
     assert!(result.get("error").is_none(), "{result}");
-    let result = f.call(write_request!({"changes": [{"item": link(&composite), "convertTo": "composite"}]})).await;
+    let result = f.call(json!({"changes": [{"item": link(&composite), "convertTo": "composite"}]})).await;
     assert!(result.get("error").is_none(), "{result}");
     assert_eq!(result["changed"][0]["undo"]["set"]["color"], 3, "{result}");
     let undone = f.undo(&result).await;
@@ -1664,7 +1644,7 @@ mod tests {
     })
     .await;
     let message = async |id: &Uid, to: &str| {
-      let found = problems(&f.call(write_request!({"changes": [{"item": link(id), "convertTo": to}]})).await);
+      let found = problems(&f.call(json!({"changes": [{"item": link(id), "convertTo": to}]})).await);
       assert_eq!(found.len(), 1, "{found:?}");
       assert_eq!(found[0].1, "changes[0].convertTo");
       found[0].2.clone()
@@ -1676,10 +1656,10 @@ mod tests {
     assert!(message(&empty, "composite").await.contains("is empty"));
     assert!(message(&home, "table").await.contains("can't be converted"));
     // Fields given with a conversion are for the new type.
-    let found = problems(&f.call(write_request!({"changes": [{"item": link(&empty), "convertTo": "page"}]})).await);
+    let found = problems(&f.call(json!({"changes": [{"item": link(&empty), "convertTo": "page"}]})).await);
     assert!(found[0].2.contains("already"), "{found:?}");
     let found = problems(
-      &f.call(write_request!({"changes": [
+      &f.call(json!({"changes": [
       {"item": link(&plain), "convertTo": "composite", "set": {"layout": "list"}}]}))
         .await,
     );

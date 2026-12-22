@@ -2,7 +2,7 @@
 
 Use one destination per call. Infumap downloads the documents directly into the workspace without sending their full contents through chat. Give each item an HTTP or HTTPS "url", a "format" and a file name in "title".
 
-{"version":2,"at":{"into":"infumap://<page>"},"items":[
+{"at":{"into":"infumap://<page>"},"items":[
   {"url":"https://example.org/news","format":"markdown","title":"News.md"},
   {"url":"https://example.org/report.pdf","format":"pdf","title":"Report.pdf"}]}
 

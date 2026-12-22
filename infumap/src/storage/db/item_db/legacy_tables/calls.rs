@@ -14,7 +14,8 @@ use serde::Serialize;
 use serde_json::Value;
 
 use super::{LegacyLog, candidate::Gaps};
-use crate::ai::write_contract::{TOOLS, VERSION, obsolete};
+use crate::ai::write_contract::{TOOLS, obsolete};
+use crate::web::routes::command::COMMAND_VERSION;
 
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -63,14 +64,14 @@ impl Inventory<'_> {
       // A saved instruction can contain just the work spec or a single
       // selector, without the enclosing call.
       if matches!(object["type"].as_str(), Some("work" | "recipe")) {
-        self.call(&at, &serde_json::json!({"version": VERSION, "items":[object]}));
+        self.call(&at, &serde_json::json!({"items":[object]}));
       } else if let Some(inputs) = object.get("inputs") {
-        self.call(&at, &serde_json::json!({"version": VERSION, "inputs":inputs}));
+        self.call(&at, &serde_json::json!({"inputs":inputs}));
       } else if object.get("cell").is_some()
         || object.get("column").is_some()
           && (object.get("index").is_some() || object.get("table").is_some() && object.get("action").is_none())
       {
-        self.call(&at, &serde_json::json!({"version": VERSION, "inputs":[object]}));
+        self.call(&at, &serde_json::json!({"inputs":[object]}));
       }
       if object["command"] == "fill-work-item" {
         self.flag(format!("{at}.command"), "Choose an output field and use Fill like this one.");
@@ -78,7 +79,7 @@ impl Inventory<'_> {
       if matches!(
         object["command"].as_str(),
         Some("add-item" | "update-item" | "apply-recipe" | "fill-like" | "run-work-items" | "remap-column-inputs")
-      ) && object["version"] != VERSION
+      ) && object["version"] != COMMAND_VERSION
       {
         self.flag(
           format!("{at}.version"),
@@ -87,21 +88,13 @@ impl Inventory<'_> {
       }
       if let Some(changes) = object["changed"].as_array() {
         for (index, change) in changes.iter().enumerate() {
-          if let Some(undo) = change.get("undo")
-            && object["version"] == VERSION
-          {
-            self
-              .call(&format!("{at}.changed[{index}].undo"), &serde_json::json!({"version": VERSION, "changes":[undo]}));
-          } else if change.get("undo").is_some() {
-            self.flag(
-              format!("{at}.changed[{index}].undo"),
-              "Read the current items and rebuild this undo as a version 2 change.",
-            );
+          if let Some(undo) = change.get("undo") {
+            self.call(&format!("{at}.changed[{index}].undo"), &serde_json::json!({"changes":[undo]}));
           }
         }
       }
-      if object.get("undo").is_some() && object["version"] != VERSION {
-        self.flag(format!("{at}.undo"), "Review the original undo before creating a version 2 change.");
+      if let Some(undo) = object.get("undo") {
+        self.call(&format!("{at}.undo"), &serde_json::json!({"changes":[undo]}));
       }
       if object["name"].as_str().is_some_and(|name| TOOLS.contains(&name)) {
         self.arguments(&at, &object["arguments"]);
@@ -137,7 +130,7 @@ impl Inventory<'_> {
         for (i, tool) in tools.iter().enumerate() {
           let function = &tool["function"];
           if function["name"].as_str().is_some_and(|name| TOOLS.contains(&name))
-            && function["parameters"]["properties"]["version"]["enum"][0] != VERSION
+            && function["parameters"]["properties"].get("version").is_some()
           {
             self.flag(
               format!("{path}.setup.tools[{i}]"),

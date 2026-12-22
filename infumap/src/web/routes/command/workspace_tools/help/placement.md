@@ -21,4 +21,4 @@ For list, grid, catalog, justified or table pages, choose "sort":"manual" to kee
 
 Move a note onto a spatial page.
 
-{"version":2,"changes":[{"item":"infumap://<note>","moveTo":{"into":"infumap://<page>"},"set":{"x":4,"y":8,"w":12}}]}
+{"changes":[{"item":"infumap://<note>","moveTo":{"into":"infumap://<page>"},"set":{"x":4,"y":8,"w":12}}]}

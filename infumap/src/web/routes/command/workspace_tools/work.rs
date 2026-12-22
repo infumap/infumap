@@ -73,7 +73,6 @@ pub(super) fn apply_tool_spec() -> OpenAiToolSpec {
       parameters: json!({
         "type": "object",
         "properties": {
-          "version": { "type": "integer", "enum": [crate::ai::write_contract::VERSION] },
           "recipe": { "type": "string", "description": "The recipe's infumap:// link." },
           "field": { "type": "string", "minLength": 1, "description": "Output field on each holder, e.g. Summary." },
           "items": {
@@ -83,7 +82,7 @@ pub(super) fn apply_tool_spec() -> OpenAiToolSpec {
           "children": { "type": "string", "description": "A page, table or composite link for all its direct children." },
           "run": { "type": "boolean", "description": "Queue only the new work in the background. Defaults to false." }
         },
-        "required": ["version", "recipe", "field"],
+        "required": ["recipe", "field"],
         "additionalProperties": false
       }),
     },
@@ -102,7 +101,6 @@ pub(super) fn tool_spec() -> OpenAiToolSpec {
       parameters: json!({
         "type": "object",
         "properties": {
-          "version": { "type": "integer", "enum": [crate::ai::write_contract::VERSION] },
           "action": { "type": "string", "enum": ["run", "status", "edit", "detach", "remove", "fill"] },
           "recipe": { "type": "string", "description": "For edit: the recipe's infumap:// link." },
           "tools": { "type": "array", "items": { "type": "string" },
@@ -136,7 +134,7 @@ pub(super) fn tool_spec() -> OpenAiToolSpec {
           },
           "run": { "type": "boolean", "description": "For fill only, queue the new work." }
         },
-        "required": ["version", "action"],
+        "required": ["action"],
         "additionalProperties": false
       }),
     },
@@ -208,9 +206,7 @@ fn parse(tool: &str, arguments: &Value) -> Result<Call, String> {
       return Err("Choose run, status, edit, detach, remove or fill. To apply a recipe, use infumap_apply.".to_owned());
     }
   };
-  if let Some(field) =
-    fields.keys().find(|key| *key != "version" && *key != "action" && !allowed.contains(&key.as_str()))
-  {
+  if let Some(field) = fields.keys().find(|key| *key != "action" && !allowed.contains(&key.as_str())) {
     return Err(format!(
       "{action} takes {}, not \"{field}\".",
       allowed.iter().map(|k| format!("\"{k}\"")).collect::<Vec<_>>().join(", ")
@@ -1221,26 +1217,26 @@ mod tests {
     let id = infusdk::util::uid::new_uid();
     let call = |value: Value| parse(TOOL_NAME, &value);
     assert_eq!(
-      call(write_request!({"action": "fill", "items": [link(&id)]})),
+      call(json!({"action": "fill", "items": [link(&id)]})),
       Ok(Call::Fill { item: id.clone(), field: None, run: false })
     );
     assert_eq!(
-      call(write_request!({"action": "run", "children": id, "which": "stale"})),
+      call(json!({"action": "run", "children": id, "which": "stale"})),
       Ok(Call::Run {
         target: Target::Children { container: id.clone(), field: None, instances_of: None },
         which: Some(Which::Stale)
       })
     );
     assert_eq!(
-      call(write_request!({"action": "status", "items": [id]})),
+      call(json!({"action": "status", "items": [id]})),
       Ok(Call::Status { target: Target::Items(vec![id.clone()]) })
     );
     assert_eq!(
-      call(write_request!({"action": "detach", "instancesOf": id})),
+      call(json!({"action": "detach", "instancesOf": id})),
       Ok(Call::Detach { target: Target::Instances { recipe: id.clone(), field: None } })
     );
     assert_eq!(
-      parse(APPLY_TOOL_NAME, &write_request!({"recipe": id, "field": "Questions", "items": [id], "run": true})),
+      parse(APPLY_TOOL_NAME, &json!({"recipe": id, "field": "Questions", "items": [id], "run": true})),
       Ok(Call::Apply {
         recipe: id.clone(),
         place: ApplyTo::ItemsField { item_ids: vec![id.clone()], field: "Questions".to_owned() },
@@ -1248,24 +1244,24 @@ mod tests {
       })
     );
     for invalid in [
-      json!({"action": "run", "items": [id]}),
-      write_request!({"action": "run", "container": id}),
-      write_request!({"action": "run", "items": [id], "which": "stale"}),
-      write_request!({"action": "run", "items": [id], "children": id}),
-      write_request!({"action": "run", "items": ["x"]}),
-      write_request!({"action": "run", "items": [id], "wait": true}),
-      write_request!({"action": "fill", "items": [id, id]}),
-      write_request!({"action": "fill", "items": [id], "run": "yes"}),
-      write_request!({"action": "status", "items": [id], "run": true}),
-      write_request!({"action": "detach", "items": [id], "which": "all"}),
-      write_request!({"action": "go"}),
+      json!({"version": 2, "action": "run", "items": [id]}),
+      json!({"action": "run", "container": id}),
+      json!({"action": "run", "items": [id], "which": "stale"}),
+      json!({"action": "run", "items": [id], "children": id}),
+      json!({"action": "run", "items": ["x"]}),
+      json!({"action": "run", "items": [id], "wait": true}),
+      json!({"action": "fill", "items": [id, id]}),
+      json!({"action": "fill", "items": [id], "run": "yes"}),
+      json!({"action": "status", "items": [id], "run": true}),
+      json!({"action": "detach", "items": [id], "which": "all"}),
+      json!({"action": "go"}),
     ] {
       assert!(call(invalid.clone()).is_err(), "{invalid}");
     }
     for invalid in [
-      write_request!({"items": [id], "field": "Questions"}),
-      write_request!({"items": [id], "recipe": id}),
-      write_request!({"items": [id], "children": id, "recipe": id, "field": "Questions"}),
+      json!({"items": [id], "field": "Questions"}),
+      json!({"items": [id], "recipe": id}),
+      json!({"items": [id], "children": id, "recipe": id, "field": "Questions"}),
     ] {
       assert!(parse(APPLY_TOOL_NAME, &invalid).is_err(), "{invalid}");
     }
@@ -1282,7 +1278,7 @@ mod tests {
     let db = Arc::new(tokio::sync::Mutex::new(t.db));
     let granted = HashSet::from([page.clone()]);
 
-    let made = add_call(&db, &user_id, &granted, write_request!({"additions": [{"at": {"attachTo": link(&first), "field": "Questions"}, "items": [
+    let made = add_call(&db, &user_id, &granted, json!({"additions": [{"at": {"attachTo": link(&first), "field": "Questions"}, "items": [
       {"type": "work", "title": "Questions", "instruction": "List the questions an investor would ask.", "answer": "composite",
        "allowNotRelevant": true, "inputs": [{"attached": true}]}]}]})).await;
     let cell = made["created"][0]["link"]
@@ -1299,7 +1295,7 @@ mod tests {
       assert_eq!(work.run, None);
     }
 
-    let fill = write_request!({"action": "fill", "items": [link(&cell)]});
+    let fill = json!({"action": "fill", "items": [link(&cell)]});
     let shown = preview(&*db.lock().await, &user_id, None, &granted, TOOL_NAME, &fill);
     assert_eq!(
       shown["summary"],
@@ -1327,7 +1323,7 @@ mod tests {
         Ok(count)
       }
     };
-    let call = write_request!({"action": "run", "children": link(&table)});
+    let call = json!({"action": "run", "children": link(&table)});
     let shown = preview(&*db.lock().await, &user_id, None, &granted, TOOL_NAME, &call);
     assert_eq!(shown["entries"][0]["label"], "Run 2 work items", "{shown}");
     let result: Value =
@@ -1345,7 +1341,7 @@ mod tests {
       None,
       &granted,
       TOOL_NAME,
-      &write_request!({"action": "status", "children": link(&table)}),
+      &json!({"action": "status", "children": link(&table)}),
       async |_| Ok(0),
     )
     .await;
@@ -1377,7 +1373,7 @@ mod tests {
       &db,
       &user_id,
       &granted,
-      write_request!({"additions": [{"at": {"attachTo": link(&table)}, "items": [
+      json!({"additions": [{"at": {"attachTo": link(&table)}, "items": [
       {"type": "recipe", "instruction": "List the questions.", "inputs": [{"attached": true}]}]}]}),
     )
     .await;
@@ -1388,7 +1384,7 @@ mod tests {
       &db,
       &user_id,
       &granted,
-      write_request!({"additions": [{"at": {"attachTo": link(&first), "field": "Questions"}, "items": [
+      json!({"additions": [{"at": {"attachTo": link(&first), "field": "Questions"}, "items": [
       {"type": "work", "instruction": "Standalone."}]}]}),
     )
     .await;
@@ -1397,7 +1393,7 @@ mod tests {
       &db,
       &user_id,
       &granted,
-      write_request!({"additions": [{"at": {"attachTo": link(&second), "field": "Questions"}, "items": [
+      json!({"additions": [{"at": {"attachTo": link(&second), "field": "Questions"}, "items": [
       {"type": "work", "recipe": link(&standalone)}]}]}),
     )
     .await;
@@ -1406,7 +1402,7 @@ mod tests {
       &db,
       &user_id,
       &granted,
-      write_request!({"additions": [{"at": {"attachTo": link(&second), "field": "Questions"}, "items": [
+      json!({"additions": [{"at": {"attachTo": link(&second), "field": "Questions"}, "items": [
       {"type": "work", "recipe": link(&recipe)}]}]}),
     )
     .await;
@@ -1431,16 +1427,16 @@ mod tests {
     );
 
     // A recipe named alone stands for the work items using it; among others, it is a mistake.
-    let call = write_request!({"action": "run", "instancesOf": link(&recipe)});
+    let call = json!({"action": "run", "instancesOf": link(&recipe)});
     let result = run(&db, &user_id, None, &granted, TOOL_NAME, &call, async |ids: Vec<Uid>| Ok(ids.len())).await;
     assert!(result.contains("Queued 1 never run work item using [List the questions.]"), "{result}");
-    let call = write_request!({"action": "run", "items": [link(&recipe), link(&standalone)]});
+    let call = json!({"action": "run", "items": [link(&recipe), link(&standalone)]});
     let result = run(&db, &user_id, None, &granted, TOOL_NAME, &call, async |_| Ok(0)).await;
     assert!(result.contains("is a recipe. To select its work items"), "{result}");
-    let call = write_request!({"action": "run", "items": [link(&standalone)], "which": "all"});
+    let call = json!({"action": "run", "items": [link(&standalone)], "which": "all"});
     let result = run(&db, &user_id, None, &granted, TOOL_NAME, &call, async |_| Ok(0)).await;
     assert!(result.contains("Exact work links run as requested"), "{result}");
-    let call = write_request!({"action": "run", "children": link(&table), "which": "all"});
+    let call = json!({"action": "run", "children": link(&table), "which": "all"});
     let shown = preview(&*db.lock().await, &user_id, None, &granted, TOOL_NAME, &call);
     assert_eq!(shown["entries"][0]["label"], "Run 2 work items", "the recipe isn't among them: {shown}");
   }
@@ -1481,7 +1477,7 @@ mod tests {
       }
     };
     let call = |extra: Value| {
-      let mut call = write_request!({"recipe": link(&recipe), "field": "Questions"});
+      let mut call = json!({"recipe": link(&recipe), "field": "Questions"});
       call.as_object_mut().unwrap().extend(extra.as_object().unwrap().clone());
       call
     };
@@ -1537,7 +1533,7 @@ mod tests {
       None,
       &granted,
       TOOL_NAME,
-      &write_request!({"action": "status", "instancesOf": link(&recipe)}),
+      &json!({"action": "status", "instancesOf": link(&recipe)}),
       async |_| Ok(0),
     )
     .await;
@@ -1603,7 +1599,7 @@ mod tests {
       crate::web::routes::command::scope::resolve_item_scope(&t.db, &t.user_id, std::slice::from_ref(&page)).unwrap();
     let db = Arc::new(tokio::sync::Mutex::new(t.db));
     let granted = HashSet::from([page.clone()]);
-    let into = |item: Value| write_request!({"additions": [{"at": {"into": link(&page)}, "items": [item]}]});
+    let into = |item: Value| json!({"additions": [{"at": {"into": link(&page)}, "items": [item]}]});
     let found = async |call: Value| {
       let (result, _) = add::run(&db, None, None, &user_id, Some(&scope), &granted, add::parse_call(&call)).await;
       problems(&serde_json::from_str(&result).unwrap())
@@ -1625,7 +1621,7 @@ mod tests {
     assert!(some[0].contains("inputs[0].index: An input has no property \"index\""), "{some:?}");
     let some = found(into(json!({"type": "work", "instruction": "Ask.", "allowNotRelevant": true}))).await;
     assert!(some[0].contains("goes with \"answer\""), "{some:?}");
-    let attach = write_request!({"additions": [{"at": {"attachTo": link(&note)}, "items": [
+    let attach = json!({"additions": [{"at": {"attachTo": link(&note)}, "items": [
       {"type": "work", "instruction": "Ask.", "inputs": [{"parent": true}]}]}]});
     assert!(found(attach).await[0].contains("{\"parent\": true} reads the container"));
 
@@ -1672,27 +1668,15 @@ mod tests {
     let error =
       |result: String| serde_json::from_str::<Value>(&result).unwrap()["error"].as_str().unwrap_or("").to_owned();
 
-    let refused = run(
-      &db,
-      &user_id,
-      None,
-      &nothing,
-      TOOL_NAME,
-      &write_request!({"action": "fill", "items": [link(&cell)]}),
-      async |_| Ok(0),
-    )
-    .await;
+    let refused =
+      run(&db, &user_id, None, &nothing, TOOL_NAME, &json!({"action": "fill", "items": [link(&cell)]}), async |_| {
+        Ok(0)
+      })
+      .await;
     assert!(error(refused.clone()).contains("cannot change the requested destination"), "{refused}");
-    let refused = run(
-      &db,
-      &user_id,
-      None,
-      &nothing,
-      TOOL_NAME,
-      &write_request!({"action": "run", "items": [link(&cell)]}),
-      async |_| Ok(0),
-    )
-    .await;
+    let refused =
+      run(&db, &user_id, None, &nothing, TOOL_NAME, &json!({"action": "run", "items": [link(&cell)]}), async |_| Ok(0))
+        .await;
     assert!(error(refused.clone()).contains("This chat can change only"), "{refused}");
     assert!(db.lock().await.item.get(&cell).unwrap().work.as_ref().unwrap().run.is_none());
 
@@ -1712,7 +1696,7 @@ mod tests {
       None,
       &granted,
       TOOL_NAME,
-      &write_request!({"action": "run", "children": link(&table), "which": "all"}),
+      &json!({"action": "run", "children": link(&table), "which": "all"}),
       enqueue,
     )
     .await;
@@ -1720,16 +1704,11 @@ mod tests {
     assert_eq!(*queued.lock().unwrap(), vec![cell.clone()]);
     assert!(!queued.lock().unwrap().contains(&nested));
 
-    let failing = run(
-      &db,
-      &user_id,
-      None,
-      &granted,
-      TOOL_NAME,
-      &write_request!({"action": "run", "items": [link(&cell)]}),
-      async |_| Err("No runner.".to_owned()),
-    )
-    .await;
+    let failing =
+      run(&db, &user_id, None, &granted, TOOL_NAME, &json!({"action": "run", "items": [link(&cell)]}), async |_| {
+        Err("No runner.".to_owned())
+      })
+      .await;
     assert_eq!(error(failing), "No runner.");
   }
 
@@ -1872,16 +1851,14 @@ mod tests {
     };
 
     // What a chat is told when it tries to change a work item or an answer, before it knows about detach.
-    let refused =
-      update_problems(write_request!({"changes": [{"item": link(&unanswered), "set": {"title": "Asked"}}]})).await;
+    let refused = update_problems(json!({"changes": [{"item": link(&unanswered), "set": {"title": "Asked"}}]})).await;
     assert!(refused[0].contains("is a work item, which infumap_update can't change, move or trash"), "{refused:?}");
     assert!(refused[0].contains("\"detach\""), "{refused:?}");
-    let refused =
-      update_problems(write_request!({"changes": [{"item": link(&answer_note), "set": {"text": "Three?"}}]})).await;
+    let refused = update_problems(json!({"changes": [{"item": link(&answer_note), "set": {"text": "Three?"}}]})).await;
     assert!(refused[0].contains(&format!("the work item [untitled work item]({})", link(&answered))), "{refused:?}");
     assert!(refused[0].contains("infumap_work \"detach\""), "{refused:?}");
 
-    let call = write_request!({"action": "detach", "instancesOf": link(&recipe)});
+    let call = json!({"action": "detach", "instancesOf": link(&recipe)});
     let shown = preview(&*db.lock().await, &user_id, None, &granted, TOOL_NAME, &call);
     let summary = shown["summary"].as_str().unwrap();
     assert!(summary.contains("Replace 2 work items using Questions"), "{shown}");
@@ -1944,19 +1921,19 @@ mod tests {
     let model_of = async |id: &Uid| db.lock().await.item.get(id).unwrap().work.as_ref().unwrap().model.clone();
 
     let recipe = created(
-      &add(write_request!({"additions": [{"at": {"attachTo": link(&table)}, "items": [
+      &add(json!({"additions": [{"at": {"attachTo": link(&table)}, "items": [
       {"type": "recipe", "instruction": "Ask.", "inputs": [{"attached": true}]}]}]}))
       .await,
     );
     assert_eq!(model_of(&recipe).await, Some(chat_model.clone()));
     let standalone = created(
-      &add(write_request!({"additions": [{"at": {"attachTo": link(&first), "field": "Questions"}, "items": [
+      &add(json!({"additions": [{"at": {"attachTo": link(&first), "field": "Questions"}, "items": [
       {"type": "work", "instruction": "Alone."}]}]}))
       .await,
     );
     assert_eq!(model_of(&standalone).await, Some(chat_model.clone()));
     let using = created(
-      &add(write_request!({"additions": [{"at": {"attachTo": link(&second), "field": "Questions"}, "items": [
+      &add(json!({"additions": [{"at": {"attachTo": link(&second), "field": "Questions"}, "items": [
       {"type": "work", "recipe": link(&recipe)}]}]}))
       .await,
     );

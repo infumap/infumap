@@ -1,6 +1,6 @@
 ## Writing to Infumap
 
-Use "version":2 in every write call. Copy infumap:// links from messages and results. Check results for problems, skipped items and new links. After a partial failure, read the destination before retrying.
+Copy infumap:// links from messages and results. Check results for problems, skipped items and new links. After a partial failure, read the destination before retrying.
 
 Use infumap_help for specialized syntax, for example {"topic":"tables"}. Reuse help already in this chat. Simple edits need no lookup.
 
@@ -8,10 +8,10 @@ Use infumap_help for specialized syntax, for example {"topic":"tables"}. Reuse h
 - infumap_update edits existing items. Read with "fields":true for editable properties. Send only what changes. Editing the original affects every link. Move or resize a linked placement using its [↗ link].
 
 Add a note to a document page.
-{"version":2,"additions":[{"at":{"into":"infumap://<page>"},"items":[{"type":"note","text":"Next steps"}]}]}
+{"additions":[{"at":{"into":"infumap://<page>"},"items":[{"type":"note","text":"Next steps"}]}]}
 
 To fill an empty field, replace "at" with {"attachTo":"infumap://<row>","field":"Summary"}. To edit an existing note, use its own link.
-{"version":2,"changes":[{"item":"infumap://<note>","set":{"text":"Revised text"}}]}
+{"changes":[{"item":"infumap://<note>","set":{"text":"Revised text"}}]}
 
 ### Background work
 

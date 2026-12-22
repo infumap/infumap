@@ -67,7 +67,6 @@ pub(super) fn tool_spec() -> OpenAiToolSpec {
       parameters: json!({
         "type": "object",
         "properties": {
-          "version": { "type": "integer", "enum": [crate::ai::write_contract::VERSION] },
           "additions": {
             "type": "array",
             "minItems": 1,
@@ -82,7 +81,7 @@ pub(super) fn tool_spec() -> OpenAiToolSpec {
             }
           }
         },
-        "required": ["version", "additions"],
+        "required": ["additions"],
         "additionalProperties": false
       }),
     },
@@ -98,11 +97,10 @@ pub(super) fn import_tool_spec() -> OpenAiToolSpec {
       parameters: json!({
         "type": "object",
         "properties": {
-          "version": { "type": "integer", "enum": [crate::ai::write_contract::VERSION] },
           "at": { "type": "object" },
           "items": { "type": "array", "minItems": 1, "items": { "type": "object" } }
         },
-        "required": ["version", "at", "items"],
+        "required": ["at", "items"],
         "additionalProperties": false
       }),
     },
@@ -303,7 +301,7 @@ mod tests {
     let trip = t.page(&home, "Trip").await;
     let user_id = t.user_id.clone();
     let db = Arc::new(tokio::sync::Mutex::new(t.db));
-    let call = write_request!({"additions": [{"at": {"into": format!("infumap://{trip}")}, "items": [
+    let call = json!({"additions": [{"at": {"into": format!("infumap://{trip}")}, "items": [
       {"type": "page", "title": "Day 1", "layout": "list", "items": [{"type": "page", "title": "Morning", "layout": "list"}]},
       {"type": "note", "text": "Packing list"}]}]});
     let (result, pages) = run(&db, None, None, &user_id, None, &HashSet::from([trip.clone()]), parse_call(&call)).await;
@@ -332,7 +330,7 @@ mod tests {
       &t.user_id,
       Some(&scope),
       &HashSet::from([trip.clone()]),
-      parse_call(&write_request!({"additions": [
+      parse_call(&json!({"additions": [
         {"at": {"into": link(&trip)}, "items": [
           {"type": "note", "text": "Packing list", "attachments": [{"type": "rating", "value": 4}]}]},
         {"at": {"below": link(&anchor)}, "items": [{"type": "note", "text": "Kyoto"}]}]})),
@@ -355,9 +353,7 @@ mod tests {
       &t.user_id,
       Some(&scope),
       &HashSet::new(),
-      parse_call(
-        &write_request!({"additions": [{"at": {"into": link(&anchor)}, "items": [{"type": "note", "text": "A"}]}]}),
-      ),
+      parse_call(&json!({"additions": [{"at": {"into": link(&anchor)}, "items": [{"type": "note", "text": "A"}]}]})),
     );
     assert!(refused["problems"][0].as_str().unwrap().starts_with("additions[0].at.into: "), "{refused}");
   }
@@ -368,7 +364,7 @@ mod tests {
     let mut t = TestDb::new().await;
     let home = t.home_id.clone();
     let trip = t.page(&home, "Trip").await;
-    let download = write_request!({"at": {"into": format!("infumap://{trip}")}, "items": [
+    let download = json!({"at": {"into": format!("infumap://{trip}")}, "items": [
       {"format":"markdown", "title":"a.md", "url":"https://acme.example/news/1"},
       {"format":"pdf", "title":"b.pdf", "url":"https://acme.example/report"}
     ]});
@@ -378,7 +374,7 @@ mod tests {
         {"url":"https://acme.example/news/1"}, {"url":"https://acme.example/report", "format":"pdf"}
       ]))
     );
-    assert!(download_requests(&write_request!({"items": "not a call"})).is_none());
+    assert!(download_requests(&json!({"items": "not a call"})).is_none());
     let shown = preview(&t.db, &t.user_id, None, &HashSet::from([trip.clone()]), parse_import(&download));
     assert_eq!(
       shown["entries"],
