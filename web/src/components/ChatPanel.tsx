@@ -42,6 +42,7 @@ import { useStore } from "../store/StoreProvider";
 import { ChatPageAttachment } from "./items/ChatPageAttachment";
 import { ChatContextPicker } from "./items/ChatContextPicker";
 import { ChatPanelMarkdown } from "./items/ChatPanelMarkdown";
+import { ChatSkillText, chatPromptSkills } from "./items/ChatSkillText";
 import { QueryChatActivityRounds, queryChatActivityIsRunning, formatChatActivityElapsed } from "./items/QueryChatActivity";
 import { createChatPanelGeometry } from "./chatPanelGeometry";
 import { QueryPickerPopover } from "./items/QueryPickerPopover";
@@ -145,7 +146,8 @@ export const ChatPanel: Component = () => {
     }
     const latestActivity = state.turnActivities.at(-1);
     const requestId = promptIndex >= 0 ? state.userTurns[roots[promptIndex]]?.requestId : null;
-    return { prompt, activity: latestActivity?.requestId == requestId && !running() ? latestActivity : null };
+    const skills = promptIndex >= 0 ? chatPromptSkills(store, roots[promptIndex]) : null;
+    return { prompt, skills, activity: latestActivity?.requestId == requestId && !running() ? latestActivity : null };
   };
 
   // Keep the newest text in view as it streams in, as the chat view does.
@@ -328,7 +330,11 @@ export const ChatPanel: Component = () => {
             </Show>
             <Show when={latest()?.prompt}>{prompt =>
               <div class="mb-2 rounded-control bg-neutral-50 px-2 py-1 text-[12px] leading-[17px] text-neutral-600">
-                <div class="line-clamp-3 whitespace-pre-wrap" style="overflow-wrap: anywhere;">{prompt().text}</div>
+                <div class="whitespace-pre-wrap wrap-anywhere" classList={{ "line-clamp-3": !latest()?.skills }}>
+                  <Show when={latest()?.skills} fallback={prompt().text}>
+                    {skills => <ChatSkillText text={prompt().text} skills={skills()} />}
+                  </Show>
+                </div>
                 <Show when={prompt().attachmentCount > 0}>
                   <div class="text-neutral-400">
                     {prompt().attachmentCount} attachment{prompt().attachmentCount == 1 ? "" : "s"}

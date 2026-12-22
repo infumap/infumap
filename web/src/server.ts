@@ -534,6 +534,8 @@ export interface LoadChatAttachment {
   attachedByUser?: boolean,
   /** A snapshot of a selected skill. */
   skill?: boolean,
+  /** The title is the slash mention in this message. */
+  inlineSkill?: boolean,
 }
 
 /** The page a chat message was sent from, as it was when it was sent. */
@@ -2819,9 +2821,13 @@ async function reconcileMissingChatRun(
   if (!isChatRecord(turn) || typeof turn.status != "string") { throw new Error("Invalid saved chat turn."); }
   if (turn.status == "running") { throw new ChatStreamTransportError("The recorded response is still running; retrying resume."); }
   const phases: Record<string, string> = { completed: "complete", cancelled: "cancelled", error: "error", interrupted: "interrupted" };
+  const resolvedAttachments = Array.isArray(turn.attachments)
+    ? turn.attachments.filter(a => isChatRecord(a) && (a.skill || (a.itemId && !a.attachedByUser)))
+    : [];
   return parseChatStreamEvent({
     requestId, type: "snapshot", snapshot: {
       revision: loaded.revision - loaded.turns.length + index + 1,
+      resolvedAttachments,
       startedAt: turn.startedAt, endedAt: turn.endedAt, phase: phases[turn.status],
       statusText: turn.status == "completed" ? "Chat complete" : `Chat ${turn.status}`,
       rounds: turn.rounds, answerPreview: turn.assistantText ?? "",

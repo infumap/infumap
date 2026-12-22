@@ -591,7 +591,7 @@ enum ChatStreamEventKind {
   /// A live chat's user message was recorded; the transcript is now at this revision.
   TurnAccepted {
     revision: usize,
-    /// The items in scope attached to the message by the server, which the client did not send.
+    /// The server-resolved scope items and skill snapshots for this message.
     #[serde(rename = "scopeAttachments", skip_serializing_if = "Vec::is_empty")]
     scope_attachments: Vec<LoadChatAttachment>,
   },
@@ -1242,9 +1242,9 @@ impl LiveChatTurn {
     self.transcript.transcript().map_or(0, Transcript::revision)
   }
 
-  /// The attachments of this turn's message made from items in scope.
+  /// Return the same snapshots on acceptance as on reconnection.
   fn scope_attachments(&self) -> Vec<LoadChatAttachment> {
-    self.attachments().iter().filter(|attachment| attachment.is_from_scope()).map(LoadChatAttachment::from).collect()
+    LoadChatAttachment::resolved(self.attachments())
   }
 
   fn attachments(&self) -> &[ChatAttachment] {
@@ -1857,6 +1857,9 @@ struct LoadChatAttachment {
   /// A snapshot of a selected skill, shown as Markdown.
   #[serde(skip_serializing_if = "std::ops::Not::not")]
   skill: bool,
+  /// The title is the slash token in the prompt. Render it inline instead of adding an attachment row.
+  #[serde(rename = "inlineSkill", skip_serializing_if = "std::ops::Not::not")]
+  inline_skill: bool,
 }
 
 impl From<&ChatAttachment> for LoadChatAttachment {
@@ -1869,6 +1872,7 @@ impl From<&ChatAttachment> for LoadChatAttachment {
       item_id: attachment.item_id.clone(),
       attached_by_user: attachment.attached_by_user,
       skill: attachment.is_skill(),
+      inline_skill: attachment.is_inline_skill(),
     }
   }
 }
@@ -1877,7 +1881,7 @@ impl LoadChatAttachment {
   fn resolved(attachments: &[ChatAttachment]) -> Vec<Self> {
     attachments
       .iter()
-      .filter(|attachment| !attachment.is_inline_skill() && (attachment.is_from_scope() || attachment.is_skill()))
+      .filter(|attachment| attachment.is_from_scope() || attachment.is_skill())
       .map(Self::from)
       .collect()
   }
@@ -1913,13 +1917,7 @@ fn load_chat_response(owner_id: &Uid, transcript: Option<&Transcript>, running: 
         started_at: turn.user.started_at,
         ended_at: end.map(|end| end.ended_at),
         error: end.and_then(|end| end.error.clone()),
-        attachments: turn
-          .user
-          .attachments
-          .iter()
-          .filter(|attachment| !attachment.is_inline_skill())
-          .map(LoadChatAttachment::from)
-          .collect(),
+        attachments: turn.user.attachments.iter().map(LoadChatAttachment::from).collect(),
         sent_from: turn.user.sent_from.clone(),
         assistant_text,
         items,
@@ -4037,7 +4035,10 @@ mod live_chat_tests {
   }
 
   async fn fixture() -> Fixture {
-    let mut t = TestDb::new().await;
+    fixture_with_db(TestDb::new().await).await
+  }
+
+  async fn fixture_with_db(mut t: TestDb) -> Fixture {
     let queries_page_id = t.db.user.get(&t.user_id).unwrap().queries_page_id.clone();
     let query = |parent_id: &Uid| {
       Item::new_query(parent_id, vec![], Vector { x: 0, y: 0 }, GRID_SIZE, RelationshipToParent::Child)
@@ -4069,7 +4070,7 @@ mod live_chat_tests {
   }
 
   #[test]
-  fn web_fetch_shows_the_page_once_in_the_preview() {
+  fn web_fetch_shows_the_full_recorded_result() {
     use serde_json::json;
 
     let args = json!({"url":"https://example.org/page"});
@@ -4096,9 +4097,8 @@ mod live_chat_tests {
     assert_eq!(text.matches("Unique page text").count(), 1);
     let view: Value = serde_json::from_str(&text).unwrap();
     let call = &view["turns"][0]["rounds"][0]["toolCalls"][0];
-    assert!(call.get("result").is_none());
-    assert_eq!(call["resultPreview"]["text"], "Unique page text");
-    assert_eq!(call["resultPreview"]["finalUrl"], "https://example.org/article");
+    assert_eq!(call["result"], page);
+    assert!(call.get("resultPreview").is_none());
   }
 
   #[tokio::test]
@@ -4396,6 +4396,50 @@ mod live_chat_tests {
     assert_eq!(request.messages.last().unwrap().content.as_deref(), Some("third"));
     // The original snapshot stays in the history on subsequent follow-ups too.
     assert!(request.messages[0].content.as_deref().unwrap().contains(&note_link));
+  }
+
+  #[tokio::test]
+  async fn inline_skill_mentions_open_the_snapshot_from_their_own_turn() {
+    let mut t = TestDb::new().await;
+    let skills = crate::web::routes::prompts_page_id(&t.user_id);
+    let id = t.page(&skills, "Review").await;
+    let mut page = t.db.item.get(&id).unwrap().clone();
+    page.arrange_algorithm = Some(infusdk::item::ArrangeAlgorithm::Document);
+    t.db.item.update(&page).await.unwrap();
+    let note = t.note(&id, "Original instructions", RelationshipToParent::Child).await;
+    let f = fixture_with_db(t).await;
+    let mut snapshots = vec![];
+    for (index, instructions) in ["Original instructions", "Edited instructions"].into_iter().enumerate() {
+      if index > 0 {
+        let mut db = f.db.lock().await;
+        let mut item = db.item.get(&note).unwrap().clone();
+        item.title = Some(instructions.into());
+        db.item.update(&item).await.unwrap();
+      }
+      let mut req = request(&f.query_item_id, index, "Use /review.");
+      req.skill_mentions.push(ChatSkillMention { id: id.clone(), mention: "/review".into() });
+      let mut turn = f.start(&mut req, &format!("r{index}")).await.ok().unwrap();
+      let metadata = serde_json::to_value(turn.scope_attachments()).unwrap();
+      assert_eq!(metadata[0]["inlineSkill"], true);
+      assert_eq!(metadata[0]["title"], "/review");
+      assert!(!metadata.to_string().contains(instructions));
+      snapshots.push(metadata);
+      req.messages.push(message("assistant", "done"));
+      finish(&mut turn, req.messages, "done").await;
+    }
+
+    let loaded = f.load(&f.query_item_id).await.unwrap();
+    let transcript = f.transcript().await;
+    for (index, expected) in ["Original instructions", "Edited instructions"].into_iter().enumerate() {
+      let snapshot = runs::RunSnapshot::recorded(&f.session.user_id, &transcript, index).unwrap();
+      assert_eq!(serde_json::to_value(snapshot).unwrap()["resolvedAttachments"], snapshots[index]);
+      assert_eq!(loaded["turns"][index]["attachments"], snapshots[index]);
+      let load =
+        serde_json::json!({"queryItemId":f.query_item_id,"attachmentId":snapshots[index][0]["id"]}).to_string();
+      let result =
+        handle_load_chat_attachment(&f.db, &f.store, &load, &Some(f.session.clone())).await.unwrap().unwrap();
+      assert_eq!(serde_json::from_str::<Value>(&result).unwrap()["text"], expected);
+    }
   }
 
   #[tokio::test]
@@ -5098,7 +5142,8 @@ mod live_chat_tests {
     let body = pretty.into_body().collect().await.unwrap().to_bytes();
     let text = std::str::from_utf8(&body).unwrap();
     assert!(text.contains("private reasoning") && text.contains("second answer"), "{text}");
-    assert!(!text.contains("private tool result"), "the grouped view only shows previews");
+    let grouped: Value = serde_json::from_slice(&body).unwrap();
+    assert_eq!(grouped["turns"][0]["rounds"][0]["toolCalls"][0]["result"], "private tool result");
     assert_eq!(tokio::fs::read(&path).await.unwrap(), published);
     set_shared(false).await;
     assert!(handle_load_chat(&f.db, &f.store, &load, &Some(other)).await.is_err());

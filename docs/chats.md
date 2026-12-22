@@ -51,7 +51,7 @@ attachment text and full tool results, even when the original items are private.
 transcript before you move a chat or make its page public.
 
 Readers can choose **Formatted JSON** for the grouped view or **Open full transcript** for the
-original JSON Lines records, including complete tool results. Only the owner can continue the
+original JSON Lines records. Both include complete tool results. Only the owner can continue the
 chat, change its settings or delete turns. A link to a private chat grants no access. Moving
 the chat back to Chats or making its page private stops further reads. Readers can keep
 copies they already received.
@@ -145,8 +145,9 @@ The chat's setup appears once at the top. Each entry in `turns` contains your me
 the model rounds that followed. `user.content` appears only when the model received different text,
 for example when you attached a file.
 
-Each round groups the request, response, privacy review and tool calls. Tool calls show `resultPreview`
-when available. To read the full result, expand **Result** in the chat's **Response info**.
+Each round groups the request, response, privacy review and tool calls. Each tool call's `result`
+contains the full recorded text, including its original formatting. If no result was recorded,
+the view shows `resultPreview` when available. You can also expand **Result** in the chat's **Response info**.
 If the recorded arguments differ from the model's original output, `modelArguments` shows
 the original. While a response runs, the view includes only what has been recorded so far. If Infumap can't
 match the records to turns and rounds, it displays an error. Opening the view leaves the
@@ -465,10 +466,11 @@ click a result. Press Esc to dismiss the picker. Delete a mention to remove the 
 You can use multiple skills in one message. For example, write “Use `/review-code` on this diff, then use
 `/release-notes` to draft the changelog,” selecting each skill from the picker as you type.
 
-Infumap reads the document when the message is sent and passes its Markdown body to the model as instructions
-alongside your message. The chat keeps a copy of the instructions it received. Edits to the document apply the
-next time you use the skill. A message can use up to 10 skills with up to 1 MB of instructions in total. The model's
-context limit still applies.
+Infumap reads the document when you send the message and passes its Markdown body to the model.
+Click a highlighted `/skill` in a sent message to open the exact instructions from that turn as
+plain text in a new tab. This also works in pinned chats. Editing the skill only affects future uses.
+
+A message can use up to 10 skills with up to 1 MB of instructions in total. The model's context limit still applies.
 
 ## Attaching text
 

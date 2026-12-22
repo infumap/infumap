@@ -73,6 +73,27 @@ export interface QuerySkillSlash {
 const SKILL_TOKEN_START = /[\s([{]/u;
 const SKILL_TOKEN_END = /^(?:$|[\s)\]}]|[,.!?;:]+(?=$|[\s)\]}]))/u;
 
+function isWholeSkillToken(text: string, start: number, end: number): boolean {
+  return (start == 0 || SKILL_TOKEN_START.test(text[start - 1])) && SKILL_TOKEN_END.test(text.slice(end));
+}
+
+/** A sent message records one snapshot per selected token. Repeated mentions share that snapshot. */
+export function savedSkillSegments(text: string, snapshots: ReadonlyMap<string, Uid>) {
+  const segments: Array<{ text: string, attachmentId?: Uid }> = [];
+  let offset = 0;
+  for (const match of text.matchAll(/\/[\p{L}\p{N}-]+/gu)) {
+    const token = match[0];
+    const attachmentId = snapshots.get(token);
+    const end = match.index + token.length;
+    if (!attachmentId || !isWholeSkillToken(text, match.index, end)) { continue; }
+    if (match.index > offset) { segments.push({ text: text.slice(offset, match.index) }); }
+    segments.push({ text: token, attachmentId });
+    offset = end;
+  }
+  if (offset < text.length) { segments.push({ text: text.slice(offset) }); }
+  return segments;
+}
+
 /** A slash token at the caret, bounded so paths and URLs do not open the picker. */
 export function querySkillSlash(text: string, caret: number): QuerySkillSlash | null {
   const prefix = /(?:^|[\s([{])\/([\p{L}\p{N}_-]*)$/u.exec(text.slice(0, caret));
@@ -132,8 +153,7 @@ export function selectedDraftSkills(draft: DraftSkillSelection): Array<ChatSkill
   const seen = new Set<Uid>();
   const selected: Array<ChatSkillMention> = [];
   for (const { id, mention, start } of draft.mentions) {
-    if (seen.has(id) || (start > 0 && !SKILL_TOKEN_START.test(draft.text[start - 1])) ||
-        !SKILL_TOKEN_END.test(draft.text.slice(start + mention.length))) { continue; }
+    if (seen.has(id) || !isWholeSkillToken(draft.text, start, start + mention.length)) { continue; }
     seen.add(id);
     selected.push({ id, mention });
   }

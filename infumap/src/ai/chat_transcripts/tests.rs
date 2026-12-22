@@ -372,9 +372,8 @@ async fn rounds_come_from_requests_and_replies() {
   let call = &displayed[0]["toolCalls"][0];
   assert_eq!(call["arguments"]["query"], "x");
   assert_eq!(call["durationMs"], 12);
-  assert_eq!(call["resultPreview"]["count"], 3);
-  assert!(call.get("result").is_none());
-  assert!(!view.to_string().contains("full search results"));
+  assert!(call.get("resultPreview").is_none());
+  assert_eq!(call["result"], "full search results");
   assert_eq!(displayed[1]["response"]["partial"], true);
   assert_eq!(displayed[1]["response"]["content"], "half an ans");
   drop(locked);
@@ -438,6 +437,10 @@ async fn tool_results_and_previews_are_scoped_to_the_round() {
   assert_eq!(turn.tool_result(2, "other"), None);
   let rounds = turn.rounds();
   assert_eq!(rounds[1].tool_calls[0].result_preview.as_ref().unwrap()["topic"], "tables");
+  let view: Value = serde_json::from_slice(&view::format(&locked.bytes().await.unwrap()).unwrap()).unwrap();
+  let displayed = &view["turns"][0]["rounds"];
+  assert_eq!(displayed[0]["toolCalls"][0]["result"], "# Items\n\n  Example\n");
+  assert_eq!(displayed[1]["toolCalls"][0]["result"], "Table guide");
 }
 
 #[tokio::test]

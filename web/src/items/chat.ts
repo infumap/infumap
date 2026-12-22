@@ -923,6 +923,7 @@ function addLocalQueryUserTurn(
   const items: Array<Item> = [composite];
   setQueryChatUserTurn(store, queryItem, composite.id, requestId, attachments);
   for (const attachment of attachments) {
+    if (attachment.inlineSkill) { continue; }
     items.push(addLocalQueryAttachment(queryItem, composite.id, itemState.newOrderingAtEndOfChildren(composite.id), attachment));
   }
   if (text != "") {
@@ -983,6 +984,7 @@ function addResolvedAttachmentsToLocalUserTurn(
   const turn = getChatRuntime(store, queryItem).transcript.userTurns[compositeId];
   setQueryChatUserTurn(store, queryItem, compositeId, turn.requestId, [...attachments, ...turn.attachments]);
   for (const attachment of [...attachments].reverse()) {
+    if (attachment.inlineSkill) { continue; }
     addLocalQueryAttachment(queryItem, compositeId, itemState.newOrderingAtBeginningOfChildren(compositeId), attachment);
   }
   requestArrange(store, "query-chat-resolved-attachments");
@@ -1776,7 +1778,7 @@ export function queryChatHasContent(store: StoreContextModel, queryItem: QueryIt
   return queryChatRootIds(store, queryItem).length > 0;
 }
 
-function showChatMessage(store: StoreContextModel, text: string, type: TransientMessageType): void {
+export function showChatMessage(store: StoreContextModel, text: string, type: TransientMessageType): void {
   const message = { text, type };
   store.overlay.toolbarTransientMessage.set(message);
   setTimeout(() => {

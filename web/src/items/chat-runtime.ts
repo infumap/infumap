@@ -7,7 +7,7 @@ import type { BoundingBox } from "../util/geometry";
 import type { QueryItem } from "./query-item";
 import { QUERY_WORKSPACE_CONTROLS_HEIGHT_PX } from "./query-workspace";
 
-/** The formatted view shows previews. The JSON Lines file contains the complete tool results. */
+/** Both views include recorded tool results. The formatted view groups them by turn and round. */
 export function chatTranscriptUrl(query: QueryItem, raw: boolean): string {
   return new URL(`/files/${query.id}${raw ? "/chat" : ""}`, query.origin ?? window.location.origin).href;
 }

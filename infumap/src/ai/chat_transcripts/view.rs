@@ -78,10 +78,10 @@ struct Call {
   name: String,
   #[serde(skip_serializing_if = "Option::is_none")]
   arguments: Option<Value>,
+  #[serde(skip_serializing_if = "Option::is_none")]
+  result: Option<String>,
   #[serde(flatten)]
   details: Fields,
-  #[serde(skip)]
-  has_result: bool,
 }
 
 fn object(value: Value) -> InfuResult<Fields> {
@@ -143,7 +143,7 @@ impl Round {
         if !function.is_empty() {
           details.insert("function".into(), Value::Object(function));
         }
-        self.tool_calls.push(Call { id, name, arguments, details, has_result: false });
+        self.tool_calls.push(Call { id, name, arguments, result: None, details });
       }
       merge(&mut response, message)?;
     }
@@ -174,7 +174,7 @@ impl Round {
       .tool_calls
       .iter_mut()
       .enumerate()
-      .find(|(_, c)| c.id == id && !c.has_result)
+      .find(|(_, c)| c.id == id && c.result.is_none())
       .ok_or("Unmatched tool result.")?;
     // Usually the model's call order is also the result order. Preserve exceptions,
     // including messages the server inserted between results.
@@ -182,9 +182,8 @@ impl Round {
       call.details.insert("resultMessageIndex".into(), position.into());
     }
     message.remove("role");
-    // Match and validate the full result for grouping, but display only the recorded activity preview.
-    string(&mut message, "content")?;
-    call.has_result = true;
+    // Even a JSON response is text in the model's history. Parsing it again would lose its original formatting.
+    call.result = Some(string(&mut message, "content")?);
     merge(&mut call.details, record)?;
     merge(&mut call.details, message)?;
     Ok(())
@@ -256,6 +255,10 @@ impl Turn {
     for call in self.rounds.iter_mut().flat_map(|r| &mut r.tool_calls) {
       let key = (call.id.clone(), call.name.clone());
       if let Some(mut fields) = activity.get_mut(&key).and_then(VecDeque::pop_front) {
+        // A preview can repeat an entire fetched page. Keep it only if the tool message is missing.
+        if call.result.is_some() {
+          fields.remove("resultPreview");
+        }
         if let Some(arguments) = fields.remove("arguments")
           && call.arguments.as_ref() != Some(&arguments)
         {
@@ -330,17 +333,33 @@ mod tests {
     assert_eq!(calls[0]["arguments"]["q"], "x");
     assert_eq!(calls[0]["modelArguments"], r#"{"q": "x"}"#);
     assert_eq!(calls[0]["durationMs"], 1);
-    assert_eq!(calls[0]["resultPreview"]["hits"], 2);
-    assert!(calls[0].get("result").is_none());
+    assert!(calls[0].get("resultPreview").is_none());
+    assert_eq!(calls[0]["result"], r#"{"hits":2}"#);
     assert_eq!(calls[0]["resultMessageIndex"], 1);
     assert!(calls[1].get("resultPreview").is_none());
-    assert!(calls[1].get("result").is_none());
+    assert_eq!(calls[1]["result"], "done");
     assert_eq!(calls[1]["made"][0], "page");
     assert_eq!(rounds[0]["messages"][0]["content"], "reminder");
     assert_eq!(rounds[1]["toolCalls"][0]["durationMs"], 2);
-    assert_eq!(rounds[1]["toolCalls"][0]["resultPreview"], "short preview");
-    assert!(rounds[1]["toolCalls"][0].get("result").is_none());
+    assert!(rounds[1]["toolCalls"][0].get("resultPreview").is_none());
+    assert_eq!(rounds[1]["toolCalls"][0]["result"], r#"{ "hits": 3 }"#);
     assert!(turn.get("toolCalls").is_none());
+  }
+
+  #[test]
+  fn an_empty_result_is_distinct_from_an_unrecorded_result() {
+    let records = br#"{"type":"header","version":7}
+{"type":"user","requestId":"r","startedAt":1,"text":"go","settings":{}}
+{"type":"request","requestId":"r","number":1}
+{"type":"response","requestId":"r","number":1,"message":{"toolCalls":[{"id":"a","function":{"name":"first"}},{"id":"b","function":{"name":"second"}}]}}
+{"type":"message","requestId":"r","message":{"role":"tool","toolCallId":"a","content":""}}
+{"type":"end","requestId":"r","outcome":"cancelled","toolCalls":[{"callId":"a","name":"first","resultPreview":"empty"},{"callId":"b","name":"second","resultPreview":{"count":2}}]}"#;
+    let view: Value = serde_json::from_slice(&format(records).unwrap()).unwrap();
+    let calls = &view["turns"][0]["rounds"][0]["toolCalls"];
+    assert_eq!(calls[0]["result"], "");
+    assert!(calls[0].get("resultPreview").is_none());
+    assert!(calls[1].get("result").is_none());
+    assert_eq!(calls[1]["resultPreview"]["count"], 2);
   }
 
   #[test]

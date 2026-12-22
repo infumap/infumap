@@ -62,6 +62,7 @@ import { asLinkItem, isLink } from "../../items/link-item";
 import { OPAQUE_PAGE_BOX_INSET_PX, autoMovedIntoViewWarningStyle, desktopStackRootStyle, documentPageMoveOutBoxPxMaybe, effectiveFlowItemWidthGrMaybe, isInsideTranslucentPage, parentDocumentPageMaybe, shouldShowFocusRingForVisualElement, highlightStyle, shouldShowMoveOutHandle } from "./helper";
 import { NoteIconGlyph } from "./NoteIconGlyph";
 import { NoteInlineText } from "./NoteInlineText";
+import { ChatSkillText, chatPromptSkills } from "./ChatSkillText";
 import { READ_ONLY_DOCUMENT_ROW_END } from "../../input/read_only_document_copy";
 import { commitActiveTextEdit, edit_beforeInputHandler, edit_inputListener, edit_keyDownHandler, prepareNoteParagraphSplit } from "../../input/edit";
 import { reconcileNoteEditableDom } from "../../input/note_editable_dom";
@@ -435,6 +436,9 @@ export const Note_Desktop: Component<VisualElementProps> = (props: VisualElement
   const renderedInlineMarks = () => noteItem().inlineMarks;
 
   const renderedUrls = () => noteItem().urls;
+  const promptSkills = () => noteItem().clientOnly && renderedTitle().includes("/") &&
+    renderedUrls().length == 0 && !isInsideTranslucentPage(props.visualElement)
+    ? chatPromptSkills(store, noteItem().parentId) : null;
 
   const renderListMarkerMaybe = () =>
     <Show when={hasListMarker()}>
@@ -499,12 +503,14 @@ export const Note_Desktop: Component<VisualElementProps> = (props: VisualElement
       onKeyDown={keyDownHandler}
       onBeforeInput={beforeInputListener}
       onInput={inputListener}>
-      {!editing && <NoteInlineText
+      {!editing && <Show when={promptSkills()} fallback={<NoteInlineText
         text={renderedTitle()}
         inlineMarks={renderedInlineMarks()}
         urls={renderedUrls()}
-        linksEnabled={!editing && !isInsideTranslucentPage(props.visualElement)}
-        inactiveLinksStyled={editing || isInsideTranslucentPage(props.visualElement)} />}
+        linksEnabled={!isInsideTranslucentPage(props.visualElement)}
+        inactiveLinksStyled={isInsideTranslucentPage(props.visualElement)} />}>
+        {skills => <ChatSkillText text={renderedTitle()} skills={skills()} />}
+      </Show>}
       {!editing && isSelectableReadOnlyDocumentText() && READ_ONLY_DOCUMENT_ROW_END}
     </span>;
     if (editing) {
