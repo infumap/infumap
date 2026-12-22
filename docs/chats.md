@@ -476,6 +476,7 @@ A message can use up to 10 skills with up to 1 MB of instructions in total. The 
 
 Long text, such as a video transcript to summarize, can be attached to a message instead of filling it. Each
 attachment is shown above the input, with its size and an estimate of its tokens, and is sent with the message.
+Click an attachment's name to open its full text in a new tab without changing the draft. This also works in pinned chats.
 
 - **Paste text.** A paste of 4,000 characters or more, or 40 lines or more, becomes an attachment named "Pasted text".
   A shorter paste goes into the message as usual. To put an attachment's text into the message after all, use its

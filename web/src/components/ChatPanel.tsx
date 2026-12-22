@@ -42,6 +42,7 @@ import { useStore } from "../store/StoreProvider";
 import { ChatPageAttachment } from "./items/ChatPageAttachment";
 import { ChatContextPicker } from "./items/ChatContextPicker";
 import { ChatPanelMarkdown } from "./items/ChatPanelMarkdown";
+import { ChatDraftAttachmentButton } from "./items/ChatDraftAttachmentButton";
 import { ChatSkillText, chatPromptSkills } from "./items/ChatSkillText";
 import { QueryChatActivityRounds, queryChatActivityIsRunning, formatChatActivityElapsed } from "./items/QueryChatActivity";
 import { createChatPanelGeometry } from "./chatPanelGeometry";
@@ -399,8 +400,7 @@ export const ChatPanel: Component = () => {
               <Show when={implicitPageId()}>{id => <ChatPageAttachment pageId={id()} />}</Show>
               <For each={chatPanelDraftAttachments()}>{attachment =>
                 <span class="inline-flex max-w-[180px] items-center gap-1 rounded-control border border-control-border bg-white px-1.5 text-[12px] leading-[20px]">
-                  <i class="bi-file-earmark-text text-neutral-500" aria-hidden="true" />
-                  <span class="min-w-0 truncate" title={attachment.title}>{attachment.title}</span>
+                  <ChatDraftAttachmentButton attachment={attachment} compact />
                   <button type="button" class="cursor-pointer text-neutral-500 hover:text-neutral-900"
                     title="Remove" aria-label={`Remove ${attachment.title}`}
                     onClick={() => removeChatPanelAttachment(attachment)}>×</button>

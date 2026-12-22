@@ -69,12 +69,10 @@ import {
 import { pastedItemId } from "../../layout/navigation";
 import {
   ChatDraftAttachment,
-  chatAttachmentSizeBytes,
-  estimateChatAttachmentTokens,
   pastedTextAttachment,
   pastedTextIsAttachment,
 } from "../../items/chat-attachment";
-import { formatBytes } from "../../util/item-metadata";
+import { ChatDraftAttachmentButton } from "./ChatDraftAttachmentButton";
 
 const QUERY_CHAT_ACTIVITY_FOLLOW_THRESHOLD_PX = 24;
 const QUERY_CHAT_SEND_BUTTON_WIDTH_PX = QUERY_WORKSPACE_CONTROLS_HEIGHT_PX;
@@ -547,43 +545,35 @@ export function ChatWorkspace(props: VisualElementProps) {
         <Show when={draftAttachmentContextWarning()}>{message =>
           <span role="status" class="max-w-full shrink-0 truncate text-xs text-amber-700" title={message()}>{message()}</span>
         }</Show>
-        <For each={draftAttachments()}>{attachment => {
-          const tokens = estimateChatAttachmentTokens([attachment]).toLocaleString("en-US");
-          return (
-            <div
-              class="flex min-w-0 shrink-0 items-center gap-1.5 rounded-xs border border-[#999] bg-white pl-2 text-black"
-              style={`height: ${QUERY_DRAFT_ATTACHMENTS_ROW_HEIGHT_PX}px; max-width: 320px; font-size: 13px; line-height: 20px;`}
-              title={attachment.text.slice(0, 400)}>
-              <i class="bi-file-earmark-text shrink-0 text-control-text" />
-              <span class="min-w-0 truncate">{attachment.title}</span>
-              <span class="shrink-0 tabular-nums text-[#777]" style="font-size: 11px;">
-                {formatBytes(chatAttachmentSizeBytes(attachment.text))} · ~{tokens} tokens
-              </span>
-              <button
-                type="button"
-                class="flex h-full w-6 shrink-0 cursor-pointer items-center justify-center text-control-text hover:bg-control-hover hover:text-black"
-                title="Insert as text"
-                aria-label={`Insert ${attachment.title} as text`}
-                onClick={(ev) => {
-                  ev.stopPropagation();
-                  insertDraftAttachmentAsText(attachment);
-                }}>
-                <i class="bi-text-left" />
-              </button>
-              <button
-                type="button"
-                class="flex h-full w-6 shrink-0 cursor-pointer items-center justify-center text-control-text hover:bg-control-hover hover:text-black"
-                title="Remove"
-                aria-label={`Remove ${attachment.title}`}
-                onClick={(ev) => {
-                  ev.stopPropagation();
-                  removeDraftAttachment(attachment);
-                }}>
-                <i class="bi-x-lg" />
-              </button>
-            </div>
-          );
-        }}</For>
+        <For each={draftAttachments()}>{attachment =>
+          <div
+            class="flex min-w-0 shrink-0 items-center gap-1.5 rounded-xs border border-[#999] bg-white pl-2 text-black"
+            style={`height: ${QUERY_DRAFT_ATTACHMENTS_ROW_HEIGHT_PX}px; max-width: 320px; font-size: 13px; line-height: 20px;`}>
+            <ChatDraftAttachmentButton attachment={attachment} />
+            <button
+              type="button"
+              class="flex h-full w-6 shrink-0 cursor-pointer items-center justify-center text-control-text hover:bg-control-hover hover:text-black"
+              title="Insert as text"
+              aria-label={`Insert ${attachment.title} as text`}
+              onClick={(ev) => {
+                ev.stopPropagation();
+                insertDraftAttachmentAsText(attachment);
+              }}>
+              <i class="bi-text-left" />
+            </button>
+            <button
+              type="button"
+              class="flex h-full w-6 shrink-0 cursor-pointer items-center justify-center text-control-text hover:bg-control-hover hover:text-black"
+              title="Remove"
+              aria-label={`Remove ${attachment.title}`}
+              onClick={(ev) => {
+                ev.stopPropagation();
+                removeDraftAttachment(attachment);
+              }}>
+              <i class="bi-x-lg" />
+            </button>
+          </div>
+        }</For>
       </div>
     );
   };
