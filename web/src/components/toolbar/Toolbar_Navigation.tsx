@@ -27,6 +27,9 @@ import { InfuIconButton } from "../library/InfuIconButton";
 export const Toolbar_Navigation: Component = () => {
   const store = useStore();
 
+  // Reserve three dock blocks for the logo, gap and margins. Each button takes one more block.
+  const hasRoomFor = (buttons: number) => store.getCurrentDockWidthPx() >= (3 + buttons) * NATURAL_BLOCK_SIZE_PX.w;
+
   const handleHome = () => {
     void navigateToLocalRoot(store, "push");
   };
@@ -41,15 +44,22 @@ export const Toolbar_Navigation: Component = () => {
   return (
     <div class="inline-block py-[4px]" style="height: 30px; overflow-y: hidden;">
       <Show when={store.user.getUserMaybe()}>
-        <InfuIconButton icon="bi-house-fill" highlighted={false} clickHandler={handleHome} title={`Home (${MOD}+Shift+H)`} />
-        <InfuIconButton icon="bi-search" highlighted={false} clickHandler={handleSearchClick} title={`Search (${MOD}+Shift+F)`} />
-        {/* Keep Up and Back visible when the dock has less than five buttons’ worth of space beside the logo. */}
-        <Show when={store.getCurrentDockWidthPx() >= 7 * NATURAL_BLOCK_SIZE_PX.w}>
+        <Show when={hasRoomFor(4)}>
+          <InfuIconButton icon="bi-house-fill" highlighted={false} clickHandler={handleHome} title={`Home (${MOD}+Shift+H)`} />
+        </Show>
+        <Show when={hasRoomFor(2)}>
+          <InfuIconButton icon="bi-search" highlighted={false} clickHandler={handleSearchClick} title={`Search (${MOD}+Shift+F)`} />
+        </Show>
+        <Show when={hasRoomFor(3)}>
           <InfuIconButton icon="bi-chat-left-text" highlighted={false} clickHandler={handleChatsClick} title={`Chats (${MOD}+Shift+K)`} />
         </Show>
       </Show>
-      <InfuIconButton icon="bi-arrow-up-circle-fill" highlighted={false} clickHandler={handleUp} title="Up" />
-      <InfuIconButton icon="bi-arrow-left-circle-fill" highlighted={false} clickHandler={handleBack} title="Back (right-click)" />
+      <Show when={hasRoomFor(1)}>
+        <InfuIconButton icon="bi-arrow-up-circle-fill" highlighted={false} clickHandler={handleUp} title="Up" />
+      </Show>
+      <Show when={hasRoomFor(5)}>
+        <InfuIconButton icon="bi-arrow-left-circle-fill" highlighted={false} clickHandler={handleBack} title="Back (right-click)" />
+      </Show>
     </div>
   )
 }
