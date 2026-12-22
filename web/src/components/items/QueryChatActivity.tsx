@@ -27,7 +27,7 @@ import { PrivacyReviewLink, QueryPrivacyReview } from "./QueryPrivacyReview";
 import { submitQueryChatToolApproval } from "../../items/chat";
 import { server } from "../../server";
 import { itemState } from "../../store/ItemState";
-import type { QueryChatActivityModelRound, QueryChatActivityToolCall, QueryChatCompletedActivity } from "../../store/StoreProvider_PerItem";
+import type { QueryChatActivityModelRound, QueryChatActivityToolCall, QueryChatTurnActivity } from "../../store/StoreProvider_PerItem";
 import { useStore } from "../../store/StoreProvider";
 import {
   QUERY_CHAT_ACTIVITY_HEADER_HEIGHT_PX,
@@ -417,8 +417,8 @@ export const QueryChatActivityRounds: Component<{
   chatTurn?: { queryId: Uid, requestId: string },
   /** The live panel above the full chat composer. */
   liveChat?: boolean,
-  /** Completed chat turn. The transcript already shows the final answer. */
-  responseInfo?: boolean,
+  /** Only a completed turn has its final answer elsewhere in the transcript. */
+  responseInfo?: "completed" | "unsuccessful",
   errorMessage?: () => string | null,
   running: () => boolean,
   requestId?: () => string | null,
@@ -501,7 +501,7 @@ export const QueryChatActivityRounds: Component<{
               </div>
             </Show>
             <Show when={round().reasoning.trim() != ""}>
-              <details class="mb-2" open={props.responseInfo || round().info == null || (props.running() && !round().complete)}>
+              <details class="mb-2" open={props.responseInfo != null || round().info == null || (props.running() && !round().complete)}>
                 <summary class="cursor-pointer select-none text-[12px] font-medium text-neutral-600">Thinking</summary>
                 <div class={`mt-1 select-text whitespace-pre-wrap wrap-anywhere ${props.liveChat
                   ? "text-[14px] leading-[22px] text-neutral-700" : "text-[12px] leading-[18px] text-neutral-600"}`}>
@@ -512,10 +512,11 @@ export const QueryChatActivityRounds: Component<{
             <Show when={!props.liveChat && round().info != null && round().complete && round().reasoning.trim() == ""}>
               <div class="mb-2 text-[11px] text-neutral-500">No separate reasoning text returned.</div>
             </Show>
-            <Show when={round().answer.trim() != "" && !(props.responseInfo && index == props.rounds().length - 1)}>
+            <Show when={round().answer.trim() != "" && !(props.responseInfo == "completed" && index == props.rounds().length - 1)}>
               <div class="mb-2">
                 <div class="mb-1 text-[11px] font-medium uppercase tracking-wide text-neutral-400">
-                  {round().toolCalls.length > 0 || round().complete ? "Answer" : "Answering"}
+                  {props.responseInfo == "unsuccessful" && index == props.rounds().length - 1 && !round().toolCalls.length
+                    ? "Partial answer" : round().toolCalls.length > 0 || round().complete ? "Answer" : "Answering"}
                 </div>
                 <div class={`select-text whitespace-pre-wrap wrap-anywhere ${props.liveChat
                   ? "text-[15px] leading-6 text-neutral-800" : "text-[13px] leading-5 text-neutral-700"}`}>
@@ -525,7 +526,7 @@ export const QueryChatActivityRounds: Component<{
             </Show>
             <Show when={round().privacyReview}>{review =>
               <QueryPrivacyReview id={reviewId} review={review()} duration={queryChatToolDurationLabel(review().durationMs)}
-                plain={props.responseInfo || props.liveChat} />
+                plain={props.responseInfo != null || props.liveChat} />
             }</Show>
             <Index each={round().toolCalls}>{(toolCall, toolIndex) =>
               <div class={`flex items-start gap-2 py-1.5 ${
@@ -533,10 +534,14 @@ export const QueryChatActivityRounds: Component<{
                   ? "border-t border-neutral-100"
                   : ""
               }`}>
-                <i class={queryChatToolCallStatusIconClass(toolCall().status)} />
+                <i class={props.responseInfo && toolCall().status != "complete"
+                  ? "bi-stop-circle mt-[1px] text-neutral-400" : queryChatToolCallStatusIconClass(toolCall().status)} />
                 <div class="min-w-0 grow">
                   <div class="font-medium text-neutral-600">
                     {queryChatToolDisplayName(toolCall().name)}
+                    <Show when={props.responseInfo && toolCall().status != "complete"}>
+                      <span class="font-normal"> · {toolCall().status == "awaiting_approval" ? "Stopped before approval" : "Unfinished"}</span>
+                    </Show>
                     <PrivacyReviewLink review={round().privacyReview} id={reviewId} callId={toolCall().callId} />
                   </div>
                   <Show when={toolCall().status == "awaiting_approval"}>
@@ -572,6 +577,9 @@ export const QueryChatActivityRounds: Component<{
           {errorMessage()}
         </div>
       </Show>
+      <Show when={visibleRoundCount() == 0 && props.responseInfo != null}>
+        <div class="py-2 text-[12px] text-neutral-500">No model activity was recorded.</div>
+      </Show>
       <Show when={visibleRoundCount() == 0 && props.running()}>
         <div class="py-2 text-[12px] text-neutral-400">Waiting for model output…</div>
       </Show>
@@ -582,7 +590,7 @@ export const QueryChatActivityRounds: Component<{
 export const QueryChatCompletedActivityTrace: Component<{
   queryId: Uid,
   sectionRootId: Uid,
-  activity: QueryChatCompletedActivity,
+  activity: QueryChatTurnActivity,
   turnNumber: number,
   boundsPx: BoundingBox,
 }> = (props) => {
@@ -656,32 +664,38 @@ export const QueryChatCompletedActivityTrace: Component<{
         <span class="min-w-0 grow truncate text-[13px] font-medium">
           Turn {props.turnNumber} · Response info
         </span>
-        <span class="shrink-0 text-[11px] tabular-nums text-neutral-500">
-          {formatChatActivityElapsed(props.activity.startedAt, props.activity.completedAt)}
-        </span>
-        <span class="shrink-0" style={`width: ${markdownButtonBoundsPx().w}px;`} />
+        <Show when={props.activity.completedAt != null}>
+          <span class="shrink-0 text-[11px] tabular-nums text-neutral-500">
+            {formatChatActivityElapsed(props.activity.startedAt, props.activity.completedAt!)}
+          </span>
+        </Show>
+        <Show when={props.activity.assistantText != null}>
+          <span class="shrink-0" style={`width: ${markdownButtonBoundsPx().w}px;`} />
+        </Show>
         <span class="flex w-4 shrink-0 justify-center">
           <i class={expanded() ? "bi-chevron-down" : "bi-chevron-right"} />
         </span>
       </div>
-      <div
-        ref={markdownButton}
-        class="absolute flex cursor-pointer select-none items-center justify-center rounded text-neutral-500 hover:bg-control-hover hover:text-neutral-700"
-        contentEditable={false}
-        style={`left: ${markdownButtonBoundsPx().x - 1}px; top: ${markdownButtonBoundsPx().y - 1}px; ` +
-          `width: ${markdownButtonBoundsPx().w}px; height: ${markdownButtonBoundsPx().h}px;`}
-        role="button"
-        title="Open as markdown, or drag out as a markdown text item"
-        aria-label="Open as markdown">
-        <i class="bi bi-filetype-md" />
-      </div>
+      <Show when={props.activity.assistantText != null}>
+        <div
+          ref={markdownButton}
+          class="absolute flex cursor-pointer select-none items-center justify-center rounded text-neutral-500 hover:bg-control-hover hover:text-neutral-700"
+          contentEditable={false}
+          style={`left: ${markdownButtonBoundsPx().x - 1}px; top: ${markdownButtonBoundsPx().y - 1}px; ` +
+            `width: ${markdownButtonBoundsPx().w}px; height: ${markdownButtonBoundsPx().h}px;`}
+          role="button"
+          title="Open as markdown, or drag out as a markdown text item"
+          aria-label="Open as markdown">
+          <i class="bi bi-filetype-md" />
+        </div>
+      </Show>
       <Show when={expanded()}>
         <div class="min-h-0 grow overflow-y-auto">
           <div ref={observeBody} class="px-3 py-2 text-[13px] text-neutral-700">
             <QueryChatActivityRounds
               chatTurn={{ queryId: props.queryId, requestId: props.activity.requestId }}
               rounds={() => props.activity.rounds}
-              responseInfo
+              responseInfo={props.activity.assistantText == null ? "unsuccessful" : "completed"}
               running={() => false} />
           </div>
         </div>

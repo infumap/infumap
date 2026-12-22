@@ -23,7 +23,7 @@ import { getChatRuntime } from "./chat-runtime";
 import { PageItem, asPageItem, isPage } from "./page-item";
 import { itemState } from "../store/ItemState";
 import { StoreContextModel } from "../store/StoreProvider";
-import type { QueryChatCompletedActivity } from "../store/StoreProvider_PerItem";
+import type { QueryChatTurnActivity } from "../store/StoreProvider_PerItem";
 import { BoundingBox } from "../util/geometry";
 import { Uid } from "../util/uid";
 
@@ -66,16 +66,16 @@ export function queryChatCompletedActivityUiRevision(): number {
 export function completedQueryChatActivitiesForQuery(
   store: StoreContextModel,
   queryItem: QueryItem,
-): Array<QueryChatCompletedActivity> {
+): Array<QueryChatTurnActivity> {
   const chat = getChatRuntime(store, queryItem).transcript;
   const currentRootIds = new Set(chat.rootItemIds ?? []);
-  return (chat.completedActivities ?? []).filter(activity =>
+  return (chat.turnActivities ?? []).filter(activity =>
     activity.assistantRootIds.some(rootId => currentRootIds.has(rootId))
   );
 }
 
 export function queryChatCompletedActivityAnchorRootId(
-  activity: QueryChatCompletedActivity,
+  activity: QueryChatTurnActivity,
   currentRootIds: Set<Uid>,
 ): Uid | null {
   return activity.assistantRootIds.find(rootId => currentRootIds.has(rootId)) ?? null;
@@ -85,10 +85,10 @@ export function queryChatCompletedActivityForChild(
   store: StoreContextModel,
   queryItemId: Uid,
   childItemId: Uid,
-): QueryChatCompletedActivity | null {
+): QueryChatTurnActivity | null {
   const chat = getChatRuntime(store, queryItemId).transcript;
   const currentRootIds = new Set(chat.rootItemIds ?? []);
-  for (const activity of chat.completedActivities ?? []) {
+  for (const activity of chat.turnActivities ?? []) {
     if (queryChatCompletedActivityAnchorRootId(activity, currentRootIds) == childItemId) {
       return activity;
     }
@@ -196,7 +196,7 @@ export function queryChatCompletedActivityPlacementForComposite(
   store: StoreContextModel,
   compositeId: Uid,
   parentId: Uid,
-): { queryId: Uid, activity: QueryChatCompletedActivity, turnNumber: number } | null {
+): { queryId: Uid, activity: QueryChatTurnActivity, turnNumber: number } | null {
   const pageItem = itemState.get(parentId);
   if (pageItem == null || !isPage(pageItem)) {
     return null;

@@ -90,16 +90,27 @@ export interface QueryChatActivityModelRound {
   complete: boolean,
 }
 
-export interface QueryChatCompletedActivity {
+interface TurnActivity {
   requestId: string,
   assistantRootIds: Array<Uid>,
-  /** The user's message the turn answers. */
-  promptText: string,
-  assistantText: string,
   rounds: Array<QueryChatActivityModelRound>,
   startedAt: number,
-  completedAt: number,
+  completedAt: number | null,
 }
+
+export interface QueryChatCompletedActivity extends TurnActivity {
+  promptText: string,
+  assistantText: string,
+}
+
+export interface QueryChatOutcomeActivity extends TurnActivity {
+  assistantText: null,
+  outcome: string,
+  /** Whether the server keeps this failed turn in subsequent requests. */
+  inHistory: boolean,
+}
+
+export type QueryChatTurnActivity = QueryChatCompletedActivity | QueryChatOutcomeActivity;
 
 export type QueryChatLoadState = "unloaded" | "loading" | "loaded" | "failed";
 
@@ -119,10 +130,6 @@ export interface ChatRuntime {
     composerHeightPx: number | null,
     activityHeightPx: number | null,
     rootItemIds: Array<Uid>,
-    /** Roots that note an unsuccessful turn's outcome, rather than being a user or assistant turn. */
-    outcomeRootIds: Array<Uid>,
-    /** Failed turns retained in model history, keyed by the outcome note, even when there were no reads. */
-    recoveredToolCalls: Record<Uid, Array<QueryChatActivityToolCall>>,
     /**
      * The transcript revision to send with the next turn. The server's transcript holds the model history; the client
      * keeps none.
@@ -134,7 +141,7 @@ export interface ChatRuntime {
     requestId: Uid | null,
     /** A transcript load observed a response owned by another view or client. */
     runningElsewhere: boolean,
-    completedActivities: Array<QueryChatCompletedActivity>,
+    turnActivities: Array<QueryChatTurnActivity>,
     /** The recorded request and its attachments, keyed by the "You" composite, including unsuccessful turns. */
     userTurns: Record<Uid, { requestId: string, attachments: Array<LoadChatAttachment> }>,
     contextTokens: number | null,
@@ -213,13 +220,11 @@ export function makePerItemStore(
         composerHeightPx: null,
         activityHeightPx: null,
         rootItemIds: [],
-        outcomeRootIds: [],
-        recoveredToolCalls: {},
         revision: 0,
         loadState: "unloaded",
         requestId: null,
         runningElsewhere: false,
-        completedActivities: [],
+        turnActivities: [],
         userTurns: {},
         contextTokens: null,
         contextTokensExact: false,

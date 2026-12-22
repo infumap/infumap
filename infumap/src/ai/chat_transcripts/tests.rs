@@ -329,6 +329,9 @@ async fn rounds_come_from_requests_and_replies() {
   }]);
   locked.append_request(request("r1", 1, 2)).await.unwrap();
   locked.append_response(response("r1", 1, calling, false)).await.unwrap();
+  // Interrupting before the result is saved must not display a successful call.
+  let before_result = f.read().await.unwrap().turns[0].rounds();
+  assert_eq!(before_result[0].tool_calls[0].status, ActivityToolCallStatus::Running);
   locked
     .append_message(MessageRecord {
       request_id: "r1".to_owned(),
@@ -338,6 +341,8 @@ async fn rounds_come_from_requests_and_replies() {
     .await
     .unwrap();
   locked.append_request(request("r1", 2, 4)).await.unwrap();
+  let after_result = f.read().await.unwrap().turns[0].rounds();
+  assert_eq!(after_result[0].tool_calls[0].status, ActivityToolCallStatus::Complete);
   locked.append_response(response("r1", 2, message("assistant", "half an ans"), true)).await.unwrap();
   let mut ended = end("r1", TurnOutcome::Cancelled);
   ended.privacy_reviews.push(crate::ai::inference::PrivacyReview {

@@ -77,7 +77,7 @@ export const arrangeComposite = (
   // item is, so has a hitbox here. It is first so its meta is the one found where the button overlaps other hitboxes.
   let hitboxes = compositeGeometry.hitboxes;
   if (!compositeIsCollapsed &&
-      queryChatCompletedActivityPlacementForComposite(store, displayItem_Composite.id, displayItem_Composite.parentId) != null) {
+      queryChatCompletedActivityPlacementForComposite(store, displayItem_Composite.id, displayItem_Composite.parentId)?.activity.assistantText != null) {
     const titleHeightPx = CompositeFns.showTitle(displayItem_Composite) ? compositeGeometry.blockSizePx.h : 0.0;
     const buttonBoundsPx = queryChatTurnMarkdownButtonBoundsPx(compositeGeometry.boundsPx.w);
     hitboxes = [

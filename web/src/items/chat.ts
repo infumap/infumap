@@ -69,6 +69,7 @@ import {
   type QueryChatActivityModelRound,
   type QueryChatActivityToolCall,
   type QueryChatCompletedActivity,
+  type QueryChatOutcomeActivity,
 } from "../store/StoreProvider_PerItem";
 import { compareOrderings, newOrdering, newOrderingAtEnd } from "../util/ordering";
 import { EMPTY_UID, Uid, newUid } from "../util/uid";
@@ -1126,7 +1127,7 @@ function insertQueryChatAssistantTurn(
   itemObjects: Array<object>,
   turn: QueryChatAssistantTurn,
 ): Array<Item> {
-  if (getChatRuntime(store, queryItem).transcript.completedActivities.some(activity => activity.requestId == turn.requestId)) {
+  if (getChatRuntime(store, queryItem).transcript.turnActivities.some(activity => activity.requestId == turn.requestId)) {
     return [];
   }
   const staged = stageServerReturnedQueryItems(store, queryItem, itemObjects);
@@ -1160,7 +1161,7 @@ function insertQueryChatAssistantTurn(
         transcript: {
           ...current.transcript,
           rootItemIds: nextRootIds,
-          completedActivities: [...(current.transcript.completedActivities ?? []), completedActivity],
+          turnActivities: [...(current.transcript.turnActivities ?? []), completedActivity],
         },
       }));
     });
@@ -1182,36 +1183,30 @@ function insertQueryChatAssistantTurn(
   return insertedItems;
 }
 
-/** A one-line note after a turn that did not complete, saying what happened to it. */
-function addQueryChatOutcomeNote(
-  store: StoreContextModel, queryItem: QueryItem, text: string, recovered?: Array<QueryChatActivityModelRound>,
+/** Keep the outcome visible beside the same expandable activity header as a finished answer. */
+function addQueryChatOutcome(
+  store: StoreContextModel, queryItem: QueryItem, turn: Omit<QueryChatOutcomeActivity, "assistantRootIds" | "assistantText">,
 ): void {
-  const chatPage = ensureTemporaryQueryChatPage(store, queryItem);
-  const note = createTurnNote(
-    queryItem.ownerId,
-    chatPage.id,
-    text,
-    newOrderingAtEnd(queryChatRootOrderings(store, queryItem)),
-    true,
+  const page = ensureTemporaryQueryChatPage(store, queryItem);
+  const root = createTurnComposite(
+    queryItem.ownerId, page.id, "Assistant", newOrderingAtEnd(queryChatRootOrderings(store, queryItem)), true,
   );
-  setQueryChatRootIds(store, queryItem, [...queryChatRootIds(store, queryItem), note.id]);
+  createTurnNote(queryItem.ownerId, root.id, turn.outcome, itemState.newOrderingAtEndOfChildren(root.id), true);
+  const activity: QueryChatOutcomeActivity = { ...turn, assistantRootIds: [root.id], assistantText: null };
   updateChatRuntime(store, queryItem, current => ({
     ...current,
     transcript: {
       ...current.transcript,
-      outcomeRootIds: [...current.transcript.outcomeRootIds, note.id],
-      // The last model request failed. Only earlier rounds had their results sent back to the model.
-      recoveredToolCalls: recovered == null ? current.transcript.recoveredToolCalls : {
-        ...current.transcript.recoveredToolCalls,
-        [note.id]: recovered.slice(0, -1).flatMap(round => round.toolCalls),
-      },
+      rootItemIds: [...current.transcript.rootItemIds, root.id],
+      turnActivities: [...current.transcript.turnActivities, activity],
     },
   }));
+  page.computed_children = [...queryChatRootIds(store, queryItem)];
 }
 
-function queryChatOutcomeText(
-  status: LoadChatTurn["status"], error: string | null,
-): string | null {
+type UnsuccessfulStatus = Exclude<LoadChatTurn["status"], "completed" | "running">;
+
+function queryChatOutcomeText(status: UnsuccessfulStatus, error: string | null): string {
   switch (status) {
     case "cancelled":
       return "Response stopped.";
@@ -1219,10 +1214,6 @@ function queryChatOutcomeText(
       return error == null || error.trim() == "" ? "Response failed." : `Response failed: ${error}`;
     case "interrupted":
       return "Response interrupted: the server stopped while it was running.";
-    case "running":
-      return "A response is still running, in another window or tab. Reopen this chat to see it.";
-    case "completed":
-      return null;
   }
 }
 
@@ -1450,6 +1441,16 @@ async function followQueryChatRun(
       }
     }
   };
+  const recordOutcome = (state: ChatStreamingState | undefined, status: UnsuccessfulStatus, message: string | null) => {
+    addQueryChatOutcome(store, queryItem, {
+      requestId,
+      outcome: queryChatOutcomeText(status, message),
+      rounds: state?.rounds ?? [],
+      startedAt: state?.startedAt ?? Date.now(),
+      completedAt: status == "interrupted" ? null : state?.endedAt ?? Date.now(),
+      inHistory: accepted && status == "error",
+    });
+  };
   let clearStreamingStateOnExit = true;
   discardBufferedChatTextDeltas(queryItem.id);
   activeQueryChatRequestByQueryId.set(queryItem.id, { requestId, controller, control, approvals: new Set() });
@@ -1521,15 +1522,13 @@ async function followQueryChatRun(
     flushBufferedChatTextDeltas(queryItem.id, requestId);
     if (e instanceof ChatTranscriptConflictError) {
       // Nothing was recorded. Show the chat as it now is, and give the message back as a draft.
-      clearStreamingStateOnExit = true;
       await reloadQueryChat(store, queryItem);
       showChatMessage(store, "This chat changed in another window, so it was reloaded", TransientMessageType.Info);
       return false;
     }
     const current = chatStreamingStateByQueryId.get(queryItem.id);
     if (current?.requestId == requestId && current.phase == "cancelled") {
-      clearStreamingStateOnExit = false;
-      addQueryChatOutcomeNote(store, queryItem, queryChatOutcomeText("cancelled", null)!);
+      recordOutcome(current, "cancelled", null);
       return true;
     }
     const message = e instanceof Error ? e.message : String(e);
@@ -1542,25 +1541,21 @@ async function followQueryChatRun(
       return false;
     }
     console.error("Failed to follow query chat response:", e);
-    if (current?.requestId == requestId) {
-      if (current.phase != "error") {
-        // A transport/auth/protocol failure is not a saved run failure. Keep the composer locked and let
-        // transcript polling recover the outcome or attach again, retaining partial output in the meantime.
-        setQueryChatStreamingState(queryItem.id, {
-          ...current,
-          connectionState: "reconnecting",
-          recoveryError: message,
-        });
-        updateChatRuntime(store, queryItem, runtime => ({
-          ...runtime, transcript: { ...runtime.transcript, runningElsewhere: true },
-        }));
-        clearStreamingStateOnExit = false;
-        return true;
-      }
+    if (current?.requestId == requestId && current.phase != "error") {
+      // A transport/auth/protocol failure is not a saved run failure. Keep the composer locked and let
+      // transcript polling recover the outcome or attach again, retaining partial output in the meantime.
+      setQueryChatStreamingState(queryItem.id, {
+        ...current,
+        connectionState: "reconnecting",
+        recoveryError: message,
+      });
+      updateChatRuntime(store, queryItem, runtime => ({
+        ...runtime, transcript: { ...runtime.transcript, runningElsewhere: true },
+      }));
       clearStreamingStateOnExit = false;
+      return true;
     }
-    const recovered = accepted && !interrupted ? current?.rounds ?? [] : undefined;
-    addQueryChatOutcomeNote(store, queryItem, queryChatOutcomeText("error", message)!, recovered);
+    recordOutcome(current, interrupted ? "interrupted" : "error", message);
     return true;
   } finally {
     controller.abort();
@@ -1752,11 +1747,11 @@ function applyLoadedQueryChat(
           startedAt: turn.startedAt,
           completedAt: turn.endedAt ?? turn.startedAt,
         });
-      } else if (turn.status != "running") {
-        const outcome = queryChatOutcomeText(turn.status, turn.error);
-        if (outcome != null) {
-          addQueryChatOutcomeNote(store, queryItem, outcome, turn.inHistory ? turn.rounds : undefined);
-        }
+      } else if (turn.status != "running" && turn.status != "completed") {
+        addQueryChatOutcome(store, queryItem, {
+          requestId: turn.requestId, outcome: queryChatOutcomeText(turn.status, turn.error), rounds: turn.rounds,
+          startedAt: turn.startedAt, completedAt: turn.endedAt, inHistory: turn.inHistory,
+        });
       }
     }
     markChatStarted(store, queryItem);
@@ -1812,13 +1807,11 @@ export function clearQueryChat(store: StoreContextModel, queryItem: QueryItem): 
       composerHeightPx: null,
       activityHeightPx: null,
       rootItemIds: [],
-      outcomeRootIds: [],
-      recoveredToolCalls: {},
       revision: 0,
       loadState: "unloaded",
       requestId: null,
       runningElsewhere: false,
-      completedActivities: [],
+      turnActivities: [],
       userTurns: {},
       contextTokens: null,
       contextTokensExact: false,

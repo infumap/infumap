@@ -30,7 +30,7 @@
 
 use super::{ChatHistoryMessage, TurnSettings, complete_len};
 use crate::ai::inference::{OpenAiToolSpec, ResponseInfo, backend::ChatAdapter, mcp::MappedMcpToolTarget};
-use crate::ai::model_activity::{ActivityRound, ActivityToolCall};
+use crate::ai::model_activity::{ActivityRound, ActivityToolCall, ActivityToolCallStatus};
 use crate::query_configuration::ScopeRef;
 use infusdk::util::infu::InfuResult;
 use infusdk::util::uid::Uid;
@@ -511,8 +511,8 @@ impl TranscriptTurn {
   pub(crate) fn rounds(&self) -> Vec<ActivityRound> {
     // End records list annotations in round order. Match each one only once, like the grouped transcript view.
     let mut annotations = HashMap::<_, VecDeque<_>>::new();
-    for call in self.end.iter().flat_map(|end| &end.tool_calls) {
-      annotations.entry((&call.call_id, &call.name)).or_default().push_back(call);
+    for (index, call) in self.end.iter().flat_map(|end| &end.tool_calls).enumerate() {
+      annotations.entry((&call.call_id, &call.name)).or_default().push_back((index, call));
     }
     let mut rounds: Vec<ActivityRound> = vec![];
     let mut started_at = None;
@@ -565,13 +565,31 @@ impl TranscriptTurn {
               annotations
                 .get_mut(&(&call.id, &call.function.name))
                 .and_then(VecDeque::pop_front)
-                .cloned()
-                .unwrap_or_else(|| ActivityToolCall::from_call(call))
+                .map(|(_, activity)| activity.clone())
+                .unwrap_or_else(|| {
+                  let mut activity = ActivityToolCall::from_call(call);
+                  // A model can request a tool just before the server stops. The request alone
+                  // doesn't establish that the call finished.
+                  if !self.completed() && self.tool_result(response.number, &call.id).is_none() {
+                    activity.status = ActivityToolCallStatus::Running;
+                  }
+                  activity
+                })
             })
             .collect();
         }
         TurnEntry::Message(..) => {}
       }
+    }
+    // A partial reply saves only the text streamed so far. Its calls, if any, are
+    // recorded in the end event after the preceding rounds' matched annotations.
+    if let Some(last) = rounds.last_mut()
+      && !last.complete
+      && !self.completed()
+    {
+      let mut remaining = annotations.into_values().flatten().collect::<Vec<_>>();
+      remaining.sort_by_key(|(index, _)| *index);
+      last.tool_calls.extend(remaining.into_iter().map(|(_, call)| call.clone()));
     }
     rounds
   }

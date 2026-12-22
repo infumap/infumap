@@ -35,11 +35,9 @@ import {
 } from "../items/chat-panel";
 import { chatContextEntries } from "../items/chat-context";
 import { navigateToQueries, pastedItemId } from "../layout/navigation";
-import { asNoteItem, isNote } from "../items/note-item";
 import { type QueryItem } from "../items/query-item";
 import { getChatRuntime } from "../items/chat-runtime";
 import { ensureQueryConfigurationReady, queryConfigurationChangeBlockedReason } from "../items/query-configuration-state";
-import { itemState } from "../store/ItemState";
 import { useStore } from "../store/StoreProvider";
 import { ChatPageAttachment } from "./items/ChatPageAttachment";
 import { ChatContextPicker } from "./items/ChatContextPicker";
@@ -145,20 +143,9 @@ export const ChatPanel: Component = () => {
       prompt = userTurnText(roots[i]);
       if (prompt != null) { promptIndex = i; break; }
     }
-    const lastRoot = roots[roots.length - 1];
-    const outcomeId = lastRoot != null && state.outcomeRootIds.includes(lastRoot) && roots.length - 1 > promptIndex
-      ? lastRoot : null;
-    const outcome = outcomeId == null ? null : itemState.get(outcomeId);
-    const activities = state.completedActivities;
-    const lastActivity = activities[activities.length - 1] ?? null;
-    // The answer belongs to the latest message only if it came after it.
-    const answered = lastActivity != null && promptIndex >= 0 &&
-      roots.slice(promptIndex + 1).some(id => lastActivity.assistantRootIds.includes(id));
-    return {
-      prompt,
-      activity: answered && !running() ? lastActivity : null,
-      outcome: outcome != null && isNote(outcome) ? asNoteItem(outcome).title : null,
-    };
+    const latestActivity = state.turnActivities.at(-1);
+    const requestId = promptIndex >= 0 ? state.userTurns[roots[promptIndex]]?.requestId : null;
+    return { prompt, activity: latestActivity?.requestId == requestId && !running() ? latestActivity : null };
   };
 
   // Keep the newest text in view as it streams in, as the chat view does.
@@ -378,21 +365,21 @@ export const ChatPanel: Component = () => {
               <div class="text-[12px] text-neutral-500">A response is running in another window or tab.</div>
             </Show>
             <Show when={latest()?.activity} keyed>{activity => <>
-              <ChatPanelMarkdown text={activity.assistantText} />
+              {activity.assistantText == null
+                ? <div class="wrap-anywhere text-[12px] text-neutral-500">{activity.outcome}</div>
+                : <ChatPanelMarkdown text={activity.assistantText} />}
               <details class="mt-2 text-[12px] text-neutral-600">
                 <summary class="cursor-pointer select-none hover:text-neutral-900">
                   <i class="bi-info-circle mx-1" aria-hidden="true" />
-                  Response info · {formatChatActivityElapsed(activity.startedAt, activity.completedAt)}
+                  Response info{activity.completedAt != null && " · " + formatChatActivityElapsed(activity.startedAt, activity.completedAt)}
                 </summary>
                 <div class="mt-2">
-                  <QueryChatActivityRounds rounds={() => activity.rounds} running={() => false} responseInfo
+                  <QueryChatActivityRounds rounds={() => activity.rounds} running={() => false}
+                    responseInfo={activity.assistantText == null ? "unsuccessful" : "completed"}
                     chatTurn={{ queryId: chatItem()!.id, requestId: activity.requestId }} />
                 </div>
               </details>
             </>}</Show>
-            <Show when={!running() && latest()?.outcome}>{outcome =>
-              <div class="text-[12px] text-neutral-500">{outcome()}</div>
-            }</Show>
           </div>
         </Show>
 

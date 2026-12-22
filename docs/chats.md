@@ -115,6 +115,10 @@ After the response finishes, expand **Response info** above the answer in the fu
 the latest answer in the pinned chat. Each round represents one model request. The turn time also
 includes time spent running tools and waiting for approvals.
 
+If a response failed, was stopped or was interrupted, expand **Response info** beside the outcome
+to see what Infumap recorded before the turn ended. Any **Partial answer** appears there. You can
+still inspect the recorded activity after reopening the chat.
+
 - **Thinking** shows reasoning text or a summary the provider returned separately. The requested
   effort is the setting Infumap sent. A model can use a different effort or omit its reasoning.
 - **Result** under a completed tool call loads the full text recorded for the model. For example,

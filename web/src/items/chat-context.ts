@@ -91,9 +91,13 @@ function fragmentRead(call: QueryChatActivityToolCall): { itemId: Uid, title: st
 /** The chat's context, attachments first, each in the order it entered the chat. */
 export function chatContextEntries(store: StoreContextModel, queryItem: QueryItem): Array<ChatContextEntry> {
   const chat = getChatRuntime(store, queryItem).transcript;
-  const callsByRoot = new Map(Object.entries(chat.recoveredToolCalls));
-  for (const activity of chat.completedActivities) {
-    const calls = activity.rounds.flatMap(round => round.toolCalls);
+  const callsByRoot = new Map<Uid, Array<QueryChatActivityToolCall>>();
+  for (const activity of chat.turnActivities) {
+    // Cancelled and interrupted attempts are visible in the transcript only. For recovered
+    // errors, the last model request failed before its results could enter the history.
+    if (activity.assistantText == null && !activity.inHistory) { continue; }
+    const rounds = activity.assistantText == null ? activity.rounds.slice(0, -1) : activity.rounds;
+    const calls = rounds.flatMap(round => round.toolCalls);
     for (const rootId of activity.assistantRootIds) { callsByRoot.set(rootId, calls); }
   }
   const userRootIndexes = chat.rootItemIds

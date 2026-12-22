@@ -4935,8 +4935,11 @@ mod live_chat_tests {
     assert_eq!(rounds[0].reasoning, "thinking");
     assert!(!rounds[0].complete);
     assert!(turn.added_messages().is_empty());
-    let tool_calls = &turn.end.as_ref().unwrap().tool_calls;
-    assert_eq!(tool_calls[0].status, crate::ai::model_activity::ActivityToolCallStatus::Running);
+    let loaded = f.load(&f.query_item_id).await.unwrap();
+    let call = &loaded["turns"][0]["rounds"][0]["toolCalls"][0];
+    assert_eq!(call["callId"], "c1");
+    assert_eq!(call["status"], "running");
+    assert_eq!(call["arguments"]["text"], "x");
   }
 
   impl Fixture {

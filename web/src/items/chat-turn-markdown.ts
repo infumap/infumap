@@ -96,7 +96,7 @@ export function queryChatTurnMarkdownPopupItem(
 export function openQueryChatTurnMarkdownPopup(store: StoreContextModel, compositeVe: VisualElement): void {
   const composite = compositeVe.displayItem;
   const placement = queryChatCompletedActivityPlacementForComposite(store, composite.id, composite.parentId);
-  if (placement == null) { return; }
+  if (placement?.activity.assistantText == null) { return; }
   const item = queryChatTurnMarkdownPopupItem(
     composite.parentId, composite.ownerId, placement.queryId, placement.activity, placement.turnNumber);
   void TextFns.openDocumentPopup(compositeVe, store, item);

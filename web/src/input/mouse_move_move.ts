@@ -549,7 +549,7 @@ export function moving_initiateQueryChatTurnMarkdown(store: StoreContextModel, c
   if (user == null) { return; }
   const composite = compositeVe.displayItem;
   const placement = queryChatCompletedActivityPlacementForComposite(store, composite.id, composite.parentId);
-  if (placement == null) { return; }
+  if (placement?.activity.assistantText == null) { return; }
   const startPageVe = resolveMoveTargetPageVe(compositeVe);
   if (!pageCanHostPendingCopy(startPageVe)) { return; }
 
