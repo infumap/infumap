@@ -22,6 +22,7 @@ use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::sync::{Arc, Mutex, OnceLock};
 
 use config::Config;
+use futures_util::FutureExt;
 use infusdk::item::work::{
   WorkAnswer, WorkAnswerType, WorkChatOrigin, WorkExecution, WorkModel, WorkRead, WorkRun, WorkStatus, WorkTopics,
 };
@@ -108,6 +109,17 @@ pub struct WorkBatch {
   label: String,
   queued: usize,
   running: usize,
+}
+
+fn batch_info(item: &Item) -> Option<(&Uid, Option<&WorkChatOrigin>)> {
+  match item.work_execution.as_deref()? {
+    WorkExecution::Owner { batch_id } => Some((batch_id, None)),
+    WorkExecution::Chat { batch_id, origin, .. } => Some((batch_id, origin.as_ref())),
+  }
+}
+
+fn in_batch(item: &Item, batch_id: &Uid) -> bool {
+  batch_info(item).is_some_and(|(id, _)| id == batch_id)
 }
 
 fn batch_label(db: &Db, item: &Item) -> String {
@@ -202,11 +214,7 @@ impl WorkRunner {
     // Keep rows in a stable order as items move between waiting and running.
     let mut batches = BTreeMap::new();
     for item in self.pending_items(db, owner_id) {
-      let (batch_id, origin) = match item.work_execution.as_deref() {
-        Some(WorkExecution::Owner { batch_id }) => (batch_id, None),
-        Some(WorkExecution::Chat { batch_id, origin, .. }) => (batch_id, origin.as_ref()),
-        None => continue,
-      };
+      let Some((batch_id, origin)) = batch_info(item) else { continue };
       let batch = batches.entry(batch_id).or_insert_with(|| WorkBatch {
         batch_id: batch_id.clone(),
         origin: origin.cloned(),
@@ -371,20 +379,36 @@ impl WorkRunner {
     .await
   }
 
-  /// Stops `ids` if queued or running. The answer each showed before stays, with the status failed and the error
-  /// "Cancelled." Returns how many were stopped.
-  pub async fn cancel(&self, ids: &[Uid]) -> usize {
+  pub(super) async fn cancel_batch(&self, owner_id: &str, batch_id: &Uid) -> usize {
+    let ids = {
+      let db = self.db.lock().await;
+      self
+        .pending_items(&db, owner_id)
+        .into_iter()
+        .filter(|item| in_batch(item, batch_id))
+        .map(|item| item.id.clone())
+        .collect::<Vec<_>>()
+    };
+    self.cancel(owner_id, &ids, Some(batch_id)).await
+  }
+
+  /// Recheck each candidate at the write. A run may have finished and been queued again since selection.
+  pub(super) async fn cancel(&self, owner_id: &str, ids: &[Uid], batch_id: Option<&Uid>) -> usize {
     let mut count = 0;
     for id in ids {
-      let cancelled = self
-        .write_run(id, |run| {
-          matches!(run.status, WorkStatus::Queued | WorkStatus::Running).then(|| WorkRun {
-            status: WorkStatus::Failed,
-            error: Some("Cancelled.".to_owned()),
-            ..run.clone()
-          })
-        })
-        .await;
+      // Hold the DB lock through queue removal so a new run can't lose its waiting entry or receive this stop.
+      let mut db = self.db.lock().await;
+      let cancelled = Self::write_item(&mut db, id, |item| {
+        if item.owner_id != owner_id || !is_pending(item) || batch_id.is_some_and(|batch| !in_batch(item, batch)) {
+          return None;
+        }
+        let mut item = item.clone();
+        let run = item.work.as_mut()?.run.as_mut()?;
+        run.status = WorkStatus::Failed;
+        run.error = Some("Cancelled.".to_owned());
+        Some(item)
+      })
+      .await;
       if cancelled {
         count += 1;
         let mut queue = self.queue();
@@ -449,8 +473,12 @@ impl WorkRunner {
 
   async fn run(&self, id: &Uid, run: Arc<Running>) {
     let started = self
-      .write_run(id, |run| {
-        (run.status == WorkStatus::Queued).then(|| WorkRun { status: WorkStatus::Running, ..run.clone() })
+      .write_run(id, |queued| {
+        // Stop can land between next() and this write. A queued item might already be a new attempt.
+        if run.stop.notified().now_or_never().is_some() {
+          return None;
+        }
+        (queued.status == WorkStatus::Queued).then(|| WorkRun { status: WorkStatus::Running, ..queued.clone() })
       })
       .await;
     if !started {
@@ -679,9 +707,6 @@ impl WorkRunner {
       let run = change(item.work.as_ref()?.run.as_ref()?)?;
       let mut item = item.clone();
       item.work.as_mut()?.run = Some(run);
-      if !is_pending(&item) {
-        item.work_execution = None;
-      }
       Some(item)
     })
     .await
@@ -697,9 +722,12 @@ impl WorkRunner {
     let Ok(old_item) = db.item.get(id).cloned() else {
       return false;
     };
-    let Some(item) = change(&old_item) else {
+    let Some(mut item) = change(&old_item) else {
       return false;
     };
+    if !is_pending(&item) {
+      item.work_execution = None;
+    }
     // A new answer makes stale the work items near it that read it.
     let staleness = StalenessWatch::before(db, &old_item, &item);
     let mut deltas_by_container = HashMap::new();

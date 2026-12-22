@@ -344,3 +344,13 @@ export async function stopWorkItem(store: StoreContextModel, work: WorkItem): Pr
   if (!workItemIsPending(work)) { return; }
   await changeWorkRun(store, work, "stop");
 }
+
+export async function stopWorkBatch(store: StoreContextModel, batchId: Uid): Promise<number> {
+  try {
+    const { count } = await server.cancelWorkItems({ batchId });
+    return count;
+  } finally {
+    // Even if the reply was lost, the server may have stopped some or all of the batch.
+    requestContainerSyncSoon(store);
+  }
+}

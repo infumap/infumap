@@ -41,7 +41,7 @@ The queue will be empty at deployment. No migration or special handling for earl
   Use the [web client's existing two-second loop](../../web/src/server.ts) even if the source
   table is closed. Share one current snapshot across both views and clear it on account change.
 
-### 3. Stop a batch using existing cancellation
+### 3. Stop a batch using existing cancellation (done)
 
 - Extend [`cancel-work-items`](../../infumap/src/web/routes/command/work_items/mod.rs) with
   `{batchId}`. Use the same queue lookup to find candidates. Recheck owner, batch ID and

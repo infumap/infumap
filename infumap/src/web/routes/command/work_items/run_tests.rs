@@ -117,6 +117,12 @@ impl Fixture {
     serde_json::from_str::<Value>(&response.unwrap()).unwrap()["count"].as_u64().unwrap() as usize
   }
 
+  async fn stop_batch(&self, user_id: &Uid, batch_id: &Uid) -> usize {
+    let json = json!({ "batchId": batch_id }).to_string();
+    let response = handle_cancel_work_items(&self.db, &self.runner, &json, &session(user_id)).await.unwrap();
+    serde_json::from_str::<Value>(&response.unwrap()).unwrap()["count"].as_u64().unwrap() as usize
+  }
+
   async fn log(&self, id: &Uid, activity: bool) -> Value {
     let bytes = self.runner.read_log(&self.user_id, id, activity).await.unwrap().unwrap();
     serde_json::from_slice(&bytes).unwrap()
@@ -251,9 +257,80 @@ async fn sync_shows_only_the_owners_active_batches_without_container_subscriptio
   })));
   assert_eq!(sync(session(&new_uid())).await["workBatches"], json!([]));
   assert!(sync(None).await.get("workBatches").is_none());
-  f.runner.cancel(&cells).await;
+  assert_eq!(f.stop_batch(&new_uid(), &batch_id).await, 0);
+  assert_eq!(f.stop_batch(&f.user_id, &batch_id).await, 2);
+  assert_eq!(f.stop_batch(&f.user_id, &batch_id).await, 0);
+  f.wait_for_status(&cells[2], WorkStatus::Running).await;
+  let remaining = sync(owner()).await;
+  assert_eq!(remaining["workBatches"].as_array().unwrap().len(), 1);
+  assert_eq!(remaining["workBatches"][0]["batchId"], other);
+  assert_eq!(f.stop_batch(&f.user_id, &other).await, 1);
   assert_eq!(sync(owner()).await["workBatches"], json!([]));
   f.settle().await;
+}
+
+#[tokio::test]
+async fn stopping_a_batch_counts_only_remaining_runs_and_preserves_answers() {
+  let respond = |_: &Value, index: usize| {
+    let mut reply = FakeReply::tool_call("answer", &json!({ "text": "saved" }));
+    if index >= 23 {
+      reply.delay = Duration::from_secs(30);
+    }
+    reply
+  };
+  let (f, ids) = fixture("work_item_concurrency = 1", respond, async |t| {
+    let home = t.home_id.clone();
+    let mut ids = Vec::new();
+    for _ in 0..117 {
+      let fields = recipe("Say.", WorkAnswerType::Note, vec![]);
+      ids.push(work(t, &home, RelationshipToParent::Child, fields).await);
+    }
+    ids
+  })
+  .await;
+  assert_eq!(f.runner.enqueue(&ids).await, 117);
+  let Some(WorkExecution::Owner { batch_id }) = f.execution(&ids[0]).await else { panic!() };
+  f.runner.spawn_loop();
+  f.wait_for_status(&ids[23], WorkStatus::Running).await;
+  assert_eq!(f.stop_batch(&f.user_id, &batch_id).await, 94);
+  f.settle().await;
+  for id in &ids[..23] {
+    assert_eq!(f.answer(id).await.as_deref(), Some("saved"));
+  }
+  for id in &ids[23..] {
+    assert_eq!(f.work_run(id).await.error.as_deref(), Some("Cancelled."));
+    assert!(f.answer(id).await.is_none());
+  }
+}
+
+#[tokio::test]
+async fn batch_stop_rechecks_candidates_and_rejects_mixed_selectors() {
+  let (f, (home, id)) = fixture("", answer(json!({ "text": "saved" })), async |t| {
+    let home = t.home_id.clone();
+    let id = work(t, &home, RelationshipToParent::Child, recipe("Say.", WorkAnswerType::Note, vec![])).await;
+    (home, id)
+  })
+  .await;
+  let ids = std::slice::from_ref(&id);
+  f.runner.enqueue(ids).await;
+  let Some(WorkExecution::Owner { batch_id }) = f.execution(&id).await else { panic!() };
+  let owner = session(&f.user_id);
+  let batch = json!({ "batchId": batch_id }).to_string();
+  assert!(handle_cancel_work_items(&f.db, &f.runner, &batch, &None).await.is_err());
+  assert!(handle_run_work_items(&f.db, &f.runner, &batch, &owner).await.is_err());
+  for invalid in [json!({ "batchId": "" }), json!({ "batchId": batch_id, "ids": ids })] {
+    assert!(handle_cancel_work_items(&f.db, &f.runner, &invalid.to_string(), &owner).await.is_err());
+  }
+
+  // Simulate a selection that went stale before the cancellation write acquired the lock.
+  assert_eq!(f.runner.cancel(&new_uid(), ids, Some(&batch_id)).await, 0);
+  assert_eq!(f.stop_batch(&f.user_id, &batch_id).await, 1);
+  assert_eq!(f.run(json!({ "containerId": home, "failed": true })).await, 1);
+  assert_eq!(f.runner.cancel(&f.user_id, ids, Some(&batch_id)).await, 0);
+  assert_eq!(f.stop_batch(&f.user_id, &batch_id).await, 0);
+  f.runner.spawn_loop();
+  f.settle().await;
+  assert_eq!(f.answer(&id).await.as_deref(), Some("saved"));
 }
 
 #[tokio::test]

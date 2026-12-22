@@ -400,6 +400,13 @@ struct WorkItemsRequest {
   failed: bool,
 }
 
+#[derive(Deserialize)]
+#[serde(untagged, deny_unknown_fields, rename_all_fields = "camelCase")]
+enum CancelRequest {
+  Batch { batch_id: Uid },
+  Items(WorkItemsRequest),
+}
+
 /// Which of the work items under a container, or using a recipe, a request picks.
 #[derive(Clone, Copy)]
 pub(super) enum Picking {
@@ -453,10 +460,9 @@ pub(super) fn collect_work_items<'a>(
 async fn requested_work_items(
   db: &Arc<tokio::sync::Mutex<Db>>,
   user_id: &Uid,
-  json_data: &str,
+  request: WorkItemsRequest,
   under: impl Fn(&Db, &Item, Picking) -> bool,
 ) -> InfuResult<Vec<Uid>> {
-  let request: WorkItemsRequest = serde_json::from_str(json_data)?;
   let field = request.field.as_deref().map(str::trim);
   if field.is_some_and(|name| name.is_empty() || request.container_id.is_none()) {
     return Err("Give a nonempty 'field' with 'containerId'.".into());
@@ -529,7 +535,7 @@ pub(super) async fn handle_run_work_items(
       Picking::Failed => status == Some(WorkStatus::Failed),
     }
   };
-  let ids = requested_work_items(db, &session.user_id, json_data, picked).await?;
+  let ids = requested_work_items(db, &session.user_id, serde_json::from_str(json_data)?, picked).await?;
   {
     let db = db.lock().await;
     for id in &ids {
@@ -542,7 +548,7 @@ pub(super) async fn handle_run_work_items(
   Ok(Some(serde_json::to_string(&CountResponse { count })?))
 }
 
-/// Stops work items that are queued or running: those named, or every one under a container. Returns how many.
+/// Stops a batch or a selection of work items. Returns how many pending runs were stopped.
 pub(super) async fn handle_cancel_work_items(
   db: &Arc<tokio::sync::Mutex<Db>>,
   runner: &WorkRunner,
@@ -550,8 +556,18 @@ pub(super) async fn handle_cancel_work_items(
   session_maybe: &Option<Session>,
 ) -> InfuResult<Option<String>> {
   let session = session_maybe.as_ref().ok_or("Session is required to cancel work items.")?;
-  let ids = requested_work_items(db, &session.user_id, json_data, |_, _, _| true).await?;
-  let count = runner.cancel(&ids).await;
+  let count = match serde_json::from_str(json_data)? {
+    CancelRequest::Batch { batch_id } => {
+      if !is_uid(&batch_id) {
+        return Err("Invalid work batch id.".into());
+      }
+      runner.cancel_batch(&session.user_id, &batch_id).await
+    }
+    CancelRequest::Items(request) => {
+      let ids = requested_work_items(db, &session.user_id, request, |_, _, _| true).await?;
+      runner.cancel(&session.user_id, &ids, None).await
+    }
+  };
   Ok(Some(serde_json::to_string(&CountResponse { count })?))
 }
 

@@ -1842,7 +1842,7 @@ export const server = {
   },
 
   /** Stops work items that are queued or running. Returns how many were stopped. */
-  cancelWorkItems: async (request: { ids: Array<Uid> } | { containerId: Uid }): Promise<{ count: number }> => {
+  cancelWorkItems: async (request: { ids: Array<Uid> } | { containerId: Uid } | { batchId: Uid }): Promise<{ count: number }> => {
     return constructCommandPromise(null, COMMAND_CANCEL_WORK_ITEMS, request, null);
   },
 

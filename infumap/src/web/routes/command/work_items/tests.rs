@@ -385,7 +385,7 @@ async fn a_recipe_is_never_run_and_counts_the_work_items_using_it() {
 
   let user_id = t.user_id.clone();
   let db = Arc::new(tokio::sync::Mutex::new(t.db));
-  let json = serde_json::json!({ "ids": [recipe_id] }).to_string();
-  let error = requested_work_items(&db, &user_id, &json, |_, _, _| true).await.unwrap_err();
+  let request = serde_json::from_value(serde_json::json!({ "ids": [recipe_id] })).unwrap();
+  let error = requested_work_items(&db, &user_id, request, |_, _, _| true).await.unwrap_err();
   assert!(error.message().contains("is a recipe, which never runs"), "{}", error.message());
 }
