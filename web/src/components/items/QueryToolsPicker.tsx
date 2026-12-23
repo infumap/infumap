@@ -79,8 +79,9 @@ export function QueryToolsPicker(props: ToolsPickerProps) {
   };
   const issues = () => {
     const runtime = getChatRuntime(store, props.queryItem());
+    // A saved profile can load before the catalog. Pending checks would flash one warning per tool.
     return queryConfigurationIssues(store, runtime.configuration, [], runtime.transcript.savedSetup)
-      .filter(issue => issue.resource == "tools");
+      .filter(issue => issue.resource == "tools" && issue.status != "checking");
   };
   const ready = () => getChatRuntime(store, props.queryItem()).configurationInitialized || store.general.initialQuerySetup() != null;
   const lockedReason = () => queryConfigurationChangeBlockedReason(store, props.queryItem()) ??

@@ -59,7 +59,7 @@ export function QueryModelPicker(props: QueryPickerProps) {
   onMount(() => { void store.general.queryProfiles.retrieve(); void store.general.retrieveChatBackends(); });
   const selection = createMemo(() => queryChatModelSelection(store, props.queryItem()));
   const privacy = () => getChatRuntime(store, props.queryItem()).configuration.privacyMode;
-  const selectionIssues = () => queryModelIssues(store, selection(), privacy());
+  const selectionIssues = () => queryModelIssues(store, selection(), privacy()).filter(issue => issue.status != "checking");
   const ready = () => getChatRuntime(store, props.queryItem()).configurationInitialized || store.general.initialQuerySetup() != null;
   const blockedReason = () => queryConfigurationChangeBlockedReason(store, props.queryItem());
   const canChange = () => ready() && props.disabled?.() != true && blockedReason() == null;
