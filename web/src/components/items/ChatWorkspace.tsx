@@ -897,7 +897,7 @@ export function ChatWorkspace(props: VisualElementProps) {
               }}>
               <QuerySkillSuggestionList suggestions={querySkillSuggestions} anchor={editor.shell} onChoose={chooseQuerySkill} />
             </editor.Input>
-            <div ref={newChatSettings} class="@container mt-5 grid gap-3 text-[14px] leading-5 text-control-text"
+            <div ref={newChatSettings} class="@container mt-5 grid gap-6 text-[14px] leading-5 text-control-text"
               onMouseDown={ev => ev.stopPropagation()} onMouseUp={ev => ev.stopPropagation()} onClick={ev => ev.stopPropagation()}
               on:keydown={ev => {
                 if (ev.key == "Tab") { editor.tab(ev); }
@@ -907,16 +907,17 @@ export function ChatWorkspace(props: VisualElementProps) {
                 <QueryProfilePicker expanded queryItem={queryItem} disabled={queryRequestActive} blockedReason={queryProfileBlockedReason}
                   beforeChange={editor.save} />
               </NewChatSetting>
-              <NewChatSetting label="Model">
-                <QueryModelPicker expanded queryItem={queryItem} disabled={queryRequestActive} beforeChange={editor.save} />
-              </NewChatSetting>
-              <NewChatSetting label="Scope">
-                <ChatScopePicker expanded queryItem={queryItem} disabled={queryRequestActive}
-                  inUse={() => queryChatUsesInfumapData(store, queryItem())} beforeChange={editor.save} />
-              </NewChatSetting>
-              <div class="border-t border-chrome-line" />
-              <QueryToolsPicker expanded queryItem={queryItem} locked={queryRequestActive} lockedReason="Wait for the chat to start."
-                beforeChange={editor.save} />
+              <div class="grid min-w-0 gap-3">
+                <NewChatSetting label="Model">
+                  <QueryModelPicker expanded queryItem={queryItem} disabled={queryRequestActive} beforeChange={editor.save} />
+                </NewChatSetting>
+                <NewChatSetting label="Scope">
+                  <ChatScopePicker expanded queryItem={queryItem} disabled={queryRequestActive}
+                    inUse={() => queryChatUsesInfumapData(store, queryItem())} beforeChange={editor.save} />
+                </NewChatSetting>
+                <QueryToolsPicker expanded queryItem={queryItem} locked={queryRequestActive} lockedReason="Wait for the chat to start."
+                  beforeChange={editor.save} />
+              </div>
             </div>
           </div>
         </div>
