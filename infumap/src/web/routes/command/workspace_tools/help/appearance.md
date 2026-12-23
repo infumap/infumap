@@ -1,19 +1,29 @@
 ## Appearance and size
 
-Give toolbar properties on a new item or inside "set" for infumap_update. Read the item with "fields":true to see current settings. Keep existing defaults unless the user requests a change or nearby items follow a pattern.
+Specify these properties directly on new items or inside "set" for infumap_update. Use infumap_get_fragment with "fields":true to see the item's current settings in infumap_update format. On new items, omit appearance properties unless needed to meet the user's request or match the style of nearby items.
 
-- Notes take "align" ("left", "center", "right" or "justify"), "border":false to hide the border, "copyButton":true to offer copying and "icon" ("auto", "none" or one emoji). Text files also take "icon".
-- Pages take "color" from 0 to 7 and "aspect" (width divided by height for embedding and popups). "embedded":true shows the page in place. "showEmbeddedTitle":false hides its embedded title.
-- Size tables with "w" and "h" in blocks. In composites set only "h". Use "showHeader":false to hide headings, "showTitle":false to hide the title and "wrapRows":false for single-line rows. Table-layout pages also take "showHeader" and "wrapRows".
-- Composites take "border":false and "showTitle":true to show the title above the items.
-- On spatial pages, "w" sets width in blocks. For notes, "h" fixes the height and "clear":["h"] restores automatic height. A divider with "direction":"vertical" uses "h" for length and requires a spatial page.
+- Notes, files and text items take "icon" ("auto", "none" or one emoji).
+- Notes also take "align" ("left", "center", "right" or "justify"), "border":false to hide the border and "copyButton":true to show a copy button.
+- For existing images, use infumap_update with "border":false to hide the border or "crop":false to show the whole image.
+- On composites, "border":false hides the border and "showTitle":true displays the title above the items.
+- Ratings take "display" ("stars", "number", "horizontal_bar" or "vertical_bar").
+- Pages take "color" from 0 to 7 and "aspect" (width divided by height for embedding and popups). "embedded":true shows the page in place. "showEmbeddedTitle":false hides its embedded page title.
+- Tables take "showTitle":false to hide the title. On tables and table-layout pages, "showHeader":false hides column headings and "wrapRows":false keeps rows to one line.
+
+### Item sizes
+
+On spatial pages, "w" sets width in blocks. Ratings are always one block square. Only notes, vertical dividers and tables take "h" (height in blocks).
+
+- Notes grow with their text unless you set "h". To restore automatic height, put "clear":["h"] alongside "set" in infumap_update.
+- Use "w" for a horizontal divider's length. Vertical dividers require a spatial page. Set "direction":"vertical" and use "h" for length.
+- Tables also take "w" and "h" on document, list, grid, catalog and justified pages. In composites set only "h".
+
+{"changes":[{"item":"infumap://<note_id>","set":{"w":12},"clear":["h"]}]}
 
 ### Page settings by layout
 
 - Spatial pages take "canvasWidth" in blocks.
 - Document pages take "docWidth" in blocks and "showTitle":false to hide the page title.
-- Grid pages take "gridColumns" and "cellAspect". Catalog pages also take "cellAspect".
-- Justified pages take "rowAspect".
+- Grid pages take "gridColumns". Use "cellAspect" (width divided by height) for grid cells or catalog previews.
+- On justified pages, "rowAspect" is the page width divided by the target row height. Larger values give shorter rows.
 - List pages take "listWidth" in blocks.
-
-{"changes":[{"item":"infumap://<note_id>","set":{"align":"center","border":false}}]}
