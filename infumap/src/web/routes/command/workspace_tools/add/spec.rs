@@ -288,7 +288,6 @@ pub struct NoteSpec {
   pub text: String,
   pub style: NoteStyle,
   pub indent: i64,
-  pub url: Option<String>,
 }
 
 impl NoteSpec {
@@ -494,27 +493,20 @@ fn item_type(type_name: &str) -> ItemType {
 }
 
 /// A note's fields, checked as for every note a model adds: "text" is one block, "indent" goes with a list style.
-/// Without `with_url` there is no "url" field, and one given is left for `Fields::finish` to report.
-pub fn note_spec(fields: &mut Fields, with_url: bool, reader: &mut dyn Report) -> Option<NoteSpec> {
+pub fn note_spec(fields: &mut Fields, reader: &mut dyn Report) -> Option<NoteSpec> {
   let text = fields.string("text", true, reader);
   let style = fields.choice("style", STYLES, false, reader).unwrap_or(NoteStyle::Paragraph);
   let indent = fields.integer("indent", false, reader).unwrap_or(0);
-  let url = if with_url { fields.string("url", false, reader) } else { None };
   if !(0..=MAX_INDENT).contains(&indent) {
     reader.problem(&fields.path("indent"), format!("\"indent\" is a level from 0 to {MAX_INDENT}."));
   } else if indent > 0 && !style.is_list() {
     reader.problem(&fields.path("indent"), "\"indent\" nests list items: it is only for bullet and numbered notes.");
   }
-  if let Some(url) = &url
-    && !(url.starts_with("https://") || url.starts_with("http://"))
-  {
-    reader.problem(&fields.path("url"), "\"url\" is a web address starting https:// or http://.");
-  }
   let text = text?;
   if let Some(message) = block_markdown(&text, style) {
     reader.problem(&fields.path("text"), message);
   }
-  Some(NoteSpec { text, style, indent: indent.clamp(0, MAX_INDENT), url })
+  Some(NoteSpec { text, style, indent: indent.clamp(0, MAX_INDENT) })
 }
 
 #[derive(Default)]
@@ -653,7 +645,7 @@ impl Reader {
     self.check_placement(&fields, parent, x, y, date, end_date);
 
     let kind = match type_name {
-      "a note" => self.note(&mut fields),
+      "a note" => note_spec(&mut fields, self).map(SpecKind::Note),
       "a page" => self.page(&mut fields, depth),
       "a composite" => {
         if parent == Some(Holder::Composite) {
@@ -823,10 +815,6 @@ impl Reader {
     {
       self.problem(&fields.path("endDate"), "\"endDate\" is the last day, so it can't be before \"date\".");
     }
-  }
-
-  fn note(&mut self, fields: &mut Fields) -> Option<SpecKind> {
-    note_spec(fields, true, self).map(SpecKind::Note)
   }
 
   fn import(&mut self, fields: &mut Fields, item_type: ItemType) -> Option<SpecKind> {
@@ -1146,7 +1134,7 @@ mod tests {
           { "type": "note", "text": "Arrive", "date": "2027-03-01", "endDate": "2027-03-02" }] },
         { "type": "link", "target": NOTE },
         { "type": "divider" }] },
-      { "at": { "attachTo": NOTE, "field": "Summary" }, "items": [{ "type": "note", "text": "Summary", "url": "https://e.com" }] }] }))
+      { "at": { "attachTo": NOTE, "field": "Summary" }, "items": [{ "type": "note", "text": "[Summary](https://e.com)" }] }] }))
     .unwrap();
     assert_eq!(call.additions.len(), 2);
     let first = &call.additions[0];
@@ -1207,7 +1195,7 @@ mod tests {
     assert_eq!(
       found[3].1,
       "A note has no property \"colour\". Its properties are \"type\", \"x\", \"y\", \"w\", \"h\", \"date\", \"endDate\", \"text\", \
-       \"style\", \"indent\", \"url\", \"field\", \"attachments\", \"align\", \"border\", \"copyButton\", \"icon\", \"pinned\"."
+       \"style\", \"indent\", \"field\", \"attachments\", \"align\", \"border\", \"copyButton\", \"icon\", \"pinned\"."
     );
   }
 
@@ -1433,13 +1421,13 @@ mod tests {
       note(json!({ "indent": 1 })),
       ["\"indent\" nests list items: it is only for bullet and numbered notes."]
     );
-    assert_eq!(note(json!({ "url": "www.e.com" })), ["\"url\" is a web address starting https:// or http://."]);
+    assert!(note(json!({ "url": "https://e.com" }))[0].starts_with("A note has no property \"url\"."));
     assert_eq!(
       note(json!({ "style": "quote" }))[0],
       "\"style\" can't be \"quote\". It is one of \"paragraph\", \"heading1\", \"heading2\", \"heading3\", \"heading4\", \"bullet\", \"numbered\", \"code\"."
     );
     assert_eq!(note(json!({ "text": 5 })), ["\"text\" is a string, not a number."]);
-    assert!(note(json!({ "style": null, "url": null })).is_empty(), "null is left out");
+    assert!(note(json!({ "style": null, "indent": null })).is_empty(), "null is left out");
   }
 
   #[test]
@@ -1652,7 +1640,7 @@ mod tests {
       }
     }
     let local = into_page(json!([
-      {"type":"note","text":"Link","url":"https://example.org"},
+      {"type":"note","text":"[Link](https://example.org)"},
       {"type":"text","title":"a.md","text":"My text"}
     ]));
     assert!(parse_call(&local).unwrap().downloads().is_empty());

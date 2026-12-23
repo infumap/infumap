@@ -27,14 +27,14 @@ mod moves;
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
 
-use infusdk::item::{ArrangeAlgorithm, DividerDirection, Item, ItemType, NoteFlags, NoteUrl, RelationshipToParent};
+use infusdk::item::{ArrangeAlgorithm, DividerDirection, Item, ItemType, NoteFlags, RelationshipToParent};
 use infusdk::util::geometry::Vector;
 use infusdk::util::time::unix_now_secs_i64;
 use infusdk::util::uid::Uid;
 use infusdk::web::WebApiJsonSerializable;
 use serde_json::{Map, Value, json};
 
-use super::current::{PINS, calendar_date, changeable, column_specs, current, note_parts, restorable};
+use super::current::{PINS, calendar_date, changeable, column_specs, current, note_text, restorable};
 use super::spec::{Change, UpdateCall};
 use crate::ai::search_eligibility::is_in_trash;
 use crate::storage::db::Db;
@@ -57,7 +57,7 @@ const MAX_POSITION_BL: f64 = 1000.0;
 
 /// The fields `clear` takes, by the types that have them; `endDate` is for any item on a calendar page.
 const CLEARABLE: &[(&str, &[ItemType])] =
-  &[("url", &[ItemType::Note]), ("h", &[ItemType::Note]), ("title", &[ItemType::Composite]), ("endDate", &[])];
+  &[("h", &[ItemType::Note]), ("title", &[ItemType::Composite]), ("endDate", &[])];
 
 #[derive(Debug)]
 pub struct UpdatePlan {
@@ -527,7 +527,7 @@ impl<'a> Planner<'a, '_> {
       }
     }
     match old.item_type {
-      ItemType::Note => self.note(&mut fields, &old, &mut item, &mut undo, &clears),
+      ItemType::Note => self.note(&mut fields, &old, &mut item, &mut undo),
       ItemType::Page => self.page(&mut fields, &old, &mut item, &mut undo),
       ItemType::Table => self.table(&mut fields, &old, &mut item, &mut undo),
       ItemType::Composite => {
@@ -723,11 +723,10 @@ impl<'a> Planner<'a, '_> {
     }
   }
 
-  fn note(&mut self, fields: &mut Fields, old: &Item, item: &mut Item, undo: &mut Undo, clears: &[&str]) {
+  fn note(&mut self, fields: &mut Fields, old: &Item, item: &mut Item, undo: &mut Undo) {
     let text = fields.string("text", false, self);
     let style = fields.choice("style", STYLES, false, self);
     let indent = fields.integer("indent", false, self);
-    let url = fields.string("url", false, self);
     let old_flags = NoteFlags::from_bits_truncate(old.flags.unwrap_or(0));
     let old_style = NoteStyle::of(NoteFlags::from_bits_truncate(old_flags.bits()));
     let new_style = style.unwrap_or(old_style);
@@ -748,49 +747,23 @@ impl<'a> Planner<'a, '_> {
     }
     item.flags = Some(flags);
 
-    let (old_text, old_url, exact) = note_parts(old);
-    if let Some(url) = &url
-      && !(url.starts_with("https://") || url.starts_with("http://"))
-    {
-      self.invalid(&fields.path("url"), "\"url\" is a web address starting https:// or http://.");
+    let Some(text) = text else { return };
+    if let Some(message) = block_markdown(&text, new_style) {
+      self.invalid(&fields.path("text"), message);
     }
-    let clear_url = clears.contains(&"url");
-    if text.is_none() && url.is_none() && !clear_url {
-      return;
+    let (old_text, exact) = note_text(old);
+    undo.restore("text", Some(Value::from(old_text)));
+    if !exact {
+      self.warnings.push(format!(
+        "{}: Undo may change the note's text, formatting or links when Infumap reads the Markdown back.",
+        fields.path("text")
+      ));
     }
-    if let Some(text) = &text {
-      if let Some(message) = block_markdown(text, new_style) {
-        self.invalid(&fields.path("text"), message);
-      }
-      undo.restore("text", Some(Value::from(old_text.clone())));
-      if !exact {
-        self.warnings.push(format!(
-          "{}: the old text has characters Markdown reads as formatting, so the undo may not restore it exactly.",
-          fields.path("text")
-        ));
-      }
-    }
-    if url.is_some() {
-      undo.restore("url", current(old, "url"));
-    }
-    let new_text = text.unwrap_or(old_text);
-    let new_url = if clear_url { None } else { url.or(old_url) };
     // A code note's text is code, so * and [ are kept as they are.
-    let (plain, marks, mut urls) = match new_style == NoteStyle::Code {
-      true => (new_text, Vec::new(), Vec::new()),
-      false => note_inline_text(&new_text),
+    let (plain, marks, urls) = match new_style == NoteStyle::Code {
+      true => (text, Vec::new(), Vec::new()),
+      false => note_inline_text(&text),
     };
-    if let Some(new_url) = new_url {
-      if !urls.is_empty() {
-        let field = if fields.has("text") { "text" } else { "url" };
-        self.invalid(
-          &fields.path(field),
-          "\"url\" links the whole note, so its text can't have links of its own. Leave out the [text](…) links, or \
-           clear the \"url\".",
-        );
-      }
-      urls = vec![NoteUrl { start: 0, end: plain.encode_utf16().count() as i64, url: new_url }];
-    }
     item.title = Some(plain);
     item.inline_marks = Some(marks);
     item.urls = Some(urls);
@@ -1041,8 +1014,6 @@ impl<'a> Planner<'a, '_> {
         continue;
       }
       match name.as_str() {
-        // The note's text and its links stay as they are: `note` dropped only the link over the whole note.
-        "url" => undo.restore("url", current(old, "url")),
         "h" => {
           undo.restore("h", current(old, "h"));
           // The height goes with the flag, so the undo of setting "h" leaves the note as it was.

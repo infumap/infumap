@@ -921,6 +921,7 @@ fn markdown_link_at(slice: &str) -> Option<(&str, String, usize)> {
 
 fn markdown_link_destination_end(slice: &str) -> Option<usize> {
   let mut escaped = false;
+  let mut depth = 0;
   for (index, ch) in slice.char_indices() {
     if escaped {
       escaped = false;
@@ -930,8 +931,11 @@ fn markdown_link_destination_end(slice: &str) -> Option<usize> {
       escaped = true;
       continue;
     }
-    if ch == ')' {
-      return Some(index);
+    match ch {
+      '(' => depth += 1,
+      ')' if depth == 0 => return Some(index),
+      ')' => depth -= 1,
+      _ => {}
     }
   }
   None

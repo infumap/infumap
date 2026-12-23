@@ -476,7 +476,27 @@ mod tests {
   }
 
   #[tokio::test]
-  async fn notes_take_text_style_and_url_as_add_gives_them() {
+  async fn undo_preserves_literal_markdown_in_bookmark_titles_and_parentheses_in_urls() {
+    let mut bookmark = Uid::default();
+    let f = Fixture::new(async |t| {
+      let home = t.home_id.clone();
+      bookmark = t
+        .note_with(&home, "*Site*", |item| {
+          item.urls = Some(vec![NoteUrl { start: 0, end: 6, url: "https://example.org/Site_(film)".into() }]);
+        })
+        .await;
+    })
+    .await;
+    let before = stored(&f.item(&bookmark).await);
+    let result = f.call(json!({"changes": [{"item": link(&bookmark), "set": {"text": "New"}}]})).await;
+    assert_eq!(result["changed"][0]["undo"]["set"], json!({"text": r"[\*Site\*](https://example.org/Site_(film))"}));
+    assert!(result.get("warnings").is_none(), "{result}");
+    f.undo(&result).await;
+    assert_eq!(stored(&f.item(&bookmark).await), before);
+  }
+
+  #[tokio::test]
+  async fn note_links_are_part_of_the_text_when_editing_and_undoing() {
     let (mut home, mut note, mut linked) = Default::default();
     let f = Fixture::new(async |t| {
       home = t.home_id.clone();
@@ -492,7 +512,7 @@ mod tests {
     let result = f
       .call(json!({"changes": [
         {"item": link(&note), "set": {"text": "Gion *House*, [map](https://map.example)", "style": "heading2"}},
-        {"item": link(&linked), "set": {"url": "https://site.example"}},
+        {"item": link(&linked), "set": {"text": "[Site](https://site.example)"}},
       ]}))
       .await;
     assert!(result.get("error").is_none(), "{result}");
@@ -500,7 +520,7 @@ mod tests {
       result["changed"][0]["undo"],
       json!({"item": link(&note), "set": {"style": "paragraph", "text": "**Kyoto** Inn"}})
     );
-    assert_eq!(result["changed"][1]["undo"], json!({"item": link(&linked), "clear": ["url"]}));
+    assert_eq!(result["changed"][1]["undo"], json!({"item": link(&linked), "set": {"text": "Site"}}));
     let changed = f.item(&note).await;
     assert_eq!(changed.title.as_deref(), Some("Gion House, map"));
     assert_eq!(changed.flags, Some(NoteFlags::Heading2.bits()));
@@ -508,20 +528,36 @@ mod tests {
     let site = f.item(&linked).await;
     assert_eq!((site.urls.as_ref().unwrap()[0].start, site.urls.as_ref().unwrap()[0].end), (0, 4));
 
-    // The whole-note link reads back as "url", so the text without it.
-    let result2 = f.call(json!({"changes": [{"item": link(&linked), "set": {"text": "The site"}}]})).await;
-    assert_eq!(result2["changed"][0]["undo"]["set"], json!({"text": "Site"}));
-    assert_eq!(f.item(&linked).await.urls.as_ref().unwrap()[0].end, 8, "the url stays over the new text");
-    let found = problems(
-      &f.call(json!({"changes": [{"item": link(&linked), "set": {"text": "See [x](https://x.example)"}}]})).await,
-    );
-    assert!(found[0].2.starts_with("\"url\" links the whole note"), "{found:?}");
+    let restyled = f.call(json!({"changes": [{"item": link(&linked), "set": {"style": "heading1"}}]})).await;
+    assert_eq!(f.item(&linked).await.urls, site.urls);
+    f.undo(&restyled).await;
+
+    let unlinked = f.call(json!({"changes": [{"item": link(&linked), "set": {"text": "Site"}}]})).await;
+    assert_eq!(unlinked["changed"][0]["undo"]["set"], json!({"text": "[Site](https://site.example)"}));
+    assert!(f.item(&linked).await.urls.as_ref().unwrap().is_empty());
+    f.undo(&unlinked).await;
+    assert_eq!(stored(&f.item(&linked).await), stored(&site));
+
+    let replaced =
+      f.call(json!({"changes": [{"item": link(&linked), "set": {"text": "See [x](https://x.example)"}}]})).await;
+    assert_eq!(f.item(&linked).await.urls, Some(vec![NoteUrl { start: 4, end: 5, url: "https://x.example".into() }]));
+    f.undo(&replaced).await;
+    assert_eq!(stored(&f.item(&linked).await), stored(&site));
     let found = problems(&f.call(json!({"changes": [{"item": link(&note), "set": {"text": "# Title"}}]})).await);
     assert_eq!(found[0].1, "changes[0].set.text");
-    f.call(json!({"changes": [{"item": link(&linked), "clear": ["url"]}]})).await;
-    assert!(f.item(&linked).await.urls.as_ref().unwrap().is_empty());
+    let found = problems(
+      &f.call(json!({"changes": [
+        {"item": link(&note), "set": {"url": "https://site.example"}},
+        {"item": link(&linked), "clear": ["url"]}
+      ]}))
+      .await,
+    );
+    assert_eq!(found[0].1, "changes[0].set.url");
+    assert_eq!(found[1].1, "changes[1].clear[0]");
+    assert_eq!(stored(&f.item(&linked).await), stored(&site));
 
     f.undo(&result).await;
+    assert!(f.item(&linked).await.urls.as_ref().unwrap().is_empty());
     assert_eq!(stored(&f.item(&note).await), before);
 
     // Literal * and [ in the old text are escaped, so the undo doesn't turn them into formatting.
@@ -765,7 +801,7 @@ mod tests {
       found,
       [
         "invalid_input changes[0].set.type: This item is a note, and \"set\" doesn't change an item's type. The conversions the UI offers are \"convertTo\": a table-layout page to a table and back, and a document page to a composite and back.",
-        "invalid_input changes[0].set.title: A note has no property \"title\". Its properties are \"type\", \"text\", \"style\", \"indent\", \"url\", \"align\", \"border\", \"copyButton\", \"icon\", \"x\", \"y\", \"w\", \"h\", \"date\", \"endDate\", \"pinned\".",
+        "invalid_input changes[0].set.title: A note has no property \"title\". Its properties are \"type\", \"text\", \"style\", \"indent\", \"align\", \"border\", \"copyButton\", \"icon\", \"x\", \"y\", \"w\", \"h\", \"date\", \"endDate\", \"pinned\".",
         "invalid_input changes[1].set.text: A text item's content can't be changed. Add a new text item with the new content, and trash this one if it is no longer wanted.",
         "invalid_input changes[2].set.value: A rating's \"value\" is a whole number from 0 to 5.",
         "invalid_input changes[2].set.w: A rating has no property \"w\". Its properties are \"type\", \"value\", \"display\", \"x\", \"y\", \"date\", \"endDate\", \"pinned\".",
@@ -1092,7 +1128,7 @@ mod tests {
     assert_eq!(
       changes[0]["set"],
       json!({
-        "text": "**Kyoto** Inn", "style": "paragraph", "url": "https://inn.example", "align": "center",
+        "text": "[**Kyoto** Inn](https://inn.example)", "style": "paragraph", "align": "center",
         "border": true, "copyButton": false, "icon": "🏯", "x": 0.0, "y": 0.0, "w": 6.0, "h": 3.0,
       })
     );

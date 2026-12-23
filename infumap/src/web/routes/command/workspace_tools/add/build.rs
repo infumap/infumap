@@ -19,7 +19,7 @@
 //! same spec.
 
 use infusdk::item::{
-  ArrangeAlgorithm, DividerDirection, Item, NoteFlags, NoteUrl, PinnedTo, RelationshipToParent, TableColumn, TableFlags,
+  ArrangeAlgorithm, DividerDirection, Item, NoteFlags, PinnedTo, RelationshipToParent, TableColumn, TableFlags,
 };
 use infusdk::util::geometry::{GRID_SIZE, Vector};
 use infusdk::util::uid::Uid;
@@ -114,20 +114,10 @@ pub(in crate::web::routes::command) trait Build {
     let mut item = match &spec.kind {
       SpecKind::Note(note) => {
         // A code note's text is code, so * and [ are kept as they are.
-        let (text, marks, mut urls) = match note.flags().contains(NoteFlags::Code) {
+        let (text, marks, urls) = match note.flags().contains(NoteFlags::Code) {
           true => (note.text.clone(), Vec::new(), Vec::new()),
           false => note_inline_text(&note.text),
         };
-        if let Some(url) = &note.url {
-          if !urls.is_empty() {
-            self.report_invalid(
-              &format!("{}.url", spec.path),
-              "\"url\" links the whole note, so its text can't have links of its own. Leave out the [text](…) \
-               links, or the \"url\".",
-            );
-          }
-          urls = vec![NoteUrl { start: 0, end: text.encode_utf16().count() as i64, url: url.clone() }];
-        }
         let mut item =
           Item::new_note(parent_id, ordering, position, width(NOTE_WIDTH_BL), relationship, &text, note.flags());
         item.inline_marks = Some(marks);

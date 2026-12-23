@@ -1536,9 +1536,14 @@ impl DocumentListColumns {
 /// Marks are trimmed of the whitespace at their ends, since `**bold **` is not bold in CommonMark. Bold is opened
 /// outside italic, and both are closed and reopened where a link starts or ends, so they nest properly.
 pub(super) fn note_markdown_with_marks(note: &Item) -> String {
+  render_note_markdown(note, false)
+}
+
+/// Escape literal punctuation as we write so added backslashes don't shift the stored link and formatting offsets.
+pub(super) fn render_note_markdown(note: &Item, escape_text: bool) -> String {
   let text = note.title.as_deref().unwrap_or("");
   let marks = note.inline_marks.as_deref().unwrap_or(&[]);
-  if marks.is_empty() {
+  if marks.is_empty() && !escape_text {
     return note_markdown(text, note_urls(note));
   }
   let chars = text.chars().collect::<Vec<_>>();
@@ -1616,6 +1621,9 @@ pub(super) fn note_markdown_with_marks(note: &Item) -> String {
         result.push_str(delimiter(flag));
         open_marks.push(flag);
       }
+    }
+    if escape_text && "\\*_[]()`~<>!".contains(*ch) {
+      result.push('\\');
     }
     result.push(*ch);
   }

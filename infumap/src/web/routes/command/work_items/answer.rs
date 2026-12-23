@@ -390,7 +390,7 @@ fn spec(path: String, kind: SpecKind) -> Spec {
 }
 
 fn paragraph_note(path: String, text: String) -> Spec {
-  spec(path, SpecKind::Note(NoteSpec { text, style: NoteStyle::Paragraph, indent: 0, url: None }))
+  spec(path, SpecKind::Note(NoteSpec { text, style: NoteStyle::Paragraph, indent: 0 }))
 }
 
 /// Count only the items that will be created and measure their nesting depth.
@@ -474,7 +474,7 @@ fn read_composite(_: &WorkAnswer, fields: &mut Fields, reader: &mut AnswerReader
       continue;
     };
     let before = reader.problems.len();
-    let note = note_spec(&mut note_fields, false, reader);
+    let note = note_spec(&mut note_fields, reader);
     note_fields.finish(reader);
     let Some(mut note) = note else {
       complete = false;

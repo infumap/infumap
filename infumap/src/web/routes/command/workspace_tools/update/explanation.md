@@ -7,9 +7,10 @@ Give up to 500 changes in order, one per item. Read with infumap_get_fragment an
 ### Editing properties
 
 - "set" replaces the supplied properties. Omitted and null properties stay unchanged. See help topics "items" and "appearance" for properties and "tables" for column edits and field renames.
-- Replacing a note's "text" replaces the entire note, including inline Markdown. A file, image or text item's "title" is its filename. Its contents are fixed.
-- Use "clear" for a note's "url" or fixed "h", a composite's "title" or a calendar item's "endDate". For example, "clear":["h"] restores automatic note height.
-- For a link, edit the original to change content everywhere. Use the [↗ link] item to move or resize that placement.
+- Replacing a note's "text" replaces all its inline formatting and links. Include any [links](https://example.com) you want to keep. To remove a link, replace it with its label.
+- A file, image or text item's "title" is its filename. Its contents are fixed.
+- Use "clear" for a note's fixed "h", a composite's "title" or a calendar item's "endDate". For example, "clear":["h"] restores automatic note height.
+- For a "link" item, edit the original to change content everywhere. Use the [↗ link] item to move or resize that placement.
 - Use infumap_work for work items. Moving or trashing a holder takes its attachments, including work, with it.
 
 ### Moving, converting and trashing

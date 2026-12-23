@@ -97,19 +97,8 @@ fn own_fields(db: &Db, placement: &Item, item: &Item, with_answer: bool) -> Valu
 }
 
 fn item_fields(item: &Item) -> Value {
-  const FIELDS: [&str; 11] = [
-    "itemType",
-    "id",
-    "field",
-    "title",
-    "url",
-    "urls",
-    "mimeType",
-    "fileSizeBytes",
-    "text",
-    "flags",
-    "arrangeAlgorithm",
-  ];
+  const FIELDS: [&str; 10] =
+    ["itemType", "id", "field", "title", "urls", "mimeType", "fileSizeBytes", "text", "flags", "arrangeAlgorithm"];
   let Ok(map) = item.to_api_json() else { return Value::Null };
   let mut fields =
     FIELDS.iter().filter_map(|key| Some((key.to_string(), map.get(*key)?.clone()))).collect::<Map<_, _>>();

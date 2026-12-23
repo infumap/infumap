@@ -28,7 +28,7 @@ use serde_json::{Map, Value, json};
 use time::{Date, OffsetDateTime};
 
 use crate::web::routes::command::workspace_tools::add::visible_columns;
-use crate::web::routes::command::workspace_tools::container_fragments::note_markdown_with_marks;
+use crate::web::routes::command::workspace_tools::container_fragments::render_note_markdown;
 use crate::web::routes::command::workspace_tools::fields::{
   ALIGN_FLAGS, ALIGNS, ColumnSpec, Holder, LAYOUTS, NOTE_INDENT_FLAGS, NOTE_INDENT_SHIFT, NoteStyle, RATING_DISPLAYS,
   SETTINGS, Setting, Sort, has_pinned_bands, layout_without_sort, size_fields,
@@ -67,10 +67,9 @@ pub fn current(item: &Item, name: &str) -> Option<Value> {
       ItemType::Composite => item.title.clone().filter(|title| !title.is_empty()).map(Value::from),
       _ => Some(Value::from(item.title.clone().unwrap_or_default())),
     },
-    "text" => Some(Value::from(note_parts(item).0)),
+    "text" => Some(Value::from(note_text(item).0)),
     "style" => Some(Value::from(NoteStyle::of(flags).name())),
     "indent" => Some(Value::from((flags.bits() & NOTE_INDENT_FLAGS.bits()) >> NOTE_INDENT_SHIFT)),
-    "url" => note_parts(item).1.map(Value::from),
     "layout" => item.arrange_algorithm.map(|layout| Value::from(layout_name(layout))),
     "sort" => Sort::of(item.order_children_by.as_deref().unwrap_or("")).map(Sort::to_json),
     "value" => item.rating.map(Value::from),
@@ -134,7 +133,6 @@ pub fn item_fields(item: &Item, parent: Option<&Item>, dock_page_id: &Uid) -> Va
       if NoteStyle::of(NoteFlags::from_bits_truncate(flags.bits())).is_list() {
         names.push("indent");
       }
-      names.push("url");
       names
     }
     ItemType::Page => {
@@ -183,48 +181,28 @@ pub fn item_fields(item: &Item, parent: Option<&Item>, dock_page_id: &Uid) -> Va
   json!({ "item": format!("infumap://{}", item.id), "set": set })
 }
 
-/// A note's text as Markdown and the link over the whole note, as a change gives them, and whether the Markdown reads
-/// back as the same text. A link that covers all of the text is the note's "url", as add stores one: the two can't be
-/// told apart.
-///
-/// Reads give a note's text as Markdown without escaping it, so a literal `*` or `[` reads back as formatting. Here,
-/// where the text is a value to send back, a note with no marks or links of its own has those characters escaped. One
-/// with both is left as reads give it, and said not to be exact.
-pub fn note_parts(note: &Item) -> (String, Option<String>, bool) {
-  let text = note.title.clone().unwrap_or_default();
+/// The editable text and whether sending it back restores the same text, formatting and links.
+pub fn note_text(note: &Item) -> (String, bool) {
+  let text = note.title.as_deref().unwrap_or_default();
   let urls = note.urls.as_deref().unwrap_or(&[]);
-  let whole = match urls {
-    [url] if url.start == 0 && url.end == text.encode_utf16().count() as i64 && !text.is_empty() => {
-      Some(url.url.clone())
-    }
-    _ => None,
-  };
+  let marks = note.inline_marks.as_deref().unwrap_or(&[]);
   let flags = NoteFlags::from_bits_truncate(note.flags.unwrap_or(0));
   if flags.contains(NoteFlags::Code) {
-    return (text, whole, true);
+    return (text.to_owned(), marks.is_empty() && urls.is_empty());
   }
-  let inline_urls = if whole.is_some() { 0 } else { urls.len() };
   let reads_back = |markdown: &str| {
-    let (plain, _, read_urls) = note_inline_text(markdown);
-    plain == text && read_urls.len() == inline_urls
+    let (plain, read_marks, read_urls) = note_inline_text(markdown);
+    plain == text && read_marks == marks && read_urls == urls
   };
-  let markdown = match whole {
-    Some(_) => note_markdown_with_marks(&Item { urls: Some(Vec::new()), ..note.clone() }),
-    None => note_markdown_with_marks(note),
-  };
+  let markdown = render_note_markdown(note, false);
   if reads_back(&markdown) {
-    return (markdown, whole, true);
+    return (markdown, true);
   }
-  if note.inline_marks.as_deref().unwrap_or(&[]).is_empty() && inline_urls == 0 {
-    let escaped = text
-      .chars()
-      .flat_map(|ch| if "\\*_[]`~<>!".contains(ch) { vec!['\\', ch] } else { vec![ch] })
-      .collect::<String>();
-    if reads_back(&escaped) {
-      return (escaped, whole, true);
-    }
+  let escaped = render_note_markdown(note, true);
+  if reads_back(&escaped) {
+    return (escaped, true);
   }
-  (markdown, whole, false)
+  (markdown, false)
 }
 
 /// An omitted alignment retains the current one. Explicit left is needed for a reversible snapshot.

@@ -1350,7 +1350,7 @@ mod tests {
           "columns": [{"name": "Inn"}, {"name": "Rating", "align": "center", "w": 3}, {"name": "Website"}],
           "items": [
             {"type": "note", "text": "Kyoto Inn", "attachments": [{"type": "rating", "field": "Rating", "value": 4},
-              {"type": "note", "text": "kyotoinn.example", "field": "Website", "url": "https://kyotoinn.example"}]},
+              {"type": "note", "text": "[kyotoinn.example](https://kyotoinn.example)", "field": "Website"}]},
             {"type": "note", "text": "Gion House", "attachments": [{"type": "note", "field": "Website", "text": "gion.example"}]}]},
         {"type": "page", "title": "Steps", "layout": "list", "sort": "manual", "x": 2, "y": 20,
           "items": [{"type": "note", "text": "First"}, {"type": "divider"}, {"type": "link", "target": link(&target)}]},
@@ -1779,18 +1779,27 @@ mod tests {
   }
 
   #[tokio::test]
-  async fn note_text_keeps_inline_marks_but_a_url_links_all_of_it() {
+  async fn note_text_supports_markdown_links_except_in_code() {
     let t = TestDb::new().await;
     let page = t.home_id.clone();
     let at = |items: Value| json!({"additions": [{"at": {"attachTo": link(&page)}, "items": items}]});
-    let result = planned(run(&t, at(json!([{"type": "note", "text": "a **b** *c*", "style": "code"}]))));
-    assert_eq!(result.items[0].title.as_deref(), Some("a **b** *c*"));
+    let text = "[**Map** 🌎](https://map.example)";
+    let result = planned(run(&t, at(json!([{"type": "note", "text": text}]))));
+    let note = &result.items[0];
+    assert_eq!(note.title.as_deref(), Some("Map 🌎"));
+    assert_eq!(note.inline_marks, Some(vec![0, 3, 1]));
+    let link = &note.urls.as_ref().unwrap()[0];
+    assert_eq!((link.start, link.end, link.url.as_str()), (0, 6, "https://map.example"));
+    assert_eq!(infusdk::item::note_favicon_url(note), Some("https://map.example"));
+
+    let result = planned(run(&t, at(json!([{"type": "note", "text": text, "style": "code"}]))));
+    assert_eq!(result.items[0].title.as_deref(), Some(text));
     assert_eq!(result.items[0].inline_marks, Some(vec![]));
-    let found = problems(run(
-      &t,
-      at(json!([{"type": "note", "text": "see [x](https://x.example)", "url": "https://y.example"}])),
-    ));
-    assert_eq!(found[0].1, "additions[0].items[0].url");
+    assert_eq!(result.items[0].urls, Some(vec![]));
+  }
+
+  #[test]
+  fn problem_codes_are_included_when_they_differ() {
     let json =
       problems_json(&[problem(ProblemCode::InvalidInput, "a", "first"), problem(ProblemCode::NotFound, "b", "second")]);
     assert_eq!(json["error"], "invalid_input");

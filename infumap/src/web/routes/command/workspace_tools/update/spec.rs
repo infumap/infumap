@@ -37,7 +37,6 @@ const FIELDS: &[&str] = &[
   "text",
   "style",
   "indent",
-  "url",
   "layout",
   "sort",
   "columns",
@@ -299,7 +298,7 @@ mod tests {
   #[test]
   fn changes_are_read_with_their_fields_and_nulls_left_out() {
     let call = parse_call(&json!({"changes": [
-      {"item": NOTE, "set": {"text": "Kyoto", "url": null}, "clear": ["h"]},
+      {"item": NOTE, "set": {"text": "Kyoto", "style": null}, "clear": ["h"]},
       {"item": PAGE, "set": {"title": "Trip"}, "clear": null},
     ]}))
     .unwrap_or_else(|problems| panic!("{problems:?}"));
@@ -318,7 +317,7 @@ mod tests {
     assert_eq!(found[0].1, "changes[0].title");
     assert!(found[0].2.contains("inside"));
     assert_eq!(found[1].0, ProblemCode::Unchanged);
-    let found = problems(json!({"changes": [{"item": NOTE, "set": "Trip", "clear": "url", "colour": 3}]}));
+    let found = problems(json!({"changes": [{"item": NOTE, "set": "Trip", "clear": "h", "colour": 3}]}));
     assert_eq!(
       found.iter().map(|(_, path, _)| path.as_str()).collect::<Vec<_>>(),
       ["changes[0].set", "changes[0].clear", "changes[0].colour", "changes[0]"]
@@ -359,7 +358,7 @@ mod tests {
   #[test]
   fn one_change_per_item_and_at_most_the_limit() {
     let found = problems(json!({"changes": [
-      {"item": NOTE, "set": {"text": "a"}}, {"item": PAGE, "set": {"title": "b"}}, {"item": NOTE, "clear": ["url"]}]}));
+      {"item": NOTE, "set": {"text": "a"}}, {"item": PAGE, "set": {"title": "b"}}, {"item": NOTE, "clear": ["h"]}]}));
     assert_eq!(found.len(), 1);
     assert_eq!(found[0].1, "changes[2].item");
     assert_eq!(

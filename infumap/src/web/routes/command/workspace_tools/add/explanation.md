@@ -11,7 +11,7 @@ Example of creating a document page with a paragraph and a bullet.
 
 ### Item properties
 
-- A "note" needs "text". Use a separate note for each paragraph, heading, list item or code block. Inline Markdown supports **bold**, *italic* and [text](https://example.com). Set "style" to "paragraph" (default), "heading1" through "heading4", "bullet", "numbered" or "code". Use "indent" from 0 to 3 for list nesting. An optional "url" links the entire note to a website.
+- A "note" needs "text". Use one note per paragraph, heading, list item or code block. Set "style" to "paragraph" (default), "heading1" through "heading4", "bullet", "numbered" or "code". Use "indent" from 0 to 3 for list nesting. Except in code, use inline Markdown for **bold**, *italic* and [links](https://example.com).
 - A "page" needs "title" and "layout". It can contain "items". Use a page for something the user opens on its own.
 - A "composite" stacks its "items" into one movable card. Use "title" and "showTitle":true for a heading bar. Composites cannot nest.
 - A "table" needs "title" and "columns", with rows in "items". See topic "tables" for an example.
