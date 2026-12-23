@@ -337,7 +337,7 @@ mod tests {
     assert_eq!(problems(json!({"changes": [{"item": NOTE, "trash": false}]}))[0].0, ProblemCode::Unchanged);
     assert_eq!(problems(json!({"changes": [{"item": NOTE, "trash": "yes"}]}))[0].1, "changes[0].trash");
     assert_eq!(
-      problems(json!({"changes": [{"item": NOTE, "moveTo": {"below": PAGE, "after": NOTE}}]}))[0].1,
+      problems(json!({"changes": [{"item": NOTE, "moveTo": {"stackBelow": PAGE, "after": NOTE}}]}))[0].1,
       "changes[0].moveTo.after"
     );
     let call = parse_call(&json!({"changes": [{"item": NOTE, "convertTo": "page", "set": {"title": "Trip"}}]}))

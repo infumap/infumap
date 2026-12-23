@@ -273,7 +273,7 @@ fn problem(code: ProblemCode, path: &str, message: impl Into<String>) -> Problem
 enum Went {
   Into,
   Attached,
-  Below,
+  StackedBelow,
 }
 
 struct Planner<'a, 'g> {
@@ -343,9 +343,9 @@ impl<'a> Planner<'a, '_> {
         self.attach_to(addition, item, field.as_deref());
         (item, Went::Attached)
       }
-      Destination::Below { item } => {
-        self.below(addition, item);
-        (item, Went::Below)
+      Destination::StackBelow { item } => {
+        self.stack_below(addition, item);
+        (item, Went::StackedBelow)
       }
     };
     // With a problem nothing is added, so there is nothing to sum up.
@@ -373,7 +373,7 @@ impl<'a> Planner<'a, '_> {
       [] => "Nothing was added.".to_owned(),
       [(link, Went::Into, count)] => format!("Added {} to {link}.", items(*count)),
       [(link, Went::Attached, count)] => format!("Attached {} to {link}.", items(*count)),
-      [(link, Went::Below, count)] => format!("Added {} below {link}.", items(*count)),
+      [(link, Went::StackedBelow, count)] => format!("Added {} below {link}.", items(*count)),
       added => {
         let total = added.iter().map(|(_, _, count)| count).sum::<usize>();
         let parts = added
@@ -381,7 +381,7 @@ impl<'a> Planner<'a, '_> {
           .map(|(link, went, count)| match went {
             Went::Into => format!("{count} to {link}"),
             Went::Attached => format!("{count} attached to {link}"),
-            Went::Below => format!("{count} below {link}"),
+            Went::StackedBelow => format!("{count} below {link}"),
           })
           .collect::<Vec<_>>();
         format!("Added {}: {}.", items(total), parts.join(", "))
@@ -515,8 +515,8 @@ impl<'a> Planner<'a, '_> {
   /// Directly below an item, in one composite: the item's, or a new one made in the item's place, with the item first
   /// in it, as dropping an item on the bottom of another does in the client (mouseUpHandler_moving_
   /// hitboxAttachToComposite).
-  fn below(&mut self, addition: &Addition, anchor_id: &Uid) {
-    let path = format!("{}.below", addition.at_path);
+  fn stack_below(&mut self, addition: &Addition, anchor_id: &Uid) {
+    let path = format!("{}.stackBelow", addition.at_path);
     let Some(anchor) =
       self.db.item.get(anchor_id).ok().filter(|item| readable(item, self.grant.user_id) && self.visible(item))
     else {

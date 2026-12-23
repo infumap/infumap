@@ -335,7 +335,7 @@ mod tests {
       parse_call(&json!({"additions": [
         {"at": {"into": link(&trip)}, "items": [
           {"type": "note", "text": "Packing list", "attachments": [{"type": "rating", "value": 4}]}]},
-        {"at": {"below": link(&anchor)}, "items": [{"type": "note", "text": "Kyoto"}]}]})),
+        {"at": {"stackBelow": link(&anchor)}, "items": [{"type": "note", "text": "Kyoto"}]}]})),
     );
     assert!(!shown["summary"].as_str().unwrap().contains("infumap://"), "{shown}");
     assert_eq!(

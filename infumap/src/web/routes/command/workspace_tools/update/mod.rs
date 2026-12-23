@@ -1181,7 +1181,7 @@ mod tests {
   }
 
   #[tokio::test]
-  async fn composites_dissolve_and_below_stacks_items_in_one() {
+  async fn stack_below_creates_and_merges_composites_and_undo_rebuilds_them() {
     let (mut canvas, mut list, mut kyoto, mut nara, mut osaka, mut stack, mut one, mut two) = Default::default();
     let f = Fixture::new(async |t| {
       let home = t.home_id.clone();
@@ -1201,7 +1201,7 @@ mod tests {
     })
     .await;
     // Below an item not in a composite: a composite takes its place, with the item first.
-    let result = f.call(json!({"changes": [{"item": link(&nara), "moveTo": {"below": link(&kyoto)}}]})).await;
+    let result = f.call(json!({"changes": [{"item": link(&nara), "moveTo": {"stackBelow": link(&kyoto)}}]})).await;
     assert!(result.get("error").is_none(), "{result}");
     let made = f.item(&kyoto).await.parent_id.unwrap();
     assert_ne!(made, canvas);
@@ -1213,7 +1213,7 @@ mod tests {
     assert_eq!(titles(&f, &made, false).await, ["Kyoto", "Nara"]);
     assert_eq!(result["changed"][0]["in"], link(&made));
     // Below an item in a composite: directly below it.
-    f.call(json!({"changes": [{"item": link(&osaka), "moveTo": {"below": link(&kyoto)}}]})).await;
+    f.call(json!({"changes": [{"item": link(&osaka), "moveTo": {"stackBelow": link(&kyoto)}}]})).await;
     assert_eq!(titles(&f, &made, false).await, ["Kyoto", "Osaka", "Nara"]);
 
     // A composite left with one member gives it its place; the undo stacks the item below it again.
@@ -1224,7 +1224,7 @@ mod tests {
     assert_eq!(one_item.parent_id, Some(canvas.clone()));
     assert_eq!(one_item.spatial_position_gr, Some(Vector { x: 20 * GRID_SIZE, y: GRID_SIZE }));
     assert_eq!(one_item.spatial_width_gr, Some(6 * GRID_SIZE));
-    assert_eq!(result["changed"][0]["undo"]["moveTo"], json!({"below": link(&one)}));
+    assert_eq!(result["changed"][0]["undo"]["moveTo"], json!({"stackBelow": link(&one)}));
     let undone = f.undo(&result).await;
     assert!(undone.get("error").is_none(), "{undone}");
     let restacked = f.item(&one).await.parent_id.unwrap();
@@ -1232,7 +1232,7 @@ mod tests {
     assert_eq!(f.item(&restacked).await.spatial_position_gr, Some(Vector { x: 20 * GRID_SIZE, y: GRID_SIZE }));
 
     // A composite moved below an item in a composite is merged into it.
-    let result = f.call(json!({"changes": [{"item": link(&restacked), "moveTo": {"below": link(&kyoto)}}]})).await;
+    let result = f.call(json!({"changes": [{"item": link(&restacked), "moveTo": {"stackBelow": link(&kyoto)}}]})).await;
     assert!(result.get("error").is_none(), "{result}");
     assert!(f.db.lock().await.item.get(&restacked).is_err());
     assert_eq!(titles(&f, &made, false).await, ["Kyoto", "One", "Two", "Osaka", "Nara"]);
@@ -1240,7 +1240,9 @@ mod tests {
 
     let found = problems(&f.call(json!({"changes": [{"item": link(&made), "moveTo": {"into": link(&made)}}]})).await);
     assert!(found[0].2.contains("into itself"), "{found:?}");
-    let found = problems(&f.call(json!({"changes": [{"item": link(&nara), "moveTo": {"below": link(&made)}}]})).await);
+    let found =
+      problems(&f.call(json!({"changes": [{"item": link(&nara), "moveTo": {"stackBelow": link(&made)}}]})).await);
+    assert_eq!(found[0].1, "changes[0].moveTo.stackBelow");
     assert!(found[0].2.contains("is a composite"), "{found:?}");
   }
 

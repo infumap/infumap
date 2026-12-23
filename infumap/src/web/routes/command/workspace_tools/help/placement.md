@@ -1,23 +1,29 @@
 ## Placement and layouts
 
-Read the destination first. Use these destinations in "at" for infumap_add or "moveTo" for infumap_update.
+Read the target container or item first. Use one of the following forms for "at" in infumap_add or "moveTo" in infumap_update.
 
-- {"into":"infumap://<container_id>"} adds a child. Manual order defaults to the end. Add "position":"start", "after":"infumap://<sibling_id>" or "before":"infumap://<sibling_id>" inside the destination to place it elsewhere. Sorted containers determine order automatically.
-- {"attachTo":"infumap://<item_id>"} appends unnamed attachments. Include "field" for a named value.
-- {"below":"infumap://<item_id>"} stacks items below an item on a spatial, document or other ordered page, or in a composite. It uses the existing composite or makes one in the item's place.
+- {"into":"infumap://<container_id>"} places items as children. In manually ordered containers, items go at the end by default. To choose a position, include "position":"start", "after":"infumap://<sibling_id>" or "before":"infumap://<sibling_id>" alongside "into". These options require manual ordering.
+- {"attachTo":"infumap://<item_id>"} attaches items. Use "field" to name a single value. Without "field", new attachments are unnamed and moved attachments keep their names. Use "field":"" to clear a name when moving.
+- {"stackBelow":"infumap://<item_id>"} groups items with the target in a single composite, creating one if needed.
 
 ### Pages
 
-Give a new page a "title" and "layout". Follow the surrounding layout when appropriate.
+Give a new page a "title" and "layout".
 
 - "document" displays blocks from top to bottom. Use "blockLinks":true when reading to get links for individual blocks and nested tables.
-- "spatial" is a canvas. Read @x,y w×h in blocks from the top left. A ~ height is an estimate. Put related items together in free space. Each new child needs "x" and "y". For a move, put these in "set". Allow about three characters per block of width, one block per line and one block between groups. A new canvas is 60 blocks wide by default.
+- "spatial" is a canvas. Give each new child "x" and "y" in blocks from the top left. For moves, put both in "set". Reads show @x,y w×h in blocks. A ~ before the height marks an estimate.
 - "calendar" needs "date" on each child, for example "2026-05-14". Add "endDate" for several days. Use "set" when moving.
 - "list" shows titles beside the selected item. Set "pinned" to "top" or "bottom" on a child to append it to that band.
 - "grid" shows equal cells. "catalog" gives each item a row with a preview and attachments. "justified" arranges existing images in rows at their natural aspect ratios.
 - "table" shows children as rows. See help topic "tables" for columns and sorting.
 
 Tables and sortable pages (list, grid, catalog, justified, table) default to "sort":"title" (ascending). Set "sort" to "title_desc" for descending order, "type" to sort by item type, or "manual" to keep items in the order supplied.
+
+### Spatial layout
+
+To place an item below another, use coordinates.
+
+A new canvas is 60 blocks wide by default. Group related items in free space. Allow about three characters per block of width, one block per line and one block between groups.
 
 Move a note onto a spatial page.
 

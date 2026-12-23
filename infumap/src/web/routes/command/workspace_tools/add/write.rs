@@ -650,7 +650,7 @@ mod tests {
     let object_store = local_object_store(&*db.lock().await);
     let downloader = super::super::download::tests::downloader(super::super::download::tests::fake_service().await);
     let before = db.lock().await.item.get_children(&home).unwrap().len();
-    let mut call = parse_import(&json!({"at": {"below": link(&kyoto)}, "items": [
+    let mut call = parse_import(&json!({"at": {"stackBelow": link(&kyoto)}, "items": [
       {"format": "markdown", "title": "x.md", "url": "https://news.example/missing"}]}))
     .unwrap();
     let done = written(write_with(&db, Some(&object_store), Some(&downloader), &user_id, &mut call).await);
@@ -699,8 +699,8 @@ mod tests {
       &db,
       &user_id,
       json!({"additions": [
-        {"at": {"below": link(&kyoto)}, "items": [note("Gion"), note("Arashiyama")]},
-        {"at": {"below": link(&kyoto)}, "items": [note("Fushimi")]}]}),
+        {"at": {"stackBelow": link(&kyoto)}, "items": [note("Gion"), note("Arashiyama")]},
+        {"at": {"stackBelow": link(&kyoto)}, "items": [note("Fushimi")]}]}),
     )
     .await
     .unwrap_or_else(|problems| panic!("{problems:?}"));
@@ -730,7 +730,7 @@ mod tests {
 
     // Below an item already in a composite, items join that composite.
     let gion = done.plan.created[0].item_id.clone();
-    let below_gion = json!({"additions": [{"at": {"below": link(&gion)}, "items": [note("Uji")]}]});
+    let below_gion = json!({"additions": [{"at": {"stackBelow": link(&gion)}, "items": [note("Uji")]}]});
     let result = run(&db, &user_id, below_gion).await.unwrap_or_else(|problems| panic!("{problems:?}"));
     assert_eq!(result.plan.created[0].in_id, composite);
     assert!(result.plan.moved.is_empty());
@@ -740,14 +740,16 @@ mod tests {
     let titles = members.iter().map(|item| item.title.clone().unwrap()).collect::<Vec<_>>();
     assert_eq!(titles, ["Kyoto", "Fushimi", "Gion", "Uji", "Arashiyama"]);
     drop(guard);
-    let found = run(&db, &user_id, json!({"additions": [{"at": {"below": link(&composite)}, "items": [note("x")]}]}))
-      .await
-      .err()
-      .unwrap();
+    let found =
+      run(&db, &user_id, json!({"additions": [{"at": {"stackBelow": link(&composite)}, "items": [note("x")]}]}))
+        .await
+        .err()
+        .unwrap();
+    assert_eq!(found[0].path, "additions[0].at.stackBelow");
     assert!(found[0].message.contains("is a composite"), "{found:?}");
     // What goes below an item goes in a composite, so the call is read as for one.
     let found = parse_call(
-      &json!({"additions": [{"at": {"below": link(&kyoto)}, "items": [{"type": "note", "text": "x", "x": 1, "y": 1}]}]}),
+      &json!({"additions": [{"at": {"stackBelow": link(&kyoto)}, "items": [{"type": "note", "text": "x", "x": 1, "y": 1}]}]}),
     )
     .err()
     .unwrap();

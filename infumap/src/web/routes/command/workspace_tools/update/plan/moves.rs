@@ -136,9 +136,9 @@ impl Planner<'_, '_> {
         };
         self.attach(old, item, field.as_deref(), before.as_ref(), &action_path)
       }
-      Target::To(Destination::Below { item }) => match self.below(old, item, &action_path)? {
-        Below::Landing(landing) => Some(landing),
-        Below::Merged(into) => {
+      Target::To(Destination::StackBelow { item }) => match self.stack_below(old, item, &action_path)? {
+        StackResult::Landing(landing) => Some(landing),
+        StackResult::Merged(into) => {
           self.warnings.push(format!(
             "{path}: the composite's items joined the composite below the item, and it was deleted, so this change has \
              no undo."
@@ -391,8 +391,8 @@ impl Planner<'_, '_> {
       self.invalid(
         &into_path,
         format!(
-          "{} is a composite, and a composite can't hold a composite. To stack this composite's items into it, move \
-           this one \"below\" an item in it.",
+          "{} is a composite, and a composite can't hold a composite. To merge them, use \"stackBelow\" with the \
+           link of an item in the target composite.",
           item_link(&container)
         ),
       );
@@ -558,37 +558,37 @@ impl Planner<'_, '_> {
 
   /// Directly below an item, in one composite: the item's, or a new one in the item's place (mouseUpHandler_moving_
   /// hitboxAttachToComposite).
-  fn below(&mut self, old: &Item, anchor_id: &Uid, path: &str) -> Option<Below> {
-    let below_path = format!("{path}.below");
+  fn stack_below(&mut self, old: &Item, anchor_id: &Uid, path: &str) -> Option<StackResult> {
+    let anchor_path = format!("{path}.stackBelow");
     let Some(anchor) = self.current(anchor_id).filter(|item| readable(item, self.grant.user_id)).cloned() else {
       self.problem(
         ProblemCode::NotFound,
-        &below_path,
+        &anchor_path,
         "No item has this link. Use a link from a read or from an earlier result.",
       );
       return None;
     };
-    if !self.writable(&anchor, &below_path, "stacked below") {
+    if !self.writable(&anchor, &anchor_path, "stacked below") {
       return None;
     }
     if is_in_trash(self.db, &anchor) {
-      self.invalid(&below_path, format!("{} is in the trash.", item_link(&anchor)));
+      self.invalid(&anchor_path, format!("{} is in the trash.", item_link(&anchor)));
       return None;
     }
     if anchor.id == old.id || self.within(&anchor.id, &old.id) {
-      self.invalid(&below_path, "An item can't go below itself or below anything in it.");
+      self.invalid(&anchor_path, "An item can't go below itself or below anything in it.");
       return None;
     }
     if anchor.item_type == ItemType::Composite {
       self.invalid(
-        &below_path,
+        &anchor_path,
         format!("{} is a composite. To put the item in it, use {{\"into\": …}}.", item_link(&anchor)),
       );
       return None;
     }
     let parent = anchor.parent_id.as_ref().and_then(|id| self.current(id)).cloned();
     if self.within(&anchor.id, &self.queries_page_id.clone()) {
-      self.problem(ProblemCode::Protected, &below_path, "The Chats page and everything in it can't be changed.");
+      self.problem(ProblemCode::Protected, &anchor_path, "The Chats page and everything in it can't be changed.");
       return None;
     }
     match Holder::of(&anchor, parent.as_ref()) {
@@ -609,9 +609,9 @@ impl Planner<'_, '_> {
             after = ordering;
           }
           self.delete(&old.id);
-          return Some(Below::Merged(composite.id.clone()));
+          return Some(StackResult::Merged(composite.id.clone()));
         }
-        Some(Below::Landing(Landing {
+        Some(StackResult::Landing(Landing {
           parent: composite.id.clone(),
           relationship: RelationshipToParent::Child,
           ordering: new_ordering_within(Some(&anchor.ordering), next.as_ref()),
@@ -638,7 +638,7 @@ impl Planner<'_, '_> {
             "{path}: {} went into the composite, first; the undo moves the composite back, but leaves the item in it.",
             item_link(&anchor)
           ));
-          return Some(Below::Landing(Landing {
+          return Some(StackResult::Landing(Landing {
             parent: parent.id.clone(),
             relationship: RelationshipToParent::Child,
             ordering: anchor.ordering.clone(),
@@ -663,7 +663,7 @@ impl Planner<'_, '_> {
         moved_anchor.ordering = new_ordering();
         let after = moved_anchor.ordering.clone();
         self.put(moved_anchor);
-        Some(Below::Landing(Landing {
+        Some(StackResult::Landing(Landing {
           parent: composite_id,
           relationship: RelationshipToParent::Child,
           ordering: new_ordering_after(&after),
@@ -673,7 +673,7 @@ impl Planner<'_, '_> {
       }
       _ => {
         self.invalid(
-          &below_path,
+          &anchor_path,
           format!(
             "{} isn't on a page or in a composite. Items stack below items on spatial, document and other ordered \
              pages, and in composites; not in tables, calendars or attachments.",
@@ -721,7 +721,7 @@ impl Planner<'_, '_> {
             link(&member_id)
           ));
         }
-        Back { action: ("moveTo", json!({ "below": link(&member_id) })), ..back }
+        Back { action: ("moveTo", json!({ "stackBelow": link(&member_id) })), ..back }
       }
       _ => back,
     }
@@ -769,7 +769,7 @@ impl Planner<'_, '_> {
   }
 }
 
-enum Below {
+enum StackResult {
   Landing(Landing),
   /// Into this composite.
   Merged(Uid),

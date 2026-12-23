@@ -65,7 +65,7 @@ pub struct UpdatePlan {
   pub rename_token: Option<String>,
   /// Each existing item changed, as it is and as it will be, in the order the call first changed it.
   pub items: Vec<(Item, Item)>,
-  /// Composites made by "below".
+  /// Composites made by "stackBelow".
   pub created: Vec<Item>,
   /// Composites left empty or with one member.
   pub deleted: Vec<Item>,

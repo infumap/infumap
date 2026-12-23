@@ -154,7 +154,7 @@ pub enum Destination {
   },
   /// Directly below an item, in one composite: the item's, or a new one in the item's place, as dropping onto an
   /// item's lower edge composes in the UI.
-  Below {
+  StackBelow {
     item: Uid,
   },
 }
@@ -372,7 +372,7 @@ pub fn destination(value: &Value, path: &str, reader: &mut dyn Report) -> Option
   let mut fields = Fields::of(value, path, "A destination", reader)?;
   let into = fields.link("into", false, reader);
   let attach_to = fields.link("attachTo", false, reader);
-  let below = fields.link("below", false, reader);
+  let stack_below = fields.link("stackBelow", false, reader);
   let position = fields.choice("position", &[("start", Place::Start), ("end", Place::End)], false, reader);
   let after = fields.link("after", false, reader);
   let before = fields.link("before", false, reader);
@@ -382,29 +382,25 @@ pub fn destination(value: &Value, path: &str, reader: &mut dyn Report) -> Option
   }
   fields.finish(reader);
   let given = |name: &str| fields.has(name);
-  match (given("into"), given("attachTo"), given("below")) {
+  match (given("into"), given("attachTo"), given("stackBelow")) {
     (false, false, true) => {
       for name in ["position", "after", "before"].into_iter().filter(|name| given(name)) {
         reader.problem(
           &fields.path(name),
-          format!("\"{name}\" doesn't go with \"below\", which puts items directly below the item it names."),
+          format!("\"{name}\" doesn't go with \"stackBelow\", which groups items in one composite."),
         );
       }
-      Some(Destination::Below { item: below? })
+      Some(Destination::StackBelow { item: stack_below? })
     }
-    (into, attach, below) if [into, attach, below].iter().filter(|given| **given).count() > 1 => {
-      reader.problem(
-        path,
-        "A destination is one of \"into\" a page, table or composite, \"attachTo\" an item, or \"below\" an item; \
-         not more than one.",
-      );
+    (into, attach, stack_below) if [into, attach, stack_below].iter().filter(|given| **given).count() > 1 => {
+      reader.problem(path, "Choose only one of \"into\", \"attachTo\" or \"stackBelow\".");
       None
     }
     (false, false, false) => {
       reader.problem(
         path,
         "A destination needs \"into\" (a page, table or composite), \"attachTo\" (an item to attach to) or \
-         \"below\" (an item to stack below, in a composite).",
+         \"stackBelow\" (an item to group with in a composite).",
       );
       None
     }
@@ -575,7 +571,7 @@ impl Reader {
       None => {
         self.problem(
           &fields.path("at"),
-          "An addition needs \"at\", its destination: {\"into\": …}, {\"attachTo\": …} or {\"below\": …}.",
+          "An addition needs \"at\", its destination: {\"into\": …}, {\"attachTo\": …} or {\"stackBelow\": …}.",
         );
         None
       }
@@ -593,8 +589,8 @@ impl Reader {
         }
         Some(Holder::Attachment)
       }
-      // Below an item is in a composite, whether the item is in one already or one is made.
-      Some(Destination::Below { .. }) => Some(Holder::Composite),
+      // Stacked items share a composite, whether it already exists or needs to be created.
+      Some(Destination::StackBelow { .. }) => Some(Holder::Composite),
       _ => None,
     };
     let items = items?;
@@ -1241,7 +1237,8 @@ mod tests {
       one_problem(json!({ "additions": [{ "items": [{ "type": "divider" }] }] })),
       (
         "additions[0].at".to_owned(),
-        "An addition needs \"at\", its destination: {\"into\": …}, {\"attachTo\": …} or {\"below\": …}.".to_owned()
+        "An addition needs \"at\", its destination: {\"into\": …}, {\"attachTo\": …} or {\"stackBelow\": …}."
+          .to_owned()
       )
     );
     assert_eq!(one_problem(into_page(json!([null]))).0, "additions[0].items[0]");
@@ -1253,7 +1250,7 @@ mod tests {
   }
 
   #[test]
-  fn destinations_are_into_with_one_place_or_attach_to_with_a_field() {
+  fn destinations_accept_only_their_own_placement_options() {
     let at = |at: Value| problems(json!({ "additions": [{ "at": at, "items": [{ "type": "divider" }] }] }));
     assert!(at(json!({ "into": PAGE, "position": "start" })).is_empty());
     assert!(at(json!({ "into": format!("[Trip]({PAGE})") })).is_empty(), "a Markdown link is read as reads give it");
@@ -1272,6 +1269,9 @@ mod tests {
     assert_eq!(at(json!({ "attachTo": NOTE, "after": NOTE }))[0].0, "additions[0].at.after");
     assert_eq!(at(json!({"attachTo": NOTE, "index": 0}))[0].0, "additions[0].at.index");
     assert!(at(json!({"attachTo": NOTE, "field": "Rating"})).is_empty());
+    assert!(at(json!({"stackBelow": NOTE})).is_empty());
+    assert_eq!(at(json!({"stackBelow": NOTE, "into": PAGE}))[0].0, "additions[0].at");
+    assert_eq!(at(json!({"below": NOTE}))[0].0, "additions[0].at.below");
     assert_eq!(
       at(json!({ "into": PAGE, "attach_to": NOTE }))[0].1,
       "Unknown property \"attach_to\". Did you mean \"attachTo\"?"

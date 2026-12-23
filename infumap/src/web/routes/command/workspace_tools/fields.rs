@@ -323,9 +323,9 @@ pub(super) fn destination_schema(moving: bool) -> Value {
   };
   serde_json::json!({
     "type": "object",
-    "description": "Choose into, attachTo with optional field, or below.",
+    "description": "Choose into, attachTo with optional field, or stackBelow to group items in one composite.",
     "properties": {
-      "into": {"type":"string"}, "below": {"type":"string"}, "attachTo": {"type":"string"},
+      "into": {"type":"string"}, "attachTo": {"type":"string"}, "stackBelow": {"type":"string"},
       "field": {"type":"string", "description":field},
       "position": {"type":"string","enum":["start","end"]}, "after": {"type":"string"}, "before": {"type":"string"}
     },
