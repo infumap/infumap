@@ -1,6 +1,6 @@
 ## Creating items with infumap_add
 
-Group items by destination. Each addition has "at" and a list of "items". Each new item has a "type". Use "into" for a container or "attachTo" for an existing holder. See help topic "placement" for ordered, spatial and calendar destinations.
+infumap_add takes a list of "additions". Each addition specifies a destination ("at") and the "items" to create there. Each item needs a "type". See topic "placement" for destinations and layout rules.
 
 Create a document page with editable blocks.
 
@@ -11,7 +11,7 @@ Create a document page with editable blocks.
 
 ### Item properties
 
-- A "note" needs "text". Use one note per block. Inline Markdown supports **bold**, *italic* and [text](https://example.com). Set "style" to "paragraph" (default), "heading1" through "heading4", "bullet", "numbered" or "code". Use "indent" from 0 to 3 for list nesting. An optional "url" links the entire note to a website.
+- A "note" needs "text". Use a separate note for each paragraph, heading, list item or code block. Inline Markdown supports **bold**, *italic* and [text](https://example.com). Set "style" to "paragraph" (default), "heading1" through "heading4", "bullet", "numbered" or "code". Use "indent" from 0 to 3 for list nesting. An optional "url" links the entire note to a website.
 - A "page" needs "title" and "layout". It can contain "items". Use a page for something the user opens on its own.
 - A "composite" stacks its "items" into one movable card. Use "title" and "showTitle":true for a heading bar. Composites cannot nest.
 - A "table" needs "title" and "columns", with rows in "items". See topic "tables" for an example.

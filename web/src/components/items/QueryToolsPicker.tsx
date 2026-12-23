@@ -147,27 +147,18 @@ export function QueryToolsPicker(props: ToolsPickerProps) {
   const title = () => [`Tools: ${summary()}`, `Privacy: ${queryPrivacyModeLabel(privacy())}`,
     ...issues().map(issue => issue.message), lockedReason(), props.note?.()].filter(Boolean).join("\n");
 
-  const urlImportsEnabled = () => store.general.chatBackends()?.webDownloadsEnabled;
-  const externalRequests = () => urlImportsEnabled()
-    ? "external tool calls and URL imports via infumap_import" : "external tool calls";
   const privacyOptions = [
     {
       value: "private",
-      get description() {
-        return "Use trusted models and tools only." + (urlImportsEnabled() ? " Block URL imports via infumap_import." : "");
-      },
+      description: "Use trusted models and tools only.",
     },
     {
       value: "guarded",
-      get description() {
-        return `An LLM reviews ${externalRequests()}, asking for your approval when uncertain. External models are blocked.`;
-      },
+      description: "An LLM reviews external tool calls and asks for your approval if a call could reveal private information. External models are blocked.",
     },
     {
       value: "unrestricted",
-      get description() {
-        return `Allow external models. Skip privacy review for ${externalRequests()}. Tools may still require approval.`;
-      },
+      description: "Allow external models and skip privacy review for external tool calls. Tools may still require your approval.",
     },
   ] as const;
   const PrivacyRadio = (input: { option: typeof privacyOptions[number] }) => (
