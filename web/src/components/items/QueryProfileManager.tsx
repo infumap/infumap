@@ -1,6 +1,6 @@
 /* Copyright (C) The Infumap Authors. SPDX-License-Identifier: AGPL-3.0-or-later */
 
-import { For, Show, createEffect, createSignal, onCleanup, onMount } from "solid-js";
+import { For, Match, Show, Switch, createEffect, createMemo, createSignal, onCleanup, onMount } from "solid-js";
 import { Portal } from "solid-js/web";
 import { Z_INDEX_GLOBAL_APP_OVERLAY } from "../../constants";
 import type { QueryProfile } from "../../items/query-configuration";
@@ -21,7 +21,6 @@ export function profileNameProblem(name: string): string | null {
 }
 
 const iconButtonClass = "flex h-7 w-7 shrink-0 cursor-pointer items-center justify-center rounded text-neutral-500 hover:bg-control-hover hover:text-neutral-800 disabled:cursor-default disabled:opacity-30 disabled:hover:bg-transparent";
-const moveButtonClass = "flex h-[14px] w-6 cursor-pointer items-center justify-center rounded text-neutral-500 hover:bg-control-hover hover:text-neutral-800 disabled:cursor-default disabled:opacity-25 disabled:hover:bg-transparent";
 
 const MANAGER_WIDTH_PX = 300;
 const MANAGER_MAX_HEIGHT_PX = 480;
@@ -40,7 +39,7 @@ export function QueryProfileManager(props: { anchor: DOMRect | null, onClose: ()
   const [renaming, setRenaming] = createSignal<Uid | null>(null);
   const [name, setName] = createSignal("");
   const [deleting, setDeleting] = createSignal<Uid | null>(null);
-  const collection = () => store.general.queryProfiles.collection();
+  const collection = createMemo(() => store.general.queryProfiles.collection());
   const profiles = () => collection()?.profiles ?? [];
   createEffect(() => {
     if ((store.user.getUserMaybe()?.userId ?? null) != ownerId) { props.onClose(); }
@@ -51,20 +50,35 @@ export function QueryProfileManager(props: { anchor: DOMRect | null, onClose: ()
     const keydown = (ev: KeyboardEvent) => {
       if (ev.key != "Escape") { return; }
       ev.preventDefault(); ev.stopImmediatePropagation();
-      if (renaming() != null) { setRenaming(null); }
-      else if (deleting() != null) { setDeleting(null); }
+      if (renaming() != null || deleting() != null) { cancelEdit(); }
       else { props.onClose(); }
     };
     window.addEventListener("keydown", keydown, true);
     onCleanup(() => window.removeEventListener("keydown", keydown, true));
   });
 
-  const run = async (action: () => Promise<unknown>) => {
+  const focusRow = (id: Uid, action: string) => {
+    const row = panel?.querySelector<HTMLElement>(`[data-profile="${id}"]`);
+    const target = row?.querySelector<HTMLButtonElement>(`button[data-action="${action}"]:enabled`)
+      ?? row?.querySelector<HTMLElement>("input:enabled, button[data-action=rename]:enabled");
+    (target ?? panel)?.focus();
+  };
+  const cancelEdit = () => {
+    const id = renaming() ?? deleting();
+    const action = renaming() != null ? "rename" : "delete";
+    setRenaming(null); setDeleting(null); setError(null);
+    if (id) { focusRow(id, action); }
+  };
+  const run = async (id: Uid, control: string, action: () => Promise<unknown>) => {
     if (busy()) { return; }
     setBusy(true); setError(null);
     try { await action(); }
     catch (e) { setError(e instanceof Error ? e.message : String(e)); }
-    finally { setBusy(false); }
+    finally {
+      setBusy(false);
+      // The save disables the controls and the returned list replaces them. Keep Tab inside the dialog.
+      if (document.activeElement == document.body) { focusRow(id, control); }
+    }
   };
   const startRename = (profile: QueryProfile) => {
     setDeleting(null); setError(null);
@@ -75,8 +89,8 @@ export function QueryProfileManager(props: { anchor: DOMRect | null, onClose: ()
     ev.preventDefault();
     const problem = profileNameProblem(name());
     if (problem != null) { setError(problem); return; }
-    if (name().trim() == profile.name) { setRenaming(null); return; }
-    void run(async () => { await store.general.queryProfiles.rename(profile.id, name().trim()); setRenaming(null); });
+    if (name().trim() == profile.name) { cancelEdit(); return; }
+    void run(profile.id, "rename", async () => { await store.general.queryProfiles.rename(profile.id, name().trim()); setRenaming(null); });
   };
 
   const panelKeyDown = (ev: KeyboardEvent) => {
@@ -91,44 +105,46 @@ export function QueryProfileManager(props: { anchor: DOMRect | null, onClose: ()
     else if (!ev.shiftKey && document.activeElement == last) { ev.preventDefault(); first.focus(); }
   };
 
-  const row = (profile: QueryProfile, index: () => number) => <div class="border-b border-chrome-line px-3 py-2 last:border-b-0">
-    <Show when={deleting() == profile.id} fallback={
+  const row = (profile: QueryProfile, index: () => number) => <div data-profile={profile.id} class="border-b border-chrome-line px-3 py-2 last:border-b-0">
+    <Switch fallback={
       <div class="flex items-center gap-1">
-        <div class="flex shrink-0 flex-col">
-          <button type="button" class={moveButtonClass} aria-label={`Move ${profile.name} up`} title="Move up"
-            disabled={busy() || index() == 0} onClick={() => void run(() => store.general.queryProfiles.move(profile.id, index() - 1))}>
-            <i class="bi-chevron-up text-[11px]" /></button>
-          <button type="button" class={moveButtonClass} aria-label={`Move ${profile.name} down`} title="Move down"
-            disabled={busy() || index() == profiles().length - 1} onClick={() => void run(() => store.general.queryProfiles.move(profile.id, index() + 1))}>
-            <i class="bi-chevron-down text-[11px]" /></button>
-        </div>
-        <div class="min-w-0 grow pl-1">
-          <Show when={renaming() == profile.id} fallback={
-            <button type="button" class="block max-w-full cursor-text truncate rounded px-1 text-left text-[13px] font-medium hover:bg-control-hover"
-              title="Rename" disabled={busy()} onClick={() => startRename(profile)}>{profile.name}</button>
-          }>
-            <form class="flex items-center gap-1" onSubmit={ev => submitRename(ev, profile)}>
-              <input ref={el => queueMicrotask(() => { el.focus(); el.select(); })} aria-label="Profile name" value={name()}
-                class={`min-w-0 grow ${DIALOG_INPUT_CLASS}`}
-                disabled={busy()} onInput={ev => setName(ev.currentTarget.value)} />
-              <button type="submit" class={dialogButtonClass()} disabled={busy()}>Save</button>
-              <button type="button" class={dialogButtonClass()} disabled={busy()} onClick={() => setRenaming(null)}>Cancel</button>
-            </form>
-          </Show>
-        </div>
-        <button type="button" class={iconButtonClass} aria-label={`Delete ${profile.name}`} title="Delete"
+        <Show when={profiles().length > 1}>
+          <button type="button" data-action="up" class={iconButtonClass} aria-label={`Move ${profile.name} up`} title="Move up"
+            disabled={busy() || index() == 0} onClick={() => void run(profile.id, "up", () => store.general.queryProfiles.move(profile.id, index() - 1))}>
+            <i class="bi-arrow-up" /></button>
+          <button type="button" data-action="down" class={iconButtonClass} aria-label={`Move ${profile.name} down`} title="Move down"
+            disabled={busy() || index() == profiles().length - 1} onClick={() => void run(profile.id, "down", () => store.general.queryProfiles.move(profile.id, index() + 1))}>
+            <i class="bi-arrow-down" /></button>
+        </Show>
+        <button type="button" data-action="rename" class="flex h-7 min-w-0 grow cursor-pointer items-center gap-2 rounded px-1 text-left text-[13px] font-medium hover:bg-control-hover"
+          aria-label={`Rename ${profile.name}`} title={`Rename “${profile.name}”`} disabled={busy()} onClick={() => startRename(profile)}>
+          <span class="grow truncate">{profile.name}</span>
+          <i class="bi-pencil shrink-0 text-neutral-500" aria-hidden="true" />
+        </button>
+        <button type="button" data-action="delete" class={iconButtonClass} aria-label={`Delete ${profile.name}`} title="Delete"
           disabled={busy()} onClick={() => { setRenaming(null); setError(null); setDeleting(profile.id); }}>
           <i class="bi-trash" /></button>
       </div>
     }>
-      <div class="flex flex-wrap items-center gap-2 py-1 text-[12px]">
-        <span class="min-w-0 grow">Delete “{profile.name}”?</span>
-        <button type="button" class={`${dialogButtonClass()} !text-red-700`} disabled={busy()}
-          ref={el => queueMicrotask(() => el.focus())}
-          onClick={() => void run(async () => { await store.general.queryProfiles.delete(profile.id); setDeleting(null); })}>Delete</button>
-        <button type="button" class={dialogButtonClass()} disabled={busy()} onClick={() => setDeleting(null)}>Cancel</button>
-      </div>
-    </Show>
+      <Match when={renaming() == profile.id}>
+        <form class="flex h-7 items-center gap-1" onSubmit={ev => submitRename(ev, profile)}>
+          <input ref={el => queueMicrotask(() => { el.focus(); el.select(); })} aria-label="Profile name" value={name()}
+            class={`min-w-0 grow ${DIALOG_INPUT_CLASS}`}
+            disabled={busy()} onInput={ev => setName(ev.currentTarget.value)} />
+          <button type="submit" class={dialogButtonClass()} disabled={busy()}>Save</button>
+          <button type="button" class={dialogButtonClass()} disabled={busy()} onClick={cancelEdit}>Cancel</button>
+        </form>
+      </Match>
+      <Match when={deleting() == profile.id}>
+        <div class="flex flex-wrap items-center gap-2 py-1 text-[12px]">
+          <span class="min-w-0 grow wrap-anywhere">Delete “{profile.name}”?</span>
+          <button type="button" class={`${dialogButtonClass()} !text-red-700`} disabled={busy()}
+            ref={el => queueMicrotask(() => el.focus())}
+            onClick={() => void run(profile.id, "delete", async () => { await store.general.queryProfiles.delete(profile.id); setDeleting(null); })}>Delete</button>
+          <button type="button" class={dialogButtonClass()} disabled={busy()} onClick={cancelEdit}>Cancel</button>
+        </div>
+      </Match>
+    </Switch>
   </div>;
 
   const panelStyle = () => {
@@ -169,7 +185,8 @@ export function QueryProfileManager(props: { anchor: DOMRect | null, onClose: ()
       style={`${panelStyle()} z-index: ${Z_INDEX_GLOBAL_APP_OVERLAY + 3};`}
       onMouseDown={panelMouseDown} onMouseUp={stopQueryPickerEvent} onClick={stopQueryPickerEvent}
       onContextMenu={suppressContextMenu} onKeyDown={panelKeyDown} onKeyUp={stopQueryPickerEvent}>
-      <DialogHeader title="Query profiles" />
+      <DialogHeader title="Manage profiles" onClose={props.onClose}
+        description={profiles().length > 0 ? "The first profile is the default for new chats." : undefined} />
       <Show when={error() ?? store.general.queryProfiles.error()}>{message =>
         <div role="alert" class="shrink-0 border-b border-chrome-line bg-red-50 px-3 py-2 text-[12px] text-red-700">{message()}</div>
       }</Show>

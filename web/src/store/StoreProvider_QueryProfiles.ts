@@ -56,7 +56,8 @@ export function makeQueryProfilesStore(accountId: () => Uid | null): QueryProfil
     if (!isCurrent(epoch, owner) || response.userId != owner) {
       throw new Error("The account changed while loading query profiles.");
     }
-    if (storedCollection() == null || response.collection.revision >= storedCollection()!.revision) {
+    // Opening the picker refreshes the list. Replacing unchanged profiles would detach the focused button.
+    if (storedCollection() == null || response.collection.revision > storedCollection()!.revision) {
       setStoredCollection(cloneQueryProfileCollection(response.collection));
     }
     setError(null);

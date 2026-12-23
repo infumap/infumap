@@ -372,7 +372,7 @@ export const ChatPanel: Component = () => {
           <Show when={setupItem()}>{item =>
             <div class="mt-1 flex min-w-0 items-center justify-end gap-1.5 text-control-text"
               style="font-size: 13px; line-height: 20px;">
-              <div class="mr-auto flex shrink-0"><QueryProfilePicker queryItem={item} disabled={busy} /></div>
+              <div class="mr-auto flex min-w-0 max-w-1/3"><QueryProfilePicker queryItem={item} disabled={busy} /></div>
               <ChatScopePicker queryItem={item} disabled={setupDisabled} note={setupNote} compact
                 inUse={() => queryChatUsesInfumapData(store, item())} />
               <QueryModelPicker queryItem={item} disabled={setupDisabled} note={setupNote} compact />

@@ -713,7 +713,7 @@ export function ChatWorkspace(props: VisualElementProps) {
           </div>
         </Show>
         <div
-          class="absolute pointer-events-auto"
+          class="@container absolute pointer-events-auto"
           style={`left: ${contentLeftPx()}px; bottom: ${QUERY_CHAT_COMPOSER_BOTTOM_PX}px; ` +
             `width: ${contentWidthPx()}px; height: ${wrapperHeightPx()}px; z-index: ${Z_INDEX_LOCAL_OVERLAY};`}
           onMouseDown={stop}
@@ -789,9 +789,9 @@ export function ChatWorkspace(props: VisualElementProps) {
             </button>
           </div>
           <div
-            class="flex items-center gap-3 text-control-text"
+            class="flex items-center gap-1.5 text-control-text @min-[600px]:gap-3"
             style={`height: ${QUERY_CHAT_SETTINGS_HEIGHT_PX}px;`}>
-            <div class="flex shrink-0">
+            <div class="flex min-w-[72px] max-w-1/3 shrink-[2]">
               <QueryProfilePicker queryItem={queryItem} disabled={chatRequestActive} blockedReason={queryProfileBlockedReason} />
             </div>
             <Show when={sharedPage()}>
@@ -822,7 +822,7 @@ export function ChatWorkspace(props: VisualElementProps) {
                 Waiting for chat…
               </div>
             </Show>
-            <div class="ml-auto flex min-w-0 items-center gap-2 pl-2">
+            <div class="ml-auto flex min-w-0 items-center gap-1 @min-[600px]:gap-2 @min-[600px]:pl-2">
               <ChatContextPicker queryItem={queryItem} />
               {/* Pinned, the chat stays with the user on other pages, in the chat panel. Here, beside the chat's own
                   setup, because this is where the user is reading the chat they want to take with them. */}

@@ -203,17 +203,21 @@ name. Choose a profile under the input to apply its complete setup. Selecting a 
 leaves the draft and attachments unchanged. Search uses only a scope, and
 remembers its own ([Choosing a scope](scopes.md#choosing-a-scope)), so the profile control is hidden there.
 
-Profiles are optional. New chats start with the first profile in **Manage profiles…**. Without a profile,
+Profiles are optional. New chats start with the first profile. Without a profile,
 they start with Guarded privacy, every item in scope, the first available trusted model, Infumap tools
 and any tool sources enabled by default. Changing Scope, Model, Tools or Privacy affects only the current
 chat. The selected profile then shows a dot. Before sending the first message, click the profile again
 to restore its saved settings.
 
+On **New Chat**, drag a profile button to reorder it, or focus it and press **Alt+Left** or **Alt+Right**.
+Moving a profile to the first position makes it the default for new chats. Reordering leaves your
+current draft and settings unchanged.
+
 Click **Save as new profile…** to save your first profile. Once you have profiles, open **…** beside
 the buttons on **New Chat**, or the profile menu in the pinned panel or an existing chat.
 Choose **Save changes to “Profile name”** to update the saved profile. To keep a setup under
 a new name, use **Save as new…**. **Manage profiles…** lets you reorder, rename and delete
-profiles. Move a profile to the top to start new chats with it. Saving or managing profiles leaves
+profiles. Saving or managing profiles leaves
 other chats and their recorded turns unchanged. Each turn records its actual settings and, if a
 profile was applied, the profile ID and name at the time it was applied.
 
