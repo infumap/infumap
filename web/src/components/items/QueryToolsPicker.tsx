@@ -139,15 +139,21 @@ export function QueryToolsPicker(props: ToolsPickerProps) {
   const title = () => [`Tools: ${summary()}`, `Privacy: ${queryPrivacyModeLabel(privacy())}`,
     ...issues().map(issue => issue.message), lockedReason(), props.note?.()].filter(Boolean).join("\n");
 
+  const urlImportsEnabled = () => store.general.chatBackends()?.webDownloadsEnabled;
   const privacyOptions = [
     {
       value: "private",
       get description() {
-        return "Use trusted models and tools only." +
-          (store.general.chatBackends()?.webDownloadsEnabled ? " Block URL imports via infumap_import." : "");
+        return "Use trusted models and tools only." + (urlImportsEnabled() ? " Block URL imports via infumap_import." : "");
       },
     },
-    { value: "guarded", description: "LLM reviews external calls and downloads. Escalates to you when uncertain. No external models." },
+    {
+      value: "guarded",
+      get description() {
+        const imports = urlImportsEnabled() ? " and URL imports via infumap_import" : "";
+        return `An LLM reviews external tool calls${imports}, asking for your approval when uncertain. External models are blocked.`;
+      },
+    },
     { value: "unrestricted", description: "Allow external models, tools and downloads without privacy review." },
   ] as const;
   const PrivacyRadio = (input: { option: typeof privacyOptions[number] }) => (

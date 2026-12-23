@@ -897,8 +897,12 @@ export function ChatWorkspace(props: VisualElementProps) {
               }}>
               <QuerySkillSuggestionList suggestions={querySkillSuggestions} anchor={editor.shell} onChoose={chooseQuerySkill} />
             </editor.Input>
-            <div ref={newChatSettings} class="@container mt-5 grid gap-6 text-[14px] leading-5 text-control-text"
+            <div ref={newChatSettings} class="@container mt-5 grid select-text gap-6 text-[14px] leading-5 text-control-text"
               onMouseDown={ev => ev.stopPropagation()} onMouseUp={ev => ev.stopPropagation()} onClick={ev => ev.stopPropagation()}
+              on:contextmenu={ev => {
+                const selection = window.getSelection();
+                if (selection && !selection.isCollapsed && ev.currentTarget.contains(selection.anchorNode)) { ev.stopPropagation(); }
+              }}
               on:keydown={ev => {
                 if (ev.key == "Tab") { editor.tab(ev); }
                 else { ev.stopPropagation(); }
