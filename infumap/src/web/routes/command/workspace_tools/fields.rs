@@ -39,6 +39,51 @@ use super::item_id_argument;
 /// The largest size, in blocks, a write may give.
 pub const MAX_SIZE_BL: f64 = 200.0;
 
+/// What holds an item, which decides how it is placed.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(in crate::web::routes::command) enum Holder {
+  Spatial,
+  Calendar,
+  /// A document, list, grid, catalog or justified page.
+  Ordered,
+  Composite,
+  TableRows,
+  Attachment,
+  Root,
+}
+
+impl Holder {
+  pub fn of_layout(layout: ArrangeAlgorithm) -> Holder {
+    match layout {
+      ArrangeAlgorithm::SpatialStretch => Holder::Spatial,
+      ArrangeAlgorithm::Calendar => Holder::Calendar,
+      ArrangeAlgorithm::Table => Holder::TableRows,
+      _ => Holder::Ordered,
+    }
+  }
+
+  pub fn of(item: &Item, parent: Option<&Item>) -> Holder {
+    let Some(parent) = parent else { return Holder::Root };
+    match (&item.relationship_to_parent, parent.item_type) {
+      (RelationshipToParent::Attachment, _) => Holder::Attachment,
+      (_, ItemType::Composite) => Holder::Composite,
+      (_, ItemType::Table) => Holder::TableRows,
+      (_, ItemType::Page) => parent.arrange_algorithm.map_or(Holder::Ordered, Holder::of_layout),
+      _ => Holder::Root,
+    }
+  }
+
+  /// Ordered pages use a table's dimensions when fitting it into the layout. A composite supplies its own width.
+  pub fn allows_geometry(self, name: &str, table: bool) -> bool {
+    match self {
+      Holder::Spatial => true,
+      Holder::Ordered if table => matches!(name, "w" | "h"),
+      Holder::Composite if table => name == "h",
+      _ => false,
+    }
+  }
+}
+
 /// Where problems go. Each is at a path in the call, as `additions[0].items[1].text`.
 pub trait Report {
   fn report(&mut self, problem: Problem);

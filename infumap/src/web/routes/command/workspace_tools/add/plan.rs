@@ -28,7 +28,7 @@ use infusdk::util::geometry::{GRID_SIZE, Vector};
 use infusdk::util::uid::Uid;
 use serde_json::{Value, json};
 
-use super::build::{At, Build, Holder, LINK_HEIGHT_BL, LINK_WIDTH_BL, TEXT_WIDTH_BL, WORK_WIDTH_BL, width_gr};
+use super::build::{At, Build, LINK_HEIGHT_BL, LINK_WIDTH_BL, TEXT_WIDTH_BL, WORK_WIDTH_BL, width_gr};
 use super::download::PDF_MIME_TYPE;
 use super::spec::{
   AddCall, Addition, Destination, InputSpec, Place, Problem, ProblemCode, Spec, SpecKind, TextSpec, WorkSpec,
@@ -46,7 +46,7 @@ use crate::web::routes::command::workspace_tools::access::ancestry;
 use crate::web::routes::command::workspace_tools::container_fragments::{
   children_order, is_tabular, item_link, spatial_prefix,
 };
-use crate::web::routes::command::workspace_tools::fields::has_pinned_bands;
+use crate::web::routes::command::workspace_tools::fields::{Holder, has_pinned_bands};
 use crate::web::routes::command::workspace_tools::geometry::{Rect, is_spatial_page};
 use crate::web::routes::command::workspace_tools::scope_name;
 
@@ -753,7 +753,7 @@ impl<'a> Planner<'a, '_> {
   fn check_placement(&mut self, spec: &Spec, container: &Item, holder: Holder) {
     let link = item_link(container);
     for (name, value) in [("x", spec.x), ("y", spec.y), ("w", spec.w), ("h", spec.h)] {
-      if value.is_none() || holder == Holder::Spatial {
+      if value.is_none() || holder.allows_geometry(name, matches!(spec.kind, SpecKind::Table(_))) {
         continue;
       }
       let why = match holder {
@@ -762,7 +762,7 @@ impl<'a> Planner<'a, '_> {
         Holder::Calendar => format!("{link} is a calendar page, which places items by \"date\""),
         _ => format!("{link} shows its items in order"),
       };
-      self.invalid(&format!("{}.{name}", spec.path), format!("{why}. x, y, w and h are only for spatial pages."));
+      self.invalid(&format!("{}.{name}", spec.path), format!("{why}. Omit \"{name}\"."));
     }
     if holder == Holder::Spatial && (spec.x.is_none() || spec.y.is_none()) {
       self.invalid(
@@ -1420,6 +1420,38 @@ mod tests {
     write(&mut t, &result).await;
     assert_eq!(titles(&t, &inns.id), ["Gion House", "Kyoto Inn"]);
     assert_eq!(titles(&t, &steps.id), ["First", "", ""]);
+  }
+
+  #[tokio::test]
+  async fn table_size_is_independent_of_spatial_position() {
+    let mut t = TestDb::new().await;
+    let home = t.home_id.clone();
+    let doc = arranged(&mut t, &home, "Tables", ArrangeAlgorithm::Document, "").await;
+    let rows = ["A", "B", "C", "D", "E", "F"].map(|text| json!({"type":"note","text":text}));
+    let add = |id: &Uid, item: Value| run(&t, json!({"additions":[{"at":{"into":link(id)},"items":[item]}]}));
+    let size = |item: &Item| (item.spatial_width_gr.unwrap() / GRID_SIZE, item.spatial_height_gr.unwrap() / GRID_SIZE);
+    let mut table = json!({"type":"table","title":"Names","columns":["Name"],"items":rows});
+    table["w"] = json!(18);
+    assert_eq!(size(&planned(add(&doc, table.clone())).items[0]), (18, 6));
+    table.as_object_mut().unwrap().remove("w");
+    table["h"] = json!(8);
+    assert_eq!(size(&planned(add(&doc, table.clone())).items[0]), (11, 8));
+    assert!(problems(add(&home, table.clone()))[0].2.contains("give each item \"x\" and \"y\""));
+    let group = json!({"type":"composite","w":14,"x":0,"y":0,"items":[table]});
+    assert_eq!(size(&planned(add(&home, group)).items[1]), (14, 8));
+
+    table["w"] = json!(18);
+    for layout in ["document", "list", "grid", "catalog", "justified"] {
+      let page = json!({"type":"page","title":"Nested","layout":layout,"items":[table]});
+      assert_eq!(size(&planned(add(&doc, page)).items[1]), (18, 8), "{layout}");
+    }
+    table["x"] = json!(0);
+    table["y"] = json!(1);
+    let found = problems(add(&doc, table));
+    assert_eq!(
+      found.iter().map(|p| p.1.as_str()).collect::<Vec<_>>(),
+      ["additions[0].items[0].x", "additions[0].items[0].y"]
+    );
   }
 
   #[tokio::test]

@@ -31,9 +31,8 @@ use crate::util::ordering::{compare_orderings, new_ordering, new_ordering_after,
 use crate::web::routes::command::scope::readable;
 use crate::web::routes::command::workspace_tools::add::{Destination, Place};
 use crate::web::routes::command::workspace_tools::container_fragments::{children_order, is_tabular, item_link};
-use crate::web::routes::command::workspace_tools::fields::{ProblemCode, has_pinned_bands};
+use crate::web::routes::command::workspace_tools::fields::{Holder, ProblemCode, has_pinned_bands};
 use crate::web::routes::command::workspace_tools::scope_name;
-use crate::web::routes::command::workspace_tools::update::current::Holder;
 
 /// Where a change sends an item.
 #[derive(Clone, Copy)]
@@ -44,6 +43,7 @@ pub enum Target<'c> {
 
 /// A change that puts an item back where it was: its action and the fields its old place needs.
 pub struct Back {
+  pub holder: Holder,
   /// `("moveTo", destination)` or `("trash", true)`.
   pub action: (&'static str, Value),
   /// x and y on a spatial page, the date on a calendar page, or the pinned band of a list page.
@@ -194,9 +194,10 @@ impl Planner<'_, '_> {
 
   /// Where an item is, as a change that puts it back there once it has moved.
   fn back(&self, item: &Item, parent: &Item) -> Back {
+    let holder = Holder::of(item, Some(parent));
     let mut set = Map::new();
     if parent.id == self.trash_page_id {
-      return Back { action: ("trash", Value::Bool(true)), set };
+      return Back { holder: Holder::Root, action: ("trash", Value::Bool(true)), set };
     }
     if item.relationship_to_parent == RelationshipToParent::Attachment {
       let siblings = self.children(&parent.id, true);
@@ -208,10 +209,10 @@ impl Planner<'_, '_> {
       {
         to["before"] = Value::String(link(&next.id));
       }
-      return Back { action: ("moveTo", to), set };
+      return Back { holder, action: ("moveTo", to), set };
     }
     let mut to = json!({ "into": link(&parent.id) });
-    match Holder::of(item, Some(parent)) {
+    match holder {
       Holder::Spatial => {
         for name in ["x", "y"] {
           if let Some(value) = current(item, name) {
@@ -254,7 +255,7 @@ impl Planner<'_, '_> {
       }
       Holder::Attachment | Holder::Root => {}
     }
-    Back { action: ("moveTo", to), set }
+    Back { holder, action: ("moveTo", to), set }
   }
 
   /// The group an item is in and its members there, if it is in one: two or more children of one parent sharing a
@@ -368,12 +369,7 @@ impl Planner<'_, '_> {
         self.invalid(&into_path, format!("{} shows a single item. Change its layout first.", item_link(&container)));
         return None;
       }
-      (ItemType::Page, layout) => match layout {
-        Some(ArrangeAlgorithm::SpatialStretch) | None => Holder::Spatial,
-        Some(ArrangeAlgorithm::Calendar) => Holder::Calendar,
-        Some(ArrangeAlgorithm::Table) => Holder::TableRows,
-        _ => Holder::Ordered,
-      },
+      (ItemType::Page, layout) => layout.map_or(Holder::Spatial, Holder::of_layout),
       (ItemType::Table, _) => Holder::TableRows,
       (ItemType::Composite, _) => Holder::Composite,
       _ => {
@@ -725,7 +721,7 @@ impl Planner<'_, '_> {
             link(&member_id)
           ));
         }
-        Back { action: ("moveTo", json!({ "below": link(&member_id) })), set: Map::new() }
+        Back { action: ("moveTo", json!({ "below": link(&member_id) })), ..back }
       }
       _ => back,
     }

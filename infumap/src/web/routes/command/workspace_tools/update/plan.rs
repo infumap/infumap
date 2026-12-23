@@ -34,7 +34,7 @@ use infusdk::util::uid::Uid;
 use infusdk::web::WebApiJsonSerializable;
 use serde_json::{Map, Value, json};
 
-use super::current::{Holder, PINS, calendar_date, changeable, column_specs, current, note_parts, restorable};
+use super::current::{PINS, calendar_date, changeable, column_specs, current, note_parts, restorable};
 use super::spec::{Change, UpdateCall};
 use crate::ai::search_eligibility::is_in_trash;
 use crate::storage::db::Db;
@@ -44,7 +44,7 @@ use crate::web::routes::command::workspace_tools::Access;
 use crate::web::routes::command::workspace_tools::access::{Grant, ancestry};
 use crate::web::routes::command::workspace_tools::container_fragments::{item_link, spatial_prefix};
 use crate::web::routes::command::workspace_tools::fields::{
-  ColumnSpec, Fields, LAYOUTS, MAX_INDENT, MAX_SIZE_BL, NOTE_INDENT_FLAGS, NOTE_INDENT_SHIFT, NOTE_STYLE_FLAGS,
+  ColumnSpec, Fields, Holder, LAYOUTS, MAX_INDENT, MAX_SIZE_BL, NOTE_INDENT_FLAGS, NOTE_INDENT_SHIFT, NOTE_STYLE_FLAGS,
   NoteStyle, Problem, ProblemCode, RATING_DISPLAYS, Report, STYLES, Setting, SettingValue, block_markdown, capitalized,
   has_pinned_bands, layout_without_sort, midday, settings, sort, title,
 };
@@ -645,10 +645,10 @@ impl<'a> Planner<'a, '_> {
     }
     // A moved item's undo takes it back, with the fields its old place needs in place of those for the new one.
     if let Some(back) = moved.as_mut().and_then(|moved| moved.back.take()) {
-      const PLACE: [&str; 7] = ["x", "y", "w", "h", "date", "endDate", "pinned"];
-      // A size applies only on a spatial page, so its old value goes back only to one.
-      let to_spatial = back.set.contains_key("x");
-      let kept = |name: &str| !PLACE.contains(&name) || (to_spatial && (name == "w" || name == "h"));
+      let kept = |name: &str| match name {
+        "w" | "h" => back.holder.allows_geometry(name, old.item_type == ItemType::Table),
+        _ => !super::PLACE.contains(&name),
+      };
       undo.set.retain(|name, _| kept(name));
       undo.clear.retain(|name| kept(name));
       undo.set.extend(back.set);
@@ -894,8 +894,7 @@ impl<'a> Planner<'a, '_> {
     true
   }
 
-  /// The fields of an item's place: x, y, w and h on a spatial page, dates on a calendar page, and the pinned band of a
-  /// list page. Whether one moved or resized it.
+  /// Apply position, size, calendar dates and list pinning. Report whether the item moved or resized.
   #[allow(clippy::too_many_arguments)]
   fn place(
     &mut self,
@@ -918,6 +917,7 @@ impl<'a> Planner<'a, '_> {
       None
     };
     let parent_link = parent.map_or_else(String::new, item_link);
+    let allowed = |name: &str| holder.allows_geometry(name, item_type == ItemType::Table);
     let mut placed = false;
     for (name, value, range) in [
       ("x", x, 0.0..=MAX_POSITION_BL),
@@ -926,7 +926,7 @@ impl<'a> Planner<'a, '_> {
       ("h", h, 1.0..=MAX_SIZE_BL),
     ] {
       let Some(value) = value else { continue };
-      if holder != Holder::Spatial {
+      if !allowed(name) {
         let why = match holder {
           Holder::Composite => format!("This item is in {parent_link}, a composite, which stacks its items in order"),
           Holder::TableRows => format!("This item is a row of {parent_link}: rows show in the table's order"),
@@ -935,7 +935,7 @@ impl<'a> Planner<'a, '_> {
           Holder::Root => "This page isn't on a page".to_owned(),
           _ => format!("This item is on {parent_link}, which shows its items in order"),
         };
-        self.invalid(&fields.path(name), format!("{why}. x, y, w and h are only for items on spatial pages."));
+        self.invalid(&fields.path(name), format!("{why}. Omit \"{name}\"."));
       } else if !range.contains(&value) {
         self
           .invalid(&fields.path(name), format!("\"{name}\" is in blocks, from {} to {}.", range.start(), range.end()));
@@ -982,12 +982,12 @@ impl<'a> Planner<'a, '_> {
           item.spatial_height_gr = Some(gr(h));
         }
       }
-    } else if holder == Holder::Spatial {
-      if let Some(w) = w {
+    } else {
+      if let Some(w) = w.filter(|_| allowed("w")) {
         undo.restore("w", current(old, "w"));
         item.spatial_width_gr = Some(gr(w));
       }
-      if let Some(h) = h {
+      if let Some(h) = h.filter(|_| allowed("h")) {
         undo.restore("h", current(old, "h"));
         // The toolbar's "Fixed height".
         if item_type == ItemType::Note {

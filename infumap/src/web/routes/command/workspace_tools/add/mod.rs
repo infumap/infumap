@@ -40,7 +40,7 @@ use super::{OpenAiToolFunctionSpec, OpenAiToolSpec};
 use crate::storage::db::Db;
 use crate::storage::object::ObjectStore;
 use crate::web::routes::command::scope::ResolvedScope;
-pub(in crate::web::routes::command) use build::{At, Build, Holder};
+pub(in crate::web::routes::command) use build::{At, Build};
 pub(in crate::web::routes::command) use download::Downloader;
 pub(crate) use download::web_download_url_from_config;
 pub(super) use plan::{Grant, problems_json, visible_columns};

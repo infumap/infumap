@@ -28,8 +28,8 @@ use time::Date;
 
 pub use super::super::fields::{ColumnSpec, NoteStyle, Problem, ProblemCode, Sort};
 use super::super::fields::{
-  Fields, LAYOUTS, MAX_INDENT, MAX_SIZE_BL, NOTE_INDENT_SHIFT, RATING_DISPLAYS, Report, STYLES, Setting, SettingValue,
-  block_markdown, capitalized, columns, describe, layout_without_sort, settings, sort, title,
+  Fields, Holder, LAYOUTS, MAX_INDENT, MAX_SIZE_BL, NOTE_INDENT_SHIFT, RATING_DISPLAYS, Report, STYLES, Setting,
+  SettingValue, block_markdown, capitalized, columns, describe, layout_without_sort, settings, sort, title,
 };
 use crate::util::mime::mime_type_from_title_extension;
 
@@ -176,8 +176,9 @@ pub struct Spec {
   /// In blocks, on a spatial page.
   pub x: Option<f64>,
   pub y: Option<f64>,
+  /// Width in blocks.
   pub w: Option<f64>,
-  /// A table's height, a note's fixed height, or a vertical divider's length, in blocks, on a spatial page.
+  /// A table's height, a note's fixed height, or a vertical divider's length, in blocks.
   pub h: Option<f64>,
   /// On a calendar page. `end_date` is inclusive and not before `date`.
   pub date: Option<Date>,
@@ -430,39 +431,14 @@ pub fn destination(value: &Value, path: &str, reader: &mut dyn Report) -> Option
   }
 }
 
-/// What holds an item, as far as the call says. Items added `into` an existing container are placed by it, which only
-/// the database knows, so their placement fields are checked later.
-#[derive(Clone, Copy, Debug, PartialEq)]
-enum Parent {
-  Destination,
-  Spatial,
-  Calendar,
-  /// A document, list, grid, catalog or justified page: placed in order.
-  Ordered,
-  Composite,
-  TableRows,
-  Attachment,
-}
-
-impl Parent {
-  fn of_layout(layout: ArrangeAlgorithm) -> Parent {
-    match layout {
-      ArrangeAlgorithm::SpatialStretch => Parent::Spatial,
-      ArrangeAlgorithm::Calendar => Parent::Calendar,
-      ArrangeAlgorithm::Table => Parent::TableRows,
-      _ => Parent::Ordered,
-    }
-  }
-
-  /// Why x, y, w and h don't apply here.
-  fn no_position(self) -> &'static str {
-    match self {
-      Parent::Attachment => "Attachments belong to their holder. Omit position and size coordinates.",
-      Parent::Composite => "An item in a composite has no position: the composite stacks its items in order.",
-      Parent::TableRows => "A table row has no position: rows show in the table's order.",
-      Parent::Calendar => "A calendar page places items by \"date\", not by position.",
-      _ => "x, y, w and h are only for items on a spatial page; this page shows its items in order.",
-    }
+fn no_position(holder: Holder, name: &str) -> &'static str {
+  match holder {
+    Holder::Attachment => "Attachments belong to their holder. Omit position and size coordinates.",
+    Holder::Composite if name == "w" => "Items in a composite take its width. Omit \"w\".",
+    Holder::Composite => "An item in a composite has no position: the composite stacks its items in order.",
+    Holder::TableRows => "A table row has no position: rows show in the table's order.",
+    Holder::Calendar => "A calendar page places items by \"date\", not by position.",
+    _ => "This page shows its items in order. Omit this field.",
   }
 }
 
@@ -604,6 +580,7 @@ impl Reader {
         None
       }
     };
+    // For an existing container the database tells us the holder at planning time.
     let parent = match at {
       Some(Destination::AttachTo { ref field, ref before, .. }) => {
         if before.is_some() {
@@ -614,11 +591,11 @@ impl Reader {
         {
           self.problem(&fields.path("at.field"), "Give one item and a nonempty field name.");
         }
-        Parent::Attachment
+        Some(Holder::Attachment)
       }
       // Below an item is in a composite, whether the item is in one already or one is made.
-      Some(Destination::Below { .. }) => Parent::Composite,
-      _ => Parent::Destination,
+      Some(Destination::Below { .. }) => Some(Holder::Composite),
+      _ => None,
     };
     let items = items?;
     if items.is_empty() {
@@ -636,7 +613,7 @@ impl Reader {
     Some(Addition { at_path, at, items })
   }
 
-  fn specs(&mut self, values: &[Value], path: &str, parent: Parent, depth: usize) -> Vec<Spec> {
+  fn specs(&mut self, values: &[Value], path: &str, parent: Option<Holder>, depth: usize) -> Vec<Spec> {
     let mut specs = Vec::new();
     for (index, value) in values.iter().enumerate() {
       let path = format!("{path}[{index}]");
@@ -649,7 +626,7 @@ impl Reader {
     specs
   }
 
-  fn spec(&mut self, value: &Value, path: &str, parent: Parent, depth: usize) -> Option<Spec> {
+  fn spec(&mut self, value: &Value, path: &str, parent: Option<Holder>, depth: usize) -> Option<Spec> {
     if depth > MAX_DEPTH {
       self.limit(path, format!("Items can nest at most {MAX_DEPTH} deep. Add deeper items in a later call."));
       return None;
@@ -679,13 +656,13 @@ impl Reader {
     let h = if matches!(type_name, "a table" | "a note" | "a divider") { fields.number("h", self) } else { None };
     let date = fields.date("date", self);
     let end_date = fields.date("endDate", self);
-    self.check_placement(&fields, parent, x, y, w, h, date, end_date);
+    self.check_placement(&fields, parent, item_type, x, y, w, h, date, end_date);
 
     let kind = match type_name {
       "a note" => self.note(&mut fields),
       "a page" => self.page(&mut fields, depth),
       "a composite" => {
-        if parent == Parent::Composite {
+        if parent == Some(Holder::Composite) {
           self.problem(
             &fields.path("type"),
             "A composite can't hold a composite. Put these items in the outer composite, or use a page.",
@@ -695,7 +672,7 @@ impl Reader {
         if items.is_some_and(|items| items.is_empty()) {
           self.problem(&fields.path("items"), "A composite needs at least one item.");
         }
-        let items = items.map(|items| self.specs(items, &fields.path("items"), Parent::Composite, depth + 1));
+        let items = items.map(|items| self.specs(items, &fields.path("items"), Some(Holder::Composite), depth + 1));
         let title =
           if fields.has("title") { title(&mut fields, self) } else { fields.value("title").map(|_| String::new()) };
         items.map(|items| SpecKind::Composite { items, title })
@@ -721,7 +698,7 @@ impl Reader {
     };
 
     let field = fields.field_name(self);
-    if field.is_some() && (depth == 1 || parent != Parent::Attachment) {
+    if field.is_some() && (depth == 1 || parent != Some(Holder::Attachment)) {
       self.problem(
         &fields.path("field"),
         "Put field on an item inside attachments, or beside attachTo in at for an existing holder. A row itself has no field.",
@@ -751,7 +728,7 @@ impl Reader {
     };
     let settings = settings(&mut fields, item_type, layout, self);
     let pinned = fields.choice("pinned", PINS, false, self);
-    if pinned.is_some() && !matches!(parent, Parent::Ordered | Parent::Destination) {
+    if pinned.is_some() && !matches!(parent, Some(Holder::Ordered) | None) {
       self.problem(&fields.path("pinned"), "\"pinned\" is for items in a list page: its top or bottom band.");
     }
     fields.finish(self);
@@ -765,7 +742,7 @@ impl Reader {
 
   /// A divider's length is its width when it is horizontal and its height when vertical, and only a divider on a
   /// spatial page can be vertical: elsewhere dividers are lines between items.
-  fn check_divider(&mut self, spec: &Spec, parent: Parent) {
+  fn check_divider(&mut self, spec: &Spec, parent: Option<Holder>) {
     let vertical = spec.vertical();
     if vertical && spec.w.is_some() {
       self.problem(&format!("{}.w", spec.path), "A vertical divider's length is \"h\"; give \"h\" instead of \"w\".");
@@ -773,7 +750,7 @@ impl Reader {
     if !vertical && spec.h.is_some() {
       self.problem(&format!("{}.h", spec.path), "A horizontal divider's length is \"w\"; \"h\" is for a vertical one.");
     }
-    if vertical && !matches!(parent, Parent::Spatial | Parent::Destination) {
+    if vertical && !matches!(parent, Some(Holder::Spatial) | None) {
       self.problem(
         &format!("{}.direction", spec.path),
         "Only a divider on a spatial page can be vertical; elsewhere a divider is a line between items.",
@@ -788,7 +765,7 @@ impl Reader {
       let path = format!("{path}[{index}]");
       if value.is_null() {
         self.problem(&path, "Omit missing attachments. Give a table value its column name in \"field\".");
-      } else if let Some(spec) = self.spec(value, &path, Parent::Attachment, depth + 1) {
+      } else if let Some(spec) = self.spec(value, &path, Some(Holder::Attachment), depth + 1) {
         if let Some(name) = &spec.field
           && !names.insert(name.to_ascii_lowercase())
         {
@@ -807,7 +784,8 @@ impl Reader {
   fn check_placement(
     &mut self,
     fields: &Fields,
-    parent: Parent,
+    parent: Option<Holder>,
+    item_type: ItemType,
     x: Option<f64>,
     y: Option<f64>,
     w: Option<f64>,
@@ -815,7 +793,6 @@ impl Reader {
     date: Option<Date>,
     end_date: Option<Date>,
   ) {
-    let positioned = matches!(parent, Parent::Spatial | Parent::Destination);
     for (name, value, range) in [
       ("x", x, 0.0..=MAX_POSITION_BL),
       ("y", y, 0.0..=MAX_POSITION_BL),
@@ -823,8 +800,10 @@ impl Reader {
       ("h", h, 1.0..=MAX_SIZE_BL),
     ] {
       let Some(value) = value else { continue };
-      if !positioned {
-        self.problem(&fields.path(name), parent.no_position());
+      if let Some(holder) = parent
+        && !holder.allows_geometry(name, item_type == ItemType::Table)
+      {
+        self.problem(&fields.path(name), no_position(holder, name));
       } else if !range.contains(&value) {
         self
           .problem(&fields.path(name), format!("\"{name}\" is in blocks, from {} to {}.", range.start(), range.end()));
@@ -833,26 +812,26 @@ impl Reader {
     // Whether a field was given, valid or not: a wrong value is reported on its own.
     let (has_x, has_y) = (fields.has("x"), fields.has("y"));
     match parent {
-      Parent::Spatial if !has_x || !has_y => self.problem(
+      Some(Holder::Spatial) if !has_x || !has_y => self.problem(
         &fields.path,
         "An item on a spatial page needs \"x\" and \"y\": where its top left goes, in blocks from the page's top left.",
       ),
-      Parent::Destination if has_x != has_y => {
+      None if has_x != has_y => {
         self.problem(&fields.path, "\"x\" and \"y\" go together.");
       }
-      Parent::Destination if (fields.has("w") || h.is_some()) && !has_x && !has_y => {
+      None if item_type != ItemType::Table && (fields.has("w") || h.is_some()) && !has_x && !has_y => {
         self.problem(&fields.path, "\"w\" and \"h\" go with \"x\" and \"y\", on a spatial page.");
       }
       _ => {}
     }
 
-    let dated = matches!(parent, Parent::Calendar | Parent::Destination);
+    let dated = matches!(parent, Some(Holder::Calendar) | None);
     if !dated {
       for name in ["date", "endDate"].into_iter().filter(|name| fields.has(name)) {
         self.problem(&fields.path(name), format!("\"{name}\" is only for items on a calendar page."));
       }
     }
-    if parent == Parent::Calendar && date.is_none() && !fields.has("date") {
+    if parent == Some(Holder::Calendar) && date.is_none() && !fields.has("date") {
       self.problem(&fields.path, "An item on a calendar page needs \"date\": \"YYYY-MM-DD\".");
     }
     if dated && end_date.is_some() && !fields.has("date") {
@@ -1094,7 +1073,9 @@ impl Reader {
       _ => None,
     };
     let items = match (fields.array("items", false, self), layout) {
-      (Some(items), Some(layout)) => self.specs(items, &fields.path("items"), Parent::of_layout(layout), depth + 1),
+      (Some(items), Some(layout)) => {
+        self.specs(items, &fields.path("items"), Some(Holder::of_layout(layout)), depth + 1)
+      }
       _ => Vec::new(),
     };
     Some(SpecKind::Page(PageSpec { title: title?, layout: layout?, items, sort, columns }))
@@ -1118,7 +1099,7 @@ impl Reader {
       _ => None,
     };
     let items = match fields.array("items", false, self) {
-      Some(items) => self.specs(items, &fields.path("items"), Parent::TableRows, depth + 1),
+      Some(items) => self.specs(items, &fields.path("items"), Some(Holder::TableRows), depth + 1),
       None => Vec::new(),
     };
     Some(SpecKind::Table(TableSpec { title: title?, columns: columns?, items, sort }))
@@ -1295,6 +1276,19 @@ mod tests {
       at(json!({ "into": PAGE, "attach_to": NOTE }))[0].1,
       "Unknown property \"attach_to\". Did you mean \"attachTo\"?"
     );
+  }
+
+  #[test]
+  fn table_dimensions_still_require_valid_sizes_and_a_layout_that_uses_them() {
+    let table = json!({"type":"table","title":"T","columns":["Name"],"w":12,"h":8});
+    let composite = json!({"type":"composite","items":[table]});
+    assert_eq!(one_problem(into_page(json!([composite]))).0, "additions[0].items[0].items[0].w");
+    let mut row = table.clone();
+    row["items"] = json!([table]);
+    assert_eq!(problems(into_page(json!([row]))).len(), 2);
+    let mut invalid = table;
+    invalid["h"] = json!(0);
+    assert_eq!(one_problem(into_page(json!([invalid]))).1, "\"h\" is in blocks, from 1 to 200.");
   }
 
   #[test]

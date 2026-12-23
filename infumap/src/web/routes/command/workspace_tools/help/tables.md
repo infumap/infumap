@@ -2,14 +2,16 @@
 
 In a table or a page with "layout":"table", each direct child is a row. The first heading labels the row item. Later headings name fields.
 
-Create a table with infumap_add. On spatial pages, give "x", "y" and optional width "w" in blocks.
+Create a table with infumap_add. Include "x" and "y" only on spatial pages.
+
+Table "w" and "h" default to 11×6 blocks. Set "h" to show short tables in full and let long tables scroll. Allow for wrapped rows. The title and header each take one block when visible.
 
 Set column widths in blocks with "w". The last column fills the remaining space.
 
 Rows default to "sort":"title" (first column ascending). Set "sort" to "title_desc" for descending order, "type" to sort by item type, or "manual" to keep rows in the order supplied.
 
 {"additions":[{"at":{"into":"infumap://<page_id>"},"items":[
-  {"type":"table","x":2,"y":3,"w":20,"title":"Companies",
+  {"type":"table","x":2,"y":3,"w":20,"h":8,"title":"Companies",
    "columns":[{"name":"Company","w":5},{"name":"Country","w":4},{"name":"Rating","w":3},"Summary"],
    "items":[
      {"type":"note","text":"Toyota","attachments":[

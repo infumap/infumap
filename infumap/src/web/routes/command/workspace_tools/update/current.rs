@@ -20,10 +20,7 @@
 
 use std::collections::HashSet;
 
-use infusdk::item::{
-  ArrangeAlgorithm, DividerDirection, Item, ItemType, NoteFlags, PinnedTo, RatingType, RelationshipToParent,
-  TableColumn,
-};
+use infusdk::item::{ArrangeAlgorithm, DividerDirection, Item, ItemType, NoteFlags, PinnedTo, RatingType, TableColumn};
 use infusdk::util::geometry::GRID_SIZE;
 use infusdk::util::uid::Uid;
 use infusdk::web::WebApiJsonSerializable;
@@ -33,8 +30,8 @@ use time::{Date, OffsetDateTime};
 use crate::web::routes::command::workspace_tools::add::visible_columns;
 use crate::web::routes::command::workspace_tools::container_fragments::note_markdown_with_marks;
 use crate::web::routes::command::workspace_tools::fields::{
-  ALIGN_FLAGS, ALIGNS, ColumnSpec, LAYOUTS, NOTE_INDENT_FLAGS, NOTE_INDENT_SHIFT, NoteStyle, RATING_DISPLAYS, SETTINGS,
-  Setting, Sort, has_pinned_bands, layout_without_sort,
+  ALIGN_FLAGS, ALIGNS, ColumnSpec, Holder, LAYOUTS, NOTE_INDENT_FLAGS, NOTE_INDENT_SHIFT, NoteStyle, RATING_DISPLAYS,
+  SETTINGS, Setting, Sort, has_pinned_bands, layout_without_sort,
 };
 use crate::web::routes::command::workspace_tools::markdown::note_inline_text;
 
@@ -57,38 +54,6 @@ pub fn changeable(item_type: ItemType) -> bool {
       | ItemType::Image
       | ItemType::Text
   )
-}
-
-/// What holds an item, which decides the fields of its place it takes.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub enum Holder {
-  Spatial,
-  Calendar,
-  /// A document, list, grid, catalog or justified page.
-  Ordered,
-  Composite,
-  TableRows,
-  Attachment,
-  /// A page with no parent: the home page.
-  Root,
-}
-
-impl Holder {
-  pub fn of(item: &Item, parent: Option<&Item>) -> Holder {
-    let Some(parent) = parent else { return Holder::Root };
-    match (&item.relationship_to_parent, parent.item_type) {
-      (RelationshipToParent::Attachment, _) => Holder::Attachment,
-      (_, ItemType::Composite) => Holder::Composite,
-      (_, ItemType::Table) => Holder::TableRows,
-      (_, ItemType::Page) => match parent.arrange_algorithm {
-        Some(ArrangeAlgorithm::SpatialStretch) => Holder::Spatial,
-        Some(ArrangeAlgorithm::Calendar) => Holder::Calendar,
-        Some(ArrangeAlgorithm::Table) => Holder::TableRows,
-        _ => Holder::Ordered,
-      },
-      _ => Holder::Root,
-    }
-  }
 }
 
 /// A field's value as `set` takes it, or None where the item has none, which `clear` gives. Toolbar options are read
@@ -187,8 +152,22 @@ pub fn item_fields(item: &Item, parent: Option<&Item>, dock_page_id: &Uid) -> Va
     ItemType::File | ItemType::Image | ItemType::Text => vec!["title"],
     _ => Vec::new(),
   };
+  let size: &[&str] = match item.item_type {
+    ItemType::Rating => &[],
+    ItemType::Divider if item.divider_direction == Some(DividerDirection::Vertical) => &["h"],
+    ItemType::Note | ItemType::Table => &["w", "h"],
+    _ => &["w"],
+  };
+  names.extend(size.iter().filter(|name| holder.allows_geometry(name, item.item_type == ItemType::Table)));
+  let place: &[&str] = match holder {
+    Holder::Spatial => &["x", "y"],
+    Holder::Calendar => &["date", "endDate"],
+    Holder::Ordered if parent.is_some_and(|parent| has_pinned_bands(parent, dock_page_id)) => &["pinned"],
+    _ => &[],
+  };
+  names.extend_from_slice(place);
   let mut set = Map::new();
-  for name in names.drain(..) {
+  for name in names {
     if let Some(value) = current(item, name) {
       set.insert(name.to_owned(), value);
     }
@@ -202,24 +181,6 @@ pub fn item_fields(item: &Item, parent: Option<&Item>, dock_page_id: &Uid) -> Va
   // nothing there, so the undo of an alignment change, which restores what is stored, still gives it.
   if holder == Holder::TableRows && ALIGN_FLAGS.iter().all(|(_, bit)| flags.bits() & bit == 0) {
     set.remove("align");
-  }
-  let vertical = item.divider_direction == Some(DividerDirection::Vertical);
-  let place: &[&str] = match holder {
-    Holder::Spatial => match item.item_type {
-      ItemType::Rating => &["x", "y"],
-      ItemType::Divider if vertical => &["x", "y", "h"],
-      ItemType::Divider => &["x", "y", "w"],
-      ItemType::Note | ItemType::Table => &["x", "y", "w", "h"],
-      _ => &["x", "y", "w"],
-    },
-    Holder::Calendar => &["date", "endDate"],
-    Holder::Ordered if parent.is_some_and(|parent| has_pinned_bands(parent, dock_page_id)) => &["pinned"],
-    _ => &[],
-  };
-  for name in place {
-    if let Some(value) = current(item, name) {
-      set.insert((*name).to_owned(), value);
-    }
   }
   json!({ "item": format!("infumap://{}", item.id), "set": set })
 }

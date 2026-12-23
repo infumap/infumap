@@ -26,7 +26,7 @@ use infusdk::util::uid::Uid;
 
 use super::spec::{ColumnSpec, Sort, Spec, SpecKind};
 use crate::util::ordering::new_ordering_within;
-use crate::web::routes::command::workspace_tools::fields::midday;
+use crate::web::routes::command::workspace_tools::fields::{Holder, midday};
 use crate::web::routes::command::workspace_tools::geometry::gr;
 use crate::web::routes::command::workspace_tools::markdown::note_inline_text;
 
@@ -51,29 +51,6 @@ pub(super) const PAGE_DOCUMENT_WIDTH_BL: i64 = 30;
 pub(super) const PAGE_JUSTIFIED_ROW_ASPECT: f64 = 7.0;
 pub(super) const PAGE_CALENDAR_DAY_ROW_HEIGHT_BL: f64 = 1.0;
 const DEFAULT_SORT: Sort = Sort::Title { descending: false };
-
-/// What holds an item, which decides how it is placed.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub(in crate::web::routes::command) enum Holder {
-  Spatial,
-  Calendar,
-  /// A document, list, grid, catalog or justified page.
-  Ordered,
-  Composite,
-  TableRows,
-  Attachment,
-}
-
-impl Holder {
-  pub fn of_layout(layout: ArrangeAlgorithm) -> Holder {
-    match layout {
-      ArrangeAlgorithm::SpatialStretch => Holder::Spatial,
-      ArrangeAlgorithm::Calendar => Holder::Calendar,
-      ArrangeAlgorithm::Table => Holder::TableRows,
-      _ => Holder::Ordered,
-    }
-  }
-}
 
 /// Where an item goes.
 pub(in crate::web::routes::command) struct At {

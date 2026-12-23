@@ -115,8 +115,8 @@ pub(super) fn activity(result: &str) -> (String, Value) {
   write_activity(result, "Nothing changed", "changed")
 }
 
-/// The fields of an item's place, which a move or conversion replaces: said once, as "moved", rather than per field.
-const PLACE: &[&str] = &["x", "y", "w", "h", "date", "endDate", "pinned"];
+/// A move replaces these fields. Size can change independently.
+const PLACE: &[&str] = &["x", "y", "date", "endDate", "pinned"];
 
 /// What a call would change, for the user to approve: planned as it would run, without writing anything. Each change
 /// is the item's fields as a `fields` read gives them, before and after, where they differ, and where it goes.
@@ -182,8 +182,12 @@ pub(super) fn preview(
         let (was, now) = (fields(old), fields(item));
         let names = was.keys().chain(now.keys().filter(|name| !was.contains_key(*name))).collect::<Vec<_>>();
         for name in names {
-          let replaced = (moved || converted) && PLACE.contains(&name.as_str());
           let both = was.contains_key(name) && now.contains_key(name);
+          let replaced = (moved || converted)
+            && match name.as_str() {
+              "w" | "h" => !both,
+              field => PLACE.contains(&field),
+            };
           if replaced || (converted && !both) || was.get(name) == now.get(name) {
             continue;
           }
@@ -534,7 +538,7 @@ mod tests {
   }
 
   #[tokio::test]
-  async fn positions_and_sizes_are_for_spatial_pages_and_come_back_with_geometry() {
+  async fn spatial_positions_and_sizes_come_back_with_geometry() {
     let (mut canvas, mut list, mut note, mut other, mut listed, mut table) = Default::default();
     let f = Fixture::new(async |t| {
       canvas = spatial_page(t, &t.home_id.clone(), "Canvas").await;
@@ -587,13 +591,54 @@ mod tests {
     assert_eq!(found.len(), 2);
     assert_eq!(
       found[0].2,
-      format!(
-        "This item is on [List]({}), which shows its items in order. x, y, w and h are only for items on spatial pages.",
-        link(&list)
-      )
+      format!("This item is on [List]({}), which shows its items in order. Omit \"x\".", link(&list))
     );
     let found = problems(&f.call(json!({"changes": [{"item": link(&note), "set": {"x": -1}}]})).await);
     assert_eq!(found[0].2, "\"x\" is in blocks, from 0 to 1000.");
+  }
+
+  #[tokio::test]
+  async fn tables_can_be_resized_on_ordered_pages_and_undo_restores_their_size_after_a_move() {
+    let (mut home, mut list, mut table) = Default::default();
+    let f = Fixture::new(async |t| {
+      home = t.home_id.clone();
+      list = t.page(&home, "List").await;
+      table = hotels(t).await;
+    })
+    .await;
+    let change = json!({"changes": [{
+      "item": link(&table), "moveTo": {"into": link(&list)}, "set": {"w": 18, "h": 10, "pinned": "top"}
+    }]});
+    let preview = f.preview(change.clone()).await;
+    let lines = preview["entries"][0]["lines"].as_array().unwrap();
+    assert!(lines.contains(&json!("w: 16.0 → 18.0")) && lines.contains(&json!("h: 6.0 → 10.0")), "{preview}");
+    let result = f.call(change).await;
+    assert!(result.get("error").is_none(), "{result}");
+    let item = f.item(&table).await;
+    let fields = item_fields(&*f.db.lock().await, &item).unwrap();
+    let set = &fields["set"];
+    assert_eq!(set["w"], 18.0);
+    assert_eq!(set["h"], 10.0);
+    assert_eq!(set["pinned"], "top");
+    assert!(set.get("x").is_none() && set.get("y").is_none());
+    let change = |set: Value| json!({"changes":[{"item":link(&table),"set":set}]});
+    let found = problems(&f.call(change(json!({"x":3,"h":0}))).await);
+    assert_eq!(found[0].1, "changes[0].set.x");
+    assert_eq!(found[1].1, "changes[0].set.h");
+    let resized = f.call(change(json!({"h":12}))).await;
+    assert_eq!(resized["changed"][0]["undo"]["set"], json!({"h":10.0}));
+    let moved = f
+      .call(json!({"changes": [{
+        "item": link(&table), "moveTo": {"into": link(&home)}, "set": {"x": 1, "y": 2, "w": 14, "h": 7}
+      }]}))
+      .await;
+    assert!(moved.get("error").is_none(), "{moved}");
+    let undone = f.undo(&moved).await;
+    assert!(undone.get("error").is_none(), "{undone}");
+    let restored = f.item(&table).await;
+    assert_eq!(restored.parent_id.as_ref(), Some(&list));
+    assert_eq!(restored.spatial_width_gr, Some(18 * GRID_SIZE));
+    assert_eq!(restored.spatial_height_gr, Some(12 * GRID_SIZE));
   }
 
   #[tokio::test]
