@@ -47,7 +47,7 @@ impl Column {
         .as_u64()
         .and_then(|n| usize::try_from(n).ok())
         .map(Self::Number)
-        .ok_or_else(|| "Give a nonempty column heading or a whole column number starting at 0.".to_owned()),
+        .ok_or_else(|| "Give a visible field name.".to_owned()),
     }
   }
 
@@ -59,7 +59,10 @@ impl Column {
     };
     result.map_err(|error| {
       let choices = names.enumerate().map(|(index, name)| address(index, name)).collect::<Vec<_>>();
-      format!("{error} Its columns are {}. Copy a column number.", choices.join(", "))
+      format!(
+        r#"{error} Its columns are {}. Use a field name. For the first column, set "sort" to "title" or "title_desc"."#,
+        choices.join(", ")
+      )
     })
   }
 }

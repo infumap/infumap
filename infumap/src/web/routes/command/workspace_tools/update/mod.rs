@@ -76,7 +76,7 @@ pub(super) fn tool_spec() -> OpenAiToolSpec {
               "type": "object",
               "properties": {
                 "item": { "type": "string", "description": "The item's infumap:// link." },
-                "set": { "type": "object", "description": "Properties to change. For a table view use showColumn, hideColumn or removeColumn with a field name, rowHeading for the first heading, or columns for the visible list starting with the row heading. Values stay on their holders." },
+                "set": { "type": "object", "description": "Properties to change. For column edits, give the full visible list in \"columns\", row heading first. Omitted fields become hidden." },
                 "renameField": {
                   "type": "object",
                   "description": "Rename a field column and matching attachments on direct rows. Use alone in a call. No automatic undo.",

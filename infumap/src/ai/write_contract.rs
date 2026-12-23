@@ -115,7 +115,7 @@ fn check(value: &Value, path: &str) -> Option<(String, &'static str)> {
             "columns" | "hiddenColumns" if entry.get("from").is_some() => {
               return Some((
                 format!("{here}.from"),
-                r#"Use names in "columns", starting with the row heading, e.g. ["Company","Summary"]. Use set.showColumn or set.hideColumn to change the view, or renameField to rename attachments."#,
+                r#"List all visible columns in "columns", row heading first, e.g. ["Company","Summary"]. Use renameField to rename a field and its attachments."#,
               ));
             }
             "columns" | "hiddenColumns" if entry.get("field").is_some() => {

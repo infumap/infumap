@@ -43,7 +43,7 @@ impl Planner<'_, '_> {
     let path = format!("{change}.renameField");
     let columns = table.table_columns.as_deref().unwrap_or_default();
     let Some(column) = index_of(columns, &rename.from).filter(|_| is_tabular(table)) else {
-      self.invalid(&path, "Choose an existing field column. Use set.rowHeading to edit the first heading.");
+      self.invalid(&path, "Choose an existing field column. The row heading is the first entry in set.columns.");
       return;
     };
     if rename.to.is_empty()
@@ -149,7 +149,7 @@ impl Planner<'_, '_> {
       return;
     }
     if (single && list.is_some()) || (list.is_none() && hidden.is_some()) {
-      self.invalid(&path, "Use columns with optional hiddenColumns, or individual column operations, separately.");
+      self.invalid(&path, "Give the full visible list in set.columns, row heading first. Omit other column edits.");
       return;
     }
     let original = item.table_columns.as_deref().unwrap_or_default();
@@ -172,7 +172,7 @@ impl Planner<'_, '_> {
       columns = visible;
     } else {
       if shown == 0 {
-        self.invalid(&path, "Give columns starting with a row heading first.");
+        self.invalid(&path, "Give the full visible list in set.columns, row heading first.");
         return;
       }
       if let Some(heading) = heading {
@@ -212,7 +212,7 @@ impl Planner<'_, '_> {
         } else {
           self.invalid(
             &fields.path(key),
-            format!("There is no saved field column {name:?}. Use rowHeading for the first heading."),
+            format!("No saved field column {name:?}. The row heading is the first entry in set.columns."),
           );
           return;
         }
