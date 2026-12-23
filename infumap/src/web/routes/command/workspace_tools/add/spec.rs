@@ -28,8 +28,8 @@ use time::Date;
 
 pub use super::super::fields::{ColumnSpec, NoteStyle, Problem, ProblemCode, Sort};
 use super::super::fields::{
-  Fields, Holder, LAYOUTS, MAX_INDENT, MAX_SIZE_BL, NOTE_INDENT_SHIFT, RATING_DISPLAYS, Report, STYLES, Setting,
-  SettingValue, block_markdown, capitalized, columns, describe, layout_without_sort, settings, sort, title,
+  Fields, Holder, LAYOUTS, MAX_INDENT, NOTE_INDENT_SHIFT, RATING_DISPLAYS, Report, STYLES, Setting, SettingValue,
+  block_markdown, capitalized, columns, describe, layout_without_sort, settings, sort, title,
 };
 use crate::util::mime::mime_type_from_title_extension;
 
@@ -178,7 +178,7 @@ pub struct Spec {
   pub y: Option<f64>,
   /// Width in blocks.
   pub w: Option<f64>,
-  /// A table's height, a note's fixed height, or a vertical divider's length, in blocks.
+  /// A table or link's height, a note's fixed height, or a vertical divider's length, in blocks.
   pub h: Option<f64>,
   /// On a calendar page. `end_date` is inclusive and not before `date`.
   pub date: Option<Date>,
@@ -427,10 +427,9 @@ pub fn destination(value: &Value, path: &str, reader: &mut dyn Report) -> Option
   }
 }
 
-fn no_position(holder: Holder, name: &str) -> &'static str {
+fn no_position(holder: Holder) -> &'static str {
   match holder {
-    Holder::Attachment => "Attachments belong to their holder. Omit position and size coordinates.",
-    Holder::Composite if name == "w" => "Items in a composite take its width. Omit \"w\".",
+    Holder::Attachment => "Attachments belong to their holder. Omit \"x\" and \"y\".",
     Holder::Composite => "An item in a composite has no position: the composite stacks its items in order.",
     Holder::TableRows => "A table row has no position: rows show in the table's order.",
     Holder::Calendar => "A calendar page places items by \"date\", not by position.",
@@ -648,11 +647,10 @@ impl Reader {
 
     let x = fields.number("x", self);
     let y = fields.number("y", self);
-    let w = fields.number("w", self);
-    let h = if matches!(type_name, "a table" | "a note" | "a divider") { fields.number("h", self) } else { None };
+    let (w, h) = fields.size(item_type, self);
     let date = fields.date("date", self);
     let end_date = fields.date("endDate", self);
-    self.check_placement(&fields, parent, item_type, x, y, w, h, date, end_date);
+    self.check_placement(&fields, parent, x, y, date, end_date);
 
     let kind = match type_name {
       "a note" => self.note(&mut fields),
@@ -776,33 +774,23 @@ impl Reader {
     attachments
   }
 
-  #[allow(clippy::too_many_arguments)]
   fn check_placement(
     &mut self,
     fields: &Fields,
     parent: Option<Holder>,
-    item_type: ItemType,
     x: Option<f64>,
     y: Option<f64>,
-    w: Option<f64>,
-    h: Option<f64>,
     date: Option<Date>,
     end_date: Option<Date>,
   ) {
-    for (name, value, range) in [
-      ("x", x, 0.0..=MAX_POSITION_BL),
-      ("y", y, 0.0..=MAX_POSITION_BL),
-      ("w", w, 1.0..=MAX_SIZE_BL),
-      ("h", h, 1.0..=MAX_SIZE_BL),
-    ] {
+    for (name, value) in [("x", x), ("y", y)] {
       let Some(value) = value else { continue };
       if let Some(holder) = parent
-        && !holder.allows_geometry(name, item_type == ItemType::Table)
+        && holder != Holder::Spatial
       {
-        self.problem(&fields.path(name), no_position(holder, name));
-      } else if !range.contains(&value) {
-        self
-          .problem(&fields.path(name), format!("\"{name}\" is in blocks, from {} to {}.", range.start(), range.end()));
+        self.problem(&fields.path(name), no_position(holder));
+      } else if !(0.0..=MAX_POSITION_BL).contains(&value) {
+        self.problem(&fields.path(name), format!("\"{name}\" is in blocks, from 0 to {MAX_POSITION_BL}."));
       }
     }
     // Whether a field was given, valid or not: a wrong value is reported on its own.
@@ -814,9 +802,6 @@ impl Reader {
       ),
       None if has_x != has_y => {
         self.problem(&fields.path, "\"x\" and \"y\" go together.");
-      }
-      None if item_type != ItemType::Table && (fields.has("w") || h.is_some()) && !has_x && !has_y => {
-        self.problem(&fields.path, "\"w\" and \"h\" go with \"x\" and \"y\", on a spatial page.");
       }
       _ => {}
     }
@@ -1279,16 +1264,23 @@ mod tests {
   }
 
   #[test]
-  fn table_dimensions_still_require_valid_sizes_and_a_layout_that_uses_them() {
+  fn item_sizes_depend_on_the_item_type_and_not_the_parent() {
     let table = json!({"type":"table","title":"T","columns":["Name"],"w":12,"h":8});
     let composite = json!({"type":"composite","items":[table]});
-    assert_eq!(one_problem(into_page(json!([composite]))).0, "additions[0].items[0].items[0].w");
+    assert!(problems(into_page(json!([composite]))).is_empty());
     let mut row = table.clone();
     row["items"] = json!([table]);
-    assert_eq!(problems(into_page(json!([row]))).len(), 2);
+    assert!(problems(into_page(json!([row]))).is_empty());
     let mut invalid = table;
     invalid["h"] = json!(0);
     assert_eq!(one_problem(into_page(json!([invalid]))).1, "\"h\" is in blocks, from 1 to 200.");
+    assert!(problems(into_page(json!([{ "type": "divider", "w": 3 }]))).is_empty());
+    assert!(problems(into_page(json!([{ "type": "note", "text": "", "h": 3 }]))).is_empty());
+    let rating = json!({"type":"rating","value":3,"x":0,"y":0,"w":3,"h":3});
+    let found = problems(into_page(json!([rating])));
+    assert_eq!(found.len(), 2);
+    assert!(found.iter().any(|(path, _)| path.ends_with(".w")));
+    assert!(found.iter().any(|(path, _)| path.ends_with(".h")));
   }
 
   #[test]
@@ -1296,7 +1288,6 @@ mod tests {
     // Items added into an existing container are checked once it is known; only pairing and ranges here.
     assert!(problems(into_page(json!([{ "type": "divider", "x": 1, "y": 2, "date": "2027-01-01" }]))).is_empty());
     assert_eq!(one_problem(into_page(json!([{ "type": "divider", "x": 1 }]))).1, "\"x\" and \"y\" go together.");
-    assert_eq!(one_problem(into_page(json!([{ "type": "divider", "w": 3 }]))).0, "additions[0].items[0]");
     assert_eq!(
       one_problem(into_page(json!([{ "type": "divider", "x": -1, "y": 0 }]))).1,
       "\"x\" is in blocks, from 0 to 1000."
@@ -1306,14 +1297,6 @@ mod tests {
       "additions[0].items[0].w"
     );
     assert_eq!(one_problem(into_page(json!([{ "type": "divider", "x": "left", "y": 0 }]))).1, "\"x\" is a number.");
-    assert_eq!(
-      one_problem(into_page(json!([{ "type": "note", "text": "", "h": 3 }]))).1,
-      "\"w\" and \"h\" go with \"x\" and \"y\", on a spatial page."
-    );
-    assert_eq!(
-      one_problem(into_page(json!([{ "type": "rating", "value": 3, "h": 3 }]))).1,
-      "A rating has no property \"h\". Its properties are \"type\", \"x\", \"y\", \"w\", \"date\", \"endDate\", \"value\", \"display\", \"field\", \"attachments\", \"pinned\"."
-    );
 
     let in_page = |layout: &str, item: Value| {
       problems(into_page(json!([{ "type": "page", "title": "P", "layout": layout, "items": [item] }])))
@@ -1367,7 +1350,7 @@ mod tests {
     let attached = problems(
       json!({ "additions": [{ "at": { "attachTo": NOTE }, "items": [{ "type": "divider", "x": 0, "y": 0 }] }] }),
     );
-    assert_eq!(attached[0].1, "Attachments belong to their holder. Omit position and size coordinates.");
+    assert_eq!(attached[0].1, "Attachments belong to their holder. Omit \"x\" and \"y\".");
     let in_composite =
       problems(into_page(json!([{ "type": "composite", "items": [{ "type": "divider", "x": 0, "y": 0 }] }])));
     assert_eq!(in_composite[0].1, "An item in a composite has no position: the composite stacks its items in order.");

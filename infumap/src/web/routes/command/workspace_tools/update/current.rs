@@ -31,7 +31,7 @@ use crate::web::routes::command::workspace_tools::add::visible_columns;
 use crate::web::routes::command::workspace_tools::container_fragments::note_markdown_with_marks;
 use crate::web::routes::command::workspace_tools::fields::{
   ALIGN_FLAGS, ALIGNS, ColumnSpec, Holder, LAYOUTS, NOTE_INDENT_FLAGS, NOTE_INDENT_SHIFT, NoteStyle, RATING_DISPLAYS,
-  SETTINGS, Setting, Sort, has_pinned_bands, layout_without_sort,
+  SETTINGS, Setting, Sort, has_pinned_bands, layout_without_sort, size_fields,
 };
 use crate::web::routes::command::workspace_tools::markdown::note_inline_text;
 
@@ -152,13 +152,11 @@ pub fn item_fields(item: &Item, parent: Option<&Item>, dock_page_id: &Uid) -> Va
     ItemType::File | ItemType::Image | ItemType::Text => vec!["title"],
     _ => Vec::new(),
   };
-  let size: &[&str] = match item.item_type {
-    ItemType::Rating => &[],
-    ItemType::Divider if item.divider_direction == Some(DividerDirection::Vertical) => &["h"],
-    ItemType::Note | ItemType::Table => &["w", "h"],
-    _ => &["w"],
-  };
-  names.extend(size.iter().filter(|name| holder.allows_geometry(name, item.item_type == ItemType::Table)));
+  if item.item_type == ItemType::Divider {
+    names.push(if item.divider_direction == Some(DividerDirection::Vertical) { "h" } else { "w" });
+  } else {
+    names.extend_from_slice(size_fields(item.item_type));
+  }
   let place: &[&str] = match holder {
     Holder::Spatial => &["x", "y"],
     Holder::Calendar => &["date", "endDate"],

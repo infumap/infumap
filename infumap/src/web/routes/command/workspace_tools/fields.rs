@@ -26,7 +26,7 @@
 use infusdk::item::{
   ArrangeAlgorithm, CompositeFlags, DividerDirection, IMAGE_NO_CROP_FLAG, Item, ItemIconMode, ItemType, NoteFlags,
   PAGE_HIDE_DOCUMENT_TITLE_FLAG, PAGE_SHOW_TABLE_COL_HEADER_FLAG, PAGE_TABLE_WRAP_ROWS_FLAG, RatingType,
-  RelationshipToParent, TableColumnAlign, TableFlags,
+  RelationshipToParent, TableColumnAlign, TableFlags, is_x_sizeable_item_type,
 };
 use infusdk::util::geometry::GRID_SIZE;
 use infusdk::util::uid::Uid;
@@ -72,15 +72,15 @@ impl Holder {
       _ => Holder::Root,
     }
   }
+}
 
-  /// Ordered pages use a table's dimensions when fitting it into the layout. A composite supplies its own width.
-  pub fn allows_geometry(self, name: &str, table: bool) -> bool {
-    match self {
-      Holder::Spatial => true,
-      Holder::Ordered if table => matches!(name, "w" | "h"),
-      Holder::Composite if table => name == "h",
-      _ => false,
-    }
+/// Size belongs to the item even when its layout fits it to the available space. A link stores its own size
+/// independently of its target. A divider uses only the dimension along its direction.
+pub fn size_fields(item_type: ItemType) -> &'static [&'static str] {
+  match item_type {
+    ItemType::Note | ItemType::Table | ItemType::Link | ItemType::Divider => &["w", "h"],
+    _ if is_x_sizeable_item_type(item_type) => &["w"],
+    _ => &[],
   }
 }
 
@@ -654,6 +654,22 @@ impl<'v> Fields<'v> {
         None
       }
     }
+  }
+
+  pub fn size(&mut self, item_type: ItemType, reader: &mut dyn Report) -> (Option<f64>, Option<f64>) {
+    let names = size_fields(item_type);
+    let mut dimension = |name| {
+      if !names.contains(&name) {
+        return None;
+      }
+      let value = self.number(name, reader)?;
+      if !(1.0..=MAX_SIZE_BL).contains(&value) {
+        reader.problem(&self.path(name), format!("\"{name}\" is in blocks, from 1 to {MAX_SIZE_BL}."));
+        return None;
+      }
+      Some(value)
+    };
+    (dimension("w"), dimension("h"))
   }
 
   pub fn integer(&mut self, name: &'static str, required: bool, reader: &mut dyn Report) -> Option<i64> {

@@ -43,7 +43,6 @@ pub enum Target<'c> {
 
 /// A change that puts an item back where it was: its action and the fields its old place needs.
 pub struct Back {
-  pub holder: Holder,
   /// `("moveTo", destination)` or `("trash", true)`.
   pub action: (&'static str, Value),
   /// x and y on a spatial page, the date on a calendar page, or the pinned band of a list page.
@@ -197,7 +196,7 @@ impl Planner<'_, '_> {
     let holder = Holder::of(item, Some(parent));
     let mut set = Map::new();
     if parent.id == self.trash_page_id {
-      return Back { holder: Holder::Root, action: ("trash", Value::Bool(true)), set };
+      return Back { action: ("trash", Value::Bool(true)), set };
     }
     if item.relationship_to_parent == RelationshipToParent::Attachment {
       let siblings = self.children(&parent.id, true);
@@ -209,7 +208,7 @@ impl Planner<'_, '_> {
       {
         to["before"] = Value::String(link(&next.id));
       }
-      return Back { holder, action: ("moveTo", to), set };
+      return Back { action: ("moveTo", to), set };
     }
     let mut to = json!({ "into": link(&parent.id) });
     match holder {
@@ -255,7 +254,7 @@ impl Planner<'_, '_> {
       }
       Holder::Attachment | Holder::Root => {}
     }
-    Back { holder, action: ("moveTo", to), set }
+    Back { action: ("moveTo", to), set }
   }
 
   /// The group an item is in and its members there, if it is in one: two or more children of one parent sharing a

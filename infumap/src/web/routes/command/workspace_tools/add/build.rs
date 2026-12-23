@@ -58,20 +58,22 @@ pub(in crate::web::routes::command) struct At {
   pub relationship: RelationshipToParent,
   pub ordering: Vec<u8>,
   pub holder: Holder,
-  /// The width of the composite an item is in, which its members take.
+  /// The width of the composite an item is in, used for its default width.
   pub composite_width_gr: Option<i64>,
   pub pinned_to: Option<PinnedTo>,
   /// Whether the parent is a list page with pinned bands, which a spec's "pinned" can put the item in.
   pub pins: bool,
 }
 
-/// An item's width: a composite's members take the composite's, but for pages, which keep their own up to the
-/// composite's; otherwise the spec's, or the default for its type.
+/// Members default to their composite's width. A page defaults to the smaller of that and its usual width.
 pub(in crate::web::routes::command) fn width_gr(spec: &Spec, at: &At, default_bl: i64) -> i64 {
+  if let Some(w) = spec.w {
+    return gr(w);
+  }
   match at.composite_width_gr {
     Some(width) if !matches!(spec.kind, SpecKind::Page(_)) => width,
     Some(width) => (default_bl * GRID_SIZE).min(width),
-    None => spec.w.map_or(default_bl * GRID_SIZE, gr),
+    None => default_bl * GRID_SIZE,
   }
 }
 

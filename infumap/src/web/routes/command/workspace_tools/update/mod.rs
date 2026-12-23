@@ -183,11 +183,7 @@ pub(super) fn preview(
         let names = was.keys().chain(now.keys().filter(|name| !was.contains_key(*name))).collect::<Vec<_>>();
         for name in names {
           let both = was.contains_key(name) && now.contains_key(name);
-          let replaced = (moved || converted)
-            && match name.as_str() {
-              "w" | "h" => !both,
-              field => PLACE.contains(&field),
-            };
+          let replaced = (moved || converted) && PLACE.contains(&name.as_str());
           if replaced || (converted && !both) || was.get(name) == now.get(name) {
             continue;
           }
@@ -588,13 +584,84 @@ mod tests {
     assert_eq!((stored(&f.item(&note).await), stored(&f.item(&table).await)), before);
 
     let found = problems(&f.call(json!({"changes": [{"item": link(&listed), "set": {"x": 1, "w": 4}}]})).await);
-    assert_eq!(found.len(), 2);
+    assert_eq!(found.len(), 1);
     assert_eq!(
       found[0].2,
       format!("This item is on [List]({}), which shows its items in order. Omit \"x\".", link(&list))
     );
     let found = problems(&f.call(json!({"changes": [{"item": link(&note), "set": {"x": -1}}]})).await);
     assert_eq!(found[0].2, "\"x\" is in blocks, from 0 to 1000.");
+  }
+
+  #[tokio::test]
+  async fn undo_restores_fixed_and_automatic_height_when_moving_back_to_a_grid() {
+    let (mut grid, mut canvas, mut fixed, mut auto) = Default::default();
+    let f = Fixture::new(async |t| {
+      let home = t.home_id.clone();
+      canvas = spatial_page(t, &home, "Canvas").await;
+      grid = t.page(&home, "Grid").await;
+      let mut page = t.db.item.get(&grid).unwrap().clone();
+      page.arrange_algorithm = Some(ArrangeAlgorithm::Grid);
+      t.db.item.update(&page).await.unwrap();
+      fixed = t
+        .note_with(&grid, "Fixed", |item| {
+          item.spatial_width_gr = Some(6 * GRID_SIZE);
+          item.spatial_height_gr = Some(2 * GRID_SIZE);
+          item.flags = Some(NoteFlags::ExplicitHeight.bits());
+        })
+        .await;
+      auto = t.note(&grid, "Auto", RelationshipToParent::Child).await;
+    })
+    .await;
+    let read = async |id: &Uid| {
+      let item = f.item(id).await;
+      assert_eq!(item.parent_id.as_ref(), Some(&grid));
+      item_fields(&*f.db.lock().await, &item).unwrap()
+    };
+    let before = (read(&fixed).await, read(&auto).await);
+    assert_eq!(before.0["set"]["w"], 6.0);
+    assert_eq!(before.0["set"]["h"], 2.0);
+    assert!(before.1["set"].get("h").is_none());
+
+    let change = json!({"changes": [
+      {"item": link(&fixed), "moveTo": {"into": link(&canvas)}, "set": {"x": 1, "y": 3, "w": 12, "h": 5}},
+      {"item": link(&auto), "moveTo": {"into": link(&canvas)}, "set": {"x": 1, "y": 9, "w": 10, "h": 4}}
+    ]});
+    let preview = f.preview(change.clone()).await;
+    assert!(preview["entries"][1]["lines"].as_array().unwrap().contains(&json!("h: (none) → 4.0")), "{preview}");
+    let moved = f.call(change).await;
+    assert!(moved.get("error").is_none(), "{moved}");
+    let undone = f.undo(&moved).await;
+    assert!(undone.get("error").is_none(), "{undone}");
+    assert_eq!((read(&fixed).await, read(&auto).await), before);
+
+    let cleared = f.call(json!({"changes": [{"item": link(&fixed), "clear": ["h"]}]})).await;
+    assert!(read(&fixed).await["set"].get("h").is_none());
+    let undone = f.undo(&cleared).await;
+    assert!(undone.get("error").is_none(), "{undone}");
+    assert_eq!(read(&fixed).await, before.0);
+  }
+
+  #[tokio::test]
+  async fn resizing_a_table_link_changes_only_the_link() {
+    let (mut table, mut placement) = Default::default();
+    let f = Fixture::new(async |t| {
+      let list = t.page(&t.home_id.clone(), "List").await;
+      table = hotels(t).await;
+      placement = t.link(&list, &table).await;
+    })
+    .await;
+    let before = stored(&f.item(&placement).await);
+    let original = stored(&f.item(&table).await);
+    let resized = f.call(json!({"changes": [{"item": link(&placement), "set": {"w": 12, "h": 8}}]})).await;
+    assert!(resized.get("error").is_none(), "{resized}");
+    let item = f.item(&placement).await;
+    let fields = item_fields(&*f.db.lock().await, &item).unwrap();
+    assert_eq!(fields["set"]["w"], 12.0);
+    assert_eq!(fields["set"]["h"], 8.0);
+    assert_eq!(stored(&f.item(&table).await), original);
+    f.undo(&resized).await;
+    assert_eq!(stored(&f.item(&placement).await), before);
   }
 
   #[tokio::test]
@@ -778,6 +845,21 @@ mod tests {
     for (id, before) in [&divider, &link_item, &listed, &dated].into_iter().zip(stored_before) {
       assert_eq!(stored(&f.item(id).await), before);
     }
+
+    let moved = f
+      .call(json!({"changes": [{
+        "item": link(&divider), "moveTo": {"into": link(&list)}, "set": {"w": 8}
+      }]}))
+      .await;
+    assert!(moved.get("error").is_none(), "{moved}");
+    let horizontal = f.item(&divider).await;
+    let fields = item_fields(&*f.db.lock().await, &horizontal).unwrap();
+    assert_eq!(fields["set"]["w"], 8.0);
+    assert!(fields["set"].get("h").is_none());
+    let wrong_axis = f.call(json!({"changes": [{"item": link(&divider), "set": {"h": 2}}]})).await;
+    assert_eq!(problems(&wrong_axis)[0].1, "changes[0].set.h");
+    f.undo(&moved).await;
+    assert_eq!(f.item(&divider).await.spatial_width_gr, Some(6 * GRID_SIZE));
 
     let found = problems(
       &f.call(json!({"changes": [
@@ -1019,7 +1101,7 @@ mod tests {
     assert!(set(&attached).get("align").is_none(), "{}", set(&attached));
     assert_eq!(
       set(&row),
-      &json!({"text": "Gion House", "style": "paragraph", "border": true, "copyButton": false, "icon": "auto"})
+      &json!({"text": "Gion House", "style": "paragraph", "border": true, "copyButton": false, "icon": "auto", "w": 1.0})
     );
 
     let result = f.call(json!({ "changes": changes })).await;

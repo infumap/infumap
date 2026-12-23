@@ -47,7 +47,7 @@ use crate::web::routes::command::workspace_tools::container_fragments::{
   children_order, is_tabular, item_link, spatial_prefix,
 };
 use crate::web::routes::command::workspace_tools::fields::{Holder, has_pinned_bands};
-use crate::web::routes::command::workspace_tools::geometry::{Rect, is_spatial_page};
+use crate::web::routes::command::workspace_tools::geometry::{Rect, gr, is_spatial_page};
 use crate::web::routes::command::workspace_tools::scope_name;
 
 impl InputSpec {
@@ -574,8 +574,8 @@ impl<'a> Planner<'a, '_> {
       (true, _) => (parent.clone(), anchor.ordering.clone()),
       (false, Some((composite, ordering))) => (composite.clone(), ordering.clone()),
       (false, None) => {
-        // The composite takes the item's place, pin and width included; members take a composite's width. An item
-        // with no width of its own gets CompositeFns.create's, not COMPOSITE_WIDTH_BL, which is for composites added.
+        // The composite takes the item's place, pin and width included. If the item has no width of its own,
+        // use the default from CompositeFns.create for a composite made by stacking.
         let width = anchor.spatial_width_gr.filter(|_| is_x_sizeable_item_type(anchor.item_type));
         let mut composite = Item::new_composite(
           &parent.id,
@@ -752,8 +752,8 @@ impl<'a> Planner<'a, '_> {
   /// items in containers created by the call were made when it was read.
   fn check_placement(&mut self, spec: &Spec, container: &Item, holder: Holder) {
     let link = item_link(container);
-    for (name, value) in [("x", spec.x), ("y", spec.y), ("w", spec.w), ("h", spec.h)] {
-      if value.is_none() || holder.allows_geometry(name, matches!(spec.kind, SpecKind::Table(_))) {
+    for (name, value) in [("x", spec.x), ("y", spec.y)] {
+      if value.is_none() || holder == Holder::Spatial {
         continue;
       }
       let why = match holder {
@@ -1174,7 +1174,7 @@ impl<'a> Build for Planner<'a, '_> {
           ordering,
           position,
           width(LINK_WIDTH_BL),
-          LINK_HEIGHT_BL * GRID_SIZE,
+          spec.h.map_or(LINK_HEIGHT_BL * GRID_SIZE, gr),
           relationship,
           &target.id,
         )
@@ -1372,7 +1372,7 @@ mod tests {
     assert_eq!(composite.spatial_width_gr, Some(12 * GRID_SIZE));
     let heading = created("additions[0].items[0].items[0]");
     assert_eq!(heading.flags, Some(NoteFlags::Heading2.bits()));
-    assert_eq!(heading.spatial_width_gr, Some(12 * GRID_SIZE), "members take the composite's width");
+    assert_eq!(heading.spatial_width_gr, Some(12 * GRID_SIZE), "members default to the composite's width");
     let text = created("additions[0].items[0].items[1]");
     assert_eq!(text.title.as_deref(), Some("Two inns, both with breakfast."));
     assert_eq!(text.inline_marks, Some(vec![10, 14, 1]));
@@ -1420,6 +1420,31 @@ mod tests {
     write(&mut t, &result).await;
     assert_eq!(titles(&t, &inns.id), ["Gion House", "Kyoto Inn"]);
     assert_eq!(titles(&t, &steps.id), ["First", "", ""]);
+  }
+
+  #[tokio::test]
+  async fn composite_members_keep_explicit_sizes_and_otherwise_use_the_composite_width() {
+    let mut t = TestDb::new().await;
+    let home = t.home_id.clone();
+    let doc = arranged(&mut t, &home, "Trip", ArrangeAlgorithm::Document, "").await;
+    let target = table(&mut t, &home, "Hotels", &["Name"]).await;
+    let plan = planned(run(
+      &t,
+      json!({"additions": [{"at": {"into": link(&doc)}, "items": [
+        {"type": "composite", "w": 12, "items": [
+          {"type": "note", "text": "Hotels", "h": 2},
+          {"type": "page", "title": "Map", "layout": "spatial", "w": 14},
+          {"type": "link", "target": link(&target), "w": 9, "h": 5},
+          {"type": "divider", "w": 7}
+        ]}
+      ]}]}),
+    ));
+    let sizes = plan
+      .items
+      .iter()
+      .map(|item| (item.spatial_width_gr.unwrap() / GRID_SIZE, item.spatial_height_gr.map(|h| h / GRID_SIZE)))
+      .collect::<Vec<_>>();
+    assert_eq!(sizes, [(12, None), (12, Some(2)), (14, None), (9, Some(5)), (7, Some(1))]);
   }
 
   #[tokio::test]

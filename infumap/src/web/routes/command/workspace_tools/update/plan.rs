@@ -44,8 +44,8 @@ use crate::web::routes::command::workspace_tools::Access;
 use crate::web::routes::command::workspace_tools::access::{Grant, ancestry};
 use crate::web::routes::command::workspace_tools::container_fragments::{item_link, spatial_prefix};
 use crate::web::routes::command::workspace_tools::fields::{
-  ColumnSpec, Fields, Holder, LAYOUTS, MAX_INDENT, MAX_SIZE_BL, NOTE_INDENT_FLAGS, NOTE_INDENT_SHIFT, NOTE_STYLE_FLAGS,
-  NoteStyle, Problem, ProblemCode, RATING_DISPLAYS, Report, STYLES, Setting, SettingValue, block_markdown, capitalized,
+  ColumnSpec, Fields, Holder, LAYOUTS, MAX_INDENT, NOTE_INDENT_FLAGS, NOTE_INDENT_SHIFT, NOTE_STYLE_FLAGS, NoteStyle,
+  Problem, ProblemCode, RATING_DISPLAYS, Report, STYLES, Setting, SettingValue, block_markdown, capitalized,
   has_pinned_bands, layout_without_sort, midday, settings, sort, title,
 };
 use crate::web::routes::command::workspace_tools::geometry::{Rect, gr, is_spatial_page};
@@ -645,12 +645,8 @@ impl<'a> Planner<'a, '_> {
     }
     // A moved item's undo takes it back, with the fields its old place needs in place of those for the new one.
     if let Some(back) = moved.as_mut().and_then(|moved| moved.back.take()) {
-      let kept = |name: &str| match name {
-        "w" | "h" => back.holder.allows_geometry(name, old.item_type == ItemType::Table),
-        _ => !super::PLACE.contains(&name),
-      };
-      undo.set.retain(|name, _| kept(name));
-      undo.clear.retain(|name| kept(name));
+      undo.set.retain(|name, _| !super::PLACE.contains(&name.as_str()));
+      undo.clear.retain(|name| !super::PLACE.contains(&name.as_str()));
       undo.set.extend(back.set);
       undo.action = Some(back.action);
     }
@@ -910,23 +906,10 @@ impl<'a> Planner<'a, '_> {
     let item_type = old.item_type;
     let x = fields.number("x", self);
     let y = fields.number("y", self);
-    let w = if item_type != ItemType::Rating { fields.number("w", self) } else { None };
-    let h = if matches!(item_type, ItemType::Note | ItemType::Table | ItemType::Divider) {
-      fields.number("h", self)
-    } else {
-      None
-    };
     let parent_link = parent.map_or_else(String::new, item_link);
-    let allowed = |name: &str| holder.allows_geometry(name, item_type == ItemType::Table);
-    let mut placed = false;
-    for (name, value, range) in [
-      ("x", x, 0.0..=MAX_POSITION_BL),
-      ("y", y, 0.0..=MAX_POSITION_BL),
-      ("w", w, 1.0..=MAX_SIZE_BL),
-      ("h", h, 1.0..=MAX_SIZE_BL),
-    ] {
+    for (name, value) in [("x", x), ("y", y)] {
       let Some(value) = value else { continue };
-      if !allowed(name) {
+      if holder != Holder::Spatial {
         let why = match holder {
           Holder::Composite => format!("This item is in {parent_link}, a composite, which stacks its items in order"),
           Holder::TableRows => format!("This item is a row of {parent_link}: rows show in the table's order"),
@@ -936,11 +919,8 @@ impl<'a> Planner<'a, '_> {
           _ => format!("This item is on {parent_link}, which shows its items in order"),
         };
         self.invalid(&fields.path(name), format!("{why}. Omit \"{name}\"."));
-      } else if !range.contains(&value) {
-        self
-          .invalid(&fields.path(name), format!("\"{name}\" is in blocks, from {} to {}.", range.start(), range.end()));
-      } else {
-        placed = true;
+      } else if !(0.0..=MAX_POSITION_BL).contains(&value) {
+        self.invalid(&fields.path(name), format!("\"{name}\" is in blocks, from 0 to {MAX_POSITION_BL}."));
       }
     }
     if holder == Holder::Spatial {
@@ -953,6 +933,7 @@ impl<'a> Planner<'a, '_> {
         item.spatial_position_gr.get_or_insert(Vector { x: 0, y: 0 }).y = gr(y);
       }
     }
+    let (w, h) = fields.size(item_type, self);
     let vertical = item.divider_direction == Some(DividerDirection::Vertical);
     let was_vertical = old.divider_direction == Some(DividerDirection::Vertical);
     let turned = chosen.iter().any(|(setting, _)| setting.name == "direction") && vertical != was_vertical;
@@ -970,24 +951,22 @@ impl<'a> Planner<'a, '_> {
         self.invalid(&fields.path("h"), "A horizontal divider's length is \"w\"; \"h\" is for a vertical one.");
       }
       // The undo turns it back first, so it restores the length as the divider was.
-      if holder == Holder::Spatial && (w.is_some() || h.is_some()) {
+      if w.is_some() || h.is_some() {
         let length = if was_vertical { "h" } else { "w" };
         undo.restore(length, current(old, length));
       }
-      if holder == Holder::Spatial {
-        if let Some(w) = w.filter(|_| !vertical) {
-          item.spatial_width_gr = Some(gr(w));
-        }
-        if let Some(h) = h.filter(|_| vertical) {
-          item.spatial_height_gr = Some(gr(h));
-        }
+      if let Some(w) = w.filter(|_| !vertical) {
+        item.spatial_width_gr = Some(gr(w));
+      }
+      if let Some(h) = h.filter(|_| vertical) {
+        item.spatial_height_gr = Some(gr(h));
       }
     } else {
-      if let Some(w) = w.filter(|_| allowed("w")) {
+      if let Some(w) = w {
         undo.restore("w", current(old, "w"));
         item.spatial_width_gr = Some(gr(w));
       }
-      if let Some(h) = h.filter(|_| allowed("h")) {
+      if let Some(h) = h {
         undo.restore("h", current(old, "h"));
         // The toolbar's "Fixed height".
         if item_type == ItemType::Note {
@@ -1035,7 +1014,7 @@ impl<'a> Planner<'a, '_> {
         None => self.invalid(&fields.path("pinned"), "\"pinned\" is for items in a list page: its top or bottom band."),
       }
     }
-    placed
+    x.is_some() || y.is_some() || w.is_some() || h.is_some() || clears.contains(&"h")
   }
 
   fn clear(&mut self, change: &Change, old: &Item, item: &mut Item, undo: &mut Undo, holder: Holder) {

@@ -12,11 +12,12 @@ Specify these properties directly on new items or inside "set" for infumap_updat
 
 ### Item sizes
 
-On spatial pages, "w" sets width in blocks. Ratings are always one block square. Only notes, vertical dividers and tables take "h" (height in blocks).
+You can set size in any layout. "w" sets width and "h" sets height in blocks (1 to 200). The layout may scale an item to fit or ignore a dimension. Only spatial pages use "x" and "y".
 
+- All items except ratings and vertical dividers take "w". Ratings are always one block square.
+- Tables and links also take "h". A link has its own size. Its height applies when it shows a table, a fixed-height note or a divider.
 - Notes grow with their text unless you set "h". To restore automatic height, put "clear":["h"] alongside "set" in infumap_update.
-- Use "w" for a horizontal divider's length. Vertical dividers require a spatial page. Set "direction":"vertical" and use "h" for length.
-- Tables also take "w" and "h" on document, list, grid, catalog and justified pages. In composites set only "h".
+- Use "w" for a horizontal divider's length. On a spatial page you can set "direction":"vertical" and use "h" for length.
 
 {"changes":[{"item":"infumap://<note_id>","set":{"w":12},"clear":["h"]}]}
 
