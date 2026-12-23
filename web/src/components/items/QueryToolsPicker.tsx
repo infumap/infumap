@@ -140,6 +140,8 @@ export function QueryToolsPicker(props: ToolsPickerProps) {
     ...issues().map(issue => issue.message), lockedReason(), props.note?.()].filter(Boolean).join("\n");
 
   const urlImportsEnabled = () => store.general.chatBackends()?.webDownloadsEnabled;
+  const externalRequests = () => urlImportsEnabled()
+    ? "external tool calls and URL imports via infumap_import" : "external tool calls";
   const privacyOptions = [
     {
       value: "private",
@@ -150,11 +152,15 @@ export function QueryToolsPicker(props: ToolsPickerProps) {
     {
       value: "guarded",
       get description() {
-        const imports = urlImportsEnabled() ? " and URL imports via infumap_import" : "";
-        return `An LLM reviews external tool calls${imports}, asking for your approval when uncertain. External models are blocked.`;
+        return `An LLM reviews ${externalRequests()}, asking for your approval when uncertain. External models are blocked.`;
       },
     },
-    { value: "unrestricted", description: "Allow external models, tools and downloads without privacy review." },
+    {
+      value: "unrestricted",
+      get description() {
+        return `Allow external models. Skip privacy review for ${externalRequests()}. Tools may still require approval.`;
+      },
+    },
   ] as const;
   const PrivacyRadio = (input: { option: typeof privacyOptions[number] }) => (
     <input type="radio" name={`privacy-mode-${props.queryItem().id}`} class="accent-neutral-700" classList={{ "mt-1": !props.expanded }}
@@ -266,9 +272,6 @@ export function QueryToolsPicker(props: ToolsPickerProps) {
         </label>;
       }}</Index>
       {picker}
-      <Show when={enabled().has("infumap_write")}>
-        <div class="w-full text-[13px] text-neutral-600">The model can make local changes without asking for approval.</div>
-      </Show>
       <For each={issues()}>{issue => <div role="status" class="w-full text-[12px] text-amber-700">{issue.message}</div>}</For>
     </NewChatSetting>
     <NewChatSetting label="Privacy">
