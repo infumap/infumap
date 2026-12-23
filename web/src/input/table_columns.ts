@@ -1,8 +1,12 @@
 /* Copyright (C) The Infumap Authors. SPDX-License-Identifier: AGPL-3.0-or-later */
 
+import { asAttachmentsItem, isAttachmentsItem } from "../items/base/attachments-item";
 import { asContainerItem } from "../items/base/container-item";
-import { columnNameProblem, TabularItem } from "../items/base/tabular-item";
-import { fieldName } from "../items/base/table-row";
+import { asTabularItem, columnNameProblem, isTabularItem, TabularItem } from "../items/base/tabular-item";
+import { fieldKey, fieldName } from "../items/base/table-row";
+import { RelationshipToParent } from "../layout/relationship-to-parent";
+import { itemState } from "../store/ItemState";
+import type { Uid } from "../util/uid";
 import { remapSortColumn } from "./sort_order";
 
 export type ColumnChange =
@@ -57,4 +61,26 @@ export function changeTableColumns(table: TabularItem, change: ColumnChange): bo
     return index >= 0 && index < table.numberOfVisibleColumns ? index : null;
   });
   return true;
+}
+
+/** Apply only the placements the server moved. Trash may not be loaded here,
+ * so leave their new locations to container sync. */
+export function applyColumnDeletion(tableId: Uid, index: number, name: string, removed: Set<Uid>): void {
+  const table = itemState.get(tableId);
+  if (table && isTabularItem(table) && asTabularItem(table).tableColumns[index]?.name == name) {
+    changeTableColumns(asTabularItem(table), { kind: "remove", index });
+  }
+  const changed = new Set(removed);
+  const key = fieldKey(name);
+  for (const id of removed) {
+    const value = itemState.get(id);
+    if (!value?.field || fieldKey(value.field) != key) { continue; }
+    const row = itemState.get(value.parentId);
+    if (row?.parentId != tableId || !isAttachmentsItem(row)) { continue; }
+    const holder = asAttachmentsItem(row);
+    holder.computed_attachments = holder.computed_attachments.filter(a => a != id);
+    itemState.pruneRelationshipSubtreeIfCurrent(id, row.id, RelationshipToParent.Attachment);
+    changed.add(row.id);
+  }
+  itemState.sortLinkedContainers(changed);
 }

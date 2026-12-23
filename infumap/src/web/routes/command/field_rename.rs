@@ -39,13 +39,21 @@ fn label(item: &Item) -> String {
   format!("{} ({})", title.chars().take(80).collect::<String>(), item.id)
 }
 
-fn protected(db: &Db, item: &Item) -> bool {
+pub(super) fn protected(db: &Db, item: &Item) -> bool {
   is_in_trash(db, item) || is_queries_subpage_item(item) || work_items::answer_refusal(db, item).is_some()
 }
 
 fn table_view(item: &Item) -> bool {
   item.item_type == ItemType::Table
     || (item.item_type == ItemType::Page && item.arrange_algorithm == Some(ArrangeAlgorithm::Table))
+}
+
+pub(super) fn editable_table<'a>(db: &'a Db, owner: &Uid, id: &Uid) -> InfuResult<&'a Item> {
+  let table = db.item.get(id)?;
+  if &table.owner_id != owner || !table_view(table) || protected(db, table) {
+    return Err("Choose an editable table in your account.".into());
+  }
+  Ok(table)
 }
 
 pub(super) fn plan(
@@ -55,10 +63,7 @@ pub(super) fn plan(
   can_edit: impl Fn(&Item) -> bool,
   can_read: impl Fn(&Item) -> bool,
 ) -> InfuResult<(Preview, Vec<(Item, Item)>)> {
-  let table = db.item.get(&request.table_id)?;
-  if &table.owner_id != owner || !table_view(table) || protected(db, table) {
-    return Err("Choose an editable table in your account.".into());
-  }
+  let table = editable_table(db, owner, &request.table_id)?;
   let mut updated = table.clone();
   let column =
     updated.table_columns.as_mut().and_then(|cols| cols.get_mut(request.column)).ok_or("Unknown field column.")?;
@@ -230,18 +235,7 @@ pub(super) async fn handle(
   }
   let watch = work_items::StalenessWatch::before_fields(&db, owner, changes.iter().map(|(old, _)| old));
   db.item.rename_fields(owner, &changes).await?;
-  let mut deltas = HashMap::new();
-  let mut follow = Vec::new();
-  for (old, new) in &changes {
-    follow.push(item_ops::after_item_update(&db, old, new, false, &mut deltas)?);
-  }
-  // Leave the initiating client subscribed to these changes too.
-  flush_container_sync_changes(&mut db, owner, deltas, HashSet::new());
-  watch.send_changes(&mut db);
-  drop(db);
-  for action in follow {
-    action.queue();
-  }
+  item_ops::finish_field_changes(db, owner, &changes, watch)?;
   preview.applied = true;
   Ok(Some(serde_json::to_string(&preview)?))
 }

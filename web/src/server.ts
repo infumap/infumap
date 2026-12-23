@@ -265,6 +265,13 @@ export interface FieldRenamePreview {
   applied: boolean;
 }
 
+export interface ColumnDeletePreview {
+  values: Uid[];
+  recipeUsers: number;
+  token: string;
+  applied: boolean;
+}
+
 export interface GetBacklinksResponse {
   /** Sorted by path. Excludes links in the trash. */
   backlinks: Array<Backlink>,
@@ -733,6 +740,7 @@ const COMMAND_LOAD_CHAT_ATTACHMENT = "load-chat-attachment";
 const COMMAND_PREPARE_CHAT_ITEM_ATTACHMENT = "prepare-chat-item-attachment";
 const COMMAND_ENSURE_QUERY_ENTRY = "ensure-query-entry";
 const COMMAND_RENAME_TABLE_FIELD = "rename-table-field";
+const COMMAND_DELETE_TABLE_COLUMN = "delete-table-column";
 const COMMAND_GET_BACKLINKS = "get-backlinks";
 const COMMAND_WORK_ITEM_INFO = "work-item-info";
 const COMMAND_FILL_LIKE = "fill-like";
@@ -825,6 +833,9 @@ function getCommandDescription(command: string, payload: any): { description: st
     case COMMAND_RENAME_TABLE_FIELD:
       description = payload.confirm ? "Renaming field" : "Checking field rename";
       break;
+    case COMMAND_DELETE_TABLE_COLUMN:
+      description = payload.confirm ? "Deleting table column" : "Checking table column";
+      break;
     case COMMAND_GET_BACKLINKS:
       description = "Loading links";
       break;
@@ -891,6 +902,7 @@ function commandKind(command: string, payload: any): NetworkRequestKind {
   if (command == COMMAND_SYNC_CONTAINERS) { return "sync"; }
   if (command == COMMAND_CHAT) { return "chat"; }
   if (isMutationCommand(command) || command == COMMAND_DELETE_CHAT_TURNS) { return "write"; }
+  if (command == COMMAND_DELETE_TABLE_COLUMN && payload.confirm) { return "write"; }
   // Writes, but not item mutations: the server makes and deletes the links, and no local item state needs repairing
   // if one fails.
   if (command == COMMAND_COLLECTION_ADD || command == COMMAND_COLLECTION_REMOVE) { return "write"; }
@@ -1786,6 +1798,10 @@ export const server = {
   renameTableField: async (request: {
     tableId: Uid, column: number, from: string, to: string, includeLinks: boolean, confirm?: string,
   }): Promise<FieldRenamePreview> => constructCommandPromise(null, COMMAND_RENAME_TABLE_FIELD, request, null),
+
+  deleteTableColumn: async (request: {
+    tableId: Uid, column: number, name: string, confirm?: string,
+  }): Promise<ColumnDeletePreview> => constructCommandPromise(null, COMMAND_DELETE_TABLE_COLUMN, request, null),
 
   /** The user's links and notes that refer to an item they own. Local items only: backlinks are not tracked across servers. */
   getBacklinks: async (itemId: Uid): Promise<GetBacklinksResponse> => {

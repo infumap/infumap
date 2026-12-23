@@ -376,8 +376,12 @@ Open the column count in the toolbar (or **Table layout** on a page) to hide col
 up or down. With a field name focused, Alt+Up or Alt+Down also moves it.
 To display a different field, hide the current column and add or restore the one you want.
 Choose **Show** beside a hidden column to restore its width and alignment. You can also add a field
-from the loaded rows or choose **New field**. Removing a column keeps its values on the rows.
+from the loaded rows or choose **New field**. Removing a hidden column’s saved settings keeps its values on the rows.
 If some columns are out of view, **Fit columns** narrows earlier columns when there’s enough space.
+
+To remove a field column and its values, open the heading’s down arrow and choose **Delete column…**.
+Check the attachment count before confirming. Infumap moves matching attachments on direct rows to Trash.
+It leaves nested rows and the targets of linked rows alone. If a cell contains a link, only the link goes to Trash.
 
 ### Filling a field
 

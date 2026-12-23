@@ -20,6 +20,7 @@ import { changeTableColumns, ColumnChange } from "../../input/table_columns";
 import { selectTableColumn } from "../../input/row_selection";
 import { TableFieldChoices } from "./TableFieldChoices";
 import { RenameTableField } from "./RenameTableField";
+import { DeleteTableColumn } from "./DeleteTableColumn";
 import { fieldName } from "../../items/base/table-row";
 import { Component, createMemo, createSignal, For, Show } from "solid-js";
 import { useStore } from "../../store/StoreProvider";
@@ -37,7 +38,7 @@ import { VesCache } from "../../layout/ves-cache";
 import { itemState } from "../../store/ItemState";
 import { serverOrRemote } from "../../server";
 import { answerVeMaybe, offerDetach, replacementPathMaybe } from "../../input/answer_detach";
-import { answerHolderMaybe } from "../../items/work-item";
+import { answerHolderMaybe, isAnswerOrInAnswer } from "../../items/work-item";
 import { attachedRecipes, fillFromRecipe, recipeName, runColumnWorkItems } from "../../items/work-actions";
 import { InfuIconButton } from "../library/InfuIconButton";
 import {
@@ -110,17 +111,17 @@ export const TableColumnContextMenu: Component = () => {
   };
 
   const menuWidth = () => Math.min(store.desktopBoundsPx().w - 20, editing() == "rename" ? 400 : editing() ? 330 : 238);
-  const [editing, setEditing] = createSignal<"heading" | "insert" | "rename" | "recipe" | null>(null);
+  const [editing, setEditing] = createSignal<"heading" | "insert" | "rename" | "delete" | "recipe" | null>(null);
   const [draft, setDraft] = createSignal("");
   const editRowHeading = () => {
     setDraft(tableItemShown().tableColumns[0].name);
     setEditing("heading");
   };
-  const canRename = () => {
+  const canEditField = () => {
     const target = store.overlay.tableColumnContextMenuInfo.get();
     if (!target || target.colNum == 0 || !canChangeColumns(target)) { return false; }
     const table = tableItemOf(target);
-    return !table.origin && !table.clientOnly && table.ownerId == store.user.getUserMaybe()?.userId && !answerHolderMaybe(table);
+    return !table.origin && !table.clientOnly && table.ownerId == store.user.getUserMaybe()?.userId && !isAnswerOrInAnswer(table);
   };
   // Let the browser use the actual menu height, including wrapped field names,
   // filtered choices and expanded rename details. Keep the bottom on screen.
@@ -203,6 +204,9 @@ export const TableColumnContextMenu: Component = () => {
         <Show when={editing() == "rename"}>
           <RenameTableField table={tableItemShown()} column={colNum()} cancel={() => setEditing(null)} />
         </Show>
+        <Show when={editing() == "delete"}>
+          <DeleteTableColumn table={tableItemShown()} column={colNum()} cancel={() => setEditing(null)} />
+        </Show>
         <Show when={editing() == "recipe"}>
           <form class="p-2 text-[13px] space-y-2" onSubmit={ev => {
             ev.preventDefault();
@@ -263,7 +267,7 @@ export const TableColumnContextMenu: Component = () => {
             <InfuIconButton icon="bi-text-right" highlighted={columnAlign() == "right"} clickHandler={() => setColumnAlign("right")} title="Align column right" />
           </div>
           <div class={MENU_SEPARATOR_CLASS} />
-          <Show when={canRename()}>
+          <Show when={canEditField()}>
             <button type="button" class={menuItemClass()} onClick={() => setEditing("rename")}>Rename…</button>
           </Show>
           <Show when={colNum() == 0}>
@@ -280,6 +284,12 @@ export const TableColumnContextMenu: Component = () => {
             }</For>
             <button type="button" class={menuItemClass()} onClick={askForRecipe}>Fill recipe…</button>
             <button type="button" class={menuItemClass()} onClick={runColumn}>Run all unrun work items</button>
+            <Show when={canEditField()}>
+              <div class={MENU_SEPARATOR_CLASS} />
+              <button type="button" class={menuItemClass()} onClick={() => setEditing("delete")}>
+                <span class="text-red-700">Delete column…</span>
+              </button>
+            </Show>
           </Show>
         </Show>
       </div>

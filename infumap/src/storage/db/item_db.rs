@@ -1069,6 +1069,35 @@ impl ItemDb {
         self.maybe_container_id_for_attachment_parent(item.parent_id.as_ref().ok_or("Missing holder.")?)?;
       }
     }
+    self.persist_field_changes(owner, changes).await
+  }
+
+  /// The heading and the moves to Trash must survive a failed write together. Unlike a
+  /// rename, the moves replace attachment indexes with child indexes.
+  pub(crate) async fn delete_table_column(&mut self, owner: &Uid, changes: &[(Item, Item)]) -> InfuResult<()> {
+    self.validate_field_writes(changes.iter().map(|(_, item)| item))?;
+    let mut removals = Vec::new();
+    for (old, item) in changes {
+      if &old.owner_id != owner || &item.owner_id != owner || old.id != item.id {
+        return Err("Unexpected item during column deletion.".into());
+      }
+      if old.parent_id != item.parent_id || old.relationship_to_parent != item.relationship_to_parent {
+        self.validate_new_parent(item)?;
+      }
+      if old.relationship_to_parent == RelationshipToParent::Attachment {
+        self.maybe_container_id_for_attachment_parent(old.parent_id.as_ref().ok_or("Missing holder.")?)?;
+      }
+      removals.push(self.prepare_index_removal(old)?);
+    }
+    self.persist_field_changes(owner, changes).await?;
+    for ((old, item), targets) in changes.iter().zip(removals) {
+      self.remove_from_indexes(old, targets);
+      self.add_to_indexes(item)?;
+    }
+    Ok(())
+  }
+
+  async fn persist_field_changes(&mut self, owner: &Uid, changes: &[(Item, Item)]) -> InfuResult<()> {
     self
       .store_by_user_id
       .get_mut(owner)

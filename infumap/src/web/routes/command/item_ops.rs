@@ -818,6 +818,28 @@ pub(crate) async fn write_item_update(
   Ok(follow_up)
 }
 
+/// Publish a confirmed table field edit after the whole batch is in storage. All
+/// sources were outside Trash. The initiating client also needs the new snapshots.
+pub(super) fn finish_field_changes(
+  mut db: MutexGuard<'_, Db>,
+  owner: &Uid,
+  changes: &[(Item, Item)],
+  watch: work_items::StalenessWatch,
+) -> InfuResult<()> {
+  let mut deltas = HashMap::new();
+  let mut follow = Vec::new();
+  for (old, new) in changes {
+    follow.push(after_item_update(&db, old, new, false, &mut deltas)?);
+  }
+  flush_container_sync_changes(&mut db, owner, deltas, HashSet::new());
+  watch.send_changes(&mut db);
+  drop(db);
+  for action in follow {
+    action.queue();
+  }
+  Ok(())
+}
+
 pub(super) fn after_item_update(
   db: &MutexGuard<'_, Db>,
   old_item: &Item,
