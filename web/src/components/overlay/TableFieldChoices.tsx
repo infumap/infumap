@@ -5,7 +5,10 @@ import { rowFieldCounts } from "../../input/table_cell";
 import { columnNameProblem, TabularItem } from "../../items/base/tabular-item";
 import { fieldKey, fieldName } from "../../items/base/table-row";
 import { useStore } from "../../store/StoreProvider";
-import { DIALOG_INPUT_CLASS, DIALOG_LABEL_CLASS, DIALOG_NOTE_CLASS, dialogButtonClass, dialogIconButtonClass, menuItemClass } from "../library/dialogStyle";
+import {
+  DIALOG_INPUT_CLASS, DIALOG_LABEL_CLASS, DIALOG_NOTE_CLASS, DIALOG_PRIMARY_BUTTON_CLASS,
+  dialogButtonClass, dialogIconButtonClass, menuItemClass,
+} from "../library/dialogStyle";
 
 /** A hidden column has saved settings. Other fields come from loaded rows and
  * need a new column, even though their values already exist. */
@@ -101,7 +104,7 @@ export const TableFieldChoices: Component<{
           <Show when={draft() && problem()}><p class="text-[12px] text-red-700" role="alert">{problem()}</p></Show>
           <div class="flex justify-end gap-2">
             <button type="button" class={dialogButtonClass()} onClick={finish}>Cancel</button>
-            <button type="submit" class={dialogButtonClass(true)} disabled={!!problem()}>Add column</button>
+            <button type="submit" class={DIALOG_PRIMARY_BUTTON_CLASS} disabled={!!problem()}>Add column</button>
           </div>
         </form>
       </Show>

@@ -57,10 +57,15 @@ export const DIALOG_STEPPER_INPUT_CLASS =
   `${DIALOG_INPUT_CLASS} w-[44px] text-center [appearance:textfield] ` +
   "[&::-webkit-inner-spin-button]:appearance-none [&::-webkit-outer-spin-button]:appearance-none";
 
-// The same outline, hover and selected colors as the buttons in the toolbar.
 const BUTTON_BASE_CLASS =
   "h-[24px] shrink-0 rounded-control border border-control-border text-[12px] text-control-text cursor-pointer " +
   "focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-focus disabled:cursor-default disabled:opacity-50 ";
+
+/** The main action in a dialog. Reserve the gray selected fill for the current choice in a set. */
+export const DIALOG_PRIMARY_BUTTON_CLASS =
+  `${BUTTON_BASE_CLASS} px-2 enabled:border-transparent enabled:bg-blue-600 enabled:text-white ` +
+  "enabled:hover:bg-blue-700 enabled:active:bg-blue-800 disabled:bg-white";
+
 const buttonColorClass = (selected: boolean): string =>
   selected ? "bg-control-selected" : "bg-white hover:bg-control-hover disabled:hover:bg-white";
 

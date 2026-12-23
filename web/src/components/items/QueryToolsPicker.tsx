@@ -31,7 +31,7 @@ interface ToolSource {
   webDownloadsEnabled?: boolean,
 }
 
-function toolPolicy(source: ToolSource, privacy: PrivacyMode): { detail: string, notice?: string } {
+function toolPolicy(source: ToolSource, privacy: PrivacyMode): { detail: string, notice?: "blocked" | "approval" } {
   if (!source.available) { return { detail: source.reason ?? "Unavailable" }; }
   if (source.id == "infumap_data") { return { detail: "Local · Automatic" }; }
   if (source.id == "infumap_write") {
@@ -41,13 +41,13 @@ function toolPolicy(source: ToolSource, privacy: PrivacyMode): { detail: string,
     return { detail: `Local changes run automatically. ${downloads}` };
   }
   if (source.externalRequests && privacy == "private") {
-    return { detail: "External · Blocked in Private mode", notice: "Blocked" };
+    return { detail: "External · Blocked in Private mode", notice: "blocked" };
   }
   const scope = source.externalRequests ? "External" : "Trusted";
   const review = source.externalRequests && privacy == "guarded";
   if (source.requireApproval) {
     const action = review ? "LLM review and manual approval" : "Manual approval required";
-    return { detail: `${scope} · ${action}`, notice: "Approval required" };
+    return { detail: `${scope} · ${action}`, notice: "approval" };
   }
   return { detail: `${scope} · ${review ? "LLM review" : "Automatic"}` };
 }
@@ -140,7 +140,13 @@ export function QueryToolsPicker(props: ToolsPickerProps) {
     ...issues().map(issue => issue.message), lockedReason(), props.note?.()].filter(Boolean).join("\n");
 
   const privacyOptions = [
-    { value: "private", description: "Use trusted models and tools only. Block web requests and downloads." },
+    {
+      value: "private",
+      get description() {
+        return "Use trusted models and tools only." +
+          (store.general.chatBackends()?.webDownloadsEnabled ? " Block URL imports via infumap_import." : "");
+      },
+    },
     { value: "guarded", description: "LLM reviews external calls and downloads. Escalates to you when uncertain. No external models." },
     { value: "unrestricted", description: "Allow external models, tools and downloads without privacy review." },
   ] as const;
@@ -152,11 +158,11 @@ export function QueryToolsPicker(props: ToolsPickerProps) {
         updateQueryConfiguration(store, props.queryItem(), { privacyMode: input.option.value });
       }} />
   );
-  const ToolCheckbox = (input: { source: ToolSource, inline?: boolean }) => (
+  const ToolCheckbox = (input: { source: ToolSource, inline?: boolean, description?: string }) => (
     <input type="checkbox" data-picker-autofocus={input.source.id == "infumap_data" ? true : undefined} class="shrink-0 accent-neutral-700"
       classList={{ "mt-1": !input.inline }} checked={enabled().has(input.source.id)}
       disabled={locked() || (!input.source.available && !enabled().has(input.source.id))}
-      aria-label={`Enable ${input.source.label}`}
+      aria-label={`Enable ${input.source.label}`} aria-description={input.description}
       onChange={ev => {
         if (locked()) { return; }
         const isEnabled = ev.currentTarget.checked;
@@ -243,9 +249,14 @@ export function QueryToolsPicker(props: ToolsPickerProps) {
         const policy = createMemo(() => toolPolicy(source(), privacy()));
         return <label class="flex min-w-0 cursor-pointer items-center gap-2 py-1 has-disabled:cursor-default has-disabled:text-neutral-400"
           title={[source().description, policy().detail].filter(Boolean).join("\n")}>
-          <ToolCheckbox inline source={source()} />
+          <ToolCheckbox inline source={source()} description={policy().detail} />
           <span class="truncate">{source().label}</span>
-          <Show when={policy().notice}>{notice => <span class="shrink-0 text-[12px] text-neutral-500">{notice()}</span>}</Show>
+          <Show when={policy().notice == "blocked"}>
+            <i class="bi-slash-circle shrink-0 text-[12px] text-neutral-500" aria-hidden="true" />
+          </Show>
+          <Show when={policy().notice == "approval"}>
+            <span class="shrink-0 text-[12px] text-neutral-500">Approval required</span>
+          </Show>
         </label>;
       }}</Index>
       {picker}

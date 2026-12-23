@@ -11,7 +11,7 @@ Select **New Chat** at the top of the list to start a conversation. Choose a pro
 
 Before you send, **New Chat** shows the settings below the message box. Choose a profile by
 clicking its button. Pick a starred model in one click or open **Model** for the full list.
-Use **Generation settings** beside the model to set reasoning effort and other model options.
+Choose the reasoning effort from the dropdown beside the model. Open **Advanced settings** for other model options.
 Check the tools you want and use **Details** to see what each can do. Enable **Infumap** to
 choose a search scope.
 
@@ -247,18 +247,18 @@ others. A missing scope is harmless in Chat while Infumap tools are off.
 
 ### Generation settings
 
-On **New Chat**, open **Generation settings** beside the model. In the pinned panel or an
-existing chat, open **Model and provider** to change **Reasoning effort** or open
-**Generation settings** for the other options. With GPU tools or a
+On **New Chat**, use the dropdown beside the model to change the reasoning effort. In the pinned panel or an
+existing chat, open **Model and provider** to change **Reasoning effort**.
+The selection takes effect immediately. With GPU tools or a
 [llama.cpp, oMLX or DwarfStar4 adapter](configuration.md#gpu-tools-and-chat), Infumap selects
 **High** by default whenever the provider advertises it. This also applies to
 existing chats and profiles saved with **Default**. Pick **Server default** to leave the effort
 up to the server, or choose a specific level. If the provider reports no levels, new chats
 use the server default and the picker hides the effort selector.
 
-Enter just the values you want to override and choose **Apply**. Blank fields inherit server settings.
-A grey value shows a default reported by the server. **Reset all** followed by **Apply** clears
-the generation overrides, including reasoning effort on **New Chat**.
+Open **Advanced settings**, enter just the values you want to override and choose **Apply**.
+Blank fields inherit server settings. A grey value shows a default reported by the server.
+**Reset all** followed by **Apply** clears these overrides and leaves reasoning effort unchanged.
 
 - **Temperature**, **Top P**, **Top K** and **Min P** affect how the next token is sampled.
   Use **Seed** to request a repeatable starting point. Outputs can still vary.

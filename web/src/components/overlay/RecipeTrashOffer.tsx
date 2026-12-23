@@ -4,7 +4,9 @@ import { Component, createSignal, onCleanup, onMount, Show } from "solid-js";
 import { useStore } from "../../store/StoreProvider";
 import { Z_INDEX_GLOBAL_APP_OVERLAY } from "../../constants";
 import { CursorEventState } from "../../input/state";
-import { FLOATING_DIALOG_SURFACE_CLASS, DialogHeader, dialogButtonClass } from "../library/dialogStyle";
+import {
+  DIALOG_PRIMARY_BUTTON_CLASS, FLOATING_DIALOG_SURFACE_CLASS, DialogHeader, dialogButtonClass,
+} from "../library/dialogStyle";
 
 const WIDTH_PX = 460;
 const GAP_PX = 12;
@@ -79,7 +81,7 @@ export const RecipeTrashOffer: Component = () => {
               <>
                 <button type="button" class={dialogButtonClass()} onClick={() => choose("trash")}>Trash anyway</button>
                 <button type="button" class={dialogButtonClass()} onClick={() => choose("detach-all")}>Replace with answers</button>
-                <button type="button" class={dialogButtonClass(true)} onClick={() => choose("detach-recipe")}>Make independent</button>
+                <button type="button" class={DIALOG_PRIMARY_BUTTON_CLASS} onClick={() => choose("detach-recipe")}>Make independent</button>
               </>
             }</Show>
           </div>

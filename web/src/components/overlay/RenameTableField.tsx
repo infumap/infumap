@@ -7,7 +7,7 @@ import { requestArrange } from "../../layout/arrange";
 import { FieldRenamePreview, requestContainerSyncSoon, server } from "../../server";
 import { itemState } from "../../store/ItemState";
 import { useStore } from "../../store/StoreProvider";
-import { DIALOG_INPUT_CLASS, dialogButtonClass } from "../library/dialogStyle";
+import { DIALOG_INPUT_CLASS, DIALOG_PRIMARY_BUTTON_CLASS, dialogButtonClass } from "../library/dialogStyle";
 
 const LARGE_RENAME_THRESHOLD = 25;
 
@@ -117,11 +117,11 @@ export const RenameTableField: Component<{ table: TabularItem, column: number, c
       <div class="flex flex-wrap justify-end gap-2">
         <button type="button" class={dialogButtonClass()} disabled={busy()} onClick={props.cancel}>Cancel</button>
         <Show when={preview()} fallback={
-          <button type="submit" class={dialogButtonClass(true)} disabled={busy() || !!problem() || fieldName(draft()) == from}>
+          <button type="submit" class={DIALOG_PRIMARY_BUTTON_CLASS} disabled={busy() || !!problem() || fieldName(draft()) == from}>
             {busy() ? "Checking…" : "Preview rename"}
           </button>
         }>{p =>
-          <button type="button" class={dialogButtonClass(true)} disabled={busy() || p().conflicts.length > 0}
+          <button type="button" class={DIALOG_PRIMARY_BUTTON_CLASS} disabled={busy() || p().conflicts.length > 0}
             onClick={() => void submit(p().token)}>
             {busy() ? "Renaming…" : p().values.length > LARGE_RENAME_THRESHOLD
               ? `Rename field on ${p().values.length} attachments` : "Rename field"}

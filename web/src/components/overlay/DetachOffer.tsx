@@ -5,7 +5,9 @@ import { useStore } from "../../store/StoreProvider";
 import { Z_INDEX_GLOBAL_APP_OVERLAY } from "../../constants";
 import { CursorEventState } from "../../input/state";
 import { DetachOfferGesture } from "../../store/StoreProvider_Overlay";
-import { FLOATING_DIALOG_SURFACE_CLASS, DialogHeader, dialogButtonClass } from "../library/dialogStyle";
+import {
+  DIALOG_PRIMARY_BUTTON_CLASS, FLOATING_DIALOG_SURFACE_CLASS, DialogHeader, dialogButtonClass,
+} from "../library/dialogStyle";
 
 const WIDTH_PX = 300;
 const GAP_PX = 6;
@@ -71,7 +73,7 @@ export const DetachOffer: Component = () => {
             "You can no longer rerun this work item. Any shared recipe stays unchanged."} />
         <div class="flex items-center justify-end gap-2 px-3 py-2">
           <button type="button" class={dialogButtonClass()} onClick={() => info().cancel()}>Cancel</button>
-          <button type="button" class={dialogButtonClass(true)} onClick={() => info().accept()}>Replace with answer</button>
+          <button type="button" class={DIALOG_PRIMARY_BUTTON_CLASS} onClick={() => info().accept()}>Replace with answer</button>
         </div>
       </div>
     </div>

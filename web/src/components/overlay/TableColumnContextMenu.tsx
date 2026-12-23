@@ -40,7 +40,9 @@ import { answerVeMaybe, offerDetach, replacementPathMaybe } from "../../input/an
 import { answerHolderMaybe } from "../../items/work-item";
 import { attachedRecipes, fillFromRecipe, recipeName, runColumnWorkItems } from "../../items/work-actions";
 import { InfuIconButton } from "../library/InfuIconButton";
-import { DIALOG_INPUT_CLASS, dialogButtonClass, MENU_SEPARATOR_CLASS, MENU_SURFACE_CLASS, menuItemClass } from "../library/dialogStyle";
+import {
+  DIALOG_INPUT_CLASS, DIALOG_PRIMARY_BUTTON_CLASS, MENU_SEPARATOR_CLASS, MENU_SURFACE_CLASS, dialogButtonClass, menuItemClass,
+} from "../library/dialogStyle";
 
 
 export const TableColumnContextMenu: Component = () => {
@@ -217,7 +219,7 @@ export const TableColumnContextMenu: Component = () => {
             </Show>
             <div class="flex justify-end gap-2">
               <button type="button" class={dialogButtonClass()} onClick={() => setEditing(null)}>Cancel</button>
-              <button type="submit" class={dialogButtonClass(true)} disabled={!pastedRecipe()}>Fill</button>
+              <button type="submit" class={DIALOG_PRIMARY_BUTTON_CLASS} disabled={!pastedRecipe()}>Fill</button>
             </div>
           </form>
         </Show>
@@ -241,7 +243,7 @@ export const TableColumnContextMenu: Component = () => {
             </label>
             <div class="flex justify-end gap-2">
               <button type="button" class={dialogButtonClass()} onClick={() => setEditing(null)}>Cancel</button>
-              <button type="submit" class={dialogButtonClass(true)}>Save</button>
+              <button type="submit" class={DIALOG_PRIMARY_BUTTON_CLASS}>Save</button>
             </div>
           </form>
         </Show>

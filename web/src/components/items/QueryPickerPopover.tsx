@@ -28,6 +28,8 @@ interface PopoverProps {
   /** Replaces the pill style, and its chevron, for a button that sits among other buttons rather than pills. */
   buttonAppearance?: { class: string, style?: string },
   width?: number,
+  /** Open over the trigger so the controls are close to the pointer. */
+  centerOnButton?: boolean,
   /** Fill the visible query workspace instead of opening next to the button. */
   fillWorkspace?: boolean,
   /** No chevron and less padding, for a narrow row such as the chat panel's. The button still reads as a pill. */
@@ -104,16 +106,25 @@ export function QueryPickerPopover(props: PopoverProps) {
       const height = Math.max(0, Math.min(window.innerHeight, rect.bottom) - top - margin);
       return `left: ${left}px; top: ${top}px; width: ${width}px; height: ${height}px; z-index: ${Z_INDEX_GLOBAL_APP_OVERLAY + 1};`;
     }
-    const gap = 6;
     const width = Math.min(props.width ?? 420, Math.max(0, window.innerWidth - margin * 2));
+    const availableHeight = Math.max(0, window.innerHeight - margin * 2);
+    const clampLeft = (left: number) => Math.max(margin, Math.min(left, window.innerWidth - width - margin));
+    if (rect && props.centerOnButton) {
+      const left = clampLeft(rect.left + (rect.width - width) / 2);
+      const centerY = rect.top + rect.height / 2 - margin;
+      // Translate by a fraction of the panel's own height so it stays centered as fields appear or wrap.
+      const offset = `clamp(0px, calc(${centerY}px - 50%), calc(${availableHeight}px - 100%))`;
+      return `left: ${left}px; top: ${margin}px; transform: translateY(${offset}); width: ${width}px; max-height: ${Math.min(520, availableHeight)}px; z-index: ${Z_INDEX_GLOBAL_APP_OVERLAY + 1};`;
+    }
+    const gap = 6;
     const above = rect == null ? 0 : rect.top - margin - gap;
-    const below = rect == null ? window.innerHeight - margin * 2 : window.innerHeight - rect.bottom - margin - gap;
+    const below = rect == null ? availableHeight : window.innerHeight - rect.bottom - margin - gap;
     const placeAbove = above > below;
-    const height = Math.max(0, Math.min(520, placeAbove ? above : below, window.innerHeight - margin * 2));
+    const height = Math.max(0, Math.min(520, placeAbove ? above : below, availableHeight));
     // Open towards the middle of the window: from the button's left edge when it is in the left half.
     const preferredLeft = rect == null ? margin
       : rect.left + rect.width / 2 < window.innerWidth / 2 ? rect.left : rect.right - width;
-    const left = Math.max(margin, Math.min(preferredLeft, window.innerWidth - width - margin));
+    const left = clampLeft(preferredLeft);
     const vertical = rect == null ? `top: ${margin}px;` : placeAbove
       ? `bottom: ${Math.max(margin, window.innerHeight - rect.top + gap)}px;`
       : `top: ${rect.bottom + gap}px;`;
