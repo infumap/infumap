@@ -222,7 +222,6 @@ mod tests {
       RelationshipToParent::Child,
       "",
       NoteFlags::None,
-      None,
     );
     item.item_type = item_type;
     item.id = "0123456789abcdef0123456789abcdef".to_owned();

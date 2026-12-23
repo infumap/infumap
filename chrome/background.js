@@ -175,11 +175,12 @@ const addCurrentTab = async (tab) => {
 
   // A lost response can mean the server already saved the note. Reuse one ID across
   // both connection retries and token renewal, but give each new click its own ID.
+  const title = tab.title || tab.url;
   const jsonData = JSON.stringify({
     id: crypto.randomUUID().replaceAll("-", ""),
     itemType: "note",
-    title: tab.title || tab.url,
-    url: tab.url,
+    title,
+    urls: [{ start: 0, end: title.length, url: tab.url }],
     iconMode: NOTE_ICON_MODE_AUTO,
     spatialWidthGr: 8 * 60
   });

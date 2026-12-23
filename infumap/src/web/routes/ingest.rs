@@ -645,7 +645,7 @@ async fn bookmark_already_saved(db: &Arc<Mutex<Db>>, user_id: &Uid, payload: &Ad
     id: Uid,
     item_type: String,
     title: String,
-    url: String,
+    urls: [NoteUrl; 1],
     icon_mode: String,
     spatial_width_gr: i64,
   }
@@ -657,14 +657,15 @@ async fn bookmark_already_saved(db: &Arc<Mutex<Db>>, user_id: &Uid, payload: &Ad
   let db = db.lock().await;
   let Some(user) = db.user.get(user_id) else { return false };
   let Ok(item) = db.item.get(&bookmark.id) else { return false };
-  let link = NoteUrl { start: 0, end: bookmark.title.encode_utf16().count() as i64, url: bookmark.url };
   bookmark.item_type == "note"
     && item.item_type == ItemType::Note
     && &item.owner_id == user_id
     && item.parent_id.as_ref() == Some(&user.home_page_id)
     && item.relationship_to_parent == RelationshipToParent::Child
     && item.title.as_ref() == Some(&bookmark.title)
-    && item.urls.as_deref() == Some(&[link][..])
+    && bookmark.urls[0].start == 0
+    && bookmark.urls[0].end == bookmark.title.encode_utf16().count() as i64
+    && item.urls.as_deref() == Some(bookmark.urls.as_slice())
     && item.icon_mode.map(|mode| mode.as_str()) == Some(bookmark.icon_mode.as_str())
     && item.spatial_width_gr == Some(bookmark.spatial_width_gr)
 }
@@ -814,19 +815,25 @@ mod tests {
     .unwrap();
     let db = Arc::new(Mutex::new(t.db));
     let mut note = serde_json::json!({
-      "id": new_uid(), "itemType": "note", "title": "Page 🌎", "url": "https://example.org/",
+      "id": new_uid(), "itemType": "note", "title": "Page 🌎",
+      "urls": [{"start": 0, "end": 7, "url": "https://example.org/"}],
       "iconMode": "auto", "spatialWidthGr": 480
     });
     let mut request: AddItemRequest = serde_json::from_value(serde_json::json!({
       "version": 2, "jsonData": note.to_string()
     }))
     .unwrap();
+    let mut legacy = note.clone();
+    legacy.as_object_mut().unwrap().remove("urls");
+    legacy["url"] = "https://example.org/".into();
+    let err = add_item_for_user(&db, store.clone(), &legacy.to_string(), &None, &t.user_id).await.unwrap_err();
+    assert!(err.to_string().contains("unexpected key 'url'"), "{err}");
     save_ingest_item(&db, store.clone(), &t.user_id, &request).await.unwrap();
     assert!(save_ingest_item(&db, store.clone(), &t.user_id, &request).await.is_err());
     request.bookmark_retry = true;
     save_ingest_item(&db, store.clone(), &t.user_id, &request).await.unwrap();
     assert!(save_ingest_item(&db, store.clone(), &new_uid(), &request).await.is_err());
-    note["url"] = "https://example.org/other".into();
+    note["urls"][0]["url"] = "https://example.org/other".into();
     request.json_data = note.to_string();
     assert!(save_ingest_item(&db, store, &t.user_id, &request).await.is_err());
     let db = db.lock().await;

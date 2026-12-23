@@ -1570,7 +1570,6 @@ mod tests {
         RelationshipToParent::Child,
         "2026",
         infusdk::item::NoteFlags::None,
-        None,
       );
       let note = Item { owner_id: user_id.clone(), ..note };
       let id = note.id.clone();

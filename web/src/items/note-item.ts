@@ -187,25 +187,16 @@ export function normalizeNoteUrls(urls: Array<NoteUrl>, text: string): Array<Not
   return result;
 }
 
-function unpackNoteUrls(value: unknown, text: string, legacyUrl?: unknown): Array<NoteUrl> {
-  if (Array.isArray(value)) {
-    const urls: Array<NoteUrl> = [];
-    for (const entry of value) {
-      if (entry == null || typeof entry != "object") { return []; }
-      const start = (entry as any).start;
-      const end = (entry as any).end;
-      const url = (entry as any).url;
-      if (typeof start != "number" || typeof end != "number" || typeof url != "string") { return []; }
-      urls.push({ start, end, url });
-    }
-    return normalizeNoteUrls(urls, text);
+function unpackNoteUrls(value: unknown, text: string): Array<NoteUrl> {
+  if (!Array.isArray(value)) { return []; }
+  const urls: Array<NoteUrl> = [];
+  for (const entry of value) {
+    if (entry == null || typeof entry != "object") { return []; }
+    const { start, end, url } = entry;
+    if (typeof start != "number" || typeof end != "number" || typeof url != "string") { return []; }
+    urls.push({ start, end, url });
   }
-
-  if (typeof legacyUrl == "string" && legacyUrl.trim() != "" && text.length > 0) {
-    return [{ start: 0, end: text.length, url: legacyUrl }];
-  }
-
-  return [];
+  return normalizeNoteUrls(urls, text);
 }
 
 function packNoteUrls(urls: Array<NoteUrl>, text: string): Array<{ start: number, end: number, url: string }> {
@@ -780,7 +771,7 @@ export const NoteFns = {
 
       flags: o.flags,
 
-      urls: unpackNoteUrls(o.urls, o.title, o.url),
+      urls: unpackNoteUrls(o.urls, o.title),
       emoji: o.emoji || null,
       iconMode: itemIconModeFromObject(o, true),
       inlineMarks: unpackNoteInlineMarks(o.inlineMarks ?? [], o.title),

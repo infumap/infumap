@@ -274,20 +274,9 @@ pub async fn add_item_for_user(
       item_map.insert("mimeType".to_owned(), Value::String("application/octet-stream".to_owned()));
     }
 
-    if item_type == ItemType::Note.as_str() && !item_map.contains_key("inlineMarks") {
-      item_map.insert("inlineMarks".to_owned(), Value::Array(vec![]));
-    }
-
-    if item_type == ItemType::Note.as_str() && !item_map.contains_key("urls") {
-      let title = json::get_string_field(&item_map, "title")?.unwrap_or_default();
-      let legacy_url = json::get_string_field(&item_map, "url")?.unwrap_or_default();
-      let urls = if !title.is_empty() && !legacy_url.trim().is_empty() {
-        serde_json::json!([{ "start": 0, "end": title.encode_utf16().count(), "url": legacy_url }])
-      } else {
-        Value::Array(vec![])
-      };
-      item_map.insert("urls".to_owned(), urls);
-      item_map.remove("url");
+    if item_type == ItemType::Note.as_str() {
+      item_map.entry("inlineMarks").or_insert_with(|| Value::Array(vec![]));
+      item_map.entry("urls").or_insert_with(|| Value::Array(vec![]));
     }
 
     if is_flags_item_type(ItemType::from_str(&item_type)?) && !item_map.contains_key("flags") {
@@ -1195,7 +1184,6 @@ pub(crate) fn promotable_heading(composite: &Item, first: &Item, attached: bool,
     && first.owner_id == composite.owner_id
     && first.flags.unwrap_or(0) & heading_flags != 0
     && first.title.as_deref().unwrap_or("").trim() != ""
-    && first.url.as_deref().unwrap_or("") == ""
     && first.urls.as_ref().is_none_or(|urls| urls.is_empty())
     && !attached
     && !linked

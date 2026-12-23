@@ -3300,6 +3300,34 @@ mod tests {
   use super::*;
 
   #[test]
+  fn v35_to_v36_converts_note_urls_before_replay() {
+    let mut note = Item::new_note(
+      &new_uid(),
+      vec![128],
+      Vector { x: 0, y: 0 },
+      GRID_SIZE,
+      RelationshipToParent::Child,
+      "Page",
+      NoteFlags::None,
+    );
+    note.owner_id = new_uid();
+    let mut entry = note.to_json().unwrap();
+    entry.remove("urls");
+    entry.insert("url".into(), "https://example.org/".into());
+    let rename = serde_json::json!({"__recordType": "update", "id": note.id, "title": "Page 🌎"});
+    let clear = serde_json::json!({"__recordType": "update", "id": note.id, "url": ""});
+    let records = [entry, rename.as_object().unwrap().clone(), clear.as_object().unwrap().clone()];
+    let (_, migrated) = migrate_records_v35_to_v36(&Map::new(), &records).unwrap();
+    assert!(migrated.iter().all(|record| !record.contains_key("url")));
+    let mut replay = Item::from_json(&migrated[0]).unwrap();
+    assert_eq!(replay.urls.as_ref().unwrap()[0].end, 4);
+    replay.apply_json_update(&migrated[1]).unwrap();
+    assert_eq!(replay.urls, Some(vec![NoteUrl { start: 0, end: 7, url: "https://example.org/".into() }]));
+    replay.apply_json_update(&migrated[2]).unwrap();
+    assert_eq!(replay.urls, Some(vec![]));
+  }
+
+  #[test]
   fn v40_to_v41_renames_title_sort_key() {
     let migrated = |record_type: &str, order: &str| {
       let mut record = Map::new();
@@ -3408,7 +3436,6 @@ mod tests {
         RelationshipToParent::Child,
         "r",
         NoteFlags::None,
-        None,
       ))
     };
     let (row1, row2, row3) = (row(128), row(129), row(130));
@@ -3437,27 +3464,11 @@ mod tests {
     let plain = cell(&row2, inherits(&archetype.id));
     let overriding = cell(&row3, WorkFields { instruction: Some("Own.".into()), ..inherits(&archetype.id) });
     // Attached to a note on a page, its recipe goes on the page, not the note.
-    let note = owned(Item::new_note(
-      &home.id,
-      vec![129],
-      at.clone(),
-      240,
-      RelationshipToParent::Child,
-      "n",
-      NoteFlags::None,
-      None,
-    ));
+    let note =
+      owned(Item::new_note(&home.id, vec![129], at.clone(), 240, RelationshipToParent::Child, "n", NoteFlags::None));
     let on_page = cell(&note, WorkFields { instruction: Some("Tag.".into()), ..WorkFields::default() });
-    let other_note = owned(Item::new_note(
-      &home.id,
-      vec![130],
-      at.clone(),
-      240,
-      RelationshipToParent::Child,
-      "m",
-      NoteFlags::None,
-      None,
-    ));
+    let other_note =
+      owned(Item::new_note(&home.id, vec![130], at.clone(), 240, RelationshipToParent::Child, "m", NoteFlags::None));
     let page_inheritor = cell(&other_note, inherits(&on_page.id));
     // A standalone work item no one inherits from is left as it is.
     let standalone = owned(Item::new_work(
@@ -3765,7 +3776,6 @@ mod tests {
       RelationshipToParent::Child,
       "note",
       NoteFlags::None,
-      None,
     );
     note.owner_id = user_id.clone();
     let note_id = note.id.clone();
@@ -3838,7 +3848,6 @@ mod tests {
       RelationshipToParent::Child,
       "note",
       NoteFlags::None,
-      None,
     );
     note.owner_id = user_id.clone();
     let note_id = note.id.clone();
@@ -3876,7 +3885,6 @@ mod tests {
         RelationshipToParent::Child,
         title,
         NoteFlags::None,
-        None,
       );
       note.owner_id = user_id.clone();
       note.group_id = Some(group_id.clone());
@@ -3915,7 +3923,6 @@ mod tests {
       RelationshipToParent::Child,
       "abcde",
       NoteFlags::None,
-      None,
     );
     note.owner_id = user_id.clone();
     let note_id = note.id.clone();

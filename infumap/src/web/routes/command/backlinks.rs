@@ -107,7 +107,7 @@ mod tests {
   use super::*;
   use crate::storage::db::user::User;
   use crate::web::routes::default_home_page;
-  use infusdk::item::NoteFlags;
+  use infusdk::item::NoteUrl;
 
   fn titles(backlink: &Backlink) -> Vec<&str> {
     backlink.path.iter().map(|element| element.title.as_deref().unwrap_or("")).collect()
@@ -176,17 +176,11 @@ mod tests {
     let home = t.home_id.clone();
     let target = t.page(&home, "Target").await;
     let link = t.link(&home, &target).await;
-    let note = Item::new_note(
-      &home,
-      vec![],
-      Vector { x: 0, y: 0 },
-      GRID_SIZE,
-      RelationshipToParent::Child,
-      "see target",
-      NoteFlags::None,
-      Some(format!("infumap://{}", target)),
-    );
-    let note = t.add(note).await;
+    let note = t
+      .note_with(&home, "see target", |item| {
+        item.urls = Some(vec![NoteUrl { start: 4, end: 10, url: format!("infumap://{target}") }]);
+      })
+      .await;
 
     let found = backlinks(&t.db, &t.user_id, &target).unwrap();
     let mut kinds = found.iter().map(|backlink| (backlink.item_id.clone(), backlink.kind)).collect::<Vec<_>>();

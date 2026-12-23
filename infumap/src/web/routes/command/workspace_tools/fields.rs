@@ -1235,7 +1235,7 @@ mod tests {
   fn item(item_type: ItemType, relationship: RelationshipToParent) -> Item {
     let parent = "0123456789abcdef0123456789abcdef".to_owned();
     let mut item =
-      Item::new_note(&parent, vec![128], Vector { x: 0, y: 0 }, GRID_SIZE, relationship, "", NoteFlags::None, None);
+      Item::new_note(&parent, vec![128], Vector { x: 0, y: 0 }, GRID_SIZE, relationship, "", NoteFlags::None);
     item.item_type = item_type;
     item.spatial_height_gr = Some(GRID_SIZE);
     item

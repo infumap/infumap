@@ -129,7 +129,7 @@ pub(in crate::web::routes::command) trait Build {
           urls = vec![NoteUrl { start: 0, end: text.encode_utf16().count() as i64, url: url.clone() }];
         }
         let mut item =
-          Item::new_note(parent_id, ordering, position, width(NOTE_WIDTH_BL), relationship, &text, note.flags(), None);
+          Item::new_note(parent_id, ordering, position, width(NOTE_WIDTH_BL), relationship, &text, note.flags());
         item.inline_marks = Some(marks);
         item.urls = Some(urls);
         item

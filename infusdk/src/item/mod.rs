@@ -398,7 +398,7 @@ pub fn page_width_from_table(table: &Item) -> InfuResult<i64> {
   Ok(table.saved_page_settings.as_ref().map(|saved| saved.spatial_width_gr).unwrap_or(4 * GRID_SIZE))
 }
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Deserialize)]
 pub struct NoteUrl {
   pub start: i64,
   pub end: i64,
@@ -650,7 +650,7 @@ pub fn is_popup_positionable_item_type(item_type: ItemType) -> bool {
 
 pub const OBJECT_VERSION_ID_FIELD: &str = "objectVersionId";
 
-const ALL_JSON_FIELDS: [&'static str; 71] = [
+const ALL_JSON_FIELDS: [&'static str; 70] = [
   "__recordType",
   "itemType",
   "ownerId",
@@ -682,7 +682,6 @@ const ALL_JSON_FIELDS: [&'static str; 71] = [
   "cellPopupPositionNorm",
   "cellPopupWidthNorm",
   "arrangeAlgorithm",
-  "url",
   "urls",
   "emoji",
   "iconMode",
@@ -816,8 +815,6 @@ pub struct Item {
   pub saved_table_settings: Option<SavedTableSettings>,
 
   // note
-  // `url` is retained as a legacy input field only. New note data uses `urls`.
-  pub url: Option<String>,
   pub urls: Option<Vec<NoteUrl>>,
   pub emoji: Option<String>,
   pub icon_mode: Option<ItemIconMode>,
@@ -900,7 +897,6 @@ impl Clone for Item {
       calendar_day_row_height_bl: self.calendar_day_row_height_bl.clone(),
       saved_page_settings: self.saved_page_settings.clone(),
       saved_table_settings: self.saved_table_settings.clone(),
-      url: self.url.clone(),
       urls: self.urls.clone(),
       emoji: self.emoji.clone(),
       icon_mode: self.icon_mode.clone(),
@@ -1047,13 +1043,6 @@ fn note_urls_to_array(urls: &[NoteUrl]) -> Value {
       })
       .collect::<Vec<_>>(),
   )
-}
-
-fn note_urls_from_legacy_url(title: &str, url: &str) -> Vec<NoteUrl> {
-  if title.is_empty() || url.trim().is_empty() {
-    return vec![];
-  }
-  vec![NoteUrl { start: 0, end: title.encode_utf16().count() as i64, url: url.to_owned() }]
 }
 
 pub fn note_favicon_url(item: &Item) -> Option<&str> {
@@ -2200,14 +2189,6 @@ impl JsonLogSerializable<Item> for Item {
     }
 
     // note
-    if let Some(v) = json::get_string_field(map, "url")? {
-      if self.item_type == ItemType::Note {
-        self.urls = Some(note_urls_from_legacy_url(self.title.as_deref().unwrap_or(""), &v));
-        self.url = None;
-      } else {
-        not_applicable_err("url", self.item_type, &self.id)?;
-      }
-    }
     if map.contains_key("urls") {
       if self.item_type != ItemType::Note {
         not_applicable_err("urls", self.item_type, &self.id)?;
@@ -2215,7 +2196,6 @@ impl JsonLogSerializable<Item> for Item {
       let urls = get_note_urls_field(map, "urls")?.ok_or("'urls' field was missing after presence check.")?;
       validate_note_urls(&urls, self.title.as_deref().unwrap_or(""), &self.id)?;
       self.urls = Some(urls);
-      self.url = None;
     }
     if map.contains_key("emoji") {
       if self.item_type != ItemType::Note
@@ -3329,34 +3309,16 @@ fn from_json(map: &serde_json::Map<String, serde_json::Value>) -> InfuResult<Ite
     }?,
 
     // note
-    url: None,
-    urls: {
-      let title = json::get_string_field(map, "title")?;
-      let title = title.as_deref().unwrap_or("");
-      match get_note_urls_field(map, "urls")? {
-        Some(v) => {
-          if item_type == ItemType::Note {
-            validate_note_urls(&v, title, &id)?;
-            Ok(Some(v))
-          } else {
-            Err(not_applicable_err("urls", item_type, &id))
-          }
-        }
-        None => {
-          if let Some(legacy_url) = json::get_string_field(map, "url")? {
-            if item_type == ItemType::Note {
-              Ok(Some(note_urls_from_legacy_url(title, &legacy_url)))
-            } else {
-              Err(not_applicable_err("url", item_type, &id))
-            }
-          } else if item_type == ItemType::Note {
-            Err(expected_for_err("urls", item_type, &id))
-          } else {
-            Ok(None)
-          }
-        }
+    urls: match get_note_urls_field(map, "urls")? {
+      Some(urls) if item_type == ItemType::Note => {
+        let title = json::get_string_field(map, "title")?;
+        validate_note_urls(&urls, title.as_deref().unwrap_or(""), &id)?;
+        Some(urls)
       }
-    }?,
+      Some(_) => return Err(not_applicable_err("urls", item_type, &id)),
+      None if item_type == ItemType::Note => return Err(expected_for_err("urls", item_type, &id)),
+      None => None,
+    },
     emoji: match json::get_string_field(map, "emoji")? {
       Some(v) => {
         if item_type == ItemType::Note
@@ -3554,9 +3516,7 @@ impl Item {
     relationship: RelationshipToParent,
     title: &str,
     flags: NoteFlags,
-    url: Option<String>,
   ) -> Item {
-    let urls = url.as_deref().map(|url| note_urls_from_legacy_url(title, url)).unwrap_or_default();
     Item {
       item_type: ItemType::Note,
       owner_id: EMPTY_UID.to_owned(),
@@ -3576,8 +3536,7 @@ impl Item {
       spatial_position_gr: Some(spatial_position_gr),
       spatial_width_gr: Some(spatial_width_gr),
       title: Some(title.to_owned()),
-      url: None,
-      urls: Some(urls),
+      urls: Some(vec![]),
       emoji: None,
       icon_mode: Some(ItemIconMode::Auto),
       inline_marks: Some(vec![]),
@@ -3651,7 +3610,6 @@ impl Item {
       spatial_position_gr: Some(spatial_position_gr),
       spatial_width_gr: Some(spatial_width_gr),
       title: None,
-      url: None,
       urls: None,
       emoji: None,
       icon_mode: None,
@@ -3732,7 +3690,6 @@ impl Item {
       spatial_width_gr: Some(spatial_width_gr),
       spatial_height_gr: Some(spatial_height_gr),
       title: Some(title.to_owned()),
-      url: None,
       urls: None,
       emoji: None,
       icon_mode: None,
@@ -3799,7 +3756,6 @@ impl Item {
       spatial_width_gr: None,
       spatial_height_gr: None,
       title: None,
-      url: None,
       urls: None,
       emoji: None,
       icon_mode: None,
@@ -3872,7 +3828,6 @@ impl Item {
       spatial_width_gr: Some(spatial_width_gr),
       spatial_height_gr: None,
       title: Some(String::new()),
-      url: None,
       urls: None,
       emoji: None,
       icon_mode: None,
@@ -4043,7 +3998,6 @@ impl Item {
       spatial_width_gr: Some(spatial_width_gr),
       spatial_height_gr: Some(spatial_height_gr),
       title: None,
-      url: None,
       urls: None,
       emoji: None,
       icon_mode: None,
@@ -4157,7 +4111,6 @@ impl Item {
       table_columns: Some(table_columns),
       number_of_visible_columns: Some(number_of_visible_columns),
 
-      url: None,
       urls: None,
       emoji: None,
       icon_mode: None,
@@ -4471,6 +4424,37 @@ impl Item {
 #[cfg(test)]
 mod tests {
   use super::*;
+
+  #[test]
+  fn note_links_round_trip_only_as_url_ranges() {
+    let mut note = Item::new_note(
+      &new_uid(),
+      vec![128],
+      Vector { x: 0, y: 0 },
+      GRID_SIZE,
+      RelationshipToParent::Child,
+      "Page 🌎",
+      NoteFlags::None,
+    );
+    note.owner_id = new_uid();
+    let mut linked = note.clone();
+    let url = "https://example.org/";
+    linked.urls = Some(vec![NoteUrl { start: 0, end: 7, url: url.into() }]);
+    let mut api = linked.to_api_json().unwrap();
+    assert!(!api.contains_key("url"));
+    assert_eq!(Item::from_api_json(&api).unwrap().urls, linked.urls);
+    let update = Item::create_json_update(&note, &linked).unwrap();
+    assert_eq!(update["urls"], api["urls"]);
+    note.apply_json_update(&update).unwrap();
+    assert_eq!(note_favicon_url(&note), Some(url));
+
+    api.insert("url".into(), url.into());
+    assert!(Item::from_api_json(&api).is_err());
+    api.remove("urls");
+    assert!(Item::from_api_json(&api).is_err());
+    assert!(note.apply_json_update(&Map::from_iter([("url".into(), "".into())])).is_err());
+    assert_eq!(note.urls, linked.urls);
+  }
 
   fn query_item() -> Item {
     let mut item =

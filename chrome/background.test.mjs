@@ -45,6 +45,17 @@ function extension(...responses) {
   return state;
 }
 
+test("a bookmark links the full title in UTF-16 units, falling back to the URL for untitled tabs", async () => {
+  for (const title of ["Page 🌎", ""]) {
+    const state = extension(saved);
+    await state.click({ ...tab, title });
+    const note = JSON.parse(state.requests[0].jsonData);
+    assert.equal(note.title, title || tab.url);
+    assert.deepEqual(note.urls, [{ start: 0, end: title ? 7 : tab.url.length, url: tab.url }]);
+    assert.ok(!("url" in note));
+  }
+});
+
 test("a transient failure retries the same note, a new click gets a new ID", async () => {
   const state = extension(offline, saved, saved);
   await state.click(tab);

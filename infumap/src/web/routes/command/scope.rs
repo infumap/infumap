@@ -813,7 +813,7 @@ pub(super) mod test_db {
 
     pub async fn note(&mut self, parent_id: &Uid, title: &str, relationship: RelationshipToParent) -> Uid {
       let item =
-        Item::new_note(parent_id, vec![], Vector { x: 0, y: 0 }, GRID_SIZE, relationship, title, NoteFlags::None, None);
+        Item::new_note(parent_id, vec![], Vector { x: 0, y: 0 }, GRID_SIZE, relationship, title, NoteFlags::None);
       self.add(item).await
     }
 
@@ -822,7 +822,6 @@ pub(super) mod test_db {
       self
         .note_with(parent_id, title, |item| {
           item.urls = None;
-          item.url = None;
           item.emoji = None;
           item.icon_mode = None;
           item.inline_marks = None;
@@ -841,7 +840,6 @@ pub(super) mod test_db {
         RelationshipToParent::Child,
         title,
         NoteFlags::None,
-        None,
       );
       edit(&mut item);
       self.add(item).await

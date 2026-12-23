@@ -323,7 +323,6 @@ mod tests {
       infusdk::item::RelationshipToParent::Child,
       "",
       NoteFlags::None,
-      None,
     );
     item.item_type = item_type;
     configure(&mut item);

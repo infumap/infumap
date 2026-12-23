@@ -187,7 +187,6 @@ pub(in crate::web::routes::command) fn markdown_answer_notes(markdown: &str) -> 
       RelationshipToParent::Child,
       &note.title,
       NoteFlags::empty(),
-      None,
     );
     item.inline_marks = (!note.inline_marks.is_empty()).then_some(note.inline_marks);
     item.urls = (!note.urls.is_empty())

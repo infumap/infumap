@@ -604,7 +604,6 @@ mod tests {
         RelationshipToParent::Child,
         "Releases",
         NoteFlags::None,
-        None,
       );
       let mut item = item;
       item.owner_id = user_id.clone();
@@ -639,7 +638,6 @@ mod tests {
         RelationshipToParent::Child,
         "Kyoto",
         NoteFlags::None,
-        None,
       );
       item.owner_id = user_id.clone();
       let id = item.id.clone();
