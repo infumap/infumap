@@ -260,7 +260,7 @@ export function QueryToolsPicker(props: ToolsPickerProps) {
     <NewChatSetting label="Tools">
       <Index each={sources()}>{source => {
         const policy = createMemo(() => toolPolicy(source(), privacy()));
-        return <label class="flex min-w-0 cursor-pointer items-center gap-2 py-1 has-disabled:cursor-default has-disabled:text-neutral-400"
+        return <label class="flex min-w-0 cursor-pointer select-none items-center gap-2 py-1 has-disabled:cursor-default has-disabled:text-neutral-400"
           title={[source().description, policy().detail].filter(Boolean).join("\n")}>
           <ToolCheckbox inline source={source()} description={policy().detail} />
           <span class="truncate">{source().label}</span>
@@ -277,7 +277,7 @@ export function QueryToolsPicker(props: ToolsPickerProps) {
     </NewChatSetting>
     <NewChatSetting label="Privacy">
       <For each={privacyOptions}>{option =>
-        <label class="flex cursor-pointer items-center gap-2 py-1 has-disabled:cursor-default has-disabled:opacity-50" title={option.description}>
+        <label class="flex cursor-pointer select-none items-center gap-2 py-1 has-disabled:cursor-default has-disabled:opacity-50" title={option.description}>
           <PrivacyRadio option={option} />
           {queryPrivacyModeLabel(option.value)}
         </label>
