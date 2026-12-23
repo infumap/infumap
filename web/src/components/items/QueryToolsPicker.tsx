@@ -264,7 +264,7 @@ export function QueryToolsPicker(props: ToolsPickerProps) {
           <ToolCheckbox inline source={source()} description={policy().detail} />
           <span class="truncate">{source().label}</span>
           <Show when={policy().notice == "blocked"}>
-            <i class="bi-slash-circle shrink-0 text-[12px] text-neutral-500" aria-hidden="true" />
+            <i class="bi-slash-circle mr-1 shrink-0 text-[12px] text-red-800/70" aria-hidden="true" />
           </Show>
           <Show when={policy().notice == "approval"}>
             <span class="shrink-0 text-[12px] text-neutral-500">Approval required</span>

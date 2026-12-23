@@ -30,7 +30,7 @@ import { COLLECTION_ICON_CLASS } from "../library/CollectionGlyph";
 import type { CollectionSummary } from "../../server";
 import { useStore } from "../../store/StoreProvider";
 import { QueryPickerPopover, type QueryPickerProps } from "./QueryPickerPopover";
-import { DIALOG_INPUT_CLASS, DIALOG_NOTE_CLASS, DialogHeader } from "../library/dialogStyle";
+import { DIALOG_INPUT_CLASS, DIALOG_NOTE_CLASS } from "../library/dialogStyle";
 
 /** Below this many collections, the list is short enough to scan without a filter. */
 const COLLECTION_FILTER_MIN_COUNT = 7;
@@ -179,15 +179,14 @@ function ScopePicker(props: ScopePickerProps) {
       void refreshQueryCollections(store);
     }}>
     {close => <>
-      <DialogHeader title="Scope"
-        description="Limits what Infumap search can find. Web tools and attachments are not affected.">
-        <Show when={props.note?.()}><div class={`mt-1 ${DIALOG_NOTE_CLASS}`}>{props.note!()}</div></Show>
+      <div class="flex shrink-0 flex-col gap-1 border-b border-chrome-line px-3 py-2 empty:hidden">
+        <Show when={props.note?.()}>{text => <div class={DIALOG_NOTE_CLASS}>{text()}</div>}</Show>
         <Show when={!needsCollection() && (queryScopeUnavailableText(selected()) ?? queryScopeEmptyText(selected()))}>{text =>
-          <div role="status" class="mt-1 text-[11px] text-amber-700">{text()}</div>
+          <div role="status" class="text-[11px] text-amber-700">{text()}</div>
         }</Show>
         <Show when={showFilter()}>
           <input data-picker-autofocus type="search" aria-label="Find a collection" placeholder="Find a collection by name or path…"
-            class={`mt-1.5 w-full ${DIALOG_INPUT_CLASS}`}
+            class={`w-full ${DIALOG_INPUT_CLASS}`}
             value={filter()} onInput={ev => setFilter(ev.currentTarget.value)}
             onKeyDown={ev => {
               if (ev.key == "ArrowDown") {
@@ -196,7 +195,7 @@ function ScopePicker(props: ScopePickerProps) {
               }
             }} />
         </Show>
-      </DialogHeader>
+      </div>
       <div class="min-h-0 grow overflow-y-auto">
         <Show when={needsCollection()}>
           <div class="border-b border-chrome-line px-3 py-2 text-[11px] text-neutral-600">
