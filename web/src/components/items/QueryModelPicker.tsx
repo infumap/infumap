@@ -131,15 +131,26 @@ export function QueryModelPicker(props: QueryPickerProps) {
   };
   const backend = () => backends().find(backend => backend.id == selection()?.backend);
   const model = () => backend()?.models.find(model => model.id == selection()?.model);
+  const loadingOptions = () => store.general.chatBackends() == null && store.general.chatBackendsError() == null;
   const generationCount = () => generationKeys(selection()?.generation).length;
-  const generationSummary = () => generationCount() ? `${generationCount()} set` : "Server defaults";
-  const showGeneration = () => !!model()?.generationParameters?.length || generationCount() > 0;
-  const showEffort = () => !!model()?.reasoningEfforts.length || selection()?.reasoningEffort != null || selection()?.serverDefaultEffort;
+  // Saved overrides must remain editable so they can be cleared if the model stops supporting them.
+  const hasGeneration = () => !!model()?.generationParameters?.length || generationCount() > 0;
+  const hasEffort = () => !!model()?.reasoningEfforts.length || selection()?.reasoningEffort != null || !!selection()?.serverDefaultEffort;
+  const canEditGeneration = () => canChange() && !loadingOptions() && hasGeneration();
+  const canEditEffort = () => canChange() && !loadingOptions() && hasEffort();
+  const generationSummary = () => loadingOptions() ? "Loading model options…" : !hasGeneration() ? "Unavailable for this model"
+    : generationCount() ? `${generationCount()} set` : "Server defaults";
   const defaultsToHigh = () => model()?.defaultEffort == "high" && model()?.reasoningEfforts.includes("high");
-  const selectedEffort = () => selection()?.serverDefaultEffort ? "server" : selection()?.reasoningEffort ?? "";
+  // Show High when it's the effective default without changing the stored choice.
+  const selectedEffort = () => selection()?.serverDefaultEffort ? "server" : selection()?.reasoningEffort ?? (defaultsToHigh() ? "high" : "");
+  const defaultEffortLabel = () => {
+    if (loadingOptions()) { return "Loading…"; }
+    const effort = model()?.defaultEffort;
+    return effort == null ? "Default" : `Default (${reasoningEffortLabel(effort)})`;
+  };
   const changeEffort = (value: string) => {
     const chosen = selection();
-    if (!chosen || !canChange()) { return; }
+    if (!chosen || !canEditEffort()) { return; }
     props.beforeChange?.();
     setQueryChatModelSelection(store, props.queryItem(), {
       ...chosen,
@@ -232,31 +243,37 @@ export function QueryModelPicker(props: QueryPickerProps) {
   const EffortPicker = () => (
     <label class={`flex min-w-0 items-center gap-2 ${props.expanded ? "text-[13px]" : "grow"}`}>
       <span classList={{ "sr-only": props.expanded }}>Reasoning<span class="max-[360px]:sr-only"> effort</span></span>
-      {/* High can be the effective default. Keep the stored default implicit until the user changes it. */}
+      {/* Options can arrive after the saved value. Select them as they mount. */}
       <select class={props.expanded
-        ? "h-8 min-w-0 cursor-pointer rounded-control border border-control-border bg-white px-1.5 hover:bg-control-hover disabled:cursor-default disabled:opacity-50"
-        : `min-w-0 grow ${DIALOG_INPUT_CLASS}`} disabled={!canChange()}
-        title={props.expanded ? "Reasoning effort" : undefined}
-        value={selectedEffort() || (defaultsToHigh() ? "high" : "")}
+        ? "h-8 min-w-[120px] cursor-pointer rounded-control border border-control-border bg-white px-1.5 enabled:hover:bg-control-hover disabled:cursor-default disabled:opacity-50"
+        : `min-w-0 grow ${DIALOG_INPUT_CLASS}`} disabled={!canEditEffort()}
+        title={loadingOptions() ? "Loading reasoning options…" : !hasEffort() ? "Reasoning effort is unavailable for this model" : "Reasoning effort"}
         onChange={ev => changeEffort(ev.currentTarget.value)}>
         <Show when={!defaultsToHigh()}>
-          <option value="">Default{model()?.defaultEffort == null ? "" : ` (${reasoningEffortLabel(model()!.defaultEffort!)})`}</option>
+          <option value="" selected={selectedEffort() == ""}>{defaultEffortLabel()}</option>
         </Show>
-        <Show when={defaultsToHigh() || selection()?.serverDefaultEffort}><option value="server">Server default</option></Show>
+        <Show when={defaultsToHigh() || selection()?.serverDefaultEffort}>
+          <option value="server" selected={selectedEffort() == "server"}>Server default</option>
+        </Show>
         <Show when={selection()?.reasoningEffort != null && !efforts().includes(selection()!.reasoningEffort!)}>
-          <option disabled value={selection()!.reasoningEffort!}>{reasoningEffortLabel(selection()!.reasoningEffort!)} ({selectionIssues().some(issue => issue.status == "unavailable") ? "unavailable" : "unverified"})</option>
+          <option disabled selected value={selectedEffort()}>
+            {reasoningEffortLabel(selectedEffort())}
+            <Show when={!loadingOptions()}>{selectionIssues().some(issue => issue.status == "unavailable") ? " (unavailable)" : " (unverified)"}</Show>
+          </option>
         </Show>
-        <For each={efforts()}>{effort => <option value={effort}>{reasoningEffortLabel(effort)}</option>}</For>
+        <For each={efforts()}>{effort =>
+          <option value={effort} selected={selectedEffort() == effort}>{reasoningEffortLabel(effort)}</option>
+        }</For>
       </select>
     </label>
   );
 
   const GenerationEditor = (editor: { close: () => void }) => (
-    <QueryGenerationSettings model={model()} settings={selection()?.generation} disabled={!canChange()}
+    <QueryGenerationSettings model={model()} settings={selection()?.generation} disabled={!canEditGeneration()}
       reasoningOff={selectedEffort() == "none"} onCancel={editor.close}
       onApply={settings => {
         const chosen = selection();
-        if (!chosen || !canChange()) { return; }
+        if (!chosen || !canEditGeneration()) { return; }
         props.beforeChange?.();
         setQueryChatModelSelection(store, props.queryItem(), {
           ...chosen, generation: generationKeys(settings).length ? settings : undefined,
@@ -327,18 +344,16 @@ export function QueryModelPicker(props: QueryPickerProps) {
           }</For>
         </Show>
       </div>
-      <Show when={!props.expanded && (showEffort() || showGeneration())}>
+      <Show when={!props.expanded}>
         <div class="flex shrink-0 items-center gap-2 whitespace-nowrap border-t border-chrome-line px-3 py-2 text-[12px]">
-          <Show when={showEffort()}><EffortPicker /></Show>
-          <Show when={showGeneration()}>
-            <button type="button" ref={generationButton} disabled={!canChange()} onClick={() => setEditing(true)}
-              class={`${dialogButtonClass()} ml-auto flex items-center gap-1`}
-              aria-label="Advanced settings" aria-description={generationSummary()} title={`Advanced settings · ${generationSummary()}`}>
-              <span class="max-[420px]:hidden">Advanced settings</span>
-              <span class="min-[420px]:hidden">Settings</span>
-              <Show when={generationCount() > 0}><span class="text-neutral-500">({generationCount()})</span></Show>
-            </button>
-          </Show>
+          <EffortPicker />
+          <button type="button" ref={generationButton} disabled={!canEditGeneration()} onClick={() => setEditing(true)}
+            class={`${dialogButtonClass()} ml-auto flex items-center gap-1`}
+            aria-label="Advanced settings" aria-description={generationSummary()} title={`Advanced settings · ${generationSummary()}`}>
+            <span class="max-[420px]:hidden">Advanced settings</span>
+            <span class="min-[420px]:hidden">Settings</span>
+            <Show when={generationCount() > 0}><span class="text-neutral-500">({generationCount()})</span></Show>
+          </button>
         </div>
       </Show>
     </Show>}
@@ -348,24 +363,20 @@ export function QueryModelPicker(props: QueryPickerProps) {
   return <>
     {/* Let the model name shorten before the other controls wrap to a second line. */}
     <div class="min-w-0 max-w-[320px] grow basis-[200px]">{picker}</div>
-    <Show when={showEffort() || showGeneration()}>
-      <div class="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1.5">
-        <Show when={showEffort()}><EffortPicker /></Show>
-        <Show when={showGeneration()}>
-          <QueryPickerPopover centerOnButton ariaLabel="Advanced settings" disabled={!canChange()}
-            title={`Advanced settings · ${generationSummary()}`}
-            buttonAppearance={{ class: `flex h-8 min-w-0 items-center gap-1 ${shortcutClass}` }}
-            label={<>
-              <Show when={generationCount() > 0} fallback={<i class="bi-sliders w-4 shrink-0" aria-hidden="true" />}>
-                <span class="w-4 shrink-0 rounded-full bg-control-selected text-[11px] leading-4 text-black">{generationCount()}</span>
-              </Show>
-              <span class="truncate">Advanced settings</span>
-            </>}>
-            {close => <GenerationEditor close={close} />}
-          </QueryPickerPopover>
-        </Show>
-      </div>
-    </Show>
+    <div class="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1.5">
+      <EffortPicker />
+      <QueryPickerPopover centerOnButton ariaLabel="Advanced settings" disabled={!canEditGeneration()}
+        title={`Advanced settings · ${generationSummary()}`}
+        buttonAppearance={{ class: `flex h-8 min-w-0 items-center gap-1 ${shortcutClass}` }}
+        label={<>
+          <Show when={generationCount() > 0} fallback={<i class="bi-sliders w-4 shrink-0" aria-hidden="true" />}>
+            <span class="w-4 shrink-0 rounded-full bg-control-selected text-[11px] leading-4 text-black">{generationCount()}</span>
+          </Show>
+          <span class="truncate">Advanced settings</span>
+        </>}>
+        {close => <GenerationEditor close={close} />}
+      </QueryPickerPopover>
+    </div>
     <Show when={favoriteModels().length > 0}>
       <div class="flex w-full min-w-0 items-center gap-1">
         <i class="bi-star-fill shrink-0 text-[11px] text-amber-600" aria-label="Favorite models" />

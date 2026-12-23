@@ -11,4 +11,4 @@ export function NewChatSetting(props: { label: string, children: JSX.Element }) 
   </div>;
 }
 
-export const shortcutClass = "max-w-full cursor-pointer truncate rounded-control px-2 py-1 text-[13px] text-neutral-600 hover:bg-control-hover hover:text-black disabled:cursor-default disabled:opacity-50";
+export const shortcutClass = "max-w-full cursor-pointer truncate rounded-control px-2 py-1 text-[13px] text-neutral-600 enabled:hover:bg-control-hover enabled:hover:text-black disabled:cursor-default disabled:opacity-50";

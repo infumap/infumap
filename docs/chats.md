@@ -254,7 +254,9 @@ The selection takes effect immediately. With GPU tools or a
 **High** by default whenever the provider advertises it. This also applies to
 existing chats and profiles saved with **Default**. Pick **Server default** to leave the effort
 up to the server, or choose a specific level. If the provider reports no levels, new chats
-use the server default and the picker hides the effort selector.
+use the server default. The reasoning dropdown and **Advanced settings** stay visible but
+are disabled while loading or when the model offers no corresponding options. You can still
+clear saved overrides that the model no longer supports.
 
 Open **Advanced settings**, enter just the values you want to override and choose **Apply**.
 Blank fields inherit server settings. A grey value shows a default reported by the server.

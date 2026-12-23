@@ -101,7 +101,21 @@ export function QueryToolsPicker(props: ToolsPickerProps) {
       description: "Add, edit, move and trash items, and manage work and recipes. Covers pages you send messages from, items you attach and pages this chat creates, up to the next page. Search scope alone grants no write access. Never empties the trash.",
       available: true, reason: null, tools: catalog?.infumapWriteTools ?? [],
       requireApproval: false, externalRequests: false, webDownloadsEnabled: catalog?.webDownloadsEnabled }];
-    for (const server of catalog?.toolServers ?? []) {
+    // Profiles store sorted IDs, but the catalog follows server configuration order. Use the same order
+    // before and after discovery so a checkbox under the pointer doesn't swap places with another.
+    const servers = new Map(catalog?.toolServers?.map(server => [server.id, server]));
+    const ids = new Set([...servers.keys(), ...enabled()]);
+    for (const source of result) { ids.delete(source.id); }
+    for (const id of [...ids].sort()) {
+      const server = servers.get(id);
+      if (!server) {
+        const failed = store.general.chatBackendsError() != null;
+        const missing = catalog != null && !failed;
+        result.push({ id, label: id, description: missing ? "This saved tool source is not in the current configuration." : "",
+          available: false, reason: failed ? "Could not verify this tool source" : missing ? "Not configured" : "Loading tool details…",
+          tools: [], requireApproval: false, externalRequests: true });
+        continue;
+      }
       const names = server.tools.map(functionName);
       const webSearch = names.includes("web_search");
       const webFetch = names.includes("web_fetch");
@@ -112,13 +126,6 @@ export function QueryToolsPicker(props: ToolsPickerProps) {
           : server.tools.length > 0 ? server.tools.slice(0, 2).map(functionTitle).join(" · ") : "",
         available: server.available, reason: server.unavailableReason ?? null, tools: server.tools,
         requireApproval: server.requireApproval, externalRequests: server.externalRequests });
-    }
-    for (const id of enabled()) {
-      if (!result.some(source => source.id == id)) {
-        result.push({ id, label: id, description: "This saved tool source is not in the current configuration.",
-          available: false, reason: catalog == null || store.general.chatBackendsError() != null ? "Could not verify this tool source" : "Not configured",
-          tools: [], requireApproval: false, externalRequests: true });
-      }
     }
     return result;
   });
