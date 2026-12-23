@@ -22,7 +22,7 @@ To add a row, use "at":{"into":"infumap://<table_id>"} with the new row in "item
 
 {"additions":[{"at":{"attachTo":"infumap://<row_id>","field":"Summary"},"items":[{"type":"note","text":"Toyota makes cars."}]}]}
 
-Omit missing field values. To change an existing value, read with "blockLinks":true and use infumap_update on the value's link. Attachment order is independent of column order. Unnamed attachments appear beside the row title.
+Omit missing field values. To change an existing value, read with "itemLinks":true and use infumap_update on the value's link. Attachment order is independent of column order. Unnamed attachments appear beside the row title.
 
 ### Changing the view with infumap_update
 

@@ -264,7 +264,9 @@ An item can also hold attachments. A named attachment is a field. For example, T
 
 A table or table-layout page shows each child as a row. The first column shows the row item, such as Toyota. Later columns show fields by name. A linked row shows the original's fields. Hidden fields still exist under ▸N. Use infumap_get_fragment on the row to see its attachments, or on the container with "inspect":true for field counts and recipes.
 
-A recipe defines reusable work and never runs itself. A work item displays its generated answer, marked [work] in a cell. Read it normally for the answer or use "inspect":true for its definition and sources. Blank values and unanswered work still occupy fields. Use "blockLinks":true to get individual block, cell and work links."#;
+A recipe defines reusable work and never runs itself. A work item displays its generated answer, marked [work] in a cell. Read it normally for the answer or use "inspect":true for its definition and sources. Blank values and unanswered work still occupy fields.
+
+Use infumap_get_fragment with "itemLinks":true when you need a link to an individual paragraph, table cell, attachment or work item."#;
 
 const CHAT_SENT_FROM_SYSTEM_PROMPT: &str = "\
 Use the page a message was sent from for \"here\" or \"this page\". Search stays within scope. You can also read \
@@ -3476,7 +3478,7 @@ mod tests {
     let mut t = TestDb::new().await;
     let home = t.home_id.clone();
     let plans = t.note(&home, "Plans", RelationshipToParent::Child).await;
-    t.note(&plans, "urgent", RelationshipToParent::Attachment).await;
+    let urgent = t.note(&plans, "urgent", RelationshipToParent::Attachment).await;
     let session = test_session(&t.user_id);
     let db = Arc::new(tokio::sync::Mutex::new(t.db));
     let get = serde_json::json!({ "link": format!("infumap://{plans}") });
@@ -3485,6 +3487,9 @@ mod tests {
       "<fragment>\n[Plans](infumap://{plans}) (note) in [test](infumap://{home})\nattached: urgent\nPlans\n</fragment>"
     );
     assert_eq!(result, expected);
+    let get = serde_json::json!({ "link": format!("infumap://{plans}"), "itemLinks": true });
+    let linked = call_tool(&db, &session, Some(&InfumapData::default()), "infumap_get_fragment", get).await;
+    assert_eq!(linked, expected.replace("urgent", &format!("urgent [↗](infumap://{urgent})")));
   }
 
   fn log_request(texts: &[&str], tools: Vec<OpenAiToolSpec>) -> OpenAiChatCompletionRequest {

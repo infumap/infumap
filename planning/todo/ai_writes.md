@@ -34,7 +34,7 @@ original questions and deferred items, especially those involving [write grants]
   endpoint for each model, and keeps the transcript, the tool calls and a Playwright screenshot of each destination.
 - **Measured.** Calls per task, validation errors and whether the model recovered, overlap warnings, wrong
   destinations, wrong types (block Markdown, tables as notes, pages where a composite fits), off-by-one columns,
-  forgotten `sort: manual`, reads without `blockLinks` before anchoring in a document page, incomplete work.
+  forgotten `sort: manual`, reads without `itemLinks` before anchoring in a document page, incomplete work.
   Correctness and layout quality are judged by looking, with a short rubric.
 - **Variables.** Model; the explanation (with and without examples); loose and typed schemas.
 

@@ -728,7 +728,7 @@ impl<'a> Planner<'a, '_> {
           format!(
             "This item isn't in {}. \"after\" and \"before\" take an item in the container, by its link from a read.{}",
             item_link(container),
-            if document { " Read a document page with \"blockLinks\": true to get a link for each block." } else { "" }
+            if document { " Read the page with \"itemLinks\": true to get a link for each item." } else { "" }
           ),
         );
         None
@@ -840,7 +840,10 @@ impl<'a> Planner<'a, '_> {
         self.problem(
           ProblemCode::OccupiedCell,
           &format!("{}.field", addition.at_path),
-          format!("{} already has field {name:?}. Read the holder with blockLinks to inspect it.", item_link(item)),
+          format!(
+            "{} already has field {name:?}. Read the item with \"itemLinks\":true to get the value's link.",
+            item_link(item)
+          ),
         );
         return;
       }
@@ -1720,7 +1723,7 @@ mod tests {
     assert_eq!(found[0].0, ProblemCode::AmbiguousAnchor);
     let found = problems(run(&t, after(&home)));
     assert_eq!((found[0].0, found[0].1.as_str()), (ProblemCode::NotFound, "additions[0].at.after"));
-    assert!(found[0].2.contains("\"blockLinks\": true"), "{found:?}");
+    assert!(found[0].2.contains("\"itemLinks\": true"), "{found:?}");
   }
 
   #[tokio::test]

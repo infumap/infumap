@@ -35,8 +35,8 @@ struct FragmentToolArguments {
     deserialize_with = "lenient_i64"
   )]
   fragment_ordinal: Option<i64>,
-  #[serde(rename = "blockLinks", alias = "block_links", default, deserialize_with = "lenient_bool")]
-  block_links: Option<bool>,
+  #[serde(rename = "itemLinks", alias = "item_links", default, deserialize_with = "lenient_bool")]
+  item_links: Option<bool>,
   /// The item's fields as an `infumap_update` change, instead of its text.
   #[serde(default, deserialize_with = "lenient_bool")]
   fields: Option<bool>,
@@ -99,12 +99,11 @@ pub(in crate::web::routes::command) fn get_fragment_tool_spec() -> OpenAiToolSpe
               also shows run status and up to ten sources per input. On a page, table or composite, list field counts \
               across direct children and attached recipes. Omits answers and row contents."
           },
-          "blockLinks": {
+          "itemLinks": {
             "type": "boolean",
-            "description": "Also give each block of a document page or composite, each row of a table in one, and each \
-              table cell or attachment shown as text (a note, a rating), its own link: [↗](infumap://<item_id>) at the \
-              end of the block or cell, or [↗ table] / [↗ composite] at the start of a table or composite. For citing \
-              or pointing at one block or cell. Fragments are the same either way. Off by default."
+            "description": "Include links to individual items in document pages and composites, nested tables and their \
+              rows, and cells or attachments shown as text. Use these links to cite an item or refer to it in a later \
+              call. For example, a paragraph gets [↗](infumap://<item_id>) at the end. Off by default."
           }
         },
         "required": ["link"],
@@ -174,7 +173,7 @@ async fn get_fragment(
     }
   };
 
-  let block_links = arguments.block_links.unwrap_or(false);
+  let item_links = arguments.item_links.unwrap_or(false);
   let inspect = arguments.inspect.unwrap_or(false);
   if inspect && arguments.fields.unwrap_or(false) {
     return Ok(tool_error_json("Use inspect or fields separately."));
@@ -277,8 +276,8 @@ async fn get_fragment(
   let (heading, location, records, headed, clamped) = match source {
     source @ (Source::Container | Source::Group) => {
       let fragments = match source {
-        Source::Group => container_fragments::group_fragments(db, access, &content_id, block_links).await,
-        _ => container_fragments::container_fragments(db, access, &content_id, block_links).await,
+        Source::Group => container_fragments::group_fragments(db, access, &content_id, item_links).await,
+        _ => container_fragments::container_fragments(db, access, &content_id, item_links).await,
       };
       match fragments {
         Ok(fragments) => {
@@ -353,7 +352,7 @@ async fn get_fragment(
 
   // An item read on its own shows its attachments as its listing does, after the header, so a note holding a page is
   // seen to hold it.
-  if !inspect && let Some(line) = container_fragments::attached_line(db, access, &content_id, block_links).await {
+  if !inspect && let Some(line) = container_fragments::attached_line(db, access, &content_id, item_links).await {
     let header_end = text.find('\n').unwrap_or(text.len());
     text.insert_str(header_end, &format!("\n{line}"));
   }
@@ -437,9 +436,10 @@ mod tests {
     assert_eq!(parse(serde_json::json!({ "link": id, "fragment_ordinal": 1.0 })).unwrap().fragment_ordinal, Some(1));
     assert!(parse(serde_json::json!({ "link": id, "fragmentOrdinal": "two" })).is_err());
     assert!(parse(serde_json::json!({ "link": id, "fragmentOrdinal": 1.5 })).is_err());
-    assert_eq!(parsed.block_links, None);
-    assert_eq!(parse(serde_json::json!({ "link": id, "blockLinks": true })).unwrap().block_links, Some(true));
-    assert_eq!(parse(serde_json::json!({ "link": id, "block_links": "False" })).unwrap().block_links, Some(false));
-    assert!(parse(serde_json::json!({ "link": id, "blockLinks": 1 })).is_err());
+    assert_eq!(parsed.item_links, None);
+    assert_eq!(get_fragment_tool_spec().function.parameters["properties"]["itemLinks"]["type"], "boolean");
+    assert_eq!(parse(serde_json::json!({ "link": id, "itemLinks": true })).unwrap().item_links, Some(true));
+    assert_eq!(parse(serde_json::json!({ "link": id, "item_links": "False" })).unwrap().item_links, Some(false));
+    assert!(parse(serde_json::json!({ "link": id, "itemLinks": 1 })).is_err());
   }
 }

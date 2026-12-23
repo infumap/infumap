@@ -1,13 +1,13 @@
 ## Creating items with infumap_add
 
-infumap_add takes a list of "additions". Each addition specifies a destination ("at") and the "items" to create there. Each item needs a "type". See topic "placement" for destinations and layout rules.
+infumap_add takes a list of "additions". Each addition specifies a destination ("at") and the "items" to create there. Each item needs a "type". See topic "placement" for ordering, stacking items and page layouts.
 
-Create a document page with editable blocks.
+Example of creating a document page with a paragraph and a bullet.
 
 {"additions":[{"at":{"into":"infumap://<container_id>"},"items":[
-  {"type":"page","title":"Notes","layout":"document","items":[
-    {"type":"note","text":"Decisions","style":"heading2"},
-    {"type":"note","text":"Review the **draft**.","style":"bullet"}]}]}]}
+  {"type":"page","title":"Project review","layout":"document","items":[
+    {"type":"note","text":"The **draft** is ready for review."},
+    {"type":"note","text":"Send feedback by Friday.","style":"bullet"}]}]}]}
 
 ### Item properties
 

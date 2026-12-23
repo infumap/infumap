@@ -360,30 +360,29 @@ enum Piece {
   /// rendered; otherwise nothing.
   FragmentCount(Uid),
   /// Where a document table's rows start, after its header, which this holds: a fragment that starts among the rows
-  /// repeats the header, so its rows keep their column names. With block links, it repeats the table's link too.
+  /// repeats the header, so its rows keep their column names. With item links, it repeats the table's link too.
   TableRowsStart {
     header: String,
     table_id: Uid,
   },
   TableRowsEnd,
-  /// A document block's own link, given only when the model asks for block links (`blockLinks`). It takes no room
-  /// when the text is cut into fragments, so a page has the same fragments, and search results the same fragment
-  /// ordinals, with links or without.
-  BlockLink(BlockLink),
+  /// An optional link shown when the model requests `itemLinks`. Insert it after splitting the text so that
+  /// fragment boundaries and search result ordinals stay the same with links enabled.
+  ItemLink(ItemLink),
 }
 
 #[derive(Clone)]
-struct BlockLink {
-  /// The block's own item: for a link, the link and not its target, since it is the link that sits in the page.
+struct ItemLink {
+  /// The item at this position. A link item uses its own ID so the model can refer to that placement.
   item_id: Uid,
-  /// Said in the link's text where another block's link may sit close by: "table" or "composite".
+  /// A label such as "table" or "composite" distinguishes links that appear close together.
   kind: Option<&'static str>,
   place: LinkPlace,
 }
 
 #[derive(Clone, Copy, PartialEq)]
 enum LinkPlace {
-  /// Complete a label already in the text, so the marker is visible even without block links.
+  /// Complete a label already in the text, so the marker is visible even without item links.
   LabelTarget,
   /// At the end of the text before it, after a space.
   EndOfLine,
@@ -394,7 +393,7 @@ enum LinkPlace {
   LineBefore,
 }
 
-impl BlockLink {
+impl ItemLink {
   fn text(&self) -> String {
     let link = || match self.kind {
       Some(kind) => format!("[↗ {kind}](infumap://{})", self.item_id),
@@ -417,11 +416,11 @@ struct TableRows {
   table_id: Uid,
 }
 
-/// A unit's text, where its document tables' rows are, and its block links with the character offsets they go at.
+/// A unit's text, where its document tables' rows are, and its item links with the character offsets they go at.
 struct RenderedUnit {
   text: String,
   tables: Vec<TableRows>,
-  links: Vec<(usize, BlockLink)>,
+  links: Vec<(usize, ItemLink)>,
 }
 
 #[derive(Clone, Default)]
@@ -453,12 +452,12 @@ impl Pieces {
     self.0.is_empty()
   }
 
-  /// The text, without block links.
+  /// The text, without item links.
   fn render(&self, counts: &HashMap<Uid, usize>) -> String {
     self.render_unit(counts).text
   }
 
-  /// The text with its block links, for text that is never cut into fragments.
+  /// The text with its item links, for text that is never cut into fragments.
   fn render_with_links(&self, counts: &HashMap<Uid, usize>) -> String {
     let unit = self.render_unit(counts);
     let chars = unit.text.chars().collect::<Vec<_>>();
@@ -473,7 +472,7 @@ impl Pieces {
     text
   }
 
-  /// The text without block links, where the rows of each document table in it are, and where the links go.
+  /// The text without item links, where the rows of each document table in it are, and where the links go.
   fn render_unit(&self, counts: &HashMap<Uid, usize>) -> RenderedUnit {
     let mut result = String::new();
     let mut chars = 0;
@@ -499,27 +498,27 @@ impl Pieces {
             tables.push(TableRows { start, end: chars, header: header.clone(), table_id: table_id.clone() });
           }
         }
-        Piece::BlockLink(link) => links.push((chars, link.clone())),
+        Piece::ItemLink(link) => links.push((chars, link.clone())),
       }
     }
     RenderedUnit { text: result, tables, links }
   }
 }
 
-/// Renders a container under the database lock, then reads stored fragment counts without it. `block_links` links
-/// each block of a document page or composite, and each row of a table in one.
+/// Renders a container under the database lock, then reads stored fragment counts without it.
+/// With `item_links`, the model can address individual items that would otherwise appear as plain text.
 pub(super) async fn container_fragments(
   db: &Arc<tokio::sync::Mutex<Db>>,
   access: &Access<'_>,
   container_id: &Uid,
-  block_links: bool,
+  item_links: bool,
 ) -> InfuResult<ContainerFragments> {
   let (outline, data_dir) = {
     let db = db.lock().await;
     (container_outline(&db, access, container_id)?, db.item.data_dir().to_owned())
   };
   let counts = data_fragment_counts(&data_dir, access.user_id, &outline.data_item_ids).await;
-  Ok(outline.fragments(&counts, block_links))
+  Ok(outline.fragments(&counts, item_links))
 }
 
 /// A group's members as fragments, laid out as its page lays them out.
@@ -527,14 +526,14 @@ pub(super) async fn group_fragments(
   db: &Arc<tokio::sync::Mutex<Db>>,
   access: &Access<'_>,
   group_id: &Uid,
-  block_links: bool,
+  item_links: bool,
 ) -> InfuResult<ContainerFragments> {
   let (outline, data_dir) = {
     let db = db.lock().await;
     (group_outline(&db, access, group_id)?, db.item.data_dir().to_owned())
   };
   let counts = data_fragment_counts(&data_dir, access.user_id, &outline.data_item_ids).await;
-  Ok(outline.fragments(&counts, block_links))
+  Ok(outline.fragments(&counts, item_links))
 }
 
 /// A container's listing in one piece, for an item chosen as the chat's scope, and the items in it whose text the
@@ -624,7 +623,7 @@ pub(in crate::web::routes::command) fn document_body_markdown(
 ) -> InfuResult<String> {
   let mut renderer = Renderer::new(db, access);
   renderer.document_byte_limit = Some((max_bytes, too_large_error));
-  renderer.block_links = false;
+  renderer.item_links = false;
   renderer.for_model = false;
   renderer.document_body(page)
 }
@@ -643,7 +642,7 @@ pub(in crate::web::routes::command) fn page_export_markdown(
   let mut renderer = Renderer::new(db, access);
   renderer.document_byte_limit = Some((max_bytes, too_large_error));
   renderer.export = Some(ExportFiles::default());
-  renderer.block_links = false;
+  renderer.item_links = false;
   renderer.for_model = false;
   let body = renderer.document_body(page)?;
   Ok((body, renderer.export.map(|export| export.ids).unwrap_or_default()))
@@ -677,7 +676,7 @@ pub(in crate::web::routes::command) fn item_markdown(
     ItemType::Table => {
       let mut renderer = Renderer::new(db, access);
       renderer.document_byte_limit = Some((max_bytes, too_large_error));
-      renderer.block_links = false;
+      renderer.item_links = false;
       renderer.for_model = false;
       let mut pieces = Pieces::default();
       renderer.document_table_markdown(item, item, false, &mut pieces)?;
@@ -719,8 +718,8 @@ fn count_label(count: usize, noun: &str) -> String {
 }
 
 impl ContainerOutline {
-  /// The fragments, cut the same with block links or without: the links are put in after the text is cut.
-  pub fn fragments(&self, counts: &HashMap<Uid, usize>, block_links: bool) -> ContainerFragments {
+  /// The fragments, cut the same with item links or without: the links are put in after the text is cut.
+  pub fn fragments(&self, counts: &HashMap<Uid, usize>, item_links: bool) -> ContainerFragments {
     struct Chunk {
       body: String,
       chars: usize,
@@ -732,7 +731,7 @@ impl ContainerOutline {
     let mut chunks: Vec<Chunk> = Vec::new();
     for unit in &self.units {
       let rendered = unit.pieces.render_unit(counts);
-      for (piece_chars, piece) in unit_pieces(&rendered, FRAGMENT_MAX_CHARS, block_links) {
+      for (piece_chars, piece) in unit_pieces(&rendered, FRAGMENT_MAX_CHARS, item_links) {
         let fits = chunks.last().is_some_and(|chunk| chunk.chars + separator_chars + piece_chars <= FRAGMENT_MAX_CHARS);
         if !fits {
           chunks.push(Chunk { body: String::new(), chars: 0, units: Vec::new(), rows: None, items: None });
@@ -985,7 +984,7 @@ fn unit_cuts<'t>(chars: &[char], tables: &'t [TableRows], max_chars: usize) -> V
     .collect()
 }
 
-/// A unit's pieces as unit_cuts cuts them: each piece's length without block links, which is what fragments are
+/// A unit's pieces as unit_cuts cuts them: each piece's length without item links, which is what fragments are
 /// filled to, and its text, with the links when `with_links`. A link goes in the piece holding the text it is
 /// placed against: a trailing link with the text before it, a leading one with the text after it. Where a cut falls
 /// between the two, the link goes at that piece's edge.
@@ -1013,7 +1012,7 @@ fn unit_pieces(unit: &RenderedUnit, max_chars: usize, with_links: bool) -> Vec<(
       if let Some(table) = cut.table {
         if with_links {
           let item_id = table.table_id.clone();
-          text.push_str(&BlockLink { item_id, kind: Some("table"), place: LinkPlace::LineBefore }.text());
+          text.push_str(&ItemLink { item_id, kind: Some("table"), place: LinkPlace::LineBefore }.text());
         }
         text.push_str(&table.header);
         text.push('\n');
@@ -1232,12 +1231,12 @@ pub(in crate::web::routes::command) async fn item_lines(
 }
 
 /// An item's attachments as its listing shows them, for when it is read on its own: otherwise a note holding a page
-/// shows no sign of it. None for an item without attachments the chat can read. `block_links` as for containers.
+/// shows no sign of it. None for an item without attachments the chat can read. `item_links` as for containers.
 pub(super) async fn attached_line(
   db: &Arc<tokio::sync::Mutex<Db>>,
   access: &Access<'_>,
   item_id: &Uid,
-  block_links: bool,
+  item_links: bool,
 ) -> Option<String> {
   let (pieces, data_dir, data_item_ids) = {
     let db = db.lock().await;
@@ -1257,7 +1256,7 @@ pub(super) async fn attached_line(
     (pieces, db.item.data_dir().to_owned(), renderer.data_item_ids)
   };
   let counts = data_fragment_counts(&data_dir, access.user_id, &data_item_ids).await;
-  Some(if block_links { pieces.render_with_links(&counts) } else { pieces.render(&counts) })
+  Some(if item_links { pieces.render_with_links(&counts) } else { pieces.render(&counts) })
 }
 
 fn link_url(item: &Item) -> String {
@@ -1891,9 +1890,9 @@ struct Renderer<'a, 'b> {
   rows: Vec<(Vec<Uid>, Pieces)>,
   /// Set when rendering a page export: the files it refers to.
   export: Option<ExportFiles>,
-  /// Whether document blocks carry their links, for fragments to show on request. Off for Markdown and exports, which
+  /// Whether to collect optional item links for fragments to show on request. Off for Markdown and exports, which
   /// never show them, so their byte limit is checked on whole lines of text.
-  block_links: bool,
+  item_links: bool,
   /// Model reads include the field names in document table headings.
   /// A link item's own link follows what its target shows. A read gives the target's link,
   /// so without its own the link item couldn't be named, and moving or trashing the target's link would move or trash
@@ -1925,25 +1924,24 @@ impl<'a, 'b> Renderer<'a, 'b> {
       unit_item_ids: Vec::new(),
       rows: Vec::new(),
       export: None,
-      block_links: true,
+      item_links: true,
       for_model: true,
     }
   }
 
-  /// A block's own link, at `place`, given only on request. A link item's is given always instead, as `[↗ link]`
-  /// (see `for_model`): one link per block either way.
-  fn block_link(&self, pieces: &mut Pieces, placement: &Item, kind: Option<&'static str>, place: LinkPlace) {
+  /// Collect an item's link for display on request. A link item's own `[↗ link]` always appears in model reads.
+  fn push_item_link(&self, pieces: &mut Pieces, placement: &Item, kind: Option<&'static str>, place: LinkPlace) {
     if placement.item_type == ItemType::Link && self.for_model {
-      pieces.text(&BlockLink { item_id: placement.id.clone(), kind: Some("link"), place }.text());
-    } else if self.block_links {
-      pieces.0.push(Piece::BlockLink(BlockLink { item_id: placement.id.clone(), kind, place }));
+      pieces.text(&ItemLink { item_id: placement.id.clone(), kind: Some("link"), place }.text());
+    } else if self.item_links {
+      pieces.0.push(Piece::ItemLink(ItemLink { item_id: placement.id.clone(), kind, place }));
     }
   }
 
   /// A link item's own link, after what its target shows on the line: ` [↗ link](infumap://<link_id>)`.
   fn link_item_link(&self, pieces: &mut Pieces, placement: &Item) {
     if placement.item_type == ItemType::Link && self.for_model {
-      pieces.text(&BlockLink { item_id: placement.id.clone(), kind: Some("link"), place: LinkPlace::EndOfLine }.text());
+      pieces.text(&ItemLink { item_id: placement.id.clone(), kind: Some("link"), place: LinkPlace::EndOfLine }.text());
     }
   }
 
@@ -2131,8 +2129,8 @@ impl<'a, 'b> Renderer<'a, 'b> {
     Ok(())
   }
 
-  /// A table cell or attachment on one line. Empty for placeholders and attachments the chat cannot read. One shown
-  /// as text, with no link of its own (a note, a rating, a divider), gets its block link, so it can be named.
+  /// A table cell or attachment on one line. Empty for placeholders and attachments the chat cannot read.
+  /// Items shown as plain text, such as notes and ratings, get a link on request.
   fn cell(&mut self, attachment: &'a Item) -> InfuResult<Pieces> {
     let mut pieces = Pieces::default();
     if !self.access.can_read(self.db, attachment) || attachment.item_type == ItemType::Placeholder {
@@ -2162,12 +2160,12 @@ impl<'a, 'b> Renderer<'a, 'b> {
         }
         // A cut note's [more] is its link already.
         if !truncated || attachment.item_type == ItemType::Link {
-          self.block_link(&mut pieces, attachment, None, LinkPlace::EndOfLine);
+          self.push_item_link(&mut pieces, attachment, None, LinkPlace::EndOfLine);
         }
       }
       Some(content) if matches!(content.item_type, ItemType::Rating | ItemType::Divider) => {
         self.label(content, &mut pieces)?;
-        self.block_link(&mut pieces, attachment, None, LinkPlace::EndOfLine);
+        self.push_item_link(&mut pieces, attachment, None, LinkPlace::EndOfLine);
       }
       Some(content) if content.item_type == ItemType::Work => match answer(self.db, content) {
         Some(answer) => {
@@ -2186,7 +2184,7 @@ impl<'a, 'b> Renderer<'a, 'b> {
         None => {
           let state = work_state(self.db, self.access, content);
           pieces.text(&format!("(work item, {})", escape_cell(&state)));
-          self.block_link(&mut pieces, attachment, None, LinkPlace::EndOfLine);
+          self.push_item_link(&mut pieces, attachment, None, LinkPlace::EndOfLine);
         }
       },
       Some(content) => {
@@ -2200,7 +2198,7 @@ impl<'a, 'b> Renderer<'a, 'b> {
   /// The work item owns the answer even when the cell is a link to it. Keep the placement link separate.
   fn work_marker(&self, pieces: &mut Pieces, work: &Item, placement: &Item) {
     pieces.text(" [work]");
-    self.block_link(pieces, work, None, LinkPlace::LabelTarget);
+    self.push_item_link(pieces, work, None, LinkPlace::LabelTarget);
     let state = work_state(self.db, self.access, work);
     if state != "done" {
       pieces.text(&format!(" ({})", escape_cell(&state).replace('\n', "<br>")));
@@ -2327,14 +2325,14 @@ impl<'a, 'b> Renderer<'a, 'b> {
           line.starts_with("```") || line.starts_with("~~~")
         });
         pieces.text(&markdown);
-        self.block_link(pieces, placement, None, if fenced { LinkPlace::NextLine } else { LinkPlace::EndOfLine });
+        self.push_item_link(pieces, placement, None, if fenced { LinkPlace::NextLine } else { LinkPlace::EndOfLine });
       }
       ItemType::Divider => {
         pieces.text("---");
-        self.block_link(pieces, placement, None, LinkPlace::NextLine);
+        self.push_item_link(pieces, placement, None, LinkPlace::NextLine);
       }
       ItemType::Composite if self.active.insert(content.id.clone()) => {
-        self.block_link(pieces, placement, Some("composite"), LinkPlace::LineBefore);
+        self.push_item_link(pieces, placement, Some("composite"), LinkPlace::LineBefore);
         for (index, member) in self.children(content)?.into_iter().enumerate() {
           if index > 0 {
             pieces.text("\n\n");
@@ -2353,14 +2351,14 @@ impl<'a, 'b> Renderer<'a, 'b> {
         let answer = answer(self.db, content).expect("checked above");
         if self.export.is_none() {
           pieces.text(&format!("{}:", work_heading(self.db, self.access, content)));
-          self.block_link(pieces, placement, None, LinkPlace::EndOfLine);
+          self.push_item_link(pieces, placement, None, LinkPlace::EndOfLine);
           pieces.text("\n\n");
         }
         self.document_block(answer, depth + 1, pieces)?;
       }
       _ => {
         self.label(content, pieces)?;
-        self.block_link(pieces, placement, None, LinkPlace::EndOfLine);
+        self.push_item_link(pieces, placement, None, LinkPlace::EndOfLine);
       }
     }
     if self.export.is_some() {
@@ -2418,10 +2416,10 @@ impl<'a, 'b> Renderer<'a, 'b> {
     let shows_title = !TableFlags::from_bits_truncate(table.flags.unwrap_or(0)).contains(TableFlags::HideTitle);
     if let Some(table_title) = table_title.filter(|_| title && shows_title) {
       pieces.text(&format!("**{table_title}**"));
-      self.block_link(pieces, placement, Some("table"), LinkPlace::EndOfLine);
+      self.push_item_link(pieces, placement, Some("table"), LinkPlace::EndOfLine);
       pieces.text("\n\n");
     } else {
-      self.block_link(pieces, placement, Some("table"), LinkPlace::LineBefore);
+      self.push_item_link(pieces, placement, Some("table"), LinkPlace::LineBefore);
     }
     let markdown_row = |cells: Vec<String>| format!("| {} |", cells.join(" | "));
     let header = format!(
@@ -2518,7 +2516,7 @@ impl<'a, 'b> Renderer<'a, 'b> {
     pieces.text(prefix);
     pieces.text(&escape_cell(&text.replace('\n', "<br>")));
     if row || matches!(placement.item_type, ItemType::Link | ItemType::Note | ItemType::Work) {
-      self.block_link(pieces, placement, None, LinkPlace::EndOfLine);
+      self.push_item_link(pieces, placement, None, LinkPlace::EndOfLine);
     }
   }
 
@@ -3376,7 +3374,7 @@ mod tests {
   }
 
   #[tokio::test]
-  async fn block_links_are_put_in_without_moving_fragment_boundaries() {
+  async fn item_links_are_put_in_without_moving_fragment_boundaries() {
     let mut t = TestDb::new().await;
     let home = t.home_id.clone();
     let document = t.arranged_page(&home, "Doc", ArrangeAlgorithm::Document, "").await;
@@ -3512,7 +3510,7 @@ mod tests {
       "a cell: {table_text}"
     );
 
-    // In a document page a link block has its own link without block links; with them, it is still the one link.
+    // A link item's own link appears exactly once, regardless of the itemLinks option.
     let document = t.arranged_page(&home, "Doc", ArrangeAlgorithm::Document, "").await;
     t.note(&document, "Intro", RelationshipToParent::Child).await;
     let in_document = t.link(&document, &target).await;
@@ -3561,7 +3559,7 @@ mod tests {
     let linked = fragment(&t, &table, true);
     assert!(linked.ends_with(&format!(" | field \"Website\" — kyotoinn.example{}", link(&website))), "{linked}");
 
-    // Read on its own, an item's attachments follow block links too.
+    // The itemLinks option also applies to attachments when reading an item directly.
     let user_id = t.user_id.clone();
     let db = Arc::new(tokio::sync::Mutex::new(t.db));
     let access = Access { user_id: &user_id, scope: None, granted: None };

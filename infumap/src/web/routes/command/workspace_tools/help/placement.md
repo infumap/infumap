@@ -10,7 +10,7 @@ Read the target container or item first. Use one of the following forms for "at"
 
 Give a new page a "title" and "layout".
 
-- "document" displays blocks from top to bottom. Use "blockLinks":true when reading to get links for individual blocks and nested tables.
+- "document" displays items from top to bottom. The page title appears at the top by default. Use "showTitle":false to hide it. Read the page with infumap_get_fragment and "itemLinks":true to get links to individual items and nested tables.
 - "spatial" is a canvas. Give each new child "x" and "y" in blocks from the top left. For moves, put both in "set". Reads show @x,y w×h in blocks. A ~ before the height marks an estimate.
 - "calendar" needs "date" on each child, for example "2026-05-14". Add "endDate" for several days. Use "set" when moving.
 - "list" shows titles beside the selected item. Set "pinned" to "top" or "bottom" on a child to append it to that band.
