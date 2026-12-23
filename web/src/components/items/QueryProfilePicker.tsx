@@ -180,9 +180,9 @@ export function QueryProfilePicker(props: QueryProfilePickerProps) {
       aria-keyshortcuts={multiple() ? "Alt+ArrowLeft Alt+ArrowRight" : undefined}
       disabled={applyBlockedReason() != null} title={title(profile)}
       class={`group/profile relative flex h-8 min-w-0 max-w-full select-none items-center gap-1.5 rounded-control border px-3 focus-visible:outline-2 focus-visible:outline-focus disabled:cursor-default disabled:opacity-50 ` +
-        (multiple() ? "touch-none cursor-grab active:cursor-grabbing " : "cursor-pointer ") +
+        (multiple() ? "touch-none " : "") +
+        (drag()?.profile == profile ? "cursor-grabbing opacity-40 " : "cursor-pointer ") +
         (isActive(profile) ? "border-control-border bg-control-selected text-black" : "border-chrome-line bg-white hover:bg-control-hover")}
-      classList={{ "opacity-40": drag()?.profile == profile }}
       on:pointerdown={press}
       on:keydown={ev => {
         if (!multiple() || !ev.altKey || (ev.key != "ArrowLeft" && ev.key != "ArrowRight")) { return; }
