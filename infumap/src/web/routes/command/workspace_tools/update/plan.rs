@@ -71,7 +71,7 @@ pub struct UpdatePlan {
   pub deleted: Vec<Item>,
   pub changed: Vec<Changed>,
   pub warnings: Vec<String>,
-  /// What was changed where, in a line: "Changed 3 items in [Trip](infumap://…)."
+  /// What was changed where, in a line: "Changed 3 items in [Trip](infumap://<page_id>)."
   pub summary: String,
 }
 

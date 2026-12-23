@@ -16,4 +16,4 @@ Give toolbar properties on a new item or inside "set" for infumap_update. Read t
 - Justified pages take "rowAspect".
 - List pages take "listWidth" in blocks.
 
-{"changes":[{"item":"infumap://<note>","set":{"align":"center","border":false}}]}
+{"changes":[{"item":"infumap://<note_id>","set":{"align":"center","border":false}}]}

@@ -2,9 +2,9 @@
 
 Read the destination first. Use these destinations in "at" for infumap_add or "moveTo" for infumap_update.
 
-- {"into":"infumap://<container>"} adds a child. Manual order defaults to the end. Add "position":"start", "after":"infumap://<sibling>" or "before":"infumap://<sibling>" inside the destination to place it elsewhere. Sorted containers determine order automatically.
-- {"attachTo":"infumap://<item>"} appends unnamed attachments. Include "field" for a named value.
-- {"below":"infumap://<item>"} stacks items below an item on a spatial, document or other ordered page, or in a composite. It uses the existing composite or makes one in the item's place.
+- {"into":"infumap://<container_id>"} adds a child. Manual order defaults to the end. Add "position":"start", "after":"infumap://<sibling_id>" or "before":"infumap://<sibling_id>" inside the destination to place it elsewhere. Sorted containers determine order automatically.
+- {"attachTo":"infumap://<item_id>"} appends unnamed attachments. Include "field" for a named value.
+- {"below":"infumap://<item_id>"} stacks items below an item on a spatial, document or other ordered page, or in a composite. It uses the existing composite or makes one in the item's place.
 
 ### Pages
 
@@ -21,4 +21,4 @@ Tables and sortable pages (list, grid, catalog, justified, table) default to "so
 
 Move a note onto a spatial page.
 
-{"changes":[{"item":"infumap://<note>","moveTo":{"into":"infumap://<page>"},"set":{"x":4,"y":8,"w":12}}]}
+{"changes":[{"item":"infumap://<note_id>","moveTo":{"into":"infumap://<page_id>"},"set":{"x":4,"y":8,"w":12}}]}

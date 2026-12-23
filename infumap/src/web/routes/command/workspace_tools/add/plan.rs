@@ -99,7 +99,7 @@ pub struct AddPlan {
   /// Items whose downloads failed, including any that would have held other items.
   pub not_added: Vec<NotAdded>,
   pub warnings: Vec<String>,
-  /// What was added where, in a line: "Added 3 items to [Trip](infumap://…)."
+  /// What was added where, in a line: "Added 3 items to [Trip](infumap://<page_id>)."
   pub summary: String,
 }
 
@@ -656,7 +656,7 @@ impl<'a> Planner<'a, '_> {
     let unordered = match holder {
       Holder::Spatial => Some(concat!(
         r#"is a spatial page. Keep only "into" in "at" and add coordinates to each item, e.g. "#,
-        r#"{"at":{"into":"…"},"items":[{"x":2,"y":3}]}"#,
+        r#"{"at":{"into":"infumap://<page_id>"},"items":[{"x":2,"y":3}]}"#,
       )),
       Holder::Calendar => Some(
         r#"is a calendar page: items go on the day of their "date", so "position", "after" and "before" don't apply."#,
@@ -1531,7 +1531,7 @@ mod tests {
     // Spatial and calendar pages place items by position and date.
     let found = problems(run(&t, call(json!({"into": link(&home), "position": "start"}), &["x"])));
     assert!(found[0].2.contains("is a spatial page"), "{found:?}");
-    assert!(found[0].2.contains(r#"{"at":{"into":"…"},"items":[{"x":2,"y":3}]}"#), "{found:?}");
+    assert!(found[0].2.contains(r#"{"at":{"into":"infumap://<page_id>"},"items":[{"x":2,"y":3}]}"#), "{found:?}");
     let found = problems(run(&t, call(json!({"into": link(&home)}), &["x"])));
     assert_eq!(found[0].1, "additions[0].items[0]");
     assert!(found[0].2.contains("give each item \"x\" and \"y\""), "{found:?}");

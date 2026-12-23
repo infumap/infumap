@@ -100,7 +100,7 @@ fn with_web_links(markdown: &str, origin: &str) -> String {
   rewrite_item_links(markdown, |id| format!("{origin}/{id}"))
 }
 
-/// The Markdown with each infumap://<id> replaced by `target(id)`. Other infumap:// text is left alone.
+/// The Markdown with each infumap://<item_id> replaced by `target(id)`. Other infumap:// text is left alone.
 pub(super) fn rewrite_item_links(markdown: &str, mut target: impl FnMut(&str) -> String) -> String {
   const PREFIX: &str = "infumap://";
   let mut out = String::with_capacity(markdown.len());

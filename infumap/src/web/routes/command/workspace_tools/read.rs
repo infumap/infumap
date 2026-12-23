@@ -78,7 +78,7 @@ pub(in crate::web::routes::command) fn get_fragment_tool_spec() -> OpenAiToolSpe
       description:
         "Read an Infumap item by its link. A document or image gives its extracted text, a note its text, and a page, \
         table, composite or group its items as lines with links; a page or table inside one is a single line, read by its \
-        own link. An item shown through a link item is followed by the link item's own link, [↗ link](infumap://…). \
+        own link. A linked item is followed by the link item's own link, [↗ link](infumap://<link_id>). \
         Read a row for its attachments and a work item for its answer. Long items come in fragments, one per call."
           .to_owned(),
       parameters: serde_json::json!({
@@ -102,9 +102,9 @@ pub(in crate::web::routes::command) fn get_fragment_tool_spec() -> OpenAiToolSpe
           "blockLinks": {
             "type": "boolean",
             "description": "Also give each block of a document page or composite, each row of a table in one, and each \
-              table cell or attachment shown as text (a note, a rating), its own link: [↗](infumap://…) at the end of the \
-              block or cell, or [↗ table] / [↗ composite] at the start of a table or composite. For citing or pointing \
-              at one block or cell. Fragments are the same either way. Off by default."
+              table cell or attachment shown as text (a note, a rating), its own link: [↗](infumap://<item_id>) at the \
+              end of the block or cell, or [↗ table] / [↗ composite] at the start of a table or composite. For citing \
+              or pointing at one block or cell. Fragments are the same either way. Off by default."
           }
         },
         "required": ["link"],

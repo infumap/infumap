@@ -82,7 +82,7 @@ pub fn value(value: Option<&Value>) -> String {
   }
 }
 
-/// Text with each `[label](infumap://…)` link as its label, for a plain line.
+/// Text with each `[label](infumap://<item_id>)` link as its label, for a plain line.
 pub fn labels(text: &str) -> String {
   let mut result = String::new();
   let mut rest = text;

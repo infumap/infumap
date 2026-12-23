@@ -4,7 +4,7 @@ Group items by destination. Each addition has "at" and a list of "items". Each n
 
 Create a document page with editable blocks.
 
-{"additions":[{"at":{"into":"infumap://<container>"},"items":[
+{"additions":[{"at":{"into":"infumap://<container_id>"},"items":[
   {"type":"page","title":"Notes","layout":"document","items":[
     {"type":"note","text":"Decisions","style":"heading2"},
     {"type":"note","text":"Review the **draft**.","style":"bullet"}]}]}]}
@@ -27,6 +27,6 @@ Notes, pages, tables, files, images and text items can hold attachments. When cr
 
 {"type":"note","text":"Toyota","attachments":[{"type":"note","field":"Country","text":"Japan"}]}
 
-For an existing holder, use "at":{"attachTo":"infumap://<toyota>","field":"Country"} and give one item. Omit "field" for unnamed attachments. Field names ignore surrounding spaces and ASCII case. Each holder can have only one value per field.
+For an existing holder, use "at":{"attachTo":"infumap://<toyota_id>","field":"Country"} and give one item. Omit "field" for unnamed attachments. Field names ignore surrounding spaces and ASCII case. Each holder can have only one value per field.
 
 Check "created" for each item's path and link. Validation problems prevent the entire addition.

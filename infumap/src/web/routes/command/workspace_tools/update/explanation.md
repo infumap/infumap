@@ -2,7 +2,7 @@
 
 Give up to 500 changes in order, one per item. Read with infumap_get_fragment and "fields":true for editable properties. Use a normal read for attachments. Copy the item link and send only what changes.
 
-{"changes":[{"item":"infumap://<item>","set":{"title":"New title"}}]}
+{"changes":[{"item":"infumap://<item_id>","set":{"title":"New title"}}]}
 
 ### Editing properties
 
@@ -15,7 +15,7 @@ Give up to 500 changes in order, one per item. Read with infumap_get_fragment an
 ### Moving, converting and trashing
 
 - "moveTo" takes the same destination as "at" in infumap_add. For a spatial page include "x" and "y" in "set". For a calendar page include "date". See topic "placement" for ordering. Moves keep size unless changed in "set". Leaving a container unpins the item.
-- To attach a value to Toyota, use "moveTo":{"attachTo":"infumap://<toyota>","field":"Summary"}. That field must be empty. Omit "field" to retain its name or use "field":"" for an unnamed attachment. Moving an attachment into a container as a child clears its name.
+- To attach a value to Toyota, use "moveTo":{"attachTo":"infumap://<toyota_id>","field":"Summary"}. That field must be empty. Omit "field" to retain its name or use "field":"" for an unnamed attachment. Moving an attachment into a container as a child clears its name.
 - A composite left with one item becomes that item. An empty composite disappears. Move a whole group to the same page in one call to keep it grouped.
 - "convertTo" works on items directly on a page. Convert between a table and a table-layout page, or between a composite and a document page. Set a page's layout in an earlier call. Children stay together. "set" in the conversion applies to the new type. Move separately.
 - Use "trash":true alone with "item". Home, trash, dock, Chats and everything inside Chats are protected from moves and trashing. To restore a trashed item, give only "item" and "moveTo".
@@ -23,10 +23,10 @@ Give up to 500 changes in order, one per item. Read with infumap_get_fragment an
 Rename a file, style a note, move a page and trash an old note.
 
 {"changes":[
-  {"item":"infumap://<file>","set":{"title":"20240312_Acme expands into Europe.pdf"}},
-  {"item":"infumap://<note>","set":{"text":"Kyoto options","style":"heading2"}},
-  {"item":"infumap://<page>","moveTo":{"into":"infumap://<spatial page>"},"set":{"x":2,"y":14}},
-  {"item":"infumap://<old note>","trash":true}]}
+  {"item":"infumap://<file_id>","set":{"title":"20240312_Acme expands into Europe.pdf"}},
+  {"item":"infumap://<note_id>","set":{"text":"Kyoto options","style":"heading2"}},
+  {"item":"infumap://<page_id>","moveTo":{"into":"infumap://<spatial_page_id>"},"set":{"x":2,"y":14}},
+  {"item":"infumap://<old_note_id>","trash":true}]}
 
 ### Results and undo
 

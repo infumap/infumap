@@ -10,7 +10,7 @@ pub fn obsolete(arguments: &Value) -> Option<(String, &'static str)> {
   check(arguments, "")
 }
 
-const APPLY_EXAMPLE: &str = r#"Use infumap_apply without "action", for example {"recipe":"infumap://<recipe>","items":["infumap://<holder>"],"field":"Summary"}. For direct children replace "items" with "children":"infumap://<table>". If this chat lacks infumap_apply, start a new chat."#;
+const APPLY_EXAMPLE: &str = r#"Use infumap_apply without "action", for example {"recipe":"infumap://<recipe_id>","items":["infumap://<holder_id>"],"field":"Summary"}. For direct children replace "items" with "children":"infumap://<table_id>". If this chat lacks infumap_apply, start a new chat."#;
 
 fn check(value: &Value, path: &str) -> Option<(String, &'static str)> {
   let map = value.as_object()?;
@@ -27,11 +27,11 @@ fn check(value: &Value, path: &str) -> Option<(String, &'static str)> {
       Some("run" | "detach" | "status") if map.contains_key("item") => {
         return Some((
           "item".into(),
-          r#"Use "items":["infumap://<work>"] for exact work links. Use "instancesOf":"infumap://<recipe>" for a recipe's instances, with "children" to limit the location."#,
+          r#"Use "items":["infumap://<work_id>"] for exact work links. Use "instancesOf":"infumap://<recipe_id>" for a recipe's instances, with "children" to limit the location."#,
         ));
       }
       Some("fill" | "remove") if map.contains_key("item") => {
-        return Some(("item".into(), r#"Use "items":["infumap://<work>"]. Fill takes exactly one source."#));
+        return Some(("item".into(), r#"Use "items":["infumap://<work_id>"]. Fill takes exactly one source."#));
       }
       _ => {}
     }
@@ -49,7 +49,7 @@ fn check(value: &Value, path: &str) -> Option<(String, &'static str)> {
     if map.contains_key("archetype") {
       return Some((
         format!("{path}.archetype"),
-        r#"Use {"type":"work","recipe":"infumap://<recipe>"} for an instance. A reusable recipe defines its own settings."#,
+        r#"Use {"type":"work","recipe":"infumap://<recipe_id>"} for an instance. A reusable recipe defines its own settings."#,
       ));
     }
     if map.get("recipe").is_some_and(|v| v.is_boolean() || matches!(v.as_str(), Some("true" | "false"))) {
@@ -66,7 +66,7 @@ fn check(value: &Value, path: &str) -> Option<(String, &'static str)> {
         if map.contains_key(key) {
           return Some((
             format!("{path}.{key}"),
-            r#"Use {"type":"work","recipe":"infumap://<recipe>"} for an instance or omit the recipe link and provide a standalone definition."#,
+            r#"Use {"type":"work","recipe":"infumap://<recipe_id>"} for an instance or omit the recipe link and provide a standalone definition."#,
           ));
         }
       }
@@ -86,7 +86,7 @@ fn check(value: &Value, path: &str) -> Option<(String, &'static str)> {
           if value.get(key).is_some() {
             return Some((
               format!("{prefix}.{key}"),
-              r#"Choose the field by name, for example {"attachTo":"infumap://<row>","field":"Rating"}. Omit field for a new unnamed attachment."#,
+              r#"Choose the field by name, for example {"attachTo":"infumap://<row_id>","field":"Rating"}. Omit field for a new unnamed attachment."#,
             ));
           }
         }
@@ -109,7 +109,7 @@ fn check(value: &Value, path: &str) -> Option<(String, &'static str)> {
             "inputs" if entry.get("column").is_some() || entry.get("table").is_some() => {
               return Some((
                 format!("{here}.column"),
-                r#"Check coverage and use {"children":"infumap://<table>","field":"Summary"}."#,
+                r#"Check coverage and use {"children":"infumap://<table_id>","field":"Summary"}."#,
               ));
             }
             "columns" | "hiddenColumns" if entry.get("from").is_some() => {

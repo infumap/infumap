@@ -8,10 +8,10 @@ Use infumap_help for specialized syntax, for example {"topic":"tables"}. Reuse h
 - infumap_update edits existing items. Read with "fields":true for editable properties. Send only what changes. Editing the original affects every link. Move or resize a linked placement using its [↗ link].
 
 Add a note to a document page.
-{"additions":[{"at":{"into":"infumap://<page>"},"items":[{"type":"note","text":"Next steps"}]}]}
+{"additions":[{"at":{"into":"infumap://<page_id>"},"items":[{"type":"note","text":"Next steps"}]}]}
 
-To fill an empty field, replace "at" with {"attachTo":"infumap://<row>","field":"Summary"}. To edit an existing note, use its own link.
-{"changes":[{"item":"infumap://<note>","set":{"text":"Revised text"}}]}
+To fill an empty field, replace "at" with {"attachTo":"infumap://<row_id>","field":"Summary"}. To edit an existing note, use its own link.
+{"changes":[{"item":"infumap://<note_id>","set":{"text":"Revised text"}}]}
 
 ### Background work
 

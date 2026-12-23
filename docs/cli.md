@@ -349,17 +349,17 @@ transport failures report a diagnostic on stderr and also exit with a nonzero st
 
 ```bash
 infumap tool infumap_search "acme onboarding"
-infumap tool infumap_search "budget" --within infumap://<page-id>
+infumap tool infumap_search "budget" --within infumap://<page_id>
 infumap tool infumap_search "budget" --page-num 2
-infumap tool infumap_get_fragment infumap://<item-id>
-infumap tool infumap_get_fragment <item-id> --fragment-ordinal 4
-infumap tool infumap_search "budget" --session work --collection <collection-id>
-infumap tool infumap_search "budget" --except <collection-id>
-infumap tool infumap_search "budget" --scope-item <item-id> --scope-item <item-id>
+infumap tool infumap_get_fragment infumap://<item_id>
+infumap tool infumap_get_fragment <item_id> --fragment-ordinal 4
+infumap tool infumap_search "budget" --session work --collection <collection_id>
+infumap tool infumap_search "budget" --except <collection_id>
+infumap tool infumap_search "budget" --scope-item <item_id> --scope-item <item_id>
 ```
 
-Both subcommands accept `-s --session <name>` (default: `default`), `--collection <collection-id>`,
-`--except <collection-id>` and `--scope-item <item-id>`. These options may appear before or after the tool
+Both subcommands accept `-s --session <name>` (default: `default`), `--collection <collection_id>`,
+`--except <collection_id>` and `--scope-item <item_id>`. These options may appear before or after the tool
 name. `--collection` limits the tool to the [collection](scopes.md#collections)'s members and their children
 at every depth. Attachments must be added separately. `--except` hides the members and all their children
 and attachments at every depth. A missing, trashed or unflagged collection fails the request. It never
@@ -373,7 +373,7 @@ repeated, up to 32 times. Ids of items that no longer exist are left out, and th
 - **--within:** Page or table link, or bare id, to search within.
 - **--page-num:** One-based page of 10 results (default: 1).
 
-`tool infumap_get_fragment <link-or-id>` accepts:
+`tool infumap_get_fragment <link_or_item_id>` accepts:
 
 - **--fragment-ordinal:** Zero-based starting fragment (default: 0).
 - **--inspect** shows a recipe's settings or a work item's settings, status and up to ten sources
@@ -385,10 +385,16 @@ ending with a `The item continues.` or `For more results,` line has more: run th
 `--fragment-ordinal` or `--page-num` set to the value it gives. The local `fragment` command builds artifacts and is
 separate from `tool infumap_get_fragment`, which reads them and renders live container contents.
 
-The command calls the server's `POST /chat/tool` endpoint, which can also be called directly with an authenticated
-session. It takes `{ "name": "infumap_search" | "infumap_get_fragment", "arguments": {…}, "scopeId": "<optional>", "scopeItemIds": ["<optional>"] }`
-and returns the tool result as `text/plain`, or a JSON `error` with HTTP 400 for a tool error or invalid request and
-403 without a session. Requests are limited to 16 KiB.
+With an authenticated session, you can also call `POST /chat/tool` directly. This example searches one collection.
+
+```json
+{"name":"infumap_search","arguments":{"text":"budget"},"scope":{"kind":"collection","id":"<collection_id>"}}
+```
+
+Both `infumap_search` and `infumap_get_fragment` accept an optional `scope`. To limit the call to specific items
+and their descendants, use `"scopeItemIds":["<item_id>"]` in place of `scope`. Without either, the call covers
+the whole workspace. The endpoint returns the result as `text/plain`, or a JSON `error` with HTTP 400 for a tool
+error or invalid request and 403 without a session. Requests are limited to 16 KiB.
 
 ### login
 
@@ -445,7 +451,7 @@ Options:
 - **-i --id (required):** The id of the item to reprocess.
 - **--pdf-conversion-timeout (optional):** For a PDF, the conversion time limit for this attempt, e.g. `4h`, `90m` or `3600` (seconds), up to 24 hours. Otherwise the GPU service default (1 hour) is used.
 
-Progress is shown on the `Search processing` page and at `/files/<item id>/search-status`.
+Progress is shown on the `Search processing` page and at `/files/<item_id>/search-status`.
 
 
 ### upload
@@ -453,7 +459,7 @@ Progress is shown on the `Search processing` page and at `/files/<item id>/searc
 Bulk upload files or images (item type is auto detected) to an infumap container. This is more reliable / convenient than drag and drop for large numbers of files.
 
 ```
-infumap upload <DIRECTORY> -c <container id>
+infumap upload <DIRECTORY> -c <container_id>
 ```
 
 Uploads are not recursive. Hidden entries (names beginning with a dot, such as `.DS_Store` or `.git`) are skipped by default, with a count of skipped entries shown.

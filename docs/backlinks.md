@@ -15,14 +15,14 @@ The list is loaded each time you open the popup.
 ## What counts
 
 - A link that points to the item.
-- A note with an `infumap://<item id>` URL that points to the item, on the whole note or on part of
+- A note with an `infumap://<item_id>` URL that points to the item, on the whole note or on part of
   its text. A note with several such URLs to the item counts once.
 
 These do not count:
 
 - Links and notes in the trash.
 - Links and notes owned by other users, even when the item is public.
-- The item's web address (`https://<server>/<item id>`), and `infumap://` URLs inside the content of
+- The item's web address (`https://<server>/<item_id>`), and `infumap://` URLs inside the content of
   text items.
 - Links to the item from another Infumap server. Backlinks are only tracked within your server, and
   the info popup does not show them for items from other servers.

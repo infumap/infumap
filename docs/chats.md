@@ -464,14 +464,14 @@ nested contents. Ask for a recipe’s instances across locations to include work
 
 For saved instructions that call tools directly, use `"columns":["Company","Country","Summary","Rating"]`
 when creating the table. Give each attachment its own `field` and omit missing values. To fill an existing
-field, use `{"attachTo":"infumap://<toyota>","field":"Summary"}` as the destination.
+field, use `{"attachTo":"infumap://<toyota_id>","field":"Summary"}` as the destination.
 
 In `infumap_update`, use `"set":{"hideColumn":"Summary","showColumn":"Evidence"}` to change the view.
 To reorder columns, use `"set":{"columns":["Company","Rating","Country","Summary"]}`. Omitted columns
 become hidden. To rename the field itself, send a separate call.
 
 ```json
-{"changes":[{"item":"infumap://<companies>","renameField":{"from":"Summary","to":"Overview"}}]}
+{"changes":[{"item":"infumap://<companies_id>","renameField":{"from":"Summary","to":"Overview"}}]}
 ```
 
 In `infumap_add`, use `"type":"recipe"` for a reusable definition and `"type":"work"` for a single task.
@@ -482,10 +482,10 @@ To apply the recipe to one company, call `infumap_apply` with the following argu
 the example links with actual item links.
 
 ```json
-{"recipe":"infumap://<recipe>","items":["infumap://<toyota>"],"field":"Summary","run":true}
+{"recipe":"infumap://<recipe_id>","items":["infumap://<toyota_id>"],"field":"Summary","run":true}
 ```
 
-For the remaining companies, replace `"items":[…]` with `"children":"infumap://<companies>"`.
+For the remaining companies, replace `"items":[…]` with `"children":"infumap://<companies_id>"`.
 Use `infumap_work` to check status or rerun existing work. If an earlier chat lacks `infumap_apply`,
 start a new chat. Existing recipes still work. See [migration and repair](cli.md#migrate) for older
 calls and work inputs.

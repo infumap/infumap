@@ -3283,7 +3283,7 @@ fn referenced_item_ids(item: &Item) -> Vec<Uid> {
   ids
 }
 
-/// The item id in an "infumap://<uid>" url, read the same way as the client's itemIdFromInfumapUrl.
+/// The item id in an "infumap://<item_id>" url, read the same way as the client's itemIdFromInfumapUrl.
 pub(crate) fn item_id_from_infumap_url(url: &str) -> Option<Uid> {
   const SCHEME: &str = "infumap://";
   let url = url.trim();

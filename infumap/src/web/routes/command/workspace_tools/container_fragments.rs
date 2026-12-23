@@ -1940,7 +1940,7 @@ impl<'a, 'b> Renderer<'a, 'b> {
     }
   }
 
-  /// A link item's own link, after what its target shows on the line: ` [↗ link](infumap://…)`.
+  /// A link item's own link, after what its target shows on the line: ` [↗ link](infumap://<link_id>)`.
   fn link_item_link(&self, pieces: &mut Pieces, placement: &Item) {
     if placement.item_type == ItemType::Link && self.for_model {
       pieces.text(&BlockLink { item_id: placement.id.clone(), kind: Some("link"), place: LinkPlace::EndOfLine }.text());

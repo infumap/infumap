@@ -329,7 +329,7 @@ impl WorkInput {
         Some(r#"Replace "cell" with {"attached":true} for the row or {"field":"Summary"} for a sibling."#)
       }
       Self::Column { .. } | Self::DeletedColumn { .. } => Some(
-        r#"Replace "column" after checking the sources. For a field across rows use {"children":"infumap://<table>","field":"Summary"}."#,
+        r#"Replace "column" after checking the sources. For a field across rows use {"children":"infumap://<table_id>","field":"Summary"}."#,
       ),
       _ => None,
     }
