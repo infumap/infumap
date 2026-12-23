@@ -16,9 +16,9 @@ Example of creating a document page with a paragraph and a bullet.
 - A "composite" stacks its "items" into one movable card. Use "title" and "showTitle":true for a heading bar. Composites cannot nest.
 - A "table" needs "title" and "columns", with rows in "items". See topic "tables" for an example.
 - A "rating" needs "value" from 0 to 5. Its "display" can be "stars" (default), "number", "horizontal_bar" or "vertical_bar".
-- A "divider" draws a horizontal line by default.
-- A "link" needs "target", the existing item's infumap:// link.
-- A "text" item is a file. Give "title" ending in .md or .txt and "text" containing the full Markdown or plain text. Limits are 256 KiB per file and 2 MiB per call. Contents are fixed once created. Choose notes for later editing.
+- A "divider" is horizontal by default. On spatial pages, set "direction":"vertical" for a vertical divider.
+- A "link" needs "target" set to the existing item's `infumap://<item_id>` link.
+- Use a "text" item to store a report or other long document as a single file. Give "title" ending in .md or .txt and "text" containing the full Markdown or plain text. Limits are 256 KiB per file and 2 MiB per call. Contents are fixed once created.
 - A "work" item or "recipe" takes an "instruction" and optional "inputs", "tools", "answer" and "title". See topic "recipes".
 
 ### Attachments
