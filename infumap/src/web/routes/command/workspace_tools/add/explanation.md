@@ -23,10 +23,10 @@ Create a document page with editable blocks.
 
 ### Attachments
 
-Notes, pages, tables, files, images and text items can hold attachments. When creating a holder, give it an "attachments" list. Put "field" on each named attachment.
+Notes, pages, tables, files, images and text items can have attachments. When creating an item, you can include an "attachments" list. Put "field" on each named attachment.
 
 {"type":"note","text":"Toyota","attachments":[{"type":"note","field":"Country","text":"Japan"}]}
 
-For an existing holder, use "at":{"attachTo":"infumap://<toyota_id>","field":"Country"} and give one item. Omit "field" for unnamed attachments. Field names ignore surrounding spaces and ASCII case. Each holder can have only one value per field.
+To attach to an existing item, use "at":{"attachTo":"infumap://<toyota_id>","field":"Country"} and give one item. Omit "field" for unnamed attachments. Field names ignore surrounding spaces and ASCII case. Each item can have only one value per field.
 
 Check "created" for each item's path and link. Validation problems prevent the entire addition.
