@@ -47,7 +47,7 @@ pub(super) use container_fragments::{
   item_markdown, mapped_row, page_export_markdown, readable_children_in_display_order,
 };
 pub(super) use fields::{
-  ColumnSpec, Fields, MAX_SIZE_BL, NoteStyle, Problem, ProblemCode, Report, STYLES, block_markdown, describe,
+  ColumnSpec, Fields, MAX_SIZE_BL, NoteStyle, Problem, ProblemCode, Report, STYLES, Sort, block_markdown, describe,
 };
 pub(super) use full_text::{item_attachment_text, item_full_text};
 pub(super) use markdown::chat_response_items_json;

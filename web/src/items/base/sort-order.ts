@@ -11,6 +11,8 @@
  */
 export type SortKey = "value" | "type";
 
+export const DEFAULT_SORT_ORDER = "value[ASC]";
+
 export interface SortOrder {
   key: SortKey,
   col: number,

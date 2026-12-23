@@ -17,7 +17,7 @@ Give a new page a "title" and "layout". Follow the surrounding layout when appro
 - "grid" shows equal cells. "catalog" gives each item a row with a preview and attachments. "justified" arranges existing images in rows at their natural aspect ratios.
 - "table" shows children as rows. See help topic "tables" for columns and sorting.
 
-For list, grid, catalog, justified or table pages, choose "sort":"manual" to keep the supplied order. New sortable pages default to title order. Other sorts are "title", "title_desc" and "type".
+Tables and sortable pages (list, grid, catalog, justified, table) default to "sort":"title" (ascending). Set "sort" to "title_desc" for descending order, "type" to sort by item type, or "manual" to keep items in the order supplied.
 
 Move a note onto a spatial page.
 

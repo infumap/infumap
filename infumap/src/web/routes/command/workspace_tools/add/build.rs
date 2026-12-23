@@ -24,7 +24,7 @@ use infusdk::item::{
 use infusdk::util::geometry::{GRID_SIZE, Vector};
 use infusdk::util::uid::Uid;
 
-use super::spec::{ColumnSpec, Spec, SpecKind};
+use super::spec::{ColumnSpec, Sort, Spec, SpecKind};
 use crate::util::ordering::new_ordering_within;
 use crate::web::routes::command::workspace_tools::fields::midday;
 use crate::web::routes::command::workspace_tools::geometry::gr;
@@ -50,8 +50,7 @@ pub(super) const PAGE_GRID_CELL_ASPECT: f64 = 1.5;
 pub(super) const PAGE_DOCUMENT_WIDTH_BL: i64 = 30;
 pub(super) const PAGE_JUSTIFIED_ROW_ASPECT: f64 = 7.0;
 pub(super) const PAGE_CALENDAR_DAY_ROW_HEIGHT_BL: f64 = 1.0;
-/// The client sorts a new page's children by title, and keeps a new table's in the order given.
-pub(super) const PAGE_DEFAULT_ORDER: &str = "value[ASC]";
+const DEFAULT_SORT: Sort = Sort::Title { descending: false };
 
 /// What holds an item, which decides how it is placed.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -164,7 +163,6 @@ pub(in crate::web::routes::command) trait Build {
           }
         };
         let column_count = columns.len() as i64;
-        let order = page.sort.map_or_else(|| PAGE_DEFAULT_ORDER.to_owned(), |sort| sort.order_children_by());
         let mut item = Item::new_page(
           Some(parent_id),
           ordering,
@@ -172,7 +170,7 @@ pub(in crate::web::routes::command) trait Build {
           width(PAGE_WIDTH_BL),
           relationship,
           &page.title,
-          &order,
+          &page.sort.unwrap_or(DEFAULT_SORT).order_children_by(),
           0,
           0,
           0,
@@ -213,7 +211,7 @@ pub(in crate::web::routes::command) trait Build {
           TableFlags::ShowColHeader | TableFlags::WrapRows,
           columns,
           column_count,
-          &table.sort.map(|sort| sort.order_children_by()).unwrap_or_default(),
+          &table.sort.unwrap_or(DEFAULT_SORT).order_children_by(),
         )
       }
       SpecKind::Rating { value, display } => {

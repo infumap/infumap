@@ -233,6 +233,7 @@ fn a_table_answer_with_fixed_columns_has_a_field_per_column() {
   );
   let table_item = &items[0];
   assert_eq!(table_item.item_type, ItemType::Table);
+  assert_eq!(table_item.order_children_by.as_deref(), Some(""), "keep the answer's row order");
   let names = table_item.table_columns.as_ref().unwrap().iter().map(|column| column.name.clone()).collect::<Vec<_>>();
   assert_eq!(names, ["Company", "Date", "Note"]);
   assert_eq!(table_item.flags, Some((TableFlags::ShowColHeader | TableFlags::WrapRows).bits()));

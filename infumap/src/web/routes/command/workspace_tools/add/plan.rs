@@ -654,8 +654,13 @@ impl<'a> Planner<'a, '_> {
       .collect::<Vec<_>>();
     orderings.sort_by(|a, b| compare_orderings(a, b).cmp(&0));
     let unordered = match holder {
-      Holder::Spatial => Some("is a spatial page: items go where their \"x\" and \"y\" put them, so"),
-      Holder::Calendar => Some("is a calendar page: items go on the day of their \"date\", so"),
+      Holder::Spatial => Some(concat!(
+        r#"is a spatial page. Keep only "into" in "at" and add coordinates to each item, e.g. "#,
+        r#"{"at":{"into":"…"},"items":[{"x":2,"y":3}]}"#,
+      )),
+      Holder::Calendar => Some(
+        r#"is a calendar page: items go on the day of their "date", so "position", "after" and "before" don't apply."#,
+      ),
       _ => None,
     };
     let sort = children_order(container).filter(|order| order.starts_with("sorted"));
@@ -665,10 +670,7 @@ impl<'a> Planner<'a, '_> {
       Place::Start => None,
     };
     if let Some(unordered) = unordered {
-      self.invalid(
-        path,
-        format!("{} {unordered} \"position\", \"after\" and \"before\" don't apply.", item_link(container)),
-      );
+      self.invalid(path, format!("{} {unordered}", item_link(container)));
       return None;
     }
     let Some(anchor_id) = anchor_id else {
@@ -1380,7 +1382,7 @@ mod tests {
     let inns = created("additions[0].items[1]");
     assert_eq!(inns.spatial_height_gr, Some(4 * GRID_SIZE));
     assert_eq!(inns.flags, Some((TableFlags::ShowColHeader | TableFlags::WrapRows).bits()));
-    assert_eq!(inns.order_children_by.as_deref(), Some(""), "a new table is in manual order");
+    assert_eq!(inns.order_children_by.as_deref(), Some("value[ASC]"));
     let widths = inns.table_columns.as_ref().unwrap().iter().map(|column| column.width_gr).collect::<Vec<_>>();
     assert_eq!(widths, [6 * GRID_SIZE, 3 * GRID_SIZE, 6 * GRID_SIZE], "unset widths share what is left");
     assert_eq!(inns.table_columns.as_ref().unwrap()[1].align, Some(infusdk::item::TableColumnAlign::Center));
@@ -1416,7 +1418,36 @@ mod tests {
     assert_eq!(json["summary"], format!("Added 14 items to [test](infumap://{home})."));
 
     write(&mut t, &result).await;
+    assert_eq!(titles(&t, &inns.id), ["Gion House", "Kyoto Inn"]);
     assert_eq!(titles(&t, &steps.id), ["First", "", ""]);
+  }
+
+  #[tokio::test]
+  async fn tables_and_table_pages_honor_the_same_row_order() {
+    let mut t = TestDb::new().await;
+    let home = t.home_id.clone();
+    let page = arranged(&mut t, &home, "Tables", ArrangeAlgorithm::Document, "").await;
+    let rows = ["B", "A", "C"].map(|text| json!({"type": "note", "text": text}));
+    for (sort, expected) in [
+      (None, ["A", "B", "C"]),
+      (Some("title"), ["A", "B", "C"]),
+      (Some("manual"), ["B", "A", "C"]),
+      (Some("title_desc"), ["C", "B", "A"]),
+    ] {
+      let mut table = json!({"type": "table", "title": "Names", "columns": ["Name"], "items": rows});
+      if let Some(sort) = sort {
+        table["sort"] = json!(sort);
+      }
+      let mut table_page = table.clone();
+      table_page["type"] = json!("page");
+      table_page["layout"] = json!("table");
+      for item in [table, table_page] {
+        let call = json!({"additions": [{"at": {"into": link(&page)}, "items": [item]}]});
+        let result = planned(run(&t, call));
+        write(&mut t, &result).await;
+        assert_eq!(titles(&t, &result.items[0].id), expected, "{item}");
+      }
+    }
   }
 
   #[tokio::test]
@@ -1468,6 +1499,7 @@ mod tests {
     // Spatial and calendar pages place items by position and date.
     let found = problems(run(&t, call(json!({"into": link(&home), "position": "start"}), &["x"])));
     assert!(found[0].2.contains("is a spatial page"), "{found:?}");
+    assert!(found[0].2.contains(r#"{"at":{"into":"…"},"items":[{"x":2,"y":3}]}"#), "{found:?}");
     let found = problems(run(&t, call(json!({"into": link(&home)}), &["x"])));
     assert_eq!(found[0].1, "additions[0].items[0]");
     assert!(found[0].2.contains("give each item \"x\" and \"y\""), "{found:?}");

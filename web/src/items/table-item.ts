@@ -33,6 +33,7 @@ import {
 } from "./base/attachments-item";
 import { itemCanEdit, normalizeItemCapabilities } from "./base/capabilities-item";
 import { ContainerItem } from "./base/container-item";
+import { DEFAULT_SORT_ORDER } from "./base/sort-order";
 import { Item, ItemTypeMixin, ItemType } from "./base/item";
 import { TitledItem } from "./base/titled-item";
 import { XSizableItem, XSizableMixin } from "./base/x-sizeable-item";
@@ -183,7 +184,7 @@ export const TableFns = {
 
       flags: TableFlags.None,
 
-      orderChildrenBy: "",
+      orderChildrenBy: DEFAULT_SORT_ORDER,
 
       computed_children: [],
       computed_attachments: [],

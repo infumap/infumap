@@ -405,6 +405,8 @@ function createTableForBlock(
   ordering: Uint8Array,
 ): TableItem {
   const table = TableFns.create(ownerId, parentId, RelationshipToParent.Child, "", ordering);
+  // Preserve the row order of the source Markdown in both the preview and the editable copy.
+  table.orderChildrenBy = "";
   if (virtualSource != null) {
     markClientOnly(table);
     table.id = stableUid(`text-document-table:${virtualSource.id}:${block.start}:${block.end}:${block.ordinal}`);

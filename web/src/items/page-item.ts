@@ -25,6 +25,7 @@ import { EMPTY_UID, newUid, UMBRELLA_PAGE_UID, Uid, SOLO_ITEM_HOLDER_PAGE_UID } 
 import { AttachmentsItem, AttachmentsMixin, calcGeometryOfAttachmentItemImpl, calcSpatialAttachmentHitboxBoundsPx } from './base/attachments-item';
 import { itemCanEdit, itemCanEditChildren, normalizeItemCapabilities } from './base/capabilities-item';
 import { ContainerItem, asContainerItem, isContainer } from './base/container-item';
+import { DEFAULT_SORT_ORDER } from './base/sort-order';
 import { Item, ItemTypeMixin, ItemType } from './base/item';
 import { TitledItem } from './base/titled-item';
 import { XSizableItem, XSizableMixin } from './base/x-sizeable-item';
@@ -740,7 +741,7 @@ export const PageFns = {
       justifiedRowAspect: 7.0,
       calendarDayRowHeightBl: CALENDAR_DAY_ROW_HEIGHT_BL,
 
-      orderChildrenBy: "value[ASC]",
+      orderChildrenBy: DEFAULT_SORT_ORDER,
 
       flags: PageFlags.None,
       permissionFlags: PermissionFlags.None,

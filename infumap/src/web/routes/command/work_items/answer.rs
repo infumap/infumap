@@ -32,7 +32,7 @@ use serde_json::{Map, Value, json};
 
 use super::super::workspace_tools::{
   Build, BuildAt, ColumnSpec, Fields, Holder, MAX_SIZE_BL, MAX_TEXT_BYTES, NoteSpec, NoteStyle, Problem, ProblemCode,
-  Report, STYLES, Spec, SpecKind, TableSpec, TextSpec, block_markdown, note_spec,
+  Report, STYLES, Sort, Spec, SpecKind, TableSpec, TextSpec, block_markdown, note_spec,
 };
 use crate::util::ordering::new_ordering;
 
@@ -542,7 +542,9 @@ fn read_table(answer: &WorkAnswer, fields: &mut Fields, reader: &mut AnswerReade
   }
   let columns = columns.into_iter().map(|name| ColumnSpec { name, align: None, w: None }).collect();
   complete.then(|| {
-    spec(String::new(), SpecKind::Table(TableSpec { title: String::new(), columns, items: row_specs, sort: None }))
+    // The answer tool asks for rows in presentation order, which may convey a ranking.
+    let table = TableSpec { title: String::new(), columns, items: row_specs, sort: Some(Sort::Manual) };
+    spec(String::new(), SpecKind::Table(table))
   })
 }
 
