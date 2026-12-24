@@ -37,7 +37,7 @@ export function Toolbar_ChatPanel() {
   const click = (ev: MouseEvent) => {
     ev.stopPropagation();
     (ev.currentTarget as HTMLElement).blur();
-    toggleChatPanel();
+    toggleChatPanel(store);
   };
 
   // Styled as the toolbar's other icon buttons.

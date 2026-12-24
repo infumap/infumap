@@ -957,6 +957,7 @@ function addLocalQueryUserTurn(
   text: string,
   attachments: Array<LoadChatAttachment>,
   sentFrom: ChatSentFrom | null = null,
+  sourcePageId: Uid | null = sentFrom?.itemId ?? null,
 ): Array<Item> {
   const chatPage = ensureTemporaryQueryChatPage(store, queryItem);
   const composite = createTurnComposite(
@@ -968,7 +969,7 @@ function addLocalQueryUserTurn(
   );
   makeQueryChatTurnCopyable(composite);
   const items: Array<Item> = [composite];
-  setQueryChatUserTurn(store, queryItem, composite.id, { requestId, text, attachments, steers: [] });
+  setQueryChatUserTurn(store, queryItem, composite.id, { requestId, sourcePageId, text, attachments, steers: [] });
   for (const attachment of attachments) {
     if (attachment.inlineSkill) { continue; }
     items.push(addLocalQueryAttachment(queryItem, composite.id, itemState.newOrderingAtEndOfChildren(composite.id), attachment));
@@ -1414,7 +1415,7 @@ async function submitQueryChatTurn(
     title: attachment.title,
     mimeType: attachment.mimeType,
     sizeBytes: chatAttachmentSizeBytes(attachment.text),
-  })), sentFrom);
+  })), sentFrom, sentFromPageId);
   const stored = getChatRuntime(store, queryItem).transcript.contextTokens ?? 0;
   setQueryChatContextTokens(
     store, queryItem, stored + estimateTextTokens(text) + estimateChatAttachmentTokens(attachments), false,

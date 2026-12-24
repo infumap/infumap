@@ -58,7 +58,7 @@ import {
 } from "../../items/chat";
 import {
   canPinChat, chatPanelActiveChatId, chatPanelImplicitPageId, chatPanelStarting, clearExpandedChatPage, expandedChatDraft,
-  expandedChatPageId, pinChat, readImplicitPage, startExpandedChat, unpinChat,
+  chatPanelPinned, closeChatPanel, expandedChatPageId, readImplicitPage, showChatInPanel, startWorkspaceChat,
 } from "../../items/chat-panel";
 import { ATTACHMENT_LIMIT_MESSAGE, createChatDraft } from "../../items/chat-draft";
 import { ChatPageAttachment } from "./ChatPageAttachment";
@@ -87,6 +87,7 @@ export function ChatWorkspace(props: VisualElementProps) {
   const queryItem = () => asQueryItem(props.visualElement.displayItem);
   const id = queryItem().id;
   const owner = () => canContinueQueryChat(store, queryItem());
+  const pinned = () => chatPanelPinned() && chatPanelActiveChatId() == queryItem().id;
   // A reader has no live connection to the owner's run. Reopen against the current
   // permissions and transcript, even if the owner has continued the chat elsewhere.
   if (!owner()) {
@@ -250,7 +251,7 @@ export function ChatWorkspace(props: VisualElementProps) {
     const skillDraft = updateDraftSkillSelection(draftSkillSelection(), value);
     const skills = selectedDraftSkills(skillDraft);
     const text = first ? editor.commit() : value;
-    if (first && sharedDraft) { startExpandedChat(item.id); }
+    if (first) { startWorkspaceChat(item.id, sentFrom); }
     setIsSendingChat(true);
     draft.reset();
     resizeChatTextareaSoon();
@@ -829,18 +830,18 @@ export function ChatWorkspace(props: VisualElementProps) {
               <Show when={canPinChat(store, queryItem())}>
                 <button type="button"
                   class="flex h-[20px] w-[20px] shrink-0 cursor-pointer items-center justify-center rounded-control hover:bg-control-hover"
-                  style={`font-size: 13px; color: ${chatPanelActiveChatId() == queryItem().id ? "#262626" : "#999"};`}
-                  title={chatPanelActiveChatId() == queryItem().id
+                  style={`font-size: 13px; color: ${pinned() ? "#262626" : "#999"};`}
+                  title={pinned()
                     ? "Pinned: this chat stays with you on other pages. Click to unpin."
                     : "Pin: keep this chat with you on other pages, in the chat panel"}
-                  aria-label={chatPanelActiveChatId() == queryItem().id ? "Unpin this chat" : "Pin this chat"}
-                  aria-pressed={chatPanelActiveChatId() == queryItem().id}
+                  aria-label={pinned() ? "Unpin this chat" : "Pin this chat"}
+                  aria-pressed={pinned()}
                   onMouseDown={ev => ev.stopPropagation()} onMouseUp={ev => ev.stopPropagation()}
                   onClick={ev => {
                     ev.stopPropagation();
-                    if (chatPanelActiveChatId() == queryItem().id) { unpinChat(); } else { pinChat(store, queryItem()); }
+                    if (pinned()) { closeChatPanel(); } else { void showChatInPanel(store, queryItem(), true); }
                   }}>
-                  <i class={chatPanelActiveChatId() == queryItem().id ? "bi-pin-angle-fill" : "bi-pin-angle"} />
+                  <i class={pinned() ? "bi-pin-angle-fill" : "bi-pin-angle"} />
                 </button>
               </Show>
               <Show when={getChatRuntime(store, queryItem()).transcript.revision > 0}>

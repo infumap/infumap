@@ -17,13 +17,8 @@
 */
 
 /**
- * The panel follows the user across pages and shows one chat at a time. It shares the transcript and setup
- * with the full view, whether that opens in Chats or on another page.
- *
- * Pinned and shown are the same: hiding the panel, from the toolbar's chat button or the panel's close button, unpins
- * the chat. Showing it again starts with a new chat. An earlier version kept the pin
- * while hidden, so the panel needed an unpin control and the toolbar had to name the hidden chat and say how it was
- * doing; making hiding the same as unpinning replaced all of that.
+ * The panel shares a transcript and setup with the full chat. It stays on the page where it was opened unless
+ * pinned. A pinned panel can collect attachments across pages even before the user starts a chat.
  *
  * Each message names the page it was sent from (`sentFromPageId`), unless that is the Chats page: with the chat open
  * on a page, the user asks about it and expects the model to know which page they mean, even after removing the page
@@ -42,10 +37,11 @@
  */
 
 import { createSignal } from "solid-js";
-import { initiateLoadItemMaybe, InitiateLoadResult } from "../layout/load";
+import { initiateLoadItemMaybe } from "../layout/load";
 import { VeFns } from "../layout/visual-element";
 import { ensureQueryItemUnderQueries, navigateToQueries, preloadQueries, showQueryEntry } from "../layout/navigation";
 import { ATTACHMENT_LIMIT_MESSAGE, createChatDraft } from "./chat-draft";
+import { createChatPanelState } from "./chat-panel-state";
 import { selectedDraftSkills, updateDraftSkillSelection } from "./query-skill";
 import { PinnedTo } from "./base/item";
 import { itemState } from "../store/ItemState";
@@ -75,8 +71,8 @@ const {
 // Only an explicit expansion shares the draft. Opening Chats with its shortcut must never attach the current page.
 const [expanded, setExpanded] = createSignal<{ queryId: Uid, pageId: Uid | null } | null>(null);
 
-const [activeChatId, setActiveChatId] = createSignal<Uid | null>(null);
-const [panelOpen, setPanelOpen] = createSignal(false);
+const panel = createChatPanelState();
+const { chatId: activeChatId, isOpen: panelOpen, pinned: chatPanelPinned, close: closeChatPanel } = panel;
 /** The page whose implicit chip the user removed, until they go to another page. */
 const [dismissedPageId, setDismissedPageId] = createSignal<Uid | null>(null);
 const [starting, setStarting] = createSignal(false);
@@ -90,6 +86,7 @@ let restoredForUserId: Uid | null = null;
 
 export {
   activeChatId as chatPanelActiveChatId,
+  chatPanelPinned, closeChatPanel,
   panelOpen as chatPanelOpen,
   draftText as chatPanelDraftText,
   draftAttachments as chatPanelDraftAttachments,
@@ -111,45 +108,18 @@ export function chatPanelContainsClientPoint(px: { x: number, y: number }): bool
 }
 
 
-// ---- Persistence --------------------------------------------------------------------------------------------------
-
-interface StoredChatPanelState {
-  chatId: Uid | null,
-  open: boolean,
-}
-
-const storageKey = (userId: Uid) => `infumap.chatPanel.${userId}`;
-
-/**
- * Restores the panel as this user left it in this browser. The draft is not kept: it is per tab, like the other
- * composers' drafts. Called when the signed-in user changes, so another account never sees the panel of the last.
- */
+/** Drafts and pins belong to the signed-in user in this tab. */
 export function restoreChatPanelState(userId: Uid | null): void {
   if (userId == restoredForUserId) { return; }
   restoredForUserId = userId;
+  panel.reset(userId);
   panelDraft.reset();
   setExpanded(null);
   setDismissedPageId(null);
-  let stored: Partial<StoredChatPanelState> = {};
-  if (userId != null) {
-    try { stored = JSON.parse(localStorage.getItem(storageKey(userId)) ?? "{}"); } catch { stored = {}; }
-  }
-  setPanelOpen(stored.open == true);
-  setActiveChatId(stored.open == true && typeof stored.chatId == "string" ? stored.chatId : null);
 }
 
-function saveChatPanelState(): void {
-  if (restoredForUserId == null) { return; }
-  const state: StoredChatPanelState = { chatId: activeChatId(), open: panelOpen() };
-  try { localStorage.setItem(storageKey(restoredForUserId), JSON.stringify(state)); } catch { /* storage full or off */ }
-}
+// ---- The selected chat ---------------------------------------------------------------------------------------------
 
-
-// ---- The pinned chat ----------------------------------------------------------------------------------------------
-
-/**
- * A chat started in the panel is New Chat until its first answer.
- */
 export function chatPanelChatItem(store: StoreContextModel): QueryItem | null {
   store.touchToolbarDependency();
   store.history.currentPageVeid();
@@ -187,28 +157,23 @@ export function canPinChat(store: StoreContextModel, queryItem: QueryItem): bool
     (queryItem.pinnedTo != PinnedTo.Top || queryChatHasContent(store, queryItem));
 }
 
-/**
- * Pins this chat and shows the panel, focused to type, when the user is on a page where it is drawn. The draft stays:
- * it was written for whatever chat comes next.
- */
-export function pinChat(store: StoreContextModel, queryItem: QueryItem): void {
-  setActiveChatId(queryItem.id);
-  setPanelOpen(true);
-  setFocusRequest(focusRequest() + 1);
-  saveChatPanelState();
-  void ensureQueryChatLoaded(store, queryItem);
+/** Choosing from the panel keeps its pin setting. The explicit pin in the full chat opens a pinned panel. */
+export async function showChatInPanel(store: StoreContextModel, queryItem: QueryItem, pin = false): Promise<void> {
+  if (pin) { panel.pin(queryItem.id); } else { panel.select(queryItem.id); }
+  setFocusRequest(n => n + 1);
+  await ensureQueryChatLoaded(store, queryItem);
+  if (activeChatId() != queryItem.id) { return; }
+  const { rootItemIds, userTurns } = getChatRuntime(store, queryItem).transcript;
+  const pageId = userTurns[rootItemIds[0]]?.sourcePageId;
+  panel.remember(pageId == null ? null : { chatId: queryItem.id, pageId });
 }
 
-/** Unpins the chat and hides the panel: the same as hiding it. */
-export function unpinChat(): void {
-  closeChatPanel();
+export function toggleChatPanelPin(store: StoreContextModel): void {
+  panel.togglePin(currentPageId(store));
 }
 
-/**
- * Earlier chats to pin, in the Chats page's order (newest first unless the user reordered them), without the
- * pinned one. More is the number left out, which "All chats" leads to.
- */
-export function recentChatsToPin(store: StoreContextModel): { chats: Array<QueryItem>, more: number } {
+/** The most recent chats in the Chats page's order, excluding the selected one. */
+export function recentPanelChats(store: StoreContextModel): { chats: Array<QueryItem>, more: number } {
   const user = store.user.getUserMaybe();
   store.touchToolbarDependency();
   revision();
@@ -226,7 +191,7 @@ export function recentChatsToPin(store: StoreContextModel): { chats: Array<Query
 }
 
 /** Loads the Chats page for the chooser, which lists its chats, and redraws once they are there. */
-export async function loadChatsToPin(store: StoreContextModel): Promise<void> {
+export async function loadPanelChats(store: StoreContextModel): Promise<void> {
   await preloadQueries(store);
   setRevision(revision() + 1);
 }
@@ -250,47 +215,29 @@ export function newQueryItemMaybe(store: StoreContextModel): QueryItem | null {
   return null;
 }
 
-export function openChatPanel(focus: boolean = true): void {
-  setPanelOpen(true);
-  if (focus) { setFocusRequest(focusRequest() + 1); }
-  saveChatPanelState();
+export function openChatPanel(store: StoreContextModel, focus: boolean = true): void {
+  panel.open(currentPageId(store));
+  if (focus) { setFocusRequest(n => n + 1); }
 }
 
-/**
- * Hides the panel and unpins its chat. A running response continues.
- * The draft stays, so an accidental toggle loses no typing; it goes to the new chat the panel shows next.
- */
-export function closeChatPanel(): void {
-  setActiveChatId(null);
-  setPanelOpen(false);
-  saveChatPanelState();
-}
-
-/**
- * Unpins the chat and leaves the panel shown, empty: the next message starts a new
- * chat. Offered in the chooser beside the recent chats; the panel has no separate new-chat button, as toggling the
- * panel also starts one.
- */
+/** An explicit New Chat takes precedence over resuming the previous chat on this page. */
 export function startNewChatInPanel(): void {
-  setActiveChatId(null);
-  openChatPanel();
+  panel.newChat();
+  setFocusRequest(n => n + 1);
 }
 
-export function toggleChatPanel(): void {
-  if (panelOpen()) { closeChatPanel(); } else { openChatPanel(); }
+export function toggleChatPanel(store: StoreContextModel): void {
+  if (panelOpen()) { closeChatPanel(); } else { openChatPanel(store); }
 }
 
-/** A pinned chat can live on any page. After a reload, fetch just that item by its stable ID. */
+/** A remembered chat can live on any page. After a reload, fetch just that item by its stable ID. */
 export async function ensureChatPanelChatLoaded(store: StoreContextModel): Promise<void> {
   const user = store.user.getUserMaybe();
   const id = activeChatId();
-  if (user == null || id == null || itemState.get(id) != null) { return; }
-  if (await initiateLoadItemMaybe(store, id) == InitiateLoadResult.Failed) { return; }
+  if (user == null || id == null) { return; }
+  if (itemState.get(id) == null) { await initiateLoadItemMaybe(store, id); }
   if (store.user.getUserMaybe()?.userId != user.userId || activeChatId() != id) { return; }
-  if (chatPanelChatItem(store) == null) {
-    setActiveChatId(null);
-    saveChatPanelState();
-  }
+  if (chatPanelChatItem(store) == null) { panel.newChat(); }
   setRevision(revision() + 1);
 }
 
@@ -324,11 +271,10 @@ export function expandedChatDraft(queryId: Uid) {
   return expanded()?.queryId == queryId ? panelDraft : null;
 }
 
-/** A new chat started after expanding should still be the panel's chat on Back. */
-export function startExpandedChat(queryId: Uid): void {
-  if (expanded()?.queryId != queryId || !panelOpen()) { return; }
-  setActiveChatId(queryId);
-  saveChatPanelState();
+/** The first send fixes the page used for resuming, even if later turns come from other pages. */
+export function startWorkspaceChat(queryId: Uid, pageId: Uid | null): void {
+  if (expanded()?.queryId == queryId) { panel.startChat(queryId, pageId); }
+  else { panel.remember(null); }
 }
 
 export function expandedChatPageId(queryId: Uid): Uid | null {
@@ -384,7 +330,7 @@ export function dismissChatPanelImplicitPage(store: StoreContextModel): void {
   setDismissedPageId(expanded()?.pageId ?? currentPageId(store));
 }
 
-/** Called as the user moves between pages, to end a removal of the implicit chip once they leave its page. */
+/** Expanding is a round trip to the full chat. Back should show the same panel on its original page. */
 export function noteChatPanelPage(store: StoreContextModel): void {
   const page = store.history.currentPageVeid();
   if (page?.itemId == SOLO_ITEM_HOLDER_PAGE_UID && store.history.currentRootItemId() == expanded()?.queryId) { return; }
@@ -392,11 +338,17 @@ export function noteChatPanelPage(store: StoreContextModel): void {
     // A different row can fill New Chat with its own draft, for example via Run again.
     const selected = store.perItem.getSelectedListPageItem(page);
     setExpanded(current => current?.queryId == selected.itemId ? current : null);
-    return;
+    if (expanded() != null) { return; }
+  } else {
+    setExpanded(null);
   }
-  setExpanded(null);
+  const pageId = currentPageId(store);
+  // History changes before the layout publishes the new toolbar titles. Wait for both when returning from Chats.
+  if (panelOpen() && !chatPanelPinned()) {
+    queueMicrotask(() => { if (expanded() == null) { panel.changePage(currentPageId(store)); } });
+  }
   const dismissed = dismissedPageId();
-  if (dismissed != null && dismissed != currentPageId(store)) { setDismissedPageId(null); }
+  if (dismissed != null && dismissed != pageId) { setDismissedPageId(null); }
 }
 
 
@@ -435,7 +387,7 @@ export function attachItemsToChatPanel(store: StoreContextModel, itemIds: Array<
   const userId = store.user.getUserMaybe()?.userId;
   if (userId == null || itemIds.length == 0) { return; }
   // A drop leaves the keyboard where it was; a paste was already in the panel.
-  openChatPanel(false);
+  openChatPanel(store, false);
   panelDraft.attachItems(store, itemIds);
 }
 
@@ -454,7 +406,6 @@ async function newQueryForPanel(store: StoreContextModel): Promise<QueryItem | n
   if (item == null || !isQueryItem(item)) { return null; }
   const queryItem = asQueryItem(item);
   await ensureQueryConfigurationReady(store, queryItem);
-  prepareNewChat(store, queryItem);
   return queryItem;
 }
 
@@ -491,16 +442,19 @@ export async function readImplicitPage(store: StoreContextModel): Promise<ChatDr
  */
 export async function submitChatPanelMessage(store: StoreContextModel): Promise<void> {
   if ((draftText().trim() == "" && draftAttachments().length == 0) || pendingAttachments() > 0 || starting()) { return; }
-  // Where the user is when they press Send, before anything is awaited: moving on while the page is read must not
-  // change the page the message was sent from.
+  // A page change or right-click can close the panel while the attachment loads. Keep both the destination
+  // and the source from when Send was pressed, or a follow-up could start a different conversation.
+  let queryItem = chatPanelChatItem(store);
+  if (activeChatId() != null && queryItem == null) { return; }
+  const accountId = store.user.getUserMaybe()?.userId;
   const sentFromPageId = sentFromPage(store);
-  const page = await readImplicitPage(store);
-  if (page === false) { return; }
   const text = draftText().trim();
   const ownAttachments = draftAttachments();
-  if (text == "" && ownAttachments.length == 0) { return; }
+  const draftChanged = () => accountId != store.user.getUserMaybe()?.userId ||
+    draftText().trim() != text || draftAttachments() != ownAttachments;
+  const page = await readImplicitPage(store);
+  if (page === false || draftChanged()) { return; }
   const attachments = page == null ? ownAttachments : [page, ...ownAttachments];
-  let queryItem = chatPanelChatItem(store);
   if (queryItem == null) {
     setStarting(true);
     try {
@@ -508,15 +462,15 @@ export async function submitChatPanelMessage(store: StoreContextModel): Promise<
     } finally {
       setStarting(false);
     }
+    if (draftChanged()) { return; }
     if (queryItem == null) {
       setAttachmentError("Could not start a chat. Try again, or start it from the Chats page.");
       return;
     }
-    setActiveChatId(queryItem.id);
-    saveChatPanelState();
+    prepareNewChat(store, queryItem);
+    panel.startChat(queryItem.id, sentFromPageId);
   }
 
-  const accountId = store.user.getUserMaybe()?.userId;
   const skills = updateDraftSkillSelection(panelDraft.skills(), text);
   const expansionAtSend = expanded();
   panelDraft.reset();

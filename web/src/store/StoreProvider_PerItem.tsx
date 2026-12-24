@@ -117,6 +117,8 @@ export type QueryChatLoadState = "unloaded" | "loading" | "loaded" | "failed";
 
 export interface QueryChatUserTurn {
   requestId: string,
+  /** Used to reopen a chat locally even when the page was omitted from the model request. */
+  sourcePageId: Uid | null,
   text: string,
   attachments: Array<LoadChatAttachment>,
   steers: string[],

@@ -413,7 +413,7 @@ export const Main: Component = () => {
       } else if (ev.shiftKey) {
         void navigateToQueries(store);
       } else {
-        openChatPanel();
+        openChatPanel(store);
       }
       return;
     }

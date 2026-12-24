@@ -33,7 +33,7 @@ Infumap leaves that turn out of later model requests.
 ## Steering a response
 
 While Infumap is answering, type a correction and press **Enter** or click **Steer** in the full chat or
-pinned panel. For example, if the model starts listing every company, send “Just compare the first two.”
+chat panel. For example, if the model starts listing every company, send “Just compare the first two.”
 Use **Shift+Enter** for a new line.
 
 Infumap interrupts generation and asks the model to continue with your correction, the answer so far and
@@ -78,21 +78,26 @@ copies they already received.
 | Open Chats and focus New Chat | ⌘⇧K | Ctrl+Shift+K |
 | Open or focus the chat panel on the current page | ⌘K | Ctrl+K |
 
-On pages where the panel is available, pressing its shortcut again focuses the composer and keeps the chat pinned.
-To open the chat in the full workspace, click **Expand chat** (↗) in its header. You can expand even before sending
-your first message. The draft, attachments, page and settings follow you. Use Back to return to the panel.
+Press **⌘K** or **Ctrl+K** to open the chat panel. If you sent the first message of your last chat
+in this tab from the current page, the panel reopens that conversation. Otherwise it opens **New Chat**.
+Press the shortcut again to focus the message box without switching chats.
 
-## Pinned chat
+## Chat panel
 
-Pin a chat to keep it with you as you move between pages. One chat is pinned at a time. It is shown in the chat panel,
-over the bottom right of the window on every page except Chats.
+Right-click or go to another page to close the panel. A reply in progress keeps running.
+You can also use **×** or the toolbar's chat button to close the panel.
 
-- **To pin a chat,** click the pin beside its model or choose a recent chat from Chats in the panel's title.
-  Click the pin again or close the panel to unpin it. The conversation stays on its page.
-- **The toolbar's chat button,** left of the collections button, opens and closes the panel. It is disabled in Chats.
-- **The panel's title chooses the chat.** Choose **New Chat** to unpin the current chat, or select a recent chat.
-  The panel uses the settings from **New Chat**. Change the profile, scope, model and tools under the input.
-  Sending the first message pins the chat. Open **Tools** between messages to change which tools the model can use.
+- **Pin the panel** with the pin in its header to keep it open as you move between pages. Right-click then
+  goes back as usual. You can pin before sending your first message to collect items from several pages.
+  Click the pin again to unpin the panel and leave it open on the current page. Closing the panel or
+  reloading the tab clears the pin.
+- **From the full chat,** click the pin beside the model to take that chat with you. The panel stays hidden
+  while you're in Chats or viewing the same chat in full.
+- **Click the title** to choose **New Chat** or a recent chat. A new chat uses the settings from **New Chat**.
+  Change the profile, scope, model and tools under the input. Open **Tools** between messages to change which
+  tools the model can use.
+- **Expand chat** (↗) opens the full workspace. Even before you send your first message, the draft,
+  attachments, page and settings follow you. Use Back to return to the panel.
 - **Scroll up to read earlier messages.** The panel opens at the bottom of the conversation. Scrolling up pauses
   automatic scrolling, even while a response is arriving. Scroll back to the bottom or click **Jump to latest**
   to follow the response again. Sending a new message also takes you to the bottom.
@@ -126,11 +131,11 @@ at a time.
 
 While the model is responding, the full chat shows its activity above the message box. Expand
 **Model details** for a round to see its settings and timings. Scroll up to read earlier activity,
-then choose **Jump to latest** to follow the response again. In the pinned chat, choose **Activity** to see
+then choose **Jump to latest** to follow the response again. In the chat panel, choose **Activity** to see
 the model's progress. **Thinking** collapses when the answer starts. You can reopen it while the answer streams.
 
 After the response finishes, expand **Response info** above the answer in the full chat or below
-any answer in the pinned chat. Each round represents one model request. The turn time also
+any answer in the chat panel. Each round represents one model request. The turn time also
 includes time spent running tools and waiting for approvals.
 
 If a response failed, was stopped or was interrupted, expand **Response info** beside the outcome
@@ -214,7 +219,7 @@ Moving a profile to the first position makes it the default for new chats. Reord
 current draft and settings unchanged.
 
 Click **Save as new profile…** to save your first profile. Once you have profiles, open **…** beside
-the buttons on **New Chat**, or the profile menu in the pinned panel or an existing chat.
+the buttons on **New Chat**, or the profile menu in the chat panel or an existing chat.
 Choose **Save changes to “Profile name”** to update the saved profile. To keep a setup under
 a new name, use **Save as new…**. **Manage profiles…** lets you reorder, rename and delete
 profiles. Saving or managing profiles leaves
@@ -251,7 +256,7 @@ others. A missing scope is harmless in Chat while Infumap tools are off.
 
 ### Generation settings
 
-On **New Chat**, use the dropdown beside the model to change the reasoning effort. In the pinned panel or an
+On **New Chat**, use the dropdown beside the model to change the reasoning effort. In the chat panel or an
 existing chat, open **Model and provider** to change **Reasoning effort**.
 The selection takes effect immediately. With GPU tools or a
 [llama.cpp, oMLX or DwarfStar4 adapter](configuration.md#gpu-tools-and-chat), Infumap selects
@@ -282,7 +287,7 @@ keeps its own settings and chat titles always request reasoning Off.
 
 ### Privacy
 
-Choose **Privacy** on **New Chat**, or **Tools → Privacy** in the pinned panel or an existing chat,
+Choose **Privacy** on **New Chat**, or **Tools → Privacy** in the chat panel or an existing chat,
 to control what the current turn can send outside your trusted environment.
 
 | Mode | Model providers | External tool calls and downloads |
@@ -512,7 +517,7 @@ You can use multiple skills in one message. For example, write “Use `/review-c
 
 Infumap reads the document when you send the message and passes its Markdown body to the model.
 Click a highlighted `/skill` in a sent message to open the exact instructions from that turn as
-plain text in a new tab. This also works in pinned chats. Editing the skill only affects future uses.
+plain text in a new tab. This also works in the chat panel. Editing the skill only affects future uses.
 
 A message can use up to 10 skills with up to 1 MB of instructions in total. The model's context limit still applies.
 
@@ -520,7 +525,7 @@ A message can use up to 10 skills with up to 1 MB of instructions in total. The 
 
 Long text, such as a video transcript to summarize, can be attached to a message instead of filling it. Each
 attachment is shown above the input, with its size and an estimate of its tokens, and is sent with the message.
-Click an attachment's name to open its full text in a new tab without changing the draft. This also works in pinned chats.
+Click an attachment's name to open its full text in a new tab without changing the draft. This also works in the chat panel.
 
 - **Paste text.** A paste of 4,000 characters or more, or 40 lines or more, becomes an attachment named "Pasted text".
   A shorter paste goes into the message as usual. To put an attachment's text into the message after all, use its

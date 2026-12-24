@@ -19,6 +19,7 @@
 import { Component, For, Show, createEffect, createSignal, on, onCleanup } from "solid-js";
 import { Z_INDEX_GLOBAL_POPUP } from "../constants";
 import { MOUSE_RIGHT } from "../input/mouse_down";
+import { shouldOpenNativeTextContextMenu } from "../input/native_text_context_menu";
 import {
   cancelQueryChatRequest, chatSteerBlockedReason, chatStreamingStateForQuery, ensureQueryChatLoaded, queryChatHasContent, steerQueryChat,
   queryChatUsesInfumapData, refreshQueryChatRunningElsewhere,
@@ -28,9 +29,10 @@ import {
   attachChatPanelPastedText, attachItemsToChatPanel, chatPanelActiveChatId, chatPanelAttachmentError,
   chatPanelChatItem, chatPanelChatTitle, chatPanelDraftAttachments, chatPanelDraftText, chatPanelFocusRequest,
   chatPanelImplicitPageId, chatPanelOpen, chatPanelPendingAttachments, chatPanelStarting, clearChatPanelAttachmentError,
-  closeChatPanel, ensureChatPanelChatLoaded, loadChatsToPin, newQueryItemMaybe,
-  noteChatPanelPage, expandChatPanelChat, panelDraft, pinChat, recentChatsToPin, removeChatPanelAttachment,
+  chatPanelPinned, closeChatPanel, ensureChatPanelChatLoaded, loadPanelChats, newQueryItemMaybe,
+  noteChatPanelPage, expandChatPanelChat, panelDraft, showChatInPanel, recentPanelChats, removeChatPanelAttachment,
   restoreChatPanelState, setChatPanelDraftText, setChatPanelElement, startNewChatInPanel, submitChatPanelMessage,
+  toggleChatPanelPin,
 } from "../items/chat-panel";
 import { chatContextEntries } from "../items/chat-context";
 import { navigateToQueries, pastedItemId } from "../layout/navigation";
@@ -58,7 +60,7 @@ const COMPOSER_MAX_HEIGHT_PX = 132;
 const chatTitle = (queryItem: QueryItem) => queryItem.title.trim() == "" ? "Untitled chat" : queryItem.title.trim();
 
 /**
- * The pinned conversation and composer float over the current page except on Chats or while the same chat is open.
+ * The conversation and composer float over the current page except on Chats or while the same chat is open.
  *
  * It floats over the page rather than taking space from it, because the page's layout depends on the window size and
  * would rearrange every time the panel opened. Its close button and the toolbar's chat button both hide it, and
@@ -89,13 +91,13 @@ export const ChatPanel: Component = () => {
     const state = streaming();
     return state != null && queryChatActivityIsRunning(state.phase);
   };
-  const busy = () => running() || chat()?.requestId != null || chat()?.runningElsewhere == true ||
-    chat()?.loadState == "loading" || chatPanelStarting();
+  const busy = () => (chatPanelActiveChatId() != null && chatItem() == null) || running() ||
+    chat()?.requestId != null || chat()?.runningElsewhere == true || chat()?.loadState == "loading" || chatPanelStarting();
 
   // A chat started here gets New Chat's setup, which is shown in the composer until the first message.
-  const newQuery = () => chatItem() == null ? newQueryItemMaybe(store) : null;
+  const newQuery = () => chatPanelActiveChatId() == null ? newQueryItemMaybe(store) : null;
   createEffect(() => {
-    if (visible() && chatItem() == null && newQuery() == null) { void loadChatsToPin(store); }
+    if (visible() && chatPanelActiveChatId() == null && newQuery() == null) { void loadPanelChats(store); }
   });
   createEffect(() => {
     const item = newQuery();
@@ -104,7 +106,7 @@ export const ChatPanel: Component = () => {
     }
   });
 
-  // After a reload on another page the Chats page, which holds the chat, may not be loaded yet.
+  // The shortcut can resume a chat before its containing page has loaded.
   createEffect(() => {
     if (user() != null && chatPanelActiveChatId() != null && chatItem() == null) { void ensureChatPanelChatLoaded(store); }
   });
@@ -136,16 +138,22 @@ export const ChatPanel: Component = () => {
   createEffect(() => { chatPanelDraftText(); if (visible()) { queueMicrotask(resizeTextarea); } });
   createEffect(on(chatPanelFocusRequest, () => queueMicrotask(() => textarea?.focus()), { defer: true }));
 
-  // The page's keys go to the focused element, and a click on the page does not take focus from a text box: without
-  // this, typing after clicking an item would go on into the composer.
-  const blurOnOutsidePress = (ev: MouseEvent) => {
-    if (textarea != null && document.activeElement == textarea && ev.target instanceof Node &&
-      !textarea.closest("[role='dialog']")?.contains(ev.target)) {
-      textarea.blur();
+  const capturePress = (ev: MouseEvent) => {
+    if (!visible() || !(ev.target instanceof Node)) { return; }
+    // Picker buttons stop propagation. Catch Back before it reaches them, leaving their open menus (portalled
+    // outside the main view) and the native editing menu to handle their own right clicks.
+    if (ev.button == MOUSE_RIGHT && !chatPanelPinned() && document.getElementById("main")?.contains(ev.target) &&
+        !shouldOpenNativeTextContextMenu(store, ev)) {
+      ev.stopPropagation();
+      ev.preventDefault();
+      closeChatPanel();
+      return;
     }
+    // Clicking a page item doesn't take focus from a text box. Give the page its keys back.
+    if (textarea && document.activeElement == textarea && !panelElement?.contains(ev.target)) { textarea.blur(); }
   };
-  window.addEventListener("mousedown", blurOnOutsidePress, true);
-  onCleanup(() => window.removeEventListener("mousedown", blurOnOutsidePress, true));
+  window.addEventListener("mousedown", capturePress, true);
+  onCleanup(() => window.removeEventListener("mousedown", capturePress, true));
 
   const send = () => {
     if (panelDraft.steering()) { return; }
@@ -195,17 +203,16 @@ export const ChatPanel: Component = () => {
     ev.stopPropagation();
   };
 
-  const headerTitle = () => chatItem() == null ? "New Chat" : chatPanelChatTitle(store);
+  const headerTitle = () => chatPanelActiveChatId() == null ? "New Chat" : chatPanelChatTitle(store) || "Loading…";
   const dropping = () => store.anItemIsMoving.get() && dropHover();
 
-  const recent = () => recentChatsToPin(store);
+  const recent = () => recentPanelChats(store);
   const goToQueries = () => void navigateToQueries(store);
 
-  /** One of the recent chats, as a menu entry that pins it. */
   const recentChatEntry = (queryItem: QueryItem, close: () => void) =>
     <button type="button" class={`${menuItemClass()} flex items-center gap-1.5`}
-      title={`Pin ${chatTitle(queryItem)}`}
-      onClick={() => { close(); pinChat(store, queryItem); }}>
+      title={`Open ${chatTitle(queryItem)}`}
+      onClick={() => { close(); void showChatInPanel(store, queryItem); }}>
       <i class={`${CHAT_ICON_CLASS} w-[14px] shrink-0 text-center text-[12px] text-neutral-500`} aria-hidden="true" />
       <span class="min-w-0 truncate">{chatTitle(queryItem)}</span>
     </button>;
@@ -260,15 +267,15 @@ export const ChatPanel: Component = () => {
           onMouseDown={geometry.headerMouseDown}>
           {/* The title chooses the chat: a new one or a recent one. */}
           <div class="flex min-w-0 grow">
-            <QueryPickerPopover width={300} ariaLabel="Choose the pinned chat"
-              title={chatItem() == null ? "Pin a recent chat" : `${headerTitle()}: start a new chat or pin another`}
+            <QueryPickerPopover width={300} ariaLabel="Choose a chat"
+              title={chatItem() == null ? "Open a recent chat" : "Start a new chat or open a recent chat"}
               buttonAppearance={{
                 class: "flex h-[24px] min-w-0 max-w-full cursor-pointer items-center gap-1.5 rounded-control px-1 text-neutral-800 hover:bg-control-hover",
                 style: "",
               }}
-              onOpen={() => void loadChatsToPin(store)}
+              onOpen={() => void loadPanelChats(store)}
               label={<>
-                <i class={`${chatItem() == null ? CHAT_ICON_CLASS : "bi-pin-angle-fill"} shrink-0 text-[12px] text-neutral-600`}
+                <i class={`${CHAT_ICON_CLASS} shrink-0 text-[12px] text-neutral-600`}
                   aria-hidden="true" />
                 <span class="min-w-0 truncate text-[13px] font-medium">{headerTitle()}</span>
                 <i class="bi-chevron-down shrink-0 text-[10px] text-neutral-500" aria-hidden="true" />
@@ -289,9 +296,16 @@ export const ChatPanel: Component = () => {
               </div>}
             </QueryPickerPopover>
           </div>
+          <button type="button" class={`${dialogIconButtonClass(chatPanelPinned())} border-transparent`}
+            title={chatPanelPinned() ? "Unpin the panel to close it on right-click or page changes"
+              : "Pin the panel to keep it open across pages and right-clicks"}
+            aria-label="Pin chat panel" aria-pressed={chatPanelPinned()}
+            onClick={() => toggleChatPanelPin(store)}>
+            <i class={`${chatPanelPinned() ? "bi-pin-angle-fill" : "bi-pin-angle"} text-[13px]`} aria-hidden="true" />
+          </button>
           {headerButton("bi-box-arrow-up-right", "Expand chat",
             () => void expandChatPanelChat(store))}
-          {headerButton("bi-x-lg", "Close and unpin this chat", closeChatPanel)}
+          {headerButton("bi-x-lg", "Close chat panel", closeChatPanel)}
         </div>
 
         {/* The dragged item is drawn under the panel, so the panel says what a drop will do. */}
