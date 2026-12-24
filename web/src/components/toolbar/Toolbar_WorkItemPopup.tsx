@@ -329,9 +329,7 @@ export const Toolbar_WorkItemPopup: Component = () => {
           value={workItem().instruction ?? ""}
           onInput={ev => {
             instructionDirty = true;
-            // Shown at once in the item, which is drawn from this field while the instruction is all it has.
             asWorkItem(getToolbarFocusItem(store)).instruction = instructionValue(ev.currentTarget.value);
-            requestArrange(store, "work-item-instruction-input");
           }}
           onChange={() => applyInstruction("work-item-instruction")} />
       </Show>

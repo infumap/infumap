@@ -409,6 +409,9 @@ A recipe defines the instruction, input references, tools, answer format and mod
 it shares these settings. Relative inputs resolve where the work item sits, so Toyota and Ford
 can read different reports. Each has its own answer and run status. Recipes cannot use other recipes.
 
+Click anywhere on a recipe or work item to edit its name and settings. When an answer replaces
+the work item’s name, click the answer’s corner triangle to edit the work item.
+
 Choose **Note** for one paragraph or **Markdown** for a longer answer such as a report with
 headings, lists and tables. Click the Markdown answer’s icon to read it without replacing the work
 item. Other work items can use the whole document as an input. Choose **Composite** for a collection

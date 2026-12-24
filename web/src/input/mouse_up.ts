@@ -1625,7 +1625,7 @@ export function mouseUpHandler(store: StoreContextModel): MouseEventActionFlags 
 
       } else if (MouseActionState.hitboxTypeIncludes(HitboxFlags.Settings) && isWork(activeVisualElement.displayItem)) {
         DoubleClickState.preventDoubleClick();
-        // Focus the item even in a list, where clicking its text normally focuses the list instead.
+        // The editor needs focus on the work item even when selecting a list row focuses the list.
         WorkFns.handleClick(activeVisualElement, store, true);
         openWorkItemEditor(store, CursorEventState.getLatestClientPx().x);
 

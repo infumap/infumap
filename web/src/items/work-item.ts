@@ -82,7 +82,7 @@ export interface WorkRun {
 }
 
 export interface WorkItem extends WorkMeasurable, XSizableItem, TitledItem {
-  archetypeId: Uid | null,
+  instruction: string | null,
   workAnswer: WorkAnswer | null,
   /** Input references, edited in the work item dialog; kept as the server sends them. */
   workInputs: Array<object> | null,
@@ -102,7 +102,6 @@ export interface WorkMeasurable extends ItemTypeMixin, PositionalMixin, XSizable
    * Client only: kept in step with what the server last sent by ItemState.
    */
   computed_answerId: Uid | null,
-  instruction: string | null,
   workRun: WorkRun | null,
   /**
    * The answer shown is out of date: the recipe or an input reads differently from when it ran. Worked out by the
@@ -179,26 +178,19 @@ export function workAnswerMeasurableMaybe(work: WorkMeasurable): Measurable | nu
   return measurable;
 }
 
-export function recipeDisplayName(recipe: WorkMeasurable): string {
-  return recipe.title.trim() || "[unnamed]";
-}
-
-/** A recipe shows its name. A work item shows its instruction until its answer takes its place. */
-export function workItemText(work: WorkMeasurable): { text: string, dimmed: boolean } {
-  if (work.workRecipe) { return { text: recipeDisplayName(work), dimmed: false }; }
-  if (work.workRun?.status == "irrelevant") { return { text: "Not relevant", dimmed: true }; }
-  return {
-    text: work.instruction?.trim() || work.title.trim() || recipeDescription(work) || "Work item",
-    dimmed: work.workRun != null,
-  };
-}
-
-// A recipe on another page may not be loaded. The editor reads it from the server.
-function recipeDescription(work: WorkMeasurable): string | null {
+/** An unnamed instance can use its recipe's name if that recipe is loaded. */
+export function workItemDisplayName(work: WorkMeasurable): string {
+  const name = work.title.trim();
+  if (name) { return name; }
   const source = work.archetypeId && itemState.get(work.archetypeId);
-  if (!source || !isWork(source)) { return null; }
-  const recipe = asWorkItem(source);
-  return recipe.workRecipe ? recipe.instruction?.trim() || recipe.title.trim() || null : null;
+  const recipe = source && isWork(source) ? asWorkItem(source) : null;
+  return (recipe?.workRecipe && recipe.title.trim()) || "[unnamed]";
+}
+
+/** A work item's result takes the place of its name. Recipes never run. */
+export function workItemText(work: WorkMeasurable): { text: string, dimmed: boolean } {
+  if (work.workRun?.status == "irrelevant") { return { text: "Not relevant", dimmed: true }; }
+  return { text: workItemDisplayName(work), dimmed: work.workRun != null };
 }
 
 /** "used by 3 work items", or "used by none". */
@@ -261,9 +253,9 @@ export function workItemMarkerTitle(ve: VisualElement): string {
   return work.workRecipe ? "Open recipe settings" : `Open work item settings (${workItemStatusLabel(work)})`;
 }
 
-/** The marker occupies the first block of the first line. The rest of the item keeps its usual click action. */
-function settingsHitbox(blockSizePx: Dimensions): Hitbox {
-  return HitboxFns.create(HitboxFlags.Settings | HitboxFlags.ShowPointer, { x: 0, y: 0, w: blockSizePx.w, h: blockSizePx.h });
+/** Keep the ordinary click hitbox underneath so read-only items still work when Settings is filtered out. */
+export function workItemSettingsHitbox(innerBoundsPx: BoundingBox): Hitbox {
+  return HitboxFns.create(HitboxFlags.Settings | HitboxFlags.ShowPointer, innerBoundsPx);
 }
 
 export const WorkFns = {
@@ -400,7 +392,7 @@ export const WorkFns = {
       hitboxes.push(
         HitboxFns.create(HitboxFlags.Click, innerBoundsPx),
         HitboxFns.create(HitboxFlags.Move, innerBoundsPx),
-        settingsHitbox(blockSizePx),
+        workItemSettingsHitbox(innerBoundsPx),
         HitboxFns.create(HitboxFlags.AttachComposite, {
           x: 0,
           y: innerBoundsPx.h - ATTACH_AREA_SIZE_PX,
@@ -441,7 +433,7 @@ export const WorkFns = {
       blockSizePx,
       hitboxes: [
         HitboxFns.create(HitboxFlags.Click, innerBoundsPx),
-        settingsHitbox(blockSizePx),
+        workItemSettingsHitbox(innerBoundsPx),
         HitboxFns.create(HitboxFlags.Move | HitboxFlags.ShowPointer, moveBoundsPx, { compositeMoveOut: true }),
         HitboxFns.create(HitboxFlags.AttachComposite, {
           x: 0,
@@ -454,10 +446,12 @@ export const WorkFns = {
   },
 
   calcGeometry_Attachment: (work: WorkMeasurable, parentBoundsPx: BoundingBox, parentInnerSizeBl: Dimensions, index: number, isSelected: boolean): ItemGeometry => {
-    return calcGeometryOfAttachmentItemImpl(work, parentBoundsPx, parentInnerSizeBl, index, isSelected, true);
+    const geometry = calcGeometryOfAttachmentItemImpl(work, parentBoundsPx, parentInnerSizeBl, index, isSelected, true);
+    geometry.hitboxes.unshift(workItemSettingsHitbox(zeroBoundingBoxTopLeft(geometry.boundsPx)));
+    return geometry;
   },
 
-  /** One line: what it would do. The marker is in the first block. */
+  /** One line with the marker in the first block. */
   calcGeometry_ListItem: (_work: WorkMeasurable, blockSizePx: Dimensions, row: number, col: number, widthBl: number, padTop: boolean, _expandable: boolean): ItemGeometry => {
     const scale = blockSizePx.h / LINE_HEIGHT_PX;
     const innerBoundsPx = { x: 0.0, y: 0.0, w: blockSizePx.w * widthBl, h: blockSizePx.h };
@@ -474,7 +468,7 @@ export const WorkFns = {
       hitboxes: [
         HitboxFns.create(HitboxFlags.Click, innerBoundsPx),
         HitboxFns.create(HitboxFlags.Move, innerBoundsPx),
-        settingsHitbox(blockSizePx),
+        workItemSettingsHitbox(innerBoundsPx),
       ],
     };
   },
@@ -491,7 +485,7 @@ export const WorkFns = {
       hitboxes: [
         HitboxFns.create(HitboxFlags.Move, innerBoundsPx),
         HitboxFns.create(HitboxFlags.Click, innerBoundsPx),
-        settingsHitbox(blockSizePx),
+        workItemSettingsHitbox(innerBoundsPx),
         HitboxFns.create(HitboxFlags.Resize, { x: innerBoundsPx.w - RESIZE_BOX_SIZE_PX, y: innerBoundsPx.h - RESIZE_BOX_SIZE_PX, w: RESIZE_BOX_SIZE_PX, h: RESIZE_BOX_SIZE_PX }),
       ],
     });
@@ -520,7 +514,6 @@ export const WorkFns = {
       spatialHeightGr: work.spatialHeightGr,
       computed_answerId: work.computed_answerId,
       title: work.title,
-      instruction: work.instruction,
       workRun: work.workRun,
       workStale: work.workStale,
       archetypeId: work.archetypeId,
@@ -534,7 +527,7 @@ export const WorkFns = {
   },
 
   getFingerprint: (work: WorkItem): string => {
-    // The text shown, rather than the recipe ID: an edit to the recipe's instruction changes what's shown here.
+    // Renaming a recipe also changes the label of its unnamed instances.
     return JSON.stringify([work.title, workItemText(work).text, work.workRun, work.workStale, work.workRecipe, work.workRecipeInstances]);
   },
 };

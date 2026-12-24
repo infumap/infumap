@@ -257,8 +257,7 @@ function sortCell(container: ContainerItem, placement: Item, row: Item, col: num
 function itemSortValue(item: Item | null): SortValue {
   if (item == null) { return null; }
   if (isRating(item)) { return { number: asRatingItem(item).rating, text: "" }; }
-  // A work item sorts as its answer, as the server sorts it, and as a link sorts as its target. Without one it has no
-  // value: its title names the work item, which isn't what it shows.
+  // Match server sorting. A work item sorts by its answer and has no sort value until it has one.
   if (isWork(item)) {
     const answerId = asWorkItem(item).computed_answerId;
     return answerId == null ? null : itemSortValue(items.get(answerId) ?? null);

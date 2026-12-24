@@ -18,6 +18,7 @@
 
 import { LinkFns, LinkItem, isLink, asLinkItem, StandInItem } from "../../items/link-item";
 import { isRating } from "../../items/rating-item";
+import { isWork, workItemSettingsHitbox } from "../../items/work-item";
 import { ArrangeAlgorithm, PageItem, asPageItem, isPage } from "../../items/page-item";
 import { ItemFns } from "../../items/base/item-polymorphism";
 import { StoreContextModel } from "../../store/StoreProvider";
@@ -120,6 +121,9 @@ function calendarItemHitboxes(
       HitboxFns.create(HitboxFlags.Move, innerBoundsPx),
     ];
 
+  if (isWork(displayItem)) {
+    hitboxes.push(workItemSettingsHitbox(innerBoundsPx));
+  }
   if (showLinkSettingsTriangle) {
     hitboxes.push(linkTriangleHitbox());
   }
