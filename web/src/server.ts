@@ -17,6 +17,7 @@
 */
 
 import { logout } from "./components/Main";
+import { chatPanelOpen } from "./items/chat-panel";
 import { validGeneration, type GenerationParameter, type GenerationSettings } from "./items/generation";
 import type { ChatBackendId, QueryChatSavedSetup, QueryChatSettings, QueryConfiguration, QueryProfileOperation, QueryProfilesResponse, ScopeRef } from "./items/query-configuration";
 import { Item, ItemType } from "./items/base/item";
@@ -1576,11 +1577,14 @@ function applyContainerSyncUpdate(update: SyncContainerUpdate): boolean {
   return changed;
 }
 
-function getTrackedLocalContainerSubscriptions(): Array<SyncContainerSubscription> {
-  const watchedContainersByOrigin = VesCache.watch.getContainerUidsByOrigin();
-  const localContainers = watchedContainersByOrigin.get(null);
-  if (!localContainers || localContainers.size === 0) {
-    return [];
+function getTrackedLocalContainerSubscriptions(store: StoreContextModel): Array<SyncContainerSubscription> {
+  const localContainers = new Set(VesCache.watch.getContainerUidsByOrigin().get(null));
+  // The floating panel is outside the page layout. The generated title arrives on Chats after
+  // archiving, and the response can still be running after the panel closes.
+  const chatsId = store.user.getUserMaybe()?.queriesPageId;
+  if ((chatPanelOpen() || inProgressStreamingCommands.length > 0) && chatsId != null &&
+      itemState.getAsContainerItem(chatsId)?.childrenLoaded) {
+    localContainers.add(chatsId);
   }
 
   return Array.from(localContainers)
@@ -1754,7 +1758,10 @@ export const server = {
     return constructCommandPromise(
       null, COMMAND_ENSURE_QUERY_ENTRY, { firstTurnQueryItemId }, null,
     ).then((response: EnsureQueryEntryResponse & { syncAck?: ContainerSyncAck }) => {
-      applySyncAck(response.syncAck);
+      // This reply only includes New Chat and newly archived items. Advancing the whole page's
+      // version here can skip a title generated while the panel was closed or between syncs.
+      if (response.syncAck) { observeTrashRevision(response.syncAck.trashRevision); }
+      requestContainerSyncSoon();
       return response;
     });
   },
@@ -2489,7 +2496,7 @@ function currentPageWithin(store: StoreContextModel, ids: Set<Uid>): boolean {
 async function performContainerSync(store: StoreContextModel): Promise<void> {
   const paused = containerSyncPausedForTextEdit(store);
   if (!needsSyncStatus(store)) {
-    if (paused || (itemsToReconcile.size === 0 && getTrackedLocalContainerSubscriptions().length === 0)) { return; }
+    if (paused || (itemsToReconcile.size === 0 && getTrackedLocalContainerSubscriptions(store).length === 0)) { return; }
   }
 
   if (containerSyncInFlight) {
@@ -2509,7 +2516,7 @@ async function performContainerSync(store: StoreContextModel): Promise<void> {
       return;
     }
     // After reconciling, which can request snapshots.
-    const subscriptions = paused ? [] : getTrackedLocalContainerSubscriptions();
+    const subscriptions = paused ? [] : getTrackedLocalContainerSubscriptions(store);
     const receiveStatus = store.search.statusSubscriber();
     const userId = store.user.getUserMaybe()?.userId;
     if (subscriptions.length === 0 && !receiveStatus && userId == null) {

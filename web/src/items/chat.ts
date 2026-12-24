@@ -1550,8 +1550,13 @@ async function followQueryChatRun(
       if (event.type == "context_tokens") {
         setQueryChatContextTokens(store, queryItem, event.tokens, event.exact);
       }
-      // The server wrote items without a command from this client, so open views learn of them by a container sync.
-      if (event.type == "tool_call_finished" && ["infumap_add", "infumap_import", "infumap_update", "infumap_apply", "infumap_work"].includes(event.name)) {
+      // Title generation and tool writes happen outside the client's command queue. The first
+      // answer round starts after the server has had a chance to save the title.
+      const firstAnswerStarted = event.type == "model_round_started" && event.round == 1 &&
+        getChatRuntime(store, queryItem).transcript.revision == 1;
+      const wroteItems = event.type == "tool_call_finished" &&
+        ["infumap_add", "infumap_import", "infumap_update", "infumap_apply", "infumap_work"].includes(event.name);
+      if (firstAnswerStarted || wroteItems) {
         requestContainerSyncSoon(store);
       }
       applyQueryChatStreamEvent(queryItem.id, event);
