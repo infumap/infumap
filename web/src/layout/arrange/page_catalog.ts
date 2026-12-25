@@ -130,7 +130,7 @@ export function arrange_catalog_page(
       x: layout.horizontalMarginPx + marginPx,
       y: pageTopPaddingPx + slotIdx * rowHeightPx + marginPx,
       w: previewColumnWidthPx - marginPx * 2.0,
-      h: rowHeightPx - marginPx * 2.0,
+      h: rowHeightPx - layout.captionHeightPx - marginPx * 2.0,
     };
     const childId = slots[slotIdx].item;
     if (childId == null) {

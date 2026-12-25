@@ -63,13 +63,10 @@ export function calcCatalogLayout(pageWidthPx: number, gridCellAspect: number, s
     ? Math.min(calcCatalogPreviewColumnWidthPx(virtualPageWidthPx), Math.round(contentWidthPx * 0.26))
     : showDetailColumn ? calcCatalogPreviewColumnWidthPx(virtualPageWidthPx) : contentWidthPx;
   const compactSearchRow = searchResults && virtualPageWidthPx < 640;
-  const captionHeightPx = searchResults ? (compactSearchRow ? 44 : 28) : 0;
-  // Allow for the path, matches, pager and metadata above the location link.
-  // The preview uses the full row height regardless of which details are present.
-  const minHeightPx = searchResults ? 148 + captionHeightPx : 0;
+  const minHeightPx = searchResults ? (compactSearchRow ? 172 : 150) : 0;
   return {
     showDetailColumn, compactSearchRow,
-    captionHeightPx: captionHeightPx * scale,
+    captionHeightPx: searchResults ? (compactSearchRow ? 44 : 28) * scale : 0,
     horizontalMarginPx: CATALOG_HORIZONTAL_MARGIN_PX * scale,
     verticalMarginPx: CATALOG_VERTICAL_MARGIN_PX * scale,
     contentWidthPx: contentWidthPx * scale,

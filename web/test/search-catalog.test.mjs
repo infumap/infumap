@@ -4,7 +4,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { calcCatalogLayout } from "../src/layout/catalog.ts";
 import { makeSearchStore } from "../src/store/StoreProvider_Search.ts";
-import { catalogLocations, searchExcerptParts, searchMatchRow } from "../src/util/search-results.ts";
+import { searchExcerptParts, searchGridCaptionHeightPx, searchMatchRow, searchResultPageTitle } from "../src/util/search-results.ts";
 
 test("a narrow search catalog keeps the path beside the preview", () => {
   const search = calcCatalogLayout(320, 1.5, 1, true);
@@ -15,25 +15,23 @@ test("a narrow search catalog keeps the path beside the preview", () => {
   assert.equal(calcCatalogLayout(1000, 1.5, 1, true).compactSearchRow, false);
 });
 
-test("the location link leaves room for catalog details even with a wide preview aspect", () => {
+test("search catalogs reserve the same caption height as grids beneath the preview", () => {
   for (const width of [320, 1000]) {
     const search = calcCatalogLayout(width, 3, 1, true);
     const scaled = calcCatalogLayout(width / 2, 3, 0.5, true);
-    assert.ok(search.captionHeightPx > 0);
-    assert.ok(search.rowHeightPx - search.captionHeightPx >= 148);
+    assert.equal(search.captionHeightPx, searchGridCaptionHeightPx(search.compactSearchRow));
+    assert.ok(search.rowHeightPx - search.captionHeightPx > 2 * search.cellMarginPx);
     assert.equal(scaled.captionHeightPx, search.captionHeightPx / 2);
     assert.equal(scaled.rowHeightPx, search.rowHeightPx / 2);
     assert.equal(calcCatalogLayout(width, 1.5, 1).captionHeightPx, 0);
   }
 });
 
-test("the same page can have many hits, but identically named pages need additional context", () => {
+test("captions keep just the page name even when different pages share it", () => {
   const page = (id, title) => ({ id, title, itemType: "page" });
   const a = { path: [page("trips", "Trips"), page("a", "Photos"), { itemType: "image" }] };
   const b = { path: [page("work", "Work"), page("b", "Photos"), { itemType: "image" }] };
-  assert.equal(catalogLocations([a, a])[1].title, "Photos");
-  assert.deepEqual(catalogLocations([a, b]).map(loc => loc.title), ["Trips / Photos", "Work / Photos"]);
-  assert.equal(catalogLocations([{ path: [page("home", "Home")] }])[0], null);
+  assert.deepEqual([a, b, a].map(searchResultPageTitle), ["Photos", "Photos", "Photos"]);
 });
 
 test("highlighting preserves the original excerpt and treats search punctuation as text", () => {

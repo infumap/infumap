@@ -16,12 +16,12 @@
   along with this program.  If not, see <https://www.gnu.org/licenses/>.
 */
 
-import { Component, For, Show, createEffect, onMount } from "solid-js";
+import { Component, For, Show, createEffect, createMemo, onMount } from "solid-js";
 import { ArrangeAlgorithm } from "../../items/page-item";
-import { SearchGridCaption } from "./SearchResultActions";
+import { SearchResultCaption } from "./SearchResultActions";
 import { getChatRuntime } from "../../items/chat-runtime";
 import { searchResultPopup } from "../../items/search-results";
-import { searchMatchRow } from "../../util/search-results";
+import { searchGridCaptionHeightPx, searchMatchRow } from "../../util/search-results";
 import { VeFns } from "../../layout/visual-element";
 import { VisualElement_Desktop } from "../VisualElement";
 import { VisualElement_DesktopShadowLayer } from "../VisualElementShadow";
@@ -59,6 +59,20 @@ export const Page_QueryWorkspace: Component<PageVisualElementProps> = (props: Pa
   const pageFns = () => props.pageFns;
   const isChat = () => pageFns().pageItem().clientOnlyKind == ClientOnlyItemKind.QueryChatPage;
   const pageChildren = () => VesCache.render.getChildren(VeFns.veToPath(props.visualElement))();
+  const captionLayout = createMemo(() => {
+    if (!pageFns().hasCatalogResultContext()) { return null; }
+    if (pageFns().pageItem().arrangeAlgorithm == ArrangeAlgorithm.Catalog) {
+      return {
+        columns: 1, left: pageFns().catalogContentLeftPx(), top: pageFns().catalogPageTopPaddingPx(),
+        height: pageFns().catalogLayout().captionHeightPx,
+      };
+    }
+    return {
+      columns: pageFns().pageItem().gridNumberOfColumns,
+      left: pageFns().gridPagePaddingPx(), top: pageFns().gridPageTopPaddingPx(),
+      height: searchGridCaptionHeightPx(store.smallScreenMode()),
+    };
+  });
 
   // As for a read-only document page shown as the root (e.g. a markdown file), so that text selection runs across
   // paragraphs and table cells, copies with the document's structure, and extends with the keyboard.
@@ -225,11 +239,9 @@ export const Page_QueryWorkspace: Component<PageVisualElementProps> = (props: Pa
             return (
               <>
                 <VisualElement_Desktop visualElement={childVes.get()} suppressLocalShadow={true} />
-                <Show when={pageFns().hasCatalogResultContext() && pageFns().pageItem().arrangeAlgorithm == ArrangeAlgorithm.Grid}>
-                  <SearchGridCaption resultVe={childVes.get()} index={index()} pageVe={props.visualElement}
-                    left={pageFns().gridPagePaddingPx()} top={pageFns().gridPageTopPaddingPx()}
-                    columns={pageFns().pageItem().gridNumberOfColumns} />
-                </Show>
+                <Show when={captionLayout()}>{layout =>
+                  <SearchResultCaption resultVe={childVes.get()} index={index()} pageVe={props.visualElement} layout={layout()} />
+                }</Show>
                 <LinearSelectionGapCover
                   enabled={readOnlyDocumentTextSelectionIsActive}
                   inheritCursor={readOnlyDocumentTextSelectionIsActive}

@@ -7,34 +7,10 @@ export const searchGridCaptionHeightPx = (smallScreen: boolean) => smallScreen ?
 // Keep the usual six columns where possible, but leave enough room to read and tap a page name.
 export const searchGridColumns = (widthPx: number) => Math.max(1, Math.min(6, Math.floor(widthPx / 148)));
 
-export function searchResultLocation(result: SearchResult) {
+export function searchResultPageTitle(result: SearchResult): string | null {
   // A table, composite or attachment holder may sit between the match and its page.
-  const parents = result.path.slice(0, -1);
-  const page = parents.findLast(segment => segment.itemType == "page");
-  if (!page) { return null; }
-  return {
-    title: page.title?.trim() || "Untitled page",
-    path: parents.map(segment => segment.title?.trim() || `[${segment.itemType}]`).join(" / "),
-  };
-}
-
-/** Show more of the path only when several different pages share a name in these results. */
-export function catalogLocations(results: SearchResult[]) {
-  const names = new Map<string, Set<string>>();
-  const locations = results.map(result => {
-    const loc = searchResultLocation(result);
-    if (!loc) { return null; }
-    const pages = result.path.slice(0, -1).filter(segment => segment.itemType == "page");
-    const ids = names.get(loc.title) ?? new Set<string>();
-    ids.add(pages.at(-1)!.id);
-    names.set(loc.title, ids);
-    return { ...loc, pages };
-  });
-  return locations.map(loc => {
-    if (!loc || names.get(loc.title)!.size == 1) { return loc; }
-    const title = loc.pages.map(page => page.title?.trim() || "Untitled page").join(" / ");
-    return { ...loc, title };
-  });
+  const page = result.path.slice(0, -1).findLast(segment => segment.itemType == "page");
+  return page ? page.title?.trim() || "Untitled page" : null;
 }
 
 // Keep the words in the original string, including punctuation and case. The caller renders
