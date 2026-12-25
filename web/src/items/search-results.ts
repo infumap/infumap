@@ -5,7 +5,6 @@ import type { Uid } from "../util/uid";
 import type { StoreContextModel } from "../store/StoreProvider";
 import { VeFns } from "../layout/visual-element";
 import { ClientOnlyItemKind, type Item, type ItemTypeMixin } from "./base/item";
-import { ArrangeAlgorithm } from "./page-item";
 import {
   QUERY_WORKSPACE_CONTROLS_HEIGHT_PX, QUERY_WORKSPACE_SETTINGS_ROW_GAP_PX, QUERY_WORKSPACE_SETTINGS_ROW_HEIGHT_PX,
 } from "./query-workspace";
@@ -44,19 +43,21 @@ export function isQuerySearchResultLink(item: ItemTypeMixin | null): boolean {
   return maybeItem.clientOnly === true && maybeItem.clientOnlyKind == ClientOnlyItemKind.QuerySearchResultLink;
 }
 
-export function searchGridResultForPath(store: StoreContextModel, path: string | null | undefined) {
-  if (!path || store.general.searchResultsArrangeAlgorithm() != ArrangeAlgorithm.Grid) { return null; }
+export function searchResultForPath(store: StoreContextModel, path: string | null | undefined) {
+  if (!path) { return null; }
   const linkId = VeFns.veidFromPath(path).linkIdMaybe;
   if (!linkId) { return null; }
   const index = store.search.layout.linkIds.indexOf(linkId);
   const session = store.search.session();
   if (!session?.results[index]) { return null; }
-  return { index, result: session.results[index], query: session.text, count: session.results.length };
+  return { index, result: session.results[index], query: session.text };
 }
 
 /** A text popup is a virtual page. The source path still identifies the corresponding search result. */
-export function searchGridPopup(store: StoreContextModel) {
-  return searchGridResultForPath(store, store.history.currentPopupSpec()?.vePath);
+export function searchResultPopup(store: StoreContextModel) {
+  const popup = store.history.currentPopupSpec();
+  const source = searchResultForPath(store, popup?.vePath);
+  return source && { ...source, fragmentOrdinal: popup?.searchFragmentOrdinal };
 }
 
 export function searchResultsFooterHostId(searchItemId: Uid): string {

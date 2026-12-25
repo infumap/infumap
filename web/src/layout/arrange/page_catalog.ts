@@ -76,11 +76,11 @@ export function arrange_catalog_page(
   const catalogScale = pageContentScale(store, displayItem_pageWithChildren, parentPath, geometry, isEmbeddedInteractive, flags);
 
   const attachmentBlockSizePx = LINE_HEIGHT_PX * geometry.boundsPx.w / store.desktopMainAreaBoundsPx().w;
-  const layout = calcCatalogLayout(geometry.viewportBoundsPx!.w, displayItem_pageWithChildren.gridCellAspect, catalogScale);
+  const hasCatalogResults = hasCatalogResultContext(displayItem_pageWithChildren);
+  const layout = calcCatalogLayout(geometry.viewportBoundsPx!.w, displayItem_pageWithChildren.gridCellAspect, catalogScale, hasCatalogResults);
   const previewColumnWidthPx = layout.previewColumnWidthPx;
   const rowHeightPx = layout.rowHeightPx;
   const marginPx = layout.cellMarginPx;
-  const hasCatalogResults = hasCatalogResultContext(displayItem_pageWithChildren);
   const pageTopPaddingPx = catalogResultControlsTopInsetPx(displayItem_pageWithChildren) ?? layout.verticalMarginPx;
   const catalogFooterHeightPx = catalogResultFooterHeightPx(store, displayItem_pageWithChildren);
   const slots = withMoveSourceGaps(
@@ -161,9 +161,8 @@ export function arrange_catalog_page(
     setNaturalAttachmentBlockSizePx(store, childItem, childGeometry, attachmentBlockSizePx, !hasCatalogResults);
     addLinkTriangleHitboxMaybe(childGeometry, actualLinkItemMaybe);
     if (hasCatalogResults) {
-      // A click anywhere in the row, the item included, goes to the result's location: see
-      // navigateToSearchResultClickMaybe in mouse_up.ts. This hitbox keeps a click beside the item on the result rather
-      // than the results page.
+      // The thumbnail takes precedence over the focus-only hitbox covering the rest of the row.
+      childGeometry.hitboxes.push(HitboxFns.create(HitboxFlags.Click | HitboxFlags.ShowPointer, zeroBoundingBoxTopLeft(childGeometry.boundsPx)));
       childGeometry.hitboxes.push(HitboxFns.create(HitboxFlags.Click, {
         x: -childGeometry.boundsPx.x,
         y: pageTopPaddingPx + childGeometry.row * rowHeightPx - childGeometry.boundsPx.y,

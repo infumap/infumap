@@ -63,7 +63,7 @@ import { ReadOnlyDocumentHandlePress, readOnlyDocumentHandleVeMaybe } from "./do
 import { NativeTextSelectionState } from "./native_text_selection";
 import { documentNoteBodyClick, isNoteInsideDocumentArrangedPage, noteBodyClick, readOnlyDocumentNoteBodyClick } from "./document_note_hit";
 import { isQueryItem } from "../items/query-item";
-import { isQuerySearchResultsPage, searchGridPopup } from "../items/search-results";
+import { isQuerySearchResultsPage, searchResultPopup } from "../items/search-results";
 
 
 export const MOUSE_LEFT = 0;
@@ -1280,7 +1280,7 @@ export async function mouseRightDownHandler(store: StoreContextModel) {
     arrangeNow(store, "mouse-right-focus-popup-from-item");
     return;
   }
-  if (searchGridPopup(store)) {
+  if (searchResultPopup(store)) {
     await navigateBack(store);
     return;
   }

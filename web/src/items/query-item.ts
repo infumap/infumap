@@ -23,6 +23,7 @@ import { HitboxFlags, HitboxFns } from "../layout/hitbox";
 import { ItemGeometry } from "../layout/item-geometry";
 import { VisualElement, VisualElementFlags, VeFns } from "../layout/visual-element";
 import { StoreContextModel } from "../store/StoreProvider";
+import type { PopupSource } from "../store/StoreProvider_History";
 import { BoundingBox, cloneBoundingBox, Dimensions, zeroBoundingBoxTopLeft } from "../util/geometry";
 import { currentUnixTimeSeconds, panic } from "../util/lang";
 import { EMPTY_UID, POPUP_LINK_UID, SEARCH_WORKSPACE_UID, Uid, newUid } from "../util/uid";
@@ -255,12 +256,12 @@ export const QueryFns = {
     openQueryAsRoot(store, visualElement.displayItem);
   },
 
-  handleOpenPopupClick: (visualElement: VisualElement, store: StoreContextModel): void => {
+  handleOpenPopupClick: (visualElement: VisualElement, store: StoreContextModel, source?: PopupSource): void => {
     const item = visualElement.displayItem;
     const pagePath = store.history.currentPagePath();
     if (pagePath == null || item.parentId == store.user.getUserMaybe()?.trashPageId) { return; }
     // A chat needs the full workspace even when its title is a single block high.
-    const popup = { actualVeid: VeFns.actualVeidFromVe(visualElement), vePath: VeFns.veToPath(visualElement) };
+    const popup = { actualVeid: VeFns.actualVeidFromVe(visualElement), vePath: VeFns.veToPath(visualElement), ...source };
     if (isInsidePopupHierarchy(visualElement)) {
       store.history.pushPopup(popup);
     } else {

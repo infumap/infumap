@@ -31,8 +31,8 @@ import { VisualElement_DesktopShadowLayer } from "../VisualElementShadow";
 import { ArrangeAlgorithm, PageFns, asPageItem, isPage } from "../../items/page-item";
 import { isVirtualTextDocumentPage } from "../../items/text-document";
 import { asTitledItem, isTitledItem } from "../../items/base/titled-item";
-import { searchGridPopup } from "../../items/search-results";
-import { searchMatchRow } from "../../util/search-grid";
+import { searchResultPopup } from "../../items/search-results";
+import { searchMatchRow } from "../../util/search-results";
 import { PageVisualElementProps } from "./Page";
 import { getMonthInfo } from "../../util/time";
 import {
@@ -89,13 +89,13 @@ export const Page_Popup: Component<PageVisualElementProps> = (props: PageVisualE
     const id = props.visualElement.displayItem.id;
     if (!isVirtualTextDocumentPage(id)) { openedDocument = null; return; }
     if (openedDocument == id) { return; }
-    const source = searchGridPopup(store);
+    const source = searchResultPopup(store);
     const popup = store.history.currentPopupSpec();
     if (!source || popup?.actualVeid.itemId != id || !pageChildren().length) { return; }
     openedDocument = id;
     const rows = pageChildren().map(child => child.get());
     const index = searchMatchRow(source.result, source.query, rows.map(row =>
-      isTitledItem(row.displayItem) ? asTitledItem(row.displayItem).title : ""));
+      isTitledItem(row.displayItem) ? asTitledItem(row.displayItem).title : ""), source.fragmentOrdinal);
     const viewport = pageFns().viewportBoundsPx().h;
     const max = pageFns().childAreaBoundsPx().h - viewport;
     if (index >= 0 && max > 0) {

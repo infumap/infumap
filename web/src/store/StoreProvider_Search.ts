@@ -22,6 +22,7 @@ export function makeSearchStore() {
   const [text, setText] = createSignal("");
   const [session, setSession] = createSignal<SearchSession | null>(null);
   const [focusedIndex, setFocusedIndex] = createSignal(-1);
+  const [showScores, setShowScores] = createSignal(false);
   const [pending, setPending] = createSignal<SearchRequest | null>(null);
   // Only the empty Search view subscribes. Unmounting or switching accounts invalidates
   // the callback captured by an in-flight sync, even if Search has already reopened.
@@ -53,6 +54,8 @@ export function makeSearchStore() {
   // invalidates pending work, including errors, before it can affect a later search.
   const finish = (request: SearchRequest, response: SearchResponse | null): boolean => {
     if (pending() !== request) { return false; }
+    // The temporary links, catalog details and keyboard focus all use the same visible result index.
+    if (response) { response = { ...response, results: response.results.filter(result => result.path.at(-1)?.id) }; }
     batch(() => {
       setPending(null);
       if (request.page == 1) {
@@ -70,6 +73,7 @@ export function makeSearchStore() {
   // Arrange reuses the temporary page and its links. Only the session drives the view.
   const layout = { pageId: null as Uid | null, linkIds: [] as Uid[] };
   const clear = () => batch(() => {
+    setShowScores(false);
     setPending(null);
     moreReturnIndex = -1;
     setText("");
@@ -81,7 +85,7 @@ export function makeSearchStore() {
 
   return {
     text, setText, session, pending, begin, beginMore, finish, cancelPending: () => setPending(null),
-    focusedIndex, setFocusedIndex, focusMore, moreReturnIndex: () => moreReturnIndex,
+    focusedIndex, setFocusedIndex, focusMore, moreReturnIndex: () => moreReturnIndex, showScores, setShowScores,
     subscribeStatus, statusSubscriber: () => statusSubscriber,
     layout, clear,
   };

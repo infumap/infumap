@@ -186,6 +186,16 @@ export function SearchWorkspace(props: VisualElementProps) {
       <Show when={submitted()}>
         <div class="absolute flex items-center gap-[4px]"
           style={`right: ${SEARCH_WORKSPACE_ARRANGE_SELECTOR_RIGHT_INSET_PX}px; top: ${arrangeSelectorTopPx}px; height: ${SEARCH_WORKSPACE_ARRANGE_SELECTOR_HEIGHT_PX}px; z-index: ${Z_INDEX_LOCAL_OVERLAY};`}>
+          <Show when={searchArrangeAlgorithm() == ArrangeAlgorithm.Catalog}>
+            <button type="button" title="Show search scores" aria-pressed={search.showScores()}
+              class="mr-2 flex h-full cursor-pointer items-center gap-1 bg-white px-1 text-[11px] text-slate-500 hover:text-blue-700 aria-pressed:text-blue-700"
+              onMouseDown={ev => { ev.preventDefault(); ev.stopPropagation(); }}
+              onMouseUp={ev => ev.stopPropagation()}
+              onClick={() => search.setShowScores(value => !value)}>
+              <span aria-hidden="true" class="inline-flex size-3 items-center justify-center rounded-xs border border-slate-300">{search.showScores() ? "✓" : ""}</span>
+              scores
+            </button>
+          </Show>
           <For each={SEARCH_ARRANGE_OPTIONS}>{option => {
             const selected = () => searchArrangeAlgorithm() == option.arrangeAlgorithm;
             return (

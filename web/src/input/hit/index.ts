@@ -18,6 +18,7 @@
 
 import { isComposite } from "../../items/composite-item";
 import { ArrangeAlgorithm, asPageItem, isPage } from "../../items/page-item";
+import { searchResultPopup } from "../../items/search-results";
 import { isQueryItem } from "../../items/query-item";
 import { isTable } from "../../items/table-item";
 import { isVirtualTextDocumentPage } from "../../items/text-document";
@@ -472,7 +473,13 @@ function hitRenderedPopupTitleMaybe(
   const popupTitleEdit = !isControlHit && popupTitleTextIsUnder(titleElement, clientPos, titleBounds);
   let effectiveMeta = meta;
   if (titleTargetPath) { effectiveMeta = { ...(effectiveMeta ?? {}), popupTitleTargetPath: titleTargetPath }; }
-  if (popupTitleEdit) { effectiveMeta = { ...(effectiveMeta ?? {}), popupTitleEdit: true }; }
+  // In search the title opens the page. On touch screens the grid has no separate open-page target.
+  if (!isControlHit && (!titleTargetPath || titleTargetPath == popupPath) && isPage(popupVe.displayItem) &&
+      searchResultPopup(store)?.result.path.at(-1)?.id == popupVe.displayItem.id) {
+    effectiveMeta = { ...effectiveMeta, openActualItem: true };
+  } else if (popupTitleEdit) {
+    effectiveMeta = { ...effectiveMeta, popupTitleEdit: true };
+  }
   return new HitBuilder(parentVe(popupVe), popupVes).over(popupVes)
     .hitboxes(flags, HitboxFlags.None)
     .meta(effectiveMeta)

@@ -18,7 +18,7 @@
 
 import type { StoreContextModel } from "../store/StoreProvider";
 import type { ItemPathSegment } from "../util/item-path";
-import type { SearchFragmentMatchDisplay } from "../util/search-result-display";
+import type { SearchResult } from "../server";
 import type { Uid } from "../util/uid";
 import { asContainerItem, isContainer } from "../items/base/container-item";
 import { Item } from "../items/base/item";
@@ -36,7 +36,6 @@ import { PageItem, asPageItem } from "../items/page-item";
 import { asTextItem, isText } from "../items/text-item";
 import { calculateChildrenStats, formatBytes } from "../util/item-metadata";
 import { itemPathSegmentsFromItem, resolvedPathTargetItemForItem } from "../util/item-path";
-import { catalogSearchResultDisplay } from "../util/search-result-display";
 import { Vector } from "../util/geometry";
 import { CATALOG_VERTICAL_MARGIN_PX } from "./catalog";
 import { VeFns, VisualElement } from "./visual-element";
@@ -50,10 +49,8 @@ interface ChildrenStatsLike {
 export interface CatalogRowDisplay {
   pathSegments: Array<ItemPathSegment>,
   metadataLines: Array<string>,
-  fragmentMatches: Array<CatalogRowFragmentDisplay>,
+  result?: SearchResult,
 }
-
-export type CatalogRowFragmentDisplay = SearchFragmentMatchDisplay;
 
 export interface CatalogPageDisplayContext {
   resultControlsTopInsetPx: () => number | null,
@@ -63,7 +60,11 @@ export interface CatalogPageDisplayContext {
   rowDisplay: (rowIndex: number, item: Item) => CatalogRowDisplay,
 }
 
-function catalogChildrenStatsMetadataLines(stats: ChildrenStatsLike): Array<string> {
+function catalogChildrenStatsMetadataLines(stats: ChildrenStatsLike, compact = false): Array<string> {
+  if (compact) {
+    const items = `${stats.totalChildren} ${stats.totalChildren == 1 ? "item" : "items"}`;
+    return stats.totalBytes ? [items, formatBytes(stats.totalBytes)] : [items];
+  }
   return [
     `Children: ${stats.totalChildren}`,
     `Images, Text & Files: ${stats.imageFileChildren}`,
@@ -75,24 +76,25 @@ function catalogSourceItem(item: Item): Item {
   return resolvedPathTargetItemForItem(item) ?? item;
 }
 
-function catalogMetadataLines(item: Item): Array<string> {
+function catalogMetadataLines(item: Item, compact = false): Array<string> {
   const targetItem = catalogSourceItem(item);
+  const size = (bytes: number) => (compact ? "" : "Size: ") + formatBytes(bytes || 0);
   if (isImage(targetItem)) {
     const imageItem = asImageItem(targetItem);
-    const result = [`Size: ${formatBytes(imageItem.fileSizeBytes || 0)}`];
+    const result = [size(imageItem.fileSizeBytes)];
     if (imageItem.imageSizePx.w > 0 && imageItem.imageSizePx.h > 0) {
-      result.push(`Image Size: ${imageItem.imageSizePx.w} × ${imageItem.imageSizePx.h}`);
+      result.push((compact ? "" : "Image Size: ") + `${imageItem.imageSizePx.w} × ${imageItem.imageSizePx.h}`);
     }
     return result;
   }
   if (isFile(targetItem)) {
-    return [`Size: ${formatBytes(asFileItem(targetItem).fileSizeBytes || 0)}`];
+    return [size(asFileItem(targetItem).fileSizeBytes)];
   }
   if (isText(targetItem)) {
-    return [`Size: ${formatBytes(asTextItem(targetItem).fileSizeBytes || 0)}`];
+    return [size(asTextItem(targetItem).fileSizeBytes)];
   }
   if (isContainer(targetItem)) {
-    return catalogChildrenStatsMetadataLines(calculateChildrenStats(asContainerItem(targetItem)));
+    return catalogChildrenStatsMetadataLines(calculateChildrenStats(asContainerItem(targetItem)), compact);
   }
   return [];
 }
@@ -101,43 +103,16 @@ function catalogItemRowDisplay(item: Item): CatalogRowDisplay {
   return {
     pathSegments: itemPathSegmentsFromItem(item),
     metadataLines: catalogMetadataLines(item),
-    fragmentMatches: [],
   };
 }
 
-function queryResultForVisibleRow(store: StoreContextModel, rowIndex: number) {
-  const results = store.search.session()?.results;
-  if (!results) {
-    return null;
-  }
-
-  let visibleRow = -1;
-  for (const result of results) {
-    if (!result.path[result.path.length - 1]?.id) {
-      continue;
-    }
-    visibleRow += 1;
-    if (visibleRow == rowIndex) {
-      return result;
-    }
-  }
-  return null;
-}
-
 function queryResultRowDisplay(store: StoreContextModel, rowIndex: number, fallbackItem: Item): CatalogRowDisplay {
-  const result = queryResultForVisibleRow(store, rowIndex);
-  if (!result) {
-    return catalogItemRowDisplay(fallbackItem);
-  }
-
-  const display = catalogSearchResultDisplay(result);
-  const metadataLines = display.stats
-    ? catalogChildrenStatsMetadataLines(display.stats)
-    : catalogMetadataLines(fallbackItem);
+  const result = store.search.session()?.results[rowIndex];
+  if (!result) { return catalogItemRowDisplay(fallbackItem); }
   return {
-    pathSegments: display.pathSegments,
-    metadataLines: display.overallScoreLabel ? [...metadataLines, display.overallScoreLabel] : metadataLines,
-    fragmentMatches: display.fragmentMatches,
+    result,
+    pathSegments: [],
+    metadataLines: result.stats ? catalogChildrenStatsMetadataLines(result.stats, true) : catalogMetadataLines(fallbackItem, true),
   };
 }
 

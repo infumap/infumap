@@ -30,6 +30,7 @@ import { TitledItem, TitledMixin } from './base/titled-item';
 import { ItemGeometry } from '../layout/item-geometry';
 import { PositionalMixin } from './base/positional-item';
 import { StoreContextModel } from '../store/StoreProvider';
+import type { PopupSource } from '../store/StoreProvider_History';
 import { VeFns, VisualElement, VisualElementFlags, isTableView } from '../layout/visual-element';
 import { calcBoundsInCell, calcBoundsInCellFromSizeBl, handleListPageLineItemClickMaybe, isInsidePopupHierarchy } from './base/item-common-fns';
 import { ItemFns } from './base/item-polymorphism';
@@ -388,12 +389,13 @@ export const TextFns = {
     visualElement: VisualElement,
     store: StoreContextModel,
     textItem: TextItem = asTextItem(visualElement.displayItem),
+    source?: PopupSource,
   ): Promise<void> => {
     const navigationRequestId = store.history.beginNavigationRequest();
     try {
       const page = await prepareTextDocumentProjection(store, textItem, navigationRequestId);
       if (page == null) { return; }
-      const popupSpec = { actualVeid: { itemId: page.id, linkIdMaybe: null }, vePath: VeFns.veToPath(visualElement) };
+      const popupSpec = { actualVeid: { itemId: page.id, linkIdMaybe: null }, vePath: VeFns.veToPath(visualElement), ...source };
       if (isInsidePopupHierarchy(visualElement)) {
         store.history.pushPopup(popupSpec);
       } else {

@@ -39,6 +39,7 @@ export function calcCatalogRowHeightPx(previewColumnWidthPx: number, gridCellAsp
 export interface CatalogLayout {
   // If false, the page is too narrow for the detail column, and the preview column spans the content width.
   showDetailColumn: boolean,
+  compactSearchRow: boolean,
   horizontalMarginPx: number,
   verticalMarginPx: number,
   contentWidthPx: number,
@@ -51,19 +52,24 @@ export interface CatalogLayout {
  * Layout of a catalog page of the given width, drawn at the given scale: the layout of a page of width
  * pageWidthPx / scale, scaled down. So a catalog page drawn small (e.g. translucent) is a miniature of the full page.
  */
-export function calcCatalogLayout(pageWidthPx: number, gridCellAspect: number, scale: number): CatalogLayout {
+export function calcCatalogLayout(pageWidthPx: number, gridCellAspect: number, scale: number, searchResults = false): CatalogLayout {
   const virtualPageWidthPx = pageWidthPx / scale;
   const contentWidthPx = calcCatalogContentWidthPx(virtualPageWidthPx);
   const detailColumnWidthPx = contentWidthPx - calcCatalogPreviewColumnWidthPx(virtualPageWidthPx) - CATALOG_DETAIL_COLUMN_PADDING_PX * 2;
-  const showDetailColumn = detailColumnWidthPx >= CATALOG_MIN_DETAIL_COLUMN_WIDTH_PX;
-  const previewColumnWidthPx = showDetailColumn ? calcCatalogPreviewColumnWidthPx(virtualPageWidthPx) : contentWidthPx;
+  // Search keeps the title and location even on phones. Narrow rows stack the two tap targets.
+  const showDetailColumn = searchResults || detailColumnWidthPx >= CATALOG_MIN_DETAIL_COLUMN_WIDTH_PX;
+  const previewColumnWidthPx = searchResults
+    ? Math.min(calcCatalogPreviewColumnWidthPx(virtualPageWidthPx), Math.round(contentWidthPx * 0.26))
+    : showDetailColumn ? calcCatalogPreviewColumnWidthPx(virtualPageWidthPx) : contentWidthPx;
+  const compactSearchRow = searchResults && virtualPageWidthPx < 640;
+  const minHeightPx = searchResults ? (compactSearchRow ? 172 : 136) : 0;
   return {
-    showDetailColumn,
+    showDetailColumn, compactSearchRow,
     horizontalMarginPx: CATALOG_HORIZONTAL_MARGIN_PX * scale,
     verticalMarginPx: CATALOG_VERTICAL_MARGIN_PX * scale,
     contentWidthPx: contentWidthPx * scale,
     previewColumnWidthPx: previewColumnWidthPx * scale,
-    rowHeightPx: calcCatalogRowHeightPx(previewColumnWidthPx, gridCellAspect) * scale,
+    rowHeightPx: Math.max(minHeightPx, calcCatalogRowHeightPx(previewColumnWidthPx, gridCellAspect)) * scale,
     cellMarginPx: Math.max(1, Math.round(previewColumnWidthPx * 0.01)) * scale,
   };
 }

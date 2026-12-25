@@ -32,7 +32,7 @@ import { itemState } from "../../store/ItemState";
 import { StoreContextModel } from "../../store/StoreProvider";
 import { newOrdering, newOrderingAtEnd } from "../../util/ordering";
 import { newUid } from "../../util/uid";
-import { searchGridColumns } from "../../util/search-grid";
+import { searchGridColumns } from "../../util/search-results";
 import { VisualElementPath } from "../visual-element";
 import { ArrangeItemFlags, arrangeItemPath } from "./item";
 import { RelationshipToParent } from "../relationship-to-parent";

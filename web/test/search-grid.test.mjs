@@ -2,7 +2,7 @@
 
 import assert from "node:assert/strict";
 import test from "node:test";
-import { searchGridColumns, searchMatchRow, searchResultLocation, searchResultPdfPage } from "../src/util/search-grid.ts";
+import { searchGridColumns, searchMatchRow, searchResultLocation, searchResultPdfPage } from "../src/util/search-results.ts";
 
 const home = { itemType: "page", title: "Home" };
 const trips = { itemType: "page", title: "Trips" };

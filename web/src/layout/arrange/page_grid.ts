@@ -25,7 +25,7 @@ import { ArrangeAlgorithm, PageItem, asPageItem, isPage, pageUsesEmbeddedInterac
 import { itemState } from "../../store/ItemState";
 import { StoreContextModel } from "../../store/StoreProvider";
 import { cloneBoundingBox, zeroBoundingBoxTopLeft } from "../../util/geometry";
-import { searchGridCaptionHeightPx } from "../../util/search-grid";
+import { searchGridCaptionHeightPx } from "../../util/search-results";
 import { ItemGeometry } from "../item-geometry";
 import { HitboxFlags, HitboxFns } from "../hitbox";
 import { VesCache } from "../ves-cache";

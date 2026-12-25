@@ -1,13 +1,12 @@
 /* Copyright (C) The Infumap Authors. SPDX-License-Identifier: AGPL-3.0-or-later */
 
 import { openWorkItemEditor } from "../components/toolbar/workItemPopupSize";
-import { ItemFns } from "../items/base/item-polymorphism";
 import { isDivider } from "../items/divider-item";
 import { asFileItem, FileFns, isFile } from "../items/file-item";
 import { isLink } from "../items/link-item";
 import { asNoteItem, isNote, NoteFns } from "../items/note-item";
-import { ArrangeAlgorithm, isPage } from "../items/page-item";
-import { isQueryItem } from "../items/query-item";
+import { isPage } from "../items/page-item";
+import { isQueryItem, QueryFns } from "../items/query-item";
 import { isRating } from "../items/rating-item";
 import { isText, TextFns } from "../items/text-item";
 import { isWork } from "../items/work-item";
@@ -16,9 +15,9 @@ import { initiateLoadItemMaybe } from "../layout/load";
 import { navigateToContainingPageOfItemAndFocus, switchToPage } from "../layout/navigation";
 import { VesCache } from "../layout/ves-cache";
 import { VeFns, type VisualElement } from "../layout/visual-element";
-import type { SearchResult } from "../server";
+import type { SearchFragmentMatch, SearchResult } from "../server";
 import type { StoreContextModel } from "../store/StoreProvider";
-import { searchResultPdfPage } from "../util/search-grid";
+import { searchResultPdfPage } from "../util/search-results";
 import { searchResultTargetId } from "../util/search-result-display";
 import { SEARCH_WORKSPACE_UID } from "../util/uid";
 
@@ -35,30 +34,24 @@ export function openResultPage(store: StoreContextModel, pageId: string): void {
   switchToPage(store, VeFns.veidFromId(pageId), true, false, false);
 }
 
-export function openSearchResultPopup(store: StoreContextModel, ve: VisualElement): void {
-  if (store.general.searchResultsArrangeAlgorithm() != ArrangeAlgorithm.Grid) {
-    const bounds = VeFns.veBoundsRelativeToDesktopPx(store, ve);
-    ItemFns.handleOpenPopupClick(ve, store, false, { x: bounds.x + bounds.w / 2, y: bounds.y + bounds.h / 2 });
-    return;
-  }
+export function openSearchResultPopup(store: StoreContextModel, ve: VisualElement, match?: SearchFragmentMatch): void {
   const path = VeFns.veToPath(ve);
+  const source = { restoreFocusPath: path, searchFragmentOrdinal: match?.fragmentOrdinal };
   if (isText(ve.displayItem)) {
-    void TextFns.openDocumentPopup(ve, store).then(() => {
-      if (store.history.currentPopupSpec()?.vePath == path) { store.history.setCurrentPopupRestoreFocusPath(path); }
-    });
+    void TextFns.openDocumentPopup(ve, store, undefined, source);
   } else if (isQueryItem(ve.displayItem)) {
-    ItemFns.handleOpenPopupClick(ve, store);
-    store.history.setCurrentPopupRestoreFocusPath(path);
+    QueryFns.handleOpenPopupClick(ve, store, source);
   } else {
     // Use the desktop cell popup for all previews, even when the original lives in an attachment or table.
-    store.history.replacePopup({ actualVeid: VeFns.actualVeidFromVe(ve), vePath: path, restoreFocusPath: path });
+    store.history.replacePopup({ actualVeid: VeFns.actualVeidFromVe(ve), vePath: path, ...source });
     requestArrange(store, "search-result-popup");
   }
 }
 
-/** Both the caption and preview remember the clicked result, without scrolling a partially visible row. */
-export function activateGridResult(
-  store: StoreContextModel, ve: VisualElement, action: "reveal" | "open" | "preview", clickX?: number,
+/** Remember the clicked result for Back and keyboard navigation, without scrolling a partially visible row. */
+export function activateSearchResult(
+  store: StoreContextModel, ve: VisualElement, action: "reveal" | "open" | "preview" | "focus", clickX?: number,
+  match?: SearchFragmentMatch,
 ): void {
   const linkId = ve.actualLinkItemMaybe?.id;
   if (!linkId || !ve.parentPath) { return; }
@@ -79,16 +72,17 @@ export function activateGridResult(
           store.search.session()?.results[index] !== result || store.search.focusedIndex() != index) { return; }
       arrangeNow(store, "search-click-loaded");
       const loaded = VesCache.render.getChildren(parentPath)()[index]?.get();
-      if (loaded && !isLink(loaded.displayItem)) { activateGridResult(store, loaded, action, clickX); }
+      if (loaded && !isLink(loaded.displayItem)) { activateSearchResult(store, loaded, action, clickX, match); }
     });
     return;
   }
   store.history.setFocus(VeFns.veToPath(ve));
+  if (action == "focus") { arrangeNow(store, "search-focus-row"); return; }
   const item = ve.displayItem;
   if (action == "reveal") { revealSearchResult(store, result); return; }
   if (id != item.id) {
     // A generated answer stands for the work item, even if the answer is itself a bookmark or page.
-    openSearchResultPopup(store, ve);
+    openSearchResultPopup(store, ve, match);
     return;
   }
   if (isDivider(item) || isRating(item)) {
@@ -105,15 +99,15 @@ export function activateGridResult(
     } else if (NoteFns.calcSpatialDimensionsBl(note, true).h <= 3) {
       revealSearchResult(store, result);
     } else {
-      openSearchResultPopup(store, ve);
+      openSearchResultPopup(store, ve, match);
     }
   } else if (isFile(item) && item.origin == null && asFileItem(item).mimeType == "application/pdf") {
-    FileFns.handleLinkClick(ve, searchResultPdfPage(result));
+    FileFns.handleLinkClick(ve, match?.pageStart ?? searchResultPdfPage(result));
     arrangeNow(store, "search-pdf");
   } else if (isWork(item)) {
     arrangeNow(store, "search-work-item");
     openWorkItemEditor(store, clickX);
   } else {
-    openSearchResultPopup(store, ve);
+    openSearchResultPopup(store, ve, match);
   }
 }

@@ -16,7 +16,7 @@
   along with this program.  If not, see <https://www.gnu.org/licenses/>.
 */
 
-import { Component, For, Match, Show, Switch } from "solid-js";
+import { Component, For, Match, Show, Switch, createMemo } from "solid-js";
 
 import { VesCache } from "../../layout/ves-cache";
 import { ArrangeAlgorithm, PageFns, asPageItem, isPage } from "../../items/page-item";
@@ -51,7 +51,9 @@ import { stackedInsertionLineBoundsPx } from "../../layout/stacked-insertion";
 import { DOCUMENT_GAP_16PX_BL } from "../../layout/document-spacing";
 import { calcCatalogLayout, CATALOG_DETAIL_COLUMN_PADDING_PX } from "../../layout/catalog";
 import { ItemType } from "../../items/base/item";
-import { catalogPageDisplayContext, type CatalogRowFragmentDisplay } from "../../layout/catalog-display";
+import { catalogPageDisplayContext } from "../../layout/catalog-display";
+import { catalogLocations } from "../../util/search-results";
+import { SearchCatalogDetails } from "./SearchResultActions";
 import { documentPageMoveOutBoxPxMaybe, shouldShowMoveOutHandle } from "./helper";
 import { OUTLINE_COLOR, SELECTED_LIGHT } from "../../style";
 import { calcJustifiedBoxSpacingPx, calcJustifiedPagePaddingPx } from "../../layout/arrange/justified_metrics";
@@ -65,11 +67,6 @@ const CATALOG_DETAIL_SUPPORT_FONT_SIZE_PX = Math.max(FONT_SIZE_PX - 2, 10);
 const CATALOG_DETAIL_LINE_HEIGHT_MULTIPLIER = 1.25;
 const CATALOG_DETAIL_TOP_PADDING_PX = 8;
 const CATALOG_DETAIL_SECTION_GAP_PX = 4;
-const CATALOG_SEARCH_SNIPPET_LINE_CLAMP = 2;
-const CATALOG_SEARCH_SNIPPET_AVERAGE_CHAR_WIDTH_EM = 0.58;
-const CATALOG_SEARCH_SNIPPET_CONTROL_GAP_PX = 18;
-const CATALOG_SEARCH_SNIPPET_LINK_GAP_PX = 8;
-const CATALOG_SEARCH_SNIPPET_LINK_SIZE_PX = 15;
 const catalogDetailLineHeightPx = (fontSizePx: number): number =>
   fontSizePx * CATALOG_DETAIL_LINE_HEIGHT_MULTIPLIER;
 
@@ -90,24 +87,6 @@ export const Page_Desktop: Component<VisualElementProps> = (props: VisualElement
       }
     }
     ev.stopPropagation();
-  };
-
-  const clampCatalogSnippetText = (text: string, maxChars: number): string => {
-    const trimmed = text.trim();
-    const chars = [...trimmed];
-    if (chars.length <= maxChars) {
-      return trimmed;
-    }
-    if (maxChars <= 3) {
-      return "...";
-    }
-
-    const rawClamped = chars.slice(0, maxChars - 3).join("").trimEnd();
-    const wordClamped = rawClamped.replace(/\s+\S*$/, "").trimEnd();
-    const clamped = (wordClamped.length >= Math.floor(maxChars * 0.6) ? wordClamped : rawClamped)
-      .replace(/\s*(?:\.\.\.|…)\s*$/, "")
-      .replace(/(?:\s*\.)+$/, "");
-    return `${clamped}...`;
   };
 
   /**
@@ -465,7 +444,7 @@ export const Page_Desktop: Component<VisualElementProps> = (props: VisualElement
     /** Scale at which the catalog page is drawn: less than 1 for a preview (e.g. translucent) page, see arrange_catalog_page. */
     catalogScale: () => props.visualElement.catalogScale ?? 1.0,
 
-    catalogLayout: () => calcCatalogLayout(pageFns.childAreaBoundsPx().w, pageFns.pageItem().gridCellAspect, pageFns.catalogScale()),
+    catalogLayout: () => calcCatalogLayout(pageFns.childAreaBoundsPx().w, pageFns.pageItem().gridCellAspect, pageFns.catalogScale(), pageFns.hasCatalogResultContext()),
 
     /** Whether the catalog detail text is too small to be legible, so is drawn as bars. */
     catalogTextAsBars: () => pageFns.catalogScale() < MIN_DETAILED_CHILD_SCALE,
@@ -536,6 +515,8 @@ export const Page_Desktop: Component<VisualElementProps> = (props: VisualElement
 
     /** Pass textInteractive = false for translucent pages (other than query results), which must not respond to the mouse beyond opening the page. */
     renderCatalogMetadataMaybe: (textInteractive: boolean = true) => {
+      const locations = createMemo(() => pageFns.hasCatalogResultContext() &&
+        pageFns.pageItem().arrangeAlgorithm == ArrangeAlgorithm.Catalog ? catalogLocations(store.search.session()?.results ?? []) : []);
       const textClass = textInteractive ? "pointer-events-auto select-text" : "";
       const textStyle = textInteractive ? "cursor: text; user-select: text; " : "";
       const textMouseHandler = textInteractive ? stopTextSelectionMouseEvent : undefined;
@@ -549,56 +530,11 @@ export const Page_Desktop: Component<VisualElementProps> = (props: VisualElement
           const isFocusedResultRow = () => pageFns.hasCatalogResultContext() &&
             store.history.getFocusPathMaybe() == VeFns.veToPath(childVe());
           const catalogItem = () => childVe().actualLinkItemMaybe ?? childVe().linkItemMaybe ?? childVe().displayItem;
-          const rowDisplay = () => pageFns.catalogDisplayContext().rowDisplay(rowIndex(), catalogItem());
-          const pathSegments = () => rowDisplay().pathSegments;
-          const metadataLines = () => rowDisplay().metadataLines;
-          const fragmentMatches = () => rowDisplay().fragmentMatches;
-          const visibleFragmentMatches = () => {
-            const matches = fragmentMatches();
-            if (matches.length == 0) {
-              return [];
-            }
-
-            const metadataHeightPx = metadataLines().length > 0
-              ? CATALOG_DETAIL_SECTION_GAP_PX + catalogDetailLineHeightPx(CATALOG_DETAIL_SUPPORT_FONT_SIZE_PX)
-              : 0;
-            const availableHeightPx = naturalRowHeightPx() - CATALOG_DETAIL_TOP_PADDING_PX;
-            let usedHeightPx = catalogDetailLineHeightPx(CATALOG_DETAIL_PATH_FONT_SIZE_PX) + metadataHeightPx;
-            const snippetHeightPx =
-              CATALOG_DETAIL_SECTION_GAP_PX +
-              catalogDetailLineHeightPx(CATALOG_DETAIL_SUPPORT_FONT_SIZE_PX) * CATALOG_SEARCH_SNIPPET_LINE_CLAMP;
-
-            let visibleCount = 0;
-            while (visibleCount < matches.length && usedHeightPx + snippetHeightPx <= availableHeightPx) {
-              visibleCount += 1;
-              usedHeightPx += snippetHeightPx;
-            }
-            return matches.slice(0, visibleCount);
-          };
-          const inlineSnippetText = (match: CatalogRowFragmentDisplay) => {
-            const averageCharWidthPx =
-              CATALOG_DETAIL_SUPPORT_FONT_SIZE_PX * CATALOG_SEARCH_SNIPPET_AVERAGE_CHAR_WIDTH_EM;
-            const pageLabelWidthPx = match.pageLabel
-              ? match.pageLabel.length * averageCharWidthPx + 12
-              : 0;
-            const scoreWidthPx = match.scoreLabel
-              ? match.scoreLabel.length * averageCharWidthPx
-              : 0;
-            const linkWidthPx = match.href
-              ? CATALOG_SEARCH_SNIPPET_LINK_GAP_PX + CATALOG_SEARCH_SNIPPET_LINK_SIZE_PX
-              : 0;
-            const reservedWidthPx =
-              pageLabelWidthPx +
-              CATALOG_SEARCH_SNIPPET_CONTROL_GAP_PX +
-              scoreWidthPx +
-              linkWidthPx;
-            const maxChars = Math.floor(
-              Math.max(0, naturalWidthPx() * CATALOG_SEARCH_SNIPPET_LINE_CLAMP - reservedWidthPx) / averageCharWidthPx,
-            );
-            return clampCatalogSnippetText(match.text, maxChars);
-          };
           const rowIndex = () => childVe().row ??
             Math.max(0, Math.round((childVe().boundsPx.y - pageFns.catalogPageTopPaddingPx()) / pageFns.catalogRowHeightPx()));
+          const rowDisplay = createMemo(() => pageFns.catalogDisplayContext().rowDisplay(rowIndex(), catalogItem()));
+          const pathSegments = () => rowDisplay().pathSegments;
+          const metadataLines = () => rowDisplay().metadataLines;
           const topPx = () => pageFns.catalogPageTopPaddingPx() + rowIndex() * pageFns.catalogRowHeightPx();
           const leftPx = () => pageFns.catalogDividerLeftPx() + CATALOG_DETAIL_COLUMN_PADDING_PX * pageFns.catalogScale();
           const widthPx = () => Math.max(0, pageFns.catalogContentLeftPx() + pageFns.catalogContentWidthPx() - leftPx() - CATALOG_DETAIL_COLUMN_PADDING_PX * pageFns.catalogScale());
@@ -631,79 +567,52 @@ export const Page_Desktop: Component<VisualElementProps> = (props: VisualElement
                 <div class="absolute flex items-start pointer-events-none"
                   style={`left: ${leftPx()}px; top: ${topPx()}px; width: ${naturalWidthPx()}px; height: ${naturalRowHeightPx()}px; ` +
                     `${scaleStyle()}font-size: ${FONT_SIZE_PX}px; color: #000; padding-top: ${CATALOG_DETAIL_TOP_PADDING_PX}px;`}>
-                  <Show when={!pageFns.catalogTextAsBars()} fallback={
-                    <div class="min-w-0 w-full flex flex-col gap-[2px]">
-                      {catalogTextBar(pathTextLength(), CATALOG_DETAIL_PATH_FONT_SIZE_PX, naturalWidthPx(), 0)}
-                      <Show when={metadataLines().length > 0}>
-                        {catalogTextBar(metadataTextLength(), CATALOG_DETAIL_SUPPORT_FONT_SIZE_PX, naturalWidthPx(), CATALOG_DETAIL_SECTION_GAP_PX)}
-                      </Show>
-                    </div>
-                  }>
-                    <div class="min-w-0 w-full flex flex-col gap-[2px]">
-                      <div class={`min-w-0 ${textClass} truncate whitespace-nowrap`}
-                        style={`${textStyle}font-size: ${CATALOG_DETAIL_PATH_FONT_SIZE_PX}px; line-height: ${CATALOG_DETAIL_LINE_HEIGHT_MULTIPLIER};`}
-                        onMouseDown={textMouseHandler}
-                        onMouseMove={textMouseHandler}
-                        onMouseUp={textMouseHandler}
-                        onClick={textMouseHandler}>
-                        <For each={pathSegments()}>{(segment, idx) =>
-                          <Show when={segment.itemType != ItemType.Composite}>
-                            <span class="inline-flex items-center">
-                              <Show when={idx() != 0}>
-                                <span class="mx-2">/</span>
-                              </Show>
-                              <span>{itemTypeIcon(segment.itemType)}</span>
-                              <span class="ml-1">{segment.title}</span>
-                            </span>
-                          </Show>
-                        }</For>
+                  <Show when={rowDisplay().result} keyed fallback={
+                    <Show when={!pageFns.catalogTextAsBars()} fallback={
+                      <div class="min-w-0 w-full flex flex-col gap-[2px]">
+                        {catalogTextBar(pathTextLength(), CATALOG_DETAIL_PATH_FONT_SIZE_PX, naturalWidthPx(), 0)}
+                        <Show when={metadataLines().length > 0}>
+                          {catalogTextBar(metadataTextLength(), CATALOG_DETAIL_SUPPORT_FONT_SIZE_PX, naturalWidthPx(), CATALOG_DETAIL_SECTION_GAP_PX)}
+                        </Show>
                       </div>
-                      <For each={visibleFragmentMatches()}>{match =>
-                        <div class={`min-w-0 w-full ${textClass} text-neutral-700`}
-                          style={`${textStyle}font-size: ${CATALOG_DETAIL_SUPPORT_FONT_SIZE_PX}px; line-height: ${CATALOG_DETAIL_LINE_HEIGHT_MULTIPLIER}; margin-top: ${CATALOG_DETAIL_SECTION_GAP_PX}px;`}
+                    }>
+                      <div class="min-w-0 w-full flex flex-col gap-[2px]">
+                        <div class={`min-w-0 ${textClass} truncate whitespace-nowrap`}
+                          style={`${textStyle}font-size: ${CATALOG_DETAIL_PATH_FONT_SIZE_PX}px; line-height: ${CATALOG_DETAIL_LINE_HEIGHT_MULTIPLIER};`}
                           onMouseDown={textMouseHandler}
                           onMouseMove={textMouseHandler}
                           onMouseUp={textMouseHandler}
                           onClick={textMouseHandler}>
-                          <Show when={match.pageLabel}>
-                            <span style="font-weight: 600; color: #475569; margin-right: 12px;">{match.pageLabel}</span>
-                          </Show>
-                          <span style="font-style: italic;">{inlineSnippetText(match)}</span>
-                          <span style="white-space: nowrap;">
-                            <Show when={match.scoreLabel}>
-                              <span style={`color: #64748b; font-style: italic; margin-left: ${CATALOG_SEARCH_SNIPPET_CONTROL_GAP_PX}px;`}>{match.scoreLabel}</span>
+                          <For each={pathSegments()}>{(segment, idx) =>
+                            <Show when={segment.itemType != ItemType.Composite}>
+                              <span class="inline-flex items-center">
+                                <Show when={idx() != 0}>
+                                  <span class="mx-2">/</span>
+                                </Show>
+                                <span>{itemTypeIcon(segment.itemType)}</span>
+                                <span class="ml-1">{segment.title}</span>
+                              </span>
                             </Show>
-                            <Show when={match.href}>
-                              <a
-                                class={textInteractive ? "pointer-events-auto" : ""}
-                                style={`align-items: center; background-color: #fff; border: 1px solid #cbd5e1; border-radius: 3px; color: #2563eb; display: inline-flex; font-size: 12px; font-style: normal; height: ${CATALOG_SEARCH_SNIPPET_LINK_SIZE_PX}px; justify-content: center; line-height: 1; margin-left: ${CATALOG_SEARCH_SNIPPET_LINK_GAP_PX}px; text-decoration: none; vertical-align: -1px; width: ${CATALOG_SEARCH_SNIPPET_LINK_SIZE_PX}px;`}
-                                href={match.href ?? ""}
-                                target="_blank"
-                                rel="noopener"
-                                title="Open full fragment"
-                                aria-label="Open full fragment"
-                                onMouseDown={(ev) => ev.stopPropagation()}
-                                onClick={(ev) => ev.stopPropagation()}>
-                                ↗
-                              </a>
-                            </Show>
-                          </span>
-                        </div>
-                      }</For>
-                      <Show when={metadataLines().length > 0}>
-                        <div class={`min-w-0 ${textClass} flex items-center gap-[18px] overflow-hidden whitespace-nowrap text-neutral-700`}
-                          style={`${textStyle}font-size: ${CATALOG_DETAIL_SUPPORT_FONT_SIZE_PX}px; line-height: ${CATALOG_DETAIL_LINE_HEIGHT_MULTIPLIER}; margin-top: ${CATALOG_DETAIL_SECTION_GAP_PX}px;`}
-                          onMouseDown={textMouseHandler}
-                          onMouseMove={textMouseHandler}
-                          onMouseUp={textMouseHandler}
-                          onClick={textMouseHandler}>
-                          <For each={metadataLines()}>{line =>
-                            <span class="shrink-0">{line}</span>
                           }</For>
                         </div>
-                      </Show>
-                    </div>
-                  </Show>
+                        <Show when={metadataLines().length > 0}>
+                          <div class={`min-w-0 ${textClass} flex items-center gap-[18px] overflow-hidden whitespace-nowrap text-neutral-700`}
+                            style={`${textStyle}font-size: ${CATALOG_DETAIL_SUPPORT_FONT_SIZE_PX}px; line-height: ${CATALOG_DETAIL_LINE_HEIGHT_MULTIPLIER}; margin-top: ${CATALOG_DETAIL_SECTION_GAP_PX}px;`}
+                            onMouseDown={textMouseHandler}
+                            onMouseMove={textMouseHandler}
+                            onMouseUp={textMouseHandler}
+                            onClick={textMouseHandler}>
+                            <For each={metadataLines()}>{line =>
+                              <span class="shrink-0">{line}</span>
+                            }</For>
+                          </div>
+                        </Show>
+                      </div>
+                    </Show>
+                  }>{result =>
+                    <SearchCatalogDetails result={result} resultVe={childVe()} location={locations()[rowIndex()]}
+                      metadata={metadataLines()} width={naturalWidthPx()} compact={pageFns.catalogLayout().compactSearchRow} />
+                  }</Show>
                 </div>
               </Show>
             </>

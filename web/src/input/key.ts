@@ -575,10 +575,7 @@ function searchResultPopupMaybe(store: StoreContextModel): SearchResultPopup | n
  */
 function handleSearchResultPopupArrowMaybe(store: StoreContextModel, ev: KeyboardEvent): boolean {
   if (ev.shiftKey || ev.metaKey || ev.ctrlKey || ev.altKey) { return false; }
-  return stepSearchResultPopup(store, ev.code);
-}
-
-export function stepSearchResultPopup(store: StoreContextModel, code: string): boolean {
+  const code = ev.code;
   const popup = searchResultPopupMaybe(store);
   if (!popup) { return false; }
   const numCols = searchResultsPageColumnCount(popup.resultsPageVe);
@@ -601,9 +598,6 @@ export function stepSearchResultPopup(store: StoreContextModel, code: string): b
     // A result still loading is drawn as its link, which must not become the popup (see focusSearchResult).
     if (!targetVe || isLink(targetVe.displayItem)) { return false; }
     openSearchResultPopup(store, targetVe);
-    if (store.history.currentPopupSpec()?.vePath == VeFns.veToPath(targetVe)) {
-      store.history.setCurrentPopupRestoreFocusPath(VeFns.veToPath(targetVe));
-    }
     arrangeNow(store, "key-search-popup-step");
     return true;
   };

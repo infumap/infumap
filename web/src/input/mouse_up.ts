@@ -37,7 +37,7 @@ import { asFileItem, isFile } from "../items/file-item";
 import { asTextItem, isText } from "../items/text-item";
 import { clientTextCopyData, createMaterializedTextDocumentItems } from "../items/text-document";
 import { openQueryChatTurnMarkdownPopup } from "../items/chat-turn-markdown";
-import { LinkFns, asLinkItem, isLink, isStandInType } from "../items/link-item";
+import { asLinkItem, isLink, isStandInType } from "../items/link-item";
 import { attachItemsToChatPanel, chatPanelContainsClientPoint } from "../items/chat-panel";
 import { insertionIndexFromSlotIndex, moveSourceSlotIndices } from "../layout/arrange/util";
 import { ArrangeAlgorithm, PageFns, asPageItem, documentPageChildClickIsInsideVisibleBounds, editLastDocumentRowFromBelowClickMaybe, handleDocumentRowSideClickMaybe, isPage } from "../items/page-item";
@@ -47,13 +47,13 @@ import { NoteFlags } from "../items/base/flags-item";
 import { isPlaceholder, PlaceholderFns } from "../items/placeholder-item";
 import { SEARCH_WORKSPACE_UID } from "../util/uid";
 import { isQueryItem } from "../items/query-item";
-import { isQuerySearchResultsPage } from "../items/search-results";
-import { activateGridResult } from "./search-result";
+import { isQuerySearchResultsPage, searchResultPopup } from "../items/search-results";
+import { activateSearchResult, openResultPage } from "./search-result";
 import { TableFns, asTableItem, isTable } from "../items/table-item";
 import { newOrderingAfter, newOrderingAtBeginning, newOrderingAtEnd, newOrderingBetween } from "../util/ordering";
 import { arrangeNow, requestArrange } from "../layout/arrange";
 import { queryChatFocusPath } from "../layout/arrange/item";
-import { navigateToContainingPageOfItemAndFocus, switchToPage } from "../layout/navigation";
+import { switchToPage } from "../layout/navigation";
 import { HitboxFlags } from "../layout/hitbox";
 import { RelationshipToParent } from "../layout/relationship-to-parent";
 import { VesCache } from "../layout/ves-cache";
@@ -304,19 +304,23 @@ function handleSearchResultClickMaybe(
   store: StoreContextModel,
   activeVisualElement: VisualElement,
 ): boolean {
+  if (MouseActionState.getHitMeta()?.openActualItem && isPage(activeVisualElement.displayItem) &&
+      searchResultPopup(store)?.result.path.at(-1)?.id == activeVisualElement.displayItem.id) {
+    openResultPage(store, activeVisualElement.displayItem.id);
+    return true;
+  }
   let current: VisualElement | null = activeVisualElement;
   while (current != null && current.parentPath) {
     const parentVe = MouseActionState.readVisualElement(current.parentPath);
     if (parentVe == null) { return false; }
     if (isPage(parentVe.displayItem) && isQuerySearchResultsPage(parentVe.displayItem)) {
       if (current.actualLinkItemMaybe == null || !isLink(current.actualLinkItemMaybe)) { return false; }
-      if (asPageItem(parentVe.displayItem).arrangeAlgorithm == ArrangeAlgorithm.Grid) {
-        const preview = store.smallScreenMode() ||
-          (current == activeVisualElement && MouseActionState.hitboxTypeIncludes(HitboxFlags.OpenPopup));
-        activateGridResult(store, current, preview ? "preview" : "open", CursorEventState.getLatestClientPx().x);
-      } else {
-        void navigateToContainingPageOfItemAndFocus(store, LinkFns.getLinkToId(asLinkItem(current.actualLinkItemMaybe)));
-      }
+      const catalog = asPageItem(parentVe.displayItem).arrangeAlgorithm == ArrangeAlgorithm.Catalog;
+      // Catalog titles open pages directly, so the entire thumbnail can be a single preview target.
+      const focusOnly = catalog && current == activeVisualElement && MouseActionState.getHitMeta()?.focusOnly;
+      const preview = catalog || store.smallScreenMode() ||
+        (current == activeVisualElement && MouseActionState.hitboxTypeIncludes(HitboxFlags.OpenPopup));
+      activateSearchResult(store, current, focusOnly ? "focus" : preview ? "preview" : "open", CursorEventState.getLatestClientPx().x);
       return true;
     }
     current = parentVe;

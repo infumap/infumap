@@ -16,26 +16,9 @@
   along with this program.  If not, see <https://www.gnu.org/licenses/>.
 */
 
-import type { SearchPathElement, SearchResult, SearchFragmentMatch, SearchResultStats } from "../server";
+import type { SearchPathElement, SearchResult, SearchFragmentMatch } from "../server";
 import type { ItemPathSegment } from "./item-path";
 import { EMPTY_UID, Uid } from "./uid";
-
-const ITEM_TITLE_SOURCE_KIND = "item_title";
-
-export interface SearchFragmentMatchDisplay {
-  text: string,
-  href: string | null,
-  pageLabel: string | null,
-  scoreLabel: string | null,
-}
-
-export interface CatalogSearchResultDisplay {
-  pathSegments: Array<ItemPathSegment>,
-  fragmentMatch: SearchFragmentMatchDisplay | null,
-  fragmentMatches: Array<SearchFragmentMatchDisplay>,
-  overallScoreLabel: string | null,
-  stats: SearchResultStats | null,
-}
 
 function fallbackPathTitle(itemType: string): string {
   return `[${itemType}]`;
@@ -49,27 +32,12 @@ export function searchResultPathSegmentsFromPath(path: Array<SearchPathElement>)
   }));
 }
 
-export function searchResultPathSegments(result: SearchResult): Array<ItemPathSegment> {
-  return searchResultPathSegmentsFromPath(result.path);
-}
-
 export function searchResultTargetId(result: SearchResult): Uid | null {
   const targetId = result.path[result.path.length - 1]?.id;
   if (!targetId || targetId == EMPTY_UID) {
     return null;
   }
   return targetId;
-}
-
-export function fragmentMatchPageLabel(pageStart?: number, pageEnd?: number): string | null {
-  if (pageStart == null || pageEnd == null) {
-    return null;
-  }
-  return pageStart == pageEnd ? `Page ${pageStart}` : `Pages ${pageStart}-${pageEnd}`;
-}
-
-export function formatSearchFragmentMatchText(_sourceKind: string, text: string): string {
-  return text.replace(/\s+/g, " ").trim();
 }
 
 function formatSearchScoreValue(score?: number): string | null {
@@ -102,47 +70,9 @@ export function formatSearchEvidenceScore(match: SearchFragmentMatch): string | 
   return null;
 }
 
-function appendTruncationEllipsis(text: string): string {
-  return `${text.replace(/(?:\s*\.)+$/, "")}...`;
-}
-
-export function searchFragmentMatchDisplayFromMatch(
-  targetId: Uid | null | undefined,
-  match: SearchFragmentMatch | null | undefined,
-): SearchFragmentMatchDisplay | null {
-  if (!targetId || targetId == EMPTY_UID || !match) {
-    return null;
-  }
-
-  const formattedText = formatSearchFragmentMatchText(match.sourceKind, match.text);
-  if (formattedText.trim() == "") {
-    return null;
-  }
-
-  return {
-    text: match.textTruncated ? appendTruncationEllipsis(formattedText) : formattedText,
-    href: match.sourceKind == ITEM_TITLE_SOURCE_KIND ? null : `/files/${targetId}/fragments/${match.fragmentOrdinal}`,
-    pageLabel: fragmentMatchPageLabel(match.pageStart, match.pageEnd),
-    scoreLabel: formatSearchEvidenceScore(match),
-  };
-}
-
-export function catalogSearchResultDisplay(result: SearchResult): CatalogSearchResultDisplay {
-  const targetId = searchResultTargetId(result);
-  const fragmentMatches = [
-    result.fragmentMatch,
-    ...(result.additionalFragmentMatches ?? []),
-  ]
-    .map(match => searchFragmentMatchDisplayFromMatch(targetId, match))
-    .filter((match): match is SearchFragmentMatchDisplay => match != null)
-    // A short row may fit only one excerpt. The path already shows the title.
-    .sort((a, b) => Number(a.href == null) - Number(b.href == null));
-
-  return {
-    pathSegments: searchResultPathSegments(result),
-    fragmentMatch: fragmentMatches[0] ?? null,
-    fragmentMatches,
-    overallScoreLabel: formatSearchOverallScore(result.score),
-    stats: result.stats ?? null,
-  };
+export function catalogPassages(result: SearchResult, includeNoteText: boolean): SearchFragmentMatch[] {
+  // A note's title is also its body. Keep the excerpt if the matched words could be
+  // beyond the end of the truncated heading, without repeating short titles.
+  return [result.fragmentMatch, ...(result.additionalFragmentMatches ?? [])]
+    .filter((match): match is SearchFragmentMatch => !!match && (includeNoteText || match.sourceKind != "item_title") && !!match.text.trim());
 }

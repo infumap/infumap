@@ -20,8 +20,8 @@ import { Component, For, Show, createEffect, onMount } from "solid-js";
 import { ArrangeAlgorithm } from "../../items/page-item";
 import { SearchResultCaption } from "./SearchResultActions";
 import { getChatRuntime } from "../../items/chat-runtime";
-import { searchGridPopup } from "../../items/search-results";
-import { searchMatchRow } from "../../util/search-grid";
+import { searchResultPopup } from "../../items/search-results";
+import { searchMatchRow } from "../../util/search-results";
 import { VeFns } from "../../layout/visual-element";
 import { VisualElement_Desktop } from "../VisualElement";
 import { VisualElement_DesktopShadowLayer } from "../VisualElementShadow";
@@ -74,7 +74,7 @@ export const Page_QueryWorkspace: Component<PageVisualElementProps> = (props: Pa
     if (!isChat()) { return; }
     const id = pageFns().pageItem().parentId;
     if (openedChat == id) { return; }
-    const source = searchGridPopup(store);
+    const source = searchResultPopup(store);
     if (!source || source.result.path.at(-1)?.id != id) { return; }
     const chat = getChatRuntime(store, id).transcript;
     if (chat.loadState != "loaded" || !pageChildren().length) { return; }
@@ -84,7 +84,7 @@ export const Page_QueryWorkspace: Component<PageVisualElementProps> = (props: Pa
     const index = searchMatchRow(source.result, source.query, rows.map(row => {
       const id = row.displayItem.id;
       return chat.userTurns[id]?.text ?? answers.get(id) ?? "";
-    }));
+    }), source.fragmentOrdinal);
     const max = maxScrollYPx();
     if (index >= 0 && max > 0) {
       // Only override follow-latest on opening a match. Scrolling to the bottom re-enables it as usual.
