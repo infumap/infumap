@@ -432,7 +432,7 @@ export const Toolbar: Component = () => {
     </div>;
 
   const mainToolbarArea = () =>
-    <div class="fixed right-0 top-0" style={`left: ${store.getCurrentDockWidthPx()}px;}`}>
+    <div class="fixed right-0 top-0 flex" style={`left: ${store.getCurrentDockWidthPx()}px;`}>
       <Show when={store.dockVisible.get() && titleSpecs().length > 0}>
         <ToolbarOutlineCorner side="left"
           positionStyle={`left: -${mainPageBorderWidth(store)}px;`}
@@ -441,7 +441,10 @@ export const Toolbar: Component = () => {
           topBorderWidthPx={titleSpecs()[0].borderWidthPx - 1}
           topBorderColor={titleSpecs()[0].borderColor} />
       </Show>
-      <div class="flex flex-row">
+      {/* Give the controls their natural width first. The titles share the remaining space and extend
+          under the rounded corner, even when there is no room for text. */}
+      <div class="flex flex-1 overflow-clip"
+        style={`min-width: ${TOOLBAR_OUTLINE_CORNER_RADIUS_PX}px; margin-right: -${TOOLBAR_OUTLINE_CORNER_RADIUS_PX}px;`}>
 
         <Index each={titleSpecs()}>{tSpec =>
           <>
@@ -466,11 +469,16 @@ export const Toolbar: Component = () => {
             </div>
 
             <div id={`toolbarTitleDiv-${tSpec().idx}`}
-              class={`p-[3px] inline-block border-b grow-0 ${tSpec().rPosPx > 0 ? "shrink-0" : ""} overflow-hidden whitespace-nowrap ${tSpec().canEdit ? "cursor-text" : "cursor-pointer"}`}
+              class={`p-[3px] inline-block border-b grow-0 overflow-hidden whitespace-nowrap ` +
+                `${tSpec().rPosPx > 0 ? "shrink-0" : "text-ellipsis focus:text-clip"} ` +
+                `${tSpec().canEdit ? "cursor-text" : "cursor-pointer"}`}
               contentEditable={tSpec().canEdit}
               spellcheck={false}
               onFocus={(ev) => { ev.currentTarget.spellcheck = tSpec().canEdit; }}
-              onBlur={(ev) => { ev.currentTarget.spellcheck = false; }}
+              onBlur={(ev) => {
+                ev.currentTarget.spellcheck = false;
+                ev.currentTarget.scrollLeft = 0;
+              }}
               onInput={() => { commitActiveToolbarTitleEdit(store, false); }}
               style={`font-size: 22px; color: ${tSpec().col}; font-weight: 700; border-bottom-color: ${LIGHT_BORDER_COLOR}; ` +
                 `${tSpec().bg} ` +
@@ -499,16 +507,16 @@ export const Toolbar: Component = () => {
           </>
         }</Index>
 
+        {/* Keep the title's ellipsis and caret clear of the rounded corner. */}
         <div id="toolbarTrailingTitleEditArea"
           class={`inline-block flex-nowrap border-b ${rightMostTitleSpec().canEdit ? "cursor-text" : "cursor-pointer"}`}
-          style={`flex-grow: 1; border-bottom-color: ${LIGHT_BORDER_COLOR}; margin-right: -${TOOLBAR_OUTLINE_CORNER_RADIUS_PX}px; ` +
+          style={`flex-grow: 1; border-bottom-color: ${LIGHT_BORDER_COLOR}; ` +
+            `min-width: ${TOOLBAR_OUTLINE_CORNER_RADIUS_PX}px; ` +
             `${rightMostTitleSpec().bg} ` +
             `border-top-color: ${rightMostTitleSpec().borderColor};` +
             `border-top-width: ${rightMostTitleSpec().borderWidthPx - 1}px; `}></div>
-
-        {rightToolbarSection()}
-
       </div>
+      {rightToolbarSection()}
     </div>;
 
   const toolbar = () =>

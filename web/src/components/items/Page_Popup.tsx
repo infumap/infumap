@@ -29,6 +29,7 @@ import { hexToRGBA } from "../../util/color";
 import { VisualElement_Desktop, VisualElement_LineItem } from "../VisualElement";
 import { VisualElement_DesktopShadowLayer } from "../VisualElementShadow";
 import { ArrangeAlgorithm, PageFns, asPageItem, isPage } from "../../items/page-item";
+import { isVirtualTextDocumentPage } from "../../items/text-document";
 import { PageVisualElementProps } from "./Page";
 import { getMonthInfo } from "../../util/time";
 import {
@@ -183,11 +184,15 @@ export const Page_Popup: Component<PageVisualElementProps> = (props: PageVisualE
   const canEditTitle = () => PageFns.headerTitleIsEditable(pageFns().pageItem());
   const isEditingTitle = () => canEditTitle() && titleEditHandlers.isEditingTitle();
 
-  // The popup's own title. Clicks on the text (see hitRenderedPopupTitleMaybe) edit it.
+  // Clicks on the popup's title text edit it (hitRenderedPopupTitleMaybe). A wrapped file name would also
+  // intercept presses on the first paragraph of the document.
   const renderOwnTitleText = () =>
     <span id={canEditTitle() ? VeFns.veToPath(props.visualElement) + ":title" : undefined}
       data-infumap-popup-title-text={canEditTitle() ? "" : undefined}
-      class={isEditingTitle() ? "select-text cursor-text" : ""}
+      classList={{
+        "select-text cursor-text": isEditingTitle(),
+        "block truncate": isVirtualTextDocumentPage(pageFns().pageItem().id),
+      }}
       style="outline: 0px solid transparent;"
       spellcheck={isEditingTitle()}
       contentEditable={isEditingTitle()}

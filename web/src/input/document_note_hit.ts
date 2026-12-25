@@ -23,7 +23,7 @@ import { isInsideDocumentPageClickContext } from "../items/base/item-common-fns"
 import { isNote } from "../items/note-item";
 import { HitboxFlags } from "../layout/hitbox";
 import { VeFns, VisualElement, VisualElementFlags } from "../layout/visual-element";
-import { HitInfoFns } from "./hit";
+import type { HitInfo } from "./hit/types";
 
 export function isNoteInsideDocumentArrangedPage(visualElement: VisualElement): boolean {
   if (!isNote(visualElement.displayItem)) {
@@ -33,7 +33,7 @@ export function isNoteInsideDocumentArrangedPage(visualElement: VisualElement): 
   return isInsideDocumentPageClickContext(visualElement);
 }
 
-export function noteBodyClick(hitVe: VisualElement, hitInfo: ReturnType<typeof HitInfoFns.hit>): boolean {
+export function noteBodyClick(hitVe: VisualElement, hitInfo: HitInfo): boolean {
   if (!isNote(hitVe.displayItem)) {
     return false;
   }
@@ -53,7 +53,7 @@ export function noteBodyClick(hitVe: VisualElement, hitInfo: ReturnType<typeof H
     !(hitInfo.hitboxType & blockedHitboxes);
 }
 
-export function documentNoteBodyClick(hitVe: VisualElement, hitInfo: ReturnType<typeof HitInfoFns.hit>): boolean {
+export function documentNoteBodyClick(hitVe: VisualElement, hitInfo: HitInfo): boolean {
   return isNoteInsideDocumentArrangedPage(hitVe) && noteBodyClick(hitVe, hitInfo);
 }
 
@@ -61,7 +61,7 @@ export function documentNoteBodyClick(hitVe: VisualElement, hitInfo: ReturnType<
  * A press on the body of a note in a read-only document, including its margins and the gaps beside it, which starts
  * a text selection. Not a table row: a press on a table hits the table, and only its cells' text selects (mouse_down.ts).
  */
-export function readOnlyDocumentNoteBodyClick(hitVe: VisualElement, hitInfo: ReturnType<typeof HitInfoFns.hit>): boolean {
+export function readOnlyDocumentNoteBodyClick(hitVe: VisualElement, hitInfo: HitInfo): boolean {
   return !(hitVe.flags & VisualElementFlags.InsideTable) &&
     !itemCanEdit(VeFns.treeItem(hitVe)) && documentNoteBodyClick(hitVe, hitInfo);
 }

@@ -20,6 +20,7 @@ import { isComposite } from "../../items/composite-item";
 import { ArrangeAlgorithm, asPageItem, isPage } from "../../items/page-item";
 import { isQueryItem } from "../../items/query-item";
 import { isTable } from "../../items/table-item";
+import { isVirtualTextDocumentPage } from "../../items/text-document";
 import { isText } from "../../items/text-item";
 import { isContainer } from "../../items/base/container-item";
 import { HitboxFlags, HitboxFns, HitboxMeta } from "../../layout/hitbox";
@@ -31,6 +32,7 @@ import { Vector, getBoundingBoxTopLeft, isInside, vectorAdd, vectorSubtract } fr
 import { assert, panic } from "../../util/lang";
 import { VisualElementSignal } from "../../util/signals";
 import { Uid } from "../../util/uid";
+import { readOnlyDocumentNoteBodyClick } from "../document_note_hit";
 import { HitboxScanOptions, HitInfo, RootInfo } from "./types";
 import { HitBuilder, finalize } from "./builder";
 import { answerHolderMaybe, isAnswerOrInAnswer } from "../../items/work-item";
@@ -205,10 +207,15 @@ function answerDropHit(hit: HitInfo): HitInfo {
  *   something in the answer may be drawn under), and the move that the answer's own hitboxes give there (all of it on a spatial page, only the grip in a document or composite), with
  *   the hitbox of the composite it's in, if it is, as for any item in one (so a drag there moves the composite).
  */
-function answerHitAsAWhole(store: StoreContextModel, posOnDesktopPx: Vector, hit: HitInfo): HitInfo {
+function answerHitAsAWhole(store: StoreContextModel, posOnDesktopPx: Vector, hit: HitInfo, includeDropTargets: boolean): HitInfo {
   if (hit.overVes == null) { return hit; }
   const overVe = hit.overVes.get();
   if (!isAnswerOrInAnswer(overVe.displayItem)) { return hit; }
+  // An opened text result inherits the work item as its parent, but its paragraphs are drawn in a separate
+  // document. Keep their body clicks for selection without exposing drag handles or drop targets.
+  if (!includeDropTargets && isVirtualTextDocumentPage(overVe.displayItem.parentId) && readOnlyDocumentNoteBodyClick(overVe, hit)) {
+    return hit;
+  }
   if (answerHolderMaybe(overVe.displayItem) != null) {
     // Keep the selected column when the menu offers to detach the table.
     const keepMeta = hit.overElementMeta?.compositeMoveOut ||
@@ -488,7 +495,7 @@ export function getHitInfo(
   const hit = getHitInfoInAnswers(
     store, posOnDesktopPx, ignoreItems, canHitEmbeddedInteractive, allowOutsideBoundsHitboxes, allowCopyMove,
     includeDropTargets, excludeCompositeMoveOut);
-  return intoAnswers ? answerDropHit(hit) : answerHitAsAWhole(store, posOnDesktopPx, hit);
+  return intoAnswers ? answerDropHit(hit) : answerHitAsAWhole(store, posOnDesktopPx, hit, includeDropTargets);
 }
 
 /** The hit, as if answers were like any other item. */

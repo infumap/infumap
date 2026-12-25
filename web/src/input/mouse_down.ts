@@ -54,7 +54,7 @@ import { MouseEventActionFlags } from "./enums";
 import { isNote, NoteFns } from "../items/note-item";
 import { FileFns, isFile } from "../items/file-item";
 import { TextFns, isText } from "../items/text-item";
-import { closestCaretPositionToClientPx, EditElementType, getCaretPosition, getEditPathInfoForNode, resolveTextRangePosition, setCaretPosition } from "../util/caret";
+import { closestCaretPositionToClientPx, EditElementType, getEditPathInfoForNode, resolveTextRangePosition, setCaretPosition } from "../util/caret";
 import { isPassword, PasswordFns } from "../items/password-item";
 import { ImageFns, isImage } from "../items/image-item";
 import { commitActiveToolbarTitleEdit } from "./toolbar_title";
@@ -491,29 +491,29 @@ export async function mouseDownHandler(store: StoreContextModel, buttonNumber: n
     arrangeNow(store, "mouse-down-exit-toolbar-title-edit");
     return MouseEventActionFlags.None;
   }
-  const focusToolbarTitleAt = (idx: number, caretPosition: number, shouldPlaceCaret: boolean) => {
-    let ttpPath = store.topTitledPages.get()[idx];
+  const focusToolbarTitleAt = (idx: number, caretPosition?: number) => {
+    const ttpPath = store.topTitledPages.get()[idx];
     setTimeout(() => {
       store.history.setFocus(ttpPath);
-      arrangeNow(store, shouldPlaceCaret ? "mouse-down-switch-toolbar-title-focus" : "mouse-down-switch-toolbar-focus");
-      const newToolbarTitleDiv = shouldPlaceCaret ? document.getElementById(`toolbarTitleDiv-${idx}`) : null;
-      if (newToolbarTitleDiv) {
-        setCaretPosition(newToolbarTitleDiv as HTMLElement, caretPosition);
+      arrangeNow(store, "mouse-down-switch-toolbar-focus");
+      if (caretPosition != null) {
+        const title = document.getElementById(`toolbarTitleDiv-${idx}`);
+        if (title) { setCaretPosition(title, caretPosition); }
       }
     }, 0);
   }
   // Attachments of the pages whose titles are in the toolbar straddle its bottom edge, and are rendered above it.
-  const isOverToolbarAttachment = CursorEventState.getLatestDesktopPx(store).y < 0 &&
-    HitInfoFns.isOverTopTitledPageAttachment(store, CursorEventState.getLatestDesktopPx(store));
+  const desktopPx = CursorEventState.getLatestDesktopPx(store);
+  const overToolbar = desktopPx.y < 0 && !HitInfoFns.isOverTopTitledPageAttachment(store, desktopPx);
   // A press elsewhere on the desktop closes the "/" menu in mouseLeftDownHandler, but toolbar presses return before
   // that, so it is closed here for them. The press still goes to the toolbar control.
-  if (store.overlay.contextMenuInfo.get() != null &&
-      CursorEventState.getLatestDesktopPx(store).y < 0 && !isOverToolbarAttachment) {
+  if (store.overlay.contextMenuInfo.get() != null && overToolbar) {
     store.overlay.contextMenuInfo.set(null);
   }
-  for (let i = 0; i < toolbarTitleDivs.length && !isOverToolbarAttachment; ++i) {
+  // A list title keeps its column width even when the controls clip part of it. Its DOM bounds include that part.
+  const overTitleArea = overToolbar && !isInsideElementClientBounds("toolbarRightSectionDiv");
+  for (let i = 0; overTitleArea && i < toolbarTitleDivs.length; ++i) {
     const toolbarTitleDiv = toolbarTitleDivs[i];
-    const canEditToolbarTitle = toolbarTitleDiv.isContentEditable;
     const titleBounds = boundingBoxFromDOMRect(toolbarTitleDiv.getBoundingClientRect())!;
     if (isInside(CursorEventState.getLatestClientPx(), titleBounds)) {
       if (document.activeElement!.id.includes("toolbarTitleDiv")) {
@@ -527,12 +527,13 @@ export async function mouseDownHandler(store: StoreContextModel, buttonNumber: n
       } else if (buttonNumber != MOUSE_LEFT) {
         return defaultResult;
       }
-      const caretPosition = canEditToolbarTitle ? getCaretPosition(toolbarTitleDiv) : 0;
-      focusToolbarTitleAt(i, caretPosition, canEditToolbarTitle);
+      // The browser places the caret or starts a selection after mousedown. The current selection may still
+      // belong to the document or be empty. Only a press in the trailing space needs an explicit caret.
+      focusToolbarTitleAt(i);
       return MouseEventActionFlags.None;
     }
   }
-  if (toolbarTrailingTitleEditArea && toolbarTitleDivs.length > 0 && !isOverToolbarAttachment) {
+  if (overTitleArea && toolbarTrailingTitleEditArea && toolbarTitleDivs.length > 0) {
     const trailingBounds = boundingBoxFromDOMRect(toolbarTrailingTitleEditArea.getBoundingClientRect())!;
     if (isInside(CursorEventState.getLatestClientPx(), trailingBounds)) {
       const lastToolbarTitleIdx = toolbarTitleDivs.length - 1;
@@ -551,7 +552,7 @@ export async function mouseDownHandler(store: StoreContextModel, buttonNumber: n
       } else if (buttonNumber != MOUSE_LEFT) {
         return defaultResult;
       }
-      focusToolbarTitleAt(lastToolbarTitleIdx, caretPosition, canEditToolbarTitle);
+      focusToolbarTitleAt(lastToolbarTitleIdx, canEditToolbarTitle ? caretPosition : undefined);
       return MouseEventActionFlags.None;
     }
   }
@@ -563,7 +564,7 @@ export async function mouseDownHandler(store: StoreContextModel, buttonNumber: n
 
   // Toolbar titles were handled above; remaining toolbar clicks belong to its
   // controls, never to scrolled content or document text selection underneath.
-  if (CursorEventState.getLatestDesktopPx(store).y < 0 && !isOverToolbarAttachment) {
+  if (overToolbar) {
     return store.overlay.textEditInfo() ? MouseEventActionFlags.PreventDefault : MouseEventActionFlags.None;
   }
 
