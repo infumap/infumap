@@ -279,10 +279,11 @@ export const FileFns = {
     panic("not file measurable.");
   },
 
-  handleLinkClick: (visualElement: VisualElement): void => {
+  handleLinkClick: (visualElement: VisualElement, pdfPage?: number): void => {
     const fileItem = asFileItem(visualElement.displayItem);
     if (fileItem.origin == null) {
-      window.open('/files/' + fileItem.id, '_blank');
+      const fragment = pdfPage == null ? "" : `#page=${pdfPage}`;
+      window.open('/files/' + fileItem.id + fragment, '_blank');
       return;
     }
     void downloadRemoteFile(fileItem.origin, fileItem.id, fileItem.title)

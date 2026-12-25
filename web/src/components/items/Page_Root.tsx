@@ -58,6 +58,7 @@ import { Page_TableContent } from "./Page_TableContent";
 import { printScrollWritesSuppressed } from "../../print";
 import { printLayout } from "../../layout/print-bands";
 import { Page_PrintBands } from "./Page_PrintBands";
+import { SearchPopupActions } from "./SearchResultActions";
 import { PageAttachments } from "./PageAttachments";
 import { canCreateItemsOnCurrentPage } from "../../input/create";
 import { childLoadFailure, childrenAreKnown } from "../../layout/load";
@@ -317,7 +318,10 @@ export const Page_Root: Component<PageVisualElementProps> = (props: PageVisualEl
 
   const renderPopupRootMaybe = () =>
     <Show when={popupRootVeMaybe()}>
-      {popupVe => <VisualElement_Desktop visualElement={popupVe()} />}
+      {popupVe => <>
+        <VisualElement_Desktop visualElement={popupVe()} />
+        <SearchPopupActions popup={popupVe()} />
+      </>}
     </Show>;
 
   const renderListPage = () => {

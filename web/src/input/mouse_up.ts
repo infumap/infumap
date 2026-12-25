@@ -48,6 +48,7 @@ import { isPlaceholder, PlaceholderFns } from "../items/placeholder-item";
 import { SEARCH_WORKSPACE_UID } from "../util/uid";
 import { isQueryItem } from "../items/query-item";
 import { isQuerySearchResultsPage } from "../items/search-results";
+import { activateGridResult } from "./search-result";
 import { TableFns, asTableItem, isTable } from "../items/table-item";
 import { newOrderingAfter, newOrderingAtBeginning, newOrderingAtEnd, newOrderingBetween } from "../util/ordering";
 import { arrangeNow, requestArrange } from "../layout/arrange";
@@ -298,14 +299,8 @@ function focusQueryItemFromResultsBackgroundClickMaybe(
   return true;
 }
 
-/**
- * A click anywhere in a cell of a search results grid, or a row of the catalog, goes to the result's location, with the
- * result focused. The item's own click behaviour (e.g. an image opening full screen, a page opening in a popup) is not
- * used: in the grid an item that fills its cell leaves no padding to click, so what a click does must not depend on
- * where in the cell it lands, and the catalog does the same so the two layouts agree. A result is opened in a popup from
- * the keyboard instead (space on the focused result).
- */
-function navigateToSearchResultClickMaybe(
+/** Even a hit inside a miniature table or composite acts on the result, never on an editable child. */
+function handleSearchResultClickMaybe(
   store: StoreContextModel,
   activeVisualElement: VisualElement,
 ): boolean {
@@ -315,7 +310,13 @@ function navigateToSearchResultClickMaybe(
     if (parentVe == null) { return false; }
     if (isPage(parentVe.displayItem) && isQuerySearchResultsPage(parentVe.displayItem)) {
       if (current.actualLinkItemMaybe == null || !isLink(current.actualLinkItemMaybe)) { return false; }
-      void navigateToContainingPageOfItemAndFocus(store, LinkFns.getLinkToId(asLinkItem(current.actualLinkItemMaybe)));
+      if (asPageItem(parentVe.displayItem).arrangeAlgorithm == ArrangeAlgorithm.Grid) {
+        const preview = store.smallScreenMode() ||
+          (current == activeVisualElement && MouseActionState.hitboxTypeIncludes(HitboxFlags.OpenPopup));
+        activateGridResult(store, current, preview ? "preview" : "open", CursorEventState.getLatestClientPx().x);
+      } else {
+        void navigateToContainingPageOfItemAndFocus(store, LinkFns.getLinkToId(asLinkItem(current.actualLinkItemMaybe)));
+      }
       return true;
     }
     current = parentVe;
@@ -1543,7 +1544,7 @@ export function mouseUpHandler(store: StoreContextModel): MouseEventActionFlags 
         }
       }
 
-      if (navigateToSearchResultClickMaybe(store, activeVisualElement)) {
+      if (handleSearchResultClickMaybe(store, activeVisualElement)) {
         DoubleClickState.preventDoubleClick();
 
       } else if (MouseActionState.getHitMeta()?.queryChatTurnMarkdown) {

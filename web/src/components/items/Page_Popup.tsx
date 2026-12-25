@@ -30,6 +30,9 @@ import { VisualElement_Desktop, VisualElement_LineItem } from "../VisualElement"
 import { VisualElement_DesktopShadowLayer } from "../VisualElementShadow";
 import { ArrangeAlgorithm, PageFns, asPageItem, isPage } from "../../items/page-item";
 import { isVirtualTextDocumentPage } from "../../items/text-document";
+import { asTitledItem, isTitledItem } from "../../items/base/titled-item";
+import { searchGridPopup } from "../../items/search-results";
+import { searchMatchRow } from "../../util/search-grid";
 import { PageVisualElementProps } from "./Page";
 import { getMonthInfo } from "../../util/time";
 import {
@@ -81,6 +84,25 @@ export const Page_Popup: Component<PageVisualElementProps> = (props: PageVisualE
   const pageFns = () => props.pageFns;
   const canEditPage = () => itemCanEdit(pageFns().pageItem());
   const pageChildren = () => VesCache.render.getChildren(VeFns.veToPath(props.visualElement))();
+  let openedDocument: string | null = null;
+  createEffect(() => {
+    const id = props.visualElement.displayItem.id;
+    if (!isVirtualTextDocumentPage(id)) { openedDocument = null; return; }
+    if (openedDocument == id) { return; }
+    const source = searchGridPopup(store);
+    const popup = store.history.currentPopupSpec();
+    if (!source || popup?.actualVeid.itemId != id || !pageChildren().length) { return; }
+    openedDocument = id;
+    const rows = pageChildren().map(child => child.get());
+    const index = searchMatchRow(source.result, source.query, rows.map(row =>
+      isTitledItem(row.displayItem) ? asTitledItem(row.displayItem).title : ""));
+    const viewport = pageFns().viewportBoundsPx().h;
+    const max = pageFns().childAreaBoundsPx().h - viewport;
+    if (index >= 0 && max > 0) {
+      const top = rows[index].boundsPx.y - viewport / 4;
+      store.perItem.setPageScrollYProp(popup.actualVeid, Math.min(1, Math.max(0, top / max)));
+    }
+  });
   const documentTextEditIsActive = () => {
     if (!canEditPage() || !pageFns().isDocumentPage()) { return false; }
     const itemPath = store.overlay.textEditInfo()?.itemPath;

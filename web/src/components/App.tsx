@@ -29,6 +29,7 @@ import { itemState } from '../store/ItemState';
 import { GET_ITEMS_MODE__ITEM_ATTACHMENTS_CHILDREN_AND_THEIR_ATTACHMENTS, remote, requestContainerSyncSoon, server } from '../server';
 import { asTextItem, isText } from '../items/text-item';
 import { prepareTextDocumentProjection } from '../items/text-document';
+import { searchGridResultForPath } from '../items/search-results';
 import { TransientMessageType } from '../store/StoreProvider_Overlay';
 import { isAttachmentsItem } from '../items/base/attachments-item';
 import { asContainerItem, isContainer } from '../items/base/container-item';
@@ -87,6 +88,10 @@ const App: Component = () => {
     if (popupSpec != null && pathContainsPopupTarget(focusPath, popupSpec.actualVeid)) {
       return focusPath;
     }
+
+    // A grid hit remains the return target even after opening that very page as the root.
+    const result = searchGridResultForPath(store, focusPath);
+    if (result && result.index == store.search.focusedIndex()) { return focusPath; }
 
     if (poppedPageVeid != null && pathContainsItem(focusPath, poppedPageVeid.itemId)) {
       return currentPagePath;

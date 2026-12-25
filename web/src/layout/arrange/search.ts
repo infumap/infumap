@@ -32,6 +32,7 @@ import { itemState } from "../../store/ItemState";
 import { StoreContextModel } from "../../store/StoreProvider";
 import { newOrdering, newOrderingAtEnd } from "../../util/ordering";
 import { newUid } from "../../util/uid";
+import { searchGridColumns } from "../../util/search-grid";
 import { VisualElementPath } from "../visual-element";
 import { ArrangeItemFlags, arrangeItemPath } from "./item";
 import { RelationshipToParent } from "../relationship-to-parent";
@@ -126,6 +127,7 @@ export function arrangeSearchResultsPathMaybe(
 
   const resultsPage = ensureTemporaryResultsPage(store, queryItem, results);
   const resultsBoundsPx = calcSearchWorkspaceResultsBoundsPx(queryItemGeometry.boundsPx);
+  resultsPage.gridNumberOfColumns = searchGridColumns(resultsBoundsPx.w);
   const pageGeometry: ItemGeometry = {
     boundsPx: resultsBoundsPx,
     viewportBoundsPx: resultsBoundsPx,

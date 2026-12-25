@@ -62,6 +62,7 @@ import { getVePropertiesForItem } from "../layout/arrange/util";
 import { isQueryItem } from "../items/query-item";
 import { isQuerySearchResultsPage } from "../items/search-results";
 import { loadMoreSearchResults } from "../items/search";
+import { openSearchResultPopup, revealSearchResult } from "./search-result";
 import { SEARCH_MORE_BUTTON_FOCUS_INDEX } from "../store/StoreProvider_Search";
 import type { SearchResult } from "../server";
 import { commitActiveToolbarTitleEdit } from "./toolbar_title";
@@ -462,14 +463,6 @@ function handleSearchMoreButtonKeyMaybe(store: StoreContextModel, workspace: Act
   return code == "ArrowLeft" || code == "ArrowDown" || code == "ArrowRight";
 }
 
-function openSearchResultPopup(store: StoreContextModel, resultVe: VisualElement): void {
-  const boundsPx = VeFns.veBoundsRelativeToDesktopPx(store, resultVe);
-  ItemFns.handleOpenPopupClick(resultVe, store, false, {
-    x: boundsPx.x + boundsPx.w / 2,
-    y: boundsPx.y + boundsPx.h / 2,
-  });
-}
-
 function searchResultItemId(results: Array<SearchResult>, resultIndex: number): Uid | null {
   const path = results[resultIndex]?.path;
   return path?.[path.length - 1]?.id ?? null;
@@ -556,7 +549,7 @@ interface SearchResultPopup {
   resultIndex: number,
 }
 
-/** The open popup, if it shows a search result (opened with space, or stepped to with the arrow keys). */
+/** The open popup, if it shows a search result. */
 function searchResultPopupMaybe(store: StoreContextModel): SearchResultPopup | null {
   const popupSpec = store.history.currentPopupSpec();
   if (popupSpec == null || popupSpec.vePath == null) { return null; }
@@ -582,15 +575,19 @@ function searchResultPopupMaybe(store: StoreContextModel): SearchResultPopup | n
  */
 function handleSearchResultPopupArrowMaybe(store: StoreContextModel, ev: KeyboardEvent): boolean {
   if (ev.shiftKey || ev.metaKey || ev.ctrlKey || ev.altKey) { return false; }
+  return stepSearchResultPopup(store, ev.code);
+}
+
+export function stepSearchResultPopup(store: StoreContextModel, code: string): boolean {
   const popup = searchResultPopupMaybe(store);
   if (!popup) { return false; }
   const numCols = searchResultsPageColumnCount(popup.resultsPageVe);
   const numResults = popup.resultChildVes.length;
   // Left and right wrap to the adjacent row: browsing results one after another is the common case here.
   const nextIndex =
-    ev.code == "ArrowLeft" ? (popup.resultIndex > 0 ? popup.resultIndex - 1 : null) :
-    ev.code == "ArrowRight" ? (popup.resultIndex < numResults - 1 ? popup.resultIndex + 1 : null) :
-    nextSearchResultIndex(numResults, numCols, popup.resultIndex, ev.code);
+    code == "ArrowLeft" ? (popup.resultIndex > 0 ? popup.resultIndex - 1 : null) :
+    code == "ArrowRight" ? (popup.resultIndex < numResults - 1 ? popup.resultIndex + 1 : null) :
+    nextSearchResultIndex(numResults, numCols, popup.resultIndex, code);
   if (nextIndex == null) { return true; }
 
   store.search.setFocusedIndex(nextIndex);
@@ -604,7 +601,9 @@ function handleSearchResultPopupArrowMaybe(store: StoreContextModel, ev: Keyboar
     // A result still loading is drawn as its link, which must not become the popup (see focusSearchResult).
     if (!targetVe || isLink(targetVe.displayItem)) { return false; }
     openSearchResultPopup(store, targetVe);
-    store.history.setCurrentPopupRestoreFocusPath(VeFns.veToPath(targetVe));
+    if (store.history.currentPopupSpec()?.vePath == VeFns.veToPath(targetVe)) {
+      store.history.setCurrentPopupRestoreFocusPath(VeFns.veToPath(targetVe));
+    }
     arrangeNow(store, "key-search-popup-step");
     return true;
   };
@@ -623,11 +622,9 @@ function handleSearchResultPopupArrowMaybe(store: StoreContextModel, ev: Keyboar
 function handleSearchResultPopupEnterMaybe(store: StoreContextModel): boolean {
   const popup = searchResultPopupMaybe(store);
   if (!popup) { return false; }
-  const results = store.search.session()?.results ?? [];
-  const resultItemId = searchResultItemId(results, popup.resultIndex);
-  if (!resultItemId) { return false; }
-  store.history.popPopup();
-  void navigateToContainingPageOfItemAndFocus(store, resultItemId);
+  const result = store.search.session()?.results[popup.resultIndex];
+  if (!result) { return false; }
+  revealSearchResult(store, result);
   return true;
 }
 

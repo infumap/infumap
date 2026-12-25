@@ -16,7 +16,12 @@
   along with this program.  If not, see <https://www.gnu.org/licenses/>.
 */
 
-import { Component, For, createEffect, onMount } from "solid-js";
+import { Component, For, Show, createEffect, onMount } from "solid-js";
+import { ArrangeAlgorithm } from "../../items/page-item";
+import { SearchResultCaption } from "./SearchResultActions";
+import { getChatRuntime } from "../../items/chat-runtime";
+import { searchGridPopup } from "../../items/search-results";
+import { searchMatchRow } from "../../util/search-grid";
 import { VeFns } from "../../layout/visual-element";
 import { VisualElement_Desktop } from "../VisualElement";
 import { VisualElement_DesktopShadowLayer } from "../VisualElementShadow";
@@ -63,6 +68,31 @@ export const Page_QueryWorkspace: Component<PageVisualElementProps> = (props: Pa
     createDocumentTextContainerHandlers(store, () => props.visualElement, readOnlyDocumentTextSelectionIsActive);
 
   const maxScrollYPx = () => Math.max(0, pageFns().childAreaBoundsPx().h - pageFns().boundsPx().h);
+
+  let openedChat: string | null = null;
+  createEffect(() => {
+    if (!isChat()) { return; }
+    const id = pageFns().pageItem().parentId;
+    if (openedChat == id) { return; }
+    const source = searchGridPopup(store);
+    if (!source || source.result.path.at(-1)?.id != id) { return; }
+    const chat = getChatRuntime(store, id).transcript;
+    if (chat.loadState != "loaded" || !pageChildren().length) { return; }
+    openedChat = id;
+    const answers = new Map(chat.turnActivities.map(turn => [turn.assistantRootIds[0], turn.assistantText]));
+    const rows = pageChildren().map(child => child.get());
+    const index = searchMatchRow(source.result, source.query, rows.map(row => {
+      const id = row.displayItem.id;
+      return chat.userTurns[id]?.text ?? answers.get(id) ?? "";
+    }));
+    const max = maxScrollYPx();
+    if (index >= 0 && max > 0) {
+      // Only override follow-latest on opening a match. Scrolling to the bottom re-enables it as usual.
+      followingLatestChatTurn = false;
+      const top = rows[index].boundsPx.y - pageFns().boundsPx().h / 4;
+      store.perItem.setPageScrollYProp(VeFns.veidFromVe(props.visualElement), Math.min(1, Math.max(0, top / max)));
+    }
+  });
 
   onMount(() => {
     const veid = VeFns.veidFromVe(props.visualElement);
@@ -195,6 +225,11 @@ export const Page_QueryWorkspace: Component<PageVisualElementProps> = (props: Pa
             return (
               <>
                 <VisualElement_Desktop visualElement={childVes.get()} suppressLocalShadow={true} />
+                <Show when={pageFns().hasCatalogResultContext() && pageFns().pageItem().arrangeAlgorithm == ArrangeAlgorithm.Grid}>
+                  <SearchResultCaption resultVe={childVes.get()} index={index()} pageVe={props.visualElement}
+                    left={pageFns().gridPagePaddingPx()} top={pageFns().gridPageTopPaddingPx()}
+                    columns={pageFns().pageItem().gridNumberOfColumns} />
+                </Show>
                 <LinearSelectionGapCover
                   enabled={readOnlyDocumentTextSelectionIsActive}
                   inheritCursor={readOnlyDocumentTextSelectionIsActive}

@@ -1926,7 +1926,7 @@ export function mouseMove_handleNoButtonDown(store: StoreContextModel, hasUser: 
     } else if (readOnlyDocumentNoteBodyClick(HitInfoFns.getHitVe(hitInfo), hitInfo)) {
       // Also over the margins and gaps beside the text, where a press starts a text selection as on the text itself.
       document.body.style.cursor = "text";
-    } else if (copyOnlyMoveHover) {
+    } else if (copyOnlyMoveHover || searchGridCellHover.resultIndex >= 0) {
       document.body.style.cursor = "pointer";
     } else if ((hitInfo.hitboxType & HitboxFlags.ShowPointer) && !copyOnlyMoveOutHover) {
       document.body.style.cursor = "pointer";

@@ -25,6 +25,7 @@ import { ArrangeAlgorithm, PageItem, asPageItem, isPage, pageUsesEmbeddedInterac
 import { itemState } from "../../store/ItemState";
 import { StoreContextModel } from "../../store/StoreProvider";
 import { cloneBoundingBox, zeroBoundingBoxTopLeft } from "../../util/geometry";
+import { searchGridCaptionHeightPx } from "../../util/search-grid";
 import { ItemGeometry } from "../item-geometry";
 import { HitboxFlags, HitboxFns } from "../hitbox";
 import { VesCache } from "../ves-cache";
@@ -77,7 +78,8 @@ export function arrange_grid_page(
   const pageTopPaddingPx = catalogResultControlsTopInsetPx(displayItem_pageWithChildren) ?? pageSidePaddingPx;
   const gridContentWidthPx = Math.max(0, geometry.boundsPx.w - pageSidePaddingPx * 2.0);
   const cellWPx = gridContentWidthPx / numCols;
-  const cellHPx = cellWPx * (1.0 / pageItem.gridCellAspect);
+  const previewHPx = cellWPx * (1.0 / pageItem.gridCellAspect);
+  const cellHPx = previewHPx + (hasCatalogResults ? searchGridCaptionHeightPx(store.smallScreenMode()) : 0);
   const marginPx = cellWPx * 0.01;
   const pageHeightPx = pageTopPaddingPx + numRows * cellHPx + pageSidePaddingPx + catalogFooterHeightPx;
   const childAreaBoundsPx = (() => {
@@ -131,7 +133,7 @@ export function arrange_grid_page(
       x: pageSidePaddingPx + col * cellWPx + marginPx,
       y: pageTopPaddingPx + row * cellHPx + marginPx,
       w: cellWPx - marginPx * 2.0,
-      h: cellHPx - marginPx * 2.0
+      h: previewHPx - marginPx * 2.0
     };
     const childId = slots[idx].item;
     if (childId == null) {
@@ -158,9 +160,7 @@ export function arrange_grid_page(
     addLinkTriangleHitboxMaybe(cellGeometry, actualLinkItemMaybe);
     const cellIndex = row * numCols + col;
     if (hasCatalogResults) {
-      // A click anywhere in the cell, these padding hitboxes included, goes to the result's location: see
-      // navigateToSearchResultClickMaybe in mouse_up.ts. They keep a click in the padding on the result rather
-      // than the results page.
+      // The padding belongs to the preview. Leave the caption to its own button below the preview.
       const hitboxMeta = {
         focusOnly: true,
         allowOutsideBounds: true,
@@ -184,7 +184,7 @@ export function arrange_grid_page(
       }
 
       const bottomTopPx = itemLocalBottomPx;
-      const bottomHeightPx = cellLocalTopPx + cellHPx - bottomTopPx;
+      const bottomHeightPx = cellLocalTopPx + previewHPx - bottomTopPx;
       if (bottomHeightPx > 0) {
         cellGeometry.hitboxes.push(HitboxFns.create(HitboxFlags.Click, {
           x: cellLocalLeftPx,
@@ -200,7 +200,7 @@ export function arrange_grid_page(
           x: cellLocalLeftPx,
           y: Math.max(cellLocalTopPx, itemLocalTopPx),
           w: leftWidthPx,
-          h: Math.min(cellLocalTopPx + cellHPx, itemLocalBottomPx) - Math.max(cellLocalTopPx, itemLocalTopPx),
+          h: Math.min(cellLocalTopPx + previewHPx, itemLocalBottomPx) - Math.max(cellLocalTopPx, itemLocalTopPx),
         }, hitboxMeta));
       }
 
@@ -211,7 +211,7 @@ export function arrange_grid_page(
           x: rightLeftPx,
           y: Math.max(cellLocalTopPx, itemLocalTopPx),
           w: rightWidthPx,
-          h: Math.min(cellLocalTopPx + cellHPx, itemLocalBottomPx) - Math.max(cellLocalTopPx, itemLocalTopPx),
+          h: Math.min(cellLocalTopPx + previewHPx, itemLocalBottomPx) - Math.max(cellLocalTopPx, itemLocalTopPx),
         }, hitboxMeta));
       }
 

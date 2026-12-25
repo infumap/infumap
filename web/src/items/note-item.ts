@@ -1057,8 +1057,7 @@ export const NoteFns = {
     panic("not note measurable");
   },
 
-  handleLinkClick: (visualElement: VisualElement, store: StoreContextModel): void => {
-    const clickedUrl = ClickState.getLinkClickUrl();
+  handleLinkClick: (visualElement: VisualElement, store: StoreContextModel, clickedUrl = ClickState.getLinkClickUrl()): void => {
     if (clickedUrl != null && clickedUrl.trim() != "") {
       const safeUrl = safeNoteLinkUrl(clickedUrl);
       if (safeUrl == null) { return; }

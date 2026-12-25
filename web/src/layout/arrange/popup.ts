@@ -37,6 +37,8 @@ import { Item } from "../../items/base/item";
 import { ImageFns, asImageItem, isImage } from "../../items/image-item";
 import { asNoteItem, isNote, NoteFns } from "../../items/note-item";
 import { isQueryItem } from "../../items/query-item";
+import { searchGridPopup } from "../../items/search-results";
+import { searchPopupActionsHeightPx } from "../../util/search-grid";
 import { isComposite } from "../../items/composite-item";
 import { itemCanResize } from "../../items/base/capabilities-item";
 import { NoteFlags } from "../../items/base/flags-item";
@@ -281,7 +283,12 @@ function calcCellPopupGeometry(
 ): PopupGeometryResult {
   const li = createPopupLinkItem(currentPage, popupVeid);
   const actualLinkItemMaybe = popupVeid.linkIdMaybe == null ? null : standInMaybe(itemState.get(popupVeid.linkIdMaybe)!);
-  const desktopBoundsPx = store.desktopMainAreaBoundsPx();
+  const desktopBoundsPx = { ...store.desktopMainAreaBoundsPx() };
+  // Leave the search actions outside the preview, including for tall images and chat workspaces.
+  const searchPreview = searchGridPopup(store);
+  if (searchPreview) {
+    desktopBoundsPx.h = Math.max(1, desktopBoundsPx.h - searchPopupActionsHeightPx(store.smallScreenMode()));
+  }
   const desktopLocalBoundsPx = zeroBoundingBoxTopLeft(desktopBoundsPx);
 
   const popupItem = itemState.get(popupVeid.itemId);
@@ -314,6 +321,9 @@ function calcCellPopupGeometry(
     hasChildChanges = false;
     hasDefaultChanges = false;
   }
+
+  // On a phone a default page popup can be narrower than the result it previews.
+  if (searchPreview && store.smallScreenMode()) { widthNorm = Math.max(widthNorm, 0.94); }
 
   let popupAspect: number;
   if (popupPage) {
