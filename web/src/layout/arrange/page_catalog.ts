@@ -130,7 +130,7 @@ export function arrange_catalog_page(
       x: layout.horizontalMarginPx + marginPx,
       y: pageTopPaddingPx + slotIdx * rowHeightPx + marginPx,
       w: previewColumnWidthPx - marginPx * 2.0,
-      h: rowHeightPx - marginPx * 2.0,
+      h: rowHeightPx - layout.captionHeightPx - marginPx * 2.0,
     };
     const childId = slots[slotIdx].item;
     if (childId == null) {
@@ -152,7 +152,8 @@ export function arrange_catalog_page(
       w: cellBoundsPx.w / catalogScale,
       h: cellBoundsPx.h / catalogScale,
     };
-    let childGeometry = ItemFns.calcGeometry_InCell(childItem, fullSizeCellBoundsPx, false, !!(flags & ArrangeItemFlags.IsPopupRoot), false, false, false, false, false, false, store.smallScreenMode());
+    // Catalog results use the center popup hitbox even on phones. The rest of a page opens it in full.
+    let childGeometry = ItemFns.calcGeometry_InCell(childItem, fullSizeCellBoundsPx, false, !!(flags & ArrangeItemFlags.IsPopupRoot), false, false, false, false, false, false, !hasCatalogResults && store.smallScreenMode());
     if (catalogScale != 1.0) {
       childGeometry = scaleGeometry(childGeometry, { x: 0, y: 0, w: 0, h: 0 }, catalogScale);
     }

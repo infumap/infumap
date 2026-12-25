@@ -40,6 +40,7 @@ export interface CatalogLayout {
   // If false, the page is too narrow for the detail column, and the preview column spans the content width.
   showDetailColumn: boolean,
   compactSearchRow: boolean,
+  captionHeightPx: number,
   horizontalMarginPx: number,
   verticalMarginPx: number,
   contentWidthPx: number,
@@ -56,15 +57,16 @@ export function calcCatalogLayout(pageWidthPx: number, gridCellAspect: number, s
   const virtualPageWidthPx = pageWidthPx / scale;
   const contentWidthPx = calcCatalogContentWidthPx(virtualPageWidthPx);
   const detailColumnWidthPx = contentWidthPx - calcCatalogPreviewColumnWidthPx(virtualPageWidthPx) - CATALOG_DETAIL_COLUMN_PADDING_PX * 2;
-  // Search keeps the title and location even on phones. Narrow rows stack the two tap targets.
+  // Search keeps the path beside the preview even on phones.
   const showDetailColumn = searchResults || detailColumnWidthPx >= CATALOG_MIN_DETAIL_COLUMN_WIDTH_PX;
   const previewColumnWidthPx = searchResults
     ? Math.min(calcCatalogPreviewColumnWidthPx(virtualPageWidthPx), Math.round(contentWidthPx * 0.26))
     : showDetailColumn ? calcCatalogPreviewColumnWidthPx(virtualPageWidthPx) : contentWidthPx;
   const compactSearchRow = searchResults && virtualPageWidthPx < 640;
-  const minHeightPx = searchResults ? (compactSearchRow ? 172 : 136) : 0;
+  const minHeightPx = searchResults ? (compactSearchRow ? 172 : 150) : 0;
   return {
     showDetailColumn, compactSearchRow,
+    captionHeightPx: searchResults ? (compactSearchRow ? 44 : 28) * scale : 0,
     horizontalMarginPx: CATALOG_HORIZONTAL_MARGIN_PX * scale,
     verticalMarginPx: CATALOG_VERTICAL_MARGIN_PX * scale,
     contentWidthPx: contentWidthPx * scale,

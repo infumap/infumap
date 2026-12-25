@@ -6,13 +6,24 @@ import { calcCatalogLayout } from "../src/layout/catalog.ts";
 import { makeSearchStore } from "../src/store/StoreProvider_Search.ts";
 import { catalogLocations, searchExcerptParts, searchMatchRow } from "../src/util/search-results.ts";
 
-test("a narrow search catalog keeps both targets without changing a regular catalog", () => {
+test("a narrow search catalog keeps the path beside the preview", () => {
   const search = calcCatalogLayout(320, 1.5, 1, true);
   assert.equal(search.showDetailColumn, true);
   assert.equal(search.compactSearchRow, true);
   assert.ok(search.contentWidthPx - search.previewColumnWidthPx >= 200);
   assert.equal(calcCatalogLayout(320, 1.5, 1).showDetailColumn, false);
   assert.equal(calcCatalogLayout(1000, 1.5, 1, true).compactSearchRow, false);
+});
+
+test("only search results reserve space under the preview for the location link", () => {
+  for (const width of [320, 1000]) {
+    const search = calcCatalogLayout(width, 1.5, 1, true);
+    const scaled = calcCatalogLayout(width / 2, 1.5, 0.5, true);
+    assert.ok(search.captionHeightPx > 0);
+    assert.ok(search.rowHeightPx - 2 * search.cellMarginPx > search.captionHeightPx);
+    assert.equal(scaled.captionHeightPx, search.captionHeightPx / 2);
+    assert.equal(calcCatalogLayout(width, 1.5, 1).captionHeightPx, 0);
+  }
 });
 
 test("the same page can have many hits, but identically named pages need additional context", () => {

@@ -1,13 +1,13 @@
 /* Copyright (C) The Infumap Authors. SPDX-License-Identifier: AGPL-3.0-or-later */
 
-import { For, Show, createMemo, createSignal, type JSX } from "solid-js";
+import { For, Show, createMemo, createSignal } from "solid-js";
 import { Z_INDEX_LOCAL_HIGHLIGHT } from "../../constants";
 import { activateSearchResult } from "../../input/search-result";
 import type { VisualElement } from "../../layout/visual-element";
 import type { SearchFragmentMatch, SearchResult } from "../../server";
 import { useStore } from "../../store/StoreProvider";
 import { catalogPassages, formatSearchEvidenceScore, formatSearchOverallScore } from "../../util/search-result-display";
-import { searchExcerptParts, searchGridCaptionHeightPx, searchResultLocation } from "../../util/search-results";
+import { searchExcerptParts, type searchResultLocation } from "../../util/search-results";
 
 const icons = {
   locate: "M8 2.5a5.5 5.5 0 1 0 .01 0 M8 1v4 M8 11v4 M1 8h4 M11 8h4",
@@ -36,43 +36,28 @@ function buttonUp(ev: MouseEvent) {
 
 const actionClass = "pointer-events-auto flex min-w-0 cursor-pointer items-center gap-1 hover:text-blue-700 hover:underline focus-visible:underline";
 
-function LocationButton(props: {
-  resultVe: VisualElement, location: ReturnType<typeof searchResultLocation>, title: string,
-  class: string, style?: JSX.CSSProperties,
+export function SearchResultCaption(props: {
+  resultVe: VisualElement, index: number, pageVe: VisualElement, location: ReturnType<typeof searchResultLocation>,
+  layout: { left: number, top: number, columns: number, height: number, catalog: boolean },
 }) {
   const store = useStore();
+  const cell = () => props.pageVe.cellSizePx!;
+  const title = () => store.search.session()?.results[props.index]?.path.at(-1)?.title || "item";
   return (
     <Show when={props.location}>{loc =>
-      <button type="button" title={`Show in ${loc().path}`} aria-label={`Show ${props.title} in ${loc().title}`}
-        class={actionClass + " text-slate-600 " + props.class} style={props.style}
+      <button type="button" title={`Show in ${loc().path}`} aria-label={`Show ${title()} in ${loc().title}`}
+        class={actionClass + " absolute text-xs text-slate-600 " + (props.layout.catalog ? "justify-start px-1 text-left" : "justify-center px-2")}
+        style={{
+          left: `${props.layout.left + (props.index % props.layout.columns) * cell().w}px`,
+          top: `${props.layout.top + (Math.floor(props.index / props.layout.columns) + 1) * cell().h - props.layout.height}px`,
+          width: `${cell().w}px`, height: `${props.layout.height}px`, "z-index": Z_INDEX_LOCAL_HIGHLIGHT,
+        }}
         onMouseDown={buttonDown} onMouseUp={buttonUp}
         onClick={() => activateSearchResult(store, props.resultVe, "reveal")}>
         <ActionIcon name="locate" />
         <span class="truncate">In {loc().title}</span>
       </button>
     }</Show>
-  );
-}
-
-export function SearchResultCaption(props: {
-  resultVe: VisualElement, index: number, pageVe: VisualElement, left: number, top: number, columns: number,
-}) {
-  const store = useStore();
-  const height = () => searchGridCaptionHeightPx(store.smallScreenMode());
-  const cell = () => props.pageVe.cellSizePx!;
-  const result = () => store.search.session()?.results[props.index];
-  const location = () => {
-    const match = result();
-    return match ? searchResultLocation(match) : null;
-  };
-  return (
-    <LocationButton resultVe={props.resultVe} location={location()} title={result()?.path.at(-1)?.title || "item"}
-      class="absolute justify-center px-2 text-xs"
-      style={{
-        left: `${props.left + (props.index % props.columns) * cell().w}px`,
-        top: `${props.top + (Math.floor(props.index / props.columns) + 1) * cell().h - height()}px`,
-        width: `${cell().w}px`, height: `${height()}px`, "z-index": Z_INDEX_LOCAL_HIGHLIGHT,
-      }} />
   );
 }
 
@@ -87,37 +72,35 @@ function passageLabel(match: SearchFragmentMatch, itemType: string) {
   return null;
 }
 
-export function SearchCatalogDetails(props: {
-  result: SearchResult, resultVe: VisualElement, location: ReturnType<typeof searchResultLocation>,
-  metadata: string[], width: number, compact: boolean,
+export function SearchCatalogPassages(props: {
+  result: SearchResult, resultVe: VisualElement, pathLength: number, width: number, compact: boolean,
 }) {
   const store = useStore();
   const target = () => props.result.path.at(-1)!;
   const type = () => target().itemType;
   const typeName = () => typeNames[type()] ?? type().charAt(0).toUpperCase() + type().slice(1);
   const title = () => target().title?.trim() || `Untitled ${typeName().toLowerCase()}`;
-  const matches = createMemo(() => catalogPassages(props.result, type() == "note" && title().length * 8 > props.width));
+  const matches = createMemo(() => catalogPassages(props.result, type() == "note" && props.pathLength * 8 > props.width));
   const [first, setFirst] = createSignal(0);
   const limit = () => props.compact ? 1 : 2;
   const start = () => first() >= matches().length ? 0 : Math.floor(first() / limit()) * limit();
   const displayed = createMemo(() => matches().slice(start(), start() + limit()));
   const scores = store.search.showScores;
-  const details = () => {
-    const labels = [typeName(), ...props.metadata];
-    if (scores()) {
-      const overall = formatSearchOverallScore(props.result.score);
-      const titleMatch = [props.result.fragmentMatch, ...(props.result.additionalFragmentMatches ?? [])]
-        .find(match => match?.sourceKind == "item_title");
-      const titleScore = titleMatch && formatSearchEvidenceScore(titleMatch);
-      if (titleScore && !matches().some(match => match == titleMatch)) { labels.unshift("Title " + titleScore); }
-      if (props.compact && displayed().length) {
-        const score = formatSearchEvidenceScore(displayed()[0]);
-        if (score) { labels.unshift(score); }
-      }
-      if (overall) { labels.unshift(overall); }
+  const scoreLabels = createMemo(() => {
+    if (!scores()) { return ""; }
+    const labels: string[] = [];
+    const overall = formatSearchOverallScore(props.result.score);
+    const titleMatch = [props.result.fragmentMatch, ...(props.result.additionalFragmentMatches ?? [])]
+      .find(match => match?.sourceKind == "item_title");
+    const titleScore = titleMatch && formatSearchEvidenceScore(titleMatch);
+    if (titleScore && !matches().some(match => match == titleMatch)) { labels.unshift("Title " + titleScore); }
+    if (props.compact && displayed().length) {
+      const score = formatSearchEvidenceScore(displayed()[0]);
+      if (score) { labels.unshift(score); }
     }
+    if (overall) { labels.unshift(overall); }
     return labels.join(" · ");
-  };
+  });
   const excerpt = (match: SearchFragmentMatch) => {
     const text = match.text.trim().replace(/\s+/g, " ") + (match.textTruncated ? "…" : "");
     const width = Math.max(50, props.width - (passageLabel(match, type()) ? 100 : 24) - (scores() && !props.compact ? 90 : 0));
@@ -125,18 +108,7 @@ export function SearchCatalogDetails(props: {
   };
   const stop = (ev: MouseEvent) => ev.stopPropagation();
   return (
-    <div class="flex h-full w-full min-w-0 flex-col justify-center pb-2" classList={{ "gap-1": !props.compact }}>
-      <div class={props.compact ? "flex flex-col items-start" : "flex items-center justify-between gap-4"}>
-        <button type="button" class={actionClass + " max-w-full text-left text-[15px] font-semibold text-slate-900"}
-          classList={{ "min-h-10": props.compact, "min-h-6": !props.compact }}
-          title={title()} onMouseDown={buttonDown} onMouseUp={buttonUp}
-          onClick={ev => activateSearchResult(store, props.resultVe, "open", ev.clientX)}>
-          <span class="truncate">{title()}</span>
-          <Show when={type() == "file" && matches().some(match => match.pageStart)}><ActionIcon name="open" /></Show>
-        </button>
-        <LocationButton resultVe={props.resultVe} location={props.location} title={title()}
-          class={"shrink-0 text-[13px] " + (props.compact ? "min-h-10 max-w-full" : "min-h-6 max-w-[45%]")} />
-      </div>
+    <>
       <For each={displayed()}>{match => {
         const label = () => passageLabel(match, type());
         const href = () => `/files/${target().id}/fragments/${match.fragmentOrdinal}`;
@@ -170,17 +142,21 @@ export function SearchCatalogDetails(props: {
           </div>
         );
       }}</For>
-      <div class="flex min-w-0 items-center gap-2 text-xs text-slate-500" classList={{ "min-h-9": props.compact }}>
-        <span class="pointer-events-auto min-w-0 select-text" classList={{ "truncate": !props.compact, "line-clamp-2": props.compact }} title={details()} style={{ "user-select": "text" }}
-          onMouseDown={stop} onMouseMove={stop} onMouseUp={stop} onClick={stop}>{details()}</span>
-        <Show when={matches().length > limit()}>
-          <button type="button" class={actionClass + " shrink-0 text-blue-700"} classList={{ "min-h-9": props.compact }} title="Show next matches"
-            onMouseDown={buttonDown} onMouseUp={buttonUp}
-            onClick={() => setFirst(start() + limit() < matches().length ? start() + limit() : 0)}>
-            {start() + 1}{displayed().length > 1 ? "–" + (start() + displayed().length) : ""} of {matches().length}{props.compact ? "" : " matches"} ›
-          </button>
-        </Show>
-      </div>
-    </div>
+      <Show when={scoreLabels() || matches().length > limit()}>
+        <div class="flex min-w-0 items-center gap-2 text-xs text-slate-500" classList={{ "min-h-9": props.compact }}>
+          <Show when={scoreLabels()}>
+            <span class="pointer-events-auto min-w-0 select-text" classList={{ "truncate": !props.compact, "line-clamp-2": props.compact }} title={scoreLabels()} style={{ "user-select": "text" }}
+              onMouseDown={stop} onMouseMove={stop} onMouseUp={stop} onClick={stop}>{scoreLabels()}</span>
+          </Show>
+          <Show when={matches().length > limit()}>
+            <button type="button" class={actionClass + " shrink-0 text-blue-700"} classList={{ "min-h-9": props.compact }} title="Show next matches"
+              onMouseDown={buttonDown} onMouseUp={buttonUp}
+              onClick={() => setFirst(start() + limit() < matches().length ? start() + limit() : 0)}>
+              {start() + 1}{displayed().length > 1 ? "–" + (start() + displayed().length) : ""} of {matches().length}{props.compact ? "" : " matches"} ›
+            </button>
+          </Show>
+        </div>
+      </Show>
+    </>
   );
 }

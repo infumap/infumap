@@ -316,9 +316,8 @@ function handleSearchResultClickMaybe(
     if (isPage(parentVe.displayItem) && isQuerySearchResultsPage(parentVe.displayItem)) {
       if (current.actualLinkItemMaybe == null || !isLink(current.actualLinkItemMaybe)) { return false; }
       const catalog = asPageItem(parentVe.displayItem).arrangeAlgorithm == ArrangeAlgorithm.Catalog;
-      // Catalog titles open pages directly, so the entire thumbnail can be a single preview target.
       const focusOnly = catalog && current == activeVisualElement && MouseActionState.getHitMeta()?.focusOnly;
-      const preview = catalog || store.smallScreenMode() ||
+      const preview = (!catalog && store.smallScreenMode()) ||
         (current == activeVisualElement && MouseActionState.hitboxTypeIncludes(HitboxFlags.OpenPopup));
       activateSearchResult(store, current, focusOnly ? "focus" : preview ? "preview" : "open", CursorEventState.getLatestClientPx().x);
       return true;

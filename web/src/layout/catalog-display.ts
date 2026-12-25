@@ -36,6 +36,7 @@ import { PageItem, asPageItem } from "../items/page-item";
 import { asTextItem, isText } from "../items/text-item";
 import { calculateChildrenStats, formatBytes } from "../util/item-metadata";
 import { itemPathSegmentsFromItem, resolvedPathTargetItemForItem } from "../util/item-path";
+import { searchResultPathSegmentsFromPath } from "../util/search-result-display";
 import { Vector } from "../util/geometry";
 import { CATALOG_VERTICAL_MARGIN_PX } from "./catalog";
 import { VeFns, VisualElement } from "./visual-element";
@@ -60,11 +61,7 @@ export interface CatalogPageDisplayContext {
   rowDisplay: (rowIndex: number, item: Item) => CatalogRowDisplay,
 }
 
-function catalogChildrenStatsMetadataLines(stats: ChildrenStatsLike, compact = false): Array<string> {
-  if (compact) {
-    const items = `${stats.totalChildren} ${stats.totalChildren == 1 ? "item" : "items"}`;
-    return stats.totalBytes ? [items, formatBytes(stats.totalBytes)] : [items];
-  }
+function catalogChildrenStatsMetadataLines(stats: ChildrenStatsLike): Array<string> {
   return [
     `Children: ${stats.totalChildren}`,
     `Images, Text & Files: ${stats.imageFileChildren}`,
@@ -76,25 +73,24 @@ function catalogSourceItem(item: Item): Item {
   return resolvedPathTargetItemForItem(item) ?? item;
 }
 
-function catalogMetadataLines(item: Item, compact = false): Array<string> {
+function catalogMetadataLines(item: Item): Array<string> {
   const targetItem = catalogSourceItem(item);
-  const size = (bytes: number) => (compact ? "" : "Size: ") + formatBytes(bytes || 0);
   if (isImage(targetItem)) {
     const imageItem = asImageItem(targetItem);
-    const result = [size(imageItem.fileSizeBytes)];
+    const result = [`Size: ${formatBytes(imageItem.fileSizeBytes || 0)}`];
     if (imageItem.imageSizePx.w > 0 && imageItem.imageSizePx.h > 0) {
-      result.push((compact ? "" : "Image Size: ") + `${imageItem.imageSizePx.w} × ${imageItem.imageSizePx.h}`);
+      result.push(`Image Size: ${imageItem.imageSizePx.w} × ${imageItem.imageSizePx.h}`);
     }
     return result;
   }
   if (isFile(targetItem)) {
-    return [size(asFileItem(targetItem).fileSizeBytes)];
+    return [`Size: ${formatBytes(asFileItem(targetItem).fileSizeBytes || 0)}`];
   }
   if (isText(targetItem)) {
-    return [size(asTextItem(targetItem).fileSizeBytes)];
+    return [`Size: ${formatBytes(asTextItem(targetItem).fileSizeBytes || 0)}`];
   }
   if (isContainer(targetItem)) {
-    return catalogChildrenStatsMetadataLines(calculateChildrenStats(asContainerItem(targetItem)), compact);
+    return catalogChildrenStatsMetadataLines(calculateChildrenStats(asContainerItem(targetItem)));
   }
   return [];
 }
@@ -111,8 +107,8 @@ function queryResultRowDisplay(store: StoreContextModel, rowIndex: number, fallb
   if (!result) { return catalogItemRowDisplay(fallbackItem); }
   return {
     result,
-    pathSegments: [],
-    metadataLines: result.stats ? catalogChildrenStatsMetadataLines(result.stats, true) : catalogMetadataLines(fallbackItem, true),
+    pathSegments: searchResultPathSegmentsFromPath(result.path),
+    metadataLines: result.stats ? catalogChildrenStatsMetadataLines(result.stats) : catalogMetadataLines(fallbackItem),
   };
 }
 

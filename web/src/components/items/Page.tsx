@@ -52,8 +52,7 @@ import { DOCUMENT_GAP_16PX_BL } from "../../layout/document-spacing";
 import { calcCatalogLayout, CATALOG_DETAIL_COLUMN_PADDING_PX } from "../../layout/catalog";
 import { ItemType } from "../../items/base/item";
 import { catalogPageDisplayContext } from "../../layout/catalog-display";
-import { catalogLocations } from "../../util/search-results";
-import { SearchCatalogDetails } from "./SearchResultActions";
+import { SearchCatalogPassages } from "./SearchResultActions";
 import { documentPageMoveOutBoxPxMaybe, shouldShowMoveOutHandle } from "./helper";
 import { OUTLINE_COLOR, SELECTED_LIGHT } from "../../style";
 import { calcJustifiedBoxSpacingPx, calcJustifiedPagePaddingPx } from "../../layout/arrange/justified_metrics";
@@ -515,8 +514,6 @@ export const Page_Desktop: Component<VisualElementProps> = (props: VisualElement
 
     /** Pass textInteractive = false for translucent pages (other than query results), which must not respond to the mouse beyond opening the page. */
     renderCatalogMetadataMaybe: (textInteractive: boolean = true) => {
-      const locations = createMemo(() => pageFns.hasCatalogResultContext() &&
-        pageFns.pageItem().arrangeAlgorithm == ArrangeAlgorithm.Catalog ? catalogLocations(store.search.session()?.results ?? []) : []);
       const textClass = textInteractive ? "pointer-events-auto select-text" : "";
       const textStyle = textInteractive ? "cursor: text; user-select: text; " : "";
       const textMouseHandler = textInteractive ? stopTextSelectionMouseEvent : undefined;
@@ -567,52 +564,51 @@ export const Page_Desktop: Component<VisualElementProps> = (props: VisualElement
                 <div class="absolute flex items-start pointer-events-none"
                   style={`left: ${leftPx()}px; top: ${topPx()}px; width: ${naturalWidthPx()}px; height: ${naturalRowHeightPx()}px; ` +
                     `${scaleStyle()}font-size: ${FONT_SIZE_PX}px; color: #000; padding-top: ${CATALOG_DETAIL_TOP_PADDING_PX}px;`}>
-                  <Show when={rowDisplay().result} keyed fallback={
-                    <Show when={!pageFns.catalogTextAsBars()} fallback={
-                      <div class="min-w-0 w-full flex flex-col gap-[2px]">
-                        {catalogTextBar(pathTextLength(), CATALOG_DETAIL_PATH_FONT_SIZE_PX, naturalWidthPx(), 0)}
-                        <Show when={metadataLines().length > 0}>
-                          {catalogTextBar(metadataTextLength(), CATALOG_DETAIL_SUPPORT_FONT_SIZE_PX, naturalWidthPx(), CATALOG_DETAIL_SECTION_GAP_PX)}
-                        </Show>
+                  <Show when={!pageFns.catalogTextAsBars()} fallback={
+                    <div class="min-w-0 w-full flex flex-col gap-[2px]">
+                      {catalogTextBar(pathTextLength(), CATALOG_DETAIL_PATH_FONT_SIZE_PX, naturalWidthPx(), 0)}
+                      <Show when={metadataLines().length > 0}>
+                        {catalogTextBar(metadataTextLength(), CATALOG_DETAIL_SUPPORT_FONT_SIZE_PX, naturalWidthPx(), CATALOG_DETAIL_SECTION_GAP_PX)}
+                      </Show>
+                    </div>
+                  }>
+                    <div class="min-w-0 w-full flex flex-col gap-[2px]">
+                      <div class={`min-w-0 ${textClass} truncate whitespace-nowrap`}
+                        style={`${textStyle}font-size: ${CATALOG_DETAIL_PATH_FONT_SIZE_PX}px; line-height: ${CATALOG_DETAIL_LINE_HEIGHT_MULTIPLIER};`}
+                        onMouseDown={textMouseHandler}
+                        onMouseMove={textMouseHandler}
+                        onMouseUp={textMouseHandler}
+                        onClick={textMouseHandler}>
+                        <For each={pathSegments()}>{(segment, idx) =>
+                          <Show when={segment.itemType != ItemType.Composite}>
+                            <span class="inline-flex items-center">
+                              <Show when={idx() != 0}>
+                                <span class="mx-2">/</span>
+                              </Show>
+                              <span>{itemTypeIcon(segment.itemType)}</span>
+                              <span class="ml-1">{segment.title}</span>
+                            </span>
+                          </Show>
+                        }</For>
                       </div>
-                    }>
-                      <div class="min-w-0 w-full flex flex-col gap-[2px]">
-                        <div class={`min-w-0 ${textClass} truncate whitespace-nowrap`}
-                          style={`${textStyle}font-size: ${CATALOG_DETAIL_PATH_FONT_SIZE_PX}px; line-height: ${CATALOG_DETAIL_LINE_HEIGHT_MULTIPLIER};`}
+                      <Show when={rowDisplay().result} keyed>{result =>
+                        <SearchCatalogPassages result={result} resultVe={childVe()} pathLength={pathTextLength()}
+                          width={naturalWidthPx()} compact={pageFns.catalogLayout().compactSearchRow} />
+                      }</Show>
+                      <Show when={metadataLines().length > 0}>
+                        <div class={`min-w-0 ${textClass} flex items-center gap-[18px] overflow-hidden whitespace-nowrap text-neutral-700`}
+                          style={`${textStyle}font-size: ${CATALOG_DETAIL_SUPPORT_FONT_SIZE_PX}px; line-height: ${CATALOG_DETAIL_LINE_HEIGHT_MULTIPLIER}; margin-top: ${CATALOG_DETAIL_SECTION_GAP_PX}px;`}
                           onMouseDown={textMouseHandler}
                           onMouseMove={textMouseHandler}
                           onMouseUp={textMouseHandler}
                           onClick={textMouseHandler}>
-                          <For each={pathSegments()}>{(segment, idx) =>
-                            <Show when={segment.itemType != ItemType.Composite}>
-                              <span class="inline-flex items-center">
-                                <Show when={idx() != 0}>
-                                  <span class="mx-2">/</span>
-                                </Show>
-                                <span>{itemTypeIcon(segment.itemType)}</span>
-                                <span class="ml-1">{segment.title}</span>
-                              </span>
-                            </Show>
+                          <For each={metadataLines()}>{line =>
+                            <span class="shrink-0">{line}</span>
                           }</For>
                         </div>
-                        <Show when={metadataLines().length > 0}>
-                          <div class={`min-w-0 ${textClass} flex items-center gap-[18px] overflow-hidden whitespace-nowrap text-neutral-700`}
-                            style={`${textStyle}font-size: ${CATALOG_DETAIL_SUPPORT_FONT_SIZE_PX}px; line-height: ${CATALOG_DETAIL_LINE_HEIGHT_MULTIPLIER}; margin-top: ${CATALOG_DETAIL_SECTION_GAP_PX}px;`}
-                            onMouseDown={textMouseHandler}
-                            onMouseMove={textMouseHandler}
-                            onMouseUp={textMouseHandler}
-                            onClick={textMouseHandler}>
-                            <For each={metadataLines()}>{line =>
-                              <span class="shrink-0">{line}</span>
-                            }</For>
-                          </div>
-                        </Show>
-                      </div>
-                    </Show>
-                  }>{result =>
-                    <SearchCatalogDetails result={result} resultVe={childVe()} location={locations()[rowIndex()]}
-                      metadata={metadataLines()} width={naturalWidthPx()} compact={pageFns.catalogLayout().compactSearchRow} />
-                  }</Show>
+                      </Show>
+                    </div>
+                  </Show>
                 </div>
               </Show>
             </>
