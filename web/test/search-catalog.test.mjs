@@ -15,13 +15,14 @@ test("a narrow search catalog keeps the path beside the preview", () => {
   assert.equal(calcCatalogLayout(1000, 1.5, 1, true).compactSearchRow, false);
 });
 
-test("only search results reserve space under the preview for the location link", () => {
+test("the location link leaves room for catalog details even with a wide preview aspect", () => {
   for (const width of [320, 1000]) {
-    const search = calcCatalogLayout(width, 1.5, 1, true);
-    const scaled = calcCatalogLayout(width / 2, 1.5, 0.5, true);
+    const search = calcCatalogLayout(width, 3, 1, true);
+    const scaled = calcCatalogLayout(width / 2, 3, 0.5, true);
     assert.ok(search.captionHeightPx > 0);
-    assert.ok(search.rowHeightPx - 2 * search.cellMarginPx > search.captionHeightPx);
+    assert.ok(search.rowHeightPx - search.captionHeightPx >= 148);
     assert.equal(scaled.captionHeightPx, search.captionHeightPx / 2);
+    assert.equal(scaled.rowHeightPx, search.rowHeightPx / 2);
     assert.equal(calcCatalogLayout(width, 1.5, 1).captionHeightPx, 0);
   }
 });

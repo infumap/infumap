@@ -52,7 +52,8 @@ import { DOCUMENT_GAP_16PX_BL } from "../../layout/document-spacing";
 import { calcCatalogLayout, CATALOG_DETAIL_COLUMN_PADDING_PX } from "../../layout/catalog";
 import { ItemType } from "../../items/base/item";
 import { catalogPageDisplayContext } from "../../layout/catalog-display";
-import { SearchCatalogPassages } from "./SearchResultActions";
+import { catalogLocations } from "../../util/search-results";
+import { SearchCatalogPassages, SearchResultLocationButton } from "./SearchResultActions";
 import { documentPageMoveOutBoxPxMaybe, shouldShowMoveOutHandle } from "./helper";
 import { OUTLINE_COLOR, SELECTED_LIGHT } from "../../style";
 import { calcJustifiedBoxSpacingPx, calcJustifiedPagePaddingPx } from "../../layout/arrange/justified_metrics";
@@ -514,6 +515,8 @@ export const Page_Desktop: Component<VisualElementProps> = (props: VisualElement
 
     /** Pass textInteractive = false for translucent pages (other than query results), which must not respond to the mouse beyond opening the page. */
     renderCatalogMetadataMaybe: (textInteractive: boolean = true) => {
+      const locations = createMemo(() => pageFns.pageItem().arrangeAlgorithm == ArrangeAlgorithm.Catalog &&
+        pageFns.hasCatalogResultContext() ? catalogLocations(store.search.session()?.results ?? []) : []);
       const textClass = textInteractive ? "pointer-events-auto select-text" : "";
       const textStyle = textInteractive ? "cursor: text; user-select: text; " : "";
       const textMouseHandler = textInteractive ? stopTextSelectionMouseEvent : undefined;
@@ -572,7 +575,7 @@ export const Page_Desktop: Component<VisualElementProps> = (props: VisualElement
                       </Show>
                     </div>
                   }>
-                    <div class="min-w-0 w-full flex flex-col gap-[2px]">
+                    <div class="min-w-0 w-full flex flex-col gap-[2px]" classList={{ "h-full": !!rowDisplay().result }}>
                       <div class={`min-w-0 ${textClass} truncate whitespace-nowrap`}
                         style={`${textStyle}font-size: ${CATALOG_DETAIL_PATH_FONT_SIZE_PX}px; line-height: ${CATALOG_DETAIL_LINE_HEIGHT_MULTIPLIER};`}
                         onMouseDown={textMouseHandler}
@@ -607,6 +610,12 @@ export const Page_Desktop: Component<VisualElementProps> = (props: VisualElement
                           }</For>
                         </div>
                       </Show>
+                      <Show when={rowDisplay().result}>{result =>
+                        <SearchResultLocationButton resultVe={childVe()} location={locations()[rowIndex()]}
+                          title={result().path.at(-1)?.title || "item"}
+                          class="mt-auto max-w-full shrink-0 self-start justify-start text-left"
+                          style={{ height: `${pageFns.catalogLayout().captionHeightPx / pageFns.catalogScale()}px` }} />
+                      }</Show>
                     </div>
                   </Show>
                 </div>

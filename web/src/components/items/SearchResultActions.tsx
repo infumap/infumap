@@ -1,13 +1,13 @@
 /* Copyright (C) The Infumap Authors. SPDX-License-Identifier: AGPL-3.0-or-later */
 
-import { For, Show, createMemo, createSignal } from "solid-js";
+import { For, Show, createMemo, createSignal, type JSX } from "solid-js";
 import { Z_INDEX_LOCAL_HIGHLIGHT } from "../../constants";
 import { activateSearchResult } from "../../input/search-result";
 import type { VisualElement } from "../../layout/visual-element";
 import type { SearchFragmentMatch, SearchResult } from "../../server";
 import { useStore } from "../../store/StoreProvider";
 import { catalogPassages, formatSearchEvidenceScore, formatSearchOverallScore } from "../../util/search-result-display";
-import { searchExcerptParts, type searchResultLocation } from "../../util/search-results";
+import { searchExcerptParts, searchGridCaptionHeightPx, searchResultLocation } from "../../util/search-results";
 
 const icons = {
   locate: "M8 2.5a5.5 5.5 0 1 0 .01 0 M8 1v4 M8 11v4 M1 8h4 M11 8h4",
@@ -36,28 +36,43 @@ function buttonUp(ev: MouseEvent) {
 
 const actionClass = "pointer-events-auto flex min-w-0 cursor-pointer items-center gap-1 hover:text-blue-700 hover:underline focus-visible:underline";
 
-export function SearchResultCaption(props: {
-  resultVe: VisualElement, index: number, pageVe: VisualElement, location: ReturnType<typeof searchResultLocation>,
-  layout: { left: number, top: number, columns: number, height: number, catalog: boolean },
+export function SearchResultLocationButton(props: {
+  resultVe: VisualElement, location: ReturnType<typeof searchResultLocation>, title: string,
+  class: string, style?: JSX.CSSProperties,
 }) {
   const store = useStore();
-  const cell = () => props.pageVe.cellSizePx!;
-  const title = () => store.search.session()?.results[props.index]?.path.at(-1)?.title || "item";
   return (
     <Show when={props.location}>{loc =>
-      <button type="button" title={`Show in ${loc().path}`} aria-label={`Show ${title()} in ${loc().title}`}
-        class={actionClass + " absolute text-xs text-slate-600 " + (props.layout.catalog ? "justify-start px-1 text-left" : "justify-center px-2")}
-        style={{
-          left: `${props.layout.left + (props.index % props.layout.columns) * cell().w}px`,
-          top: `${props.layout.top + (Math.floor(props.index / props.layout.columns) + 1) * cell().h - props.layout.height}px`,
-          width: `${cell().w}px`, height: `${props.layout.height}px`, "z-index": Z_INDEX_LOCAL_HIGHLIGHT,
-        }}
+      <button type="button" title={`Show in ${loc().path}`} aria-label={`Show ${props.title} in ${loc().title}`}
+        class={actionClass + " text-xs text-slate-600 " + props.class} style={props.style}
         onMouseDown={buttonDown} onMouseUp={buttonUp}
         onClick={() => activateSearchResult(store, props.resultVe, "reveal")}>
         <ActionIcon name="locate" />
         <span class="truncate">In {loc().title}</span>
       </button>
     }</Show>
+  );
+}
+
+export function SearchGridCaption(props: {
+  resultVe: VisualElement, index: number, pageVe: VisualElement, left: number, top: number, columns: number,
+}) {
+  const store = useStore();
+  const height = () => searchGridCaptionHeightPx(store.smallScreenMode());
+  const cell = () => props.pageVe.cellSizePx!;
+  const result = () => store.search.session()?.results[props.index];
+  const location = () => {
+    const match = result();
+    return match ? searchResultLocation(match) : null;
+  };
+  return (
+    <SearchResultLocationButton resultVe={props.resultVe} location={location()} title={result()?.path.at(-1)?.title || "item"}
+      class="absolute justify-center px-2"
+      style={{
+        left: `${props.left + (props.index % props.columns) * cell().w}px`,
+        top: `${props.top + (Math.floor(props.index / props.columns) + 1) * cell().h - height()}px`,
+        width: `${cell().w}px`, height: `${height()}px`, "z-index": Z_INDEX_LOCAL_HIGHLIGHT,
+      }} />
   );
 }
 

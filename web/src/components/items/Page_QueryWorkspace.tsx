@@ -16,12 +16,12 @@
   along with this program.  If not, see <https://www.gnu.org/licenses/>.
 */
 
-import { Component, For, Show, createEffect, createMemo, onMount } from "solid-js";
+import { Component, For, Show, createEffect, onMount } from "solid-js";
 import { ArrangeAlgorithm } from "../../items/page-item";
-import { SearchResultCaption } from "./SearchResultActions";
+import { SearchGridCaption } from "./SearchResultActions";
 import { getChatRuntime } from "../../items/chat-runtime";
 import { searchResultPopup } from "../../items/search-results";
-import { catalogLocations, searchGridCaptionHeightPx, searchMatchRow, searchResultLocation } from "../../util/search-results";
+import { searchMatchRow } from "../../util/search-results";
 import { VeFns } from "../../layout/visual-element";
 import { VisualElement_Desktop } from "../VisualElement";
 import { VisualElement_DesktopShadowLayer } from "../VisualElementShadow";
@@ -59,20 +59,6 @@ export const Page_QueryWorkspace: Component<PageVisualElementProps> = (props: Pa
   const pageFns = () => props.pageFns;
   const isChat = () => pageFns().pageItem().clientOnlyKind == ClientOnlyItemKind.QueryChatPage;
   const pageChildren = () => VesCache.render.getChildren(VeFns.veToPath(props.visualElement))();
-  const isCatalog = () => pageFns().pageItem().arrangeAlgorithm == ArrangeAlgorithm.Catalog;
-  const captionLayout = createMemo(() => isCatalog() ? {
-    catalog: true, columns: 1, left: pageFns().catalogContentLeftPx(), top: pageFns().catalogPageTopPaddingPx(),
-    height: pageFns().catalogLayout().captionHeightPx,
-  } : {
-    catalog: false, columns: pageFns().pageItem().gridNumberOfColumns,
-    left: pageFns().gridPagePaddingPx(), top: pageFns().gridPageTopPaddingPx(),
-    height: searchGridCaptionHeightPx(store.smallScreenMode()),
-  });
-  const locations = createMemo(() => {
-    if (!pageFns().hasCatalogResultContext()) { return []; }
-    const results = store.search.session()?.results ?? [];
-    return isCatalog() ? catalogLocations(results) : results.map(searchResultLocation);
-  });
 
   // As for a read-only document page shown as the root (e.g. a markdown file), so that text selection runs across
   // paragraphs and table cells, copies with the document's structure, and extends with the keyboard.
@@ -239,9 +225,10 @@ export const Page_QueryWorkspace: Component<PageVisualElementProps> = (props: Pa
             return (
               <>
                 <VisualElement_Desktop visualElement={childVes.get()} suppressLocalShadow={true} />
-                <Show when={pageFns().hasCatalogResultContext()}>
-                  <SearchResultCaption resultVe={childVes.get()} index={index()} pageVe={props.visualElement}
-                    location={locations()[index()]} layout={captionLayout()} />
+                <Show when={pageFns().hasCatalogResultContext() && pageFns().pageItem().arrangeAlgorithm == ArrangeAlgorithm.Grid}>
+                  <SearchGridCaption resultVe={childVes.get()} index={index()} pageVe={props.visualElement}
+                    left={pageFns().gridPagePaddingPx()} top={pageFns().gridPageTopPaddingPx()}
+                    columns={pageFns().pageItem().gridNumberOfColumns} />
                 </Show>
                 <LinearSelectionGapCover
                   enabled={readOnlyDocumentTextSelectionIsActive}
