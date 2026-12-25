@@ -63,13 +63,13 @@ export const Page_QueryWorkspace: Component<PageVisualElementProps> = (props: Pa
     if (!pageFns().hasCatalogResultContext()) { return null; }
     if (pageFns().pageItem().arrangeAlgorithm == ArrangeAlgorithm.Catalog) {
       return {
-        columns: 1, left: pageFns().catalogContentLeftPx(), top: pageFns().catalogPageTopPaddingPx(),
+        columns: 1, left: pageFns().catalogContentLeftPx(), gridTop: null,
         height: pageFns().catalogLayout().captionHeightPx,
       };
     }
     return {
       columns: pageFns().pageItem().gridNumberOfColumns,
-      left: pageFns().gridPagePaddingPx(), top: pageFns().gridPageTopPaddingPx(),
+      left: pageFns().gridPagePaddingPx(), gridTop: pageFns().gridPageTopPaddingPx(),
       height: searchGridCaptionHeightPx(store.smallScreenMode()),
     };
   });

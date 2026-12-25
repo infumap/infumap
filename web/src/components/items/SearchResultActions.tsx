@@ -38,10 +38,19 @@ const actionClass = "pointer-events-auto flex min-w-0 cursor-pointer items-cente
 
 export function SearchResultCaption(props: {
   resultVe: VisualElement, index: number, pageVe: VisualElement,
-  layout: { left: number, top: number, columns: number, height: number },
+  layout: { left: number, gridTop: number | null, columns: number, height: number },
 }) {
   const store = useStore();
   const cell = () => props.pageVe.cellSizePx!;
+  const captionTop = () => {
+    const { gridTop, columns, height } = props.layout;
+    // Keep catalog captions with short previews. Grid captions share a baseline across each row.
+    if (gridTop == null) {
+      const { y, h } = props.resultVe.boundsPx;
+      return y + h;
+    }
+    return gridTop + (Math.floor(props.index / columns) + 1) * cell().h - height;
+  };
   const result = () => store.search.session()?.results[props.index];
   const pageTitle = () => {
     const match = result();
@@ -54,7 +63,7 @@ export function SearchResultCaption(props: {
         class={actionClass + " absolute justify-center text-xs text-slate-600"}
         style={{
           left: `${props.layout.left + (props.index % props.layout.columns) * cell().w}px`,
-          top: `${props.layout.top + (Math.floor(props.index / props.layout.columns) + 1) * cell().h - props.layout.height}px`,
+          top: `${captionTop()}px`,
           "padding-inline": `${Math.min(8, cell().w * 0.05)}px`,
           width: `${cell().w}px`, height: `${props.layout.height}px`, "z-index": Z_INDEX_LOCAL_HIGHLIGHT,
         }}
