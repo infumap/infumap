@@ -124,10 +124,28 @@ const App: Component = () => {
     return currentPagePath;
   };
 
+  const replaceWithLogin = (path: string): string => {
+    store.history.writeBrowserEntry(`/login?redirect=${encodeURIComponent(path)}`, "replace", false);
+    return "/login";
+  };
+
+  // Resolve these paths before username lookup on both initial load and browser traversal.
+  // Chats has a page ID, so opening its shortcut should leave just that page in history.
+  const resolveBrowserPath = (): string => {
+    const path = window.location.pathname;
+    if (path != SEARCH_PATH && path != "/chats") { return path; }
+    const user = store.user.getUserMaybe();
+    if (!user) { return replaceWithLogin(path); }
+    if (path == SEARCH_PATH) { return path; }
+    const chatsPath = `/${user.queriesPageId}`;
+    store.history.writeBrowserEntry(chatsPath, "replace", false);
+    return chatsPath;
+  };
+
   onMount(async () => {
     store.history.initializeBrowserEntry();
-    store.currentUrlPath.set(window.location.pathname);
     await store.user.hydrateFromServer();
+    store.currentUrlPath.set(resolveBrowserPath());
     await store.general.retrieveInstallationState();
     window.addEventListener('popstate', windowPopStateListener);
   });
@@ -166,8 +184,7 @@ const App: Component = () => {
     if (message.includes("Reason: auth")) {
       if (origin == null && store.user.getUserMaybe() == null) {
         // Replace the inaccessible destination so Forward history remains available.
-        store.history.writeBrowserEntry(`/login?redirect=${encodeURIComponent(urlPath)}`, "replace", false);
-        store.currentUrlPath.set("/login");
+        store.currentUrlPath.set(replaceWithLogin(urlPath));
         text = "Sign in to open this page";
       } else {
         text = "You do not have access to this page";
@@ -189,7 +206,6 @@ const App: Component = () => {
     const direction = store.history.activateBrowserEntry(e.state);
     store.overlay.clear();
 
-    const p = window.location.pathname;
     if (direction == null) {
       store.overlay.toolbarTransientMessage.set({
         text: "This history entry has no valid ID. Reload to open this page.",
@@ -197,6 +213,7 @@ const App: Component = () => {
       });
       return;
     }
+    const p = resolveBrowserPath();
     if (p == "/login" || p == "/signup" || p == "/setup") {
       // The browser has already changed entries; restoring a route must not push one.
       store.history.writeBrowserEntry(p, "restore", false);

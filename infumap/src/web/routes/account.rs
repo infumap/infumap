@@ -379,9 +379,9 @@ pub struct RegisterResponse {
   err: Option<String>,
 }
 
-const RESERVED_NAMES: [&'static str; 21] = [
-  "login", "logout", "register", "signin", "signup", "settings", "item", "items", "page", "table", "image", "text",
-  "rating", "file", "blob", "about", "add", "delete", "remove", "update", "admin",
+const RESERVED_NAMES: &[&str] = &[
+  "login", "logout", "register", "signin", "signup", "settings", "search", "chats", "item", "items", "page", "table",
+  "image", "text", "rating", "file", "blob", "about", "add", "delete", "remove", "update", "admin",
 ];
 
 /// Expects an already lowercased name. The character set keeps names unambiguous under case
@@ -395,6 +395,9 @@ fn validate_new_username(username: &str) -> Result<(), &'static str> {
   }
   if !username.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-' || b == b'_') {
     return Err("username may only contain letters, digits, '-' and '_'");
+  }
+  if RESERVED_NAMES.contains(&username) {
+    return Err("username not available");
   }
   Ok(())
 }
@@ -426,7 +429,6 @@ pub async fn register(
   if db.user.get_by_username_case_insensitive(&username).is_some()
     || db.pending_user.get_by_username_case_insensitive(&username).is_some()
     || is_uid(&username)
-    || RESERVED_NAMES.contains(&username.as_str())
   {
     return json_response(&RegisterResponse { success: false, err: Some(String::from("username not available")) });
   }
@@ -1148,11 +1150,14 @@ mod tests {
 
   #[test]
   fn new_username_validation() {
-    for ok in ["matt", "m_t-2", "abc", "abcdefghijklmnop"] {
+    for ok in ["matt", "m_t-2", "abc", "abcdefghijklmnop", "queries"] {
       assert!(validate_new_username(ok).is_ok(), "{}", ok);
     }
     for bad in ["ab", "abcdefghijklmnopq", "Matt", "ma tt", "ma/tt", "ma%tt", "mätt", "\u{212A}elvin"] {
       assert!(validate_new_username(bad).is_err(), "{}", bad);
+    }
+    for reserved in ["search", "chats"] {
+      assert_eq!(validate_new_username(reserved), Err("username not available"));
     }
   }
 }

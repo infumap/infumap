@@ -51,7 +51,7 @@ export default defineConfig(({ command, mode }) => {
           target: `http://${host}:8000`,
           changeOrigin: false
         },
-        '/chat': {
+        '/chat/': {
           target: `http://${host}:8000`,
           changeOrigin: false
         },

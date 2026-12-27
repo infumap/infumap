@@ -9,6 +9,9 @@ on the server as you go. Select an earlier chat to continue it, even after closi
 | Open or focus the chat panel | ⌘K | Ctrl+K |
 | Search | ⌘⇧F | Ctrl+Shift+F |
 
+Open `/chats` on your Infumap server to go to your Chats page. The address bar changes to
+that page's ID. Open `/search` to start a search. Reloading clears the search text and results.
+
 ## Chat panel
 
 Click the panel title to switch chats. **Pin** keeps the panel open across pages.

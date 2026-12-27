@@ -105,8 +105,7 @@ export function switchToItem(store: StoreContextModel, itemId: Uid, clearHistory
   store.currentUrlPath.set(updateHistory ? url : window.location.pathname);
 }
 
-// /search can be an account's home page. The first segment here cannot be a username.
-export const SEARCH_PATH = "/~/search";
+export const SEARCH_PATH = "/search";
 
 export function navigateToSearch(store: StoreContextModel, restore = false): void {
   const user = store.user.getUserMaybe();
