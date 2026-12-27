@@ -27,7 +27,7 @@ import { StoreContextModel } from "../../store/StoreProvider";
 import { cloneBoundingBox, zeroBoundingBoxTopLeft } from "../../util/geometry";
 import { ItemGeometry } from "../item-geometry";
 import { HitboxFlags, HitboxFns } from "../hitbox";
-import { addContiguousStackedGapHitboxes, addContiguousStackedRowMarginHitboxes, childIdsSizingPageDuringMove, getMovingTreeItemInParentMaybe, getVePropertiesForItem, scaleGeometry, withMoveSourceGaps, standInMaybe } from "./util";
+import { childIdsSizingPageDuringMove, getMovingTreeItemInParentMaybe, getVePropertiesForItem, scaleGeometry, withMoveSourceGaps, standInMaybe } from "./util";
 import { addLinkTriangleHitboxMaybe } from "../link-triangle";
 import { VesCache } from "../ves-cache";
 import { MoveSourceOutline, VeFns, VisualElementFlags, VisualElementPath, VisualElementRelationships, VisualElementSpec } from "../visual-element";
@@ -164,6 +164,7 @@ export function arrange_catalog_page(
     if (hasCatalogResults) {
       // The thumbnail takes precedence over the focus-only hitbox covering the rest of the row.
       childGeometry.hitboxes.push(HitboxFns.create(HitboxFlags.Click | HitboxFlags.ShowPointer, zeroBoundingBoxTopLeft(childGeometry.boundsPx)));
+      // Splitting gaps between fitted thumbnails would let the next result claim part of this row's caption.
       childGeometry.hitboxes.push(HitboxFns.create(HitboxFlags.Click, {
         x: -childGeometry.boundsPx.x,
         y: pageTopPaddingPx + childGeometry.row * rowHeightPx - childGeometry.boundsPx.y,
@@ -172,6 +173,7 @@ export function arrange_catalog_page(
       }, {
         focusOnly: true,
         allowOutsideBounds: true,
+        includeEdges: true,
       }));
     }
     childGeometries.push({
@@ -179,11 +181,6 @@ export function arrange_catalog_page(
       actualLinkItemMaybe,
       geometry: childGeometry,
     });
-  }
-
-  if (hasCatalogResults) {
-    addContiguousStackedGapHitboxes(childGeometries.map(entry => entry.geometry), childAreaBoundsPx.w);
-    addContiguousStackedRowMarginHitboxes(childGeometries.map(entry => entry.geometry), childAreaBoundsPx.w);
   }
 
   for (const child of childGeometries) {
