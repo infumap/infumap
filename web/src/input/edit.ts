@@ -1534,9 +1534,15 @@ export function edit_tableColumnHeaderTabKeyHandler(store: StoreContextModel, ev
   return true;
 }
 
+// Arrow keys from nested fields such as Search bubble to the page editor. Their caret belongs to
+// the field, so restoring the document selection during selectionchange can hide it.
+function isDocumentArrowKey(ev: KeyboardEvent): boolean {
+  return isArrowKey(ev.key) && !(ev.target instanceof HTMLInputElement || ev.target instanceof HTMLTextAreaElement);
+}
+
 export const edit_keyUpHandler = (store: StoreContextModel, ev: KeyboardEvent) => {
   if (edit_compositionKeyGuard(store, ev)) { return; }
-  if (isArrowKey(ev.key)) {
+  if (isDocumentArrowKey(ev)) {
     keyUp_Arrow(store);
   }
 }
@@ -1564,7 +1570,7 @@ const keyUp_Arrow = (store: StoreContextModel) => {
 export const edit_keyDownHandler = (store: StoreContextModel, visualElement: VisualElement, ev: KeyboardEvent) => {
   if (ev.defaultPrevented || edit_structuralKeyDownGuard(store, ev)) { return; }
   if (ev.isComposing || ev.keyCode == 229) { return; }
-  if (isArrowKey(ev.key)) {
+  if (isDocumentArrowKey(ev)) {
     const itemPath = store.overlay.textEditInfo()!.itemPath;
     const editingDomId = itemPath + ":title";
     const textElement = document.getElementById(editingDomId);
