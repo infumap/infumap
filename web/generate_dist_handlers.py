@@ -78,6 +78,21 @@ pub fn serve_dist_routes(req: &Request<hyper::body::Incoming>) -> Option<Respons
     (&Method::GET, "/add" | "/add/") => Some(Response::builder().header(hyper::header::CACHE_CONTROL, "no-cache").header(hyper::header::CONTENT_TYPE, "text/html").body(full_body(include_str!("../../dist/add.html"))).unwrap()),
 """
 
+# Vite copies public files to the dist root without content hashes. Revalidate
+# them so installed apps can pick up changes at the same URLs.
+for filename, content_type in [
+    ("infumap.webmanifest", "application/manifest+json"),
+    ("infumap-add.webmanifest", "application/manifest+json"),
+    ("apple-touch-icon.png", "image/png"),
+    ("infumap-192.png", "image/png"),
+    ("infumap-512.png", "image/png"),
+]:
+    output += f'''    (&Method::GET, "/{filename}") => Some(Response::builder()
+      .header(hyper::header::CACHE_CONTROL, "no-cache")
+      .header(hyper::header::CONTENT_TYPE, "{content_type}")
+      .body(full_body(include_bytes!("../../dist/{filename}").as_slice())).unwrap()),
+'''
+
 for f in js_files:
     with open(os.path.join(directory, f), "rb") as js_file:
         # Compress once at build time; a fixed timestamp avoids changing the

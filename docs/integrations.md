@@ -25,14 +25,9 @@ You can disconnect from extension options ("Disconnect") or revoke sessions in `
 
 ## iOS
 
-Infumap provides an "add" page (*https://<www.myserver.com>/add*) which allows you to easily add notes or upload images from your iOS device.
+You can install two Home Screen icons for the same Infumap server. **Infumap** opens the main app at `/`. **Infumap Add** opens `/add` for adding notes, links and images. Both use the IM logo.
 
-For easy access, create an icon on your iOS home page that links to this page. To do that, navigate to the add page in Safari, select the "share" icon then scroll down and select "Add to Home Screen" ([instructions](https://www.youtube.com/watch?v=BOQfN3QA_wU)).
-
-
-You'll be prompted to log in if you aren't already.
-
-The main Infumap interface is also usable on your iOS device (if a little small).
+In Safari, visit the page you want and sign in if prompted. Once that page appears, tap **Share** → **Add to Home Screen**, enable **Open as Web App** if offered, then tap **Add**. Repeat for the other page to install both.
 
 
 ## Drag / Drop

@@ -40,6 +40,12 @@ Arguments:
                  For backward compatibility, a bare positional argument is
                  treated as the target triple.
 
+Targets:
+  x86_64-unknown-linux-musl   infumap for Intel/AMD Linux
+  aarch64-unknown-linux-musl  infumap for ARM64 Linux, including 64-bit Raspberry Pi
+  aarch64-apple-darwin        infumap for Apple Silicon macOS (build on macOS)
+                              Add --macos-menu-bar for infumap-macos.
+
 Linux musl targets use Zig and cargo-zigbuild (see docs/developer.md).
 Use ./build-release.sh to build and package a release executable.
 EOF
