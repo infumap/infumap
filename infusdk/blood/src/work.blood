@@ -1,0 +1,82 @@
+// Copyright (C) The Infumap Authors. SPDX-License-Identifier: AGPL-3.0-or-later
+namespace infusdk
+
+priv fn validate_input(input: WorkInput) fails { Invalid } {
+    let count = 0u64
+    if input.attached.is_some() { count += 1 }
+    if input.parent.is_some() { count += 1 }
+    if input.item.is_some() { count += 1 }
+    if input.cell.is_some() { count += 1 }
+    if input.column.is_some() { count += 1 }
+    if input.children.is_some() || input.field.is_some() { count += 1 }
+    if count != 1 || input.attached == .Some(false) || input.parent == .Some(false) ||
+        input.column.is_some() != input.index.is_some() || (input.deleted.is_some() && input.column.is_none()) {
+        fail Invalid { reason: "Invalid work input" }
+    }
+    for id in [input.item.clone(), input.children.clone(), input.column.clone()] {
+        if id is .Some(value) && !is_uid(value) { fail Invalid { reason: "Invalid work input id" } }
+    }
+    if input.index is .Some(index) && index < 0 { fail Invalid { reason: "Negative column index" } }
+    for name in [input.cell.clone(), input.field.clone()] {
+        if name is .Some(value) && (value.is_empty() || value != value.trim()) {
+            fail Invalid { reason: "Expected a nonempty work input name" }
+        }
+    }
+}
+
+priv fn has_definition(item: Item) -> bool {
+    item.instruction.is_some() || item.work_model.is_some() || item.work_answer.is_some() ||
+        item.work_inputs.is_some() || !item.work_tools.is_empty()
+}
+
+// Historic log entries can contain overrides. Enforce the final recipe rules on API input.
+pub fn Item.validate_definition(item: Item) fails { Invalid } {
+    let recipe = item.work_recipe == .Some(true)
+    if item.archetype_id.is_some() && (recipe || has_definition(item)) {
+        fail Invalid { reason: "A recipe instance cannot override its definition" }
+    }
+    if recipe && item.work_run.is_some() { fail Invalid { reason: "A recipe cannot run" } }
+}
+
+priv fn validate_work(item: Item) fails { Invalid } {
+    if item.item_type != .Work {
+        optional(has_definition(item) || item.archetype_id.is_some() || item.work_recipe.is_some() ||
+            item.work_run.is_some() || item.work_sources_changed.is_some() || item.work_execution.is_some(),
+            false, "work settings")?
+        return
+    }
+    if item.archetype_id is .Some(id) && (!is_uid(id) || id == item.id) {
+        fail Invalid { reason: "Invalid recipe id" }
+    }
+    if item.work_inputs is .Some(inputs) {
+        for input in inputs { validate_input(input)? }
+    }
+    if item.work_model is .Some(model) && (model.backend.trim().is_empty() || model.model.trim().is_empty()) {
+        fail Invalid { reason: "Expected a provider and model" }
+    }
+    if item.work_run is .Some(run) {
+        if run.error.is_some() && run.status != .Failed { fail Invalid { reason: "Unexpected run error" } }
+        if run.ran_with is .Some(reads) {
+            for read in reads {
+                if !is_uid(read.id) { fail Invalid { reason: "Invalid read id" } }
+            }
+        }
+    }
+    if item.work_answer is .Some(answer) && answer.columns is .Some(columns) {
+        if answer.answer_type != .Table || columns.is_empty() { fail Invalid { reason: "Invalid answer columns" } }
+        let seen = Set.new<str>()
+        for name in columns {
+            if name.is_empty() || name.trim() != name || name.contains("\n") || name.contains("\r") ||
+                !seen.insert(name.clone()) { fail Invalid { reason: "Invalid answer column" } }
+        }
+    }
+    for tool in item.work_tools {
+        if tool.is_empty() || tool.len() > 32 || tool == "infumap_write" {
+            fail Invalid { reason: "Invalid read-only tool" }
+        }
+        for i in 0..tool.len() {
+            let c = tool.byte(i)
+            if c != 95 && !std.text.is_ascii_alnum(c) { fail Invalid { reason: "Invalid tool id" } }
+        }
+    }
+}

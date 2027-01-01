@@ -289,7 +289,7 @@ chat, curated by linking items into the page by hand; steps 5–8 add collection
 
 ### 1. Collection flag and resolver (server only) — done
 
-- `PAGE_COLLECTION_FLAG = 0x1000` in `infusdk/src/item/mod.rs`, `PageFlags.Collection = 0x1000` in `flags-item.ts`.
+- `PAGE_COLLECTION_FLAG = 0x1000` in `infusdk/rust/src/item/mod.rs`, `PageFlags.Collection = 0x1000` in `flags-item.ts`.
   0x004–0x020 are unassigned in TS too; check history before reusing them. 0x1000 is the next unused bit.
 - `scope.rs`:
   - `collection_page(db, user_id, id)`: owned page, flag set, not under the trash page, else missing.

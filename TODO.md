@@ -20,7 +20,7 @@
 
 - Log-file locking: `KVStore` has no mechanism to prevent multiple processes opening the same log. Add exclusive
   locking so a second server or a local CLI command can't write concurrently to the same store
-  ([kv_store.rs](infusdk/src/db/kv_store.rs); the server shutdown requirement is documented in [cli.md](docs/cli.md)).
+  ([kv_store.rs](infusdk/rust/src/db/kv_store.rs); the server shutdown requirement is documented in [cli.md](docs/cli.md)).
 
 - Runtime validation of item responses: many item `fromObject` functions accept `any` and copy fields without
   checking their types. Validate incoming fields, including flags, and report malformed responses before they

@@ -1,0 +1,44 @@
+// Copyright (C) The Infumap Authors. SPDX-License-Identifier: AGPL-3.0-or-later
+namespace infusdk
+
+@derive(std.Json)
+priv struct Fixture { entry: Raw, api: Raw, update: Raw, hash: str }
+
+// Ignore object member order, including in nested settings, but keep array order.
+priv fn same_json(a: std.json.Value, b: std.json.Value) -> bool {
+    if a.kind() != b.kind() || a.len() != b.len() { return false }
+    if a is .Object { keys, values } {
+        for i in 0..a.len() {
+            let .Some(v) = b.get_view(keys[i]) else { return false }
+            if !same_json(values[i], v) { return false }
+        }
+        return true
+    }
+    if a is .List(items) && b is .List(other) {
+        for i in 0..a.len() {
+            if !same_json(items[i], other[i]) { return false }
+        }
+        return true
+    }
+    a == b
+}
+
+test "shared Rust and Blood log, API, update and hash contract" {
+    provide { std.sys.Host } {
+        let text = std.sys.Fs.read_text("../fixtures/items.jsonl")?
+        let count = 0u64
+        for line in text.lines() {
+            let row = std.json.decode<Fixture>(line)?
+            let item = Item.from_log_json(row.entry.value)?
+            assert same_json(std.json.Value.parse(item.to_log_json()?)?, std.json.Value.parse(row.entry.value)?)
+            assert same_json(std.json.Value.parse(item.to_api_json()?)?, std.json.Value.parse(row.api.value)?)
+            assert Item.from_api_json(row.api.value)?.id == item.id
+            assert item.content_hash()? == row.hash
+            let updated = apply_json_update(item, row.update.value)?
+            assert updated.last_modified_date == item.last_modified_date + 1
+            assert same_json(std.json.Value.parse(create_json_update(item, updated)?)?, std.json.Value.parse(row.update.value)?)
+            count += 1
+        }
+        assert count == 14
+    }
+}

@@ -1,0 +1,131 @@
+// Copyright (C) The Infumap Authors. SPDX-License-Identifier: AGPL-3.0-or-later
+namespace infusdk
+
+pub fn validate_columns(columns: [TableColumn]) fails { Invalid } {
+    let seen = Set.new<str>()
+    for i in 1..columns.len() {
+        let name = columns[i].name.trim()
+        if name.is_empty() || name != columns[i].name || !seen.insert(std.text.ascii_lower_str(name)) {
+            fail Invalid { reason: "Expected unique, trimmed field names" }
+        }
+    }
+}
+
+pub fn generated_column_names(headings: [str]) -> Vec<str> {
+    let reserved = Set.new<str>()
+    for i in 1..headings.len() { reserved.insert(std.text.ascii_lower_str(headings[i].trim())) }
+    let seen = Set.new<str>()
+    let result: Vec<str> = []
+    if !headings.is_empty() { result.push(headings[0].clone()) }
+    for i in 1..headings.len() {
+        let name = headings[i].trim()
+        if !name.is_empty() && seen.insert(std.text.ascii_lower_str(name)) {
+            result.push(move name)
+            continue
+        }
+        let base = if name.is_empty() { "col $i" } else { name.clone() }
+        let next = base.clone()
+        let suffix = 2u64
+        while !reserved.insert(std.text.ascii_lower_str(next)) {
+            next = "$base ($suffix)"
+            suffix += 1
+        }
+        result.push(move next)
+    }
+    result
+}
+
+pub enum RowCell { Row(str), Attachment(str), Field(str) }
+pub struct TableRow {
+    pub holder_id: str,
+    pub cells: Vec<RowCell>,
+    pub inline: Vec<str>,
+    pub overflow: Vec<str>,
+}
+
+pub fn TableRow.attachment_id(row: TableRow, column: u64) -> Option<str> {
+    if column < row.cells.len() && row.cells[column] is .Attachment(id) { return .Some(id.clone()) }
+    .None
+}
+
+pub fn TableRow.ordered_attachments(row: TableRow) -> Vec<str> {
+    let ids: Vec<str> = []
+    let configured = Set.new<str>()
+    for cell in row.cells {
+        if cell is .Attachment(id) {
+            configured.insert(id.clone())
+            ids.push(id.clone())
+        }
+    }
+    ids.append_cloned(row.inline)
+    for id in row.overflow {
+        if !configured.contains(id) { ids.push(id.clone()) }
+    }
+    ids
+}
+
+/// Resolve placements before following links. Hidden columns are still present in cells.
+pub fn resolve_table_row(table: Item, row_id: str, holder_id: str, ordered: [Item]) -> TableRow fails { Invalid } {
+    let .Some(columns) = table.table_columns else { fail Invalid { reason: "Missing table columns" } }
+    validate_columns(columns)?
+    let visible = table.number_of_visible_columns ?? columns.len().to_i64()
+    let named = Map.new<str, u64>()
+    let cells: Vec<RowCell> = [.Row(row_id.clone())]
+    for i in 1..columns.len() {
+        named.insert(std.text.ascii_lower_str(columns[i].name), i)
+        cells.push(.Field(columns[i].name.clone()))
+    }
+    let inline: Vec<str> = []
+    let overflow: Vec<str> = []
+    let seen = Set.new<str>()
+    for item in ordered {
+        let name = (item.field.clone() ?? "").trim()
+        if name.is_empty() {
+            if item.item_type != .Placeholder { inline.push(item.id.clone()) }
+            continue
+        }
+        let key = std.text.ascii_lower_str(name)
+        if item.item_type == .Placeholder || !seen.insert(key.clone()) {
+            fail Invalid { reason: "Invalid or duplicate attachment field $name" }
+        }
+        if named.lookup(key) is .Some(column) {
+            cells[column] = .Attachment(item.id.clone())
+            if column.to_i64() < visible { continue }
+        }
+        overflow.push(item.id.clone())
+    }
+    TableRow { holder_id: holder_id.clone(), cells: move cells, inline: move inline, overflow: move overflow }
+}
+
+pub fn Item.shows_field(item: Item, field: str) -> bool {
+    let .Some(columns) = item.table_columns else { return false }
+    let visible = item.number_of_visible_columns ?? columns.len().to_i64()
+    let key = std.text.ascii_lower_str(field)
+    for i in 1..columns.len() {
+        if i.to_i64() >= visible { break }
+        if std.text.ascii_lower_str(columns[i].name) == key { return true }
+    }
+    false
+}
+
+pub fn embedded_table_size_from_page(page: Item, parent: Item) -> Dimensions fails { Invalid } {
+    if page.item_type != .Page || parent.item_type != .Page { fail Invalid { reason: "Expected two pages" } }
+    if page.saved_table_settings is .Some(saved) {
+        return Dimensions { w: saved.spatial_width_gr, h: saved.spatial_height_gr }
+    }
+    let .Some(columns) = page.table_columns else { fail Invalid { reason: "Missing table columns" } }
+    let .Some(n) = page.number_of_visible_columns else { fail Invalid { reason: "Missing visible count" } }
+    let width = 0i64
+    for i in 0..columns.len() {
+        if i.to_i64() >= n { break }
+        width = width.saturating_add(columns[i].width_gr)
+    }
+    let minimum = 8 * GRID_SIZE
+    let maximum = std.num.max(minimum, parent.inner_spatial_width_gr ?? minimum)
+    Dimensions { w: std.num.clamp(width, minimum, maximum), h: 6 * GRID_SIZE }
+}
+
+pub fn page_width_from_table(table: Item) -> i64 fails { Invalid } {
+    if table.item_type != .Table { fail Invalid { reason: "Expected a table" } }
+    if table.saved_page_settings is .Some(saved) { saved.spatial_width_gr } else { 4 * GRID_SIZE }
+}

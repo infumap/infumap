@@ -21,7 +21,7 @@ readonly ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 readonly LOCAL_CARGO_HOME="$ROOT_DIR/.audit-cache/cargo"
 readonly CRATE_DIRS=(
   "infumap"
-  "infusdk"
+  "infusdk/rust"
 )
 
 print_usage() {
@@ -108,7 +108,7 @@ run_cargo_deny() {
     )
     ensure_lockfile "$crate_dir"
 
-    if [[ "$crate_dir" == "infusdk" ]]; then
+    if [[ "$crate_dir" == "infusdk/rust" ]]; then
       # This crate shares the top-level deny.toml, but some ignore entries only apply to infumap.
       deny_cmd+=(-A advisory-not-detected)
     fi
@@ -157,7 +157,7 @@ print_fix_guidance() {
 How to fix Rust vulnerabilities:
   For a vulnerable crate, update it to the fixed version:
     cd infumap && cargo update <crate-name> --precise <fixed-version>
-    cd infusdk && cargo update <crate-name> --precise <fixed-version>
+    cd infusdk/rust && cargo update <crate-name> --precise <fixed-version>
   Or relax the version constraint in Cargo.toml if needed, then run:
     cargo update <crate-name>
   Commit the updated Cargo.lock, then re-run ./audit.sh --server.

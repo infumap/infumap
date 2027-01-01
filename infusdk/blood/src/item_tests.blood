@@ -1,0 +1,54 @@
+// Copyright (C) The Infumap Authors. SPDX-License-Identifier: AGPL-3.0-or-later
+namespace infusdk
+
+test "wire names and byte ordering" {
+    provide { std.sys.Host } {
+        let item = Item.new_note(EMPTY_UID, [1, 255], Vector { x: 1, y: 2 }, 60, .Child, "hello", 0)?
+        let encoded = std.json.encode(item)
+        assert std.json.decode<Item>(encoded)?.id == item.id
+        assert std.json.encode(ItemType.Search) == r#""query""#
+        assert encoded.contains(r#""ordering":[1,255]"#)
+    }
+}
+
+test "log and API round trip with null clears and UTF-16 ranges" {
+    provide { std.sys.Host } {
+        let note = Item.new_note(EMPTY_UID, [0, 255], Vector { x: 0, y: 2 }, 60, .Child, "🍊", 0)?
+        note.inline_marks = .Some([0, 2, 1])
+        note.pinned_to = .Some(.Top)
+        let log = note.to_log_json()?
+        let restored = Item.from_log_json(log)?
+        assert restored.to_api_json()? == note.to_api_json()?
+        let edited = Item.from_api_json(note.to_api_json()?)?
+        edited.pinned_to = .None
+        let patch = create_json_update(note, edited)?
+        assert patch.contains(r#""pinnedTo":null"#)
+        assert apply_json_update(note, patch)?.pinned_to.is_none()
+        edited.inline_marks = .Some([0, 3, 1])
+        assert (try edited.validate()).is_err()
+    }
+}
+
+test "server-only execution and query versions stay out of API data" {
+    provide { std.sys.Host } {
+        let item = Item.new(.Work, .Some(EMPTY_UID), .Child, [])?
+        item.spatial_width_gr = .Some(180)
+        item.work_execution = .Some(.Owner { batch_id: EMPTY_UID })
+        item.work_sources_changed = .Some(true)
+        item.work_inputs = .Some([WorkInput { attached: .Some(true) }])
+        let log = item.to_log_json()?
+        let injected: Option<Item> = try Item.from_api_json(log)
+        assert injected.is_none()
+        assert Item.from_log_json(log)?.work_execution.is_some()
+        assert !item.to_api_json()?.contains("workExecution")
+        assert !item.to_api_json()?.contains("workSourcesChanged")
+        let query = Item.new(.Search, .None, .NoParent, [])?
+        query.spatial_width_gr = .Some(60)
+        query.object_version_id = .Some(2)
+        let old = Item.from_log_json(query.to_log_json()?)?
+        assert !old.to_api_json()?.contains("objectVersionId")
+        query.object_version_id = .Some(1)
+        let regression: Option<str> = try create_json_update(old, query)
+        assert regression.is_none()
+    }
+}

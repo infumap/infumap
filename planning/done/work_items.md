@@ -15,7 +15,7 @@ item shows the result, and opening it shows the recipe, the inputs and the statu
 ### Fields
 
 New `ItemType::Work`, stored as `"work"`. The fields are flat in JSON and grouped in Rust as `Item.work:
-Option<WorkFields>` (`infusdk/src/item/work.rs`). A work item also has a title, which may be empty: it's the name
+Option<WorkFields>` (`infusdk/rust/src/item/work.rs`). A work item also has a title, which may be empty: it's the name
 shown for an archetype ("from Questions"). It is x-sizeable.
 
 **Recipe fields**: each is optional, an unset one is inherited, and null in an update clears a field back to
@@ -158,7 +158,7 @@ The goal is the best general building block, whatever the model. How well a part
 on any step.
 
 1. **Item type, server side.** Done 2026-12-10, uncommitted.
-   - `ItemType::Work` and `infusdk/src/item/work.rs`: the fields, JSON round trip, the update diff with clearing,
+   - `ItemType::Work` and `infusdk/rust/src/item/work.rs`: the fields, JSON round trip, the update diff with clearing,
      and the hash;
    - client run fields replaced by the server's on update, and dropped on add (`item_ops.rs`);
    - x-sizeable and titled; any item, a work item included, can be a table cell;
@@ -464,7 +464,7 @@ after 11 alone, answers exist but the UI can't show them.
         owner, where items go, how problems and warnings are reported, and the kinds only a chat makes (links, text
         items, work items). The chat add tests pass unchanged.
     - `note_spec` in `chat/add/spec.rs`: a note's text, style and indent checks, shared by chat add and answers.
-    - `WorkAnswer {type, columns?, allowIrrelevant}` and `WorkAnswerType` in `infusdk/src/item/work.rs`, not yet on
+    - `WorkAnswer {type, columns?, allowIrrelevant}` and `WorkAnswerType` in `infusdk/rust/src/item/work.rs`, not yet on
         the item.
     - `work_items/answer.rs`, with tests in `answer_tests.rs`:
         - `ANSWER_TYPES`: one entry per type (note, composite, table, rating) with its fields' schema, the system
@@ -714,7 +714,7 @@ This section supersedes "Archetypes" and the fill parts of v1 where they disagre
 One at a time, on request, tested, nothing committed unless asked.
 
 15. **Recipes in the data, server side.**
-    - `workRecipe` on `WorkFields` (`infusdk/src/item/work.rs`), with JSON and validation. A recipe's instances go
+    - `workRecipe` on `WorkFields` (`infusdk/rust/src/item/work.rs`), with JSON and validation. A recipe's instances go
         stale when it changes, as with archetypes now.
     - Item log v43 → v44: every existing archetype gets a recipe with its recipe fields, attached to the table or page
         the archetype is in or attached to. The archetype and its inheritors point at the new recipe, and the

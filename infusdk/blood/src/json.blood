@@ -1,0 +1,174 @@
+// Copyright (C) The Infumap Authors. SPDX-License-Identifier: AGPL-3.0-or-later
+namespace infusdk
+
+// Keep raw JSON values when diffing flat records. Parsing numbers via f64 loses large timestamps.
+@derive(std.Json, std.Eq)
+@std.Json(transparent)
+priv struct Raw { @std.Json(raw) value: str }
+
+priv fn raw<T: std.Json>(v: T) -> Raw { Raw { value: std.json.encode(v) } }
+
+priv fn object(text: str) -> Map<str, Raw> fails { std.json.Bad } {
+    std.json.decode<Map<str, Raw>>(text)?
+}
+
+priv fn string_field(fields: Map<str, Raw>, key: str) -> str fails { Invalid, std.json.Bad } {
+    let .Some(v) = fields.get_view(key) else { fail Invalid { reason: "Missing $key" } }
+    std.json.decode<str>(v.value)?
+}
+
+priv fn normalize(mut item: Item) {
+    if item.field is .Some(name) {
+        let trimmed = name.trim()
+        item.field = if trimmed.is_empty() { .None } else { .Some(move trimmed) }
+    }
+    if item.table_columns is .Some(columns) {
+        let copy = columns.clone()
+        for i in 1..copy.len() { copy[i].name = copy[i].name.trim() }
+        item.table_columns = .Some(move copy)
+    }
+    if item.original_creation_date is .Some(date) {
+        item.original_creation_date = .Some(sanitize_original_creation_date(date))
+    }
+    if item.work_inputs is .Some(inputs) {
+        let copy = inputs.clone()
+        for i in 0..copy.len() {
+            if copy[i].cell is .Some(name) { copy[i].cell = .Some(name.trim()) }
+            if copy[i].field is .Some(name) { copy[i].field = .Some(name.trim()) }
+        }
+        item.work_inputs = .Some(move copy)
+    }
+    let seen = Set.new<str>()
+    let tools = [tool.clone() for tool in item.work_tools if seen.insert(tool.clone())]
+    tools.sort()
+    item.work_tools = move tools
+    if item.work_recipe == .Some(false) { item.work_recipe = .None }
+    if item.work_sources_changed == .Some(false) { item.work_sources_changed = .None }
+}
+
+priv fn decode_item(move fields: Map<str, Raw>, api: bool) -> Item fails { Invalid, std.json.Bad } {
+    if api && (fields.contains("objectVersionId") || fields.contains("workExecution")) {
+        fail Invalid { reason: "Server-only field in API item" }
+    }
+    if !fields.contains("parentId") { fail Invalid { reason: "Missing parentId" } }
+    if fields.lookup("objectVersionId") == .Some(Raw { value: "null" }) {
+        fail Invalid { reason: "A published version cannot be null" }
+    }
+    fields.remove("__recordType")
+    if string_field(fields, "itemType")? == "search" { fields.insert("itemType", raw("query")) }
+    let item = std.json.decode<Item>(std.json.encode(fields))?
+    let t = item.item_type
+    if item.title.is_none() && (t == .Composite || t == .Search || (!api && t == .Work)) {
+        item.title = .Some("")
+    }
+    if item.flags.is_none() && (t == .File || t == .Text || t == .Password || t == .Search) {
+        item.flags = .Some(0)
+    }
+    if t.has_icon() && item.icon_mode.is_none() {
+        item.icon_mode = if (item.emoji.clone() ?? "").trim().is_empty() { .Some(.Auto) } else { .Some(.Symbol) }
+    }
+    normalize(mut item)
+    item.validate()?
+    if api { item.validate_definition()? }
+    item
+}
+
+pub fn Item.from_api_json(text: str) -> Item fails { Invalid, std.json.Bad } {
+    decode_item(object(text)?, true)?
+}
+
+pub fn Item.from_log_json(text: str) -> Item fails { Invalid, std.json.Bad } {
+    decode_item(object(text)?, false)?
+}
+
+pub fn Item.to_api_json(item: Item) -> str fails { Invalid } {
+    item.validate()?
+    let public = item.clone()
+    public.object_version_id = .None
+    public.work_execution = .None
+    public.work_sources_changed = .None
+    normalize(mut public)
+    std.json.encode(public)
+}
+
+priv fn item_fields(item: Item) -> Map<str, Raw> fails { Invalid, std.json.Bad } {
+    item.validate()?
+    let copy = item.clone()
+    normalize(mut copy)
+    object(std.json.encode(copy))?
+}
+
+pub fn Item.to_log_json(item: Item) -> str fails { Invalid, std.json.Bad } {
+    let fields = item_fields(item)?
+    fields.insert("__recordType", raw("entry"))
+    std.json.encode(fields)
+}
+
+priv fn check_change(key: str, old: Map<str, Raw>, value: Raw) fails { Invalid, std.json.Bad } {
+    if key == "itemType" || key == "ownerId" || key == "creationDate" || key == "originalCreationDate" ||
+        key == "mimeType" || key == "fileSizeBytes" || key == "savedPageSettings" || key == "savedTableSettings" {
+        fail Invalid { reason: "Cannot update $key" }
+    }
+    // Rust only interprets explicit null as a clear for these optional fields.
+    // Replacing the whole entry is necessary for other removals.
+    if value.value == "null" {
+        match key {
+            "field" | "groupId" | "pinnedTo" | "endDateTime" | "popupPositionGr" | "popupWidthGr" |
+            "cellPopupPositionNorm" | "cellPopupWidthNorm" | "emoji" | "iconMode" | "archetypeId" |
+            "instruction" | "workAnswer" | "workInputs" | "workModel" | "workTools" | "workRecipe" |
+            "workRun" | "workExecution" | "workSourcesChanged" => (),
+            _ => fail Invalid { reason: "Cannot clear $key with an update" },
+        }
+    }
+    if key == "parentId" && (value.value == "null" || old.lookup(key) == .Some(Raw { value: "null" })) {
+        fail Invalid { reason: "Cannot add or remove parentId" }
+    }
+    if key == "objectVersionId" {
+        let previous = if old.get_view(key) is .Some(v) { std.json.decode<u32>(v.value)? } else { 0u32 }
+        if std.json.decode<u32>(value.value)? <= previous {
+            fail Invalid { reason: "objectVersionId must increase" }
+        }
+    }
+}
+
+pub fn create_json_update(old: Item, updated: Item) -> str fails { Invalid, std.json.Bad } {
+    if old.id != updated.id { fail Invalid { reason: "Mismatched update id" } }
+    let before = item_fields(old)?
+    let after = item_fields(updated)?
+    let changes = Map.new<str, Raw>()
+    changes.insert("__recordType", raw("update"))
+    changes.insert("id", raw(old.id))
+    for key in after.keys_view() {
+        let .Some(value) = after.get_view(key) else { continue }
+        if before.get_view(key) is .Some(previous) && previous.value == value.value { continue }
+        check_change(key, before, value)?
+        changes.insert(key.clone(), value.to_owned())
+    }
+    for key in before.keys_view() {
+        if !after.contains(key) {
+            let clear = Raw { value: "null" }
+            check_change(key, before, clear)?
+            changes.insert(key.clone(), move clear)
+        }
+    }
+    std.json.encode(changes)
+}
+
+pub fn apply_json_update(old: Item, text: str) -> Item fails { Invalid, std.json.Bad } {
+    let changes = object(text)?
+    if string_field(changes, "id")? != old.id || string_field(changes, "__recordType")? != "update" {
+        fail Invalid { reason: "Invalid update record" }
+    }
+    let fields = item_fields(old)?
+    for key in changes.keys_view() {
+        if key == "__recordType" || key == "id" { continue }
+        let value = changes.get(key) ?? Raw { value: "null" }
+        check_change(key, fields, value)?
+        if value.value == "null" {
+            fields.remove(key)
+        } else {
+            fields.insert(key.clone(), move value)
+        }
+    }
+    decode_item(move fields, false)?
+}

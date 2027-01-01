@@ -1,0 +1,18 @@
+// Copyright (C) The Infumap Authors. SPDX-License-Identifier: AGPL-3.0-or-later
+namespace infusdk
+
+test "manual and column sort keys" {
+    assert SortOrder.parse("title[ASC]") == .Some(SortOrder { key: .Value, col: 0, descending: false })
+    assert SortOrder.parse("type@12[DESC]") == .Some(SortOrder { key: .Type, col: 12, descending: true })
+    for s in ["", "value", "value@0[ASC]", "type@02[DESC]", "name[ASC]", "value@12345[ASC]"] {
+        assert SortOrder.parse(s).is_none()
+    }
+}
+
+test "numbers, versions, case, and empty last in both directions" {
+    let values: Vec<str> = ["", "A", "item 10", "1.10.0", "1.9.0", "+5 kg", "-7x", "-10", "ITEM 9", ".5"]
+    values.sort_by { a, b => compare_sort_values(text_sort_value(a), text_sort_value(b), false) }
+    let expected: Vec<str> = ["-10", "-7x", ".5", "1.9.0", "1.10.0", "+5 kg", "A", "ITEM 9", "item 10", ""]
+    assert values == expected
+    assert compare_sort_values(.None, text_sort_value("a"), true) == .Greater
+}

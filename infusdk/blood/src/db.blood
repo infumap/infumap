@@ -1,0 +1,193 @@
+// Copyright (C) The Infumap Authors. SPDX-License-Identifier: AGPL-3.0-or-later
+namespace infusdk
+
+pub trait LogValue {
+    fn id(value: Self) -> str
+    fn prepare(mut value: Self)
+    fn encode(value: Self) -> str fails { Invalid, std.json.Bad }
+    fn decode(text: str) -> Self fails { Invalid, std.json.Bad }
+    fn diff(old: Self, updated: Self) -> str fails { Invalid, std.json.Bad }
+    fn apply(old: Self, update: str) -> Self fails { Invalid, std.json.Bad }
+}
+
+impl LogValue for Item {
+    fn id(value: Self) -> str { value.id.clone() }
+    fn prepare(mut value: Self) { normalize(mut value) }
+    fn encode(value: Self) -> str fails { Invalid, std.json.Bad } { value.to_log_json()? }
+    fn decode(text: str) -> Self fails { Invalid, std.json.Bad } { Item.from_log_json(text)? }
+    fn diff(old: Self, updated: Self) -> str fails { Invalid, std.json.Bad } { create_json_update(old, updated)? }
+    fn apply(old: Self, update: str) -> Self fails { Invalid, std.json.Bad } { apply_json_update(old, update)? }
+}
+
+/// One writer per log. Publish changes to the map only after the write succeeds.
+pub struct KVStore<T> {
+    priv path: str,
+    priv entries: Map<str, T>,
+}
+
+@derive(std.Json)
+priv struct Descriptor {
+    @std.Json(rename: "__recordType") kind: str = "descriptor",
+    @std.Json(rename: "valueType") value_type: str,
+    version: i64,
+}
+
+priv fn write_line(path: str, how: std.sys.OpenHow, line: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let fd = std.sys.Fs.open(path, how)?
+    {
+        errdefer std.sys.Fs.close_quiet(move fd)
+        std.sys.Fs.write_all(fd, "$line\n")?
+    }
+    std.sys.Fs.close(move fd)?
+}
+
+pub fn open_item_store(path: str, version: i64) -> KVStore<Item>
+    needs { std.sys.Fs } fails { Invalid, std.json.Bad, std.sys.IoError, std.Malformed, std.io.TooLong } {
+    KVStore.open<Item>(path, "item", version)?
+}
+
+pub fn KVStore.open<T: LogValue>(path: str, value_type: str, version: i64) -> KVStore<T>
+    needs { std.sys.Fs } fails { Invalid, std.json.Bad, std.sys.IoError, std.Malformed, std.io.TooLong } {
+    KVStore.open_with_observer<T>(path, value_type, version) { _, _, _ => false }?
+}
+
+/// Called before each record, with the state so far. Return true to accept a custom record.
+pub fn KVStore.open_with_observer<T: LogValue>(path: str, value_type: str, version: i64,
+    observe: (str, str, Map<str, T>) -> bool) -> KVStore<T>
+    needs { std.sys.Fs } fails { Invalid, std.json.Bad, std.sys.IoError, std.Malformed, std.io.TooLong } {
+    if !std.sys.Fs.exists(path)? {
+        let descriptor = Descriptor { value_type: value_type.clone(), version }
+        write_line(path, .CreateNew, std.json.encode(descriptor))?
+    }
+    let entries = Map.new<str, T>()
+    let fd = std.sys.Fs.open(path, .Read)?
+    let reader = std.io.FdLineReader.new(move fd, path, std.io.Options { max_line_bytes: std.sys.MAX_FILE_LEN })
+    defer reader.close_quiet()
+    let descriptor_seen = false
+    while reader.next_line()? is .Some(line) {
+        let fields = object(line)?
+        let kind = string_field(fields, "__recordType")?
+        if kind == "descriptor" {
+            let d = std.json.decode<Descriptor>(line)?
+            if d.version != version || d.value_type != value_type {
+                fail Invalid { reason: "Wrong log type or version" }
+            }
+            descriptor_seen = true
+        }
+        if !descriptor_seen { fail Invalid { reason: "Missing log descriptor" } }
+        let accepted = observe(kind, line, entries)
+        if kind == "descriptor" { continue }
+        if kind != "entry" && kind != "replace" && kind != "update" && kind != "delete" {
+            if accepted { continue }
+            fail Invalid { reason: "Unknown record type $kind" }
+        }
+        let id = string_field(fields, "id")?
+        if entries.contains(id) == (kind == "entry") { fail Invalid { reason: "Unexpected id $id for $kind" } }
+        if kind == "delete" {
+            entries.remove(id)
+            continue
+        }
+        let value: T = if kind == "update" {
+            let .Some(old) = entries.get_view(id) else { fail Invalid { reason: "Missing $id" } }
+            apply_record<T>(old, line)?
+        } else { LogValue.decode(line)? }
+        if LogValue.id(value) != id { fail Invalid { reason: "Record changed id" } }
+        entries.insert(move id, move value)
+    }
+    if !descriptor_seen { fail Invalid { reason: "Empty log" } }
+    KVStore<T> { path: path.clone(), entries: move entries }
+}
+
+pub fn KVStore.get<T: std.Clone>(store: KVStore<T>, id: str) -> Option<T> { store.entries.get_cloned(id) }
+pub fn KVStore.ids<T>(store: KVStore<T>) -> [str] { store.entries.keys_view() }
+
+pub fn KVStore.add<T: LogValue>(mut store: KVStore<T>, move value: T)
+    needs { std.sys.Fs } fails { Invalid, std.json.Bad, std.sys.IoError } {
+    LogValue.prepare(mut value)
+    let id = LogValue.id(value)
+    if store.entries.contains(id) { fail Invalid { reason: "Duplicate entry $id" } }
+    write_line(store.path, .Append, LogValue.encode(value)?)?
+    store.entries.insert(move id, move value)
+}
+
+pub fn KVStore.replace<T: LogValue>(mut store: KVStore<T>, move value: T)
+    needs { std.sys.Fs } fails { Invalid, std.json.Bad, std.sys.IoError } {
+    LogValue.prepare(mut value)
+    let id = LogValue.id(value)
+    if !store.entries.contains(id) { fail Invalid { reason: "Missing entry $id" } }
+    let fields = object(LogValue.encode(value)?)?
+    fields.insert("__recordType", raw("replace"))
+    write_line(store.path, .Append, std.json.encode(fields))?
+    store.entries.insert(move id, move value)
+}
+
+pub fn KVStore.remove<T>(mut store: KVStore<T>, id: str) -> T needs { std.sys.Fs } fails { Invalid, std.sys.IoError } {
+    if !store.entries.contains(id) { fail Invalid { reason: "Missing entry $id" } }
+    let fields = Map.new<str, str>()
+    fields.insert("__recordType", "delete")
+    fields.insert("id", id.clone())
+    write_line(store.path, .Append, std.json.encode(fields))?
+    let .Some(value) = store.entries.remove(id) else { fail Invalid { reason: "Missing entry $id" } }
+    value
+}
+
+priv fn update_line<T: LogValue>(store: KVStore<T>, value: T) -> str fails { Invalid, std.json.Bad } {
+    let id = LogValue.id(value)
+    let .Some(old) = store.entries.get_view(id) else { fail Invalid { reason: "Missing entry $id" } }
+    diff_record<T>(old, value)?
+}
+
+pub fn KVStore.update<T: LogValue>(mut store: KVStore<T>, move value: T)
+    needs { std.sys.Fs } fails { Invalid, std.json.Bad, std.sys.IoError } {
+    LogValue.prepare(mut value)
+    write_line(store.path, .Append, update_line(store, value)?)?
+    store.entries.insert(LogValue.id(value), move value)
+}
+
+/// Returns false if the rename succeeded but the parent directory could not be synced.
+pub fn KVStore.update_atomically<T: LogValue>(mut store: KVStore<T>, move updates: Vec<T>) -> bool
+    needs { std.sys.Fs } fails { Invalid, std.json.Bad, std.sys.IoError } {
+    if updates.is_empty() { return true }
+    let seen = Set.new<str>()
+    let data = std.bytes.Bytes.new()
+    for value in mut updates {
+        LogValue.prepare(mut value)
+        if !seen.insert(LogValue.id(value)) { fail Invalid { reason: "Duplicate batch update" } }
+        data.push_str(update_line(store, value)?)
+        data.push_str("\n")
+    }
+    let source = std.sys.Fs.open(store.path, .Read)?
+    defer std.sys.Fs.close_quiet(move source)
+    let mode = std.sys.Fs.stat_fd(source)?.mode.to_u32() & 0o777
+    let staged = std.sys.AtomicFile.create(store.path, mode)?
+    {
+        errdefer staged.abort()
+        let chunk = std.bytes.Bytes.new()
+        while std.sys.Fs.read_some(source, mut chunk)? > 0 {
+            staged.write_all(chunk)?
+            chunk.clear()
+        }
+        staged.write_all(data)?
+    }
+    // A directory sync failure occurs after rename. The new records already
+    // own the path, so the in-memory map must advance with them.
+    let durable = try {
+        staged.commit_durable_staged(.Stable)?
+        true
+    } catch {
+        std.sys.AtomicCommitError.SyncDir { .. } => false,
+        std.sys.AtomicCommitError.Sync { error } => fail error,
+        std.sys.AtomicCommitError.Close { error } => fail error,
+        std.sys.AtomicCommitError.Rename { error } => fail error,
+    }
+    for value in move updates { store.entries.insert(LogValue.id(value), move value) }
+    durable
+}
+
+priv fn apply_record<T: LogValue>(old: T, line: str) -> T fails { Invalid, std.json.Bad } {
+    LogValue.apply(old, line)?
+}
+
+priv fn diff_record<T: LogValue>(old: T, value: T) -> str fails { Invalid, std.json.Bad } {
+    LogValue.diff(old, value)?
+}

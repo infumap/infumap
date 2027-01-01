@@ -1,0 +1,264 @@
+// Copyright (C) The Infumap Authors. SPDX-License-Identifier: AGPL-3.0-or-later
+namespace infusdk
+
+@derive(Copy, std.Eq, std.Json)
+@std.Json(rename_all: "kebab-case")
+pub enum ItemType { Page, Table, Composite, Note, File, Text, Password, Image, Rating, Link, @std.Json(rename: "query") Search, Divider, Placeholder, Work }
+
+@derive(Copy, std.Eq, std.Json)
+@std.Json(rename_all: "kebab-case")
+pub enum RelationshipToParent { NoParent, Child, Attachment }
+
+@derive(Copy, std.Eq, std.Json)
+@std.Json(rename_all: "kebab-case")
+pub enum ItemIconMode { Auto, None, Symbol, Favicon }
+
+@derive(Copy, std.Eq, std.Json)
+@std.Json(rename_all: "kebab-case")
+pub enum PinnedTo { Top, Bottom }
+
+@derive(Copy, std.Eq, std.Json)
+@std.Json(rename_all: "kebab-case")
+pub enum ArrangeAlgorithm { SpatialStretch, Grid, Catalog, Justified, List, Table, Document, SingleCell, Calendar }
+
+@derive(Copy, std.Eq, std.Json)
+@std.Json(rename_all: "kebab-case")
+pub enum TableColumnAlign { Center, Right }
+
+@derive(Copy, std.Eq, std.Json)
+pub enum RatingType { Number, Star, HorizontalBar, VerticalBar }
+
+@derive(Copy, std.Eq, std.Json)
+@std.Json(rename_all: "kebab-case")
+pub enum DividerDirection { Horizontal, Vertical }
+
+@derive(Copy, std.Eq, std.Json)
+@std.Json(rename_all: "kebab-case")
+pub enum WorkStatus { Queued, Running, Done, Irrelevant, Failed }
+
+@derive(Copy, std.Eq, std.Json)
+@std.Json(rename_all: "kebab-case")
+pub enum WorkAnswerType { Note, Markdown, Composite, Table, Rating }
+
+@derive(Copy, std.Eq, std.Json)
+@std.Json(rename_all: "kebab-case")
+pub enum PrivacyMode { Private, Guarded, Unrestricted }
+
+@derive(Copy, std.Json)
+pub struct Vector { pub x: i64, pub y: i64 }
+
+@derive(Copy, std.Json)
+pub struct NormalizedPosition { pub x: f64, pub y: f64 }
+
+@derive(Copy, std.Json)
+pub struct Dimensions { pub w: i64, pub h: i64 }
+
+@derive(std.Json)
+@std.Json(rename_all: "camelCase", deny_unknown_fields)
+pub struct WorkInput {
+    @std.Json(omit_empty) pub attached: Option<bool> = .None,
+    @std.Json(omit_empty) pub cell: Option<str> = .None,
+    @std.Json(omit_empty) pub children: Option<str> = .None,
+    @std.Json(omit_empty) pub column: Option<str> = .None,
+    @std.Json(omit_empty) pub deleted: Option<str> = .None,
+    @std.Json(omit_empty) pub field: Option<str> = .None,
+    @std.Json(omit_empty) pub index: Option<i64> = .None,
+    @std.Json(omit_empty) pub item: Option<str> = .None,
+    @std.Json(omit_empty) pub parent: Option<bool> = .None,
+}
+
+@derive(std.Json)
+@std.Json(tag: "kind", rename_all: "camelCase", deny_unknown_fields)
+pub enum WorkScope {
+    Everything,
+    Items { ids: Vec<str> },
+    Collection { id: str, roots: Vec<str> },
+    EverythingExcept { id: str },
+}
+
+@derive(std.Json)
+@std.Json(tag: "kind", rename_all: "camelCase", deny_unknown_fields)
+pub enum WorkExecution {
+    Owner { @std.Json(rename: "batchId", default) batch_id: str },
+    Chat {
+        @std.Json(rename: "batchId", default) batch_id: str,
+        @std.Json(omit_empty) origin: Option<WorkChatOrigin>,
+        user_id: str,
+        scope: WorkScope,
+        granted: Vec<str>,
+        excluded: Vec<str>,
+        @std.Json(rename: "privacyMode") privacy_mode: PrivacyMode = .Guarded,
+        @std.Json(omit_empty) topics: Option<WorkTopics>,
+    },
+}
+
+@derive(std.Json)
+@std.Json(rename_all: "camelCase", deny_unknown_fields)
+pub struct TableColumn {
+    @std.Json(omit_empty) pub align: Option<TableColumnAlign> = .None,
+    pub name: str,
+    pub width_gr: i64,
+}
+
+@derive(std.Json)
+@std.Json(rename_all: "camelCase", deny_unknown_fields)
+pub struct SavedPageSettings {
+    pub spatial_width_gr: i64,
+    pub flags: i64,
+    pub permission_flags: i64,
+    pub natural_aspect: f64,
+    pub background_color_index: i64,
+    pub inner_spatial_width_gr: i64,
+    pub list_width_gr: Option<i64> = .None,
+    pub default_popup_position_gr: Vector,
+    pub default_popup_width_gr: i64,
+    pub popup_position_gr: Option<Vector> = .None,
+    pub popup_width_gr: Option<i64> = .None,
+    pub default_cell_popup_position_norm: Option<NormalizedPosition> = .None,
+    pub default_cell_popup_width_norm: Option<f64> = .None,
+    pub cell_popup_position_norm: Option<NormalizedPosition> = .None,
+    pub cell_popup_width_norm: Option<f64> = .None,
+    pub grid_number_of_columns: i64,
+    pub grid_cell_aspect: f64,
+    pub doc_width_bl: i64,
+    pub justified_row_aspect: f64,
+    pub calendar_day_row_height_bl: Option<f64> = .None,
+}
+
+@derive(Copy, std.Json)
+@std.Json(rename_all: "camelCase", deny_unknown_fields)
+pub struct SavedTableSettings {
+    pub spatial_width_gr: i64,
+    pub spatial_height_gr: i64,
+    pub flags: i64,
+}
+
+@derive(std.Json)
+@std.Json(rename_all: "camelCase", deny_unknown_fields)
+pub struct NoteUrl {
+    pub start: i64,
+    pub end: i64,
+    pub url: str,
+}
+
+@derive(std.Json)
+@std.Json(rename_all: "camelCase", deny_unknown_fields)
+pub struct WorkTopics {
+    pub chat: str,
+    pub ids: Vec<str>,
+}
+
+@derive(std.Json)
+@std.Json(rename_all: "camelCase", deny_unknown_fields)
+pub struct WorkChatOrigin {
+    pub query_item_id: str,
+    pub request_id: str,
+}
+
+@derive(std.Json)
+@std.Json(rename_all: "camelCase", deny_unknown_fields)
+pub struct WorkRead {
+    pub id: str,
+    @std.Json(omit_empty) pub stamp: Option<str> = .None,
+}
+
+@derive(std.Json)
+@std.Json(rename_all: "camelCase", deny_unknown_fields)
+pub struct WorkRun {
+    @std.Json(omit_empty) pub error: Option<str> = .None,
+    @std.Json(omit_empty) pub model: Option<WorkModel> = .None,
+    @std.Json(omit_empty) pub ran_at: Option<i64> = .None,
+    @std.Json(omit_empty) pub ran_with: Option<Vec<WorkRead>> = .None,
+    @std.Json(omit_empty) pub recipe: Option<str> = .None,
+    pub status: WorkStatus,
+}
+
+@derive(std.Json)
+@std.Json(rename_all: "camelCase", deny_unknown_fields)
+pub struct WorkAnswer {
+    pub allow_irrelevant: bool = false,
+    @std.Json(omit_empty) pub columns: Option<Vec<str>> = .None,
+    @std.Json(rename: "type") pub answer_type: WorkAnswerType,
+}
+
+@derive(std.Json)
+@std.Json(rename_all: "camelCase", deny_unknown_fields)
+pub struct WorkModel {
+    pub backend: str,
+    pub model: str,
+    @std.Json(omit_empty) pub reasoning_effort: Option<str> = .None,
+}
+
+@derive(std.Json)
+@std.Json(rename_all: "camelCase", deny_unknown_fields)
+pub struct Item {
+    pub item_type: ItemType,
+    pub owner_id: str,
+    pub id: str,
+    @std.Json(omit_empty) pub object_version_id: Option<u32> = .None,
+    pub parent_id: Option<str>,
+    pub relationship_to_parent: RelationshipToParent,
+    @std.Json(omit_empty) pub field: Option<str> = .None,
+    @std.Json(omit_empty) pub group_id: Option<str> = .None,
+    @std.Json(omit_empty) pub pinned_to: Option<PinnedTo> = .None,
+    pub creation_date: i64,
+    pub last_modified_date: i64,
+    pub date_time: i64,
+    @std.Json(omit_empty) pub end_date_time: Option<i64> = .None,
+    pub ordering: Vec<u8>,
+    @std.Json(omit_empty) pub order_children_by: Option<str> = .None,
+    @std.Json(omit_empty) pub spatial_position_gr: Option<Vector> = .None,
+    @std.Json(omit_empty) pub spatial_width_gr: Option<i64> = .None,
+    @std.Json(omit_empty) pub spatial_height_gr: Option<i64> = .None,
+    @std.Json(omit_empty) pub title: Option<str> = .None,
+    @std.Json(omit_empty) pub original_creation_date: Option<i64> = .None,
+    @std.Json(omit_empty) pub mime_type: Option<str> = .None,
+    @std.Json(omit_empty) pub file_size_bytes: Option<i64> = .None,
+    @std.Json(omit_empty) pub document_width_bl: Option<i64> = .None,
+    @std.Json(omit_empty) pub document_show_title: Option<bool> = .None,
+    @std.Json(omit_empty) pub table_columns: Option<Vec<TableColumn>> = .None,
+    @std.Json(omit_empty) pub number_of_visible_columns: Option<i64> = .None,
+    @std.Json(omit_empty) pub flags: Option<i64> = .None,
+    @std.Json(omit_empty) pub permission_flags: Option<i64> = .None,
+    @std.Json(omit_empty) pub background_color_index: Option<i64> = .None,
+    @std.Json(omit_empty) pub natural_aspect: Option<f64> = .None,
+    @std.Json(omit_empty) pub inner_spatial_width_gr: Option<i64> = .None,
+    @std.Json(omit_empty) pub list_width_gr: Option<i64> = .None,
+    @std.Json(omit_empty) pub arrange_algorithm: Option<ArrangeAlgorithm> = .None,
+    @std.Json(omit_empty) pub default_popup_position_gr: Option<Vector> = .None,
+    @std.Json(omit_empty) pub default_popup_width_gr: Option<i64> = .None,
+    @std.Json(omit_empty) pub popup_position_gr: Option<Vector> = .None,
+    @std.Json(omit_empty) pub popup_width_gr: Option<i64> = .None,
+    @std.Json(omit_empty) pub default_cell_popup_position_norm: Option<NormalizedPosition> = .None,
+    @std.Json(omit_empty) pub default_cell_popup_width_norm: Option<f64> = .None,
+    @std.Json(omit_empty) pub cell_popup_position_norm: Option<NormalizedPosition> = .None,
+    @std.Json(omit_empty) pub cell_popup_width_norm: Option<f64> = .None,
+    @std.Json(omit_empty) pub grid_number_of_columns: Option<i64> = .None,
+    @std.Json(omit_empty) pub grid_cell_aspect: Option<f64> = .None,
+    @std.Json(omit_empty) pub doc_width_bl: Option<i64> = .None,
+    @std.Json(omit_empty) pub justified_row_aspect: Option<f64> = .None,
+    @std.Json(omit_empty) pub calendar_day_row_height_bl: Option<f64> = .None,
+    @std.Json(omit_empty) pub saved_page_settings: Option<SavedPageSettings> = .None,
+    @std.Json(omit_empty) pub saved_table_settings: Option<SavedTableSettings> = .None,
+    @std.Json(omit_empty) pub urls: Option<Vec<NoteUrl>> = .None,
+    @std.Json(omit_empty) pub emoji: Option<str> = .None,
+    @std.Json(omit_empty) pub icon_mode: Option<ItemIconMode> = .None,
+    @std.Json(omit_empty) pub inline_marks: Option<Vec<i64>> = .None,
+    @std.Json(omit_empty) pub text: Option<str> = .None,
+    @std.Json(omit_empty) pub image_size_px: Option<Dimensions> = .None,
+    @std.Json(omit_empty) pub thumbnail: Option<str> = .None,
+    @std.Json(omit_empty) pub rating: Option<i64> = .None,
+    @std.Json(omit_empty) pub rating_type: Option<RatingType> = .None,
+    @std.Json(omit_empty) pub divider_direction: Option<DividerDirection> = .None,
+    @std.Json(omit_empty) pub link_to: Option<str> = .None,
+    @std.Json(omit_empty) pub archetype_id: Option<str> = .None,
+    @std.Json(omit_empty) pub instruction: Option<str> = .None,
+    @std.Json(omit_empty) pub work_answer: Option<WorkAnswer> = .None,
+    @std.Json(omit_empty) pub work_inputs: Option<Vec<WorkInput>> = .None,
+    @std.Json(omit_empty) pub work_model: Option<WorkModel> = .None,
+    @std.Json(omit_empty) pub work_recipe: Option<bool> = .None,
+    @std.Json(omit_empty) pub work_run: Option<WorkRun> = .None,
+    @std.Json(omit_empty) pub work_sources_changed: Option<bool> = .None,
+    @std.Json(omit_empty) pub work_tools: Vec<str> = [],
+    @std.Json(omit_empty) pub work_execution: Option<WorkExecution> = .None,
+}

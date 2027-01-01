@@ -1,0 +1,55 @@
+// Copyright (C) The Infumap Authors. SPDX-License-Identifier: AGPL-3.0-or-later
+namespace infusdk
+
+pub const EMPTY_UID: str = "00000000000000000000000000000000"
+pub const GRID_SIZE: i64 = 60
+
+pub struct Invalid { pub reason: str }
+
+pub fn is_uid(id: str) -> bool {
+    if id.len() != 32 { return false }
+    for i in 0..32 {
+        if !std.text.is_ascii_hexdigit(id.byte(i)) { return false }
+    }
+    true
+}
+
+pub fn new_uid() -> str needs { std.sys.Random } fails { std.os.Errno } {
+    std.Uuid.v4()?.text().replace("-", "")
+}
+
+pub fn unix_now_secs() -> i64 needs { std.sys.Clock } {
+    std.sys.Clock.wall().ns / 1_000_000_000
+}
+
+pub fn sanitize_original_creation_date(value: i64) -> i64 {
+    if value < 0 || value > 7_258_248_000 { 0 } else { value }
+}
+
+pub fn hash_bytes_to_uid(data: [u8]) -> str {
+    let bytes = std.bytes.Bytes.new()
+    bytes.push_u64_be(std.hash.xxh64(data, 0))
+    let half = std.enc.hex_str_in(bytes, .Lower)
+    "${half}${half}"
+}
+
+pub fn hash_string_to_uid(s: str) -> str { hash_bytes_to_uid(s) }
+
+priv fn hash_bits(bits: u64) -> str {
+    let bytes = std.bytes.Bytes.new()
+    bytes.push_u64_le(bits)
+    hash_bytes_to_uid(bytes)
+}
+
+pub fn hash_i64_to_uid(value: i64) -> str { hash_bits(value.cast_unsigned()) }
+pub fn hash_f64_to_uid(value: f64) -> str { hash_bits(value.to_bits()) }
+
+pub fn combine_hashes(hashes: [str]) -> str fails { Invalid } {
+    let result = Vec.filled<u8>(16, 0)
+    for hash in hashes {
+        if !is_uid(hash) { fail Invalid { reason: "Invalid UID hash" } }
+        let bytes = std.text.from_hex(hash) ?? []
+        for i in 0..16 { result[i] = result[i] ^ bytes[i] }
+    }
+    std.text.to_hex(result)
+}

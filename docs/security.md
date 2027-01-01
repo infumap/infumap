@@ -44,7 +44,7 @@ allow a stamp to be written. Running an individual script directly does not upda
 | Script | Actual checks |
 |---|---|
 | `audit.sh` | Requires exactly one host role; runs both Rust and npm checks for `--server`, or Python checks for `--gpu`, then records completion as above. |
-| `audit-rust.sh` | Checks `infumap/` and `infusdk/` separately, requiring both `Cargo.lock` files. Runs advisory/source policy checks, generates publisher trust, then runs cargo-vet, then toolchain and crate-age checks. A failure in an earlier stage prevents later stages. |
+| `audit-rust.sh` | Checks `infumap/` and `infusdk/rust/` separately, requiring both `Cargo.lock` files. Runs advisory/source policy checks, generates publisher trust, then runs cargo-vet, then toolchain and crate-age checks. A failure in an earlier stage prevents later stages. |
 | `audit-npm.sh` | Runs `npm audit` in `web/` for known vulnerabilities, including development dependencies, then `npm audit signatures` to verify registry signatures and available provenance attestations for installed packages. Both must pass. It requires `web/package-lock.json` and does not install dependencies. |
 | `audit-python.sh` | Runs `pip-audit -r` separately for gateway, image_extract, and pdf_extract `requirements.txt` files, including resolved transitive dependencies. Continues through all three and fails if any audit fails. |
 | `check-crate-ages.py` | Deduplicates crates.io name/version pairs across the supplied lockfiles, queries publication dates, and fails if any verified version is less than seven days old. Skips local and Git dependencies. Called automatically by the Rust script. |
@@ -94,7 +94,7 @@ pip-audit -r tools/gpu/pdf_extract/requirements-docling.txt
 The live list of missing reviews comes from cargo-vet; no separate backlog file is maintained. After changing
 lockfiles or the publisher allowlist, run `python3 sync-publisher-trust.py` from the repository root (or run
 `./audit-rust.sh`, which does this automatically before vetting). Then, in `infumap/`,
-then separately in `infusdk/`, run:
+then separately in `infusdk/rust/`, run:
 
 ```sh
 cargo vet

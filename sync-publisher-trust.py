@@ -15,7 +15,7 @@ from pathlib import Path
 from urllib.parse import quote
 
 ROOT = Path(__file__).resolve().parent
-PROJECTS = (ROOT / "infumap", ROOT / "infusdk")
+PROJECTS = (ROOT / "infumap", ROOT / "infusdk" / "rust")
 POLICY = ROOT / "trusted-publishers.toml"
 CRATES_IO_SOURCES = {
     "registry+https://github.com/rust-lang/crates.io-index",
@@ -615,7 +615,7 @@ def main() -> int:
         text, count = render_project_trust(
             bases[project], dependencies, versions[project], publishers, metadata, ci_publishers)
         updates[project / "supply-chain/audits.toml"] = text
-        print(f"{project.name}: {count} per-crate publisher trust records")
+        print(f"{project.relative_to(ROOT)}: {count} per-crate publisher trust records")
     # Rebuild, don't append: removing an account or narrowing its dates/criteria
     # must revoke the generated policy on the very next audit invocation.
     if policy_text is not None:

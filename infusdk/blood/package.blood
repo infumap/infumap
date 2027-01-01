@@ -1,0 +1,7 @@
+Package {
+    name: "infusdk"
+    version: "0.12.0"
+    deps: [
+        Dep { name: "http", source: .Blood, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }
+    ]
+}

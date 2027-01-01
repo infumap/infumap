@@ -1,0 +1,48 @@
+// Copyright (C) The Infumap Authors. SPDX-License-Identifier: AGPL-3.0-or-later
+namespace infusdk
+
+priv layer ExampleCommands: Commands {
+    fn item_and_attachments(id: str) -> CommandResponse fails { Invalid } {
+        CommandResponse { success: true, json_data: .Some(id.clone()) }
+    }
+    fn children_and_attachments(id: str) -> CommandResponse fails { Invalid } {
+        CommandResponse { success: true, json_data: .Some("[]") }
+    }
+    fn update_item(item: Item) fails { Invalid } {
+        if item.title != .Some("updated") { fail Invalid { reason: "Wrong title" } }
+    }
+}
+
+test "HTTP command routing, CORS, envelope errors and both read modes" {
+    provide { ExampleCommands } {
+        provide { CommandApp } {
+            assert http.call(.Get, "/command").status == 404
+            assert http.call(.Post, "/other").status == 404
+            let preflight = http.call(.Options, "/command")
+            assert preflight.status == 204
+            assert preflight.header("Access-Control-Allow-Methods") == .Some("POST")
+            for mode in ["item-and-attachments-only", "children-and-their-attachments-only"] {
+                let data = GetItemsRequest { id: EMPTY_UID, mode: mode.clone() }
+                let req = CommandRequest { command: "get-items", json_data: std.json.encode(data) }
+                let res = http.call(.Post, "/command", "", std.json.encode(req))
+                assert res.status == 200
+                assert res.header("Access-Control-Allow-Origin") == .Some("*")
+                assert res.content_type == "text/javascript"
+                let expected = if mode == "item-and-attachments-only" { EMPTY_UID } else { "[]" }
+                assert res.body is .Text(body) && std.json.decode<CommandResponse>(body)?.json_data == .Some(expected)
+            }
+            assert handle_command("broken").contains("client")
+            assert handle_command(r#"{"command":"unknown","jsonData":"{}"}"#).contains("server")
+        }
+    }
+}
+
+test "update-item only dispatches valid public items and returns null" {
+    provide { ExampleCommands, std.sys.Host } {
+        let note = Item.new_note(EMPTY_UID, [], Vector { x: 0, y: 0 }, 60, .Child, "updated", 0)?
+        let req = CommandRequest { command: "update-item", json_data: note.to_api_json()? }
+        assert handle_command(std.json.encode(req)) == "null"
+        req.json_data = "{}"
+        assert handle_command(std.json.encode(req)).contains("server")
+    }
+}

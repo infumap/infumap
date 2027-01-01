@@ -1,0 +1,51 @@
+// Copyright (C) The Infumap Authors. SPDX-License-Identifier: AGPL-3.0-or-later
+namespace infusdk
+
+test "hidden fields, inline values and unbound names keep placement order" {
+    provide { std.sys.Host } {
+        let table = Item.new(.Table, .Some(EMPTY_UID), .Child, [])?
+        table.table_columns = .Some([
+            TableColumn { name: "Row", width_gr: 120 },
+            TableColumn { name: "Price", width_gr: 60 },
+            TableColumn { name: "Summary", width_gr: 120 },
+        ])
+        table.number_of_visible_columns = .Some(2)
+        assert table.shows_field("price")
+        assert !table.shows_field("Summary")
+        let price = Item.new(.Note, .Some(EMPTY_UID), .Attachment, [])?
+        price.field = .Some("PRICE")
+        let summary = Item.new(.Note, .Some(EMPTY_UID), .Attachment, [])?
+        summary.field = .Some("Summary")
+        let extra = Item.new(.Note, .Some(EMPTY_UID), .Attachment, [])?
+        extra.field = .Some("Unknown")
+        let inline = Item.new(.Note, .Some(EMPTY_UID), .Attachment, [])?
+        let row = resolve_table_row(table, "row", "holder", [extra.clone(), inline.clone(), price.clone(), summary.clone()])?
+        assert row.attachment_id(1) == .Some(price.id.clone())
+        assert row.attachment_id(2) == .Some(summary.id.clone())
+        let overflow: Vec<str> = [extra.id.clone(), summary.id.clone()]
+        assert row.overflow == overflow
+        let expected: Vec<str> = [price.id.clone(), summary.id.clone(), inline.id.clone(), extra.id.clone()]
+        assert row.ordered_attachments() == expected
+        assert (try resolve_table_row(table, "r", "h", [price.clone(), price.clone()])).is_err()
+    }
+}
+
+test "generated headings reserve explicit suffixes" {
+    let result = generated_column_names(["Row", "A", "A", "A (2)", ""])
+    let expected: Vec<str> = ["Row", "A", "A (3)", "A (2)", "col 4"]
+    assert result == expected
+}
+
+test "legacy positional gaps and explicit bindings" {
+    let record = r#"{"tableColumns":[{"name":"Row","widthGr":100},{"name":"A","widthGr":60},{"name":"B","field":"Price","widthGr":60}]}"#
+    let columns = read_legacy_columns(record)? ?? []
+    provide { std.sys.Host } {
+        let gap = Item.new(.Placeholder, .Some(EMPTY_UID), .Attachment, [])?
+        let price = Item.new(.Note, .Some(EMPTY_UID), .Attachment, [])?
+        price.field = .Some("price")
+        let row = resolve_legacy_row("row", columns, 2, [price.clone(), gap.clone()])?
+        assert row.cells[1] is .Gap(id) && id == gap.id
+        assert row.cells[2] is .Attachment(id) && id == price.id
+        assert row.leftovers[0] == price.id
+    }
+}

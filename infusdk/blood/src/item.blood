@@ -1,0 +1,87 @@
+// Copyright (C) The Infumap Authors. SPDX-License-Identifier: AGPL-3.0-or-later
+namespace infusdk
+
+pub fn ItemType.is_container(t: ItemType) -> bool { t == .Page || t == .Table || t == .Composite }
+pub fn ItemType.holds_children(t: ItemType) -> bool { t.is_container() || t == .Work }
+pub fn ItemType.is_data(t: ItemType) -> bool { t == .File || t == .Text || t == .Image }
+pub fn ItemType.is_tabular(t: ItemType) -> bool { t == .Table || t == .Page }
+pub fn ItemType.has_icon(t: ItemType) -> bool { t == .Note || t == .File || t == .Text || t == .Password }
+pub fn ItemType.has_attachments(t: ItemType) -> bool { t.has_icon() || t.is_tabular() || t == .Image }
+pub fn ItemType.has_flags(t: ItemType) -> bool { t.has_attachments() || t == .Composite || t == .Search }
+pub fn ItemType.is_titled(t: ItemType) -> bool { t.has_flags() && t != .Password || t == .Work }
+pub fn ItemType.is_positionable(t: ItemType) -> bool { t != .Placeholder }
+pub fn ItemType.is_x_sizeable(t: ItemType) -> bool { t.has_flags() || t == .Divider || t == .Work }
+pub fn ItemType.is_y_sizeable(t: ItemType) -> bool { t == .Table || t == .Divider }
+pub fn ItemType.optional_height(t: ItemType) -> bool { t == .Note || t == .Work }
+pub fn ItemType.has_popup(t: ItemType) -> bool { t == .Page || t == .Image }
+
+/// All kinds share the same identity and placement. Fill in the content before encoding.
+pub fn Item.new(kind: ItemType, parent: Option<str>, relationship: RelationshipToParent, ordering: Vec<u8>)
+    -> Item needs { std.sys.Clock, std.sys.Random } fails { std.os.Errno } {
+    let now = unix_now_secs()
+    let item = Item {
+        id: new_uid()?, owner_id: EMPTY_UID, item_type: kind, parent_id: parent.clone(),
+        relationship_to_parent: relationship, ordering: ordering.clone(),
+        creation_date: now, last_modified_date: now, date_time: now,
+    }
+    if kind.is_positionable() { item.spatial_position_gr = .Some(Vector { x: 0, y: 0 }) }
+    if kind.is_titled() { item.title = .Some("") }
+    if kind.has_flags() { item.flags = .Some(0) }
+    if kind.has_icon() { item.icon_mode = .Some(.Auto) }
+    if kind.is_container() { item.order_children_by = .Some("") }
+    if kind == .Note {
+        item.urls = .Some([])
+        item.inline_marks = .Some([])
+    }
+    if kind.is_data() { item.original_creation_date = .Some(now) }
+    item
+}
+
+pub fn Item.new_note(parent: str, ordering: Vec<u8>, position: Vector, width: i64,
+    relationship: RelationshipToParent, title: str, flags: i64)
+    -> Item needs { std.sys.Clock, std.sys.Random } fails { std.os.Errno } {
+    let item = Item.new(.Note, .Some(parent.clone()), relationship, ordering)?
+    item.title = .Some(title.clone())
+    item.spatial_position_gr = .Some(position)
+    item.spatial_width_gr = .Some(width)
+    item.flags = .Some(flags)
+    item
+}
+
+pub fn Item.favicon_url(item: Item) -> Option<str> {
+    if item.item_type == .Note && item.urls is .Some(urls) {
+        if urls.len() > 0 && urls[0].start == 0 && !urls[0].url.trim().is_empty() {
+            return .Some(urls[0].url.clone())
+        }
+    }
+    .None
+}
+
+priv fn validate_note(title: str, urls: [NoteUrl], marks: [i64]) fails { Invalid } {
+    // The web editor indexes UTF-16 code units, including both halves of a surrogate pair.
+    let length = 0i64
+    for c in title.chars() { length += if c > 65535 { 2 } else { 1 } }
+    let previous = 0i64
+    for url in urls {
+        if url.start < previous || url.end <= url.start || url.end > length || url.url.trim().is_empty() {
+            fail Invalid { reason: "Invalid note URL range" }
+        }
+        previous = url.end
+    }
+    if marks.len() % 3 != 0 { fail Invalid { reason: "Expected inline mark triples" } }
+    previous = 0
+    let flags = 0i64
+    let i = 0u64
+    while i < marks.len() {
+        let start = marks[i]
+        let end = marks[i+1]
+        let bits = marks[i+2]
+        if start < previous || end <= start || end > length || bits < 1 || bits > 3 ||
+            (start == previous && bits == flags) {
+            fail Invalid { reason: "Invalid inline mark" }
+        }
+        flags = bits
+        previous = end
+        i += 3
+    }
+}

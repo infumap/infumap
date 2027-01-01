@@ -1,0 +1,59 @@
+// Copyright (C) The Infumap Authors. SPDX-License-Identifier: AGPL-3.0-or-later
+namespace infusdk
+
+test "store replay follows entry update replace delete and atomic batches" {
+    provide { std.sys.Host } {
+        let dir = std.r#test.TempDir.with_prefix("infusdk")?
+        defer dir.close() ?? ()
+        let path = dir.join("items.log")?
+        let store = open_item_store(path, 47)?
+        let a = Item.new_note(EMPTY_UID, [1], Vector { x: 0, y: 0 }, 60, .Child, "first", 0)?
+        let b = Item.new_note(EMPTY_UID, [2], Vector { x: 0, y: 1 }, 60, .Child, "second", 0)?
+        store.add(a.clone())?
+        store.add(b.clone())?
+        a.title = .Some("updated")
+        store.update(a.clone())?
+        a.title = .Some("batch")
+        b.title = .Some("other")
+        let before = std.sys.Fs.read_text(path)?
+        let duplicate: Option<bool> = try store.update_atomically([a.clone(), a.clone()])
+        assert duplicate.is_none()
+        assert std.sys.Fs.read_text(path)? == before
+        assert store.update_atomically([a.clone(), b.clone()])?
+        let replayed = open_item_store(path, 47)?
+        assert replayed.get(a.id) is .Some(first) && first.title == .Some("batch")
+        assert replayed.get(b.id) is .Some(second) && second.title == .Some("other")
+        a.owner_id = b.id.clone()
+        store.replace(a.clone())?
+        store.remove(b.id)?
+        let final_store = open_item_store(path, 47)?
+        assert final_store.ids().len() == 1
+        assert final_store.get(a.id) is .Some(last) && last.owner_id == b.id
+        let wrong: Option<KVStore<Item>> = try open_item_store(path, 1)
+        assert wrong.is_none()
+    }
+}
+
+test "a custom log record requires an observer and failed writes leave the map intact" {
+    provide { std.sys.Host } {
+        let dir = std.r#test.TempDir.with_prefix("infusdk")?
+        defer dir.close() ?? ()
+        let path = dir.join("items.log")?
+        let store = open_item_store(path, 47)?
+        let item = Item.new(.Placeholder, .Some(EMPTY_UID), .Attachment, [])?
+        store.add(item.clone())?
+        let duplicate: Option<()> = try store.add(item.clone())
+        assert duplicate.is_none()
+        write_line(path, .Append, r#"{"__recordType":"marker"}"#)?
+        let unknown: Option<KVStore<Item>> = try open_item_store(path, 47)
+        assert unknown.is_none()
+        let restored = KVStore.open_with_observer<Item>(path, "item", 47) { kind, _, entries =>
+            kind == "marker" && entries.contains(item.id)
+        }?
+        assert restored.ids().len() == 1
+        let missing = Item.new(.Placeholder, .Some(EMPTY_UID), .Attachment, [])?
+        let failed: Option<()> = try store.update(missing.clone())
+        assert failed.is_none()
+        assert store.get(missing.id).is_none()
+    }
+}

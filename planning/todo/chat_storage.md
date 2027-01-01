@@ -173,14 +173,14 @@ objects on every item until there is a concrete need.
 Share the key formatter and parser across the [local store](../../infumap/src/storage/file/mod.rs),
 [S3](../../infumap/src/storage/s3/mod.rs), [object encryption and decryption](../../infumap/src/storage/object/mod.rs)
 and rekeying. Use the full S3 key as the canonical name for encryption on every store.
-Validate the owner and item IDs as complete [UIDs](../../infusdk/src/util/uid.rs) and the optional
+Validate the owner and item IDs as complete [UIDs](../../infusdk/rust/src/util/uid.rs) and the optional
 version as a decimal integer in `1..=u32::MAX`. Ordinary [uploads](../../infumap/src/web/routes/command/item_ops.rs)
 can supply an item ID, so reject composite values such as `A_1` before constructing a key.
 
 ### Server-managed reference
 
 Startup migrates v46 to v47 automatically. The migration preserves the item log epoch and leaves
-existing chats local. Older servers reject v47. The [SDK](../../infusdk/src/item/mod.rs) keeps
+existing chats local. Older servers reject v47. The [SDK](../../infusdk/rust/src/item/mod.rs) keeps
 `objectVersionId` out of API JSON and rejects client-supplied values. [Item edits](../../infumap/src/web/routes/command/item_ops.rs)
 preserve the stored version, including renames, trash moves and server-side query archiving.
 
@@ -192,7 +192,7 @@ reference before cleaning up, since a retry can refer to the already published v
 
 The publisher holds the transcript lock and releases the database lock during the upload.
 Retain previous versions for recovery.
-An ordinary [KVStore append](../../infusdk/src/db/kv_store.rs) flushes its writer. Power-loss
+An ordinary [KVStore append](../../infusdk/rust/src/db/kv_store.rs) flushes its writer. Power-loss
 recovery and recovery from a remote backup each require separate checks.
 
 ### Small reviewable changes

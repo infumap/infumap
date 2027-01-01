@@ -22,7 +22,7 @@ missing or more than a week old.
 | npm | `audit-npm.sh` | Known vulnerable packages in `web/` |
 | Python | `audit-python.sh` (pip-audit) | Known vulnerable packages in `tools/gpu/*/requirements.txt` |
 
-Rust checks run separately for `infumap/` and `infusdk/`, each against its own `Cargo.lock`.
+Rust checks run separately for `infumap/` and `infusdk/rust/`, each against its own `Cargo.lock`.
 Before vetting, `sync-publisher-trust.py` generates per-crate trust records for both projects from the shared
 `trusted-publishers.toml`. It checks locked crates.io versions and audit bases connected to them by retained
 `safe-to-run` or `safe-to-deploy` delta audits. Every trusted release must match an approved account or an

@@ -32,11 +32,13 @@ nvm use
 
 For other operating systems or shells, follow the version manager's official installation and shell setup instructions linked above. If you have installed a manager but its command is unavailable, open a new terminal after completing its shell setup.
 
-## Run the Rust tests
+## Run the SDK and server tests
 
 Run `./test.sh` from the repository root to test the SDK and server with their locked dependencies. On a fresh checkout the script runs `./web/build.sh --dev` to generate the web files embedded in the server. Later runs reuse those files. Run `./web/build.sh --dev` yourself to refresh them after web changes.
 
-The tests start local mock servers and need permission to listen on localhost. Pass a test name to filter both suites, for example `./test.sh field_rename`.
+The tests start local mock servers and need permission to listen on localhost. Pass a test name to filter the two Rust suites, for example `./test.sh field_rename`.
+
+Without arguments the script also runs the [Blood SDK tests](../infusdk/README.md) when it finds `blood` on your path or in `~/.blood/bin`. Run `blood pkg fetch` in `infusdk/blood` before the first run to cache the locked packages.
 
 ## Run the build
 

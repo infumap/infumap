@@ -39,6 +39,7 @@ Configuration and data directories are created automatically. You can run Infuma
 - [Using and running Infumap](docs/readme.md)
 - [Configuration](docs/configuration.md) and [server deployment](docs/deployment/raspberry-pi.md)
 - [Building from source and development](docs/developer.md)
+- [InfuSDK for Rust and Blood](infusdk/README.md)
 
 ## Feedback
 

@@ -17,7 +17,7 @@ If the user explicitly requests review without certification or record changes, 
 Do not start reviews merely because this file exists or because you are editing the workflow.
 
 If no batch size or targets are specified, review the next **3 distinct suggested deltas**, smallest first,
-across `infumap/` and `infusdk/`. Count a shared crate/version pair once, not once per project. Related crates
+across `infumap/` and `infusdk/rust/`. Count a shared crate/version pair once, not once per project. Related crates
 are still separate review targets. This batch limit controls workload, not the depth of each review.
 Do not silently expand a small-diff batch into full reviews of large crates. Record why a target needs more work.
 

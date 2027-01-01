@@ -1,0 +1,19 @@
+// Copyright (C) The Infumap Authors. SPDX-License-Identifier: AGPL-3.0-or-later
+namespace infusdk
+
+test "UID format, hash bytes, signed numbers and timestamp range" {
+    assert is_uid(EMPTY_UID)
+    assert is_uid("ABCDEF0123456789abcdef0123456789")
+    assert !is_uid("123")
+    assert !is_uid("0123456789abcdef0123456789abcdeg")
+    assert hash_string_to_uid("") == "ef46db3751d8e999ef46db3751d8e999"
+    assert hash_i64_to_uid(-1) == hash_bytes_to_uid([255,255,255,255,255,255,255,255])
+    assert combine_hashes([hash_string_to_uid("a"), hash_string_to_uid("a")])? == EMPTY_UID
+    assert sanitize_original_creation_date(-1) == 0
+    assert sanitize_original_creation_date(7_258_248_000) == 7_258_248_000
+    assert sanitize_original_creation_date(7_258_248_001) == 0
+    provide { std.sys.Host } {
+        let id = new_uid()?
+        assert is_uid(id) && id.byte(12) == 52
+    }
+}

@@ -28,11 +28,11 @@ writes to Toyota, including when Toyota is shown through a link.
 
 ### 1. Define one name per column
 
-Implemented 2026-12-13 in item log v45. The [legacy decoder and row mapping](../../infusdk/src/item/legacy_table.rs)
+Implemented 2026-12-13 in item log v45. The [legacy decoder and row mapping](../../infusdk/rust/src/item/legacy_table.rs)
 retain the old semantics for migration. If a heading matches both the row and a field, the name
 selects the field. Use column 0 to address the row.
 
-- In the [SDK](../../infusdk/src/item/mod.rs) and [web client](../../web/src/items/base/tabular-item.ts),
+- In the [SDK](../../infusdk/rust/src/item/mod.rs) and [web client](../../web/src/items/base/tabular-item.ts),
   use a single column `name` with width and alignment. Column 0 names the row heading. Each
   later name selects an attachment. Keep `field` on the attachment. Remove the independent
   caption and optional binding from the live column model.
@@ -41,7 +41,7 @@ selects the field. Use column 0 to address the row.
   reserve a field. Address it explicitly when its heading also names a field. Keep the existing
   one-value-per-field rule on each holder.
 - Keep the old column decoder and [row mapping](#row-mapping-examples) available to log
-  migration before changing [JSON decoding](../../infusdk/src/util/json.rs). Older migrations,
+  migration before changing [JSON decoding](../../infusdk/rust/src/util/json.rs). Older migrations,
   including v43 → v44, must still read the old meaning of a column without `field`.
   Coordinate the storage, server and client changes in one release.
 
@@ -127,7 +127,7 @@ applies to submitted calls that could never appear in a saved log.
 Make a clean break in the chat and recipe interfaces. Provide a repair list instead of
 interpreting old instructions against new names.
 
-- Inspect [saved work inputs](../../infusdk/src/item/work.rs), inherited recipes, overrides, pending
+- Inspect [saved work inputs](../../infusdk/rust/src/item/work.rs), inherited recipes, overrides, pending
   runs and fixed table-answer schemas. Identify uses of the old `cell` and `column`
   selectors, renamed captions, conflicting columns and changed source placements. Preserve
   valid field inputs. Include the recipe that owns an affected input and the instances using it.
@@ -173,11 +173,11 @@ server startup now runs the same conversion as part of the normal migration chai
 
 Implemented 2026-12-13. The live resolvers return configured cells, ordered unnamed
 attachments in `inline` and named values outside visible columns in `overflow`. Only
-the [legacy reader](../../infusdk/src/item/legacy_table.rs) reconstructs positional cells.
+the [legacy reader](../../infusdk/rust/src/item/legacy_table.rs) reconstructs positional cells.
 Full listings include hidden fields once. Document Markdown keeps the visible headings
 and includes unnamed values beside the row.
 
-- Replace the live [Rust](../../infusdk/src/item/table_row.rs) and
+- Replace the live [Rust](../../infusdk/rust/src/item/table_row.rs) and
   [TypeScript](../../web/src/items/base/table-row.ts) positional branches with the same three
   outputs. Resolve named cells for all configured fields, collect ordered unnamed attachments
   and collect named values outside the visible columns. Empty cells need only a field name.
@@ -417,7 +417,7 @@ Separate caption edits from field renames in the toolbar and chat. A recipe can 
 renaming one item's field must never silently rewrite the shared recipe. Surface unresolved inputs.
 ### Row mapping examples
 
-The [Rust](../../infusdk/src/item/table_row.rs) and [TypeScript](../../web/src/items/base/table-row.ts) resolvers
+The [Rust](../../infusdk/rust/src/item/table_row.rs) and [TypeScript](../../web/src/items/base/table-row.ts) resolvers
 use the same rules. Pass the row placement ID, the holder ID, all column bindings, the number of
 visible columns including column 0, and the holder's attachments sorted by `ordering` then ID.
 The visible columns form a prefix. A narrow view can show fewer columns than the table specifies.
@@ -554,7 +554,7 @@ empty fields in the writing guidance.
    the hidden attachments marker and Tab-to-create. The server uses it for document table Markdown,
    same-row work inputs and recipe placement, including fill-like. Step 4 covers the remaining readers.
 3. **Carry names and bindings through storage.** Implemented 2026-12-12. The optional JSON property
-   `field` names an [attachment](../../infusdk/src/item/mod.rs) or binds a [column](../../infusdk/src/util/json.rs).
+   `field` names an [attachment](../../infusdk/rust/src/item/mod.rs) or binds a [column](../../infusdk/rust/src/util/json.rs).
    For example, `{"name":"Strength","field":"Financial strength","widthGr":240}` displays an
    attachment with `"field":"Financial strength"`. No heading is inferred as a binding. Full item
    saves replace the supplied state. A missing, null or blank field means unnamed or positional.
@@ -609,7 +609,7 @@ empty fields in the writing guidance.
    edits leave the attachments alone. Chat add, move and undo resolve existing columns and can
    target a named attachment. Applying a recipe by column can fill an empty bound cell.
 7. **Integrate work items.** Implemented 2026-12-13.
-   The [SDK](../../infusdk/src/item/work.rs) and [work dialog](../../web/src/components/toolbar/Toolbar_WorkItemPopup.tsx)
+   The [SDK](../../infusdk/rust/src/item/work.rs) and [work dialog](../../web/src/components/toolbar/Toolbar_WorkItemPopup.tsx)
    support `{"field":"Evidence"}` on the same holder and
    `{"children":"<container-id>","field":"Summary"}` across direct children. Existing `cell` and
    `column` references keep their meanings. [Column remapping](../../infumap/src/web/routes/command/work_items/columns.rs)

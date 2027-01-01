@@ -1,0 +1,68 @@
+// Copyright (C) The Infumap Authors. SPDX-License-Identifier: AGPL-3.0-or-later
+namespace infusdk
+
+// Through item log v44, a caption alone did not bind a field.
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+pub struct LegacyColumn {
+    @std.Json(rename: "name") pub caption: str,
+    pub width_gr: i64,
+    @std.Json(omit_empty) pub align: Option<TableColumnAlign> = .None,
+    @std.Json(omit_empty) pub field: Option<str> = .None,
+}
+
+pub enum LegacyCell { Row(str), Attachment(str), Gap(str), Empty }
+pub struct LegacyRow { pub cells: Vec<LegacyCell>, pub leftovers: Vec<str> }
+
+pub fn read_legacy_columns(record: str) -> Option<Vec<LegacyColumn>> fails { Invalid, std.json.Bad } {
+    let fields = object(record)?
+    let .Some(value) = fields.get_view("tableColumns") else { return .None }
+    let columns = std.json.decode<Vec<LegacyColumn>>(value.value)?
+    let names = Set.new<str>()
+    for i in 0..columns.len() {
+        let name = (columns[i].field.clone() ?? "").trim()
+        if name.is_empty() {
+            columns[i].field = .None
+        } else {
+            if i == 0 || !names.insert(std.text.ascii_lower_str(name)) {
+                fail Invalid { reason: "Invalid legacy column binding" }
+            }
+            columns[i].field = .Some(move name)
+        }
+    }
+    .Some(move columns)
+}
+
+pub fn resolve_legacy_row(row: str, columns: [LegacyColumn], visible: u64, ordered: [Item])
+    -> LegacyRow fails { Invalid } {
+    let cells: Vec<LegacyCell> = [.Row(row.clone())]
+    let named = Map.new<str, u64>()
+    let positional: Vec<u64> = []
+    for i in 1..columns.len() {
+        if columns[i].field is .Some(name) {
+            named.insert(std.text.ascii_lower_str(name), i)
+        } else { positional.push(i) }
+        cells.push(.Empty)
+    }
+    let seen = Set.new<str>()
+    let leftovers: Vec<str> = []
+    let pos = 0u64
+    for item in ordered {
+        let gap = item.item_type == .Placeholder
+        let column = if item.field is .Some(name) {
+            let key = std.text.ascii_lower_str(name)
+            if gap || !seen.insert(key.clone()) { fail Invalid { reason: "Invalid legacy field" } }
+            named.lookup(key)
+        } else {
+            let slot = positional.get_cloned(pos)
+            pos += 1
+            slot
+        }
+        if column is .Some(i) {
+            cells[i] = if gap { .Gap(item.id.clone()) } else { .Attachment(item.id.clone()) }
+            if i < visible { continue }
+        }
+        if !gap { leftovers.push(item.id.clone()) }
+    }
+    LegacyRow { cells: move cells, leftovers: move leftovers }
+}

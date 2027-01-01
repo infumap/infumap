@@ -1,0 +1,83 @@
+// Copyright (C) The Infumap Authors. SPDX-License-Identifier: AGPL-3.0-or-later
+namespace infusdk
+
+priv fn enum_text<T: std.Json>(value: T) -> str {
+    let quoted = std.json.encode(value)
+    quoted[1..quoted.len()-1].clone()
+}
+
+priv fn decimal(value: f64) -> str {
+    let result = ""
+    std.text.push_f64_shortest_compact(mut result, value)
+    result
+}
+
+// Rust hashes the compact serde_json map. Work and column structs declare their
+// fields in wire-key order so nested objects have the same representation.
+priv fn work_hash(item: Item) -> str fails { Invalid, std.json.Bad } {
+    let fields = item_fields(item)?
+    let work = Map.new<str, Raw>()
+    for key in ["archetypeId", "instruction", "workAnswer", "workInputs", "workModel",
+        "workRecipe", "workRun", "workSourcesChanged", "workTools"] {
+        if fields.remove(key) is .Some(value) { work.insert(key.clone(), value.clone()) }
+    }
+    hash_string_to_uid(std.json.encode(work))
+}
+
+/// The server's commutative item hash. Object versions and execution authority are excluded.
+pub fn Item.content_hash(item: Item) -> str fails { Invalid, std.json.Bad } {
+    item.validate()?
+    let hashes: Vec<str> = [
+        hash_string_to_uid(enum_text(item.item_type)), hash_string_to_uid(item.id),
+        hash_string_to_uid(item.owner_id), hash_string_to_uid(item.parent_id.clone() ?? EMPTY_UID),
+        hash_string_to_uid(enum_text(item.relationship_to_parent)), hash_bytes_to_uid(item.ordering),
+        hash_i64_to_uid(item.creation_date), hash_i64_to_uid(item.last_modified_date), hash_i64_to_uid(item.date_time),
+    ]
+    if item.field is .Some(name) { hashes.push(hash_string_to_uid("field:$name")) }
+    if item.group_id is .Some(id) { hashes.push(hash_string_to_uid(id)) }
+    if item.pinned_to is .Some(edge) { hashes.push(hash_string_to_uid(enum_text(edge))) }
+    for opt in [item.end_date_time, item.spatial_width_gr, item.original_creation_date, item.file_size_bytes,
+        item.document_width_bl, item.number_of_visible_columns, item.flags, item.permission_flags,
+        item.background_color_index, item.inner_spatial_width_gr, item.list_width_gr, item.default_popup_width_gr,
+        item.grid_number_of_columns, item.doc_width_bl, item.rating] {
+        if opt is .Some(n) { hashes.push(hash_i64_to_uid(n)) }
+    }
+    if item.item_type != .Work && item.spatial_height_gr is .Some(height) { hashes.push(hash_i64_to_uid(height)) }
+    for opt in [item.order_children_by.clone(), item.title.clone(), item.mime_type.clone(), item.emoji.clone(),
+        item.text.clone(), item.thumbnail.clone(), item.link_to.clone()] {
+        if opt is .Some(value) && !value.is_empty() { hashes.push(hash_string_to_uid(value)) }
+    }
+    if item.spatial_position_gr is .Some(p) { hashes.push(hash_string_to_uid("${p.x},${p.y}")) }
+    if item.image_size_px is .Some(size) { hashes.push(hash_string_to_uid("${size.w},${size.h}")) }
+    if item.document_show_title is .Some(show) { hashes.push(hash_i64_to_uid(if show { 1 } else { 0 })) }
+    if item.table_columns is .Some(columns) { hashes.push(hash_string_to_uid(std.json.encode(columns))) }
+    if item.item_type == .Page {
+        for opt in [item.default_popup_position_gr, item.popup_position_gr] {
+            if opt is .Some(p) { hashes.push(hash_string_to_uid("${p.x},${p.y}")) }
+        }
+        for opt in [item.default_cell_popup_position_norm, item.cell_popup_position_norm] {
+            if opt is .Some(p) { hashes.push(hash_string_to_uid("${decimal(p.x)},${decimal(p.y)}")) }
+        }
+        if item.popup_width_gr is .Some(width) { hashes.push(hash_i64_to_uid(width)) }
+        if item.arrange_algorithm is .Some(layout) { hashes.push(hash_string_to_uid(enum_text(layout))) }
+        for opt in [item.natural_aspect, item.grid_cell_aspect, item.justified_row_aspect,
+            item.calendar_day_row_height_bl, item.default_cell_popup_width_norm, item.cell_popup_width_norm] {
+            if opt is .Some(n) { hashes.push(hash_f64_to_uid(n)) }
+        }
+    }
+    if item.urls is .Some(urls) {
+        for url in urls {
+            hashes.push(hash_i64_to_uid(url.start))
+            hashes.push(hash_i64_to_uid(url.end))
+            hashes.push(hash_string_to_uid(url.url))
+        }
+    }
+    if item.inline_marks is .Some(marks) {
+        for n in marks { hashes.push(hash_i64_to_uid(n)) }
+    }
+    if item.icon_mode is .Some(mode) { hashes.push(hash_string_to_uid(enum_text(mode))) }
+    if item.rating_type is .Some(kind) { hashes.push(hash_string_to_uid(enum_text(kind))) }
+    if item.divider_direction is .Some(direction) { hashes.push(hash_string_to_uid(enum_text(direction))) }
+    if item.item_type == .Work { hashes.push(work_hash(item)?) }
+    combine_hashes(hashes)?
+}

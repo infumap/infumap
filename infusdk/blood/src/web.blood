@@ -1,0 +1,82 @@
+// Copyright (C) The Infumap Authors. SPDX-License-Identifier: AGPL-3.0-or-later
+namespace infusdk
+
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+pub struct CommandResponse {
+    pub success: bool,
+    pub fail_reason: Option<str> = .None,
+    pub json_data: Option<str> = .None,
+}
+
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+priv struct CommandRequest {
+    command: str,
+    json_data: str,
+    base64_data: Option<str> = .None,
+}
+
+@derive(std.Json)
+priv struct GetItemsRequest { id: str, mode: str }
+
+/// Supply a layer implementing the three callbacks before calling listen.
+pub service Commands {
+    fn item_and_attachments(id: str) -> CommandResponse fails { Invalid }
+    fn children_and_attachments(id: str) -> CommandResponse fails { Invalid }
+    fn update_item(item: Item) fails { Invalid }
+}
+
+priv fn execute(request: CommandRequest) -> str needs { Commands } fails { Invalid, std.json.Bad } {
+    if request.command == "update-item" {
+        let item = Item.from_api_json(request.json_data)?
+        Commands.update_item(item)?
+        // The Rust listener serializes the absent response as JSON null.
+        return "null"
+    }
+    if request.command != "get-items" { fail Invalid { reason: "Unknown command" } }
+    let get = std.json.decode<GetItemsRequest>(request.json_data)?
+    let response = match get.mode {
+        "item-and-attachments-only" => Commands.item_and_attachments(get.id)?,
+        "children-and-their-attachments-only" => Commands.children_and_attachments(get.id)?,
+        _ => fail Invalid { reason: "Unknown get-items mode" },
+    }
+    std.json.encode(response)
+}
+
+pub fn handle_command(body: [u8]) -> str needs { Commands } {
+    let parsed: Option<CommandRequest> = try std.json.decode_bytes<CommandRequest>(body)
+    let .Some(request) = parsed else {
+        return std.json.encode(CommandResponse { success: false, fail_reason: .Some("client") })
+    }
+    execute(request) ?? std.json.encode(CommandResponse { success: false, fail_reason: .Some("server") })
+}
+
+pub layer CommandApp: http.App needs { Commands } {
+    fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
+        b.add(.Post, "/command", 1)?
+    }
+
+    fn handle(mut req: http.Request) -> http.Response {
+        if req.method() == .Options {
+            return http.Response.no_content()
+                .with_header("Access-Control-Allow-Origin", "*")
+                .with_header("Access-Control-Allow-Methods", "POST")
+                .with_header("Access-Control-Allow-Headers", "*")
+                .with_header("Access-Control-Max-Age", "86400")
+        }
+        if req.route_id != 1 || req.method() != .Post { return http.Response.empty(404) }
+        http.Response.ok(handle_command(req.body_bytes()))
+            .with_content_type("text/javascript")
+            .with_header("Access-Control-Allow-Origin", "*")
+    }
+}
+
+/// IPv4 address in host byte order. Loopback is the default.
+pub fn listen(port: u16, address: u32 = http.LOOPBACK)
+    needs { Commands, std.sys.Net, std.sys.Poll, std.sys.Clock }
+    fails { std.sys.IoError, http.RouteConflict } {
+    provide { CommandApp } {
+        http.serve_with(port, http.ServeOptions { addr: address }) { _ => .Continue }?
+    }
+}

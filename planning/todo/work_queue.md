@@ -23,7 +23,7 @@ The queue will be empty at deployment. No migration or special handling for earl
   [WorkRunner](../../infumap/src/web/routes/command/work_items/runner.rs), covering direct runs,
   fill-and-run and chat. Give reruns a fresh ID. Leave already pending items in their original batch.
 - Store the ID in the existing server-only
-  [`work_execution`](../../infusdk/src/item/work.rs) data. For chat, also pass through the query
+  [`work_execution`](../../infusdk/rust/src/item/work.rs) data. For chat, also pass through the query
   item ID and request ID from [chat execution](../../infumap/src/web/routes/command/chat/execution.rs).
   These identify the originating turn even if it starts several batches.
 - The existing item write, restart recovery and cleanup already handle the lifetime of this data.

@@ -1,0 +1,51 @@
+// Copyright (C) The Infumap Authors. SPDX-License-Identifier: AGPL-3.0-or-later
+namespace infusdk
+
+test "work instances clear definitions and reject overrides on the API" {
+    provide { std.sys.Host } {
+        let standalone = Item.new(.Work, .Some(EMPTY_UID), .Child, [])?
+        standalone.spatial_width_gr = .Some(300)
+        standalone.instruction = .Some("Summarize")
+        standalone.work_inputs = .Some([WorkInput { field: .Some("Source") }])
+        standalone.work_tools = ["z", "a", "a"]
+        let parsed = Item.from_api_json(standalone.to_api_json()?)?
+        let canonical: Vec<str> = ["a", "z"]
+        assert parsed.work_tools == canonical
+        let instance = parsed.clone()
+        instance.archetype_id = .Some(EMPTY_UID)
+        let invalid: Option<Item> = try Item.from_api_json(std.json.encode(instance))
+        assert invalid.is_none()
+        instance.instruction = .None
+        instance.work_inputs = .None
+        instance.work_tools = []
+        let diff = create_json_update(parsed, instance)?
+        assert diff.contains(r#""workTools":null"#)
+        assert apply_json_update(parsed, diff)?.to_api_json()? == instance.to_api_json()?
+        instance.work_recipe = .Some(true)
+        assert (try instance.validate_definition()).is_err()
+    }
+}
+
+test "work validation refuses malformed references, tool ids and runs" {
+    provide { std.sys.Host } {
+        let item = Item.new(.Work, .Some(EMPTY_UID), .Child, [])?
+        item.spatial_width_gr = .Some(60)
+        item.work_inputs = .Some([WorkInput { field: .Some("A"), attached: .Some(true) }])
+        assert (try item.validate()).is_err()
+        item.work_inputs = .None
+        item.work_tools = ["infumap_write"]
+        assert (try item.validate()).is_err()
+        item.work_tools = []
+        item.work_run = .Some(WorkRun { status: .Done, error: .Some("failed") })
+        assert (try item.validate()).is_err()
+        item.work_run = .None
+        item.archetype_id = .Some(item.id.clone())
+        assert (try item.validate()).is_err()
+    }
+}
+
+test "historic chat execution defaults to guarded" {
+    let text = r#"{"kind":"chat","user_id":"id","scope":{"kind":"everything"},"granted":[],"excluded":[]}"#
+    let execution = std.json.decode<WorkExecution>(text)?
+    assert execution is .Chat { privacy_mode, .. } && privacy_mode == .Guarded
+}

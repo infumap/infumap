@@ -1,0 +1,93 @@
+// Copyright (C) The Infumap Authors. SPDX-License-Identifier: AGPL-3.0-or-later
+namespace infusdk
+
+priv fn required(present: bool, applies: bool, field: str) fails { Invalid } {
+    if present != applies {
+        fail Invalid { reason: if applies { "Missing $field" } else { "Unexpected $field" } }
+    }
+}
+
+priv fn optional(present: bool, applies: bool, field: str) fails { Invalid } {
+    if present && !applies { fail Invalid { reason: "Unexpected $field" } }
+}
+
+pub fn Item.validate(item: Item) fails { Invalid } {
+    let t = item.item_type
+    if !is_uid(item.id) { fail Invalid { reason: "Invalid id" } }
+    if item.parent_id is .Some(id) && !is_uid(id) { fail Invalid { reason: "Invalid parentId" } }
+    if item.group_id is .Some(id) && !is_uid(id) { fail Invalid { reason: "Invalid groupId" } }
+    if item.relationship_to_parent != .Child && (item.group_id.is_some() || item.pinned_to.is_some()) {
+        fail Invalid { reason: "Only children can be grouped or pinned" }
+    }
+    if item.field is .Some(name) {
+        if item.relationship_to_parent != .Attachment || item.parent_id.is_none() || t == .Placeholder ||
+            name.is_empty() || name != name.trim() {
+            fail Invalid { reason: "Invalid attachment field" }
+        }
+    }
+    if item.end_date_time is .Some(end) && (t == .Link || end <= item.date_time) {
+        fail Invalid { reason: "Invalid endDateTime" }
+    }
+    if item.object_version_id is .Some(version) && (t != .Search || version == 0) {
+        fail Invalid { reason: "Expected a positive objectVersionId on a query" }
+    }
+    required(item.order_children_by.is_some(), t.is_container(), "orderChildrenBy")?
+    required(item.spatial_position_gr.is_some(), t.is_positionable(), "spatialPositionGr")?
+    required(item.spatial_width_gr.is_some(), t.is_x_sizeable() || t == .Link, "spatialWidthGr")?
+    if !t.optional_height() {
+        required(item.spatial_height_gr.is_some(), t.is_y_sizeable() || t == .Link, "spatialHeightGr")?
+    }
+    required(item.title.is_some(), t.is_titled(), "title")?
+    required(item.flags.is_some(), t.has_flags(), "flags")?
+    required(item.original_creation_date.is_some(), t.is_data(), "originalCreationDate")?
+    required(item.file_size_bytes.is_some(), t.is_data(), "fileSizeBytes")?
+    required(item.mime_type.is_some(), t.is_data(), "mimeType")?
+    optional(item.document_width_bl.is_some() || item.document_show_title.is_some(), t == .Text, "document settings")?
+    required(item.table_columns.is_some(), t.is_tabular(), "tableColumns")?
+    required(item.number_of_visible_columns.is_some(), t.is_tabular(), "numberOfVisibleColumns")?
+    if item.table_columns is .Some(columns) { validate_columns(columns)? }
+    optional(item.saved_page_settings.is_some(), t == .Table, "savedPageSettings")?
+    for number in [item.natural_aspect, item.default_cell_popup_width_norm, item.cell_popup_width_norm,
+        item.grid_cell_aspect, item.justified_row_aspect, item.calendar_day_row_height_bl] {
+        if number is .Some(v) && !v.is_finite() { fail Invalid { reason: "Non-finite layout value" } }
+    }
+    for position in [item.default_cell_popup_position_norm, item.cell_popup_position_norm] {
+        if position is .Some(p) && (!p.x.is_finite() || !p.y.is_finite()) {
+            fail Invalid { reason: "Non-finite popup position" }
+        }
+    }
+    let page = t == .Page
+    optional(item.saved_table_settings.is_some(), page, "savedTableSettings")?
+    required(item.permission_flags.is_some(), page, "permissionFlags")?
+    required(item.background_color_index.is_some(), page, "backgroundColorIndex")?
+    required(item.natural_aspect.is_some(), page, "naturalAspect")?
+    required(item.inner_spatial_width_gr.is_some(), page, "innerSpatialWidthGr")?
+    required(item.arrange_algorithm.is_some(), page, "arrangeAlgorithm")?
+    required(item.default_popup_position_gr.is_some(), page, "defaultPopupPositionGr")?
+    required(item.default_popup_width_gr.is_some(), page, "defaultPopupWidthGr")?
+    required(item.grid_number_of_columns.is_some(), page, "gridNumberOfColumns")?
+    required(item.grid_cell_aspect.is_some(), page, "gridCellAspect")?
+    required(item.doc_width_bl.is_some(), page, "docWidthBl")?
+    required(item.justified_row_aspect.is_some(), page, "justifiedRowAspect")?
+    required(item.calendar_day_row_height_bl.is_some(), page, "calendarDayRowHeightBl")?
+    optional(item.list_width_gr.is_some() || item.default_cell_popup_position_norm.is_some() ||
+        item.default_cell_popup_width_norm.is_some(), page, "page layout")?
+    optional(item.popup_position_gr.is_some() || item.popup_width_gr.is_some() ||
+        item.cell_popup_width_norm.is_some() || item.cell_popup_position_norm.is_some(), t.has_popup(), "popup")?
+    required(item.urls.is_some(), t == .Note, "urls")?
+    required(item.inline_marks.is_some(), t == .Note, "inlineMarks")?
+    if item.title is .Some(title) && item.urls is .Some(urls) && item.inline_marks is .Some(marks) {
+        validate_note(title, urls, marks)?
+    }
+    optional(item.emoji.is_some(), t.has_icon(), "emoji")?
+    required(item.icon_mode.is_some(), t.has_icon(), "iconMode")?
+    optional(item.icon_mode == .Some(.Favicon), t == .Note, "favicon")?
+    required(item.text.is_some(), t == .Password, "text")?
+    required(item.image_size_px.is_some(), t == .Image, "imageSizePx")?
+    required(item.thumbnail.is_some(), t == .Image, "thumbnail")?
+    required(item.rating.is_some(), t == .Rating, "rating")?
+    optional(item.rating_type.is_some(), t == .Rating, "ratingType")?
+    required(item.divider_direction.is_some(), t == .Divider, "dividerDirection")?
+    required(item.link_to.is_some(), t == .Link, "linkTo")?
+    validate_work(item)?
+}
